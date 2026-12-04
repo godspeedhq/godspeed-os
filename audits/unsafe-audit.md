@@ -20,10 +20,10 @@ checks the file matches source". `backlog/fixed/18` recorded the gap; this close
 | `sdk/rust/src/dma.rs` | 10 | permitted (§18.1 - DMA memory) |
 | `sdk/rust/src/adversarial.rs` | 10 | permitted (§18.1 - the red-team module) |
 | `sdk/rust/src/memory.rs` | 3 | permitted (§18.1 - a task's own memory, 2026-10-17 amendment) |
-| `sdk/rust/src/service_context.rs` | **75** | **grandfathered floor** (§18.5; +1 `soc_nic`, query 29, 2026-10-28 amendment, backlog/fixed/21; -6 2026-10-28, the six uncalled USB-disk wrappers with syscalls 46-49, backlog/fixed/21; +1 `exit`, 2026-10-17 amendment; +2 `power_off_call` and `power_off_pending`, 2026-10-14 amendment - the query 28 site is `power_pending` since 2026-10-15, and the reboot wrappers ride `power_off_call`, so `reboot` on the deadline added none; +1 `device_power` and +1 `cpu_clock`, both by 2026-10-01 amendments; -1 2026-10-04, the dead `cache_send_slot` removed; +1 `boot_record_query`, 2026-10-08 amendment; -4 2026-10-10, the four retired spawn-by-name syscalls, backlog/fixed/80 K14; -3 2026-10-11, the dead NET_DEVICE wrappers, backlog/fixed/21) |
+| `sdk/rust/src/service_context.rs` | **76** | **grandfathered floor** (§18.5; +1 `soc`, query 30, 2026-12-04 amendment; +1 `soc_nic`, query 29, 2026-10-28 amendment, backlog/fixed/21; -6 2026-10-28, the six uncalled USB-disk wrappers with syscalls 46-49, backlog/fixed/21; +1 `exit`, 2026-10-17 amendment; +2 `power_off_call` and `power_off_pending`, 2026-10-14 amendment - the query 28 site is `power_pending` since 2026-10-15, and the reboot wrappers ride `power_off_call`, so `reboot` on the deadline added none; +1 `device_power` and +1 `cpu_clock`, both by 2026-10-01 amendments; -1 2026-10-04, the dead `cache_send_slot` removed; +1 `boot_record_query`, 2026-10-08 amendment; -4 2026-10-10, the four retired spawn-by-name syscalls, backlog/fixed/80 K14; -3 2026-10-11, the dead NET_DEVICE wrappers, backlog/fixed/21) |
 | `sdk/rust/src/ipc.rs` | **8** | **grandfathered floor** (§18.5) |
 
-**The 83 (75 + 8) are not 83 defects.** 80 of them are `unsafe { raw_syscall(..) }` CALL SITES (counted 2026-10-12, moved with `power_off`, 2026-10-14, and recounted 2026-10-29 after the USB-disk wrappers left and `soc_nic` arrived; this read "87 (79 + 8)" and "84" until then, after the floor had moved to 80 and then 75). `raw_syscall`
+**The 84 (76 + 8) are not 84 defects.** 81 of them are `unsafe { raw_syscall(..) }` CALL SITES (counted 2026-10-12, moved with `power_off`, 2026-10-14, recounted 2026-10-29 after the USB-disk wrappers left and `soc_nic` arrived, and one more with `soc`, 2026-12-04; this read "87 (79 + 8)", "84" and "83 (75 + 8)" until then, as the floor moved to 80, 75 and 76). `raw_syscall`
 is an `unsafe fn` because it issues the trap instruction, so every caller must open a block - and
 these two files *are* the wrapper layer whose whole purpose is to keep services `unsafe`-free. That
 worked: `services/` is at **zero**. The isolation simply stopped one layer short of itself.
@@ -39,6 +39,18 @@ instead of attempted in the same change that made it visible (§26.7).
 
 Both floors are enforced: a new `unsafe` in any other `sdk/` file FAILS, and either floor growing
 FAILS. They may decrease freely.
+
+---
+
+## 2026-12-04 - which system-on-chip this is: InspectKernel query 30 (feat/v1-groundwork)
+
+A new ungated query, so a driver for a fixed device - `pwm-audio` first - tells the boards that carry it apart from
+the board itself, and is granted by its contract alone (`docs/driver-library.md`, "The contributor's door"). Each
+port's answer (`arch::imp::soc`) is a constant or an atomic load and adds NO unsafe; the dispatch arm adds none.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `sdk/rust/src/service_context.rs` | 75 -> 76 (+1) | `soc`: one `unsafe { raw_syscall(13, 30, ..) }` call site behind the safe `ServiceContext::soc` and `gs::driver::device::soc`, integers only and no pointer - query 29's twin. The single design consequence the `cpu_clock` entry names. Floor amended at CLAUDE.md 18.5, 2026-12-04. |
 
 ---
 

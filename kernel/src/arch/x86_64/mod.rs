@@ -1266,6 +1266,8 @@ pub fn pci_cfg_read32(sel: u32, off: u16) -> Option<u32> {
 /// other way to know which silicon it was granted: there is no vendor/device pair to read
 /// (`backlog/fixed/21`). None on this port.
 pub fn soc_nic() -> u32 { crate::task::soc_nic::NONE }
+/// Which system-on-chip this is (`task::soc`): a PC has none this kernel names.
+pub fn soc() -> u32 { crate::task::soc::NONE }
 /// Is a device of this fixed kind (`task::kind`) on this board? None here: the arch answers by KIND,
 /// never by the name of a service (`docs/audio.md`, "No service names in the kernel").
 pub fn fixed_device_present(_kind: u32) -> bool { false }

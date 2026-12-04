@@ -665,6 +665,10 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
     // own node: its first range is the registers and its second is a memory window that reads zeros
     // and exists solely to be written through. Wanted before the display, because the display is
     // what needs it.
+    // Which SoC this is (`soc`, InspectKernel query 30), from the same tree every JH7110 block below is read from.
+    if tree.find_compatible_prop("starfive,jh7110-syscrg", "reg").is_some() {
+        SOC.store(crate::task::soc::JH7110, core::sync::atomic::Ordering::Release);
+    }
     if let Some(reg) = tree.find_compatible_prop("starfive,jh7110-ccache", "reg") {
         // THREE ranges of four cells each, big-endian, and the one that matters is the THIRD.
         //
@@ -2790,6 +2794,12 @@ pub mod rtc {
 /// there the bus answers). Until 2026-10-28 this said `false` and `pci::nic()`'s fallback alone carried
 /// the SoC MAC, which left a driver no way to know WHICH silicon it was granted but the ISA
 /// (`backlog/fixed/21`).
+/// Which system-on-chip this is (`task::soc`), from the device tree at boot: a JH7110 where the tree has its
+/// system clock controller, the first JH7110 node this port reads; QEMU's `virt` has none.
+pub fn soc() -> u32 { SOC.load(core::sync::atomic::Ordering::Acquire) }
+/// Set once, at boot, from the device tree (`soc`).
+static SOC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(crate::task::soc::NONE);
+
 pub fn soc_nic() -> u32 {
     if pci::find_by_class(0x02_00_00).is_none() && net::window() != 0 {
         crate::task::soc_nic::DWMAC

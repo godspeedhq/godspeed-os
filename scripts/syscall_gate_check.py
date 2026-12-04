@@ -127,6 +127,9 @@ ALLOW_UNGATED_QUERY = {
     14: dict(why="NIC vendor/device from the boot PCI scan", effects=set()),
     29: dict(why="which SoC ethernet controller the boot probe found (backlog/fixed/21): query 14's twin for a MAC on no bus",
              effects=set()),
+    30: dict(why="which system-on-chip the board is built on (CLAUDE.md 18.5, 2026-12-04): a build constant or a value "
+                 "read once from the device tree at boot, query 29's twin, so a fixed device's driver needs no word from its spawner",
+             effects=set()),
     15: dict(why="NIC BAR from the boot PCI scan", effects={"device_read", "device_write", "lock"}),
     16: dict(why="TSC ticks per quantum, a calibration constant (aarch64 reads the counter frequency "
                  "with an mrs)", effects={"asm"}),

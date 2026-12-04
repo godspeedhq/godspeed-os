@@ -2776,6 +2776,9 @@ pub mod rtc {
 /// Is there an ethernet controller SOLDERED TO THE SOC - one on no bus the kernel can walk?
 /// See the x86 original for why this is not a second source for `pci::nic()`.
 pub fn soc_nic() -> u32 { crate::task::soc_nic::NONE }
+/// Which system-on-chip this is (`task::soc`): this port is the Raspberry Pi 2's, a BCM2836 (and QEMU's
+/// `raspi2b`, which models one).
+pub fn soc() -> u32 { crate::task::soc::BCM2836 }
 
 /// Is a device of this fixed kind (`task::kind`) on this board? The Pi 2 has two: the DWC2 USB core
 /// and the audio jack (PWM0's two channels on GPIO 40 right and 45 left, through the board's filter).

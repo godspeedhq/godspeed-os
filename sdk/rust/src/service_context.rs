@@ -409,6 +409,19 @@ pub mod privbits {
     pub const POWER_OFF:       u32 = 1 << 14;
 }
 
+/// Which system-on-chip this board is built on (`ServiceContext::soc`, InspectKernel query 30). The kernel's
+/// `task::soc`, kept in step by hand like `soc_nic`. They name CHIPS, never an ISA.
+pub mod soc {
+    /// None this kernel names: a PC, QEMU's `virt`, or a stub port.
+    pub const NONE: u32 = 0;
+    /// Broadcom BCM2836 (the Raspberry Pi 2).
+    pub const BCM2836: u32 = 1;
+    /// Broadcom BCM2711 (the Raspberry Pi 4).
+    pub const BCM2711: u32 = 2;
+    /// StarFive JH7110 (the VisionFive 2 Lite).
+    pub const JH7110: u32 = 3;
+}
+
 /// Which ethernet controller is soldered to the SoC (`ServiceContext::soc_nic`, InspectKernel query 29).
 /// The kernel's `task::soc_nic`, kept in step by hand like `hwclass`. They name DEVICES, never an ISA.
 pub mod soc_nic {
@@ -3108,6 +3121,16 @@ impl ServiceContext {
         // SAFETY: syscall(13) = InspectKernel; query_id=29 = the SoC ethernet controller. No pointer.
         let ret = unsafe { raw_syscall(13, 29, 0, 0) };
         if ret < 0 { soc_nic::NONE } else { ret as u32 }
+    }
+
+    /// Which system-on-chip this board is built on (InspectKernel query 30): one of [`soc`]'s constants, `NONE`
+    /// where the kernel names none. So a driver for a fixed device tells the boards that carry it apart from the
+    /// board itself, never from its instruction set or a word its spawner passes. Ungated - task-neutral
+    /// hardware info.
+    pub fn soc(&self) -> u32 {
+        // SAFETY: syscall(13) = InspectKernel; query_id=30 = the system-on-chip. No pointer.
+        let ret = unsafe { raw_syscall(13, 30, 0, 0) };
+        if ret < 0 { soc::NONE } else { ret as u32 }
     }
 
     /// Whether the PCI scan found an xHCI USB host controller (InspectKernel query 18, ungated

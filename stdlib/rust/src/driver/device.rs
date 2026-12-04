@@ -47,6 +47,20 @@ pub mod soc_nic {
     pub use godspeed_sdk::service_context::soc_nic::{DWMAC, GENET, NONE};
 }
 
+/// Which system-on-chip this board is built on: one of [`soc`]'s constants, `soc::NONE` where the kernel names
+/// none. How a driver for a fixed device - one named by `hw_device` in its contract - tells apart the boards that
+/// carry it, from the board itself rather than its instruction set.
+#[cfg(not(test))]
+#[inline(always)]
+pub fn soc(ctx: &ServiceContext) -> u32 {
+    ctx.soc()
+}
+
+/// The systems-on-chip [`soc`] can name.
+pub mod soc {
+    pub use godspeed_sdk::service_context::soc::{BCM2711, BCM2836, JH7110, NONE};
+}
+
 /// The SD/EMMC controller's base clock in Hz, or 0 when the platform does not report one. A driver that
 /// gets 0 says so rather than guessing a divider.
 #[cfg(not(test))]

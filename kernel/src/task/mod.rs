@@ -897,6 +897,22 @@ pub mod kind {
 /// `arch::imp::soc_nic` and InspectKernel query 29. A SoC MAC is on no bus, so it has no vendor/device
 /// pair for query 14 to report; without this a driver could only infer it from the instruction set,
 /// which names the CPU and not the board (`backlog/fixed/21`). These name DEVICES, never an ISA.
+/// Which system-on-chip this board is built on (InspectKernel query 30). A fact the kernel already holds - each
+/// port is built for, or reads from its device tree, the SoC it runs on - so a driver for a FIXED device can tell
+/// the boards that carry that device apart without a word passed from its spawner and without inferring the board
+/// from its instruction set (`docs/driver-library.md`, "The contributor's door"). It names a CHIP, never an ISA:
+/// a second board on the same chip gives the same answer, and that is right, because the device is the chip's.
+pub mod soc {
+    /// No system-on-chip this kernel knows by name: a PC, QEMU's `virt`, or a stub port.
+    pub const NONE: u32 = 0;
+    /// Broadcom BCM2836 (the Raspberry Pi 2, and QEMU's `raspi2b`).
+    pub const BCM2836: u32 = 1;
+    /// Broadcom BCM2711 (the Raspberry Pi 4, and QEMU's `raspi4b`).
+    pub const BCM2711: u32 = 2;
+    /// StarFive JH7110 (the VisionFive 2 Lite).
+    pub const JH7110: u32 = 3;
+}
+
 pub mod soc_nic {
     /// None found - the machine's NIC, if any, is on a bus (query 14) or behind a USB host.
     pub const NONE: u32 = 0;

@@ -3171,6 +3171,12 @@ pub mod rtc {
 /// The Pi 4 has GENET on the SoC. Presence is what the boot probe found - the flag it used to
 /// set was `pci::NIC_FOUND`, which put a non-PCI device into a PCI variable and is exactly the
 /// conflation step D removes.
+/// Which system-on-chip this is (`task::soc`): the `pi4` build is the Raspberry Pi 4's, a BCM2711 (and QEMU's
+/// `raspi4b`, which models one); without it this port is QEMU's `virt`, which has none.
+pub fn soc() -> u32 {
+    if cfg!(feature = "pi4") { crate::task::soc::BCM2711 } else { crate::task::soc::NONE }
+}
+
 pub fn soc_nic() -> u32 {
     if GENET_PRESENT.load(core::sync::atomic::Ordering::Acquire) { crate::task::soc_nic::GENET }
     else { crate::task::soc_nic::NONE }

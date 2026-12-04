@@ -2115,7 +2115,7 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
     // 21 is GATED (backlog/90 D23). It POPS a byte off the COM2 operator channel, so ungated it let any
     // task read and delete the commands meant for `control`, which holds INTROSPECT. A destructive read
     // of the operator's input is not a fact that "discloses nobody's state".
-    if !matches!(query_id, 0 | 3 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 23 | 28 | 29)
+    if !matches!(query_id, 0 | 3 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 23 | 28 | 29 | 30)
         && !scheduler::current_task_holds_resource(
             crate::capability::INTROSPECT_RESOURCE, Rights::READ)
     {
@@ -2153,6 +2153,8 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         // nic-driver chooses its backend from what the boot probe FOUND rather than from the instruction
         // set (`backlog/fixed/21`). Task-neutral hardware info like 14, so ungated.
         29 => crate::arch::imp::soc_nic() as i64,
+        // Which system-on-chip this is (`task::soc`). Ungated, as 29: task-neutral hardware info, and no authority.
+        30 => crate::arch::imp::soc() as i64,
         // NIC MMIO base (the register-space BAR the PCI scan chose), 0 if none. Ungated hardware fact;
         // a diagnostic for the driver (which BAR did the memory-BAR scan pick). Networking Phase 4.
         15 => crate::arch::imp::pci::nic()

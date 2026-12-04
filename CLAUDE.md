@@ -2312,7 +2312,20 @@ liveness bug, not UB) does **not** justify an `unsafe fn`; make it a safe `fn` w
 documented contract, like `memory::init` / `smp::init`. Worked example: the H4
 kstack-guard / W^X hardening (2026-06-08) was structured so its page-table `unsafe`
 lives in `arch/` and the boot call sites are safe `fn`s - `main.rs` and `task/mod.rs`
-stayed at their floors with **no amendment needed**. Seven amendments to the grandfathered floors stand; the `service_context.rs` floor fell to 83 after the first two (2026-10-04, a dead call site removed) and the boot record took it back to 84; it fell to 80 on 2026-10-10, when the four spawn-by-name syscalls (7, 19, 38, 39) were retired with their SDK wrappers (`backlog/fixed/80` K14), and to 77 on 2026-10-11, when the three uncalled NET_DEVICE wrappers went (`backlog/fixed/21`); it rose to 79 on 2026-10-14 and to 80 on 2026-10-17 by the amendments below, and fell to 74 on 2026-10-28, when the six uncalled USB-disk wrappers went with their syscalls (`backlog/fixed/21`), and rose to 75 the same day by the amendment below. A fall needs no amendment, so this line only keeps the figure current (`audits/unsafe-audit.md`):
+stayed at their floors with **no amendment needed**. Eight amendments to the grandfathered floors stand; the `service_context.rs` floor fell to 83 after the first two (2026-10-04, a dead call site removed) and the boot record took it back to 84; it fell to 80 on 2026-10-10, when the four spawn-by-name syscalls (7, 19, 38, 39) were retired with their SDK wrappers (`backlog/fixed/80` K14), and to 77 on 2026-10-11, when the three uncalled NET_DEVICE wrappers went (`backlog/fixed/21`); it rose to 79 on 2026-10-14 and to 80 on 2026-10-17 by the amendments below, and fell to 74 on 2026-10-28, when the six uncalled USB-disk wrappers went with their syscalls (`backlog/fixed/21`), and rose to 75 the same day and to 76 on 2026-12-04 by the amendments below. A fall needs no amendment, so this line only keeps the figure current (`audits/unsafe-audit.md`):
+
+> **Amendment 2026-12-04 (`soc`): `sdk/rust/src/service_context.rs` 75 -> 76.** One call site, `soc`: one
+> `unsafe { raw_syscall(13, 30, ..) }` behind the safe `ServiceContext::soc` and `gs::driver::device::soc`, for
+> InspectKernel query 30 - which system-on-chip this board is built on (BCM2836, BCM2711, JH7110, or none). The
+> operator's rule for drivers (2026-12-04, `docs/driver-library.md`, "The contributor's door") is that each is
+> granted by its contract alone, as a contributor's is; `pwm-audio` learned which Pi it was on from a word its
+> spawner passed, decided by the instruction set in the supervisor's `build.rs`, and a contract is one file for
+> every board. The kernel already holds the answer - each port is built for its SoC or reads it from its device
+> tree - so this is a read of a fact, query 29's twin, not a responsibility: MISCIS is unchanged, the query is
+> ungated, discloses no task's state and confers no authority, and every port answers it (the stubs with
+> `NONE`). It names a CHIP, never an ISA, so a contributor's driver for a fixed device gets the same answer.
+> Necessity: a service cannot reach a query any other way. Safety: integers only, no pointer. Pinned in
+> `COMMANDMENTS.baseline.toml` (`introspect_queries`, `introspect_ungated`).
 
 > **Amendment 2026-10-28 (`soc_nic`): `sdk/rust/src/service_context.rs` 74 -> 75.** One call site, `soc_nic`:
 > one `unsafe { raw_syscall(13, 29, ..) }` behind the safe `ServiceContext::soc_nic` and
