@@ -611,6 +611,12 @@ const EXTRA_CHECKS: &[&str] = &[
     // Every tracked `.rs` file carries an SPDX licence tag, and it is its tree's licence
     // (docs/licensing.md). Thirteen carried none and nothing noticed (backlog/fixed/80 R1).
     "scripts/spdx_check.py",
+    // THE CHECKS ARE ALIVE: a real violation planted for each Commandment check that passes, and the check must
+    // fire on it. `commandments.py --selftest` proves the check functions fire on synthetic input; this proves
+    // they fire on the real tree through the real file reads. It ran on no build path - it planted into the
+    // working tree - and so went five weeks reporting two probes dead since query 29 that nobody saw
+    // (backlog/90 E7). It plants only in temporary copies of the tree now, in parallel: about 40 s, measured.
+    "scripts/commandments_redteam.py",
 ];
 
 /// `osdev conform` - forward to `scripts/conform.py` and pass its exit code through.

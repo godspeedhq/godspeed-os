@@ -41,11 +41,11 @@ enforces, so reading it is the only way `conform` cannot drift into passing whil
 checker added there is picked up here with no edit. `doc_command_check.py` reads osdev the same way,
 for the same reason.
 
-NEVER RUNS `commandments_redteam.py`. It plants `static mut SNEAK`, a `sneaky-mode` feature and
-`ctx.spawn("probe-recv")` into source and restores them afterwards. It once restored with
-`git checkout`, which destroyed uncommitted work; it restores from a snapshot now, but a run that is
-interrupted, or one alongside another process reading the tree, still leaves or reads planted code. It proves a checker CAN fail; that is a maintainer tool, run
-deliberately, never from a verb a newcomer types.
+`commandments_redteam.py` IS RUN, as one of `EXTRA_CHECKS`, since 2026-12-04. This said never, and the
+reason was true then: it planted `static mut SNEAK`, a `sneaky-mode` feature and `ctx.spawn("probe-recv")`
+into the source and restored them afterwards, so an interrupted run, or one beside another process reading
+the tree, left or read planted code. It now plants only in temporary copies of the tree and reads the tree
+it is run from (backlog/90 E7), so a verb a newcomer types can run it.
 """
 import io
 import os
@@ -856,8 +856,8 @@ def _run_case(meta, plant):
 
     RESTORE IS IN A `finally` AND COMES FROM MEMORY, never from git. `mode: create` deletes the file it
     made, for the same reason: a crash mid-case must not leave a planted violation or a stray file
-    behind. `commandments_redteam.py` restores with `git checkout`, and that has eaten uncommitted work
-    in this repository once already.
+    behind. `commandments_redteam.py` once restored with `git checkout`, and that ate uncommitted work
+    in this repository; it plants only in copies of the tree now.
     """
     checker = meta.get("checker", "")
     if not checker:

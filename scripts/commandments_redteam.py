@@ -1,12 +1,12 @@
-"""DO NOT RUN THIS IN PARALLEL WITH ANYTHING, INCLUDING ITSELF.
+"""Inject a real violation for each currently-GREEN check, run the real checker, restore - in COPIES.
 
-It MUTATES the working tree: inject a violation, run the checker, restore. A concurrent reader sees the
-injected state and reports a violation that is not really there; two concurrent copies corrupt each
-other's restore and can leave the tree dirty. `scripts/commandments.py` itself is read-only and
-deterministic - repeated runs are byte-identical - so parallelise THAT freely. This is the one that
-cannot be.
-
-Inject a real violation for each currently-GREEN check, run the real checker, restore.
+Since 2026-12-04 (backlog/90 E7) it never touches the tree it is run from. It copies the tree - every tracked
+file and every untracked one git does not ignore, as they stand on disk, so uncommitted work is probed too -
+into temporary folders, one per worker, and each worker injects, checks and restores inside its own copy and
+takes every Kth case. The tree is only read. So it is safe beside anything else reading the tree, safe to
+interrupt (a planted violation can be left only in a temporary folder), and safe to run in parallel with
+itself - which it now does. Until then it planted into the working tree and was kept off every build path for
+exactly that reason, and it went five weeks reporting two dead probes nobody saw.
 
 The self-test corpus proves the check FUNCTIONS fire on synthetic input. This proves they fire against
 the real tree, through the real file-reading path - a different claim, and the gap between them has
@@ -18,11 +18,12 @@ Only the green checks are exercised. When this was written three checks were fai
 2026-10-09: all three pass now and have no CASES row here except II, which has its own block below; the
 case labels "52nd syscall", "23rd query" and "14th authority" are the counts of that time, not today's.)
 
-It does not gate a build: it mutates the tree, so it runs alone, on a committed tree. Its EXIT CODE is
-its verdict since 2026-10-10 (backlog/fixed/80 T8) - it exited 0 whatever it printed - so a MISSED or ANCHOR?
-row, a WRONG Commandment II case, or a RESTORED count unequal to the baseline exits 1.
+It GATES THE BUILD since 2026-12-04: it is in `osdev`'s `EXTRA_CHECKS` (about 40 s, measured, for 36 cases and
+6 Commandment II cases in seven copies). Its EXIT CODE is its verdict since 2026-10-10 (backlog/fixed/80 T8): a
+MISSED or ANCHOR? row, a WRONG Commandment II case, a worker that dies or a case that did not run, or a copy
+that did not restore to its baseline exits 1.
 """
-import io, os, re, subprocess, sys
+import io, json, os, re, shutil, subprocess, sys, tempfile
 
 ANSI = re.compile(chr(27) + r'\[[0-9;]*m')
 
@@ -69,6 +70,27 @@ def strand_pin(key):
     i = s.index(chr(10) + "# ---")
     io.open(p, "w", encoding="utf-8").write(s[:i] + chr(10) + m.group(0) + s[i:])
 
+
+def baseline_list(key):
+    """A list of integers the Commandments baseline pins, as it stands in the tree."""
+    s = io.open(os.path.join(ROOT, "COMMANDMENTS.baseline.toml"), encoding="utf-8").read()
+    m = re.search(r"(?m)^" + key + r" = \[([^\]]*)\]", s)
+    assert m, "pin %s not found in COMMANDMENTS.baseline.toml" % key
+    return [int(x) for x in m.group(1).split(",") if x.strip()]
+
+def unused_query():
+    """An InspectKernel query number no arm answers: one past the highest the baseline pins."""
+    return max(baseline_list("introspect_queries")) + 1
+
+def ungate_a_gated_query():
+    """Add a GATED query to the ungated list in dispatch.rs, whatever that list holds today."""
+    p = "kernel/src/syscall/dispatch.rs"
+    s = io.open(os.path.join(ROOT, p), encoding="utf-8").read()
+    m = re.search(r"matches!\(query_id, [0-9 |]+\)", s)
+    assert m, "the ungated query list (matches!(query_id, ...)) not found in %s" % p
+    gated = sorted(set(baseline_list("introspect_queries")) - set(baseline_list("introspect_ungated")))
+    assert gated, "the baseline pins no gated query"
+    edit(p, m.group(0), m.group(0)[:-1] + " | %d)" % gated[-1])
 
 def create(path, text):
     io.open(os.path.join(ROOT, path), "w", encoding="utf-8").write(text)
@@ -231,12 +253,16 @@ CASES = [
      lambda: edit("kernel/src/syscall/dispatch.rs", "        _ => -1, // Unknown syscall.",
                   "        58 => handle_exit(arg0),\n        _ => -1, // Unknown syscall."),
      ["kernel/src/syscall/dispatch.rs"], []),
+    # These two were written against the day's text - `0 | 29` as an UNUSED query and the ungated list ending
+    # `| 21 | 23 | 28)` - and both went stale the day query 29 was added (backlog/90 E7): 29 was real from then on, so
+    # nothing new was planted (MISSED), and the list no longer ended that way (ANCHOR?). Each now reads the tree:
+    # one past the highest query the baseline pins, and the ungated list as it stands with a gated query added.
     ("I-introspect (or-pattern)", "a new query added as an or-pattern arm",
      lambda: edit("kernel/src/syscall/dispatch.rs", "        0 => scheduler::current_task_alloc_bytes() as i64,",
-                  "        0 | 29 => scheduler::current_task_alloc_bytes() as i64,"),
+                  "        0 | %d => scheduler::current_task_alloc_bytes() as i64," % unused_query()),
      ["kernel/src/syscall/dispatch.rs"], []),
     ("I-introspect (ungated)", "a gated query moved past the INTROSPECT gate",
-     lambda: edit("kernel/src/syscall/dispatch.rs", "| 21 | 23 | 28)", "| 21 | 23 | 24 | 28)"),
+     lambda: ungate_a_gated_query(),
      ["kernel/src/syscall/dispatch.rs"], []),
     ("I-authorities (hex)", "a new kernel authority with a hex id",
      lambda: edit("kernel/src/capability/mod.rs", "pub const LOG_WRITE_RESOURCE: ResourceId = ResourceId(1);",
@@ -307,41 +333,6 @@ CASES = [
      ["kernel/src/task/mod.rs"], []),
 ]
 
-base = run()
-n_base = base.count('  Commandment')
-base_lines = set(l.strip() for l in base.split(chr(10)))
-base_v = violations(base)
-print("BASELINE (before any injection): %d violations reported\n" % base.count("  Commandment"))
-
-rows = []
-for name, what, inject, paths, created in CASES:
-    try:
-        inject()
-    except AssertionError as e:
-        rows.append((name, what, "ANCHOR?", str(e)))
-        restore(paths, created)
-        continue
-    out = run()
-    # Detect by COUNT, not message text: the enforce output prints the commandment TITLE and never the
-    # check id, so matching on the id could never have fired. (Fourth time this session a test agreed
-    # with me instead of failing.) A count is text-independent and cannot flatter itself.
-    caught = violations(out) - base_v != set()
-    new = [l.strip() for l in out.split(chr(10)) if l.strip() and l.strip() not in base_lines]
-    msg = new[0] if new else ""
-    rows.append((name, what, "CAUGHT" if caught else "MISSED", msg))
-    restore(paths, created)
-
-after = run()
-print("=" * 100)
-for name, what, verdict, msg in rows:
-    print("%-30s %-46s %-7s %s" % (name, what, verdict, msg[:60]))
-print("=" * 100)
-print("\nRESTORED: %d violations reported (must equal the baseline above)\n"
-      % after.count("  Commandment"))
-for name, what, verdict, msg in rows:
-    if verdict != "CAUGHT":
-        print("!!! %s -> %s\n%s\n" % (name, verdict, msg))
-
 # ---------------------------------------------------------------------------------------------------
 # Commandment II. One check, DERIVED rather than configured - so the test has to cover both directions:
 # that it catches a service escaping, AND that it stays silent for the apparatus it must permit. A check
@@ -385,47 +376,138 @@ CASES_II = [
      [CH], [], False),
 ]
 
-print()
-print("=" * 100)
-print("COMMANDMENT II - the derived check, both directions")
-print("=" * 100)
-WRONG_II = []
-for name, what, inject, paths, created, should_catch in CASES_II:
+
+# ---------------------------------------------------------------------------------------------------
+# RUNNING IT. Each worker is a COPY of the tree (every tracked file, and every untracked one git does not
+# ignore, as it stands on disk - so uncommitted work is probed too), and it injects, checks and restores
+# there. The real tree is only read. An interrupted run leaves a planted violation in a temporary folder,
+# never in the source, and nothing reading the real tree can see one - which is what kept this off every
+# build path until 2026-12-04 (backlog/90 E7). Copies also make it parallel: each takes every Kth case.
+
+MARK = ".redteam-copy"
+
+def run_share(index, k):
+    """This worker's share of both tables, run in the tree it is in, which must be a copy."""
+    if not os.path.exists(os.path.join(ROOT, MARK)):
+        sys.exit("commandments_redteam: --worker runs only inside a copy the parent made, never in a checkout")
+    base = run()
+    n_base = base.count("  Commandment")
+    base_lines = set(l.strip() for l in base.split(chr(10)))
+    base_v = violations(base)
+    rows, rows_ii = [], []
+    for n, (name, what, inject, paths, created) in enumerate(CASES):
+        if n % k != index:
+            continue
+        try:
+            inject()
+        except AssertionError as e:
+            rows.append((name, what, "ANCHOR?", str(e)))
+            restore(paths, created)
+            continue
+        out = run()
+        # Detect by the SET of violation lines, not message text: the enforce output prints the commandment TITLE
+        # and never the check id, so matching on the id could never have fired, and a count misses a swap.
+        caught = violations(out) - base_v != set()
+        # The first NEW line that says something - not a rule of `=` the report draws between sections.
+        new = [l.strip() for l in out.split(chr(10))
+               if l.strip() and l.strip() not in base_lines and l.strip().strip("=")]
+        rows.append((name, what, "CAUGHT" if caught else "MISSED", new[0] if new else ""))
+        restore(paths, created)
+    for n, (name, what, inject, paths, created, should_catch) in enumerate(CASES_II):
+        if n % k != index:
+            continue
+        try:
+            inject()
+        except AssertionError as e:
+            rows_ii.append((name, what, "ANCHOR?", False))
+            restore(paths, created)
+            continue
+        # A catch shows as a violation line absent from the baseline; a correct NEGATIVE case shows none.
+        caught = violations(run()) - base_v != set()
+        rows_ii.append((name, what, "CAUGHT" if caught else "silent", caught if should_catch else not caught))
+        restore(paths, created)
+    after = run().count("  Commandment")
+    print("REDTEAM-RESULT " + json.dumps({"base": n_base, "after": after, "rows": rows, "rows_ii": rows_ii}))
+
+def tree_files():
+    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                         capture_output=True, check=True).stdout.decode("utf-8")
+    return [f for f in out.split("\0") if f and os.path.isfile(f)]
+
+def make_copy(dst, files):
+    for f in files:
+        d = os.path.join(dst, os.path.dirname(f))
+        os.makedirs(d, exist_ok=True)
+        shutil.copyfile(f, os.path.join(dst, f))
+    io.open(os.path.join(dst, MARK), "w", encoding="utf-8").write("a copy for commandments_redteam.py; delete freely\n")
+
+def main():
+    k = max(1, min(8, (os.cpu_count() or 2) - 1, len(CASES)))
+    files = tree_files()
+    top = tempfile.mkdtemp(prefix="gs-redteam-")
     try:
-        inject()
-    except AssertionError as e:
-        print("%-24s %-52s ANCHOR? %s" % (name, what, e)); restore(paths, created)
-        WRONG_II.append(name + " (anchor not found)"); continue
-    out = run()
-    n = out.count("  Commandment")
-    changed = violations(out) - base_v
-    # A catch shows as a violation line absent from the baseline; a correct NEGATIVE case shows none.
-    # (The baseline once carried one Commandment II violation, `observe*` escaping; it carries none now.)
-    caught = changed != set()
-    ok = caught if should_catch else not caught
-    print("%-24s %-52s %-6s %s" % (name, what, "CAUGHT" if caught else "silent",
-                                   "OK" if ok else "*** WRONG ***"))
-    if not ok:
-        WRONG_II.append(name)
-    restore(paths, created)
+        procs = []
+        for w in range(k):
+            dst = os.path.join(top, "w%d" % w)
+            make_copy(dst, files)
+            procs.append(subprocess.Popen([sys.executable, os.path.join(dst, "scripts", "commandments_redteam.py"),
+                                           "--worker", str(w), str(k)], cwd=dst,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+        shares, broken = [], []
+        for w, p in enumerate(procs):
+            out, _ = p.communicate()
+            line = [l for l in out.split(chr(10)) if l.startswith("REDTEAM-RESULT ")]
+            if p.returncode != 0 or not line:
+                broken.append("worker %d exited %s without a result:\n%s" % (w, p.returncode, out[-2000:]))
+            else:
+                shares.append(json.loads(line[-1][len("REDTEAM-RESULT "):]))
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
 
-print()
-restored_ii = run().count("  Commandment")
-print("RESTORED: %d violations (baseline %d)" % (restored_ii, n_base))
+    rows = [r for s in shares for r in s["rows"]]
+    rows_ii = [r for s in shares for r in s["rows_ii"]]
+    order = {c[0]: n for n, c in enumerate(CASES)}
+    rows.sort(key=lambda r: order.get(r[0], 0))
+    order_ii = {c[0]: n for n, c in enumerate(CASES_II)}
+    rows_ii.sort(key=lambda r: order_ii.get(r[0], 0))
+    bases = sorted(set(s["base"] for s in shares))
+    print("BASELINE (before any injection): %s violations reported, in %d copies of the tree\n"
+          % (", ".join(map(str, bases)) or "?", len(shares)))
+    print("=" * 100)
+    for name, what, verdict, msg in rows:
+        print("%-30s %-46s %-7s %s" % (name, what, verdict, msg[:60]))
+    print("=" * 100)
+    for name, what, verdict, msg in rows:
+        if verdict != "CAUGHT":
+            print("!!! %s -> %s\n%s\n" % (name, verdict, msg))
+    print()
+    print("=" * 100)
+    print("COMMANDMENT II - the derived check, both directions")
+    print("=" * 100)
+    for name, what, verdict, ok in rows_ii:
+        print("%-24s %-52s %-7s %s" % (name, what, verdict, "OK" if ok else "*** WRONG ***"))
 
-# THE VERDICT IS THE EXIT CODE. This printed its table and exited 0 whatever it said, so a MISSED row - a
-# check that no longer fires on the real tree - passed every script that ran it (backlog/fixed/80 T8). It
-# still gates no build (it mutates the tree, so it must run alone, on a committed tree), but a caller
-# can now trust its status.
-failures = []
-failures += ["%s: %s" % (name, verdict) for name, _what, verdict, _msg in rows if verdict != "CAUGHT"]
-failures += ["II %s: *** WRONG ***" % name for name in WRONG_II]
-if after.count("  Commandment") != n_base or restored_ii != n_base:
-    failures.append("the tree did not restore to its baseline (%d, then %d, against %d)"
-                    % (after.count("  Commandment"), restored_ii, n_base))
-if failures:
-    print("\nRED TEAM: %d failure(s) - a check that does not fire on the real tree is not a check:" % len(failures))
-    for f in failures:
-        print("  " + f)
-    sys.exit(1)
-print("\nRED TEAM: every injected violation was caught, every negative case stayed silent, the tree restored")
+    # THE VERDICT IS THE EXIT CODE (backlog/fixed/80 T8). Every case must have run: a worker that died is a
+    # failure, never a smaller table.
+    failures = list(broken)
+    failures += ["%s: %s" % (r[0], r[2]) for r in rows if r[2] != "CAUGHT"]
+    failures += ["II %s: *** WRONG ***" % r[0] for r in rows_ii if not r[3]]
+    if not broken and (len(rows) != len(CASES) or len(rows_ii) != len(CASES_II)):
+        failures.append("ran %d of %d cases and %d of %d Commandment II cases"
+                        % (len(rows), len(CASES), len(rows_ii), len(CASES_II)))
+    for s in shares:
+        if s["after"] != s["base"]:
+            failures.append("a copy did not restore to its baseline (%d against %d)" % (s["after"], s["base"]))
+    if failures:
+        print("\nRED TEAM: %d failure(s) - a check that does not fire on the real tree is not a check:" % len(failures))
+        for f in failures:
+            print("  " + f)
+        sys.exit(1)
+    print("\nRED TEAM: all %d injected violations caught, all %d Commandment II cases right, every copy restored"
+          % (len(rows), len(rows_ii)))
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--worker":
+        run_share(int(sys.argv[2]), int(sys.argv[3]))
+    else:
+        main()

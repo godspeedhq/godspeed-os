@@ -79,10 +79,11 @@ A run that fixed everything and reported nothing prints `fixed 3, 0 need a decis
 `ok` - because "I changed your files and said nothing" is the surprise that makes people distrust a
 formatter.
 
-**Never run `commandments_redteam.py` from this verb.** It plants `static mut SNEAK`, a `sneaky-mode`
-feature and `ctx.spawn("probe-recv")` into source and restores with `git checkout`, which would
-destroy a contributor's uncommitted work. It proves a checker CAN fail and is a maintainer tool,
-reachable only by explicit opt-in.
+**`commandments_redteam.py` runs from this verb, and from every build, since 2026-12-04.** This said
+never: it planted `static mut SNEAK`, a `sneaky-mode` feature and `ctx.spawn("probe-recv")` into the
+source and restored them afterwards, so a contributor's tree could be left holding a planted violation,
+or have uncommitted work overwritten. It now plants only in temporary copies of the tree and reads the
+contributor's own (`backlog/90` E7), so it costs about 40 s and touches nothing.
 
 ### What the fixing half may and may not touch
 
