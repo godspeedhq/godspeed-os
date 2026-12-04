@@ -11127,6 +11127,24 @@ fn wav_blocks(path: &str) -> Vec<(u32, u32)> {
     }).collect()
 }
 
+/// The longest unbroken run of exact digital zero in the left channel of a QEMU WAV, in milliseconds.
+///
+/// How the muted tone is judged, since 2026-12-04. It was "at least 9 whole silent blocks of 100 ms", and a
+/// silence of about 960 ms covers 9 whole blocks or 8 depending only on where it starts against that grid: the
+/// tones before it drift by a few ms from run to run, so the check failed about one run in four, on the old
+/// commit as on the new (`docs/driver-library.md`, "The contributor's door", where it was measured). A run of
+/// zeros is the silence itself, measured to the sample, and stricter than a block's RMS under 50.
+fn wav_longest_silence_ms(path: &str) -> u32 {
+    let raw = match std::fs::read(path) { Ok(r) => r, Err(_) => return 0 };
+    let start = raw.windows(4).position(|w| w == b"data").map_or(44, |i| i + 8);
+    let data = &raw[start.min(raw.len())..];
+    let (mut best, mut run) = (0usize, 0usize);
+    for f in data.chunks_exact(4) {
+        if i16::from_le_bytes([f[0], f[1]]) == 0 { run += 1; best = best.max(run); } else { run = 0; }
+    }
+    (best / 48) as u32 // 48 kHz: 48 frames a millisecond
+}
+
 /// `osdev test audio` - the `audio` utility, the driver behind it, and the sound itself.
 ///
 /// Two boots on one disk. Boot 1 drives every built verb at the prompt and checks each answer against
@@ -11334,7 +11352,9 @@ pub fn run_audio(image_path: &Path, persist_path: &str, smp: u32) {
     println!("audio-test: the capture is {} block(s) of 100 ms: {} sounding ({} at 1000 Hz, {} at 660 Hz, {} at 330 Hz), {} silent",
         blocks.len(), sounding.len(), k1000, k660, k330, silent);
     check!((29..=36).contains(&k1000), "about 3.2 s of the 1000 Hz tones");
-    check!(silent >= 9, "the muted tone is silence");
+    let quiet_ms = wav_longest_silence_ms(wav);
+    println!("audio-test: the longest run of digital silence is {} ms", quiet_ms);
+    check!(quiet_ms >= 900, "the muted tone is silence - at least 900 ms of exact zeros");
     let mid = sounding.iter().filter(|(rms, hz)| (4000..7500).contains(rms) && (980..=1020).contains(hz)).count();
     let loud = sounding.iter().filter(|(rms, hz)| *rms >= 9500 && (980..=1020).contains(hz)).count();
     check!(mid >= 8, "a tone at the level volume 50 gives (RMS 4000-7500)");
