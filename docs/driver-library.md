@@ -1045,10 +1045,11 @@ The change is one word: `hwclass::pci(0x02_00_00, BAR_AUTO, false)` to `true` in
 the tree: CLAUDE.md 6.4 says `nic-driver` is spawned `confine=false`, and that amendment is made with the
 hardware result, not ahead of it.
 
-**The instrument, and a finding about QEMU.** CLAUDE.md 22 (Test 12) says QEMU's `amd-iommu` does not enforce
+**The instrument, and a finding about QEMU.** CLAUDE.md 22 (Test 12) said QEMU's `amd-iommu` does not enforce
 translation faults. It does, once asked: its `dma-remap` property is OFF by default, and with it off a device's
 DMA never reaches the IOMMU at all. With `-device amd-iommu,dma-remap=on` every DMA is translated, and QEMU's
-trace events `amdvi_translation_result` and `amdvi_page_fault` show each one.
+trace events `amdvi_translation_result` and `amdvi_page_fault` show each one. (Test 12 now runs that way and
+asserts the live fault: its amendment of the same day, `backlog/90` E8.)
 
 **The negative control.** The kernel's `iommu-fault-test` build confines a device to an EMPTY domain. With it, the
 e1000's first DMA faulted: 144 `amdvi_page_fault` events, the kernel's own fault report (`iommu faults: ...

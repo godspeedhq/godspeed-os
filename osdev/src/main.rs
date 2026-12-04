@@ -1856,40 +1856,81 @@ fn cmd_build_iommu_fault() {
     println!("build: kernel (iommu-fault-test) OK");
 }
 
-/// §22 Test 12 (H1 §6.4): boot with an emulated AMD-Vi IOMMU and a USB device on
-/// qemu-xhci, and verify the confinement guarantee structurally on a live, enabled
-/// IOMMU - the confined driver's I/O page table maps **exactly** its arena and the
-/// page just outside it is **unmapped** (so an out-of-arena DMA has no translation
-/// and would fault), AND the driver still operates *through* the confined domain
-/// (its keyboard enumerates), AND the kernel does not panic.
+/// §22 Test 12 (H1 §6.4): a confined driver's device reaches its arena and nothing else - shown LIVE, by the
+/// IOMMU refusing a DMA, not only by reading the page table. Two boots on q35 with an emulated AMD-Vi IOMMU and a
+/// USB keyboard behind `qemu-xhci`:
 ///
-/// QEMU's `amd-iommu` does not actually *enforce* translation faults (it is lenient
-/// where real AMD-Vi is strict), so the live `IO_PAGE_FAULT` cannot be reproduced in
-/// emulation - it is hardware-verified on the T630 (and reproducible there with the
-/// kernel `iommu-fault-test` feature, which confines xhci to an empty domain). The
-/// `selftest` line is a CPU-side page-table walk QEMU cannot fake, so it is the
-/// portable executable form of the guarantee. Requires q35 + `-device amd-iommu`,
-/// which the BIOS/i440fx test path can't provide, so this launches QEMU itself.
+/// 1. **The normal build.** `xhci` is confined to its arena: the kernel's selftest walks the I/O page table (the
+///    arena maps, the page past it does not), the keyboard enumerates THROUGH the confined domain, the IOMMU
+///    reports NO fault, and the kernel does not panic.
+/// 2. **The `iommu-fault-test` build**, which confines the device to an EMPTY domain. Its first DMA is out of its
+///    arena: the IOMMU must refuse it and the kernel must report it (`iommu faults: xhci=N`, N > 0), the keyboard
+///    must NOT come up - the DMA was stopped, not merely logged - and the kernel must not panic.
+///
+/// BOTH BOOTS RUN WITH `dma-remap=on`, and that is the whole of the change of 2026-12-04 (backlog/90 E8). QEMU's
+/// `amd-iommu` leaves DMA remapping OFF by default, and with it off no device's DMA reaches the IOMMU at all - which
+/// this test, and CLAUDE.md 22, read as QEMU being "lenient": a fault that could not be reproduced in emulation,
+/// verified on the T630 alone. With it on, QEMU translates every DMA and refuses one outside the domain, and the
+/// kernel's event-log drain reports it exactly as on the T630. Requires q35 + `-device amd-iommu`, which the
+/// BIOS/i440fx test path can't provide, so this launches QEMU itself.
 fn run_iommu_test() {
-    println!("\n=== §22 Test 12: confined driver - out-of-arena is unmapped (H1 §6.4) ===");
-    cmd_build_bare_metal();
-
-    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
-    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    println!("\n=== §22 Test 12: confined driver - its DMA reaches its arena and nothing else (H1 §6.4) ===");
+    let _ = std::fs::create_dir_all("build/tests");
     let limine_dir = std::path::Path::new("tools/limine");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    let mut pass = 0usize; let mut fail = 0usize;
+    let mut check = |ok: bool, label: &str| {
+        println!("iommu:   {} ... {}", label, if ok { "yes" } else { "NO" });
+        if ok { pass += 1 } else { fail += 1 }
+    };
+
+    // 1. The normal build: confined, working, and no fault.
+    cmd_build_bare_metal();
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
     let image_path = disk_image::create(kernel_elf, limine_dir);
     disk_image::install_bootloader(limine_dir, &image_path);
+    let log = iommu_boot(&image_path, "build/tests/iommu_test_serial.log", "the normal build");
+    let sel = log.lines().find(|l| l.contains("selftest PASS")).unwrap_or("(none)").trim().to_string();
+    check(log.contains("confined BDF"), "the driver is confined to its arena");
+    check(log.contains("selftest PASS") && log.contains("(outside) unmapped"), "its I/O page table maps the arena and not the page past it");
+    check(log.contains("keyboard found"), "the driver works through the confined domain (its keyboard enumerates)");
+    check(!log.contains("iommu faults:"), "and the IOMMU refused none of its DMA");
+    check(!log.contains("KERNEL PANIC"), "the kernel did not panic");
+    println!("iommu:   selftest: {}", sel);
 
-    let _ = std::fs::create_dir_all("build/tests");
-    let serial = "build/tests/iommu_test_serial.log";
+    // 2. The empty domain: the IOMMU must refuse the device's DMA, and say so.
+    cmd_build_iommu_fault();
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let log = iommu_boot(&image_path, "build/tests/iommu_fault_serial.log", "the iommu-fault-test build (an EMPTY domain)");
+    let xhci_faults = log.lines().filter_map(|l| l.split("iommu faults: xhci=").nth(1))
+        .filter_map(|r| r.split_whitespace().next()?.parse::<u64>().ok()).max().unwrap_or(0);
+    let report = log.lines().find(|l| l.contains("iommu faults:")).unwrap_or("(none)").trim().to_string();
+    check(log.contains("FAULT-TEST - confining BDF"), "the driver is confined to an EMPTY domain");
+    check(xhci_faults > 0, "the IOMMU refused its DMA and the kernel reported it");
+    check(!log.contains("keyboard found"), "the refused DMA was STOPPED: the keyboard never came up");
+    check(!log.contains("KERNEL PANIC"), "the kernel did not panic");
+    println!("iommu:   fault report: {}", report);
+
+    // The images this test made are QEMU's (`build/os.img`); `build/os-usb.img`, the hardware image, is untouched.
+    if fail == 0 {
+        println!("\n  [12]  confined_driver_dma_faults  (§22 Test 12)  … PASS ({pass} checks)\n\n  1 passed  0 failed");
+    } else {
+        println!("\n  [12]  confined_driver_dma_faults  (§22 Test 12)  … FAIL ({fail} of {} checks)\n\n  0 passed  1 failed", pass + fail);
+        std::process::exit(1);
+    }
+}
+
+/// One boot for Test 12: q35, the AMD-Vi IOMMU translating every DMA (`dma-remap=on`), a USB keyboard behind
+/// `qemu-xhci`, serial to `serial`. Returns the serial log with carriage returns removed.
+fn iommu_boot(image_path: &std::path::Path, serial: &str, what: &str) -> String {
     let _ = std::fs::remove_file(serial);
-    let img = std::fs::canonicalize(&image_path).unwrap_or_else(|_| image_path.to_path_buf());
+    let img = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
     let img_str = img.to_string_lossy().replace('\\', "/");
-
     let mut cmd = std::process::Command::new(qemu::qemu_binary());
     cmd.args([
         "-machine", "q35", "-m", "512M", "-smp", "2",
-        "-device", "amd-iommu",
+        "-device", "amd-iommu,dma-remap=on",
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", &format!("format=raw,file={img_str},if=ide"),
@@ -1898,34 +1939,11 @@ fn run_iommu_test() {
         "-display", "none", "-no-reboot", "-no-shutdown",
     ]);
     let mut child = cmd.spawn().unwrap_or_else(|e| { eprintln!("iommu: failed to launch QEMU: {e}"); std::process::exit(1); });
-    println!("iommu: booting (q35 + amd-iommu + qemu-xhci + usb-kbd), ~28s …");
+    println!("iommu: booting {what} (q35 + amd-iommu,dma-remap=on + qemu-xhci + usb-kbd), ~28s …");
     std::thread::sleep(std::time::Duration::from_secs(28));
     let _ = child.kill();
     let _ = child.wait();
-
-    let log = std::fs::read_to_string(serial).unwrap_or_default();
-    let log = log.replace('\r', "");
-    let confined      = log.contains("confined BDF");
-    // The selftest proves the confined page table maps exactly the arena and the
-    // page just outside it is unmapped - the structural form of "out-of-arena DMA
-    // would fault".
-    let outside_unmapped = log.contains("selftest PASS") && log.contains("(outside) unmapped");
-    let works_confined   = log.contains("keyboard found");          // driver operates through the domain
-    let no_panic         = !log.contains("KERNEL PANIC");
-
-    let sel = log.lines().find(|l| l.contains("selftest PASS")).unwrap_or("(none)");
-    println!("iommu:   driver confined to its arena ... {}", if confined { "yes" } else { "NO" });
-    println!("iommu:   out-of-arena UNMAPPED (would fault) ... {}", if outside_unmapped { "yes" } else { "NO" });
-    println!("iommu:   driver operates through the confined domain ... {}", if works_confined { "yes" } else { "NO" });
-    println!("iommu:   kernel did not panic ... {}", if no_panic { "yes" } else { "NO" });
-    println!("iommu:   selftest: {}", sel.trim());
-
-    if confined && outside_unmapped && works_confined && no_panic {
-        println!("\n  [12]  confined_driver_dma_faults  (§22 Test 12)  … PASS\n\n  1 passed  0 failed");
-    } else {
-        println!("\n  [12]  confined_driver_dma_faults  (§22 Test 12)  … FAIL\n\n  0 passed  1 failed");
-        std::process::exit(1);
-    }
+    std::fs::read_to_string(serial).unwrap_or_default().replace('\r', "")
 }
 
 /// Build the AHCI block-driver variant: block-driver with its `ahci` feature,

@@ -1336,7 +1336,8 @@ with that backend; see the note at the head of §5.)*
 
 ## 11. Test plan - QEMU is sufficient (and authoritative here)
 
-Unlike the H1 IO_PAGE_FAULT (which QEMU's lenient `amd-iommu` could not show), persistence
+Unlike the H1 IO_PAGE_FAULT (which QEMU's `amd-iommu` was thought unable to show, until 2026-12-04 found its
+`dma-remap` switch off by default - CLAUDE.md 22, Test 12), persistence
 is a case where **QEMU gives a real, trustworthy answer** and the whole feature can be
 built and verified headless, away from the T630:
 

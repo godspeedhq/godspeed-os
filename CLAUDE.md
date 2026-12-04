@@ -3062,23 +3062,48 @@ fault itself is hardware-verified on the T630 and reproducible anywhere via the
 `iommu-fault-test` build feature, which confines the driver to an *empty* domain so its
 normal init DMA lands out-of-arena.)
 
+> **Amendment 2026-12-04 (backlog/90 E8): the fault is LIVE in QEMU now, and the paragraph above was
+> wrong about why it was not.** QEMU's `amd-iommu` is not lenient. Its `dma-remap` property is OFF by
+> default, and with it off no device's DMA reaches the IOMMU at all - the page tables were installed and
+> never consulted, so a DMA to an unmapped page went through and looked like leniency. With
+> `-device amd-iommu,dma-remap=on` QEMU translates every DMA and refuses one outside the domain, and the
+> kernel's event-log drain reports it exactly as on the T630. Found while confining `nic-driver`
+> (`docs/driver-library.md`, "`nic-driver` confined, in QEMU").
+>
+> So Test 12 now asserts the fault itself, in two boots, both with `dma-remap=on`: the normal build (the
+> selftest as before, the keyboard enumerating THROUGH the confined domain, and NO fault reported), and the
+> `iommu-fault-test` build (the device confined to an empty domain, its DMA refused and reported -
+> `iommu faults: xhci=N`, N > 0 - and STOPPED: the keyboard never comes up). The selftest stays: it is the
+> CPU-side walk of the same table, and it is cheap.
+>
+> **Why this is an amendment and not a test edit.** The section said a live fault "cannot be observed under
+> QEMU", and a test that says it cannot see something is one nobody asks to. With the old setup the new
+> test FAILS on exactly the two live checks: a driver confined to an EMPTY domain still found its keyboard,
+> because its DMA never met the IOMMU. That is the measure of what the structural form could not see. The
+> guarantee is unchanged; what pins it is stronger, and an emulated IOMMU now carries part of what only the
+> T630 could carry.
+
 ```
 test confined_driver_dma_faults:           # osdev test iommu
-    boot(smp=2, iommu=on)                                     # q35 + amd-iommu + qemu-xhci + usb-kbd
+    # 1. the normal build
+    boot(smp=2, iommu=on, dma_remap=on)                       # q35 + amd-iommu,dma-remap=on + qemu-xhci + usb-kbd
     assert serial_contains("iommu: ... confined BDF")         # driver is confined to its arena
 
     # The kernel's confinement selftest walks the device's I/O page table: the arena
-    # maps identity, and the page one past arena_end has NO mapping - the structural
-    # form of "out-of-arena DMA would fault" (QEMU can't raise the fault itself).
+    # maps identity, and the page one past arena_end has NO mapping.
     assert serial_contains("iommu: selftest PASS")
     assert serial_contains("(outside) unmapped")
 
-    assert serial_contains("keyboard found")                  # driver still operates THROUGH the domain
+    assert serial_contains("keyboard found")                  # driver operates THROUGH the domain
+    assert not serial_contains("iommu faults:")               # and no DMA of it was refused
     assert kernel_did_not_panic()                             # confinement is not fatal to a well-behaved driver
 
-# Live-fault form (hardware / `--features iommu-fault-test`, not QEMU's lenient model):
-#   confine the driver to an EMPTY domain → its first init DMA is out-of-arena →
-#   IOMMU raises IO_PAGE_FAULT, kernel logs it, memory outside the arena is unchanged.
+    # 2. the live fault: `--features iommu-fault-test` confines the driver to an EMPTY domain
+    boot(smp=2, iommu=on, dma_remap=on)
+    assert serial_contains("FAULT-TEST - confining BDF")
+    assert serial_contains("iommu faults: xhci=") and xhci_faults > 0   # refused, and the kernel says so
+    assert not serial_contains("keyboard found")              # STOPPED, not merely logged
+    assert kernel_did_not_panic()
 ```
 
 ---
