@@ -132,6 +132,18 @@ milliseconds late, falls after the step that caused it. On the T630 the arena is
 RTL8168 it says so and touches nothing, which is all `osdev test driver-packages` sees of it on QEMU's e1000 (no MSI,
 so no interrupt is routed there either). Packaged as the files above.
 
+## `kind-cfg-0.1.0.gsp`
+
+An UNPUBLISHED driver package for `osdev test driver-packages`, signed by the same throwaway test key, for `x86_64`
+only: a package that asks for SYSTEM-ONLY authority, which no package is given (`docs/driver-library.md`, "The
+contributor's door"). Made 2026-12-04 with `godspeed new driver kind-cfg --publisher godspeed` (`godspeed-cli`
+`main` at `cb37be6`) and changed in ONE place: its contract ends with `pci_cfg = true`, reading every PCI device's
+configuration space, which `hw-enumerator` alone holds. Nothing else differs from the template `kind-driver` is, so
+the one thing wrong with it is that line. The suite sees `godspeed install` refuse it with `check::package`'s
+reason, `its contract asks for pci_cfg ... no package is given it`, and nothing of it run. The CLI packaged it
+without a word: it validates a contract against the schema, which has the key, so a contributor learns of the
+refusal only at install (recorded for the CLI, not fixed there). Packaged as the files above.
+
 ## `kind-dongle-0.1.0.gsp`
 
 An UNPUBLISHED driver package for a HARDWARE card, not a QEMU suite (QEMU has no RTL8188CUS), signed by the same

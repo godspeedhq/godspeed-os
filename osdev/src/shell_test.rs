@@ -12655,6 +12655,18 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let out = run!(b"godspeed uninstall godspeed/kind-rtl yes\r", 120);
     check!(out.contains("uninstalled"), "kind-rtl uninstalls");
 
+    // SYSTEM-ONLY AUTHORITY IS NEVER A PACKAGE'S (`docs/driver-library.md`, "The contributor's door"): `kind-cfg` is the
+    // CLI's driver template with one line added, `pci_cfg = true` - reading every PCI device's configuration space,
+    // which `hw-enumerator` alone is given. Signed by a key this machine trusts, so the ONLY thing wrong with it is
+    // that line, and the install must be refused for it, naming it, before the package runs or the supervisor hears
+    // of it. The guard in `check::package` had never been seen firing until this.
+    let cfg = run!(b"godspeed install /kind-cfg-0.1.0.gsp yes\r", 240);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(cfg.contains("pci_cfg") && cfg.contains("no package is given it"),
+           "a package asking for the system-only pci_cfg is refused at install, and the refusal names it");
+    check!(!log.contains("kind-cfg: ") && !log.contains("supervisor: godspeed/kind-cfg"),
+           "and it never ran: nothing of kind-cfg on serial, and the supervisor never started it");
+
     let removed = run!(format!("godspeed trust remove godspeed {KEY}\r").as_bytes(), 60);
     check!(removed.contains("no longer trusted"), "the test key is withdrawn");
     check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");

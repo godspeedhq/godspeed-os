@@ -4049,7 +4049,8 @@ fn run_kinds_test() {
 
 /// `osdev test driver-packages`: a driver package that takes a device over from a GodspeedOS driver (`kind-nic`), one
 /// that drives a USB device through `xhci` (`kind-usb`), one through `ehci` (`kind-stick`), and the RTL8168 card's
-/// package refusing QEMU's e1000 (`kind-rtl`) (`shell_test::run_driver_packages`). Four fixtures, on a disk of their own.
+/// package refusing QEMU's e1000 (`kind-rtl`), and a package that asks for the system-only `pci_cfg` refused at install
+/// (`kind-cfg`) (`shell_test::run_driver_packages`). Five fixtures, on a disk of their own.
 fn run_driver_packages_test() {
     println!("
 === driver-packages: a device taken over, and a USB device through its host ===");
@@ -4065,7 +4066,7 @@ fn run_driver_packages_test() {
     let persist = "build/tests/persist_driver_packages.img";
     std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("create disk");
     format_superblock(persist);
-    for f in ["kind-nic-0.1.0.gsp", "kind-usb-0.1.0.gsp", "kind-stick-0.1.0.gsp", "kind-rtl-0.1.0.gsp"] {
+    for f in ["kind-nic-0.1.0.gsp", "kind-usb-0.1.0.gsp", "kind-stick-0.1.0.gsp", "kind-rtl-0.1.0.gsp", "kind-cfg-0.1.0.gsp"] {
         let path = format!("osdev/fixtures/{f}");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         gsfs_add_file(persist, f, &bytes);
