@@ -1454,6 +1454,9 @@ def _service_grants():
                 add(name, "hw:pci_irq" if re.search(r'^hw_pci_irq\s*=\s*true', cap, re.M) else "hw:pci", cpath)
             if re.search(r'^hw_usb\s*=', cap, re.M):
                 add(name, "hw:usb", cpath)
+            # The one system-only key the supervisor reads, honoured only for the driver its `SYSTEM_ONLY` names.
+            if re.search(r'^pci_cfg\s*=\s*true', cap, re.M):
+                add(name, "priv:PCI_CFG", cpath)
             send = re.search(r'^ipc_send\s*=\s*\[([^\]]*)\]', cap, re.M)
             for peer in re.findall(r'"([a-z0-9/-]+)"', send.group(1) if send else ""):
                 add(name, f"peer:{peer}", cpath)

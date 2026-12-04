@@ -12,6 +12,12 @@
 # It is a REPORTER, not a manager. It discovers what is present and where its resources are. It does
 # not own devices, drive them, pick drivers, or make lifecycle policy - and it must not grow into
 # doing so. That growth is the failure mode this design guards against by name.
+#
+# THIS FILE IS ITS GRANT. The supervisor embeds it and reads it at spawn with the same reader and rules
+# as an installed driver package's contract (`docs/driver-library.md`, "The contributor's door"); no row
+# in the supervisor restates it. `pci_cfg` below is the one SYSTEM-ONLY key (operator, 2026-12-04): no
+# package is given it, and the supervisor honours it for this service alone (`SYSTEM_ONLY` in
+# services/supervisor/src/main.rs).
 name    = "hw-enumerator"
 version = "0.1.0"
 

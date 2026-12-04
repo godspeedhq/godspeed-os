@@ -99,6 +99,10 @@ pub struct Contract {
     pub usb: Option<(u16, u16)>,
     /// `handover`: it can hand its state to a newer version of itself and end (`gs::handover`).
     pub handover: bool,
+    /// `pci_cfg`: it asks to read ANY PCI device's configuration space. SYSTEM-ONLY (operator, 2026-12-04): that is
+    /// bus discovery, the system's job, and a driver is told where its own device is. A fetched package that asks for
+    /// it is refused (`package`); a built-in is given it only where the supervisor's `SYSTEM_ONLY` names it.
+    pub pci_cfg: bool,
     /// `[placement] core`: the core it prefers. A PREFERENCE: a core that is not there falls back to round-robin,
     /// so a contract written on a four-core machine still starts on a two-core one. `None` for no preference.
     pub core: Option<u32>,
@@ -149,7 +153,7 @@ fn size_of(s: &str) -> Option<u64> {
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, core: None };
+                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, core: None };
     let (mut name, mut version) = (None, None);
     let mut table = "";
     for (n, l) in lines(c) {
@@ -186,6 +190,7 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
                 out.dma_bytes = size_of(s).ok_or_else(|| text(format_args!("contract.toml line {}: `{}` is not a size", n, s)))?;
             }
             Line::Pair("handover", Val::Bool(b)) if table == "capabilities" => out.handover = b,
+            Line::Pair("pci_cfg", Val::Bool(b)) if table == "capabilities" => out.pci_cfg = b,
             Line::Pair("core", Val::Int(c)) if table == "placement" => {
                 out.core = Some(u32::try_from(c).map_err(|_| text(format_args!("contract.toml line {}: placement.core is a core number", n)))?);
             }
@@ -321,6 +326,11 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     let (cname, cver, requested) = contract(ctext)?;
     if cname != name || cver != version {
         return Err(text(format_args!("the contract names another service or version than the package")));
+    }
+    // SYSTEM-ONLY AUTHORITY IS NEVER A PACKAGE'S (`docs/driver-library.md`, "The contributor's door"). Refused here,
+    // where `godspeed verify` and the supervisor both check a package, so the operator hears it before anything runs.
+    if requested.pci_cfg {
+        return Err(text(format_args!("its contract asks for pci_cfg, reading every PCI device's configuration - that is the system's alone, and no package is given it")));
     }
     // A PEER THAT IS A PACKAGE MUST BE REQUIRED (`docs/developer-services-design.md` 16.2). A built-in comes with the
     // OS; a package someone installs might not be there, and one that sends to it without requiring it would start

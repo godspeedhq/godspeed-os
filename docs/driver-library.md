@@ -920,8 +920,10 @@ an installed package's. Its row is deleted. Three gates hold the move:
 - `site_check.py` counts `BUILTIN` among the programs the supervisor starts.
 
 **What still differs, by design, and the whole of it:** a built-in driver's image is in the supervisor rather
-than on the disk, so it is approved by whoever built the image rather than by an answer at install; and it is in
-`MANAGED`, so it is restarted for ever rather than five times. Both are said in the `BUILTIN` comment.
+than on the disk, so it is approved by whoever built the image rather than by an answer at install; it is in
+`MANAGED`, so it is restarted for ever rather than five times; and system-only authority (item 3 below), which a
+built-in's contract declares and the supervisor honours only where its `SYSTEM_ONLY` table names that driver.
+The first two are said in the `BUILTIN` comment, the third beside `SYSTEM_ONLY`.
 
 One change reached contributors in the same step: `[placement] core` is read now, for an installed package as
 for a built-in driver, as a PREFERENCE that falls back to round-robin.
@@ -946,7 +948,7 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 | Driver | Lines | What keeps it out | State |
 |---|---|---|---|
 | `audio-driver` | 2,217 | nothing: a PCI class, its interrupt, a 96 KiB arena, `fs` | **moved**; QEMU: `osdev test audio` 69/0 (a first run missed one check by one block of silence, 8 of the 9 needed, and passed on the re-run); cards: not yet |
-| `hw-enumerator` | 392 | `PCI_CFG`, a privilege bit (item 3): decided system-only, with it as the one holder | next |
+| `hw-enumerator` | 392 | nothing, once `PCI_CFG` was decided system-only (item 3): its contract declares it and the supervisor's `SYSTEM_ONLY` honours it for this driver alone; a package that asks is refused at install | **moved**; QEMU: not yet; cards: not yet |
 | `pwm-audio` | 989 | `AUDIO_PWM` (item 4) and its board word (item 5) | |
 | `wifi-usb` | 4,878 | its peers differ by board (`board::WIFI_USB_PEERS`) | |
 | `nic-driver` | 5,729 | the SoC NICs (item 4), its peers by board, unconfined (no key says so) | |

@@ -599,20 +599,8 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      // INTROSPECT (2026-10-21): the per-core busy ticks the governor reads (docs/power.md 15.7); the
      // counters `observe` shows, and nothing it can act on.
      godspeed_sdk::service_context::privbits::CPU_CLOCK | godspeed_sdk::service_context::privbits::INTROSPECT, 0, 0),
-    // Hardware discovery, in USERSPACE (step D2). Carries PCI_CFG, which grants exactly one
-    // operation: READ one configuration register, select-and-fetch indivisibly. It cannot write
-    // config space at all - that would be write access to every BAR and command register of every
-    // device on the bus, and there is no narrower form of it to grant, because the target is chosen
-    // by data rather than by the interface.
-    //
-    // (An earlier version of this comment described a WRITE to 0xCF8 plus a READ of 0xCFC as two
-    // separate operations. That was the first design, and it was replaced: the pair is stateful, so
-    // split across two syscalls two callers read each other's device - and the KERNEL drives the same
-    // registers on its spawn and kill paths, so a split interface raced the kernel too.)
-    #[cfg(has_hw_enumerator)]
-    ("hw-enumerator", HW_ENUMERATOR_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     8 * 1024 * 1024, u32::MAX, &["events"],
-     godspeed_sdk::service_context::privbits::PCI_CFG, 0, 0),
+    // `hw-enumerator` is not here: it comes in through the contributor's door, `BUILTIN` below, with the one
+    // system-only privilege `SYSTEM_ONLY` records.
     ("events", EVENTS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, 2, &[], 0, 0, 0),
     // NOT in the boot set - the shell spawns it on `events persist start` and it idles until told
     // what to capture. Absent from `MANAGED` too, so nothing restarts it: a recorder that came back
@@ -961,6 +949,22 @@ const _: () = assert!(!USB_IMAGES.is_empty(),
 const BUILTIN: &[(&str, &[u8], &str)] = &[
     #[cfg(has_audio_driver)]
     ("audio-driver", AUDIO_DRIVER_ELF, include_str!("../../audio-driver/contracts/audio-driver.toml")),
+    #[cfg(has_hw_enumerator)]
+    ("hw-enumerator", HW_ENUMERATOR_ELF, include_str!("../../hw-enumerator/contracts/hw-enumerator.toml")),
+];
+
+/// SYSTEM-ONLY AUTHORITY, and who holds it: the ONLY thing a built-in driver can be given that a contributor's
+/// cannot ask for. Its contract still declares it, so the declaration and the grant stay one; this says which
+/// built-in the declaration is honoured for. A contract that declares it and is not named here is not started.
+///
+/// `PCI_CFG` (operator, 2026-12-04): READ one configuration register of ANY PCI device, select-and-fetch
+/// indivisibly, never a write. That is bus discovery - the system's job - and `hw-enumerator` is its one holder: a
+/// driver for one device is told where its own device is and needs no more. Write access to config space is not
+/// granted to anyone, because it would be every BAR and command register on the bus. (It was once a WRITE to 0xCF8
+/// and a READ of 0xCFC as two syscalls; the pair is stateful, so two callers read each other's device, and the
+/// kernel drives the same registers on its spawn and kill paths - so it is one indivisible read.)
+const SYSTEM_ONLY: &[(&str, u32)] = &[
+    ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
 ];
 
 /// Who a spawn row's peers are: written in the row, or requested by its contract.
@@ -1009,8 +1013,19 @@ impl Row {
         }
         let grant = installed::device_grant(&c)?;
         let flags = if c.receives || grant.needs_endpoint { godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV } else { 0 };
+        let mut privs = 0;
+        if c.pci_cfg {
+            let pci_cfg = godspeed_sdk::service_context::privbits::PCI_CFG;
+            if !SYSTEM_ONLY.iter().any(|&(n, p)| n == name && p & pci_cfg != 0) {
+                let mut t = check::Text::new();
+                let _ = core::fmt::Write::write_fmt(&mut t,
+                    format_args!("it asks for pci_cfg, which is system-only and recorded for another driver (SYSTEM_ONLY)"));
+                return Err(t);
+            }
+            privs |= pci_cfg;
+        }
         Ok(Row { name, image, flags, mem: installed::memory_limit(&c), core: c.core.unwrap_or(u32::MAX),
-                 privs: 0, mode: 0, hw: grant.hw_flags, dma_pages: grant.dma_pages, peers: RowPeers::Contract(c) })
+                 privs, mode: 0, hw: grant.hw_flags, dma_pages: grant.dma_pages, peers: RowPeers::Contract(c) })
     }
 }
 
