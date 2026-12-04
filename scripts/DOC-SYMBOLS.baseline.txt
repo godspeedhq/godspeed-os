@@ -141,3 +141,5 @@ dwc2_hc_init                       # backlog/fixed/98 (was bugs/3) - Linux drive
 dwc2_hc_init_split                 # backlog/fixed/98 (was bugs/3) - Linux drivers/usb/dwc2, EXTERNAL; the reference the split path was diffed against
 dwc2_hc_init_xfer                  # backlog/fixed/98 (was bugs/3) - Linux drivers/usb/dwc2, EXTERNAL; the reference the split path was diffed against
 dwc2_hc_start_transfer             # backlog/fixed/98 (was bugs/3) - Linux drivers/usb/dwc2, EXTERNAL; the reference the split path was diffed against
+amdvi_page_fault                   # docs/driver-library.md - QEMU amd-iommu trace event, EXTERNAL; a DMA the IOMMU refused (nic-driver confined, 2026-12-04)
+amdvi_translation_result           # docs/driver-library.md - QEMU amd-iommu trace event, EXTERNAL; every DMA translated, with dma-remap=on

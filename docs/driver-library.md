@@ -1030,11 +1030,43 @@ this driver will reach all of memory even on a machine that can confine it. Hone
 can answer well, and the DMA question already asked is the weaker form of it.
 
 **Option 3 - confine it.** For `nic-driver` first: no reason is recorded, so try it. QEMU (`osdev test iommu`
-runs q35 with `amd-iommu`; the e1000), then the T630 and the Wyse (RTL8168). If it works, `nic-driver` needs no
-key and its row's `false` was never a decision. If it faults, the fault is the reason, and it joins
-`block-driver` under option 1.
+runs q35 with `amd-iommu`; the e1000), then the T630 (RTL8168). The Wyse has no AMD-Vi, so nothing is confined
+there whatever the row asks. If it works, `nic-driver` needs no key and its row's `false` was never a decision.
+If it faults, the fault is the reason, and it joins `block-driver` under option 1.
 
 **Recommendation.** Option 3 for `nic-driver`, then option 1 for whatever is left. Option 2 is not recommended.
+**Decided (operator, 2026-12-04): as recommended**, here and in the note above - the union where the image holds
+the peer for `wifi-usb` and `nic-driver`, `block-driver` held rather than given an unused capability, no
+per-board sections and no peers by role, no install question that lets a package refuse confinement.
+
+#### `nic-driver` confined, in QEMU (2026-12-04)
+
+The change is one word: `hwclass::pci(0x02_00_00, BAR_AUTO, false)` to `true` in the supervisor's row. Not in
+the tree: CLAUDE.md 6.4 says `nic-driver` is spawned `confine=false`, and that amendment is made with the
+hardware result, not ahead of it.
+
+**The instrument, and a finding about QEMU.** CLAUDE.md 22 (Test 12) says QEMU's `amd-iommu` does not enforce
+translation faults. It does, once asked: its `dma-remap` property is OFF by default, and with it off a device's
+DMA never reaches the IOMMU at all. With `-device amd-iommu,dma-remap=on` every DMA is translated, and QEMU's
+trace events `amdvi_translation_result` and `amdvi_page_fault` show each one.
+
+**The negative control.** The kernel's `iommu-fault-test` build confines a device to an EMPTY domain. With it, the
+e1000's first DMA faulted: 144 `amdvi_page_fault` events, the kernel's own fault report (`iommu faults: ...
+other=128 (dev=0x10 ...)`), and ping 0 of 4. So the instrument sees a DMA outside the arena.
+
+**The result.** On q35 with `amd-iommu,dma-remap=on` and an e1000, `nic-driver` confined to its 132-page arena:
+a DHCP lease, `ping count 300` 300 of 300, `kill nic-driver` (the kernel releases the domain, the supervisor
+restarts it, the kernel confines it again), and ping 4 of 4 after. 2,167 translations, every one inside the arena,
+131 of its 132 pages touched (the last is slack), and 0 page faults. The confinement selftest and Test 12 pass
+with it (`osdev test iommu`).
+
+**What it does not show.** The e1000 is not the RTL8168, and that chip is the open question: confined, the
+`kind-rtl` package's RTL8168 on the T630 made one read the IOMMU refused, at `0x99300`, on two cards, placed and
+not explained (`osdev/fixtures/README.md`). That address is below the kernel and outside any arena, which is the
+shape of `block-driver`'s stale firmware pointer. So the T630 card decides it, and it is owed after the five
+cards already owed for the moves above, as its own flash. Predicted, falsifiably: the network comes up and
+`ping` answers, with no `iommu faults: ... other=` count rising; a refused read at a fixed low address instead
+would be the reason this note asks for, and `nic-driver` would take option 1 with it.
 
 ### The audio test's silence, measured (2026-12-04)
 
