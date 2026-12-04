@@ -955,16 +955,86 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 | Driver | Lines | What keeps it out | State |
 |---|---|---|---|
 | `audio-driver` | 2,217 | nothing: a PCI class, its interrupt, a 96 KiB arena, `fs` | **moved**; QEMU: `osdev test audio` 69/0 (a first run missed one check by one block of silence, 8 of the 9 needed, and passed on the re-run); cards: not yet |
-| `hw-enumerator` | 392 | nothing, once `PCI_CFG` was decided system-only (item 3): its contract declares it and the supervisor's `SYSTEM_ONLY` honours it for this driver alone; a package that asks is refused at install | **moved**; QEMU: not yet; cards: not yet |
-| `pwm-audio` | 989 | nothing, once a device kind was opened (item 4) and the board came from query 30 (item 5) | **moved**; its board word and `build.rs` fact deleted; QEMU: not yet; cards: not yet |
-| `wifi-usb` | 4,878 | its peers differ by board (`board::WIFI_USB_PEERS`) | |
-| `nic-driver` | 5,729 | the SoC NICs (item 4), its peers by board, unconfined (no key says so) | |
-| `block-driver` | 2,626 | its peers by board, unconfined (no key says so) | |
+| `hw-enumerator` | 392 | nothing, once `PCI_CFG` was decided system-only (item 3): its contract declares it and the supervisor's `SYSTEM_ONLY` honours it for this driver alone; a package that asks is refused at install | **moved**; QEMU: the x86 suites, and the RISC-V `virt` boot finds its 1 device; cards: not yet |
+| `pwm-audio` | 989 | nothing, once a device kind was opened (item 4) and the board came from query 30 (item 5) | **moved**; its board word and `build.rs` fact deleted; QEMU: `raspi2b` picks the Pi 2's settings by query 30 (QEMU has no PWM, so no jack comes up), `raspi4b` boots; cards: not yet |
+| `wifi-usb` | 4,878 | its peers differ by board (`board::WIFI_USB_PEERS`) | open: "What differs by board" below |
+| `nic-driver` | 5,729 | the SoC NICs (item 4), its peers by board, unconfined (no key says so) | open: both notes below |
+| `block-driver` | 2,626 | its peers by board, unconfined (no key says so) | open: both notes below |
 | `wifi-driver` | 11,444 | `WIFI_SDIO` (item 4) | |
 | `console` | 1,785 | `FRAMEBUFFER` (item 4), and the SDK | |
 | `ehci` | 2,027 | `USB_IMAGES`, and the SDK (`SDK-DEPENDENCY.baseline.txt`) | |
 | `xhci` | 8,623 | `USB_IMAGES`, the SoC hosts (item 4), and the SDK | |
 | `dwc2` | 7,978 | `DWC2` (item 4), and the SDK | |
+
+### Open for the operator: what differs by board (written 2026-12-04)
+
+A contract is one file for every board. Three drivers are given different things on different boards today, each
+by a `board::` constant in the supervisor that `build.rs` decides:
+
+| Driver | What differs | Today, per board |
+|---|---|---|
+| `wifi-usb` | its USB host | `dwc2` on the Pi 2, `xhci` everywhere else; `fs` always |
+| `block-driver` | the host its disk is behind, and its core | `dwc2` (Pi 2), `xhci` (Pi 4, VisionFive), none (PCs, AHCI); `events` always; core 2 where there is a `dwc2`, else 1 |
+| `nic-driver` | its peers, and its device | peers `dwc2`, `wifi-driver`, `wifi-usb`, `events` in the combinations each board has; device a PCI class on the PCs, the SoC NIC by kind elsewhere |
+
+Every one of those contracts already lists the UNION of its peers (`wifi-usb`: `dwc2`, `xhci`, `fs`), because
+`contract_check.py` reconciled them against the union.
+
+**Option A - the union, granted where it exists.** The contract lists every peer the driver can have, and the
+supervisor grants the ones this image holds a program for, as a declared peer that is not running is already
+handled. No new key. Measured against today's tables, it gives:
+
+- `wifi-usb`: exactly today's grant on every board. No board holds both `dwc2` and `xhci`.
+- `nic-driver`: exactly today's peers on every board.
+- `block-driver`: today's grant on four boards, and ONE MORE on the PCs - a send capability to `xhci`, which it
+  never uses, because their disk is AHCI. A grant that buys nothing is standing authority a compromise inherits
+  (3.1, 26.9), and the `VII-service-grants` pin would NOT show it: it reads the union, as it does today.
+
+**Option B - a peer named by role.** The contract says `ipc_send = ["@storage-host"]` and the supervisor resolves
+the role to the board's host. Exact on every board, but it is a new contract concept, open to contributors or not,
+and it puts a board-shaped word back in a contract under another name.
+
+**Option C - per-board sections in the contract** (`[board.pi2]`). Rejected here, not offered: it is the board
+word item 5 removed, moved into the contract.
+
+**The device and the core, separately.** `nic-driver` names a PCI class on the PCs and the `nic` kind elsewhere,
+and `device_grant` refuses a contract that names both. And `block-driver`'s core differs by board for a hardware
+reason (`board::BLOCK_CORE`, the Pi 2's `dwc2` timing), while a contract's `[placement] core` is one number. Two
+ways to settle each: let a contract name a class AND a kind, meaning "whichever this board has", and let the
+supervisor's own placement rule for a `dwc2` board stand over a contract's preference (it is a preference since
+2026-12-04); or leave both drivers out of the door until there is a third case.
+
+**Recommendation.** A for `wifi-usb` and `nic-driver` now - both are exact. For `block-driver`, A plus one
+recorded line: the PCs' unused `xhci` capability is accepted and named beside `SYSTEM_ONLY`, or `block-driver`
+waits. `nic-driver`'s device: class-or-kind, which is a reader change only. `block-driver`'s core: the
+supervisor's `dwc2` placement wins over a contract's preference, recorded beside it.
+
+### Open for the operator: a driver the IOMMU must not confine (written 2026-12-04)
+
+A contributor's driver with a PCI device is always spawned asking for confinement; whether it happens is the
+kernel's, per device (6.4). Two in-tree drivers are spawned NOT asking, and no contract key can say that:
+
+- `block-driver`: the AHCI controller keeps a stale DMA pointer from the firmware, and confinement faults it
+  (CLAUDE.md 6.4, `DEVICE_WHY`). Measured, on the T630.
+- `nic-driver`: its row asks for no confinement and NO REASON IS RECORDED - `DEVICE_WHY` says so in as many words.
+
+On every board but the two x86 ones nothing is confined anyway, so this decides one thing: whether a driver may
+turn DOWN confinement on a machine that could give it - kernel-equivalent reach where it need not have it (6.4).
+
+**Option 1 - system-only, like `PCI_CFG`.** A contract key (`hw_confine = false`), honoured only for drivers
+`SYSTEM_ONLY` names with their reason; a package asking for it is refused at install. Recommended for
+`block-driver`: the reason is real, measured, and about firmware no contributor's driver should need to mirror.
+
+**Option 2 - open, behind an install question.** A contributor's driver may ask, and the operator is told that
+this driver will reach all of memory even on a machine that can confine it. Honest, but it is a question nobody
+can answer well, and the DMA question already asked is the weaker form of it.
+
+**Option 3 - confine it.** For `nic-driver` first: no reason is recorded, so try it. QEMU (`osdev test iommu`
+runs q35 with `amd-iommu`; the e1000), then the T630 and the Wyse (RTL8168). If it works, `nic-driver` needs no
+key and its row's `false` was never a decision. If it faults, the fault is the reason, and it joins
+`block-driver` under option 1.
+
+**Recommendation.** Option 3 for `nic-driver`, then option 1 for whatever is left. Option 2 is not recommended.
 
 ### The audio test's silence, measured (2026-12-04)
 
