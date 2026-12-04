@@ -142,7 +142,7 @@ fn main() {
     //
     // `values(none())` because these are bare flags: `#[cfg(has_xhci)]`, never `has_xhci = "..."`.
     for flag in ["has_xhci", "has_ehci", "has_dwc2", "has_hw_enumerator", "has_wifi_driver", "has_wifi_usb", "has_audio_driver",
-                 "has_pwm_audio", "pwm_audio_pi4",
+                 "has_pwm_audio",
                  "xhci_msi", "nic_on_pci", "nic_radio_bridge"] {
         println!("cargo::rustc-check-cfg=cfg({flag}, values(none()))");
     }
@@ -160,12 +160,8 @@ fn main() {
     if radio.contains(&"wifi-driver") {
         println!("cargo:rustc-cfg=nic_radio_bridge");
     }
-    // WHICH Pi the jack is on, for `pwm-audio`'s `mode`: the PWM block, its DMA request line and the
-    // PWM clock differ between the Pi 2 and the Pi 4 (docs/audio.md, "The Pis"). Stated here, once,
-    // as the board fact it is, so the service never infers its board from its instruction set.
-    if arch == "aarch64" {
-        println!("cargo:rustc-cfg=pwm_audio_pi4");
-    }
+    // (WHICH Pi the jack is on was a fact here until 2026-12-04, passed to `pwm-audio` as its `mode`. The driver
+    // asks the kernel now - the system-on-chip, InspectKernel query 30 - so it is granted by its contract alone.)
     if arch == "x86_64" {
         // Whether the kernel can route this xHCI an MSI vector from its pool, which is what decides
         // between the `pci_irq` hardware class and the plain one. NOT the same question as "is it on

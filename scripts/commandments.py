@@ -1454,6 +1454,10 @@ def _service_grants():
                 add(name, "hw:pci_irq" if re.search(r'^hw_pci_irq\s*=\s*true', cap, re.M) else "hw:pci", cpath)
             if re.search(r'^hw_usb\s*=', cap, re.M):
                 add(name, "hw:usb", cpath)
+            # A fixed device by kind: the schema's name is the lowercase `hwclass::` constant, as a row spelled it.
+            kind = re.search(r'^hw_device\s*=\s*"([a-z0-9_]+)"', cap, re.M)
+            if kind:
+                add(name, "hw:" + kind.group(1).upper(), cpath)
             # The one system-only key the supervisor reads, honoured only for the driver its `SYSTEM_ONLY` names.
             if re.search(r'^pci_cfg\s*=\s*true', cap, re.M):
                 add(name, "priv:PCI_CFG", cpath)

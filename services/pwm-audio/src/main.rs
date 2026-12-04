@@ -23,8 +23,10 @@
 //! **Speaks the same protocol as `audio-driver`** (`sdk/audio`), so the shell's `audio` works the same on
 //! every board. Volume is applied to the samples: the PWM has no amplifier.
 //!
-//! **Which board** comes from the supervisor's spawn row (`probe_mode`: 2 for the Pi 2, 4 for the Pi 4),
-//! declared once in its per-board build facts - not guessed here from the instruction set.
+//! **Which board** it asks the kernel: the system-on-chip (`gs::driver::device::soc`, InspectKernel query 30),
+//! BCM2836 for the Pi 2 and BCM2711 for the Pi 4 - never guessed from the instruction set, and no longer a word
+//! its spawner passes, because it is granted by its contract alone (`docs/driver-library.md`, "The contributor's
+//! door"). Until 2026-12-04 the supervisor passed it as `probe_mode`.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -856,11 +858,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 }
 
 fn bring_up<'a>(ctx: &'a ServiceContext, m: Option<&'a Registers>, d: Option<Arena>) -> Device<'a> {
-    let b = match gs::program::mode(&ctx) {
-        2 => PI2,
-        4 => PI4,
+    use godspeed::driver::device::soc;
+    let b = match soc(ctx) {
+        soc::BCM2836 => PI2,
+        soc::BCM2711 => PI4,
         other => {
-            ctx.log_fmt(format_args!("pwm-audio: board {} is not one this driver knows (2 = Pi 2, 4 = Pi 4) - nothing to drive", other));
+            ctx.log_fmt(format_args!("pwm-audio: this board's system-on-chip ({}) is not one whose jack this driver knows (a BCM2836 or a BCM2711) - nothing to drive", other));
             return Device::Absent(wire::no_device::NO_CONTROLLER);
         }
     };

@@ -20,6 +20,9 @@ core = 2
 
 [capabilities]
 hw_device   = "audio_pwm"
+# The arena: a SIZE, never an address. A page of DMA control blocks and a 128 KiB ring of PWM words
+# (33 pages laid out by the driver), and three spare: 36 pages.
+hw_dma      = "144KiB"
 ipc_receive = ["pwm-audio"]
 log_write   = true
 # `fs` - one peer, for one file: `/system/services/pwm-audio/settings`, the volume and the mute kept across a restart.

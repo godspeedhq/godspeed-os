@@ -405,11 +405,6 @@ static WIFI_USB_ELF: &[u8] = include_bytes!(env!("SVC_WIFI_USB_ELF"));
 static AUDIO_DRIVER_ELF: &[u8] = include_bytes!(env!("SVC_AUDIO_DRIVER_ELF"));
 #[cfg(has_pwm_audio)]
 static PWM_AUDIO_ELF: &[u8] = include_bytes!(env!("SVC_PWM_AUDIO_ELF"));
-/// Which Pi `pwm-audio` runs on, as its `mode` (2 = Pi 2, 4 = Pi 4): a board fact from `build.rs`.
-#[cfg(all(has_pwm_audio, pwm_audio_pi4))]
-const PWM_AUDIO_BOARD: u32 = 4;
-#[cfg(all(has_pwm_audio, not(pwm_audio_pi4)))]
-const PWM_AUDIO_BOARD: u32 = 2;
 
 /// `(name, image, flags, memory limit, preferred core, send peers, privileges, mode, hw class)` for
 /// every service whose image the supervisor holds.
@@ -826,14 +821,7 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      16 * 1024 * 1024, 3, &["fs", "power"], 0, 0,
      godspeed_sdk::service_context::hwclass::WIFI_SDIO),
     // `audio-driver` is not here: it comes in through the contributor's door, `BUILTIN` below.
-    // The Pis' 3.5 mm jack (docs/audio.md, "The Pis"): PWM fed by the SoC's DMA engine. Named by its
-    // device kind - the kernel routes the jack's pins and starts the PWM clock as part of the grant,
-    // then maps the PWM and DMA pages and grants a DMA arena. `mode` says which Pi. One peer, `fs`, for
-    // `/system/services/<driver>/settings`.
-    #[cfg(has_pwm_audio)]
-    ("pwm-audio", PWM_AUDIO_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     16 * 1024 * 1024, 2, &["fs"], 0, PWM_AUDIO_BOARD,
-     godspeed_sdk::service_context::hwclass::AUDIO_PWM),
+    // `pwm-audio` is not here either: `BUILTIN`, by its contract's device kind (`hw_device = "audio_pwm"`).
     ("ping", PING_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, 0, &["pong"], 0, 0, 0),
     ("upper", UPPER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     ("mem-pressure", MEM_PRESSURE_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
@@ -951,6 +939,8 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
     ("audio-driver", AUDIO_DRIVER_ELF, include_str!("../../audio-driver/contracts/audio-driver.toml")),
     #[cfg(has_hw_enumerator)]
     ("hw-enumerator", HW_ENUMERATOR_ELF, include_str!("../../hw-enumerator/contracts/hw-enumerator.toml")),
+    #[cfg(has_pwm_audio)]
+    ("pwm-audio", PWM_AUDIO_ELF, include_str!("../../pwm-audio/contracts/pwm-audio.toml")),
 ];
 
 /// SYSTEM-ONLY AUTHORITY, and who holds it: the ONLY thing a built-in driver can be given that a contributor's
@@ -1072,9 +1062,6 @@ fn table_dma_pages(name: &str) -> u32 {
         // 128 KiB: the Pi 2's channels, descriptors, the disk's 32 KiB write gather and the radio's receive
         // ring of eight transfers (`services/dwc2`, `GATHER_BYTES`, `rtl::RX_SLOTS`); 64 KiB until 2026-10-22.
         "dwc2" => 32,
-        // A page of DMA control blocks and a 128 KiB ring of PWM words (`services/pwm-audio`, 33 pages
-        // laid out), and three spare.
-        "pwm-audio" => 36,
         // The rings and a receive ring of 256 x 2 KiB, to hold a whole 256 KiB receive window as it arrives
         // (`RX_RING_COUNT` for the e1000 and the RTL8168, `RX_RING_DESCS` for GENET: 256 + 8 buffers of 2 KiB,
         // 528 KiB exactly; `backlog/93`). It was 16, the EHCI default the NIC fell to.
@@ -1193,6 +1180,14 @@ fn in_tree_driver_of(class: u32, nic_on_bus: bool) -> Option<&'static str> {
     rows()
         .find(|row| (row.hw & hwclass::PCI != 0 && row.hw & 0x00FF_FFFF == class)
             || (nic_on_bus && class == 0x02_00_00 && row.hw == hwclass::NIC))
+        .map(|row| row.name)
+}
+
+/// The built-in driver of the FIXED device kind `kind` on this machine: the row that names the kind. A package that
+/// names it takes the device over from that driver, as it does for a PCI class (`installed::device_key`).
+fn in_tree_driver_of_kind(kind: u32) -> Option<&'static str> {
+    use godspeed_sdk::service_context::hwclass;
+    rows().find(|row| row.hw & hwclass::PCI == 0 && row.hw == kind && kind != hwclass::NONE && kind != hwclass::TEST_IRQ)
         .map(|row| row.name)
 }
 

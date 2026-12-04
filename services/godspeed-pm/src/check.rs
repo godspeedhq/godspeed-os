@@ -95,6 +95,11 @@ pub struct Contract {
     pub pci_irq: bool,
     /// `hw_dma`: the DMA arena it asks for, in bytes - memory its device reads and writes itself; 0 for none.
     pub dma_bytes: u64,
+    /// `hw_device`: a FIXED device a driver drives, by KIND - a block on the board that no bus enumerates (the Pis'
+    /// audio jack, the SDIO radio, a SoC's USB host or ethernet, the framebuffer). The kernel's own number for the
+    /// kind and its name. The kernel resolves the window from what it knows of the board, exactly as it resolves a
+    /// PCI class from its bus scan; a contract never names an address (operator, 2026-12-04: open to contributors).
+    pub device_kind: Option<(u32, &'static str)>,
     /// `hw_usb`: the USB device a driver drives, as (vendor, product); `None` for anything else.
     pub usb: Option<(u16, u16)>,
     /// `handover`: it can hand its state to a newer version of itself and end (`gs::handover`).
@@ -137,6 +142,24 @@ impl Checked {
     }
 }
 
+/// The device kinds a contract may name, as the schema spells them (`hw_device`), each the kernel's number for it
+/// (`hwclass::`). `ahci` and `test-irq` stay in the schema and are no device a driver is given: nothing grants the
+/// first any more, and the second is a test's software vector.
+fn device_kind(name: &str) -> Option<(u32, &'static str)> {
+    use godspeed_sdk::service_context::hwclass;
+    const KINDS: &[(&str, u32)] = &[
+        ("nic", hwclass::NIC), ("xhci", hwclass::XHCI), ("ehci", hwclass::EHCI), ("dwc2", hwclass::DWC2),
+        ("framebuffer", hwclass::FRAMEBUFFER), ("audio_pwm", hwclass::AUDIO_PWM), ("wifi_sdio", hwclass::WIFI_SDIO),
+    ];
+    KINDS.iter().find(|(n, _)| *n == name).map(|&(n, k)| (k, n))
+}
+
+/// The schema's name for the kernel's device kind `k` ([`device_kind`] backwards), for a line a person reads.
+pub fn device_kind_name(k: u32) -> Option<&'static str> {
+    ["nic", "xhci", "ehci", "dwc2", "framebuffer", "audio_pwm", "wifi_sdio"].into_iter()
+        .find(|n| device_kind(n).is_some_and(|(kk, _)| kk == k))
+}
+
 /// `32MiB`, `512KiB`, `1GiB` or a plain number of bytes.
 fn size_of(s: &str) -> Option<u64> {
     let (num, mul) = if let Some(n) = s.strip_suffix("GiB") { (n, 1u64 << 30) }
@@ -153,7 +176,7 @@ fn size_of(s: &str) -> Option<u64> {
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, core: None };
+                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, core: None, device_kind: None };
     let (mut name, mut version) = (None, None);
     let mut table = "";
     for (n, l) in lines(c) {
@@ -180,6 +203,10 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             Line::Pair("hw_pci_bar", Val::Int(b)) if table == "capabilities" && b <= 5 => out.pci_bar = b as u32,
             Line::Pair("hw_pci_bar", Val::Str("auto")) if table == "capabilities" => out.pci_bar = 7,
             Line::Pair("hw_pci_irq", Val::Bool(b)) if table == "capabilities" => out.pci_irq = b,
+            Line::Pair("hw_device", Val::Str(s)) if table == "capabilities" => {
+                out.device_kind = Some(device_kind(s).ok_or_else(|| text(format_args!(
+                    "contract.toml line {}: hw_device `{}` is not a device kind a driver is given", n, s)))?);
+            }
             Line::Pair("hw_usb", Val::Str(s)) if table == "capabilities" => {
                 let bad = || text(format_args!("contract.toml line {}: hw_usb is the vendor and product, four hex digits each: \"0403:6001\"", n));
                 let (v, p) = s.split_once(':').ok_or_else(bad)?;

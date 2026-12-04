@@ -937,9 +937,16 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
    far: `PCI_CFG` is system-only (operator, 2026-12-04). It reads ANY device's configuration space, which is bus
    discovery, the system's job; a driver for one device is told where its own device is and needs no more.
    `hw-enumerator` is its one holder, and the only exception this checklist has.
-4. No device a contract cannot name. A SoC block (`AUDIO_PWM`, `WIFI_SDIO`, `FRAMEBUFFER`, `DWC2`, the SoC NICs)
-   needs a contract key first, open to contributors.
-5. No board word (`mode`) and no `build.rs` fact deciding its grant.
+4. No device a contract cannot name. Decided (operator, 2026-12-04): a FIXED device - a block on the board no bus
+   enumerates - is named by KIND, `hw_device`, and that is open to contributors, approved at install like a PCI
+   class. The schema already had the key and every such driver's contract already used it; the supervisor's
+   reader now acts on it (`audio_pwm`, `wifi_sdio`, `framebuffer`, `dwc2`, `nic`, `xhci`, `ehci`), the kernel
+   resolves the window from what it knows of the board as it always did, and a package that names a kind takes
+   that device over from its in-tree driver exactly as for a PCI class.
+5. No board word (`mode`) and no `build.rs` fact deciding its grant. A driver that must tell boards apart asks
+   the board: InspectKernel query 30, `gs::driver::device::soc` (operator, 2026-12-04), which names the
+   system-on-chip - BCM2836, BCM2711, JH7110 or none - from what each port is built for or reads from its device
+   tree. It names a chip, never an instruction set, and a contributor's driver gets the same answer.
 6. Its pin in `COMMANDMENTS.baseline.toml` is unchanged by the move, or the difference is recorded.
 7. QEMU first, then a card on all five boards: every move changes the supervisor, which runs on all of them.
 
@@ -949,7 +956,7 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 |---|---|---|---|
 | `audio-driver` | 2,217 | nothing: a PCI class, its interrupt, a 96 KiB arena, `fs` | **moved**; QEMU: `osdev test audio` 69/0 (a first run missed one check by one block of silence, 8 of the 9 needed, and passed on the re-run); cards: not yet |
 | `hw-enumerator` | 392 | nothing, once `PCI_CFG` was decided system-only (item 3): its contract declares it and the supervisor's `SYSTEM_ONLY` honours it for this driver alone; a package that asks is refused at install | **moved**; QEMU: not yet; cards: not yet |
-| `pwm-audio` | 989 | `AUDIO_PWM` (item 4) and its board word (item 5) | |
+| `pwm-audio` | 989 | nothing, once a device kind was opened (item 4) and the board came from query 30 (item 5) | **moved**; its board word and `build.rs` fact deleted; QEMU: not yet; cards: not yet |
 | `wifi-usb` | 4,878 | its peers differ by board (`board::WIFI_USB_PEERS`) | |
 | `nic-driver` | 5,729 | the SoC NICs (item 4), its peers by board, unconfined (no key says so) | |
 | `block-driver` | 2,626 | its peers by board, unconfined (no key says so) | |
@@ -958,3 +965,14 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 | `ehci` | 2,027 | `USB_IMAGES`, and the SDK (`SDK-DEPENDENCY.baseline.txt`) | |
 | `xhci` | 8,623 | `USB_IMAGES`, the SoC hosts (item 4), and the SDK | |
 | `dwc2` | 7,978 | `DWC2` (item 4), and the SDK | |
+
+### The audio test's silence, measured (2026-12-04)
+
+`osdev test audio` judged the muted tone by counting whole 100 ms blocks of silence in QEMU's recording, at
+least 9. Moving `audio-driver` showed it failing one run in two, and the commit before the move failed the same
+check one run in six. Measured to the sample, the mute was identical every time - 956 to 997 ms of exact zeros -
+and what varied was where that silence started against the fixed 100 ms grid: starting 92 to 96 ms into a block
+it covered 9 whole blocks, starting 1.5 or 5.6 ms in it covered 8. The tones before it drift by a few
+milliseconds from run to run, so the check passed or failed by alignment. It now measures the longest run of
+exact digital zero and asks for 900 ms (`wav_longest_silence_ms` in `osdev/src/shell_test.rs`), which the mute
+meets on every recording kept and a mute that let sound through would not.
