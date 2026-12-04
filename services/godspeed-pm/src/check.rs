@@ -99,6 +99,9 @@ pub struct Contract {
     pub usb: Option<(u16, u16)>,
     /// `handover`: it can hand its state to a newer version of itself and end (`gs::handover`).
     pub handover: bool,
+    /// `[placement] core`: the core it prefers. A PREFERENCE: a core that is not there falls back to round-robin,
+    /// so a contract written on a four-core machine still starts on a two-core one. `None` for no preference.
+    pub core: Option<u32>,
 }
 
 impl Contract {
@@ -139,10 +142,14 @@ fn size_of(s: &str) -> Option<u64> {
     num.trim().parse::<u64>().ok()?.checked_mul(mul)
 }
 
-/// The contract's name, version, send peers, receive endpoint and memory limit.
-fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
+/// The contract's name, version, and what it requests (`Contract`).
+///
+/// ONE reader for every contract the supervisor acts on: a fetched package's, and since 2026-12-04 a built-in
+/// driver's, embedded in the supervisor beside its image (`docs/driver-library.md`, "The contributor's door").
+/// A key this does not read grants nothing, whoever wrote the contract.
+pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false };
+                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, core: None };
     let (mut name, mut version) = (None, None);
     let mut table = "";
     for (n, l) in lines(c) {
@@ -179,6 +186,9 @@ fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
                 out.dma_bytes = size_of(s).ok_or_else(|| text(format_args!("contract.toml line {}: `{}` is not a size", n, s)))?;
             }
             Line::Pair("handover", Val::Bool(b)) if table == "capabilities" => out.handover = b,
+            Line::Pair("core", Val::Int(c)) if table == "placement" => {
+                out.core = Some(u32::try_from(c).map_err(|_| text(format_args!("contract.toml line {}: placement.core is a core number", n)))?);
+            }
             Line::Pair("limit", Val::Str(s)) if table == "resources.memory" => {
                 out.memory_limit = size_of(s).ok_or_else(|| text(format_args!("contract.toml line {}: `{}` is not a size", n, s)))?;
             }

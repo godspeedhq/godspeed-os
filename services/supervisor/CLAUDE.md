@@ -6,7 +6,9 @@ unkillable thing. Spawned directly by the kernel (init removed, Phase 5).
 
 ## Responsibilities
 
-- Spawn the services in its `IMAGES` table per placement rules (§9.2); there is no manifest file.
+- Spawn the services in its `IMAGES` table per placement rules (§9.2); there is no manifest file. A driver in its
+  `BUILTIN` table is spawned from its embedded contract instead, by the reader and rules an installed package's
+  goes through (`docs/driver-library.md`, "The contributor's door").
 - Start a USB device's driver when its host reports the device attached, and stop it - without a restart -
   when the host reports it gone (`USB_MATCH`, `UsbState`, `docs/usb-device-drivers.md`; the hosts `dwc2`, `xhci` and
   `ehci`, each report naming its host, and each host's report taken for what that host has bound only; a driver is

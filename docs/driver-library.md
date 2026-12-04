@@ -888,3 +888,71 @@ a new crate held there. No kernel change, no new authority, no `unsafe`.
 `ctx.mmio()` with a wait counted in sleeps; it is on `gs::driver::registers` and `wait::until` now
 (`godspeed-cli`). `osdev test kinds` installs one package of each kind the CLI makes - service, utility, app, driver,
 built from the templates untouched - and sees each do its job, the driver driving QEMU's `edu`: 19/0.
+
+## The contributor's door: every driver granted by its contract (2026-12-04)
+
+**The operator's rule:** MISCIS stays exactly as it is, and everything else is bolted on, our own drivers
+included, through the same door a contributor's driver uses. The code half of that was already true: every
+driver is on `gs::driver`, and the one-way ratchet holds them there. The half that was not true is how a driver
+gets its AUTHORITY.
+
+**The door.** A contributor's driver states what it needs in its contract. The supervisor reads that contract
+with one reader (`check::contract`, `services/godspeed-pm/src/check.rs`) and turns it into a spawn request by
+one set of rules (`installed::device_grant` and `installed::memory_limit`, `services/supervisor/src/installed.rs`):
+a PCI device by class, its interrupt, a DMA arena of at most 2 MiB, peers, memory, a preferred core. No privilege
+bit, no address, no vector.
+
+**The side entrance, which is closing.** Our own drivers were started from rows written by hand in the
+supervisor (`IMAGES`, `USB_IMAGES`), each its own privilege word, peer list, device word and arena size. Their
+contracts existed, but as copies `contract_check.py` compared against the rows. So a built-in driver could be
+given things no contract can ask for, and nothing measured how many did.
+
+**What moves.** A driver whose contract can say everything its row said moves to the supervisor's `BUILTIN`
+table: its name, its image and its contract, embedded as text and read at spawn by the same reader and rules as
+an installed package's. Its row is deleted. Three gates hold the move:
+
+- `contract_check.py` stops reconciling it (there is one declaration now) and instead refuses any key in its
+  contract that the reader does not act on. The list of keys is read from `check.rs` itself, so the gate and the
+  reader cannot disagree. A key the reader ignores would be a claim of authority the driver is never given.
+- `commandments.py` (`VII-service-grants`) reads the grant from the contract and names the contract as the
+  grantor. The pin does not change when a driver moves, which is how the move proves it gave the driver exactly
+  what its row did.
+- `site_check.py` counts `BUILTIN` among the programs the supervisor starts.
+
+**What still differs, by design, and the whole of it:** a built-in driver's image is in the supervisor rather
+than on the disk, so it is approved by whoever built the image rather than by an answer at install; and it is in
+`MANAGED`, so it is restarted for ever rather than five times. Both are said in the `BUILTIN` comment.
+
+One change reached contributors in the same step: `[placement] core` is read now, for an installed package as
+for a built-in driver, as a PREFERENCE that falls back to round-robin.
+
+### The checklist a driver moves by
+
+1. Its contract is its grant: a `BUILTIN` row, and no row in `IMAGES` or `USB_IMAGES`.
+2. Every key in its contract is one the supervisor reads (`contract_check.py`).
+3. No privilege bit. A driver that needs one waits for a decision on that bit: a contract key a contributor can
+   ask for too, behind an operator question at install, or system-only with its reason recorded here. Decided so
+   far: `PCI_CFG` is system-only (operator, 2026-12-04). It reads ANY device's configuration space, which is bus
+   discovery, the system's job; a driver for one device is told where its own device is and needs no more.
+   `hw-enumerator` is its one holder, and the only exception this checklist has.
+4. No device a contract cannot name. A SoC block (`AUDIO_PWM`, `WIFI_SDIO`, `FRAMEBUFFER`, `DWC2`, the SoC NICs)
+   needs a contract key first, open to contributors.
+5. No board word (`mode`) and no `build.rs` fact deciding its grant.
+6. Its pin in `COMMANDMENTS.baseline.toml` is unchanged by the move, or the difference is recorded.
+7. QEMU first, then a card on all five boards: every move changes the supervisor, which runs on all of them.
+
+### Where each driver stands
+
+| Driver | Lines | What keeps it out | State |
+|---|---|---|---|
+| `audio-driver` | 2,217 | nothing: a PCI class, its interrupt, a 96 KiB arena, `fs` | **moved**; QEMU: `osdev test audio` 69/0 (a first run missed one check by one block of silence, 8 of the 9 needed, and passed on the re-run); cards: not yet |
+| `hw-enumerator` | 392 | `PCI_CFG`, a privilege bit (item 3): decided system-only, with it as the one holder | next |
+| `pwm-audio` | 989 | `AUDIO_PWM` (item 4) and its board word (item 5) | |
+| `wifi-usb` | 4,878 | its peers differ by board (`board::WIFI_USB_PEERS`) | |
+| `nic-driver` | 5,729 | the SoC NICs (item 4), its peers by board, unconfined (no key says so) | |
+| `block-driver` | 2,626 | its peers by board, unconfined (no key says so) | |
+| `wifi-driver` | 11,444 | `WIFI_SDIO` (item 4) | |
+| `console` | 1,785 | `FRAMEBUFFER` (item 4), and the SDK | |
+| `ehci` | 2,027 | `USB_IMAGES`, and the SDK (`SDK-DEPENDENCY.baseline.txt`) | |
+| `xhci` | 8,623 | `USB_IMAGES`, the SoC hosts (item 4), and the SDK | |
+| `dwc2` | 7,978 | `DWC2` (item 4), and the SDK | |

@@ -430,15 +430,88 @@ def check_print_authority() -> list:
                     "authority to TYPE COMMANDS (SEC-2), not to print; printing needs `log_write`" % crate.name)
     return problems
 
+# BUILT-IN DRIVERS THROUGH THE CONTRIBUTOR'S DOOR (2026-12-04, `docs/driver-library.md`). A driver in the
+# supervisor's `BUILTIN` table has NO row: the supervisor embeds its contract and reads it at spawn with the same
+# reader as an installed package's (`services/godspeed-pm/src/check.rs`, `contract`). There is nothing to
+# reconcile, because there is one declaration. What CAN go wrong is a key that reader does not know: it is
+# ignored at spawn, so the contract would claim something the driver is never given. That is the drift this file
+# exists to stop, so it is refused here instead.
+CHECK_RS = SERVICES / "godspeed-pm" / "src" / "check.rs"
+
+# Keys a built-in's contract may carry that the reader does not act on, each with why that is not a claim of
+# authority. Anything else it does not read fails.
+BUILTIN_UNREAD = {
+    ("capabilities", "log_write"): "every task holds it: the kernel mints it in slot 0 of every capability table",
+    ("resources.memory", "request"): "a sizing note, not a grant: the limit is what is enforced",
+}
+
+
+def builtin_table() -> dict:
+    """{name: contract path the supervisor embeds} for every row of the supervisor's `BUILTIN` table."""
+    src = SUPERVISOR_MAIN.read_text(encoding="utf-8")
+    t = re.search(r"const BUILTIN:[^=]*=\s*&\[(.*?)\n\];", src, re.S)
+    if not t:
+        return {}
+    out = {}
+    for name, rel in re.findall(r'\(\s*"([a-z0-9-]+)"\s*,\s*[A-Z0-9_]+_ELF\s*,\s*include_str!\(\s*"([^"]+)"\s*\)', t.group(1)):
+        out[name] = (SUPERVISOR_MAIN.parent / rel).resolve()
+    return out
+
+
+def read_keys() -> set:
+    """The (table, key) pairs `check.rs`'s `contract` acts on, read from its match arms."""
+    src = CHECK_RS.read_text(encoding="utf-8")
+    keys = set()
+    for key, table in re.findall(r'Line::Pair\("([a-z_]+)",[^\n]*?if table\s*(?:== "([a-z._]+)"|\.is_empty\(\))', src):
+        keys.add((table or "", key))
+    return keys
+
+
+def check_builtin_contract(name: str, path: Path, known: set) -> list:
+    """Every key in a built-in's contract is one the supervisor acts on, or one listed in BUILTIN_UNREAD."""
+    problems = []
+    table = ""
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        m = re.match(r"\[\[?([A-Za-z0-9_.-]+)\]?\]$", line)
+        if m:
+            table = m.group(1)
+            continue
+        m = re.match(r"([A-Za-z0-9_]+)\s*=", line)
+        if not m:
+            continue
+        key = (table, m.group(1))
+        if key in known or key in BUILTIN_UNREAD:
+            continue
+        where = "%s.%s" % key if table else key[1]
+        problems.append(f"  FAIL  {name}: `{where}` (line {n}) - the supervisor reads this driver's contract "
+                        f"at spawn and does not read that key, so it grants nothing; remove it, or teach "
+                        f"`check.rs` to read it so a contributor's driver can ask for it too")
+    return problems
+
+
 def main() -> int:
     source = KERNEL_CFG.read_text(encoding="utf-8")
     kernel_hw = parse_service_hw(source)
     failures: list[str] = []
+    builtin = builtin_table()
+    known = read_keys()
+    if builtin and not known:
+        failures.append(f"  FAIL  cannot read which keys {CHECK_RS.relative_to(REPO_ROOT).as_posix()} acts on - "
+                        f"refusing to pass the built-in contracts on a check that read nothing")
 
     for name in CONTRACTED:
         toml_path = SERVICES / name / "contracts" / f"{name}.toml"
         if not toml_path.exists():
             failures.append(f"  FAIL  {name}: contract not found at {toml_path.relative_to(REPO_ROOT).as_posix()}")
+            continue
+        if name in builtin:
+            if builtin[name] != toml_path.resolve():
+                failures.append(f"  FAIL  {name}: the supervisor embeds {builtin[name]} as its contract, "
+                                f"not {toml_path.relative_to(REPO_ROOT).as_posix()}")
+            failures += check_builtin_contract(name, toml_path, known)
             continue
 
         t = parse_toml(toml_path)
@@ -520,8 +593,9 @@ def main() -> int:
         print("is keystroke injection (SEC-2) and is never the capability for output.")
         return 1
 
-    print(f"Contract reconcile passed - {len(CONTRACTED)} contracts match their kernel service_config "
-          f"(memory limit, placement core, ipc_send), and {len(examples)} example contracts their spawn "
+    print(f"Contract reconcile passed - {len(CONTRACTED) - len(builtin)} contracts match their kernel service_config "
+          f"(memory limit, placement core, ipc_send), {len(builtin)} built-in driver contract(s) are their own "
+          f"grant and use only keys the supervisor reads, and {len(examples)} example contracts their spawn "
           f"rows ({len(EXAMPLE_EXEMPT)} field(s) exempt, each with its reason).")
     print("Contract vs code: every crate that prints through `godspeed::io` declares `log_write`, "
           "and every `console_push` declaration is used.")

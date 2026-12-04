@@ -1426,8 +1426,41 @@ def _service_grants():
     sup_path = "services/supervisor/src/main.rs"
     sup = _grant_decomment(read(os.path.join(ROOT, sup_path)))
     rows = list(re.finditer(r'\(\s*"([a-z0-9-]+)"\s*,\s*[A-Z0-9_]+_ELF\b', sup))
+    # THE `BUILTIN` TABLE HAS NO GRANT IN ITS ROWS (2026-12-04, `docs/driver-library.md`, "The contributor's
+    # door"): each row is a name, an image and the CONTRACT the supervisor reads at spawn, by the reader and the
+    # rules an installed package's goes through. So the grant is read from that contract, the same fields that
+    # reader acts on, and the contract is named as the grantor - a widening there is a widening here.
+    builtin = re.search(r"const BUILTIN:[^=]*=\s*&\[(.*?)\n\];", sup, re.S)
+    builtin_span = (builtin.start(), builtin.end()) if builtin else (0, 0)
+    if builtin:
+        for name, rel in re.findall(r'\(\s*"([a-z0-9-]+)"\s*,\s*[A-Z0-9_]+_ELF\s*,\s*include_str!\(\s*"([^"]+)"\s*\)',
+                                    builtin.group(1)):
+            cpath = os.path.normpath(os.path.join("services/supervisor/src", rel)).replace(os.sep, "/")
+            full = os.path.join(ROOT, cpath)
+            if not os.path.exists(full):
+                add(name, "contract-unreadable", sup_path)
+                continue
+            cap = ""
+            table = ""
+            for line in read(full).splitlines():
+                line = line.split("#", 1)[0].strip()
+                t = re.match(r"\[\[?([A-Za-z0-9_.-]+)\]?\]$", line)
+                if t:
+                    table = t.group(1)
+                    continue
+                if table == "capabilities":
+                    cap += line + "\n"
+            if re.search(r'^hw_pci_class\s*=', cap, re.M):
+                add(name, "hw:pci_irq" if re.search(r'^hw_pci_irq\s*=\s*true', cap, re.M) else "hw:pci", cpath)
+            if re.search(r'^hw_usb\s*=', cap, re.M):
+                add(name, "hw:usb", cpath)
+            send = re.search(r'^ipc_send\s*=\s*\[([^\]]*)\]', cap, re.M)
+            for peer in re.findall(r'"([a-z0-9/-]+)"', send.group(1) if send else ""):
+                add(name, f"peer:{peer}", cpath)
     for i, m in enumerate(rows):
         name = m.group(1)
+        if builtin_span[0] <= m.start() < builtin_span[1]:
+            continue
         # A row ends at the next row or at the end of ITS TABLE (`];`), whichever is first. It used to run
         # to the next row or the end of the FILE, so the last row of the last table was credited with every
         # `privbits::` and `hwclass::` written anywhere below it: `dwc2`, last for months, was pinned as

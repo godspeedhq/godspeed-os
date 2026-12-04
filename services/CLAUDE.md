@@ -125,7 +125,9 @@ Pong and ping start communicating within ~10 s of boot. `"supervisor: ready"` ap
    `supervisor/build.rs`, a `static ..._ELF` and an `IMAGES` row in `supervisor/src/main.rs`, and a
    spawn call in its `service_main` - plus `MANAGED` if it is to be restarted, which restarts and does
    not start. The kernel holds no image but the supervisor's (CLAUDE.md 14.1), so a service with a
-   contract and no row is never started.
+   contract and no row is never started. A DRIVER goes in `BUILTIN` instead of `IMAGES` when its contract
+   can say everything it needs: its contract is then its grant, read as an installed package's is
+   (`docs/driver-library.md`, "The contributor's door").
 6. Run `osdev validate` - must pass before any PR.
 
 ## Service rules

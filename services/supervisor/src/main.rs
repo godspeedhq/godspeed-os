@@ -837,24 +837,7 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     ("wifi-driver", WIFI_DRIVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
      16 * 1024 * 1024, 3, &["fs", "power"], 0, 0,
      godspeed_sdk::service_context::hwclass::WIFI_SDIO),
-    // The HD Audio controller (docs/audio.md). Named by the bus, like every PCI driver since step D:
-    // 0x040300 is class 0x04 multimedia, subclass 0x03 HD Audio, and the registers are in BAR0.
-    //
-    // A2 ADDS A DMA ARENA (`dma_pages` below): the command rings and a ring of sound. On this driver's
-    // death the kernel clears its device's bus mastering, keyed on the device it was given
-    // (`kernel/src/task/scheduler.rs`). WITH an interrupt (`pci_irq`): the stream interrupts as each
-    // period is played and the driver refills then; the kernel picks the vector from its MSI pool.
-    // One peer, `fs`, for `/system/services/<driver>/settings` - the volume and the mute kept across a restart (A4).
-    //
-    // CONFINED behind the IOMMU (§6.4), where there is one: every DMA the controller makes - the command
-    // rings, the buffer descriptor list, the ring of sound - is inside the arena, so nothing it does
-    // legitimately is refused, and a driver that pointed it elsewhere would fault instead of writing.
-    // The second confined driver after `xhci`; the kernel releases the confinement on its death by the
-    // device it was given, not its name (`kernel/src/task/scheduler.rs`).
-    #[cfg(has_audio_driver)]
-    ("audio-driver", AUDIO_DRIVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     16 * 1024 * 1024, 2, &["fs"], 0, 0,
-     godspeed_sdk::service_context::hwclass::pci_irq(0x04_03_00, 0, true)),
+    // `audio-driver` is not here: it comes in through the contributor's door, `BUILTIN` below.
     // The Pis' 3.5 mm jack (docs/audio.md, "The Pis"): PWM fed by the SoC's DMA engine. Named by its
     // device kind - the kernel routes the jack's pins and starts the PWM clock as part of the grant,
     // then maps the PWM and DMA pages and grants a DMA arena. `mode` says which Pi. One peer, `fs`, for
@@ -961,14 +944,156 @@ const USB_IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
 const _: () = assert!(!USB_IMAGES.is_empty(),
     "a USB host image was embedded but USB_IMAGES has no row for it");
 
+/// BUILT-IN DRIVERS THROUGH THE CONTRIBUTOR'S DOOR (`docs/driver-library.md`, "The contributor's door").
+///
+/// Each is its image and its CONTRACT, the `.toml` in its crate, embedded as text and read at spawn by the
+/// same reader and the same rules as an installed package's (`check::contract`, `installed::device_grant`,
+/// `installed::memory_limit`). Nothing about it is written here: no privilege word, no peer list, no device
+/// word, no arena size. So a built-in driver can be given nothing a contributor's driver could not ask for,
+/// and its contract is what it is given rather than a copy of it that `contract_check.py` compares.
+///
+/// What still differs, by design, and the whole of it: the image is in the supervisor rather than on the disk,
+/// so it is approved by whoever built the image rather than by an answer at install; and it is in `MANAGED`,
+/// so it is restarted for ever rather than [`installed::RESTARTS_MAX`] times.
+///
+/// The table may only GROW as rows leave `IMAGES` and `USB_IMAGES`; a driver moves here when its contract can
+/// say everything its row said.
+const BUILTIN: &[(&str, &[u8], &str)] = &[
+    #[cfg(has_audio_driver)]
+    ("audio-driver", AUDIO_DRIVER_ELF, include_str!("../../audio-driver/contracts/audio-driver.toml")),
+];
+
+/// Who a spawn row's peers are: written in the row, or requested by its contract.
+enum RowPeers {
+    Table(&'static [&'static str]),
+    Contract(check::Contract),
+}
+
+/// One program the supervisor can start from an image it holds, whichever table it came from. Every reader of
+/// "what can this supervisor start, and with what" goes through [`rows`], so a driver moving to `BUILTIN` is
+/// seen the same by all of them.
+struct Row {
+    name: &'static str,
+    image: &'static [u8],
+    flags: u32,
+    mem: u64,
+    core: u32,
+    peers: RowPeers,
+    privs: u32,
+    mode: u32,
+    hw: u32,
+    dma_pages: u32,
+}
+
+impl Row {
+    fn has_peer(&self, p: &str) -> bool {
+        match &self.peers {
+            RowPeers::Table(t) => t.contains(&p),
+            RowPeers::Contract(c) => c.peers().any(|q| q == p),
+        }
+    }
+
+    fn from_table(r: &(&'static str, &'static [u8], u32, u64, u32, &'static [&'static str], u32, u32, u32)) -> Row {
+        let &(name, image, flags, mem, core, peers, privs, mode, hw) = r;
+        Row { name, image, flags, mem, core, peers: RowPeers::Table(peers), privs, mode, hw, dma_pages: table_dma_pages(name) }
+    }
+
+    /// A built-in driver's row, read from its contract. Refused, with the reason, when the contract does not
+    /// read or asks for what no driver is given; [`check_builtin`] says so at boot.
+    fn from_contract(&(name, image, text): &(&'static str, &'static [u8], &'static str)) -> Result<Row, check::Text> {
+        let (cname, _, c) = check::contract(text)?;
+        if cname != name {
+            let mut t = check::Text::new();
+            let _ = core::fmt::Write::write_fmt(&mut t, format_args!("its contract names `{}`", cname));
+            return Err(t);
+        }
+        let grant = installed::device_grant(&c)?;
+        let flags = if c.receives || grant.needs_endpoint { godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV } else { 0 };
+        Ok(Row { name, image, flags, mem: installed::memory_limit(&c), core: c.core.unwrap_or(u32::MAX),
+                 privs: 0, mode: 0, hw: grant.hw_flags, dma_pages: grant.dma_pages, peers: RowPeers::Contract(c) })
+    }
+}
+
+/// Every program this supervisor holds an image for. A built-in driver whose contract does not read is left
+/// out, so nothing treats it as running or startable; [`check_builtin`] names it at boot, and a spawn of it says why.
+fn rows() -> impl Iterator<Item = Row> {
+    IMAGES.iter().chain(USB_IMAGES.iter()).map(Row::from_table)
+        .chain(BUILTIN.iter().filter_map(|b| Row::from_contract(b).ok()))
+}
+
+/// Say at boot, loudly, any built-in driver whose contract the supervisor cannot act on: it is not started.
+fn check_builtin(ctx: &ServiceContext) {
+    for b in BUILTIN {
+        if let Err(why) = Row::from_contract(b) {
+            ctx.log_fmt(format_args!("supervisor: built-in {} NOT STARTED - its contract: {}", b.0, why.as_str()));
+        }
+    }
+}
+
+/// The DMA arena a row's driver needs, in 4 KiB pages - for EVERY class, PCI or fixed: the kernel holds no
+/// size of its own (2026-10-21), and refuses a DMA device whose request names none. A SIZE, not an
+/// address - the kernel still decides WHERE the arena lives; this says only how big. Zero for a
+/// register-only driver. For the hand-written rows only: a `BUILTIN` driver asks in its contract (`hw_dma`).
+///
+/// Kept beside the table rather than as a tenth column: it applies to the rows whose device DMAs, and widening
+/// every row to carry a field that is 0 for twenty of them would be noise. Each leaves when its driver moves to
+/// `BUILTIN`.
+fn table_dma_pages(name: &str) -> u32 {
+    match name {
+        // 64 KiB - the size `HwClass::Ahci` implied before the class had a name in the kernel.
+        "block-driver" => 16,
+        // 48 pages of control structures (command and event rings, DCBAA, ERST, ten per-device slices so a
+        // hub and what is behind it can be addressed at once - six until 2026-10-25, which the Wyse's two
+        // USB3 hubs, a keyboard, the WiFi dongle and the boot stick outnumbered), 256 scratchpad buffers (the T630's AMD xHCI
+        // asks for 256 and malfunctions without them), and the disk's 32 pages (its rings, its command
+        // page, its data page and two 56 KiB gather buffers, `services/xhci/src/msc.rs`), kept apart ON
+        // PURPOSE: the Pi 4 lost days to one page shared by a keyboard report, a hub's port status and the
+        // disk's CBW. The kernel held these sizes as a constant of its own until 2026-10-21.
+        "xhci" => 48 + 256 + 32,
+        // 64 KiB: the control transfer and the poll slots (`services/ehci`), as main had it. Not more: the
+        // driver zeroes both parts on every control transfer, and the xHCI-sized 1 MiB it once shared a
+        // constant with regressed back-port enumeration.
+        "ehci" => 16,
+        // 128 KiB: the Pi 2's channels, descriptors, the disk's 32 KiB write gather and the radio's receive
+        // ring of eight transfers (`services/dwc2`, `GATHER_BYTES`, `rtl::RX_SLOTS`); 64 KiB until 2026-10-22.
+        "dwc2" => 32,
+        // A page of DMA control blocks and a 128 KiB ring of PWM words (`services/pwm-audio`, 33 pages
+        // laid out), and three spare.
+        "pwm-audio" => 36,
+        // The rings and a receive ring of 256 x 2 KiB, to hold a whole 256 KiB receive window as it arrives
+        // (`RX_RING_COUNT` for the e1000 and the RTL8168, `RX_RING_DESCS` for GENET: 256 + 8 buffers of 2 KiB,
+        // 528 KiB exactly; `backlog/93`). It was 16, the EHCI default the NIC fell to.
+        "nic-driver" => 132,
+        _ => 0,
+    }
+}
+
 /// Spawn `name` from a supervisor-held image, if we hold one. `None` means no image by that name is
 /// held here; the caller then asks the kernel, whose catalogue holds only the supervisor (step C).
 fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
                   installs: &[(&str, CapHandle)])
     -> Option<Result<Option<CapHandle>, godspeed_sdk::Error>>
 {
-    let &(_, image, flags, mem, table_core, table_peers, privs, mode, hw) =
-        IMAGES.iter().chain(USB_IMAGES.iter()).find(|(n, ..)| *n == name)?;
+    let row = match BUILTIN.iter().find(|b| b.0 == name) {
+        Some(b) => match Row::from_contract(b) {
+            Ok(r) => r,
+            Err(why) => {
+                ctx.log_fmt(format_args!("supervisor: built-in {} not started - its contract: {}", name, why.as_str()));
+                return Some(Err(godspeed_sdk::Error::InvalidArgument));
+            }
+        },
+        None => Row::from_table(IMAGES.iter().chain(USB_IMAGES.iter()).find(|(n, ..)| *n == name)?),
+    };
+    let (image, flags, mem, table_core, privs, mode, hw) = (row.image, row.flags, row.mem, row.core, row.privs, row.mode, row.hw);
+    let mut contract_peers: [&str; check::MAX_PEERS] = [""; check::MAX_PEERS];
+    let table_peers: &[&str] = match &row.peers {
+        RowPeers::Table(t) => t,
+        RowPeers::Contract(c) => {
+            let mut n = 0;
+            for p in c.peers() { if n < contract_peers.len() { contract_peers[n] = p; n += 1; } }
+            &contract_peers[..n]
+        }
+    };
     let mut req = godspeed_sdk::service_context::SpawnRequest::new(image, name);
     // An explicit core from the caller wins (a RESTART override, 14.4); otherwise the table's
     // preference, which is what the contract declares. The DIFFERENCE between those two is carried
@@ -995,43 +1120,9 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
             ask_bdf_for_class(ctx, hw & 0x00FF_FFFF)
         } else { 0 };
     }
-    // The DMA arena a driver needs, in 4 KiB pages - for EVERY class, PCI or fixed: the kernel holds no
-    // size of its own (2026-10-21), and refuses a DMA device whose request names none. A SIZE, not an
-    // address - the kernel still decides WHERE the arena lives; this says only how big. Zero for a
-    // register-only driver.
-    //
-    // Kept beside the table rather than as a tenth column: it applies to the seven rows whose device
-    // DMAs, and widening every row to carry a field that is 0 for twenty of them would be noise. Folds into the row if that stops being true.
-    req.dma_pages    = match name {
-        // 64 KiB - the size `HwClass::Ahci` implied before the class had a name in the kernel.
-        "block-driver" => 16,
-        // 48 pages of control structures (command and event rings, DCBAA, ERST, ten per-device slices so a
-        // hub and what is behind it can be addressed at once - six until 2026-10-25, which the Wyse's two
-        // USB3 hubs, a keyboard, the WiFi dongle and the boot stick outnumbered), 256 scratchpad buffers (the T630's AMD xHCI
-        // asks for 256 and malfunctions without them), and the disk's 32 pages (its rings, its command
-        // page, its data page and two 56 KiB gather buffers, `services/xhci/src/msc.rs`), kept apart ON
-        // PURPOSE: the Pi 4 lost days to one page shared by a keyboard report, a hub's port status and the
-        // disk's CBW. The kernel held these sizes as a constant of its own until 2026-10-21.
-        "xhci" => 48 + 256 + 32,
-        // 64 KiB: the control transfer and the poll slots (`services/ehci`), as main had it. Not more: the
-        // driver zeroes both parts on every control transfer, and the xHCI-sized 1 MiB it once shared a
-        // constant with regressed back-port enumeration.
-        "ehci" => 16,
-        // 128 KiB: the Pi 2's channels, descriptors, the disk's 32 KiB write gather and the radio's receive
-        // ring of eight transfers (`services/dwc2`, `GATHER_BYTES`, `rtl::RX_SLOTS`); 64 KiB until 2026-10-22.
-        "dwc2" => 32,
-        // A page of DMA control blocks and a 128 KiB ring of PWM words (`services/pwm-audio`, 33 pages
-        // laid out), and three spare.
-        "pwm-audio" => 36,
-        // The rings and a receive ring of 256 x 2 KiB, to hold a whole 256 KiB receive window as it arrives
-        // (`RX_RING_COUNT` for the e1000 and the RTL8168, `RX_RING_DESCS` for GENET: 256 + 8 buffers of 2 KiB,
-        // 528 KiB exactly; `backlog/93`). It was 16, the EHCI default the NIC fell to.
-        "nic-driver" => 132,
-        // 68 KiB used, rounded up: the command rings (CORB 1 KiB, RIRB 2 KiB), the buffer descriptor
-        // list, and a 64 KiB ring of sound - about a third of a second at 48 kHz stereo (docs/audio.md).
-        "audio-driver" => 24,
-        _ => 0,
-    };
+    // The DMA arena, in 4 KiB pages: a SIZE, never an address - the kernel decides WHERE it lives, and refuses a
+    // DMA device whose request names none. A `BUILTIN` driver's comes from its contract (`hw_dma`).
+    req.dma_pages    = row.dma_pages;
     // Peers likewise: a caller that has caps to provide passes them, otherwise the declared list.
     let use_peers = if peers.is_empty() { table_peers } else { peers };
     // Caller-provided peer caps, when there are any. The kernel checks each holds GRANT, so passing
@@ -1084,10 +1175,10 @@ fn usb_host() -> Option<&'static str> {
 /// this the two would share the device. Asked of the kernel once (`Installed::new`), never assumed from the ISA.
 fn in_tree_driver_of(class: u32, nic_on_bus: bool) -> Option<&'static str> {
     use godspeed_sdk::service_context::hwclass;
-    IMAGES.iter().chain(USB_IMAGES.iter())
-        .find(|row| (row.8 & hwclass::PCI != 0 && row.8 & 0x00FF_FFFF == class)
-            || (nic_on_bus && class == 0x02_00_00 && row.8 == hwclass::NIC))
-        .map(|row| row.0)
+    rows()
+        .find(|row| (row.hw & hwclass::PCI != 0 && row.hw & 0x00FF_FFFF == class)
+            || (nic_on_bus && class == 0x02_00_00 && row.hw == hwclass::NIC))
+        .map(|row| row.name)
 }
 
 /// The test-probe image - 195 test modes in one binary (docs/probe-params-design.md).
@@ -1759,8 +1850,8 @@ fn managed_answer(map: &NameCapMap, usb: &UsbState, inst: &installed::Installed,
 /// Does `name` drive a device - a spawn row that names one, or a USB device's driver?
 fn drives_device(name: &str) -> bool {
     use godspeed_sdk::service_context::hwclass;
-    IMAGES.iter().chain(USB_IMAGES.iter())
-        .any(|row| row.0 == name && row.8 != hwclass::NONE && row.8 != hwclass::TEST_IRQ)
+    rows()
+        .any(|row| row.name == name && row.hw != hwclass::NONE && row.hw != hwclass::TEST_IRQ)
         || USB_MATCH.iter().any(|m| m.driver == name)
 }
 
@@ -1881,11 +1972,11 @@ fn devices_answer(usb: &UsbState, out: &mut [u8; DEVICES_REPLY_MAX]) -> usize {
     };
     // BOTH tables: the USB hosts (`xhci`, `ehci`) are spawned from `USB_IMAGES`, and reading `IMAGES`
     // alone left every host controller reported as having no driver while it ran (the Wyse, 2026-10-08).
-    for row in IMAGES.iter().chain(USB_IMAGES.iter()) {
-        let hw = row.8;
+    for row in rows() {
+        let hw = row.hw;
         // No device, or the test vector that is not a device at all.
         if hw == hwclass::NONE || hw == hwclass::TEST_IRQ { continue; }
-        let name = row.0.as_bytes();
+        let name = row.name.as_bytes();
         if put(&[b"H", &hw.to_le_bytes(), &[name.len() as u8], name], out, &mut n) { count += 1; }
     }
     // The host named on each row is the one that has the device bound, among those its driver is wired to; one not
@@ -2031,7 +2122,7 @@ fn tell_radio_of_dongle(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, 
 fn map_keeps(name: &str) -> bool {
     is_watched(name)
         || USB_MATCH.iter().any(|m| m.driver == name)
-        || IMAGES.iter().chain(USB_IMAGES.iter()).any(|row| row.5.contains(&name))
+        || rows().any(|row| row.has_peer(name))
 }
 
 /// The supervisor letting go of a cap it held in the name map, or held for a caller: one site.
@@ -2195,6 +2286,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // kernel name-directory (Path C, §3.7).
     #[allow(unused_mut)]
     let mut name_map = NameCapMap::new();
+
+    // A built-in driver whose contract this cannot act on is named now, before anything is started, rather than
+    // discovered as a driver that never came up (`BUILTIN`).
+    check_builtin(&ctx);
 
     // Path C / Phase 5: the kernel boots the supervisor directly (init is removed), so the
     // supervisor now spawns `events` - moved here from init. events is not TCB (§11.3): retry

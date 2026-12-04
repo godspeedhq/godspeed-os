@@ -252,7 +252,8 @@ def check_services_covered():
     # under a second name (`ask-net`, `observe-now`) has no crate of its own. Both are told apart by
     # the tree, not by a list kept here.
     rows = []
-    for table in ("IMAGES", "USB_IMAGES"):
+    # `BUILTIN` too (2026-12-04): a driver that moved to its contract is still a program it starts.
+    for table in ("IMAGES", "USB_IMAGES", "BUILTIN"):
         t = re.search(r"const %s:[^=]*=\s*&\[(.*?)\n\];" % table, code, re.S)
         if not t:
             return out + ["site_check: cannot find `const %s` in services/supervisor/src/main.rs - "

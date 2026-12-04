@@ -62,6 +62,44 @@ pub const DMA_MAX: u64 = 2 * 1024 * 1024;
 /// How long a built-in driver is given to end when a package takes its device over, before the package is refused.
 const STAND_DOWN_MS: u64 = 2000;
 
+/// What a driver's contract is given for its PCI device. The SAME for a fetched package and a built-in driver
+/// (`docs/driver-library.md`, "The contributor's door"): the built-in driver's contract is read by this, not
+/// copied into a row, so neither can be given what the other could not ask for.
+#[derive(Clone, Copy)]
+pub struct DeviceGrant {
+    /// The device class, its BAR and its interrupt, confined where an IOMMU can confine it (6.4); `NONE` for none.
+    pub hw_flags: u32,
+    /// An interrupt arrives as a message, so a driver that asks for one needs an endpoint: the kernel routes the
+    /// vector to the task's endpoint at spawn, and to nothing when it has none (`irq: ... routed: NO - discarded`).
+    pub needs_endpoint: bool,
+    /// The DMA arena, in 4 KiB pages: a SIZE, never an address.
+    pub dma_pages: u32,
+}
+
+/// The device a contract asks for, refused when it asks for more than any driver is given. A contract that names
+/// no device is given none, and one that asks for an interrupt or DMA memory without naming a device is refused:
+/// what it asked for would otherwise be dropped without a word (26.7).
+pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
+    use godspeed_sdk::service_context::hwclass;
+    let Some(class) = c.pci_class else {
+        if c.pci_irq || c.dma_bytes > 0 {
+            return Err(text(format_args!("its contract asks for an interrupt or DMA memory and names no device (hw_pci_class)")));
+        }
+        return Ok(DeviceGrant { hw_flags: hwclass::NONE, needs_endpoint: false, dma_pages: 0 });
+    };
+    if c.dma_bytes > DMA_MAX {
+        return Err(text(format_args!("its contract asks for {} KiB of DMA memory, and a driver is given at most {} KiB",
+            c.dma_bytes / 1024, DMA_MAX / 1024)));
+    }
+    let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, true) } else { hwclass::pci(class, c.pci_bar, true) };
+    Ok(DeviceGrant { hw_flags, needs_endpoint: c.pci_irq, dma_pages: c.dma_bytes.div_ceil(4096) as u32 })
+}
+
+/// The memory a contract is given: its `limit`, at most [`MEMORY_MAX`], or [`MEMORY_DEFAULT`] when it names none.
+pub fn memory_limit(c: &check::Contract) -> u64 {
+    match c.memory_limit { 0 => MEMORY_DEFAULT, m => m.min(MEMORY_MAX) }
+}
+
 /// This machine's architecture, in the package format's spelling.
 fn this_arch() -> Option<&'static str> {
     Arch::ALL.into_iter().find(|a| env!("SUPERVISOR_TARGET").starts_with(a.as_str())).map(|a| a.as_str())
@@ -588,28 +626,18 @@ impl Installed {
             if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.pci_class == Some(class)) {
                 return Err(text(format_args!("its device class {:06x} is driven already by the installed {}", class, other.name())));
             }
-            let dma = checked.contract.dma_bytes;
-            if dma > DMA_MAX {
-                return Err(text(format_args!("its contract asks for {} KiB of DMA memory, and a package is given at most {} KiB",
-                    dma / 1024, DMA_MAX / 1024)));
-            }
-            if dma > 0 && !memory {
+            let grant = device_grant(&checked.contract)?;
+            if grant.dma_pages > 0 && !memory {
                 return Err(text(format_args!("its contract asks for DMA memory, and its grant does not give it - its device could not reach memory")));
             }
-            // Confined where an IOMMU can confine it: the device then reaches its arena and nothing else (6.4).
-            req.hw_flags = if checked.contract.pci_irq {
-                godspeed_sdk::service_context::hwclass::pci_irq(class, checked.contract.pci_bar, true)
-            } else {
-                godspeed_sdk::service_context::hwclass::pci(class, checked.contract.pci_bar, true)
-            };
-            // An interrupt is delivered as a message, so it needs an endpoint: the kernel routes the vector to the task's
-            // endpoint at spawn, and to nothing when it has none (`irq: ... routed: NO - discarded`).
-            if checked.contract.pci_irq { req.flags |= SPAWN_FLAG_REQ_RECV; }
+            req.hw_flags = grant.hw_flags;
+            if grant.needs_endpoint { req.flags |= SPAWN_FLAG_REQ_RECV; }
             req.bdf = 0;
-            req.dma_pages = dma.div_ceil(4096) as u32;
+            req.dma_pages = grant.dma_pages;
             stood_down = self.in_tree_driver(class);
         }
-        req.memory_limit = match checked.contract.memory_limit { 0 => MEMORY_DEFAULT, m => m.min(MEMORY_MAX) };
+        req.memory_limit = memory_limit(&checked.contract);
+        req.core = checked.contract.core.unwrap_or(u32::MAX);
         // A handover-capable start carries a fresh KEY in its spawn mode, which only this supervisor can set: an offer
         // must carry it, so no client of the service can make it hand its state away (`gs::handover`).
         // No hardware random source, no key, and so no handover for this start: it is recorded as unable, and an upgrade
