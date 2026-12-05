@@ -488,9 +488,8 @@ mod board {
     /// `ehci`'s send peers: `events`, and `supervisor` for the report of the device it binds for a driver of its own
     /// (`usbdev`), where the supervisor starts drivers for USB devices at all - the same condition as `xhci`'s.
     pub const EHCI_PEERS: &[&str] = if cfg!(has_wifi_usb) { &["events", "supervisor"] } else { &["events"] };
-    /// The dongle driver's peers: the USB host that serves its dongle, and `fs` for `/system/shared/wifi/keys`. `dwc2` on
-    /// the board that has it, `xhci` on the others (U2a).
-    pub const WIFI_USB_PEERS: &[&str] = if cfg!(has_dwc2) { &["dwc2", "fs"] } else { &["xhci", "fs"] };
+    // (`wifi-usb`'s peers were a board constant here until 2026-12-05. Its contract lists every host it can be
+    // served by, and the supervisor grants the ones this image holds - `image_holds`.)
 
     /// `ask`'s send peers (`docs/ask-design.md`): the shell for its answer, the supervisor for its
     /// read-only questions, `fs` and `block-driver` for storage, then the ONE USB host this board's disk
@@ -872,15 +871,8 @@ const USB_IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      64 * 1024 * 1024, 0, board::DWC2_PEERS,
      godspeed_sdk::service_context::privbits::CONSOLE_PUSH, 0,
      godspeed_sdk::service_context::hwclass::DWC2),
-    // The USB WiFi dongle's driver (docs/wifi-usb.md). NO hardware grant - no window, no arena, no
-    // interrupt, no device class: everything it does to the chip is a request to the USB host that bound
-    // the dongle, which answers for that one device only (`godspeed_wifi::usbfn`). Its peers are that host
-    // and `fs`, which holds `/system/shared/wifi/keys` for the serve loop every radio shares (`godspeed_wifi::serve`, R4)
-    // - the same reason `wifi-driver` has it. Unplaced: it is idle until a dongle is there, and a radio's
-    // work is milliseconds at a time.
-    #[cfg(has_wifi_usb)]
-    ("wifi-usb", WIFI_USB_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     8 * 1024 * 1024, u32::MAX, board::WIFI_USB_PEERS, 0, 0, 0),
+    // `wifi-usb` is not here: `BUILTIN`, by its contract. It holds no hardware; the supervisor starts it when
+    // a host it names reports the dongle (`USB_MATCH`).
 ];
 
 /// A build that EMBEDDED a USB host image must have a row to spawn it with.
@@ -918,6 +910,8 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
     ("pwm-audio", PWM_AUDIO_ELF, include_str!("../../pwm-audio/contracts/pwm-audio.toml")),
     #[cfg(has_wifi_driver)]
     ("wifi-driver", WIFI_DRIVER_ELF, include_str!("../../wifi-driver/contracts/wifi-driver.toml")),
+    #[cfg(has_wifi_usb)]
+    ("wifi-usb", WIFI_USB_ELF, include_str!("../../wifi-usb/contracts/wifi-usb.toml")),
 ];
 
 /// SYSTEM-ONLY AUTHORITY, and who holds it: the ONLY thing a built-in driver can be given that a contributor's
@@ -996,6 +990,15 @@ impl Row {
     }
 }
 
+/// Does this image hold a program called `name` - one it can start, or the supervisor itself? A built-in driver's
+/// contract lists every peer it can have on any board, and is granted the ones this image holds
+/// (`docs/driver-library.md`, "What differs by board", option A, decided 2026-12-04): a peer with no program here
+/// would otherwise be a declared name the driver could acquire if anything ever took it, which is standing authority
+/// for nothing (3.1, 26.9).
+fn image_holds(name: &str) -> bool {
+    name == "supervisor" || rows().any(|r| r.name == name)
+}
+
 /// Every program this supervisor holds an image for. A built-in driver whose contract does not read is left
 /// out, so nothing treats it as running or startable; [`check_builtin`] names it at boot, and a spawn of it says why.
 fn rows() -> impl Iterator<Item = Row> {
@@ -1069,7 +1072,7 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
         RowPeers::Table(t) => t,
         RowPeers::Contract(c) => {
             let mut n = 0;
-            for p in c.peers() { if n < contract_peers.len() { contract_peers[n] = p; n += 1; } }
+            for p in c.peers().filter(|p| image_holds(p)) { if n < contract_peers.len() { contract_peers[n] = p; n += 1; } }
             &contract_peers[..n]
         }
     };
@@ -1308,7 +1311,7 @@ impl NameCapMap {
 fn spawn_wired(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, peers: &[&str]) -> bool {
     let mut installs: [(&str, CapHandle); 4] = [("", CapHandle(0)); 4];
     let mut n = 0usize;
-    for &p in peers {
+    for &p in peers.iter().filter(|p| image_holds(p)) {
         if n >= installs.len() { break; }
         match map.get(p) {
             Some(slot) => { installs[n] = (p, CapHandle(slot)); n += 1; }
@@ -1856,7 +1859,9 @@ struct UsbMatch {
 /// The table, wherever the dongle's driver is embedded: both of its hosts, `dwc2` and `xhci`, report it; `ehci`
 /// reports too, and no row is wired to it (`UsbState::recompute`).
 const USB_MATCH: &[UsbMatch] = if cfg!(has_wifi_usb) {
-    &[UsbMatch { vid: 0x0bda, pid: 0x8176, driver: "wifi-usb", peers: board::WIFI_USB_PEERS }]
+    // Its peers as its contract names them, every host that can serve the dongle and `fs`; the supervisor wires the
+    // ones this image holds (`image_holds`), and only a host in `USB_HOSTS` reports.
+    &[UsbMatch { vid: 0x0bda, pid: 0x8176, driver: "wifi-usb", peers: &["dwc2", "xhci", "fs"] }]
 } else {
     &[]
 };
@@ -1911,7 +1916,7 @@ impl UsbState {
         let m = USB_MATCH.get(i)?;
         self.by_host.iter().enumerate().find_map(|(h, d)| {
             let name = usbdev::host_name(h as u8)?;
-            (*d == Some((m.vid, m.pid)) && m.peers.contains(&name)).then_some(name)
+            (*d == Some((m.vid, m.pid)) && m.peers.contains(&name) && USB_HOSTS.contains(&name)).then_some(name)
         })
     }
 
@@ -1922,7 +1927,7 @@ impl UsbState {
     fn gone(&self, i: usize) -> bool {
         let Some(m) = USB_MATCH.get(i) else { return false };
         !self.present[i] && self.reported.iter().enumerate().all(|(h, said)| {
-            *said || !usbdev::host_name(h as u8).is_some_and(|name| m.peers.contains(&name))
+            *said || !usbdev::host_name(h as u8).is_some_and(|name| m.peers.contains(&name) && USB_HOSTS.contains(&name))
         })
     }
 
@@ -2034,7 +2039,7 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
         // on `ehci`'s sockets has no driver here. Said, never started on the wrong host.
         ctx.log_fmt(format_args!(
             "supervisor: USB {:04x}:{:04x} attached on {}, which {} is not wired to - not started; plug it into a socket {} serves",
-            r.vid, r.pid, host, m.driver, m.peers.first().copied().unwrap_or("?")));
+            r.vid, r.pid, host, m.driver, m.peers.iter().find(|p| USB_HOSTS.contains(p)).copied().unwrap_or("?")));
         return;
     }
     if name_alive(ctx, m.driver) {

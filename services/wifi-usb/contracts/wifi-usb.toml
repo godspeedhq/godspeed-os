@@ -17,4 +17,7 @@ limit   = "8MiB"
 [capabilities]
 ipc_receive = ["wifi-usb"]
 log_write   = true
+# Every host that can serve the dongle, and `fs`. This contract is the grant (`BUILTIN` in the supervisor,
+# docs/driver-library.md "The contributor's door"), and one contract serves every board: the supervisor grants
+# the peers this image holds a program for - `dwc2` on the Pi 2, `xhci` elsewhere - and no other.
 ipc_send    = ["dwc2", "xhci", "fs"]

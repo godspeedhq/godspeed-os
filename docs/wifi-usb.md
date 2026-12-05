@@ -1470,7 +1470,8 @@ Section 7's design, first card, on the T630 (no onboard radio, so nothing to cho
 **The supervisor:**
 - `wifi-usb` is embedded where `xhci` serves it on a board with no onboard radio (`build.rs`, derived from
   the `usb` and `radio` lists, no ISA named).
-- Its host peer is a board fact (`WIFI_USB_PEERS`: `dwc2` on the Pi 2, `xhci` elsewhere), and `xhci` gains
+- Its host peer was a board fact (a board constant, deleted since: `dwc2` on the Pi 2, `xhci` elsewhere; since 2026-12-05
+  its contract lists both and the supervisor grants the one the image holds, `docs/driver-library.md`), and `xhci` gains
   `wifi-usb` as a peer (`XHCI_PEERS`). Both grants are pinned with their reasons.
 - `NIC_PEERS` now keys the Pi 2 on `dwc2` rather than on `wifi-usb`, which the PCs embed too.
 
@@ -1555,7 +1556,8 @@ device to be recognised and the appropriate driver/service loaded"*.
   since nothing compares it across a host restart.
 
 **The supervisor decides** (`USB_MATCH`, `UsbState`, `usb_report`):
-- The match table: `0bda:8176 -> wifi-usb`, wired to `board::WIFI_USB_PEERS`.
+- The match table: `0bda:8176 -> wifi-usb`, wired to the hosts its contract names that this image holds
+  (`USB_HOSTS`; a board constant until 2026-12-05).
 - Attached: `wifi-usb` started if it is not running, adopted into the name map if it is.
 - Not attached: `wifi-usb` stopped (`kill`), and its death is NOT restarted - not by the death arm, the
   reconcile sweep or the startup convergence (`UsbState::wanted`). A crash while the dongle is attached
