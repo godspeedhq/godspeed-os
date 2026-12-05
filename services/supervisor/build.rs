@@ -88,7 +88,7 @@ fn main() {
     // it answers a different question about the board, and a list that answers two questions stops
     // being readable as either.
     //
-    // A BOARD fact, not an ISA one, exactly as `nic_on_pci` is: another aarch64 machine with no radio
+    // A BOARD fact, not an ISA one, exactly as `xhci_msi` is: another aarch64 machine with no radio
     // would want this empty, and would get that by saying so here rather than by becoming an exception
     // inside `main.rs`. The kernel still refuses the MMIO grant on a board whose census found no
     // controller, so an embedded-but-radioless build reports "no radio" and serves rather than dying.
@@ -143,23 +143,15 @@ fn main() {
     // `values(none())` because these are bare flags: `#[cfg(has_xhci)]`, never `has_xhci = "..."`.
     for flag in ["has_xhci", "has_ehci", "has_dwc2", "has_hw_enumerator", "has_wifi_driver", "has_wifi_usb", "has_audio_driver",
                  "has_pwm_audio",
-                 "xhci_msi", "nic_on_pci", "nic_radio_bridge"] {
+                 "xhci_msi"] {
         println!("cargo::rustc-check-cfg=cfg({flag}, values(none()))");
     }
     for name in usb.iter().chain(enumerator.iter()).chain(radio.iter()).chain(usb_radio.iter()).chain(audio.iter()) {
         println!("cargo:rustc-cfg=has_{}", name.replace('-', "_"));
     }
-    // Whether `nic-driver` carries frames to the radio when the cable is out (docs/wifi.md 2). Its Pi 4
-    // backend (GENET) has had that bridge since the radio worked, and its VisionFive backend (`dwmac`)
-    // since phase V6 (`docs/wifi-aic8800.md`); both share `services/nic-driver/src/radio.rs`. A separate
-    // fact by NAME, so a reader of `main.rs` sees which question it asks; derived from `radio` because
-    // the two now agree on every board, and a second arch test for the same answer is how the counts
-    // drift. It was its own test while the VisionFive drove a radio its NIC could not reach - a peer
-    // nic-driver never called, standing authority for nothing (3.1). A future board with a radio and
-    // no bridge splits them again, here.
-    if radio.contains(&"wifi-driver") {
-        println!("cargo:rustc-cfg=nic_radio_bridge");
-    }
+    // (Whether `nic-driver` bridges to a radio, and whether its ethernet is on PCI, were board facts here until
+    // 2026-12-05. Its contract lists every radio it can bridge to, granted where the image holds them, and names
+    // its device by PCI class and by kind, the kind given on a system-on-chip - `installed::DeviceGrant::on`.)
     // (WHICH Pi the jack is on was a fact here until 2026-12-04, passed to `pwm-audio` as its `mode`. The driver
     // asks the kernel now - the system-on-chip, InspectKernel query 30 - so it is granted by its contract alone.)
     if arch == "x86_64" {
@@ -170,15 +162,6 @@ fn main() {
         // this pool. Asking for an interrupt that can never arrive is
         // the failure invariant 12 exists to prevent, which is why this is its own fact.
         println!("cargo:rustc-cfg=xhci_msi");
-        // This board's ethernet controller is on the PCI bus, so `nic-driver` is addressed by CLASS
-        // CODE (0x020000) and the kernel resolves the BAR from its own scan. Everywhere else the MAC
-        // is on the SoC and there is no class code to name: GENET on the Pi 4, dwmac on the
-        // VisionFive, a LAN9514 behind USB on the Pi 2.
-        //
-        // A board fact, not an ISA one, and the distinction is the whole point of class addressing:
-        // an aarch64 board with a PCIe NIC would want the class form, and would get it here by
-        // saying so rather than by being an exception inside `main.rs`.
-        println!("cargo:rustc-cfg=nic_on_pci");
     }
 
     // Find the PROFILE directory, which is where the service binaries sit.

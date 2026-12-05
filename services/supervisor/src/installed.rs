@@ -76,6 +76,23 @@ pub struct DeviceGrant {
     pub dma_pages: u32,
     /// Which device it holds, as [`device_key`] spells it: what makes two drivers of one device exclusive.
     pub holds: Option<u32>,
+    /// The device KIND, when the contract names one as well as a PCI class: given instead of the class on a
+    /// system-on-chip ([`DeviceGrant::on`]).
+    pub kind: Option<u32>,
+}
+
+impl DeviceGrant {
+    /// The device this grant names on this machine. A contract that names a PCI class AND a device kind - one
+    /// driver whose device is on a bus on some boards and soldered to the chip on others, as `nic-driver`'s is -
+    /// is given the kind on a system-on-chip (`on_soc`, InspectKernel query 30, `gs::driver::device::soc`) and the
+    /// class everywhere else. Decided 2026-12-04 (`docs/driver-library.md`, "What differs by board"): one contract
+    /// for every board, and the board asked, never an instruction set or a word the spawner passes.
+    pub fn on(&self, on_soc: bool) -> u32 {
+        match self.kind {
+            Some(k) if on_soc => k,
+            _ => self.hw_flags,
+        }
+    }
 }
 
 /// A device KIND in a device key, beside a PCI class, which is 24 bits and never reaches this bit.
@@ -101,8 +118,10 @@ fn device_text(key: u32) -> Text {
 /// what it asked for would otherwise be dropped without a word (26.7).
 pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
     use godspeed_sdk::service_context::hwclass;
-    if c.pci_class.is_some() && c.device_kind.is_some() {
-        return Err(text(format_args!("its contract names both a PCI class and a device kind - a driver drives one device")));
+    if c.pci_class.is_some() && c.device_kind.is_some() && c.pci_irq {
+        // Both named means the kind on a system-on-chip, where a PCI interrupt is not given: it would be dropped there
+        // without a word (26.7).
+        return Err(text(format_args!("its contract names a PCI class and a device kind, and asks for a PCI interrupt (hw_pci_irq), which the kind is not given")));
     }
     if c.dma_bytes > DMA_MAX {
         return Err(text(format_args!("its contract asks for {} KiB of DMA memory, and a driver is given at most {} KiB",
@@ -110,6 +129,12 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
     }
     let dma_pages = c.dma_bytes.div_ceil(4096) as u32;
     let holds = device_key(c);
+    if let (Some((kind, _)), Some(_)) = (c.device_kind, c.pci_class) {
+        // Both: the class as below, and the kind beside it, chosen by the board at spawn ([`DeviceGrant::on`]).
+        let class = c.pci_class.unwrap_or(0);
+        let hw_flags = hwclass::pci(class, c.pci_bar, true);
+        return Ok(DeviceGrant { hw_flags, needs_endpoint: false, dma_pages, holds, kind: Some(kind) });
+    }
     if let Some((kind, name)) = c.device_kind {
         // A FIXED DEVICE, BY KIND: the kernel maps the block it knows for that kind on this board, and its interrupt
         // where the kind has one, as it does for a built-in driver of that kind (CLAUDE.md 12.3). `hw_pci_irq` is a
@@ -117,16 +142,16 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
         if c.pci_irq {
             return Err(text(format_args!("its contract asks for a PCI interrupt (hw_pci_irq) for the device kind {}, which is not on PCI", name)));
         }
-        return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: false, dma_pages, holds });
+        return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: false, dma_pages, holds, kind: None });
     }
     let Some(class) = c.pci_class else {
         if c.pci_irq || c.dma_bytes > 0 {
             return Err(text(format_args!("its contract asks for an interrupt or DMA memory and names no device (hw_pci_class or hw_device)")));
         }
-        return Ok(DeviceGrant { hw_flags: hwclass::NONE, needs_endpoint: false, dma_pages: 0, holds: None });
+        return Ok(DeviceGrant { hw_flags: hwclass::NONE, needs_endpoint: false, dma_pages: 0, holds: None, kind: None });
     };
     let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, true) } else { hwclass::pci(class, c.pci_bar, true) };
-    Ok(DeviceGrant { hw_flags, needs_endpoint: c.pci_irq, dma_pages, holds })
+    Ok(DeviceGrant { hw_flags, needs_endpoint: c.pci_irq, dma_pages, holds, kind: None })
 }
 
 /// The memory a contract is given: its `limit`, at most [`MEMORY_MAX`], or [`MEMORY_DEFAULT`] when it names none.
@@ -668,7 +693,7 @@ impl Installed {
             if grant.dma_pages > 0 && !memory {
                 return Err(text(format_args!("its contract asks for DMA memory, and its grant does not give it - its device could not reach memory")));
             }
-            req.hw_flags = grant.hw_flags;
+            req.hw_flags = grant.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE);
             if grant.needs_endpoint { req.flags |= SPAWN_FLAG_REQ_RECV; }
             req.bdf = 0;
             req.dma_pages = grant.dma_pages;

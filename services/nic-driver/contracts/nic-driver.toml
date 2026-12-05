@@ -20,17 +20,29 @@ limit   = "16MiB"
 # its registers in BAR2. That is what the old scan did, and neither driver should have to know which
 # it got. Still not an address - a rule the kernel evaluates over its own scan.
 #
-# ARM ignores all of this: there is no PCI bus on either Pi, so there is no class code to name and
-# nothing to find it in. See the ARM NOTE below.
+# On a system-on-chip the MAC is soldered to the chip, on no bus, so there is no class code to name: there
+# the device is the `nic` KIND, and the kernel resolves it per board (below). This contract names BOTH, and
+# the supervisor gives the kind on a system-on-chip (InspectKernel query 30) and the class everywhere else
+# (`installed::DeviceGrant::on`). It is the grant: the supervisor reads it at spawn (`BUILTIN`,
+# docs/driver-library.md "The contributor's door"), as it reads a contributor's.
 hw_pci_class = "020000"
 hw_pci_bar = "auto"
+hw_device = "nic"
+# The arena: a SIZE, never an address. The rings and a receive ring of 256 x 2 KiB, to hold a whole 256 KiB
+# receive window as it arrives (`RX_RING_COUNT` for the e1000 and the RTL8168, `RX_RING_DESCS` for GENET:
+# 256 + 8 buffers of 2 KiB, 528 KiB exactly; `backlog/93`). Asked of the kernel as a PCI driver's is: confined
+# where an IOMMU can confine the device (CLAUDE.md 6.4). Until 2026-12-05 this driver's row asked for no
+# confinement, with no reason recorded; `docs/driver-library.md` has the QEMU result and the T630 card owed.
+hw_dma = "528KiB"
+# net-stack sends to it: its endpoint, where every frame op arrives.
+ipc_receive = ["nic-driver"]
 log_write = true
 # ARM32 (Pi 2) ONLY, and declared here because a communication path that exists in the kernel but not
 # in the contract is exactly what Commandment IV forbids. The USB stack moved out of the kernel into the
 # `dwc2` SERVICE, so this driver reaches its ethernet device by IPC (ops 0x10 INFO / 0x11 TX / 0x12 RX)
-# instead of the NET_DEVICE syscalls it once used. The supervisor's spawn request carries the send cap only
-# where `dwc2` is embedded (`board::NIC_PEERS`); elsewhere there is no such service and the grant is
-# absent. That asymmetry is correct rather than
+# instead of the NET_DEVICE syscalls it once used. The supervisor grants the send cap only where `dwc2` is
+# embedded, as it grants every peer here only where the image holds a program for it (`image_holds`);
+# elsewhere there is no such service and the grant is absent. That asymmetry is correct rather than
 # sloppy: a contract states what the service NEEDS, and the OS decides whether to grant it (§13.3).
 # `events` - the observability sink: automatic IPC traces, plus the metric samples this service
 # publishes with `gs::trace::metric` (the SDK's `metric` under it). It is the ONLY gate on both: holding this send cap is what turns
@@ -39,13 +51,13 @@ log_write = true
 # `wifi-driver` - the onboard radio of the Pi 4 and the VisionFive 2, the link's other backend
 # (docs/wifi.md 2): when the cable is out and the radio is joined, this service carries net-stack's frames
 # to it over the same three ops (0x10 INFO / 0x11 TX / 0x12 RX) it answers upward. Granted only where the
-# bridge is built (the supervisor's `nic_radio_bridge` board fact, `board::NIC_PEERS`); the policy - the
+# image holds `wifi-driver`, which is where the bridge is built; the policy - the
 # cable always wins - is `Carrier` in `radio.rs`, shared by every backend with a radio.
 # `wifi-usb` - the USB WiFi dongle's driver, the same bridge on the Pi 2 and the PCs, and the second
 # radio on the bridge boards (`wifi hardware use`); granted where that image is embedded (docs/wifi-usb.md).
 ipc_send  = ["dwc2", "wifi-driver", "wifi-usb", "events"]
-# OFF x86 (no PCI ethernet on any of the boards), the spawn request names the device kind `NIC` instead of
-# the class code above, and the kernel resolves it per board. Note 2026-10-09: this paragraph used to say
+# ON A SYSTEM-ON-CHIP (no PCI ethernet on any of the boards), the spawn request names the device kind `NIC` instead
+# of the class code above, and the kernel resolves it per board. Note 2026-10-09: this paragraph used to say
 # the kernel grants the NET_DEVICE capability BY NAME on both ARM ports (frame syscalls 42-44); nothing
 # held NET_DEVICE after that, and on 2026-10-28 the capability and its syscalls were removed (`backlog/fixed/21`).
 # Per board:
@@ -63,10 +75,8 @@ ipc_send  = ["dwc2", "wifi-driver", "wifi-usb", "events"]
 # VISIONFIVE 2: the on-SoC dwmac, driven here as well (`src/dwmac.rs`, whose header says what it is granted).
 
 [placement]
-# Core 1 on every port, as a PREFERENCE: the supervisor's spawn row for this service asks for core 1, and
-# a preference falls back to round-robin when that core is not ready (only a caller's explicit core, a
-# RESTART override, is strict). That row is the source; this line restates it so
-# `scripts/contract_check.py` can reconcile the two.
+# Core 1 on every port, as a PREFERENCE: a preference falls back to round-robin when that core is not ready
+# (only a caller's explicit core, a RESTART override, is strict). Read by the supervisor at spawn.
 #
 # Note 2026-10-09: the paragraphs that stood here said the decision is arch-conditional, that arm32 leaves
 # this service unpinned (or puts it on core 1 beside net-stack), and that the single source is

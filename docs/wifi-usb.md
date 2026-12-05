@@ -1473,7 +1473,7 @@ Section 7's design, first card, on the T630 (no onboard radio, so nothing to cho
 - Its host peer was a board fact (a board constant, deleted since: `dwc2` on the Pi 2, `xhci` elsewhere; since 2026-12-05
   its contract lists both and the supervisor grants the one the image holds, `docs/driver-library.md`), and `xhci` gains
   `wifi-usb` as a peer (`XHCI_PEERS`). Both grants are pinned with their reasons.
-- `NIC_PEERS` now keys the Pi 2 on `dwc2` rather than on `wifi-usb`, which the PCs embed too.
+- `nic-driver`'s peers (a board constant until 2026-12-05) now key the Pi 2 on `dwc2` rather than on `wifi-usb`, which the PCs embed too.
 
 **Checked before the card:** the x86, Pi 4, VisionFive and Pi 2 images build. `osdev test iommu`
 (q35, a confined `xhci`, a USB keyboard) passes, so a keyboard still enumerates and works through the
@@ -2392,8 +2392,8 @@ single-descriptor transmit fix was found on). The rule is unchanged: the cable a
   *(2026-10-09: no longer so. `gs` gained `impl From<CapHandle> for Cap`, and `answer` now takes a `gs`
   capability and replies with `gs::ipc::reply`; `nic-driver`'s count, like every crate's, is zero.)*
 
-**The supervisor** gives `nic-driver` `wifi-usb` as a peer on the PCs (`NIC_PEERS`, its own branch keyed
-on `has_wifi_usb`). The contract already declared it.
+**The supervisor** gives `nic-driver` `wifi-usb` as a peer on the PCs (a board constant then, its own branch keyed
+on `has_wifi_usb`; since 2026-12-05 every peer the image holds, from the contract). The contract already declared it.
 
 **One fix in the shared bridge:** "`wifi-usb` is not running" was logged on every failed probe, though
 the comment above it said once and every sixteenth. With no dongle and the cable out that is a line a

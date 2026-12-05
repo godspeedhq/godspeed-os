@@ -541,8 +541,9 @@ The Pi 4 does have PCIe - the VL805 xHCI is on it - it just has nothing of that 
 `record_device` on the Pi 4; the VisionFive answers `find_by_class` and falls back to its soldered
 SoC controller when the scan finds nothing). arm32 never will - it has no PCI at all, the DWC2 is
 soldered, and every driver there names a non-PCI kind. What still differs is what a driver NAMES, and
-it is asked as a BOARD fact rather than as an ISA (`nic_on_pci`, `xhci_msi`, set in `build.rs`): a
-board whose NIC is not on PCI, or which has no routable MSI pool, keeps the kind.
+it is asked as a BOARD fact rather than as an ISA (`xhci_msi`, set in `build.rs`): a board with no routable
+MSI pool keeps the kind. (A second, whether the NIC is on PCI, went 2026-12-05: `nic-driver`'s contract names
+the class and the kind, and the supervisor gives the kind on a system-on-chip, `docs/driver-library.md`.)
 
 ### The blocker D2 has to answer: who may name an ADDRESS
 

@@ -900,7 +900,10 @@ SpawnImage               = 52
 # nic-driver: peer:wifi-usb (R6, 2026-10-06) - on the Pi 2 the USB WiFi dongle's driver is the link's
 # second backend, reached over the frame ops when the cable is out, as wifi-driver is on the Pi 4 and the
 # VisionFive (services/nic-driver/src/radio.rs).
-"nic-driver" = ["hw:BAR_AUTO", "hw:NIC", "hw:pci", "peer:dwc2", "peer:events", "peer:wifi-driver", "peer:wifi-usb"]
+# hw:BAR_AUTO removed 2026-12-05, when nic-driver moved to its contract: it was the row's `hwclass::BAR_AUTO`, which
+# says WHICH window of the granted device to map (the first memory BAR), not a device or an authority. The contract
+# says the same (`hw_pci_bar = "auto"`); the device (hw:pci, hw:NIC), the arena and the peers pin unchanged.
+"nic-driver" = ["hw:NIC", "hw:pci", "peer:dwc2", "peer:events", "peer:wifi-driver", "peer:wifi-usb"]
 "observe" = ["priv:INTROSPECT"]
 # flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
 # kernel mint CONSOLE_READ, the keyboard. observe-live is a full-screen view that reads the keys that page and quit it.
