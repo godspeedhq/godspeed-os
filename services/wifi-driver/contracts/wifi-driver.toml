@@ -8,9 +8,10 @@
 # tree's `mmcnr@7e300000`). So there is no PCI class code to name, and the window is granted BY DEVICE
 # KIND at spawn (`hw_device = "wifi_sdio"`, `arch::aarch64::map_fixed_device`, the §12.3 fixed-peripheral
 # grant) - never by this service's name - and only where the
-# kernel's boot census saw that controller answer. `hw_mmio` below declares the window truthfully; it is
-# a reviewable statement of what this service may reach (§13.3), not the mechanism that grants it, which
-# is the spawn request (§13.6).
+# kernel's boot census saw that controller answer. This contract IS the grant: the supervisor reads it at
+# spawn (`BUILTIN`, docs/driver-library.md "The contributor's door"), so it names the device by kind and
+# never an address. On the Pi 4 the window is the Arasan SDHCI register block at 0xfe300000, one page; on
+# the VisionFive, its second dw_mmc host. The kernel resolves which, from what it knows of the board.
 name    = "wifi-driver"
 version = "0.1.0"
 
@@ -19,10 +20,10 @@ request = "8MiB"
 limit   = "16MiB"
 
 [capabilities]
-# The Arasan SDHCI register block: 0x100 of registers, so one page. Reached through the SDK's safe
-# `Mmio` wrapper via `ctx.mmio()`, which is what keeps this service free of `unsafe` (§18.1/§18.2).
+# The radio's SD host, by kind: its register window, and the radio's power control (`DevicePower`, CLAUDE.md
+# 12.3), which the kernel mints with the window. Reached through `gs::driver`'s register grant, which is what
+# keeps this service free of `unsafe` (§18.1/§18.2).
 hw_device   = "wifi_sdio"
-hw_mmio     = ["0xfe300000+0x1000"]
 ipc_receive = ["wifi-driver"]
 log_write   = true
 # `fs` - ONE peer, for one file: `/system/shared/wifi/keys`, the credential table on disk (`sdk/wifi/src/keyfile.rs`;

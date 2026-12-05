@@ -794,32 +794,7 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
          godspeed_sdk::service_context::hwclass::pci(
              0x02_00_00, godspeed_sdk::service_context::hwclass::BAR_AUTO, false)
      } else { godspeed_sdk::service_context::hwclass::NIC }),
-    // The Pi 4's onboard CYW43455 radio, over SDIO (docs/wifi.md). Named by its device KIND,
-    // `hwclass::WIFI_SDIO`: the Arasan SD host controller it drives is at a FIXED SoC address on no
-    // enumerable bus, so the kernel grants the window - and the radio's power control - by that kind,
-    // and only where its boot census saw the controller answer. This row said `NONE` and the kernel
-    // granted both BY NAME, which is the name-keyed authority table step D removes: any service the
-    // supervisor spawned as `wifi-driver` got the radio (`docs/audio.md`, "No service names in the
-    // kernel").
-    //
-    // No DMA arena and no interrupt, deliberately: the firmware upload and every frame move by PIO
-    // (the contract says the same, and that it stays true), so neither was ever needed. This said both
-    // would arrive with the upload; it came without them (corrected 2026-10-08).
-    // Its send peers are `fs` (for `/system/shared/wifi/keys`) and `power` (the Arm clock lease), in the row below.
-    // NOT `events`, though every other driver here has it - the reasoning as written when it had none:
-    // it buys exactly one thing, automatic IPC tracing, and this service makes almost no IPC calls in
-    // this phase. Everything it reports goes through `ctx.log()`, which is the kernel ring and the
-    // serial line and needs no capability at all (§11.4). A grant that buys nothing is standing
-    // authority a compromise inherits (§3.1, §26.9), and it would also be a cap with no reacquisition
-    // path - Commandment IX - for a peer chaos restarts. It comes back with the phase that has traffic
-    // worth tracing, and with the reacquire-and-retry that then means something.
-    //
-    // Its device class is `WIFI_SDIO`, the kind the kernel grants the radio's window and power by (see
-    // the paragraph above).
-    #[cfg(has_wifi_driver)]
-    ("wifi-driver", WIFI_DRIVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     16 * 1024 * 1024, 3, &["fs", "power"], 0, 0,
-     godspeed_sdk::service_context::hwclass::WIFI_SDIO),
+    // `wifi-driver` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "wifi_sdio"`).
     // `audio-driver` is not here: it comes in through the contributor's door, `BUILTIN` below.
     // `pwm-audio` is not here either: `BUILTIN`, by its contract's device kind (`hw_device = "audio_pwm"`).
     ("ping", PING_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, 0, &["pong"], 0, 0, 0),
@@ -941,6 +916,8 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
     ("hw-enumerator", HW_ENUMERATOR_ELF, include_str!("../../hw-enumerator/contracts/hw-enumerator.toml")),
     #[cfg(has_pwm_audio)]
     ("pwm-audio", PWM_AUDIO_ELF, include_str!("../../pwm-audio/contracts/pwm-audio.toml")),
+    #[cfg(has_wifi_driver)]
+    ("wifi-driver", WIFI_DRIVER_ELF, include_str!("../../wifi-driver/contracts/wifi-driver.toml")),
 ];
 
 /// SYSTEM-ONLY AUTHORITY, and who holds it: the ONLY thing a built-in driver can be given that a contributor's

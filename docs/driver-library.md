@@ -960,7 +960,7 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 | `wifi-usb` | 4,878 | its peers differ by board (`board::WIFI_USB_PEERS`) | open: "What differs by board" below |
 | `nic-driver` | 5,729 | the SoC NICs (item 4), its peers by board, unconfined (no key says so) | open: both notes below |
 | `block-driver` | 2,626 | its peers by board, unconfined (no key says so) | open: both notes below |
-| `wifi-driver` | 11,444 | `WIFI_SDIO` (item 4) | |
+| `wifi-driver` | 11,444 | nothing, once a device kind was opened (item 4): `wifi_sdio`, its peers `fs` and `power`, core 3; its contract dropped the raw address it carried (`hw_mmio`), which no contract is granted by | **moved** (2026-12-05, branch `feat/drivers-door`); QEMU: `raspi4b` boots, the radio's window and power control granted by kind as before, no radio in QEMU; cards: not yet |
 | `console` | 1,785 | `FRAMEBUFFER` (item 4), and the SDK | |
 | `ehci` | 2,027 | `USB_IMAGES`, and the SDK (`SDK-DEPENDENCY.baseline.txt`) | |
 | `xhci` | 8,623 | `USB_IMAGES`, the SoC hosts (item 4), and the SDK | |
