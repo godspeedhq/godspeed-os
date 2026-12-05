@@ -140,9 +140,11 @@ contributor's door"). Made 2026-12-04 with `godspeed new driver kind-cfg --publi
 `main` at `cb37be6`) and changed in ONE place: its contract ends with `pci_cfg = true`, reading every PCI device's
 configuration space, which `hw-enumerator` alone holds. Nothing else differs from the template `kind-driver` is, so
 the one thing wrong with it is that line. The suite sees `godspeed install` refuse it with `check::package`'s
-reason, `its contract asks for pci_cfg ... no package is given it`, and nothing of it run. The CLI packaged it
-without a word: it validates a contract against the schema, which has the key, so a contributor learns of the
-refusal only at install (recorded for the CLI, not fixed there). Packaged as the files above.
+reason, `its contract asks for pci_cfg ... no package is given it`, and nothing of it run. The CLI at `cb37be6`
+packaged it without a word: it validated a contract against the schema, which has the key, so a contributor learned
+of the refusal only at install. Fixed there the same day (`godspeed-cli` PR #17, `main` at `77ed8cf`): `godspeed
+check`, which `build`, `package` and `publish` run first, now refuses a contract that asks for `pci_cfg`, so this
+fixture can no longer be made with the CLI as it is, and is kept as built. Packaged as the files above.
 
 ## `kind-dongle-0.1.0.gsp`
 
