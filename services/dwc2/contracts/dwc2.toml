@@ -25,8 +25,12 @@ ipc_receive = ["dwc2"]
 # `supervisor` - the USB device report (`usbdev`): the WiFi dongle attached or not, so its driver is
 # started and stopped with it (docs/usb-device-drivers.md).
 ipc_send    = ["events", "wifi-usb", "supervisor"]
+# The controller by KIND: the kernel maps the block it knows for the Pi 2 and routes its interrupt (the BCM2836
+# USB line) as part of the kind, so no vector is written here - naming one would be naming authority.
 hw_device   = "dwc2"
-hw_interrupt = [41]   # 0x29, the BCM2836 USB line
+# 128 KiB: the channels, descriptors, the disk's 32 KiB write gather and the radio's receive ring of eight
+# transfers (`GATHER_BYTES`, `rtl::RX_SLOTS`); 64 KiB until 2026-10-22. A size; the kernel chooses where.
+hw_dma      = "128KiB"
 # The keyboard's authority: push bytes into the console input ring the shell reads as typed commands
 # (CLAUDE.md 6.4, SEC-2) - so this driver is inside the shell's trust perimeter. SYSTEM-ONLY: honoured for
 # the USB hosts the supervisor's `SYSTEM_ONLY` names, and a package that asks is refused.

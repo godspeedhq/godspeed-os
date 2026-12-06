@@ -476,11 +476,8 @@ mod board {
     /// `console`'s, given over its contract's preference by `BOARD_PLACED`.
     pub const CONSOLE_CORE: u32 = if cfg!(has_dwc2) { 3 } else { 0 };
 
-    /// `dwc2`'s send peers: `events`, and the dongle's driver wherever it is embedded (see the IMAGES row).
-    /// `supervisor` where it reports the dongle to it, so the dongle's driver is started when the dongle is
-    /// there and stopped when it leaves (`usbdev`, `docs/usb-device-drivers.md`).
-    pub const DWC2_PEERS: &[&str] =
-        if cfg!(has_wifi_usb) { &["events", "wifi-usb", "supervisor"] } else { &["events"] };
+    // (`dwc2`'s peers were a board constant here until 2026-12-06: its contract names them, granted where this
+    // image holds them - `image_holds`.)
     /// `xhci`'s send peers: `events`, and the dongle's driver where it is embedded (U2a) - the same notice
     /// `dwc2` sends, `NOTE_RADIO`.
     /// And `supervisor`, for the dongle's report (`usbdev`), as `dwc2` has.
@@ -789,17 +786,9 @@ const USB_IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      64 * 1024 * 1024, 3, board::EHCI_PEERS,
      godspeed_sdk::service_context::privbits::CONSOLE_PUSH, 0,
      godspeed_sdk::service_context::hwclass::EHCI),
-    // arm32's USB host: keyboard, mass storage and USB-net all sit behind it, which is why
-    // `nic-driver` and `block-driver` both name it as a peer on that port.
-    //
-    // `wifi-usb` is its second peer where that service exists: the host TELLS the dongle's driver when it
-    // binds or loses the dongle (`godspeed_wifi::usbfn::NOTE_RADIO`), so the driver blocks instead of
-    // asking on a timer. One message kind, no reply expected, sent with `try_send` (docs/wifi-usb.md, U1b).
-    #[cfg(has_dwc2)]
-    ("dwc2", DWC2_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     64 * 1024 * 1024, 0, board::DWC2_PEERS,
-     godspeed_sdk::service_context::privbits::CONSOLE_PUSH, 0,
-     godspeed_sdk::service_context::hwclass::DWC2),
+    // `dwc2` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "dwc2"`), with CONSOLE_PUSH from
+    // `SYSTEM_ONLY`. Keyboard, mass storage and USB-net all sit behind it on the Pi 2, which is why `block-driver`
+    // names it as a peer there.
     // `wifi-usb` is not here: `BUILTIN`, by its contract. It holds no hardware; the supervisor starts it when
     // a host it names reports the dongle (`USB_MATCH`).
 ];
@@ -812,7 +801,7 @@ const USB_IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
 /// an empty list. Now the row and the embedding come from the same `build.rs` list, and this refuses
 /// the build if they ever come apart again. A board with no USB host at all sets no `has_*` cfg, so
 /// it is not asked the question.
-#[cfg(any(has_xhci, has_dwc2))]
+#[cfg(has_xhci)]
 const _: () = assert!(!USB_IMAGES.is_empty(),
     "a USB host image was embedded but USB_IMAGES has no row for it");
 
@@ -841,6 +830,8 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
     ("wifi-driver", WIFI_DRIVER_ELF, include_str!("../../wifi-driver/contracts/wifi-driver.toml")),
     #[cfg(has_wifi_usb)]
     ("wifi-usb", WIFI_USB_ELF, include_str!("../../wifi-usb/contracts/wifi-usb.toml")),
+    #[cfg(has_dwc2)]
+    ("dwc2", DWC2_ELF, include_str!("../../dwc2/contracts/dwc2.toml")),
     ("nic-driver", NIC_DRIVER_ELF, include_str!("../../nic-driver/contracts/nic-driver.toml")),
     ("console", CONSOLE_ELF, include_str!("../../console/contracts/console.toml")),
 ];
@@ -862,6 +853,7 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
 /// needs none. A host holds it here when it comes through the door.
 const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
+    ("dwc2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
 ];
 
 /// THE SUPERVISOR'S PLACEMENT, OVER A BUILT-IN CONTRACT'S PREFERENCE, and the one reason it may: a board whose USB host
@@ -998,9 +990,6 @@ fn table_dma_pages(name: &str) -> u32 {
         // driver zeroes both parts on every control transfer, and the xHCI-sized 1 MiB it once shared a
         // constant with regressed back-port enumeration.
         "ehci" => 16,
-        // 128 KiB: the Pi 2's channels, descriptors, the disk's 32 KiB write gather and the radio's receive
-        // ring of eight transfers (`services/dwc2`, `GATHER_BYTES`, `rtl::RX_SLOTS`); 64 KiB until 2026-10-22.
-        "dwc2" => 32,
         _ => 0,
     }
 }

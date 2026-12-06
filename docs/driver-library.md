@@ -964,7 +964,7 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 | `console` | 1,785 | nothing, once a device kind was opened (item 4) and its core decided (operator, 2026-12-06): the supervisor's placement on a `dwc2` board wins over the contract's preference, recorded beside `SYSTEM_ONLY` as `BOARD_PLACED` | **moved** (2026-12-06, branch `feat/drivers-door`); its contract says core 0 and the Pi 2 places it on 3, as before; QEMU: `raspi2b` spawns it on core 3 with its framebuffer; cards: not yet |
 | `ehci` | 2,027 | `USB_IMAGES`, and the SDK (`SDK-DEPENDENCY.baseline.txt`) | |
 | `xhci` | 8,623 | `USB_IMAGES`, the SoC hosts (item 4), and the SDK | |
-| `dwc2` | 7,978 | `DWC2` (item 4), and the SDK | |
+| `dwc2` | 7,978 | nothing, once a device kind was opened (item 4) and CONSOLE_PUSH decided (operator, 2026-12-06): system-only, declared `console_push = true`, honoured for the USB hosts `SYSTEM_ONLY` names and refused for a package; its arena `hw_dma = "128KiB"`; the vector its contract wrote (`hw_interrupt`) removed, since the kind carries it | **moved** (2026-12-06, branch `feat/drivers-door`); its peer constant deleted; still in `SDK-DEPENDENCY.baseline.txt`; QEMU: `raspi2b` spawns it on core 0 with its 128 KiB arena, the USB keyboard enumerates, and `caps dwc2` shows `console_push`; cards: not yet |
 
 ### Open for the operator: what differs by board (written 2026-12-04)
 
