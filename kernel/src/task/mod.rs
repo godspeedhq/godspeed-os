@@ -1686,6 +1686,11 @@ fn spawn_service_with_image(
             return Err(SpawnError::NoMemory);
         }
 
+        // A sender still blocked on this id's earlier life, whose record the registration removed, is woken with
+        // EndpointDead (-7) - the outcome its endpoint's death would have given it. Only one that is still
+        // blocked sending with no record left: anything else is not the orphan this is for.
+        wake_stale_senders();
+
         // Publish name → endpoint mapping for peer cap resolution.
         crate::ipc::names::register(name, ep_id);
 
@@ -1759,6 +1764,7 @@ fn spawn_service_with_image(
                     false
                 }
             };
+        wake_stale_senders();
         if reply_routed {
         // Recorded HERE, not at commit: every fallible step after this point runs
         // `cleanup_partial_spawn`, which can only give the endpoint back if it knows about it.
@@ -2568,6 +2574,16 @@ fn spawn_service_with_image(
 // The kernel spawns the supervisor and NOTHING ELSE. Bringing up a new ISA now means getting the
 // supervisor up, which is the thing that has to work anyway. If that ever proves too large a first
 // step, the answer is a smaller supervisor - not a second spawn path in the kernel.
+/// Wake, with EndpointDead, each sender a routing registration found still blocked on an endpoint id's earlier
+/// life (`ipc::routing::take_stale_waiters`): blocked sending, with its record gone, so nothing else ever would.
+fn wake_stale_senders() {
+    crate::ipc::routing::take_stale_waiters(|slot| {
+        if scheduler::is_blocked_on_send(slot) && !crate::ipc::routing::is_blocked_sending(slot) {
+            scheduler::wake_by_slot(slot, -7);
+        }
+    });
+}
+
 pub fn spawn_supervisor() {
     match spawn_service_with_image("supervisor", crate::loader::ImageSource::Kernel(SUPERVISOR_ELF), 0, true, &[], 0, false, 64 * 1024 * 1024, &[], false, None, None, 0, None, false) {
         Ok(_) => crate::kprintln!("task: supervisor spawned on core 0"),

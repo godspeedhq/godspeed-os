@@ -2715,6 +2715,12 @@ pub fn current_task_is_running() -> bool {
 ///
 /// If the task lives on a different core, sends a WAKE_RECEIVER IPI to that
 /// core so it exits `hlt` and can reschedule (§8.4, §9.4).
+/// Is `slot` blocked in a send right now? For the one waker that must not wake anything else: a sender whose
+/// blocked-send record a re-registration removed (`ipc::routing::take_stale_waiters`).
+pub fn is_blocked_on_send(slot: usize) -> bool {
+    slot < MAX_TASKS && TASK_STATE[slot].load(Ordering::Acquire) == TaskState::BlockedOnSend as u8
+}
+
 pub fn wake_by_slot(slot: usize, result: i64) {
     // SAFETY: IF=0 from IPC/syscall path.
     unsafe {
