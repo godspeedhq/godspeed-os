@@ -1080,7 +1080,8 @@ control block and where in the ring it is reading, `registers` with the PWM's an
   `fs` the built-in sounds exist to avoid, and it is not needed for the sounds to be useful. Recorded
   rather than half-done.
 - **A limit, said:** only USB devices the supervisor starts a driver for make a plug sound - today the
-  WiFi dongle. A keyboard or a disk is bound inside its USB host and is never reported to it.
+  WiFi dongle. A keyboard is bound inside its USB host and is never reported to it; a disk is reported
+  (2026-12-06), but it restarts `block-driver` rather than starting a driver, so it makes no sound either.
 
 **What QEMU shows.** `osdev test audio` switches the sounds off for boot 1 (that session types commands
 that fail on purpose, and its capture must hold only the tones asked for), checks the switch, `already

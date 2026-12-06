@@ -14,7 +14,7 @@ and the answer changed the plan:
 
 3.7 records this row as needing "`device_del` over the monitor", and on the machine our storage
 suites use that command is REFUSED. QEMU's AHCI cannot hot-unplug. riscv64 carries its disk as a
-USB stick behind xHCI (`storage_is_usb`), and USB is built for exactly this - the same `device_del`
+USB stick behind xHCI, and USB is built for exactly this - the same `device_del`
 is accepted and the device is gone. It is also the more honest unplug: people pull USB sticks, and
 nobody hot-pulls a SATA disk.
 

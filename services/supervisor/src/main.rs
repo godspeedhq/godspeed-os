@@ -2021,8 +2021,8 @@ fn storage_report(ctx: &ServiceContext, usb: &mut UsbState, present: bool, host:
 /// board's audio driver through the cap the name map holds for it. Sent with no reply capability, by
 /// `try_send`, and never waited for - the supervisor is the last thing that may block on a sound. No
 /// audio driver, a full queue, or sounds switched off all mean no sound. Only the USB devices this
-/// supervisor starts a driver for reach here: a keyboard or a disk is bound inside its host and is not
-/// reported, so it makes no sound.
+/// supervisor starts a driver for reach here: a keyboard is bound inside its host and is not reported, and a disk's
+/// report (`usbdev::STORAGE`) restarts `block-driver` rather than starting a driver, so neither makes a sound.
 fn usb_sound(ctx: &ServiceContext, map: &NameCapMap, kind: u8) {
     use godspeed_audio::wire;
     let msg = Message::from_bytes(&[wire::TAGGED, 0, wire::OP_SOUND, kind]);
@@ -2368,7 +2368,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // `time` instead: the full QEMU build and the perf, stress, adversarial, chaos and fuzz builds never
     // started the clock. It was removed rather than moved, because every build has started block-driver
     // all along and its suites run with it (`backlog/fixed/77`, `backlog/fixed/80` V5). block-driver's placement is
-    // its IMAGES row's `board::BLOCK_CORE`, read by both the boot and the restart paths.
+    // its contract's core, moved by `BOARD_PLACED` on a `dwc2` board, read by both the boot and the restart paths.
     //
     // time + control: started BEFORE the shell, because the shell asks `time` for the clock source on
     // its first prompt. Neither holds hardware, so neither can delay the prompt the way a driver

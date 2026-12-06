@@ -1487,7 +1487,7 @@ def _service_grants():
         # The peer slice is the first `&[..]` of the row: (name, image, flags, mem, core, PEERS, ..).
         #
         # OR A NAMED CONSTANT, and missing that was a real blind spot in this check for two days.
-        # `block-driver` passes `board::STORAGE_PEERS` (and `nic-driver` passed a constant of its own until
+        # `block-driver` passed a board constant (until 2026-12-06) and `nic-driver` one of its own (until
         # 2026-12-05), a `pub const .. : &[&str]` chosen by `cfg!` per board. The `&[..]` pattern does not match an
         # identifier, so those two rows silently contributed NO peers - the check reported a pass over
         # a grant it could not see, which is the exact defect it exists to catch, in its own code.

@@ -1322,8 +1322,8 @@ GodspeedOS is a live system, and this is how a live system supplies firmware: a 
 `/lib/firmware/brcm/brcmfmac43455-sdio.bin` inside the squashfs or initramfs that was loaded into RAM at
 boot, and `request_firmware()` reads it from there. The blob travels with the kernel image.
 
-Reading it through `fs` would have been worse on this board in three separate ways: `block-driver` is built
-`storage_is_usb`, so the disk sits behind the **`xhci` service** and the radio would depend on the USB stack
+Reading it through `fs` would have been worse on this board in three separate ways: `block-driver`'s disk
+is a USB stick, so it sits behind the **`xhci` service** and the radio would depend on the USB stack
 plus a stick being present; it would need an `fs` send peer, which is new authority for a driver that has
 none; and it would fail on any boot without storage, which is every first boot.
 

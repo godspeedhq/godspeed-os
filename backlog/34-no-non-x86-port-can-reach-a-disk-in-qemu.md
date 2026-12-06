@@ -115,8 +115,10 @@ spawn[dma]:  'block-driver' arena phys 0x84409000 -> VA 0x70000000 (64 KiB)
 The kernel enumerated the controller, picked the right BAR, and granted the MMIO window and DMA
 arena. Then `fs` timed out seven times at 30 s each and reported `capacity 0 sectors`.
 
-**`services/block-driver/build.rs` maps `"aarch64" | "riscv64" => Some("xhci")`, and `main.rs` gates
-`#[cfg(not(storage_is_usb))] mod ahci`. `ahci.rs` is not compiled on this port at all.** The kernel
+**`services/block-driver/build.rs` mapped `"aarch64" | "riscv64" => Some("xhci")`, and `main.rs` gated
+`mod ahci` on the other ports. `ahci.rs` was not compiled on this port at all.** *(Note 2026-12-06: no longer - the
+board table is gone and `block-driver` chooses AHCI or a USB disk at run time by what it was granted, so `ahci.rs` is
+compiled everywhere; `docs/driver-library.md`, "`block-driver`'s USB host from the device report". Untried here.)* The kernel
 had dutifully granted a driver an ABAR it would never read. A whole diagnosis was built on top of
 that grant - including a measured, arithmetically correct argument that the AHCI link wait, then
 400,000,000 raw counter cycles (a duration since, `LINK_WAIT`), is ~200 ms at the T630's 2 GHz and 40 SECONDS at this machine's `timebase 10000000 Hz`,
@@ -129,7 +131,7 @@ machine with no AHCI device, and no amount of further instrumenting the AHCI pat
 
 ### The right device
 
-`-device qemu-xhci` plus `-device usb-storage`, which is the topology `storage_is_usb` declares.
+`-device qemu-xhci` plus `-device usb-storage`, which is the topology this port's disk has.
 `virt` has no USB bus of its own, so the controller is added explicitly; without it `xhci` reports
 `no controller MMIO granted - idling` and there is nowhere for a stick to appear.
 
@@ -152,11 +154,11 @@ reply or on the replier's DEATH (§8.6) - and a peer that is alive and idling is
 up with no controller, received the capacity request, and never answered.
 
 **This is the rule above the others broken: a dependency that is missing, dead or silent must RETURN
-with a loud "unavailable", never hang.** It affected every `storage_is_usb` board - Pi 2, Pi 4 and
+with a loud "unavailable", never hang.** It affected every board whose disk is a USB stick - Pi 2, Pi 4 and
 VisionFive 2 - and x86 already had it right, because no AHCI controller means `serve_no_disk` answers
 capacity with a truthful zero. `main.rs` even carries a long comment about fixing this exact defect
 once before, on that path. It was fixed there and not here because **nothing had ever booted a
-`storage_is_usb` board with no USB host** - which is this entry's own subject.
+USB-disk board with no USB host** - which is this entry's own subject.
 
 **Worth recording separately: `sectors()` already wrapped that call in a 20 s deadline loop, and the
 bound was INERT.** A deadline around a call that never returns is never evaluated. It read as bounded

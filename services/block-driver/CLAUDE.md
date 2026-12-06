@@ -1,10 +1,11 @@
 # services/block-driver/
 
 Userspace disk driver (persistence, v2; §6.3, `docs/ahci.md`, `docs/persistence.md`). **Two backends,
-one block-IPC protocol**, selected by the board fact `storage_is_usb` (set by `build.rs`): **x86 =
-AHCI/SATA** (MMIO + DMA, `ahci.rs`); **every USB board (Pi 2, Pi 4, VisionFive 2) = a USB mass-storage
-stick** (`usbdisk.rs`, reached over IPC through `xhciblk.rs` - the `dwc2` service on the Pi 2, `xhci` on
-the others; no USB stack is in the kernel any more).
+one block-IPC protocol**, chosen at run time by what it was GRANTED (2026-12-06, `service_main`): a SATA
+controller's registers = **AHCI/SATA** (MMIO + DMA, `ahci.rs`, the PCs); otherwise a USB host = **a USB
+mass-storage stick** (`usbdisk.rs`, reached over IPC through `xhciblk.rs` - `dwc2` on the Pi 2, `xhci` on the
+Pi 4 and VisionFive 2), given by the supervisor only while that host reports a disk bound; neither = no disk.
+Its contract (`contracts/block-driver.toml`) is all it is granted by.
 They serve `fs` identically; `fs` never knows which. The rest of this doc describes the AHCI backend.
 **Restartable, NOT a TCB member** (Phase D amendment, §6.1, 2026-06-17): it holds no persistent state,
 so its death is a supervisor restart (re-init the controller, re-register), not a reboot - `fs`

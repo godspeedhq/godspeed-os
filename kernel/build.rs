@@ -203,7 +203,7 @@ fn main() {
         // embedded so the service set does not differ per arch without a reason.
         "control",
         // Persistence on the Pi 2: block-driver's ARM backend reaches a USB stick behind dwc2
-        // (storage_is_usb); fs is arch-neutral and rides on it. The kernel grants block-driver no
+        // (a USB disk, which `block-driver` chooses by what it is granted); fs is arch-neutral and rides on it. The kernel grants block-driver no
         // EMMC window: the EMMC is the boot card (docs/audio.md, "No service names in the kernel").
         "block-driver", "fs",
         // Networking on the Pi 2: nic-driver reaches the USB-net device through the `dwc2` SERVICE over

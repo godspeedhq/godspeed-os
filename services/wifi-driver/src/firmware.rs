@@ -6,7 +6,7 @@
 //! not read it from storage either: the blob sits inside the squashfs or initramfs that was loaded into RAM
 //! at boot, and `request_firmware()` finds it there. It travels with the kernel image.
 //!
-//! On this board the alternative would have been markedly worse. `block-driver` is built `storage_is_usb`,
+//! On this board the alternative would have been markedly worse. `block-driver` serves a USB stick here,
 //! so the disk is behind the **`xhci` service**: reading firmware through `fs` would make the radio depend
 //! on the USB stack coming up and on a stick being present, for a file already in this repository. The driver
 //! does hold an `fs` send peer now (the supervisor wires it to `fs` and `power`), but for `/system/shared/wifi/keys`; the
