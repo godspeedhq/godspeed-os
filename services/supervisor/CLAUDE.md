@@ -10,7 +10,7 @@ unkillable thing. Spawned directly by the kernel (init removed, Phase 5).
   `BUILTIN` table is spawned from its embedded contract instead, by the reader and rules an installed package's
   goes through (`docs/driver-library.md`, "The contributor's door").
 - Start a USB device's driver when its host reports the device attached, and stop it - without a restart -
-  when the host reports it gone (`USB_MATCH`, `UsbState`, `docs/usb-device-drivers.md`; the hosts `dwc2`, `xhci` and
+  when the host reports it gone (`usb_matches`, read from the built-in contracts that name `hw_usb`; `UsbState`, `docs/usb-device-drivers.md`; the hosts `dwc2`, `xhci` and
   `ehci`, each report naming its host, and each host's report taken for what that host has bound only; a driver is
   stopped only once every host it is wired to has reported, `UsbState::gone`).
   An installed driver package that names the device (`hw_usb`) comes first (`Installed::usb_report`).

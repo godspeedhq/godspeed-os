@@ -21,3 +21,7 @@ log_write   = true
 # docs/driver-library.md "The contributor's door"), and one contract serves every board: the supervisor grants
 # the peers this image holds a program for - `dwc2` on the Pi 2, `xhci` elsewhere - and no other.
 ipc_send    = ["dwc2", "xhci", "fs"]
+# ITS DEVICE, as an installed package names one: the Realtek RTL8188CUS, by vendor and product. A host that binds it
+# reports it (`usbdev`), and the supervisor starts this driver then, with the host as its peer, and stops it when the
+# dongle leaves. Until 2026-12-06 the supervisor had this pair written in its own table instead.
+hw_usb      = "0bda:8176"

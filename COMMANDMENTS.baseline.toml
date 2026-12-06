@@ -929,8 +929,13 @@ SpawnImage               = 52
 # 2026-10-06) - `/system/shared/wifi/keys`, which the serve loop every radio shares (`godspeed_wifi::serve`) loads and
 # writes; the same grant wifi-driver carries for the same reason, now that both run that loop.
 # peer:xhci (U2a, 2026-10-06) - the same host role on the boards where `xhci` binds the dongle; one of the
-# two per board (`board::WIFI_USB_PEERS`), and `xhci` answers for that one device only, as `dwc2` does.
-"wifi-usb" = ["peer:dwc2", "peer:fs", "peer:xhci"]
+# two per board (the peers its contract lists, granted where the image holds them), and `xhci` answers for that one
+# device only, as `dwc2` does.
+# hw:usb (2026-12-06) - its device, the RTL8188CUS `0bda:8176`, named in its contract (`hw_usb`) as an installed
+# package names one. NOT NEW AUTHORITY: the supervisor started it for that dongle from a table in its own text
+# (`USB_MATCH`, now `usb_matches` read from this contract), which this pin could not see. Its reach is the host that
+# binds the dongle, a peer above, and only while the dongle is attached; no window, interrupt or arena of its own.
+"wifi-usb" = ["hw:usb", "peer:dwc2", "peer:fs", "peer:xhci"]
 # xhci: peer:wifi-usb (U2a, 2026-10-06) - the one notice the host sends the dongle's driver, `NOTE_RADIO`,
 # when the binding changes; `try_send`, no reply expected - the grant `dwc2` carries for the same notice.
 # peer:supervisor (2026-10-06) - its USB device report (`usbdev`), as `dwc2`'s: facts only, never answered.
@@ -994,7 +999,7 @@ hw_interrupt = "review-only by the schema's own description: the kernel refuses 
 hw_mmio = "review-only by the schema's own description: the kernel refuses raw MMIO (14.1), nothing grants from it"
 hw_pio = "DEAD KEY: the ATA-PIO backend was retired and hw_pio exists nowhere in kernel/ or sdk/"
 hw_dma = "an INSTALLED package's key: the supervisor grants it at install from the signed contract itself, so there is no second declaration to drift (14.1 amendment 2026-10-23)"
-hw_usb = "an INSTALLED package's key: the supervisor binds it at install from the signed contract itself (14.1 amendment 2026-10-23)"
+hw_usb = "a device, not a privilege: which USB device a driver is started for - an installed package's from its signed contract (14.1 amendment 2026-10-23), a built-in's from its embedded one (wifi-usb, 2026-12-06); its reach is the host peer in ipc_send, reconciled there, and VII pins it as hw:usb"
 hw_usb_class = "a device class, not a privilege: it decides which USB host is a send peer, and only while that host reports a disk (the supervisor's usb_class_hosts, 2026-12-06); the peer it adds is in ipc_send, reconciled there. Refused for a package"
 hw_confine = "part of the device class (the confine bit of hwclass::pci): false only for a built-in the supervisor's UNCONFINED names with its reason, refused for a package (2026-12-06); VII pins the device it grants"
 spawn = "OPEN GAP, backlog/90 E2: the key is DEAD and array-typed, so SPAWN cannot be declared at all, and chaos, control, shell and the supervisor are granted it undeclared. Closing it needs a schema key, which is covered surface (docs/compatibility.md): the operator's decision"

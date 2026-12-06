@@ -1555,8 +1555,9 @@ device to be recognised and the appropriate driver/service loaded"*.
   counts from 1 in each `dwc2` instance, so a host respawn starts it again - recorded, not yet a problem,
   since nothing compares it across a host restart.
 
-**The supervisor decides** (`USB_MATCH`, `UsbState`, `usb_report`):
-- The match table: `0bda:8176 -> wifi-usb`, wired to the hosts its contract names that this image holds
+**The supervisor decides** (`usb_matches`, `UsbState`, `usb_report`):
+- The match: `0bda:8176 -> wifi-usb` - since 2026-12-06 from `wifi-usb`'s contract (`hw_usb`), as an installed
+  package names its device, and before that a table in the supervisor's text - wired to the hosts its contract names that this image holds
   (`USB_HOSTS`; a board constant until 2026-12-05).
 - Attached: `wifi-usb` started if it is not running, adopted into the name map if it is.
 - Not attached: `wifi-usb` stopped (`kill`), and its death is NOT restarted - not by the death arm, the
@@ -2975,7 +2976,7 @@ logged per probe at all: the selftest's PASS line counts them, `backlog/fixed/56
   spawn it made was recorded in it, on-demand programs included: after `selfcheck`, `upper` and `recorder`
   held two slots for the life of the machine, and the dongle's driver arriving after was dropped (it still
   started, wired from its peers). **Fixed:** the map keeps only what the supervisor restarts (`is_watched`),
-  starts for a USB device (`USB_MATCH`), or wires others to (a peer in an image row - `pong`); an on-demand
+  starts for a USB device (`usb_matches`), or wires others to (a peer in an image row - `pong`); an on-demand
   program's capability is let go (`map_keeps`, `record_name_quiet`) - since `0a179048` after the caller
   that asked for the spawn is answered, because letting it go at once left `spawncap` with no cap.
 
