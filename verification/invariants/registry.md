@@ -14,6 +14,9 @@ belongs to, the production code that keeps it, what checks it and how strongly, 
 - **COUNTEREXAMPLE FOUND** - a check or a trace shows the invariant broken, and the row says whether it is fixed.
 - **PROOF GAP** - an argument or the code says it holds and nothing checks it.
 - **NOT EXAMINED** - nobody has looked.
+- **MACHINE-CHECKED IN THE MODEL** - Lean proved it for every reachable state of the MISCIS-Lean model
+  (`verification/miscis-lean`), over every step an adversarial userspace can take. About the MODEL: that the model
+  matches the Rust is source-reviewed, not checked by a tool (`verification/miscis-lean/docs/limitations.md`).
 
 **Where each kind of evidence comes from.** Kani harnesses: `tests/kani` (CI: `.github/workflows/verify.yml`). Creusot proofs: `tests/creusot`, against
 contracts written on the production functions.
@@ -50,6 +53,7 @@ narrow on a copy or a transfer.
 | `scripts/commandments.py` `VII-service-grants` and `IV-contract-authority`: the supervisor's grants pinned, the contracts reconciled | TESTED - NO VIOLATION OBSERVED |
 | Adversarial A1, A4, A9, A11, A12, A13, A17 (`osdev test adv`, x86 QEMU) | TESTED - NO VIOLATION OBSERVED |
 | Identity Tests 2, 3B, 5B, 9B, 14 | TESTED - NO VIOLATION OBSERVED |
+| Lean `only_supervisor_holds_image_spawn` (only the supervisor ever holds IMAGE_SPAWN); `derive_sub`, `narrowRecv_sub`, `resourceMint_sub` (rights never widen); `at_most_one_supervisor` | MACHINE-CHECKED IN THE MODEL (capability steps only; the other five responsibilities stand in as `refuse`, obligation AUX-1 open) |
 
 **Not established.** That a gate checks the right OBJECT for the action (the gate check's own stated limit; review);
 anything a capability authorises once transferred at run time, which a static pin cannot see by design. Fixed
@@ -74,6 +78,7 @@ generation fails every use, and a reused id starts strictly above every earlier 
 | Creusot: the contract on `Generation::bump` (exactly one more, below the ceiling) | PROVED WITHIN STATED BOUNDS (every input, against the contract) |
 | `tests/host-ipc` `t0_stale_generation_send_is_endpoint_dead` | TESTED - NO VIOLATION OBSERVED |
 | Property P2, P8, P9; Identity Tests 4, 6B, 10B, 14 (x86 QEMU) | TESTED - NO VIOLATION OBSERVED |
+| Lean `stale_never_valid`, `ended_never_valid` (a stale capability never validates again, id reuse included); `stable_fixed` | MACHINE-CHECKED IN THE MODEL, over every resource id, every generation and every sequence of steps; atomic steps, no weak memory |
 
 **Not established.** A symbolic resource id over the whole table (CBMC ran past 15 GB); a full `CapTable`. P9 tests
 three slots in one holder on one core, not "every holder". Fixed counterexample: D25.

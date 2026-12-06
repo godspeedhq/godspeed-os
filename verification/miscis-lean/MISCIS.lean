@@ -1,0 +1,7 @@
+/-
+  MISCIS-Lean: the root. Importing this builds every model file and every proof.
+-/
+import MISCIS.Basic
+import MISCIS.State
+import MISCIS.Capabilities
+import MISCIS.Proofs.Capabilities

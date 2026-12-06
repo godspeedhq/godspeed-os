@@ -1,0 +1,64 @@
+# MISCIS-Lean
+
+A mathematical model of MISCIS, the six responsibilities of the GodspeedOS kernel (`CLAUDE.md` 4.3), written in
+[Lean 4](https://lean-lang.org/), with machine-checked proofs of what the kernel guarantees, and explicit records
+of what it does not.
+
+**Lean is not part of GodspeedOS.** Nothing here is built into an image, no GodspeedOS build reads this folder,
+and the operating system builds and runs without Lean installed. The proofs live beside the code they describe so
+that a kernel change and the model's update can be one pull request.
+
+## Status
+
+| Phase | State |
+|---|---|
+| 1. Discovery | done: [`docs/discovery.md`](docs/discovery.md), reviewed 2026-12-06 |
+| 2. Foundations | done: the capability state, every capability step, boot |
+| 3. Capabilities (first milestone) | done, machine-checked: see below |
+| 4-7 | not started |
+
+**What is machine-checked** (all at GodspeedOS `d30c6dc7`, every theorem resting only on Lean's three standard
+axioms):
+
+- an invariant of eight parts holds in **every state the kernel can reach from boot**, over every capability
+  operation an adversarial userspace can perform (`inv_reachable`);
+- a stale capability (one whose resource has moved on) **never authorises anything again**, whatever happens
+  next, including the id being freed and reused (`stale_never_valid`, `ended_never_valid`);
+- **only the supervisor ever holds IMAGE_SPAWN**, the authority to start arbitrary code (`only_supervisor_holds_image_spawn`);
+- at most one live supervisor (`at_most_one_supervisor`);
+- the stable gate resources never change, which is what makes the kernel's generation-free privilege check sound
+  (`stable_fixed`);
+- rights never widen on a copy, a transfer or a mint (`derive_sub`, `narrowRecv_sub`, `resourceMint_sub`).
+
+**What that does not mean.** These are facts about the MODEL. That the model matches the Rust is established by
+source review and traceability (every definition names the code it models), not by a tool. Only the capability
+responsibility is modelled; the other five are not yet. [`docs/limitations.md`](docs/limitations.md) is the full
+list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
+
+## Reading it
+
+Start with [`docs/mathematical-model.md`](docs/mathematical-model.md): it explains the model and each proof in
+plain English, with the mathematics introduced as it is needed. Then the files, in this order:
+
+| File | What it is |
+|---|---|
+| `MISCIS/Basic.lean` | the vocabulary: bounds, rights, capabilities, resource records, the stable ids |
+| `MISCIS/State.lean` | the kernel's capability state, the two checks it makes (`Valid`, `Holds`), boot |
+| `MISCIS/Capabilities.lean` | every step that changes who holds what (`Step`), and reachability |
+| `MISCIS/Proofs/Capabilities.lean` | the invariant, its proof for every step, and the milestone theorems |
+| `Tests.lean` | non-vacuity: interesting states are reachable, and the invariant can fail |
+| `Audit.lean` | which axioms each theorem rests on |
+
+## Running it
+
+Lean is installed with [elan](https://github.com/leanprover/elan); `lean-toolchain` pins the exact version
+(4.36.0), so `elan` fetches it on first use. There are no other dependencies.
+
+```bash
+bash verification/miscis-lean/scripts/check.sh
+```
+
+builds everything, refuses any `sorry`, `admit` or declared `axiom`, and refuses a theorem that rests on any axiom
+beyond the three standard ones. CI runs the same script (`.github/workflows/verify-miscis.yml`).
+
+On Windows it runs in WSL, beside Kani and Creusot (`verification/README.md`).

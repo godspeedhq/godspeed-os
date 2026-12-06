@@ -1,0 +1,146 @@
+# The model and the first proofs, in plain English
+
+This walks through what `MISCIS/*.lean` says and why each proof works. It assumes you know the kernel and not the
+mathematics; each piece of mathematics is introduced where it is first needed. The discovery report's section 0
+has the shortest version of the ideas.
+
+## 1. The problem
+
+The constitution says: no ambient authority (invariant 1); a capability is unforgeable, non-escalating and
+revocable (7.3); once a resource's generation moves on, every old capability to it is dead (7.5). The kernel tries
+to keep these with code in `capability/`, `syscall/dispatch.rs` and the spawn and kill paths. Tests check that they
+hold in the cases someone thought to try. The question this project asks is different: **do they hold after every
+possible sequence of system calls an adversary could make?** No test can answer that, because there are infinitely
+many sequences. A proof can.
+
+## 2. What the kernel holds: the state
+
+`MISCIS/State.lean`. The part of the kernel's memory that decides authority:
+
+- 224 task slots (`TaskId`, a number below 224), each with a 64-slot capability table, whether it is alive, whether
+  it is the supervisor, the names it may acquire, and its own endpoint;
+- the global resource table: for each resource id, a record `⟨generation, liveness⟩`, or nothing;
+- the generation counter;
+- the name directory;
+- which endpoint owns each delegated resource (a file or a socket).
+
+A capability is `⟨resource id, rights byte, generation⟩`, exactly the Rust struct.
+
+**Notation.** `Fin 224` is "a whole number below 224": the bound is part of the type, so slot 300 cannot even be
+written. `Option Rec` is Rust's `Option<ResourceRecord>`: `some r` or `none`. `BitVec 8` is a byte, with `&&&` for
+AND and `|||` for OR.
+
+## 3. What the kernel checks: two questions
+
+`Valid s t i need c` is `CapTable::get`: task `t`'s slot `i` holds capability `c`, the resource is registered and
+Alive, its generation equals `c`'s, and `c`'s rights include `need`. Every slot-form gate is this.
+
+`Holds s t rid need` is `holds_resource`: some slot of `t` holds a capability for `rid` with `need`, **with no
+generation check**. That looks like a hole; theorem `stable_fixed` (below) is why it is not one.
+
+## 4. What can happen: the steps
+
+`MISCIS/Capabilities.lean`, the `Step` relation. `Step s s'` reads "the kernel can go from state `s` to state `s'`
+in one step". There is one kind of step for each thing that changes capability state, with the checks the kernel
+makes before allowing it: copy (`DeriveCap`), remove, spend a one-shot capability, transfer one in a message (or
+lose it when the receiver is full), acquire by name, mint and revoke a file capability, a task's death, a spawn, and
+the kernel creating the supervisor. A twelfth, `refuse`, is every call the kernel turns down: the state does not
+change.
+
+**Who chooses.** The arguments of a step (which task, which slot, which name) are not chosen by the kernel. They
+are chosen by an adversary: any task may make any call with any arguments at any time, and any live task may die at
+any moment. The proofs therefore never assume userspace behaves.
+
+**Where the kernel has a choice the proofs do not care about** (which free slot `insert` picks, the exact
+generation an ending resource gets), the step allows any value the code could produce. The model then has MORE
+behaviours than the kernel, never fewer; a safety property that holds for every behaviour of the model holds for the
+kernel's.
+
+**Reachable.** `Star Step s s'` means `s'` follows from `s` after zero or more steps. A state is `Reachable` if it
+follows from `init`, the state at boot. The theorems are about reachable states only: a state no sequence of calls
+can produce is not one the kernel can be in.
+
+## 5. The invariant
+
+`MISCIS/Proofs/Capabilities.lean`, `Inv`. Eight facts about a state:
+
+| Name | In English |
+|---|---|
+| CapGen | every capability a live task holds names a registered resource, at a generation no higher than the resource's |
+| EpBelow | every endpoint's generation is below the counter |
+| StableFixed | ids 1 to 19 are registered, at generation 0, Alive |
+| DirAlive | the name directory names only Alive endpoints |
+| OwnerDeleg | only file and socket ids have owners |
+| EpIsEndpoint | a live task's endpoint is in the endpoint band |
+| ImageSpawnSup | only the supervisor holds IMAGE_SPAWN, and without GRANT |
+| OneSup | at most one live supervisor |
+
+**Proof by induction.** This is the one idea the whole method rests on:
+1. `inv_init`: the eight hold at boot. (Nothing is alive, so most hold trivially; the stable ids are registered.)
+2. `inv_step`: if the eight hold before ANY step, they hold after it. One lemma per kind of step.
+3. `inv_reachable`: so they hold in every reachable state. A reachable state is boot followed by some number of
+   steps; the first step starts from a state where `Inv` holds (1), and each step hands `Inv` to the next (2).
+
+It is the same reasoning as a loop invariant, and Lean checks every case: twelve kinds of step, eight facts each.
+
+**Why each fact is there.** Most are what another fact's proof needs. `EpBelow` is the clearest example: when a
+spawn gives a freed endpoint id a new life, CapGen needs every OLD capability for that id to be below the new
+generation. The new generation is the counter's value, and EpBelow says the old one is below it. Without EpBelow,
+CapGen cannot be proved, and that is the D25 defect (`backlog/90`) seen from the mathematics: it was a real bug when
+the ended generation could equal a value the counter would issue again.
+
+## 6. The theorems
+
+**`stale_never_valid` (CAP-L3, CAP-L4).** If a capability's generation is below its resource's in some reachable
+state, it never passes `Valid` again, after anything.
+- *Why it is true:* generations never go down (`gen_mono_step`, one case per step, then `gen_mono_star` over any
+  number of steps). To pass, the resource's generation would have to equal the capability's, but it is above it
+  and can only rise.
+- *What it means:* revoke and death are permanent; a freed id reused by another service restores nothing to anyone
+  holding an old capability.
+
+**`ended_never_valid`.** When a step ends a resource (a revoke or a death), every capability from that life or an
+earlier one is refused forever. *Why:* ending always raises the generation (`end_raises_gen`), then the previous
+theorem applies.
+
+**`only_supervisor_holds_image_spawn` (CAP-L1, for one authority).** In every reachable state, a task that holds
+IMAGE_SPAWN is the supervisor.
+- *Why it is true:* every way a capability moves (copy, transfer, a spawn's install) requires GRANT, and the
+  supervisor's IMAGE_SPAWN capability is minted without GRANT. Spawn's privilege list excludes IMAGE_SPAWN, and the
+  directory names only endpoints. So no step can put it anywhere else.
+- *What it means:* the step C widening (CLAUDE.md 14.1, "starting arbitrary bytes is a different authority") is
+  confined to one principal, whatever every other task does.
+- *Its limit:* it is about IMAGE_SPAWN. The same argument covers any capability without GRANT; a general
+  provenance theorem for every authority is still to do (proof register, CAP-L1).
+
+**`at_most_one_supervisor` (SUP-L1).** The kernel only creates a supervisor when none is alive, and a spawn
+request's child is never one.
+
+**`stable_fixed` (CAP-L5).** Ids 1 to 19 never change. *Why it matters:* the kernel's privilege gates
+(`holds_resource`) skip the generation check. That is safe exactly because these records cannot change, and the
+code's `assert!(id.0 >= 100)` in `bump_generation` is what keeps it so. The theorem shows no modelled step ends
+them; the discovery report (section 12, item 9) records that it also means a privilege cannot be revoked short of
+killing its holder.
+
+**Rights never widen (CAP-L2).** `derive_sub`, `narrowRecv_sub`, `resourceMint_sub`: each way the kernel computes
+a new capability's rights from an old one gives a subset of the old rights (plus ONCE at most, which only limits).
+Proved bit by bit: two bytes are equal when their eight bits are.
+
+## 7. Checks that the proofs mean something
+
+A theorem "every reachable state satisfies P" is worthless if no interesting state is reachable, or if every state
+satisfies P anyway. `Tests.lean` rules both out:
+
+- boot, then the kernel creates the supervisor, then the supervisor spawns a child: each a real `Step`. In that
+  state the supervisor holds IMAGE_SPAWN and the child holds a valid capability, so the theorems are about real
+  holders;
+- `bad`, a state where an ordinary task holds IMAGE_SPAWN, breaks `Inv`, so `Inv` rules something out, and
+  `bad_unreachable` says the kernel can never be in it.
+
+## 8. What a proof here rests on
+
+- **Lean's kernel**, the small program that checks every proof step, and **three axioms** every ordinary Lean proof
+  uses (propositional extensionality, choice, quotient soundness). `Audit.lean` prints each theorem's axioms;
+  `scripts/check.sh` fails on any other, and was shown to fail on an unfinished proof.
+- **The model being the code.** Nothing checks that automatically. Each definition names the Rust it models, and
+  `docs/assumptions.md` lists every simplification. That is the weakest link and is stated as such.
