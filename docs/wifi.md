@@ -3027,9 +3027,9 @@ nothing above the join existed yet - phase 5 in section 7's table. This section 
   bounded request, one reacquire-and-retry, every reply checked against the op it answers (the radio's
   endpoint also serves `wifi`, so a late reply must not be read as the next answer). Which backend is
   `Carrier`: the cable, re-read at most every 500 ms on whatever request arrives, or the radio.
-- **The supervisor** wires `nic-driver` to `wifi-driver` where the image is embedded (`NIC_PEERS` on the
-  `has_wifi_driver` board fact, not the ISA), and spawns the radio BEFORE `nic-driver` so the peer is in
-  the name-cap map when it wires. (Now keyed on the `nic_radio_bridge` board fact. It was split off
+- **The supervisor** wires `nic-driver` to `wifi-driver` where the image is embedded (a board constant on the
+  `has_wifi_driver` board fact, not the ISA; since 2026-12-05 the contract's peers, granted where the image holds them), and spawns the radio BEFORE `nic-driver` so the peer is in
+  the name-cap map when it wires. (Then keyed on a radio-bridge board fact, deleted 2026-12-05. It was split off
 `has_wifi_driver` while the VisionFive had no bridge to the radio, and since V6 it is derived from the radio
 fact again, `services/supervisor/build.rs`.) The contract, the authority pin and the send-peer list all say the
   same thing, and `contract_check` and Commandment VII hold them to it.

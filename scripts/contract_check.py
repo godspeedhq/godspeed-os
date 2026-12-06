@@ -424,7 +424,10 @@ def check_print_authority() -> list:
                 problems.append(
                     "%s prints through `godspeed::io` but its contract does not declare "
                     "`log_write = true` - the capability the kernel checks before it prints" % crate.name)
-            if re.search(r"^\s*console_push\s*=\s*true", live, re.M) and not re.search(r"\bconsole_push\s*\(", text):
+            # A push is the SDK's `console_push(` or the standard library's `input::push(` over it - the one way a
+            # driver is written (`gs::driver::input`). Until 2026-12-06 only the first counted, so the three USB
+            # hosts, which push through `gs`, could not declare the authority they hold (backlog/90 E2).
+            if re.search(r"^\s*console_push\s*=\s*true", live, re.M) and not re.search(r"\b(console_push|input::push)\s*\(", text):
                 problems.append(
                     "%s declares `console_push = true` and never pushes console input - that is the "
                     "authority to TYPE COMMANDS (SEC-2), not to print; printing needs `log_write`" % crate.name)

@@ -284,7 +284,7 @@ driver on purpose (the module's header has the full reasoning):
 always wins, and with the cable out its frames go to `wifi-driver` over the frame ops - lived inside the Pi
 4's GENET serve loop. It is `services/nic-driver/src/radio.rs` now, moved whole and included by both GENET
 and the VisionFive's `dwmac`, so the rule and the radio's bounded exchange are written once. The
-supervisor's `nic_radio_bridge` fact is derived from the radio fact rather than asked of the instruction
+supervisor's radio-bridge fact (deleted 2026-12-05, when `nic-driver`'s peers came from its contract) is derived from the radio fact rather than asked of the instruction
 set a second time, which took the shared-surface count from 55 to 54 (CLAUDE.md 4.1).
 
 **The loop reads a radio nobody reads.** Before V6, nothing pulled frames on this board, and the first

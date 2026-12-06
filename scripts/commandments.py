@@ -1407,7 +1407,7 @@ def _service_grants():
     Returns `{service: {token: path}}`. TWO sites, because authority moved between them and a pin on
     one alone would have been obsolete on arrival:
 
-      - `services/supervisor/src/main.rs` - the IMAGES / USB_IMAGES rows. Since step C this is where
+      - `services/supervisor/src/main.rs` - the IMAGES rows and the BUILTIN contracts. Since step C this is where
         authority is actually decided: the supervisor names each service's privilege word, its send
         peers and its device class, and the kernel refuses anything the supervisor does not itself
         hold. This is the live grant site and most of the surface.
@@ -1458,9 +1458,11 @@ def _service_grants():
             kind = re.search(r'^hw_device\s*=\s*"([a-z0-9_]+)"', cap, re.M)
             if kind:
                 add(name, "hw:" + kind.group(1).upper(), cpath)
-            # The one system-only key the supervisor reads, honoured only for the driver its `SYSTEM_ONLY` names.
+            # The system-only keys the supervisor reads, honoured only for the driver its `SYSTEM_ONLY` names.
             if re.search(r'^pci_cfg\s*=\s*true', cap, re.M):
                 add(name, "priv:PCI_CFG", cpath)
+            if re.search(r'^console_push\s*=\s*true', cap, re.M):
+                add(name, "priv:CONSOLE_PUSH", cpath)
             send = re.search(r'^ipc_send\s*=\s*\[([^\]]*)\]', cap, re.M)
             for peer in re.findall(r'"([a-z0-9/-]+)"', send.group(1) if send else ""):
                 add(name, f"peer:{peer}", cpath)
@@ -1485,8 +1487,8 @@ def _service_grants():
         # The peer slice is the first `&[..]` of the row: (name, image, flags, mem, core, PEERS, ..).
         #
         # OR A NAMED CONSTANT, and missing that was a real blind spot in this check for two days.
-        # `nic-driver` and `block-driver` pass `board::NIC_PEERS` / `board::STORAGE_PEERS`, which are
-        # `pub const .. : &[&str]` chosen by `cfg!` per board. The `&[..]` pattern does not match an
+        # `block-driver` passes `board::STORAGE_PEERS` (and `nic-driver` passed a constant of its own until
+        # 2026-12-05), a `pub const .. : &[&str]` chosen by `cfg!` per board. The `&[..]` pattern does not match an
         # identifier, so those two rows silently contributed NO peers - the check reported a pass over
         # a grant it could not see, which is the exact defect it exists to catch, in its own code.
         #
@@ -1791,7 +1793,7 @@ FROZEN_ARCH_PERMITTED_ROLES = {
 }
 # And the privilege keys IV reconciles may only GROW: moving one into `contract_not_reconciled` stops a
 # contract's claim of it being checked, which is the same silent loss the schema check above prevents.
-FROZEN_CONTRACT_PRIVILEGES = {"service_control", "resource_mint", "pci_cfg", "cpu_clock", "power_off"}
+FROZEN_CONTRACT_PRIVILEGES = {"service_control", "resource_mint", "pci_cfg", "cpu_clock", "power_off", "console_push"}
 
 
 def check_frozen_tables(check, pins):
@@ -2069,8 +2071,7 @@ CHECKS = [
                         "number and the grant are different kinds of fact and pretending to reconcile "
                         "them would be the very thing this check exists to catch. Nor does it cover "
                         "INTROSPECT, REBOOT and GPIO, which have no contract key and ride the "
-                        "supervisor's spawn request (13.6), or console_push, a schema key not "
-                        "reconciled yet (contract_not_reconciled in the baseline)",
+                        "supervisor's spawn request (13.6)",
          probes=[
              dict(why="a contract claiming authority it is not granted must be caught",
                   pins={"contract_privileges": {"log_write": "SERVICE_CONTROL"}}, expect=True),
@@ -2111,7 +2112,7 @@ CHECKS = [
     dict(nature="rule", id="VII-service-grants", commandment="VII",
          title="what each service may reach is pinned, not just that it has a name",
          kind="custom", fn=check_service_grants,
-         scope="services/supervisor/src/main.rs IMAGES/USB_IMAGES rows, and kernel/src/task/mod.rs "
+         scope="services/supervisor/src/main.rs IMAGES rows and BUILTIN contracts, and kernel/src/task/mod.rs "
                "service_privileges / service_hw / service_config authority fields",
          proves="no service's reach - privilege bits, send peers, device class, routed IRQ lines, the "
                 "console keyboard, the right to re-delegate - widens without being pinned deliberately",
