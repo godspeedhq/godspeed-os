@@ -16,12 +16,13 @@ ipc_receive = ["console"]
 # tracing on, and lacking it costs one relaxed load per call and nothing else. Emission is
 # `try_send` with the result discarded, so the sink can never slow or fail this service.
 ipc_send    = ["events"]
-# The framebuffer, granted by the kernel at spawn, Normal non-cacheable + USER, because the supervisor's
-# spawn request names the device kind (`hwclass::FRAMEBUFFER` in console's IMAGES row; CLAUDE.md 13.6).
-# Declared here as the device this service drives, and reconciled against that row by
-# `scripts/contract_check.py` so the two cannot diverge.
+# The framebuffer, by device kind: the kernel maps it at spawn, Normal non-cacheable + USER. This contract IS
+# the grant - the supervisor embeds it and reads it at spawn (`BUILTIN`, 2026-12-06), as it reads a
+# contributor's driver's.
 hw_device   = "framebuffer"
 log_write   = true
 
 [placement]
+# Core 0, except on a board whose USB host is a DWC2: there the supervisor places it on core 3 and says why
+# (`BOARD_PLACED`, `board::CONSOLE_CORE` in services/supervisor/src/main.rs).
 core = 0

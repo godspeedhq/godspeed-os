@@ -473,6 +473,7 @@ mod board {
     /// aarch64 board with one would not have paid it at all.
     pub const SHELL_CORE:   u32 = if cfg!(has_dwc2) { 1 } else { 0 };
     pub const BLOCK_CORE:   u32 = if cfg!(has_dwc2) { 2 } else { 1 };
+    /// `console`'s, given over its contract's preference by `BOARD_PLACED`.
     pub const CONSOLE_CORE: u32 = if cfg!(has_dwc2) { 3 } else { 0 };
 
     /// `dwc2`'s send peers: `events`, and the dongle's driver wherever it is embedded (see the IMAGES row).
@@ -717,18 +718,8 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      // bus-master enable, and it already takes no interrupt - so nothing is lost while generic
      // vector allocation is still outstanding. `files` (222 tests) exercises the whole path.
      godspeed_sdk::service_context::hwclass::pci(0x01_06_01, 5, false)),
-    // The terminal (docs/console-service.md 9). Its "hardware" is the DISPLAY: the kernel maps the
-    // framebuffer into it and describes the PIXEL geometry only - character geometry belongs to the
-    // terminal, which is this service. Same class mechanism as a driver's BAR, and for the same
-    // reason: the supervisor may not name a physical address.
-    //
-    // Off core 0 where the board has a DWC2, and it is hardware-earned: a full-screen repaint is
-    // millions of non-cacheable pixel stores in one un-preemptible stretch, and sharing a core with
-    // dwc2's 125 us split-transaction windows produced NYET storms and a six-second keyboard stall.
-    // That reasoning, and the two services that move with this one, are at `board::CONSOLE_CORE`.
-    ("console", CONSOLE_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     8 * 1024 * 1024, board::CONSOLE_CORE, &["events"], 0, 0,
-     godspeed_sdk::service_context::hwclass::FRAMEBUFFER),
+    // `console` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "framebuffer"`), and on a board
+    // with a `dwc2` on the core `BOARD_PLACED` names, which is why.
     // `nic-driver` is not here: `BUILTIN`, by its contract - a PCI class on a PC and the `nic` kind on a
     // system-on-chip (`installed::DeviceGrant::on`), its peers where this image holds them.
     // `wifi-driver` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "wifi_sdio"`).
@@ -851,6 +842,7 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
     #[cfg(has_wifi_usb)]
     ("wifi-usb", WIFI_USB_ELF, include_str!("../../wifi-usb/contracts/wifi-usb.toml")),
     ("nic-driver", NIC_DRIVER_ELF, include_str!("../../nic-driver/contracts/nic-driver.toml")),
+    ("console", CONSOLE_ELF, include_str!("../../console/contracts/console.toml")),
 ];
 
 /// SYSTEM-ONLY AUTHORITY, and who holds it: the ONLY thing a built-in driver can be given that a contributor's
@@ -865,6 +857,17 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
 /// kernel drives the same registers on its spawn and kill paths - so it is one indivisible read.)
 const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
+];
+
+/// THE SUPERVISOR'S PLACEMENT, OVER A BUILT-IN CONTRACT'S PREFERENCE, and the one reason it may: a board whose USB host
+/// is a single-channel DWC2 gives that driver core 0 to itself (`board::CONSOLE_CORE` says why: a full-screen repaint
+/// sharing dwc2's core produced NYET storms and a six-second keyboard stall). That is a fact about the BOARD, and a
+/// contract is one file for every board, so the contract states its preference and this states where the board
+/// moves it (operator, 2026-12-06: "the supervisor's dwc2 placement wins over a contract's preference, recorded
+/// beside it"). On every other board each core here is the contract's own. Built-in drivers only: an installed
+/// package's core is its contract's.
+const BOARD_PLACED: &[(&str, u32)] = &[
+    ("console", board::CONSOLE_CORE),
 ];
 
 /// Who a spawn row's peers are: written in the row, or requested by its contract.
@@ -934,7 +937,8 @@ impl Row {
             }
             privs |= pci_cfg;
         }
-        Ok(Row { name, image, flags, mem: installed::memory_limit(&c), core: c.core.unwrap_or(u32::MAX),
+        let core = BOARD_PLACED.iter().find(|&&(n, _)| n == name).map(|&(_, k)| k).or(c.core).unwrap_or(u32::MAX);
+        Ok(Row { name, image, flags, mem: installed::memory_limit(&c), core,
                  privs, mode: 0, hw: grant.hw_flags, kind: grant.kind, dma_pages: grant.dma_pages, peers: RowPeers::Contract(c) })
     }
 }
