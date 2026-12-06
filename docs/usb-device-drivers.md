@@ -116,7 +116,8 @@ notices - so `wifi` still reports no radio there, and the front sockets are stil
 The design above names "an interface class later" for the match table. What was built instead is narrower and
 needs no class: `xhci` and `dwc2` bind, beside the dongle, any device whose first interface is vendor-specific
 (class 0xFF) - the classes a host has no driver of its own for - and report it with the same `usbdev` report.
-The supervisor matches the report against `USB_MATCH` AND against the installed driver packages that name a
+The supervisor matches the report against the built-in drivers whose contract names that device by `hw_usb`
+(`usb_matches`; until 2026-12-06 a table in its own text) AND against the installed driver packages that name a
 device by `hw_usb`, and a package wins: it is started with the reporting host as its peer, and the built-in
 driver of that device (`wifi-usb`, for the dongle) is kept down while it is installed. The package speaks the
 function protocol through `gs::driver::bus`. One bound device per host still holds. Shown in QEMU with the FTDI

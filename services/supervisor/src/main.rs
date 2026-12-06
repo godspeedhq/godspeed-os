@@ -872,6 +872,10 @@ fn rows() -> impl Iterator<Item = Row> {
 
 /// Say at boot, loudly, any built-in driver whose contract the supervisor cannot act on: it is not started.
 fn check_builtin(ctx: &ServiceContext) {
+    for m in usb_matches().skip(USB_MATCH_MAX) {
+        ctx.log_fmt(format_args!("supervisor: built-in {} NOT STARTED for its USB device {:04x}:{:04x} - room for {} (USB_MATCH_MAX)",
+            m.driver, m.vid, m.pid, USB_MATCH_MAX));
+    }
     for b in BUILTIN {
         if let Err(why) = Row::from_contract(b) {
             ctx.log_fmt(format_args!("supervisor: built-in {} NOT STARTED - its contract: {}", b.0, why.as_str()));
@@ -967,13 +971,13 @@ mod meta;
 mod check;
 mod installed;
 
-/// The built-in driver of a USB device, by its vendor and product (`USB_MATCH`), if this image has one - and, given
+/// The built-in driver of a USB device, by its vendor and product (`usb_matches`), if this image has one - and, given
 /// the host the device is on, only one wired to that host: the dongle bound by `ehci` is not `wifi-usb`'s, whose peer
 /// is `xhci`. `None` for the host when none has said, which matches on any.
 fn in_tree_usb_driver_of(vid: u16, pid: u16, host: Option<u8>) -> Option<&'static str> {
-    USB_MATCH.iter()
+    usb_matches()
         .find(|m| m.vid == vid && m.pid == pid
-            && host.is_none_or(|h| usbdev::host_name(h).is_some_and(|n| m.peers.contains(&n))))
+            && host.is_none_or(|h| usbdev::host_name(h).is_some_and(|n| m.peers().contains(&n))))
         .map(|m| m.driver)
 }
 
@@ -1753,37 +1757,61 @@ fn drives_device(name: &str) -> bool {
     use godspeed_sdk::service_context::hwclass;
     rows()
         .any(|row| row.name == name && row.hw != hwclass::NONE && row.hw != hwclass::TEST_IRQ)
-        || USB_MATCH.iter().any(|m| m.driver == name)
+        || usb_matches().any(|m| m.driver == name)
 }
 
 /// A USB device whose driver this supervisor starts when a USB host reports it attached, and stops when
 /// the host reports it gone (`docs/usb-device-drivers.md`). The policy half of "a device that appears gets
 /// its driver": the host reports facts (`usbdev`) and never names a driver, so which image runs for a
 /// device is decided here, by the service that decides what runs.
+///
+/// BY CONTRACT (2026-12-06): a row is a built-in driver whose contract names its USB device (`hw_usb`), exactly as an
+/// installed package names one - its device by vendor and product, its peers (the hosts that can serve it, and the
+/// rest) as its contract lists them, granted where this image holds a program. Until then the row was written here,
+/// the one driver decision left in the supervisor's own text (`wifi-usb`'s dongle, `0bda:8176`).
+#[derive(Clone, Copy)]
 struct UsbMatch {
     vid: u16,
     pid: u16,
     driver: &'static str,
-    peers: &'static [&'static str],
+    peers: [&'static str; check::MAX_PEERS],
+    np: usize,
 }
 
-/// The table, wherever the dongle's driver is embedded: both of its hosts, `dwc2` and `xhci`, report it; `ehci`
-/// reports too, and no row is wired to it (`UsbState::recompute`).
-const USB_MATCH: &[UsbMatch] = if cfg!(has_wifi_usb) {
-    // Its peers as its contract names them, every host that can serve the dongle and `fs`; the supervisor wires the
-    // ones this image holds (`image_holds`), and only a host in `USB_HOSTS` reports.
-    &[UsbMatch { vid: 0x0bda, pid: 0x8176, driver: "wifi-usb", peers: &["dwc2", "xhci", "fs"] }]
-} else {
-    &[]
-};
+impl UsbMatch {
+    fn peers(&self) -> &[&'static str] {
+        &self.peers[..self.np]
+    }
+}
+
+/// The rows: every built-in whose contract names a USB device, in `BUILTIN`'s order, its peers those this image holds
+/// (`image_holds`, by the name its row has). Read from the contracts each time, as `rows` reads them.
+fn usb_matches() -> impl Iterator<Item = UsbMatch> {
+    BUILTIN.iter().filter_map(|b| {
+        let (_, _, c) = check::contract(b.2).ok()?;
+        let (vid, pid) = c.usb?;
+        let mut peers = [""; check::MAX_PEERS];
+        let mut np = 0;
+        for p in c.peers() {
+            let held = if p == "supervisor" { Some("supervisor") } else { rows().find(|r| r.name == p).map(|r| r.name) };
+            if let Some(h) = held {
+                if np < peers.len() { peers[np] = h; np += 1; }
+            }
+        }
+        Some(UsbMatch { vid, pid, driver: b.0, peers, np })
+    })
+}
+
+/// The row of the driver called `name`, with its index.
+fn usb_match_of(name: &str) -> Option<(usize, UsbMatch)> {
+    usb_matches().enumerate().find(|(_, m)| m.driver == name)
+}
+
+/// What `UsbState` has room for. A built-in past it is said at boot and not started for its device (`check_builtin`).
 const USB_MATCH_MAX: usize = 1;
-const _: () = assert!(USB_MATCH.len() <= USB_MATCH_MAX);
-const USB_ON_DEMAND: bool = !USB_MATCH.is_empty();
 /// The USB hosts that report, asked for their report when this supervisor starts (`usbdev::ASK`).
 /// A PC has two: `xhci`, and `ehci` for the sockets wired to the USB 2.0 controller (the T630's back ones).
-const USB_HOSTS: &[&str] = if !USB_ON_DEMAND {
-    &[]
-} else if cfg!(has_dwc2) {
+const USB_HOSTS: &[&str] = if cfg!(has_dwc2) {
     &["dwc2"]
 } else if cfg!(has_ehci) {
     &["xhci", "ehci"]
@@ -1794,7 +1822,7 @@ const USB_HOSTS: &[&str] = if !USB_ON_DEMAND {
 /// The hosts that serve a USB disk and report it (`usbdev::STORAGE`): `dwc2` and `xhci`. `ehci` binds no disk.
 const STORAGE_HOSTS: &[&str] = &["dwc2", "xhci"];
 
-/// Whether each `USB_MATCH` row's device is attached, worked out from what each host last reported (`by_host`,
+/// Whether each `usb_matches` row's device is attached, worked out from what each host last reported (`by_host`,
 /// `recompute`). A new supervisor knows
 /// nothing - false until a host says otherwise, which it is asked to do at once. Owned by the main loop.
 struct UsbState {
@@ -1828,17 +1856,17 @@ impl UsbState {
 
     /// Each row's device is present when a host its driver is wired to has it bound.
     fn recompute(&mut self) {
-        for i in 0..USB_MATCH.len() {
+        for i in 0..usb_matches().count().min(USB_MATCH_MAX) {
             self.present[i] = self.host_of(i).is_some();
         }
     }
 
     /// The host that has row `i`'s device bound, among those its driver is wired to; `None` when none has.
     fn host_of(&self, i: usize) -> Option<&'static str> {
-        let m = USB_MATCH.get(i)?;
+        let m = usb_matches().nth(i)?;
         self.by_host.iter().enumerate().find_map(|(h, d)| {
             let name = usbdev::host_name(h as u8)?;
-            (*d == Some((m.vid, m.pid)) && m.peers.contains(&name) && USB_HOSTS.contains(&name)).then_some(name)
+            (*d == Some((m.vid, m.pid)) && m.peers().contains(&name) && USB_HOSTS.contains(&name)).then_some(name)
         })
     }
 
@@ -1847,9 +1875,9 @@ impl UsbState {
     /// half `ehci`'s empty report, arriving before `xhci`'s, stopped a running `wifi-usb` whose dongle had not moved:
     /// 10 of 63 supervisor respawns on the T630, 2026-11-02.
     fn gone(&self, i: usize) -> bool {
-        let Some(m) = USB_MATCH.get(i) else { return false };
-        !self.present[i] && self.reported.iter().enumerate().all(|(h, said)| {
-            *said || !usbdev::host_name(h as u8).is_some_and(|name| m.peers.contains(&name) && USB_HOSTS.contains(&name))
+        let Some(m) = usb_matches().nth(i) else { return false };
+        !self.present.get(i).copied().unwrap_or(false) && self.reported.iter().enumerate().all(|(h, said)| {
+            *said || !usbdev::host_name(h as u8).is_some_and(|name| m.peers().contains(&name) && USB_HOSTS.contains(&name))
         })
     }
 
@@ -1857,8 +1885,8 @@ impl UsbState {
     /// always. What keeps the restart paths (the death arm, `reconcile`, `converge`) from bringing back a
     /// driver that was stopped because its device left.
     fn wanted(&self, name: &str) -> bool {
-        match USB_MATCH.iter().position(|m| m.driver == name) {
-            Some(i) => self.present[i],
+        match usb_match_of(name) {
+            Some((i, _)) => self.present.get(i).copied().unwrap_or(false),
             None => true,
         }
     }
@@ -1897,7 +1925,7 @@ fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX
     // attached is named by this board's first host. Today every row is wired to one host, so the two agree; a driver
     // wired to two (a PC has `xhci` and `ehci`) would otherwise be shown on the first whichever had it.
     let first = USB_HOSTS.first().copied().unwrap_or("");
-    for (i, m) in USB_MATCH.iter().enumerate() {
+    for (i, m) in usb_matches().enumerate().take(USB_MATCH_MAX) {
         let attached = usb.present.get(i).copied().unwrap_or(false) as u8;
         let host = usb.host_of(i).unwrap_or(first);
         if put(&[b"U", &m.vid.to_le_bytes(), &m.pid.to_le_bytes(), &[attached],
@@ -1931,7 +1959,7 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
     }
     // A row whose device no host it is wired to has bound any more: its driver stopped. On one host's report only that
     // host's device can have gone - the other's is still counted in `present`, or not yet heard from (`gone`).
-    for (i, m) in USB_MATCH.iter().enumerate() {
+    for (i, m) in usb_matches().enumerate().take(USB_MATCH_MAX) {
         if usb.gone(i) && name_alive(ctx, m.driver) && !inst.holds(m.driver) {
             match ctx.kill(m.driver) {
                 Ok(()) => {
@@ -1951,30 +1979,29 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
         ctx.log_fmt(format_args!("supervisor: USB host reports no device with a driver here attached ({})", host));
         return;
     }
-    let Some(i) = USB_MATCH.iter().position(|m| m.vid == r.vid && m.pid == r.pid) else {
+    let Some((i, m)) = usb_matches().enumerate().take(USB_MATCH_MAX).find(|(_, m)| m.vid == r.vid && m.pid == r.pid) else {
         ctx.log_fmt(format_args!("supervisor: USB device {:04x}:{:04x} attached on {} - no driver for it here", r.vid, r.pid, host));
         return;
     };
-    let m = &USB_MATCH[i];
     if !usb.present[i] {
         // Bound by a host its driver is not wired to: `wifi-usb` reaches the dongle through `xhci` on a PC, so a dongle
         // on `ehci`'s sockets has no driver here. Said, never started on the wrong host.
         ctx.log_fmt(format_args!(
             "supervisor: USB {:04x}:{:04x} attached on {}, which {} is not wired to - not started; plug it into a socket {} serves",
-            r.vid, r.pid, host, m.driver, m.peers.iter().find(|p| USB_HOSTS.contains(p)).copied().unwrap_or("?")));
+            r.vid, r.pid, host, m.driver, m.peers().iter().find(|p| USB_HOSTS.contains(p)).copied().unwrap_or("?")));
         return;
     }
     if name_alive(ctx, m.driver) {
         // Already running - a repeated report, or a supervisor respawn finding it. Adopted into the map if
         // this supervisor does not hold it yet, so its restarts are wired like any other.
-        if map.get(m.driver).is_none() { ensure_wired(ctx, map, m.driver, m.peers); }
+        if map.get(m.driver).is_none() { ensure_wired(ctx, map, m.driver, m.peers()); }
         ctx.log_fmt(format_args!("supervisor: USB {:04x}:{:04x} attached (binding {}) - {} running",
             r.vid, r.pid, r.gen, m.driver));
         return;
     }
     ctx.log_fmt(format_args!("supervisor: USB {:04x}:{:04x} attached (binding {}) - starting {}",
         r.vid, r.pid, r.gen, m.driver));
-    if spawn_wired(ctx, map, m.driver, m.peers) {
+    if spawn_wired(ctx, map, m.driver, m.peers()) {
         events.note(ctx, supcmd::EV_ATTACHED, m.driver, m.vid, m.pid);
         if usb.ready { usb_sound(ctx, map, godspeed_audio::wire::SOUND_PLUGGED); }
     } else {
@@ -2050,10 +2077,10 @@ fn tell_radio_of_dongle(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, 
     if !cfg!(has_wifi_driver) || !usb.heard {
         return;
     }
-    let Some(row) = USB_MATCH.iter().position(|m| m.driver == "wifi-usb") else { return };
+    let Some((row, _)) = usb_match_of("wifi-usb") else { return };
     let Some(slot) = map.get("wifi-driver") else { return };
     // A dongle an installed package drives is not `wifi-usb`'s radio: the onboard one is told it is absent.
-    let now = (slot, usb.present[row] && !inst.holds("wifi-usb"));
+    let now = (slot, usb.present.get(row).copied().unwrap_or(false) && !inst.holds("wifi-usb"));
     if *told == Some(now) {
         return;
     }
@@ -2065,11 +2092,11 @@ fn tell_radio_of_dongle(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, 
 }
 
 /// Whether the name map keeps `name`: a service this supervisor RESTARTS (`is_watched`), starts for a USB
-/// device (`USB_MATCH`), or wires other services to (a peer in some image row - `pong`, which `ping` and
+/// device (`usb_matches`), or wires other services to (a peer in some image row - `pong`, which `ping` and
 /// `greet` name). Every other spawn is on demand, and is not kept (`record_name_quiet`).
 fn map_keeps(name: &str) -> bool {
     is_watched(name)
-        || USB_MATCH.iter().any(|m| m.driver == name)
+        || usb_matches().any(|m| m.driver == name)
         || rows().any(|row| row.has_peer(name))
 }
 
