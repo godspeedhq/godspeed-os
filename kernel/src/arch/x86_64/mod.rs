@@ -1353,6 +1353,9 @@ unsafe fn inb(port: u16) -> u8 {
 ///
 /// x86 DMA is cache-coherent: the arena stays cacheable and needs no maintenance.
 pub const DMA_ARENA_UNCACHED: bool = false;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). Nothing to do here: x86 DMA is cache-coherent and the arena is cacheable.
+pub fn publish_dma_arena(_phys: u64, _len: usize) {}
 
 /// Where a driver's DMA arena is mapped in ITS address space.
 ///

@@ -3222,6 +3222,9 @@ pub fn serial_unlocked_emit_count() -> u64 { 0 }
 /// kernel already owns that case explicitly in `publish_framebuffer_on_tick`, at a stated rate with a
 /// measured cost. A driver arena needs no such treatment, and now says so for the true reason.
 pub const DMA_ARENA_UNCACHED: bool = false;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). Nothing to do here: the arena stays cacheable and a driver arena is coherent on this SoC (above).
+pub fn publish_dma_arena(_phys: u64, _len: usize) {}
 /// Virtual base at which a driver's DMA arena is mapped.
 pub const DRIVER_DMA_VA: u64 = 0x7000_0000;
 

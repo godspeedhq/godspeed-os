@@ -2947,6 +2947,13 @@ pub mod ap_boot {
 ///
 /// ARMv7 DMA is not coherent either - same reasoning as the 64-bit port.
 pub const DMA_ARENA_UNCACHED: bool = true;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). The kernel's mapping is cacheable and the driver's is not, so the zeroes
+/// are cleaned to the point of coherency here, rather than left to `finalize_service_address_space`, which
+/// happens to clean every user page too but does it to publish a new address space, not for this.
+pub fn publish_dma_arena(phys: u64, len: usize) {
+    page_tables::clean_dcache((page_tables::get_hhdm_offset() + phys) as u32, len as u32);
+}
 
 /// Where a driver's DMA arena is mapped in ITS address space.
 ///

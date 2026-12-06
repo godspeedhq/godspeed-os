@@ -2299,6 +2299,20 @@ fn spawn_service_with_image(
         };
         match arena {
             Some(phys) => {
+                // ZEROED before the driver sees it (MISCIS-Lean discovery report, section 12, item 2). A new
+                // arena comes out of the general pool holding whatever the frames held last, and a reused one
+                // holds the previous instance's rings and buffers - which, for a driver an installed package
+                // took over, was a different program's data. Not beside a live handover: the predecessor,
+                // under the same name, is still driving the device through these frames, and clearing its
+                // rings would stop it mid-transfer. The successor inherits its arena with its state, which is
+                // what a handover is.
+                if scheduler::find_task_by_name_excluding(name, task_slot).is_none() {
+                    for i in 0..dma_pages {
+                        crate::memory::allocator::zero_frame(phys + i * PAGE_SIZE as u64);
+                    }
+                    // Where the driver maps it uncached, the zeroes must reach memory before it looks.
+                    crate::arch::imp::publish_dma_arena(phys, (dma_pages * PAGE_SIZE as u64) as usize);
+                }
                 // Cacheable or not is the ARCH's call, not this function's.
                 //
                 // The SDK's `Dma` wrapper does no cache maintenance, and says so: it assumes x86 DMA
