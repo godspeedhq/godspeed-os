@@ -613,6 +613,12 @@ pub fn serve(
 /// A radio request that arrived where no radio can be bound - the driver's idle paths, with nothing
 /// enumerated: answered `ST_NO_DEVICE` rather than dropped, so `wifi-usb` hears "no dongle" at once instead
 /// of waiting out its deadline on a host that will never answer. `true` when `msg` was one.
+///
+/// A BLOCK request there is answered too, `STATUS_NO_DISK`, as `dwc2` answers it with no disk bound. It was
+/// dropped with its reply capability never taken, and the kernel queues a received capability until it is: a few
+/// dropped requests and the queue was full of dead callers' capabilities, so the next request's was refused, and
+/// the one taken for it was an old caller's - its answer went to a `block-driver` that had been restarted, and the
+/// live one waited out its deadline (QEMU, a stick unplugged and plugged back, 2026-12-06).
 pub fn answer_absent(ctx: &ServiceContext, msg: &Message) -> bool {
     let p = msg.payload_bytes();
     // The drains this serves run only where nothing is bound, so "not attached" is the truth there - for the
@@ -623,6 +629,12 @@ pub fn answer_absent(ctx: &ServiceContext, msg: &Message) -> bool {
         return true;
     }
     let op = p.first().copied().unwrap_or(0);
+    if crate::msc::is_block_op(op) {
+        if let Some(reply) = gs::ipc::take_sent_cap(ctx) {
+            let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
+        }
+        return true;
+    }
     if !usbfn::is_request(op) {
         return false;
     }

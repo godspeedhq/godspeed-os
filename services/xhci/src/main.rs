@@ -2442,12 +2442,7 @@ fn serve_if_block(
     // opcode added later, and the cost of that is this whole bug back again. A new op has to be added
     // here, which is a decision someone makes rather than one the ordering makes for them.
     let op = msg.payload_bytes().first().copied().unwrap_or(0);
-    let is_block_op = matches!(
-        op,
-        msc::OP_READ_BLOCK | msc::OP_WRITE_BLOCK | msc::OP_CAPACITY | msc::OP_WRITE_ZEROS | msc::OP_FLUSH
-            | msc::OP_WRITE_BLOCKS | msc::OP_READ_BLOCKS
-    );
-    if !is_block_op {
+    if !msc::is_block_op(op) {
         return true; // not a block request; the disk is unaffected
     }
     let Some(reply) = gs::ipc::take_sent_cap(ctx) else {

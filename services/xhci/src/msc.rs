@@ -1054,6 +1054,11 @@ pub const STATUS_ERR: u8 = 1;
 /// (CLAUDE.md 6.1), and a flush with no stick bound is evidence about nothing (`backlog/fixed/57`).
 pub const STATUS_NO_DISK: u8 = 2;
 
+/// Is `op` a block-protocol request (`block-driver`'s)? By NAME, so a new op is a decision to add it here.
+pub fn is_block_op(op: u8) -> bool {
+    matches!(op, OP_READ_BLOCK | OP_WRITE_BLOCK | OP_CAPACITY | OP_WRITE_ZEROS | OP_FLUSH | OP_WRITE_BLOCKS | OP_READ_BLOCKS)
+}
+
 /// Build the reply for one block-IPC request, into `out`, returning how many bytes of it are valid.
 ///
 /// Returns an error status rather than nothing whenever the request cannot be honoured: `STATUS_ERR`
