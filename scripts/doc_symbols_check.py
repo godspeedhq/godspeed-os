@@ -59,8 +59,10 @@ BASELINE = os.path.join(ROOT, "scripts", "DOC-SYMBOLS.baseline.txt")
 # four names `docs/wifi.md` cites stopped resolving - which is this list doing its job, late.
 # `tests/kani/src` and `tests/host-ipc/tests` hold the harnesses and scenarios the invariant registry cites by
 # name, so they are code a doc may name (backlog/90).
+# `verification/miscis-lean` (2026-12-06): the Lean model's theorems, which the registry and its own docs cite by
+# name (`stale_never_valid`); its `.lean` files are source like the rest. Its build output (`.lake`) is skipped.
 SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "sdk/wifi/src", "stdlib/rust/src", "osdev/src",
-            "examples", "scripts", "tests/kani/src", "tests/host-ipc/tests"]
+            "examples", "scripts", "tests/kani/src", "tests/host-ipc/tests", "verification/miscis-lean"]
 # `verification` holds the invariant registry, the authoritative list of what is checked: a name in it that
 # stops resolving is a row that has stopped being true.
 DOC_DIRS = ["docs", "utilities", "backlog", "verification"]
@@ -79,14 +81,14 @@ def read(p):
 
 
 def source_text():
-    """(the raw text of every .rs and .py file under SRC_DIRS, comments included; the file count)."""
+    """(the raw text of every .rs, .py and .lean file under SRC_DIRS, comments included; the file count)."""
     files = []
     for d in SRC_DIRS:
         for dirpath, _, names in os.walk(os.path.join(ROOT, d)):
-            if "target" in dirpath.split(os.sep):
+            if "target" in dirpath.split(os.sep) or ".lake" in dirpath.split(os.sep):
                 continue
             files.extend(os.path.join(dirpath, n) for n in names
-                         if n.endswith(".rs") or n.endswith(".py"))
+                         if n.endswith(".rs") or n.endswith(".py") or n.endswith(".lean"))
     return "\n".join(read(f) for f in files), len(files)
 
 
