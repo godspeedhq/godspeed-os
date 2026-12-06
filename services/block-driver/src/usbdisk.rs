@@ -42,7 +42,7 @@ fn request(ctx: &ServiceContext, what: &str, lba: u64, mut op: impl FnMut() -> i
             // `xhciblk` already logged why (no answer, or the reacquire failed).
             ctx.log_fmt(format_args!(
                 "block-driver: {} lba {} refused by the {} service, status {}",
-                what, lba, crate::xhciblk::XHCI, code));
+                what, lba, crate::xhciblk::host_name(ctx), code));
             false
         }
     }
