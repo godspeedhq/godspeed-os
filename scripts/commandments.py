@@ -1458,9 +1458,11 @@ def _service_grants():
             kind = re.search(r'^hw_device\s*=\s*"([a-z0-9_]+)"', cap, re.M)
             if kind:
                 add(name, "hw:" + kind.group(1).upper(), cpath)
-            # The one system-only key the supervisor reads, honoured only for the driver its `SYSTEM_ONLY` names.
+            # The system-only keys the supervisor reads, honoured only for the driver its `SYSTEM_ONLY` names.
             if re.search(r'^pci_cfg\s*=\s*true', cap, re.M):
                 add(name, "priv:PCI_CFG", cpath)
+            if re.search(r'^console_push\s*=\s*true', cap, re.M):
+                add(name, "priv:CONSOLE_PUSH", cpath)
             send = re.search(r'^ipc_send\s*=\s*\[([^\]]*)\]', cap, re.M)
             for peer in re.findall(r'"([a-z0-9/-]+)"', send.group(1) if send else ""):
                 add(name, f"peer:{peer}", cpath)
@@ -1791,7 +1793,7 @@ FROZEN_ARCH_PERMITTED_ROLES = {
 }
 # And the privilege keys IV reconciles may only GROW: moving one into `contract_not_reconciled` stops a
 # contract's claim of it being checked, which is the same silent loss the schema check above prevents.
-FROZEN_CONTRACT_PRIVILEGES = {"service_control", "resource_mint", "pci_cfg", "cpu_clock", "power_off"}
+FROZEN_CONTRACT_PRIVILEGES = {"service_control", "resource_mint", "pci_cfg", "cpu_clock", "power_off", "console_push"}
 
 
 def check_frozen_tables(check, pins):
@@ -2069,8 +2071,7 @@ CHECKS = [
                         "number and the grant are different kinds of fact and pretending to reconcile "
                         "them would be the very thing this check exists to catch. Nor does it cover "
                         "INTROSPECT, REBOOT and GPIO, which have no contract key and ride the "
-                        "supervisor's spawn request (13.6), or console_push, a schema key not "
-                        "reconciled yet (contract_not_reconciled in the baseline)",
+                        "supervisor's spawn request (13.6)",
          probes=[
              dict(why="a contract claiming authority it is not granted must be caught",
                   pins={"contract_privileges": {"log_write": "SERVICE_CONTROL"}}, expect=True),

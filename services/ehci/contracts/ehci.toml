@@ -21,6 +21,10 @@ ipc_receive = ["ehci"]
 ipc_send    = ["events", "supervisor"]
 hw_device   = "ehci"
 hw_interrupt = [41]
+# The keyboard's authority: push bytes into the console input ring the shell reads as typed commands
+# (CLAUDE.md 6.4, SEC-2) - so this driver is inside the shell's trust perimeter. SYSTEM-ONLY: honoured for
+# the USB hosts the supervisor's `SYSTEM_ONLY` names, and a package that asks is refused.
+console_push = true
 log_write   = true
 
 [placement]

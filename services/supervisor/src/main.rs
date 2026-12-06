@@ -855,6 +855,11 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
 /// granted to anyone, because it would be every BAR and command register on the bus. (It was once a WRITE to 0xCF8
 /// and a READ of 0xCFC as two syscalls; the pair is stateful, so two callers read each other's device, and the
 /// kernel drives the same registers on its spawn and kill paths - so it is one indivisible read.)
+///
+/// `CONSOLE_PUSH` (operator, 2026-12-06): push bytes into the console input ring the shell reads as typed commands -
+/// what makes a USB keyboard a keyboard, and so the authority to type commands (CLAUDE.md 6.4, SEC-2). Its holders
+/// are the USB hosts, which decode the keyboard themselves; a contributor's USB device is served through its host and
+/// needs none. A host holds it here when it comes through the door.
 const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
 ];
@@ -927,15 +932,16 @@ impl Row {
         let grant = installed::device_grant(&c)?;
         let flags = if c.receives || grant.needs_endpoint { godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV } else { 0 };
         let mut privs = 0;
-        if c.pci_cfg {
-            let pci_cfg = godspeed_sdk::service_context::privbits::PCI_CFG;
-            if !SYSTEM_ONLY.iter().any(|&(n, p)| n == name && p & pci_cfg != 0) {
+        use godspeed_sdk::service_context::privbits;
+        for (asked, bit, key) in [(c.pci_cfg, privbits::PCI_CFG, "pci_cfg"), (c.console_push, privbits::CONSOLE_PUSH, "console_push")] {
+            if !asked { continue; }
+            if !SYSTEM_ONLY.iter().any(|&(n, p)| n == name && p & bit != 0) {
                 let mut t = check::Text::new();
                 let _ = core::fmt::Write::write_fmt(&mut t,
-                    format_args!("it asks for pci_cfg, which is system-only and recorded for another driver (SYSTEM_ONLY)"));
+                    format_args!("it asks for {}, which is system-only and not recorded for it (SYSTEM_ONLY)", key));
                 return Err(t);
             }
-            privs |= pci_cfg;
+            privs |= bit;
         }
         let core = BOARD_PLACED.iter().find(|&&(n, _)| n == name).map(|&(_, k)| k).or(c.core).unwrap_or(u32::MAX);
         Ok(Row { name, image, flags, mem: installed::memory_limit(&c), core,
