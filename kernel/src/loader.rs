@@ -18,7 +18,7 @@
 use crate::arch::imp::page_tables::{
     get_hhdm_offset, MapError, PageFlags, PageTable, VirtAddr, PAGE_SIZE,
 };
-use crate::memory::allocator::alloc_frame;
+use crate::memory::allocator::alloc_zeroed_placed;
 use crate::memory::frame::PhysAddr;
 
 // ---------------------------------------------------------------------------
@@ -310,8 +310,10 @@ pub fn load_from(src: &ImageSource) -> Result<LoadedElf, LoadError> {
 
         let mut va = va_start;
         while va < va_end {
-            let frame = alloc_frame().ok_or(LoadError::FrameAllocFailed)?;
-            let phys  = frame.phys_addr().0;
+          // The frame goes back to the allocator if anything below fails - the copy or the map - instead of
+          // being held by nobody (MISCIS-Lean discovery report, section 12, item 5): `alloc_zeroed_placed`
+          // returns it on an `Err`, and the frame has not been seen by anything else.
+          let placed = alloc_zeroed_placed(|phys| -> Result<(), LoadError> {
 
             // ONE unsafe for the whole destination page: turn the freshly allocated frame into a
             // safe slice through the HHDM, and do the zeroing and the copy below as safe writes.
@@ -326,8 +328,7 @@ pub fn load_from(src: &ImageSource) -> Result<LoadedElf, LoadError> {
             let page: &mut [u8] = unsafe {
                 core::slice::from_raw_parts_mut((get_hhdm_offset() + phys) as *mut u8, PAGE_SIZE)
             };
-            // Zero first - this covers BSS (memsz > filesz) for free.
-            page.fill(0);
+            // The frame arrives zeroed (`alloc_zeroed_placed`), which covers BSS (memsz > filesz) for free.
 
             // Copy file bytes for the overlap of this page with the file data range.
             let page_end   = va + PAGE_SIZE as u64;
@@ -349,10 +350,14 @@ pub fn load_from(src: &ImageSource) -> Result<LoadedElf, LoadError> {
             }
 
             pt.map(VirtAddr(va), PhysAddr(phys), flags)?;
-
-            // Frame ownership passes to the page table; freed at task death
-            // (Phase 5). `Frame` is `Copy`/no-Drop, so there is nothing to
-            // release here - not freeing it is the leak.
+            Ok(())
+          });
+          match placed {
+              None => return Err(LoadError::FrameAllocFailed),
+              Some(Err(e)) => return Err(e),
+              // Frame ownership has passed to the page table; it is freed at task death.
+              Some(Ok(())) => {}
+          }
             va += PAGE_SIZE as u64;
         }
         mapped_bytes += va_end - va_start;

@@ -2855,7 +2855,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | loader.rs | 1 | grandfathered |
 | main.rs | 2 | grandfathered |
 | syscall/dispatch.rs | 2 | grandfathered |
-| task/mod.rs | 7 | grandfathered |
+| task/mod.rs | 6 | grandfathered |
 | task/scheduler.rs | 34 | grandfathered |
 <!-- unsafe-inventory-end -->
 
@@ -4035,3 +4035,11 @@ same two arch calls the kill path makes for a dead task. The `unsafe` is here, i
 | Block | Why it is sound |
 |---|---|
 | `reclaim_unstarted_address_space`: `reclaim_user_frames` + `free_page_table_root` (1) | By the fn's contract the root belongs to a task that never ran: no core has it installed and nothing else points into it, which is what both calls require of a dead task's root. Its one caller is `UnstartedSpace`, the only owner of the root until the task is committed |
+
+## `task/mod.rs` 7 -> 6 (2026-12-06): the user stack's frames come from `alloc_zeroed_placed`
+
+MISCIS-Lean discovery report, section 12, item 5. Each user-stack page took a frame, zeroed it with a raw
+`write_bytes` through the HHDM, and mapped it; a map that failed left the frame held by nobody. The stack now
+takes each page through `memory::allocator::alloc_zeroed_placed`, which zeroes the frame and gives it back if
+the map fails, so the zeroing block here goes. The ELF loader's pages and the context page take the same route,
+inside their existing blocks. A fall, recorded.

@@ -1557,20 +1557,15 @@ fn spawn_service_with_image(
     {
         let mut va = USER_STACK_BASE;
         while va < USER_STACK_TOP {
-            let frame = alloc_frame().ok_or(SpawnError::NoMemory)?;
-            let phys  = frame.phys_addr().0;
-            // SAFETY: phys from allocator; HHDM covers all usable memory.
-            unsafe {
-                core::ptr::write_bytes(
-                    (get_hhdm_offset() + phys) as *mut u8,
-                    0,
-                    PAGE_SIZE,
-                );
+            // Zeroed, and given back to the allocator if the map fails rather than held by nobody (MISCIS-Lean
+            // discovery report, section 12, item 5). The frames already mapped go with the unstarted space.
+            match crate::memory::allocator::alloc_zeroed_placed(|phys| {
+                page_table.map(VirtAddr(va), PhysAddr(phys), stack_flags).map_err(|_| SpawnError::MapFailed)
+            }) {
+                None => return Err(SpawnError::NoMemory),
+                Some(Err(e)) => return Err(e),
+                Some(Ok(())) => {} // owned by the page table now
             }
-            page_table
-                .map(VirtAddr(va), PhysAddr(phys), stack_flags)
-                .map_err(|_| SpawnError::MapFailed)?;
-            // Frame owned by the page table now; Frame is Copy/no-Drop (no release).
             va += PAGE_SIZE as u64;
         }
     }
@@ -2405,9 +2400,9 @@ fn spawn_service_with_image(
 
     // 6. Allocate and map the ServiceContextData page.
     {
-        let ctx_frame = alloc_frame()
-            .ok_or_else(|| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::NoMemory })?;
-        let ctx_phys  = ctx_frame.phys_addr().0;
+        // Filled and mapped inside `alloc_zeroed_placed`, so a map that fails gives the frame back instead of
+        // leaking it (MISCIS-Lean discovery report, section 12, item 5).
+        let placed = crate::memory::allocator::alloc_zeroed_placed(|ctx_phys| -> Result<(), SpawnError> {
         // SAFETY: phys from allocator; task hasn't started yet; HHDM covers it.
         unsafe {
             let virt = (get_hhdm_offset() + ctx_phys) as *mut u8;
@@ -2503,8 +2498,13 @@ fn spawn_service_with_image(
         let ctx_flags = PageFlags::PRESENT | PageFlags::USER | PageFlags::NO_EXEC;
         page_table
             .map(VirtAddr(SERVICE_CTX_VA), PhysAddr(ctx_phys), ctx_flags)
-            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::MapFailed })?;
-        // ctx_frame owned by the page table now; Frame is Copy/no-Drop (no release).
+            .map_err(|_| SpawnError::MapFailed)
+        });
+        match placed {
+            None => { cleanup_partial_spawn(task_slot, name, own_endpoint); return Err(SpawnError::NoMemory); }
+            Some(Err(e)) => { cleanup_partial_spawn(task_slot, name, own_endpoint); return Err(e); }
+            Some(Ok(())) => {} // owned by the page table now
+        }
     }
 
     if SPAWN_TRACE { crate::kprintln!("spawn[kstack]: '{}'", name); }
