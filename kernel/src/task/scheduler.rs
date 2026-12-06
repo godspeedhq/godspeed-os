@@ -748,6 +748,19 @@ pub fn other_live_holder_of_kind(kind: u32, excluding: usize) -> Option<usize> {
 /// it is the one time a device outlives the task it was given to.
 pub fn quiesce_device_of(slot: usize, bdf: u32) {
     if bdf == 0xFFFF {
+        // A device soldered to the SoC has no bus-master bit and no IOMMU here to revert, so nothing generic
+        // stops its DMA: that takes the device's own registers, which are its driver's, not the kernel's
+        // (4.4). What bounds it is the permanent reserve - the arena is never freed, so a DMA still running
+        // can reach only memory its next driver is given and resets - and that next driver's reset. Said,
+        // never silent (MISCIS-Lean discovery report, section 12, item 4; recorded, 26.7).
+        if slot < MAX_TASKS {
+            let k = TASK_HW_KIND[slot].load(Ordering::Acquire);
+            if k == crate::task::kind::DWC2 || k == crate::task::kind::NIC || k == crate::task::kind::AUDIO_PWM {
+                crate::kprintln!(
+                    "kill: device kind {} is on the SoC, with no bus master to clear - its DMA is left running, inside its reserved arena, until its next driver resets it",
+                    k);
+            }
+        }
         return;
     }
     if let Some(other) = other_live_holder_of_bdf(bdf, slot) {
