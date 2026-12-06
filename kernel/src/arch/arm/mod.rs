@@ -1111,7 +1111,7 @@ pub fn cpu_clock(_max: bool) -> Option<u32> { None }
 /// trust as a PCI class code (step D).
 ///
 /// **`block-driver` lost its window here, deliberately.** It was granted the Arasan EMMC by name, and
-/// on this board it never reads it: the disk is a USB stick behind `dwc2` (`storage_is_usb`), and the
+/// on this board it never reads it: the disk is a USB stick behind `dwc2`, and the
 /// EMMC is the boot card, which writing to destroyed two of them. A grant nothing uses is standing
 /// authority a compromise inherits (3.1, 26.9).
 pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u64, u64)> {

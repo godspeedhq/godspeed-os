@@ -133,7 +133,7 @@ Proven before committing: 2 CRs in, 0 out, and the script parses.
 | `has_hw_enumerator` | `task: 'hw-enumerator' spawned OK` |
 | one `USB_IMAGES` table | `xhci` row present and spawned |
 | TSC floor default-safe (`7f8f6924`) | ping 8.8.8.8 3/3, **21-59 ms** - a real RTT. The old 100 MHz floor rejected this port's 4 MHz counter and reported 0 |
-| `storage_is_usb` board table | block-driver came up on the xhci path |
+| `block-driver`'s storage board table (removed 2026-12-06) | block-driver came up on the xhci path |
 | seam members (`b78c8d79`, `3c75638e`) | 4 harts, 4 cores ready, dwmac PHY link up, shell at `gsh>` |
 
 ## What stopped this recurring
@@ -151,5 +151,5 @@ blob as text, which git would eventually have "normalized". Both fixed in the sa
 `db3b800b` (riscv64 spawns the USB host before the disk that lives on it) is verified in QEMU and
 still wants a board boot, as `backlog/fixed/20` item 6 records. So does everything else on
 `portability-hardening` that riscv64 has never executed on hardware: the single `USB_IMAGES` table,
-`has_hw_enumerator`, `has_ehci` being false on this port, the `storage_is_usb` board table, the TSC
+`has_hw_enumerator`, `has_ehci` being false on this port, `block-driver`'s storage board table (removed 2026-12-06), the TSC
 floor this port's 4 MHz counter needs, and the seam members added in `b78c8d79` and `3c75638e`.

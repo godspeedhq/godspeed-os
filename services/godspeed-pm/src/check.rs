@@ -114,6 +114,15 @@ pub struct Contract {
     /// no package needs it. Refused for a fetched package (`package`); a built-in is given it only where the
     /// supervisor's `SYSTEM_ONLY` names it.
     pub console_push: bool,
+    /// `hw_usb_class`: a USB DISK, by its interface class - `08`, mass storage, the one class the USB hosts report
+    /// (`usbdev::STORAGE`). The supervisor grants a USB host named in `ipc_send` while that host reports a disk bound,
+    /// and none where this machine has the PCI device the contract also names. SYSTEM-ONLY (operator, 2026-12-06):
+    /// it is the system's one disk, the stick `fs` keeps its files on, and no package is given it.
+    pub usb_class: Option<u8>,
+    /// `hw_confine`: whether its PCI device is to be confined by the IOMMU where one can (CLAUDE.md 6.4). True unless
+    /// the contract says `false`, which is SYSTEM-ONLY (operator, 2026-12-04): honoured only for a built-in the
+    /// supervisor's `UNCONFINED` names with its reason, and refused for a package.
+    pub confine: bool,
     /// `[placement] core`: the core it prefers. A PREFERENCE: a core that is not there falls back to round-robin,
     /// so a contract written on a four-core machine still starts on a two-core one. `None` for no preference.
     pub core: Option<u32>,
@@ -182,7 +191,8 @@ fn size_of(s: &str) -> Option<u64> {
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, console_push: false, core: None, device_kind: None };
+                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
+                             core: None, device_kind: None };
     let (mut name, mut version) = (None, None);
     let mut table = "";
     for (n, l) in lines(c) {
@@ -225,6 +235,15 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             Line::Pair("handover", Val::Bool(b)) if table == "capabilities" => out.handover = b,
             Line::Pair("pci_cfg", Val::Bool(b)) if table == "capabilities" => out.pci_cfg = b,
             Line::Pair("console_push", Val::Bool(b)) if table == "capabilities" => out.console_push = b,
+            Line::Pair("hw_usb_class", Val::Str(s)) if table == "capabilities" => {
+                // `08` only: no host reports any other class, so another would be granted nothing, silently (26.7).
+                if s != "08" {
+                    return Err(text(format_args!(
+                        "contract.toml line {}: hw_usb_class `{}` is not reported by any USB host - `08` (mass storage) is", n, s)));
+                }
+                out.usb_class = Some(0x08);
+            }
+            Line::Pair("hw_confine", Val::Bool(b)) if table == "capabilities" => out.confine = b,
             Line::Pair("core", Val::Int(c)) if table == "placement" => {
                 out.core = Some(u32::try_from(c).map_err(|_| text(format_args!("contract.toml line {}: placement.core is a core number", n)))?);
             }
@@ -368,6 +387,12 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     }
     if requested.console_push {
         return Err(text(format_args!("its contract asks for console_push, typing into the shell's input as a keyboard does - that is the system's USB hosts' alone, and no package is given it")));
+    }
+    if requested.usb_class.is_some() {
+        return Err(text(format_args!("its contract asks for hw_usb_class, the USB disk the system keeps its files on - that is the system's storage driver's alone, and no package is given it")));
+    }
+    if !requested.confine {
+        return Err(text(format_args!("its contract asks not to be confined by the IOMMU (hw_confine = false) - only a built-in driver with a recorded reason may be, and no package is")));
     }
     // A PEER THAT IS A PACKAGE MUST BE REQUIRED (`docs/developer-services-design.md` 16.2). A built-in comes with the
     // OS; a package someone installs might not be there, and one that sends to it without requiring it would start

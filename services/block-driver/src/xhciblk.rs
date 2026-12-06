@@ -13,13 +13,12 @@
 //! (CLAUDE.md §6.4, amendment 2026-08-17), and `usbdisk.rs` now calls this module for every operation,
 //! so every USB board comes through here.
 //!
-//! Which service to ask is `STORAGE_HOST`, set by `build.rs` from the target. It used to be a build
-//! FEATURE, which was a footgun - the switch had to reach three crates by hand, and setting only some
-//! gave two drivers on one controller, or none. A value DERIVED from the target cargo is already
-//! building for cannot be half-set, which is the property that was actually wanted.
+//! Which service to ask is the USB host this service was given ([`host`]): the supervisor grants one only while
+//! it reports a disk (2026-12-06). It was one name per board, set by `build.rs` from the instruction set, and before
+//! that a build FEATURE, which was a footgun - the switch had to reach three crates by hand, and setting only some
+//! gave two drivers on one controller, or none.
 //!
-//! This module is that route. Four operations, addressed to the host service by name (`XHCI`, which is
-//! `STORAGE_HOST`) over IPC, using the block protocol that service already serves
+//! This module is that route. Four operations, addressed to the host service by name ([`host_name`]) over IPC, using the block protocol that service already serves
 //! (`services/xhci/src/msc.rs`; `dwc2` serves the same wire format).
 //!
 //! ## Why this is a proxy and not a rewrite
@@ -46,18 +45,28 @@ use godspeed::{ipc::Message, ServiceContext};
 use super::{OP_CAPACITY, OP_FLUSH, OP_READ_BLOCK, OP_READ_BLOCKS, OP_WRITE_BLOCK, OP_WRITE_BLOCKS, READ_RUN_MAX,
             STATUS_OK, WRITE_RUN_MAX};
 
-/// The USB host-controller SERVICE that owns the disk, by name - so a restart is transparent (§3.11).
+/// The USB host services that serve a disk, by name - so a restart is transparent (3.11). Different service,
+/// identical protocol: `xhci` drives the Pi 4's VL805, the VisionFive 2's Cadence core and a PC's controller,
+/// `dwc2` the Pi 2's DesignWare core.
+const HOSTS: [&str; 2] = ["dwc2", "xhci"];
+
+/// The USB host this service was GIVEN, if any: the supervisor grants one only while it reports a disk bound
+/// (`usbdev::STORAGE`), so being given it is what says the disk is there. Until 2026-12-06 it was one name per
+/// board, set by `build.rs` from the instruction set.
 ///
-/// Different service, identical protocol: `xhci` drives the Pi 4's VL805 and the VisionFive 2's
-/// Cadence core, `dwc2` drives the Pi 2's DesignWare core. The wire format is byte-for-byte the same,
-/// which is the whole reason this client needed no porting - only the name it asks for. That name is
-/// one entry in `build.rs`'s board table rather than a `cfg` here, so a new board states its host
-/// once, beside the rest of what makes it a board.
-///
-/// `"none"` on a machine whose disk is not on USB at all (x86: AHCI over PCI). Nothing reaches this
-/// module there - the AHCI backend takes the call and never returns - and a name that resolves to
-/// nothing fails loudly rather than reaching some other service by accident.
-pub(crate) const XHCI: &str = env!("STORAGE_HOST");
+/// A host given at spawn whose program was not running then has no capability installed, and a reacquire by name
+/// - which the kernel allows only for a declared peer - finds it once it is up. A name that was not given is
+/// refused by the kernel, so this cannot reach a host the supervisor did not grant.
+pub(crate) fn host(ctx: &ServiceContext) -> Option<&'static str> {
+    HOSTS.iter().copied().find(|h| gs::ipc::peer(ctx, h).is_some())
+        .or_else(|| HOSTS.iter().copied().find(|h| gs::cap::reacquire(ctx, h)))
+}
+
+/// [`host`]'s name for a log line and a request, or `"no USB host"` - which no service is called, so a request
+/// addressed to it fails loudly rather than reaching some other service by accident.
+pub(crate) fn host_name(ctx: &ServiceContext) -> &'static str {
+    host(ctx).unwrap_or("no USB host")
+}
 
 /// How long ONE question to the USB host service may take. Two numbers, because the two kinds of
 /// question have nothing in common:
@@ -90,17 +99,18 @@ const IO_RPC_SECS: i64 = 10;
 /// RETURN with a loud "unavailable", never hang.** The x86 side of this crate already gets it right -
 /// no AHCI controller means `serve_no_disk` answers capacity with a truthful zero - and `main.rs`
 /// carries a long comment about fixing exactly this defect once before, on that path. It was fixed
-/// there and not here because nothing had ever booted a `storage_is_usb` board with no USB host.
+/// there and not here because nothing had ever booted a USB-disk board with no USB host.
 ///
 /// Note what the bound does NOT fix, so nobody reads more into it: `sectors()` already wrapped this
 /// in a 20 s deadline loop, and that bound was INERT, because a bound around a call that never
 /// returns is never evaluated. An outer deadline cannot rescue an unbounded inner call.
 fn rpc_within(ctx: &ServiceContext, req: &[u8], secs: i64) -> Option<Message> {
+    let xhci = host_name(ctx);
     let msg = Message::from_bytes(req);
     // `request_once`, not `request_within`: this path owns its retry - it retries a FULL queue as well
     // as a failed send, and says whether the reacquire worked - so the library's one built-in retry
     // would be a second policy on top of this one.
-    match gs::call::request_once(ctx, XHCI, &msg, secs) {
+    match gs::call::request_once(ctx, xhci, &msg, secs) {
         Ok(r) => return Some(r),
         Err(gs::Error::OutcomeUnknown) => {
             // THE DEADLINE PASSED, AND THIS IS NOT RETRIED. The request may still be in flight, so a
@@ -111,7 +121,7 @@ fn rpc_within(ctx: &ServiceContext, req: &[u8], secs: i64) -> Option<Message> {
             ctx.log_fmt(format_args!(
                 "block-driver: '{}' did not answer within {} s - reporting storage UNAVAILABLE rather \
                  than waiting on it (it is reachable but silent: busy, wedged, or idling with no \
-                 controller)", XHCI, secs));
+                 controller)", xhci, secs));
             return None;
         }
         // The SEND failed (stale or full): no request is outstanding, so a retry is safe. Or `xhci` took
@@ -128,12 +138,12 @@ fn rpc_within(ctx: &ServiceContext, req: &[u8], secs: i64) -> Option<Message> {
     //
     // Logged only when the RETRY also fails, so an ordinary stale-cap recovery - which is the common
     // case and works - stays silent.
-    let reacquired = gs::cap::reacquire(ctx, XHCI);
-    let out = gs::call::request_once(ctx, XHCI, &msg, secs).ok();
+    let reacquired = gs::cap::reacquire(ctx, xhci);
+    let out = gs::call::request_once(ctx, xhci, &msg, secs).ok();
     if out.is_none() {
         ctx.log_fmt(format_args!(
             "block-driver: '{}' did not answer, and the retry after reacquire {} - {}",
-            XHCI,
+            xhci,
             if reacquired { "reacquired OK" } else { "COULD NOT REACQUIRE" },
             if reacquired { "the service is alive but silent (busy or wedged)" }
             else { "the name does not resolve: no live instance" }));
@@ -190,7 +200,7 @@ pub fn sectors(ctx: &ServiceContext) -> u64 {
             }
         }
         // Not up yet, or its cap went stale across a restart. Both are recovered the same way.
-        let _ = gs::cap::reacquire(ctx, XHCI);
+        let _ = gs::cap::reacquire(ctx, host_name(ctx));
         gs::task::yield_now(ctx);
         if started.passed(ctx, gs::driver::wait::Budget::ms(CAPACITY_TIMEOUT_MS)) {
             break;

@@ -959,7 +959,7 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 | `pwm-audio` | 989 | nothing, once a device kind was opened (item 4) and the board came from query 30 (item 5) | **moved**; its board word and `build.rs` fact deleted; QEMU: `raspi2b` picks the Pi 2's settings by query 30 (QEMU has no PWM, so no jack comes up), `raspi4b` boots; cards: not yet |
 | `wifi-usb` | 4,878 | nothing, once its peers were decided (option A below): its contract lists every host that can serve the dongle and `fs`, and the supervisor grants the ones the image holds a program for (`image_holds`), for every built-in driver | **moved** (2026-12-05, branch `feat/drivers-door`); `board::WIFI_USB_PEERS` deleted; still started by `USB_MATCH` when a host it is wired to reports the dongle; QEMU: see the commit; cards: not yet |
 | `nic-driver` | 5,729 | nothing, once both notes below were decided: its contract names the PCI class AND the `nic` kind, given the kind on a system-on-chip (query 30) and the class elsewhere (`DeviceGrant::on`, open to contributors too); its peers where the image holds them; `hw_dma = "528KiB"`; and it asks for confinement, as every contract does | **moved** (2026-12-05, branch `feat/drivers-door`); its peer constant and its two board facts (is the NIC on PCI, is there a radio bridge) deleted; the Commandment VII pin lost `hw:BAR_AUTO`, which named which window of the device, not an authority; **merged into `feat/v1-groundwork` 2026-12-06 ahead of the T630 card, on the operator's word; CLAUDE.md 6.4 amended the same day to say it asks for confinement and the RTL8168 card is owed**; QEMU: see the commit; cards: not yet |
-| `block-driver` | 2,626 | its peers by board, unconfined (no key says so) | open: both notes below |
+| `block-driver` | 2,626 | nothing, once both notes below were settled for it (operator, 2026-12-06, option B): the SATA controller by PCI class with `hw_confine = false`, honoured because the supervisor's `UNCONFINED` records why; and its USB host by REPORT (`hw_usb_class = "08"`), given only while that host has a disk bound and never where the machine has the SATA controller; core 1, moved to 2 on a `dwc2` board (`BOARD_PLACED`) | **moved** (2026-12-06, branch `feat/block-door`); its row, the board's peer constant and its `build.rs` board table deleted - it chooses AHCI or the USB disk at run time by what it was given; both keys system-only, refused for a package; the Commandment VII pin unchanged; QEMU: see the section below; cards: not yet, on all five boards |
 | `wifi-driver` | 11,444 | nothing, once a device kind was opened (item 4): `wifi_sdio`, its peers `fs` and `power`, core 3; its contract dropped the raw address it carried (`hw_mmio`), which no contract is granted by | **moved** (2026-12-05, branch `feat/drivers-door`); QEMU: `raspi4b` boots, the radio's window and power control granted by kind as before, no radio in QEMU; cards: not yet |
 | `console` | 1,785 | nothing, once a device kind was opened (item 4) and its core decided (operator, 2026-12-06): the supervisor's placement on a `dwc2` board wins over the contract's preference, recorded beside `SYSTEM_ONLY` as `BOARD_PLACED` | **moved** (2026-12-06, branch `feat/drivers-door`); its contract says core 0 and the Pi 2 places it on 3, as before; QEMU: `raspi2b` spawns it on core 3 with its framebuffer; cards: not yet |
 | `ehci` | 2,027 | nothing, once CONSOLE_PUSH was decided system-only (see `dwc2`): the `ehci` kind, `hw_dma = "64KiB"`, its peers `events` and `supervisor`, core 3 | **moved** (2026-12-06, branch `feat/drivers-door`); its peer constant deleted; the vector its contract wrote removed; still in `SDK-DEPENDENCY.baseline.txt`; QEMU: `osdev test driver-packages` 38/0, `ehci` spawned with its 64 KiB arena, binding and reporting the suite's stick; cards: not yet |
@@ -1068,6 +1068,55 @@ shape of `block-driver`'s stale firmware pointer. So the T630 card decides it, a
 cards already owed for the moves above, as its own flash. Predicted, falsifiably: the network comes up and
 `ping` answers, with no `iommu faults: ... other=` count rising; a refused read at a fixed low address instead
 would be the reason this note asks for, and `nic-driver` would take option 1 with it.
+
+### `block-driver`'s USB host from the device report (2026-12-06)
+
+The last driver to move, and the one the two notes above held back. **Decided (operator, 2026-12-06): option B** -
+"its USB host should come from the device report", rather than an unused `xhci` capability on the PCs (option A)
+or `block-driver` left as the one hand-written row (option C).
+
+**How it works.** A USB host reports the disk it serves to the supervisor, as it already reported the dongle: a
+second `usbdev` report, `STORAGE` (`[MARKER, 'B', present, host]`), sent by `xhci` at the end of each enumeration pass
+whose disk state changed and by `dwc2` on its boot enumeration, a plug and an unplug, and by both when asked
+(`usbdev::ASK`). `ehci` binds no disk and sends none. The supervisor keeps each host's last report, and grants
+`block-driver` a host its contract names (`hw_usb_class = "08"`, `ipc_send`) only while that host reports a disk
+bound - and none at all where the machine has the SATA controller the same contract names, asked of `hw-enumerator`
+(no answer is not taken as absent). A capability is given at spawn, so a change is a restart: the supervisor kills
+`block-driver` and the ordinary restart path starts it with the hosts as they are now; `fs` reacquires it and mounts
+on its next request. A supervisor that adopts a running `block-driver` only records each host's first report, so its
+own respawn does not take the disk away.
+
+**What the driver does with it.** It chooses at run time by what it was given (`service_main`): a register window is
+the SATA controller, a USB host among its peers is the stick, neither is no disk. Its `build.rs` board table, which
+chose by instruction set, is gone, and both backends are compiled everywhere.
+
+**The other half, confinement (option 1 above).** `hw_confine = false` is a contract key now, honoured only for a
+built-in the supervisor's `UNCONFINED` names with its reason, and refused for a package. `block-driver` is the one.
+
+**Both keys are system-only.** `godspeed-pm`'s check refuses a package that asks for either, so it is refused at
+`godspeed verify`, at install and at every start.
+
+**What it costs, recorded rather than hidden (26.7).**
+
+- On a board whose disk is a stick, every boot starts `block-driver` with no disk and restarts it a moment later, when
+  the host's first report arrives: one "block-driver died, restarting - killed by supervisor" line per boot, and a
+  plug or an unplug is another. `fs` mounts on its next request, so nothing waits on it.
+- A supervisor that dies and is respawned while the stick is being plugged or pulled adopts a `block-driver` wired
+  for the state before; it is right again at the next plug or unplug.
+- `dwc2` reports at the moment of a change, with no retry of a report the supervisor's queue refused (it says so);
+  `xhci` repeats it at the next pass.
+
+**Found on the way.** `xhci`'s idle drains dropped a block request without taking its reply capability, so a few
+such requests filled the kernel's queue of unclaimed capabilities with dead callers' and later answers went to the
+wrong caller (`services/xhci/src/radio.rs`, `answer_absent`). They answer `STATUS_NO_DISK` now, as `dwc2` does.
+
+**QEMU.** x86: `osdev test identity` 24/0, `fs-restart` 11/0 (AHCI, passthrough, the 64 KiB arena), `driver-packages`
+38/0, `kinds` 20/0, `iommu` (Test 12) 9/9. RISC-V `virt` with a stick behind `qemu-xhci`: no disk at boot, then given
+`xhci` on its report; format, write, read; the stick removed through the monitor, `block-driver` relieved of `xhci`,
+storage unavailable; put back, given `xhci` again, the file reads back. Pi 2 (`raspi2b`) with a stick: core 2, given
+`dwc2`, format, write, read. Pi 4: no USB controller in QEMU, no disk, boots. VisionFive: builds. **Cards: owed on all
+five boards** - storage on every one, since the disk path changed everywhere, and a plug and an unplug on the boards
+whose disk is a stick.
 
 ### The audio test's silence, measured (2026-12-04)
 

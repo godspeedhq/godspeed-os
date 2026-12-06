@@ -103,11 +103,10 @@ def main():
     ap.add_argument("--drive", default="",
                     help="attach a raw disk image as a USB MASS-STORAGE stick behind an xHCI "
                          "controller, so `block-driver` and `fs` can be exercised on this arch "
-                         "(`backlog/34`). USB rather than AHCI, and that is not a preference: "
-                         "`services/block-driver/build.rs` maps riscv64 to `storage_is_usb`, so "
-                         "`mod ahci` is not compiled on this port at all and an AHCI controller is "
-                         "a device nothing here looks at. Attaching one was tried first and the "
-                         "kernel dutifully granted `block-driver` an ABAR it would never read. "
+                         "(`backlog/34`). USB, because that is this port's disk: the stick sits behind `xhci`, "
+                         "which reports it, and the supervisor gives `block-driver` that host while it does "
+                         "(`docs/driver-library.md`). AHCI was tried first, when `block-driver` compiled no "
+                         "AHCI backend on this port, and the kernel granted it an ABAR it never read. "
                          "The file is CREATED at --drive-mb if absent.")
     ap.add_argument("--drive-mb", type=int, default=16,
                     help="size in MiB of the image --drive creates when the file does not exist")

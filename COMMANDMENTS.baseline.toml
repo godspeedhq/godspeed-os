@@ -995,6 +995,8 @@ hw_mmio = "review-only by the schema's own description: the kernel refuses raw M
 hw_pio = "DEAD KEY: the ATA-PIO backend was retired and hw_pio exists nowhere in kernel/ or sdk/"
 hw_dma = "an INSTALLED package's key: the supervisor grants it at install from the signed contract itself, so there is no second declaration to drift (14.1 amendment 2026-10-23)"
 hw_usb = "an INSTALLED package's key: the supervisor binds it at install from the signed contract itself (14.1 amendment 2026-10-23)"
+hw_usb_class = "a device class, not a privilege: it decides which USB host is a send peer, and only while that host reports a disk (the supervisor's usb_class_hosts, 2026-12-06); the peer it adds is in ipc_send, reconciled there. Refused for a package"
+hw_confine = "part of the device class (the confine bit of hwclass::pci): false only for a built-in the supervisor's UNCONFINED names with its reason, refused for a package (2026-12-06); VII pins the device it grants"
 spawn = "OPEN GAP, backlog/90 E2: the key is DEAD and array-typed, so SPAWN cannot be declared at all, and chaos, control, shell and the supervisor are granted it undeclared. Closing it needs a schema key, which is covered surface (docs/compatibility.md): the operator's decision"
 
 # Commandment X - which utility spec covers which VERBS, where the filename is not the verb.

@@ -175,7 +175,8 @@ host**, now self-hosted. The crux was: where do the boot-image bytes come from? 
 constraint settles it:
 
 > **On x86, GodspeedOS cannot read the medium it booted from.** There `block-driver` is
-> an **AHCI/SATA** driver (`STORAGE_HOST=none`, chosen by target in its `build.rs`); the
+> an **AHCI/SATA** driver (the SATA controller is what it is granted there, and a PC's is never given a
+> USB host, `docs/driver-library.md`); the
 > USB you boot Prime from lives on the **xhci/ehci** controller - a different device
 > entirely. So "read the boot ESP back from the boot medium" is impossible for the first
 > USB→SSD install, which is the case this design has to serve. The bytes must come from

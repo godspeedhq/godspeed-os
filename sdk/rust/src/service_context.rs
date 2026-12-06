@@ -729,6 +729,29 @@ pub mod usbdev {
         b
     }
 
+    /// A host's report on the USB DISK it serves: `[MARKER, STORAGE, present, host]`. Separate from [`Report`],
+    /// which is the one vendor-specific device a host binds for a driver of its own: a disk is bound INSIDE its
+    /// host, which serves its blocks over IPC, and nothing is started for it. What the supervisor does with it is
+    /// grant the system's storage driver that host as a peer, and only while the host has a disk bound
+    /// (`docs/driver-library.md`, "`block-driver`'s USB host from the device report", decided 2026-12-06). Its
+    /// whole state, never a change, so [`ASK`] is answered by sending it again, as for [`Report`]. `B` for block:
+    /// clear of every `supcmd` command byte it shares the marker with (`S` is `SPAWN`).
+    pub const STORAGE: u8 = b'B';
+    pub const STORAGE_LEN: usize = 4;
+
+    /// A storage report: whether `host` (`HOST_*`) has a disk bound.
+    pub fn encode_storage(present: bool, host: u8) -> [u8; STORAGE_LEN] {
+        [super::supcmd::MARKER, STORAGE, present as u8, host]
+    }
+
+    /// `(present, host)`, or `None` for anything that is not exactly a storage report.
+    pub fn decode_storage(p: &[u8]) -> Option<(bool, u8)> {
+        if p.len() != STORAGE_LEN || p[0] != super::supcmd::MARKER || p[1] != STORAGE || p[2] > 1 || host_name(p[3]).is_none() {
+            return None;
+        }
+        Some((p[2] == 1, p[3]))
+    }
+
     /// `None` for anything that is not exactly a report.
     pub fn decode(p: &[u8]) -> Option<Report> {
         if p.len() != LEN || p[0] != super::supcmd::MARKER || p[1] != REPORT || p[2] > 1 || host_name(p[11]).is_none() {

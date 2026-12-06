@@ -626,8 +626,8 @@ that command is refused:
 Error: Bus 'ahci.0' does not support hotplugging
 ```
 
-QEMU's AHCI cannot hot-unplug at all. riscv64 carries its disk as a USB stick behind xHCI
-(`storage_is_usb`), where the same `device_del` is accepted and the device is simply gone - and that
+QEMU's AHCI cannot hot-unplug at all. riscv64 carries its disk as a USB stick behind xHCI,
+where the same `device_del` is accepted and the device is simply gone - and that
 is the more honest unplug anyway, since people pull USB sticks and nobody hot-pulls a SATA disk.
 Asked rather than assumed, which is the only reason a suite was not written against a mechanism that
 refuses.
@@ -782,9 +782,9 @@ nor `drives check` can tell.
 **WHAT MADE IT REACHABLE, recorded because the obvious attempt was wrong.** The blocker below was
 "riscv64 has no drive option at all", and the first fix attached an AHCI controller - reasoning that
 `virt` has a real PCIe host bridge and `block-driver` already speaks AHCI. The kernel dutifully
-granted `block-driver` an ABAR it would never read: `services/block-driver/build.rs` maps riscv64 to
-`storage_is_usb`, and `main.rs` gates `#[cfg(not(storage_is_usb))] mod ahci`, so that file is not
-compiled on this port. The device it needed was a USB stick behind `qemu-xhci`. Two real defects
+granted `block-driver` an ABAR it would never read: `services/block-driver/build.rs` then mapped riscv64 to a
+USB disk and `main.rs` left `mod ahci` out, so that file was not compiled on this port (it is since 2026-12-06,
+when `block-driver` began choosing by what it is granted, `docs/driver-library.md`). The device it needed was a USB stick behind `qemu-xhci`. Two real defects
 were found on the way and both are fixed - a driver that hung when its host service was silent, and
 a capacity latched at mount and never refreshed (`backlog/34`).
 

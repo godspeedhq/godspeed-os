@@ -2442,12 +2442,7 @@ fn serve_if_block(
     // opcode added later, and the cost of that is this whole bug back again. A new op has to be added
     // here, which is a decision someone makes rather than one the ordering makes for them.
     let op = msg.payload_bytes().first().copied().unwrap_or(0);
-    let is_block_op = matches!(
-        op,
-        msc::OP_READ_BLOCK | msc::OP_WRITE_BLOCK | msc::OP_CAPACITY | msc::OP_WRITE_ZEROS | msc::OP_FLUSH
-            | msc::OP_WRITE_BLOCKS | msc::OP_READ_BLOCKS
-    );
-    if !is_block_op {
+    if !msc::is_block_op(op) {
         return true; // not a block request; the disk is unaffected
     }
     let Some(reply) = gs::ipc::take_sent_cap(ctx) else {
@@ -3944,6 +3939,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Whether a disk was bound at the END of the previous enumeration pass, so "storage connected"
     // can be gated on an actual not-bound -> bound transition (see its use below).
     let mut disk_was_bound = false;
+    // What this instance last told the supervisor about the disk (`radio::report_storage`), `None` before the first
+    // pass ends: that pass reports either way, so the supervisor learns. Changed only by a send that arrived, so a
+    // report the supervisor missed is sent again at the next pass.
+    let mut storage_said: Option<bool> = None;
     // The radio bound at the end of the previous pass, by its ID word, for the same transition rule (U2a).
     // The outer `None` is "nothing said yet": the FIRST pass reports what it found, the dongle or nothing,
     // so the supervisor learns either way (`usbdev`).
@@ -4484,6 +4483,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             notify(&ctx, "storage connected (xhci)");
         }
         disk_was_bound = disk.is_some();
+        // The disk's report, on a change of what was last said (`usbdev::STORAGE`). After the sector-0 read above, so
+        // a disk this pass could not read from is still reported bound - as it is served - and its errors are
+        // `block-driver`'s to report.
+        if storage_said != Some(disk.is_some()) && radio::report_storage(&ctx, disk.is_some()) {
+            storage_said = Some(disk.is_some());
+        }
         // The radio's binding changed: tell `wifi-usb`, which asks `OP_INFO` (U2a). Compared with the
         // previous pass, as the disk's announce is, so a pass that rebinds the same dongle says nothing.
         // A gen this instance's successor cannot repeat (`usbfn::next_gen`): a count from 1 started over on
@@ -5259,7 +5264,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // The radio's requests first (U2a): they carry their own op range, and anything else is
                 // the block server's to judge.
                 let hc = radio::Hc { dma: &dma, mmio: &mmio, dboff, ir0, ctx_size };
-                match radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten) {
+                match radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some()) {
                     radio::Served::Reenumerate => {
                         // Contained to its port, not a re-scan (`contain_radio`).
                         contain_radio(&ctx, &dma, &mmio, op, dboff, ir0, &mut radio, &mut hub_tried,
@@ -5335,7 +5340,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                 };
                 let hc = radio::Hc { dma: &dma, mmio: &mmio, dboff, ir0, ctx_size };
-                match radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten) {
+                match radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some()) {
                     radio::Served::Reenumerate => {
                         // Contained to its port, not a re-scan (`contain_radio`).
                         contain_radio(&ctx, &dma, &mmio, op, dboff, ir0, &mut radio, &mut hub_tried,

@@ -329,7 +329,7 @@ def parse_supervisor_images(name: str):
     # `["reply-server"]` and failed a check it should pass. Match the expression shape instead:
     # either a plain `&[...]`, or a complete `if cfg!(..) { &[..] } [else if ..] [else { &[..] }]`.
     tail = m.group(4).lstrip()
-    # A NAMED BOARD FACT rather than an inline expression: `board::STORAGE_PEERS`.
+    # A NAMED BOARD FACT rather than an inline expression (`block-driver`'s storage peers were one until 2026-12-06).
     #
     # The table's peer column is read here as TEXT, so the moment a row stopped spelling its peers
     # inline and referred to a constant instead, this parser stopped finding the row at all - both
