@@ -483,9 +483,7 @@ mod board {
     /// And `supervisor`, for the dongle's report (`usbdev`), as `dwc2` has.
     pub const XHCI_PEERS: &[&str] =
         if cfg!(has_wifi_usb) { &["events", "wifi-usb", "supervisor"] } else { &["events"] };
-    /// `ehci`'s send peers: `events`, and `supervisor` for the report of the device it binds for a driver of its own
-    /// (`usbdev`), where the supervisor starts drivers for USB devices at all - the same condition as `xhci`'s.
-    pub const EHCI_PEERS: &[&str] = if cfg!(has_wifi_usb) { &["events", "supervisor"] } else { &["events"] };
+    // (`ehci`'s peers were a board constant here until 2026-12-06: its contract names them.)
     // (`wifi-usb`'s peers were a board constant here until 2026-12-05. Its contract lists every host it can be
     // served by, and the supervisor grants the ones this image holds - `image_holds`.)
 
@@ -781,11 +779,8 @@ const USB_IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      } else {
          godspeed_sdk::service_context::hwclass::XHCI
      }),
-    #[cfg(has_ehci)]
-    ("ehci", EHCI_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     64 * 1024 * 1024, 3, board::EHCI_PEERS,
-     godspeed_sdk::service_context::privbits::CONSOLE_PUSH, 0,
-     godspeed_sdk::service_context::hwclass::EHCI),
+    // `ehci` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "ehci"`), with CONSOLE_PUSH from
+    // `SYSTEM_ONLY`.
     // `dwc2` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "dwc2"`), with CONSOLE_PUSH from
     // `SYSTEM_ONLY`. Keyboard, mass storage and USB-net all sit behind it on the Pi 2, which is why `block-driver`
     // names it as a peer there.
@@ -832,6 +827,8 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
     ("wifi-usb", WIFI_USB_ELF, include_str!("../../wifi-usb/contracts/wifi-usb.toml")),
     #[cfg(has_dwc2)]
     ("dwc2", DWC2_ELF, include_str!("../../dwc2/contracts/dwc2.toml")),
+    #[cfg(has_ehci)]
+    ("ehci", EHCI_ELF, include_str!("../../ehci/contracts/ehci.toml")),
     ("nic-driver", NIC_DRIVER_ELF, include_str!("../../nic-driver/contracts/nic-driver.toml")),
     ("console", CONSOLE_ELF, include_str!("../../console/contracts/console.toml")),
 ];
@@ -854,6 +851,7 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
 const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
     ("dwc2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
+    ("ehci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
 ];
 
 /// THE SUPERVISOR'S PLACEMENT, OVER A BUILT-IN CONTRACT'S PREFERENCE, and the one reason it may: a board whose USB host
@@ -986,10 +984,6 @@ fn table_dma_pages(name: &str) -> u32 {
         // PURPOSE: the Pi 4 lost days to one page shared by a keyboard report, a hub's port status and the
         // disk's CBW. The kernel held these sizes as a constant of its own until 2026-10-21.
         "xhci" => 48 + 256 + 32,
-        // 64 KiB: the control transfer and the poll slots (`services/ehci`), as main had it. Not more: the
-        // driver zeroes both parts on every control transfer, and the xHCI-sized 1 MiB it once shared a
-        // constant with regressed back-port enumeration.
-        "ehci" => 16,
         _ => 0,
     }
 }
