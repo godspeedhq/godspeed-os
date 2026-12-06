@@ -1107,7 +1107,10 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         return -1;
     }
     let name_bytes = match read_user_bytes(req.name_ptr, name_len) { Some(b) => b, None => return -1 };
-    let mut name_buf = [0u8; 64];
+    // Sized by the same bound the check above uses. It was 64 while the bound was 128 (names grew to 128 on
+    // 2026-10-18 for installed packages' `publisher/name`), so a 65-to-128-byte name passed the check and then
+    // panicked the kernel on this copy (MISCIS-Lean discovery report, section 12, item 1).
+    let mut name_buf = [0u8; crate::task::PEER_NAME_BYTES];
     name_buf[..name_len].copy_from_slice(name_bytes);
     let name = match core::str::from_utf8(&name_buf[..name_len]) { Ok(s) => s, Err(_) => return -1 };
 

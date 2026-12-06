@@ -2025,6 +2025,12 @@ Every syscall checks the calling task's capability table, populated at spawn tim
 > CLASS and the kernel resolves the window, the arena, the BDF and the vector against its own bus
 > scan (§12.3). A caller cannot hand the kernel an address and be given it.
 >
+> *(Note 2026-12-06: the name bound is 1..=128 bytes, not 1..=64. It grew on 2026-10-18 with
+> `PEER_NAME_BYTES`, so an installed package can run under its `publisher/name`, and this paragraph was not
+> updated. The handler checked the 128-byte bound and then copied the name into a 64-byte buffer, so a
+> 65-to-128-byte name passed the check and panicked the kernel. Found by the MISCIS-Lean discovery report
+> (section 12, item 1) and fixed the same day: the buffer is sized by the bound it is checked against.)*
+>
 > **Why this is recorded rather than merely implemented.** It is a new kernel authority and a widened
 > syscall surface, which Commandment I pins and §26.9 requires be traceable to the capability that
 > granted it. The code says all of this at `kernel/src/capability/mod.rs`; the constitution said none
