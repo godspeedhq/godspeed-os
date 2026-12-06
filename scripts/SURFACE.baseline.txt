@@ -27,6 +27,7 @@ contract key $.capabilities
 contract key $.capabilities.console_push
 contract key $.capabilities.cpu_clock
 contract key $.capabilities.handover
+contract key $.capabilities.hw_confine
 contract key $.capabilities.hw_device
 contract key $.capabilities.hw_dma
 contract key $.capabilities.hw_interrupt
@@ -36,6 +37,7 @@ contract key $.capabilities.hw_pci_class
 contract key $.capabilities.hw_pci_irq
 contract key $.capabilities.hw_pio
 contract key $.capabilities.hw_usb
+contract key $.capabilities.hw_usb_class
 contract key $.capabilities.ipc_receive
 contract key $.capabilities.ipc_send
 contract key $.capabilities.log_write
@@ -64,6 +66,7 @@ contract type $.capabilities object
 contract type $.capabilities.console_push boolean
 contract type $.capabilities.cpu_clock boolean
 contract type $.capabilities.handover boolean
+contract type $.capabilities.hw_confine boolean
 contract type $.capabilities.hw_device string
 contract type $.capabilities.hw_dma string
 contract type $.capabilities.hw_interrupt array
@@ -77,6 +80,7 @@ contract type $.capabilities.hw_pci_irq boolean
 contract type $.capabilities.hw_pio array
 contract type $.capabilities.hw_pio[] string
 contract type $.capabilities.hw_usb string
+contract type $.capabilities.hw_usb_class string
 contract type $.capabilities.ipc_receive array
 contract type $.capabilities.ipc_receive[] string
 contract type $.capabilities.ipc_send array

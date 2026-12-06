@@ -132,7 +132,7 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
         // as for a contract that names only the kind (12.3) - `xhci`'s on the Pi 4, none on the VisionFive, where
         // it polls. So the ask is honoured where it means something and nothing is dropped: until 2026-12-06 this
         // combination was refused, and `xhci`, the driver that needs it, could not come through the door.
-        let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, true) } else { hwclass::pci(class, c.pci_bar, true) };
+        let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, c.confine) } else { hwclass::pci(class, c.pci_bar, c.confine) };
         return Ok(DeviceGrant { hw_flags, needs_endpoint: c.pci_irq, dma_pages, holds, kind: Some(kind) });
     }
     if let Some((kind, name)) = c.device_kind {
@@ -150,7 +150,9 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
         }
         return Ok(DeviceGrant { hw_flags: hwclass::NONE, needs_endpoint: false, dma_pages: 0, holds: None, kind: None });
     };
-    let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, true) } else { hwclass::pci(class, c.pci_bar, true) };
+    // Confined where an IOMMU can (6.4) unless the contract says `hw_confine = false`, which a package cannot
+    // (`check::package`) and a built-in can only where the supervisor records why (`UNCONFINED`).
+    let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, c.confine) } else { hwclass::pci(class, c.pci_bar, c.confine) };
     Ok(DeviceGrant { hw_flags, needs_endpoint: c.pci_irq, dma_pages, holds, kind: None })
 }
 
