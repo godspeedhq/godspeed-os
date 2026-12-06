@@ -834,6 +834,31 @@ official, not the runtime behaviour.
 > now has its own (`kernel/src/arch/x86_64/iommu.rs`, `domain_of`). Found under an `xhci` that stopped
 > completing commands in a chaos run, `docs/wifi-usb.md` 51.)*
 
+> **Amendment 2026-12-06 (drivers by contract): `nic-driver` ASKS for confinement now, and the card that
+> proves it on the T630 is still owed.** The census above says `nic-driver` is spawned `confine=false`. That
+> was its spawn-table row, which asked for no confinement with no reason recorded beside it. The row is gone:
+> every in-tree driver but `block-driver` is granted by its contract, through the door a contributor's driver
+> uses (`docs/driver-library.md`, "The contributor's door"), and a contract asks for confinement, as 14.1 says
+> of every driver package. Whether a device IS confined stays the kernel's, per device, exactly as before.
+>
+> **What is shown.** In QEMU, on q35 with `amd-iommu,dma-remap=on` and an e1000: the device confined to its
+> 132-page arena, DHCP and ping 300/300 through it, a kill releasing the domain and the restart re-confining
+> it, 2,163 DMA translations all inside the arena and no fault (commit `c5596f68`).
+>
+> **What is NOT shown, recorded rather than hidden (26.7).** The T630's RTL8168 has not been booted
+> confined as `nic-driver`. A driver PACKAGE given that controller confined (`kind-rtl`, on the T630 itself)
+> made one DMA read the IOMMU refused, at `0x99300`, outside any arena - placed, not explained
+> (`docs/developer-services-design.md`) - so the card may fault where the e1000 does not; if it does, the T630
+> may lose its cable network, and the kernel's event-log drain says so (`iommu faults: ... other=N`). The
+> operator chose to merge ahead of that card (2026-12-06), so that the law says what the code does meanwhile. The card on the T630 settles
+> it: a pass closes this paragraph, and a fault is fixed in the driver or recorded here with its evidence -
+> never by spawning the driver unconfined again without a reason written beside it.
+>
+> **So the honest census is:** `xhci` and `audio-driver` are confined, `nic-driver` is confined in QEMU and
+> asks to be on hardware (shown on no card yet), and `ehci` and `block-driver` stay in passthrough for the
+> reasons above. AMD-Vi is still x86-only, so every non-x86 board is unchanged. No kernel change, no new
+> authority: a request for less reach than before.
+
 > **Amendment 2026-07-16 (SEC-2): a confined USB driver's least-privilege claim is bounded by the
 > console it drives.** A USB *keyboard* driver is, by function, the machine's input path: it delivers
 > keystrokes to the shell via `CONSOLE_PUSH`, and keystrokes *are* commands. The kernel cannot
