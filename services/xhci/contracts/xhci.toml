@@ -29,8 +29,8 @@ ipc_send    = ["events", "wifi-usb", "supervisor"]
 # addable with NO KERNEL CHANGE (step D1, docs/service-ownership.md §5).
 #
 # `hw_pci_bar` is an INDEX, not an address - xHCI puts its registers in BAR0 where AHCI uses BAR5 -
-# so the kernel still supplies the value from its own scan. Both are reconciled against the
-# supervisor's spawn row by scripts/contract_check.py (Commandment III).
+# so the kernel still supplies the value from its own scan. This contract is the grant: the supervisor
+# embeds it and reads it at spawn (`BUILTIN`, 2026-12-06).
 hw_pci_class = "0c0330"
 hw_pci_bar = 0
 # NO VECTOR NUMBER, deliberately. This used to read `hw_interrupt = [40]`, back when the kernel held
@@ -40,6 +40,18 @@ hw_pci_bar = 0
 # programs the device with it. Which vector it gets is a runtime fact, printed at boot ("pci-msi:"),
 # and is not written down anywhere - exactly as the BAR address is not.
 hw_pci_irq = true
+# ...and by KIND on a system-on-chip (the Pi 4's VL805 behind its own PCIe bridge, the VisionFive's Cadence core):
+# the supervisor gives the kind there and the class elsewhere, asking the board (`installed::DeviceGrant::on`,
+# InspectKernel query 30). The kind's interrupt is the kernel's for that board: the VL805's MSI to its fixed vector
+# on the Pi 4, none on the VisionFive, where this driver polls.
+hw_device = "xhci"
+# 1344 KiB: 48 pages of control structures (command and event rings, DCBAA, ERST, ten per-device slices so a hub
+# and what is behind it can be addressed at once - six until 2026-10-25, which the Wyse's two USB3 hubs, a keyboard,
+# the WiFi dongle and the boot stick outnumbered), 256 scratchpad buffers (the T630's AMD xHCI asks for 256 and
+# malfunctions without them), and the disk's 32 pages (its rings, its command page, its data page and two 56 KiB
+# gather buffers, `src/msc.rs`), kept apart ON PURPOSE: the Pi 4 lost days to one page shared by a keyboard report,
+# a hub's port status and the disk's CBW. A size; the kernel chooses where.
+hw_dma = "1344KiB"
 # The keyboard's authority: push bytes into the console input ring the shell reads as typed commands
 # (CLAUDE.md 6.4, SEC-2) - so this driver is inside the shell's trust perimeter. SYSTEM-ONLY: honoured for
 # the USB hosts the supervisor's `SYSTEM_ONLY` names, and a package that asks is refused.

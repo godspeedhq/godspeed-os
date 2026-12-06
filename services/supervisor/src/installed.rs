@@ -118,22 +118,22 @@ fn device_text(key: u32) -> Text {
 /// what it asked for would otherwise be dropped without a word (26.7).
 pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
     use godspeed_sdk::service_context::hwclass;
-    if c.pci_class.is_some() && c.device_kind.is_some() && c.pci_irq {
-        // Both named means the kind on a system-on-chip, where a PCI interrupt is not given: it would be dropped there
-        // without a word (26.7).
-        return Err(text(format_args!("its contract names a PCI class and a device kind, and asks for a PCI interrupt (hw_pci_irq), which the kind is not given")));
-    }
     if c.dma_bytes > DMA_MAX {
         return Err(text(format_args!("its contract asks for {} KiB of DMA memory, and a driver is given at most {} KiB",
             c.dma_bytes / 1024, DMA_MAX / 1024)));
     }
     let dma_pages = c.dma_bytes.div_ceil(4096) as u32;
     let holds = device_key(c);
-    if let (Some((kind, _)), Some(_)) = (c.device_kind, c.pci_class) {
+    if let (Some((kind, _)), Some(class)) = (c.device_kind, c.pci_class) {
         // Both: the class as below, and the kind beside it, chosen by the board at spawn ([`DeviceGrant::on`]).
-        let class = c.pci_class.unwrap_or(0);
-        let hw_flags = hwclass::pci(class, c.pci_bar, true);
-        return Ok(DeviceGrant { hw_flags, needs_endpoint: false, dma_pages, holds, kind: Some(kind) });
+        //
+        // `hw_pci_irq` is the CLASS's interrupt, a vector the kernel allocates for that PCI device. Where the kind is
+        // given instead, the device's interrupt is the kind's, routed by the kernel where the board has one, exactly
+        // as for a contract that names only the kind (12.3) - `xhci`'s on the Pi 4, none on the VisionFive, where
+        // it polls. So the ask is honoured where it means something and nothing is dropped: until 2026-12-06 this
+        // combination was refused, and `xhci`, the driver that needs it, could not come through the door.
+        let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, true) } else { hwclass::pci(class, c.pci_bar, true) };
+        return Ok(DeviceGrant { hw_flags, needs_endpoint: c.pci_irq, dma_pages, holds, kind: Some(kind) });
     }
     if let Some((kind, name)) = c.device_kind {
         // A FIXED DEVICE, BY KIND: the kernel maps the block it knows for that kind on this board, and its interrupt

@@ -1407,7 +1407,7 @@ def _service_grants():
     Returns `{service: {token: path}}`. TWO sites, because authority moved between them and a pin on
     one alone would have been obsolete on arrival:
 
-      - `services/supervisor/src/main.rs` - the IMAGES / USB_IMAGES rows. Since step C this is where
+      - `services/supervisor/src/main.rs` - the IMAGES rows and the BUILTIN contracts. Since step C this is where
         authority is actually decided: the supervisor names each service's privilege word, its send
         peers and its device class, and the kernel refuses anything the supervisor does not itself
         hold. This is the live grant site and most of the surface.
@@ -2112,7 +2112,7 @@ CHECKS = [
     dict(nature="rule", id="VII-service-grants", commandment="VII",
          title="what each service may reach is pinned, not just that it has a name",
          kind="custom", fn=check_service_grants,
-         scope="services/supervisor/src/main.rs IMAGES/USB_IMAGES rows, and kernel/src/task/mod.rs "
+         scope="services/supervisor/src/main.rs IMAGES rows and BUILTIN contracts, and kernel/src/task/mod.rs "
                "service_privileges / service_hw / service_config authority fields",
          proves="no service's reach - privilege bits, send peers, device class, routed IRQ lines, the "
                 "console keyboard, the right to re-delegate - widens without being pinned deliberately",

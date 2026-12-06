@@ -1472,7 +1472,7 @@ Section 7's design, first card, on the T630 (no onboard radio, so nothing to cho
   the `usb` and `radio` lists, no ISA named).
 - Its host peer was a board fact (a board constant, deleted since: `dwc2` on the Pi 2, `xhci` elsewhere; since 2026-12-05
   its contract lists both and the supervisor grants the one the image holds, `docs/driver-library.md`), and `xhci` gains
-  `wifi-usb` as a peer (`XHCI_PEERS`). Both grants are pinned with their reasons.
+  `wifi-usb` as a peer (a board constant then; its contract since 2026-12-06). Both grants are pinned with their reasons.
 - `nic-driver`'s peers (a board constant until 2026-12-05) now key the Pi 2 on `dwc2` rather than on `wifi-usb`, which the PCs embed too.
 
 **Checked before the card:** the x86, Pi 4, VisionFive and Pi 2 images build. `osdev test iommu`

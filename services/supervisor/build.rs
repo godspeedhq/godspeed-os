@@ -88,7 +88,7 @@ fn main() {
     // it answers a different question about the board, and a list that answers two questions stops
     // being readable as either.
     //
-    // A BOARD fact, not an ISA one, exactly as `xhci_msi` is: another aarch64 machine with no radio
+    // A BOARD fact, not an ISA one: another aarch64 machine with no radio
     // would want this empty, and would get that by saying so here rather than by becoming an exception
     // inside `main.rs`. The kernel still refuses the MMIO grant on a board whose census found no
     // controller, so an embedded-but-radioless build reports "no radio" and serves rather than dying.
@@ -124,7 +124,7 @@ fn main() {
     //
     // Derived from the SAME lists that decide the embedding, above - so `main.rs`
     // cannot disagree with this file. That mattered: `main.rs` restated the arch split for the USB
-    // images FIVE times (a `USB_IMAGES` table per arch, plus one empty catch-all) and for
+    // images FIVE times (a USB host table per arch, plus one empty catch-all) and for
     // `hw-enumerator` SEVEN times, and its own comment says what that cost - "four places had to
     // agree, and each one was silent about the others", written after `spawn xhci FAILED` survived
     // three separate fixes on the VisionFive.
@@ -142,8 +142,7 @@ fn main() {
     //
     // `values(none())` because these are bare flags: `#[cfg(has_xhci)]`, never `has_xhci = "..."`.
     for flag in ["has_xhci", "has_ehci", "has_dwc2", "has_hw_enumerator", "has_wifi_driver", "has_wifi_usb", "has_audio_driver",
-                 "has_pwm_audio",
-                 "xhci_msi"] {
+                 "has_pwm_audio"] {
         println!("cargo::rustc-check-cfg=cfg({flag}, values(none()))");
     }
     for name in usb.iter().chain(enumerator.iter()).chain(radio.iter()).chain(usb_radio.iter()).chain(audio.iter()) {
@@ -154,15 +153,9 @@ fn main() {
     // its device by PCI class and by kind, the kind given on a system-on-chip - `installed::DeviceGrant::on`.)
     // (WHICH Pi the jack is on was a fact here until 2026-12-04, passed to `pwm-audio` as its `mode`. The driver
     // asks the kernel now - the system-on-chip, InspectKernel query 30 - so it is granted by its contract alone.)
-    if arch == "x86_64" {
-        // Whether the kernel can route this xHCI an MSI vector from its pool, which is what decides
-        // between the `pci_irq` hardware class and the plain one. NOT the same question as "is it on
-        // PCI": the Pi 4's VL805 is a PCIe device and still takes the plain class, because its MSI goes
-        // to the fixed `XHCI_MSI_VECTOR` (`arch/aarch64/pcie.rs` `enable_msi`), not to a vector from
-        // this pool. Asking for an interrupt that can never arrive is
-        // the failure invariant 12 exists to prevent, which is why this is its own fact.
-        println!("cargo:rustc-cfg=xhci_msi");
-    }
+    // (Whether this board's xHCI takes an interrupt from the kernel's MSI pool - the PCI class with `pci_irq` - or
+    // the plain kind was a board fact here until 2026-12-06. Its contract names both, and the supervisor gives the
+    // kind on a system-on-chip and the class elsewhere, `installed::DeviceGrant::on`.)
 
     // Find the PROFILE directory, which is where the service binaries sit.
     //

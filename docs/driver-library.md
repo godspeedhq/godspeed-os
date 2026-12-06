@@ -903,7 +903,7 @@ a PCI device by class, its interrupt, a DMA arena of at most 2 MiB, peers, memor
 bit, no address, no vector.
 
 **The side entrance, which is closing.** Our own drivers were started from rows written by hand in the
-supervisor (`IMAGES`, `USB_IMAGES`), each its own privilege word, peer list, device word and arena size. Their
+supervisor (`IMAGES`, and a USB host table retired 2026-12-06), each its own privilege word, peer list, device word and arena size. Their
 contracts existed, but as copies `contract_check.py` compared against the rows. So a built-in driver could be
 given things no contract can ask for, and nothing measured how many did.
 
@@ -930,7 +930,7 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 
 ### The checklist a driver moves by
 
-1. Its contract is its grant: a `BUILTIN` row, and no row in `IMAGES` or `USB_IMAGES`.
+1. Its contract is its grant: a `BUILTIN` row, and no row in `IMAGES` (or in the USB host table, while there was one).
 2. Every key in its contract is one the supervisor reads (`contract_check.py`).
 3. No privilege bit. A driver that needs one waits for a decision on that bit: a contract key a contributor can
    ask for too, behind an operator question at install, or system-only with its reason recorded here. Decided so
@@ -963,7 +963,7 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
 | `wifi-driver` | 11,444 | nothing, once a device kind was opened (item 4): `wifi_sdio`, its peers `fs` and `power`, core 3; its contract dropped the raw address it carried (`hw_mmio`), which no contract is granted by | **moved** (2026-12-05, branch `feat/drivers-door`); QEMU: `raspi4b` boots, the radio's window and power control granted by kind as before, no radio in QEMU; cards: not yet |
 | `console` | 1,785 | nothing, once a device kind was opened (item 4) and its core decided (operator, 2026-12-06): the supervisor's placement on a `dwc2` board wins over the contract's preference, recorded beside `SYSTEM_ONLY` as `BOARD_PLACED` | **moved** (2026-12-06, branch `feat/drivers-door`); its contract says core 0 and the Pi 2 places it on 3, as before; QEMU: `raspi2b` spawns it on core 3 with its framebuffer; cards: not yet |
 | `ehci` | 2,027 | nothing, once CONSOLE_PUSH was decided system-only (see `dwc2`): the `ehci` kind, `hw_dma = "64KiB"`, its peers `events` and `supervisor`, core 3 | **moved** (2026-12-06, branch `feat/drivers-door`); its peer constant deleted; the vector its contract wrote removed; still in `SDK-DEPENDENCY.baseline.txt`; QEMU: `osdev test driver-packages` 38/0, `ehci` spawned with its 64 KiB arena, binding and reporting the suite's stick; cards: not yet |
-| `xhci` | 8,623 | `USB_IMAGES`, the SoC hosts (item 4), and the SDK | |
+| `xhci` | 8,623 | nothing, once CONSOLE_PUSH was decided system-only (see `dwc2`) and a contract may name a PCI class with its interrupt AND a kind: the class with `hw_pci_irq` on a PC, the `xhci` kind on a system-on-chip, whose interrupt is the kernel's for that board (`DeviceGrant::on`; the combination was refused until 2026-12-06); `hw_dma = "1344KiB"`; its peers where the image holds them | **moved** (2026-12-06, branch `feat/drivers-door`); the last host, so the USB host table is gone; its peer constant and the board fact choosing its interrupt deleted; still in `SDK-DEPENDENCY.baseline.txt`; QEMU: see the commit; cards: not yet |
 | `dwc2` | 7,978 | nothing, once a device kind was opened (item 4) and CONSOLE_PUSH decided (operator, 2026-12-06): system-only, declared `console_push = true`, honoured for the USB hosts `SYSTEM_ONLY` names and refused for a package; its arena `hw_dma = "128KiB"`; the vector its contract wrote (`hw_interrupt`) removed, since the kind carries it | **moved** (2026-12-06, branch `feat/drivers-door`); its peer constant deleted; still in `SDK-DEPENDENCY.baseline.txt`; QEMU: `raspi2b` spawns it on core 0 with its 128 KiB arena, the USB keyboard enumerates, and `caps dwc2` shows `console_push`; cards: not yet |
 
 ### Open for the operator: what differs by board (written 2026-12-04)

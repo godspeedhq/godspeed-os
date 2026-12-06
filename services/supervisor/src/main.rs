@@ -386,7 +386,7 @@ static NIC_DRIVER_ELF: &[u8] = include_bytes!(env!("SVC_NIC_DRIVER_ELF"));
 // The USB host drivers exist only where their controller does: xhci+ehci on a PC, dwc2 on the Pi 2,
 // xhci on the Pi 4 and on the VisionFive 2. `build.rs` decides that and sets one cfg per image it
 // embedded, so these gates are the same fact rather than a second copy of it - which is what the
-// per-arch spelling was, in this file and in the five `USB_IMAGES` tables below.
+// per-arch spelling was, in this file and in the five USB host tables it once had.
 #[cfg(has_xhci)]
 static XHCI_ELF: &[u8] = include_bytes!(env!("SVC_XHCI_ELF"));
 #[cfg(has_ehci)]
@@ -478,11 +478,7 @@ mod board {
 
     // (`dwc2`'s peers were a board constant here until 2026-12-06: its contract names them, granted where this
     // image holds them - `image_holds`.)
-    /// `xhci`'s send peers: `events`, and the dongle's driver where it is embedded (U2a) - the same notice
-    /// `dwc2` sends, `NOTE_RADIO`.
-    /// And `supervisor`, for the dongle's report (`usbdev`), as `dwc2` has.
-    pub const XHCI_PEERS: &[&str] =
-        if cfg!(has_wifi_usb) { &["events", "wifi-usb", "supervisor"] } else { &["events"] };
+    // (`xhci`'s peers were a board constant here until 2026-12-06: its contract names them.)
     // (`ehci`'s peers were a board constant here until 2026-12-06: its contract names them.)
     // (`wifi-usb`'s peers were a board constant here until 2026-12-05. Its contract lists every host it can be
     // served by, and the supervisor grants the ones this image holds - `image_holds`.)
@@ -728,77 +724,15 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     ("holder", HOLDER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
 ];
 
-// The USB hosts below are INTERRUPT-DRIVEN where the kernel can route a vector (the xhci row says
-// where it cannot, and that driver polls). None of them names a vector: the
-// kernel derives it from the device class (`hw_irqs_for`), because routing a vector IS authority -
-// on ARM, granting the USB vector is exactly what takes the controller away from whoever held it.
-//
-// CONSOLE_PUSH is what makes a USB keyboard a keyboard. Its absence was once the whole of "the
-// keyboard does not work": correct transfers, valid HID reports, every push rejected. It also puts
-// these drivers inside the SHELL'S trust perimeter, because keystrokes are commands (SEC-2) - so
-// it is granted deliberately, and REBOOT is deliberately NOT.
-//
-// Cores 2 and 3 for xhci and ehci: when both busy-polled their controllers at ~100% CPU, co-locating
-// them on core 1 saturated it - starving networking and garbling the keyboard itself on the T630.
-//
-/// The USB host drivers, one row per controller, each present exactly where its image is.
-///
-/// THIS WAS FIVE TABLES - one per arch, plus an empty catch-all - and the comment on that last one
-/// is the reason this is now one: "an EMPTY list is why `spawn xhci FAILED` survived three separate
-/// fixes: the kernel found the controller, the build list named the service, the embed list named
-/// the arch, and this table still said there was nothing to spawn. Four places had to agree, and
-/// each one was silent about the others."
-///
-/// A row's `#[cfg(has_*)]` is set by `build.rs` from the list that embeds the image, so the table
-/// and the embedding are now the SAME decision rather than two that must agree. A board with no USB
-/// host at all gets an empty table for the honest reason - no row's image was embedded - instead of
-/// by falling off the end of an arch list.
-const USB_IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
-    #[cfg(has_xhci)]
-    ("xhci", XHCI_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     64 * 1024 * 1024, 2, board::XHCI_PEERS,
-     godspeed_sdk::service_context::privbits::CONSOLE_PUSH, 0,
-     // Named by the bus, and WITH an interrupt where the kernel can route one (step D1b). 0x0C0330
-     // is the industry-standard class code for an xHCI controller - class 0x0C serial bus, subclass
-     // 0x03 USB, prog-if 0x30 xHCI - and its registers are in BAR0. `pci_irq` asks the kernel for a
-     // vector from its MSI pool; the caller never names one, because routing a vector is authority.
-     //
-     // `xhci_msi` is NOT "is it on PCI". The Pi 4's VL805 is a PCIe device and still takes the plain
-     // class: its MSI IS routed (`arch/aarch64/pcie.rs`, `enable_msi`), but to the fixed vector the
-     // plain class carries (`XHCI_MSI_VECTOR`), not one drawn from the pool `pci_irq` asks; the
-     // VisionFive's Cadence core has no interrupt controller wired up at all and the driver polls,
-     // which it is built to do. (2026-10-09: this said the VL805 lacked a routable vector.)
-     // Asking for an interrupt that can never arrive is the failure invariant 12 exists to prevent.
-     //
-     // On x86 this is the strictest driver to move: the only IOMMU-CONFINED one, needing the largest
-     // DMA arena (292 pages for the 256-buffer scratchpad), with §22 Test 12 checking the whole chain
-     // end to end - confined to its arena, out-of-arena unmapped, and a keyboard actually enumerated
-     // THROUGH the confined domain.
-     if cfg!(xhci_msi) {
-         godspeed_sdk::service_context::hwclass::pci_irq(0x0C_03_30, 0, true)
-     } else {
-         godspeed_sdk::service_context::hwclass::XHCI
-     }),
-    // `ehci` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "ehci"`), with CONSOLE_PUSH from
-    // `SYSTEM_ONLY`.
-    // `dwc2` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "dwc2"`), with CONSOLE_PUSH from
-    // `SYSTEM_ONLY`. Keyboard, mass storage and USB-net all sit behind it on the Pi 2, which is why `block-driver`
-    // names it as a peer there.
-    // `wifi-usb` is not here: `BUILTIN`, by its contract. It holds no hardware; the supervisor starts it when
-    // a host it names reports the dongle (`USB_MATCH`).
-];
-
-/// A build that EMBEDDED a USB host image must have a row to spawn it with.
-///
-/// This is the failure the five-table version kept producing, stated as a compile error: the kernel
-/// found the controller, the build list named the service, the embed list named the arch - and the
-/// table still said there was nothing to spawn, silently, because an absent arch arm fell through to
-/// an empty list. Now the row and the embedding come from the same `build.rs` list, and this refuses
-/// the build if they ever come apart again. A board with no USB host at all sets no `has_*` cfg, so
-/// it is not asked the question.
-#[cfg(has_xhci)]
-const _: () = assert!(!USB_IMAGES.is_empty(),
-    "a USB host image was embedded but USB_IMAGES has no row for it");
+// THE USB HOST TABLE IS GONE (2026-12-06). It was five tables once - one per arch and an empty catch-all, which
+// is how `spawn xhci FAILED` survived three fixes - then one, each row present exactly where its image was. Now
+// each host is a `BUILTIN` row under the same `#[cfg(has_*)]` as its image, so the row and the embedding are still
+// one decision, and what a host is given is its contract: its device (`xhci` by PCI class with an interrupt on a
+// PC and by kind on a system-on-chip, `ehci` and `dwc2` by kind), its arena, its peers where this image holds them,
+// and CONSOLE_PUSH from `SYSTEM_ONLY` - what makes a USB keyboard a keyboard, and so inside the shell's trust
+// perimeter (SEC-2); REBOOT is deliberately not granted. None names a vector: the kernel derives it from the
+// device, because routing a vector is authority. Cores 2 and 3 for `xhci` and `ehci`: when both busy-polled at
+// ~100% CPU, co-locating them on core 1 saturated it on the T630, starving networking and garbling the keyboard.
 
 /// BUILT-IN DRIVERS THROUGH THE CONTRIBUTOR'S DOOR (`docs/driver-library.md`, "The contributor's door").
 ///
@@ -812,7 +746,7 @@ const _: () = assert!(!USB_IMAGES.is_empty(),
 /// so it is approved by whoever built the image rather than by an answer at install; and it is in `MANAGED`,
 /// so it is restarted for ever rather than [`installed::RESTARTS_MAX`] times.
 ///
-/// The table may only GROW as rows leave `IMAGES` and `USB_IMAGES`; a driver moves here when its contract can
+/// The table may only GROW as rows leave `IMAGES`; a driver moves here when its contract can
 /// say everything its row said.
 const BUILTIN: &[(&str, &[u8], &str)] = &[
     #[cfg(has_audio_driver)]
@@ -827,6 +761,8 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
     ("wifi-usb", WIFI_USB_ELF, include_str!("../../wifi-usb/contracts/wifi-usb.toml")),
     #[cfg(has_dwc2)]
     ("dwc2", DWC2_ELF, include_str!("../../dwc2/contracts/dwc2.toml")),
+    #[cfg(has_xhci)]
+    ("xhci", XHCI_ELF, include_str!("../../xhci/contracts/xhci.toml")),
     #[cfg(has_ehci)]
     ("ehci", EHCI_ELF, include_str!("../../ehci/contracts/ehci.toml")),
     ("nic-driver", NIC_DRIVER_ELF, include_str!("../../nic-driver/contracts/nic-driver.toml")),
@@ -852,6 +788,7 @@ const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
     ("dwc2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
     ("ehci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
+    ("xhci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
 ];
 
 /// THE SUPERVISOR'S PLACEMENT, OVER A BUILT-IN CONTRACT'S PREFERENCE, and the one reason it may: a board whose USB host
@@ -951,7 +888,7 @@ fn image_holds(name: &str) -> bool {
 /// Every program this supervisor holds an image for. A built-in driver whose contract does not read is left
 /// out, so nothing treats it as running or startable; [`check_builtin`] names it at boot, and a spawn of it says why.
 fn rows() -> impl Iterator<Item = Row> {
-    IMAGES.iter().chain(USB_IMAGES.iter()).map(Row::from_table)
+    IMAGES.iter().map(Row::from_table)
         .chain(BUILTIN.iter().filter_map(|b| Row::from_contract(b).ok()))
 }
 
@@ -976,14 +913,6 @@ fn table_dma_pages(name: &str) -> u32 {
     match name {
         // 64 KiB - the size `HwClass::Ahci` implied before the class had a name in the kernel.
         "block-driver" => 16,
-        // 48 pages of control structures (command and event rings, DCBAA, ERST, ten per-device slices so a
-        // hub and what is behind it can be addressed at once - six until 2026-10-25, which the Wyse's two
-        // USB3 hubs, a keyboard, the WiFi dongle and the boot stick outnumbered), 256 scratchpad buffers (the T630's AMD xHCI
-        // asks for 256 and malfunctions without them), and the disk's 32 pages (its rings, its command
-        // page, its data page and two 56 KiB gather buffers, `services/xhci/src/msc.rs`), kept apart ON
-        // PURPOSE: the Pi 4 lost days to one page shared by a keyboard report, a hub's port status and the
-        // disk's CBW. The kernel held these sizes as a constant of its own until 2026-10-21.
-        "xhci" => 48 + 256 + 32,
         _ => 0,
     }
 }
@@ -1002,7 +931,7 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
                 return Some(Err(godspeed_sdk::Error::InvalidArgument));
             }
         },
-        None => Row::from_table(IMAGES.iter().chain(USB_IMAGES.iter()).find(|(n, ..)| *n == name)?),
+        None => Row::from_table(IMAGES.iter().find(|(n, ..)| *n == name)?),
     };
     let hw = row.hw_on(ctx.soc() != godspeed_sdk::service_context::soc::NONE);
     let (image, flags, mem, table_core, privs, mode) = (row.image, row.flags, row.mem, row.core, row.privs, row.mode);
@@ -1902,8 +1831,8 @@ fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX
         for b in bytes { out[*n..*n + b.len()].copy_from_slice(b); *n += b.len(); }
         true
     };
-    // BOTH tables: the USB hosts (`xhci`, `ehci`) are spawned from `USB_IMAGES`, and reading `IMAGES`
-    // alone left every host controller reported as having no driver while it ran (the Wyse, 2026-10-08).
+    // EVERY row (`rows`): the USB hosts were once in a table of their own, and reading only the main one left every
+    // host controller reported as having no driver while it ran (the Wyse, 2026-10-08).
     for row in rows() {
         let hw = row.hw_on(on_soc);
         // No device, or the test vector that is not a device at all.
