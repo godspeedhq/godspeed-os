@@ -1749,6 +1749,9 @@ const USB_HOSTS: &[&str] = if !USB_ON_DEMAND {
     &["xhci"]
 };
 
+/// The hosts that serve a USB disk and report it (`usbdev::STORAGE`): `dwc2` and `xhci`. `ehci` binds no disk.
+const STORAGE_HOSTS: &[&str] = &["dwc2", "xhci"];
+
 /// Whether each `USB_MATCH` row's device is attached, worked out from what each host last reported (`by_host`,
 /// `recompute`). A new supervisor knows
 /// nothing - false until a host says otherwise, which it is asked to do at once. Owned by the main loop.
@@ -1765,12 +1768,15 @@ struct UsbState {
     /// Boot is over ("supervisor: ready"). A device a host reports before then was already plugged in,
     /// not arriving, so it makes no plug sound.
     ready: bool,
+    /// Whether each host (`usbdev::HOST_*`) last reported a USB DISK bound (`usbdev::STORAGE`). False until a host
+    /// says otherwise, as `by_host` is.
+    storage: [bool; usbdev::HOSTS],
 }
 
 impl UsbState {
     const fn new() -> Self {
         UsbState { present: [false; USB_MATCH_MAX], by_host: [None; usbdev::HOSTS], reported: [false; usbdev::HOSTS],
-                   heard: false, ready: false }
+                   heard: false, ready: false, storage: [false; usbdev::HOSTS] }
     }
 
     /// Each row's device is present when a host its driver is wired to has it bound.
@@ -1930,6 +1936,16 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
     }
 }
 
+/// A host's report on the USB disk it serves: recorded, and said when it changes. Nothing is started for a disk - the
+/// host binds it and serves its blocks.
+fn storage_report(ctx: &ServiceContext, usb: &mut UsbState, present: bool, host: u8) {
+    let Some(was) = usb.storage.get_mut(host as usize) else { return };
+    if *was == present { return; }
+    *was = present;
+    ctx.log_fmt(format_args!("supervisor: {} reports {}", usbdev::host_name(host).unwrap_or("?"),
+        if present { "a USB disk bound" } else { "no USB disk" }));
+}
+
 /// A USB device arrived or left: the system sound for it (`docs/audio.md`, "System sounds"), to this
 /// board's audio driver through the cap the name map holds for it. Sent with no reply capability, by
 /// `try_send`, and never waited for - the supervisor is the last thing that may block on a sound. No
@@ -2004,7 +2020,10 @@ fn try_send_slot(ctx: &ServiceContext, cap: CapHandle, msg: &Message) -> bool {
 /// its own when its boot enumeration ends.
 fn ask_usb_hosts(ctx: &ServiceContext, map: &NameCapMap) {
     let msg = Message::from_bytes(&[usbdev::ASK]);
-    for h in USB_HOSTS {
+    // The hosts that report a disk (`usbdev::STORAGE`) are asked too, where this image holds them and they do not
+    // also report a device for a driver: one ASK is answered with both reports.
+    let storage_only = STORAGE_HOSTS.iter().filter(|h| image_holds(h) && !USB_HOSTS.contains(h));
+    for h in USB_HOSTS.iter().chain(storage_only) {
         if let Some(slot) = map.get(h) {
             if !try_send_slot(ctx, CapHandle(slot), &msg) {
                 ctx.log_fmt(format_args!("supervisor: could not ask {} for its USB devices", h));
@@ -2678,6 +2697,11 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
     // capability and is never answered.
     if let Some(r) = usbdev::decode(msg.payload_bytes()) {
         usb_report(ctx, name_map, usb, events, inst, r);
+        return;
+    }
+    // ...and its report on the disk it serves (`usbdev::STORAGE`), the same way.
+    if let Some((present, host)) = usbdev::decode_storage(msg.payload_bytes()) {
+        storage_report(ctx, usb, present, host);
         return;
     }
     // A command, or a death notification? The first byte decides (see supcmd::MARKER).

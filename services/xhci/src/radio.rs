@@ -497,16 +497,18 @@ pub enum Served {
 }
 
 /// Serve `msg` if it is a radio request (`usbfn::OP_INFO` to `OP_SYNC`), for the bound `radio` or none.
+/// `disk_bound` is only for the supervisor's `usbdev::ASK`, answered with both of this host's reports.
 #[allow(clippy::too_many_arguments)]
 pub fn serve(
     ctx: &ServiceContext, hc: &Hc, radio: Option<&mut Radio>, msg: &Message,
-    ev_idx: &mut usize, ev_cycle: &mut u32, cmd_idx: &mut usize, eaten: &mut EvMail,
+    ev_idx: &mut usize, ev_cycle: &mut u32, cmd_idx: &mut usize, eaten: &mut EvMail, disk_bound: bool,
 ) -> Served {
     let p = msg.payload_bytes();
-    // The supervisor asking for this host's device report again (`usbdev::ASK`): no reply capability, by
-    // design - the answer is the report itself.
+    // The supervisor asking for this host's device reports again (`usbdev::ASK`): no reply capability, by
+    // design - the answer is the reports themselves.
     if p == [usbdev::ASK] {
         report_device(ctx, radio.as_deref());
+        report_storage(ctx, disk_bound);
         return Served::Done;
     }
     let op = p.first().copied().unwrap_or(0);
@@ -613,9 +615,11 @@ pub fn serve(
 /// of waiting out its deadline on a host that will never answer. `true` when `msg` was one.
 pub fn answer_absent(ctx: &ServiceContext, msg: &Message) -> bool {
     let p = msg.payload_bytes();
-    // The drains this serves run only where nothing is bound, so "not attached" is the truth there.
+    // The drains this serves run only where nothing is bound, so "not attached" is the truth there - for the
+    // disk too.
     if p == [usbdev::ASK] {
         report_device(ctx, None);
+        report_storage(ctx, false);
         return true;
     }
     let op = p.first().copied().unwrap_or(0);
@@ -687,6 +691,21 @@ pub fn report_device(ctx: &ServiceContext, radio: Option<&Radio>) {
     if !sent && r.present {
         ctx.log("xhci: could not report the WiFi dongle to the supervisor - its driver will not be started until the next report");
     }
+}
+
+/// This host's report on the USB DISK, to the supervisor (`usbdev::STORAGE`): whether one is bound, its whole state
+/// rather than a change. The supervisor grants `block-driver` this host as a peer while it is (`docs/driver-library.md`,
+/// "`block-driver`'s USB host from the device report"). Sent at the end of a pass whose disk state differs from the
+/// last one said, and again when the supervisor asks. `try_send`, reacquired by name once, never waited on (8.9);
+/// loud when a disk's report cannot be delivered, because `block-driver` is then not given it.
+pub fn report_storage(ctx: &ServiceContext, present: bool) -> bool {
+    let msg = Message::from_bytes(&usbdev::encode_storage(present, usbdev::HOST_XHCI));
+    let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()
+        || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
+    if !sent && present {
+        ctx.log("xhci: could not report the USB disk to the supervisor - block-driver is not given it until the next report");
+    }
+    sent
 }
 
 /// Where the reports go: the supervisor decides which driver a device gets.

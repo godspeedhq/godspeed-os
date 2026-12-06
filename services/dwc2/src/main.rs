@@ -195,6 +195,7 @@ fn answer_ungranted(ctx: &ServiceContext, msg: &godspeed_sdk::Message, capless: 
     let Some(&op) = p.first() else { return };
     if p == [godspeed_sdk::service_context::usbdev::ASK] {
         rtl::report_device(ctx, None);
+        rtl::report_storage(ctx, false);
         return;
     }
     let Some(reply) = gs::ipc::take_sent_cap(ctx) else {
@@ -236,6 +237,7 @@ fn dispatch(
     // design - the answer is the report itself, sent the way every report is (rtl.rs).
     if p == [godspeed_sdk::service_context::usbdev::ASK] {
         rtl::report_device(ctx, radio.as_deref());
+        rtl::report_storage(ctx, disk.is_some());
         return true;
     }
     // Taken through `gs`, and answered through it: every server below replies with `gs::ipc::reply`,
@@ -568,6 +570,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // The boot enumeration is over: the supervisor and the radio's driver are told what it found, the
     // dongle or nothing (rtl.rs). Once, here, rather than at the bind as well: the bind is part of this.
     rtl::announce(&ctx, radio.as_ref());
+    // ...and whether it found a disk, which the supervisor grants `block-driver` this host for (`usbdev::STORAGE`).
+    rtl::report_storage(&ctx, disk.is_some());
 
     // Interrupts arrive as ordinary IPC on this service's receive endpoint: the kernel's neutral
     // router enqueues a one-byte message carrying the vector. That is the same delivery the `xhci`
@@ -858,6 +862,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                         port, sectors.saturating_mul(512) / (1024 * 1024)));
                                     disk_port = port;
                                     disk = Some((dk, dt, sectors));
+                                    rtl::report_storage(&ctx, true);
                                 } else if let Some(n) = net::bind(&ctx, &m, &d, &dt) {
                                     notify(&ctx, format_args!("usb: network adapter connected (port {})", port));
                                     nic_port = port;
@@ -885,6 +890,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                     msc::note_drop(&ctx, dk);
                                 }
                                 disk = None;
+                                rtl::report_storage(&ctx, false);
                                 notify(&ctx, format_args!(
                                     "usb: storage removed (port {}) - drives will report no disk", port));
                             }

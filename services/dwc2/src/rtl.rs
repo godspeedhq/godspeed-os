@@ -640,6 +640,22 @@ pub fn report_device(ctx: &ServiceContext, radio: Option<&Radio>) {
     }
 }
 
+/// This host's report on the USB DISK, to the supervisor (`usbdev::STORAGE`): whether one is bound, its whole state.
+/// The supervisor grants `block-driver` this host as a peer while it is (`docs/driver-library.md`, "`block-driver`'s
+/// USB host from the device report"). Sent when the boot enumeration ends, on a plug and an unplug, and when the
+/// supervisor asks. `try_send`, reacquired by name once, never waited on (8.9); loud when it cannot be delivered,
+/// because `block-driver` is then not given the disk (or keeps a host with none) until the next report.
+pub fn report_storage(ctx: &ServiceContext, present: bool) {
+    let msg = Message::from_bytes(&usbdev::encode_storage(present, usbdev::HOST_DWC2));
+    let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()
+        || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
+    if !sent {
+        ctx.log_fmt(format_args!(
+            "dwc2-svc: could not report the USB disk ({}) to the supervisor - block-driver is not rewired until the next report",
+            if present { "bound" } else { "gone" }));
+    }
+}
+
 /// Where the reports go: the supervisor decides which driver a device gets.
 const SUPERVISOR: &str = "supervisor";
 
