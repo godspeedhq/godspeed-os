@@ -19,7 +19,7 @@ that a kernel change and the model's update can be one pull request.
 | Joining capabilities and IPC | done, machine-checked: see below (the reply model stays apart) |
 | 5. Memory isolation | done, machine-checked: see below (frames as a relation; TLB as quiescence) |
 | 6. Scheduling | done, machine-checked: see below; it found a slot-reuse race (discovery item 10) |
-| 7 | not started (interrupts, SMP routing) |
+| 7. Interrupts and SMP routing | done: interrupt routing machine-checked; SMP routing's two obligations reduce to proved ones, under sequential consistency (see the proof register) |
 
 **What is machine-checked** (all at GodspeedOS `d30c6dc7`, every theorem resting only on Lean's three standard
 axioms):
@@ -118,9 +118,20 @@ And for scheduling (Phase 6, `MISCIS/Sched.lean`; every theorem rests on `schInv
   (`Tests/Sched.lean`, discovery item 10). With the kill path clearing them only after the core has left, it is
   proved (`reserve_inherits_nothing`).
 
+And for interrupt routing (Phase 7, `MISCIS/Irq.lean`; every theorem rests on `irqInv_reachable`):
+
+- a vector routes to one endpoint, owned by a live or dying task (`route_owned`, INT-L1);
+- once a dead task's routes are released, no vector reaches its endpoints and every unrouted line is masked
+  (`death_clears_routes`, INT-L2);
+- an endpoint id is freed only when no vector routes to it, so its next owner inherits no interrupt line
+  (`freed_id_unrouted`, INT-L3) - the order the kill path keeps, and `Tests/Irq.lean` shows what the other order
+  would do;
+- only a line's live route owner can reopen it (`unmask_by_owner`).
+
 **What that does not mean.** These are facts about the MODEL. That the model matches the Rust is established by
 source review and traceability (every definition names the code it models), not by a tool. Capabilities and IPC
-are modelled and joined, memory isolation and scheduling are modelled on their own; interrupts and SMP routing are not yet, and auxiliary system calls are not modelled (AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
+are modelled and joined, memory isolation, scheduling and interrupt routing are each modelled on their own, and SMP routing's obligations
+reduce to proved ones under a stated hypothesis, and auxiliary system calls are not modelled (AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
 
 ## Reading it
@@ -145,6 +156,8 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Proofs/UserPtr.lean` | each port's user-pointer range check, and the loader's W^X rule, as the code is |
 | `MISCIS/Sched.lean` | task slots, their states, pinned cores, per-life records, the kill path in the code's order (`SchStep`) |
 | `MISCIS/Proofs/Sched.lean` | the scheduler invariant and SCH-L1 to SCH-L3 |
+| `MISCIS/Irq.lean` | the vector-to-endpoint table, line masks, id ownership (`IrqStep`) |
+| `MISCIS/Proofs/Irq.lean` | the routing invariant and INT-L1 to INT-L3 |
 | `Tests.lean`, `Tests/Capabilities.lean`, `Tests/IPC.lean`, `Tests/Reply.lean`, `Tests/Join.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |
 | `Audit.lean` | which axioms each theorem rests on |
 

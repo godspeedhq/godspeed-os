@@ -98,9 +98,22 @@ under the proposed kill-path change). Tests: `Tests/Sched.lean`.
 | SCH-L3 | SCH-002 | a reused slot inherits nothing | `reserve_resets` (four records); `reserve_inherits_nothing` (the two IPC records, with the change) | Machine-checked **for four records; for the other two only with the proposed change** | Source-reviewed | **counterexample in the model for the kernel as it is** (`zombie_records_survive`, discovery item 10) |
 | SCH-L4 | 4.3 | scheduling grants nothing | - | Holds by construction: the scheduler model has no capability state | - | not joined to the capability model; the scheduler code writes no capability table (source-reviewed) |
 
+## Interrupt routing (I/R) and SMP routing, Phase 7, 2026-12-07
+
+The model is `MISCIS/Irq.lean`; the proofs `MISCIS/Proofs/Irq.lean` (`IrqInv`, three parts, kept by all eight steps).
+Tests: `Tests/Irq.lean`.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| INT-L1 | 12.2 | one owner per vector, live or dying | `route_owned` | Machine-checked | Source-reviewed | a second claim overwrites the first and is said (SEC-16); the model allows it, as the code does |
+| INT-L2 | 12, 6.2 | death clears routes and masks lines | `death_clears_routes` | Machine-checked | Source-reviewed | the masking is at the controller (`mask_vector`); that the controller does it is a hardware assumption |
+| INT-L3 | 12 | a reused id receives no old interrupt | `freed_id_unrouted`; `early_free_hands_line` | Machine-checked | Source-reviewed: the kill path releases routes (3107-3108) before freeing ids (3149, 3263), the failed-spawn path likewise | routes are keyed on the bare id, so this rests on that ORDER; the test shows the other order breaks it |
+| SMP-L1 | 8.3 | a cross-core send obeys the same rules | the joined model's send steps | Holds by construction | Source-reviewed: the routing tables are global, the core only decides who wakes | no step in any model depends on the sender's core |
+| SMP-L2 | 10.5, SCH-001 | a slot's memory is freed only after no core holds it | `freed_only_by_reclaim` (frames wait for `running`); `SchStep.release` (the slot waits for every core) | Machine-checked in two models | Source-reviewed | **under sequential consistency**, stated as hypothesis A15 and A20: the kill-and-claim handshake is SeqCst in the code (`task/scheduler.rs`, V3) and is one step in the models |
+
 ## Not yet modelled
 
-IPC-L6, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1 (the auxiliary system calls; its IPC half is J-1), BND-L1: Not
+IPC-L6, AUX-1 (the auxiliary system calls; its IPC half is J-1), BND-L1: Not
 modelled. Their statements are in the discovery report, section 11.
 
 ## Invariant parts (supporting)

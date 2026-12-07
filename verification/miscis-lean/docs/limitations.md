@@ -45,6 +45,11 @@ What the machine-checked results do NOT establish. Read this before citing any o
     `CallDeadline` that times out while still sending (the request withdrawn) is not a step. Each of these allows
     more behaviour, not less, so its two safety theorems are not weakened by them; but they are about this model,
     not the IPC model, and nothing yet proves the two agree on the steps they share.
+15. **Interrupt routing is modelled on its own** (Phase 7, 2026-12-07); the controller is assumed to mask and
+    unmask as asked, and delivery's queue reserve and retry (`try_notify`, `retry_missed`) are not modelled. SMP
+    routing has no model of its own: its two obligations reduce to the IPC, memory and scheduling models, and
+    SMP-L2 holds there only under sequential consistency for the kill-and-claim handshake, which the code makes
+    SeqCst and the models make one step.
 14. **Scheduling is modelled on its own** (Phase 6, 2026-12-07), with abstract cores and the claim as one step
     (A20). It models the kill path in the code's order, which is how it found discovery item 10; the proposed
     change is a boot flag in the model, not a change to the kernel. SCH-L4 holds only because this model has no

@@ -219,6 +219,7 @@ the top of `kill_task_by_slot`.
 | Identity IR1A and IR1B (x86 QEMU) | TESTED - NO VIOLATION OBSERVED |
 | `irq-miss-test` on `osdev test iommu` (D18) | TESTED - NO VIOLATION OBSERVED |
 | `commandments.py` `I-irq-lock` (a lock held in interrupt code masks interrupts) | TESTED - NO VIOLATION OBSERVED |
+| Lean `route_owned`, `death_clears_routes`, `freed_id_unrouted` (`verification/miscis-lean`, Phase 7: one owner per vector, death clears and masks, a reused id inherits no line) | MACHINE-CHECKED IN THE MODEL; the controller's masking is assumed |
 
 **Not established.** Any port but x86 under QEMU; the hardware cards are the evidence there.
 
@@ -239,6 +240,7 @@ and `BAND`.
 | `smp/names.rs` host tests, including a writer racing readers (D24) | TESTED - NO VIOLATION OBSERVED, torn with the counter off |
 | `commandments.py` `I-irq-lock`, over the interrupt files | TESTED - NO VIOLATION OBSERVED |
 | Review of every other cross-core read (D16, D24) | PROOF GAP |
+| Lean `freed_only_by_reclaim` with the scheduler's release (`verification/miscis-lean`: frames and slots freed only once no core holds the task) | MACHINE-CHECKED IN THE MODELS, under sequential consistency for the handshake (stated as a hypothesis, A15 and A20) |
 
 **Not established.** Weak memory on any port, and any concurrent interleaving beyond the one names test (the stated
 limits above).

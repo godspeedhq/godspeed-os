@@ -407,7 +407,28 @@ slot's next task starting life with both. The model has a switch for the obvious
 core is on the task - and with it on, `reserve_inherits_nothing` proves the next life inherits neither. The kernel
 is unchanged; discovery item 10 has the consequences and the choices.
 
-## 13. What a proof here rests on
+## 13. Interrupt routing and SMP routing (Phase 7)
+
+**Interrupts.** The kernel keeps one table: vector to endpoint id, with no generation. So whether a reused id could
+receive its previous owner's interrupts depends entirely on the ORDER of a death's steps. The model keeps the table,
+each line's mask, which task owns each endpoint id, and each task's routing life: live, dying, gone (routes
+released). An id may go back to the free list only once its task is gone.
+
+The invariant has three parts: a routed vector reaches an endpoint whose owner is live or dying; an unrouted line is
+masked; an owned id's task is not an empty slot. From it: one owner per vector (`route_owned`); after a death no
+route reaches the dead task, and its lines are masked (`death_clears_routes`); an id is freed only with no route to
+it, so its next owner starts with none (`freed_id_unrouted`); and only a line's live owner can reopen it
+(`unmask_by_owner`). `Tests/Irq.lean` shows the kernel's order leaving the next owner with no line, and the other
+order - free the id, then release the routes - handing it the dead driver's vector.
+
+**SMP routing.** It needs no model of its own. A cross-core send passes the same checks as a same-core one,
+because no step in any model looks at the sender's core - the tables are global, and the core only decides who
+wakes. And a slot's memory is freed only after no core holds it: the memory model frees frames only once the task
+is not running (`freed_only_by_reclaim`), and the scheduler releases a slot only once no core is on it. Both rest on
+treating the kill-and-claim handshake as one step, which is sequential consistency; the code makes those accesses
+SeqCst, and the report says to state it as a hypothesis, which assumptions A15 and A20 do.
+
+## 14. What a proof here rests on
 
 - **Lean's kernel**, the small program that checks every proof step, and **three axioms** every ordinary Lean proof
   uses (propositional extensionality, choice, quotient soundness). `Audit.lean` prints each theorem's axioms;
