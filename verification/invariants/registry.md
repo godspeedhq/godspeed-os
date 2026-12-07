@@ -152,7 +152,7 @@ blocked there now, in the life that registered; a dying task is withdrawn from e
 | `tests/host-ipc` `t1a` to `t1d` (D1), `t6` (D3), `t0` controls | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
 | The real `routing.rs` unit tests, run by `host_test_check.py` | TESTED - NO VIOLATION OBSERVED |
 | Identity Test 4B (a blocked sender wakes on endpoint death), `osdev test reply-dead` | TESTED - NO VIOLATION OBSERVED |
-| Lean `blocked_sender_not_orphaned`, `no_wait_on_dead`, `no_lost_wakeup`, `reregister_finds_no_sender` (`verification/miscis-lean`, Phase 4) | MACHINE-CHECKED IN THE MODEL: a task is blocked sending exactly when it holds a record, on a live, full endpoint; nothing waits on a dead endpoint; no receiver sleeps beside a message. Atomic steps; order among blocked senders is NOT proved (the model lets a receive serve any) |
+| Lean `blocked_sender_not_orphaned`, `no_wait_on_dead`, `no_lost_wakeup`, `reregister_finds_no_sender` (`verification/miscis-lean`, Phase 4) | MACHINE-CHECKED IN THE MODEL: a task is blocked sending exactly when it holds a record, on a live, full endpoint; nothing waits on a dead endpoint; no receiver sleeps beside a message. Atomic steps. Oldest-first is proved too (`seq_distinct`, `promote_enabled`, `no_overtaking`, 2026-12-07), by the records' start numbers |
 
 **Not established.** No lost wakeup under concurrency (PROOF GAP; the stated limit above).
 

@@ -142,7 +142,8 @@ satisfies P anyway. `Tests/Capabilities.lean` rules both out:
 **The state.** Four tables: which endpoints are alive; each endpoint's queue, as a list with the oldest message
 first; for each task, its blocked send (the endpoint, and the message that did not fit); and what each task is
 doing - ready, dead, or waiting on one endpoint in one of three ways: sending to it, receiving on it, or awaiting
-its reply. A message is just a number here, because no property below depends on what it says.
+its reply. A message is just a number here, because no property below depends on what it says. And for each
+blocked send, a start number from one counter that only goes up, so "oldest" can be said.
 
 **The steps.** Eleven, each one path through the kernel: register an endpoint; send into room, or into a full
 queue (which blocks the sender); call; a reply arriving; receive from an empty queue (which blocks), or take the
@@ -177,7 +178,18 @@ sixteen and a seventeenth sender blocked, then has a receive move that sender's 
 kernel before the `ReplyDead` amendment, whose endpoint death left a caller awaiting a reply asleep:
 `old_kill_breaks_inv` shows one step of that kernel, from a reachable state, breaks part 4.
 
-**What it does not cover.** Which blocked sender a receive serves is left free, so oldest-first is not proved.
+**Oldest first.** A receive that moves a blocked sender's message in must choose the sender with the smallest
+start number. Three facts make that rule a guarantee rather than a hope. No two waiting senders ever share a number
+(`seq_distinct`): a new one always takes the counter's next value, which is above every number in use, so "the
+oldest" is always exactly one task. There is always an oldest to choose (`promote_enabled`): the numbers are
+natural numbers, and any non-empty set of them has a least one - proved by the "strong induction" argument, which
+says: if a sender is not the least, there is a smaller one, and you cannot go down forever. And nobody overtakes
+(`no_overtaking`): checking each of the eleven steps, none lets a younger sender leave its wait with success while
+an older one on the same endpoint is still waiting. `Tests/IPC.lean` blocks two senders on one endpoint and shows
+the older is served and the younger cannot go first.
+
+**What it does not cover.** The kernel's `take_oldest` reads a per-endpoint count before it looks for the oldest;
+the model takes that count as equal to the number of records.
 Endpoints have no generation here; "a Call returns only its target's current reply" is section 9's model. And the
 two models are separate here; section 10 joins them.
 

@@ -15,7 +15,7 @@ that a kernel change and the model's update can be one pull request.
 | 1. Discovery | done: [`docs/discovery.md`](docs/discovery.md), reviewed 2026-12-06 |
 | 2. Foundations | done: the capability state, every capability step, boot |
 | 3. Capabilities (first milestone) | done, machine-checked: see below |
-| 4. IPC | done for queues and waits, and for which message a `Call` returns (IPC-L5), machine-checked: see below (order is not modelled) |
+| 4. IPC | done for queues and waits, and for which message a `Call` returns (IPC-L5), machine-checked: see below, oldest-first included |
 | Joining capabilities and IPC | done, machine-checked: see below (the reply model stays apart) |
 | 5-7 | not started |
 
@@ -40,7 +40,10 @@ And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable
 - nothing ever waits on a dead endpoint, whether sending to it, receiving on it or awaiting its reply
   (`no_wait_on_dead`);
 - no receiver sleeps beside a message (`no_lost_wakeup`);
-- re-registering an endpoint id never finds a blocked sender on it (`reregister_finds_no_sender`).
+- re-registering an endpoint id never finds a blocked sender on it (`reregister_finds_no_sender`);
+- blocked senders are served **oldest first**: no two share a start number (`seq_distinct`), there is always an
+  oldest to serve (`promote_enabled`), and a younger sender never leaves its wait with success while an older one
+  on the same endpoint still waits (`no_overtaking`).
 
 And for the reply side of `Call` (IPC-L5, `MISCIS/Reply.lean`, a third model; both rest on `rInv_reachable`):
 

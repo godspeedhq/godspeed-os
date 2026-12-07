@@ -32,8 +32,11 @@ What the machine-checked results do NOT establish. Read this before citing any o
    defects are fixed on the GodspeedOS branch `fix/discovery-defects`, and the seventh (SoC device DMA) is recorded
    there; backlog/90 D30-D36 has each with its evidence. The capability model's `file:line` citations are still at
    `d30c6dc7`. Item 8 above describes the code at that commit.
-10. **IPC order is not modelled.** A receive may promote any blocked sender, so FIFO is not proved (IPC-L3).
-    `Call` into a full queue and `try_send` are not IPC steps.
+10. **IPC order is modelled by the start number, not the count beside it** (2026-12-07). Oldest-first is proved
+    (IPC-L3), with the order the kernel's `seq`. The kernel's `take_oldest` first reads a per-endpoint `waiting`
+    count and gives up at zero; the model does not have that count, and takes it to equal the number of records
+    (source-reviewed on every path that adds or removes one). `Call` into a full queue and `try_send` are not IPC
+    steps.
 11. **The reply side is a third model, apart from the other two** (`MISCIS/Reply.lean`, 2026-12-07). It has
     generations and the kernel's sender stamp, which the IPC model lacks, but its queues are unbounded, it has no
     blocked senders, a request's reply cap is held by the target from the moment it is queued, and a
