@@ -11,6 +11,7 @@
 -/
 import MISCIS
 import Tests.IPC
+import Tests.Reply
 
 namespace MISCIS.Tests
 open MISCIS Rights

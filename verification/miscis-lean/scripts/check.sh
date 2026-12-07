@@ -26,8 +26,9 @@ echo "$out"
 # The accepted foundations (docs/assumptions.md): propositional extensionality, the axiom of choice, quotient
 # soundness - the three every ordinary Lean proof uses. Anything else fails: `sorryAx` (an unfinished proof),
 # `Lean.ofReduceBool` (trusts the compiler), or an axiom someone declared.
-n=$(echo "$out" | grep -c "depends on axioms")
-[ "$n" -ge 13 ] || { echo "FAIL: expected 13 audited theorems, found $n"; exit 1; }
+# Count every audited theorem, including one that rests on no axiom at all (Lean prints that differently).
+n=$(echo "$out" | grep -cE "depends on axioms|does not depend on any axioms")
+[ "$n" -ge 34 ] || { echo "FAIL: expected 34 audited theorems, found $n"; exit 1; }
 extra=$(echo "$out" | grep -o 'depends on axioms: \[.*\]' | sed 's/.*\[//; s/\]//' | tr ',' ' ' \
         | xargs -n1 | grep -vxE 'propext|Classical\.choice|Quot\.sound' | sort -u)
 if [ -n "$extra" ]; then

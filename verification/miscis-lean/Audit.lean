@@ -18,6 +18,9 @@ open MISCIS
 #print axioms no_wait_on_dead
 #print axioms no_lost_wakeup
 #print axioms reregister_finds_no_sender
+#print axioms rInv_reachable
+#print axioms call_returns_called_incarnation
+#print axioms replyDead_final
 #print axioms without_sub
 #print axioms narrowRecv_sub
 #print axioms derive_sub
@@ -28,3 +31,12 @@ open MISCIS
 #print axioms MISCIS.Tests.IPC.blocked_reachable
 #print axioms MISCIS.Tests.IPC.promoted_delivered
 #print axioms MISCIS.Tests.IPC.old_kill_breaks_inv
+#print axioms MISCIS.Tests.Reply.reply_wins_over_death
+#print axioms MISCIS.Tests.Reply.k4_final
+#print axioms MISCIS.Tests.Reply.late_reply_returned
+#print axioms MISCIS.Tests.Reply.notice_returned
+#print axioms MISCIS.Tests.Reply.worker_reply_never_returned
+#print axioms MISCIS.Tests.Reply.reach_d6
+#print axioms MISCIS.Tests.Reply.reach_l7
+#print axioms MISCIS.Tests.Reply.reach_n5
+#print axioms MISCIS.Tests.Reply.reach_w6
