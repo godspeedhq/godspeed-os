@@ -335,6 +335,14 @@ proof shows every step keeps them equal.
    the IPC steps at all - it follows from the agreement and the IPC invariant in the state after. Frames are not
    modelled yet.
 
+7. *Two generations, one answer* (`routing_check_agrees`, discovery report 7.2). The kernel keeps an endpoint's
+   generation twice: in the resource table, which the capability check compares, and in the routing entry, which
+   the send path compares again. A spawn sets both from one value; a death moves them differently - the routing one
+   up by one, the record to a fresh counter value. The agreement now has a third part: while an endpoint is alive,
+   its two generations are the same number. So a capability that passes the first check passes the second, and a
+   stale one fails both. Without this, "a stale capability cannot send" would rest on one check and assume the
+   other.
+
 **Checking that it means something.** `Tests/Join.lean` runs the capability tests' boot (supervisor, then a child)
 as a joined run; the supervisor sends the child a message through the capability the spawn gave it; in that state
 no task holds SEND for the supervisor's own endpoint, and the gate theorem shows no task can queue a message

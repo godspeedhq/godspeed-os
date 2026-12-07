@@ -33,16 +33,17 @@ open Rights
 /-! ## The four IPC steps a capability step can bring with it, as functions -/
 
 /-- `IpcStep.register`'s result. -/
-def Ipc.regAt (s : Ipc) (e : ResId) : Ipc :=
+def Ipc.regAt (s : Ipc) (e : ResId) (g : Nat) : Ipc :=
   { s with
     live := upd s.live e true, q := upd s.q e [], blk := fun u => dropOn e (s.blk u),
-    run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u }
+    run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u,
+    gen := upd s.gen e g }
 
 /-- `IpcStep.killEp`'s result. -/
 def Ipc.killEpAt (s : Ipc) (e : ResId) : Ipc :=
   { s with
     live := upd s.live e false, q := upd s.q e [], blk := fun u => dropOn e (s.blk u),
-    run := fun u => wakeOn e (s.run u) }
+    run := fun u => wakeOn e (s.run u), gen := upd s.gen e (s.gen e + 1) }
 
 /-- `IpcStep.killTask`'s result. -/
 def Ipc.killTaskAt (s : Ipc) (t : TaskId) : Ipc := { s with blk := upd s.blk t none, run := upd s.run t .dead }
@@ -52,7 +53,7 @@ def Ipc.spawnAt (s : Ipc) (t : TaskId) : Ipc := { s with run := upd s.run t .rea
 
 /-- The IPC steps of a task's life: an endpoint registered or killed, a task killed or spawned. -/
 inductive LifeStep : Ipc → Ipc → Prop
-  | register {s : Ipc} {e : ResId} (h : s.live e = false) : LifeStep s (s.regAt e)
+  | register {s : Ipc} {e : ResId} {g : Nat} (h : s.live e = false) : LifeStep s (s.regAt e g)
   | killEp {s : Ipc} {e : ResId} : LifeStep s (s.killEpAt e)
   | killTask {s : Ipc} {t : TaskId} : LifeStep s (s.killTaskAt t)
   | spawnTask {s : Ipc} {t : TaskId} (hd : s.run t = .dead) : LifeStep s (s.spawnAt t)
@@ -79,6 +80,9 @@ def Sys.init : Sys := ⟨MISCIS.init, Ipc.init⟩
 structure Coupled (s : Sys) : Prop where
   ep   : ∀ e, s.i.live e = true ↔ (isEndpoint e ∧ ∃ rec, s.c.res e = some rec ∧ rec.live = .alive)
   task : ∀ t, (s.c.tasks t).live = true ↔ s.i.run t ≠ .dead
+  /-- Discovery report 7.2: while an endpoint is alive, its routing generation and its resource record's are the
+  same number. -/
+  gen  : ∀ e, s.i.live e = true → ∃ rec, s.c.res e = some rec ∧ rec.gen = s.i.gen e
 
 /-- One step of the joined kernel. -/
 inductive SysStep : Sys → Sys → Prop
@@ -87,7 +91,7 @@ inductive SysStep : Sys → Sys → Prop
       SysStep s ⟨c', i'⟩
   /-- `send` / `try_send` into room, after the SEND check. -/
   | sendRoom {s : Sys} {t : TaskId} {e : ResId} {m : Msg} {k : Slot} {cp : Cap}
-      (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e)
+      (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e) (hg : s.i.gen e = cp.gen)
       (hr : s.i.run t = .ready) (hl : s.i.live e = true) (hroom : (s.i.q e).length < QUEUE_DEPTH) :
       SysStep s ⟨s.c, { s.i with q := upd s.i.q e (s.i.q e ++ [m]), run := fun u => wakeRecv e (s.i.run u) }⟩
   /-- A message the kernel makes - an interrupt event, a death notice - queued with no capability behind it. -/
@@ -95,13 +99,13 @@ inductive SysStep : Sys → Sys → Prop
       SysStep s ⟨s.c, { s.i with q := upd s.i.q e (s.i.q e ++ [m]), run := fun u => wakeRecv e (s.i.run u) }⟩
   /-- `send` into a full queue, after the SEND check: the sender blocks with its message recorded. -/
   | sendFull {s : Sys} {t : TaskId} {e : ResId} {m : Msg} {k : Slot} {cp : Cap}
-      (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e)
+      (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e) (hg : s.i.gen e = cp.gen)
       (hr : s.i.run t = .ready) (hl : s.i.live e = true) (hfull : (s.i.q e).length = QUEUE_DEPTH) :
       SysStep s ⟨s.c, { s.i with blk := upd s.i.blk t (some (e, m)), run := upd s.i.run t (.sending e),
                                  seq := upd s.i.seq t s.i.next, next := s.i.next + 1 }⟩
   /-- `Call`, after the SEND check on the target. -/
   | call {s : Sys} {t : TaskId} {e : ResId} {m : Msg} {k : Slot} {cp : Cap}
-      (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e)
+      (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e) (hg : s.i.gen e = cp.gen)
       (hr : s.i.run t = .ready) (hl : s.i.live e = true) (hroom : (s.i.q e).length < QUEUE_DEPTH) :
       SysStep s ⟨s.c, { s.i with q := upd s.i.q e (s.i.q e ++ [m]),
                                  run := upd (fun u => wakeRecv e (s.i.run u)) t (.awaiting e) }⟩
@@ -110,17 +114,17 @@ inductive SysStep : Sys → Sys → Prop
       SysStep s ⟨s.c, { s.i with run := upd s.i.run t .ready }⟩
   /-- `recv` on an empty queue, after the RECV check. -/
   | recvEmpty {s : Sys} {t : TaskId} {e : ResId} {k : Slot} {cp : Cap}
-      (hv : Valid s.c t k RECV cp) (he : cp.rid = e)
+      (hv : Valid s.c t k RECV cp) (he : cp.rid = e) (hg : s.i.gen e = cp.gen)
       (hr : s.i.run t = .ready) (hl : s.i.live e = true) (hq : s.i.q e = []) :
       SysStep s ⟨s.c, { s.i with run := upd s.i.run t (.receiving e) }⟩
   /-- `recv` takes the oldest message, no sender blocked, after the RECV check. -/
   | recvNone {s : Sys} {t : TaskId} {e : ResId} {m : Msg} {rest : List Msg} {k : Slot} {cp : Cap}
-      (hv : Valid s.c t k RECV cp) (he : cp.rid = e)
+      (hv : Valid s.c t k RECV cp) (he : cp.rid = e) (hg : s.i.gen e = cp.gen)
       (hr : s.i.run t = .ready) (hq : s.i.q e = m :: rest) (hnone : ∀ u, (s.i.blk u).map Prod.fst ≠ some e) :
       SysStep s ⟨s.c, { s.i with q := upd s.i.q e rest }⟩
   /-- `recv` takes the oldest message and promotes a blocked sender's, after the RECV check. -/
   | recvPromote {s : Sys} {t u : TaskId} {e : ResId} {m m' : Msg} {rest : List Msg} {k : Slot} {cp : Cap}
-      (hv : Valid s.c t k RECV cp) (he : cp.rid = e)
+      (hv : Valid s.c t k RECV cp) (he : cp.rid = e) (hg : s.i.gen e = cp.gen)
       (hr : s.i.run t = .ready) (hq : s.i.q e = m :: rest) (hb : s.i.blk u = some (e, m'))
       (hold : ∀ v m'', s.i.blk v = some (e, m'') → s.i.seq u ≤ s.i.seq v) :
       SysStep s ⟨s.c, { s.i with q := upd s.i.q e (rest ++ [m']), blk := upd s.i.blk u none,

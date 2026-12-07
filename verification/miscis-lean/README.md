@@ -82,7 +82,9 @@ the capability check, every death and spawn carried out on both sides):
   for that endpoint at that moment - or, for a queue, as a message the kernel makes itself (an interrupt event, a
   death notice), which no task's authority stands behind (`message_needs_send_cap`, `blocked_needs_send_cap`);
 - a capability that passes the check names an endpoint IPC sees alive: the generation check is the liveness check
-  (`authorised_target_live`);
+  (`authorised_target_live`), and the endpoint's two generations - the resource table's, which the capability
+  check reads, and the routing entry's, which the send path checks - agree whenever a capability passes, so the
+  second check never disagrees with the first (`routing_check_agrees`, discovery 7.2);
 - **a death reclaims everything** the model holds (LIF-L2): afterwards the task's table is empty, no capability for
   its endpoint or a resource it owned validates, no name points at its endpoint, IPC sees the endpoint dead, and
   nobody holds a record for it or waits on it (`death_reclaims`). Frames are memory isolation's, not yet modelled;

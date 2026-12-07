@@ -68,6 +68,7 @@ nobody holds SEND for, and shows a capability-side death with no IPC side breaks
 | J-2 | the IPC model's assumption | the IPC theorems hold of the joined kernel | `join_ipc_reachable` | Machine-checked | Source-reviewed | |
 | J-3 | 8.6, 7.5 | the two models agree on which tasks and endpoints are alive | `join_coupled` | Machine-checked | Source-reviewed | death and spawn bring their IPC steps (`LifeStep`); the joined model also allows life steps the kernel never pairs, which only allows more |
 | J-4 | | the join never refuses a capability step | `join_follows_cap_step` | Machine-checked | Source-reviewed | all twelve capability steps, death and spawn included |
+| J-5 | 7.5, 8.7; discovery 7.2 | an endpoint's two generations never disagree in a way that authorises a send | `routing_check_agrees`; `Coupled.gen` | Machine-checked | Source-reviewed: spawn seeds both from one value (`task/mod.rs`), death bumps the routing one by 1 (`kill_endpoint`) and gives the record a fresh one | while an endpoint is alive the two are equal; when it is dead they may differ, and neither check passes |
 
 ## Memory isolation (M), Phase 5, 2026-12-07
 

@@ -32,6 +32,7 @@ open MISCIS
 #print axioms join_coupled
 #print axioms join_follows_cap_step
 #print axioms authorised_target_live
+#print axioms routing_check_agrees
 #print axioms message_needs_send_cap
 #print axioms blocked_needs_send_cap
 #print axioms send_outcome_exhaustive

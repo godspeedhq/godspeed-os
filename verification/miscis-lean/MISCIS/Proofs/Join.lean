@@ -41,20 +41,20 @@ theorem lifeStar_ipc {a b : Ipc} (h : LifeStar a b) : IpcStar a b := by
 theorem sysStep_proj {s s' : Sys} (h : SysStep s s') : Star s.c s'.c ∧ IpcStar s.i s'.i := by
   cases h with
   | life h hi _ => exact ⟨Star.tail (Star.refl _) h, lifeStar_ipc hi⟩
-  | sendRoom _ _ _ hr hl hroom =>
+  | sendRoom _ _ _ _ hr hl hroom =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.sendRoom hr hl hroom)⟩
   | kernelSend hl hroom =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.kernelSend hl hroom)⟩
-  | sendFull _ _ _ hr hl hfull =>
+  | sendFull _ _ _ _ hr hl hfull =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.sendFull hr hl hfull)⟩
-  | call _ _ _ hr hl hroom =>
+  | call _ _ _ _ hr hl hroom =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.call hr hl hroom)⟩
   | reply ha => exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.reply ha)⟩
-  | recvEmpty _ _ hr hl hq =>
+  | recvEmpty _ _ _ hr hl hq =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.recvEmpty hr hl hq)⟩
-  | recvNone _ _ hr hq hnone =>
+  | recvNone _ _ _ hr hq hnone =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.recvNone hr hq hnone)⟩
-  | recvPromote _ _ hr hq hb hold =>
+  | recvPromote _ _ _ hr hq hb hold =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.recvPromote hr hq hb hold)⟩
 
 theorem sysStar_proj {a b : Sys} (h : SysStar a b) : Star a.c b.c ∧ IpcStar a.i b.i := by
@@ -89,12 +89,14 @@ theorem coupled_init : Coupled Sys.init where
     · rintro ⟨he, rec, hr, _⟩
       simp [Sys.init, init, bootRes, endpoint_not_stable he] at hr
   task := by intro t; simp [Sys.init, Ipc.init, init, Task.empty]
+  gen := by intro e h; simp [Sys.init, Ipc.init] at h
 
 /-- An IPC step that changes no endpoint's liveness and no task's deadness keeps the agreement. -/
-theorem coupled_ipc {s : Sys} {i' : Ipc} (hc : Coupled s) (hl : i'.live = s.i.live)
+theorem coupled_ipc {s : Sys} {i' : Ipc} (hc : Coupled s) (hl : i'.live = s.i.live) (hg : i'.gen = s.i.gen)
     (hr : ∀ u, i'.run u = .dead ↔ s.i.run u = .dead) : Coupled ⟨s.c, i'⟩ where
   ep := by intro e; show i'.live e = true ↔ _; rw [hl]; exact hc.ep e
   task := by intro t; exact (hc.task t).trans (not_congr (hr t).symm)
+  gen := by intro e h; show ∃ rec, s.c.res e = some rec ∧ rec.gen = i'.gen e; rw [hg]; rw [hl] at h; exact hc.gen e h
 
 /-- A task that was not dead, given a value that is not dead: nobody's deadness changes. -/
 theorem upd_run_dead {f : TaskId → Run} {t : TaskId} {v : Run} (hv : v ≠ .dead) (ht : f t ≠ .dead) (u : TaskId) :
@@ -106,22 +108,22 @@ theorem upd_run_dead {f : TaskId → Run} {t : TaskId} {v : Run} (hv : v ≠ .de
 theorem coupled_step {s s' : Sys} (hc : Coupled s) (hI : IpcInv s.i) (h : SysStep s s') : Coupled s' := by
   cases h with
   | life _ _ hc' => exact hc'
-  | sendRoom _ _ _ hr hl hroom => exact coupled_ipc hc rfl (fun _ => wakeRecv_dead)
-  | kernelSend _ _ => exact coupled_ipc hc rfl (fun _ => wakeRecv_dead)
-  | sendFull _ _ _ hr hl hfull =>
-    exact coupled_ipc hc rfl (upd_run_dead (by simp) (by rw [hr]; simp))
-  | @call t e m _ _ _ _ _ hr hl hroom =>
-    refine coupled_ipc hc rfl (fun u => ?_)
+  | sendRoom _ _ _ _ hr hl hroom => exact coupled_ipc hc rfl rfl (fun _ => wakeRecv_dead)
+  | kernelSend _ _ => exact coupled_ipc hc rfl rfl (fun _ => wakeRecv_dead)
+  | sendFull _ _ _ _ hr hl hfull =>
+    exact coupled_ipc hc rfl rfl (upd_run_dead (by simp) (by rw [hr]; simp))
+  | @call t e m _ _ _ _ _ _ hr hl hroom =>
+    refine coupled_ipc hc rfl rfl (fun u => ?_)
     by_cases h : u = t
     · subst h; simp [hr]
     · show upd (fun u => wakeRecv e (s.i.run u)) t (.awaiting e) u = .dead ↔ _
       rw [upd_other _ _ h]; exact wakeRecv_dead
-  | reply ha => exact coupled_ipc hc rfl (upd_run_dead (by simp) (by rw [ha]; simp))
-  | recvEmpty _ _ hr hl hq => exact coupled_ipc hc rfl (upd_run_dead (by simp) (by rw [hr]; simp))
-  | recvNone _ _ hr hq hnone => exact coupled_ipc hc rfl (fun _ => Iff.rfl)
-  | @recvPromote t u e m m' rest _ _ _ _ hr hq hb _ =>
+  | reply ha => exact coupled_ipc hc rfl rfl (upd_run_dead (by simp) (by rw [ha]; simp))
+  | recvEmpty _ _ _ hr hl hq => exact coupled_ipc hc rfl rfl (upd_run_dead (by simp) (by rw [hr]; simp))
+  | recvNone _ _ _ hr hq hnone => exact coupled_ipc hc rfl rfl (fun _ => Iff.rfl)
+  | @recvPromote t u e m m' rest _ _ _ _ _ hr hq hb _ =>
     have hs : s.i.run u = .sending e := (hI.blkRun u e).2 ⟨m', hb⟩
-    exact coupled_ipc hc rfl (upd_run_dead (by simp) (by rw [hs]; simp))
+    exact coupled_ipc hc rfl rfl (upd_run_dead (by simp) (by rw [hs]; simp))
 
 theorem coupled_star {a b : Sys} (h : SysStar a b) (hc : Coupled a) (hI : IpcInv a.i) : Coupled b := by
   induction h with
@@ -146,6 +148,11 @@ theorem coupled_capOnly {s : Sys} {c' : State} (hc : Coupled s)
     · rintro ⟨he, rec, hr, hl⟩; exact ⟨he, rec, by rw [hres e he]; exact hr, hl⟩
     · rintro ⟨he, rec, hr, hl⟩; exact ⟨he, rec, by rw [← hres e he]; exact hr, hl⟩
   task := by intro t; show (c'.tasks t).live = true ↔ _; rw [hlive t]; exact hc.task t
+  gen := by
+    intro e h
+    obtain ⟨he, _⟩ := (hc.ep e).1 h
+    show ∃ rec, c'.res e = some rec ∧ rec.gen = s.i.gen e
+    rw [hres e he]; exact hc.gen e h
 
 /-- In a state where IPC sees endpoint `e` dead, no task has a send record naming it, so `register` wakes nobody. -/
 theorem no_blk_on {i : Ipc} (hI : IpcInv i) {e : ResId} (hdead : i.live e = false) (u : TaskId) :
@@ -178,8 +185,8 @@ theorem notlive_dead {s : Sys} (hc : Coupled s) {u : TaskId} (hu : (s.c.tasks u)
 
 /-- The IPC state after a spawn of task `u` with endpoint `e`: `u` is ready, `e` is alive and empty, nobody else
 changes. -/
-theorem spawn_ipc_run {i : Ipc} (hI : IpcInv i) {e : ResId} (hdead : i.live e = false) (u x : TaskId) :
-    ((i.spawnAt u).regAt e).run x = upd i.run u .ready x := by
+theorem spawn_ipc_run {i : Ipc} (hI : IpcInv i) {e : ResId} {g : Nat} (hdead : i.live e = false) (u x : TaskId) :
+    ((i.spawnAt u).regAt e g).run x = upd i.run u .ready x := by
   show (if (i.blk x).map Prod.fst = some e then Run.ready else upd i.run u .ready x) = _
   simp only [no_blk_on hI hdead x, ↓reduceIte]
 
@@ -189,13 +196,13 @@ theorem birth_joins {s : Sys} (h : SysReachable s) {c' : State} (hst : Step s.c 
     (hu : (s.c.tasks u).live = false) (hfree : EpFree s.c e)
     (hres : ∀ x, c'.res x = upd s.c.res e (some ⟨s.c.counter, .alive⟩) x)
     (hlive : ∀ x, (c'.tasks x).live = if x = u then true else (s.c.tasks x).live) :
-    SysStep s ⟨c', (s.i.spawnAt u).regAt e⟩ := by
+    SysStep s ⟨c', (s.i.spawnAt u).regAt e s.c.counter⟩ := by
   have hc := join_coupled h
   have hJ := ipcInv_reachable (join_ipc_reachable h)
   have hud := notlive_dead hc hu
   have hed := free_dead hc hfree
   refine SysStep.life hst
-    (LifeStar.tail (LifeStar.tail (LifeStar.refl _) (LifeStep.spawnTask hud)) (LifeStep.register hed)) ⟨?_, ?_⟩
+    (LifeStar.tail (LifeStar.tail (LifeStar.refl _) (LifeStep.spawnTask hud)) (LifeStep.register hed)) ⟨?_, ?_, ?_⟩
   · intro x
     show upd s.i.live e true x = true ↔ (isEndpoint x ∧ ∃ rec, c'.res x = some rec ∧ rec.live = .alive)
     rw [hres x]
@@ -203,11 +210,19 @@ theorem birth_joins {s : Sys} (h : SysReachable s) {c' : State} (hst : Step s.c 
     · subst hx; simp [hfree.1]
     · rw [upd_other _ _ hx, upd_other _ _ hx]; exact hc.ep x
   · intro x
-    show (c'.tasks x).live = true ↔ ((s.i.spawnAt u).regAt e).run x ≠ .dead
+    show (c'.tasks x).live = true ↔ ((s.i.spawnAt u).regAt e s.c.counter).run x ≠ .dead
     rw [spawn_ipc_run hJ hed u x, hlive x]
     by_cases hxu : x = u
     · subst hxu; simp
     · simp only [hxu, ↓reduceIte]; rw [upd_other _ _ hxu]; exact hc.task x
+  · intro x hx
+    show ∃ rec, c'.res x = some rec ∧ rec.gen = upd s.i.gen e s.c.counter x
+    rw [hres x]
+    by_cases hxe : x = e
+    · subst hxe; simp
+    · rw [upd_other _ _ hxe, upd_other _ _ hxe]
+      have hx' : s.i.live x = true := by simpa [Ipc.regAt, Ipc.spawnAt, upd, hxe] using hx
+      exact hc.gen x hx'
 
 theorem join_follows_cap_step {s : Sys} (h : SysReachable s) {c' : State} (hst : Step s.c c') :
     ∃ i', SysStep s ⟨c', i'⟩ := by
@@ -246,7 +261,7 @@ theorem join_follows_cap_step {s : Sys} (h : SysReachable s) {c' : State} (hst :
     cases hep : (s.c.tasks t).ep with
     | none =>
       refine ⟨s.i.killTaskAt t, SysStep.life hstep (LifeStar.tail (LifeStar.refl _) LifeStep.killTask) ?_⟩
-      refine ⟨?_, ?_⟩
+      refine ⟨?_, ?_, ?_⟩
       · intro x
         show s.i.live x = true ↔ (isEndpoint x ∧ ∃ rec, killRes s.c t ge dg x = some rec ∧ rec.live = .alive)
         have : killRes s.c t ge dg x = s.c.res x := by simp [killRes, hep]
@@ -256,10 +271,14 @@ theorem join_follows_cap_step {s : Sys} (h : SysReachable s) {c' : State} (hst :
         by_cases hx : x = t
         · subst hx; simp [Task.empty]
         · rw [upd_other _ _ hx, upd_other _ _ hx]; exact hc.task x
+      · intro x hx
+        show ∃ rec, killRes s.c t ge dg x = some rec ∧ rec.gen = s.i.gen x
+        have : killRes s.c t ge dg x = s.c.res x := by simp [killRes, hep]
+        rw [this]; exact hc.gen x hx
     | some e =>
       refine ⟨(s.i.killEpAt e).killTaskAt t,
         SysStep.life hstep (LifeStar.tail (LifeStar.tail (LifeStar.refl _) LifeStep.killEp) LifeStep.killTask) ?_⟩
-      refine ⟨?_, ?_⟩
+      refine ⟨?_, ?_, ?_⟩
       · intro x
         show upd s.i.live e false x = true ↔
           (isEndpoint x ∧ ∃ rec, killRes s.c t ge dg x = some rec ∧ rec.live = .alive)
@@ -280,6 +299,17 @@ theorem join_follows_cap_step {s : Sys} (h : SysReachable s) {c' : State} (hst :
         · subst hx; simp [Task.empty]
         · rw [upd_other _ _ hx, upd_other _ _ hx]
           exact (hc.task x).trans (not_congr wakeOn_dead.symm)
+      · intro x hx
+        have hx0 : upd s.i.live e false x = true := hx
+        by_cases hxe : x = e
+        · subst hxe; simp at hx0
+        · rw [upd_other _ _ hxe] at hx0
+          show ∃ rec, killRes s.c t ge dg x = some rec ∧ rec.gen = upd s.i.gen e (s.i.gen e + 1) x
+          rw [upd_other _ _ hxe]
+          have hex : isEndpoint x := ((hc.ep x).1 hx0).1
+          have ho : s.c.owner x ≠ some e := fun ho => endpoint_not_delegated hex (hI.ownerDel x e ho)
+          have : killRes s.c t ge dg x = s.c.res x := by simp [killRes, hep, hxe, ho]
+          rw [this]; exact hc.gen x hx0
   | spawn t u i j sc e nm peers P ct _ _ _ hu hut hfree _ _ _ _ _ =>
     refine ⟨_, birth_joins h hstep hu hfree (fun _ => rfl) ?_⟩
     intro x
@@ -305,9 +335,22 @@ theorem authorised_target_live {s : Sys} (h : SysReachable s) {t : TaskId} {k : 
   obtain ⟨_, _, rec, hr, hl, _, _⟩ := hv
   exact ((join_coupled h).ep cp.rid).2 ⟨hep, rec, hr, hl⟩
 
+/-- Discovery report 7.2: the two generations agree whenever it matters. A capability that passes the kernel's
+check names an endpoint whose ROUTING entry is alive at the capability's generation - so the send path's second
+check (`check_live`) never refuses what the capability check allowed, and a stale capability, which the first check
+refuses, the second refuses too. -/
+theorem routing_check_agrees {s : Sys} (h : SysReachable s) {t : TaskId} {k : Slot} {need : Rights} {cp : Cap}
+    (hv : Valid s.c t k need cp) (hep : isEndpoint cp.rid) : s.i.live cp.rid = true ∧ s.i.gen cp.rid = cp.gen := by
+  have hc := join_coupled h
+  have hl := authorised_target_live h hv hep
+  obtain ⟨_, _, rec, hr, _, hg, _⟩ := hv
+  obtain ⟨rec', hr', hg'⟩ := hc.gen cp.rid hl
+  rw [hr] at hr'; cases hr'
+  exact ⟨hl, by rw [← hg', hg]⟩
+
 theorem lifeStep_len {a b : Ipc} (h : LifeStep a b) (e : ResId) : (b.q e).length ≤ (a.q e).length := by
   cases h with
-  | @register e' _ =>
+  | @register e' _ _ =>
     show (upd _ e' [] e).length ≤ _
     by_cases hx : e = e'
     · subst hx; simp
@@ -365,22 +408,22 @@ theorem message_needs_send_cap {s s' : Sys} (h : SysStep s s') {e : ResId}
     by_cases hx : e = e0
     · subst hx; exact Or.inr ⟨m0, by simp, rfl⟩
     · simp [upd, hx] at hgrow
-  | @sendRoom t e0 m k cp hv he _ _ _ _ =>
+  | @sendRoom t e0 m k cp hv he _ _ _ _ _ =>
     by_cases hx : e = e0
     · subst hx; exact Or.inl ⟨t, k, cp, hv, he⟩
     · simp [upd, hx] at hgrow
-  | sendFull _ _ _ _ _ _ => exact absurd hgrow (Nat.lt_irrefl _)
-  | @call t e0 m k cp hv he _ _ _ _ =>
+  | sendFull _ _ _ _ _ _ _ => exact absurd hgrow (Nat.lt_irrefl _)
+  | @call t e0 m k cp hv he _ _ _ _ _ =>
     by_cases hx : e = e0
     · subst hx; exact Or.inl ⟨t, k, cp, hv, he⟩
     · simp [upd, hx] at hgrow
   | reply _ => exact absurd hgrow (Nat.lt_irrefl _)
-  | recvEmpty _ _ _ _ _ => exact absurd hgrow (Nat.lt_irrefl _)
-  | @recvNone t e0 m rest _ _ _ _ _ hq _ =>
+  | recvEmpty _ _ _ _ _ _ => exact absurd hgrow (Nat.lt_irrefl _)
+  | @recvNone t e0 m rest _ _ _ _ _ _ hq _ =>
     by_cases hx : e = e0
     · subst hx; simp [hq] at hgrow; omega
     · simp [upd, hx] at hgrow
-  | @recvPromote t u e0 m m' rest _ _ _ _ _ hq _ _ =>
+  | @recvPromote t u e0 m m' rest _ _ _ _ _ _ hq _ _ =>
     by_cases hx : e = e0
     · subst hx; simp [hq] at hgrow
     · simp [upd, hx] at hgrow
@@ -392,20 +435,20 @@ theorem blocked_needs_send_cap {s s' : Sys} (h : SysStep s s') {u : TaskId} {e :
     ∃ t k cp, Valid s.c t k SEND cp ∧ cp.rid = e := by
   cases h with
   | life _ hi _ => exact absurd (lifeStar_blk hi hnew) hold
-  | @sendFull t e0 m0 k cp hv he _ _ _ _ =>
+  | @sendFull t e0 m0 k cp hv he _ _ _ _ _ =>
     by_cases hx : u = t
     · subst hx
       simp only [upd_same, Option.some.injEq, Prod.mk.injEq] at hnew
       obtain ⟨rfl, rfl⟩ := hnew
       exact ⟨u, k, cp, hv, he⟩
     · exact absurd (by simpa [upd, hx] using hnew) hold
-  | sendRoom _ _ _ _ _ _ => exact absurd hnew hold
+  | sendRoom _ _ _ _ _ _ _ => exact absurd hnew hold
   | kernelSend _ _ => exact absurd hnew hold
-  | call _ _ _ _ _ _ => exact absurd hnew hold
+  | call _ _ _ _ _ _ _ => exact absurd hnew hold
   | reply _ => exact absurd hnew hold
-  | recvEmpty _ _ _ _ _ => exact absurd hnew hold
-  | recvNone _ _ _ _ _ => exact absurd hnew hold
-  | @recvPromote t u0 e0 m0 m' rest _ _ _ _ _ _ _ _ =>
+  | recvEmpty _ _ _ _ _ _ => exact absurd hnew hold
+  | recvNone _ _ _ _ _ _ => exact absurd hnew hold
+  | @recvPromote t u0 e0 m0 m' rest _ _ _ _ _ _ _ _ _ =>
     by_cases hx : u = u0
     · subst hx; simp at hnew
     · exact absurd (by simpa [upd, hx] using hnew) hold

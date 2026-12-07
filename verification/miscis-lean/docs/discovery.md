@@ -652,6 +652,11 @@ it reads nothing, so it is recorded, not a defect.
     for the core instead of before (the model's `fixed`), or reset them in `reserve_task_slot` with the other four
     (under the routing locks they live behind). Not changed: for the operator.
 
+**Status, 2026-12-07: section 7.2 settled.** The two generations of one endpoint are both in the joined model now,
+and `routing_check_agrees` proves they are equal whenever a capability for the endpoint passes the check: the
+routing entry's generation is the routing model's `gen`, seeded at registration from the spawn's value and bumped by
+one at death, exactly as section 7.2 describes.
+
 **Status, 2026-12-07: AUX-1 and BND-L1 reviewed.** Every system call is accounted for (`docs/auxiliary.md`); the
 review found the models lacked kernel-made messages (`FireIrq`'s interrupt event, death notices), now added. Every
 table's bound is accounted for (`docs/bounds.md`): the endpoint-id panic at 4096 is proved unreachable, and the

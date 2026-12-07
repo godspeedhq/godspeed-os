@@ -96,11 +96,12 @@ theorem wakeRecv_eq_sending {e e' : ResId} {r : Run} : wakeRecv e r = .sending e
 
 /-! ## Each step keeps the invariant -/
 
-theorem ipcInv_register {s : Ipc} (hI : IpcInv s) {e : ResId} (hdead : s.live e = false) :
+theorem ipcInv_register {s : Ipc} (hI : IpcInv s) {e : ResId} {g : Nat} (hdead : s.live e = false) :
     IpcInv { s with
              live := upd s.live e true, q := upd s.q e [],
              blk := fun u => dropOn e (s.blk u),
-             run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u } where
+             run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u,
+             gen := upd s.gen e g } where
   bound := by
     intro x
     try dsimp only at *; by_cases hx : x = e
@@ -420,7 +421,8 @@ theorem ipcInv_recvPromote {s : Ipc} (hI : IpcInv s) {u : TaskId} {e : ResId} {m
 theorem ipcInv_killEp {s : Ipc} (hI : IpcInv s) (e : ResId) :
     IpcInv { s with
              live := upd s.live e false, q := upd s.q e [],
-             blk := fun u => dropOn e (s.blk u), run := fun u => wakeOn e (s.run u) } where
+             blk := fun u => dropOn e (s.blk u), run := fun u => wakeOn e (s.run u),
+             gen := upd s.gen e (s.gen e + 1) } where
   bound := by
     intro x
     try dsimp only at *; by_cases hx : x = e

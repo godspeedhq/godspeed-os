@@ -124,7 +124,7 @@ theorem no_overtaking {s s' : Ipc} (h : IpcStep s s') {u v : TaskId} {e : ResId}
     (hu : s.blk u = some (e, mu)) (hv : s.blk v = some (e, mv)) (hlt : s.seq u < s.seq v)
     (hu' : s'.blk u = some (e, mu)) (hv' : s'.blk v = none) : s'.run v ≠ .ready := by
   cases h with
-  | @register e0 _ =>
+  | @register e0 _ _ =>
     exfalso
     have h1 : dropOn e0 (some (e, mu)) = some (e, mu) := hu ▸ hu'
     have h2 : dropOn e0 (some (e, mv)) = none := hv ▸ hv'

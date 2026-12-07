@@ -61,6 +61,10 @@ structure Ipc where
   run  : TaskId → Run
   seq  : TaskId → Nat
   next : Nat
+  /-- The routing entry's generation (`RoutingEntry.generation`): what a send's capability is checked against
+  (`check_live`, `ipc/routing.rs`). Seeded at registration from the value the spawn chose, bumped by one at death
+  (`kill_endpoint`). The capability check reads the OTHER copy, in the resource table; discovery report 7.2. -/
+  gen  : ResId → Nat
 
 /-- Every task whose wait is on `e` is made ready (its syscall returns `EndpointDead` or `ReplyDead`). -/
 def wakeOn (e : ResId) (r : Run) : Run := if r.ep = some e then .ready else r
@@ -76,7 +80,7 @@ to wake, `scheduler::wake_by_slot`). -/
 def wakeRecv (e : ResId) (r : Run) : Run := if r = .receiving e then .ready else r
 
 /-- Nobody is in a slot, and no endpoint is registered: the state before the kernel spawns anything. -/
-def Ipc.init : Ipc := ⟨fun _ => false, fun _ => [], fun _ => none, fun _ => .dead, fun _ => 0, 0⟩
+def Ipc.init : Ipc := ⟨fun _ => false, fun _ => [], fun _ => none, fun _ => .dead, fun _ => 0, 0, fun _ => 0⟩
 
 /-- One kernel action on the IPC state. Each constructor names the code it models; a constructor's hypotheses
 are the conditions under which the kernel takes that path.
@@ -87,11 +91,12 @@ inductive IpcStep : Ipc → Ipc → Prop
   /-- `try_register` / `register` (`ipc/routing.rs`), at a spawn: a dead id comes back to life with an empty
   queue. Any blocked-send record still naming it is cleared and its task is woken with `EndpointDead`
   (`take_stale_waiters`, D36's fix); theorem `register_finds_none` shows there is never one to find. -/
-  | register {s : Ipc} {e : ResId} (hdead : s.live e = false) :
+  | register {s : Ipc} {e : ResId} {g : Nat} (hdead : s.live e = false) :
       IpcStep s { s with
                   live := upd s.live e true, q := upd s.q e [],
                   blk := fun u => dropOn e (s.blk u),
-                  run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u }
+                  run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u,
+                  gen := upd s.gen e g }
   /-- `send` / `try_send` into a queue with room (`routing::enqueue`): appended, and a receiver blocked on the
   endpoint woken. -/
   | sendRoom {s : Ipc} {t : TaskId} {e : ResId} {m : Msg}
@@ -139,7 +144,8 @@ inductive IpcStep : Ipc → Ipc → Prop
   | killEp {s : Ipc} {e : ResId} :
       IpcStep s { s with
                   live := upd s.live e false, q := upd s.q e [],
-                  blk := fun u => dropOn e (s.blk u), run := fun u => wakeOn e (s.run u) }
+                  blk := fun u => dropOn e (s.blk u), run := fun u => wakeOn e (s.run u),
+                  gen := upd s.gen e (s.gen e + 1) }
   /-- A task dies (`kill_task`): its slot is dead and its blocked-send record is dropped (D3's fix). -/
   | killTask {s : Ipc} {t : TaskId} :
       IpcStep s { s with blk := upd s.blk t none, run := upd s.run t .dead }

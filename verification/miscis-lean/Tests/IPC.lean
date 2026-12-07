@@ -29,21 +29,21 @@ theorem step_to {s a b : Ipc} (h : IpcStep s a) (e : a = b) : IpcStep s b := e �
 /-- Endpoint 100 alive with `n` messages queued; A and B ready; nothing blocked. -/
 def base (n : Nat) : Ipc :=
   ⟨upd (fun _ => false) E true, upd (fun _ => []) E (List.replicate n 0), fun _ => none,
-   upd (upd (fun _ => .dead) A .ready) B .ready, fun _ => 0, 0⟩
+   upd (upd (fun _ => .dead) A .ready) B .ready, fun _ => 0, 0, upd (fun _ => 0) E 0⟩
 
 theorem reach_base0 : IpcReachable (base 0) := by
   -- register 100
   have s1 : IpcStep Ipc.init
-      ⟨upd (fun _ => false) E true, upd (fun _ => []) E [], fun _ => none, fun _ => .dead, fun _ => 0, 0⟩ := by
-    apply step_to (IpcStep.register (e := E) rfl)
+      ⟨upd (fun _ => false) E true, upd (fun _ => []) E [], fun _ => none, fun _ => .dead, fun _ => 0, 0, upd (fun _ => 0) E 0⟩ := by
+    apply step_to (IpcStep.register (e := E) (g := 0) rfl)
     simp only [Ipc.init, Ipc.mk.injEq, true_and]
     refine ⟨?_, ?_, trivial⟩ <;> funext u <;> simp [dropOn]
   -- spawn A, then B
   have s2 := IpcStep.spawnTask (t := A)
-    (s := ⟨upd (fun _ => false) E true, upd (fun _ => []) E [], fun _ => none, fun _ => .dead, fun _ => 0, 0⟩) rfl
+    (s := ⟨upd (fun _ => false) E true, upd (fun _ => []) E [], fun _ => none, fun _ => .dead, fun _ => 0, 0, upd (fun _ => 0) E 0⟩) rfl
   have s3 := IpcStep.spawnTask (t := B)
     (s := ⟨upd (fun _ => false) E true, upd (fun _ => []) E [], fun _ => none, upd (fun _ => .dead) A .ready,
-           fun _ => 0, 0⟩)
+           fun _ => 0, 0, upd (fun _ => 0) E 0⟩)
     (by show upd (fun _ => Run.dead) A Run.ready B = Run.dead; rw [upd_other _ _ ab_ne])
   exact IpcStar.tail (IpcStar.tail (IpcStar.tail (IpcStar.refl _) s1) s2) s3
 

@@ -118,7 +118,7 @@ theorem places_append {s s' : Ipc} {e0 : ResId} {m0 : Msg} (hq : s'.q = upd s.q 
 
 theorem places_step {s s' : Ipc} (h : IpcStep s s') (e : ResId) (m : Msg) : PlacesOK s s' e m := by
   cases h with
-  | @register e0 _ =>
+  | @register e0 _ _ =>
     apply placesOK_of_le; apply places_le
     · show (upd s.q e0 [] e).count m ≤ _
       by_cases hx : e = e0

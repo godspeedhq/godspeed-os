@@ -19,8 +19,8 @@ theorem t0_ne_t1 : T0 ≠ T1 := by decide
 
 /-! ## 1. Boot, the supervisor, a child -/
 
-def i1 : Ipc := (Ipc.init.spawnAt T0).regAt 100
-def i2 : Ipc := (i1.spawnAt T1).regAt 101
+def i1 : Ipc := (Ipc.init.spawnAt T0).regAt 100 MISCIS.init.counter
+def i2 : Ipc := (i1.spawnAt T1).regAt 101 st1.counter
 
 def j1 : Sys := ⟨st1, i1⟩
 def j2 : Sys := ⟨st2, i2⟩
@@ -67,7 +67,7 @@ def j3 : Sys := ⟨st2, { i2 with q := upd i2.q 101 (i2.q 101 ++ [7]), run := fu
 
 theorem jstep3 : SysStep j2 j3 :=
   SysStep.sendRoom (s := j2) (t := T0) (e := 101) (m := 7) (k := S2) (cp := toChild)
-    sup_send_valid rfl ⟨by decide, by decide⟩ (by decide) (by decide) (by decide)
+    sup_send_valid rfl ⟨by decide, by decide⟩ (by decide) (by decide) (by decide) (by decide)
 
 theorem reach_j3 : SysReachable j3 := SysStar.tail reach_j2 jstep3
 

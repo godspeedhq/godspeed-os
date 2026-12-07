@@ -62,7 +62,8 @@ theorem delivers_step {s : Sys} (h : SysReachable s) {t : TaskId} {k : Slot} {e 
     ∃ s', SysStep s s' ∧ s'.i.q e = s.i.q e ++ [m] ∧ s'.c = s.c := by
   obtain ⟨cp, hv, he, hep, hlt⟩ := hd
   have hl : s.i.live e = true := he ▸ authorised_target_live h hv (he ▸ hep)
-  exact ⟨_, SysStep.sendRoom (m := m) hv he hep hr hl hlt, by simp, rfl⟩
+  have hg := (routing_check_agrees h hv (he ▸ hep)).2
+  exact ⟨_, SysStep.sendRoom (m := m) hv he hep (he ▸ hg) hr hl hlt, by simp, rfl⟩
 
 /-- `Blocks`, from a ready task: the joined kernel can take the send, and afterwards the sender is blocked on `e`
 with its message held in its record. -/
@@ -71,6 +72,7 @@ theorem blocks_step {s : Sys} (h : SysReachable s) {t : TaskId} {k : Slot} {e : 
     ∃ s', SysStep s s' ∧ s'.i.blk t = some (e, m) ∧ s'.i.run t = .sending e := by
   obtain ⟨cp, hv, he, hep, heq⟩ := hb
   have hl : s.i.live e = true := he ▸ authorised_target_live h hv (he ▸ hep)
-  exact ⟨_, SysStep.sendFull (m := m) hv he hep hr hl heq, by simp, by simp⟩
+  have hg := (routing_check_agrees h hv (he ▸ hep)).2
+  exact ⟨_, SysStep.sendFull (m := m) hv he hep (he ▸ hg) hr hl heq, by simp, by simp⟩
 
 end MISCIS
