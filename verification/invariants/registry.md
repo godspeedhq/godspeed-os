@@ -130,6 +130,7 @@ within its bound.
 | Adversarial A16 (a deadline bounds the send leg), A17 (a reply cap carries one message) | TESTED - NO VIOLATION OBSERVED |
 | Property P10 (each return code is a defined one, read raw) | TESTED - NO VIOLATION OBSERVED |
 | Lean `send_outcome_exhaustive`, `send_outcome_exclusive`, `delivers_step` (`verification/miscis-lean`, the joined model: a send is refused, delivered or blocked, exactly one, and delivered means in the queue) | MACHINE-CHECKED IN THE MODEL; the error code of a refusal is not modelled (P10 tests it) |
+| Lean `no_duplication` (`verification/miscis-lean`: no step copies a message; promoting a blocked sender moves its message) | MACHINE-CHECKED IN THE MODEL, for the message; a capability's whole journey, table to message to table, is two models (CAP-L9) |
 | Lean `queue_bounded` (`verification/miscis-lean`, Phase 4: no queue holds more than sixteen) | MACHINE-CHECKED IN THE MODEL, for the bound only; the queue is a list there, so head and occupancy are Creusot's row above |
 | Lean `call_returns_called_incarnation`, `replyDead_final` (`verification/miscis-lean`, `MISCIS/Reply.lean`: a `Call` returns only a message stamped by the incarnation it called; `ReplyDead` is never premature) | MACHINE-CHECKED IN THE MODEL, for the incarnation; that the message answers THIS call is shown false by reachable runs (a late reply, an ordinary message, a worker's reply never taken), recorded in `verification/miscis-lean/docs/discovery.md` |
 

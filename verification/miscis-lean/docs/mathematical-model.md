@@ -212,6 +212,13 @@ sixteen and a seventeenth sender blocked, then has a receive move that sender's 
 kernel before the `ReplyDead` amendment, whose endpoint death left a caller awaiting a reply asleep:
 `old_kill_breaks_inv` shows one step of that kernel, from a reachable state, breaks part 4.
 
+**Nothing is duplicated** (`no_duplication`, CAP-L9 for the leg in flight). Count, for a message and an endpoint,
+the places that hold it: copies in the endpoint's queue, plus blocked senders' records carrying it. Every step adds
+at most one, and a step that adds one is a send of that message to that endpoint. A receive that promotes a blocked
+sender takes one record away and adds one queue entry: a move. Deaths and registrations drain. The proof needs one
+counting fact: changing a yes-or-no question about ONE task changes how many tasks answer yes by at most one, which
+holds because the list of task slots has no repeats.
+
 **Oldest first.** A receive that moves a blocked sender's message in must choose the sender with the smallest
 start number. Three facts make that rule a guarantee rather than a hope. No two waiting senders ever share a number
 (`seq_distinct`): a new one always takes the counter's next value, which is above every number in use, so "the

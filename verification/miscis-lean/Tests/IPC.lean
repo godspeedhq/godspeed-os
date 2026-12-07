@@ -175,4 +175,10 @@ theorem a_cannot_overtake (s' : Ipc) (h : IpcStep withC s') (hB : s'.blk B = som
     (hA : s'.blk A = none) : s'.run A ≠ .ready :=
   no_overtaking h (u := B) (v := A) (e := E) (mu := 7) (mv := 9) (by decide) (by decide) (by decide) hB hA
 
+/-! ## 4. Promotion moves a message; it does not copy it -/
+
+set_option maxRecDepth 8192 in
+/-- B's message 7 is held in one place before the receive (B's record) and one place after (the queue). -/
+theorem seven_once : placesOn blocked E 7 = 1 ∧ placesOn promoted E 7 = 1 := by decide
+
 end MISCIS.Tests.IPC

@@ -23,6 +23,7 @@ open MISCIS
 #print axioms oldest_exists
 #print axioms promote_enabled
 #print axioms no_overtaking
+#print axioms no_duplication
 #print axioms rInv_reachable
 #print axioms call_returns_called_incarnation
 #print axioms replyDead_final
@@ -72,3 +73,4 @@ open MISCIS
 #print axioms MISCIS.Tests.Once.no_duplicate
 #print axioms MISCIS.Tests.Join.sup_delivers
 #print axioms MISCIS.Tests.Join.child_refused
+#print axioms MISCIS.Tests.IPC.seven_once

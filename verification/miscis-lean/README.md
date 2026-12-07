@@ -53,7 +53,9 @@ And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable
 - re-registering an endpoint id never finds a blocked sender on it (`reregister_finds_no_sender`);
 - blocked senders are served **oldest first**: no two share a start number (`seq_distinct`), there is always an
   oldest to serve (`promote_enabled`), and a younger sender never leaves its wait with success while an older one
-  on the same endpoint still waits (`no_overtaking`).
+  on the same endpoint still waits (`no_overtaking`);
+- **no message is ever duplicated** (CAP-L9, the leg in flight): a step adds at most one place holding a message,
+  and only by sending it; promoting a blocked sender moves its message rather than copying it (`no_duplication`).
 
 And for the reply side of `Call` (IPC-L5, `MISCIS/Reply.lean`, a third model; both rest on `rInv_reachable`):
 
