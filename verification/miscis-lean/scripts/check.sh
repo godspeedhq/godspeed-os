@@ -28,7 +28,7 @@ echo "$out"
 # `Lean.ofReduceBool` (trusts the compiler), or an axiom someone declared.
 # Count every audited theorem, including one that rests on no axiom at all (Lean prints that differently).
 n=$(echo "$out" | grep -cE "depends on axioms|does not depend on any axioms")
-[ "$n" -ge 91 ] || { echo "FAIL: expected 91 audited theorems, found $n"; exit 1; }
+[ "$n" -ge 99 ] || { echo "FAIL: expected 99 audited theorems, found $n"; exit 1; }
 extra=$(echo "$out" | grep -o 'depends on axioms: \[.*\]' | sed 's/.*\[//; s/\]//' | tr ',' ' ' \
         | xargs -n1 | grep -vxE 'propext|Classical\.choice|Quot\.sound' | sort -u)
 if [ -n "$extra" ]; then

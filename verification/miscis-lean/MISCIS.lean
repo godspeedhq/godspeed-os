@@ -20,3 +20,5 @@ import MISCIS.Proofs.Lifecycle
 import MISCIS.Memory
 import MISCIS.Proofs.Memory
 import MISCIS.Proofs.UserPtr
+import MISCIS.Sched
+import MISCIS.Proofs.Sched

@@ -54,6 +54,12 @@ open MISCIS
 #print axioms MISCIS.UserPtr.wrap_refused
 #print axioms MISCIS.UserPtr.elf_wx
 #print axioms MISCIS.UserPtr.elf_perm_wx
+#print axioms schInv_reachable
+#print axioms dead_stays_dead
+#print axioms runs_on_pinned
+#print axioms one_core
+#print axioms reserve_resets
+#print axioms reserve_inherits_nothing
 #print axioms only_kill_ends
 #print axioms death_reclaims
 #print axioms without_sub
@@ -97,3 +103,5 @@ open MISCIS
 #print axioms MISCIS.Tests.Memory.old_grant_leaks
 #print axioms MISCIS.Tests.Memory.fixed_grant_zeroes
 #print axioms MISCIS.Tests.Memory.unconfined_reaches_private
+#print axioms MISCIS.Tests.Sched.reach_z9
+#print axioms MISCIS.Tests.Sched.zombie_records_survive
