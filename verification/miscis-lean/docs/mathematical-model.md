@@ -383,7 +383,31 @@ is mapped only by a driver of its own class.
 **What it does not cover.** It is not joined to the other two models. The page-table formats, the TLB and the IOMMU
 are taken as doing what their tables say (assumptions A14, A15, A17).
 
-## 12. What a proof here rests on
+## 12. Scheduling (Phase 6)
+
+**The state.** Each task slot: in use or not, its state (Ready, Running, blocked, Dead), whether it was just
+reserved and not yet committed, the core it is pinned to; for each core, the task it is on; and each slot's
+per-life records - four that reserving a slot resets (a wake flag, a deadline, the last badge, pending capabilities)
+and two that the kill path clears (the call a task awaits, its blocked send).
+
+**The kill path, in the code's order.** Mark the task Dead; send its core a stop interrupt; clear its two IPC
+records; end its endpoints; wait until no core is on it; release the slot. The model keeps that order, and one more
+fact: a task marked Dead may still be in the middle of a system call on its own core, because system calls run with
+interrupts masked and the stop interrupt waits.
+
+**What is proved.** Dead is final within a life (`dead_stays_dead`): only committing a freshly reserved slot takes
+it out of Dead. A core runs only tasks pinned to it, so no task runs on two cores or moves (`runs_on_pinned`). A
+reused slot starts without the previous life's wake flag, deadline, badge or pending capabilities
+(`reserve_resets`).
+
+**What is found.** The two IPC records are cleared EARLY - before the kill waits for the dying task's core. In that
+gap the dying task, still executing, can register a call-await or a blocked send again, and nothing clears them
+afterwards: not the release, and not the next reservation. `Tests/Sched.lean` builds exactly that run and shows the
+slot's next task starting life with both. The model has a switch for the obvious repair - clear them only once no
+core is on the task - and with it on, `reserve_inherits_nothing` proves the next life inherits neither. The kernel
+is unchanged; discovery item 10 has the consequences and the choices.
+
+## 13. What a proof here rests on
 
 - **Lean's kernel**, the small program that checks every proof step, and **three axioms** every ordinary Lean proof
   uses (propositional extensionality, choice, quotient soundness). `Audit.lean` prints each theorem's axioms;

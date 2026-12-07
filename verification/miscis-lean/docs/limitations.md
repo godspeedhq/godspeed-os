@@ -45,6 +45,10 @@ What the machine-checked results do NOT establish. Read this before citing any o
     `CallDeadline` that times out while still sending (the request withdrawn) is not a step. Each of these allows
     more behaviour, not less, so its two safety theorems are not weakened by them; but they are about this model,
     not the IPC model, and nothing yet proves the two agree on the steps they share.
+14. **Scheduling is modelled on its own** (Phase 6, 2026-12-07), with abstract cores and the claim as one step
+    (A20). It models the kill path in the code's order, which is how it found discovery item 10; the proposed
+    change is a boot flag in the model, not a change to the kernel. SCH-L4 holds only because this model has no
+    capability state, and the scheduler is not joined to the capability model.
 13. **Memory isolation is modelled on its own** (Phase 5, 2026-12-07). It is not joined to the capability and IPC
     models, so "a dead task's frames are reclaimed" (the frames half of LIF-L2) is proved in the memory model only.
     Page tables are a relation (A14), the TLB is a quiescence flag (A15), and the IOMMU is assumed to do what its

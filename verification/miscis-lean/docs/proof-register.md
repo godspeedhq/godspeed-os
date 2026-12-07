@@ -86,9 +86,21 @@ data, and shows an unconfined device writing another task's private frame.
 | MEM-L6 | 10.2 | `AllocMem` within the limit | `within_budget` | Machine-checked | Source-reviewed | image, stack, arena, MMIO and page-table frames are not counted, as the code does not count them (discovery 12) |
 | MEM-L7 | 6.4 | DMA confined where confined | `who_writes`; `unconfined_reaches_private` | Machine-checked, given the IOMMU (A17) | Source-reviewed | the IOMMU's confinement is assumed; an unconfined device reaching any frame is shown, which is 6.4's TCB statement |
 
+## Scheduling (S), Phase 6, 2026-12-07
+
+The model is `MISCIS/Sched.lean`; the proofs `MISCIS/Proofs/Sched.lean` (`SchInv`, seven parts, three of them
+under the proposed kill-path change). Tests: `Tests/Sched.lean`.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| SCH-L1 | 9.1, SCH-001 | Dead is final within a life | `dead_stays_dead` | Machine-checked | Source-reviewed | `wake_by_slot` returns on Dead; the kill path's second Dead store is not needed in the model |
+| SCH-L2 | 9.1 | a task runs only on its pinned core | `runs_on_pinned`, `one_core` | Machine-checked | Source-reviewed | the claim protocol (`claimed_is_ours`, the Dekker handshake) is one step here |
+| SCH-L3 | SCH-002 | a reused slot inherits nothing | `reserve_resets` (four records); `reserve_inherits_nothing` (the two IPC records, with the change) | Machine-checked **for four records; for the other two only with the proposed change** | Source-reviewed | **counterexample in the model for the kernel as it is** (`zombie_records_survive`, discovery item 10) |
+| SCH-L4 | 4.3 | scheduling grants nothing | - | Holds by construction: the scheduler model has no capability state | - | not joined to the capability model; the scheduler code writes no capability table (source-reviewed) |
+
 ## Not yet modelled
 
-IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1 (the auxiliary system calls; its IPC half is J-1), BND-L1: Not
+IPC-L6, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1 (the auxiliary system calls; its IPC half is J-1), BND-L1: Not
 modelled. Their statements are in the discovery report, section 11.
 
 ## Invariant parts (supporting)

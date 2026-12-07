@@ -630,6 +630,28 @@ the framebuffer is a device window; the context page is the task's own RAM. Unde
 check accepts an empty range at any address up to the limit, null included, where the other ports refuse length 0;
 it reads nothing, so it is recorded, not a defect.
 
+**Status, 2026-12-07: Phase 6 found a slot-reuse race (item 10, new).**
+
+10. **A task killed mid-syscall can re-register a call-await or a blocked send after the kill path cleared them,
+    and the slot's next task inherits it.** `kill_task_by_slot` marks the task Dead (`task/scheduler.rs:3028`),
+    sends its core the stop IPI (3045), clears `CALL_AWAIT_EP[slot]` and the `PENDING` record (3060, 3064), and
+    only much later waits for the core to let go (3411-3460) and releases the slot. The victim's core runs system
+    calls with interrupts masked, so it finishes what it is doing first: in `do_call`, `call_dequeue` registers the
+    call-await again; in a send to a full queue, `block_sender` records the blocked send again; then
+    `block_and_reschedule` finds the task Dead, fails its state change, re-enables interrupts, and the IPI takes
+    the core away. `reserve_task_slot` resets four per-life records but not these two, and `release_dead_slot`
+    only clears the valid bit. Consequences for the slot's next task: when the endpoint the dead task awaited
+    later dies, the kill path's `take_call_waiter` wakes the new task with `ReplyDead`, a wake it never asked
+    for; and the dead task's blocked message stays recorded on its target, so the next receive there promotes a
+    message from a dead sender into the queue and wakes the new task with 0 (or, if the new task blocks a send of
+    its own first, `block_sender` replaces the record and says so, leaving the endpoint's `waiting` count one too
+    high). The window is a cross-core kill landing while the victim is inside one of those two system calls, and
+    the kill path running from line 3060 to the victim's endpoint deaths (3119, 3154) before the victim's core
+    re-registers; narrow, SMP only, and not observed. Shown in the model (`Tests/Sched.lean`,
+    `zombie_records_survive`). Two repairs, either sufficient in the model: clear the two records after the wait
+    for the core instead of before (the model's `fixed`), or reset them in `reserve_task_slot` with the other four
+    (under the routing locks they live behind). Not changed: for the operator.
+
 Suspected (not yet confirmed; each needs a test or a closer read):
 - a stale timed wake can wake a blocked sender with 0, so a plain send reports delivered while its message is still
   in the blocked record (`task/scheduler.rs:670-685`);

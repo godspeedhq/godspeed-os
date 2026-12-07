@@ -175,6 +175,7 @@ whose claim is stale, and a slot is released only once its last core has left it
 | Check | Result |
 |---|---|
 | `stale-claim-test` (D11), `selfkill-release-test` (D10), `kill-abandon-test` (D14) | TESTED - NO VIOLATION OBSERVED |
+| Lean `dead_stays_dead`, `runs_on_pinned` (`verification/miscis-lean`, Phase 6: Dead is final within a life; a core runs only tasks pinned to it) | MACHINE-CHECKED IN THE MODEL; the claim protocol is one step |
 | Identity, shell, chaos and `driver-packages` suites (x86 QEMU); D10 and D11 cards on all five boards | TESTED - NO VIOLATION OBSERVED |
 
 **Not established.** Weak memory (the stated limit above); the claim handshake is argued under sequential
@@ -196,6 +197,7 @@ deadline, badge, pending capability or reply correlation, and a reply cap carrie
 |---|---|
 | `tests/host-ipc` `t3`, `t4a`, `t4b`, `t6` | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
 | Adversarial A17; the D5 cards on all five boards | TESTED - NO VIOLATION OBSERVED |
+| Lean `reserve_resets` (`verification/miscis-lean`, Phase 6: a reused slot starts without the four reset records) | MACHINE-CHECKED IN THE MODEL. **The call-await and blocked-send records are NOT shown clean: a counterexample in the model** (`zombie_records_survive`, `verification/miscis-lean/docs/discovery.md` item 10) |
 | Lean `once_step`, `spent_sends_nothing` (`verification/miscis-lean`: a ONCE capability is never copied, only moved, and a spent one sends nothing) | MACHINE-CHECKED IN THE MODEL; when a blocked-then-failed send spends it is open (discovery 12, item 20) |
 
 **Not established.** A model of a slot's whole life across cores (NOT EXAMINED by a bounded harness).
