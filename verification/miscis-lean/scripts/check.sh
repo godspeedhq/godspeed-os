@@ -12,10 +12,10 @@ echo "== build"
 lake build || { echo "FAIL: the Lean build failed"; exit 1; }
 
 echo "== placeholders"
-if grep -rnwE 'sorry|admit' MISCIS MISCIS.lean Tests.lean; then
+if grep -rnwE 'sorry|admit' MISCIS MISCIS.lean Tests Tests.lean Audit.lean; then
   echo "FAIL: a proof placeholder is in the sources"; exit 1
 fi
-if grep -rnE '^\s*axiom\s' MISCIS MISCIS.lean Tests.lean; then
+if grep -rnE '^\s*axiom\s' MISCIS MISCIS.lean Tests Tests.lean Audit.lean; then
   echo "FAIL: a declared axiom is in the sources"; exit 1
 fi
 echo "none"
@@ -28,7 +28,7 @@ echo "$out"
 # `Lean.ofReduceBool` (trusts the compiler), or an axiom someone declared.
 # Count every audited theorem, including one that rests on no axiom at all (Lean prints that differently).
 n=$(echo "$out" | grep -cE "depends on axioms|does not depend on any axioms")
-[ "$n" -ge 34 ] || { echo "FAIL: expected 34 audited theorems, found $n"; exit 1; }
+[ "$n" -ge 45 ] || { echo "FAIL: expected 45 audited theorems, found $n"; exit 1; }
 extra=$(echo "$out" | grep -o 'depends on axioms: \[.*\]' | sed 's/.*\[//; s/\]//' | tr ',' ' ' \
         | xargs -n1 | grep -vxE 'propext|Classical\.choice|Quot\.sound' | sort -u)
 if [ -n "$extra" ]; then

@@ -21,6 +21,13 @@ open MISCIS
 #print axioms rInv_reachable
 #print axioms call_returns_called_incarnation
 #print axioms replyDead_final
+#print axioms join_cap_reachable
+#print axioms join_ipc_reachable
+#print axioms join_coupled
+#print axioms join_follows_cap_step
+#print axioms authorised_target_live
+#print axioms message_needs_send_cap
+#print axioms blocked_needs_send_cap
 #print axioms without_sub
 #print axioms narrowRecv_sub
 #print axioms derive_sub
@@ -40,3 +47,7 @@ open MISCIS
 #print axioms MISCIS.Tests.Reply.reach_l7
 #print axioms MISCIS.Tests.Reply.reach_n5
 #print axioms MISCIS.Tests.Reply.reach_w6
+#print axioms MISCIS.Tests.Join.reach_j3
+#print axioms MISCIS.Tests.Join.sent
+#print axioms MISCIS.Tests.Join.nobody_sends_100
+#print axioms MISCIS.Tests.Join.half_death_uncoupled

@@ -9,3 +9,5 @@ import MISCIS.IPC
 import MISCIS.Proofs.IPC
 import MISCIS.Reply
 import MISCIS.Proofs.Reply
+import MISCIS.Join
+import MISCIS.Proofs.Join
