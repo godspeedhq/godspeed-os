@@ -48,6 +48,7 @@ open MISCIS
 #print axioms w_xor_x
 #print axioms within_budget
 #print axioms who_writes
+#print axioms reclaim_returns_frames
 #print axioms MISCIS.UserPtr.x86_sound
 #print axioms MISCIS.UserPtr.a64_sound
 #print axioms MISCIS.UserPtr.rv64_sound

@@ -356,6 +356,42 @@ theorem w_xor_x {s : Mem} (h : MemReachable s) {t : TaskId} {f : Fr} {p : Perm} 
 theorem within_budget {s : Mem} (h : MemReachable s) (t : TaskId) : s.used t ≤ s.limit t :=
   (memInv_reachable h).budget t
 
+/-- LIF-L2, the frames. The step that takes a dead task's slot to empty is its reclaim, and after it the task maps
+nothing, and every RAM frame it mapped is back in the allocator - free, and so (`free_unmapped`) mapped by no one. -/
+theorem reclaim_returns_frames {s s' : Mem} (h : MemStep s s') {u : TaskId} (hd : s.stage u = .dead)
+    (he : s'.stage u = .empty) :
+    (∀ f, s'.map u f = none) ∧ (∀ f, s.map u f ≠ none → s.kind f = .ram → s'.free f = true) := by
+  cases h with
+  | @reclaim w _ _ =>
+    by_cases hw : u = w
+    · subst hw
+      refine ⟨fun f => by simp, fun f hm hk => ?_⟩
+      show (if s.map u f ≠ none ∧ s.kind f = .ram then true else s.free f) = true
+      simp [hm, hk]
+    · exfalso; have : s.stage u = .empty := by simpa [upd, hw] using he
+      rw [hd] at this; cases this
+  | @spawn w k L hw =>
+    exfalso
+    by_cases hu : u = w
+    · subst hu; simp at he
+    · have : s.stage u = .empty := by simpa [upd, hu] using he
+      rw [hd] at this; cases this
+  | @kill w _ =>
+    exfalso
+    by_cases hu : u = w
+    · subst hu; simp at he
+    · have : s.stage u = .empty := by simpa [upd, hu] using he
+      rw [hd] at this; cases this
+  | allocPage => exfalso; rw [hd] at he; cases he
+  | allocMem => exfalso; rw [hd] at he; cases he
+  | grantArena => exfalso; rw [hd] at he; cases he
+  | grantArenaHandover => exfalso; rw [hd] at he; cases he
+  | grantDev => exfalso; rw [hd] at he; cases he
+  | write => exfalso; rw [hd] at he; cases he
+  | dmaWrite => exfalso; rw [hd] at he; cases he
+  | runOn => exfalso; rw [hd] at he; cases he
+  | leave => exfalso; rw [hd] at he; cases he
+
 /-- MEM-L7. Who can change a frame's contents: a live task that maps it writable, or a device of a class some live
 driver holds - and if the IOMMU confines that class, only inside its arena. -/
 theorem who_writes {s s' : Mem} (hst : MemStep s s') {f : Fr} (h0 : s.zero f = true) (h1 : s'.zero f = false) :

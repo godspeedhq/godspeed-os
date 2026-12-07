@@ -30,7 +30,7 @@ Registry: `verification/invariants/registry.md` rows CAP-001, CAP-002 cite these
 |---|---|---|---|---|
 | SUP-L1 | at most one live supervisor; same authority after respawn | `at_most_one_supervisor`; `Step.supervisor` with `SupEntry`; `provenance_step` (`Minted.catalogue`) | Machine-checked (uniqueness); at each creation, boot or respawn, its table is drawn from the catalogue and from nothing else (the step's condition), and the catalogue mints only while no supervisor lives (`provenance_step`) | Source-reviewed |
 | LIF-L1 | a failed spawn leaves no trace | `refuse` (a refused spawn changes nothing) | Holds by construction in the model: a spawn is one atomic step, so a refused one is `refuse` | Source-reviewed: the code's cleanup after a spawn that fails part-way is discovery defect 5 (frames leaked), fixed on `fix/discovery-defects`; frames are memory isolation's, not yet modelled |
-| LIF-L2 | death reclaims everything | `death_reclaims`, `only_kill_ends` (joined model) | Machine-checked **except frames** | Source-reviewed |
+| LIF-L2 | death reclaims everything | `death_reclaims`, `only_kill_ends` (joined model); `reclaim_returns_frames` (memory model) | Machine-checked, the frames in the memory model | Source-reviewed |
 | LIF-L3 | spawn decoding is total (no panic) | - | **Counterexample in the code** at `d30c6dc7`: the 65-128 byte name panic (discovery 12, item 1). Fixed in the code on `fix/discovery-defects` (2026-12-06, backlog/90 D30); not modelled | - |
 
 ## IPC (I), Phase 4
