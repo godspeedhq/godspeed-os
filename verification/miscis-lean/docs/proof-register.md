@@ -117,9 +117,15 @@ Tests: `Tests/Irq.lean`.
 |---|---|---|---|---|
 | AUX-1 | each auxiliary system call changes no MISCIS table, or is modelled with the change it makes | `docs/auxiliary.md`: all 45 dispatch arms, each modelled or reviewed | Source-reviewed (the modelled half by its Lean steps) | the review found one write the models lacked - `FireIrq`'s interrupt event, a kernel-made message - now `kernelSend` |
 
+## Bounds (BND), 2026-12-07
+
+| ID | Statement | Evidence | Proof | Limits |
+|---|---|---|---|---|
+| BND-L1 | every table's bound holds, and reaching it is a defined refusal | `docs/bounds.md`, all eighteen parts of section 7.1 plus the queues | Reviewed per table; proved where a theorem exists (`queue_bounded`, `within_budget`, `free_unmapped`, and `endpoint_ids_bounded` / `never_drops`: the 4096 panic is unreachable given at most 128 ids out) | three exceptions, recorded: the generation counter panics at 2^32 and the routing table panics if full at boot, both by design; a full name directory logs and drops the name instead of refusing the spawn |
+
 ## Not yet modelled
 
-IPC-L6, BND-L1: Not
+IPC-L6: Not
 modelled. Their statements are in the discovery report, section 11.
 
 ## Invariant parts (supporting)

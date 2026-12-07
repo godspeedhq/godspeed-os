@@ -113,3 +113,5 @@ open MISCIS
 #print axioms MISCIS.Tests.Irq.reach_k6
 #print axioms MISCIS.Tests.Irq.new_owner_unrouted
 #print axioms MISCIS.Tests.Irq.early_free_hands_line
+#print axioms MISCIS.Bounds.endpoint_ids_bounded
+#print axioms MISCIS.Bounds.never_drops

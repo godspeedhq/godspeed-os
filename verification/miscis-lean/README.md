@@ -133,7 +133,8 @@ And for interrupt routing (Phase 7, `MISCIS/Irq.lean`; every theorem rests on `i
 source review and traceability (every definition names the code it models), not by a tool. Capabilities and IPC
 are modelled and joined, memory isolation, scheduling and interrupt routing are each modelled on their own, and SMP routing's obligations
 reduce to proved ones under a stated hypothesis, and every auxiliary system call is reviewed against MISCIS state
-(`docs/auxiliary.md`, AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
+(`docs/auxiliary.md`, AUX-1), and every table's bound against what happens at it (`docs/bounds.md`, BND-L1;
+the endpoint-id panic at 4096 is proved unreachable, `endpoint_ids_bounded`). [`docs/limitations.md`](docs/limitations.md) is the full
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
 
 ## Reading it
@@ -160,6 +161,8 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Proofs/Sched.lean` | the scheduler invariant and SCH-L1 to SCH-L3 |
 | `MISCIS/Irq.lean` | the vector-to-endpoint table, line masks, id ownership (`IrqStep`) |
 | `MISCIS/Proofs/Irq.lean` | the routing invariant and INT-L1 to INT-L3 |
+| `MISCIS/Proofs/Bounds.lean` | the endpoint-id allocator: its counter never reaches the panic |
+| `docs/auxiliary.md`, `docs/bounds.md` | the AUX-1 and BND-L1 reviews, call by call and table by table |
 | `Tests.lean`, `Tests/Capabilities.lean`, `Tests/IPC.lean`, `Tests/Reply.lean`, `Tests/Join.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |
 | `Audit.lean` | which axioms each theorem rests on |
 

@@ -652,6 +652,13 @@ it reads nothing, so it is recorded, not a defect.
     for the core instead of before (the model's `fixed`), or reset them in `reserve_task_slot` with the other four
     (under the routing locks they live behind). Not changed: for the operator.
 
+**Status, 2026-12-07: AUX-1 and BND-L1 reviewed.** Every system call is accounted for (`docs/auxiliary.md`); the
+review found the models lacked kernel-made messages (`FireIrq`'s interrupt event, death notices), now added. Every
+table's bound is accounted for (`docs/bounds.md`): the endpoint-id panic at 4096 is proved unreachable, and the
+global table's overflow is unreachable from any id a task can cause. One behaviour is a candidate for the operator:
+a full name directory logs and drops the name rather than refusing the spawn (`ipc/names.rs:151`), so the service
+runs but cannot be found by name, and its spawner is not told.
+
 Suspected (not yet confirmed; each needs a test or a closer read):
 - a stale timed wake can wake a blocked sender with 0, so a plain send reports delivered while its message is still
   in the blocked record (`task/scheduler.rs:670-685`);
