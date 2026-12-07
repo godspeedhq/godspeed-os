@@ -650,8 +650,11 @@ numbering; they were first written as 8 to 10, which clashed with the items abov
     the kill path running from line 3060 to the victim's endpoint deaths (3119, 3154) before the victim's core
     re-registers; narrow, SMP only, and not observed. Shown in the model (`Tests/Sched.lean`,
     `zombie_records_survive`). Two repairs, either sufficient in the model: clear the two records after the wait
-    for the core instead of before (the model's `fixed`), or reset them in `reserve_task_slot` with the other four
-    (under the routing locks they live behind). Not changed: for the operator.
+    for the core instead of before, or reset them in `reserve_task_slot` with the other four. **Fixed 2026-12-07,
+    the second way, on the operator's word** (`fix/discovery-defects` `b9372434`, backlog/90 D37):
+    `reserve_task_slot` clears both after claiming the slot, outside the slot lock (`forget_blocked_sender` may
+    print, and nothing prints under a lock the tick takes). QEMU suites green; the race is not reproduced; hardware
+    card owed. The model's `fixed` flag is that change, and `reserve_inherits_nothing` holds with it.
 
 **Status, 2026-12-07: section 7.2 settled.** The two generations of one endpoint are both in the joined model now,
 and `routing_check_agrees` proves they are equal whenever a capability for the endpoint passes the check: the

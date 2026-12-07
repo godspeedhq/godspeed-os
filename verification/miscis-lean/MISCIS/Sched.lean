@@ -15,9 +15,10 @@
   fails its state change and RETURNS, re-enabling interrupts. So between the clear and the core leaving, the dying
   task can register a call-await or a blocked send again.
 
-  The model keeps that order. A flag fixed at boot, `fixed`, selects a proposed change: the kill path clears the
-  two records only once no core is running the task. Proofs/Sched.lean proves the slot-reuse property with the
-  change; Tests/Sched.lean shows it fails without it.
+  The model keeps that order. A flag fixed at boot, `fixed`, selects the kernel before or after the change that
+  closed this (backlog/90 D37, on `fix/discovery-defects`): with it, `reserve_task_slot` clears the two records too,
+  as it clears the other four. Proofs/Sched.lean proves the slot-reuse property for the kernel with the change;
+  Tests/Sched.lean shows it failing without it.
 -/
 import MISCIS.State
 
@@ -55,11 +56,14 @@ def Sch.boot (fixed : Bool) : Sch :=
    fun _ => 0, fun _ => 0, fun _ => 0, fun _ => 0, fun _ => false, fun _ => false⟩
 
 inductive SchStep : Sch → Sch → Prop
-  /-- `reserve_task_slot`: a free slot is claimed for core `c`; four per-life records are reset. -/
+  /-- `reserve_task_slot`: a free slot is claimed for core `c`; four per-life records are reset, and, with the
+  D37 change, the call-await and blocked send too. -/
   | reserve {s : Sch} {t : TaskId} (c : Core) (hv : s.valid t = false) :
       SchStep s { s with valid := upd s.valid t true, fresh := upd s.fresh t true, core := upd s.core t c,
                          st := upd s.st t .dead, wakeP := upd s.wakeP t false, deadline := upd s.deadline t 0,
-                         badge := upd s.badge t 0, pend := upd s.pend t 0 }
+                         badge := upd s.badge t 0, pend := upd s.pend t 0,
+                         callAw := if s.fixed then upd s.callAw t 0 else s.callAw,
+                         blkRec := if s.fixed then upd s.blkRec t false else s.blkRec }
   /-- `commit_task`: the reserved slot becomes Ready. -/
   | commit {s : Sch} {t : TaskId} (hv : s.valid t = true) (hf : s.fresh t = true) :
       SchStep s { s with fresh := upd s.fresh t false, st := upd s.st t .ready, tidied := upd s.tidied t false }
@@ -90,10 +94,9 @@ inductive SchStep : Sch → Sch → Prop
   /-- `kill_task_by_slot`, its claim: the task is Dead. Its core may still be on it. -/
   | kill {s : Sch} {t : TaskId} (hv : s.valid t = true) (hnd : s.st t ≠ .dead) (hf : s.fresh t = false) :
       SchStep s { s with st := upd s.st t .dead, tidied := upd s.tidied t false }
-  /-- The kill path clears the dying task's call-await and blocked send. In the code this runs before waiting
-  for the task's core (`fixed = false`); with the proposed change, only after (`fixed = true`). -/
-  | tidy {s : Sch} {t : TaskId} (hv : s.valid t = true) (hd : s.st t = .dead) (hf : s.fresh t = false)
-      (hgone : s.fixed = true → ∀ c, s.cur c ≠ some t) :
+  /-- The kill path clears the dying task's call-await and blocked send - before waiting for its core, as the
+  code does, so the dying task may still register either again. -/
+  | tidy {s : Sch} {t : TaskId} (hv : s.valid t = true) (hd : s.st t = .dead) (hf : s.fresh t = false) :
       SchStep s { s with callAw := upd s.callAw t 0, blkRec := upd s.blkRec t false, tidied := upd s.tidied t true }
   /-- A core switches away from a Dead task (the stop IPI, or its next tick). -/
   | leave {s : Sch} {c : Core} {t : TaskId} (hcur : s.cur c = some t) (hd : s.st t = .dead) :

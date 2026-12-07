@@ -51,8 +51,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     SMP-L2 holds there only under sequential consistency for the kill-and-claim handshake, which the code makes
     SeqCst and the models make one step.
 14. **Scheduling is modelled on its own** (Phase 6, 2026-12-07), with abstract cores and the claim as one step
-    (A20). It models the kill path in the code's order, which is how it found discovery item 28; the proposed
-    change is a boot flag in the model, not a change to the kernel. SCH-L4 holds only because this model has no
+    (A20). It models the kill path in the code's order, which is how it found discovery item 28; the fix
+    (D37, on `fix/discovery-defects`) is a boot flag in the model, so the model holds the kernel before and after. SCH-L4 holds only because this model has no
     capability state, and the scheduler is not joined to the capability model.
 13. **Memory isolation is modelled on its own** (Phase 5, 2026-12-07). It is not joined to the capability and IPC
     models, so "a dead task's frames are reclaimed" (the frames half of LIF-L2) is proved in the memory model only.

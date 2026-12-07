@@ -62,6 +62,7 @@ open MISCIS
 #print axioms one_core
 #print axioms reserve_resets
 #print axioms reserve_inherits_nothing
+#print axioms only_reserve_validates
 #print axioms irqInv_reachable
 #print axioms route_owned
 #print axioms death_clears_routes
@@ -127,3 +128,4 @@ open MISCIS
 #print axioms MISCIS.Tests.Flight.delivered
 #print axioms MISCIS.Tests.Flight.moved_not_copied
 #print axioms MISCIS.Tests.Flight.stale_on_arrival
+#print axioms MISCIS.Tests.Sched.fixed_clears

@@ -197,7 +197,7 @@ deadline, badge, pending capability or reply correlation, and a reply cap carrie
 |---|---|
 | `tests/host-ipc` `t3`, `t4a`, `t4b`, `t6` | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
 | Adversarial A17; the D5 cards on all five boards | TESTED - NO VIOLATION OBSERVED |
-| Lean `reserve_resets` (`verification/miscis-lean`, Phase 6: a reused slot starts without the four reset records) | MACHINE-CHECKED IN THE MODEL. **The call-await and blocked-send records are NOT shown clean: a counterexample in the model** (`zombie_records_survive`, `verification/miscis-lean/docs/discovery.md` item 28) |
+| Lean `reserve_resets` (`verification/miscis-lean`, Phase 6: a reused slot starts without the four reset records) | MACHINE-CHECKED IN THE MODEL; the call-await and blocked-send records too, with the D37 fix (`reserve_inherits_nothing`), and a counterexample for the kernel before it (`zombie_records_survive`, `verification/miscis-lean/docs/discovery.md` item 28) |
 | Lean `once_step`, `spent_sends_nothing` (`verification/miscis-lean`: a ONCE capability is never copied, only moved, and a spent one sends nothing) | MACHINE-CHECKED IN THE MODEL; when a blocked-then-failed send spends it is open (discovery 12, item 20) |
 
 **Not established.** A model of a slot's whole life across cores (NOT EXAMINED by a bounded harness).

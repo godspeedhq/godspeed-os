@@ -424,9 +424,10 @@ reused slot starts without the previous life's wake flag, deadline, badge or pen
 **What is found.** The two IPC records are cleared EARLY - before the kill waits for the dying task's core. In that
 gap the dying task, still executing, can register a call-await or a blocked send again, and nothing clears them
 afterwards: not the release, and not the next reservation. `Tests/Sched.lean` builds exactly that run and shows the
-slot's next task starting life with both. The model has a switch for the obvious repair - clear them only once no
-core is on the task - and with it on, `reserve_inherits_nothing` proves the next life inherits neither. The kernel
-is unchanged; discovery item 28 has the consequences and the choices.
+slot's next task starting life with both. The kernel now clears them when the slot is reserved, as it already
+cleared the other four (backlog/90 D37, on `fix/discovery-defects`). The model has a switch for that change, and
+with it on, `reserve_inherits_nothing` proves the next life inherits neither; with it off, the same run still shows
+the old kernel's fault.
 
 ## 13. Interrupt routing and SMP routing (Phase 7)
 

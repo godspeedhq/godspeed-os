@@ -96,7 +96,7 @@ under the proposed kill-path change). Tests: `Tests/Sched.lean`.
 |---|---|---|---|---|---|---|
 | SCH-L1 | 9.1, SCH-001 | Dead is final within a life | `dead_stays_dead` | Machine-checked | Source-reviewed | `wake_by_slot` returns on Dead; the kill path's second Dead store is not needed in the model |
 | SCH-L2 | 9.1 | a task runs only on its pinned core | `runs_on_pinned`, `one_core` | Machine-checked | Source-reviewed | the claim protocol (`claimed_is_ours`, the Dekker handshake) is one step here |
-| SCH-L3 | SCH-002 | a reused slot inherits nothing | `reserve_resets` (four records); `reserve_inherits_nothing` (the two IPC records, with the change) | Machine-checked **for four records; for the other two only with the proposed change** | Source-reviewed | **counterexample in the model for the kernel as it is** (`zombie_records_survive`, discovery item 28) |
+| SCH-L3 | SCH-002 | a reused slot inherits nothing | `reserve_resets` (four records); `reserve_inherits_nothing` (the two IPC records, with the change) | Machine-checked, all six records with the D37 fix (`fix/discovery-defects`) | Source-reviewed | a counterexample for the kernel before the fix (`zombie_records_survive`, discovery item 28) |
 | SCH-L4 | 4.3 | scheduling grants nothing | - | Holds by construction: the scheduler model has no capability state | - | not joined to the capability model; the scheduler code writes no capability table (source-reviewed) |
 
 ## Interrupt routing (I/R) and SMP routing, Phase 7, 2026-12-07
