@@ -128,6 +128,7 @@ within its bound.
 | `tests/host-ipc` `t2a` to `t2c`, `t3`, `t4a`, `t4b`, `t5a` to `t5c`, `t9` and the two `t10` cases (D2, D4, D5, D6) | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
 | Adversarial A16 (a deadline bounds the send leg), A17 (a reply cap carries one message) | TESTED - NO VIOLATION OBSERVED |
 | Property P10 (each return code is a defined one, read raw) | TESTED - NO VIOLATION OBSERVED |
+| Lean `queue_bounded` (`verification/miscis-lean`, Phase 4: no queue holds more than sixteen) | MACHINE-CHECKED IN THE MODEL, for the bound only; the queue is a list there, so head and occupancy are Creusot's row above |
 
 **Not established.** Interleavings across cores: the host tests are sequential (the stated limit above). A message
 arriving between a deadline check and the withdrawal can still wake a task once (D2's recorded residual).
@@ -149,6 +150,7 @@ blocked there now, in the life that registered; a dying task is withdrawn from e
 | `tests/host-ipc` `t1a` to `t1d` (D1), `t6` (D3), `t0` controls | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
 | The real `routing.rs` unit tests, run by `host_test_check.py` | TESTED - NO VIOLATION OBSERVED |
 | Identity Test 4B (a blocked sender wakes on endpoint death), `osdev test reply-dead` | TESTED - NO VIOLATION OBSERVED |
+| Lean `blocked_sender_not_orphaned`, `no_wait_on_dead`, `no_lost_wakeup`, `reregister_finds_no_sender` (`verification/miscis-lean`, Phase 4) | MACHINE-CHECKED IN THE MODEL: a task is blocked sending exactly when it holds a record, on a live, full endpoint; nothing waits on a dead endpoint; no receiver sleeps beside a message. Atomic steps; order among blocked senders is NOT proved (the model lets a receive serve any) |
 
 **Not established.** No lost wakeup under concurrency (PROOF GAP; the stated limit above).
 

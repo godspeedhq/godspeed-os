@@ -137,7 +137,51 @@ satisfies P anyway. `Tests.lean` rules both out:
 - `bad`, a state where an ordinary task holds IMAGE_SPAWN, breaks `Inv`, so `Inv` rules something out, and
   `bad_unreachable` says the kernel can never be in it.
 
-## 8. What a proof here rests on
+## 8. IPC: queues and the tasks waiting on them (Phase 4)
+
+**The state.** Four tables: which endpoints are alive; each endpoint's queue, as a list with the oldest message
+first; for each task, its blocked send (the endpoint, and the message that did not fit); and what each task is
+doing - ready, dead, or waiting on one endpoint in one of three ways: sending to it, receiving on it, or awaiting
+its reply. A message is just a number here, because no property below depends on what it says.
+
+**The steps.** Eleven, each one path through the kernel: register an endpoint; send into room, or into a full
+queue (which blocks the sender); call; a reply arriving; receive from an empty queue (which blocks), or take the
+oldest message with no sender blocked, or with one blocked (whose message then moves into the queue and who is
+woken); an endpoint dying (everybody waiting on it is woken and its queue emptied); a task dying; a task spawned.
+The capability check every syscall makes first is assumed passed: that question is the capability model's.
+
+**The invariant, `IpcInv`,** has six parts, each a sentence from CLAUDE.md 8:
+
+1. no queue holds more than sixteen;
+2. a task is blocked sending to `e` **exactly when** it holds a send record for `e` - "if and only if", written
+   `↔`, so there is no waiting task with nothing recorded, and no record without a waiting task;
+3. a send record waits only on a live endpoint whose queue is full;
+4. every wait is on a live endpoint;
+5. a task blocked receiving on `e` sees `e`'s queue empty;
+6. a dead endpoint's queue is empty.
+
+The proof is the same induction as section 5: true at boot, kept by each of the eleven steps, so true in every
+reachable state. The interesting steps are the ones that touch several parts at once. A receive with a sender
+blocked takes one message out and puts the sender's in, so a full queue stays full - which is exactly what part 3
+needs for any OTHER sender still blocked. An endpoint's death empties its queue and wakes every task whose wait is
+on it, which keeps parts 2, 4, 5 and 6 together.
+
+**What it buys.** The five IPC theorems in the README read straight off the invariant. One is worth spelling out.
+The fix for discovery item 7 (D36) makes `register` wake any sender still recorded as blocked on the id it is
+bringing back. `reregister_finds_no_sender` shows there is never one: a record is only ever on a LIVE endpoint
+(part 3), and `register` only runs on a DEAD one. So the fix guards against a missed drain on the kill path, not
+against anything the model's kernel can do.
+
+**Checking that it means something.** `Tests/IPC.lean` drives the model by real steps to a queue holding exactly
+sixteen and a seventeenth sender blocked, then has a receive move that sender's message in. And it models the
+kernel before the `ReplyDead` amendment, whose endpoint death left a caller awaiting a reply asleep:
+`old_kill_breaks_inv` shows one step of that kernel, from a reachable state, breaks part 4.
+
+**What it does not cover.** Which blocked sender a receive serves is left free, so oldest-first is not proved.
+Endpoints have no generation here, so "a Call returns only its target's current reply" is not proved. And the two
+models are separate: proving that no IPC step changes capability state, and the reverse, is obligation AUX-1.
+
+## 9. What a proof here rests on
 
 - **Lean's kernel**, the small program that checks every proof step, and **three axioms** every ordinary Lean proof
   uses (propositional extensionality, choice, quotient soundness). `Audit.lean` prints each theorem's axioms;

@@ -7,7 +7,9 @@ What the machine-checked results do NOT establish. Read this before citing any o
    simplifications are listed in `assumptions.md`. No tool checks the correspondence, and a kernel change can make
    the model stale without any build failing. CI re-runs the proofs on a kernel change; it cannot tell whether the
    model still matches.
-2. **One responsibility of six.** Only capabilities are modelled. Memory isolation, IPC, scheduling, interrupt
+2. **Two responsibilities of six, modelled apart.** Capabilities, and since Phase 4 IPC (`MISCIS/IPC.lean`), each as
+   its own state. The IPC model takes every capability check as passed, and the capability model's `refuse` step
+   stands in for every IPC step; joining them is AUX-1. Before Phase 4 only capabilities were modelled. Memory isolation, IPC, scheduling, interrupt
    routing and SMP routing are not, and the `refuse` step stands in for all of their steps (`assumptions.md`, A9).
    The capability theorems hold for the kernel only if no step of those five changes capability state (obligation
    AUX-1, open).
@@ -24,3 +26,10 @@ What the machine-checked results do NOT establish. Read this before citing any o
 8. **The kernel defects found in discovery are not fixed** (discovery report, section 12). The model follows the
    code where the code is right for capability state; the spawn-name panic (LIF-L3) is a counterexample to an
    obligation the model does not yet include.
+9. **The defects are fixed in the code, not in the model's citations** (2026-12-06). Six of section 12's seven code
+   defects are fixed on the GodspeedOS branch `fix/discovery-defects`, and the seventh (SoC device DMA) is recorded
+   there; backlog/90 D30-D36 has each with its evidence. The capability model's `file:line` citations are still at
+   `d30c6dc7`. Item 8 above describes the code at that commit.
+10. **IPC order and lives are not modelled.** A receive may promote any blocked sender, so FIFO is not proved
+    (IPC-L3); endpoints have no generation in the IPC model, so a reply from a dead life cannot be told from a
+    current one (IPC-L5); `Call` into a full queue, `CallDeadline` and `try_send` are not steps.

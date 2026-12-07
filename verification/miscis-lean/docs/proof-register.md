@@ -19,7 +19,7 @@ Registry: `verification/invariants/registry.md` rows CAP-001, CAP-002 cite these
 | CAP-L3 | 7.5 | a stale capability authorises nothing | `stale_never_valid`, `ended_never_valid` | Machine-checked | Source-reviewed | A1, A9, A10 |
 | CAP-L4 | 7.5, D25 | id reuse restores nothing | `stale_never_valid` (with `EpBelow`, `gen_mono_star`) | Machine-checked | Source-reviewed | as CAP-L3 |
 | CAP-L5 | 7.5 (the by-holdings gate) | ids 1-19 fixed forever | `stable_fixed` | Machine-checked | Source-reviewed | also means a privilege cannot be revoked (discovery 12, item 9) |
-| CAP-L6 | 7.4 | SEND names an endpoint | - | Not modelled | Pending | needs IPC |
+| CAP-L6 | 7.4 | SEND names an endpoint | - | Not modelled | Pending | the IPC model (below) takes the capability check as passed; joining the two is AUX-1 |
 | CAP-L7 | 14.1 | spawn does not escalate privileges | `PrivsOK` in `Step.spawn`; consequence in `only_supervisor_holds_image_spawn` | Modelled; general theorem pending | Source-reviewed | send peers named at spawn are not checked against the spawner (discovery 12) |
 | CAP-L8 | 8.2 | a ONCE capability carries one message | `Step.spendOnce`, `derive` refuses ONCE | Modelled; theorem pending | Source-reviewed | the QueueFull-then-death case awaits a ruling (discovery 12, item 20) |
 | CAP-L9 | 7.6, 8.5 | a moved capability is in one place | `Step.transfer` removes then installs | Modelled; theorem pending | Source-reviewed | A2 |
@@ -31,11 +31,28 @@ Registry: `verification/invariants/registry.md` rows CAP-001, CAP-002 cite these
 | SUP-L1 | at most one live supervisor; same authority after respawn | `at_most_one_supervisor`; `SupEntry` | Machine-checked (uniqueness); authority equality modelled | Source-reviewed |
 | LIF-L1 | a failed spawn leaves no trace | `refuse` (a refused spawn changes nothing) | Modelled at the capability level | Pending |
 | LIF-L2 | death reclaims everything | `killState` (capability part) | Modelled at the capability level | Source-reviewed |
-| LIF-L3 | spawn decoding is total (no panic) | - | **Counterexample in the code**: the 65-128 byte name panic (discovery 12, item 1) | - |
+| LIF-L3 | spawn decoding is total (no panic) | - | **Counterexample in the code** at `d30c6dc7`: the 65-128 byte name panic (discovery 12, item 1). Fixed in the code on `fix/discovery-defects` (2026-12-06, backlog/90 D30); not modelled | - |
+
+## IPC (I), Phase 4
+
+The model is `MISCIS/IPC.lean`; the proofs `MISCIS/Proofs/IPC.lean`. Every theorem below rests on `ipcInv_reachable`
+(the six-part `IpcInv` holds at boot and is kept by all eleven steps). Tests: `Tests/IPC.lean` reaches a full queue
+and a blocked sender by real steps, and shows the kernel before the `ReplyDead` amendment breaks `IpcInv`.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| IPC-L1 | 8.5 | a queue holds at most 16 | `queue_bounded` | Machine-checked **for the bound** | Source-reviewed | the queue is a list; that the ring buffer is one (head, occupied slots) is Creusot's (`tests/creusot`) |
+| IPC-L2 | 8.2, 8.6 | a send has exactly one outcome | `sendRoom`, `sendFull`, no step for a dead endpoint | Modelled; theorem pending | Source-reviewed | the error codes themselves are not modelled |
+| IPC-L3 | 8.4, D1, D3 | blocked records match blocked tasks | `blocked_sender_not_orphaned`, `IpcInv.blkRun` | Machine-checked **except order** | Source-reviewed | the model lets a receive promote ANY blocked sender, so oldest-first is not proved; everything proved holds whichever is chosen |
+| IPC-L4 | 8.6 | nothing waits on a dead endpoint, and its queue is empty | `no_wait_on_dead`, `IpcInv.deadEmpty`, `IpcInv.blkFull` | Machine-checked | Source-reviewed | covers send records, receivers and reply-awaiters (`Run.ep`) |
+| IPC-L5 | 8.2, 8.6 | a Call returns only its target's current reply | - | Not modelled | Pending | needs lives (generations) on endpoints in the IPC model |
+| IPC-L6 | 2.5, 8.5 | IPC shares no memory | - | Not modelled | - | messages are values in the model, so it holds by construction and says nothing about the code |
+| IPC-X1 | 8.6 | no receiver sleeps beside a message | `no_lost_wakeup` | Machine-checked | Source-reviewed | new; not in section 11 |
+| IPC-X2 | D36 | re-registering an id finds no blocked sender | `reregister_finds_no_sender` | Machine-checked | Source-reviewed | so D36's fix is defence in depth: it acts only if the kill path's drain is missed |
 
 ## Not yet modelled
 
-MEM-L1 to MEM-L7, IPC-L1 to IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1, BND-L1: Not
+MEM-L1 to MEM-L7, IPC-L5, IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1, BND-L1: Not
 modelled. Their statements are in the discovery report, section 11.
 
 ## Invariant parts (supporting)

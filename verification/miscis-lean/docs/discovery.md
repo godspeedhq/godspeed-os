@@ -590,6 +590,16 @@ constitution and the code disagree, or a constitutional statement mathematics ca
 7. **`register` drops stale blocked-sender records without waking them** (`ipc/routing.rs:286-297,412`). Stated as
    cannot-happen in a comment; if it can, a sender stays blocked forever.
 
+**Status, 2026-12-06** (added after this report; the list above is left as found). The operator approved fixing
+all seven. On the GodspeedOS branch `fix/discovery-defects`, one commit each, QEMU-verified (x86 suites; Pi 2, Pi 4
+and RISC-V virt boots), no hardware yet; backlog/90 D30-D36:
+- 1, 2, 3, 5 and 7 are fixed as described.
+- 6 is fixed in part: the receiver is left unchanged and the drop is said, but the result is still -1, the code
+  every syscall returns for a bad user pointer.
+- 4 is recorded, not fixed: stopping a SoC device's DMA takes its own registers, which are its driver's (4.4).
+  The death path now says so, and the arena is never freed, so the DMA reaches only memory its next driver resets.
+- Phase 4 proves item 7 cannot arise in the model (`reregister_finds_no_sender`), so its fix is defence in depth.
+
 Suspected (not yet confirmed; each needs a test or a closer read):
 - a stale timed wake can wake a blocked sender with 0, so a plain send reports delivered while its message is still
   in the blocked record (`task/scheduler.rs:670-685`);

@@ -15,7 +15,8 @@ that a kernel change and the model's update can be one pull request.
 | 1. Discovery | done: [`docs/discovery.md`](docs/discovery.md), reviewed 2026-12-06 |
 | 2. Foundations | done: the capability state, every capability step, boot |
 | 3. Capabilities (first milestone) | done, machine-checked: see below |
-| 4-7 | not started |
+| 4. IPC | done for queues and waits, machine-checked: see below (order and reply lives are not modelled) |
+| 5-7 | not started |
 
 **What is machine-checked** (all at GodspeedOS `d30c6dc7`, every theorem resting only on Lean's three standard
 axioms):
@@ -30,9 +31,19 @@ axioms):
   (`stable_fixed`);
 - rights never widen on a copy, a transfer or a mint (`derive_sub`, `narrowRecv_sub`, `resourceMint_sub`).
 
+And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable`):
+
+- no queue ever holds more than sixteen messages (`queue_bounded`);
+- a task blocked sending is never orphaned: its message is held, on a live endpoint whose queue is full
+  (`blocked_sender_not_orphaned`);
+- nothing ever waits on a dead endpoint, whether sending to it, receiving on it or awaiting its reply
+  (`no_wait_on_dead`);
+- no receiver sleeps beside a message (`no_lost_wakeup`);
+- re-registering an endpoint id never finds a blocked sender on it (`reregister_finds_no_sender`).
+
 **What that does not mean.** These are facts about the MODEL. That the model matches the Rust is established by
-source review and traceability (every definition names the code it models), not by a tool. Only the capability
-responsibility is modelled; the other five are not yet. [`docs/limitations.md`](docs/limitations.md) is the full
+source review and traceability (every definition names the code it models), not by a tool. Capabilities and IPC
+are modelled, each on its own; the other four are not yet, and joining the two is open (AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
 
 ## Reading it
@@ -46,7 +57,9 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/State.lean` | the kernel's capability state, the two checks it makes (`Valid`, `Holds`), boot |
 | `MISCIS/Capabilities.lean` | every step that changes who holds what (`Step`), and reachability |
 | `MISCIS/Proofs/Capabilities.lean` | the invariant, its proof for every step, and the milestone theorems |
-| `Tests.lean` | non-vacuity: interesting states are reachable, and the invariant can fail |
+| `MISCIS/IPC.lean` | endpoints, their queues and the tasks waiting on them (`IpcStep`) |
+| `MISCIS/Proofs/IPC.lean` | the IPC invariant, its proof for every step, and the IPC theorems |
+| `Tests.lean`, `Tests/IPC.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |
 | `Audit.lean` | which axioms each theorem rests on |
 
 ## Running it
