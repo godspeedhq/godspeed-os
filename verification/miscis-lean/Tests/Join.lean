@@ -5,8 +5,8 @@
      the joined kernel too, with each task and endpoint brought to life on the IPC side by `birth_joins`.
   2. In that state the supervisor sends a message to the child's endpoint, through the SEND capability the spawn
      gave it, and the message is queued: an authorised send is a real step.
-  3. Nobody in that state holds SEND for the supervisor's own endpoint, so NO step of the joined kernel can queue a
-     message there: the gate is not vacuous (`message_needs_send_cap`).
+  3. Nobody in that state holds SEND for the supervisor's own endpoint, so no task can queue a message there; only
+     the kernel's own messages can arrive (`message_needs_send_cap`).
   4. A capability-side death with no IPC side - the child dead to capabilities, still ready to IPC - is not
      `Coupled`: the agreement is a real constraint, which is why a death must bring its IPC steps with it.
 -/
@@ -108,12 +108,13 @@ theorem no_send_cap_100 {t : TaskId} {k : Slot} {cp : Cap} (hv : Valid st2 t k S
     · have : (st2.tasks t).caps k = none := by simp [st2, st1, upd, h0, h1, init, Task.empty]
       rw [this] at hk; cases hk
 
-/-- So no step of the joined kernel, whatever it is, queues a message on endpoint 100 from here. -/
-theorem nobody_sends_100 (s' : Sys) (h : SysStep j2 s') : (s'.i.q 100).length ≤ (j2.i.q 100).length := by
-  apply Nat.le_of_not_lt
-  intro hlt
-  obtain ⟨t, k, cp, hv, he⟩ := message_needs_send_cap h hlt
-  exact no_send_cap_100 hv he
+/-- So no TASK can queue a message on endpoint 100 from here: any message that arrives there in one step is one the
+kernel made itself (a death notice to the supervisor, say), never a task's send. -/
+theorem nobody_sends_100 (s' : Sys) (h : SysStep j2 s') (hlt : (j2.i.q 100).length < (s'.i.q 100).length) :
+    ∃ m, s'.i.q 100 = j2.i.q 100 ++ [m] ∧ s'.c = j2.c := by
+  rcases message_needs_send_cap h hlt with ⟨t, k, cp, hv, he⟩ | hk
+  · exact absurd (no_send_cap_100 hv he) id
+  · exact hk
 
 /-! ## 4. The agreement is a real constraint -/
 

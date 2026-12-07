@@ -149,6 +149,10 @@ theorem places_step {s s' : Ipc} (h : IpcStep s s') (e : ResId) (m : Msg) : Plac
     obtain ⟨h1, h2⟩ := places_append (s := s)
       (s' := { s with q := upd s.q e0 (s.q e0 ++ [m0]), run := fun u => wakeRecv e0 (s.run u) }) rfl rfl e m
     exact ⟨h1, fun hlt => Or.inl (h2 hlt)⟩
+  | @kernelSend e0 m0 _ _ =>
+    obtain ⟨h1, h2⟩ := places_append (s := s)
+      (s' := { s with q := upd s.q e0 (s.q e0 ++ [m0]), run := fun u => wakeRecv e0 (s.run u) }) rfl rfl e m
+    exact ⟨h1, fun hlt => Or.inl (h2 hlt)⟩
   | @call t e0 m0 _ _ _ =>
     obtain ⟨h1, h2⟩ := places_append (s := s)
       (s' := { s with q := upd s.q e0 (s.q e0 ++ [m0]),

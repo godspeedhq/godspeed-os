@@ -97,6 +97,11 @@ inductive IpcStep : Ipc → Ipc → Prop
   | sendRoom {s : Ipc} {t : TaskId} {e : ResId} {m : Msg}
       (hr : s.run t = .ready) (hl : s.live e = true) (hroom : (s.q e).length < QUEUE_DEPTH) :
       IpcStep s { s with q := upd s.q e (s.q e ++ [m]), run := fun u => wakeRecv e (s.run u) }
+  /-- A message the KERNEL makes and queues, with no sender and no capability: an interrupt event to the driver
+  holding the vector's route (`route::deliver`, `try_notify`, which keeps half the queue in reserve and drops past
+  it), or a death notice to the supervisor's endpoint. Appended like a send, and a blocked receiver woken. -/
+  | kernelSend {s : Ipc} {e : ResId} {m : Msg} (hl : s.live e = true) (hroom : (s.q e).length < QUEUE_DEPTH) :
+      IpcStep s { s with q := upd s.q e (s.q e ++ [m]), run := fun u => wakeRecv e (s.run u) }
   /-- `send` into a FULL queue (`dispatch.rs`, `QueueFull` then `BlockedOnSend`): the message waits in the task's
   record, and the task blocks. -/
   | sendFull {s : Ipc} {t : TaskId} {e : ResId} {m : Msg}

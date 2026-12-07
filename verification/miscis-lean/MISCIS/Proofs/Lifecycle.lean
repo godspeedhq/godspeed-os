@@ -94,6 +94,7 @@ theorem death_reclaims {s s' : Sys} (hr : SysReachable s) (h : SysStep s s') {t 
     cases h with
     | life hst _ _ => exact only_kill_ends hst hl hd
     | sendRoom => rw [hl] at hd; cases hd
+    | kernelSend => rw [hl] at hd; cases hd
     | sendFull => rw [hl] at hd; cases hd
     | call => rw [hl] at hd; cases hd
     | reply => rw [hl] at hd; cases hd

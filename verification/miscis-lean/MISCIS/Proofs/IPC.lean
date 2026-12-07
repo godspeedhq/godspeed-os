@@ -536,6 +536,7 @@ theorem ipcInv_step {s s' : Ipc} (hI : IpcInv s) (h : IpcStep s s') : IpcInv s' 
   cases h with
   | register hdead => exact ipcInv_register hI hdead
   | sendRoom hr hl hroom => exact ipcInv_sendRoom hI hl hroom
+  | kernelSend hl hroom => exact ipcInv_sendRoom hI hl hroom
   | sendFull hr hl hfull => exact ipcInv_sendFull hI hr hl hfull
   | call hr hl hroom => exact ipcInv_call hI hr hl hroom
   | reply ha => exact ipcInv_reply hI ha

@@ -43,6 +43,8 @@ theorem sysStep_proj {s s' : Sys} (h : SysStep s s') : Star s.c s'.c ∧ IpcStar
   | life h hi _ => exact ⟨Star.tail (Star.refl _) h, lifeStar_ipc hi⟩
   | sendRoom _ _ _ hr hl hroom =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.sendRoom hr hl hroom)⟩
+  | kernelSend hl hroom =>
+    exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.kernelSend hl hroom)⟩
   | sendFull _ _ _ hr hl hfull =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.sendFull hr hl hfull)⟩
   | call _ _ _ hr hl hroom =>
@@ -105,6 +107,7 @@ theorem coupled_step {s s' : Sys} (hc : Coupled s) (hI : IpcInv s.i) (h : SysSte
   cases h with
   | life _ _ hc' => exact hc'
   | sendRoom _ _ _ hr hl hroom => exact coupled_ipc hc rfl (fun _ => wakeRecv_dead)
+  | kernelSend _ _ => exact coupled_ipc hc rfl (fun _ => wakeRecv_dead)
   | sendFull _ _ _ hr hl hfull =>
     exact coupled_ipc hc rfl (upd_run_dead (by simp) (by rw [hr]; simp))
   | @call t e m _ _ _ _ _ hr hl hroom =>
@@ -351,19 +354,25 @@ theorem lifeStar_blk {a b : Ipc} (h : LifeStar a b) {u : TaskId} {x : ResId × M
   | tail _ hs ih => exact ih (lifeStep_blk hs hb)
 
 /-- CAP-L6, for messages: an endpoint's queue grows only by a send from a task that holds, at that moment, a
-valid SEND capability for that endpoint. A death, a spawn, a receive or a reply never adds a message. -/
+valid SEND capability for that endpoint - or by a message the KERNEL makes (an interrupt event, a death notice),
+which no task's authority stands behind. A death, a spawn, a receive or a reply never adds a message. -/
 theorem message_needs_send_cap {s s' : Sys} (h : SysStep s s') {e : ResId}
-    (hgrow : (s.i.q e).length < (s'.i.q e).length) : ∃ t k cp, Valid s.c t k SEND cp ∧ cp.rid = e := by
+    (hgrow : (s.i.q e).length < (s'.i.q e).length) :
+    (∃ t k cp, Valid s.c t k SEND cp ∧ cp.rid = e) ∨ (∃ m, s'.i.q e = s.i.q e ++ [m] ∧ s'.c = s.c) := by
   cases h with
   | life _ hi _ => exact absurd hgrow (Nat.not_lt.2 (lifeStar_len hi e))
+  | @kernelSend e0 m0 _ _ =>
+    by_cases hx : e = e0
+    · subst hx; exact Or.inr ⟨m0, by simp, rfl⟩
+    · simp [upd, hx] at hgrow
   | @sendRoom t e0 m k cp hv he _ _ _ _ =>
     by_cases hx : e = e0
-    · subst hx; exact ⟨t, k, cp, hv, he⟩
+    · subst hx; exact Or.inl ⟨t, k, cp, hv, he⟩
     · simp [upd, hx] at hgrow
   | sendFull _ _ _ _ _ _ => exact absurd hgrow (Nat.lt_irrefl _)
   | @call t e0 m k cp hv he _ _ _ _ =>
     by_cases hx : e = e0
-    · subst hx; exact ⟨t, k, cp, hv, he⟩
+    · subst hx; exact Or.inl ⟨t, k, cp, hv, he⟩
     · simp [upd, hx] at hgrow
   | reply _ => exact absurd hgrow (Nat.lt_irrefl _)
   | recvEmpty _ _ _ _ _ => exact absurd hgrow (Nat.lt_irrefl _)
@@ -391,6 +400,7 @@ theorem blocked_needs_send_cap {s s' : Sys} (h : SysStep s s') {u : TaskId} {e :
       exact ⟨u, k, cp, hv, he⟩
     · exact absurd (by simpa [upd, hx] using hnew) hold
   | sendRoom _ _ _ _ _ _ => exact absurd hnew hold
+  | kernelSend _ _ => exact absurd hnew hold
   | call _ _ _ _ _ _ => exact absurd hnew hold
   | reply _ => exact absurd hnew hold
   | recvEmpty _ _ _ _ _ => exact absurd hnew hold

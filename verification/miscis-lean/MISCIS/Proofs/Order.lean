@@ -52,6 +52,7 @@ theorem seqInv_step {s s' : Ipc} (hI : SeqInv s) (h : IpcStep s s') : SeqInv s' 
   cases h with
   | register _ => exact seqInv_sub hI (fun _ _ h => dropOn_keep h) rfl rfl
   | sendRoom _ _ _ => exact ⟨hI.lt, hI.inj⟩
+  | kernelSend _ _ => exact ⟨hI.lt, hI.inj⟩
   | @sendFull t e m _ _ _ =>
     refine ⟨?_, ?_⟩
     · intro u x hu; dsimp only at hu ⊢
@@ -156,6 +157,7 @@ theorem no_overtaking {s s' : Ipc} (h : IpcStep s s') {u v : TaskId} {e : ResId}
       have h2 : upd s.blk t none v = none := hv'
       rw [upd_other _ _ hvt, hv] at h2; cases h2
   | sendRoom _ _ _ => exfalso; rw [hv] at hv'; cases hv'
+  | kernelSend _ _ => exfalso; rw [hv] at hv'; cases hv'
   | call _ _ _ => exfalso; rw [hv] at hv'; cases hv'
   | reply _ => exfalso; rw [hv] at hv'; cases hv'
   | recvEmpty _ _ _ => exfalso; rw [hv] at hv'; cases hv'

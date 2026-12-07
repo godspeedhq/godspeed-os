@@ -90,6 +90,9 @@ inductive SysStep : Sys → Sys → Prop
       (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e)
       (hr : s.i.run t = .ready) (hl : s.i.live e = true) (hroom : (s.i.q e).length < QUEUE_DEPTH) :
       SysStep s ⟨s.c, { s.i with q := upd s.i.q e (s.i.q e ++ [m]), run := fun u => wakeRecv e (s.i.run u) }⟩
+  /-- A message the kernel makes - an interrupt event, a death notice - queued with no capability behind it. -/
+  | kernelSend {s : Sys} {e : ResId} {m : Msg} (hl : s.i.live e = true) (hroom : (s.i.q e).length < QUEUE_DEPTH) :
+      SysStep s ⟨s.c, { s.i with q := upd s.i.q e (s.i.q e ++ [m]), run := fun u => wakeRecv e (s.i.run u) }⟩
   /-- `send` into a full queue, after the SEND check: the sender blocks with its message recorded. -/
   | sendFull {s : Sys} {t : TaskId} {e : ResId} {m : Msg} {k : Slot} {cp : Cap}
       (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e)
