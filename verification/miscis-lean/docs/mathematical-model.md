@@ -129,6 +129,19 @@ supervisor lives.
 - *Its limit:* the seven sites are the model's list. One of them, SEND to a named endpoint at spawn, checks
   nothing the spawner holds (discovery report, section 12), and the theorem records that rather than hiding it.
 
+**`once_step` (CAP-L8).** A ONCE capability is a one-shot: it carries one message and is never copied. After any
+step, a capability carrying ONCE that a task holds is one of four things: the same one, in the same slot, as before;
+the slot's own capability after a send, cut down to ONCE alone (`spent_sends_nothing`: ONCE alone has no SEND, so
+it can never send again); a fresh one-shot that `DeriveCap` made from a capability WITHOUT ONCE; or one moved out of
+a slot that is empty afterwards.
+- *Why it is true:* `DeriveCap` refuses a ONCE source, a spawn's installs refuse one, and a transfer empties the
+  sender's slot. Every other step that writes a capability writes one whose rights have no ONCE bit.
+- *Checking it means something:* `Tests/Once.lean` has the supervisor make a one-shot, then drop the capability it
+  made it from. In that reachable state no step at all can give the supervisor a second copy.
+- *Its limit:* WHEN a send spends the capability is the model's `spendOnce` step. Whether a send that blocked on a
+  full queue and then failed, because the endpoint died, was "accepted" is the open question in the discovery
+  report (section 12, item 20).
+
 **`at_most_one_supervisor` (SUP-L1).** The kernel only creates a supervisor when none is alive, and a spawn
 request's child is never one.
 
