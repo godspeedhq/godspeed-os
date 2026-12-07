@@ -17,3 +17,6 @@ import MISCIS.Proofs.Once
 import MISCIS.Proofs.Outcome
 import MISCIS.Proofs.Conserve
 import MISCIS.Proofs.Lifecycle
+import MISCIS.Memory
+import MISCIS.Proofs.Memory
+import MISCIS.Proofs.UserPtr
