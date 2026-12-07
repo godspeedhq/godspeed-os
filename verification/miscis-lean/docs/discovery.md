@@ -676,6 +676,38 @@ Suspected (not yet confirmed; each needs a test or a closer read):
 - the generation counter's overflow check happens after the wrap, with other cores possibly past it;
 - `kill_task_by_slot` takes the slot lock without masking interrupts, while the tick takes the same lock.
 
+**Resolved, 2026-12-07** (by reading the code at `d30c6dc7`; the list above is left as found):
+- *Stale timed wake of a blocked sender* - **not reachable.** Every wait that arms a deadline clears it on every exit
+  (`RecvTimeout`, `syscall/dispatch.rs:616`; `Sleep`, 682 and 697; `CallDeadline`, 1726, 1734 and 1810); a task
+  killed mid-wait is Dead, which the scan skips, and reserving its slot resets the deadline.
+- *A sender's wake leaves `TASK_WAKE_PENDING` set* - **real, and it matters only on the Pi 2.** `wake_by_slot` sets
+  the flag on every wake, and only a receive-type block consumes it, so waking a blocked sender leaves it set. The
+  next receive-type block returns at once. Receives, `RecvTimeout`, `Call` and `Sleep`'s tick path loop and
+  re-check, so for them it is one extra iteration. `Park` re-parks. But `Sleep` under 10 ms on ARMv7 - the one port
+  with a high-resolution timer (`arch/arm/irq.rs`, `hires_arm`) - blocks once and returns: that sleep ends at once,
+  and a driver timing a device's settle delay with it gets no delay that time.
+- *A Call's reply cannot enter a full queue* - **real, under one condition.** `gs::ipc::reply` uses `try_send`, so a
+  reply to a full mailbox is refused and dropped (the server is told); the caller's `call_dequeue` searches only its
+  queue, so it waits until its deadline, or with plain `Call` until the server dies. It needs the caller's mailbox to
+  be full of other traffic: a service that awaits replies on the endpoint its clients send to, or a dedicated reply
+  mailbox filled with late replies (item 26).
+- *`free_io_table` after a timed-out invalidation* - **real.** `invalidate_device` only logs when the command buffer
+  does not drain (`arch/x86_64/iommu.rs:626`), and `unconfine` frees the I/O page-table frames regardless (804), so a
+  device could walk a stale cached translation into frames the allocator has handed out again. Also to check against
+  the AMD-Vi specification: the head reaching the tail shows the commands were fetched; completion is what
+  `COMPLETION_WAIT` reports.
+- *Interrupt routes keyed on a bare id* - **not reachable**, because of the order the kill path keeps: routes are
+  released (`task/scheduler.rs:3107-3108`) before ids are freed (3149, 3263). Proved in the model as
+  `freed_id_unrouted`; `Tests/Irq.lean` shows what the other order would do.
+- *The generation counter checks after the wrap* - **real, unreachable in practice.** The core that draws 0 panics;
+  another may draw 1, 2, ... in the instant before the halt reaches it. It takes 2^32 generations.
+- *`kill_task_by_slot` takes the slot lock without masking interrupts* - **not reachable today, by the callers'
+  discipline, not the lock's.** The tick does take that lock (`release_dead_slot`, from `drain_pending_kstack`), but
+  every path into `kill_task_by_slot` - the `Kill` and `Exit` system calls, neither of which blocks first, and the
+  user-fault handlers - runs with interrupts masked, and the kill path does not unmask them. A future caller that
+  did not would deadlock its core against the tick. `reserve_task_slot` and `release_task_slot` mask around the same
+  lock; `kill_task_by_slot` could do the same.
+
 ### The constitution and the code disagree
 
 8. **Per-core run queues and the routing map** (4.2, 8.3, 9.1). The code has one shared task table filtered by
