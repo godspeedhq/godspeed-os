@@ -19,7 +19,7 @@ Registry: `verification/invariants/registry.md` rows CAP-001, CAP-002 cite these
 | CAP-L3 | 7.5 | a stale capability authorises nothing | `stale_never_valid`, `ended_never_valid` | Machine-checked | Source-reviewed | A1, A9, A10 |
 | CAP-L4 | 7.5, D25 | id reuse restores nothing | `stale_never_valid` (with `EpBelow`, `gen_mono_star`) | Machine-checked | Source-reviewed | as CAP-L3 |
 | CAP-L5 | 7.5 (the by-holdings gate) | ids 1-19 fixed forever | `stable_fixed` | Machine-checked | Source-reviewed | also means a privilege cannot be revoked (discovery 12, item 9) |
-| CAP-L6 | 7.4 | SEND names an endpoint | `message_needs_send_cap`, `blocked_needs_send_cap`, `authorised_target_live` | Machine-checked (joined model) | Source-reviewed | a message enters an endpoint's queue, or waits blocked on it, only from a holder of a valid SEND capability for it; that capability's endpoint is alive to IPC. A send and the capability transfer it carries are two steps in the join |
+| CAP-L6 | 7.4 | SEND names an endpoint | `message_needs_send_cap`, `blocked_needs_send_cap`, `authorised_target_live` | Machine-checked (joined model) | Source-reviewed | a message enters an endpoint's queue, or waits blocked on it, only from a holder of a valid SEND capability for it, or (a queue only) as a message the kernel makes - an interrupt event or a death notice (`kernelSend`, added 2026-12-07 when the AUX-1 review found the model lacked it); that capability's endpoint is alive to IPC. Which endpoints the kernel's own messages go to (the vector's route holder, the supervisor) is not modelled in the join. A send and the capability transfer it carries are two steps in the join |
 | CAP-L7 | 14.1 | spawn does not escalate privileges | `no_privilege_escalation` (from `provenance_step`); `only_supervisor_holds_image_spawn` | Machine-checked | Source-reviewed | about the stable privileges (ids 1-19). Send peers named at spawn are endpoints, not privileges, and are not checked against the spawner (discovery 12) |
 | CAP-L8 | 8.2 | a ONCE capability carries one message | `once_step`, `spent_sends_nothing` | Machine-checked | Source-reviewed | never copied, only moved, and spent means ONCE alone. WHEN the kernel spends it is the model's `spendOnce` step; whether a send that blocks and then fails on a dead endpoint was "accepted" awaits a ruling (discovery 12, item 20) |
 | CAP-L9 | 7.6, 8.5 | a moved capability is in one place | `no_duplication` (the message leg); `Step.transfer` (the table legs, one step) | Machine-checked **in two halves** | Source-reviewed | a capability in flight travels in a message, and no step copies a message; the tables' leg is one atomic `transfer` in the capability model. A single model in which one capability passes table, message, table is not built (docs/limitations.md) |
@@ -111,9 +111,15 @@ Tests: `Tests/Irq.lean`.
 | SMP-L1 | 8.3 | a cross-core send obeys the same rules | the joined model's send steps | Holds by construction | Source-reviewed: the routing tables are global, the core only decides who wakes | no step in any model depends on the sender's core |
 | SMP-L2 | 10.5, SCH-001 | a slot's memory is freed only after no core holds it | `freed_only_by_reclaim` (frames wait for `running`); `SchStep.release` (the slot waits for every core) | Machine-checked in two models | Source-reviewed | **under sequential consistency**, stated as hypothesis A15 and A20: the kill-and-claim handshake is SeqCst in the code (`task/scheduler.rs`, V3) and is one step in the models |
 
+## Auxiliary (AUX), 2026-12-07
+
+| ID | Statement | Evidence | Proof | Limits |
+|---|---|---|---|---|
+| AUX-1 | each auxiliary system call changes no MISCIS table, or is modelled with the change it makes | `docs/auxiliary.md`: all 45 dispatch arms, each modelled or reviewed | Source-reviewed (the modelled half by its Lean steps) | the review found one write the models lacked - `FireIrq`'s interrupt event, a kernel-made message - now `kernelSend` |
+
 ## Not yet modelled
 
-IPC-L6, AUX-1 (the auxiliary system calls; its IPC half is J-1), BND-L1: Not
+IPC-L6, BND-L1: Not
 modelled. Their statements are in the discovery report, section 11.
 
 ## Invariant parts (supporting)

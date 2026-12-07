@@ -79,7 +79,8 @@ the capability check, every death and spawn carried out on both sides):
 - the two always agree on which tasks and endpoints are alive (`join_coupled`), and every capability step the
   capability model allows, the joined kernel can take (`join_follows_cap_step`);
 - a message enters a queue, or a sender comes to wait blocked, only from a task holding a valid SEND capability
-  for that endpoint at that moment (`message_needs_send_cap`, `blocked_needs_send_cap`);
+  for that endpoint at that moment - or, for a queue, as a message the kernel makes itself (an interrupt event, a
+  death notice), which no task's authority stands behind (`message_needs_send_cap`, `blocked_needs_send_cap`);
 - a capability that passes the check names an endpoint IPC sees alive: the generation check is the liveness check
   (`authorised_target_live`);
 - **a death reclaims everything** the model holds (LIF-L2): afterwards the task's table is empty, no capability for
@@ -131,7 +132,8 @@ And for interrupt routing (Phase 7, `MISCIS/Irq.lean`; every theorem rests on `i
 **What that does not mean.** These are facts about the MODEL. That the model matches the Rust is established by
 source review and traceability (every definition names the code it models), not by a tool. Capabilities and IPC
 are modelled and joined, memory isolation, scheduling and interrupt routing are each modelled on their own, and SMP routing's obligations
-reduce to proved ones under a stated hypothesis, and auxiliary system calls are not modelled (AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
+reduce to proved ones under a stated hypothesis, and every auxiliary system call is reviewed against MISCIS state
+(`docs/auxiliary.md`, AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
 
 ## Reading it

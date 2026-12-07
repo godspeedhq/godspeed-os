@@ -315,8 +315,9 @@ proof shows every step keeps them equal.
    the task started and the endpoint registered; the proof checks that registering wakes nobody, which needs one
    fact from the IPC invariant (no send record names a dead endpoint).
 4. *Authority* (`message_needs_send_cap`, `blocked_needs_send_cap`): a queue grows, or a sender starts waiting, only
-   by a send from a task holding a valid SEND capability for that endpoint at that moment. Deaths, spawns, receives
-   and replies never add a message. And `authorised_target_live`: a capability that passes the check names an
+   by a send from a task holding a valid SEND capability for that endpoint at that moment, or (a queue only) by a
+   message the kernel makes - an interrupt event for the driver holding the vector, a death notice for the
+   supervisor. Deaths, spawns, receives and replies never add a message. And `authorised_target_live`: a capability that passes the check names an
    endpoint IPC sees alive, so the kernel's single generation comparison also answers "is it alive?" - which is
    how 8.7 says the send-during-restart race is closed.
 
@@ -336,8 +337,8 @@ proof shows every step keeps them equal.
 
 **Checking that it means something.** `Tests/Join.lean` runs the capability tests' boot (supervisor, then a child)
 as a joined run; the supervisor sends the child a message through the capability the spawn gave it; in that state
-no task holds SEND for the supervisor's own endpoint, and the gate theorem shows no step at all can queue a message
-there; and a death carried out on the capability side only is shown to break the agreement.
+no task holds SEND for the supervisor's own endpoint, and the gate theorem shows no task can queue a message
+there - only the kernel's own notices can arrive; and a death carried out on the capability side only is shown to break the agreement.
 
 **What it does not cover.** A send and the capability transfer it carries are two joined steps, not one. The join
 allows a capability step to bring any life-cycle IPC steps that end in agreement, including some the kernel never

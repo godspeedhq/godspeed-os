@@ -7,12 +7,12 @@ What the machine-checked results do NOT establish. Read this before citing any o
    simplifications are listed in `assumptions.md`. No tool checks the correspondence, and a kernel change can make
    the model stale without any build failing. CI re-runs the proofs on a kernel change; it cannot tell whether the
    model still matches.
-2. **Two responsibilities of six, modelled and joined.** Capabilities and IPC, each its own model, and since
-   2026-12-07 run together as one kernel (`MISCIS/Join.lean`), where every IPC send and receive passes the
-   capability check and every death and spawn happens on both sides. Memory isolation, scheduling, interrupt
-   routing and SMP routing are not modelled, and the capability model's `refuse` step stands in for all of their
-   steps (`assumptions.md`, A9). The capability theorems hold for the kernel only if no step of those four, and no
-   auxiliary system call, changes capability state (obligation AUX-1, open). In the join a send and the capability
+2. **Six responsibilities, two of them joined.** Capabilities and IPC run together as one kernel
+   (`MISCIS/Join.lean`), where every IPC send and receive passes the capability check and every death and spawn
+   happens on both sides. Memory isolation, scheduling and interrupt routing each have a model of their own, not
+   joined to the others; SMP routing's obligations reduce to those models. That no memory, scheduling or interrupt
+   step changes a capability table, and no auxiliary system call writes a MISCIS table except as modelled, is
+   source-reviewed (`docs/auxiliary.md`, AUX-1), not machine-checked. In the join a send and the capability
    transfer it carries are two steps, and the join allows some pairings of a capability step with life-cycle IPC
    steps that the kernel never makes; both only let the model do more.
 3. **No concurrency.** Each step is atomic (A1). Weak memory ordering, and interleavings across cores, are not
