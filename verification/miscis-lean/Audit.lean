@@ -60,6 +60,11 @@ open MISCIS
 #print axioms one_core
 #print axioms reserve_resets
 #print axioms reserve_inherits_nothing
+#print axioms irqInv_reachable
+#print axioms route_owned
+#print axioms death_clears_routes
+#print axioms freed_id_unrouted
+#print axioms unmask_by_owner
 #print axioms only_kill_ends
 #print axioms death_reclaims
 #print axioms without_sub
@@ -105,3 +110,6 @@ open MISCIS
 #print axioms MISCIS.Tests.Memory.unconfined_reaches_private
 #print axioms MISCIS.Tests.Sched.reach_z9
 #print axioms MISCIS.Tests.Sched.zombie_records_survive
+#print axioms MISCIS.Tests.Irq.reach_k6
+#print axioms MISCIS.Tests.Irq.new_owner_unrouted
+#print axioms MISCIS.Tests.Irq.early_free_hands_line

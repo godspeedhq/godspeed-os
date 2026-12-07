@@ -10,3 +10,4 @@ import Tests.Provenance
 import Tests.Once
 import Tests.Memory
 import Tests.Sched
+import Tests.Irq

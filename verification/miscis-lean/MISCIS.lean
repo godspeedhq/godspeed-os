@@ -22,3 +22,5 @@ import MISCIS.Proofs.Memory
 import MISCIS.Proofs.UserPtr
 import MISCIS.Sched
 import MISCIS.Proofs.Sched
+import MISCIS.Irq
+import MISCIS.Proofs.Irq
