@@ -72,6 +72,12 @@ open MISCIS
 #print axioms narrowRecv_sub
 #print axioms derive_sub
 #print axioms resourceMint_sub
+#print axioms finv_reachable
+#print axioms flight_only_supervisor_holds_image_spawn
+#print axioms flight_stale_never_valid
+#print axioms post_moves
+#print axioms install_moves
+#print axioms discard_drops
 #print axioms provenance_step
 #print axioms provenance_init
 #print axioms no_privilege_escalation
@@ -116,3 +122,7 @@ open MISCIS
 #print axioms MISCIS.Tests.Irq.early_free_hands_line
 #print axioms MISCIS.Bounds.endpoint_ids_bounded
 #print axioms MISCIS.Bounds.never_drops
+#print axioms MISCIS.Tests.Flight.reach_f5
+#print axioms MISCIS.Tests.Flight.delivered
+#print axioms MISCIS.Tests.Flight.moved_not_copied
+#print axioms MISCIS.Tests.Flight.stale_on_arrival

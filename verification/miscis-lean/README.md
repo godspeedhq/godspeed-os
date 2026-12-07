@@ -56,8 +56,13 @@ And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable
 - blocked senders are served **oldest first**: no two share a start number (`seq_distinct`), there is always an
   oldest to serve (`promote_enabled`), and a younger sender never leaves its wait with success while an older one
   on the same endpoint still waits (`no_overtaking`);
-- **no message is ever duplicated** (CAP-L9, the leg in flight): a step adds at most one place holding a message,
-  and only by sending it; promoting a blocked sender moves its message rather than copying it (`no_duplication`).
+- **no message is ever duplicated**: a step adds at most one place holding a message, and only by sending it;
+  promoting a blocked sender moves its message rather than copying it (`no_duplication`);
+- **a transferred capability is moved, never copied** (CAP-L9, `MISCIS/Flight.lean`): it leaves the sender's table
+  into flight and is installed from there, as the kernel does, and each move leaves the count of places holding it
+  unchanged (`post_moves`, `install_moves`); every capability guarantee holds with capabilities in flight
+  (`finv_reachable`), and one whose resource ended while it was in flight authorises nothing on arrival
+  (`flight_stale_never_valid`).
 
 And for the reply side of `Call` (IPC-L5, `MISCIS/Reply.lean`, a third model; both rest on `rInv_reachable`):
 
@@ -163,6 +168,7 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Proofs/Sched.lean` | the scheduler invariant and SCH-L1 to SCH-L3 |
 | `MISCIS/Irq.lean` | the vector-to-endpoint table, line masks, id ownership (`IrqStep`) |
 | `MISCIS/Proofs/Irq.lean` | the routing invariant and INT-L1 to INT-L3 |
+| `MISCIS/Flight.lean`, `MISCIS/Proofs/Flight.lean` | capabilities in flight: a transfer in two steps, and CAP-L9 |
 | `MISCIS/Proofs/Bounds.lean` | the endpoint-id allocator: its counter never reaches the panic |
 | `docs/auxiliary.md`, `docs/bounds.md` | the AUX-1 and BND-L1 reviews, call by call and table by table |
 | `Tests.lean`, `Tests/Capabilities.lean`, `Tests/IPC.lean`, `Tests/Reply.lean`, `Tests/Join.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |

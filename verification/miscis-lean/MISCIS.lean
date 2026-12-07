@@ -25,3 +25,5 @@ import MISCIS.Proofs.Sched
 import MISCIS.Irq
 import MISCIS.Proofs.Irq
 import MISCIS.Proofs.Bounds
+import MISCIS.Flight
+import MISCIS.Proofs.Flight

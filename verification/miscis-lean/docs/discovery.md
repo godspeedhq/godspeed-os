@@ -695,7 +695,7 @@ Suspected (not yet confirmed; each needs a test or a closer read):
   does not drain (`arch/x86_64/iommu.rs:626`), and `unconfine` frees the I/O page-table frames regardless (804), so a
   device could walk a stale cached translation into frames the allocator has handed out again. Also to check against
   the AMD-Vi specification: the head reaching the tail shows the commands were fetched; completion is what
-  `COMPLETION_WAIT` reports.
+  the specification's completion-wait command reports.
 - *Interrupt routes keyed on a bare id* - **not reachable**, because of the order the kill path keeps: routes are
   released (`task/scheduler.rs:3107-3108`) before ids are freed (3149, 3263). Proved in the model as
   `freed_id_unrouted`; `Tests/Irq.lean` shows what the other order would do.

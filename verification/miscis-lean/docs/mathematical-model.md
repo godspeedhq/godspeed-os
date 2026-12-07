@@ -156,6 +156,18 @@ code's `assert!(id.0 >= 100)` in `bump_generation` is what keeps it so. The theo
 them; the discovery report (section 12, item 9) records that it also means a privilege cannot be revoked short of
 killing its holder.
 
+**A transfer in two steps (CAP-L9, `MISCIS/Flight.lean`).** The capability model moves a transferred capability
+from one table to another in one step. The kernel does it in two: the send takes it out of the sender's table into
+the message, and the receive installs it in the receiver's - or the message is dropped, and the capability with it.
+The flight model adds that middle place. It is built on top of the capability model without changing it: a flight
+state is a capability state plus the list of capabilities riding in messages. Every capability step is a flight
+step, plus `post`, `install` and `discard`. Two things are proved. The capability invariant still holds in every
+flight state (`finv_reachable`), with one more fact - a capability in flight names a registered resource and is not
+IMAGE_SPAWN. And a transfer never makes a second copy: count the places holding a capability, live tasks' slots
+plus the flight, and a post or an install leaves the number unchanged (`post_moves`, `install_moves`), a drop lowers
+it. The counting needs one fact about sums: changing one term of a sum over a list without repeats changes the sum
+by that term alone.
+
 **Rights never widen (CAP-L2).** `derive_sub`, `narrowRecv_sub`, `resourceMint_sub`: each way the kernel computes
 a new capability's rights from an old one gives a subset of the old rights (plus ONCE at most, which only limits).
 Proved bit by bit: two bytes are equal when their eight bits are.

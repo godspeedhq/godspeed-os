@@ -59,9 +59,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     Page tables are a relation (A14), the TLB is a quiescence flag (A15), and the IOMMU is assumed to do what its
     tables say (A17). The arena zeroing is the D31 fix's, which is on `fix/discovery-defects`, not on the branch
     this model's other citations are at.
-12. **A capability's journey is proved in two halves** (CAP-L9, 2026-12-07). No step copies a message
-    (`no_duplication`), and the capability model's `transfer` moves a capability from one table to another in one
-    step. The kernel does it in between: the capability leaves the sender's table into a queued message and is
-    installed when the receiver takes it. A model where the same capability passes through all three places, so
-    that "in exactly one place" is one theorem, needs capabilities in flight in the capability state; it is not
-    built.
+12. **A capability's journey is one model, but not joined to the IPC queues** (CAP-L9, 2026-12-07). The flight
+    model (`MISCIS/Flight.lean`) has the capability leave the sender's table into flight and be installed from it,
+    as the kernel does, and proves the count of places holding it unchanged by each move. Its flight is a list of
+    capabilities, not the IPC model's queues: which message a capability rides in, and that the message reaches the
+    receiver the capability is installed for, is the IPC model's (`no_duplication`), not joined to this one.
