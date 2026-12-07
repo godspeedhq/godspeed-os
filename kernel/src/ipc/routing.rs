@@ -228,8 +228,9 @@ pub fn take_blocked_sender(ep: EndpointId) -> Option<usize> {
     Some(s)
 }
 
-/// The task in `slot` is dying: if it was blocked sending, withdraw it, so a later dequeue on that
-/// endpoint cannot wake the slot's NEXT occupant (backlog/90 D3). Its message was never accepted (the
+/// The task in `slot` is dying, or its slot is being reserved for a new life: if a blocked send is recorded
+/// for it, withdraw it, so a later dequeue on that endpoint cannot wake the slot's NEXT occupant (backlog/90
+/// D3; at reservation too, D37, because a task killed mid-syscall can record one after its death cleared it). Its message was never accepted (the
 /// send had not returned), so it is dropped - counted and said - and any cap it carried goes with it,
 /// as it does for a send to an endpoint that died.
 pub fn forget_blocked_sender(slot: usize) {
@@ -397,11 +398,12 @@ fn clear_call_await_inner(caller_slot: usize) {
     }
 }
 
-/// Clear a task's outstanding-call record. Called from the task-kill path so a dying caller's stale
-/// entry cannot, after its slot is reused, cause a future `take_call_waiter` to spuriously wake the
-/// slot's new occupant. A lone relaxed store is sufficient: the slot is not reused until `TASK_VALID`
-/// is set false later in the kill path (with its own release fence), and a stale entry is otherwise
-/// harmless (`wake_by_slot` guards on `TASK_VALID`).
+/// Clear a task's outstanding-call record, so a stale entry cannot, after the slot is reused, make a
+/// future `take_call_waiter` wake the slot's new occupant. Called from the task-kill path, and again when
+/// the slot is reserved for its next life (`reserve_task_slot`, backlog/90 D37): the kill path's clear
+/// alone was not enough, because a task killed in the middle of a `Call` on another core finishes that
+/// system call first and can register the call again after it. A lone relaxed store, ordered before the
+/// new life by the slot's `commit_task` (its Release store of the state).
 pub fn clear_call_await(caller_slot: usize) {
     clear_call_await_inner(caller_slot);
 }

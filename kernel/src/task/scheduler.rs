@@ -1250,7 +1250,7 @@ pub fn reserve_task_slot(core_id: u32) -> Option<usize> {
     // IRQ-safe: TASK_SLOT_LOCKED is also taken from the kill path (which runs in the timer ISR), so the
     // hold must mask interrupts - else a task preempted mid-reserve holds it and the pinned supervisor
     // respawn deadlocks reserving its own slot. without_interrupts is a safe smp/ call (no task/ unsafe).
-    crate::smp::without_interrupts(|| {
+    let slot = crate::smp::without_interrupts(|| {
         task_slot_lock();
         // SAFETY: lock held; exclusive access to TASK_VALID/TASK_CORE across all cores.
         let result = unsafe {
@@ -1293,7 +1293,21 @@ pub fn reserve_task_slot(core_id: u32) -> Option<usize> {
         };
         task_slot_unlock();
         result
-    })
+    })?;
+    // And the previous life's two IPC records, which the kill path clears but cannot clear for good
+    // (backlog/90 D37, MISCIS-Lean discovery item 28). The kill clears the call it awaited and its blocked
+    // send early, then waits for its core to let it go - and a task killed in the middle of a system call
+    // on another core finishes that call first, with interrupts masked, and can register either again.
+    // Nothing cleared them afterwards, so the slot's next task began awaiting the dead one's reply (a
+    // `ReplyDead` wake it never asked for, when that endpoint died) or holding its blocked send (the dead
+    // task's message promoted into a queue, and this task woken for it). Cleared HERE, where every life
+    // begins, for the reason SEC-35 gives above. After the slot lock, not under it: `forget_blocked_sender`
+    // takes the routing table and says what it dropped, and nothing may print under a lock the tick takes
+    // (D28). The slot is Dead until `commit_task`, and every waker skips a Dead slot, so nothing between
+    // the claim and these two lines can act on the records.
+    crate::ipc::routing::clear_call_await(slot);
+    crate::ipc::routing::forget_blocked_sender(slot);
+    Some(slot)
 }
 
 /// Initialise the CapTable for a reserved slot **in-place in BSS** and return
