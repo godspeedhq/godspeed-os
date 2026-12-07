@@ -16,6 +16,7 @@ that a kernel change and the model's update can be one pull request.
 | 2. Foundations | done: the capability state, every capability step, boot |
 | 3. Capabilities (first milestone) | done, machine-checked: see below |
 | 4. IPC | done for queues and waits, and for which message a `Call` returns (IPC-L5), machine-checked: see below (order is not modelled) |
+| Joining capabilities and IPC | done, machine-checked: see below (the reply model stays apart) |
 | 5-7 | not started |
 
 **What is machine-checked** (all at GodspeedOS `d30c6dc7`, every theorem resting only on Lean's three standard
@@ -53,9 +54,21 @@ its own answer. The kernel matches a reply by who sent it, not by the reply cap 
 earlier, timed-out call, or an ordinary message from the target, is returned instead; and a reply sent by a worker
 the reply cap was moved to is never returned at all. `docs/discovery.md` (status, 2026-12-07) has both.
 
+And with the capability and IPC models run as one kernel (`MISCIS/Join.lean`, every IPC send and receive gated by
+the capability check, every death and spawn carried out on both sides):
+
+- every run of the joined kernel is a run of each model, so **every capability theorem and every IPC theorem above
+  holds of the joined kernel** (`join_cap_reachable`, `join_ipc_reachable`);
+- the two always agree on which tasks and endpoints are alive (`join_coupled`), and every capability step the
+  capability model allows, the joined kernel can take (`join_follows_cap_step`);
+- a message enters a queue, or a sender comes to wait blocked, only from a task holding a valid SEND capability
+  for that endpoint at that moment (`message_needs_send_cap`, `blocked_needs_send_cap`);
+- a capability that passes the check names an endpoint IPC sees alive: the generation check is the liveness check
+  (`authorised_target_live`).
+
 **What that does not mean.** These are facts about the MODEL. That the model matches the Rust is established by
 source review and traceability (every definition names the code it models), not by a tool. Capabilities and IPC
-are modelled, each on its own; the other four are not yet, and joining the two is open (AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
+are modelled and joined; the other four are not yet, and auxiliary system calls are not modelled (AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
 
 ## Reading it
@@ -73,7 +86,9 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Proofs/IPC.lean` | the IPC invariant, its proof for every step, and the IPC theorems |
 | `MISCIS/Reply.lean` | the reply side of `Call`: generations, stamps, and which message a call returns (`RStep`) |
 | `MISCIS/Proofs/Reply.lean` | its invariant, and the two reply theorems |
-| `Tests.lean`, `Tests/IPC.lean`, `Tests/Reply.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |
+| `MISCIS/Join.lean` | the two models as one kernel: gated IPC steps, deaths and spawns on both sides (`SysStep`) |
+| `MISCIS/Proofs/Join.lean` | the agreement invariant, the projections, and the authority theorems |
+| `Tests.lean`, `Tests/Capabilities.lean`, `Tests/IPC.lean`, `Tests/Reply.lean`, `Tests/Join.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |
 | `Audit.lean` | which axioms each theorem rests on |
 
 ## Running it

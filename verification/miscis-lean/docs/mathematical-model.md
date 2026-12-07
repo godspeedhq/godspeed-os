@@ -129,7 +129,7 @@ Proved bit by bit: two bytes are equal when their eight bits are.
 ## 7. Checks that the proofs mean something
 
 A theorem "every reachable state satisfies P" is worthless if no interesting state is reachable, or if every state
-satisfies P anyway. `Tests.lean` rules both out:
+satisfies P anyway. `Tests/Capabilities.lean` rules both out:
 
 - boot, then the kernel creates the supervisor, then the supervisor spawns a child: each a real `Step`. In that
   state the supervisor holds IMAGE_SPAWN and the child holds a valid capability, so the theorems are about real
@@ -179,7 +179,7 @@ kernel before the `ReplyDead` amendment, whose endpoint death left a caller awai
 
 **What it does not cover.** Which blocked sender a receive serves is left free, so oldest-first is not proved.
 Endpoints have no generation here; "a Call returns only its target's current reply" is section 9's model. And the
-two models are separate: proving that no IPC step changes capability state, and the reverse, is obligation AUX-1.
+two models are separate here; section 10 joins them.
 
 ## 9. Which message a `Call` returns (IPC-L5)
 
@@ -228,7 +228,56 @@ kernel does not support. `docs/discovery.md` (status, 2026-12-07) records both f
 it has no blocked senders (section 8 proves those). Each simplification lets more happen, never less, so the two
 safety theorems are not weakened by them, but nothing yet proves the two models agree.
 
-## 10. What a proof here rests on
+## 10. The two models as one kernel
+
+**The problem.** Each model so far assumed the other away. The capability model let `refuse` stand for every IPC
+step, which is only right if no IPC step changes capability state. The IPC model let any task send anywhere, which
+is only right if the kernel's capability check happens first. Both assumptions are true of the code, so the honest
+thing is to stop assuming them: run the two together and prove what was assumed.
+
+**The joined state** is simply the pair: a capability state and an IPC state. **A joined step** is one of two
+things. Either a capability step, carried out together with whatever IPC steps keep the two sides in agreement (for
+a death, the endpoint dies and the task dies; for a spawn, the task starts and its endpoint is registered; for
+everything else, nothing). Or an IPC step, allowed only when the capability check passes: SEND for a send or a
+call, RECV for a receive.
+
+**What "agreement" means** is `Coupled`: IPC sees an endpoint alive exactly when the capability model's record of
+it is Alive, and IPC sees a task dead exactly when the capability model does. In the kernel these are not two facts
+kept in step; they are the same fact, written in two tables on the same path. Here they are two tables, and the
+proof shows every step keeps them equal.
+
+**What is proved.**
+
+1. *Each side of a joined run is a run of that side's model* (`join_cap_reachable`, `join_ipc_reachable`). This
+   is the payoff: every theorem in sections 6, 8 and 9 that starts "in every reachable state" now holds of the
+   joined kernel, with nothing assumed about the other side. The proof is short, because each joined step is made
+   of the two models' own steps; that is the point of building it that way.
+2. *The two always agree* (`join_coupled`). Proved by the usual induction. The IPC steps change no endpoint's
+   liveness and never bring a dead task back, and a capability step only joins when the agreement holds after it.
+3. *The join never blocks a capability step* (`join_follows_cap_step`). Without this, (1) could be true for a
+   cheap reason: a joined kernel that simply cannot die or spawn. So for each of the twelve capability steps the
+   proof constructs the IPC side that keeps the agreement. Most need none. A death needs its endpoint killed and
+   the task killed; the proof checks that ends exactly the right endpoints, which needs one fact from the
+   capability invariant (only delegated resources have owners, so a death ends no other endpoint). A spawn needs
+   the task started and the endpoint registered; the proof checks that registering wakes nobody, which needs one
+   fact from the IPC invariant (no send record names a dead endpoint).
+4. *Authority* (`message_needs_send_cap`, `blocked_needs_send_cap`): a queue grows, or a sender starts waiting, only
+   by a send from a task holding a valid SEND capability for that endpoint at that moment. Deaths, spawns, receives
+   and replies never add a message. And `authorised_target_live`: a capability that passes the check names an
+   endpoint IPC sees alive, so the kernel's single generation comparison also answers "is it alive?" - which is
+   how 8.7 says the send-during-restart race is closed.
+
+**Checking that it means something.** `Tests/Join.lean` runs the capability tests' boot (supervisor, then a child)
+as a joined run; the supervisor sends the child a message through the capability the spawn gave it; in that state
+no task holds SEND for the supervisor's own endpoint, and the gate theorem shows no step at all can queue a message
+there; and a death carried out on the capability side only is shown to break the agreement.
+
+**What it does not cover.** A send and the capability transfer it carries are two joined steps, not one. The join
+allows a capability step to bring any life-cycle IPC steps that end in agreement, including some the kernel never
+makes; that only allows more. The reply model (section 9) is not part of the join. And the other four
+responsibilities, and the auxiliary system calls, are still outside every model.
+
+## 11. What a proof here rests on
 
 - **Lean's kernel**, the small program that checks every proof step, and **three axioms** every ordinary Lean proof
   uses (propositional extensionality, choice, quotient soundness). `Audit.lean` prints each theorem's axioms;

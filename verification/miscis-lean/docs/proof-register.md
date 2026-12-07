@@ -19,7 +19,7 @@ Registry: `verification/invariants/registry.md` rows CAP-001, CAP-002 cite these
 | CAP-L3 | 7.5 | a stale capability authorises nothing | `stale_never_valid`, `ended_never_valid` | Machine-checked | Source-reviewed | A1, A9, A10 |
 | CAP-L4 | 7.5, D25 | id reuse restores nothing | `stale_never_valid` (with `EpBelow`, `gen_mono_star`) | Machine-checked | Source-reviewed | as CAP-L3 |
 | CAP-L5 | 7.5 (the by-holdings gate) | ids 1-19 fixed forever | `stable_fixed` | Machine-checked | Source-reviewed | also means a privilege cannot be revoked (discovery 12, item 9) |
-| CAP-L6 | 7.4 | SEND names an endpoint | - | Not modelled | Pending | the IPC model (below) takes the capability check as passed; joining the two is AUX-1 |
+| CAP-L6 | 7.4 | SEND names an endpoint | `message_needs_send_cap`, `blocked_needs_send_cap`, `authorised_target_live` | Machine-checked (joined model) | Source-reviewed | a message enters an endpoint's queue, or waits blocked on it, only from a holder of a valid SEND capability for it; that capability's endpoint is alive to IPC. A send and the capability transfer it carries are two steps in the join |
 | CAP-L7 | 14.1 | spawn does not escalate privileges | `PrivsOK` in `Step.spawn`; consequence in `only_supervisor_holds_image_spawn` | Modelled; general theorem pending | Source-reviewed | send peers named at spawn are not checked against the spawner (discovery 12) |
 | CAP-L8 | 8.2 | a ONCE capability carries one message | `Step.spendOnce`, `derive` refuses ONCE | Modelled; theorem pending | Source-reviewed | the QueueFull-then-death case awaits a ruling (discovery 12, item 20) |
 | CAP-L9 | 7.6, 8.5 | a moved capability is in one place | `Step.transfer` removes then installs | Modelled; theorem pending | Source-reviewed | A2 |
@@ -56,9 +56,22 @@ all ten steps (`rInv_reachable`). `Tests/Reply.lean` reaches every case below by
 | IPC-R2 | 8.2 (2026-11-01 amendment) | a reply cap "may still be MOVED, so a server can hand a request to a worker" | `worker_reply_never_returned` | **Counterexample in the model** | Source-reviewed | the worker's reply is stamped with the worker's endpoint, so the caller's `Call` never takes it: it waits until its deadline or the server's death, then reports `ReplyDead` with its answer in its mailbox. No in-tree service moves a reply cap (searched 2026-12-07) |
 | IPC-X2 | D36 | re-registering an id finds no blocked sender | `reregister_finds_no_sender` | Machine-checked | Source-reviewed | so D36's fix is defence in depth: it acts only if the kill path's drain is missed |
 
+## Joining (J), 2026-12-07
+
+The joined model is `MISCIS/Join.lean`; the proofs `MISCIS/Proofs/Join.lean`. Tests: `Tests/Join.lean` runs the
+capability tests' boot as a joined run, makes an authorised send, shows no step can queue a message for an endpoint
+nobody holds SEND for, and shows a capability-side death with no IPC side breaks the agreement.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| J-1 | A9 (for IPC) | no IPC step changes capability state, and the capability theorems hold of the joined kernel | `join_cap_reachable` | Machine-checked | Source-reviewed | IPC steps leave the capability state alone by construction; what is proved is that every joined run projects to a capability run |
+| J-2 | the IPC model's assumption | the IPC theorems hold of the joined kernel | `join_ipc_reachable` | Machine-checked | Source-reviewed | |
+| J-3 | 8.6, 7.5 | the two models agree on which tasks and endpoints are alive | `join_coupled` | Machine-checked | Source-reviewed | death and spawn bring their IPC steps (`LifeStep`); the joined model also allows life steps the kernel never pairs, which only allows more |
+| J-4 | | the join never refuses a capability step | `join_follows_cap_step` | Machine-checked | Source-reviewed | all twelve capability steps, death and spawn included |
+
 ## Not yet modelled
 
-MEM-L1 to MEM-L7, IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1, BND-L1: Not
+MEM-L1 to MEM-L7, IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1 (the auxiliary system calls; its IPC half is J-1), BND-L1: Not
 modelled. Their statements are in the discovery report, section 11.
 
 ## Invariant parts (supporting)
