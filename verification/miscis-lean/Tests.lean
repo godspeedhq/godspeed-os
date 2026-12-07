@@ -7,3 +7,4 @@ import Tests.IPC
 import Tests.Reply
 import Tests.Join
 import Tests.Provenance
+import Tests.Once
