@@ -711,9 +711,18 @@ Suspected (not yet confirmed; each needs a test or a closer read):
   while the caller still waits.
 - *`free_io_table` after a timed-out invalidation* - **real.** `invalidate_device` only logs when the command buffer
   does not drain (`arch/x86_64/iommu.rs:626`), and `unconfine` frees the I/O page-table frames regardless (804), so a
-  device could walk a stale cached translation into frames the allocator has handed out again. Also to check against
-  the AMD-Vi specification: the head reaching the tail shows the commands were fetched; completion is what
-  the specification's completion-wait command reports.
+  device could walk a stale cached translation into frames the allocator has handed out again.
+
+  **Checked the same day: it is wider than a timeout.** The head register advances when the IOMMU FETCHES a
+  command, not when it has carried it out; the specification's completion-wait command (opcode 0x1) is the command that
+  completes only after every command before it, and signals that by a store to memory or an interrupt. Linux and
+  Xen both end an invalidation with one and wait on its store. `invalidate_device` sends none, so even when the
+  head catches the tail, `unconfine` may free the I/O page-table frames while the invalidation is still in flight.
+  The window is short and needs a device still issuing DMA as its driver dies, so it is unlikely; it is not
+  excluded. Sources: the OSDev wiki's AMD-Vi notes (the head counts fetched commands), the Xen series "AMD/IOMMU:
+  redo awaiting of command completion" and the Linux driver's completion wait; the AMD specification itself
+  (publication 48882) was not read. The repair - a completion wait with a store, polled, after the two
+  invalidations - is a kernel change, and for the operator.
 - *Interrupt routes keyed on a bare id* - **not reachable**, because of the order the kill path keeps: routes are
   released (`task/scheduler.rs:3107-3108`) before ids are freed (3149, 3263). Proved in the model as
   `freed_id_unrouted`; `Tests/Irq.lean` shows what the other order would do.
