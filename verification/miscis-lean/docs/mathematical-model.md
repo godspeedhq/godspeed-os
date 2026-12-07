@@ -414,7 +414,7 @@ gap the dying task, still executing, can register a call-await or a blocked send
 afterwards: not the release, and not the next reservation. `Tests/Sched.lean` builds exactly that run and shows the
 slot's next task starting life with both. The model has a switch for the obvious repair - clear them only once no
 core is on the task - and with it on, `reserve_inherits_nothing` proves the next life inherits neither. The kernel
-is unchanged; discovery item 10 has the consequences and the choices.
+is unchanged; discovery item 28 has the consequences and the choices.
 
 ## 13. Interrupt routing and SMP routing (Phase 7)
 

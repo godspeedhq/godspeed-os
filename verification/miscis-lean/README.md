@@ -18,7 +18,7 @@ that a kernel change and the model's update can be one pull request.
 | 4. IPC | done for queues and waits, and for which message a `Call` returns (IPC-L5), machine-checked: see below, oldest-first included |
 | Joining capabilities and IPC | done, machine-checked: see below (the reply model stays apart) |
 | 5. Memory isolation | done, machine-checked: see below (frames as a relation; TLB as quiescence) |
-| 6. Scheduling | done, machine-checked: see below; it found a slot-reuse race (discovery item 10) |
+| 6. Scheduling | done, machine-checked: see below; it found a slot-reuse race (discovery item 28) |
 | 7. Interrupts and SMP routing | done: interrupt routing machine-checked; SMP routing's two obligations reduce to proved ones, under sequential consistency (see the proof register) |
 
 **What is machine-checked** (all at GodspeedOS `d30c6dc7`, every theorem resting only on Lean's three standard
@@ -118,7 +118,7 @@ And for scheduling (Phase 6, `MISCIS/Sched.lean`; every theorem rests on `schInv
 - a reused slot starts with no wake flag, deadline, badge or pending capability from its previous life
   (`reserve_resets`, SCH-L3) - but **not** with no call-await or blocked send: a task killed while still executing
   on its core can register either after the kill path cleared it, and the next task in the slot inherits it
-  (`Tests/Sched.lean`, discovery item 10). With the kill path clearing them only after the core has left, it is
+  (`Tests/Sched.lean`, discovery item 28). With the kill path clearing them only after the core has left, it is
   proved (`reserve_inherits_nothing`).
 
 And for interrupt routing (Phase 7, `MISCIS/Irq.lean`; every theorem rests on `irqInv_reachable`):

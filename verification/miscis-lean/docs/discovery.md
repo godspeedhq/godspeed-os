@@ -605,7 +605,7 @@ and RISC-V virt boots), no hardware yet; backlog/90 D30-D36:
 incarnation it called, and `ReplyDead` is never premature. It also shows, by reachable runs, two statements in
 CLAUDE.md 8.2 that the code does not meet. Neither is a code change made here; both are for the operator.
 
-8. **"Matched to the reply cap" is matched to the sender** (8.2, amendment 2026-08-21). `call_dequeue` takes the
+26. **"Matched to the reply cap" is matched to the sender** (8.2, amendment 2026-08-21). `call_dequeue` takes the
    oldest message in the caller's mailbox stamped with the target's endpoint and generation
    (`MessageQueue::dequeue_matching`). The reply cap plays no part. So a reply that arrives after its
    `CallDeadline` gave up is returned to the caller's NEXT call to the same target, and an ordinary message the
@@ -614,12 +614,12 @@ CLAUDE.md 8.2 that the code does not meet. Neither is a code change made here; b
    (`sdk/rust/src/service_context.rs`, which calls the remaining window "a race that cannot be won"). What
    overstates is the constitution's sentence. Either the sentence is narrowed to what the code does, or the
    kernel matches the reply cap (a per-call tag the reply carries), which would close the window for every caller.
-9. **A reply cap moved to a worker carries a reply the caller never takes** (8.2, amendment 2026-11-01, "It may
+27. **A reply cap moved to a worker carries a reply the caller never takes** (8.2, amendment 2026-11-01, "It may
    still be MOVED, so a server can hand a request to a worker"). The worker's reply is stamped with the WORKER's
    endpoint, so the caller's `Call` never matches it: it waits until its deadline, or, with plain `Call`, until the
    server dies, and then reports `ReplyDead` with its answer sitting in its mailbox (`worker_reply_never_returned`).
    No in-tree service moves a reply cap, so nothing is broken today; the amendment describes a pattern that does
-   not work. The same fix as item 8 closes it, or the sentence is withdrawn.
+   not work. The same fix as item 26 closes it, or the sentence is withdrawn.
 
 **Status, 2026-12-07: Phase 5, and item 21 read rather than ruled.** The memory model (`MISCIS/Memory.lean`) needs
 the list of permitted sharing that item 21 says the constitution does not give. It uses this reading, pending the
@@ -630,9 +630,10 @@ the framebuffer is a device window; the context page is the task's own RAM. Unde
 check accepts an empty range at any address up to the limit, null included, where the other ports refuse length 0;
 it reads nothing, so it is recorded, not a defect.
 
-**Status, 2026-12-07: Phase 6 found a slot-reuse race (item 10, new).**
+**Status, 2026-12-07: Phase 6 found a slot-reuse race (item 28, new).** (Items 26 to 28 continue this section's
+numbering; they were first written as 8 to 10, which clashed with the items above.)
 
-10. **A task killed mid-syscall can re-register a call-await or a blocked send after the kill path cleared them,
+28. **A task killed mid-syscall can re-register a call-await or a blocked send after the kill path cleared them,
     and the slot's next task inherits it.** `kill_task_by_slot` marks the task Dead (`task/scheduler.rs:3028`),
     sends its core the stop IPI (3045), clears `CALL_AWAIT_EP[slot]` and the `PENDING` record (3060, 3064), and
     only much later waits for the core to let go (3411-3460) and releases the slot. The victim's core runs system
