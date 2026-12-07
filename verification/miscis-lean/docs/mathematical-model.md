@@ -110,8 +110,24 @@ IMAGE_SPAWN is the supervisor.
   directory names only endpoints. So no step can put it anywhere else.
 - *What it means:* the step C widening (CLAUDE.md 14.1, "starting arbitrary bytes is a different authority") is
   confined to one principal, whatever every other task does.
-- *Its limit:* it is about IMAGE_SPAWN. The same argument covers any capability without GRANT; a general
-  provenance theorem for every authority is still to do (proof register, CAP-L1).
+- *Its limit:* it is about IMAGE_SPAWN. The general form is the next theorem.
+
+**`provenance_step` (CAP-L1).** After any step, every capability a live task holds is one of two things. Either it
+was already there: some live task held a capability on the same resource at the same generation, with rights at
+least as wide, and if that task is a different one it held it WITH GRANT. Or it was made at one of seven mint
+sites, each with the condition it checks: the log capability every task gets; DEVICE_POWER by device class; a
+capability for a fresh endpoint; a privilege the spawner holds with GRANT and may delegate; SEND to an endpoint the
+name directory points at; a new delegated resource with no owner; and the supervisor's catalogue, only while no
+supervisor lives.
+- *Why it is true:* one case per step, reading off what each step writes. Most write a capability they were handed
+  with GRANT, or nothing.
+- *What it means:* nothing in the system holds authority that did not start at one of those seven places. With
+  `provenance_init` (nothing is held at boot) the induction runs back from any reachable state to boot.
+- *Checking it means something:* `Tests/Provenance.lean` shows that in the reachable state after a spawn, no
+  step at all can give the child IMAGE_SPAWN. The supervisor holds it, but without GRANT, and none of the seven
+  sites makes it.
+- *Its limit:* the seven sites are the model's list. One of them, SEND to a named endpoint at spawn, checks
+  nothing the spawner holds (discovery report, section 12), and the theorem records that rather than hiding it.
 
 **`at_most_one_supervisor` (SUP-L1).** The kernel only creates a supervisor when none is alive, and a spawn
 request's child is never one.

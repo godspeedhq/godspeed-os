@@ -30,7 +30,11 @@ axioms):
 - at most one live supervisor (`at_most_one_supervisor`);
 - the stable gate resources never change, which is what makes the kernel's generation-free privilege check sound
   (`stable_fixed`);
-- rights never widen on a copy, a transfer or a mint (`derive_sub`, `narrowRecv_sub`, `resourceMint_sub`).
+- rights never widen on a copy, a transfer or a mint (`derive_sub`, `narrowRecv_sub`, `resourceMint_sub`);
+- **every capability has an origin** (CAP-L1): after any step, each capability a task holds was already held - by
+  that task, or by another WITH GRANT - on the same resource and generation with rights no wider, or was made at
+  one of seven listed mint sites under that site's condition (`provenance_step`; nothing is held at boot,
+  `provenance_init`).
 
 And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable`):
 
