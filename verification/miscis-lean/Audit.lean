@@ -37,6 +37,8 @@ open MISCIS
 #print axioms narrowRecv_sub
 #print axioms derive_sub
 #print axioms resourceMint_sub
+#print axioms provenance_step
+#print axioms provenance_init
 #print axioms MISCIS.Tests.reach2
 #print axioms MISCIS.Tests.child_valid
 #print axioms MISCIS.Tests.bad_unreachable
@@ -58,3 +60,4 @@ open MISCIS
 #print axioms MISCIS.Tests.Join.half_death_uncoupled
 #print axioms MISCIS.Tests.IPC.servedB_reachable
 #print axioms MISCIS.Tests.IPC.a_cannot_overtake
+#print axioms MISCIS.Tests.Provenance.child_never_gets_image

@@ -6,3 +6,4 @@ import Tests.Capabilities
 import Tests.IPC
 import Tests.Reply
 import Tests.Join
+import Tests.Provenance
