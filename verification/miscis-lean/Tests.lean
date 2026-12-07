@@ -10,6 +10,7 @@
   2. a state that breaks `Inv` exists (a non-supervisor holding IMAGE_SPAWN), so `Inv` rules something out.
 -/
 import MISCIS
+import Tests.IPC
 
 namespace MISCIS.Tests
 open MISCIS Rights

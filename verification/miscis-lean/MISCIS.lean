@@ -5,3 +5,5 @@ import MISCIS.Basic
 import MISCIS.State
 import MISCIS.Capabilities
 import MISCIS.Proofs.Capabilities
+import MISCIS.IPC
+import MISCIS.Proofs.IPC
