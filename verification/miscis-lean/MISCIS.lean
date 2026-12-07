@@ -11,3 +11,4 @@ import MISCIS.Reply
 import MISCIS.Proofs.Reply
 import MISCIS.Join
 import MISCIS.Proofs.Join
+import MISCIS.Proofs.Order

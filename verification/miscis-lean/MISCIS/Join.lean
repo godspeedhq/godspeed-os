@@ -34,12 +34,14 @@ open Rights
 
 /-- `IpcStep.register`'s result. -/
 def Ipc.regAt (s : Ipc) (e : ResId) : Ipc :=
-  { live := upd s.live e true, q := upd s.q e [], blk := fun u => dropOn e (s.blk u),
+  { s with
+    live := upd s.live e true, q := upd s.q e [], blk := fun u => dropOn e (s.blk u),
     run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u }
 
 /-- `IpcStep.killEp`'s result. -/
 def Ipc.killEpAt (s : Ipc) (e : ResId) : Ipc :=
-  { live := upd s.live e false, q := upd s.q e [], blk := fun u => dropOn e (s.blk u),
+  { s with
+    live := upd s.live e false, q := upd s.q e [], blk := fun u => dropOn e (s.blk u),
     run := fun u => wakeOn e (s.run u) }
 
 /-- `IpcStep.killTask`'s result. -/
@@ -92,7 +94,8 @@ inductive SysStep : Sys → Sys → Prop
   | sendFull {s : Sys} {t : TaskId} {e : ResId} {m : Msg} {k : Slot} {cp : Cap}
       (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e)
       (hr : s.i.run t = .ready) (hl : s.i.live e = true) (hfull : (s.i.q e).length = QUEUE_DEPTH) :
-      SysStep s ⟨s.c, { s.i with blk := upd s.i.blk t (some (e, m)), run := upd s.i.run t (.sending e) }⟩
+      SysStep s ⟨s.c, { s.i with blk := upd s.i.blk t (some (e, m)), run := upd s.i.run t (.sending e),
+                                 seq := upd s.i.seq t s.i.next, next := s.i.next + 1 }⟩
   /-- `Call`, after the SEND check on the target. -/
   | call {s : Sys} {t : TaskId} {e : ResId} {m : Msg} {k : Slot} {cp : Cap}
       (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e)
@@ -115,7 +118,8 @@ inductive SysStep : Sys → Sys → Prop
   /-- `recv` takes the oldest message and promotes a blocked sender's, after the RECV check. -/
   | recvPromote {s : Sys} {t u : TaskId} {e : ResId} {m m' : Msg} {rest : List Msg} {k : Slot} {cp : Cap}
       (hv : Valid s.c t k RECV cp) (he : cp.rid = e)
-      (hr : s.i.run t = .ready) (hq : s.i.q e = m :: rest) (hb : s.i.blk u = some (e, m')) :
+      (hr : s.i.run t = .ready) (hq : s.i.q e = m :: rest) (hb : s.i.blk u = some (e, m'))
+      (hold : ∀ v m'', s.i.blk v = some (e, m'') → s.i.seq u ≤ s.i.seq v) :
       SysStep s ⟨s.c, { s.i with q := upd s.i.q e (rest ++ [m']), blk := upd s.i.blk u none,
                                  run := upd s.i.run u .ready }⟩
 

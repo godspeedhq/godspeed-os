@@ -52,8 +52,8 @@ theorem sysStep_proj {s s' : Sys} (h : SysStep s s') : Star s.c s'.c ∧ IpcStar
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.recvEmpty hr hl hq)⟩
   | recvNone _ _ hr hq hnone =>
     exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.recvNone hr hq hnone)⟩
-  | recvPromote _ _ hr hq hb =>
-    exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.recvPromote hr hq hb)⟩
+  | recvPromote _ _ hr hq hb hold =>
+    exact ⟨Star.refl _, IpcStar.tail (IpcStar.refl _) (IpcStep.recvPromote hr hq hb hold)⟩
 
 theorem sysStar_proj {a b : Sys} (h : SysStar a b) : Star a.c b.c ∧ IpcStar a.i b.i := by
   induction h with
@@ -116,7 +116,7 @@ theorem coupled_step {s s' : Sys} (hc : Coupled s) (hI : IpcInv s.i) (h : SysSte
   | reply ha => exact coupled_ipc hc rfl (upd_run_dead (by simp) (by rw [ha]; simp))
   | recvEmpty _ _ hr hl hq => exact coupled_ipc hc rfl (upd_run_dead (by simp) (by rw [hr]; simp))
   | recvNone _ _ hr hq hnone => exact coupled_ipc hc rfl (fun _ => Iff.rfl)
-  | @recvPromote t u e m m' rest _ _ _ _ hr hq hb =>
+  | @recvPromote t u e m m' rest _ _ _ _ hr hq hb _ =>
     have hs : s.i.run u = .sending e := (hI.blkRun u e).2 ⟨m', hb⟩
     exact coupled_ipc hc rfl (upd_run_dead (by simp) (by rw [hs]; simp))
 
@@ -371,7 +371,7 @@ theorem message_needs_send_cap {s s' : Sys} (h : SysStep s s') {e : ResId}
     by_cases hx : e = e0
     · subst hx; simp [hq] at hgrow; omega
     · simp [upd, hx] at hgrow
-  | @recvPromote t u e0 m m' rest _ _ _ _ _ hq _ =>
+  | @recvPromote t u e0 m m' rest _ _ _ _ _ hq _ _ =>
     by_cases hx : e = e0
     · subst hx; simp [hq] at hgrow
     · simp [upd, hx] at hgrow
@@ -395,7 +395,7 @@ theorem blocked_needs_send_cap {s s' : Sys} (h : SysStep s s') {u : TaskId} {e :
   | reply _ => exact absurd hnew hold
   | recvEmpty _ _ _ _ _ => exact absurd hnew hold
   | recvNone _ _ _ _ _ => exact absurd hnew hold
-  | @recvPromote t u0 e0 m0 m' rest _ _ _ _ _ _ _ =>
+  | @recvPromote t u0 e0 m0 m' rest _ _ _ _ _ _ _ _ =>
     by_cases hx : u = u0
     · subst hx; simp at hnew
     · exact absurd (by simpa [upd, hx] using hnew) hold

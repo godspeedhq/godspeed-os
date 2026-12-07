@@ -97,7 +97,8 @@ theorem wakeRecv_eq_sending {e e' : ResId} {r : Run} : wakeRecv e r = .sending e
 /-! ## Each step keeps the invariant -/
 
 theorem ipcInv_register {s : Ipc} (hI : IpcInv s) {e : ResId} (hdead : s.live e = false) :
-    IpcInv { live := upd s.live e true, q := upd s.q e [],
+    IpcInv { s with
+             live := upd s.live e true, q := upd s.q e [],
              blk := fun u => dropOn e (s.blk u),
              run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u } where
   bound := by
@@ -205,7 +206,8 @@ theorem ipcInv_sendRoom {s : Ipc} (hI : IpcInv s) {e : ResId} {m : Msg}
 
 theorem ipcInv_sendFull {s : Ipc} (hI : IpcInv s) {t : TaskId} {e : ResId} {m : Msg}
     (hr : s.run t = .ready) (hl : s.live e = true) (hfull : (s.q e).length = QUEUE_DEPTH) :
-    IpcInv { s with blk := upd s.blk t (some (e, m)), run := upd s.run t (.sending e) } where
+    IpcInv { s with blk := upd s.blk t (some (e, m)), run := upd s.run t (.sending e),
+                    seq := upd s.seq t s.next, next := s.next + 1 } where
   bound := hI.bound
   blkRun := by
     intro u x
@@ -416,7 +418,8 @@ theorem ipcInv_recvPromote {s : Ipc} (hI : IpcInv s) {u : TaskId} {e : ResId} {m
       · show upd s.q e _ x = []; rw [upd_other _ _ hx]; exact this }
 
 theorem ipcInv_killEp {s : Ipc} (hI : IpcInv s) (e : ResId) :
-    IpcInv { live := upd s.live e false, q := upd s.q e [],
+    IpcInv { s with
+             live := upd s.live e false, q := upd s.q e [],
              blk := fun u => dropOn e (s.blk u), run := fun u => wakeOn e (s.run u) } where
   bound := by
     intro x
@@ -538,7 +541,7 @@ theorem ipcInv_step {s s' : Ipc} (hI : IpcInv s) (h : IpcStep s s') : IpcInv s' 
   | reply ha => exact ipcInv_reply hI ha
   | recvEmpty hr hl he => exact ipcInv_recvEmpty hI hr hl he
   | recvNone hr hq hnone => exact ipcInv_recvNone hI hq hnone
-  | recvPromote hr hq hb => exact ipcInv_recvPromote hI hq hb
+  | recvPromote hr hq hb _ => exact ipcInv_recvPromote hI hq hb
   | killEp => exact ipcInv_killEp hI _
   | killTask => exact ipcInv_killTask hI _
   | spawnTask hd => exact ipcInv_spawnTask hI hd

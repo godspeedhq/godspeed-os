@@ -18,6 +18,11 @@ open MISCIS
 #print axioms no_wait_on_dead
 #print axioms no_lost_wakeup
 #print axioms reregister_finds_no_sender
+#print axioms seqInv_reachable
+#print axioms seq_distinct
+#print axioms oldest_exists
+#print axioms promote_enabled
+#print axioms no_overtaking
 #print axioms rInv_reachable
 #print axioms call_returns_called_incarnation
 #print axioms replyDead_final
@@ -51,3 +56,5 @@ open MISCIS
 #print axioms MISCIS.Tests.Join.sent
 #print axioms MISCIS.Tests.Join.nobody_sends_100
 #print axioms MISCIS.Tests.Join.half_death_uncoupled
+#print axioms MISCIS.Tests.IPC.servedB_reachable
+#print axioms MISCIS.Tests.IPC.a_cannot_overtake

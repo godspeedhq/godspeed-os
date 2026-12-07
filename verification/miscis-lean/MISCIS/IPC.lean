@@ -47,12 +47,20 @@ def Run.ep : Run → Option ResId
 - `q`: each endpoint's queue, oldest first (`ipc/queue.rs`). A list, so order is exact.
 - `blk`: per task, its blocked send - the endpoint and the message it could not yet enqueue (`PENDING.by_task`,
   one record per task, the D1 fix).
-- `run`: what each task is doing. -/
+- `run`: what each task is doing.
+- `seq`, `next`: when each blocked send began, from one counter that only goes up (`PendingSend.seq`,
+  `PendingSends::next_seq`). A receive serves the blocked sender with the smallest (`take_oldest`). `seq` means
+  something only while the task holds a record. The per-entry `waiting` count `take_oldest` reads first is not
+  modelled: every path that adds or removes a record moves it with the record (`block_sender`, `take_oldest`,
+  `take_blocked_sender`, the two withdrawals) and registration of an entry resets both, so it equals the number of
+  records on the endpoint. -/
 structure Ipc where
   live : ResId → Bool
   q    : ResId → List Msg
   blk  : TaskId → Option (ResId × Msg)
   run  : TaskId → Run
+  seq  : TaskId → Nat
+  next : Nat
 
 /-- Every task whose wait is on `e` is made ready (its syscall returns `EndpointDead` or `ReplyDead`). -/
 def wakeOn (e : ResId) (r : Run) : Run := if r.ep = some e then .ready else r
@@ -68,7 +76,7 @@ to wake, `scheduler::wake_by_slot`). -/
 def wakeRecv (e : ResId) (r : Run) : Run := if r = .receiving e then .ready else r
 
 /-- Nobody is in a slot, and no endpoint is registered: the state before the kernel spawns anything. -/
-def Ipc.init : Ipc := ⟨fun _ => false, fun _ => [], fun _ => none, fun _ => .dead⟩
+def Ipc.init : Ipc := ⟨fun _ => false, fun _ => [], fun _ => none, fun _ => .dead, fun _ => 0, 0⟩
 
 /-- One kernel action on the IPC state. Each constructor names the code it models; a constructor's hypotheses
 are the conditions under which the kernel takes that path.
@@ -80,7 +88,8 @@ inductive IpcStep : Ipc → Ipc → Prop
   queue. Any blocked-send record still naming it is cleared and its task is woken with `EndpointDead`
   (`take_stale_waiters`, D36's fix); theorem `register_finds_none` shows there is never one to find. -/
   | register {s : Ipc} {e : ResId} (hdead : s.live e = false) :
-      IpcStep s { live := upd s.live e true, q := upd s.q e [],
+      IpcStep s { s with
+                  live := upd s.live e true, q := upd s.q e [],
                   blk := fun u => dropOn e (s.blk u),
                   run := fun u => if (s.blk u).map Prod.fst = some e then .ready else s.run u }
   /-- `send` / `try_send` into a queue with room (`routing::enqueue`): appended, and a receiver blocked on the
@@ -92,7 +101,8 @@ inductive IpcStep : Ipc → Ipc → Prop
   record, and the task blocks. -/
   | sendFull {s : Ipc} {t : TaskId} {e : ResId} {m : Msg}
       (hr : s.run t = .ready) (hl : s.live e = true) (hfull : (s.q e).length = QUEUE_DEPTH) :
-      IpcStep s { s with blk := upd s.blk t (some (e, m)), run := upd s.run t (.sending e) }
+      IpcStep s { s with blk := upd s.blk t (some (e, m)), run := upd s.run t (.sending e),
+                         seq := upd s.seq t s.next, next := s.next + 1 }
   /-- `Call` (syscall 41) whose request fits: enqueued as `sendRoom`, and the caller waits for the reply. -/
   | call {s : Ipc} {t : TaskId} {e : ResId} {m : Msg}
       (hr : s.run t = .ready) (hl : s.live e = true) (hroom : (s.q e).length < QUEUE_DEPTH) :
@@ -112,16 +122,18 @@ inductive IpcStep : Ipc → Ipc → Prop
       IpcStep s { s with q := upd s.q e rest }
   /-- `recv` takes the oldest message, and a sender `u` blocked on the endpoint has its message moved INTO the
   queue and is woken with success (`routing::dequeue`, the D1 fix: "woken with 0 when its message has been
-  moved into the queue"). Which blocked sender is the kernel's FIFO choice; the model allows any, so every
-  property proved holds whichever is chosen. -/
+  moved into the queue"). The sender promoted is the OLDEST blocked on the endpoint, the smallest `seq`
+  (`take_oldest`). -/
   | recvPromote {s : Ipc} {t u : TaskId} {e : ResId} {m m' : Msg} {rest : List Msg}
-      (hr : s.run t = .ready) (hq : s.q e = m :: rest) (hb : s.blk u = some (e, m')) :
+      (hr : s.run t = .ready) (hq : s.q e = m :: rest) (hb : s.blk u = some (e, m'))
+      (hold : ∀ v m'', s.blk v = some (e, m'') → s.seq u ≤ s.seq v) :
       IpcStep s { s with q := upd s.q e (rest ++ [m']), blk := upd s.blk u none, run := upd s.run u .ready }
   /-- An endpoint dies (`routing::kill_endpoint`, from the kill path): its queue is drained, and EVERY task
   waiting on it - blocked sending, blocked receiving, or awaiting a reply from it - is woken with `EndpointDead`
   or `ReplyDead` (CLAUDE.md 8.6). -/
   | killEp {s : Ipc} {e : ResId} :
-      IpcStep s { live := upd s.live e false, q := upd s.q e [],
+      IpcStep s { s with
+                  live := upd s.live e false, q := upd s.q e [],
                   blk := fun u => dropOn e (s.blk u), run := fun u => wakeOn e (s.run u) }
   /-- A task dies (`kill_task`): its slot is dead and its blocked-send record is dropped (D3's fix). -/
   | killTask {s : Ipc} {t : TaskId} :
