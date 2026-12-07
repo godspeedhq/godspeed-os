@@ -689,6 +689,16 @@ Suspected (not yet confirmed; each needs a test or a closer read):
   re-check, so for them it is one extra iteration. `Park` re-parks. But `Sleep` under 10 ms on ARMv7 - the one port
   with a high-resolution timer (`arch/arm/irq.rs`, `hires_arm`) - blocks once and returns: that sleep ends at once,
   and a driver timing a device's settle delay with it gets no delay that time.
+
+  **Corrected the same day: it is wider than a sender's wake, and on the Pi 2 it is every other short sleep.** The
+  flag is consumed only when a receive-type block DECLINES to block. A task that does block and is woken normally
+  resumes inside `block_and_reschedule` with the flag still set, because `wake_by_slot` set it and nothing on the way
+  back clears it. The sub-tick timer wakes a sleeper through `wake_by_slot` too (`hires_fire`). So any short sleep
+  that really blocked leaves the flag set, and the next one returns at once; so does the first short sleep after
+  any ordinary receive that blocked. Two 500 us sleeps in a row give one of 500 us and one of none. Machine-checked
+  (`MISCIS/Wake.lean`): `Tests/Wake.lean` `second_sleep_early` is that run, and with the sleep re-checking the time
+  after consuming the flag, `sleep_on_time` proves no short sleep returns before its deadline. Not changed: for
+  the operator.
 - *A Call's reply cannot enter a full queue* - **real, under one condition.** `gs::ipc::reply` uses `try_send`, so a
   reply to a full mailbox is refused and dropped (the server is told); the caller's `call_dequeue` searches only its
   queue, so it waits until its deadline, or with plain `Call` until the server dies. It needs the caller's mailbox to

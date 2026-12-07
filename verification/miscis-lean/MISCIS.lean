@@ -27,3 +27,5 @@ import MISCIS.Proofs.Irq
 import MISCIS.Proofs.Bounds
 import MISCIS.Flight
 import MISCIS.Proofs.Flight
+import MISCIS.Wake
+import MISCIS.Proofs.Wake

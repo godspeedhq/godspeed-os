@@ -129,3 +129,7 @@ open MISCIS
 #print axioms MISCIS.Tests.Flight.moved_not_copied
 #print axioms MISCIS.Tests.Flight.stale_on_arrival
 #print axioms MISCIS.Tests.Sched.fixed_clears
+#print axioms MISCIS.Wake.sleep_on_time
+#print axioms MISCIS.Tests.Wake.reach_v4
+#print axioms MISCIS.Tests.Wake.second_sleep_early
+#print axioms MISCIS.Tests.Wake.fixed_second_blocks
