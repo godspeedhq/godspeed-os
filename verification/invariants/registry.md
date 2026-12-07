@@ -104,6 +104,7 @@ after no core is running it or leaving it; a fresh task never reads a dead task'
 | Property P4 (allocation accounting) | TESTED - NO VIOLATION OBSERVED |
 | Test features `claim-abort-test` (D7), `drain-reentry-test` (D8), `pml4-pending-test` (D9), `selfkill-release-test` (D10), `kill-abandon-test` (D14) | TESTED - NO VIOLATION OBSERVED, each shown to fail without its fix |
 | Hardware cards for D7 to D11 on all five boards | TESTED - NO VIOLATION OBSERVED |
+| Lean `mem_disjoint`, `free_unmapped`, `freed_only_by_reclaim`, `zero_on_handout` (`verification/miscis-lean`, Phase 5: no RAM frame shared, none freed while mapped or while a core runs its task, new frames zeroed) | MACHINE-CHECKED IN THE MODEL; page tables as a relation, the TLB as a quiescence flag, the arena zeroing of the D31 fix |
 
 **Not established.** Frame exclusivity in general: nothing walks the page tables to show a frame has one owner
 (PROOF GAP). One holder per device window is the supervisor's rule, not the kernel's (PROOF GAP). Fixed

@@ -69,9 +69,26 @@ nobody holds SEND for, and shows a capability-side death with no IPC side breaks
 | J-3 | 8.6, 7.5 | the two models agree on which tasks and endpoints are alive | `join_coupled` | Machine-checked | Source-reviewed | death and spawn bring their IPC steps (`LifeStep`); the joined model also allows life steps the kernel never pairs, which only allows more |
 | J-4 | | the join never refuses a capability step | `join_follows_cap_step` | Machine-checked | Source-reviewed | all twelve capability steps, death and spawn included |
 
+## Memory isolation (M), Phase 5, 2026-12-07
+
+The model is `MISCIS/Memory.lean`; the proofs `MISCIS/Proofs/Memory.lean` and `MISCIS/Proofs/UserPtr.lean`. Every
+theorem below but the pointer and ELF ones rests on `memInv_reachable` (eight parts, kept by all thirteen steps).
+Tests: `Tests/Memory.lean` reaches a handover sharing an arena, shows the pre-D31 grant leaking a dead driver's
+data, and shows an unconfined device writing another task's private frame.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| MEM-L1 | 3.2 | no two tasks map one RAM frame | `mem_disjoint` | Machine-checked | Source-reviewed | the permitted sharing is the model's reading of discovery item 21: device windows, and a DMA arena between two instances of one class (a handover); RAM never |
+| MEM-L2 | 10.5 | no frame is freed while reachable | `free_unmapped`, `freed_only_by_reclaim` | Machine-checked | Source-reviewed | "no core can still hold a translation" is the `running` flag (A15): reclaim waits for it, and the per-switch invalidation is source-reviewed |
+| MEM-L3 | 10.1, D31 | a newly mapped frame is zeroed | `zero_on_handout` | Machine-checked **with the D31 fix** | Source-reviewed | false at `d30c6dc7` for DMA arenas (`old_grant_leaks`); a handover's arena and device windows are exempt by design |
+| MEM-L4 | 3.2, 18 | no kernel frame is user-mapped; user pointers stay below the limit | `no_kernel_frame`; `x86_sound`, `a64_sound`, `rv64_sound`, `arm_sound`, `wrap_refused` | Machine-checked | Source-reviewed: each check is transcribed from its port | a range check, not a mapping check; ARMv7 accepts an empty range at any address up to the limit, null included |
+| MEM-L5 | H4a | W^X | `w_xor_x`, `elf_wx`, `elf_perm_wx` | Machine-checked | Source-reviewed | the loader's rule over every flags word; the encoding into each port's page-table bits is not modelled |
+| MEM-L6 | 10.2 | `AllocMem` within the limit | `within_budget` | Machine-checked | Source-reviewed | image, stack, arena, MMIO and page-table frames are not counted, as the code does not count them (discovery 12) |
+| MEM-L7 | 6.4 | DMA confined where confined | `who_writes`; `unconfined_reaches_private` | Machine-checked, given the IOMMU (A17) | Source-reviewed | the IOMMU's confinement is assumed; an unconfined device reaching any frame is shown, which is 6.4's TCB statement |
+
 ## Not yet modelled
 
-MEM-L1 to MEM-L7, IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1 (the auxiliary system calls; its IPC half is J-1), BND-L1: Not
+IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1 (the auxiliary system calls; its IPC half is J-1), BND-L1: Not
 modelled. Their statements are in the discovery report, section 11.
 
 ## Invariant parts (supporting)

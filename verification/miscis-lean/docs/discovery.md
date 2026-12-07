@@ -621,6 +621,15 @@ CLAUDE.md 8.2 that the code does not meet. Neither is a code change made here; b
    No in-tree service moves a reply cap, so nothing is broken today; the amendment describes a pattern that does
    not work. The same fix as item 8 closes it, or the sentence is withdrawn.
 
+**Status, 2026-12-07: Phase 5, and item 21 read rather than ruled.** The memory model (`MISCIS/Memory.lean`) needs
+the list of permitted sharing that item 21 says the constitution does not give. It uses this reading, pending the
+operator's ruling: RAM is never shared between two tasks; a device window may be (the device's holders, a
+handover's two instances); a DMA arena may be shared only by two instances of one device class during a handover;
+the framebuffer is a device window; the context page is the task's own RAM. Under that reading MEM-L1 is proved
+(`mem_disjoint`). MEM-L3 holds with the D31 fix and is shown false without it (`old_grant_leaks`). ARMv7's pointer
+check accepts an empty range at any address up to the limit, null included, where the other ports refuse length 0;
+it reads nothing, so it is recorded, not a defect.
+
 Suspected (not yet confirmed; each needs a test or a closer read):
 - a stale timed wake can wake a blocked sender with 0, so a plain send reports delivered while its message is still
   in the blocked record (`task/scheduler.rs:670-685`);

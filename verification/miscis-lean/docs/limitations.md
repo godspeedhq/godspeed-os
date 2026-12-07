@@ -45,6 +45,11 @@ What the machine-checked results do NOT establish. Read this before citing any o
     `CallDeadline` that times out while still sending (the request withdrawn) is not a step. Each of these allows
     more behaviour, not less, so its two safety theorems are not weakened by them; but they are about this model,
     not the IPC model, and nothing yet proves the two agree on the steps they share.
+13. **Memory isolation is modelled on its own** (Phase 5, 2026-12-07). It is not joined to the capability and IPC
+    models, so "a dead task's frames are reclaimed" (the frames half of LIF-L2) is proved in the memory model only.
+    Page tables are a relation (A14), the TLB is a quiescence flag (A15), and the IOMMU is assumed to do what its
+    tables say (A17). The arena zeroing is the D31 fix's, which is on `fix/discovery-defects`, not on the branch
+    this model's other citations are at.
 12. **A capability's journey is proved in two halves** (CAP-L9, 2026-12-07). No step copies a message
     (`no_duplication`), and the capability model's `transfer` moves a capability from one table to another in one
     step. The kernel does it in between: the capability leaves the sender's table into a queued message and is

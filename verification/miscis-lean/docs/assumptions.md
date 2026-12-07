@@ -33,6 +33,11 @@ rather than the kernel, which is why the rights lemmas avoid `bv_decide`), and a
 | A11 | Resource ids are natural numbers | `u64`, every issued id below 6144 plus a 32-entry overflow | nothing: no id is computed by arithmetic that can wrap |
 | A12 | The stable ids are registered at boot and the counter starts at 1 | `capability/mod.rs:182-193`, `capability/generation.rs:66` | nothing |
 | A13 | A name is a number | names are byte strings (`ipc/names.rs`) | nothing for authority: only equality of names matters |
+| A14 | The user page tables are a relation, task maps frame with W and X | per-port tables, four formats (`arch/*/page_tables.rs`, `ptables.rs`) | an encoding bug in one port (a wrong bit); that each port's tables encode the relation is source-reviewed, the reclaim filters included |
+| A15 | "No core can still use the translation" is a `running` flag that reclaim waits for | `core_still_using`, `CORE_LEAVING` and the invalidation on every switch (CLAUDE.md 10.5) | a stale TLB entry after the flag clears; the per-port invalidation is source-reviewed, and the speculative residuals CLAUDE.md 10.5 records are outside the model |
+| A16 | An arena handover is detected by device class | the code asks for a live task of the same NAME (`find_task_by_name_excluding`) | two drivers of one class under different names; in-tree each class has one driver name |
+| A17 | A confined device's DMA stays inside its arena | AMD-Vi (`arch/x86_64/iommu.rs`), and only where the kernel confined the device | an IOMMU that does not do what its tables say; on every non-x86 board nothing is confined, and the model says so |
+| A18 | Page-table frames, kernel stacks and IOMMU tables are not frames in the model | they are allocator RAM the kernel uses for itself | a page-table frame reachable from a user mapping; none is user-mapped in the code (source-reviewed) |
 
 ## Environment
 

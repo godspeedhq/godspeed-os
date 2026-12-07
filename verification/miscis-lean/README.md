@@ -17,7 +17,8 @@ that a kernel change and the model's update can be one pull request.
 | 3. Capabilities (first milestone) | done, machine-checked: see below |
 | 4. IPC | done for queues and waits, and for which message a `Call` returns (IPC-L5), machine-checked: see below, oldest-first included |
 | Joining capabilities and IPC | done, machine-checked: see below (the reply model stays apart) |
-| 5-7 | not started |
+| 5. Memory isolation | done, machine-checked: see below (frames as a relation; TLB as quiescence) |
+| 6-7 | not started |
 
 **What is machine-checked** (all at GodspeedOS `d30c6dc7`, every theorem resting only on Lean's three standard
 axioms):
@@ -87,9 +88,26 @@ the capability check, every death and spawn carried out on both sides):
   (`send_outcome_exhaustive`, `send_outcome_exclusive`), and a delivered send's message is in the queue
   (`delivers_step`, `blocks_step`).
 
+And for memory isolation (Phase 5, `MISCIS/Memory.lean`; every theorem rests on `memInv_reachable`):
+
+- **no RAM frame is ever shared**: two tasks map one frame only if it is a device window or an arena frame both
+  hold for the same device class, a handover's two instances (`mem_disjoint`, MEM-L1);
+- a free frame is mapped by no task, and a frame becomes free only by reclaiming a dead task no core is running,
+  which alone mapped it (`free_unmapped`, `freed_only_by_reclaim`, MEM-L2);
+- a frame newly mapped into a task holds zeros, unless it is a device window or a handover's shared arena
+  (`zero_on_handout`, MEM-L3); the kernel before D31 broke this, shown in `Tests/Memory.lean`;
+- no task maps a kernel frame (`no_kernel_frame`), and every port's user-pointer range check accepts only ranges
+  wholly below that port's user limit, wraparound included (`x86_sound`, `a64_sound`, `rv64_sound`, `arm_sound`,
+  MEM-L4);
+- no user mapping is writable and executable, and the loader's flag rule guarantees it for every ELF flags word
+  (`w_xor_x`, `elf_wx`, MEM-L5); `AllocMem` never passes the limit (`within_budget`, MEM-L6);
+- a frame's contents change only by a live task that maps it writable, or a device of a held class - inside its
+  arena if confined; an unconfined device can write any task's private frame, which is why it is in the TCB
+  (`who_writes`, MEM-L7).
+
 **What that does not mean.** These are facts about the MODEL. That the model matches the Rust is established by
 source review and traceability (every definition names the code it models), not by a tool. Capabilities and IPC
-are modelled and joined; the other four are not yet, and auxiliary system calls are not modelled (AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
+are modelled and joined, memory isolation is modelled on its own; the other three are not yet, and auxiliary system calls are not modelled (AUX-1). [`docs/limitations.md`](docs/limitations.md) is the full
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
 
 ## Reading it
@@ -109,6 +127,9 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Proofs/Reply.lean` | its invariant, and the two reply theorems |
 | `MISCIS/Join.lean` | the two models as one kernel: gated IPC steps, deaths and spawns on both sides (`SysStep`) |
 | `MISCIS/Proofs/Join.lean` | the agreement invariant, the projections, and the authority theorems |
+| `MISCIS/Memory.lean` | frames, the page tables as a relation, reclaim after quiescence (`MemStep`) |
+| `MISCIS/Proofs/Memory.lean` | the memory invariant and MEM-L1 to MEM-L7 |
+| `MISCIS/Proofs/UserPtr.lean` | each port's user-pointer range check, and the loader's W^X rule, as the code is |
 | `Tests.lean`, `Tests/Capabilities.lean`, `Tests/IPC.lean`, `Tests/Reply.lean`, `Tests/Join.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |
 | `Audit.lean` | which axioms each theorem rests on |
 

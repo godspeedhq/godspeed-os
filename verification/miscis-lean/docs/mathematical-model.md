@@ -344,7 +344,46 @@ allows a capability step to bring any life-cycle IPC steps that end in agreement
 makes; that only allows more. The reply model (section 9) is not part of the join. And the other four
 responsibilities, and the auxiliary system calls, are still outside every model.
 
-## 11. What a proof here rests on
+## 11. Memory isolation (Phase 5)
+
+**What the kernel keeps, and what it does not.** The kernel has no table saying which task owns a frame: a frame
+belongs to whoever's page table maps it. So the model does not invent an owner. It keeps the page tables as a
+*relation* - a list of facts "task t maps frame f, writable or not, executable or not" - and proves that the
+relation stays sensible at every step. Each frame also has a fixed *kind* from boot: ordinary RAM, a DMA arena
+frame belonging to one device class, a device window, or the kernel's own.
+
+**Death in two steps.** A task's death and the reclaiming of its memory are separate steps, because between them a
+core may still be running or leaving it. Reclaim may only happen once no core is (the `running` flag). Reclaim gives
+every RAM frame the task mapped back to the allocator, and skips arena and device frames, as the code does.
+
+**The invariant** has eight parts, among them: no RAM frame is mapped by two different tasks; a free frame is mapped
+by nobody; only RAM is ever free; no mapping is writable and executable; no task maps a kernel frame; an arena frame
+is mapped only by a driver of its own class.
+
+**The theorems**, each read off the invariant or a look at what each step can change:
+
+- *Disjointness* (`mem_disjoint`): two tasks share a frame only if it is a device window, or an arena both hold for
+  the same class (a handover). Never RAM. The interesting step is reclaim: it frees the dead task's RAM, and the
+  proof needs that nobody ELSE maps it - which is the disjointness part of the invariant, used to keep itself.
+- *No free while reachable* (`freed_only_by_reclaim`): a frame becomes free only when a dead, no-longer-running task
+  that alone mapped it is reclaimed.
+- *Zero on handout* (`zero_on_handout`): a frame newly mapped into a task holds zeros, except a device window or a
+  handover's arena. `Tests/Memory.lean` runs the kernel as it was before the D31 fix - an arena handed to a new
+  driver without zeroing - and shows the previous driver's data reaching an unrelated successor.
+- *Kernel frames and user pointers* (`no_kernel_frame`, `x86_sound` and its siblings): no task maps a kernel frame;
+  and each port's pointer check, transcribed with the 64-bit overflow behaviour, accepts only a range wholly below
+  that port's limit. The overflow matters: adding a huge length to a pointer can wrap past 2^64 to a small number,
+  which is exactly how a caller would try to sneak past, and the check's `checked_add` refuses it.
+- *W^X* (`w_xor_x`, `elf_wx`): the loader's flag rule makes a writable segment non-executable for every flags word.
+- *Budget* (`within_budget`).
+- *What can write a frame* (`who_writes`): a live task that maps it writable, or a device of a class some driver
+  holds - inside its arena if the IOMMU confines it. Without confinement, a device can write any task's private
+  frame; `Tests/Memory.lean` shows it, and that is CLAUDE.md 6.4's reason an unconfined DMA driver is in the TCB.
+
+**What it does not cover.** It is not joined to the other two models. The page-table formats, the TLB and the IOMMU
+are taken as doing what their tables say (assumptions A14, A15, A17).
+
+## 12. What a proof here rests on
 
 - **Lean's kernel**, the small program that checks every proof step, and **three axioms** every ordinary Lean proof
   uses (propositional extensionality, choice, quotient soundness). `Audit.lean` prints each theorem's axioms;
