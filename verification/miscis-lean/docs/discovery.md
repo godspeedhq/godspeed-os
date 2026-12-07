@@ -600,6 +600,27 @@ and RISC-V virt boots), no hardware yet; backlog/90 D30-D36:
   The death path now says so, and the arena is never freed, so the DMA reaches only memory its next driver resets.
 - Phase 4 proves item 7 cannot arise in the model (`reregister_finds_no_sender`), so its fix is defence in depth.
 
+**Status, 2026-12-07: IPC-L5, and two places the constitution says more than the kernel does.** The reply model
+(`MISCIS/Reply.lean`) proves the half of IPC-L5 the code keeps: a `Call` returns only a message stamped by the
+incarnation it called, and `ReplyDead` is never premature. It also shows, by reachable runs, two statements in
+CLAUDE.md 8.2 that the code does not meet. Neither is a code change made here; both are for the operator.
+
+8. **"Matched to the reply cap" is matched to the sender** (8.2, amendment 2026-08-21). `call_dequeue` takes the
+   oldest message in the caller's mailbox stamped with the target's endpoint and generation
+   (`MessageQueue::dequeue_matching`). The reply cap plays no part. So a reply that arrives after its
+   `CallDeadline` gave up is returned to the caller's NEXT call to the same target, and an ordinary message the
+   target sent the caller is returned as the answer (`late_reply_returned`, `notice_returned`). The SDK already
+   knows this: `fs` tags its block requests, and `request_with_reply_abortable` drains its reply mailbox first
+   (`sdk/rust/src/service_context.rs`, which calls the remaining window "a race that cannot be won"). What
+   overstates is the constitution's sentence. Either the sentence is narrowed to what the code does, or the
+   kernel matches the reply cap (a per-call tag the reply carries), which would close the window for every caller.
+9. **A reply cap moved to a worker carries a reply the caller never takes** (8.2, amendment 2026-11-01, "It may
+   still be MOVED, so a server can hand a request to a worker"). The worker's reply is stamped with the WORKER's
+   endpoint, so the caller's `Call` never matches it: it waits until its deadline, or, with plain `Call`, until the
+   server dies, and then reports `ReplyDead` with its answer sitting in its mailbox (`worker_reply_never_returned`).
+   No in-tree service moves a reply cap, so nothing is broken today; the amendment describes a pattern that does
+   not work. The same fix as item 8 closes it, or the sentence is withdrawn.
+
 Suspected (not yet confirmed; each needs a test or a closer read):
 - a stale timed wake can wake a blocked sender with 0, so a plain send reports delivered while its message is still
   in the blocked record (`task/scheduler.rs:670-685`);

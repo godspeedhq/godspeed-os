@@ -30,6 +30,11 @@ What the machine-checked results do NOT establish. Read this before citing any o
    defects are fixed on the GodspeedOS branch `fix/discovery-defects`, and the seventh (SoC device DMA) is recorded
    there; backlog/90 D30-D36 has each with its evidence. The capability model's `file:line` citations are still at
    `d30c6dc7`. Item 8 above describes the code at that commit.
-10. **IPC order and lives are not modelled.** A receive may promote any blocked sender, so FIFO is not proved
-    (IPC-L3); endpoints have no generation in the IPC model, so a reply from a dead life cannot be told from a
-    current one (IPC-L5); `Call` into a full queue, `CallDeadline` and `try_send` are not steps.
+10. **IPC order is not modelled.** A receive may promote any blocked sender, so FIFO is not proved (IPC-L3).
+    `Call` into a full queue and `try_send` are not IPC steps.
+11. **The reply side is a third model, apart from the other two** (`MISCIS/Reply.lean`, 2026-12-07). It has
+    generations and the kernel's sender stamp, which the IPC model lacks, but its queues are unbounded, it has no
+    blocked senders, a request's reply cap is held by the target from the moment it is queued, and a
+    `CallDeadline` that times out while still sending (the request withdrawn) is not a step. Each of these allows
+    more behaviour, not less, so its two safety theorems are not weakened by them; but they are about this model,
+    not the IPC model, and nothing yet proves the two agree on the steps they share.

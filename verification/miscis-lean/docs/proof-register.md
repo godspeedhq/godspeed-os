@@ -39,20 +39,26 @@ The model is `MISCIS/IPC.lean`; the proofs `MISCIS/Proofs/IPC.lean`. Every theor
 (the six-part `IpcInv` holds at boot and is kept by all eleven steps). Tests: `Tests/IPC.lean` reaches a full queue
 and a blocked sender by real steps, and shows the kernel before the `ReplyDead` amendment breaks `IpcInv`.
 
+IPC-L5 is a third model, `MISCIS/Reply.lean`, with proofs in `MISCIS/Proofs/Reply.lean`: endpoint generations, the
+kernel's stamp on every message, and the calls in flight. Its invariant `RInv` (six parts) holds at boot and is kept by
+all ten steps (`rInv_reachable`). `Tests/Reply.lean` reaches every case below by real steps.
+
 | ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
 |---|---|---|---|---|---|---|
 | IPC-L1 | 8.5 | a queue holds at most 16 | `queue_bounded` | Machine-checked **for the bound** | Source-reviewed | the queue is a list; that the ring buffer is one (head, occupied slots) is Creusot's (`tests/creusot`) |
 | IPC-L2 | 8.2, 8.6 | a send has exactly one outcome | `sendRoom`, `sendFull`, no step for a dead endpoint | Modelled; theorem pending | Source-reviewed | the error codes themselves are not modelled |
 | IPC-L3 | 8.4, D1, D3 | blocked records match blocked tasks | `blocked_sender_not_orphaned`, `IpcInv.blkRun` | Machine-checked **except order** | Source-reviewed | the model lets a receive promote ANY blocked sender, so oldest-first is not proved; everything proved holds whichever is chosen |
 | IPC-L4 | 8.6 | nothing waits on a dead endpoint, and its queue is empty | `no_wait_on_dead`, `IpcInv.deadEmpty`, `IpcInv.blkFull` | Machine-checked | Source-reviewed | covers send records, receivers and reply-awaiters (`Run.ep`) |
-| IPC-L5 | 8.2, 8.6 | a Call returns only its target's current reply | - | Not modelled | Pending | needs lives (generations) on endpoints in the IPC model |
+| IPC-L5 | 8.2, 8.6 | a Call returns only its target's current reply | `call_returns_called_incarnation`, `replyDead_final` | Machine-checked **for the incarnation, not the call** | Source-reviewed | in `MISCIS/Reply.lean`, apart from the IPC model. What is proved: the message returned was sent by the called incarnation, and `ReplyDead` is never premature. What is false: that it is THIS call's answer (IPC-R1, IPC-R2) |
 | IPC-L6 | 2.5, 8.5 | IPC shares no memory | - | Not modelled | - | messages are values in the model, so it holds by construction and says nothing about the code |
 | IPC-X1 | 8.6 | no receiver sleeps beside a message | `no_lost_wakeup` | Machine-checked | Source-reviewed | new; not in section 11 |
+| IPC-R1 | 8.2 (2026-08-21 amendment) | a Call dequeues "the REPLY specifically (matched to the reply cap)" | `late_reply_returned`, `notice_returned` | **Counterexample in the model** | Source-reviewed | the kernel matches by the sender's endpoint and generation (`dequeue_matching`), so a late reply to a timed-out earlier call, or an ordinary message from the target, is returned as the answer. The SDK detects it by tags and drains (`service_context.rs`); the constitution's wording is what overstates |
+| IPC-R2 | 8.2 (2026-11-01 amendment) | a reply cap "may still be MOVED, so a server can hand a request to a worker" | `worker_reply_never_returned` | **Counterexample in the model** | Source-reviewed | the worker's reply is stamped with the worker's endpoint, so the caller's `Call` never takes it: it waits until its deadline or the server's death, then reports `ReplyDead` with its answer in its mailbox. No in-tree service moves a reply cap (searched 2026-12-07) |
 | IPC-X2 | D36 | re-registering an id finds no blocked sender | `reregister_finds_no_sender` | Machine-checked | Source-reviewed | so D36's fix is defence in depth: it acts only if the kill path's drain is missed |
 
 ## Not yet modelled
 
-MEM-L1 to MEM-L7, IPC-L5, IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1, BND-L1: Not
+MEM-L1 to MEM-L7, IPC-L6, SCH-L1 to SCH-L4, INT-L1 to INT-L3, SMP-L1, SMP-L2, AUX-1, BND-L1: Not
 modelled. Their statements are in the discovery report, section 11.
 
 ## Invariant parts (supporting)

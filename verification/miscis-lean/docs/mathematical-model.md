@@ -178,10 +178,57 @@ kernel before the `ReplyDead` amendment, whose endpoint death left a caller awai
 `old_kill_breaks_inv` shows one step of that kernel, from a reachable state, breaks part 4.
 
 **What it does not cover.** Which blocked sender a receive serves is left free, so oldest-first is not proved.
-Endpoints have no generation here, so "a Call returns only its target's current reply" is not proved. And the two
-models are separate: proving that no IPC step changes capability state, and the reverse, is obligation AUX-1.
+Endpoints have no generation here; "a Call returns only its target's current reply" is section 9's model. And the
+two models are separate: proving that no IPC step changes capability state, and the reverse, is obligation AUX-1.
 
-## 9. What a proof here rests on
+## 9. Which message a `Call` returns (IPC-L5)
+
+**The question.** A caller blocked in `Call` waits on its own endpoint, which other tasks also send to. When
+something arrives, the kernel has to decide whether it is the reply. Getting this wrong was a real bug: `fs` once
+took a shell request as a block-driver reply. The constitution says the kernel takes the reply "matched to the
+reply cap". The code does something narrower, and this section is about the difference.
+
+**What the kernel actually does.** Every message carries a stamp the kernel writes and a task cannot forge: the
+sender's own endpoint, and that endpoint's generation. An endpoint's generation changes every time it dies and comes
+back, so the pair names one life of it, an *incarnation*. A caller that called endpoint 20 in its life number 1 takes
+the oldest message stamped (20, 1). If there is none and (20, 1) is no longer the live incarnation, it gets
+`ReplyDead`.
+
+**The model.** `MISCIS/Reply.lean` keeps exactly what that rule reads: generations, the stamp on each queued
+message, each task's own endpoint, and the calls in flight. It adds one thing the kernel does not have, a *ghost*
+field: for each message, which call (if any) it was sent to answer. The kernel never reads it; it exists so a
+theorem can ask "was that the answer?" and get a true or false.
+
+**What is proved.** Two theorems, by the same method as before (an invariant true at boot and kept by each of the
+ten steps).
+
+1. `call_returns_called_incarnation`: whatever a `Call` returns was sent by the incarnation it called. Not by a
+   different endpoint, and not by an earlier life of the same id that died with a reply still on the way. This is
+   the fix recorded as backlog/90 D5, now proved for the model.
+2. `replyDead_final`: `ReplyDead` is never told too soon. The proof needs one fact about generations: the kernel
+   hands them out from one counter that only goes up, so a life that has ended never starts again. Then a message
+   stamped with an ended life can never be created, because the kernel stamps only with the sender's live one. So
+   once nothing from it is queued, nothing from it ever will be.
+
+**What is shown false, and how.** A theorem cannot say "and the message is the answer to this call", because it
+is not true. `Tests/Reply.lean` builds three runs, each a chain of real steps from boot:
+
+- a `CallDeadline` gives up, the server replies late, the caller calls again, and that second call returns the
+  first call's reply (`late_reply_returned`);
+- the server sends the caller an ordinary message, the caller calls the server, and the call returns that message
+  before the server has even read the request (`notice_returned`);
+- the server moves the reply cap to a worker, as CLAUDE.md 8.2 allows, and the worker replies; the answer sits
+  in the caller's mailbox and no step can return it, because it carries the worker's stamp, not the server's
+  (`worker_reply_never_returned`).
+
+The first two are why userspace tags its requests; the third is a pattern the constitution describes that the
+kernel does not support. `docs/discovery.md` (status, 2026-12-07) records both for the operator.
+
+**What it does not cover.** This model stands apart from the IPC model of section 8: its queues are unbounded and
+it has no blocked senders (section 8 proves those). Each simplification lets more happen, never less, so the two
+safety theorems are not weakened by them, but nothing yet proves the two models agree.
+
+## 10. What a proof here rests on
 
 - **Lean's kernel**, the small program that checks every proof step, and **three axioms** every ordinary Lean proof
   uses (propositional extensionality, choice, quotient soundness). `Audit.lean` prints each theorem's axioms;
