@@ -64,3 +64,10 @@ What the machine-checked results do NOT establish. Read this before citing any o
     as the kernel does, and proves the count of places holding it unchanged by each move. Its flight is a list of
     capabilities, not the IPC model's queues: which message a capability rides in, and that the message reaches the
     receiver the capability is installed for, is the IPC model's (`no_duplication`), not joined to this one.
+16. **The wake-pending flag is modelled for one task** (`MISCIS/Wake.lean`, 2026-12-07): ordinary receives, the
+    sub-tick sleep and time. Which wake set the flag, other tasks, and the tick-granular sleep (which re-checks) are
+    not in it. It shows the early return the code allows and proves the repair; it does not show that nothing else
+    consumes or sets the flag, which is source-reviewed.
+17. **A full mailbox is modelled for one call** (`MISCIS/Mailbox.lean`, 2026-12-07): one reply, any amount of
+    other traffic, and the caller taking its reply. Deadlines, the server's death and the caller's other
+    messages are not in it, and the queue is the depth alone; it is not joined to the IPC or reply models.

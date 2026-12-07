@@ -55,6 +55,7 @@ all ten steps (`rInv_reachable`). `Tests/Reply.lean` reaches every case below by
 | IPC-R1 | 8.2 (2026-08-21 amendment) | a Call dequeues "the REPLY specifically (matched to the reply cap)" | `late_reply_returned`, `notice_returned` | **Counterexample in the model** | Source-reviewed | the kernel matches by the sender's endpoint and generation (`dequeue_matching`), so a late reply to a timed-out earlier call, or an ordinary message from the target, is returned as the answer. The SDK detects it by tags and drains (`service_context.rs`); the constitution's wording is what overstates |
 | IPC-R2 | 8.2 (2026-11-01 amendment) | a reply cap "may still be MOVED, so a server can hand a request to a worker" | `worker_reply_never_returned` | **Counterexample in the model** | Source-reviewed | the worker's reply is stamped with the worker's endpoint, so the caller's `Call` never takes it: it waits until its deadline or the server's death, then reports `ReplyDead` with its answer in its mailbox. No in-tree service moves a reply cap (searched 2026-12-07) |
 | IPC-X2 | D36 | re-registering an id finds no blocked sender | `reregister_finds_no_sender` | Machine-checked | Source-reviewed | so D36's fix is defence in depth: it acts only if the kill path's drain is missed |
+| IPC-R3 | 8.2, 8.6 | a Call returns its reply, or `ReplyDead` | `dropped_never_received` (`MISCIS/Mailbox.lean`); `reply_lost` reaches it (`Tests/Mailbox.lean`) | **Counterexample in the model** | Source-reviewed | `gs::ipc::reply` sends by `try_send` and removes the cap either way, so a reply refused by a mailbox full of other traffic is never received: the call ends at its deadline, or for a plain `Call` at the server's death. One call, one mailbox; the repair is the operator's (`docs/discovery.md`) |
 
 ## Joining (J), 2026-12-07
 
@@ -98,6 +99,7 @@ under the proposed kill-path change). Tests: `Tests/Sched.lean`.
 | SCH-L2 | 9.1 | a task runs only on its pinned core | `runs_on_pinned`, `one_core` | Machine-checked | Source-reviewed | the claim protocol (`claimed_is_ours`, the Dekker handshake) is one step here |
 | SCH-L3 | SCH-002 | a reused slot inherits nothing | `reserve_resets` (four records); `reserve_inherits_nothing` (the two IPC records, with the change) | Machine-checked, all six records with the D37 fix (`fix/discovery-defects`) | Source-reviewed | a counterexample for the kernel before the fix (`zombie_records_survive`, discovery item 28) |
 | SCH-L4 | 4.3 | scheduling grants nothing | - | Holds by construction: the scheduler model has no capability state | - | not joined to the capability model; the scheduler code writes no capability table (source-reviewed) |
+| SCH-R1 | 9.1, 26.7 | a sleep returns no earlier than its deadline | `sleep_on_time` (`MISCIS/Wake.lean`, with the sleep re-checking the time); `second_sleep_early` (`Tests/Wake.lean`, the code as it is) | **Counterexample in the model** for the code; machine-checked for the repair | Source-reviewed | only the sub-tick sleep (`Armed::Pending`, today the Pi 2's) blocks once and returns: every other receive-type wait re-checks. The model is one task; the repair is not applied (`docs/discovery.md`) |
 
 ## Interrupt routing (I/R) and SMP routing, Phase 7, 2026-12-07
 
@@ -122,7 +124,7 @@ Tests: `Tests/Irq.lean`.
 
 | ID | Statement | Evidence | Proof | Limits |
 |---|---|---|---|---|
-| BND-L1 | every table's bound holds, and reaching it is a defined refusal | `docs/bounds.md`, all eighteen parts of section 7.1 plus the queues | Reviewed per table; proved where a theorem exists (`queue_bounded`, `within_budget`, `free_unmapped`, and `endpoint_ids_bounded` / `never_drops`: the 4096 panic is unreachable given at most 128 ids out) | three exceptions, recorded: the generation counter panics at 2^32 and the routing table panics if full at boot, both by design; a full name directory logs and drops the name instead of refusing the spawn |
+| BND-L1 | every table's bound holds, and reaching it is a defined refusal | `docs/bounds.md`, all eighteen parts of section 7.1 plus the queues | Reviewed per table; proved where a theorem exists (`queue_bounded`, `within_budget`, `free_unmapped`, and `endpoint_ids_bounded` / `never_drops`: the 4096 panic is unreachable given at most 128 ids out) | four exceptions, recorded: the generation counter panics at 2^32 and the routing table panics if full at boot, both by design; a full name directory logs and drops the name instead of refusing the spawn; a Call's reply refused by a full mailbox is lost (IPC-R3) |
 
 ## Not yet modelled
 
