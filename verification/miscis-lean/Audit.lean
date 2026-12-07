@@ -133,3 +133,6 @@ open MISCIS
 #print axioms MISCIS.Tests.Wake.reach_v4
 #print axioms MISCIS.Tests.Wake.second_sleep_early
 #print axioms MISCIS.Tests.Wake.fixed_second_blocks
+#print axioms MISCIS.Mailbox.dropped_never_received
+#print axioms MISCIS.Tests.Mailbox.reach_full
+#print axioms MISCIS.Tests.Mailbox.reply_lost

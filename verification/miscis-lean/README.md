@@ -171,6 +171,7 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Proofs/Irq.lean` | the routing invariant and INT-L1 to INT-L3 |
 | `MISCIS/Flight.lean`, `MISCIS/Proofs/Flight.lean` | capabilities in flight: a transfer in two steps, and CAP-L9 |
 | `MISCIS/Wake.lean`, `MISCIS/Proofs/Wake.lean`, `Tests/Wake.lean` | the wake-pending flag and a sub-tick sleep: every other one returns at once on the Pi 2, and the repair (`docs/discovery.md`) |
+| `MISCIS/Mailbox.lean`, `MISCIS/Proofs/Mailbox.lean`, `Tests/Mailbox.lean` | a Call's reply refused by a full mailbox is never received (`docs/discovery.md`) |
 | `MISCIS/Proofs/Bounds.lean` | the endpoint-id allocator: its counter never reaches the panic |
 | `docs/auxiliary.md`, `docs/bounds.md` | the AUX-1 and BND-L1 reviews, call by call and table by table |
 | `Tests.lean`, `Tests/Capabilities.lean`, `Tests/IPC.lean`, `Tests/Reply.lean`, `Tests/Join.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |

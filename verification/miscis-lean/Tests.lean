@@ -13,3 +13,4 @@ import Tests.Sched
 import Tests.Irq
 import Tests.Flight
 import Tests.Wake
+import Tests.Mailbox

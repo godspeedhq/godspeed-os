@@ -703,7 +703,12 @@ Suspected (not yet confirmed; each needs a test or a closer read):
   reply to a full mailbox is refused and dropped (the server is told); the caller's `call_dequeue` searches only its
   queue, so it waits until its deadline, or with plain `Call` until the server dies. It needs the caller's mailbox to
   be full of other traffic: a service that awaits replies on the endpoint its clients send to, or a dedicated reply
-  mailbox filled with late replies (item 26).
+  mailbox filled with late replies (item 26). Machine-checked (`MISCIS/Mailbox.lean`): `Tests/Mailbox.lean`
+  `reply_lost` fills the mailbox with sixteen other messages and has the reply refused, and
+  `dropped_never_received` proves the caller never receives it after that. The kernel would accept a retry (a
+  refused one-shot cap stays usable), but `gs::ipc::reply` removes the cap either way. Repairs are a design choice
+  and for the operator: keep room for a call's reply, hold the reply outside the queue, or have `reply` retry
+  while the caller still waits.
 - *`free_io_table` after a timed-out invalidation* - **real.** `invalidate_device` only logs when the command buffer
   does not drain (`arch/x86_64/iommu.rs:626`), and `unconfine` frees the I/O page-table frames regardless (804), so a
   device could walk a stale cached translation into frames the allocator has handed out again. Also to check against
