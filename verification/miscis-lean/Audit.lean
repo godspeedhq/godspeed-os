@@ -39,6 +39,7 @@ open MISCIS
 #print axioms resourceMint_sub
 #print axioms provenance_step
 #print axioms provenance_init
+#print axioms no_privilege_escalation
 #print axioms once_step
 #print axioms spent_sends_nothing
 #print axioms MISCIS.Tests.reach2

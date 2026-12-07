@@ -187,4 +187,26 @@ theorem provenance_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {
       have hc' : (s.tasks t).caps i = some c := by simpa [upd, htv] using hc
       exact Or.inl (copied_of_held hl' hc')
 
+/-- CAP-L7: a new task's privileges come from somewhere. A task that was not alive before a step, and is after it,
+holds a capability on a stable privilege only if it is the log capability or DEVICE_POWER (minted by rule), or some
+live task held that privilege WITH GRANT before the step, or no supervisor was alive (the kernel creating one from
+its catalogue). A spawn passes on what the spawner may give, and never mints a privilege. -/
+theorem no_privilege_escalation {s s' : State} (hr : Reachable s) (h : Step s s') {u : TaskId} {i : Slot} {c : Cap}
+    (hd : (s.tasks u).live = false) (hl : (s'.tasks u).live = true) (hc : (s'.tasks u).caps i = some c)
+    (hst : c.rid ∈ stableIds) :
+    c.rid = LOG_WRITE ∨ c.rid = DEVICE_POWER ∨ (∃ t, Holds s t c.rid GRANT) ∨
+    (∀ v, (s.tasks v).live = true → (s.tasks v).isSup = false) := by
+  rcases provenance_step h hl hc with ⟨v, j, c0, hvl, hvc, hrid, _, _, hwho⟩ | hm
+  · rcases hwho with rfl | hg
+    · rw [hd] at hvl; cases hvl
+    · exact Or.inr (Or.inr (Or.inl ⟨v, hvl, j, c0, hvc, hrid, hg⟩))
+  · cases hm with
+    | logWrite => exact Or.inl rfl
+    | devicePower => exact Or.inr (Or.inl rfl)
+    | freshEndpoint hfree _ => exact absurd hst (endpoint_not_stable hfree.1)
+    | delegated _ hh => exact Or.inr (Or.inr (Or.inl ⟨_, hh⟩))
+    | directory hdir _ _ => exact absurd hst (endpoint_not_stable ((inv_reachable hr).dirAlive _ _ hdir).1)
+    | resource hdel _ _ => exact absurd hst (delegated_not_stable hdel)
+    | catalogue hnone _ _ => exact Or.inr (Or.inr (Or.inr hnone))
+
 end MISCIS

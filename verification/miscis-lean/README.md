@@ -35,6 +35,9 @@ axioms):
   that task, or by another WITH GRANT - on the same resource and generation with rights no wider, or was made at
   one of seven listed mint sites under that site's condition (`provenance_step`; nothing is held at boot,
   `provenance_init`);
+- **a spawn never escalates** (CAP-L7): a newly live task holds a privilege only by rule (the log capability,
+  DEVICE_POWER), from a task that held it with GRANT, or from the supervisor's catalogue while no supervisor lives
+  (`no_privilege_escalation`);
 - **a ONCE capability is never copied**, and a spent one sends nothing (CAP-L8): a ONCE capability after any step
   was there before, or is the slot's own capability spent down to ONCE alone, or is a fresh one-shot made from a
   capability without ONCE, or was moved out of a slot left empty (`once_step`, `spent_sends_nothing`).

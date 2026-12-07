@@ -129,6 +129,11 @@ supervisor lives.
 - *Its limit:* the seven sites are the model's list. One of them, SEND to a named endpoint at spawn, checks
   nothing the spawner holds (discovery report, section 12), and the theorem records that rather than hiding it.
 
+**`no_privilege_escalation` (CAP-L7).** A corollary of `provenance_step`. A task that was not alive before a step,
+and is after it, holds a privilege (one of the stable ids) only if it is the log capability or DEVICE_POWER, which
+every spawn may give by rule, or some live task held that privilege with GRANT before the step, or no supervisor was
+alive and the kernel was creating one. So a spawn passes on what its spawner may give, and never mints a privilege.
+
 **`once_step` (CAP-L8).** A ONCE capability is a one-shot: it carries one message and is never copied. After any
 step, a capability carrying ONCE that a task holds is one of four things: the same one, in the same slot, as before;
 the slot's own capability after a send, cut down to ONCE alone (`spent_sends_nothing`: ONCE alone has no SEND, so
