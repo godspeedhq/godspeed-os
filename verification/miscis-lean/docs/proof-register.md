@@ -28,7 +28,7 @@ Registry: `verification/invariants/registry.md` rows CAP-001, CAP-002 cite these
 
 | ID | Statement | Lean | Proof | Correspondence |
 |---|---|---|---|---|
-| SUP-L1 | at most one live supervisor; same authority after respawn | `at_most_one_supervisor`; `SupEntry` | Machine-checked (uniqueness); authority equality modelled | Source-reviewed |
+| SUP-L1 | at most one live supervisor; same authority after respawn | `at_most_one_supervisor`; `Step.supervisor` with `SupEntry`; `provenance_step` (`Minted.catalogue`) | Machine-checked (uniqueness); at each creation, boot or respawn, its table is drawn from the catalogue and from nothing else (the step's condition), and the catalogue mints only while no supervisor lives (`provenance_step`) | Source-reviewed |
 | LIF-L1 | a failed spawn leaves no trace | `refuse` (a refused spawn changes nothing) | Holds by construction in the model: a spawn is one atomic step, so a refused one is `refuse` | Source-reviewed: the code's cleanup after a spawn that fails part-way is discovery defect 5 (frames leaked), fixed on `fix/discovery-defects`; frames are memory isolation's, not yet modelled |
 | LIF-L2 | death reclaims everything | `death_reclaims`, `only_kill_ends` (joined model) | Machine-checked **except frames** | Source-reviewed |
 | LIF-L3 | spawn decoding is total (no panic) | - | **Counterexample in the code** at `d30c6dc7`: the 65-128 byte name panic (discovery 12, item 1). Fixed in the code on `fix/discovery-defects` (2026-12-06, backlog/90 D30); not modelled | - |
@@ -50,7 +50,7 @@ all ten steps (`rInv_reachable`). `Tests/Reply.lean` reaches every case below by
 | IPC-L3 | 8.4, D1, D3 | blocked records match blocked tasks; blocked senders are served oldest first | `blocked_sender_not_orphaned`, `IpcInv.blkRun`; `seq_distinct`, `promote_enabled`, `no_overtaking` | Machine-checked | Source-reviewed | order is by the record's start number (`PendingSend.seq`); the per-endpoint `waiting` count `take_oldest` reads first is taken to equal the number of records, which each path keeps (`MISCIS/IPC.lean`) |
 | IPC-L4 | 8.6 | nothing waits on a dead endpoint, and its queue is empty | `no_wait_on_dead`, `IpcInv.deadEmpty`, `IpcInv.blkFull` | Machine-checked | Source-reviewed | covers send records, receivers and reply-awaiters (`Run.ep`) |
 | IPC-L5 | 8.2, 8.6 | a Call returns only its target's current reply | `call_returns_called_incarnation`, `replyDead_final` | Machine-checked **for the incarnation, not the call** | Source-reviewed | in `MISCIS/Reply.lean`, apart from the IPC model. What is proved: the message returned was sent by the called incarnation, and `ReplyDead` is never premature. What is false: that it is THIS call's answer (IPC-R1, IPC-R2) |
-| IPC-L6 | 2.5, 8.5 | IPC shares no memory | - | Not modelled | - | messages are values in the model, so it holds by construction and says nothing about the code |
+| IPC-L6 | 2.5, 8.5 | IPC shares no memory | - | Holds by construction in the model (a message is a value); reviewed in the code | Source-reviewed: no IPC path maps memory (`ipc/routing.rs`, `queue.rs`, `message.rs` call no mapping function); a message is copied in by `read_user_bytes` into a kernel `Message` and out by `write_user_bytes` (`build_message`, `copy_out`) | the memory model has no IPC step, so the two are not joined; the review is the evidence |
 | IPC-X1 | 8.6 | no receiver sleeps beside a message | `no_lost_wakeup` | Machine-checked | Source-reviewed | new; not in section 11 |
 | IPC-R1 | 8.2 (2026-08-21 amendment) | a Call dequeues "the REPLY specifically (matched to the reply cap)" | `late_reply_returned`, `notice_returned` | **Counterexample in the model** | Source-reviewed | the kernel matches by the sender's endpoint and generation (`dequeue_matching`), so a late reply to a timed-out earlier call, or an ordinary message from the target, is returned as the answer. The SDK detects it by tags and drains (`service_context.rs`); the constitution's wording is what overstates |
 | IPC-R2 | 8.2 (2026-11-01 amendment) | a reply cap "may still be MOVED, so a server can hand a request to a worker" | `worker_reply_never_returned` | **Counterexample in the model** | Source-reviewed | the worker's reply is stamped with the worker's endpoint, so the caller's `Call` never takes it: it waits until its deadline or the server's death, then reports `ReplyDead` with its answer in its mailbox. No in-tree service moves a reply cap (searched 2026-12-07) |
@@ -125,8 +125,8 @@ Tests: `Tests/Irq.lean`.
 
 ## Not yet modelled
 
-IPC-L6: Not
-modelled. Their statements are in the discovery report, section 11.
+None. Every obligation of the discovery report, section 11, is above: machine-checked, shown false by a
+counterexample, held by construction, or reviewed in the code with the review named.
 
 ## Invariant parts (supporting)
 
