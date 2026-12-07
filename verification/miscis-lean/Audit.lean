@@ -38,6 +38,8 @@ open MISCIS
 #print axioms send_outcome_exclusive
 #print axioms delivers_step
 #print axioms blocks_step
+#print axioms only_kill_ends
+#print axioms death_reclaims
 #print axioms without_sub
 #print axioms narrowRecv_sub
 #print axioms derive_sub
@@ -74,3 +76,4 @@ open MISCIS
 #print axioms MISCIS.Tests.Join.sup_delivers
 #print axioms MISCIS.Tests.Join.child_refused
 #print axioms MISCIS.Tests.IPC.seven_once
+#print axioms MISCIS.Tests.Join.child_death_reclaims

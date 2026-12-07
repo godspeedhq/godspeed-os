@@ -16,3 +16,4 @@ import MISCIS.Proofs.Provenance
 import MISCIS.Proofs.Once
 import MISCIS.Proofs.Outcome
 import MISCIS.Proofs.Conserve
+import MISCIS.Proofs.Lifecycle

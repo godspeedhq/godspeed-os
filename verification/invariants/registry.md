@@ -80,6 +80,7 @@ generation fails every use, and a reused id starts strictly above every earlier 
 | `tests/host-ipc` `t0_stale_generation_send_is_endpoint_dead` | TESTED - NO VIOLATION OBSERVED |
 | Property P2, P8, P9; Identity Tests 4, 6B, 10B, 14 (x86 QEMU) | TESTED - NO VIOLATION OBSERVED |
 | Lean `stale_never_valid`, `ended_never_valid` (a stale capability never validates again, id reuse included); `stable_fixed` | MACHINE-CHECKED IN THE MODEL, over every resource id, every generation and every sequence of steps; atomic steps, no weak memory |
+| Lean `death_reclaims` (`verification/miscis-lean`, the joined model: after a death no capability for the task's endpoint or owned resources validates, no name, no route, no record, no wait) | MACHINE-CHECKED IN THE MODEL, except frames (memory isolation is not modelled) |
 
 **Not established.** A symbolic resource id over the whole table (CBMC ran past 15 GB); a full `CapTable`. P9 tests
 three slots in one holder on one core, not "every holder". Fixed counterexample: D25.

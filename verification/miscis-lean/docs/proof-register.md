@@ -29,8 +29,8 @@ Registry: `verification/invariants/registry.md` rows CAP-001, CAP-002 cite these
 | ID | Statement | Lean | Proof | Correspondence |
 |---|---|---|---|---|
 | SUP-L1 | at most one live supervisor; same authority after respawn | `at_most_one_supervisor`; `SupEntry` | Machine-checked (uniqueness); authority equality modelled | Source-reviewed |
-| LIF-L1 | a failed spawn leaves no trace | `refuse` (a refused spawn changes nothing) | Modelled at the capability level | Pending |
-| LIF-L2 | death reclaims everything | `killState` (capability part) | Modelled at the capability level | Source-reviewed |
+| LIF-L1 | a failed spawn leaves no trace | `refuse` (a refused spawn changes nothing) | Holds by construction in the model: a spawn is one atomic step, so a refused one is `refuse` | Source-reviewed: the code's cleanup after a spawn that fails part-way is discovery defect 5 (frames leaked), fixed on `fix/discovery-defects`; frames are memory isolation's, not yet modelled |
+| LIF-L2 | death reclaims everything | `death_reclaims`, `only_kill_ends` (joined model) | Machine-checked **except frames** | Source-reviewed |
 | LIF-L3 | spawn decoding is total (no panic) | - | **Counterexample in the code** at `d30c6dc7`: the 65-128 byte name panic (discovery 12, item 1). Fixed in the code on `fix/discovery-defects` (2026-12-06, backlog/90 D30); not modelled | - |
 
 ## IPC (I), Phase 4

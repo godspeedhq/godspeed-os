@@ -80,6 +80,9 @@ the capability check, every death and spawn carried out on both sides):
   for that endpoint at that moment (`message_needs_send_cap`, `blocked_needs_send_cap`);
 - a capability that passes the check names an endpoint IPC sees alive: the generation check is the liveness check
   (`authorised_target_live`);
+- **a death reclaims everything** the model holds (LIF-L2): afterwards the task's table is empty, no capability for
+  its endpoint or a resource it owned validates, no name points at its endpoint, IPC sees the endpoint dead, and
+  nobody holds a record for it or waits on it (`death_reclaims`). Frames are memory isolation's, not yet modelled;
 - **a send has exactly one outcome** (IPC-L2): refused, delivered or blocked, decided by the state; never two
   (`send_outcome_exhaustive`, `send_outcome_exclusive`), and a delivered send's message is in the queue
   (`delivers_step`, `blocks_step`).

@@ -326,6 +326,14 @@ proof shows every step keeps them equal.
    step records the message and blocks the sender). Never two, because a slot holds one capability, naming one
    endpoint, whose queue has room or does not; and always one, because no queue holds more than sixteen.
 
+6. *A death reclaims everything* (LIF-L2, `death_reclaims`). If a step takes a live task to dead, then afterwards
+   its capability table is empty, no capability for its endpoint or for a resource it owned validates for anyone,
+   no name points at its endpoint, IPC sees the endpoint dead, nobody has a send record for it or waits on it, and
+   the task itself is dead with no record. The proof first shows the step was the task's death (`only_kill_ends`:
+   no other capability step ends a task), which settles the capability side; the IPC side then needs no look at
+   the IPC steps at all - it follows from the agreement and the IPC invariant in the state after. Frames are not
+   modelled yet.
+
 **Checking that it means something.** `Tests/Join.lean` runs the capability tests' boot (supervisor, then a child)
 as a joined run; the supervisor sends the child a message through the capability the spawn gave it; in that state
 no task holds SEND for the supervisor's own endpoint, and the gate theorem shows no step at all can queue a message

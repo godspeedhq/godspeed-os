@@ -137,4 +137,27 @@ theorem child_refused : Refused j2 T1 S0 := by
   rw [this] at hc; cases hc
   exact absurd hep.1 (by decide)
 
+/-! ## 6. The child dies, and nothing of it is left (LIF-L2) -/
+
+theorem kill_gens : KillGens st2 T1 3 4 (fun _ => 0) := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro e he rec hr
+    have h1 : (st2.tasks T1).ep = some 101 := by decide
+    rw [h1] at he; cases he
+    have h2 : st2.res 101 = some ⟨st1.counter, .alive⟩ := by decide
+    rw [h2] at hr; cases hr
+    decide
+  · intro e r _ ho
+    have : st2.owner r = none := rfl
+    rw [this] at ho; cases ho
+
+/-- The joined kernel can kill the child, and afterwards its endpoint is dead to IPC, no name points at it, and its
+table is empty - `death_reclaims` applied to a reachable death. -/
+theorem child_death_reclaims :
+    ∃ s', SysStep j2 s' ∧ s'.i.live 101 = false ∧ (∀ n, s'.c.dir n ≠ some 101) ∧ (∀ i, (s'.c.tasks T1).caps i = none) := by
+  obtain ⟨i', hst⟩ := join_follows_cap_step reach_j2 (Step.kill st2 T1 3 4 (fun _ => 0) (by decide) kill_gens)
+  have hd : ((killState st2 T1 3 4 (fun _ => 0)).tasks T1).live = false := by simp [killState, Task.empty]
+  obtain ⟨hcaps, _, hdir, hlive, _⟩ := death_reclaims reach_j2 hst (t := T1) (e := 101) (by decide) (by decide) hd
+  exact ⟨_, hst, hlive, hdir, hcaps⟩
+
 end MISCIS.Tests.Join
