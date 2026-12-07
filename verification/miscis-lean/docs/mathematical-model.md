@@ -313,6 +313,12 @@ proof shows every step keeps them equal.
    endpoint IPC sees alive, so the kernel's single generation comparison also answers "is it alive?" - which is
    how 8.7 says the send-during-restart race is closed.
 
+5. *A send has exactly one outcome* (IPC-L2). For a slot of a task, exactly one of three holds: it holds no valid
+   SEND capability for an endpoint (refused: no send step exists); it does, and the queue has room (delivered: the
+   step appends the message, so "Ok" means it is in the queue); or it does, and the queue is full (blocked: the
+   step records the message and blocks the sender). Never two, because a slot holds one capability, naming one
+   endpoint, whose queue has room or does not; and always one, because no queue holds more than sixteen.
+
 **Checking that it means something.** `Tests/Join.lean` runs the capability tests' boot (supervisor, then a child)
 as a joined run; the supervisor sends the child a message through the capability the spawn gave it; in that state
 no task holds SEND for the supervisor's own endpoint, and the gate theorem shows no step at all can queue a message

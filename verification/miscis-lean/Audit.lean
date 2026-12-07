@@ -33,6 +33,10 @@ open MISCIS
 #print axioms authorised_target_live
 #print axioms message_needs_send_cap
 #print axioms blocked_needs_send_cap
+#print axioms send_outcome_exhaustive
+#print axioms send_outcome_exclusive
+#print axioms delivers_step
+#print axioms blocks_step
 #print axioms without_sub
 #print axioms narrowRecv_sub
 #print axioms derive_sub
@@ -66,3 +70,5 @@ open MISCIS
 #print axioms MISCIS.Tests.Provenance.child_never_gets_image
 #print axioms MISCIS.Tests.Once.reach_d4
 #print axioms MISCIS.Tests.Once.no_duplicate
+#print axioms MISCIS.Tests.Join.sup_delivers
+#print axioms MISCIS.Tests.Join.child_refused

@@ -77,7 +77,10 @@ the capability check, every death and spawn carried out on both sides):
 - a message enters a queue, or a sender comes to wait blocked, only from a task holding a valid SEND capability
   for that endpoint at that moment (`message_needs_send_cap`, `blocked_needs_send_cap`);
 - a capability that passes the check names an endpoint IPC sees alive: the generation check is the liveness check
-  (`authorised_target_live`).
+  (`authorised_target_live`);
+- **a send has exactly one outcome** (IPC-L2): refused, delivered or blocked, decided by the state; never two
+  (`send_outcome_exhaustive`, `send_outcome_exclusive`), and a delivered send's message is in the queue
+  (`delivers_step`, `blocks_step`).
 
 **What that does not mean.** These are facts about the MODEL. That the model matches the Rust is established by
 source review and traceability (every definition names the code it models), not by a tool. Capabilities and IPC

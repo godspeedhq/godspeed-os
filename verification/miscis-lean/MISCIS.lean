@@ -14,3 +14,4 @@ import MISCIS.Proofs.Join
 import MISCIS.Proofs.Order
 import MISCIS.Proofs.Provenance
 import MISCIS.Proofs.Once
+import MISCIS.Proofs.Outcome

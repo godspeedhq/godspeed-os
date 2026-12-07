@@ -123,4 +123,18 @@ theorem half_death_uncoupled : ¬ Coupled ⟨killState st2 T1 5 5 (fun _ => 0), 
   have := (h.task T1).2 (by decide)
   simp [killState, Task.empty] at this
 
+/-! ## 5. Send outcomes (IPC-L2) in a reachable state -/
+
+/-- The supervisor's slot 2 delivers to the child's endpoint ... -/
+theorem sup_delivers : Delivers j2 T0 S2 101 :=
+  ⟨toChild, sup_send_valid, rfl, ⟨by decide, by decide⟩, by decide⟩
+
+/-- ... and the child's slot 0, its log capability, is refused as a send. -/
+theorem child_refused : Refused j2 T1 S0 := by
+  rintro ⟨cp, hv, hep⟩
+  have hc : (st2.tasks T1).caps S0 = some cp := hv.2.1
+  have : (st2.tasks T1).caps S0 = some ⟨LOG_WRITE, WRITE, 0⟩ := by decide
+  rw [this] at hc; cases hc
+  exact absurd hep.1 (by decide)
+
 end MISCIS.Tests.Join
