@@ -2586,7 +2586,7 @@ pub mod interrupts {
     pub const MSI_POOL_LEN: usize = 0;
     pub use crate::task::scheduler::Armed;
     /// arm32 HAS one: the BCM2835 System Timer's free compare channels, driven from `irq.rs`.
-    pub use super::irq::{hires_arm, hires_release};
+    pub use super::irq::{hires_arm, hires_pending, hires_release};
 
     pub const XHCI_MSI_VECTOR: u8 = 0x28;
 

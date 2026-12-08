@@ -157,8 +157,6 @@ ALLOW_ZERO = {
         "drop of the display copy (serial still has it)",
     ("deliver_to_console_service", "Err(_)=>{"):
         "terminal died between lookup and enqueue; counted and reported every 100th (CONSOLE_LOST)",
-    ("handle_sleep", "let_=scheduler::block_and_reschedule(TaskState::BlockedOnRecv);"):
-        "a sleep woken early reports success: see finding F-sleep-early-wake-0",
     ("do_call", "let_=scheduler::block_and_reschedule(TaskState::BlockedOnRecv);"):
         "the wake result is not the outcome: the loop asks call_dequeue again, which returns the reply, "
         "ReplyDead or EndpointDead from the routing state, and a delivered reply must not lose to a death "

@@ -671,11 +671,30 @@ fn handle_sleep(cycles: u64) -> i64 {
                     // Tick backstop, always: if the compare interrupt never arrives the task must
                     // still wake. A timing optimisation that can hang `sleep` would hang every service
                     // that paces itself.
+                    // ONE TICK MORE than the sleep rounds to: the next tick may be a microsecond away, so
+                    // `now + n` ticks can come before the sleep's own deadline, and the loop below ends at
+                    // the backstop. A 2000 us sleep measured 982 us that way in QEMU. The backstop is for a
+                    // compare that never fires, so it must never be the earlier of the two.
                     let deadline = scheduler::monotonic_ticks()
-                        .wrapping_add(scheduler::cycles_to_ticks(cycles).max(1));
-                    scheduler::set_wake_deadline(my_slot, deadline);
-                    let _ = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
-                    scheduler::clear_wake_deadline(my_slot);
+                        .wrapping_add(scheduler::cycles_to_ticks(cycles).saturating_add(1));
+                    // LOOP UNTIL THE COMPARE HAS FIRED, as the tick path below loops until its deadline.
+                    // This blocked once and returned, and a wake is not the timer: `wake_by_slot` leaves
+                    // `TASK_WAKE_PENDING` set behind any wake, so the next receive-type block returns at
+                    // once. Two 500 us sleeps in a row gave one of 500 us and one of none, and a driver
+                    // timing a settle delay got no delay (MISCIS-Lean discovery, its wake model;
+                    // with this loop the model proves no short sleep ends early, 2026-12-08). The entry leaves the table only when the
+                    // compare finds its deadline reached, so `hires_pending` false means the time came.
+                    loop {
+                        scheduler::set_wake_deadline(my_slot, deadline);
+                        let err = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
+                        scheduler::clear_wake_deadline(my_slot);
+                        if err != 0
+                            || !crate::arch::imp::interrupts::hires_pending(my_slot as u32)
+                            || scheduler::monotonic_ticks() >= deadline
+                        {
+                            break;
+                        }
+                    }
                     crate::arch::imp::interrupts::hires_release(my_slot as u32);
                     return 0;
                 }
