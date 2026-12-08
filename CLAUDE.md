@@ -858,6 +858,15 @@ official, not the runtime behaviour.
 > asks to be on hardware (shown on no card yet), and `ehci` and `block-driver` stay in passthrough for the
 > reasons above. AMD-Vi is still x86-only, so every non-x86 board is unchanged. No kernel change, no new
 > authority: a request for less reach than before.
+>
+> *(Note 2026-12-08: the card is done and it passed, so the paragraph above that says what is NOT shown is closed.
+> On the T630 the RTL8168 confined as `nic-driver` at boot (`01:00.0`, its 132-page arena), took a DHCP lease and
+> answered ping through the domain, was released and re-confined by `kill nic-driver`, and stayed confined through
+> 1,000 rounds of `chaos max-carnage`, with no IOMMU fault reported in any of it; the board round at `183afd7f`
+> showed the same at boot. The `kind-rtl` package's refused read at `0x99300` did not recur here, so it stays a
+> package's and unexplained (`docs/developer-services-design.md`). The census is now: `xhci`, `audio-driver` and
+> `nic-driver` are confined on the T630, `ehci` and `block-driver` stay in passthrough, and AMD-Vi is still
+> x86-only. `backlog/90` D38.)*
 
 > **Amendment 2026-07-16 (SEC-2): a confined USB driver's least-privilege claim is bounded by the
 > console it drives.** A USB *keyboard* driver is, by function, the machine's input path: it delivers
