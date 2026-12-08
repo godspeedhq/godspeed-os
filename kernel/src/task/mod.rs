@@ -1687,7 +1687,19 @@ fn spawn_service_with_image(
         wake_stale_senders();
 
         // Publish name → endpoint mapping for peer cap resolution.
-        crate::ipc::names::register(name, ep_id);
+        //
+        // A FULL NAME DIRECTORY FAILS THE SPAWN, as a full routing table does above. It used to log
+        // "table full" and carry on: the service ran but could not be found by name, and the spawner
+        // was never told - a running service nobody can reach, which is degradation without a refusal
+        // (MISCIS-Lean discovery, BND-L1; `verification/miscis-lean/docs/bounds.md`). Refused, the
+        // supervisor sees an ordinary spawn failure and says so.
+        if !crate::ipc::names::register(name, ep_id) {
+            crate::kprintln!(
+                "task: '{}' spawn REFUSED - the name directory is full, so nothing could find it by name",
+                name);
+            cleanup_partial_spawn(task_slot, name, Some(ep_id));
+            return Err(SpawnError::NoMemory);
+        }
 
         // Record the endpoint NOW (before the cap inserts below), so any error from here on
         // unwinds these three registrations via cleanup_partial_spawn (V2, kernel-audit-2).
