@@ -748,6 +748,19 @@ pub fn other_live_holder_of_kind(kind: u32, excluding: usize) -> Option<usize> {
 /// it is the one time a device outlives the task it was given to.
 pub fn quiesce_device_of(slot: usize, bdf: u32) {
     if bdf == 0xFFFF {
+        // A device soldered to the SoC has no bus-master bit and no IOMMU here to revert, so nothing generic
+        // stops its DMA: that takes the device's own registers, which are its driver's, not the kernel's
+        // (4.4). What bounds it is the permanent reserve - the arena is never freed, so a DMA still running
+        // can reach only memory its next driver is given and resets - and that next driver's reset. Said,
+        // never silent (MISCIS-Lean discovery report, section 12, item 4; recorded, 26.7).
+        if slot < MAX_TASKS {
+            let k = TASK_HW_KIND[slot].load(Ordering::Acquire);
+            if k == crate::task::kind::DWC2 || k == crate::task::kind::NIC || k == crate::task::kind::AUDIO_PWM {
+                crate::kprintln!(
+                    "kill: device kind {} is on the SoC, with no bus master to clear - its DMA is left running, inside its reserved arena, until its next driver resets it",
+                    k);
+            }
+        }
         return;
     }
     if let Some(other) = other_live_holder_of_bdf(bdf, slot) {
@@ -1237,7 +1250,7 @@ pub fn reserve_task_slot(core_id: u32) -> Option<usize> {
     // IRQ-safe: TASK_SLOT_LOCKED is also taken from the kill path (which runs in the timer ISR), so the
     // hold must mask interrupts - else a task preempted mid-reserve holds it and the pinned supervisor
     // respawn deadlocks reserving its own slot. without_interrupts is a safe smp/ call (no task/ unsafe).
-    crate::smp::without_interrupts(|| {
+    let slot = crate::smp::without_interrupts(|| {
         task_slot_lock();
         // SAFETY: lock held; exclusive access to TASK_VALID/TASK_CORE across all cores.
         let result = unsafe {
@@ -1280,7 +1293,21 @@ pub fn reserve_task_slot(core_id: u32) -> Option<usize> {
         };
         task_slot_unlock();
         result
-    })
+    })?;
+    // And the previous life's two IPC records, which the kill path clears but cannot clear for good
+    // (backlog/90 D37, MISCIS-Lean discovery item 28). The kill clears the call it awaited and its blocked
+    // send early, then waits for its core to let it go - and a task killed in the middle of a system call
+    // on another core finishes that call first, with interrupts masked, and can register either again.
+    // Nothing cleared them afterwards, so the slot's next task began awaiting the dead one's reply (a
+    // `ReplyDead` wake it never asked for, when that endpoint died) or holding its blocked send (the dead
+    // task's message promoted into a queue, and this task woken for it). Cleared HERE, where every life
+    // begins, for the reason SEC-35 gives above. After the slot lock, not under it: `forget_blocked_sender`
+    // takes the routing table and says what it dropped, and nothing may print under a lock the tick takes
+    // (D28). The slot is Dead until `commit_task`, and every waker skips a Dead slot, so nothing between
+    // the claim and these two lines can act on the records.
+    crate::ipc::routing::clear_call_await(slot);
+    crate::ipc::routing::forget_blocked_sender(slot);
+    Some(slot)
 }
 
 /// Initialise the CapTable for a reserved slot **in-place in BSS** and return
@@ -2715,6 +2742,12 @@ pub fn current_task_is_running() -> bool {
 ///
 /// If the task lives on a different core, sends a WAKE_RECEIVER IPI to that
 /// core so it exits `hlt` and can reschedule (§8.4, §9.4).
+/// Is `slot` blocked in a send right now? For the one waker that must not wake anything else: a sender whose
+/// blocked-send record a re-registration removed (`ipc::routing::take_stale_waiters`).
+pub fn is_blocked_on_send(slot: usize) -> bool {
+    slot < MAX_TASKS && TASK_STATE[slot].load(Ordering::Acquire) == TaskState::BlockedOnSend as u8
+}
+
 pub fn wake_by_slot(slot: usize, result: i64) {
     // SAFETY: IF=0 from IPC/syscall path.
     unsafe {
@@ -3002,34 +3035,45 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
     // Fix: hold task_slot_lock while checking TASK_VALID and while atomically
     // claiming the kill (TASK_STATE=Dead).  Release the lock before the long
     // cleanup so spawn on other cores can proceed concurrently.
-    task_slot_lock();
-    // Lock held; exclusive access to TASK_VALID/TASK_STATE across all cores.
-    // All accesses below are atomic loads/stores - no unsafe required.
-    let already_dead = {
-        if slot >= MAX_TASKS || !TASK_VALID[slot].load(Ordering::Acquire) {
-            task_slot_unlock();
-            return;
+    //
+    // IRQ-safe, as `reserve_task_slot` and `release_task_slot` are: the tick takes this lock too
+    // (`release_dead_slot`, from `drain_pending_kstack`), so a tick landing while this core held it would
+    // spin on it for ever. Every caller today already runs with interrupts masked - the `Kill` and `Exit`
+    // system calls and the user-fault handlers - so the mask is a no-op for them; it makes the lock's
+    // safety the lock's own, rather than every future caller's to remember (MISCIS-Lean discovery,
+    // 2026-12-07).
+    let claimed = crate::smp::without_interrupts(|| {
+        task_slot_lock();
+        // Lock held; exclusive access to TASK_VALID/TASK_STATE across all cores.
+        // All accesses below are atomic loads/stores - no unsafe required.
+        {
+            if slot >= MAX_TASKS || !TASK_VALID[slot].load(Ordering::Acquire) {
+                task_slot_unlock();
+                return false;
+            }
+            let s = TASK_STATE[slot].load(Ordering::Acquire);
+            if s == TaskState::Dead as u8 {
+                // Another core is already killing this slot - bail.
+                task_slot_unlock();
+                return false;
+            }
+            // Atomically claim this kill: set Dead under the lock so no concurrent
+            // call can also proceed past this point for the same slot.
+            // SeqCst (not Release): this store is one half of the Dekker handshake with
+            // the scheduler's pick-then-commit (V3, kernel-audit-2). The scheduler does
+            // store(CORE_CURRENT=next, SeqCst); fence; load(STATE, SeqCst); this side
+            // does store(STATE=Dead, SeqCst); load(CORE_CURRENT, SeqCst) in the spin
+            // below. With all four accesses in the single SeqCst total order, the two
+            // sides cannot both miss each other, so a kill can never free a task's page
+            // tables while a core is committing a switch into it.
+            TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst);
         }
-        let s = TASK_STATE[slot].load(Ordering::Acquire);
-        if s == TaskState::Dead as u8 {
-            // Another core is already killing this slot - bail.
-            task_slot_unlock();
-            return;
-        }
-        // Atomically claim this kill: set Dead under the lock so no concurrent
-        // call can also proceed past this point for the same slot.
-        // SeqCst (not Release): this store is one half of the Dekker handshake with
-        // the scheduler's pick-then-commit (V3, kernel-audit-2). The scheduler does
-        // store(CORE_CURRENT=next, SeqCst); fence; load(STATE, SeqCst); this side
-        // does store(STATE=Dead, SeqCst); load(CORE_CURRENT, SeqCst) in the spin
-        // below. With all four accesses in the single SeqCst total order, the two
-        // sides cannot both miss each other, so a kill can never free a task's page
-        // tables while a core is committing a switch into it.
-        TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst);
-        false
-    };
-    task_slot_unlock();
-    let _ = already_dead; // always false here; kept for clarity
+        task_slot_unlock();
+        true
+    });
+    if !claimed {
+        return;
+    }
 
     // SAFETY: IF=0 or lock-free path; TASK_VALID[slot] and Dead state claimed above.
     unsafe {

@@ -227,6 +227,14 @@ pub fn hires_release(slot: u32) {
     hires_rearm(&q);
 }
 
+/// Whether `slot` is still waiting for its compare: true until `hires_fire` finds its deadline
+/// reached and takes it out of the table, or `hires_release` drops it. A sleeper woken while this is
+/// still true was woken by something else, and its time has not come.
+pub fn hires_pending(slot: u32) -> bool {
+    let q = HIRES.lock_irq();
+    (0..HIRES_MAX).any(|i| q.slot[i] == slot)
+}
+
 /// Wake everything now due, then re-arm for the next. Called from the IRQ handler.
 fn hires_fire() -> bool {
     HR_IRQ.fetch_add(1, Ordering::Relaxed);

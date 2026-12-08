@@ -2983,6 +2983,8 @@ pub mod interrupts {
     /// `Full` is the ANSWER, not a stub: it says "no capacity", which is a state arm32 also reports.
     pub fn hires_arm(_slot: u32, _us: u32) -> Armed { Armed::Full }
     pub fn hires_release(_slot: u32) {}
+    /// Nothing is ever armed here, so nothing is pending.
+    pub fn hires_pending(_slot: u32) -> bool { false }
 
     pub const XHCI_MSI_VECTOR: u8 = 0x28;
 
@@ -3517,6 +3519,13 @@ pub mod ap_boot {
 /// and needed explicit `dma_sync` on every buffer; a service has no such primitive, so the mapping
 /// must remove the need rather than rely on the driver author remembering.
 pub const DMA_ARENA_UNCACHED: bool = true;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). The kernel's mapping is cacheable and the driver's is not, so the zeroes
+/// sit in dirty lines the driver cannot see, and a line evicted later would be written over whatever the device
+/// had put there since. Cleaned and invalidated to the point of coherency, before the driver ever runs.
+pub fn publish_dma_arena(phys: u64, len: usize) {
+    mmu::dma_sync(page_tables::get_hhdm_offset() + phys, len);
+}
 
 /// Where a driver's DMA arena is mapped in ITS address space.
 ///

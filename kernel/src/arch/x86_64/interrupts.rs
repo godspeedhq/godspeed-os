@@ -265,6 +265,8 @@ pub use crate::task::scheduler::Armed;
 /// `Full` is the ANSWER, not a stub: it says "no capacity", which is a state arm32 also reports.
 pub fn hires_arm(_slot: u32, _us: u32) -> Armed { Armed::Full }
 pub fn hires_release(_slot: u32) {}
+/// Nothing is ever armed here, so nothing is pending.
+pub fn hires_pending(_slot: u32) -> bool { false }
 
 /// IDT vector AND `IRQ_TABLE` index for the xHCI controller's MSI. MSI lets us pick the
 /// vector freely (it is written into the device's message-data register), so vector and

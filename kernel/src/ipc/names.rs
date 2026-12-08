@@ -85,9 +85,12 @@ fn report_evicted(evicted: Option<([u8; NAME_MAX], u8)>, new_name: &str, endpoin
 /// The generation is always the current one recorded in `ipc::routing`; callers
 /// do not need to pass it - `AcquireSendCap` reads the fresh generation from
 /// the routing table when minting the cap.
-pub fn register(name: &str, endpoint_id: EndpointId) {
+///
+/// Returns whether `name` now resolves to `endpoint_id`. False when the name is too long or the table
+/// is full: the caller must not go on as though the name were published (a spawn is refused).
+pub fn register(name: &str, endpoint_id: EndpointId) -> bool {
     let bytes = name.as_bytes();
-    if bytes.len() > NAME_MAX { return; }
+    if bytes.len() > NAME_MAX { return false; }
     let len = bytes.len() as u8;
 
     let mut names = NAMES.lock_irq();
@@ -130,7 +133,7 @@ pub fn register(name: &str, endpoint_id: EndpointId) {
             // The third mutation. A name that changes which endpoint it points at is how a client
             // silently starts talking to a different instance, and it had no record at all.
             crate::name_trace!("ipc::names: '{}' re-pointed {:?} -> {:?}", name, was, endpoint_id);
-            return;
+            return true;
         }
     }
     // Insert in first free slot.
@@ -144,11 +147,12 @@ pub fn register(name: &str, endpoint_id: EndpointId) {
             drop(names);
             report_evicted(evicted, name, endpoint_id);
             crate::name_trace!("ipc::names: '{}' registered -> {:?}", name, endpoint_id);
-            return;
+            return true;
         }
     }
     drop(names);
     crate::kprintln!("ipc::names: table full, cannot register '{}'", name);
+    false
 }
 
 /// Remove the entry for `name`, freeing its slot for future registrations.

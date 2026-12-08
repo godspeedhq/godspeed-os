@@ -451,6 +451,33 @@ fn refuse_oversized(path: &str, len: usize, buf_len: usize) -> Option<i64> {
     Some(ipc_err_to_i64(IpcError::MessageTooLarge))
 }
 
+/// Hand a dequeued message to its receiver, in the one order every receive path uses: refuse it WHOLE if it does
+/// not fit (backlog/90 D27), copy it out, and only then record its badge and install its capabilities.
+///
+/// The order is the point. A `Call`'s reply path installed the capabilities before refusing an oversized reply - the
+/// D27 defect, fixed on the receive paths and missed there - and every path installed them before the copy, so a
+/// copy that failed lost the message with its capabilities already in the receiver's table and its badge already
+/// recorded (MISCIS-Lean discovery report, section 12, items 3 and 6). Now a refusal or a failed copy leaves the
+/// receiver exactly as it was. The message is gone either way - it left the queue - and a failed copy says so
+/// rather than vanishing; its capabilities are dropped with it, as a dying endpoint's queue drops them. -1 is the
+/// bad-user-pointer code every syscall returns.
+fn deliver(path: &str, msg: &Message, out_buf: u64, buf_len: usize) -> i64 {
+    let payload = msg.payload_bytes();
+    if let Some(e) = refuse_oversized(path, payload.len(), buf_len) { return e; }
+    if !copy_out(out_buf, payload) {
+        crate::kprintln!(
+            "{}: the caller's buffer could not be written - the {}-byte message{} is dropped",
+            path, payload.len(), if msg.cap_count > 0 { " and its capabilities" } else { "" });
+        return -1;
+    }
+    // The delegated-resource badge (7.10), for `LastRecvBadge`; an unbadged message clears it, so a stale badge
+    // from an earlier receive is never read as this one's.
+    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);
+    // Its capabilities, into the receiver's table and the pending list `TakePendingCap` (12) reads.
+    install_received_caps(msg);
+    payload.len() as i64
+}
+
 /// arg0 = cap_slot, arg1 = out_buf_ptr (user VA), arg2 = out_buf_len.
 ///
 /// Blocks until a message is dequeued from the endpoint, then copies the
@@ -480,25 +507,8 @@ fn handle_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
-                // Refused BEFORE anything of it reaches the receiver: a message that does not fit is
-                // dropped whole, its caps with it, as a dying endpoint's queue drops them. Installed
-                // first, as it was, a refused message still left its caps in the receiver's table and
-                // its badge as the last received (backlog/90 D27).
-                let payload  = msg.payload_bytes();
-                if let Some(e) = refuse_oversized("recv", payload.len(), buf_len) { return e; }
-                // Record the delegated-resource badge (§7.10), if any, for retrieval via
-                // LastRecvBadge. Unbadged messages (every ordinary send) clear it to 0, so a
-                // stale badge from a prior recv can never be read as this message's.
-                scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);
-                // Install any embedded capabilities into the receiver's cap table
-                // and push their slot indices into the pending-recv-cap buffer so
-                // the receiver can retrieve them via syscall 12 (TakePendingCap).
-                install_received_caps(&msg);
-                // Copy payload to the caller's user-space buffer.
-                if !copy_out(out_buf, payload) {
-                    return -1;
-                }
-                return payload.len() as i64;
+                // Refused, copied, then badge and capabilities: `deliver` (D27; discovery items 3, 6).
+                return deliver("recv", &msg, out_buf, buf_len);
             }
             Err(IpcError::QueueEmpty) => {
                 let err = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
@@ -538,15 +548,7 @@ fn handle_try_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
             if let Some(slot) = sender_to_wake {
                 scheduler::wake_by_slot(slot, 0);
             }
-            // Refused before its caps or badge reach the receiver, as in `handle_recv` (backlog/90 D27).
-            let payload  = msg.payload_bytes();
-            if let Some(e) = refuse_oversized("try_recv", payload.len(), buf_len) { return e; }
-            scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);
-            install_received_caps(&msg);
-            if !copy_out(out_buf, payload) {
-                return -1;
-            }
-            payload.len() as i64
+            deliver("try_recv", &msg, out_buf, buf_len)
         }
         Err(IpcError::QueueEmpty) => TRY_RECV_EMPTY,
         Err(e) => ipc_err_to_i64(e),
@@ -591,13 +593,7 @@ fn handle_recv_timeout(packed: u64, out_buf: u64, timeout: u64) -> i64 {
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
-                // Refused before its caps or badge reach the receiver, as in `handle_recv` (backlog/90 D27).
-                let payload  = msg.payload_bytes();
-                if let Some(e) = refuse_oversized("recv_timeout", payload.len(), buf_len) { break e; }
-                scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);
-                install_received_caps(&msg);
-                if !copy_out(out_buf, payload) { break -1; }
-                break payload.len() as i64;
+                break deliver("recv_timeout", &msg, out_buf, buf_len);
             }
             Err(IpcError::QueueEmpty) => {
                 if deadline != 0 && scheduler::monotonic_ticks() >= deadline {
@@ -675,11 +671,30 @@ fn handle_sleep(cycles: u64) -> i64 {
                     // Tick backstop, always: if the compare interrupt never arrives the task must
                     // still wake. A timing optimisation that can hang `sleep` would hang every service
                     // that paces itself.
+                    // ONE TICK MORE than the sleep rounds to: the next tick may be a microsecond away, so
+                    // `now + n` ticks can come before the sleep's own deadline, and the loop below ends at
+                    // the backstop. A 2000 us sleep measured 982 us that way in QEMU. The backstop is for a
+                    // compare that never fires, so it must never be the earlier of the two.
                     let deadline = scheduler::monotonic_ticks()
-                        .wrapping_add(scheduler::cycles_to_ticks(cycles).max(1));
-                    scheduler::set_wake_deadline(my_slot, deadline);
-                    let _ = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
-                    scheduler::clear_wake_deadline(my_slot);
+                        .wrapping_add(scheduler::cycles_to_ticks(cycles).saturating_add(1));
+                    // LOOP UNTIL THE COMPARE HAS FIRED, as the tick path below loops until its deadline.
+                    // This blocked once and returned, and a wake is not the timer: `wake_by_slot` leaves
+                    // `TASK_WAKE_PENDING` set behind any wake, so the next receive-type block returns at
+                    // once. Two 500 us sleeps in a row gave one of 500 us and one of none, and a driver
+                    // timing a settle delay got no delay (MISCIS-Lean discovery, its wake model;
+                    // with this loop the model proves no short sleep ends early, 2026-12-08). The entry leaves the table only when the
+                    // compare finds its deadline reached, so `hires_pending` false means the time came.
+                    loop {
+                        scheduler::set_wake_deadline(my_slot, deadline);
+                        let err = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
+                        scheduler::clear_wake_deadline(my_slot);
+                        if err != 0
+                            || !crate::arch::imp::interrupts::hires_pending(my_slot as u32)
+                            || scheduler::monotonic_ticks() >= deadline
+                        {
+                            break;
+                        }
+                    }
                     crate::arch::imp::interrupts::hires_release(my_slot as u32);
                     return 0;
                 }
@@ -1107,7 +1122,10 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         return -1;
     }
     let name_bytes = match read_user_bytes(req.name_ptr, name_len) { Some(b) => b, None => return -1 };
-    let mut name_buf = [0u8; 64];
+    // Sized by the same bound the check above uses. It was 64 while the bound was 128 (names grew to 128 on
+    // 2026-10-18 for installed packages' `publisher/name`), so a 65-to-128-byte name passed the check and then
+    // panicked the kernel on this copy (MISCIS-Lean discovery report, section 12, item 1).
+    let mut name_buf = [0u8; crate::task::PEER_NAME_BYTES];
     name_buf[..name_len].copy_from_slice(name_bytes);
     let name = match core::str::from_utf8(&name_buf[..name_len]) { Ok(s) => s, Err(_) => return -1 };
 
@@ -1768,22 +1786,9 @@ fn do_call(
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
-                scheduler::set_last_recv_badge(reply.badge_id, reply.badge_right);
-                install_received_caps(&reply);
-                let payload  = reply.payload_bytes();
-                // REFUSE, do not truncate. The caller told us how much room it has; a reply that does
-                // not fit is a protocol error the caller must see, and writing what fits would smash
-                // whatever sits past the end of its buffer. Silent truncation on a message path is
-                // the one thing §26.7 forbids outright.
-                if payload.len() > reply_buf_cap {
-                    crate::kprintln!(
-                        "call: reply of {} bytes exceeds the caller's {}-byte buffer - refused (not truncated)",
-                        payload.len(), reply_buf_cap);
-                    break ipc_err_to_i64(IpcError::MessageTooLarge);
-                }
-                let copy_len = payload.len().min(reply_buf_cap);
-                if !copy_out(buf_ptr, &payload[..copy_len]) { break -1; }
-                break copy_len as i64;
+                // Refused, copied, then badge and capabilities, as every receive path: `deliver`. This path
+                // installed the reply's capabilities BEFORE refusing an oversized reply - D27, missed here.
+                break deliver("call", &reply, buf_ptr, reply_buf_cap);
             }
             Err(IpcError::QueueEmpty) => {
                 call_blocks = call_blocks.saturating_add(1);

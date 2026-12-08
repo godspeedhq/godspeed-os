@@ -1557,20 +1557,15 @@ fn spawn_service_with_image(
     {
         let mut va = USER_STACK_BASE;
         while va < USER_STACK_TOP {
-            let frame = alloc_frame().ok_or(SpawnError::NoMemory)?;
-            let phys  = frame.phys_addr().0;
-            // SAFETY: phys from allocator; HHDM covers all usable memory.
-            unsafe {
-                core::ptr::write_bytes(
-                    (get_hhdm_offset() + phys) as *mut u8,
-                    0,
-                    PAGE_SIZE,
-                );
+            // Zeroed, and given back to the allocator if the map fails rather than held by nobody (MISCIS-Lean
+            // discovery report, section 12, item 5). The frames already mapped go with the unstarted space.
+            match crate::memory::allocator::alloc_zeroed_placed(|phys| {
+                page_table.map(VirtAddr(va), PhysAddr(phys), stack_flags).map_err(|_| SpawnError::MapFailed)
+            }) {
+                None => return Err(SpawnError::NoMemory),
+                Some(Err(e)) => return Err(e),
+                Some(Ok(())) => {} // owned by the page table now
             }
-            page_table
-                .map(VirtAddr(va), PhysAddr(phys), stack_flags)
-                .map_err(|_| SpawnError::MapFailed)?;
-            // Frame owned by the page table now; Frame is Copy/no-Drop (no release).
             va += PAGE_SIZE as u64;
         }
     }
@@ -1686,8 +1681,25 @@ fn spawn_service_with_image(
             return Err(SpawnError::NoMemory);
         }
 
+        // A sender still blocked on this id's earlier life, whose record the registration removed, is woken with
+        // EndpointDead (-7) - the outcome its endpoint's death would have given it. Only one that is still
+        // blocked sending with no record left: anything else is not the orphan this is for.
+        wake_stale_senders();
+
         // Publish name → endpoint mapping for peer cap resolution.
-        crate::ipc::names::register(name, ep_id);
+        //
+        // A FULL NAME DIRECTORY FAILS THE SPAWN, as a full routing table does above. It used to log
+        // "table full" and carry on: the service ran but could not be found by name, and the spawner
+        // was never told - a running service nobody can reach, which is degradation without a refusal
+        // (MISCIS-Lean discovery, BND-L1; `verification/miscis-lean/docs/bounds.md`). Refused, the
+        // supervisor sees an ordinary spawn failure and says so.
+        if !crate::ipc::names::register(name, ep_id) {
+            crate::kprintln!(
+                "task: '{}' spawn REFUSED - the name directory is full, so nothing could find it by name",
+                name);
+            cleanup_partial_spawn(task_slot, name, Some(ep_id));
+            return Err(SpawnError::NoMemory);
+        }
 
         // Record the endpoint NOW (before the cap inserts below), so any error from here on
         // unwinds these three registrations via cleanup_partial_spawn (V2, kernel-audit-2).
@@ -1759,6 +1771,7 @@ fn spawn_service_with_image(
                     false
                 }
             };
+        wake_stale_senders();
         if reply_routed {
         // Recorded HERE, not at commit: every fallible step after this point runs
         // `cleanup_partial_spawn`, which can only give the endpoint back if it knows about it.
@@ -2298,6 +2311,20 @@ fn spawn_service_with_image(
         };
         match arena {
             Some(phys) => {
+                // ZEROED before the driver sees it (MISCIS-Lean discovery report, section 12, item 2). A new
+                // arena comes out of the general pool holding whatever the frames held last, and a reused one
+                // holds the previous instance's rings and buffers - which, for a driver an installed package
+                // took over, was a different program's data. Not beside a live handover: the predecessor,
+                // under the same name, is still driving the device through these frames, and clearing its
+                // rings would stop it mid-transfer. The successor inherits its arena with its state, which is
+                // what a handover is.
+                if scheduler::find_task_by_name_excluding(name, task_slot).is_none() {
+                    for i in 0..dma_pages {
+                        crate::memory::allocator::zero_frame(phys + i * PAGE_SIZE as u64);
+                    }
+                    // Where the driver maps it uncached, the zeroes must reach memory before it looks.
+                    crate::arch::imp::publish_dma_arena(phys, (dma_pages * PAGE_SIZE as u64) as usize);
+                }
                 // Cacheable or not is the ARCH's call, not this function's.
                 //
                 // The SDK's `Dma` wrapper does no cache maintenance, and says so: it assumes x86 DMA
@@ -2399,9 +2426,9 @@ fn spawn_service_with_image(
 
     // 6. Allocate and map the ServiceContextData page.
     {
-        let ctx_frame = alloc_frame()
-            .ok_or_else(|| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::NoMemory })?;
-        let ctx_phys  = ctx_frame.phys_addr().0;
+        // Filled and mapped inside `alloc_zeroed_placed`, so a map that fails gives the frame back instead of
+        // leaking it (MISCIS-Lean discovery report, section 12, item 5).
+        let placed = crate::memory::allocator::alloc_zeroed_placed(|ctx_phys| -> Result<(), SpawnError> {
         // SAFETY: phys from allocator; task hasn't started yet; HHDM covers it.
         unsafe {
             let virt = (get_hhdm_offset() + ctx_phys) as *mut u8;
@@ -2497,8 +2524,13 @@ fn spawn_service_with_image(
         let ctx_flags = PageFlags::PRESENT | PageFlags::USER | PageFlags::NO_EXEC;
         page_table
             .map(VirtAddr(SERVICE_CTX_VA), PhysAddr(ctx_phys), ctx_flags)
-            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::MapFailed })?;
-        // ctx_frame owned by the page table now; Frame is Copy/no-Drop (no release).
+            .map_err(|_| SpawnError::MapFailed)
+        });
+        match placed {
+            None => { cleanup_partial_spawn(task_slot, name, own_endpoint); return Err(SpawnError::NoMemory); }
+            Some(Err(e)) => { cleanup_partial_spawn(task_slot, name, own_endpoint); return Err(e); }
+            Some(Ok(())) => {} // owned by the page table now
+        }
     }
 
     if SPAWN_TRACE { crate::kprintln!("spawn[kstack]: '{}'", name); }
@@ -2568,6 +2600,16 @@ fn spawn_service_with_image(
 // The kernel spawns the supervisor and NOTHING ELSE. Bringing up a new ISA now means getting the
 // supervisor up, which is the thing that has to work anyway. If that ever proves too large a first
 // step, the answer is a smaller supervisor - not a second spawn path in the kernel.
+/// Wake, with EndpointDead, each sender a routing registration found still blocked on an endpoint id's earlier
+/// life (`ipc::routing::take_stale_waiters`): blocked sending, with its record gone, so nothing else ever would.
+fn wake_stale_senders() {
+    crate::ipc::routing::take_stale_waiters(|slot| {
+        if scheduler::is_blocked_on_send(slot) && !crate::ipc::routing::is_blocked_sending(slot) {
+            scheduler::wake_by_slot(slot, -7);
+        }
+    });
+}
+
 pub fn spawn_supervisor() {
     match spawn_service_with_image("supervisor", crate::loader::ImageSource::Kernel(SUPERVISOR_ELF), 0, true, &[], 0, false, 64 * 1024 * 1024, &[], false, None, None, 0, None, false) {
         Ok(_) => crate::kprintln!("task: supervisor spawned on core 0"),

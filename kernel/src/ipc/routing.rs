@@ -92,6 +92,10 @@ struct PendingSend {
 struct PendingSends {
     by_task: [PendingSend; crate::task::scheduler::MAX_TASKS],
     next_seq: u64,
+    /// Senders whose record `clear_waiters_for` removed when their endpoint id was registered again: their
+    /// wake is owed, with `EndpointDead`, and handed to the spawn path by `take_stale_waiters` (this file never
+    /// wakes a task itself). Zero is "none owed".
+    stale: [bool; crate::task::scheduler::MAX_TASKS],
 }
 
 // Taken ONLY while `TABLE` is held, so the two can never be taken in the other order. Zero is a valid
@@ -224,8 +228,9 @@ pub fn take_blocked_sender(ep: EndpointId) -> Option<usize> {
     Some(s)
 }
 
-/// The task in `slot` is dying: if it was blocked sending, withdraw it, so a later dequeue on that
-/// endpoint cannot wake the slot's NEXT occupant (backlog/90 D3). Its message was never accepted (the
+/// The task in `slot` is dying, or its slot is being reserved for a new life: if a blocked send is recorded
+/// for it, withdraw it, so a later dequeue on that endpoint cannot wake the slot's NEXT occupant (backlog/90
+/// D3; at reservation too, D37, because a task killed mid-syscall can record one after its death cleared it). Its message was never accepted (the
 /// send had not returned), so it is dropped - counted and said - and any cap it carried goes with it,
 /// as it does for a send to an endpoint that died.
 pub fn forget_blocked_sender(slot: usize) {
@@ -283,23 +288,47 @@ pub fn is_blocked_sending(slot: usize) -> bool {
 /// Clear every record naming `ep` (TABLE held). Used when an id is (re)registered: its earlier life's
 /// waiters were drained by its kill path, so finding one here means a drain was missed - said loudly,
 /// by the caller once it has released the table (`say_stale_waiters`, backlog/90 D28). Returns how many.
+///
+/// Each one's WAKE is owed, not only its record: the sender is in `BlockedOnSend` with nothing left to wake it,
+/// so dropping the record left it blocked for ever (MISCIS-Lean discovery report, section 12, item 7). It is
+/// marked `stale`, and the spawn path wakes it with `EndpointDead` once the table is released
+/// (`take_stale_waiters`) - the outcome the kill path would have given it.
 fn clear_waiters_for(ep: EndpointId) -> u32 {
     let mut p = PENDING.lock();
     let mut stale = 0u32;
-    for rec in p.by_task.iter_mut() {
-        if rec.ep == ep.0 {
-            rec.ep = 0;
-            rec.msg = None;
+    for i in 0..p.by_task.len() {
+        if p.by_task[i].ep == ep.0 {
+            p.by_task[i].ep = 0;
+            p.by_task[i].msg = None;
+            p.stale[i] = true;
             stale += 1;
         }
     }
     stale
 }
 
+/// Hand every sender whose record a re-registration removed (`clear_waiters_for`) to `wake`, once, outside both
+/// locks. The spawn path calls it right after registering, with a wake of `EndpointDead`. Returns how many.
+pub fn take_stale_waiters(mut wake: impl FnMut(usize)) -> u32 {
+    let mut owed = [false; crate::task::scheduler::MAX_TASKS];
+    {
+        let _table = TABLE.lock_irq();
+        let mut p = PENDING.lock();
+        for i in 0..owed.len() {
+            owed[i] = core::mem::replace(&mut p.stale[i], false);
+        }
+    }
+    let mut n = 0u32;
+    for (slot, &o) in owed.iter().enumerate() {
+        if o { wake(slot); n += 1; }
+    }
+    n
+}
+
 /// Say what `clear_waiters_for` found, outside the table lock.
 fn say_stale_waiters(ep: EndpointId, stale: u32) {
     if stale > 0 {
-        crate::kprintln!("routing: endpoint {} registered with {} stale blocked sender(s) - dropped", ep.0, stale);
+        crate::kprintln!("routing: endpoint {} registered with {} stale blocked sender(s) - each woken with EndpointDead", ep.0, stale);
     }
 }
 
@@ -369,11 +398,12 @@ fn clear_call_await_inner(caller_slot: usize) {
     }
 }
 
-/// Clear a task's outstanding-call record. Called from the task-kill path so a dying caller's stale
-/// entry cannot, after its slot is reused, cause a future `take_call_waiter` to spuriously wake the
-/// slot's new occupant. A lone relaxed store is sufficient: the slot is not reused until `TASK_VALID`
-/// is set false later in the kill path (with its own release fence), and a stale entry is otherwise
-/// harmless (`wake_by_slot` guards on `TASK_VALID`).
+/// Clear a task's outstanding-call record, so a stale entry cannot, after the slot is reused, make a
+/// future `take_call_waiter` wake the slot's new occupant. Called from the task-kill path, and again when
+/// the slot is reserved for its next life (`reserve_task_slot`, backlog/90 D37): the kill path's clear
+/// alone was not enough, because a task killed in the middle of a `Call` on another core finishes that
+/// system call first and can register the call again after it. A lone relaxed store, ordered before the
+/// new life by the slot's `commit_task` (its Release store of the state).
 pub fn clear_call_await(caller_slot: usize) {
     clear_call_await_inner(caller_slot);
 }

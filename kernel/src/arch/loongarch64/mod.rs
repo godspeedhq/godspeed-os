@@ -360,6 +360,8 @@ pub mod interrupts {
     /// `Full` is the ANSWER, not a stub: it says "no capacity", which is a state arm32 also reports.
     pub fn hires_arm(_slot: u32, _us: u32) -> Armed { Armed::Full }
     pub fn hires_release(_slot: u32) {}
+    /// Nothing is ever armed here, so nothing is pending.
+    pub fn hires_pending(_slot: u32) -> bool { false }
 
     pub const XHCI_MSI_VECTOR: u8 = 0x28;
 
@@ -629,6 +631,9 @@ pub fn serial_unlocked_emit_count() -> u64 { 0 }
 /// on real silicon, not a per-arch one - the VisionFive's display is non-coherent while its USB is
 /// coherent - so a real port must not assume one answer covers the board.
 pub const DMA_ARENA_UNCACHED: bool = false;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). Nothing to do here: nothing here grants a DMA arena.
+pub fn publish_dma_arena(_phys: u64, _len: usize) {}
 
 /// The virtual address a driver's DMA arena is mapped at. Matches the other ports' choice so the
 /// neutral layout code is unchanged; unused until something here grants an arena.
