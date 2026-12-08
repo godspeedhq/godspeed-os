@@ -56,6 +56,13 @@ all ten steps (`rInv_reachable`). `Tests/Reply.lean` reaches every case below by
 | IPC-R2 | 8.2 (2026-11-01 amendment) | a reply cap "may still be MOVED, so a server can hand a request to a worker" | `worker_reply_never_returned` | **Counterexample in the model** | Source-reviewed | the worker's reply is stamped with the worker's endpoint, so the caller's `Call` never takes it: it waits until its deadline or the server's death, then reports `ReplyDead` with its answer in its mailbox. No in-tree service moves a reply cap (searched 2026-12-07) |
 | IPC-X2 | D36 | re-registering an id finds no blocked sender | `reregister_finds_no_sender` | Machine-checked | Source-reviewed | so D36's fix is defence in depth: it acts only if the kill path's drain is missed |
 | IPC-R3 | 8.2, 8.6 | a Call returns its reply, or `ReplyDead` | `dropped_never_received` (`MISCIS/Mailbox.lean`); `reply_lost` reaches it (`Tests/Mailbox.lean`) | **Counterexample in the model** | Source-reviewed | `gs::ipc::reply` sends by `try_send` and removes the cap either way, so a reply refused by a mailbox full of other traffic is never received: the call ends at its deadline, or for a plain `Call` at the server's death. One call, one mailbox; the repair is the operator's (`docs/discovery.md`) |
+| IPC-L5T | 8.2 (amendment 2026-12-08) | a Call returns THIS call's reply - a message sent on its reply cap, by whoever held it | `tcall_returns_its_reply`, `tplace_is_awaited` | Machine-checked | Source-reviewed | in `MISCIS/ReplyTag.lean`, the kernel after the repair (`docs/reply-design.md`); `Tests/ReplyTag.lean` reaches a worker's reply taken, a late reply with no place, and a notice not taken - the three runs IPC-R1 and IPC-R2 reached on the old kernel |
+| IPC-L7 | 8.5 (amendment 2026-12-08) | while a call is awaited, its reply cap's holder can always answer it, and the answer lands whatever the queue holds | `treply_lands` | Machine-checked | Source-reviewed | the reply goes to the endpoint's one reply place, never its queue, so IPC-R3's loss cannot happen; the place's size (one message) is the code's, the model's is one value |
+
+**IPC-R1, IPC-R2 and IPC-R3 are closed by the 2026-12-08 repair** (`docs/reply-design.md`, chosen by the operator; the
+rows above are left as found, about the kernel at `d30c6dc7`). A `Call` stamps its one-shot reply cap with a number,
+a reply carries it, and it lands in a reply place that admits only the number awaited: IPC-L5T and IPC-L7 are those
+two sentences, proved of `MISCIS/ReplyTag.lean`. The old models stay, as the record of what was wrong.
 
 ## Joining (J), 2026-12-07
 

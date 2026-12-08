@@ -760,6 +760,13 @@ USB host, and a network check, with no kernel panic. For the items above with no
 D41) that is a regression check, not a reproduction. Item 4 of the first list stays recorded, not fixed, and the
 reply lost to a full mailbox stays the operator's design choice.
 
+**Status, 2026-12-08, later: items 26 and 27, and the lost reply, repaired** (`docs/reply-design.md`, the operator's
+choice of both recommendations, on the GodspeedOS branch `fix/reply-tag`). A `Call` stamps its one-shot reply cap with
+a number its mailbox awaits; a reply carries the number, whoever sends it, and lands in the mailbox's one reply place,
+never its queue; anything else carrying a number is refused with `ReplyDead` to its sender. `MISCIS/ReplyTag.lean`
+models the kernel after it, and `tcall_returns_its_reply` and `treply_lands` are the two sentences the old models
+showed false. Host tests `tests/host-ipc/tests/t12_reply_finds_its_call.rs`; QEMU suites green; hardware card owed.
+
 ### The constitution and the code disagree
 
 8. **Per-core run queues and the routing map** (4.2, 8.3, 9.1). The code has one shared task table filtered by

@@ -136,3 +136,14 @@ open MISCIS
 #print axioms MISCIS.Mailbox.dropped_never_received
 #print axioms MISCIS.Tests.Mailbox.reach_full
 #print axioms MISCIS.Tests.Mailbox.reply_lost
+#print axioms MISCIS.tInv_reachable
+#print axioms MISCIS.tcall_returns_its_reply
+#print axioms MISCIS.treply_lands
+#print axioms MISCIS.tplace_is_awaited
+#print axioms MISCIS.Tests.ReplyTag.reach_w7
+#print axioms MISCIS.Tests.ReplyTag.worker_reply_taken
+#print axioms MISCIS.Tests.ReplyTag.reach_l8
+#print axioms MISCIS.Tests.ReplyTag.late_reply_has_no_place
+#print axioms MISCIS.Tests.ReplyTag.second_call_gets_second_answer
+#print axioms MISCIS.Tests.ReplyTag.reach_n5
+#print axioms MISCIS.Tests.ReplyTag.notice_not_taken

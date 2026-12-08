@@ -71,3 +71,10 @@ What the machine-checked results do NOT establish. Read this before citing any o
 17. **A full mailbox is modelled for one call** (`MISCIS/Mailbox.lean`, 2026-12-07): one reply, any amount of
     other traffic, and the caller taking its reply. Deadlines, the server's death and the caller's other
     messages are not in it, and the queue is the depth alone; it is not joined to the IPC or reply models.
+18. **The repaired reply side is a fourth model, apart from the others** (`MISCIS/ReplyTag.lean`, 2026-12-08). It
+    keeps the simplifications of item 11, and adds three. A call's number is its index among every call made, so
+    numbers never repeat; the kernel's are per mailbox and 32 bits, unique among one mailbox's calls until its
+    counter wraps, after four billion of them. A reply the kernel refuses changes nothing, so it is no step here, and
+    the `ReplyDead` its sender is told is not modelled. And `ReplyDead` to the caller still means the CALLED
+    incarnation is over: a server that moves the cap to a worker and then dies ends the call though the worker
+    might answer, which the model allows and does not call wrong, because CLAUDE.md 8.2 says so.

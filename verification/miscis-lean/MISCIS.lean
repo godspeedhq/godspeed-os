@@ -31,3 +31,5 @@ import MISCIS.Wake
 import MISCIS.Proofs.Wake
 import MISCIS.Mailbox
 import MISCIS.Proofs.Mailbox
+import MISCIS.ReplyTag
+import MISCIS.Proofs.ReplyTag
