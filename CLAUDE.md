@@ -1233,6 +1233,32 @@ death semantics, never "request/reply" or "RPC". It is the primitive behind the 
 > `SpawnImage` refuses to install a `ONCE` cap. And `ResourceInvoke` was a send path this amendment missed: an invocation now
 > spends a `ONCE` cap and a spent one is refused, and it refuses a right byte that names `ONCE` or nothing.)*
 
+> **Amendment 2026-12-08 (`docs/reply-design.md`): "matched to the reply cap" is true now, and a reply cap moved to a
+> worker works.** MISCIS-Lean showed that the kernel matched a reply by its SENDER - the oldest message from the called
+> incarnation - and not by the reply cap this section names. So a reply that came after a `CallDeadline` gave up answered
+> the caller's NEXT call to the same server, an ordinary message from the server was taken as the answer, and a reply sent
+> by a worker the cap was moved to (the 2026-11-01 amendment above) was never taken at all. `fs` and the SDK worked around
+> the first two by hand.
+>
+> **What the kernel does now.** `Call` requires its reply cap to name the endpoint the call waits on, makes the copy it
+> sends one-shot (a package built before reply caps were one-shot passes an ordinary cap, and that is not refused), and
+> stamps that copy with a number from the endpoint's own counter, recorded as the call awaited. A send on the cap carries
+> the number, whoever sends it; the caller takes as its reply only a message carrying the number it awaits, and the reply
+> waits in the endpoint's reply place, never its queue (8.5, amendment of this date). A reply to a call that is over -
+> answered, given up, or ended with its caller - is refused, and its sender is told `ReplyDead`: the call it answers is
+> gone. Every exit from `Call` ends the call.
+>
+> **What is unchanged.** `ReplyDead` still wakes the caller when the CALLED endpoint dies. A server that hands the cap to a
+> worker and then dies therefore ends the call with `ReplyDead` though the worker might still answer, and that answer is
+> refused: loud, never a hang. Waking the caller exactly when the cap's last holder dies would need the kernel to follow
+> the cap through queues and tables, and it does not.
+>
+> **What it adds.** No syscall, no right and no responsibility: a number on a capability (`Capability::call`, 0 on every
+> other cap), a counter and an awaited number per endpoint, and one refusal (`CapWrongScope`, said in the log) for a reply
+> cap to another endpoint than the one the call waits on, which no caller in the tree passes. Kernel-internal, so the ABI
+> does not change. Pinned by `tests/host-ipc/tests/t12_reply_finds_its_call.rs`, and in MISCIS-Lean by the
+> two theorems of its reply-tag model (on `feat/miscis-lean`); the benchmark before and after is in `docs/reply-design.md`.
+
 ### 8.3 Routing
 
 The kernel maintains a routing table:
@@ -1280,6 +1306,16 @@ On every send, the kernel:
 
 Queue depth is not configurable per endpoint in v1. Per-endpoint depth is a v2 concern.
 
+> **Amendment 2026-12-08 (the reply place): a reply never waits in the queue, so a full one cannot lose it.** A reply to a
+> mailbox already holding sixteen messages was refused - `gs::ipc::reply` must use `try_send` (8.9) - its reply cap was
+> gone with it, and the caller waited out its deadline for an answer the server had sent (MISCIS-Lean, its mailbox
+> model). Each endpoint now has one REPLY PLACE beside its queue, which holds only the reply its owner's `Call` awaits
+> (8.2, amendment of this date). A task has one call in flight, so one place is always enough.
+>
+> **The bound is therefore 16 messages plus the one awaited reply, per endpoint, fixed.** A reply never blocks its
+> sender. The cost is one more message per endpoint, about 400 KiB of kernel memory on every port; with the wider
+> capability 8.2's amendment of this date adds, about 580 KiB in all, measured (`docs/reply-design.md`, "Built").
+
 > **Transferring a capability - the three checks.** Embedding a cap in a message *moves* authority.
 > The kernel enforces the rules below but cannot warn you at compile time, so an author (and a
 > reviewer) must verify all three every time a cap is sent:
@@ -1306,6 +1342,7 @@ Queue depth is not configurable per endpoint in v1. Per-endpoint depth is a v2 c
 | Sender already blocked when endpoint closes | Wakes with `EndpointDead` (cross-core IPI) |
 | Send-during-restart race                    | Generation check catches it; returns `EndpointDead` |
 | Replier dies while the caller is blocked awaiting its reply | Caller wakes with `ReplyDead` (cross-core IPI) |
+| A reply sent after its call is over (answered, given up, or its caller gone) | Refused; its sender gets `ReplyDead` (8.2, amendment 2026-12-08) |
 
 > **Amendment 2026-06-30 (reply-side death-wake): a caller blocked awaiting a reply wakes with
 > `ReplyDead`, completing the sender side of this table.** The rows above already wake a blocked
