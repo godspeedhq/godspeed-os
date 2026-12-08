@@ -3035,34 +3035,45 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
     // Fix: hold task_slot_lock while checking TASK_VALID and while atomically
     // claiming the kill (TASK_STATE=Dead).  Release the lock before the long
     // cleanup so spawn on other cores can proceed concurrently.
-    task_slot_lock();
-    // Lock held; exclusive access to TASK_VALID/TASK_STATE across all cores.
-    // All accesses below are atomic loads/stores - no unsafe required.
-    let already_dead = {
-        if slot >= MAX_TASKS || !TASK_VALID[slot].load(Ordering::Acquire) {
-            task_slot_unlock();
-            return;
+    //
+    // IRQ-safe, as `reserve_task_slot` and `release_task_slot` are: the tick takes this lock too
+    // (`release_dead_slot`, from `drain_pending_kstack`), so a tick landing while this core held it would
+    // spin on it for ever. Every caller today already runs with interrupts masked - the `Kill` and `Exit`
+    // system calls and the user-fault handlers - so the mask is a no-op for them; it makes the lock's
+    // safety the lock's own, rather than every future caller's to remember (MISCIS-Lean discovery,
+    // 2026-12-07).
+    let claimed = crate::smp::without_interrupts(|| {
+        task_slot_lock();
+        // Lock held; exclusive access to TASK_VALID/TASK_STATE across all cores.
+        // All accesses below are atomic loads/stores - no unsafe required.
+        {
+            if slot >= MAX_TASKS || !TASK_VALID[slot].load(Ordering::Acquire) {
+                task_slot_unlock();
+                return false;
+            }
+            let s = TASK_STATE[slot].load(Ordering::Acquire);
+            if s == TaskState::Dead as u8 {
+                // Another core is already killing this slot - bail.
+                task_slot_unlock();
+                return false;
+            }
+            // Atomically claim this kill: set Dead under the lock so no concurrent
+            // call can also proceed past this point for the same slot.
+            // SeqCst (not Release): this store is one half of the Dekker handshake with
+            // the scheduler's pick-then-commit (V3, kernel-audit-2). The scheduler does
+            // store(CORE_CURRENT=next, SeqCst); fence; load(STATE, SeqCst); this side
+            // does store(STATE=Dead, SeqCst); load(CORE_CURRENT, SeqCst) in the spin
+            // below. With all four accesses in the single SeqCst total order, the two
+            // sides cannot both miss each other, so a kill can never free a task's page
+            // tables while a core is committing a switch into it.
+            TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst);
         }
-        let s = TASK_STATE[slot].load(Ordering::Acquire);
-        if s == TaskState::Dead as u8 {
-            // Another core is already killing this slot - bail.
-            task_slot_unlock();
-            return;
-        }
-        // Atomically claim this kill: set Dead under the lock so no concurrent
-        // call can also proceed past this point for the same slot.
-        // SeqCst (not Release): this store is one half of the Dekker handshake with
-        // the scheduler's pick-then-commit (V3, kernel-audit-2). The scheduler does
-        // store(CORE_CURRENT=next, SeqCst); fence; load(STATE, SeqCst); this side
-        // does store(STATE=Dead, SeqCst); load(CORE_CURRENT, SeqCst) in the spin
-        // below. With all four accesses in the single SeqCst total order, the two
-        // sides cannot both miss each other, so a kill can never free a task's page
-        // tables while a core is committing a switch into it.
-        TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst);
-        false
-    };
-    task_slot_unlock();
-    let _ = already_dead; // always false here; kept for clarity
+        task_slot_unlock();
+        true
+    });
+    if !claimed {
+        return;
+    }
 
     // SAFETY: IF=0 or lock-free path; TASK_VALID[slot] and Dead state claimed above.
     unsafe {
