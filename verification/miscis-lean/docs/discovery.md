@@ -735,6 +735,31 @@ Suspected (not yet confirmed; each needs a test or a closer read):
   did not would deadlock its core against the tick. `reserve_task_slot` and `release_task_slot` mask around the same
   lock; `kill_task_by_slot` could do the same.
 
+**Status, 2026-12-08: three of the items above fixed, the name directory refuses, and all of it on hardware.** On
+the operator's word, each on `fix/discovery-defects`, one commit each and QEMU first (the lists above are left as
+found):
+- *`free_io_table` after an unconfirmed invalidation* - **fixed** (backlog/90 D38). Each submission ends with a
+  completion-wait command that stores a fresh sequence number, polled with a bound in TSC cycles, as Linux and Xen
+  do. A wait that is not confirmed frees nothing: the table is left allocated, loudly. On the T630 three devices
+  confined, each release and re-confine confirmed, including 1,000 rounds of `chaos max-carnage`, with no IOMMU fault.
+- *`kill_task_by_slot` without masking interrupts* - **fixed** (D39). The claim runs inside `without_interrupts`,
+  as `reserve_task_slot` and `release_task_slot` do. It was not reachable, so the T630 card is a regression check.
+- *Every other short sleep on the Pi 2 ending at once* - **fixed** (D40). The sleep loops until its own compare
+  entry has fired (a new query on ARMv7's timer, on that branch only), and the tick backstop is one tick past the deadline, so neither the stale flag
+  nor the tick can end it early. That is the shape `sleep_on_time` assumes, a sleep that re-checks before it
+  returns; whether the model matches the code line for line was not re-checked. On the Pi 2 the shortest of the
+  boot's back-to-back sleeps went from about 31 us to 148 us for 125 us and to 2,023 us for 2,000 us.
+- *A full name directory drops the name* (BND-L1, `docs/bounds.md` exception 3) - **now a refusal** (D41).
+  `names::register` says whether the name was recorded; a spawn whose name cannot be recorded is refused
+  (`NoMemory`) and unwound like one the routing table refuses, and a re-point still succeeds when full. Host test
+  `tests/host-ipc/tests/t8_names_full.rs`; a card cannot reach 128 names.
+
+One image at `183afd7f` carried D30 to D41 to all five boards on 2026-12-08: T630, Wyse 5070, Pi 2, Pi 4 and
+VisionFive 2 Lite each passed `selfcheck` (673, 673, 670, 679 and 677, none failed), a 10-round kill-storm of its
+USB host, and a network check, with no kernel panic. For the items above with no hardware symptom (D37's race, D39,
+D41) that is a regression check, not a reproduction. Item 4 of the first list stays recorded, not fixed, and the
+reply lost to a full mailbox stays the operator's design choice.
+
 ### The constitution and the code disagree
 
 8. **Per-core run queues and the routing map** (4.2, 8.3, 9.1). The code has one shared task table filtered by

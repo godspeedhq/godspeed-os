@@ -13,7 +13,7 @@ code, not machine-checked.
 | Routing table | 96 | full at boot panics (`ipc/routing.rs:421`), by design - the boot services must register; at run time `try_register` fails, the spawn is refused and its id freed (`task/mod.rs:1676-1684`), and a reply endpoint is refused earlier, once the table nears full (`try_register_optional`) | yes after boot | reviewed |
 | Blocked-send records | 224, one per task | one record per task by construction; a second would replace the first and is said (`block_sender`, `DEFERRED_REPLACED`) | yes | `blocked_sender_not_orphaned` (proved), reviewed; cleared when a slot is reserved (D37, `reserve_inherits_nothing`) |
 | Call-await records | 224, one per task | one per task by construction | yes | reviewed; a record surviving a slot's reuse was discovery item 28, fixed on `fix/discovery-defects` (D37): cleared when the slot is reserved (`reserve_inherits_nothing`) |
-| Name directory | 128 | `register` logs "table full, cannot register" and the name is not recorded (`ipc/names.rs:151`); the service runs but cannot be found by name | logged, not refused to the spawner | reviewed |
+| Name directory | 128 | at `d30c6dc7`, `register` logs "table full, cannot register" and the name is not recorded (`ipc/names.rs:151`); the service runs but cannot be found by name. On `fix/discovery-defects` (D41) `register` returns whether it recorded the name, and the spawn is refused (`NoMemory`) and unwound; a re-point succeeds when full | yes on `fix/discovery-defects`; logged only at `d30c6dc7` | reviewed; tested by `tests/host-ipc/tests/t8_names_full.rs` |
 | Endpoint id allocator | ids below 4096, free list 128 | the counter panics at 4096 (`ipc/mod.rs:61`) - **unreachable**: it advances only when the free list is empty, so it never passes 100 plus the ids out at once, about a hundred; a freed id is never dropped | yes, the panic cannot be reached | `endpoint_ids_bounded`, `never_drops` (proved, given at most 128 ids out at once, which the 96-entry routing table and the kill window bound: reviewed) |
 | Pending received capabilities | 4 per task | `push_pending_recv_cap` returns false and the capability is dropped, said in the log (`install_received_caps`) | yes | `transferDrop` (model), reviewed |
 | Interrupt routes | 256 | the vector is a `u8`; the table has a slot for every value | yes | by type |
@@ -38,6 +38,8 @@ Every bound holds, and reaching it is a defined refusal, with four exceptions, e
 3. **A full name directory logs and drops the name** instead of refusing the spawn. The service runs but cannot be
    found by name. It is loud, but the spawner is not told; that is a candidate for a refusal, and is for the
    operator.
+   **Refused since 2026-12-08, on the operator's word** (`fix/discovery-defects`, backlog/90 D41): the spawn fails
+   `NoMemory` and is unwound, so with that branch three exceptions remain.
 4. **A full mailbox refuses a Call's reply, and the reply is lost.** The refusal is defined, so the bound holds,
    but the caller waits out its deadline for an answer the server did send (`docs/discovery.md`, `MISCIS/Mailbox.lean`).
    The repair is the operator's to choose.
