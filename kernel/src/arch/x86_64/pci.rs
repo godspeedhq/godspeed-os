@@ -27,8 +27,9 @@ const BIOS_HANDOFF_CYCLES: u64 = 2_000_000_000;
 /// One documented `unsafe` instead of four inline ones: the C8-1 handoff waits need a clock in two
 /// places, each testing it twice, and repeating the block would have grown the audited unsafe surface
 /// four times over for one idea (§18.4).
+/// Shared with `iommu.rs`, whose command waits are bounded by the same clock for the same reason.
 #[inline]
-fn rdtsc() -> u64 {
+pub(super) fn rdtsc() -> u64 {
     // SAFETY: `_rdtsc` reads a CPU counter. No memory is touched, no state is changed, and it is
     // available on every x86_64 target this kernel builds for.
     unsafe { core::arch::x86_64::_rdtsc() }

@@ -301,6 +301,15 @@ pub static DEV_TABLE_PHYS: AtomicU64 = AtomicU64::new(0);
 static DEV_TABLE_VA: AtomicU64 = AtomicU64::new(0);
 static CMD_BUF_PHYS: AtomicU64 = AtomicU64::new(0);
 static EVENT_LOG_PHYS: AtomicU64 = AtomicU64::new(0);
+/// The frame a COMPLETION_WAIT stores its sequence number into (`invalidate_device`). Its own frame:
+/// the command ring fills the command buffer's, and the event log fills its own.
+static CMD_SEM_PHYS: AtomicU64 = AtomicU64::new(0);
+/// The sequence number the next COMPLETION_WAIT stores. Advanced under `CMD_LOCK`.
+static CMD_SEQ: AtomicU64 = AtomicU64::new(0);
+/// How long a submission may take to COMPLETE, in TSC cycles (about a second at 2 GHz). A duration,
+/// not a read count, for the reason `pci.rs` gives for `BIOS_HANDOFF_CYCLES`: a count of memory reads
+/// is a different wait on every machine. Linux allows its completion wait two seconds.
+const CMD_COMPLETION_CYCLES: u64 = 2_000_000_000;
 
 /// Write one DTE (`bdf`-th entry) in the device table at HHDM VA `dt_va`.
 ///
@@ -354,16 +363,22 @@ fn setup_structures(hhdm: u64, mmio_va: u64) -> bool {
         Some(p) => p,
         None => { crate::kprintln!("iommu: WARN no frame for event log"); return false; }
     };
+    let sem_phys = match alloc_contiguous(1) {
+        Some(p) => p,
+        None => { crate::kprintln!("iommu: WARN no frame for the completion-wait semaphore"); return false; }
+    };
     // SAFETY: both frames just allocated and HHDM-mapped; zero them.
     unsafe {
         core::ptr::write_bytes(phys_to_virt(cmd_phys, hhdm) as *mut u8, 0, 4096);
         core::ptr::write_bytes(phys_to_virt(evt_phys, hhdm) as *mut u8, 0, 4096);
+        core::ptr::write_bytes(phys_to_virt(sem_phys, hhdm) as *mut u8, 0, 4096);
     }
 
     DEV_TABLE_PHYS.store(dt_phys, Ordering::Relaxed);
     DEV_TABLE_VA.store(dt_va, Ordering::Relaxed);
     CMD_BUF_PHYS.store(cmd_phys, Ordering::Relaxed);
     EVENT_LOG_PHYS.store(evt_phys, Ordering::Relaxed);
+    CMD_SEM_PHYS.store(sem_phys, Ordering::Relaxed);
 
     // Make sure all the table writes land in RAM before the IOMMU reads them.
     // SAFETY: SFENCE has no memory-safety effect; orders prior stores.
@@ -586,23 +601,62 @@ unsafe fn confinement_selftest(l4_phys: u64, arena_phys: u64, arena_len: u64, hh
     }
 }
 
-/// Submit an INVALIDATE_DEVTAB_ENTRY (and an all-pages invalidate for the domain)
-/// and wait for the IOMMU to consume them, so a stale cached DTE/translation for
-/// `bdf` is dropped.
+/// Submit an INVALIDATE_DEVTAB_ENTRY and an all-pages invalidate for the domain, then a
+/// COMPLETION_WAIT, and wait until the IOMMU says they are COMPLETE, so a stale cached DTE or
+/// translation for `bdf` is gone. Returns true only then.
+///
+/// **Fetched is not completed.** This waited for the head register to reach the tail until
+/// 2026-12-08, and the head counts the commands the IOMMU has FETCHED: an invalidation can still be
+/// in flight after it. The AMD I/O virtualization spec's answer, and Linux's and Xen's, is
+/// COMPLETION_WAIT (opcode 0x1): the IOMMU stores a value to memory once every command before it has
+/// completed. With the store bit set: dword 0 holds the store address bits 31:3 and the store bit,
+/// dword 1 bits 51:32 and the opcode, dwords 2 and 3 the 64-bit value, as Linux's
+/// AMD IOMMU driver builds it. Each submission stores a new sequence number, so a late store from an
+/// earlier one cannot be mistaken for this one's.
+///
+/// A false return means the invalidation is NOT known to have completed, and the device may still
+/// use what it had cached: a caller must not free anything the device could still reach.
 ///
 /// # Safety
 /// IOMMU must be enabled with a programmed command buffer (`bringup` ran).
-unsafe fn invalidate_device(mmio_va: u64, cmd_buf_va: u64, bdf: u32, domain: u64) {
+unsafe fn invalidate_device(mmio_va: u64, cmd_buf_va: u64, bdf: u32, domain: u64) -> bool {
     let _g = CMD_LOCK.lock();
-    // Two 16-byte commands written at the current tail, then advance tail.
-    // SAFETY: command buffer is the mapped 4 KiB ring; tail register is valid.
+    let sem_phys = CMD_SEM_PHYS.load(Ordering::Relaxed);
+    if sem_phys == 0 {
+        crate::kprintln!("iommu: no completion-wait semaphore - an invalidation cannot be confirmed");
+        return false;
+    }
+    let sem_va = phys_to_virt(sem_phys, crate::arch::x86_64::page_tables::get_hhdm_offset());
+    let seq = CMD_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    // SAFETY: command buffer is the mapped 4 KiB ring; head and tail registers are valid; the
+    // semaphore is its own mapped, 8-byte-aligned frame.
     unsafe {
+        let head = mmio_read64(mmio_va, reg::COMMAND_BUF_HEAD) & 0xFFF;
         let mut tail = mmio_read64(mmio_va, reg::COMMAND_BUF_TAIL) & 0xFFF;
+        // Room for three 16-byte commands, keeping one slot empty so a full ring is not read as an
+        // empty one. Every submission waits for its own completion, so the ring is normally empty
+        // here; it is not only after an earlier wait failed, and then refusing is the honest answer.
+        let free = (head.wrapping_sub(tail).wrapping_sub(16)) & 0xFFF;
+        if free < 48 {
+            crate::kprintln!(
+                "iommu: command ring has no room (head {:#x} tail {:#x}) - invalidation of BDF {:02x}:{:02x}.{} NOT submitted",
+                head, tail, (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 0x7);
+            return false;
+        }
+        core::ptr::write_volatile(sem_va as *mut u64, 0);
         // INVALIDATE_DEVTAB_ENTRY (opcode 0x2): dw0 = DeviceID.
         let inval_dte = [(bdf & 0xFFFF) as u32, 0x2 << 28, 0, 0];
         // INVALIDATE_IOMMU_PAGES (opcode 0x3), entire address space for THIS device's domain.
         let inval_pages = [0u32, ((domain as u32) & 0xFFFF) | (0x3 << 28), 0xFFFF_F003, 0xFFFF_FFFF];
-        for cmd in [inval_dte, inval_pages] {
+        // COMPLETION_WAIT (opcode 0x1) with the store bit: `seq` lands in the semaphore once both
+        // commands above have completed.
+        let wait = [
+            ((sem_phys as u32) & 0xFFFF_FFF8) | 0x1,
+            (((sem_phys >> 32) as u32) & 0xF_FFFF) | (0x1 << 28),
+            seq as u32,
+            (seq >> 32) as u32,
+        ];
+        for cmd in [inval_dte, inval_pages, wait] {
             let slot = cmd_buf_va + tail;
             for (i, w) in cmd.iter().enumerate() {
                 core::ptr::write_volatile((slot + (i as u64) * 4) as *mut u32, *w);
@@ -611,20 +665,24 @@ unsafe fn invalidate_device(mmio_va: u64, cmd_buf_va: u64, bdf: u32, domain: u64
         }
         core::arch::asm!("sfence", options(nostack, nomem, preserves_flags));
         mmio_write64(mmio_va, reg::COMMAND_BUF_TAIL, tail);
-        // Poll head until it catches the tail (commands consumed), bounded.
-        let mut drained = false;
-        for _ in 0..1_000_000 {
-            if mmio_read64(mmio_va, reg::COMMAND_BUF_HEAD) & 0xFFF == tail {
-                drained = true;
+        // Wait for the store, bounded by time.
+        let t0 = super::pci::rdtsc();
+        loop {
+            if core::ptr::read_volatile(sem_va as *const u64) == seq {
+                return true;
+            }
+            if super::pci::rdtsc().wrapping_sub(t0) > CMD_COMPLETION_CYCLES {
                 break;
             }
             core::hint::spin_loop();
         }
-        if !drained {
-            // Loud rather than a silent return: the IOMMU didn't consume the invalidation, so a stale
-            // DTE / page mapping may linger - the operator needs to see it (§26.7).
-            crate::kprintln!("iommu: command-buffer drain timed out - invalidation may be incomplete");
-        }
+        // Loud rather than a silent return (§26.7): the invalidation was not confirmed, so a stale
+        // DTE or translation may still be in use, and the caller is told so it frees nothing.
+        crate::kprintln!(
+            "iommu: completion wait timed out for BDF {:02x}:{:02x}.{} (head {:#x} tail {:#x}) - invalidation NOT confirmed",
+            (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 0x7,
+            mmio_read64(mmio_va, reg::COMMAND_BUF_HEAD) & 0xFFF, tail);
+        false
     }
 }
 
@@ -711,7 +769,7 @@ pub fn confine_device(bdf: u32, arena_phys: u64, arena_len: u64) -> bool {
 
     // Drop the cached passthrough DTE so the new confined entry takes effect.
     // SAFETY: IOMMU enabled in bringup; command buffer programmed.
-    unsafe { invalidate_device(mmio_va, phys_to_virt(cmd_va_phys, hhdm), bdf, domain_of(bdf)) };
+    let confirmed = unsafe { invalidate_device(mmio_va, phys_to_virt(cmd_va_phys, hhdm), bdf, domain_of(bdf)) };
 
     // Record so release_device can reclaim this on driver death.
     let (recorded, previous) = {
@@ -731,10 +789,16 @@ pub fn confine_device(bdf: u32, arena_phys: u64, arena_len: u64) -> bool {
     // A device confined again (a driver respawned before its release ran) had its old table's
     // record overwritten and the table itself kept forever, until 2026-10-10 (K11).
     if let Some(old) = previous {
-        if old != l4 {
-            // SAFETY: the DTE now names `l4` and was invalidated above, so the device can no longer
-            // reach `old`; it was built by an earlier `confine_device` and its record is gone.
+        if old != l4 && confirmed {
+            // SAFETY: the DTE now names `l4` and its invalidation completed, so the device can no
+            // longer reach `old`; it was built by an earlier `confine_device` and its record is gone.
             unsafe { free_io_table(old, 4, hhdm) };
+        } else if old != l4 {
+            // The device may still be translating through `old`. A few frames kept for good is
+            // bounded and said; freeing memory a device may still walk is not (§26.7).
+            crate::kprintln!(
+                "iommu: BDF {:02x}:{:02x}.{}'s previous I/O page table at {:#x} is LEFT ALLOCATED - its invalidation was not confirmed",
+                (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 0x7, old);
         }
     }
     // The last slot was taken by a confinement on another core between the check above and here:
@@ -750,9 +814,10 @@ pub fn confine_device(bdf: u32, arena_phys: u64, arena_len: u64) -> bool {
 
     let pages = (last - first) / 0x1000 + 1;
     crate::kprintln!(
-        "iommu: confined BDF {:02x}:{:02x}.{} -> domain {} arena {:#x}..{:#x} ({} pages); DTE invalidated",
+        "iommu: confined BDF {:02x}:{:02x}.{} -> domain {} arena {:#x}..{:#x} ({} pages); {}",
         (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 0x7,
-        domain_of(bdf), first, last + 0xFFF + 1, pages
+        domain_of(bdf), first, last + 0xFFF + 1, pages,
+        if confirmed { "DTE invalidated" } else { "DTE invalidation NOT confirmed - the device may still be in passthrough" }
     );
     true
 }
@@ -789,19 +854,30 @@ unsafe fn free_io_table(table_phys: u64, level: u32, hhdm: u64) {
 /// confinement is undone: `release_device` on a driver's death, and `confine_device` when it could not
 /// record what it built.
 ///
+/// Returns true when the table was freed. When the invalidation is not confirmed the table is LEFT
+/// ALLOCATED, and said: the device may still be walking it, and a frame the allocator hands to
+/// someone else while a device reads it as a page table is silent corruption (§26.7). Kept frames
+/// are bounded (one table per failed release) and visible; corruption is neither.
+///
 /// # Safety
 /// The IOMMU is up (`mmio_va`, `dt_va` and `cmd_phys` are the live statics), and `l4` is the root of an
 /// I/O page table `confine_device` built for `bdf` that nothing but this device's DTE refers to.
-unsafe fn unconfine(mmio_va: u64, dt_va: u64, cmd_phys: u64, bdf: u32, l4: u64, hhdm: u64) {
+unsafe fn unconfine(mmio_va: u64, dt_va: u64, cmd_phys: u64, bdf: u32, l4: u64, hhdm: u64) -> bool {
     // SAFETY: dt_va is the mapped device table; bdf < 65536.
     unsafe { write_dte(dt_va, bdf, DTE_V | DTE_TV | DTE_IR | DTE_IW, 0) };
     // SAFETY: order the DTE write before invalidation/free.
     unsafe { core::arch::asm!("sfence", options(nostack, nomem, preserves_flags)) };
     // SAFETY: IOMMU enabled; command buffer programmed.
-    unsafe { invalidate_device(mmio_va, phys_to_virt(cmd_phys, hhdm), bdf, domain_of(bdf)) };
-    // Now safe to free the I/O page-table frames (the device can't reach them).
-    // SAFETY: per this function's contract, `l4` is now unreachable.
+    if !unsafe { invalidate_device(mmio_va, phys_to_virt(cmd_phys, hhdm), bdf, domain_of(bdf)) } {
+        crate::kprintln!(
+            "iommu: BDF {:02x}:{:02x}.{}'s I/O page table at {:#x} is LEFT ALLOCATED - its invalidation was not confirmed",
+            (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 0x7, l4);
+        return false;
+    }
+    // The invalidation completed: the device can no longer reach the table.
+    // SAFETY: per this function's contract, and the completed invalidation, `l4` is now unreachable.
     unsafe { free_io_table(l4, 4, hhdm) };
+    true
 }
 
 /// Reclaim a confined device's IOMMU resources on driver death: revert its DTE
@@ -841,11 +917,12 @@ pub fn release_device(bdf: u32) -> bool {
     let hhdm = crate::arch::x86_64::page_tables::get_hhdm_offset();
 
     // SAFETY: rec.l4_phys was built by confine_device for this device, and its record is removed.
-    unsafe { unconfine(mmio_va, dt_va, cmd_phys, bdf, rec.l4_phys, hhdm) };
+    let freed = unsafe { unconfine(mmio_va, dt_va, cmd_phys, bdf, rec.l4_phys, hhdm) };
 
     crate::kprintln!(
-        "iommu: released BDF {:02x}:{:02x}.{} -> DTE back to passthrough, I/O page table freed",
-        (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 0x7
+        "iommu: released BDF {:02x}:{:02x}.{} -> DTE back to passthrough, {}",
+        (bdf >> 8) & 0xff, (bdf >> 3) & 0x1f, bdf & 0x7,
+        if freed { "I/O page table freed" } else { "I/O page table kept (invalidation not confirmed)" }
     );
     true
 }
