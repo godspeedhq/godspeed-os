@@ -14,6 +14,7 @@ use host_ipc::ipc::{routing, message::IpcError};
 fn timed_out(mailbox: host_ipc::ipc::endpoint::EndpointId, slot: usize) {
     routing::withdraw_receiver(mailbox, slot);
     routing::clear_call_await(slot);
+    routing::end_call(mailbox);
 }
 
 #[test]

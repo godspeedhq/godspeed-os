@@ -62,6 +62,14 @@ pub fn reply(tag: u8, sender_ep: u64, sender_gen: u32) -> Message {
     m
 }
 
+/// A reply to call `call` (the number `routing::begin_call` gave it), as a send on the numbered reply
+/// cap makes it: stamped with its real sender, and carrying the number.
+pub fn answer(call: u32, tag: u8, sender_ep: u64, sender_gen: u32) -> Message {
+    let mut m = reply(tag, sender_ep, sender_gen);
+    m.call = call;
+    m
+}
+
 pub fn ep(id: u64) -> EndpointId { EndpointId(id) }
 pub fn g(n: u32) -> Generation { Generation(n) }
 

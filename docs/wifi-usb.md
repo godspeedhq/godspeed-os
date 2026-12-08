@@ -1184,7 +1184,7 @@ gateway back to back.
 A respawn gets none: `spawn[ipc]: 'wifi-usb' gets no reply mailbox - 71 of 96 routing slots free, reserve
 72`, logged at both restarts. `nic-driver` and `net-stack` have none from boot. Without one, `wifi-usb`
 awaits its replies on the endpoint where `dwc2` also sends its notices (`NOTE_BULK_IN`, `NOTE_RADIO`).
-The kernel matches a call's reply by SENDER (`dequeue_reply_locked`), not by request. So a notice from
+The kernel matched a call's reply by SENDER, not by request (until 2026-12-08, when it began matching the call itself: `docs/reply-design.md`). So a notice from
 `dwc2` can be taken as the reply, and the real reply then answers the next request: every answer one
 behind. That is exactly the log: `answered something other than CONTROL`, then `malformed` on every
 request after it.

@@ -375,10 +375,12 @@ fn handle_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     };
     let endpoint_id = EndpointId(cap.resource_id.0);
 
-    let msg = match build_message(msg_ptr, msg_len) {
+    let mut msg = match build_message(msg_ptr, msg_len) {
         Ok(m)  => m,
         Err(e) => return e,
     };
+    // A send on a reply cap is that call's reply (`Capability::call`, CLAUDE.md 8.2).
+    msg.call = cap.call;
 
     // §3.1 (no ambient authority): the send below requires a validated SEND cap,
     // which the lookup above enforced.
@@ -720,10 +722,12 @@ fn handle_try_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     };
     let endpoint_id = EndpointId(cap.resource_id.0);
 
-    let msg = match build_message(msg_ptr, msg_len) {
+    let mut msg = match build_message(msg_ptr, msg_len) {
         Ok(m)  => m,
         Err(e) => return e,
     };
+    // A send on a reply cap is that call's reply (`Capability::call`, CLAUDE.md 8.2).
+    msg.call = cap.call;
 
     // §3.1 (no ambient authority): the send below requires a validated SEND cap,
     // which the lookup above enforced.
@@ -1571,6 +1575,7 @@ fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     };
     msg.caps[0]   = Some(cap_to_grant);
     msg.cap_count = 1;
+    msg.call      = endpoint_cap.call;   // a reply may carry a capability (`Capability::call`)
 
     let my_slot = scheduler::current_task_slot();
 
@@ -1677,6 +1682,22 @@ fn do_call(
     };
     let recv_ep = EndpointId(recv_cap.resource_id.0);
 
+    // The reply cap must name the endpoint this call waits on (8.2): it carries the call's number to
+    // whoever answers, and the answer is looked for only here, so a cap to anywhere else would put a reply
+    // where nothing waits for it. Every reply cap the SDK, `gs` and every package built against them
+    // makes is to the caller's own mailbox. It need NOT be one-shot: a package built before reply caps
+    // were (2026-11-01) passes an ordinary one, and the kernel makes the copy it sends one-shot below.
+    if reply_cap.resource_id.0 != recv_ep.0 {
+        // Loud, at each power of two, as the kernel says of every misused cap here (invariant 12).
+        static WRONG_REPLY_CAPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = WRONG_REPLY_CAPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            crate::kprintln!("call: {} refused - its reply cap names endpoint {}, but the call awaits on {} ({} so far)",
+                scheduler::task_name(scheduler::current_task_slot()), reply_cap.resource_id.0, recv_ep.0, n);
+        }
+        return cap_err_to_i64(CapError::CapWrongScope);
+    }
+
     // §3.1 (no ambient authority): every leg below required a validated cap (SEND/GRANT/RECV).
 
     // 2. The buffer is in/out: read the request from it now (`req_len` bytes), write the reply back
@@ -1692,8 +1713,20 @@ fn do_call(
         Ok(m)  => m,
         Err(e) => return e,
     };
-    msg.caps[0]   = Some(reply_cap);
+    // The call's number, taken before the request leaves so that a reply, however fast, finds its call
+    // waiting. From here on EVERY exit ends the call (`end_call`), so nothing is awaited after it.
+    let call_no = match crate::ipc::routing::begin_call(recv_ep, recv_cap.generation) {
+        Ok(n)  => n,
+        Err(e) => return ipc_err_to_i64(e),
+    };
+    // The copy that travels is numbered and one-shot. `ONCE` only takes authority away, the one bit a
+    // derive may add (8.2, amendment 2026-11-01), and the caller's own cap leaves its table with the request.
+    let mut numbered = reply_cap;
+    numbered.call = call_no;
+    numbered.rights = numbered.rights | Rights::ONCE;
+    msg.caps[0]   = Some(numbered);
     msg.cap_count = 1;
+    msg.call      = target_cap.call;
 
     let my_slot = scheduler::current_task_slot();
 
@@ -1729,7 +1762,7 @@ fn do_call(
             scheduler::current_task_spend_once(target_slot);
             if deadline == 0 {
                 let err = scheduler::block_and_reschedule(TaskState::BlockedOnSend);
-                if err != 0 { return err; }   // peer died before the request was delivered
+                if err != 0 { crate::ipc::routing::end_call(recv_ep); return err; }   // peer died before the request was delivered
                 // else: queue drained, request delivered - fall through to await the reply.
             } else {
                 // Bounded: the timed-wake scan wakes a BlockedOnSend task at its deadline. A wake with 0
@@ -1742,6 +1775,7 @@ fn do_call(
                     if scheduler::monotonic_ticks() >= deadline {
                         if crate::ipc::routing::withdraw_blocked_send(my_slot) {
                             scheduler::clear_wake_deadline(my_slot);
+                            crate::ipc::routing::end_call(recv_ep);
                             return RECV_TIMED_OUT;
                         }
                         break; // delivered just in time
@@ -1750,13 +1784,17 @@ fn do_call(
                     scheduler::set_wake_deadline(my_slot, deadline);
                     let err = scheduler::block_and_reschedule(TaskState::BlockedOnSend);
                     scheduler::clear_wake_deadline(my_slot);
-                    if err != 0 { return err; } // peer died before the request was delivered
+                    if err != 0 { crate::ipc::routing::end_call(recv_ep); return err; } // peer died before the request was delivered
                 }
             }
         }
         // Failure before delivery (peer already dead): the reply cap was NOT transferred and stays in
-        // the caller's table; the SDK reclaims it.
-        Err(e) => return ipc_err_to_i64(e),
+        // the caller's table; the SDK reclaims it. (The copy stamped with the call's number went with the
+        // refused message; the caller's own copy never carried one.)
+        Err(e) => {
+            crate::ipc::routing::end_call(recv_ep);
+            return ipc_err_to_i64(e);
+        }
     }
 
     // 5. Await the reply on our own endpoint, waking on the reply OR on the peer's death (ReplyDead).
@@ -1820,6 +1858,7 @@ fn do_call(
     // in whatever it was doing by then (backlog/90 D2). No-ops when a reply consumed them.
     crate::ipc::routing::withdraw_receiver(recv_ep, my_slot);
     crate::ipc::routing::clear_call_await(my_slot);
+    crate::ipc::routing::end_call(recv_ep);
 
     // Bounded and quiet: 100 ms is far past any healthy call, so a healthy machine prints nothing,
     // and past it only every 256th, so a slow system cannot drown itself in reports about being

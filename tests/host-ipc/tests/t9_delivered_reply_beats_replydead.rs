@@ -16,9 +16,10 @@ fn t9_a_reply_delivered_before_the_replier_dies_is_the_answer() {
     let x = ep(190); let rc = ep(191); // caller C = slot 70
     routing::register(x, 0, g(5));
     routing::register(rc, 0, g(6));
+    let call = routing::begin_call(rc, g(6)).unwrap();
     assert!(matches!(routing::call_dequeue(rc, g(6), x, g(5), 70), Err(IpcError::QueueEmpty)));
     // X replies, and C is woken with 0.
-    let woken = routing::enqueue(rc, reply(0x01, 190, 5), g(6), None).unwrap();
+    let woken = routing::enqueue(rc, answer(call, 0x01, 190, 5), g(6), None).unwrap();
     assert_eq!(woken, Some(70));
     // X dies before C runs. C's record is still there, so the kill path would wake it with ReplyDead.
     routing::kill_endpoint(x);

@@ -25,6 +25,7 @@ fn any_cap() -> Capability {
         resource_id: ResourceId(kani::any()),
         rights: any_rights(),
         generation: Generation(kani::any()),
+        call: kani::any(),
     }
 }
 

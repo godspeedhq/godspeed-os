@@ -21,6 +21,14 @@ pub struct Capability {
     pub resource_id: ResourceId,
     pub rights: Rights,
     pub generation: Generation,
+    /// The call this cap is the reply cap of, or 0 for every other cap. Set by the kernel alone, when
+    /// `Call` embeds the caller's one-shot reply cap (`syscall/dispatch.rs`, `do_call`), from the caller's
+    /// endpoint's own counter (`ipc::routing::begin_call`). A send on the cap carries the number, and the
+    /// caller takes as its reply only the message carrying the number it awaits - so a late reply, or any
+    /// other message from the server, is never taken as the answer, and a reply sent by a worker the cap
+    /// was moved to is (CLAUDE.md 8.2; `docs/reply-design.md`). Kept by every copy and move; a `ONCE` cap
+    /// cannot be copied, so one holder carries it.
+    pub call: u32,
 }
 
 impl Capability {
@@ -52,6 +60,7 @@ impl Capability {
             resource_id: self.resource_id,
             rights: self.rights.narrow(mask),
             generation: self.generation,
+            call: self.call,
         }
     }
 
@@ -65,6 +74,7 @@ impl Capability {
             resource_id: self.resource_id,
             rights: self.rights.without(Rights::GRANT),
             generation: self.generation,
+            call: self.call,
         }
     }
 }
@@ -79,6 +89,7 @@ mod tests {
             resource_id: ResourceId(1),
             rights,
             generation: Generation(gen),
+            call: 0,
         }
     }
 

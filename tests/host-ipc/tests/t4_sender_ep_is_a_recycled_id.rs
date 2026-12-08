@@ -15,15 +15,20 @@ fn t4a_late_reply_of_dead_incarnation_is_not_taken_by_call_to_respawn() {
     let s = ep(160); let rc = ep(161); // caller C = slot 40
     routing::register(s, 0, g(5));
     routing::register(rc, 0, g(6));
-    // C's CallDeadline to S timed out (call_dequeue registered, deadline passed: dispatch.rs:1632-1633).
+    // C's CallDeadline to S timed out (call_dequeue registered, deadline passed), and the call ended.
+    let first = routing::begin_call(rc, g(6)).unwrap();
     let _ = routing::call_dequeue(rc, g(6), s, g(5), 40);
-    // S answers late: its reply lands in C's mailbox, stamped sender_ep = 160.
-    routing::enqueue(rc, reply(0x01 /*answer to request #1*/, 160, 5), g(6), None).unwrap();
+    routing::end_call(rc);
+    // S answers late. Since 2026-12-08 (t12) it is refused outright, the call it answers being over;
+    // before that it landed in C's mailbox, stamped sender_ep = 160.
+    assert!(matches!(routing::enqueue(rc, answer(first, 0x01 /*answer to request #1*/, 160, 5), g(6), None),
+        Err(IpcError::ReplyDead)));
     // S is killed and respawned at the same id (LIFO reuse) with a new generation.
     routing::kill_endpoint(s);
     let _ = routing::take_call_waiter(s); // C's record is still here: this model skips do_call's withdraw on timeout (t5's `timed_out`)
     assert!(routing::try_register(s, 0, g(9)));
     // C makes request #2 to the NEW S; before the new S has seen it, C looks for its reply.
+    let _ = routing::begin_call(rc, g(6)).unwrap();
     let r = routing::call_dequeue(rc, g(6), s, g(9), 40);
     match r {
         Ok((m, _)) => panic!("I-CORR violated: request #2 to the respawned S was answered with the DEAD incarnation's reply to request #1 (tag {:#x}); the comment's 'endpoint id differs' does not hold under LIFO id reuse", m.payload_bytes()[0]),
@@ -42,6 +47,7 @@ fn t4b_request_from_dead_client_is_not_taken_as_reply_from_new_owner_of_its_id()
     let n = ep(171);
     routing::register(n, 0, g(7)); // N, the new owner of id 171
     // S2 calls N (request delivered to N), then awaits N's reply on its primary endpoint.
+    let _ = routing::begin_call(s2, g(5)).unwrap();
     let r = routing::call_dequeue(s2, g(5), n, g(7), 50);
     match r {
         Ok((m, _)) => panic!("I-CORR violated: S2's call to N returned the dead client K's REQUEST (tag {:#x}) as N's reply", m.payload_bytes()[0]),

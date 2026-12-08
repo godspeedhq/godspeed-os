@@ -29,11 +29,10 @@ pub struct Message {
     pub badge_id: u64,
     pub badge_right: u8,
     /// The PRIMARY endpoint id of the task that SENT this message, stamped by the kernel's syscall
-    /// send paths (`0` = kernel-generated or unstamped). This is what lets a blocked `Call` take only
-    /// its actual REPLY from the caller's queue: the reply's sender is the task that owns the endpoint
-    /// the request was sent to, so `call_dequeue` matches `sender_ep == target` and leaves every other
-    /// message (an unrelated client's request, a stale reply from a dead incarnation) queued for the
-    /// ordinary recv loop. The id alone cannot tell incarnations apart - endpoint ids are reused, LIFO,
+    /// send paths (`0` = kernel-generated or unstamped). It was how a blocked `Call` found its REPLY:
+    /// `call_dequeue` matched `sender_ep == target`. Since 2026-12-08 a reply is found by its `call`
+    /// number instead (below; `docs/reply-design.md`), because the sender cannot tell a late reply, or
+    /// a notice from the server, from the answer, and is the wrong task when a worker answers. The id alone cannot tell incarnations apart - endpoint ids are reused, LIFO,
     /// so a respawn usually takes its predecessor's id back - which is why `sender_gen` exists. Before this existed, `call` returned whatever
     /// message reached the queue head first: observed on hardware as `fs` receiving a shell REQUEST as
     /// block-driver's read "reply" ("MALFORMED reply (3 bytes, first 14) - protocol desync"), and -
@@ -46,6 +45,11 @@ pub struct Message {
     /// incarnation, or a request from a dead client whose id a new task took, is never taken as the
     /// reply (backlog/90 D5).
     pub sender_gen: u32,
+    /// The call this message answers, or 0: the `call` number of the capability it was sent on, stamped
+    /// by the kernel's send paths (`Capability::call`). A message carrying a number goes to its
+    /// endpoint's reply place, never the queue, and only while the owner awaits exactly that call
+    /// (`ipc::routing::begin_call`). Kernel-internal, like `sender_ep`: never crosses to user space.
+    pub call: u32,
 }
 
 impl core::fmt::Debug for Message {
@@ -68,6 +72,7 @@ impl Message {
             badge_right: 0,
             sender_ep: 0,
             sender_gen: 0,
+            call: 0,
         };
         msg.payload[..payload.len()].copy_from_slice(payload);
         Ok(msg)
@@ -91,6 +96,7 @@ impl Message {
             badge_right: 0,
             sender_ep:   0,   // kernel-generated: no sending task, never matches a Call's replier
             sender_gen:  0,
+            call:        0,
         };
         msg.payload[0] = irq;
         msg

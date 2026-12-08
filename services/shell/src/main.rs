@@ -11565,7 +11565,7 @@ fn wifi_ask(ctx: &ShellCtx, req: &[u8], max_ms: u64) -> Option<Message> {
     //
     // THE QUEUE IS DRAINED FIRST: anything queued before a request is stale by construction. History, and
     // why the tag below exists: this used the `Call` form, which takes "the oldest queued message SENT BY"
-    // the driver (the kernel's `dequeue_reply_locked`) - it matches by SENDER - so a late answer to a request
+    // the driver (the kernel then matched a reply by SENDER; since 2026-12-08 it matches the call, docs/reply-design.md) - so a late answer to a request
     // this shell already gave up on was read as the answer to whatever was asked next. Draining only after a deadline, as this
     // did, is too early: the abandoned answer has not arrived yet. Boot 2026-10-01 13:58: the powercycle
     // watch gave up on six status polls while the driver brought a cold chip up, the driver answered all

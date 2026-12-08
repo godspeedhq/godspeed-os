@@ -11,7 +11,7 @@ to a surface (the kernel's, or the driver's reply protocol) that the operator sh
 
 ## What the count is for
 
-A `Call` takes "the oldest queued message SENT BY" the peer (`dequeue_reply_locked` matches by sender,
+A `Call` takes "the oldest queued message SENT BY" the peer (the kernel's reply lookup matched by sender then; since 2026-12-08 it matches the call, docs/reply-design.md;
 not by request). So when the shell gives up on a radio request, the driver's late answer to it is later
 taken by the NEXT radio request as its own - the desync of boots 2026-10-01 13:58 and 14:30, where
 `wifi radio on` read "already on" and a stale OK made `powercycle` kill the driver mid-cycle. `wifi_ask`
