@@ -316,6 +316,32 @@ The kernel does **not** contain filesystem logic, network stack, drivers (beyond
 > service (`fs`) alone maps `ResourceId → file`. "A file is a capability" thus becomes literally
 > true while this anti-scope holds - the kernel never learns what a file *is*.
 
+> **Amendment 2026-12-09 (what stays, and why): five mechanisms look like candidates to leave the kernel, and
+> each was checked against one test: can a service do it without being given more than the kernel now does?**
+>
+> - **The name directory** stays. The supervisor can be restarted, and a directory it held would die with it,
+>   leaving no client able to find anything, the supervisor's successor included. The recovery anchor must be
+>   the one thing that cannot die (6.2, Path C).
+> - **The boot record** stays. Its bytes exist before any service does, and the kernel already holds them in
+>   the 11.4 ring; keeping 32 KiB of them readable adds no job.
+> - **Turning the machine off** stays. On RISC-V it is a firmware call legal only from the kernel's privilege
+>   level; on the Pi 4 it is the power-management block that also holds the SD and USB power domains, so a
+>   service given it would be given those.
+> - **`DevicePower` and `CpuClock` stay, and they are the ones a tidy-minded pass would move.** On the Pi 4
+>   both go through the firmware mailbox, and after boot they are its only users, so handing it to a service
+>   is mechanically easy. It would be a widening, not a shrink. The mailbox's owner can ask the firmware to
+>   allocate and lock memory and to run code at any bus address it names ("Execute Code", tag `0x00030010`),
+>   on a processor that reaches all of RAM, with no IOMMU on that board to contain it. The two syscalls exist
+>   to NARROW that channel: one moves one pin, for the device the caller was granted, and the other picks only
+>   the firmware's own minimum or maximum clock. The VisionFive's radio pin has the same shape on a smaller
+>   scale: it lives in the shared GPIO block, so a service would need every pin to be given one.
+> - **The pending shutdown/reboot deadline** is the one item a service could hold without new authority. It
+>   stays by the operator's ruling of 2026-10-14 that a shutdown must not be lost with the service that counts
+>   it down (12.3).
+>
+> The rule this records: **a kernel mechanism that narrows an all-powerful channel is smaller than the service
+> that would own the channel instead.** Count authority, not lines.
+
 ---
 
 ## 5. Repository Structure
