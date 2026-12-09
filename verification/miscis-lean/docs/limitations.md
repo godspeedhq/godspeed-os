@@ -16,7 +16,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
    transfer it carries are two steps, and the join allows some pairings of a capability step with life-cycle IPC
    steps that the kernel never makes; both only let the model do more.
 3. **No concurrency.** Each step is atomic (A1). Weak memory ordering, and interleavings across cores, are not
-   modelled; the registry's three stated limits stand.
+   modelled; the registry's three stated limits stand. One exception, item 23: the kill-and-claim handshake is
+   modelled one memory access at a time.
 4. **Provenance is proved one step at a time** (2026-12-07, `provenance_step`). Every capability a task holds
    after a step was held before (by it, or by another with GRANT) or was made at one of seven mint sites. The list
    of sites is the model's reading of the code; a mint site the code has and the model lacks would not be caught
@@ -105,3 +106,13 @@ What the machine-checked results do NOT establish. Read this before citing any o
     earlier theorem holds of the whole, and every agreement listed in items 19 to 22 holds at once in every state the
     whole reaches. The limits of each join (items 19 to 22) and items 1, 3, 6 and 7 still stand: the model is not the
     code, steps are atomic, liveness is not addressed, and the hardware is assumed.
+23. **The kill-and-claim handshake is interleaved, under sequential consistency, in a model of its own**
+    (`MISCIS/Handshake.lean`, 2026-12-09). One core switches from `p` into `n` while another kills one of them; each
+    access is a step, so every interleaving of the two is in the model, and the killer never frees a task the core
+    is still on (`handshake_safe`, SMP-L3). Not covered: weak memory (the accesses are SeqCst in the code, and the
+    model assumes exactly that, so item 3 stands for every port); the switch-in modelled is `yield_current`'s, and
+    `timer_tick_from_irq`, `run` and `block_and_reschedule` are source-reviewed to make the same accesses in the same
+    order; one switching core, one claim, one killer (a second killer of the same task finds it Dead under the slot
+    lock and returns); `claimed_is_ours`'s pin check is a step that makes the re-read fail, not a model of the pin;
+    the abandoned kill (a wait that times out frees nothing) is not a step, which only removes frees. It is not
+    joined to the scheduler model, where the claim stays one step (A20).

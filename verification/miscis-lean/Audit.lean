@@ -181,3 +181,11 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinMem.on_core
 #print axioms MISCIS.Tests.JoinMem.no_leave_while_running
 #print axioms MISCIS.Tests.JoinMem.idle_breaks
+#print axioms MISCIS.Handshake.inv_reachable
+#print axioms MISCIS.Handshake.handshake_safe
+#print axioms MISCIS.Tests.Handshake.store_order
+#print axioms MISCIS.Tests.Handshake.load_order
+#print axioms MISCIS.Tests.Handshake.old_abort
+#print axioms MISCIS.Tests.Handshake.no_recheck
+#print axioms MISCIS.Tests.Handshake.recheck_saves
+#print axioms MISCIS.Tests.Handshake.frees_after

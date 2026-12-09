@@ -924,3 +924,15 @@ separate mathematical and correspondence statuses; the existing registry rows li
 (`MISCIS/JoinReply.lean`, `JoinIrq.lean`, `JoinSched.lean`, `JoinMem.lean`), each with the agreement that ties it to the
 rest and a test that the agreement rules something out. Every theorem of every model holds of the whole joined kernel,
 by projection. `docs/proof-register.md` J-6 to J-16; `docs/limitations.md` items 19 to 22 say what each join does not tie.
+
+**Status, 2026-12-09, later: the kill-and-claim handshake is interleaved** (`MISCIS/Handshake.lean`, decision 5's
+"known split points" for the one split SMP-L2 rests on). Each access of a core's switch-in and of the kill path's
+store and spin is a step, and in every interleaving the killer frees a task only when the core is off it
+(SMP-L3). `Tests/Handshake.lean` reverses each of four choices in the code and each frees a task under a core: the
+order of `core_release_current`'s two stores, the re-read after the publish, D7's abort, and one nothing had said.
+**The order of `core_still_using`'s two loads matters as much as the order of the stores.** Loading CORE_LEAVING
+first lets the killer read it before the core stores it and CORE_CURRENT after the core moves it, and free the task
+the core is standing on (`load_order`). The code loads CORE_CURRENT first, through Rust's left-to-right `||`, so it
+is right; but its comments argue only the store order, and swapping the two operands would pass every test feature.
+A comment in `core_still_using` saying so is recommended. It is a comment, not a defect, and is left for a kernel
+branch rather than made while the board card for `97591052` is outstanding.
