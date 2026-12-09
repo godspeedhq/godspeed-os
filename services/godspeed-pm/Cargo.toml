@@ -9,7 +9,7 @@ name = "godspeed-pm"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
+godspeed-supcmd = { path = "../../sdk/supcmd" }
 godspeed = { path = "../../stdlib/rust" }
 godspeed-tls = { path = "../../sdk/tls" }
 # The package contract the developer CLI publishes against: its trust metadata, signatures, digests and

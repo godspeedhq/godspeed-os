@@ -75,9 +75,14 @@
 //! it never acquires: a task holding `ACQUIRE_ANY` can reach any named service through it.
 
 use godspeed_sdk::ipc::{IpcError, Message};
-use godspeed_sdk::service_context::{DeadlineOutcome, DeadlineOutcomeInto, ReqOutcome, ServiceContext};
+use godspeed_sdk::service_context::{DeadlineOutcome, DeadlineOutcomeInto, ServiceContext};
 
 use crate::error::Error;
+
+/// What a watched request ended in - its reply, a `q` from the person at the console, or no answer in time - as
+/// `ServiceContext::request_watched` and its relatives return it. Most programs want [`request_watched`]'s
+/// [`Error`] instead; this is for one that drives those calls itself. The SDK's, re-exported.
+pub use godspeed_sdk::service_context::ReqOutcome;
 
 /// How long to wait before calling an answer late, when the caller does not say.
 ///

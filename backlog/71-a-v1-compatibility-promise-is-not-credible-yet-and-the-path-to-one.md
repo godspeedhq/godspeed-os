@@ -159,6 +159,19 @@ their `el0-fault-test` builds only: the deliberate null read is the test-only `a
 now an optional dependency that feature switches on. What remains is by role: the supervisor's spawn ABI,
 the four operator tools that speak `supcmd`, and `probe`. `stdlib_gap_check` 7 -> 3.
 
+**Then 8 down to 4, the same day.** The four operator tools - `shell`, `control`, `ask`, `godspeed-pm` - left
+too, once the supervisor's message format had a home outside the SDK: `sdk/supcmd` holds `supcmd`, the
+death notice's codes and the device word (`hwclass`), constants and one encoder, depending on nothing
+(the operator chose its own crate over `gs`: only a program built into the image can be given the
+supervisor as a peer, so `gs`'s promise would freeze a protocol no package can send). The SDK re-exports
+it, so the spawn request is unchanged. `gs` gained the rest they named: `gs::task::kill`,
+`gs::task::BOOT_READ_CHUNK`, `gs::cap::{CapInfo, CapHandle}`, `gs::call::ReqOutcome`,
+`gs::program::LAYOUT_RELEASE`, and the event kinds and sink name in `gs::trace::wire`.
+`sdk_dependency_check.py` now also fails if a format crate (`sdk/churn`, `sdk/supcmd`) gains any
+dependency: with none it cannot make a syscall, so it cannot become a second way to write a program. What
+is left is the SDK's own business - the supervisor, which builds the spawn request, `probe`, and the two
+`el0-fault-test` builds. `stdlib_gap_check` 3 -> 2.
+
 **The order agreed:** (1) close `fix/backlog-80`; (2) a branch for the two `gs::driver` mechanisms and the window and arena types they hand back, proved
 on two unlike drivers (AHCI on x86, GENET on the Pi 4) and then the rest one at a time; (3) a v1 groundwork
 branch for steps 1, 3 and 4 below - the covered surface confirmed, a checked-in snapshot of the public `gs`

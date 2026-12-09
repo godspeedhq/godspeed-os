@@ -16,7 +16,7 @@ path = "src/main.rs"
 # crate, for the same reason the old xhci-userspace split was a footgun.
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
+godspeed-supcmd = { path = "../../sdk/supcmd" }
 godspeed-churn = { path = "../../sdk/churn" }
 godspeed-wifi = { path = "../../sdk/wifi" }
 godspeed-audio = { path = "../../sdk/audio" }

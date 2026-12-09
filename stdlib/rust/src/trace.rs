@@ -65,6 +65,12 @@ pub mod wire {
         EV_LEN, MET_LEN, MET_NAME_LEN, PEER_LEN, TRACE_OP_DUMP, TRACE_OP_EVENT, TRACE_OP_LOG, TRACE_OP_LOGS,
         TRACE_OP_METRIC, TRACE_OP_METRICS, TRACE_OP_STATUS,
     };
+    /// What an event row is: a request, its reply, or the way it failed - a sink records it, a reader prints it.
+    pub use godspeed_sdk::trace::{
+        KIND_ABORTED, KIND_PEER_LOST, KIND_QUEUE_FULL, KIND_REPLY, KIND_REQUEST, KIND_TIMEOUT,
+    };
+    /// The name the sink runs under, which every publisher reaches.
+    pub use godspeed_sdk::trace::SINK_NAME;
 }
 
 /// Declare the name this service publishes under.

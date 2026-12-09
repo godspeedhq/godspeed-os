@@ -227,7 +227,7 @@ fn find_service(buf: &[u8], ws: &[(usize, usize)], n: usize, known: &[&str]) -> 
 }
 
 /// The words that name a kernel authority, for "who can ...?" - a verb a person would use, and the
-/// authority's own name. Resource ids are the kernel's fixed set (`godspeed_sdk::service_context::AUTHORITIES`,
+/// authority's own name. Resource ids are the kernel's fixed set (`gs::task::AUTHORITIES`,
 /// re-exported as `gs::task::AUTHORITIES`, which `main.rs` hands in as `Facts::authorities`); a word missing here is answered "which authority?",
 /// never guessed. No clock words: the kernel has no clock authority (its last one was removed,
 /// backlog/fixed/59), and the clock is the `time` service's, so "who can set the clock?" is not the kernel's to answer.
@@ -676,7 +676,7 @@ pub struct Facts<'a> {
     pub caps: Got<Caps<'a>>,
     /// The tasks that hold the authority asked about, for "who can?", and those whose table could not be read.
     pub holders: Got<Holders<'a>>,
-    /// The kernel's fixed authorities: (resource id, name, what it allows) - `godspeed_sdk::service_context::AUTHORITIES`.
+    /// The kernel's fixed authorities: (resource id, name, what it allows) - `gs::task::AUTHORITIES`.
     pub authorities: &'a [(u64, &'a str, &'a str)],
 }
 

@@ -130,7 +130,7 @@ name = "ask"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-supcmd",
  "godspeed-wifi",
 ]
 
@@ -373,7 +373,7 @@ name = "control"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-supcmd",
 ]
 
 [[package]]
@@ -826,13 +826,20 @@ version = "0.1.0"
 dependencies = [
  "godspeed",
  "godspeed-package",
- "godspeed-sdk",
+ "godspeed-supcmd",
  "godspeed-tls",
 ]
 
 [[package]]
 name = "godspeed-sdk"
 version = "0.32.0"
+dependencies = [
+ "godspeed-supcmd",
+]
+
+[[package]]
+name = "godspeed-supcmd"
+version = "0.1.0"
 
 [[package]]
 name = "godspeed-tls"
@@ -1983,7 +1990,7 @@ dependencies = [
  "godspeed",
  "godspeed-audio",
  "godspeed-churn",
- "godspeed-sdk",
+ "godspeed-supcmd",
  "godspeed-wifi",
 ]
 
@@ -2058,6 +2065,7 @@ dependencies = [
  "godspeed-audio",
  "godspeed-package",
  "godspeed-sdk",
+ "godspeed-supcmd",
  "godspeed-usb",
 ]
 

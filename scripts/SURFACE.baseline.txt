@@ -124,6 +124,7 @@ gs app method App::fn wait_key(&self)->u8
 gs app struct App<'c>
 gs call const DEFAULT_SECS: i64
 gs call const NOTICE_AFTER_SECS: i64
+gs call enum ReqOutcome
 gs call fn request(_:&ServiceContext,_:&str,_:&Message)->Result<Message,Error>
 gs call fn request_once(_:&ServiceContext,_:&str,_:&Message,_:i64)->Result<Message,Error>
 gs call fn request_once_into(_:&ServiceContext,_:&str,_:&[u8],_:&mut[u8],_:i64)->Result<usize,Error>
@@ -139,12 +140,17 @@ gs call trait-item Watch::fn notice(&self)
 gs call trait-item Watch::fn notice_due_in(&self)->i64
 gs call trait-item Watch::fn quit(&self)
 gs call trait-item Watch::fn stopped(&self)->bool
+gs call use godspeed_sdk::service_context::ReqOutcome
+gs call variant ReqOutcome::Aborted
+gs call variant ReqOutcome::Reply(Message)
+gs call variant ReqOutcome::Timeout
 gs cap const APPEND: u8
 gs cap const GRANT: u8
 gs cap const NAME_MAX: usize
 gs cap const READ: u8
 gs cap const WRITE: u8
 gs cap enum AcquireFailure derive(Clone,Copy,Debug,Eq,PartialEq)
+gs cap field CapHandle.0: u32
 gs cap fn acquire(_:&ServiceContext,_:&str)->Result<Cap,Error>
 gs cap fn acquire_grantable(_:&ServiceContext,_:&str)->Result<Cap,Error>
 gs cap fn duplicate(_:&ServiceContext,_:Cap)->Result<Cap,Error>
@@ -158,6 +164,9 @@ gs cap method AcquireFailure::fn reason(self)->&'static str
 gs cap method Cap::const NONE:Cap
 gs cap method Cap::fn handle(self)->CapHandle
 gs cap struct Cap derive(Clone,Copy,Debug,Eq,PartialEq)
+gs cap struct CapHandle derive(Clone,Copy,Debug,Eq,PartialEq)
+gs cap use godspeed_sdk::CapInfo
+gs cap use godspeed_sdk::capability::CapHandle
 gs cap use godspeed_sdk::service_context::AcquireFailure
 gs cap use godspeed_sdk::service_context::NAME_MAX
 gs cap variant AcquireFailure::CapTableFull
@@ -596,6 +605,7 @@ gs prelude use godspeed_sdk::service_context::ServiceContext
 gs program const ARGS_MAX: usize
 gs program const ARGS_SECS: i64
 gs program const EOT: u8
+gs program const LAYOUT_RELEASE: &str
 gs program fn args<'b>(_:&ServiceContext,_:&'b mut[u8;ARGS_MAX])->&'b str
 gs program fn exit(_:&ServiceContext,_:u32)->!
 gs program fn mode(_:&ServiceContext)->u32
@@ -604,6 +614,7 @@ gs program method Output::fn finish(mut self,_:u32)->!
 gs program method Output::fn flush(&mut self)
 gs program method Output::fn new(_:&'c ServiceContext)->Output<'c>
 gs program struct Output<'c>
+gs program use godspeed_sdk::service_context::LAYOUT_RELEASE
 gs record const REC_ARENA: usize
 gs record const REC_COL_NAME: usize
 gs record const REC_MAX_COLS: usize
@@ -665,6 +676,7 @@ gs resource fn last_badge(_:&ServiceContext)->Option<(u64,u8)>
 gs resource fn mint(_:&ServiceContext,_:u8)->Result<(u64,Cap),Error>
 gs resource fn revoke(_:&ServiceContext,_:u64)->bool
 gs task const AUTHORITIES: &[(u64,&str,&str)]
+gs task const BOOT_READ_CHUNK: usize
 gs task enum ClockSource derive(Clone,Copy,Eq,PartialEq)
 gs task field Datetime.day:u8
 gs task field Datetime.hour:u8
@@ -678,6 +690,7 @@ gs task fn core_id(_:&ServiceContext)->u32
 gs task fn datetime(_:&ServiceContext)->Datetime
 gs task fn epoch_secs_monotonic(_:&ServiceContext)->i64
 gs task fn hw_random(_:&ServiceContext)->Option<u32>
+gs task fn kill(_:&ServiceContext,_:&str)->Result<(),crate::Error>
 gs task fn sleep_ms(_:&ServiceContext,_:u64)
 gs task fn sleep_quantum(_:&ServiceContext)
 gs task fn sleep_ticks(_:&ServiceContext,_:u64)
@@ -690,6 +703,7 @@ gs task method Datetime::fn from_epoch_secs(_:i64)->Datetime
 gs task method Datetime::fn weekday(&self)->u8
 gs task struct Datetime derive(Clone,Copy,Eq,PartialEq)
 gs task use godspeed_sdk::service_context::AUTHORITIES
+gs task use godspeed_sdk::service_context::BOOT_READ_CHUNK
 gs task use godspeed_sdk::service_context::ClockSource
 gs task use godspeed_sdk::service_context::Datetime
 gs task variant ClockSource::Floor
@@ -718,9 +732,16 @@ gs trace variant Outcome::Request
 gs trace variant Outcome::Timeout
 gs trace variant Outcome::Unknown
 gs trace::wire const EV_LEN: usize
+gs trace::wire const KIND_ABORTED: u8
+gs trace::wire const KIND_PEER_LOST: u8
+gs trace::wire const KIND_QUEUE_FULL: u8
+gs trace::wire const KIND_REPLY: u8
+gs trace::wire const KIND_REQUEST: u8
+gs trace::wire const KIND_TIMEOUT: u8
 gs trace::wire const MET_LEN: usize
 gs trace::wire const MET_NAME_LEN: usize
 gs trace::wire const PEER_LEN: usize
+gs trace::wire const SINK_NAME: &str
 gs trace::wire const TRACE_OP_DUMP: u8
 gs trace::wire const TRACE_OP_EVENT: u8
 gs trace::wire const TRACE_OP_LOG: u8
@@ -729,9 +750,16 @@ gs trace::wire const TRACE_OP_METRIC: u8
 gs trace::wire const TRACE_OP_METRICS: u8
 gs trace::wire const TRACE_OP_STATUS: u8
 gs trace::wire use godspeed_sdk::trace::EV_LEN
+gs trace::wire use godspeed_sdk::trace::KIND_ABORTED
+gs trace::wire use godspeed_sdk::trace::KIND_PEER_LOST
+gs trace::wire use godspeed_sdk::trace::KIND_QUEUE_FULL
+gs trace::wire use godspeed_sdk::trace::KIND_REPLY
+gs trace::wire use godspeed_sdk::trace::KIND_REQUEST
+gs trace::wire use godspeed_sdk::trace::KIND_TIMEOUT
 gs trace::wire use godspeed_sdk::trace::MET_LEN
 gs trace::wire use godspeed_sdk::trace::MET_NAME_LEN
 gs trace::wire use godspeed_sdk::trace::PEER_LEN
+gs trace::wire use godspeed_sdk::trace::SINK_NAME
 gs trace::wire use godspeed_sdk::trace::TRACE_OP_DUMP
 gs trace::wire use godspeed_sdk::trace::TRACE_OP_EVENT
 gs trace::wire use godspeed_sdk::trace::TRACE_OP_LOG

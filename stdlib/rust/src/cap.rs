@@ -35,7 +35,11 @@
 //! any more. Either way the outcome of the send decides what you may do next, so it is never
 //! ignorable (CLAUDE.md 8.5).
 
-use godspeed_sdk::capability::CapHandle;
+/// The kernel's slot number for a capability, which [`Cap`] wraps. Already in this module's interface -
+/// [`Cap::handle`] returns one and a `Cap` is made `From` one - and re-exported so it can be named. A number
+/// confers nothing: the kernel checks every use against the caller's own table, so a slot this task does not
+/// hold is refused (`fcap`'s forged-handle check asks it exactly that). The SDK's.
+pub use godspeed_sdk::capability::CapHandle;
 use godspeed_sdk::service_context::ServiceContext;
 
 use crate::error::Error;
@@ -116,6 +120,11 @@ impl From<CapHandle> for Cap {
 /// task's capability table is full (terminal until it restarts), or the request was refused. Its
 /// `reason()` is one clause for a log line. The SDK's, re-exported.
 pub use godspeed_sdk::service_context::AcquireFailure;
+
+/// One capability as the kernel's inspection reports it: its slot, resource, rights and generation, filled in by
+/// `ServiceContext::task_caps`. For a program that shows what a task holds (`caps`, `ask`); it confers nothing.
+/// The SDK's, re-exported.
+pub use godspeed_sdk::CapInfo;
 
 /// [`reacquire`], saying WHY it failed. The two common failures want opposite readings - a name between
 /// instances heals on the next attempt, a full table never does - and a caller that reports an outage
