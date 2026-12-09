@@ -18,4 +18,3 @@ net-stack = only its el0-fault-test build, as mem-pressure: the deliberate null 
 copier = verifies a copy with the SDK's churn checksums, shared with the shell's selfcheck so both compute the same value
 console = the terminal: it is granted the Framebuffer, a device the SDK designates (CLAUDE.md 18.1) and `gs::driver` does not hand out yet
 fs = the storage server: its block exchange reads DeadlineOutcomeInto, a bounded call's raw result, and builds a CapHandle, neither of which `gs` covers yet
-holder = an example of holding a reply capability: it reads ReqOutcome, which `gs::call` does not expose yet; as an example it should move to `gs` when it does

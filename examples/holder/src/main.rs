@@ -41,8 +41,11 @@
 #![no_main]
 
 use godspeed::{self as gs, ServiceContext};
-// The raw SDK, for the hand-rolled `invoke` below ONLY - see the note on that function.
-use godspeed_sdk::{CapError, IpcError, Message, ReqOutcome};
+use gs::ipc::Message;
+// The kernel's EXACT refusals, for the hand-rolled `invoke` below ONLY: this example exists to show that
+// a read-only cap is refused as `CapInsufficientRights` and a revoked one as revoked, so it is the kind of
+// program `gs::ipc::exact` is for. An ordinary program reads `gs::Error`.
+use gs::ipc::exact::{CapError, IpcError};
 
 
 // Resource operations - the FIRST payload byte of a badged invocation (mirrors resource-server's
@@ -157,19 +160,19 @@ fn invoke(ctx: &ServiceContext, cap: gs::cap::Cap, right: u8, op: u8) -> Result<
         // a named-peer `Call`: a `resource_invoke` is a SEND, so the kernel is never told a reply is
         // awaited and `ReplyDead` (8.6) does not reach this path (`backlog/46`).
         //
-        // The bound is therefore ours to set, and the SDK already provides it for exactly this case.
-        // A service with no console foreground never sees input, so this degrades to a plain
-        // deadline wait - which is what `holder` gets.
+        // The bound is therefore ours to set: a plain deadline wait, `gs::ipc::recv_within`. (This
+        // used the SDK's abortable wait, which reads the console's quit keys; a service with no
+        // console foreground never sees input, so that was this same deadline wait.)
         //
         // The reply cap is NOT reclaimed on any path below: the send embedded it, and 8.5 removes an
         // embedded cap from the sender's table, so the slot is already the kernel's. Removing it
         // again removes whatever has since been put there.
-        Ok(()) => match ctx.recv_abortable_deadline(INVOKE_SECS) {
-            ReqOutcome::Reply(m) => Ok(m),
+        Ok(()) => match gs::ipc::recv_within(ctx, INVOKE_SECS) {
+            Some(m) => Ok(m),
             // The owner never answered within the bound. Say which failure this is rather than
             // returning something vague: from a holder's side it is indistinguishable from the
             // replier dying, which is exactly what `ReplyDead` names.
-            _ => Err(IpcError::ReplyDead),
+            None => Err(IpcError::ReplyDead),
         },
         Err(e)  => { gs::cap::remove(ctx, reply); Err(e) } // rejected: reclaim the unused reply slot, report
     }
