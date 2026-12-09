@@ -17,7 +17,7 @@
 //!
 //! Bounded and heap-free (§26.6.1): fixed blocks, fixed digests, the caller's output slice.
 
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 /// SHA-1 digest size.
 pub const SHA1_LEN: usize = 20;

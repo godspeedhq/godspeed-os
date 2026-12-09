@@ -11,4 +11,5 @@ name = "godspeed_usb"
 path = "src/lib.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../rust" }
+godspeed = { path = "../../stdlib/rust" }
+godspeed-supcmd = { path = "../supcmd" }

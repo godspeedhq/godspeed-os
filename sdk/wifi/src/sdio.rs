@@ -29,7 +29,7 @@
 //! the part.
 
 use godspeed::driver::wait::{self, Budget};
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 // ------------------------------------------------------------------------------- the command model
 

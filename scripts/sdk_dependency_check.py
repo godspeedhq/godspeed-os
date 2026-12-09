@@ -8,8 +8,9 @@ exception with its reason where the gate can see it." `one_way_check.py` counts 
 makes that `gs` covers; this asks the question underneath it, whether a crate LISTS `godspeed-sdk` in its
 `Cargo.toml` at all. A crate that does not cannot reach the SDK, so its whole surface is `gs`.
 
-THE RULE. A crate under `services/` or `examples/` may list `godspeed-sdk` only if
-`scripts/SDK-DEPENDENCY.baseline.txt` names it, with a reason. So:
+THE RULE. A crate under `services/` or `examples/`, or a domain library under `sdk/` (every crate there but
+the SDK itself and the format crates below), may list `godspeed-sdk` only if
+`scripts/SDK-DEPENDENCY.baseline.txt` names it, with a reason. A library is named by its path, `sdk/usb`. So:
   - a NEW crate starts without it, and is written on `gs` from its first line;
   - a crate that stops depending on the SDK must leave the list, so the list never claims more than is true
     and can only shrink;
@@ -21,6 +22,12 @@ spawn ABI, the trace wire format's two ends, the USB hosts' protocols, the test-
 (CLAUDE.md 18.1). `gs` answers "how is a Godspeed program written", and these are not ordinary programs.
 A reason that names something `gs` merely LACKS yet (not something it should never have) marks a gap to
 close, and the crate leaves the list when it is closed.
+
+THE DOMAIN LIBRARIES, since 2026-12-09. Step 2 as first written let them depend on the SDK, and this script
+looked only at `services/` and `examples/`. So `sdk/usb`, `sdk/wifi` and `sdk/audio` carried the SDK into every
+host, radio and audio driver that used them, while the list said those drivers were on `gs` alone: true of what
+each crate listed, not of what it could reach. All three moved to `gs` the same day, and a library is held to
+the list exactly as a program is, so a driver cannot reach the SDK through one again without a named reason.
 
 THE FORMAT CRATES. `sdk/churn` and `sdk/supcmd` hold message and data formats that used to live in the SDK
 (the tear pattern; the supervisor's commands, death notices and device word). They are shared by in-tree
@@ -38,6 +45,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "scripts", "SDK-DEPENDENCY.baseline.txt")
 TOPS = ("services", "examples")
+# The SDK itself is not a client of the SDK.
+SDK_SELF = "sdk/rust"
 DEP = re.compile(r'^\s*godspeed-sdk\s*=', re.M)
 # Format crates: constants and pure functions, depending on nothing (see the header).
 FORMAT_CRATES = ("sdk/churn", "sdk/supcmd")
@@ -47,21 +56,34 @@ DEPS_SECTION = re.compile(r'^\[(?:target\.[^\]]*\.)?(?:build-|dev-)?dependencies
 MIN_REASON = 20
 
 
-def depending_crates():
-    """{crate name: Cargo.toml path} for every crate under the tops that lists `godspeed-sdk`."""
-    found = {}
+def all_crates():
+    """[(key, Cargo.toml path)] for every crate the rule covers: programs by name, domain libraries by path."""
+    out = []
     for top in TOPS:
         base = os.path.join(ROOT, top)
         if not os.path.isdir(base):
             continue
         for name in sorted(os.listdir(base)):
             toml = os.path.join(base, name, "Cargo.toml")
-            if not os.path.isfile(toml):
-                continue
-            with io.open(toml, encoding="utf-8") as fh:
-                body = re.sub(r"#[^\n]*", "", fh.read())   # a comment naming the SDK is not a dependency
-            if DEP.search(body):
-                found[name] = os.path.relpath(toml, ROOT).replace(os.sep, "/")
+            if os.path.isfile(toml):
+                out.append((name, toml))
+    base = os.path.join(ROOT, "sdk")
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        rel = f"sdk/{name}"
+        toml = os.path.join(base, name, "Cargo.toml")
+        if rel != SDK_SELF and rel not in FORMAT_CRATES and os.path.isfile(toml):
+            out.append((rel, toml))
+    return out
+
+
+def depending_crates():
+    """{crate key: Cargo.toml path} for every covered crate that lists `godspeed-sdk`."""
+    found = {}
+    for key, toml in all_crates():
+        with io.open(toml, encoding="utf-8") as fh:
+            body = re.sub(r"#[^\n]*", "", fh.read())   # a comment naming the SDK is not a dependency
+        if DEP.search(body):
+            found[key] = os.path.relpath(toml, ROOT).replace(os.sep, "/")
     return found
 
 
@@ -146,8 +168,7 @@ def main():
         print("backlog/71 step 2: a service or driver depends on `gs`; the SDK is an internal layer.")
         return 1
 
-    crates = sum(1 for top in TOPS for d in (os.listdir(os.path.join(ROOT, top)) if os.path.isdir(os.path.join(ROOT, top)) else [])
-                 if os.path.isfile(os.path.join(ROOT, top, d, "Cargo.toml")))
+    crates = len(all_crates())
     print(f"sdk dependency: {crates - len(deps)} of {crates} crates depend on `gs` alone; the other {len(deps)} are "
           f"named exceptions, each with its reason (--list)")
     return 0

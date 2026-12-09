@@ -804,7 +804,6 @@ name = "godspeed-audio"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -861,7 +860,8 @@ dependencies = [
 name = "godspeed-usb"
 version = "0.1.0"
 dependencies = [
- "godspeed-sdk",
+ "godspeed",
+ "godspeed-supcmd",
 ]
 
 [[package]]
@@ -869,7 +869,6 @@ name = "godspeed-wifi"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]

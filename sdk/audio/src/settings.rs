@@ -7,7 +7,7 @@
 use godspeed as gs;
 use godspeed::driver::delay;
 use godspeed::driver::wait::Budget;
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 /// Where the volume and the mute are kept (`utilities/57_audio.md`): `/system/services/<driver>/settings`,
 /// in plain labelled lines, readable with `read`. The driver owns the file and its folder: it reads the

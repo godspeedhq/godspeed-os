@@ -2,8 +2,9 @@
 //! USB HID boot-protocol decoding, shared by the USB host drivers (`xhci`, `ehci`, `dwc2`).
 //!
 //! Moved here from the SDK on 2026-12-08: it describes a device CLASS, so it is a domain library and
-//! never `gs::driver` (docs/driver-library.md). The console signals it emits are the console's, and stay
-//! in the SDK (`godspeed_sdk::console_signal`), re-exported below so a host reads them from one place.
+//! never `gs::driver` (docs/driver-library.md). The console signals it emits are the console's, defined in
+//! the SDK (`godspeed_sdk::console_signal`) and taken here through `gs::io::keys`, re-exported below so a host
+//! reads them from one place.
 //!
 //! Pure logic - no syscalls, no I/O. Each driver reads the fixed 8-byte boot
 //! report from its controller's DMA and hands it here; the side effects (pushing
@@ -13,7 +14,7 @@
 //! over xHCI transfer-event rings or EHCI split qTDs.
 
 #[cfg(not(test))]
-pub use godspeed_sdk::console_signal::{
+pub use gs::io::keys::{
     CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL,
 };
 // Under test this file is compiled on its own (`scripts/host_test_check.py`), where the SDK cannot be linked;

@@ -51,6 +51,9 @@
 #![no_std]
 #![deny(unsafe_code)]
 
+// `gs` everywhere in this crate: the standard library, the one way a Godspeed program is written.
+extern crate godspeed as gs;
+
 pub mod bss;
 pub mod crypto;
 pub mod data;

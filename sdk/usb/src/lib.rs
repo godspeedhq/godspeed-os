@@ -9,5 +9,8 @@
 //! standard library because a contributor's driver speaks it. Everything here is pure: no syscalls, no I/O.
 #![no_std]
 
+// `gs` everywhere in this crate: the standard library, the one way a Godspeed program is written.
+extern crate godspeed as gs;
+
 pub mod hid;
 pub mod usbdev;

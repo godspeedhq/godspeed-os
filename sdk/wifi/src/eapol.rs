@@ -34,7 +34,7 @@
 //! Every multi-byte field is big-endian - this is an 802.1X frame, not a firmware structure. The header is
 //! 99 bytes and the key data (`paylen` bytes of it) follows.
 
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 /// An Ethernet header: the EAPOL frame follows it (Linux names this length ETH_HLEN).
 const ETHHDR: usize = 14;

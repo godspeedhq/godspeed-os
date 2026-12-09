@@ -50,7 +50,7 @@ pub struct Report {
 
 pub fn encode(r: &Report) -> [u8; LEN] {
     let mut b = [0u8; LEN];
-    b[0] = godspeed_sdk::service_context::supcmd::MARKER;
+    b[0] = godspeed_supcmd::supcmd::MARKER;
     b[1] = REPORT;
     b[2] = r.present as u8;
     b[3..7].copy_from_slice(&r.gen.to_le_bytes());
@@ -72,12 +72,12 @@ pub const STORAGE_LEN: usize = 4;
 
 /// A storage report: whether `host` (`HOST_*`) has a disk bound.
 pub fn encode_storage(present: bool, host: u8) -> [u8; STORAGE_LEN] {
-    [godspeed_sdk::service_context::supcmd::MARKER, STORAGE, present as u8, host]
+    [godspeed_supcmd::supcmd::MARKER, STORAGE, present as u8, host]
 }
 
 /// `(present, host)`, or `None` for anything that is not exactly a storage report.
 pub fn decode_storage(p: &[u8]) -> Option<(bool, u8)> {
-    if p.len() != STORAGE_LEN || p[0] != godspeed_sdk::service_context::supcmd::MARKER || p[1] != STORAGE || p[2] > 1 || host_name(p[3]).is_none() {
+    if p.len() != STORAGE_LEN || p[0] != godspeed_supcmd::supcmd::MARKER || p[1] != STORAGE || p[2] > 1 || host_name(p[3]).is_none() {
         return None;
     }
     Some((p[2] == 1, p[3]))
@@ -85,7 +85,7 @@ pub fn decode_storage(p: &[u8]) -> Option<(bool, u8)> {
 
 /// `None` for anything that is not exactly a report.
 pub fn decode(p: &[u8]) -> Option<Report> {
-    if p.len() != LEN || p[0] != godspeed_sdk::service_context::supcmd::MARKER || p[1] != REPORT || p[2] > 1 || host_name(p[11]).is_none() {
+    if p.len() != LEN || p[0] != godspeed_supcmd::supcmd::MARKER || p[1] != REPORT || p[2] > 1 || host_name(p[11]).is_none() {
         return None;
     }
     Some(Report {

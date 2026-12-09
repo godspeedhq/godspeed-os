@@ -9,7 +9,7 @@
 //!
 //! Every method is a bounded exchange with the chip; none of them decides anything the loop does.
 
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 use crate::bss::Scan;
 use crate::rxq::RxQueue;

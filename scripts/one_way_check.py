@@ -6,7 +6,8 @@ The operator, 2026-10-05, preparing v1: "I want there to be a consistent way of 
 drivers ... I can't have different ways." The one way is `gs` (`backlog/71`): a service or a driver is
 written on the standard library, and where it needs a mechanism `gs` does not have yet, `gs` gains it.
 
-This counts, per service crate (`services/*`, `examples/*`), the calls to SDK methods that HAVE a `gs`
+This counts, per service crate (`services/*`, `examples/*`) and per domain library under `sdk/` (since
+2026-12-09; not the SDK itself), the calls to SDK methods that HAVE a `gs`
 equivalent - `ctx.recv()` where `gs::ipc::recv` exists, `ctx.sleep_ms()` where `gs::task::sleep_ms`
 does - and holds each count to a baseline that may FALL freely and may not RISE. It matches the
 spelling `ctx.<method>(` (or `.ctx.<method>(`), the NAME every service gives its `ServiceContext`; a
@@ -127,6 +128,13 @@ def crates():
             src = os.path.join(base, name, "src")
             if os.path.isdir(src):
                 yield f"{top}/{name}", src
+    # The domain libraries under `sdk/` (2026-12-09): a driver's code there is held to `gs` exactly as the
+    # driver's own is. Not the SDK itself, which these calls are made ON.
+    base = os.path.join(ROOT, "sdk")
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        src = os.path.join(base, name, "src")
+        if name != "rust" and os.path.isdir(src):
+            yield f"sdk/{name}", src
 
 
 def count(src):

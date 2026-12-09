@@ -19,7 +19,7 @@
 
 use godspeed as gs;
 use gs::driver::wait::{Budget, Since};
-use godspeed_sdk::{Message, ServiceContext};
+use gs::{ServiceContext, ipc::Message};
 
 use crate::bss::{sec, write_records, write_reply, Network, Scan};
 use crate::rxq::RxQueue;

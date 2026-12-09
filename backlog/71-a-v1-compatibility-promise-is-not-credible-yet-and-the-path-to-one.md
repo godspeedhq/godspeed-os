@@ -172,6 +172,16 @@ dependency: with none it cannot make a syscall, so it cannot become a second way
 is left is the SDK's own business - the supervisor, which builds the spawn request, `probe`, and the two
 `el0-fault-test` builds. `stdlib_gap_check` 3 -> 2.
 
+**And the libraries the 4 did not count.** Step 2 as written let the domain libraries depend on the SDK, and
+the gate read only `services/` and `examples/`. Three did: `sdk/usb` (the supervisor's command marker and the
+console signals), `sdk/wifi` (`ServiceContext`, `Message`, the USB function protocol's numbers and six calls
+`gs` already covers) and `sdk/audio` (`ServiceContext`). So every USB host, radio and audio driver still
+reached the SDK through a library while the list said it was on `gs` alone. All three are on `gs` now - the
+numbers through `gs::io::keys` and `gs::driver::bus::wire`, the marker through `godspeed-supcmd` - and both
+gates cover them: `sdk_dependency_check.py` holds a library under `sdk/` (named by its path) to the same list
+as a program, and `one_way_check.py` counts its calls. Each was shown failing on an SDK dependency put back
+into `sdk/usb` and an SDK call put back into `sdk/wifi`. The 4 is now the whole of it.
+
 **The order agreed:** (1) close `fix/backlog-80`; (2) a branch for the two `gs::driver` mechanisms and the window and arena types they hand back, proved
 on two unlike drivers (AHCI on x86, GENET on the Pi 4) and then the rest one at a time; (3) a v1 groundwork
 branch for steps 1, 3 and 4 below - the covered surface confirmed, a checked-in snapshot of the public `gs`

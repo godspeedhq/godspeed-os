@@ -21,7 +21,7 @@
 //! which keeps the whole file inside one `fs` write; the in-memory table's 64 is the larger bound and the
 //! sixteen least recent are simply not saved. Open networks hold no key and are not saved.
 
-use godspeed_sdk::{Message, ServiceContext};
+use gs::{ServiceContext, ipc::Message};
 
 /// The folder the WiFi state lives in (`docs/filesystem-layout.md`): shared by the radios, so it is under
 /// `/system/shared/` rather than any one driver's folder. Whoever writes first creates it.
@@ -77,16 +77,15 @@ pub enum Load {
 /// (an `fs` respawned since this driver was wired). A deadline is never re-sent.
 fn ask(ctx: &ServiceContext, req: &[u8]) -> Option<Message> {
     let msg = Message::from_bytes(req);
-    match ctx.request_with_reply_call_err("fs", &msg, FS_SECS) {
-        Ok(r) => r,
+    match gs::call::request_once(ctx, "fs", &msg, FS_SECS) {
+        Ok(r) => Some(r),
+        // The deadline passed: the request may have been taken, so it is not sent again.
+        Err(gs::Error::OutcomeUnknown) => None,
         Err(_) => {
-            if !ctx.reacquire_by_name("fs") {
+            if !gs::cap::reacquire(ctx, "fs") {
                 return None;
             }
-            match ctx.request_with_reply_call_err("fs", &msg, FS_SECS) {
-                Ok(r) => r,
-                Err(_) => None,
-            }
+            gs::call::request_once(ctx, "fs", &msg, FS_SECS).ok()
         }
     }
 }

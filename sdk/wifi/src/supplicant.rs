@@ -27,7 +27,7 @@
 //! passphrase" is decided here: message 1 arriving again after two answers. The deauthentication half is
 //! the radio driver's, because only it knows how its firmware reports one.
 
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 use crate::crypto::{self, PMK_LEN};
 use crate::eapol::{self, info};
@@ -90,7 +90,7 @@ fn snonce(ctx: &ServiceContext, who: &str, anonce: &[u8; 32], mac: &[u8; 6]) -> 
     let mut out = [0u8; 32];
     let mut from_hw = true;
     for i in 0..8 {
-        match ctx.hw_random() {
+        match gs::task::hw_random(ctx) {
             Some(r) => out[4 * i..4 * i + 4].copy_from_slice(&r.to_le_bytes()),
             None => {
                 from_hw = false;
@@ -103,8 +103,8 @@ fn snonce(ctx: &ServiceContext, who: &str, anonce: &[u8; 32], mac: &[u8; 6]) -> 
     }
     ctx.log_fmt(format_args!("{}: NO HARDWARE RNG on this board - the SNonce is hashed from the cycle counter, the AP's nonce and our address (weaker than the standard intends; recorded, not hidden)", who));
     let mut seed = [0u8; 8 + 8 + 32 + 6 + 1];
-    seed[0..8].copy_from_slice(&ctx.read_tsc().to_le_bytes());
-    seed[8..16].copy_from_slice(&ctx.epoch_secs_monotonic().to_le_bytes());
+    seed[0..8].copy_from_slice(&gs::driver::wait::ticks(ctx).to_le_bytes());
+    seed[8..16].copy_from_slice(&gs::task::epoch_secs_monotonic(ctx).to_le_bytes());
     seed[16..48].copy_from_slice(anonce);
     seed[48..54].copy_from_slice(mac);
     for half in 0..2u8 {
