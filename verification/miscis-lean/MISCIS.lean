@@ -39,3 +39,5 @@ import MISCIS.JoinIrq
 import MISCIS.Proofs.JoinIrq
 import MISCIS.JoinSched
 import MISCIS.Proofs.JoinSched
+import MISCIS.JoinMem
+import MISCIS.Proofs.JoinMem

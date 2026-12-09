@@ -918,3 +918,9 @@ separate mathematical and correspondence statuses; the existing registry rows li
 4. **The first milestone**: CAP-L1 to CAP-L3 as proposed, or a different first property.
 5. **Scope of the model's concurrency**: one atomic step per system call with the known split points (recommended to
    start), or a finer model from the beginning.
+
+**Status, 2026-12-09: the six responsibilities are one model.** Capabilities and IPC were joined on 2026-12-07; on
+2026-12-09 the repaired reply side, interrupt routing, scheduling and memory were added to that join, one at a time
+(`MISCIS/JoinReply.lean`, `JoinIrq.lean`, `JoinSched.lean`, `JoinMem.lean`), each with the agreement that ties it to the
+rest and a test that the agreement rules something out. Every theorem of every model holds of the whole joined kernel,
+by projection. `docs/proof-register.md` J-6 to J-16; `docs/limitations.md` items 19 to 22 say what each join does not tie.

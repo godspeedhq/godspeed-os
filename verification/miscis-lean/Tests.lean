@@ -18,3 +18,4 @@ import Tests.ReplyTag
 import Tests.JoinReply
 import Tests.JoinIrq
 import Tests.JoinSched
+import Tests.JoinMem

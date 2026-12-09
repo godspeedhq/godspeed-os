@@ -116,6 +116,20 @@ task the scheduler holds dead breaks the agreement.
 | J-12 | 9.1, 9.2 | the scheduling theorems (SCH-L1 to SCH-L4, D37's slot reuse) and every joined theorem hold of the joined kernel with scheduling | `j5_sch_reachable`, `j5_fixed`, `j5_sys4_reachable` | Machine-checked | Source-reviewed | |
 | J-13 | 9.1, 8.6 | IPC and the scheduler agree on which tasks are dead; a task making a system call is not dead to the scheduler | `j5_dead_agree`, `j5_syscall_not_dead`; `unscheduled_breaks` shows it rules something out | Machine-checked | Source-reviewed | agreement on death only; IPC's blocked states and the scheduler's are not matched one for one (limitations, item 21) |
 
+**Memory, joined: all six in one model (2026-12-09).** `MISCIS/JoinMem.lean` runs the memory model beside the joined
+kernel with its reply side, interrupt table and scheduler, which makes it one model of the whole of MISCIS (SMP
+routing's obligations reduce to the IPC and scheduling models, discovery report 7). A step that ends or begins a task's
+life brings memory's life steps (spawn, kill, reclaim) and must leave memory and IPC agreeing on who is live; a core
+picking a task is the scheduler's step and memory's `runOn` together; and memory's `leave`, which a reclaim needs, is
+allowed only when the scheduler has no core on the task. Proofs in `MISCIS/Proofs/JoinMem.lean`; `Tests/JoinMem.lean`
+spawns and picks the supervisor through the whole join, and shows memory cannot let it go while core 0 runs it.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| J-14 | 10.1-10.5 | the memory theorems (MEM-L1 to MEM-L7) and every joined theorem hold of the whole joined kernel | `j6_mem_reachable`, `j6_sys5_reachable` | Machine-checked | Source-reviewed | |
+| J-15 | 10.1 | memory and IPC agree on which tasks are live | `j6_mem_agree` | Machine-checked | Source-reviewed | |
+| J-16 | 10.5 | a dead task's memory is reclaimed only when the scheduler has no core on it | `j6_reclaim_quiescent`, from `j6_cover`; `no_leave_while_running`, `idle_breaks` show both rule something out | Machine-checked | Source-reviewed: `core_still_using`, `CORE_LEAVING` before reclaim (`task/scheduler.rs`) | the scheduler's "on a core" and memory's "running or leaving" are tied in one direction (a core on a task is known to memory); limitations, item 22 |
+
 ## Memory isolation (M), Phase 5, 2026-12-07
 
 The model is `MISCIS/Memory.lean`; the proofs `MISCIS/Proofs/Memory.lean` and `MISCIS/Proofs/UserPtr.lean`. Every

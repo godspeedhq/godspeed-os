@@ -172,3 +172,12 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinSched.reach_v2
 #print axioms MISCIS.Tests.JoinSched.running
 #print axioms MISCIS.Tests.JoinSched.unscheduled_breaks
+#print axioms MISCIS.j6_sys5_reachable
+#print axioms MISCIS.j6_mem_reachable
+#print axioms MISCIS.j6_mem_agree
+#print axioms MISCIS.j6_cover
+#print axioms MISCIS.j6_reclaim_quiescent
+#print axioms MISCIS.Tests.JoinMem.reach_u2
+#print axioms MISCIS.Tests.JoinMem.on_core
+#print axioms MISCIS.Tests.JoinMem.no_leave_while_running
+#print axioms MISCIS.Tests.JoinMem.idle_breaks

@@ -7,7 +7,7 @@ What the machine-checked results do NOT establish. Read this before citing any o
    simplifications are listed in `assumptions.md`. No tool checks the correspondence, and a kernel change can make
    the model stale without any build failing. CI re-runs the proofs on a kernel change; it cannot tell whether the
    model still matches.
-2. **Six responsibilities, two of them joined, and the reply side with them.** Capabilities and IPC run together as one kernel
+2. **Six responsibilities, joined into one model since 2026-12-09.** (Until then: two of them joined, and the reply side with them; items 19 to 22 record how each of the others was joined and what each join does not tie.) Capabilities and IPC run together as one kernel
    (`MISCIS/Join.lean`), where every IPC send and receive passes the capability check and every death and spawn
    happens on both sides. Memory isolation, scheduling and interrupt routing each have a model of their own, not
    joined to the others; SMP routing's obligations reduce to those models. That no memory, scheduling or interrupt
@@ -96,3 +96,12 @@ What the machine-checked results do NOT establish. Read this before citing any o
     on which tasks are dead (J-13), which is what slot reuse and D37 turn on. Not tied: an IPC step is not required to
     be made by the task the scheduler has running on its core, and IPC's blocked states are not matched to the
     scheduler's `blocked`. Memory is the one responsibility still not joined (item 2).
+22. **Memory is joined by life and by cores, and with that all six run as one model** (`MISCIS/JoinMem.lean`,
+    2026-12-09). Memory agrees with IPC on who is live (J-15), and a core the scheduler has on a task is one memory
+    knows is running, so a reclaim waits for every core to leave (J-16). Not tied: memory's own steps (a frame handed
+    out, a window granted, a write, a DMA write) are not required to be made by the task the scheduler is running, and
+    the tie between cores runs one way, from the scheduler to memory. The joins are layered, each adding one part to
+    the one before (`Sys3` to `Sys6`), and each proves its theorems by projection onto the parts it adds to; so every
+    earlier theorem holds of the whole, and every agreement listed in items 19 to 22 holds at once in every state the
+    whole reaches. The limits of each join (items 19 to 22) and items 1, 3, 6 and 7 still stand: the model is not the
+    code, steps are atomic, liveness is not addressed, and the hardware is assumed.
