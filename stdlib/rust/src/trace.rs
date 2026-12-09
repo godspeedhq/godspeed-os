@@ -53,6 +53,20 @@ pub const SINK: &str = godspeed_sdk::trace::SINK_NAME;
 /// How long to wait for the sink. The rings are in memory, so a healthy reply is immediate.
 const ASK_SECS: i64 = 3;
 
+/// The trace wire format itself, for the one kind of program whose job is to SPEAK it: a sink.
+///
+/// Everything above hides this protocol, and an ordinary program should use it that way. A sink is the
+/// protocol's server - `services/events` today, or a replacement for it - so it must know what an event,
+/// a metric and a log record look like on the wire and which opcode asks for what. These are the SDK's
+/// constants, re-exported as the encoder writes them, so the two ends cannot drift. The same shape as
+/// [`crate::ipc::exact`]: there for the program that needs the detail, and not the place to start.
+pub mod wire {
+    pub use godspeed_sdk::trace::{
+        EV_LEN, MET_LEN, MET_NAME_LEN, PEER_LEN, TRACE_OP_DUMP, TRACE_OP_EVENT, TRACE_OP_LOG, TRACE_OP_LOGS,
+        TRACE_OP_METRIC, TRACE_OP_METRICS, TRACE_OP_STATUS,
+    };
+}
+
 /// Declare the name this service publishes under.
 ///
 /// **Call this once at startup if you publish anything at all.** Metrics are keyed by

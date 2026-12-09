@@ -55,12 +55,12 @@
 #![no_std]
 #![no_main]
 
-use godspeed_sdk::trace::{
+use godspeed::trace::wire::{
     EV_LEN, MET_LEN, MET_NAME_LEN, PEER_LEN, TRACE_OP_LOG, TRACE_OP_LOGS, TRACE_OP_DUMP, TRACE_OP_EVENT, TRACE_OP_METRIC, TRACE_OP_METRICS,
     TRACE_OP_STATUS,
 };
 use godspeed::driver::wait::{Budget, Since};
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 
 use godspeed as gs;
 
@@ -103,7 +103,7 @@ const MET_OUT: usize = MET_LEN + 4;
 struct Met {
     owner: [u8; PEER_LEN],
     name: [u8; MET_NAME_LEN],
-    /// The LAST value published. A metric is a set, not an increment (`sdk::trace::TRACE_OP_METRIC`) -
+    /// The LAST value published. A metric is a set, not an increment (`gs::trace::wire::TRACE_OP_METRIC`) -
     /// the owning service holds the counter and publishes what it reads.
     value: u64,
     /// When the sink accepted it. Stamped HERE for the same reason an event is: the publisher must not
@@ -111,7 +111,7 @@ struct Met {
     at_s: u32,
 }
 
-/// One recorded event - mirrors the wire format in `sdk::trace`.
+/// One recorded event - mirrors the wire format in `gs::trace::wire` (the SDK's `trace`, which encodes it).
 #[derive(Clone, Copy, Default)]
 struct Ev {
     seq: u32,

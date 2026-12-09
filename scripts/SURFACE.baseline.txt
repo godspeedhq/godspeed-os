@@ -694,6 +694,7 @@ gs trace fn metric(_:&ServiceContext,_:&str,_:u64)
 gs trace fn metrics(_:&ServiceContext)->Result<Table,Error>
 gs trace fn status(_:&ServiceContext)->Result<Status,Error>
 gs trace method Outcome::fn is_failure(self)->bool
+gs trace mod wire
 gs trace struct Status derive(Clone,Copy,Debug,Eq,PartialEq)
 gs trace variant Outcome::Aborted
 gs trace variant Outcome::PeerLost
@@ -702,6 +703,28 @@ gs trace variant Outcome::Reply
 gs trace variant Outcome::Request
 gs trace variant Outcome::Timeout
 gs trace variant Outcome::Unknown
+gs trace::wire const EV_LEN: usize
+gs trace::wire const MET_LEN: usize
+gs trace::wire const MET_NAME_LEN: usize
+gs trace::wire const PEER_LEN: usize
+gs trace::wire const TRACE_OP_DUMP: u8
+gs trace::wire const TRACE_OP_EVENT: u8
+gs trace::wire const TRACE_OP_LOG: u8
+gs trace::wire const TRACE_OP_LOGS: u8
+gs trace::wire const TRACE_OP_METRIC: u8
+gs trace::wire const TRACE_OP_METRICS: u8
+gs trace::wire const TRACE_OP_STATUS: u8
+gs trace::wire use godspeed_sdk::trace::EV_LEN
+gs trace::wire use godspeed_sdk::trace::MET_LEN
+gs trace::wire use godspeed_sdk::trace::MET_NAME_LEN
+gs trace::wire use godspeed_sdk::trace::PEER_LEN
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_DUMP
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_EVENT
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_LOG
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_LOGS
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_METRIC
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_METRICS
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_STATUS
 record examples/roster/src/main.rs:service_main name
 record examples/roster/src/main.rs:service_main role
 record examples/roster/src/main.rs:service_main seat

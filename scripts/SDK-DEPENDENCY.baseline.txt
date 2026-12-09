@@ -10,7 +10,6 @@ shell = the operator's interface: it decodes the trace wire format, sends the su
 control = the operator control channel: it carries the supervisor's operator commands (supcmd) for the test harness
 ask = reads the supervisor's own records (supcmd, death notices, the authority table) and the kernel's capability inspection (CapInfo); it answers about the system, not as a program in it
 godspeed-pm = the package manager asks the supervisor to install and uninstall (supcmd) and checks a package against LAYOUT_RELEASE, the program layout the SDK defines
-events = the trace sink: it decodes the wire format `gs::trace` encodes, and a protocol's server knows its own format
 probe = the test probe: the test-only `adversarial` module reaches the raw ABI on purpose (CLAUDE.md 18.1), with the spawn request and supervisor commands its scenarios drive
 mem-pressure = only its el0-fault-test build: the deliberate null read is the test-only `adversarial` module (CLAUDE.md 18.1), an optional dependency that feature switches on; every other build is on `gs` alone
 net-stack = only its el0-fault-test build, as mem-pressure: the deliberate null read (CLAUDE.md 18.1) behind an optional dependency; every other build is on `gs` alone
