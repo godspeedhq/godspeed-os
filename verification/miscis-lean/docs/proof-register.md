@@ -91,6 +91,19 @@ SEND for the caller's mailbox.
 | J-7 | 8.6 | the reply side and IPC agree on which endpoints are alive | `j3_live_agree` | Machine-checked | Source-reviewed | liveness only; who awaits a reply is tied at `Call` and its return, not kept as an invariant (limitations, item 19) |
 | J-8 | 3.1, 8.2 | a reply reaches a reply place only by a task holding a valid SEND capability for that mailbox | `j3_land_needs_send_cap`; `no_land_without_cap` reaches the refusal | Machine-checked | Source-reviewed: `do_call` checks the reply cap's endpoint, `current_task_lookup_cap` the replier's | the SEND capability checked is any to the mailbox, not the numbered reply cap itself (item 19) |
 
+**Interrupt routing, joined (2026-12-09).** `MISCIS/JoinIrq.lean` runs the interrupt model beside the joined kernel and
+its reply side: a step that changes which endpoints are alive brings the interrupt model's life steps (an id allocated;
+a task killed, its routes released, its ids freed) and must leave every route on a live endpoint or a dying task's; a
+route is registered only on a live endpoint; and a delivered interrupt masks the line and queues the event at the
+routed endpoint in one step. Proofs in `MISCIS/Proofs/JoinIrq.lean`; `Tests/JoinIrq.lean` registers a route and
+delivers an interrupt in a reachable run, and shows a route on a gone task's dead endpoint breaks the agreement.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| J-9 | 12.2 | the interrupt theorems (INT-L1 to INT-L3) and every joined theorem hold of the joined kernel with interrupts | `j4_irq_reachable`, `j4_sys3_reachable`, `j4_sys_reachable`, `j4_freed_id_unrouted` | Machine-checked | Source-reviewed | |
+| J-10 | 12.2, 8.6 | a route names an endpoint IPC holds alive, or one whose task is dying and has not released it | `j4_routes_live`; `gone_breaks` shows it rules something out | Machine-checked | Source-reviewed: `unregister_endpoint` in the kill path before `free_endpoint_id` | the interrupt model's owners are its own, not the capability model's task endpoints (limitations, item 20) |
+| J-11 | 12.2 | a delivered interrupt is one step: the line masked and the event queued at the routed endpoint | `Sys4Step.deliver`; `delivered` reaches it | By construction | Source-reviewed: `route::deliver` | |
+
 ## Memory isolation (M), Phase 5, 2026-12-07
 
 The model is `MISCIS/Memory.lean`; the proofs `MISCIS/Proofs/Memory.lean` and `MISCIS/Proofs/UserPtr.lean`. Every

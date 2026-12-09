@@ -156,3 +156,11 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinReply.reach_q3
 #print axioms MISCIS.Tests.JoinReply.call_awaited
 #print axioms MISCIS.Tests.JoinReply.no_land_without_cap
+#print axioms MISCIS.j4_sys3_reachable
+#print axioms MISCIS.j4_irq_reachable
+#print axioms MISCIS.j4_sys_reachable
+#print axioms MISCIS.j4_routes_live
+#print axioms MISCIS.j4_freed_id_unrouted
+#print axioms MISCIS.Tests.JoinIrq.reach_w4
+#print axioms MISCIS.Tests.JoinIrq.delivered
+#print axioms MISCIS.Tests.JoinIrq.gone_breaks

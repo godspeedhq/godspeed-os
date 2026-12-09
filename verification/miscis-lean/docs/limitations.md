@@ -87,3 +87,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     refusal instead); (c) who awaits a reply is matched at `Call` and its return, timeout and `ReplyDead`, but not kept
     as an invariant between the two sides: IPC wakes a caller at its target's death, and the reply side ends that
     call only when its `dead` step runs. Memory, scheduling and interrupts are still not joined (item 2).
+20. **Interrupt routing is joined by liveness, not by ownership** (`MISCIS/JoinIrq.lean`, 2026-12-09). Routes stay on
+    live endpoints, or a dying task's (J-10), and a delivered interrupt is IPC's kernel message in the same step. Not
+    tied: the interrupt model's owner of an endpoint id is its own record, not the capability model's task endpoint,
+    and its life steps (allocate, kill, release, free, reap) are required only to keep routes on live endpoints, not to
+    match the capability model's spawn and death one for one. Memory and scheduling are still not joined (item 2).
