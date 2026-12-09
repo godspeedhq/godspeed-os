@@ -20,7 +20,7 @@ that a kernel change and the model's update can be one pull request.
 | 5. Memory isolation | done, machine-checked: see below (frames as a relation; TLB as quiescence) |
 | 6. Scheduling | done, machine-checked: see below; it found a slot-reuse race (discovery item 28), now fixed (D37) |
 | 7. Interrupts and SMP routing | done: interrupt routing machine-checked; SMP routing's two obligations reduce to proved ones, under sequential consistency (see the proof register) |
-| The repaired reply side | done, machine-checked (2026-12-08): the per-call number and the reply place, `docs/reply-design.md` in the kernel tree |
+| The repaired reply side | done, machine-checked (2026-12-08): the per-call number and the reply place, `docs/reply-design.md` on `feat/v1-groundwork` |
 | All six joined | done, machine-checked (2026-12-09): the reply side, interrupt routing, scheduling and memory added to the join one at a time |
 | The kill-and-claim handshake, interleaved | done, machine-checked under sequential consistency (2026-12-09) |
 
