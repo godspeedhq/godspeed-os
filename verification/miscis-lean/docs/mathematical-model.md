@@ -448,9 +448,56 @@ because no step in any model looks at the sender's core - the tables are global,
 wakes. And a slot's memory is freed only after no core holds it: the memory model frees frames only once the task
 is not running (`freed_only_by_reclaim`), and the scheduler releases a slot only once no core is on it. Both rest on
 treating the kill-and-claim handshake as one step, which is sequential consistency; the code makes those accesses
-SeqCst, and the report says to state it as a hypothesis, which assumptions A15 and A20 do.
+SeqCst, and the report says to state it as a hypothesis, which assumptions A15 and A20 do. Section 16 takes that
+one step apart.
 
-## 14. What a proof here rests on
+## 14. The reply side, repaired
+
+Section 9's model is the kernel before 2026-12-08, and its tests show a `Call` returning something other than its
+own reply. The kernel now numbers each call. The reply cap carries the number; the caller's mailbox records the
+number it awaits; a send on the cap goes to the mailbox's one reply place, never its queue, and only while that
+number is the one awaited. `MISCIS/ReplyTag.lean` models that. Its invariant says every number in a place or on a
+cap belongs to a call that was made, and that a place holds only the awaited call's reply; from it, a call returns
+only what was sent on its own cap (`tcall_returns_its_reply`), and a reply to an awaited call always lands
+(`treply_lands`), because while a call's cap is unspent its place is empty.
+
+## 15. All six as one kernel
+
+Section 10 runs capabilities and IPC as one kernel. The other four were added the same way, one at a time, each
+as a layer on the one before: the reply side (`Sys3`), interrupt routing (`Sys4`), scheduling (`Sys5`), memory
+(`Sys6`). A step of a layer is either a step of the layer below with the new model's matching steps, or a step of
+the new model alone that changes nothing below. So every run of the whole projects to a run of each part, and every
+theorem of every part holds of the whole without being proved again.
+
+Each layer also states where its new part meets the rest, and proves it holds in every state: the reply side and
+IPC agree on which endpoints live; a route names a live endpoint, or one whose task is dying; IPC and the scheduler
+agree on which tasks are dead; memory and IPC agree on which are live, and a core the scheduler has on a task is
+one memory knows is running. That last one gives 10.5's "reclamation waits for quiescence" across the join
+(`j6_reclaim_quiescent`). Each agreement has a test showing a state it rules out. What each join does not tie is
+in `docs/limitations.md`, items 19 to 22.
+
+## 16. The handshake, one access at a time
+
+A kill on one core and a switch into the same task on another must not both miss each other, or the killer frees
+page tables a core is about to load. The code's answer is a Dekker handshake: the switching core claims the task,
+publishes it as current, then re-reads its state; the killer stores Dead, then waits while any core has the task as
+current or as the one it is leaving. Every other model makes that one step.
+
+`MISCIS/Handshake.lean` makes each access a step: one core switching from `p` into `n`, one killer of either. The
+steps of the two interleave freely, which is exactly sequential consistency, and the code's accesses are SeqCst.
+The invariant records what the core's two words hold at each point of its path, and two facts: a core inside or
+past the switch into `n` has any killer of `n` still waiting, because its re-read saw `n` Running, so the store of
+Dead came after the publish and the wait sees it; and a killer of `p` whose first load saw the current word off
+`p` will, on its second, see the leaving word on `p` until the core is off it, because the leaving word was stored
+first and the current word never returns to `p`. So the killer frees a task only when the core is not on it
+(`handshake_safe`).
+
+The tests reverse four choices and each frees a task under a core: publishing current before leaving; loading
+leaving before current; an abort that claims leaving whatever current held (the kernel before D7); and no re-read.
+The second is the only one the code does not say: it gets the order right, through the left-to-right `||` in
+`core_still_using`, but its comments argue only the stores.
+
+## 17. What a proof here rests on
 
 - **Lean's kernel**, the small program that checks every proof step, and **three axioms** every ordinary Lean proof
   uses (propositional extensionality, choice, quotient soundness). `Audit.lean` prints each theorem's axioms;

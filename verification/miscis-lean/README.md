@@ -20,6 +20,9 @@ that a kernel change and the model's update can be one pull request.
 | 5. Memory isolation | done, machine-checked: see below (frames as a relation; TLB as quiescence) |
 | 6. Scheduling | done, machine-checked: see below; it found a slot-reuse race (discovery item 28), now fixed (D37) |
 | 7. Interrupts and SMP routing | done: interrupt routing machine-checked; SMP routing's two obligations reduce to proved ones, under sequential consistency (see the proof register) |
+| The repaired reply side | done, machine-checked (2026-12-08): the per-call number and the reply place, `docs/reply-design.md` in the kernel tree |
+| All six joined | done, machine-checked (2026-12-09): the reply side, interrupt routing, scheduling and memory added to the join one at a time |
+| The kill-and-claim handshake, interleaved | done, machine-checked under sequential consistency (2026-12-09) |
 
 **What is machine-checked** (all at GodspeedOS `d30c6dc7`, every theorem resting only on Lean's three standard
 axioms):
@@ -137,10 +140,35 @@ And for interrupt routing (Phase 7, `MISCIS/Irq.lean`; every theorem rests on `i
   would do;
 - only a line's live route owner can reopen it (`unmask_by_owner`).
 
+For the reply side as the kernel does it after the 2026-12-08 repair (`MISCIS/ReplyTag.lean`; `tInv_reachable`):
+
+- **a `Call` returns its own reply**: what it returns was sent on the reply cap of that call, by whoever holds the
+  cap, and nothing else (`tcall_returns_its_reply`);
+- **a reply always lands**: a reply to the call its caller still awaits goes to the caller's reply place, which a
+  full queue cannot refuse (`treply_lands`), and the place holds only the awaited call's reply (`tplace_is_awaited`).
+
+And with all six as one kernel (`MISCIS/JoinReply.lean` to `MISCIS/JoinMem.lean`, each layer adding one model to the
+one before):
+
+- every run of the whole is a run of each model, so **every theorem above holds of the whole kernel**
+  (`j3_sys_reachable` to `j6_mem_reachable`, by projection);
+- the parts agree where they meet: the reply side and IPC on which endpoints are alive (`j3_live_agree`); a reply
+  lands only after a SEND check (`j3_land_needs_send_cap`); a route names a live endpoint or a dying task's
+  (`j4_routes_live`); IPC and the scheduler on which tasks are dead (`j5_dead_agree`); memory and IPC on which are
+  live (`j6_mem_agree`);
+- **a dead task's memory is reclaimed only once no core is on it** (`j6_reclaim_quiescent`, CLAUDE.md 10.5).
+
+And for the one place the kernel's correctness turns on two cores interleaving (`MISCIS/Handshake.lean`):
+
+- in every interleaving of a core switching into a task with a kill on another core, each memory access a step,
+  **the killer frees a task only when the core is off it** (`handshake_safe`, SMP-L3); reversing any of four choices
+  the code makes breaks it (`Tests/Handshake.lean`).
+
 **What that does not mean.** These are facts about the MODEL. That the model matches the Rust is established by
-source review and traceability (every definition names the code it models), not by a tool. Capabilities and IPC
-are modelled and joined, memory isolation, scheduling and interrupt routing are each modelled on their own, and SMP routing's obligations
-reduce to proved ones under a stated hypothesis, and every auxiliary system call is reviewed against MISCIS state
+source review and traceability (every definition names the code it models), not by a tool. All six responsibilities
+are modelled and run as one model, but each join ties only what it states (limitations, items 19 to 22); steps are
+atomic except in the handshake model, which interleaves the one split SMP routing rests on, under sequential
+consistency (item 23); and every auxiliary system call is reviewed against MISCIS state
 (`docs/auxiliary.md`, AUX-1), and every table's bound against what happens at it (`docs/bounds.md`, BND-L1;
 the endpoint-id panic at 4096 is proved unreachable, `endpoint_ids_bounded`). [`docs/limitations.md`](docs/limitations.md) is the full
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
@@ -172,9 +200,12 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Flight.lean`, `MISCIS/Proofs/Flight.lean` | capabilities in flight: a transfer in two steps, and CAP-L9 |
 | `MISCIS/Wake.lean`, `MISCIS/Proofs/Wake.lean`, `Tests/Wake.lean` | the wake-pending flag and a sub-tick sleep: every other one returns at once on the Pi 2, and the repair (`docs/discovery.md`) |
 | `MISCIS/Mailbox.lean`, `MISCIS/Proofs/Mailbox.lean`, `Tests/Mailbox.lean` | a Call's reply refused by a full mailbox is never received (`docs/discovery.md`) |
+| `MISCIS/ReplyTag.lean`, `MISCIS/Proofs/ReplyTag.lean` | the reply side after the 2026-12-08 repair: a number per call, a reply place per mailbox (`TStep`) |
+| `MISCIS/JoinReply.lean`, `JoinIrq.lean`, `JoinSched.lean`, `JoinMem.lean` (and their proofs) | the joins, one model at a time (`Sys3` to `Sys6`): the agreement each adds, and the projections |
+| `MISCIS/Handshake.lean`, `MISCIS/Proofs/Handshake.lean` | the kill-and-claim handshake, one memory access per step (`Step`, `handshake_safe`) |
 | `MISCIS/Proofs/Bounds.lean` | the endpoint-id allocator: its counter never reaches the panic |
 | `docs/auxiliary.md`, `docs/bounds.md` | the AUX-1 and BND-L1 reviews, call by call and table by table |
-| `Tests.lean`, `Tests/Capabilities.lean`, `Tests/IPC.lean`, `Tests/Reply.lean`, `Tests/Join.lean` | non-vacuity: interesting states are reachable, and each invariant can fail |
+| `Tests.lean` and `Tests/` | non-vacuity, one file per model: interesting states are reachable, and each invariant can fail |
 | `Audit.lean` | which axioms each theorem rests on |
 
 ## Running it
