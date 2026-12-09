@@ -164,3 +164,11 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinIrq.reach_w4
 #print axioms MISCIS.Tests.JoinIrq.delivered
 #print axioms MISCIS.Tests.JoinIrq.gone_breaks
+#print axioms MISCIS.j5_sys4_reachable
+#print axioms MISCIS.j5_sch_reachable
+#print axioms MISCIS.j5_fixed
+#print axioms MISCIS.j5_dead_agree
+#print axioms MISCIS.j5_syscall_not_dead
+#print axioms MISCIS.Tests.JoinSched.reach_v2
+#print axioms MISCIS.Tests.JoinSched.running
+#print axioms MISCIS.Tests.JoinSched.unscheduled_breaks

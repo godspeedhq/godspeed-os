@@ -92,3 +92,7 @@ What the machine-checked results do NOT establish. Read this before citing any o
     tied: the interrupt model's owner of an endpoint id is its own record, not the capability model's task endpoint,
     and its life steps (allocate, kill, release, free, reap) are required only to keep routes on live endpoints, not to
     match the capability model's spawn and death one for one. Memory and scheduling are still not joined (item 2).
+21. **Scheduling is joined by death, not by running** (`MISCIS/JoinSched.lean`, 2026-12-09). IPC and the scheduler agree
+    on which tasks are dead (J-13), which is what slot reuse and D37 turn on. Not tied: an IPC step is not required to
+    be made by the task the scheduler has running on its core, and IPC's blocked states are not matched to the
+    scheduler's `blocked`. Memory is the one responsibility still not joined (item 2).

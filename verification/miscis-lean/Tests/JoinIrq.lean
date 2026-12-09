@@ -32,14 +32,14 @@ theorem reach_w1 : Sys4Reachable w1 :=
   Sys4Star.tail (Sys4Star.refl _)
     (Sys4Step.life (s := Sys4.init) step3_1
       (IrqLifeStar.tail (IrqLifeStar.refl _) (IrqLife.alloc (s := Irq.boot) (t := T0) (e := 100) (Or.inl rfl) rfl))
-      (by intro v e h; simp [w1, a1, Irq.boot] at h))
+      (by intro v e h; simp [a1, Irq.boot] at h))
 
 theorem reach_w2 : Sys4Reachable w2 :=
   Sys4Star.tail reach_w1
     (Sys4Step.life (s := w1) step3_2
       (IrqLifeStar.tail (IrqLifeStar.refl _)
         (IrqLife.alloc (s := a1) (t := T1) (e := 101) (Or.inl (by decide)) (by decide)))
-      (by intro v e h; simp [w2, a2, a1, Irq.boot] at h))
+      (by intro v e h; simp [a2, a1, Irq.boot] at h))
 
 /-! ## 2. A route, and an interrupt delivered on it -/
 

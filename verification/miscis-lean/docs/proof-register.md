@@ -104,6 +104,18 @@ delivers an interrupt in a reachable run, and shows a route on a gone task's dea
 | J-10 | 12.2, 8.6 | a route names an endpoint IPC holds alive, or one whose task is dying and has not released it | `j4_routes_live`; `gone_breaks` shows it rules something out | Machine-checked | Source-reviewed: `unregister_endpoint` in the kill path before `free_endpoint_id` | the interrupt model's owners are its own, not the capability model's task endpoints (limitations, item 20) |
 | J-11 | 12.2 | a delivered interrupt is one step: the line masked and the event queued at the routed endpoint | `Sys4Step.deliver`; `delivered` reaches it | By construction | Source-reviewed: `route::deliver` | |
 
+**Scheduling, joined (2026-12-09).** `MISCIS/JoinSched.lean` runs the scheduler model, with the D37 change, beside the
+joined kernel, its reply side and its interrupt table: a step that ends or begins a task's life brings the scheduler's
+life steps (reserve and commit or abort; kill, tidy, leave, release) and must leave the two agreeing on who is dead; the
+scheduler's own steps (pick, preempt, block, wake, a task's own records) run beside the rest. Proofs in
+`MISCIS/Proofs/JoinSched.lean`; `Tests/JoinSched.lean` spawns and picks the supervisor in a reachable run, and shows a live
+task the scheduler holds dead breaks the agreement.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| J-12 | 9.1, 9.2 | the scheduling theorems (SCH-L1 to SCH-L4, D37's slot reuse) and every joined theorem hold of the joined kernel with scheduling | `j5_sch_reachable`, `j5_fixed`, `j5_sys4_reachable` | Machine-checked | Source-reviewed | |
+| J-13 | 9.1, 8.6 | IPC and the scheduler agree on which tasks are dead; a task making a system call is not dead to the scheduler | `j5_dead_agree`, `j5_syscall_not_dead`; `unscheduled_breaks` shows it rules something out | Machine-checked | Source-reviewed | agreement on death only; IPC's blocked states and the scheduler's are not matched one for one (limitations, item 21) |
+
 ## Memory isolation (M), Phase 5, 2026-12-07
 
 The model is `MISCIS/Memory.lean`; the proofs `MISCIS/Proofs/Memory.lean` and `MISCIS/Proofs/UserPtr.lean`. Every
