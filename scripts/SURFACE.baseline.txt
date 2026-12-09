@@ -140,6 +140,7 @@ gs call trait-item Watch::fn quit(&self)
 gs call trait-item Watch::fn stopped(&self)->bool
 gs cap const APPEND: u8
 gs cap const GRANT: u8
+gs cap const NAME_MAX: usize
 gs cap const READ: u8
 gs cap const WRITE: u8
 gs cap fn acquire(_:&ServiceContext,_:&str)->Result<Cap,Error>
@@ -152,6 +153,7 @@ gs cap fn self_grant(_:&ServiceContext)->Result<Cap,Error>
 gs cap impl impl From<CapHandle>for Cap
 gs cap method Cap::fn handle(self)->CapHandle
 gs cap struct Cap derive(Clone,Copy,Debug,Eq,PartialEq)
+gs cap use godspeed_sdk::service_context::NAME_MAX
 gs crate mod addr
 gs crate mod app
 gs crate mod call

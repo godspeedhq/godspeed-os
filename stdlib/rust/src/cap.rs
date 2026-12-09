@@ -65,6 +65,12 @@ pub const APPEND: u8 = 1 << 6;
 /// set here is the floor for every copy that follows.
 pub const GRANT: u8 = 1 << 4;
 
+/// The longest name the kernel holds - a task's, a send peer's, a name-directory entry's - and so the
+/// longest name [`acquire`] can reach and a program can run under: 128 bytes, the bound a `publisher/name`
+/// package needs. For a program that keeps names in fixed arrays rather than borrowing them, so that
+/// every array is exactly as long as a name can be (CLAUDE.md 26.6.1). The SDK's, re-exported.
+pub use godspeed_sdk::service_context::NAME_MAX;
+
 /// A capability this service holds, by the slot the kernel put it in.
 ///
 /// Thin on purpose: the value is an index into this task's capability table, and the kernel is what
