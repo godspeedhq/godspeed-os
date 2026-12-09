@@ -126,6 +126,7 @@ gs call const DEFAULT_SECS: i64
 gs call const NOTICE_AFTER_SECS: i64
 gs call fn request(_:&ServiceContext,_:&str,_:&Message)->Result<Message,Error>
 gs call fn request_once(_:&ServiceContext,_:&str,_:&Message,_:i64)->Result<Message,Error>
+gs call fn request_once_into(_:&ServiceContext,_:&str,_:&[u8],_:&mut[u8],_:i64)->Result<usize,Error>
 gs call fn request_once_sifted(_:&ServiceContext,_:&str,_:&Message,_:i64,_:impl FnMut(&Message)->bool)->Result<Message,Error>
 gs call fn request_watched(_:&ServiceContext,_:&str,_:&Message,_:i64,_:&dyn Watch)->Result<Message,Error>
 gs call fn request_watched_sifted(_:&ServiceContext,_:&str,_:&Message,_:i64,_:&dyn Watch,_:&mut dyn FnMut(&Message)->bool)->Result<Message,Error>
@@ -143,17 +144,25 @@ gs cap const GRANT: u8
 gs cap const NAME_MAX: usize
 gs cap const READ: u8
 gs cap const WRITE: u8
+gs cap enum AcquireFailure derive(Clone,Copy,Debug,Eq,PartialEq)
 gs cap fn acquire(_:&ServiceContext,_:&str)->Result<Cap,Error>
 gs cap fn acquire_grantable(_:&ServiceContext,_:&str)->Result<Cap,Error>
 gs cap fn duplicate(_:&ServiceContext,_:Cap)->Result<Cap,Error>
 gs cap fn duplicate_once(_:&ServiceContext,_:Cap)->Result<Cap,Error>
 gs cap fn reacquire(_:&ServiceContext,_:&str)->bool
+gs cap fn reacquire_detail(_:&ServiceContext,_:&str)->Result<(),AcquireFailure>
 gs cap fn remove(_:&ServiceContext,_:Cap)
 gs cap fn self_grant(_:&ServiceContext)->Result<Cap,Error>
 gs cap impl impl From<CapHandle>for Cap
+gs cap method AcquireFailure::fn reason(self)->&'static str
+gs cap method Cap::const NONE:Cap
 gs cap method Cap::fn handle(self)->CapHandle
 gs cap struct Cap derive(Clone,Copy,Debug,Eq,PartialEq)
+gs cap use godspeed_sdk::service_context::AcquireFailure
 gs cap use godspeed_sdk::service_context::NAME_MAX
+gs cap variant AcquireFailure::CapTableFull
+gs cap variant AcquireFailure::NameNotRegistered
+gs cap variant AcquireFailure::Refused
 gs crate mod addr
 gs crate mod app
 gs crate mod call

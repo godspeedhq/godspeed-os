@@ -14,4 +14,3 @@ probe = the test probe: the test-only `adversarial` module reaches the raw ABI o
 mem-pressure = only its el0-fault-test build: the deliberate null read is the test-only `adversarial` module (CLAUDE.md 18.1), an optional dependency that feature switches on; every other build is on `gs` alone
 net-stack = only its el0-fault-test build, as mem-pressure: the deliberate null read (CLAUDE.md 18.1) behind an optional dependency; every other build is on `gs` alone
 console = the terminal: it is granted the Framebuffer, a device the SDK designates (CLAUDE.md 18.1) and `gs::driver` does not hand out yet
-fs = the storage server: its block exchange reads DeadlineOutcomeInto, a bounded call's raw result, and builds a CapHandle, neither of which `gs` covers yet

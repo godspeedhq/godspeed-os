@@ -75,7 +75,7 @@
 //! it never acquires: a task holding `ACQUIRE_ANY` can reach any named service through it.
 
 use godspeed_sdk::ipc::{IpcError, Message};
-use godspeed_sdk::service_context::{DeadlineOutcome, ReqOutcome, ServiceContext};
+use godspeed_sdk::service_context::{DeadlineOutcome, DeadlineOutcomeInto, ReqOutcome, ServiceContext};
 
 use crate::error::Error;
 
@@ -341,6 +341,27 @@ pub fn request_once_sifted(
         DeadlineOutcome::SendFailed => Err(Error::Unreachable),
         DeadlineOutcome::QueueFull  => Err(Error::Busy),
         DeadlineOutcome::Timeout    => Err(Error::OutcomeUnknown),
+    }
+}
+
+/// [`request_once`] with the request and the reply as bytes: `req` is sent, the reply lands in `buf`, and
+/// the answer is how many bytes of `buf` it filled. For a caller that keeps a reply buffer of its own
+/// rather than taking a `Message` - `fs` toward `block-driver`, once per block. Every failure is
+/// [`request_once`]'s, with nothing retried:
+///
+/// - [`Error::Unreachable`] - the request never left. Nothing happened.
+/// - [`Error::Busy`] - the peer's queue was full. Nothing happened.
+/// - [`Error::OutcomeUnknown`] - delivered, and no reply in time. **It may have happened.**
+/// - [`Error::PeerDied`] - delivered, and the peer died before answering. **It may have happened.**
+pub fn request_once_into(
+    ctx: &ServiceContext, peer: &str, req: &[u8], buf: &mut [u8], secs: i64,
+) -> Result<usize, Error> {
+    match ctx.request_with_reply_deadline_outcome_into(peer, req, buf, secs) {
+        DeadlineOutcomeInto::Reply(n)  => Ok(n),
+        DeadlineOutcomeInto::SendFailed => Err(Error::Unreachable),
+        DeadlineOutcomeInto::QueueFull  => Err(Error::Busy),
+        DeadlineOutcomeInto::Timeout    => Err(Error::OutcomeUnknown),
+        DeadlineOutcomeInto::PeerDied   => Err(Error::PeerDied),
     }
 }
 

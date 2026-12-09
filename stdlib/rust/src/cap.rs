@@ -80,6 +80,12 @@ pub use godspeed_sdk::service_context::NAME_MAX;
 pub struct Cap(pub(crate) CapHandle);
 
 impl Cap {
+    /// A capability that names nothing: every call refuses it, because no task's table has a slot this
+    /// high (the kernel holds 64). For an argument that must be a `Cap` on a path that will not use it -
+    /// `fs` serving its own self-check, where no reply is sent - so that a mistake there is a refusal,
+    /// not a send through whatever happens to sit in slot 0.
+    pub const NONE: Cap = Cap(CapHandle(u32::MAX));
+
     /// The raw slot, for the rare call that still needs the SDK.
     ///
     /// Present so that reaching the lower layer is a visible, deliberate step rather than a reason to
@@ -104,6 +110,18 @@ impl From<CapHandle> for Cap {
     fn from(h: CapHandle) -> Self {
         Cap(h)
     }
+}
+
+/// Why [`reacquire_detail`] could not reacquire a name: it does not resolve right now (transient), this
+/// task's capability table is full (terminal until it restarts), or the request was refused. Its
+/// `reason()` is one clause for a log line. The SDK's, re-exported.
+pub use godspeed_sdk::service_context::AcquireFailure;
+
+/// [`reacquire`], saying WHY it failed. The two common failures want opposite readings - a name between
+/// instances heals on the next attempt, a full table never does - and a caller that reports an outage
+/// should name the right one (`fs` does, once per outage).
+pub fn reacquire_detail(ctx: &ServiceContext, name: &str) -> Result<(), AcquireFailure> {
+    ctx.reacquire_cap_detail(name).map(|_| ())
 }
 
 /// Acquire a SEND capability to a service, by name, from the kernel's name directory.
