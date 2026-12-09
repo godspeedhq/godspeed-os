@@ -46,7 +46,7 @@
 #![no_main]
 
 use godspeed as gs;
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 
 mod render;
 mod term;
@@ -125,7 +125,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // The framebuffer grant. Without one there is no display to own - which is the normal case on a
     // machine with no framebuffer, and on the Pi 4 until its mapping is made non-cacheable. Say so and
     // park: a console with nothing to render is not a failure, but it must not pretend to work.
-    let Some(fb) = ctx.framebuffer() else {
+    let Some(fb) = gs::driver::framebuffer(&ctx) else {
         ctx.log("console: no framebuffer grant - nothing to render, parking");
         loop {
             let _ = gs::ipc::recv(&ctx);

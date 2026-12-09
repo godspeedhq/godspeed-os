@@ -188,6 +188,7 @@ gs driver mod arena
 gs driver mod bus
 gs driver mod delay
 gs driver mod device
+gs driver mod framebuffer
 gs driver mod input
 gs driver mod irq
 gs driver mod power
@@ -197,6 +198,8 @@ gs driver use arena::Arena
 gs driver use arena::Layout
 gs driver use arena::Part
 gs driver use arena::arena
+gs driver use framebuffer::Framebuffer
+gs driver use framebuffer::framebuffer
 gs driver use registers::Registers
 gs driver use registers::registers
 gs driver::arena enum Why derive(Clone,Copy,Debug,Eq,PartialEq)
@@ -293,6 +296,8 @@ gs driver::device::soc use godspeed_sdk::service_context::soc::NONE
 gs driver::device::soc_nic use godspeed_sdk::service_context::soc_nic::DWMAC
 gs driver::device::soc_nic use godspeed_sdk::service_context::soc_nic::GENET
 gs driver::device::soc_nic use godspeed_sdk::service_context::soc_nic::NONE
+gs driver::framebuffer fn framebuffer(_:&ServiceContext)->Option<Framebuffer>
+gs driver::framebuffer use godspeed_sdk::Framebuffer
 gs driver::input fn notice_shown(_:&ServiceContext)
 gs driver::input fn push(_:&ServiceContext,_:u8)
 gs driver::input fn ready(_:&ServiceContext)

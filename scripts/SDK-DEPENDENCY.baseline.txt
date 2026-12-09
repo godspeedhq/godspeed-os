@@ -13,4 +13,3 @@ godspeed-pm = the package manager asks the supervisor to install and uninstall (
 probe = the test probe: the test-only `adversarial` module reaches the raw ABI on purpose (CLAUDE.md 18.1), with the spawn request and supervisor commands its scenarios drive
 mem-pressure = only its el0-fault-test build: the deliberate null read is the test-only `adversarial` module (CLAUDE.md 18.1), an optional dependency that feature switches on; every other build is on `gs` alone
 net-stack = only its el0-fault-test build, as mem-pressure: the deliberate null read (CLAUDE.md 18.1) behind an optional dependency; every other build is on `gs` alone
-console = the terminal: it is granted the Framebuffer, a device the SDK designates (CLAUDE.md 18.1) and `gs::driver` does not hand out yet

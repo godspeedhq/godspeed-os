@@ -101,6 +101,8 @@ REPLACEMENT = {
     "xhci_mmio": "gs::driver::registers",
     "ehci_mmio": "gs::driver::registers",
     "dma_region": "gs::driver::arena",
+    # Added 2026-12-09, when `console` moved its display grant onto `gs::driver` and off the SDK.
+    "framebuffer": "gs::driver::framebuffer",
     # Added 2026-10-22 (`docs/driver-library.md` step 5): the rest of what a driver asked the SDK for, so that
     # a driver is written on `gs::driver` and nothing beside it. Each is the SDK's own call, wrapped.
     "console_push": "gs::driver::input::push",

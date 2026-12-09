@@ -35,7 +35,7 @@
 //! static because several cores could log at once; a service is one task, so the lock is not merely
 //! unnecessary, it would be an unowned global (invariant 9).
 
-use godspeed_sdk::Framebuffer;
+use godspeed::driver::Framebuffer;
 
 use crate::render;
 use crate::render::{CELL_H, CELL_W};
