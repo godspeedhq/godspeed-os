@@ -34,7 +34,6 @@ Provide typed, safe wrappers around kernel syscalls so service code:
 | `memory.rs`           | `Region`: pages `AllocMem` mapped for this task, as a byte slice (18.1). Asked for once and reused - there is no free |
 | `hid.rs`              | USB HID boot-protocol decoding (keyboard and mouse), key repeat, and the Ctrl+Alt+Del and audio-shortcut signals (Ctrl+Alt+Up, Down, M), shared by `xhci`, `ehci` and `dwc2` - pure logic, host-tested |
 | `usbfn.rs`            | The USB function protocol's numbers (`OP_INFO`, `OP_CONTROL`, `OP_BULK_IN`, `OP_BULK_OUT`, ...): what a USB host service (`xhci`, `dwc2`, `ehci`) answers for the one device it binds for a driver, spoken through `gs::driver::bus` and re-exported by `godspeed_wifi::usbfn` |
-| `churn.rs`            | Pure helpers for the `churn` power-cut test's file content |
 | `adversarial.rs`      | The test-only fault and fuzz primitives (18.1): `fuzz_syscall` and the deliberate ring-3 faults; also the panic handler's way to die |
 
 ## `ServiceContext` contract

@@ -6,13 +6,12 @@
 # crate = reason
 
 supervisor = spawns every service: the spawn request, the privilege bits and the device classes are the SDK's spawn ABI (CLAUDE.md 14.1), which no program but the supervisor names
-shell = the operator's interface: it decodes the trace wire format, sends the supervisor's operator commands (supcmd), reads the kernel's clock and capability tables, and verifies the churn checksums selfcheck writes
+shell = the operator's interface: it decodes the trace wire format, sends the supervisor's operator commands (supcmd), reads the kernel's clock and capability tables
 control = the operator control channel: it carries the supervisor's operator commands (supcmd) for the test harness
 ask = reads the supervisor's own records (supcmd, death notices, the authority table) and the kernel's capability inspection (CapInfo); it answers about the system, not as a program in it
 godspeed-pm = the package manager asks the supervisor to install and uninstall (supcmd) and checks a package against LAYOUT_RELEASE, the program layout the SDK defines
 probe = the test probe: the test-only `adversarial` module reaches the raw ABI on purpose (CLAUDE.md 18.1), with the spawn request and supervisor commands its scenarios drive
 mem-pressure = only its el0-fault-test build: the deliberate null read is the test-only `adversarial` module (CLAUDE.md 18.1), an optional dependency that feature switches on; every other build is on `gs` alone
 net-stack = only its el0-fault-test build, as mem-pressure: the deliberate null read (CLAUDE.md 18.1) behind an optional dependency; every other build is on `gs` alone
-copier = verifies a copy with the SDK's churn checksums, shared with the shell's selfcheck so both compute the same value
 console = the terminal: it is granted the Framebuffer, a device the SDK designates (CLAUDE.md 18.1) and `gs::driver` does not hand out yet
 fs = the storage server: its block exchange reads DeadlineOutcomeInto, a bounded call's raw result, and builds a CapHandle, neither of which `gs` covers yet

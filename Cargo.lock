@@ -383,7 +383,7 @@ version = "0.1.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
- "godspeed-sdk",
+ "godspeed-churn",
 ]
 
 [[package]]
@@ -808,6 +808,10 @@ dependencies = [
  "godspeed",
  "godspeed-sdk",
 ]
+
+[[package]]
+name = "godspeed-churn"
+version = "0.1.0"
 
 [[package]]
 name = "godspeed-package"
@@ -1980,6 +1984,7 @@ version = "0.32.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
+ "godspeed-churn",
  "godspeed-sdk",
  "godspeed-wifi",
 ]

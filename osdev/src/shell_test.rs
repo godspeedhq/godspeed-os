@@ -9021,7 +9021,7 @@ pub fn run_jobs(image_path: &Path, persist_path: &str, smp: u32) {
     }
     let ch_replay = run!(b"foreground 6\r", 60).unwrap_or_default();
     // THE VERIFIER MUST STILL RECOGNISE WHAT THE SERVICE WROTE. This is the assertion the whole
-    // `sdk::churn` refactor exists for: the writer moved into another crate, and if its pattern had
+    // `sdk/churn` refactor exists for: the writer moved into another crate, and if its pattern had
     // drifted from the shell's checker, `churn verify` would report NONE TORN while no longer able
     // to see a tear at all.
     let ch_verify = run!(b"churn verify\r", 120).unwrap_or_default();

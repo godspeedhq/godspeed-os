@@ -22427,11 +22427,11 @@ fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         let slot = (i % SLOTS as u64) as usize;
         let n = SIZES[(i as usize / SLOTS) % SIZES.len()];
         // SELF-DESCRIBING CONTENT, so a torn file can be DETECTED rather than merely suspected.
-        // The pattern, and the argument for it, live in `sdk::churn` - ONE definition shared by
+        // The pattern, and the argument for it, live in `godspeed_churn` (`sdk/churn`) - ONE definition shared by
         // this writer and by `churn verify`, because if the two ever disagree the verifier reports
         // "NONE torn" while no longer able to recognise a tear.
-        let gen = godspeed_sdk::churn::generation(i);
-        godspeed_sdk::churn::fill(&mut buf[..n], gen);
+        let gen = godspeed_churn::generation(i);
+        godspeed_churn::fill(&mut buf[..n], gen);
         let mut pl = 0usize;
         for &b in DIR { path[pl] = b; pl += 1; }
         path[pl] = b'/'; pl += 1;
@@ -22687,9 +22687,9 @@ fn cmd_churn_verify(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
         let n = match fs_read_file(ctx, &path[..pl], &mut data, 20) { Some(n) => n, None => continue };
         checked += 1;
         if n == 0 { empty += 1; continue; }
-        // Same source as the writer (`sdk::churn`), which is the whole point of it being there. The
+        // Same source as the writer (`godspeed_churn`), which is the whole point of it being there. The
         // generation is byte 0 by construction; every later byte is then predicted.
-        if let Some(bad) = godspeed_sdk::churn::first_divergence(&data[..n]) {
+        if let Some(bad) = godspeed_churn::first_divergence(&data[..n]) {
             torn += 1;
             out.line_fmt(ctx, format_args!(
                 "churn verify: TORN - {} diverges at byte {} of {} (block {}, offset {} within it)",

@@ -9,7 +9,7 @@ name = "copier"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
+godspeed-churn = { path = "../../sdk/churn" }
 godspeed = { path = "../../stdlib/rust" }
 godspeed-audio = { path = "../../sdk/audio" }
 

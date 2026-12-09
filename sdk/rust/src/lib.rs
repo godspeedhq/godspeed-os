@@ -64,7 +64,6 @@
 
 pub mod adversarial;
 pub mod capability;
-pub mod churn;
 pub mod dma;
 pub mod console_signal;
 pub mod ipc;
