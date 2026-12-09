@@ -7,7 +7,7 @@ What the machine-checked results do NOT establish. Read this before citing any o
    simplifications are listed in `assumptions.md`. No tool checks the correspondence, and a kernel change can make
    the model stale without any build failing. CI re-runs the proofs on a kernel change; it cannot tell whether the
    model still matches.
-2. **Six responsibilities, two of them joined.** Capabilities and IPC run together as one kernel
+2. **Six responsibilities, two of them joined, and the reply side with them.** Capabilities and IPC run together as one kernel
    (`MISCIS/Join.lean`), where every IPC send and receive passes the capability check and every death and spawn
    happens on both sides. Memory isolation, scheduling and interrupt routing each have a model of their own, not
    joined to the others; SMP routing's obligations reduce to those models. That no memory, scheduling or interrupt
@@ -78,3 +78,12 @@ What the machine-checked results do NOT establish. Read this before citing any o
     the `ReplyDead` its sender is told is not modelled. And `ReplyDead` to the caller still means the CALLED
     incarnation is over: a server that moves the cap to a worker and then dies ends the call though the worker
     might answer, which the model allows and does not call wrong, because CLAUDE.md 8.2 says so.
+19. **The reply side is joined, and three things about it are not tied** (`MISCIS/JoinReply.lean`, 2026-12-09). The
+    reply model runs inside the joined kernel and agrees with IPC on which endpoints are alive (J-7), and a reply lands
+    only after a SEND check (J-8). Not tied: (a) the reply side's reply cap is not the capability model's capability,
+    so the check is on ANY SEND capability for the caller's mailbox, not on the numbered cap the kernel moved with the
+    request; (b) the capability model's transfer of that cap to the replier is a separate step, and no joined test run
+    builds it, so a joined run where a reply actually lands is not constructed (`Tests/JoinReply.lean` shows the
+    refusal instead); (c) who awaits a reply is matched at `Call` and its return, timeout and `ReplyDead`, but not kept
+    as an invariant between the two sides: IPC wakes a caller at its target's death, and the reply side ends that
+    call only when its `dead` step runs. Memory, scheduling and interrupts are still not joined (item 2).

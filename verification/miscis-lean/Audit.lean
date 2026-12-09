@@ -147,3 +147,12 @@ open MISCIS
 #print axioms MISCIS.Tests.ReplyTag.second_call_gets_second_answer
 #print axioms MISCIS.Tests.ReplyTag.reach_n5
 #print axioms MISCIS.Tests.ReplyTag.notice_not_taken
+#print axioms MISCIS.j3_sys_reachable
+#print axioms MISCIS.j3_rt_reachable
+#print axioms MISCIS.j3_call_returns_its_reply
+#print axioms MISCIS.j3_reply_lands
+#print axioms MISCIS.j3_live_agree
+#print axioms MISCIS.j3_land_needs_send_cap
+#print axioms MISCIS.Tests.JoinReply.reach_q3
+#print axioms MISCIS.Tests.JoinReply.call_awaited
+#print axioms MISCIS.Tests.JoinReply.no_land_without_cap

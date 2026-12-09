@@ -78,6 +78,19 @@ nobody holds SEND for, and shows a capability-side death with no IPC side breaks
 | J-4 | | the join never refuses a capability step | `join_follows_cap_step` | Machine-checked | Source-reviewed | all twelve capability steps, death and spawn included |
 | J-5 | 7.5, 8.7; discovery 7.2 | an endpoint's two generations never disagree in a way that authorises a send | `routing_check_agrees`; `Coupled.gen` | Machine-checked | Source-reviewed: spawn seeds both from one value (`task/mod.rs`), death bumps the routing one by 1 (`kill_endpoint`) and gives the record a fresh one | while an endpoint is alive the two are equal; when it is dead they may differ, and neither check passes |
 
+**The reply side, joined (2026-12-09).** `MISCIS/JoinReply.lean` runs the repaired reply model (`MISCIS/ReplyTag.lean`)
+inside the joined kernel as a third part: a life step brings the reply side's own registrations and deaths with it,
+`Call` and its return, timeout and `ReplyDead` move IPC and the reply side together, and a reply LANDS only after the
+replier's SEND check on the caller's mailbox. Proofs in `MISCIS/Proofs/JoinReply.lean`; `Tests/JoinReply.lean` runs the
+boot and a call as a joined run, and shows that in that reachable state no step can land a reply, because nobody holds
+SEND for the caller's mailbox.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| J-6 | 8.2 (amendment 2026-12-08) | a `Call` returns its own reply, and a reply always lands, in the joined kernel | `j3_call_returns_its_reply`, `j3_reply_lands`, by `j3_rt_reachable` | Machine-checked | Source-reviewed | the joined kernel also reaches only what `MISCIS/Join.lean` reaches (`j3_sys_reachable`), so J-1 to J-5 hold of it |
+| J-7 | 8.6 | the reply side and IPC agree on which endpoints are alive | `j3_live_agree` | Machine-checked | Source-reviewed | liveness only; who awaits a reply is tied at `Call` and its return, not kept as an invariant (limitations, item 19) |
+| J-8 | 3.1, 8.2 | a reply reaches a reply place only by a task holding a valid SEND capability for that mailbox | `j3_land_needs_send_cap`; `no_land_without_cap` reaches the refusal | Machine-checked | Source-reviewed: `do_call` checks the reply cap's endpoint, `current_task_lookup_cap` the replier's | the SEND capability checked is any to the mailbox, not the numbered reply cap itself (item 19) |
+
 ## Memory isolation (M), Phase 5, 2026-12-07
 
 The model is `MISCIS/Memory.lean`; the proofs `MISCIS/Proofs/Memory.lean` and `MISCIS/Proofs/UserPtr.lean`. Every

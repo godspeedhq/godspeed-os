@@ -15,3 +15,4 @@ import Tests.Flight
 import Tests.Wake
 import Tests.Mailbox
 import Tests.ReplyTag
+import Tests.JoinReply

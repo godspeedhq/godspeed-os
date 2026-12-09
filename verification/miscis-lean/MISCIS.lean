@@ -33,3 +33,5 @@ import MISCIS.Mailbox
 import MISCIS.Proofs.Mailbox
 import MISCIS.ReplyTag
 import MISCIS.Proofs.ReplyTag
+import MISCIS.JoinReply
+import MISCIS.Proofs.JoinReply
