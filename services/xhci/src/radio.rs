@@ -29,8 +29,8 @@
 use godspeed as gs;
 use godspeed::driver::{Part, Registers};
 use crate::Parts;
-use godspeed_sdk::{Message, ServiceContext};
-use godspeed_sdk::service_context::usbdev;
+use godspeed::{ipc::Message, ServiceContext};
+use godspeed_usb::usbdev;
 use godspeed_wifi::usbfn;
 use gs::driver::wait::{self, Budget};
 

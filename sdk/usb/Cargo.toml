@@ -1,0 +1,14 @@
+[package]
+name = "godspeed-usb"
+version = "0.1.0"
+edition = "2021"
+
+# The USB domain library (docs/driver-library.md, "No device-class APIs, ever"): what the USB host drivers
+# share that describes a device CLASS or their protocol with the supervisor, not a Godspeed mechanism.
+# A library, not a service: no entry point, nothing spawned.
+[lib]
+name = "godspeed_usb"
+path = "src/lib.rs"
+
+[dependencies]
+godspeed-sdk = { path = "../rust" }

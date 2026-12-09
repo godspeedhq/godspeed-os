@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The USB domain library: what `xhci`, `ehci` and `dwc2` share that is USB's rather than Godspeed's.
+//!
+//! - [`hid`]: the boot-protocol keyboard and mouse - decoding, key repeat, the chords a keyboard signals.
+//! - [`usbdev`]: a host's report to the supervisor about a device it binds for a driver of its own, and
+//!   about the disk it serves.
+//!
+//! The function protocol a host serves an installed driver is `gs::driver::bus::wire`, already in the
+//! standard library because a contributor's driver speaks it. Everything here is pure: no syscalls, no I/O.
+#![no_std]
+
+pub mod hid;
+pub mod usbdev;

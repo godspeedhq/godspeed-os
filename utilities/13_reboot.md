@@ -54,7 +54,7 @@ reboot in 3s   [q] quit   [b] background
 
 **Ctrl+Alt+Del** is routed through the shell (CLAUDE.md §6.4, SEC-2 follow-up). The
 USB keyboard drivers (`xhci`, `ehci`) recognise the chord (either Ctrl + either Alt +
-Delete) in the HID report with `godspeed_sdk::hid::is_ctrl_alt_del`, checked for
+Delete) in the HID report with `godspeed_usb::hid::is_ctrl_alt_del` (the USB domain library), checked for
 keyboard devices only (a mouse button byte can alias the modifier bits), and only
 **signal** it: they push `hid::CTRL_ALT_DEL_SIGNAL` (`0x80`, a byte no typed key
 produces on its own) onto the console stream. The shell, which holds `REBOOT`, sees that byte at

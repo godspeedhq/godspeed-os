@@ -521,7 +521,7 @@ name = "dwc2"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
  "godspeed-wifi",
 ]
 
@@ -572,7 +572,7 @@ name = "ehci"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
 ]
 
 [[package]]
@@ -848,6 +848,13 @@ dependencies = [
  "rustls-webpki",
  "sha2",
  "x25519-dalek",
+]
+
+[[package]]
+name = "godspeed-usb"
+version = "0.1.0"
+dependencies = [
+ "godspeed-sdk",
 ]
 
 [[package]]
@@ -2051,6 +2058,7 @@ dependencies = [
  "godspeed-audio",
  "godspeed-package",
  "godspeed-sdk",
+ "godspeed-usb",
 ]
 
 [[package]]
@@ -2567,7 +2575,7 @@ name = "xhci"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
  "godspeed-wifi",
 ]
 

@@ -34,7 +34,7 @@ use godspeed as gs;
 use godspeed::driver::{delay, Part};
 use godspeed::driver::irq::Woke;
 use godspeed::driver::wait::{self, Budget};
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 use core::cell::Cell;
 
 // EHCI capability registers (at the MMIO base; EHCI spec §2.2).
@@ -1111,12 +1111,12 @@ fn poll_devices(
     // the coarse kernel tick), CALIBRATED to this machine's TSC rate so ~300 ms initial / ~50 ms
     // interval holds on any CPU - hardcoding ~2 GHz made one keypress repeat into `qqqqq` on the
     // Goldmont+ Wyse. 0 (QEMU, no USB HID) falls back to the ~2 GHz cycle counts.
-    let mut kb_rep = godspeed_sdk::hid::KeyRepeat::new_calibrated(wait::ticks_per_10ms(ctx));
+    let mut kb_rep = godspeed_usb::hid::KeyRepeat::new_calibrated(wait::ticks_per_10ms(ctx));
     let mut kb_caps = false; // Caps Lock latch (host-tracked toggle)
     // The interrupt the kernel routed at spawn: `hwclass::EHCI` -> `EHCI_MSI_VECTOR` (0x29). Its `wait`
     // tells that vector's notice from any other message, and `rearm` unmasks it.
     let irq = gs::driver::irq::Irq::granted(ctx);
-    let mut mouse = godspeed_sdk::hid::MouseTracker::new(); // mouse button/motion state
+    let mut mouse = godspeed_usb::hid::MouseTracker::new(); // mouse button/motion state
     loop {
         let work_t0 = wait::Since::now(ctx);
         for i in 0..n {
@@ -1133,20 +1133,20 @@ fn poll_devices(
                         &rep,
                         |mask, down| ctx.log_fmt(format_args!(
                             "ehci: mouse {} {}",
-                            godspeed_sdk::hid::button_name(mask), if down { "down" } else { "up" })),
+                            godspeed_usb::hid::button_name(mask), if down { "down" } else { "up" })),
                         |dx, dy| ctx.log_fmt(format_args!("ehci: mouse moved dx={} dy={}", dx, dy)),
                     );
-                } else if godspeed_sdk::hid::is_ctrl_alt_del(&rep) {
+                } else if godspeed_usb::hid::is_ctrl_alt_del(&rep) {
                     // SEC-2 follow-up: this driver holds no REBOOT and never resets the machine
                     // itself. It only SIGNALS the chord on the console stream; the shell - which
                     // legitimately holds REBOOT - decides. That keeps what SEC-2 won (no direct
                     // reboot syscall from a driver, in any context) while restoring the UX, and
                     // grants the driver nothing new: a CONSOLE_PUSH holder can already type
                     // `reboot` (§6.4).
-                    gs::driver::input::push(&ctx, godspeed_sdk::hid::CTRL_ALT_DEL_SIGNAL);
+                    gs::driver::input::push(&ctx, godspeed_usb::hid::CTRL_ALT_DEL_SIGNAL);
                 } else {
                     if !irq_this_pass { hid_needs_poll = true; }
-                    godspeed_sdk::hid::decode_keyboard(
+                    godspeed_usb::hid::decode_keyboard(
                         &rep, &mut kb_last, &mut kb_rep, &mut kb_caps, wait::ticks(ctx),
                         |ch| gs::driver::input::push(&ctx, ch),
                         |code| ctx.log_fmt(format_args!(

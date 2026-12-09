@@ -37,7 +37,7 @@ mod rtl;
 use godspeed as gs;
 use godspeed::driver::irq::{Irq, Woke};
 use godspeed::driver::wait::{self, Budget};
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 /// How often to report, in ms. Long enough not to be noise, short enough that a boot answers the
 /// question without waiting around.
@@ -170,7 +170,7 @@ fn answer_no_disk(ctx: &ServiceContext, capless: &mut bool) {
             // STATUS_ERR, and one byte only: shorter than any real reply, so a reader that checks
             // the status and a reader that checks the length both take their error path.
             let _ = gs::ipc::reply(
-                ctx, reply, &godspeed_sdk::Message::from_bytes(&[crate::msc::STATUS_ERR]));
+                ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_ERR]));
         }
         None => {
             if !*capless {
@@ -190,10 +190,10 @@ fn answer_no_disk(ctx: &ServiceContext, capless: &mut bool) {
 /// `rtl::serve` does), a net op the empty `[0]`, and a block op `STATUS_NO_DISK` - no disk can be bound to
 /// a host with no hardware, and a flush answered `STATUS_ERR` would read as the drive refusing it
 /// (`backlog/fixed/57`).
-fn answer_ungranted(ctx: &ServiceContext, msg: &godspeed_sdk::Message, capless: &mut bool) {
+fn answer_ungranted(ctx: &ServiceContext, msg: &gs::ipc::Message, capless: &mut bool) {
     let p = msg.payload_bytes();
     let Some(&op) = p.first() else { return };
-    if p == [godspeed_sdk::service_context::usbdev::ASK] {
+    if p == [godspeed_usb::usbdev::ASK] {
         rtl::report_device(ctx, None);
         rtl::report_storage(ctx, false);
         return;
@@ -209,11 +209,11 @@ fn answer_ungranted(ctx: &ServiceContext, msg: &godspeed_sdk::Message, capless: 
         gs::cap::remove(ctx, reply);
     } else if godspeed_wifi::usbfn::is_request(op) {
         let _ = gs::ipc::reply(ctx, reply,
-            &godspeed_sdk::Message::from_bytes(&[op, godspeed_wifi::usbfn::ST_NO_DEVICE]));
+            &gs::ipc::Message::from_bytes(&[op, godspeed_wifi::usbfn::ST_NO_DEVICE]));
     } else if op >= net::OP_NET_INFO {
-        let _ = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&[0u8]));
+        let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[0u8]));
     } else {
-        let _ = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
+        let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
     }
 }
 
@@ -227,7 +227,7 @@ fn dispatch(
     ctx: &ServiceContext, m: &godspeed::driver::Registers, d: &Parts,
     disk: Option<&mut (msc::Disk, chan::Target, u64)>, nic: Option<&mut (net::Nic, chan::Target)>,
     radio: Option<&mut rtl::Radio>,
-    msg: &godspeed_sdk::Message, capless: &mut bool,
+    msg: &gs::ipc::Message, capless: &mut bool,
 ) -> bool {
     let p = msg.payload_bytes();
     if p.is_empty() {
@@ -235,7 +235,7 @@ fn dispatch(
     }
     // The supervisor asking for this host's device report again (`usbdev::ASK`): no reply capability, by
     // design - the answer is the report itself, sent the way every report is (rtl.rs).
-    if p == [godspeed_sdk::service_context::usbdev::ASK] {
+    if p == [godspeed_usb::usbdev::ASK] {
         rtl::report_device(ctx, radio.as_deref());
         rtl::report_storage(ctx, disk.is_some());
         return true;
@@ -264,7 +264,7 @@ fn dispatch(
         }
         // A net request with no NIC bound is answered, not ignored: the client is blocked waiting,
         // and an empty reply degrades it where silence would hang it.
-        let _ = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&[0u8]));
+        let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[0u8]));
         return true;
     }
     match disk {
@@ -275,7 +275,7 @@ fn dispatch(
         // EVERY request this way, net and radio included, because the no-disk paths never routed by
         // op: `wifi-usb`'s first QEMU boot got a disk error back to its INFO (2026-10-05).
         None => {
-            let _ = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
+            let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
             true
         }
     }

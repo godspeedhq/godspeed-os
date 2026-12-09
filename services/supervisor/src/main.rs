@@ -37,7 +37,7 @@ use godspeed as gs;
 use godspeed_sdk::{ServiceContext, CapHandle, ipc::Message};
 use godspeed_sdk::service_context::DeadlineOutcomeInto;
 use godspeed_sdk::service_context::{death, supcmd};
-use godspeed_sdk::service_context::usbdev;
+use godspeed_usb::usbdev;
 
 // The probe parameter table is ONE file, shared by source with the other principal that spawns probes
 // (a probe respawns its own victim): `mod probes`, included from `probe/src/table.rs` below. A second

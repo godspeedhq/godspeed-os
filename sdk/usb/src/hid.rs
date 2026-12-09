@@ -1,12 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //! USB HID boot-protocol decoding, shared by the USB host drivers (`xhci`, `ehci`, `dwc2`).
 //!
+//! Moved here from the SDK on 2026-12-08: it describes a device CLASS, so it is a domain library and
+//! never `gs::driver` (docs/driver-library.md). The console signals it emits are the console's, and stay
+//! in the SDK (`godspeed_sdk::console_signal`), re-exported below so a host reads them from one place.
+//!
 //! Pure logic - no syscalls, no I/O. Each driver reads the fixed 8-byte boot
 //! report from its controller's DMA and hands it here; the side effects (pushing
 //! a character to the console, logging a mouse event) stay in the driver, passed
 //! in as closures. This is the controller-agnostic reuse §26.2 anticipated once
 //! both drivers existed: the report format is identical whether the bytes arrived
 //! over xHCI transfer-event rings or EHCI split qTDs.
+
+#[cfg(not(test))]
+pub use godspeed_sdk::console_signal::{
+    CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL,
+};
+// Under test this file is compiled on its own (`scripts/host_test_check.py`), where the SDK cannot be linked;
+// it takes the signals from the SAME source file, so the values tested are the values shipped.
+#[cfg(test)]
+#[path = "../../rust/src/console_signal.rs"]
+mod console_signal;
+#[cfg(test)]
+pub use console_signal::{
+    CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL,
+};
 
 /// Decode a HID boot-keyboard usage code to ASCII (US layout, common keys). `caps` is the host's
 /// Caps Lock toggle state (the HID modifier byte does NOT carry it - Caps Lock is a host-tracked
@@ -249,37 +267,7 @@ pub const KEY_DELETE: u8 = 0x4C;
 /// so the host toggles a `caps` flag on each fresh press (see `decode_keyboard`).
 pub const KEY_CAPS_LOCK: u8 = 0x39;
 
-/// Console-stream signal for the Ctrl+Alt+Del secure-attention chord (the SEC-2 follow-up).
-///
-/// SEC-2 removed `REBOOT` from the USB drivers, so a driver can no longer hard-reset the machine
-/// directly from any context. To keep the chord working, the driver does not reboot - it *signals*
-/// the chord on the console stream, and the **shell**, which legitimately holds `REBOOT`, decides.
-/// That preserves what SEC-2 actually won (no direct reboot syscall from a driver) while restoring
-/// the UX, and it grants the driver nothing new: a `CONSOLE_PUSH` holder can already type `reboot`,
-/// the residual §6.4 documents.
-///
-/// `0x80` is outside ASCII, so [`hid_to_ascii`] never emits it and it cannot collide with a typed
-/// key. Both the drivers (producer) and the shell (consumer) read it from here, so the two cannot
-/// drift apart.
-pub const CTRL_ALT_DEL_SIGNAL: u8 = 0x80;
 
-/// Console-stream signals for the audio shortcuts (`docs/audio.md`, "Keyboard shortcuts"): Ctrl+Alt+Up,
-/// Ctrl+Alt+Down and Ctrl+Alt+M. The Ctrl+Alt+Del pattern exactly: the keyboard driver only SAYS the chord
-/// happened, on the console stream, and the SHELL - which asks the audio driver - acts. The keyboard
-/// drivers gain no capability and never speak to the audio driver. Outside ASCII, so no typed key
-/// produces them, and read from here by both ends.
-pub const VOLUME_UP_SIGNAL: u8 = 0x81;
-pub const VOLUME_DOWN_SIGNAL: u8 = 0x82;
-pub const MUTE_TOGGLE_SIGNAL: u8 = 0x83;
-
-/// Console-stream signal from a USB host: it has just printed a device notice (`USB: WiFi dongle connected
-/// (xhci)`) over whatever the console showed, and the program reading the console may want to put its own
-/// line back. The shell redraws its prompt with the half-typed line under the notice; anything else ignores
-/// it, because it is not a key. The hosts pushed a real Enter (`\n`) for this until 2026-10-24, and an Enter
-/// is an ANSWER: a plug while `godspeed install` asked `[y/N]` answered it N, and at the prompt it ran the
-/// half-typed line (the VisionFive card). Outside ASCII, so no typed key produces it, and read from here by
-/// both ends.
-pub const NOTICE_SIGNAL: u8 = 0x84;
 
 /// HID usages of the keys the audio shortcuts use.
 const KEY_UP: u8 = 0x52;

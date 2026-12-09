@@ -1102,7 +1102,7 @@ the audio driver.
 key press and the auto-repeat pass through - so it works in `xhci`, `ehci` and `dwc2` alike with no change
 to any of them, a held Ctrl+Alt+Up sweeps the volume, and Ctrl+Alt+M is kept out of auto-repeat so a held
 key does not flap the mute. Ctrl+Alt+M is no longer the Ctrl+M carriage return it would otherwise be, and
-Ctrl+Alt+Up no longer a cursor-up; every other key means what it did. Host-tested (`sdk/rust/src/hid.rs`).
+Ctrl+Alt+Up no longer a cursor-up; every other key means what it did. Host-tested (`sdk/usb/src/hid.rs`, the USB domain library since 2026-12-08).
 
 **The notice, at the prompt**, is one line above it, as read back - `volume 65  [#############-------]`,
 `volume 0 - silent`, `muted (volume 65)` - with the prompt and the half-typed line put back under it. A

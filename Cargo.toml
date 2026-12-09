@@ -25,6 +25,7 @@ members = [
     "services/fs",
     "sdk/rust",
     "sdk/wifi",
+    "sdk/usb",
     "sdk/tls",
     "sdk/audio",
     "stdlib/rust",

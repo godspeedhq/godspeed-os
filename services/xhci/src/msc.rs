@@ -46,7 +46,7 @@
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::{Part, Registers};
 use crate::Parts;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 use crate::{EvMail, TRB_NORMAL, TRB_SIZE, TRB_TRANSFER_EVENT};
 

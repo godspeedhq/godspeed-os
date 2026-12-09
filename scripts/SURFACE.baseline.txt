@@ -460,11 +460,11 @@ gs io::keys const MUTE_TOGGLE_SIGNAL: u8
 gs io::keys const NOTICE_SIGNAL: u8
 gs io::keys const VOLUME_DOWN_SIGNAL: u8
 gs io::keys const VOLUME_UP_SIGNAL: u8
-gs io::keys use godspeed_sdk::hid::CTRL_ALT_DEL_SIGNAL
-gs io::keys use godspeed_sdk::hid::MUTE_TOGGLE_SIGNAL
-gs io::keys use godspeed_sdk::hid::NOTICE_SIGNAL
-gs io::keys use godspeed_sdk::hid::VOLUME_DOWN_SIGNAL
-gs io::keys use godspeed_sdk::hid::VOLUME_UP_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::CTRL_ALT_DEL_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::MUTE_TOGGLE_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::NOTICE_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::VOLUME_DOWN_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::VOLUME_UP_SIGNAL
 gs ipc const MAX_BYTES: usize
 gs ipc field Message.cap_count:usize
 gs ipc field Message.caps:[Option<CapHandle>;4]

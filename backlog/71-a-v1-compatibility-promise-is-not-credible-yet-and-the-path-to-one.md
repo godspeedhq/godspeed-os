@@ -96,9 +96,11 @@ the 2026-10-11 survey:
 - **The rest of what a driver asked the SDK for (2026-10-22, step 5).** By the operator's decision on closing
   the branch, as thin wrappers rather than mechanisms found repeated: `gs::driver::input` (`push`, `ready`),
   `power::set` and `device` (`board_mac`, `nic_vendor_device`, `emmc_base_clock_hz`, `pci_cfg_read`), and
-  `gs::program::mode`. Counted by the one-way ratchet, every crate at zero. What a driver still takes from
-  the SDK is `godspeed_sdk::hid` (a device class, so a domain library) and the `ServiceContext` and
-  `Message` imports every service shares (`docs/driver-library.md` step 5).
+  `gs::program::mode`. Counted by the one-way ratchet, every crate at zero. What a driver still took from
+  the SDK was its HID decoding (a device class, so a domain library) and the `ServiceContext` and
+  `Message` imports every service shares (`docs/driver-library.md` step 5). On 2026-12-08 the HID decoding and
+  the USB host report moved to the USB domain library (`sdk/usb`), and `xhci`, `ehci` and `dwc2` came off
+  the SDK: no driver but `console`, which is granted the framebuffer, depends on it.
 
 **The principle that decides what goes in `gs` (settled 2026-10-11).** The SDK answers *what can this
 kernel do, and how is it reached safely*: the syscall ABI and the audited `unsafe` (CLAUDE.md 18.1),

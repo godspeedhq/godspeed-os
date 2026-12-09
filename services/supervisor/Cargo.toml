@@ -128,6 +128,8 @@ godspeed-sdk = { path = "../../sdk/rust" }
 godspeed = { path = "../../stdlib/rust" }
 # The audio protocol, for the plug and unplug system sounds (`usb_sound`).
 godspeed-audio = { path = "../../sdk/audio" }
+# The USB hosts' report format (`usbdev`), the USB domain library's (docs/driver-library.md).
+godspeed-usb = { path = "../../sdk/usb" }
 # The package format and its verification, for an installed package (`src/installed.rs`): the same crate, at the same tag,
 # `godspeed-pm` checks a fetched copy with (docs/developer-services-design.md 10.6).
 godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "6bc893aca94335f98e908476ab98aabfaac8638b", default-features = false }

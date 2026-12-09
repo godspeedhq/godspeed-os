@@ -13,7 +13,7 @@ use godspeed as gs;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::Registers;
 use crate::parts::Parts;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 use crate::chan::{self, Target};
 
@@ -1810,7 +1810,7 @@ pub const RX_BATCH_FRAMES: usize = 8;
 /// Serve one frame request. Returns false if the message was not one.
 pub fn serve(
     ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, nic: &mut Nic,
-    msg: &godspeed_sdk::Message, reply: gs::cap::Cap,
+    msg: &godspeed::ipc::Message, reply: gs::cap::Cap,
 ) -> bool {
     let p = msg.payload_bytes();
     if p.is_empty() {
@@ -1949,7 +1949,7 @@ pub fn serve(
         }
     };
     // `n` is the BODY length; the tag at byte 0 rides in front of it.
-    if let Err(e) = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&out[..n + 1])) {
+    if let Err(e) = gs::ipc::reply(ctx, reply, &godspeed::ipc::Message::from_bytes(&out[..n + 1])) {
         if nic.stats.reply_fails == 0 {
             ctx.log_fmt(format_args!(
                 "dwc2-svc: an answer to nic-driver was not delivered ({:?}) - it will time out and ask again (further ones counted, not logged)", e));

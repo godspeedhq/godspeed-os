@@ -15,7 +15,7 @@ use godspeed::driver::delay;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::Registers;
 use crate::parts::Parts;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 
 use crate::chan::{self, Target};

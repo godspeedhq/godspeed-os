@@ -32,7 +32,7 @@
 //! That last line is the principle this port kept deriving and then contradicting with a constant.
 //! Hysteresis makes a single bad read harmless without needing a special case for it.
 
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 /// How many ports the model tracks. Root ports plus the downstream ports of the hubs this board
 /// has: comfortably above the Pi 4's 5 + 4, and a fixed array so the bound is readable here (§26.6).

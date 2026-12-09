@@ -123,7 +123,7 @@ and why; read them for the reasoning, not to find out what the library contains.
   of its own: `UsbDevice::granted` finds the USB host a driver was given as its peer (`xhci`, `dwc2` or `ehci`) (or, for a host spawned after
   it, one it may reacquire by name - a package may not, so that widens nothing), and `info`, `place`,
   `control_in`, `control_out`, `control_out_once`, `bulk_out`, `bulk_in` and `replug` ask it for the bound
-  device's transfers over the function protocol (`godspeed_sdk::usbfn`), each bounded, with a host's notice named
+  device's transfers over the function protocol (`gs::driver::bus::wire`), each bounded, with a host's notice named
   back by `OP_SYNC`. A BUS, not a class: it moves transfers and knows nothing of what the device is, so the rule
   against a `driver::usb` class API stands. Its first user was a driver package (`hw_usb`,
   `docs/developer-services-design.md` 13.1); `wifi-usb` was converted to it the same day (2026-10-23) and is the
@@ -138,14 +138,20 @@ and why; read them for the reasoning, not to find out what the library contains.
 Pi 4 stood down for a package and took the dongle back, `docs/developer-services-design.md` 13.1). `audio-driver` and
 `pwm-audio` were written on the library from the start (`wait`, `delay`, `irq`).
 
-**What a driver still takes from the SDK, and why it is not here.** Two things, neither a hardware call:
+**What a driver took from the SDK, and where it went (2026-12-08).** No driver but `console` depends on the
+SDK now; `xhci`, `ehci` and `dwc2` were the last, and left it as follows:
 
-- **`godspeed_sdk::hid`** - the USB boot-protocol keyboard and mouse decoding, key repeat and the
-  Ctrl+Alt+Del signal that `xhci`, `ehci` and `dwc2` share. It describes a device CLASS, so it is a domain
-  library (like `sdk/wifi`) and never `gs::driver`. Its home is the SDK today.
-- **`ServiceContext` and `Message`** - every service imports them from the SDK, drivers or not. `gs`
-  re-exports `ServiceContext` already; moving every crate's imports is the whole-tree end state of
-  `backlog/71`, not a driver's.
+- **The USB boot-protocol keyboard and mouse** - decoding, key repeat, the chords a keyboard signals - and the
+  report a USB host sends the supervisor (`usbdev`) are the USB DOMAIN LIBRARY, `sdk/usb` (`godspeed_usb::hid`,
+  `godspeed_usb::usbdev`). They describe a device class and a protocol between USB hosts and the supervisor, so
+  they are a domain library like `sdk/wifi` and never `gs::driver`. The HID tests run on every build now
+  (`scripts/host_test_check.py`), which they did not in the SDK.
+- **The console signals** a keyboard pushes (Ctrl+Alt+Del, the audio chords, a device notice) are the console's
+  protocol, not HID's: they stay in the SDK as `godspeed_sdk::console_signal`, because `gs::io::keys` re-exports
+  them and the standard library must not depend on a domain library.
+- **The function protocol** a host serves an installed driver is reached as `gs::driver::bus::wire`, where a
+  contributor's driver already reaches it.
+- **`ServiceContext` and `Message`** come from `gs`, which re-exports both.
 
 **Left by hand, each with its reason in its step.**
 

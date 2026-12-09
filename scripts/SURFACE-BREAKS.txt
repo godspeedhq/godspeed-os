@@ -42,3 +42,15 @@
 + gs fs struct Stat derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 + gs net struct Status derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 + gs trace enum Outcome derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+
+## 2026-12-08: the five console signals gs::io::keys re-exports now come from godspeed_sdk::console_signal, not godspeed_sdk::hid, because HID decoding moved to the USB domain library (sdk/usb, docs/driver-library.md); the gs paths, names and values are unchanged, so no user of gs sees a difference
+- gs io::keys use godspeed_sdk::hid::CTRL_ALT_DEL_SIGNAL
+- gs io::keys use godspeed_sdk::hid::MUTE_TOGGLE_SIGNAL
+- gs io::keys use godspeed_sdk::hid::NOTICE_SIGNAL
+- gs io::keys use godspeed_sdk::hid::VOLUME_DOWN_SIGNAL
+- gs io::keys use godspeed_sdk::hid::VOLUME_UP_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::CTRL_ALT_DEL_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::MUTE_TOGGLE_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::NOTICE_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::VOLUME_DOWN_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::VOLUME_UP_SIGNAL
