@@ -534,7 +534,7 @@ const DEVICE_WHY: &[(&str, &str)] = &[
     ("ehci", "IOMMU passthrough, not confined: the controller legitimately reaches firmware and hub regions outside any arena that could be granted (the 0xffffffc0 accesses), so a tight confinement does not fit it (docs/iommu.md 4a)"),
     ("block-driver", "IOMMU passthrough, not confined: the AHCI controller keeps a stale firmware DMA pointer that confinement would fault (CLAUDE.md 6.4)"),
     ("audio-driver", "confined by the IOMMU where the machine has one: the command rings, the buffer list and the ring of sound are all inside its arena (CLAUDE.md 6.4)"),
-    ("nic-driver", "confined by the IOMMU where the machine has one, as every driver granted by its contract asks to be: shown in QEMU (docs/driver-library.md), the RTL8168 on the T630 not yet; on a machine with no IOMMU it is trust-critical (CLAUDE.md 6.4)"),
+    ("nic-driver", "confined by the IOMMU where the machine has one, as every driver granted by its contract asks to be: shown in QEMU (docs/driver-library.md) and on the T630's RTL8168 (CLAUDE.md 6.4, note 2026-12-08); on a machine with no IOMMU it is trust-critical (CLAUDE.md 6.4)"),
     ("console", "granted the framebuffer by kind; the kernel takes the screen back if it dies, so the machine is never mute (CLAUDE.md 11.4)"),
     ("wifi-usb", "holds no hardware: the USB host that bound the dongle serves every request it makes, and the supervisor starts it when that host reports the dongle attached (docs/wifi-usb.md)"),
 ];

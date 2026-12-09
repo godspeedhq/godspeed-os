@@ -1023,7 +1023,7 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     send(&mut write_half, b"hardware why 00:03.0\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
-        Some(r) => check!(r.contains("is driven by nic-driver") && r.contains("not confined"),
+        Some(r) => check!(r.contains("is driven by nic-driver") && r.contains("confined by the IOMMU where the machine has one"),
                           "hardware why: who drives it, and the reason the supervisor records"),
         None => { println!("shell-test: FAIL - timed out after `hardware why 00:03.0`"); fail += 1; }
     }
