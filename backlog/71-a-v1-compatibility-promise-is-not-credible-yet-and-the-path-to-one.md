@@ -148,6 +148,17 @@ reason; a new crate is on `gs` alone, and an exception that stops needing the SD
   `DeadlineOutcomeInto`); the example `holder` reads `ReqOutcome`, which an example should get from
   `gs::call`; `mem-pressure` needs the SDK's `AllocError`.
 
+**Closed 2026-12-09 (`feat/gs-coverage`), 14 exceptions down to 8.** Every gap above, and four of the
+"permanent" ones, moved: `fs` (`gs::call::request_once_into`, `gs::cap::reacquire_detail` and
+`AcquireFailure`, `gs::cap::Cap::NONE`), `net-stack` (`gs::call::request_once_sifted`), `holder`
+(`gs::ipc::exact` and `gs::ipc::recv_within`), `mem-pressure` (`gs::memory::AllocError`), `chaos`
+(`gs::cap::NAME_MAX`; `Datetime` was already in `gs::task`), `events` (`gs::trace::wire`, the format a
+sink speaks), `console` (`gs::driver::framebuffer`) and `copier` (the churn pattern left the SDK for its
+own crate, `sdk/churn`, unchanged and still Apache-2.0). `net-stack` and `mem-pressure` stay listed for
+their `el0-fault-test` builds only: the deliberate null read is the test-only `adversarial` module (18.1),
+now an optional dependency that feature switches on. What remains is by role: the supervisor's spawn ABI,
+the four operator tools that speak `supcmd`, and `probe`. `stdlib_gap_check` 7 -> 3.
+
 **The order agreed:** (1) close `fix/backlog-80`; (2) a branch for the two `gs::driver` mechanisms and the window and arena types they hand back, proved
 on two unlike drivers (AHCI on x86, GENET on the Pi 4) and then the rest one at a time; (3) a v1 groundwork
 branch for steps 1, 3 and 4 below - the covered surface confirmed, a checked-in snapshot of the public `gs`
