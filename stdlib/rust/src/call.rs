@@ -318,6 +318,32 @@ pub fn request_once(
     }
 }
 
+/// [`request_once`] over a plain send and a bounded wait that takes only the reply `mine` accepts, for a
+/// SERVING task that must not lose a client's request while it waits on a peer of its own.
+///
+/// [`request_once`] waits with the kernel's `Call`, which matches the reply to its reply capability and
+/// leaves everything else queued; prefer it. This one exists for the caller that cannot use `Call` on a
+/// path and has a test of its own for which message is the answer - `net-stack` toward `nic-driver`, where
+/// `Call` stopped Pi 2 networking for a reason not yet established (its `nic_req_inner` records it). `mine`
+/// is asked about every message that arrives during the wait; one it refuses is the caller's to keep, and
+/// the wait goes on. No retry; the failures are [`request_once`]'s, less [`Error::PeerDied`], which a plain
+/// wait cannot see - a peer that dies holding the request is [`Error::OutcomeUnknown`] here:
+///
+/// - [`Error::Unreachable`] - the request never left. Nothing happened.
+/// - [`Error::Busy`] - the peer's queue was full. Nothing happened.
+/// - [`Error::OutcomeUnknown`] - no accepted reply in time. **It may have happened.**
+pub fn request_once_sifted(
+    ctx: &ServiceContext, peer: &str, msg: &Message, secs: i64,
+    mine: impl FnMut(&Message) -> bool,
+) -> Result<Message, Error> {
+    match ctx.request_with_reply_deadline_sifted(peer, msg, secs, mine) {
+        DeadlineOutcome::Reply(r)  => Ok(r),
+        DeadlineOutcome::SendFailed => Err(Error::Unreachable),
+        DeadlineOutcome::QueueFull  => Err(Error::Busy),
+        DeadlineOutcome::Timeout    => Err(Error::OutcomeUnknown),
+    }
+}
+
 /// Ask `peer` for something and wait up to `secs` for the answer.
 ///
 /// **Blocks** until the reply arrives or the deadline passes. **Not cancellable**: the deadline is

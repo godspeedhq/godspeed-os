@@ -126,6 +126,7 @@ gs call const DEFAULT_SECS: i64
 gs call const NOTICE_AFTER_SECS: i64
 gs call fn request(_:&ServiceContext,_:&str,_:&Message)->Result<Message,Error>
 gs call fn request_once(_:&ServiceContext,_:&str,_:&Message,_:i64)->Result<Message,Error>
+gs call fn request_once_sifted(_:&ServiceContext,_:&str,_:&Message,_:i64,_:impl FnMut(&Message)->bool)->Result<Message,Error>
 gs call fn request_watched(_:&ServiceContext,_:&str,_:&Message,_:i64,_:&dyn Watch)->Result<Message,Error>
 gs call fn request_watched_sifted(_:&ServiceContext,_:&str,_:&Message,_:i64,_:&dyn Watch,_:&mut dyn FnMut(&Message)->bool)->Result<Message,Error>
 gs call fn request_within(_:&ServiceContext,_:&str,_:&Message,_:i64)->Result<Message,Error>
@@ -510,6 +511,7 @@ gs ipc::exact variant IpcError::MessageTooLarge
 gs ipc::exact variant IpcError::QueueFull
 gs ipc::exact variant IpcError::ReplyDead
 gs ipc::exact variant IpcError::Unknown(i64)
+gs memory enum AllocError derive(Clone,Copy,Debug,Eq,PartialEq)
 gs memory method Region::fn alloc(_:&ServiceContext,_:usize)->Result<Region,AllocError>
 gs memory method Region::fn bytes(&self)->&[u8]
 gs memory method Region::fn bytes_mut(&mut self)->&mut[u8]
@@ -518,6 +520,9 @@ gs memory method Region::fn len(&self)->usize
 gs memory method Region::fn words_mut(&mut self)->&mut[u32]
 gs memory struct Region
 gs memory use godspeed_sdk::memory::Region
+gs memory use godspeed_sdk::service_context::AllocError
+gs memory variant AllocError::Denied
+gs memory variant AllocError::Failed
 gs net const NET_SECS: i64
 gs net const SOCKET_SECS: i64
 gs net const TCP_SECS: i64

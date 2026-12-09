@@ -9,3 +9,9 @@
 //! image while it checks and starts it.
 
 pub use godspeed_sdk::memory::Region;
+
+/// Why [`Region::alloc`] refused: `Denied` when the region would pass this program's memory limit
+/// (CLAUDE.md 10.3), which is recoverable and stays so - the limit does not move - and `Failed` when the
+/// machine had no frames left or the size could not be rounded. Re-exported for the same reason as
+/// [`Region`]: `Region::alloc` already returned it, and a program on `gs` alone could not name it.
+pub use godspeed_sdk::service_context::AllocError;

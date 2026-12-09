@@ -17,7 +17,7 @@
 //! descriptors, no callback timers, no global state. A connection here is a delegated resource
 //! capability (§7.10), exactly as a file is.
 
-use godspeed_sdk::service_context::ServiceContext;
+use godspeed::ServiceContext;
 
 // ── Bounds. Every one of these is a hard ceiling, not a hint. ───────────────────────────────────
 

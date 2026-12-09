@@ -21,7 +21,8 @@
 #![no_main]
 
 use godspeed as gs;
-use godspeed_sdk::{ServiceContext, service_context::AllocError};
+use gs::memory::{AllocError, Region};
+use gs::ServiceContext;
 
 #[allow(unsafe_code)] // the exported entry symbol - see the crate attribute
 #[no_mangle]
@@ -31,6 +32,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // stops here, the recovery is broken and the log's last line says which task it stopped on.
     #[cfg(feature = "el0-fault-test")]
     {
+        // The one use of the SDK left here, and only in this build: the deliberate null read is the
+        // test-only `adversarial` module (CLAUDE.md 18.1), so `godspeed-sdk` is an optional dependency
+        // this feature switches on. A panic would take the same read, and Commandment V refuses one.
         ctx.log("mem-pressure: el0-fault-test - taking a deliberate null read; the kernel must kill ME, not the machine");
         godspeed_sdk::adversarial::fault_null_read();
         ctx.log("mem-pressure: STILL ALIVE after a null read - the kernel did NOT fault-kill this task");
@@ -41,7 +45,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut ok_after_denied = false;
     // Far more passes than (limit / CHUNK), so we definitely reach the limit and keep trying after.
     for _ in 0..64u32 {
-        match ctx.alloc_mem(CHUNK) {
+        // A whole number of pages, so `Region::alloc` asks for exactly CHUNK, as `alloc_mem` did.
+        match Region::alloc(&ctx, CHUNK) {
             Ok(_) => {
                 // §22 S7 / §10.4: once denied, the limit is enforced for good. An Ok here means the
                 // kernel under-counted our usage - a real accounting bug.
