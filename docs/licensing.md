@@ -11,7 +11,8 @@
 > `sdk/tls` and `sdk/audio` - are GPL-2.0-only, like the OS, and their tags say so. The USB domain library, `sdk/usb`, is
 > Apache-2.0 instead: a contributor's USB driver links it, as it links `gs` (operator, 2026-12-09).
 > So is `sdk/churn`, the tear pattern of the `churn` power-cut test: it left the SDK on 2026-12-09
-> unchanged, and keeps the licence it had there.
+> unchanged, and keeps the licence it had there. And `sdk/supcmd`, the supervisor's message format,
+> which followed it the same day for the same reason.
 > `scripts/spdx_check.py` checks on every build that each tracked `.rs` file carries a tag, and that
 > the tag is its tree's licence.
 
@@ -22,6 +23,7 @@
 | **The OS** - kernel + trusted root (`supervisor`, arch, smp) + system services (`events`, `block-driver`, `fs`, drivers, `shell`) + host tooling (`osdev`) + tests | **GPL-2.0-only** (like Linux) | The OS itself stays free and open; improvements flow back. |
 | **SDK** (`sdk/rust`) and the **standard library** (`stdlib/rust`) | **Apache-2.0** | Services link them; permissive keeps the app ecosystem free to choose any license. Apache-2.0 adds an explicit patent grant over plain MIT. |
 | **The churn pattern** (`sdk/churn`) | **Apache-2.0** | Moved out of the SDK unchanged on 2026-12-09 (it is arithmetic, not a kernel call), so it keeps the SDK's licence; only `copier` and the shell link it. |
+| **The supervisor's message format** (`sdk/supcmd`) | **Apache-2.0** | Moved out of the SDK unchanged on 2026-12-09 (constants and one encoder, no kernel call), so it keeps the SDK's licence; the SDK re-exports it, and the supervisor and the in-tree tools that ask it link it. |
 | **The USB domain library** (`sdk/usb`) | **Apache-2.0** | A contributor's USB driver links it, as it links `gs`, so it is permissive for the same reason; its code came from the SDK as Apache-2.0 (operator, 2026-12-09). |
 | **Examples** (`examples/`) | **Apache-2.0** | They are reference apps meant to be copied as the starting point for real services; permissive keeps that copy unencumbered. |
 | **Userspace services / apps** | **Any license** (their authors' choice) | They are separate programs over IPC - not derivative works of the kernel. A service built against the SDK carries **no copyleft**, so proprietary commercial services are fine. |

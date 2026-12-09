@@ -27,6 +27,7 @@ members = [
     "sdk/wifi",
     "sdk/usb",
     "sdk/churn",
+    "sdk/supcmd",
     "sdk/tls",
     "sdk/audio",
     "stdlib/rust",

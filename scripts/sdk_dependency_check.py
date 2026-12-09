@@ -22,6 +22,12 @@ spawn ABI, the trace wire format's two ends, the USB hosts' protocols, the test-
 A reason that names something `gs` merely LACKS yet (not something it should never have) marks a gap to
 close, and the crate leaves the list when it is closed.
 
+THE FORMAT CRATES. `sdk/churn` and `sdk/supcmd` hold message and data formats that used to live in the SDK
+(the tear pattern; the supervisor's commands, death notices and device word). They are shared by in-tree
+programs written on `gs`, and they stay outside both the SDK and `gs`'s promise. What keeps one from growing
+into a second way to write a program is that it DEPENDS ON NOTHING: with no dependency it cannot make a
+syscall, so it can say what bytes mean and never move them. A dependency appearing in one fails here.
+
 `--list` prints the exceptions and their reasons.
 """
 import io
@@ -33,6 +39,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "scripts", "SDK-DEPENDENCY.baseline.txt")
 TOPS = ("services", "examples")
 DEP = re.compile(r'^\s*godspeed-sdk\s*=', re.M)
+# Format crates: constants and pure functions, depending on nothing (see the header).
+FORMAT_CRATES = ("sdk/churn", "sdk/supcmd")
+DEPS_SECTION = re.compile(r'^\[(?:target\.[^\]]*\.)?(?:build-|dev-)?dependencies(?:\.[^\]]*)?\]', re.M)
 # A reason is a sentence, not a placeholder: a one-word entry would satisfy the letter of the rule and none
 # of its point, which is that a reviewer can read WHY.
 MIN_REASON = 20
@@ -53,6 +62,22 @@ def depending_crates():
                 body = re.sub(r"#[^\n]*", "", fh.read())   # a comment naming the SDK is not a dependency
             if DEP.search(body):
                 found[name] = os.path.relpath(toml, ROOT).replace(os.sep, "/")
+    return found
+
+
+def format_crate_dependencies(body):
+    """The dependency entries a format crate's Cargo.toml declares - each a problem, since it should list none."""
+    body = re.sub(r"#[^\n]*", "", body)
+    found = []
+    for m in DEPS_SECTION.finditer(body):
+        rest = body[m.end():]
+        nxt = re.search(r'^\[', rest, re.M)
+        section = rest[:nxt.start()] if nxt else rest
+        keys = [l.split("=")[0].strip() for l in section.splitlines() if "=" in l]
+        if keys and "dependencies." in m.group(0):
+            found.append(m.group(0))   # `[dependencies.name]`: the name is in the header, not a key
+        else:
+            found += keys
     return found
 
 
@@ -88,13 +113,27 @@ def main():
             print(f"  {crate:14} {allowed[crate]}")
         return 0
 
+    formats = []
+    for rel in FORMAT_CRATES:
+        toml = os.path.join(ROOT, rel, "Cargo.toml")
+        if not os.path.isfile(toml):
+            formats.append(f"{rel}/Cargo.toml is missing - a format crate named here no longer exists")
+            continue
+        with io.open(toml, encoding="utf-8") as fh:
+            extra = format_crate_dependencies(fh.read())
+        if extra:
+            formats.append(f"{rel} depends on {', '.join(extra)}: a format crate depends on nothing, so it cannot make "
+                            f"a syscall and become a second way to write a program (the header of this script)")
+
     unlisted = sorted(set(deps) - set(allowed))
     stale = sorted(set(allowed) - set(deps))
 
-    if problems or unlisted or stale:
+    if problems or formats or unlisted or stale:
         print("sdk dependency - FAILURES:")
         for p in problems:
             print(f"  FAIL  {os.path.relpath(BASELINE, ROOT)} {p}")
+        for p in formats:
+            print(f"  FAIL  {p}")
         for crate in unlisted:
             print(f"  FAIL  {deps[crate]} lists godspeed-sdk, and `{crate}` is not a named exception. Write it on")
             print(f"        `gs` (the SDK's ServiceContext is `godspeed::ServiceContext`, its Message is")

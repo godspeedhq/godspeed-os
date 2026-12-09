@@ -1,0 +1,11 @@
+[package]
+name = "godspeed-supcmd"
+version = "0.1.0"
+edition = "2021"
+
+# The supervisor's messages: its commands, the kernel's death notice, and the device word. One
+# definition shared by the SDK (which re-exports it), the supervisor and the in-tree tools that ask it.
+# Constants and one encoder: no syscall, no dependency. A library, not a service.
+[lib]
+name = "godspeed_supcmd"
+path = "src/lib.rs"
