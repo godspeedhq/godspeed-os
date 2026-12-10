@@ -5,8 +5,8 @@
 MISCIS-Lean proves the switch-in handshake safe under exactly the choices the kernel makes (`Handshake.lean`,
 `Code.kernel`), and D37 and the kill path rest on the order of a few calls. No tool here interleaves threads (Kani
 cannot), so nothing stopped one of those orders being swapped in an edit that compiles and passes every test. This
-check reads `kernel/src/task/scheduler.rs` and `kernel/src/syscall/dispatch.rs` and fails if one is no longer
-there:
+check reads `kernel/src/task/scheduler.rs`, `kernel/src/syscall/dispatch.rs` and `kernel/src/memory/allocator.rs`
+and fails if one is no longer there:
 
   leavingFirst   core_release_current stores CORE_LEAVING, then CORE_CURRENT, both SeqCst.
   curFirst       core_still_using loads CORE_CURRENT, then CORE_LEAVING, both SeqCst.
@@ -34,6 +34,12 @@ and in dispatch.rs:
                  and on no other: a refused send leaves it, for the sender to reclaim (CLAUDE.md 8.5; the
                  model's `Step.transfer`, ReplyTag `move`).
 
+and in memory/allocator.rs:
+
+  zeroFirst      alloc_zeroed_placed takes a free frame, zeroes it, and only then hands it to `place` (the
+                 mapping); a failed placement returns the frame (the model's `allocPage` and `allocMem`: free,
+                 zeroed, then mapped; D27's leak).
+
 Like syscall_gate_check, it runs its own mutants every time: each rule is applied to a copy of the source with its
 order broken, and must fail there, so a rule that no longer matches anything cannot pass quietly.
 
@@ -47,6 +53,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHED = os.path.join(ROOT, "kernel", "src", "task", "scheduler.rs")
 DISPATCH = os.path.join(ROOT, "kernel", "src", "syscall", "dispatch.rs")
+ALLOCATOR = os.path.join(ROOT, "kernel", "src", "memory", "allocator.rs")
 
 
 def body(src, name):
@@ -221,6 +228,22 @@ MUTANTS = [
      "    Some(slot)"),
 ]
 
+# And in memory/allocator.rs.
+ALLOC_RULES = [
+    ("zeroFirst", rule_ordered("alloc_zeroed_placed", [
+        "let frame = alloc_frame()?;",
+        "zero_frame(phys);",
+        "match place(phys)",
+        "Err(e) =>",
+        "free_frame(frame)"])),
+]
+
+ALLOC_MUTANTS = [
+    ("zeroFirst", "    zero_frame(phys);" + chr(10) + "    match place(phys) {",
+     "    match place(phys) {"),
+    ("zeroFirst", "unsafe { free_frame(frame) };", "let _ = frame;"),
+]
+
 DISPATCH_MUTANTS = [
     ("chargeFirst", "    let base_va = match scheduler::current_task_claim_alloc(size) {",
      "    let base_va = match Some(0u64) {"),
@@ -248,7 +271,8 @@ def run(src, rules=None):
 
 
 def main():
-    files = [("scheduler.rs", SCHED, RULES, MUTANTS), ("dispatch.rs", DISPATCH, DISPATCH_RULES, DISPATCH_MUTANTS)]
+    files = [("scheduler.rs", SCHED, RULES, MUTANTS), ("dispatch.rs", DISPATCH, DISPATCH_RULES, DISPATCH_MUTANTS),
+             ("allocator.rs", ALLOCATOR, ALLOC_RULES, ALLOC_MUTANTS)]
     bad, dead = [], []
     for fname, path, rules, mutants in files:
         src = open(path, encoding="utf-8").read().replace("\r\n", "\n")
@@ -268,8 +292,8 @@ def main():
         print("The orders above are the ones MISCIS-Lean's handshake and lifecycle proofs assume. Restore the order,"
               " or, if it changed deliberately, change the model and this check together.")
         return 1
-    print(f"source order: {len(RULES)} orders hold in scheduler.rs and {len(DISPATCH_RULES)} in dispatch.rs, "
-          "and each fails on its mutant")
+    print(f"source order: {len(RULES)} orders hold in scheduler.rs, {len(DISPATCH_RULES)} in dispatch.rs and "
+          f"{len(ALLOC_RULES)} in allocator.rs, and each fails on its mutant")
     return 0
 
 

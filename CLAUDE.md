@@ -393,7 +393,8 @@ os/
                          #   record with its reason; runs its own mutants every time (backlog/90 C4)
     source_order_check.py #  the orders MISCIS-Lean's proofs assume still hold in scheduler.rs (the
                          #   handshake, kill, reuse) and dispatch.rs (charge, deliver, a mint, a call's
-                         #   one-shot copy and its end, a sent cap's move); runs its own mutants every time
+                         #   one-shot copy and its end, a sent cap's move) and allocator.rs (zero before
+                         #   map); runs its own mutants every time
     host_test_check.py   #   the host-side tests (drivers' wire formats, `cargo test -p kernel --lib`,
                          #   `tests/host-ipc`) on every build (backlog/90 E3, E4)
     mutants_check.py     #   the kernel's mutation survivors are a ratchet (`kernel/mutants-survivors.txt`);
