@@ -1,0 +1,118 @@
+# Limitations
+
+What the machine-checked results do NOT establish. Read this before citing any of them.
+
+1. **The model is not the code.** Every theorem is about `MISCIS/*.lean`. That it describes the Rust is a
+   source-reviewed claim: each definition names the code it models (`file:line` at `d30c6dc7`), and the
+   simplifications are listed in `assumptions.md`. No tool checks the correspondence, and a kernel change can make
+   the model stale without any build failing. CI re-runs the proofs on a kernel change; it cannot tell whether the
+   model still matches.
+2. **Six responsibilities, joined into one model since 2026-12-09.** (Until then: two of them joined, and the reply side with them; items 19 to 22 record how each of the others was joined and what each join does not tie.) Capabilities and IPC run together as one kernel
+   (`MISCIS/Join.lean`), where every IPC send and receive passes the capability check and every death and spawn
+   happens on both sides. Memory isolation, scheduling and interrupt routing each have a model of their own, not
+   joined to the others; SMP routing's obligations reduce to those models. That no memory, scheduling or interrupt
+   step changes a capability table, and no auxiliary system call writes a MISCIS table except as modelled, is
+   source-reviewed (`docs/auxiliary.md`, AUX-1), not machine-checked. In the join a send and the capability
+   transfer it carries are two steps, and the join allows some pairings of a capability step with life-cycle IPC
+   steps that the kernel never makes; both only let the model do more.
+3. **No concurrency.** Each step is atomic (A1). Weak memory ordering, and interleavings across cores, are not
+   modelled; the registry's three stated limits stand. One exception, item 23: the kill-and-claim handshake is
+   modelled one memory access at a time.
+4. **Provenance is proved one step at a time** (2026-12-07, `provenance_step`). Every capability a task holds
+   after a step was held before (by it, or by another with GRANT) or was made at one of seven mint sites. The list
+   of sites is the model's reading of the code; a mint site the code has and the model lacks would not be caught
+   here, only by source review.
+5. **Generation wrap** is modelled as a refused step (A10). The code's counter check happens after the increment;
+   the model does not capture another core passing the wrap first.
+6. **Liveness is not addressed.** Nothing here says a call returns, a task runs, or the supervisor's respawn
+   succeeds. Every theorem is a safety property.
+7. **Hardware.** None of these results needs a hardware assumption, and none says anything about DMA, the MMU or
+   interrupt delivery.
+8. **The kernel defects found in discovery are not fixed** (discovery report, section 12). The model follows the
+   code where the code is right for capability state; the spawn-name panic (LIF-L3) is a counterexample to an
+   obligation the model does not yet include.
+9. **The defects are fixed in the code, not in the model's citations** (2026-12-06). Six of section 12's seven code
+   defects are fixed on the GodspeedOS branch `fix/discovery-defects`, and the seventh (SoC device DMA) is recorded
+   there; backlog/90 D30-D36 has each with its evidence. The capability model's `file:line` citations are still at
+   `d30c6dc7`. Item 8 above describes the code at that commit.
+10. **IPC order is modelled by the start number, not the count beside it** (2026-12-07). Oldest-first is proved
+    (IPC-L3), with the order the kernel's `seq`. The kernel's `take_oldest` first reads a per-endpoint `waiting`
+    count and gives up at zero; the model does not have that count, and takes it to equal the number of records
+    (source-reviewed on every path that adds or removes one). `Call` into a full queue and `try_send` are not IPC
+    steps.
+11. **The reply side is a third model, apart from the other two** (`MISCIS/Reply.lean`, 2026-12-07). It has
+    generations and the kernel's sender stamp, which the IPC model lacks, but its queues are unbounded, it has no
+    blocked senders, a request's reply cap is held by the target from the moment it is queued, and a
+    `CallDeadline` that times out while still sending (the request withdrawn) is not a step. Each of these allows
+    more behaviour, not less, so its two safety theorems are not weakened by them; but they are about this model,
+    not the IPC model, and nothing yet proves the two agree on the steps they share.
+15. **Interrupt routing is modelled on its own** (Phase 7, 2026-12-07); the controller is assumed to mask and
+    unmask as asked, and delivery's queue reserve and retry (`try_notify`, `retry_missed`) are not modelled. SMP
+    routing has no model of its own: its two obligations reduce to the IPC, memory and scheduling models, and
+    SMP-L2 holds there only under sequential consistency for the kill-and-claim handshake, which the code makes
+    SeqCst and the models make one step.
+14. **Scheduling is modelled on its own** (Phase 6, 2026-12-07), with abstract cores and the claim as one step
+    (A20). It models the kill path in the code's order, which is how it found discovery item 28; the fix
+    (D37, on `fix/discovery-defects`) is a boot flag in the model, so the model holds the kernel before and after. SCH-L4 holds only because this model has no
+    capability state, and the scheduler is not joined to the capability model.
+13. **Memory isolation is modelled on its own** (Phase 5, 2026-12-07). It is not joined to the capability and IPC
+    models, so "a dead task's frames are reclaimed" (the frames half of LIF-L2) is proved in the memory model only.
+    Page tables are a relation (A14), the TLB is a quiescence flag (A15), and the IOMMU is assumed to do what its
+    tables say (A17). The arena zeroing is the D31 fix's, which is on `fix/discovery-defects`, not on the branch
+    this model's other citations are at.
+12. **A capability's journey is one model, but not joined to the IPC queues** (CAP-L9, 2026-12-07). The flight
+    model (`MISCIS/Flight.lean`) has the capability leave the sender's table into flight and be installed from it,
+    as the kernel does, and proves the count of places holding it unchanged by each move. Its flight is a list of
+    capabilities, not the IPC model's queues: which message a capability rides in, and that the message reaches the
+    receiver the capability is installed for, is the IPC model's (`no_duplication`), not joined to this one.
+16. **The wake-pending flag is modelled for one task** (`MISCIS/Wake.lean`, 2026-12-07): ordinary receives, the
+    sub-tick sleep and time. Which wake set the flag, other tasks, and the tick-granular sleep (which re-checks) are
+    not in it. It shows the early return the code allows and proves the repair; it does not show that nothing else
+    consumes or sets the flag, which is source-reviewed.
+17. **A full mailbox is modelled for one call** (`MISCIS/Mailbox.lean`, 2026-12-07): one reply, any amount of
+    other traffic, and the caller taking its reply. Deadlines, the server's death and the caller's other
+    messages are not in it, and the queue is the depth alone; it is not joined to the IPC or reply models.
+18. **The repaired reply side is a fourth model, apart from the others** (`MISCIS/ReplyTag.lean`, 2026-12-08). It
+    keeps the simplifications of item 11, and adds three. A call's number is its index among every call made, so
+    numbers never repeat; the kernel's are per mailbox and 32 bits, unique among one mailbox's calls until its
+    counter wraps, after four billion of them. A reply the kernel refuses changes nothing, so it is no step here, and
+    the `ReplyDead` its sender is told is not modelled. And `ReplyDead` to the caller still means the CALLED
+    incarnation is over: a server that moves the cap to a worker and then dies ends the call though the worker
+    might answer, which the model allows and does not call wrong, because CLAUDE.md 8.2 says so.
+19. **The reply side is joined, and three things about it are not tied** (`MISCIS/JoinReply.lean`, 2026-12-09). The
+    reply model runs inside the joined kernel and agrees with IPC on which endpoints are alive (J-7), and a reply lands
+    only after a SEND check (J-8). Not tied: (a) the reply side's reply cap is not the capability model's capability,
+    so the check is on ANY SEND capability for the caller's mailbox, not on the numbered cap the kernel moved with the
+    request; (b) the capability model's transfer of that cap to the replier is a separate step, and no joined test run
+    builds it, so a joined run where a reply actually lands is not constructed (`Tests/JoinReply.lean` shows the
+    refusal instead); (c) who awaits a reply is matched at `Call` and its return, timeout and `ReplyDead`, but not kept
+    as an invariant between the two sides: IPC wakes a caller at its target's death, and the reply side ends that
+    call only when its `dead` step runs. Memory, scheduling and interrupts are still not joined (item 2).
+20. **Interrupt routing is joined by liveness, not by ownership** (`MISCIS/JoinIrq.lean`, 2026-12-09). Routes stay on
+    live endpoints, or a dying task's (J-10), and a delivered interrupt is IPC's kernel message in the same step. Not
+    tied: the interrupt model's owner of an endpoint id is its own record, not the capability model's task endpoint,
+    and its life steps (allocate, kill, release, free, reap) are required only to keep routes on live endpoints, not to
+    match the capability model's spawn and death one for one. Memory and scheduling are still not joined (item 2).
+21. **Scheduling is joined by death, not by running** (`MISCIS/JoinSched.lean`, 2026-12-09). IPC and the scheduler agree
+    on which tasks are dead (J-13), which is what slot reuse and D37 turn on. Not tied: an IPC step is not required to
+    be made by the task the scheduler has running on its core, and IPC's blocked states are not matched to the
+    scheduler's `blocked`. Memory is the one responsibility still not joined (item 2).
+22. **Memory is joined by life and by cores, and with that all six run as one model** (`MISCIS/JoinMem.lean`,
+    2026-12-09). Memory agrees with IPC on who is live (J-15), and a core the scheduler has on a task is one memory
+    knows is running, so a reclaim waits for every core to leave (J-16). Not tied: memory's own steps (a frame handed
+    out, a window granted, a write, a DMA write) are not required to be made by the task the scheduler is running, and
+    the tie between cores runs one way, from the scheduler to memory. The joins are layered, each adding one part to
+    the one before (`Sys3` to `Sys6`), and each proves its theorems by projection onto the parts it adds to; so every
+    earlier theorem holds of the whole, and every agreement listed in items 19 to 22 holds at once in every state the
+    whole reaches. The limits of each join (items 19 to 22) and items 1, 3, 6 and 7 still stand: the model is not the
+    code, steps are atomic, liveness is not addressed, and the hardware is assumed.
+23. **The kill-and-claim handshake is interleaved, under sequential consistency, in a model of its own**
+    (`MISCIS/Handshake.lean`, 2026-12-09). One core switches from `p` into `n` while another kills one of them; each
+    access is a step, so every interleaving of the two is in the model, and the killer never frees a task the core
+    is still on (`handshake_safe`, SMP-L3). Not covered: weak memory (the accesses are SeqCst in the code, and the
+    model assumes exactly that, so item 3 stands for every port); the switch-in modelled is `yield_current`'s, and
+    `timer_tick_from_irq`, `run` and `block_and_reschedule` are source-reviewed to make the same accesses in the same
+    order; one switching core, one claim, one killer (a second killer of the same task finds it Dead under the slot
+    lock and returns); `claimed_is_ours`'s pin check is a step that makes the re-read fail, not a model of the pin;
+    the abandoned kill (a wait that times out frees nothing) is not a step, which only removes frees. It is not
+    joined to the scheduler model, where the claim stays one step (A20).

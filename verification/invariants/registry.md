@@ -14,6 +14,9 @@ belongs to, the production code that keeps it, what checks it and how strongly, 
 - **COUNTEREXAMPLE FOUND** - a check or a trace shows the invariant broken, and the row says whether it is fixed.
 - **PROOF GAP** - an argument or the code says it holds and nothing checks it.
 - **NOT EXAMINED** - nobody has looked.
+- **MACHINE-CHECKED IN THE MODEL** - Lean proved it for every reachable state of the MISCIS-Lean model
+  (`verification/miscis-lean`), over every step an adversarial userspace can take. About the MODEL: that the model
+  matches the Rust is source-reviewed, not checked by a tool (`verification/miscis-lean/docs/limitations.md`).
 
 **Where each kind of evidence comes from.** Kani harnesses: `tests/kani` (CI: `.github/workflows/verify.yml`). Creusot proofs: `tests/creusot`, against
 contracts written on the production functions.
@@ -50,6 +53,8 @@ narrow on a copy or a transfer.
 | `scripts/commandments.py` `VII-service-grants` and `IV-contract-authority`: the supervisor's grants pinned, the contracts reconciled | TESTED - NO VIOLATION OBSERVED |
 | Adversarial A1, A4, A9, A11, A12, A13, A17 (`osdev test adv`, x86 QEMU) | TESTED - NO VIOLATION OBSERVED |
 | Identity Tests 2, 3B, 5B, 9B, 14 | TESTED - NO VIOLATION OBSERVED |
+| Lean `provenance_step` (CAP-L1: every capability held after a step was held before, by the task or with GRANT, or made at one of seven listed mint sites); `no_privilege_escalation` (CAP-L7: a new task's privileges come from a GRANT holder, a rule, or the catalogue); `only_supervisor_holds_image_spawn` (only the supervisor ever holds IMAGE_SPAWN); `derive_sub`, `narrowRecv_sub`, `resourceMint_sub` (rights never widen); `at_most_one_supervisor` | MACHINE-CHECKED IN THE MODEL (capability steps, and since 2026-12-07 IPC steps too, joined: `join_cap_reachable`; the other four responsibilities stand in as `refuse`, obligation AUX-1 open) |
+| Lean `message_needs_send_cap`, `blocked_needs_send_cap` (`verification/miscis-lean`, the joined model: a message is queued, or a sender blocks, only on an endpoint the sender holds a valid SEND capability for, or the kernel queues its own interrupt event or death notice) | MACHINE-CHECKED IN THE MODEL |
 
 **Not established.** That a gate checks the right OBJECT for the action (the gate check's own stated limit; review);
 anything a capability authorises once transferred at run time, which a static pin cannot see by design. Fixed
@@ -74,6 +79,8 @@ generation fails every use, and a reused id starts strictly above every earlier 
 | Creusot: the contract on `Generation::bump` (exactly one more, below the ceiling) | PROVED WITHIN STATED BOUNDS (every input, against the contract) |
 | `tests/host-ipc` `t0_stale_generation_send_is_endpoint_dead` | TESTED - NO VIOLATION OBSERVED |
 | Property P2, P8, P9; Identity Tests 4, 6B, 10B, 14 (x86 QEMU) | TESTED - NO VIOLATION OBSERVED |
+| Lean `stale_never_valid`, `ended_never_valid` (a stale capability never validates again, id reuse included); `stable_fixed` | MACHINE-CHECKED IN THE MODEL, over every resource id, every generation and every sequence of steps; atomic steps, no weak memory |
+| Lean `death_reclaims` (`verification/miscis-lean`, the joined model: after a death no capability for the task's endpoint or owned resources validates, no name, no route, no record, no wait) | MACHINE-CHECKED IN THE MODEL, except frames (memory isolation is not modelled) |
 
 **Not established.** A symbolic resource id over the whole table (CBMC ran past 15 GB); a full `CapTable`. P9 tests
 three slots in one holder on one core, not "every holder". Fixed counterexample: D25.
@@ -97,6 +104,7 @@ after no core is running it or leaving it; a fresh task never reads a dead task'
 | Property P4 (allocation accounting) | TESTED - NO VIOLATION OBSERVED |
 | Test features `claim-abort-test` (D7), `drain-reentry-test` (D8), `pml4-pending-test` (D9), `selfkill-release-test` (D10), `kill-abandon-test` (D14) | TESTED - NO VIOLATION OBSERVED, each shown to fail without its fix |
 | Hardware cards for D7 to D11 on all five boards | TESTED - NO VIOLATION OBSERVED |
+| Lean `mem_disjoint`, `free_unmapped`, `freed_only_by_reclaim`, `zero_on_handout` (`verification/miscis-lean`, Phase 5: no RAM frame shared, none freed while mapped or while a core runs its task, new frames zeroed) | MACHINE-CHECKED IN THE MODEL; page tables as a relation, the TLB as a quiescence flag, the arena zeroing of the D31 fix |
 
 **Not established.** Frame exclusivity in general: nothing walks the page tables to show a frame has one owner
 (PROOF GAP). One holder per device window is the supervisor's rule, not the kernel's (PROOF GAP). Fixed
@@ -123,6 +131,10 @@ within its bound.
 | `tests/host-ipc` `t2a` to `t2c`, `t3`, `t4a`, `t4b`, `t5a` to `t5c`, `t9` and the two `t10` cases (D2, D4, D5, D6) | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
 | Adversarial A16 (a deadline bounds the send leg), A17 (a reply cap carries one message) | TESTED - NO VIOLATION OBSERVED |
 | Property P10 (each return code is a defined one, read raw) | TESTED - NO VIOLATION OBSERVED |
+| Lean `send_outcome_exhaustive`, `send_outcome_exclusive`, `delivers_step` (`verification/miscis-lean`, the joined model: a send is refused, delivered or blocked, exactly one, and delivered means in the queue) | MACHINE-CHECKED IN THE MODEL; the error code of a refusal is not modelled (P10 tests it) |
+| Lean `no_duplication` (`verification/miscis-lean`: no step copies a message; promoting a blocked sender moves its message) | MACHINE-CHECKED IN THE MODEL, for the message; a capability's whole journey, table to message to table, is two models (CAP-L9) |
+| Lean `queue_bounded` (`verification/miscis-lean`, Phase 4: no queue holds more than sixteen) | MACHINE-CHECKED IN THE MODEL, for the bound only; the queue is a list there, so head and occupancy are Creusot's row above |
+| Lean `call_returns_called_incarnation`, `replyDead_final` (`verification/miscis-lean`, `MISCIS/Reply.lean`: a `Call` returns only a message stamped by the incarnation it called; `ReplyDead` is never premature) | MACHINE-CHECKED IN THE MODEL, for the incarnation; that the message answers THIS call is shown false by reachable runs (a late reply, an ordinary message, a worker's reply never taken), recorded in `verification/miscis-lean/docs/discovery.md` |
 
 **Not established.** Interleavings across cores: the host tests are sequential (the stated limit above). A message
 arriving between a deadline check and the withdrawal can still wake a task once (D2's recorded residual).
@@ -144,6 +156,7 @@ blocked there now, in the life that registered; a dying task is withdrawn from e
 | `tests/host-ipc` `t1a` to `t1d` (D1), `t6` (D3), `t0` controls | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
 | The real `routing.rs` unit tests, run by `host_test_check.py` | TESTED - NO VIOLATION OBSERVED |
 | Identity Test 4B (a blocked sender wakes on endpoint death), `osdev test reply-dead` | TESTED - NO VIOLATION OBSERVED |
+| Lean `blocked_sender_not_orphaned`, `no_wait_on_dead`, `no_lost_wakeup`, `reregister_finds_no_sender` (`verification/miscis-lean`, Phase 4) | MACHINE-CHECKED IN THE MODEL: a task is blocked sending exactly when it holds a record, on a live, full endpoint; nothing waits on a dead endpoint; no receiver sleeps beside a message. Atomic steps. Oldest-first is proved too (`seq_distinct`, `promote_enabled`, `no_overtaking`, 2026-12-07), by the records' start numbers |
 
 **Not established.** No lost wakeup under concurrency (PROOF GAP; the stated limit above).
 
@@ -162,6 +175,7 @@ whose claim is stale, and a slot is released only once its last core has left it
 | Check | Result |
 |---|---|
 | `stale-claim-test` (D11), `selfkill-release-test` (D10), `kill-abandon-test` (D14) | TESTED - NO VIOLATION OBSERVED |
+| Lean `dead_stays_dead`, `runs_on_pinned` (`verification/miscis-lean`, Phase 6: Dead is final within a life; a core runs only tasks pinned to it) | MACHINE-CHECKED IN THE MODEL; the claim protocol is one step |
 | Identity, shell, chaos and `driver-packages` suites (x86 QEMU); D10 and D11 cards on all five boards | TESTED - NO VIOLATION OBSERVED |
 
 **Not established.** Weak memory (the stated limit above); the claim handshake is argued under sequential
@@ -183,6 +197,8 @@ deadline, badge, pending capability or reply correlation, and a reply cap carrie
 |---|---|
 | `tests/host-ipc` `t3`, `t4a`, `t4b`, `t6` | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
 | Adversarial A17; the D5 cards on all five boards | TESTED - NO VIOLATION OBSERVED |
+| Lean `reserve_resets` (`verification/miscis-lean`, Phase 6: a reused slot starts without the four reset records) | MACHINE-CHECKED IN THE MODEL; the call-await and blocked-send records too, with the D37 fix (`reserve_inherits_nothing`), and a counterexample for the kernel before it (`zombie_records_survive`, `verification/miscis-lean/docs/discovery.md` item 28) |
+| Lean `once_step`, `spent_sends_nothing` (`verification/miscis-lean`: a ONCE capability is never copied, only moved, and a spent one sends nothing) | MACHINE-CHECKED IN THE MODEL; when a blocked-then-failed send spends it is open (discovery 12, item 20) |
 
 **Not established.** A model of a slot's whole life across cores (NOT EXAMINED by a bounded harness).
 
@@ -203,6 +219,7 @@ the top of `kill_task_by_slot`.
 | Identity IR1A and IR1B (x86 QEMU) | TESTED - NO VIOLATION OBSERVED |
 | `irq-miss-test` on `osdev test iommu` (D18) | TESTED - NO VIOLATION OBSERVED |
 | `commandments.py` `I-irq-lock` (a lock held in interrupt code masks interrupts) | TESTED - NO VIOLATION OBSERVED |
+| Lean `route_owned`, `death_clears_routes`, `freed_id_unrouted` (`verification/miscis-lean`, Phase 7: one owner per vector, death clears and masks, a reused id inherits no line) | MACHINE-CHECKED IN THE MODEL; the controller's masking is assumed |
 
 **Not established.** Any port but x86 under QEMU; the hardware cards are the evidence there.
 
@@ -223,6 +240,7 @@ and `BAND`.
 | `smp/names.rs` host tests, including a writer racing readers (D24) | TESTED - NO VIOLATION OBSERVED, torn with the counter off |
 | `commandments.py` `I-irq-lock`, over the interrupt files | TESTED - NO VIOLATION OBSERVED |
 | Review of every other cross-core read (D16, D24) | PROOF GAP |
+| Lean `freed_only_by_reclaim` with the scheduler's release (`verification/miscis-lean`: frames and slots freed only once no core holds the task) | MACHINE-CHECKED IN THE MODELS, under sequential consistency for the handshake (stated as a hypothesis, A15 and A20) |
 
 **Not established.** Weak memory on any port, and any concurrent interleaving beyond the one names test (the stated
 limits above).

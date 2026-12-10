@@ -1,0 +1,22 @@
+/-
+  Tests: the root. Each file checks that the theorems are about states the kernel reaches, and that each
+  invariant rules something out.
+-/
+import Tests.Capabilities
+import Tests.IPC
+import Tests.Reply
+import Tests.Join
+import Tests.Provenance
+import Tests.Once
+import Tests.Memory
+import Tests.Sched
+import Tests.Irq
+import Tests.Flight
+import Tests.Wake
+import Tests.Mailbox
+import Tests.ReplyTag
+import Tests.JoinReply
+import Tests.JoinIrq
+import Tests.JoinSched
+import Tests.JoinMem
+import Tests.Handshake

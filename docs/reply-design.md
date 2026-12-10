@@ -1,7 +1,7 @@
 # Replies that reach their caller: two decisions
 
 **Status: decided 2026-12-08 - the operator chose B and B - and built on `fix/reply-tag`; the hardware card is owed ("Built", at the end).** Written for the decision: Two defects in how a `Call` gets its
-reply were found by MISCIS-Lean and machine-checked there (on the `feat/miscis-lean` branch: its discovery report, items 26
+reply were found by MISCIS-Lean and machine-checked there (`verification/miscis-lean`: its discovery report, items 26
 and 27, and "A Call's reply cannot enter a full queue"). Both are recorded rather than fixed because the repair is a
 design choice. This note puts the choices side by side. Both must be settled before the v1 soak (`backlog/71`), because
 the repairs change how `gs::call` behaves at its edges.
