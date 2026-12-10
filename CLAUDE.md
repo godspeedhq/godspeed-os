@@ -410,8 +410,8 @@ os/
                          #   Linux functions a driver cites on purpose (§26.14)
 
     # WHERE THESE RUN: `osdev`'s build runs these checkers (most through its `EXTRA_CHECKS`), the
-    # documentation checkers included; `mutants_check.py` runs in `mutation.yml` and `scaffold_check.py`
-    # is run by hand. A checker on one build path is a checker on none.
+    # documentation checkers included; `mutants_check.py` runs in `mutation.yml`, and `scaffold_check.py`
+    # and `arm_sleep_check.py` are run by hand. A checker on one build path is a checker on none.
     service_embed_check.py #  every managed service is really embedded in the image
     embed_order_check.py #   the supervisor is newer than the services it embeds
     stack_fit_check.py   #   a service's frames fit the stack it is given (§26.6.1)
@@ -422,6 +422,7 @@ os/
                          #   ends by naming the artifact and what to copy where. The per-port scripts
                          #   below do the work and stay callable
     arm_build.py  pi4_build.py  riscv_build.py  arm_run.py  pi4_run.py  riscv_run.py
+    arm_sleep_check.py   #   boots ARMv7 in QEMU and fails if a short sleep ends before its time (D40)
 
   utilities/             # the SPEC for every shell utility, one file each, plus 0_conventions
     0_conventions.md     #   the 14 rules every utility obeys

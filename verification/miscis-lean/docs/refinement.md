@@ -102,7 +102,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 | 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | **creusot: done** - both proved, with resource, generation and no widening | `ReplyTag.move` |
 | 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | **creusot: done** - factored as `Capability::derived` and proved | `Step.derive` |
 | 8 | The orders the proofs rest on: the handshake's four, D37's clears, and the kill path's unregister before free | **done** - `scripts/source_order_check.py`, in every build, with its own mutants | handshake rows |
-| 9 | The short sleep that ended early (D40) | a QEMU test of two short sleeps in a row on ARMv7 | `Wake.sleep` |
+| 9 | The short sleep that ended early (D40) | **QEMU test: done** - `scripts/arm_sleep_check.py`, dwc2's back-to-back sleeps on ARMv7; fails on the pre-fix loop (every minimum under 100 us) | `Wake.sleep` |
 
 ## The rows
 
@@ -174,7 +174,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | Reply `RMsg`, `Rp`, `call`, `reply`, `timeout`, `ret`, `takeFrom`; Mailbox `M`, `Mb`, `reply`, `take` | the pre-reply-tag path, and `MessageQueue::dequeue_matching` | **superseded** (finding 1) | - | kept as the record of the old code |
 | Reply `Inc`, `CallRec`, `alive`, `spawn`, `kill`, `send`, `dead`, `recv`, `move`, `Stamp` | as ReplyTag's | current | as ReplyTag's | - |
 | Wake `Phase`, `W`, `tick`, `recvBlock`, `recvWake`, `fire` | `sched::TASK_WAKE_PENDING`, `block_and_reschedule`, `wake_by_slot`, `arch::arm::irq::hires_fire` | current | review | hard |
-| Wake `sleep` | `dispatch::handle_sleep`, `arch::arm::irq::hires_pending` | **changed**: since D40 (`5554f546`) the kernel is the `fixed` branch | review | QEMU test (close-first 9) |
+| Wake `sleep` | `dispatch::handle_sleep`, `arch::arm::irq::hires_pending` | **changed**: since D40 (`5554f546`) the kernel is the `fixed` branch | pinned **2026-12-10** by `scripts/arm_sleep_check.py` (QEMU ARMv7, run by hand) | - |
 
 ### Memory (`Memory`, `JoinMem`)
 
