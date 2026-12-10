@@ -210,8 +210,8 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `TS`, `Sch`, `boot` | `TaskState`; `TASK_VALID`, `TASK_STATE`, `TASK_CORE`, `CORE_CURRENT`, `TASK_WAKE_PENDING`, and the routing records | current | review | hard (statics) |
 | `reserve` | `sched::reserve_task_slot` with `clear_call_await`, `forget_blocked_sender` | current, the `fixed` setting (D37) | **pinned**: host t13 replays the kill-then-reserve order, and `scripts/source_order_check.py` (reuseClears, with its mutant) holds that `reserve_task_slot` makes both calls | - |
 | `commit`, `abort`, `pick`, `preempt`, `block`, `own` | `commit_task`, `cleanup_partial_spawn`, `pick_next`, the Ready-to-Running CAS, `block_and_reschedule`, `set_wake_deadline` | current | review | hard |
-| `wake`, `deliver` | `sched::wake_by_slot`, `push_pending_recv_cap` | changed, but the model is the looser | review | - |
-| `kill`, `tidy`, `leave`, `release` | `kill_task_by_slot`, `core_release_current`, `release_dead_slot` | moved (the header's line numbers) | review (`tidy`: partial, host t5, t6, t12) | hard; source-order check |
+| `wake`, `deliver` | `sched::wake_by_slot`, `push_pending_recv_cap` | changed, but the model is the looser | review: per-task statics behind the scheduler lock, nothing pure to extract; the model being looser, its proofs hold of the code. The use `install` makes of the unclaimed list (full means the slot is cleared) is **pinned 2026-12-10** (host `tests/host-ipc/tests/t16_received_caps.rs`) | hard (statics) |
+| `kill`, `tidy`, `leave`, `release` | `kill_task_by_slot`, `core_release_current`, `release_dead_slot` | moved (the header's line numbers) | review (`tidy`: partial, host t5, t6, t12); the orders the proofs rest on **pinned 2026-12-10** (`scripts/source_order_check.py`: killOrder, leavingFirst; with mutants) | hard (the rest is statics) |
 | `DeadAgree`, `Sys5Step` | IPC and the scheduler read one `TASK_STATE` byte | current | holds by construction | - |
 
 ### Interrupts (`Irq`, `JoinIrq`)
