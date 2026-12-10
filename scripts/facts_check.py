@@ -423,6 +423,126 @@ def lost(name, source):
     MISSING.append((name, source))
 
 
+# MISCIS-Lean restates the kernel's numbers as `def NAME : Nat := ...`, and every proof about a bound,
+# a band or a bit is about THOSE numbers. A kernel constant that moved while the model kept the old one
+# leaves 186 theorems true of a kernel that no longer exists (the refinement table's constants row,
+# `verification/miscis-lean/docs/refinement.md`). Each pair is (Lean file, Lean name, Rust file, how to
+# read the kernel's value).
+LEAN = "verification/miscis-lean/MISCIS/"
+
+
+def lean_value(text, name):
+    """The value of `def NAME : T := expr` where expr is a number, `2 ^ k`, `2 ^ k - 1` or `0xNN#8`."""
+    m = re.search(r"(?m)^def\s+%s\s*:\s*\w+\s*:=\s*(.+?)\s*$" % re.escape(name), text)
+    if not m:
+        return None
+    return num_expr(m.group(1))
+
+
+def num_expr(e):
+    e = e.strip().split("--")[0].strip().replace("_", "")
+    e = re.sub(r"#\d+$", "", e)                      # a BitVec literal's width
+    m = re.fullmatch(r"(\d+)\s*\^\s*(\d+)(?:\s*-\s*(\d+))?", e)
+    if m:
+        return int(m.group(1)) ** int(m.group(2)) - int(m.group(3) or 0)
+    m = re.fullmatch(r"(\d+)\s*<<\s*(\d+)", e)
+    if m:
+        return int(m.group(1)) << int(m.group(2))
+    try:
+        return int(e, 0)
+    except ValueError:
+        return None
+
+
+def rust_const(text, name):
+    """`const NAME: ty = expr;`, `const NAME: Rights = Rights(expr);` or `ResourceId(expr)`."""
+    m = re.search(r"const\s+%s\s*:\s*[\w:]+\s*=\s*(?:\w+\()?\s*([^;()]+?)\s*\)?\s*;" % re.escape(name), text)
+    return num_expr(m.group(1)) if m else None
+
+
+def lean_constant_pairs():
+    cap = "kernel/src/capability/"
+    pairs = [
+        ("Basic.lean", "MAX_TASKS", "kernel/src/task/scheduler.rs", "MAX_TASKS"),
+        ("Basic.lean", "CAP_SLOTS", cap + "table.rs", "MAX_CAPS_PER_TASK"),
+        ("Basic.lean", "DELEGATED_BASE", cap + "delegated.rs", "DELEGATED_BASE"),
+        ("IPC.lean", "QUEUE_DEPTH", "kernel/src/ipc/queue.rs", "QUEUE_DEPTH"),
+        ("Mailbox.lean", "DEPTH", "kernel/src/ipc/queue.rs", "QUEUE_DEPTH"),
+        ("Proofs/Bounds.lean", "FREE_ID_CAP", "kernel/src/ipc/mod.rs", "FREE_ID_CAP"),
+        ("Proofs/UserPtr.lean", "MAX_USER_COPY", "kernel/src/arch/aarch64/uaccess.rs", "MAX_USER_COPY"),
+        ("Proofs/UserPtr.lean", "A64_USER_END", "kernel/src/arch/aarch64/uaccess.rs", "USER_END"),
+        ("Proofs/UserPtr.lean", "ARM_USER_END", "kernel/src/arch/arm/mod.rs", "USER_END"),
+        ("Proofs/UserPtr.lean", "PF_X", "kernel/src/elf_flags.rs", "PF_X"),
+        ("Proofs/UserPtr.lean", "PF_W", "kernel/src/elf_flags.rs", "PF_W"),
+    ]
+    for r in ("READ", "WRITE", "SEND", "RECV", "GRANT", "REVOKE", "ONCE"):
+        pairs.append(("Basic.lean", r, cap + "rights.rs", r))
+    for s in ("LOG_WRITE", "SPAWN", "CONSOLE_READ", "CONSOLE_PUSH", "INTROSPECT", "SERVICE_CONTROL",
+              "RESOURCE_MINT", "REBOOT", "ACQUIRE_ANY", "FIRE_IRQ", "IMAGE_SPAWN", "PCI_CFG",
+              "DEVICE_POWER", "CPU_CLOCK", "POWER_OFF"):
+        pairs.append(("Basic.lean", s, cap + "mod.rs", s + "_RESOURCE"))
+    pairs.append(("Basic.lean", "GPIO", cap + "mod.rs", "GPIO_DEVICE_RESOURCE"))
+    return pairs
+
+
+def lean_constant_mismatches(lean_read, rust_read):
+    """Every disagreement, given readers for the Lean and the Rust text (so the self-test can mutate them)."""
+    out, cap = [], "kernel/src/capability/"
+    for lf, ln, rf, rn in lean_constant_pairs():
+        lv, rv = lean_value(lean_read(lf), ln), rust_const(rust_read(rf), rn)
+        if lv is None or rv is None:
+            out.append("lean constants: cannot read %s (%s%s) or %s (%s)" % (ln, LEAN, lf, rn, rf))
+        elif lv != rv:
+            out.append("lean constants: %s%s says %s = %d, %s says %s = %d" % (LEAN, lf, ln, lv, rf, rn, rv))
+    # Values that are sums or expressions in the kernel, compared as such.
+    basic, deleg = lean_read("Basic.lean"), rust_read("kernel/src/capability/delegated.rs")
+    end, base, capn = lean_value(basic, "DELEGATED_END"), rust_const(deleg, "DELEGATED_BASE"), rust_const(deleg, "DELEGATED_CAP")
+    if None in (end, base, capn) or end != base + capn:
+        out.append("lean constants: DELEGATED_END (%s) is not the kernel's DELEGATED_BASE + DELEGATED_CAP (%s + %s)"
+                   % (end, base, capn))
+    first, nxt = lean_value(lean_read("Proofs/Bounds.lean"), "FIRST_ID"), lean_value(basic, "ENDPOINT_BASE")
+    m = re.search(r"NEXT_ENDPOINT_ID\s*:\s*AtomicU64\s*=\s*AtomicU64::new\(\s*(\d+)\s*\)", rust_read("kernel/src/ipc/mod.rs"))
+    k = int(m.group(1)) if m else None
+    if k is None or first != k or nxt != k:
+        out.append("lean constants: FIRST_ID (%s) and ENDPOINT_BASE (%s) must both be the kernel's first endpoint "
+                   "id, NEXT_ENDPOINT_ID's start (%s)" % (first, nxt, k))
+    if lean_value(basic, "GEN_LIMIT") != 2 ** 32 or not re.search(r"struct\s+Generation\s*\(\s*(?:pub\s+)?u32\s*\)",
+                                                                  rust_read(cap + "generation.rs")):
+        out.append("lean constants: GEN_LIMIT must be 2^32, the range of the kernel's `Generation(u32)`")
+    if not re.search(r"(?m)^def\s+IRQ_NOTIFY_RESERVE\s*:\s*Nat\s*:=\s*QUEUE_DEPTH\s*/\s*2\s*$", lean_read("JoinIrq.lean")) \
+            or not re.search(r"IRQ_NOTIFY_RESERVE\s*:\s*u8\s*=\s*\(crate::ipc::queue::QUEUE_DEPTH\s*/\s*2\)",
+                             rust_read("kernel/src/interrupt/route.rs")):
+        out.append("lean constants: IRQ_NOTIFY_RESERVE must be QUEUE_DEPTH / 2 in both JoinIrq.lean and interrupt/route.rs")
+    # The stable gate ids: the kernel registers none the model does not name.
+    named = {lean_value(basic, s) for _lf, s, rf, _rn in lean_constant_pairs() if rf.endswith("capability/mod.rs")}
+    shipped = {int(n) for n in re.findall(r"const\s+\w+_RESOURCE\s*:\s*ResourceId\s*=\s*ResourceId\((\d+)\)",
+                                          rust_read(cap + "mod.rs")) if int(n) < 100}
+    if shipped != named:
+        out.append("lean constants: the kernel's stable gate ids %s are not the model's %s"
+                   % (sorted(shipped), sorted(named)))
+    return out
+
+
+def lean_constant_problems():
+    real_lean = lambda f: read(LEAN + f)
+    out = lean_constant_mismatches(real_lean, read)
+    if out:
+        return out
+    # The check's own mutants: a moved number on either side must be seen, or the check is dead.
+    mutants = [
+        (lambda f: real_lean(f).replace("def MAX_TASKS : Nat := 224", "def MAX_TASKS : Nat := 225"), read),
+        (real_lean, lambda r: read(r).replace("Rights(1 << 6)", "Rights(1 << 7)")),
+        (real_lean, lambda r: read(r).replace("AtomicU64::new(100)", "AtomicU64::new(101)")),
+        (real_lean, lambda r: read(r).replace("DELEGATED_CAP: usize = 2048", "DELEGATED_CAP: usize = 2047")),
+        (real_lean, lambda r: read(r) + "\npub const STRAY_RESOURCE: ResourceId = ResourceId(20);\n"
+                    if r.endswith("capability/mod.rs") else read(r)),
+    ]
+    for i, (lr, rr) in enumerate(mutants):
+        if not lean_constant_mismatches(lr, rr):
+            out.append("lean constants: the check missed its own mutant %d - it is not reading what it claims" % i)
+    return out
+
+
 def limine_version_problems():
     """Every workflow fetches the Limine release.yml ships. Three pinned v12.2.0 while the release built
     with v12.3.1, so the QEMU suites in CI tested a bootloader nobody ships (backlog/fixed/80 T9)."""
@@ -687,7 +807,8 @@ def main():
             + help_coverage_problems() + util_help_coverage_problems()
             + dispatch_utils_problems()
             + help_philosophy_problems()
-            + limine_version_problems())
+            + limine_version_problems()
+            + lean_constant_problems())
     for name, truth, source, pats in facts():
         if not pats:
             bad.append((name, source, "", "", ""))
