@@ -8,6 +8,7 @@ pub mod endpoint;
 pub mod message;
 pub mod names;
 pub mod queue;
+pub mod receive;
 pub mod routing;
 
 pub use endpoint::EndpointId;

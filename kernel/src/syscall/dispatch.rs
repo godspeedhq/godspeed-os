@@ -420,25 +420,27 @@ fn handle_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
 /// unclaimed - is taken back out of the table and logged, rather than left in a slot the service will
 /// never be told about. Both used to happen with no word said.
 fn install_received_caps(msg: &Message) {
-    let n_caps = msg.cap_count.min(msg.caps.len());
-    for i in 0..n_caps {
-        if let Some(embedded_cap) = msg.caps[i] {
-            let who = scheduler::task_name(scheduler::current_task_slot());
-            match scheduler::current_task_insert_cap(crate::capability::delegated::narrow_embedded_for_receiver(embedded_cap)) {
-                Ok(new_slot) => {
-                    if !scheduler::push_pending_recv_cap(new_slot as u32) {
-                        scheduler::current_task_remove_cap(new_slot);
-                        crate::kprintln!(
-                            "recv: '{}' already holds the most unclaimed received capabilities - one it was sent is DROPPED, not left in its table unclaimed",
-                            who);
-                    }
-                }
-                Err(_) => crate::kprintln!(
-                    "recv: '{}' was sent a capability and its table is full - the capability is DROPPED (the sender no longer holds it)",
-                    who),
-            }
+    // The drop logic is `ipc::receive::install`, which `tests/host-ipc` runs as it ships (t16); this is the
+    // calling task's tables behind it, and the narrowing a delegated cap gets on its way in.
+    struct Current;
+    impl crate::ipc::receive::Receiver for Current {
+        fn insert(&mut self, cap: crate::capability::cap::Capability) -> Option<usize> {
+            scheduler::current_task_insert_cap(crate::capability::delegated::narrow_embedded_for_receiver(cap)).ok()
         }
+        fn note_unclaimed(&mut self, slot: usize) -> bool { scheduler::push_pending_recv_cap(slot as u32) }
+        fn remove(&mut self, slot: usize) { scheduler::current_task_remove_cap(slot); }
     }
+    crate::ipc::receive::install(msg, &mut Current, |why| {
+        let who = scheduler::task_name(scheduler::current_task_slot());
+        match why {
+            crate::ipc::receive::Dropped::TooManyUnclaimed => crate::kprintln!(
+                "recv: '{}' already holds the most unclaimed received capabilities - one it was sent is DROPPED, not left in its table unclaimed",
+                who),
+            crate::ipc::receive::Dropped::TableFull => crate::kprintln!(
+                "recv: '{}' was sent a capability and its table is full - the capability is DROPPED (the sender no longer holds it)",
+                who),
+        }
+    });
 }
 
 /// `Some(MessageTooLarge)` when a received payload does not fit the caller's buffer, said once on the
