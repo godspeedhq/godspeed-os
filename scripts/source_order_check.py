@@ -26,6 +26,9 @@ and in dispatch.rs:
                  reply loop, so nothing is awaited once Call returns (MISCIS-Lean ReplyTag, `TStep.timeout`, `ret`).
   callOnce       do_call embeds a COPY of the reply cap, numbered with the call and made one-shot (`ONCE`), not
                  the caller's own cap (CLAUDE.md 8.2; the model's `Step.transfer` with `once`).
+  mintExact      handle_resource_mint masks the rights to READ, WRITE and GRANT (the model's
+                 `m &&& (READ ||| WRITE ||| GRANT)`), and releases the id it allocated when the caller has died
+                 or its table is full, so a refused mint leaves no owned resource behind (`resourceMint`).
   capMoves       handle_send_with_cap and do_call take the sent cap out of the sender's table on each arm where
                  `enqueue` accepted the message (delivered, queued, or queue full and the sender now blocks),
                  and on no other: a refused send leaves it, for the sender to reclaim (CLAUDE.md 8.5; the
@@ -185,6 +188,15 @@ DISPATCH_RULES = [
         "numbered.call = call_no;",
         "numbered.rights = numbered.rights | Rights::ONCE;",
         "msg.caps[0]   = Some(numbered);"])),
+    ("mintExact", rule_ordered("handle_resource_mint", [
+        "let allowed = Rights::READ | Rights::WRITE | Rights::GRANT;",
+        "let rights = Rights((rights_bits as u8) & allowed.0);",
+        "delegated::allocate_for(owner, owner_gen)",
+        "scheduler::current_task_is_dead()",
+        "delegated::release(id);",
+        "mint_cap(id, rights)",
+        "scheduler::current_task_insert_cap(cap)",
+        "delegated::release(id); return -1;"])),
     ("capMoves (send)", rule_cap_moves("handle_send_with_cap", "grant_slot")),
     ("capMoves (call)", rule_cap_moves("do_call", "reply_slot")),
 ]
@@ -219,6 +231,9 @@ DISPATCH_MUTANTS = [
      "return RECV_TIMED_OUT;"),
     ("callEnds", "\n    crate::ipc::routing::end_call(recv_ep);\n", "\n"),
     ("callOnce", "    numbered.rights = numbered.rights | Rights::ONCE;\n", ""),
+    ("mintExact", "let allowed = Rights::READ | Rights::WRITE | Rights::GRANT;",
+     "let allowed = Rights::READ | Rights::WRITE | Rights::GRANT | Rights::REVOKE;"),
+    ("mintExact", "Err(_) => { delegated::release(id); return -1; }", "Err(_) => { return -1; }"),
     ("capMoves (send)", "        Ok(None) => {\n            scheduler::current_task_remove_cap(grant_slot);\n",
      "        Ok(None) => {\n"),
     ("capMoves (send)", "        Err(e) => ipc_err_to_i64(e), // failure before delivery - cap stays",
