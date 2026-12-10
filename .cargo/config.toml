@@ -1,4 +1,4 @@
-# PORTABLE CRYPTO ON EVERY DEVICE TARGET (2026-10-16, `sdk/tls`). The RustCrypto AES and GHASH (polyval)
+# PORTABLE CRYPTO ON EVERY DEVICE TARGET (2026-10-16, `lib/tls`). The RustCrypto AES and GHASH (polyval)
 # crates and dalek's curve25519 choose a SIMD path (AES-NI, CLMUL, AVX2) by asking the CPU at RUN time, and
 # the x86 kernel saves no SSE or AVX state across a context switch, so a service using them would corrupt
 # another's registers or fault. These cfgs force their integer-only code. Measured: without them `aes` and

@@ -131,12 +131,12 @@ godspeed-sdk = { path = "../../sdk/rust" }
 # way to ask the time (backlog/71, scripts/one_way_check.py).
 godspeed = { path = "../../stdlib/rust" }
 # The audio protocol, for the plug and unplug system sounds (`usb_sound`).
-godspeed-audio = { path = "../../sdk/audio" }
+godspeed-audio = { path = "../../lib/audio" }
 # The USB hosts' report format (`usbdev`), the USB domain library's (docs/driver-library.md).
-godspeed-usb = { path = "../../sdk/usb" }
+godspeed-usb = { path = "../../lib/usb" }
 # Its own message format (`supcmd`, `death`, `hwclass`): the SDK re-exports it for this crate's code, and
 # `godspeed-pm`'s `check.rs`, compiled in by `#[path]`, names it directly.
-godspeed-supcmd = { path = "../../sdk/supcmd" }
+godspeed-supcmd = { path = "../../lib/supcmd" }
 # The package format and its verification, for an installed package (`src/installed.rs`): the same crate, at the same tag,
 # `godspeed-pm` checks a fetched copy with (docs/developer-services-design.md 10.6).
 godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "6bc893aca94335f98e908476ab98aabfaac8638b", default-features = false }

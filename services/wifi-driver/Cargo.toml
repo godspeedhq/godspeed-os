@@ -9,5 +9,5 @@ name = "wifi-driver"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-wifi = { path = "../../sdk/wifi" }
+godspeed-wifi = { path = "../../lib/wifi" }
 godspeed = { path = "../../stdlib/rust" }

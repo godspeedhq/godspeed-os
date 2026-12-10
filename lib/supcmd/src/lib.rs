@@ -24,6 +24,7 @@
 //!   answer reports, and `hw-enumerator`'s which-device question. The SDK re-exports all three under
 //!   `godspeed_sdk::service_context`, so the spawn request and the supervisor name them as before.
 
+#![deny(unsafe_code)]
 #![no_std]
 
 

@@ -89,7 +89,7 @@ and why; read them for the reasoning, not to find out what the library contains.
   `hold_parked` sleeps first and spins the rest, for holds of tens of milliseconds. On an uncalibrated
   clock both sleep whole scheduler quanta, erring long, because a hold is a minimum.
   **`hold_parked` came in with one caller (`ehci`)**, on probation - step 1l says why. It has three
-  now (checked 2026-10-09): `ehci`, `wifi-usb` (`rtl8188.rs`) and `sdk/audio`'s settings retry, so
+  now (checked 2026-10-09): `ehci`, `wifi-usb` (`rtl8188.rs`) and `lib/audio`'s settings retry, so
   the second driver step 1l waited for has arrived, though not the `xhci` hold it named.
 - **`irq`** - waiting for a device's interrupt on the endpoint its clients also send to. `Irq::granted`,
   `routed`, `seen`; `wait(budget)` returns `Interrupt`, `Request(message)` or `Timeout`, so a request is
@@ -132,7 +132,7 @@ and why; read them for the reasoning, not to find out what the library contains.
   that a package had not: `place` (for `wifi hardware usb`), `control_out_once` (a firmware block must reach the
   chip once, section 6 of `docs/wifi-usb.md`) and `replug` (a chip that took no firmware).
 
-**Converted** (step in brackets): `wifi-driver` (1), `genet` (1b, 1f), `xhci` (1c, 1e, 1f, 4), `sdk/wifi`
+**Converted** (step in brackets): `wifi-driver` (1), `genet` (1b, 1f), `xhci` (1c, 1e, 1f, 4), `lib/wifi`
 (1d), `dwc2` (1g, 1h, 4), `dwmac` (1i), the x86 `nic-driver` (1j), `ahci` (1k), `ehci` (1l, 4 - **1l's own card was never run**;
 `ehci` ran on it in step 4's T630 card), `wifi-usb` (`bus`, 2026-10-23; on hardware 2026-10-24: joined on the VisionFive and the Pi 2, and on the
 Pi 4 stood down for a package and took the dongle back, `docs/developer-services-design.md` 13.1). `audio-driver` and
@@ -142,9 +142,9 @@ Pi 4 stood down for a package and took the dongle back, `docs/developer-services
 SDK now; `xhci`, `ehci` and `dwc2` were the last, and left it as follows:
 
 - **The USB boot-protocol keyboard and mouse** - decoding, key repeat, the chords a keyboard signals - and the
-  report a USB host sends the supervisor (`usbdev`) are the USB DOMAIN LIBRARY, `sdk/usb` (`godspeed_usb::hid`,
+  report a USB host sends the supervisor (`usbdev`) are the USB DOMAIN LIBRARY, `lib/usb` (`godspeed_usb::hid`,
   `godspeed_usb::usbdev`). They describe a device class and a protocol between USB hosts and the supervisor, so
-  they are a domain library like `sdk/wifi` and never `gs::driver`. The HID tests run on every build now
+  they are a domain library like `lib/wifi` and never `gs::driver`. The HID tests run on every build now
   (`scripts/host_test_check.py`), which they did not in the SDK.
 - **The console signals** a keyboard pushes (Ctrl+Alt+Del, the audio chords, a device notice) are the console's
   protocol, not HID's: they stay in the SDK as `godspeed_sdk::console_signal`, because `gs::io::keys` re-exports
@@ -191,7 +191,7 @@ The question for every part of a driver is the one that decides membership:
 **No device-class APIs, ever.** There is no `gs::driver::wifi`, `::audio`, `::ethernet` or `::usb`. A
 class API is a guess about what every device of a kind needs, made before most of them exist, and it
 freezes the first device's shape into every later one. A family of devices that genuinely shares a
-protocol gets a DOMAIN library outside the standard library, built on `gs::driver`: `sdk/wifi` is the
+protocol gets a DOMAIN library outside the standard library, built on `gs::driver`: `lib/wifi` is the
 first (the SDIO protocol, 802.11 frames, WPA2, the `Station` seam), and it is not part of `gs`.
 
 ## How a mechanism gets in: discovered, then tested
@@ -300,7 +300,7 @@ for each other, and `chaos max-carnage all-services` (50 rounds) bringing `genet
 | `block-driver` (`sdhci.rs`) | none | ten count-bounded loops | **not a candidate: the file is not compiled.** `block-driver`'s `main.rs` deliberately has no `mod sdhci`, because on the Pi 2 the SD card is the boot medium and using it as storage destroyed two boot cards. Code that is never built cannot be converted and verified, so it stays as it is; this row said otherwise until 2026-10-03 |
 | ~~`dwc2`~~ | Pi 2 | `wait_until` and ten more | done in steps 1g and 1h |
 | ~~`nic-driver` `dwmac`~~ | VisionFive | `wait_clear`, `mdio_idle`, transmit | done in step 1i |
-| ~~`sdk/wifi` (`sdio.rs`)~~ | Pi 4 | function-ready | done in step 1d |
+| ~~`lib/wifi` (`sdio.rs`)~~ | Pi 4 | function-ready | done in step 1d |
 
 ## Step 1c: `xhci` on `wait` (2026-10-02)
 
@@ -336,17 +336,17 @@ rounds, 344 kills) brought the keyboard and the disk back. One `dir /` just afte
 `block-driver`'s 10 s while `xhci` was re-enumerating a replugged stick - none of its own waits
 expired, and the next `dir /` answered; that is the driver being busy, not a wait giving up.
 
-## Step 1d: a PACED wait, and `sdk/wifi` on it (2026-10-03)
+## Step 1d: a PACED wait, and `lib/wifi` on it (2026-10-03)
 
 Step 1c left a question open: a wait that sleeps between looks. `xhci` has three such loops and
-`sdk/wifi` a fourth (the SDIO function-ready wait, a look a millisecond for up to three seconds), so the
+`lib/wifi` a fourth (the SDIO function-ready wait, a look a millisecond for up to three seconds), so the
 shape is repeated, and it is not a new mechanism - it is `wait` with a pace. `Deadline::paced(budget,
 pace)` and `until_paced` sleep the pace between looks themselves, through `Deadline::pause`, and that
 is what answers the question: when the wait owns the pace, its uncalibrated bound can be the number of
 paces that fit the budget rather than 200,000 looks that are each a sleep apart. On such a machine the
 kernel's sleep is itself only approximate, so that is a count of pauses, not a duration; it still ends.
 
-`sdk/wifi`'s two waits are on it:
+`lib/wifi`'s two waits are on it:
 
 - **Function ready**: three seconds, a look a millisecond, unchanged. It built its deadline by hand from
   `duration_cycles`, which on an uncalibrated clock floored to one tick: one read, then give up, and a
@@ -356,8 +356,8 @@ kernel's sleep is itself only approximate, so that is a count of pauses, not a d
   apart, a second - paced the same way. A card that is ready at once, as this one has been, sees no
   difference.
 
-`sdk/wifi` now depends on the stdlib, which is the layering above: a radio is a driver and reaches for
-`gs::driver` like any other. Nothing in the stdlib depends on `sdk/wifi`, so there is no cycle.
+`lib/wifi` now depends on the stdlib, which is the layering above: a radio is a driver and reaches for
+`gs::driver` like any other. Nothing in the stdlib depends on `lib/wifi`, so there is no cycle.
 
 `xhci`'s sleeping loops can now move, and are the next step rather than part of this one. (Step 1e
 moved them.)

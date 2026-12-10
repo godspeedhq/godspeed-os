@@ -19,7 +19,7 @@ minute. So it only reports a name that:
 import io, os, re, sys, collections
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCAN = [os.path.join(ROOT, d) for d in ('services', 'sdk', 'stdlib', 'kernel', 'osdev')]
+SCAN = [os.path.join(ROOT, d) for d in ('services', 'sdk', 'lib', 'stdlib', 'kernel', 'osdev')]
 
 COMMENT = re.compile(r'^\s*(?://!|///|//)(.*)$')
 TICKED = re.compile(r'`([^`\n]{2,80})`')

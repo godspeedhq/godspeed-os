@@ -125,7 +125,7 @@ duration rather than at the last second sampled before the deadline - a complete
 **Only the duration form detaches.** `churn verify`, `churn tear` and `churn reset` are one-shot and
 stay at the prompt.
 
-**THE TEAR PATTERN LIVES IN `sdk/churn`, NOT IN EITHER CALLER.** Churn's whole purpose is that a
+**THE TEAR PATTERN LIVES IN `lib/churn`, NOT IN EITHER CALLER.** Churn's whole purpose is that a
 torn file is detectable: every byte encodes the generation that wrote it (`byte[k] = (gen + k) mod
 251`), so a file holding a mix of two writes breaks the relation at the exact byte where the tear
 happened. Detaching churn put the WRITER in `services/copier` and left the CHECKER in the shell, in
@@ -133,7 +133,7 @@ different crates that deliberately do not share headers - and if those two expre
 disagreed, `churn verify` would report `NONE torn` while no longer able to recognise a tear at all.
 A safety check that passes because it broke is worse than no check, because somebody trusts it. So
 the pattern moved to the SDK, where there is one of it and both sides name the same function - and on
-2026-12-09 into its own crate, `sdk/churn` (`godspeed_churn`), unchanged, since arithmetic is not the SDK's.
+2026-12-09 into its own crate, `lib/churn` (`godspeed_churn`), unchanged, since arithmetic is not the SDK's.
 
 ## 3a. NOT ALL COMMANDS ARE BACKGROUNDABLE, and that is the settled answer
 

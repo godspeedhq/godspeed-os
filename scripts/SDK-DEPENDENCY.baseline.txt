@@ -1,4 +1,4 @@
-# The crates under services/ and examples/, and the libraries under sdk/ (named by their path), that may list
+# The crates under services/ and examples/, and the libraries under lib/ (named by their path), that may list
 # `godspeed-sdk` in their Cargo.toml, each with its reason (scripts/sdk_dependency_check.py, backlog/71 step
 # 2). Every other crate depends on `gs` alone.
 # MAY SHRINK, MAY NOT GROW: a crate that stops needing the SDK leaves this list, and adding one is a decision

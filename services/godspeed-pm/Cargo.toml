@@ -9,9 +9,9 @@ name = "godspeed-pm"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-supcmd = { path = "../../sdk/supcmd" }
+godspeed-supcmd = { path = "../../lib/supcmd" }
 godspeed = { path = "../../stdlib/rust" }
-godspeed-tls = { path = "../../sdk/tls" }
+godspeed-tls = { path = "../../lib/tls" }
 # The package contract the developer CLI publishes against: its trust metadata, signatures, digests and
 # artifact checks, no_std and heapless (`docs/developer-services-design.md` 10.6, option 1: a git dependency
 # on a tagged release of the CLI repository, the smallest of the three; the choice is recorded there).

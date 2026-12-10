@@ -9,6 +9,6 @@ name = "ask"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-supcmd = { path = "../../sdk/supcmd" }
+godspeed-supcmd = { path = "../../lib/supcmd" }
 godspeed = { path = "../../stdlib/rust" }
-godspeed-wifi = { path = "../../sdk/wifi" }
+godspeed-wifi = { path = "../../lib/wifi" }

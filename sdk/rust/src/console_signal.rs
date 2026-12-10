@@ -4,7 +4,7 @@
 //!
 //! They are the console's protocol, not a keyboard's: the shell reads them (through `gs::io`) and the USB
 //! hosts push them, so both ends read ONE definition. They lived beside the HID decoding until that moved
-//! to the USB domain library (`sdk/usb`, 2026-12-08); they stay here because the standard library re-exports
+//! to the USB domain library (`lib/usb`, 2026-12-08); they stay here because the standard library re-exports
 //! them and must not depend on a domain library.
 
 /// Console-stream signal for the Ctrl+Alt+Del secure-attention chord (the SEC-2 follow-up).

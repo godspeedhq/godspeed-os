@@ -380,7 +380,12 @@ os/
     block-driver/          # restartable (Phase D)
     fs/                    # restartable (Phase D); depends on block-driver
 
-  sdk/rust/                # service_context.rs, capability.rs, ipc.rs
+  sdk/rust/                # THE SDK, and nothing else under sdk/: the raw syscalls and the audited unsafe
+                           #   (18.1). Only the supervisor, probe and fault-test depend on it directly
+  stdlib/rust/             # `gs`, the one way to write a program: no unsafe, built on the SDK, its public
+                           #   items promised (scripts/surface_check.py)
+  lib/                     # the libraries beside them, none of them the SDK or under gs's promise:
+                           #   usb, wifi, audio (built on gs); tls, churn, supcmd (depend on nothing)
 
   osdev/
     src/main.rs

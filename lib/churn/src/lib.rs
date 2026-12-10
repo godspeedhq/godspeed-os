@@ -32,6 +32,7 @@
 //! bitmap and the CRCs, and none of that can tell whether a file holds the first half of one write
 //! and the second half of another. The permitted-outcome table says a whole-file write must be
 //! old-complete or new-complete and never a mix; this is what makes that claim testable.
+#![deny(unsafe_code)]
 #![no_std]
 
 /// The byte a file written in generation `gen` must hold at offset `k`.

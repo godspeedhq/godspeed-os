@@ -322,7 +322,7 @@ string, change **every** copy together: `about` and `version` output (`services/
 
 By contributing, you agree your contributions are licensed under the project's terms: the OS is
 **GPL-2.0-only** (root `LICENSE`); the SDK (`sdk/rust`), the standard library (`stdlib/rust`) and the
-examples are **Apache-2.0** (`sdk/LICENSE`); the protocol crates `sdk/wifi`, `sdk/tls` and `sdk/audio`
+examples are **Apache-2.0** (`sdk/LICENSE`); the protocol crates `lib/wifi`, `lib/tls` and `lib/audio`
 are GPL-2.0-only. Each file's `SPDX-License-Identifier` header is what decides, and a new file carries the
 one its directory uses; [`docs/licensing.md`](docs/licensing.md) has the reasoning.
 

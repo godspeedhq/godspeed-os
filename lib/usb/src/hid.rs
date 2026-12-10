@@ -20,7 +20,7 @@ pub use gs::io::keys::{
 // Under test this file is compiled on its own (`scripts/host_test_check.py`), where the SDK cannot be linked;
 // it takes the signals from the SAME source file, so the values tested are the values shipped.
 #[cfg(test)]
-#[path = "../../rust/src/console_signal.rs"]
+#[path = "../../../sdk/rust/src/console_signal.rs"]
 mod console_signal;
 #[cfg(test)]
 pub use console_signal::{

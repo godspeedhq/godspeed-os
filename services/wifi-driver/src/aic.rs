@@ -840,7 +840,7 @@ pub struct SweepEnd {
 
 /// One wildcard scan of every channel, start to end, outside the serve loop: the request, its confirm,
 /// every result into `scan` (deduplicated by BSSID, the strongest kept, security classified from the
-/// beacon's own elements by `sdk/wifi`), until the end message or `budget`. Polled, like everything here.
+/// beacon's own elements by `lib/wifi`), until the end message or `budget`. Polled, like everything here.
 pub fn scan_once(h: &dyn SdioHost, vif: u8, five_ghz: bool, scan: &mut godspeed_wifi::bss::Scan, budget: Budget, ctx: &ServiceContext) -> SweepEnd {
     let mut end = SweepEnd { ended: None, results: 0, unreadable: 0, ms: 0 };
     if !send_msg(h, SCANU_START_REQ, TASK_SCANU, &scanu_start(vif, five_ghz), false, ctx) {

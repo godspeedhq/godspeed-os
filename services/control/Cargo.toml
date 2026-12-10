@@ -9,5 +9,5 @@ name = "control"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-supcmd = { path = "../../sdk/supcmd" }
+godspeed-supcmd = { path = "../../lib/supcmd" }
 godspeed = { path = "../../stdlib/rust" }

@@ -33,7 +33,7 @@
 //! turn a 10 us hold into a thousand times that. **[`hold_parked`] sleeps first and spins out the
 //! rest**, for holds of tens of milliseconds where the core matters more than the microsecond: it can
 //! run up to a quantum long, which a minimum allows, and is never short. It has three callers (`ehci`,
-//! `wifi-usb`'s rtl8188 backend, and `sdk/audio`'s settings read, pausing between retries), and it is
+//! `wifi-usb`'s rtl8188 backend, and `lib/audio`'s settings read, pausing between retries), and it is
 //! in on probation: `docs/driver-library.md` 1l says why.
 //!
 //! **On an uncalibrated one both sleep whole quanta**, as many as the duration needs at the nominal

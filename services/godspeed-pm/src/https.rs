@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! HTTPS: TLS 1.3 (`sdk/tls`) over one TCP connection held as a capability (`gs::net::Stream`).
+//! HTTPS: TLS 1.3 (`lib/tls`) over one TCP connection held as a capability (`gs::net::Stream`).
 //!
 //! **One session, many requests.** A package fetch is a dozen small requests (the trust metadata, the index,
 //! the manifest, the files), and a TLS handshake costs seconds on a Pi 2, so [`session`] opens one connection

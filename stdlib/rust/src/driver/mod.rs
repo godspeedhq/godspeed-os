@@ -21,7 +21,7 @@
 //! **There are no device CLASSES here, and there will not be.** No driver::wifi, driver::audio or
 //! driver::usb: a class API is a guess about what every device of that kind will need, made before
 //! most of them exist. A family of devices that genuinely shares a protocol gets a domain library of
-//! its own outside the standard library (`sdk/wifi` is the first), built on this module.
+//! its own outside the standard library (`lib/wifi` is the first), built on this module.
 //!
 //! # How a mechanism gets in
 //!

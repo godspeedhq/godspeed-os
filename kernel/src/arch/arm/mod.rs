@@ -1445,7 +1445,7 @@ fn rng_start() {
 /// A hardware-random u32 from the BCM2835 SoC RNG, or None if it produced nothing inside `RNG_WAIT_MS`
 /// (absent or wedged - loud, not a fallback). Ungated (InspectKernel query 19).
 ///
-/// **A cryptographic source.** The WPA2 supplicant's SNonce comes from here (`sdk/wifi/src/supplicant.rs`,
+/// **A cryptographic source.** The WPA2 supplicant's SNonce comes from here (`lib/wifi/src/supplicant.rs`,
 /// `snonce`, for `wifi-usb` on this board), as does the `random` shell utility. So the enable, the "word
 /// available" check and the pop are ONE critical section under `RNG_LOCK`: unlocked, two cores asking at
 /// once could both see one word available and both read DATA, and a nonce must not be stale or shared.

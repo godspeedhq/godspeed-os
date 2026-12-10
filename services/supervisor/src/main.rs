@@ -2069,7 +2069,7 @@ fn usb_sound(ctx: &ServiceContext, map: &NameCapMap, kind: u8) {
 }
 
 /// TELL THE ONBOARD RADIO WHETHER THE DONGLE IS ATTACHED (`godspeed_wifi::wire::NOTE_USB_RADIO`, 0x2D -
-/// a literal here, as `nic-driver` writes the wire's ops, since this crate does not link `sdk/wifi`).
+/// a literal here, as `nic-driver` writes the wire's ops, since this crate does not link `lib/wifi`).
 /// The fact a radio that `/system/shared/wifi/radio` does not choose stands in on, for a chosen dongle that is not
 /// there, and stands down on when it arrives (`docs/wifi-usb.md` 49).
 ///

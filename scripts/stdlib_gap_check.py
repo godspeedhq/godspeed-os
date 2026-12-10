@@ -47,7 +47,7 @@ BASELINE = 0
 # were counted as ordinary programs for using `Mmio` and `Dma`, which failed this check by 2 on `main`
 # and on every branch since, unnoticed because nothing ran it (2026-10-09).
 # `wifi-usb` is the USB dongle's driver and was missing for the same reason; it surfaced on 2026-10-23, when the
-# USB function protocol it speaks with its host moved from `sdk/wifi`, which this check does not scan, into the SDK.
+# USB function protocol it speaks with its host moved from `lib/wifi`, which this check does not scan, into the SDK.
 DRIVERS = {'block-driver', 'dwc2', 'ehci', 'nic-driver', 'xhci', 'driver-skeleton', 'console',
            'audio-driver', 'pwm-audio', 'wifi-driver', 'wifi-usb'}
 # Harness, adversarial and control surface - also 18.1, also not ordinary programs.

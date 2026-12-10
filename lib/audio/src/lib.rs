@@ -4,7 +4,7 @@
 //! # Why it is a crate
 //!
 //! The driver writes these bytes and the shell reads them, so they are ONE definition read by both - the
-//! shape `sdk/wifi`'s `wire` gave the radio after the shell's hand-kept mirror of it drifted. It is not in
+//! shape `lib/wifi`'s `wire` gave the radio after the shell's hand-kept mirror of it drifted. It is not in
 //! the SDK, which is the operating system's interface, and not in `gs::driver`, which holds no device
 //! classes (`docs/driver-library.md`); it is a family's protocol, beside them.
 //!

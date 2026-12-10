@@ -55,7 +55,7 @@
 //! hammering the device, and [`until_paced`] and [`Deadline::paced`] sleep a PACE between looks.
 //!
 //! The pace is the wait's, not the caller's, and that is the point of having it here: a caller sleeping
-//! inside its own `Deadline` loop (as `xhci` and `sdk/wifi` did) leaves the uncalibrated count below
+//! inside its own `Deadline` loop (as `xhci` and `lib/wifi` did) leaves the uncalibrated count below
 //! measuring looks it does not know are seconds apart.
 //!
 //! **On an uncalibrated machine the bound is a count.** There is no other bound to have. A polling wait

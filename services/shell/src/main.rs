@@ -10317,7 +10317,7 @@ fn cmd_net(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
 
 // ---- audio (utilities/57_audio.md) ----------------------------------------------------------------------
 
-/// The audio drivers, one per kind of device, all speaking `sdk/audio`'s protocol: HD Audio on x86, the
+/// The audio drivers, one per kind of device, all speaking `lib/audio`'s protocol: HD Audio on x86, the
 /// PWM jack on the Pis. A machine runs at most one; `audio` asks whichever it is.
 const AUDIO_DRIVERS: [&str; 2] = ["audio-driver", "pwm-audio"];
 
@@ -10334,7 +10334,7 @@ mod audio_wire {
 
 /// One question to the audio driver, answered at once or not at all.
 ///
-/// Every audio answer is IMMEDIATE by design (`sdk/audio`'s `wire`): a tone is started and answered, then
+/// Every audio answer is IMMEDIATE by design (`lib/audio`'s `wire`): a tone is started and answered, then
 /// followed with status. So the radio's machinery for answers it is owed does not apply - but the TAG does,
 /// for the reason it exists (backlog/fixed/70): a receive takes what is next, and an answer to a request this
 /// shell gave up on must never be read as the answer to the next one. The wait takes only the reply
@@ -11391,7 +11391,7 @@ fn find_radio(ctx: &ServiceContext) -> Option<&'static str> {
 ///
 /// Every verb here is a question put over IPC, by name, to whichever radio service is running (`RADIOS`:
 /// `wifi-driver` for an onboard radio, `wifi-usb` for a USB dongle), and the answers are that service's
-/// (`sdk/wifi/src/wire.rs`); this file formats them and asks for a passphrase where the driver says one
+/// (`lib/wifi/src/wire.rs`); this file formats them and asks for a passphrase where the driver says one
 /// is needed. The vocabulary lives once, in `wifi_wire`.
 ///
 /// **On a machine with neither, the absence line is not a stub, it is the answer.** The T630 and the
@@ -12866,7 +12866,7 @@ fn wifi_info(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 fn wifi_debug(ctx: &ShellCtx, out: &mut Out, sub: &str) -> Result<(), ShellError> {
     use wifi_wire::*;
     const REPLY_MS: u64 = 3000;
-    /// Sub-codes the driver answers (`wire::dbg` in `sdk/wifi`; restated here, not imported).
+    /// Sub-codes the driver answers (`wire::dbg` in `lib/wifi`; restated here, not imported).
     const DBG_STATS: u8 = 0;
     const DBG_TRACE: u8 = 1;
     const DBG_FIRMWARE: u8 = 2;
@@ -22427,7 +22427,7 @@ fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         let slot = (i % SLOTS as u64) as usize;
         let n = SIZES[(i as usize / SLOTS) % SIZES.len()];
         // SELF-DESCRIBING CONTENT, so a torn file can be DETECTED rather than merely suspected.
-        // The pattern, and the argument for it, live in `godspeed_churn` (`sdk/churn`) - ONE definition shared by
+        // The pattern, and the argument for it, live in `godspeed_churn` (`lib/churn`) - ONE definition shared by
         // this writer and by `churn verify`, because if the two ever disagree the verifier reports
         // "NONE torn" while no longer able to recognise a tear.
         let gen = godspeed_churn::generation(i);

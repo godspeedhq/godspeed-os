@@ -7,6 +7,7 @@
 //!
 //! The function protocol a host serves an installed driver is `gs::driver::bus::wire`, already in the
 //! standard library because a contributor's driver speaks it. Everything here is pure: no syscalls, no I/O.
+#![deny(unsafe_code)]
 #![no_std]
 
 // `gs` everywhere in this crate: the standard library, the one way a Godspeed program is written.

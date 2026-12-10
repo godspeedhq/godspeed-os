@@ -30,18 +30,18 @@ are installed with one firmware command. So:
 
 | Piece | Where it is today | On the AIC8800 |
 |---|---|---|
-| WPA2 crypto: PBKDF2, the PRF, HMAC-SHA1 MIC, AES key unwrap | `sdk/wifi/src/crypto.rs` | **as is** |
-| EAPOL key frames: parse, build, MIC check, GTK KDE | `sdk/wifi/src/eapol.rs` | **as is** |
-| The four-way and group-key handshakes, rekeys included | `sdk/wifi/src/supplicant.rs` (`Handshake`, `group_rekey`) | **moved** behind a two-method `KeyPath`; each radio keeps its own short pairwise-rekey driver |
-| The credential table, `/wifi.keys`, the scan cache, auto-join, every reply layout | `wifi-driver/main.rs` serve loop, over `&mut dyn Station` (moved to `sdk/wifi/src/serve.rs` on 2026-10-06, for the USB dongle; `docs/wifi-usb.md` 10) | **as is** - the AIC8800 is a second `Station` |
-| SDIO protocol: CMD52, CMD53, identification, CIS | `sdk/wifi/src/sdio.rs`, behind `SdioHost` | **as is**, over a new host |
+| WPA2 crypto: PBKDF2, the PRF, HMAC-SHA1 MIC, AES key unwrap | `lib/wifi/src/crypto.rs` | **as is** |
+| EAPOL key frames: parse, build, MIC check, GTK KDE | `lib/wifi/src/eapol.rs` | **as is** |
+| The four-way and group-key handshakes, rekeys included | `lib/wifi/src/supplicant.rs` (`Handshake`, `group_rekey`) | **moved** behind a two-method `KeyPath`; each radio keeps its own short pairwise-rekey driver |
+| The credential table, `/wifi.keys`, the scan cache, auto-join, every reply layout | `wifi-driver/main.rs` serve loop, over `&mut dyn Station` (moved to `lib/wifi/src/serve.rs` on 2026-10-06, for the USB dongle; `docs/wifi-usb.md` 10) | **as is** - the AIC8800 is a second `Station` |
+| SDIO protocol: CMD52, CMD53, identification, CIS | `lib/wifi/src/sdio.rs`, behind `SdioHost` | **as is**, over a new host |
 | The `wifi` utility, `nic-driver`'s radio bridge, `net-stack` | above the driver | **as is** |
 | The SDIO HOST controller | `wifi-driver/host.rs` (Arasan) | **new**: DesignWare `dw_mmc` |
 | Firmware upload | `upload.rs`, `armcr4.rs`, backplane (Broadcom) | **new**: AIC debug messages to the ROM |
 | Control channel, scan, join, key install | `ctrl.rs`, `scan.rs`, `bcm.rs` (SDPCM/BCDC/iovars) | **new**: AIC `lmac_msg` messages |
 | Received data frames | Broadcom hands over ETHERNET frames | **new**: AIC hands over raw **802.11** frames; the host converts |
 
-`sdk/wifi`'s `Station` trait was written anticipating exactly this: its header names "the VisionFive 2's
+`lib/wifi`'s `Station` trait was written anticipating exactly this: its header names "the VisionFive 2's
 AIC8800" as the next station. That expectation holds.
 
 ## 2. The hardware
@@ -95,7 +95,7 @@ for this board.
 
 ## 4. The SDIO host: `dw_mmc` behind `SdioHost`
 
-A second implementation of `sdk/wifi`'s `SdioHost` trait (reset, park, set the operating clock, a
+A second implementation of `lib/wifi`'s `SdioHost` trait (reset, park, set the operating clock, a
 command, a command with data). Polled PIO, no IDMAC and no interrupts in the first version - the same
 shape as the Arasan host, and the reason it is safe on a non-coherent machine with no IOMMU: the host
 never points a DMA engine at memory at all.
@@ -151,7 +151,7 @@ nothing depended on the wrong value yet; V2 would have.
 **V2's first exchange on the board (2026-10-04).** The data phase is built: PIO through the FIFO at
 `+0x200`, polled, every wait bounded, the FIFO reset after an error and the card told to abort by the
 shared CMD53 code. Two fixed-address CMD53 helpers (`read_fifo` / `write_fifo`, Linux's `sdio_readsb` /
-`sdio_writesb`) went into `sdk/wifi`, since a message FIFO register is plain SDIO. Then `aic.rs` set up
+`sdio_writesb`) went into `lib/wifi`, since a message FIFO register is plain SDIO. Then `aic.rs` set up
 function 1 as `aicwf_sdiov3_func_init` and `aicwf_sdio_bus_start` do, woke the chip, and sent one
 `DBG_MEM_READ_REQ` for `0x4050_0000`. Every line predicted, first card: block size 512 held, function 1
 ready on the first read, awake on the first wake attempt (`F1 0x01 = 0x10`), header `10 00 11 d5` (so the
@@ -230,7 +230,7 @@ so a later edit that moves a byte fails a build rather than a flash.
 the broadcast BSSID, and reads until the scan ENDS. The vendor driver's order, which is not what the
 names suggest: the request's own confirm is `SCANU_START_CFM_ADDITIONAL` (`0x1009`; the vendor spells it `ADDTIONAL`), each network
 arrives as `SCANU_RESULT_IND` (`0x1004`) carrying the whole beacon or probe response, and the end is
-`SCANU_START_CFM` (`0x1001`), unsolicited. Each result goes into `sdk/wifi`'s `Scan` (deduplicated by
+`SCANU_START_CFM` (`0x1001`), unsolicited. Each result goes into `lib/wifi`'s `Scan` (deduplicated by
 BSSID, the strongest kept) with its security classified from the beacon's own elements by `classify` -
 the shared code applies unchanged, as section 6 expected. Up to 8 KB is read at once, since results
 queue while the radio sweeps; 15 s is the bound.
@@ -256,7 +256,7 @@ AIC8800's own files, both of them moves rather than new behaviour:
 
 - **`serve_radio` takes a `Station`** rather than the Broadcom's bus, backplane window and session, which
   were only ever used to build one. The Pi 4 builds its `Bcm` in `service_main` and passes it in.
-- **The WPA2 handshake moved to `sdk/wifi`** (`supplicant.rs`: `Handshake`, `group_rekey`, `Keys`), with
+- **The WPA2 handshake moved to `lib/wifi`** (`supplicant.rs`: `Handshake`, `group_rekey`, `Keys`), with
   the steps and every log line unchanged. A radio supplies a two-method `KeyPath` - send an EAPOL frame,
   install a key - which on the Broadcom is `ctrl::send_data` and `ctrl::install_key` (`join::BcmPath`)
   and on the AIC8800 is the data frame and `MM_KEY_ADD_REQ`. Section 6 planned three methods; two
@@ -317,7 +317,7 @@ Every card ran one change and its written prediction; the network names stay in 
   and read without a line each. `wifi scan` and `wifi list` from the shell; a scan while joined keeps the
   link.
 - **V5** - the join from `/wifi.keys` at boot and `wifi join` from the shell: connect, association on 5180
-  MHz, the four-way handshake from `sdk/wifi`, both keys, the control port - 0.4 s from the connect request
+  MHz, the four-way handshake from `lib/wifi`, both keys, the control port - 0.4 s from the connect request
   to `JOINED`.
 - **V6** - DHCP, ARP and `ping 8.8.8.8` over the radio at 24 ms, `net-stack` unchanged; so the transmit
   descriptor and the CCMP receive path are both right, and the possible 8 MIC bytes do no harm. `wifi
@@ -403,7 +403,7 @@ driver will:
 | our interface | `MM_ADD_IF_REQ` (`0x06`) | the interface index every later message names |
 
 **Scan**: `SCANU_START_REQ` (`0x1000`); one `SCANU_RESULT_IND` (`0x1004`) per network carrying the whole
-beacon or probe response - so `sdk/wifi`'s IE parsing applies unchanged - and `SCANU_START_CFM` (`0x1001`)
+beacon or probe response - so `lib/wifi`'s IE parsing applies unchanged - and `SCANU_START_CFM` (`0x1001`)
 when the sweep ends. That maps onto `Station::scan_start`/`scan_step` one for one.
 
 **Join**: `SM_CONNECT_REQ` (`0x1800`) with the SSID, flags "control port on the host" and "WPA2 in use",
@@ -413,7 +413,7 @@ runs over EAPOL data frames, the keys go in with `MM_KEY_ADD_REQ` (`0x24`: pairw
 index, group against `0xFF`, cipher 2 = CCMP), and **`ME_SET_CONTROL_PORT_REQ` (`0x1404`) opens the port** -
 a step the Broadcom firmware does implicitly. Leaving: `SM_DISCONNECT_REQ` / `_IND`.
 
-**The handshake is in `sdk/wifi`** (`supplicant.rs`, moved 2026-10-05). It reached the chip through
+**The handshake is in `lib/wifi`** (`supplicant.rs`, moved 2026-10-05). It reached the chip through
 exactly two Broadcom calls, `ctrl::send_data` and `ctrl::install_key`; behind a two-method `KeyPath` it
 serves both chips, and the group rekey (`backlog/64`) came with it rather than being redone.
 
@@ -437,7 +437,7 @@ prediction written first.
 | **V2** | The upload | chip revision 7, firmware version `06090101`, the start confirmed |
 | **V3** | Bring-up messages | `wifi info` shows the efuse MAC and the firmware version |
 | **V4** | Scan | `wifi scan` lists the networks in the room |
-| **V5** | Join: the handshake moved to `sdk/wifi`, connect, keys, control port | `JOINED` |
+| **V5** | Join: the handshake moved to `lib/wifi`, connect, keys, control port | `JOINED` |
 | **V6** | The frame path: 802.11 -> 802.3 receive, descriptor transmit, `nic-driver`'s radio bridge on this board | `ping` over the radio, `net-stack` unchanged |
 | **V7** | Rekeys, inherited from the shared handshake | the `backlog/64` lines, on this radio |
 
@@ -489,7 +489,7 @@ it waits on replaced by a bounded poll of the same status bits. On the board: se
 rises in 42); the larger sample says that was chance.
 
 **The Pi 4 after this branch's two moves of shared code - verified (2026-10-05, built from `c87b1521`).**
-The handshake now in `sdk/wifi` and the radio bridge now in `radio.rs` ran on the Pi 4 unchanged: the join
+The handshake now in `lib/wifi` and the radio bridge now in `radio.rs` ran on the Pi 4 unchanged: the join
 from `/wifi.keys` at boot, the cable taking the link and giving it back with a `ping` either way, `wifi
 radio off`/`on` twice, `radio off hard` and `powercycle` each restarting onto the cold chip and rejoining,
 and `wifi forget` then a join with the passphrase. Its access point sends message 1 twice on every join and
@@ -500,7 +500,7 @@ radio ...`), which is the point of it: the radio in standby still answers a reke
 **Left open, recorded rather than closed (26.7):**
 
 - **V7, a group rekey answered on this radio.** It needs the board joined past the access point's rekey
-  interval, which no run so far lasted; the code is the shared `group_rekey` (`sdk/wifi/src/supplicant.rs`),
+  interval, which no run so far lasted; the code is the shared `group_rekey` (`lib/wifi/src/supplicant.rs`),
   the same code the Pi 4 runs and not yet seen on hardware there either (`backlog/64`), reached here by the same `pull` that carried DHCP and ping. Not seen is not shown.
 - Section 9's clock question, and `SCANU_CANCEL_REQ`, known only by its place in the source's enum.
 - `STAT` bit 27 (`SRVC_RQST` in Linux, which never reads it) is set after the TRNG's first seed; nothing

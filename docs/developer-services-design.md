@@ -764,7 +764,7 @@ is fine because the client pins roots, never leaves. Writing the handshake here 
 that nobody has audited, so it is tested against RFC 8448's traces, fuzzed as a parser, and kept to the one
 peer it serves.
 
-**Built, 2026-10-16: `sdk/tls` (`godspeed-tls`), a library, no service uses it yet.** The three parts
+**Built, 2026-10-16: `lib/tls` (`godspeed-tls`), a library, no service uses it yet.** The three parts
 above, as proposed. `no_std`, no heap, no `unsafe`; the caller owns the socket and every buffer, and hands
 the client one record at a time. What it was checked against:
 

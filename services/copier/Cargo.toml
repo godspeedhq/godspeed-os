@@ -9,9 +9,9 @@ name = "copier"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-churn = { path = "../../sdk/churn" }
+godspeed-churn = { path = "../../lib/churn" }
 godspeed = { path = "../../stdlib/rust" }
-godspeed-audio = { path = "../../sdk/audio" }
+godspeed-audio = { path = "../../lib/audio" }
 
 [features]
 # Hold every client reply 2.5 s, so `osdev test quit` (backlog/fixed/89) can watch a person wait on this

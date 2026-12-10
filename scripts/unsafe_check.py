@@ -7,10 +7,10 @@ Rules enforced (a "line" is a line containing the word `unsafe` that does not ST
   - kernel/src: a file whose unsafe count dropped below its baseline        -> INFO
     (safe to update the audit to lock in the reduction)
   - an inventory row naming a file that no longer exists                    -> FAIL
-  - services/: any unsafe line at all                                       -> FAIL
+  - services/, lib/: any unsafe line at all                                 -> FAIL
   - sdk/: unsafe outside SDK_PERMITTED (matched by FILE NAME) beyond the
     SDK_GRANDFATHERED floor                                                 -> FAIL
-  - services/examples/osdev/stdlib/sdk/wifi/sdk/tls: a crate root without
+  - services/examples/osdev/stdlib/lib: a crate root without
     `#![deny(unsafe_code)]`, or an `#[allow(unsafe_code)]` not on `#[no_mangle]` -> FAIL
 
 What it does NOT check: whether a block carries a `// SAFETY:` comment (18.3 is enforced by review,
@@ -29,6 +29,7 @@ REPO_ROOT   = Path(__file__).parent.parent
 KERNEL_SRC  = REPO_ROOT / "kernel" / "src"
 SERVICES    = REPO_ROOT / "services"
 SDK         = REPO_ROOT / "sdk"
+LIB         = REPO_ROOT / "lib"
 
 # 18.1 names the SDK files where `unsafe` is PERMITTED: the syscall ABI, the MMIO/DMA accessors a
 # userspace driver cannot do without, and the adversarial test module. Everything else under `sdk/`
@@ -125,10 +126,11 @@ def parse_audit() -> dict[str, int]:
 # reach the raw ABI could quietly grow a capability the system does not have.
 #
 # The attribute was already there; nothing checked it, so deleting it failed no gate.
-# `sdk/wifi` is a crate directory itself, which the walk below accepts as one crate. It is the one SDK
-# crate that is NOT the audited hardware/ABI layer (18.1), so it carries no `unsafe` and says so.
-# `sdk/tls` is the same: protocol and crypto over byte slices, with nothing to reach but its caller.
-DENY_ROOTS = ("services", "examples", "osdev", "stdlib", "sdk/wifi", "sdk/tls")
+# `lib/` holds the libraries beside the SDK (2026-12-10; they lived under `sdk/` until then). None of
+# them is the audited hardware/ABI layer (18.1): each is protocol, format or domain code over bytes and
+# `gs`, so every crate there carries no `unsafe` and says so. When they lived under `sdk/` only `wifi`
+# and `tls` were held to the attribute; the rest were held only to the SDK scan's zero count.
+DENY_ROOTS = ("services", "examples", "osdev", "stdlib", "lib")
 DENY_ATTR = "#![deny(unsafe_code)]"
 
 
@@ -260,6 +262,18 @@ def main() -> int:
                 f"  FAIL  {rel}: {n} unsafe line(s) - §18.2 forbids `unsafe` in a userspace service; "
                 f"move it behind a safe SDK wrapper (§18.1, e.g. sdk `adversarial`/`mmio`/`dma`)"
             )
+
+    # 18.2 for the libraries under `lib/`: no `unsafe` at all, as for a service. They were scanned as part
+    # of `sdk/` until they moved out of it on 2026-12-10, so this keeps the coverage they had there.
+    for rs_file in sorted(LIB.rglob("*.rs")):
+        rel = rs_file.relative_to(REPO_ROOT).as_posix()
+        if "target" in rel.split("/"):
+            continue
+        n = count_unsafe(rs_file)
+        if n > 0:
+            failures.append(
+                f"  FAIL  {rel}: {n} unsafe line(s) - 18.2 forbids `unsafe` in a library under lib/; "
+                f"move it behind a safe SDK wrapper (18.1)")
 
     # 18.1/18.2 for the SDK. THIS WAS SCANNED BY NOTHING: the script defined two roots, kernel/src
     # and services, so `sdk/`'s ~125 unsafe lines were audited by no tool at all - while 18.4 says

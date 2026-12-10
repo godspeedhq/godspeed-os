@@ -65,7 +65,7 @@ mod sdio;
 mod upload;
 
 use godspeed::{ipc::Message, ServiceContext};
-// The chip-independent half, shared with every radio driver (`sdk/wifi`). Imported at the root so the
+// The chip-independent half, shared with every radio driver (`lib/wifi`). Imported at the root so the
 // modules here keep writing `crate::crypto` and friends.
 use godspeed_wifi::eapol;
 use godspeed_wifi::sdio::SdioHost;

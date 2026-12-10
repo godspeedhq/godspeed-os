@@ -55,11 +55,11 @@ BASELINE = os.path.join(ROOT, "scripts", "DOC-SYMBOLS.baseline.txt")
 # library at all: every symbol `docs/stdlib-design.md` named was checked against a source set
 # that excluded the crate the document is about. A checker that silently covers nothing is
 # worse than no checker, because its silence reads as a pass.
-# `sdk/wifi/src` (2026-10-02): the radios' shared crate. When its modules moved out of `services/`,
+# `lib/wifi/src` (2026-10-02): the radios' shared crate. When its modules moved out of `services/`,
 # four names `docs/wifi.md` cites stopped resolving - which is this list doing its job, late.
 # `tests/kani/src` and `tests/host-ipc/tests` hold the harnesses and scenarios the invariant registry cites by
 # name, so they are code a doc may name (backlog/90).
-SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "sdk/wifi/src", "stdlib/rust/src", "osdev/src",
+SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "lib/wifi/src", "stdlib/rust/src", "osdev/src",
             "examples", "scripts", "tests/kani/src", "tests/host-ipc/tests"]
 # `verification` holds the invariant registry, the authoritative list of what is checked: a name in it that
 # stops resolving is a row that has stopped being true.

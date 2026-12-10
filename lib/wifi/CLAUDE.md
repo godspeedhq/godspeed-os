@@ -1,4 +1,4 @@
-# sdk/wifi/
+# lib/wifi/
 
 The chip-independent half of every WiFi driver, as a library: `godspeed-wifi` (`godspeed_wifi`).
 `no_std`, `#![deny(unsafe_code)]`, depending on `sdk/rust` and the standard library `stdlib/rust`

@@ -8,9 +8,9 @@ exception with its reason where the gate can see it." `one_way_check.py` counts 
 makes that `gs` covers; this asks the question underneath it, whether a crate LISTS `godspeed-sdk` in its
 `Cargo.toml` at all. A crate that does not cannot reach the SDK, so its whole surface is `gs`.
 
-THE RULE. A crate under `services/` or `examples/`, or a domain library under `sdk/` (every crate there but
-the SDK itself and the format crates below), may list `godspeed-sdk` only if
-`scripts/SDK-DEPENDENCY.baseline.txt` names it, with a reason. A library is named by its path, `sdk/usb`. So:
+THE RULE. A crate under `services/` or `examples/`, or a library under `lib/` (every crate there but the format
+crates below), may list `godspeed-sdk` only if
+`scripts/SDK-DEPENDENCY.baseline.txt` names it, with a reason. A library is named by its path, `lib/usb`. So:
   - a NEW crate starts without it, and is written on `gs` from its first line;
   - a crate that stops depending on the SDK must leave the list, so the list never claims more than is true
     and can only shrink;
@@ -24,12 +24,12 @@ A reason that names something `gs` merely LACKS yet (not something it should nev
 close, and the crate leaves the list when it is closed.
 
 THE DOMAIN LIBRARIES, since 2026-12-09. Step 2 as first written let them depend on the SDK, and this script
-looked only at `services/` and `examples/`. So `sdk/usb`, `sdk/wifi` and `sdk/audio` carried the SDK into every
+looked only at `services/` and `examples/`. So `lib/usb`, `lib/wifi` and `lib/audio` carried the SDK into every
 host, radio and audio driver that used them, while the list said those drivers were on `gs` alone: true of what
 each crate listed, not of what it could reach. All three moved to `gs` the same day, and a library is held to
 the list exactly as a program is, so a driver cannot reach the SDK through one again without a named reason.
 
-THE FORMAT CRATES. `sdk/churn` and `sdk/supcmd` hold message and data formats that used to live in the SDK
+THE FORMAT CRATES. `lib/churn` and `lib/supcmd` hold message and data formats that used to live in the SDK
 (the tear pattern; the supervisor's commands, death notices and device word). They are shared by in-tree
 programs written on `gs`, and they stay outside both the SDK and `gs`'s promise. What keeps one from growing
 into a second way to write a program is that it DEPENDS ON NOTHING: with no dependency it cannot make a
@@ -45,11 +45,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "scripts", "SDK-DEPENDENCY.baseline.txt")
 TOPS = ("services", "examples")
-# The SDK itself is not a client of the SDK.
-SDK_SELF = "sdk/rust"
 DEP = re.compile(r'^\s*godspeed-sdk\s*=', re.M)
 # Format crates: constants and pure functions, depending on nothing (see the header).
-FORMAT_CRATES = ("sdk/churn", "sdk/supcmd")
+FORMAT_CRATES = ("lib/churn", "lib/supcmd")
 DEPS_SECTION = re.compile(r'^\[(?:target\.[^\]]*\.)?(?:build-|dev-)?dependencies(?:\.[^\]]*)?\]', re.M)
 # A reason is a sentence, not a placeholder: a one-word entry would satisfy the letter of the rule and none
 # of its point, which is that a reviewer can read WHY.
@@ -67,11 +65,11 @@ def all_crates():
             toml = os.path.join(base, name, "Cargo.toml")
             if os.path.isfile(toml):
                 out.append((name, toml))
-    base = os.path.join(ROOT, "sdk")
+    base = os.path.join(ROOT, "lib")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
-        rel = f"sdk/{name}"
+        rel = f"lib/{name}"
         toml = os.path.join(base, name, "Cargo.toml")
-        if rel != SDK_SELF and rel not in FORMAT_CRATES and os.path.isfile(toml):
+        if rel not in FORMAT_CRATES and os.path.isfile(toml):
             out.append((rel, toml))
     return out
 

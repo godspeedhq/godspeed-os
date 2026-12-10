@@ -10,5 +10,5 @@ path = "src/main.rs"
 
 [dependencies]
 godspeed = { path = "../../stdlib/rust" }
-# The request protocol, the test tone and `/system/services/<driver>/settings`, shared with `audio-driver` (sdk/audio).
-godspeed-audio = { path = "../../sdk/audio" }
+# The request protocol, the test tone and `/system/services/<driver>/settings`, shared with `audio-driver` (lib/audio).
+godspeed-audio = { path = "../../lib/audio" }

@@ -158,7 +158,7 @@ impl Host {
         }
         let op = p.first().copied().unwrap_or(0);
         // The function protocol's range, `OP_INFO` to `OP_REPLUG` less the supervisor's ask: what
-        // `godspeed_wifi::usbfn::is_request` says, written out because this host does not link `sdk/wifi`.
+        // `godspeed_wifi::usbfn::is_request` says, written out because this host does not link `lib/wifi`.
         if !(usbfn::OP_INFO..=usbfn::OP_REPLUG).contains(&op) || op == usbdev::ASK {
             return;
         }

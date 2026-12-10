@@ -83,7 +83,7 @@ pub const KIND_SCRUB: u8 = 3;
 /// The one job kind with a REAL percentage that is not a byte count: its bound is a duration, so
 /// elapsed-over-total is a true measure rather than an invented one.
 ///
-/// The content pattern is `godspeed_churn` (`sdk/churn`), NOT a copy of it. The shell's `churn verify` reads the same
+/// The content pattern is `godspeed_churn` (`lib/churn`), NOT a copy of it. The shell's `churn verify` reads the same
 /// module, so a writer here and a checker there cannot drift - and if they did, verify would report
 /// "NONE torn" while no longer able to recognise a tear, which is a safety check that passes
 /// because it broke.

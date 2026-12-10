@@ -1852,7 +1852,7 @@ Sealed, Delivered".
 
 The registry had to be reached over HTTPS; software fetched over a channel anyone can alter is software
 anyone can replace. No TLS library fit this tree as it stood. The one that keeps to the no-heap rule is
-Apache-2.0 only, which GPL-2.0-only cannot include, and the rest need a heap or are C. So `sdk/tls` is a TLS
+Apache-2.0 only, which GPL-2.0-only cannot include, and the rest need a heap or are C. So `lib/tls` is a TLS
 1.3 client written from RFC 8446: the key schedule, the record layer, the handshake, and the verifier that
 says why a chain was refused. The parts that are easy to get subtly wrong were taken, on purpose, from
 libraries built for them: RustCrypto's hashes and AES-GCM, dalek's X25519, `p256` and `p384`, and

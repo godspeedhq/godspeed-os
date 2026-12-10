@@ -234,7 +234,7 @@ cannot ask a service to report it (§11.4).
 
 The Pi 4's onboard radio, and the VisionFive 2 Lite's AIC8800 (`docs/wifi-aic8800.md`: scan, WPA2 join,
 DHCP and ping over it, the cable taking the link back). The chip-independent half - the handshake, the key file, the wire protocol, the
-SDIO protocol and the `Station` a serve loop drives - is a library, `sdk/wifi`, shared with the radios to
+SDIO protocol and the `Station` a serve loop drives - is a library, `lib/wifi`, shared with the radios to
 come. A respawn adopts a firmware still running; a stopped one is power-cycled cold.
 
 **Peers:** `fs`, `power`.
