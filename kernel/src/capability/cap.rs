@@ -50,6 +50,16 @@ impl Capability {
 
     /// Produce a narrowed copy of this cap for a GRANT transfer (§7.4): the mask, plus this cap's `ONCE`,
     /// which `Rights::narrow` keeps (backlog/90 D5). Panics in debug builds if `mask` would widen rights.
+    ///
+    /// Proved by Creusot (`tests/creusot`): the copy names the same resource at the same generation, keeps the
+    /// call number a reply cap carries (MISCIS-Lean `ReplyTag.move`: a moved reply cap still answers its call),
+    /// and holds no right the original lacks.
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::requires(mask.0 & !self.rights.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.call == self.call))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.resource_id.0 == self.resource_id.0))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.generation.0 == self.generation.0))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.rights.0 & !self.rights.0 == 0u8))]
     pub fn narrow_for_grant(&self, mask: Rights) -> Self {
         // Every bit in mask must already be in self.rights - no widening.
         debug_assert!(
@@ -69,6 +79,15 @@ impl Capability {
     /// mints it with GRANT only so it can transfer it (§8.5 rule 1 - an embedded cap must be
     /// grantable), but the recipient only *uses* it (invokes); it must not re-delegate it - the owner
     /// controls delegation by minting fresh caps.
+    ///
+    /// Proved by Creusot (`tests/creusot`): the same resource, generation and call number, no right the original
+    /// lacks, and no GRANT.
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.call == self.call))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.resource_id.0 == self.resource_id.0))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.generation.0 == self.generation.0))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.rights.0 & !self.rights.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.rights.0 & 16u8 == 0u8))]
     pub fn without_grant(&self) -> Self {
         Capability {
             resource_id: self.resource_id,

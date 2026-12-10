@@ -95,7 +95,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 | 3 | A reply cap's call number | model: add the field to `Cap`, or route `Call` through a post-with-ONCE step | finding 2 |
 | 4 | D37's two-phase clear (kill, then reserve) | **host test: done** - `tests/host-ipc/tests/t13_reuse_clears_a_late_registration.rs` | `LifeStep.killTask`, `SchStep.reserve` |
 | 5 | Interrupt routing (`interrupt/route.rs`) | host test with a controller stub, beside the real `routing.rs`; then the model's half-queue reserve | IRQ rows, finding 5 |
-| 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | creusot: `ensures result.call == self.call` | `ReplyTag.move` |
+| 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | **creusot: done** - both proved, with resource, generation and no widening | `ReplyTag.move` |
 | 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | creusot, once factored as a pure function | `Step.derive` |
 | 8 | The orders the proofs rest on: the handshake's four, D37's clears, and the kill path's unregister before free | a source-order check in `scripts/`. Kani cannot interleave threads | handshake rows |
 | 9 | The short sleep that ended early (D40) | a QEMU test of two short sleeps in a row on ARMv7 | `Wake.sleep` |
@@ -165,7 +165,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `spawnTask` | `reserve_task_slot`, `commit_task` | current | review | hard |
 | ReplyTag `Rt`, `spawn`, `kill`, `send`, `reply`, `timeout`, `ret`, `dead`, `recv` | `RoutingEntry.awaited_call`, `next_call`, `reply`; `try_register`, `kill_endpoint`, `place_reply_locked`, `end_call`, `call_dequeue` | current | pinned: host t3, t5a-c, t9, t10, t12a-f | - |
 | ReplyTag `call` | `do_call`, `routing::begin_call` | current | partial: `begin_call` host t12; `do_call` review | host test, if factored |
-| ReplyTag `move` | `handle_send_with_cap`; `Capability::narrow_for_grant`, `without_grant` | current | review | creusot (close-first 6) |
+| ReplyTag `move` | `handle_send_with_cap`; `Capability::narrow_for_grant`, `without_grant` | current | partial: the copy keeps the call number, **proved 2026-12-10** by Creusot; the move itself is review | - |
 | ReplyTag `TStamp`, `Rt.init` | `dispatch::build_message`, `TABLE` | current | review | host test |
 | Reply `RMsg`, `Rp`, `call`, `reply`, `timeout`, `ret`, `takeFrom`; Mailbox `M`, `Mb`, `reply`, `take` | the pre-reply-tag path, and `MessageQueue::dequeue_matching` | **superseded** (finding 1) | - | kept as the record of the old code |
 | Reply `Inc`, `CallRec`, `alive`, `spawn`, `kill`, `send`, `dead`, `recv`, `move`, `Stamp` | as ReplyTag's | current | as ReplyTag's | - |

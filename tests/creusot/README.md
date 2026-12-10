@@ -11,10 +11,12 @@ The contracts are written on the production functions themselves, as `#[cfg_attr
 `cfg(creusot)` and the kernel build never does, so the kernel carries them inert and does not depend on
 `creusot-std`. This crate includes those files by `#[path]` (`src/capability/mod.rs`, `src/ipc/mod.rs`).
 
-Proved: `Rights::contains`, `narrow` (including how it keeps `ONCE`), `without` and `union`; `Generation::bump`
-below the ceiling (at `u32::MAX` it panics, which Kani shows); `MessageQueue::is_full`, `is_empty`, `enqueue` and
+Proved: `Rights::contains`, `narrow` (including how it keeps `ONCE`), `without` and `union`;
+`Capability::narrow_for_grant` and `without_grant`, which keep the resource, the generation and a reply cap's call
+number and never widen (MISCIS-Lean's `ReplyTag.move`); `Generation::bump` below the ceiling (at `u32::MAX` it panics, which Kani shows); `MessageQueue::is_full`, `is_empty`, `enqueue` and
 `dequeue`, keeping head and length in range. The contract on each function says exactly what is claimed.
-The proofs are not vacuous: with `narrow` changed to drop `ONCE`, or `enqueue` to move the head, the proof failed.
+The proofs are not vacuous: with `narrow` changed to drop `ONCE`, `enqueue` to move the head, or `narrow_for_grant`
+to drop the call number, the proof failed.
 
 **Not proved:** every other function in those files, including `dequeue_matching` (a loop that would need
 invariants) and `Message::new`; `next_generation`, which Creusot cannot translate (a `static`) and is left to the

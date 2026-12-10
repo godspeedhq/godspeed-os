@@ -16,6 +16,8 @@ proved=(
   capability/rights/impl_Rights/without
   capability/rights/impl_Rights/union
   capability/generation/impl_Generation/bump
+  capability/cap/impl_Capability/narrow_for_grant
+  capability/cap/impl_Capability/without_grant
   ipc/queue/impl_MessageQueue/is_full
   ipc/queue/impl_MessageQueue/is_empty
   ipc/queue/impl_MessageQueue/enqueue
