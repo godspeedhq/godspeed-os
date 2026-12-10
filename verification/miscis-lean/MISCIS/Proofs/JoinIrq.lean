@@ -53,8 +53,10 @@ theorem sys4Step_proj {s s' : Sys4} (h : Sys4Step s s') : Sys3Star s.k3 s'.k3 �
   | register ho hlt hle => exact ⟨Sys3Star.refl _, IrqStar.tail (IrqStar.refl _) (IrqStep.register ho hlt)⟩
   | deliver hr hl hroom =>
     exact ⟨Sys3Star.tail (Sys3Star.refl _)
-             (Sys3Step.ipcOnly (SysStep.kernelSend hl hroom) rfl (awaitingSet_wakeRecv _ _)),
+             (Sys3Step.ipcOnly (SysStep.kernelSend hl (Nat.lt_of_lt_of_le hroom (Nat.div_le_self _ _))) rfl
+               (awaitingSet_wakeRecv _ _)),
            IrqStar.tail (IrqStar.refl _) (IrqStep.deliver hr)⟩
+  | miss hr _ => exact ⟨Sys3Star.refl _, IrqStar.tail (IrqStar.refl _) (IrqStep.deliver hr)⟩
   | unmask hr ho hlt => exact ⟨Sys3Star.refl _, IrqStar.tail (IrqStar.refl _) (IrqStep.unmask hr ho hlt)⟩
 
 theorem sys4Star_proj {a b : Sys4} (h : Sys4Star a b) : Sys3Star a.k3 b.k3 ∧ IrqStar a.q b.q := by
@@ -88,7 +90,14 @@ theorem routesLive_step {s s' : Sys4} (hI : RoutesLive s.k3.k.i s.q) (h : Sys4St
     · subst hxv; simp at hx; subst hx; exact Or.inl hle
     · rw [upd_other _ _ hxv] at hx; exact hI x e hx
   | deliver hr hl hroom => intro x e hx; exact hI x e hx
+  | miss hr _ => intro x e hx; exact hI x e hx
   | unmask hr ho hlt => intro x e hx; exact hI x e hx
+
+/-- An interrupt never takes the queue's second half: what `deliver` leaves is at most half full (and `miss`
+queues nothing). Clients may fill the rest; the reserve is theirs. -/
+theorem deliver_within_reserve {i : Ipc} {e : ResId} {m : Msg} (hroom : (i.q e).length < IRQ_NOTIFY_RESERVE) :
+    ((upd i.q e (i.q e ++ [m])) e).length ≤ IRQ_NOTIFY_RESERVE := by
+  simp [upd]; omega
 
 theorem j4_routes_live {s : Sys4} (h : Sys4Reachable s) : RoutesLive s.k3.k.i s.q := by
   suffices ∀ {a b : Sys4}, Sys4Star a b → RoutesLive a.k3.k.i a.q → RoutesLive b.k3.k.i b.q from

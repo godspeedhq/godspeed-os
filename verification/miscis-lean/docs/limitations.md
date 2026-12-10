@@ -47,7 +47,9 @@ What the machine-checked results do NOT establish. Read this before citing any o
     more behaviour, not less, so its two safety theorems are not weakened by them; but they are about this model,
     not the IPC model, and nothing yet proves the two agree on the steps they share.
 15. **Interrupt routing is modelled on its own** (Phase 7, 2026-12-07); the controller is assumed to mask and
-    unmask as asked, and delivery's queue reserve and retry (`try_notify`, `retry_missed`) are not modelled. SMP
+    unmask as asked. Since 2026-12-10 the joined model queues an interrupt only below the reserve and otherwise masks
+    the line (`miss`); the owed bit and its one retry (`retry_missed`) are not modelled - any later `deliver` stands
+    for it, a superset - and are pinned by the host test `t14_interrupt_route.rs` instead. SMP
     routing has no model of its own: its two obligations reduce to the IPC, memory and scheduling models, and
     SMP-L2 holds there only under sequential consistency for the kill-and-claim handshake, which the code makes
     SeqCst and the models make one step.

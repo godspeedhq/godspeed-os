@@ -84,6 +84,10 @@ and each is recorded for the model to follow.
    the queue's depth (`IRQ_NOTIFY_RESERVE`). Otherwise it masks the line and owes the notice, retried on the tick
    (`note_missed`, `retry_missed`). The model enqueues whenever there is room and has no owed notice. Closing it is a
    model change, then a host test of `interrupt/route.rs`.
+   **Closed 2026-12-10.** The host test (`t14_interrupt_route.rs`) pins the code: reserve, owed, paid once, dropped
+   with its route. The joined model's `deliver` now queues only below `IRQ_NOTIFY_RESERVE`, and `miss` masks the
+   line and queues nothing (`deliver_within_reserve`). The owed bit stays abstract: the model lets any later
+   `deliver` stand for the tick's retry, a superset.
 6. **A memory budget starts at the base footprint.** The kernel charges the image, stack and context pages to a
    task's budget at spawn, and charges `AllocMem` before mapping. The model starts at zero and so allows more. The
    model is looser, so nothing proved is wrong, but the limit it describes is not the kernel's.
@@ -104,7 +108,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 | 2 | A dead task's steps until it leaves its core | **model: done** - `Mem.acts`, the dying `unmask`; re-proved | finding 3 |
 | 3 | A reply cap's call number | **model: done** - `transfer` and `post` take `once`; the number is abstracted (ReplyTag models it, Creusot pins it) | finding 2 |
 | 4 | D37's two-phase clear (kill, then reserve) | **host test: done** - `tests/host-ipc/tests/t13_reuse_clears_a_late_registration.rs` | `LifeStep.killTask`, `SchStep.reserve` |
-| 5 | Interrupt routing (`interrupt/route.rs`) | **host test: done** - `tests/host-ipc/tests/t14_interrupt_route.rs`, the real `route.rs` beside the real `routing.rs`; the model's half-queue reserve is still to do | IRQ rows, finding 5 |
+| 5 | Interrupt routing (`interrupt/route.rs`) | **host test and model: done** - `tests/host-ipc/tests/t14_interrupt_route.rs`, the real `route.rs` beside the real `routing.rs`; the joined `deliver` keeps the reserve, `miss` masks only | IRQ rows, finding 5 |
 | 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | **creusot: done** - both proved, with resource, generation and no widening | `ReplyTag.move` |
 | 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | **creusot: done** - factored as `Capability::derived` and proved | `Step.derive` |
 | 8 | The orders the proofs rest on: the handshake's four, D37's clears, and the kill path's unregister before free | **done** - `scripts/source_order_check.py`, in every build, with its own mutants | handshake rows |
@@ -169,7 +173,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `Ipc.init` | `routing::TABLE` | current | review | host test |
 | `register`, `dropOn`, `wakeRecv`, `wakeOn`, `killEp`, `killTask` | `routing::register`, `take_oldest`, `enqueue_locked`, `kill_task_by_slot` | current | pinned on the routing half: host t0, t1b, t3, t9, t11 | hard (the kill path) |
 | `sendRoom`, `sendFull`, `recvEmpty`, `recvNone`, `recvPromote` | `handle_send`, `block_sender`, `handle_recv`, `dequeue_locked`, `promote_waiter` | current | pinned: host t0, t1a, t1c, t1d, t2a-c | - |
-| `kernelSend` | `interrupt::route::deliver`, `routing::enqueue_from_interrupt` | current (the half-queue reserve is over-approximated) | pinned **2026-12-10**: host t14 delivers through `enqueue_from_interrupt` | - |
+| `kernelSend` | `interrupt::route::deliver`, `routing::enqueue_from_interrupt` | current (the half-queue reserve modelled 2026-12-10) | pinned **2026-12-10**: host t14 delivers through `enqueue_from_interrupt` | - |
 | `call` | `dispatch::do_call` | current, but a `Call` that blocks on a full queue awaits its reply once promoted, where `recvPromote` makes it plain ready | review (`do_call` is not host-compiled) | hard; host test if its routing sequence is factored out |
 | `reply` | `place_reply_locked`, `call_dequeue` | current | pinned on the routing half: host t12a-d | - |
 | `spawnTask` | `reserve_task_slot`, `commit_task` | current | review | hard |
@@ -213,7 +217,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 |---|---|---|---|---|
 | `Irq`, `boot`, `register`, `deliver`, `release`, `freeId`, `alloc` | `interrupt::route::IRQ_TABLE`, `register`, `deliver`, `unregister_endpoint`; `ipc::alloc_endpoint_id`, `free_endpoint_id` | current or moved | partial: route's half (`register`, `deliver`, `unregister_endpoint`, masking, the EOI) **pinned 2026-12-10** by host t14; the endpoint ids are review | host test (`ipc/mod.rs`) |
 | `unmask` | `dispatch::handle_irq_unmask`, `route::registered_endpoint` | **changed**: no liveness check (finding 3) | modelled **2026-12-10** (a dying owner may unmask) | host test |
-| `JoinIrq.deliver` | `route::deliver`, `try_notify`, `enqueue_from_interrupt` | **changed**: the half-queue reserve and the owed notice (finding 5) | the code **pinned 2026-12-10** by host t14 (reserve, owed, paid once, dropped with its route) | model |
+| `JoinIrq.deliver` | `route::deliver`, `try_notify`, `enqueue_from_interrupt` | **changed**: the half-queue reserve and the owed notice (finding 5) | the code **pinned 2026-12-10** by host t14 (reserve, owed, paid once, dropped with its route); the reserve **modelled 2026-12-10** (`miss`), the owed bit abstracted | - |
 | `IStage`, `kill`, `reap`, `RoutesLive`, `quiet`, `life` | `kill_task_by_slot` (unregister before the endpoint dies), `release_dead_slot` | current | review | hard; source-order check (`RoutesLive`'s orders) |
 
 ### The handshake (`Handshake`)

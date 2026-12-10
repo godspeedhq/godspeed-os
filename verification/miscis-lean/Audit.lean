@@ -162,6 +162,7 @@ open MISCIS
 #print axioms MISCIS.j4_irq_reachable
 #print axioms MISCIS.j4_sys_reachable
 #print axioms MISCIS.j4_routes_live
+#print axioms MISCIS.deliver_within_reserve
 #print axioms MISCIS.j4_freed_id_unrouted
 #print axioms MISCIS.Tests.JoinIrq.reach_w4
 #print axioms MISCIS.Tests.JoinIrq.delivered

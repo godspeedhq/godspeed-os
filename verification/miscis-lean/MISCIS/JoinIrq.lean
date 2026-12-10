@@ -55,6 +55,9 @@ structure Sys4 where
 
 def Sys4.init : Sys4 := ⟨Sys3.init, Irq.boot⟩
 
+/-- `IRQ_NOTIFY_RESERVE`, `interrupt/route.rs`: an interrupt event is queued only below half the queue. -/
+def IRQ_NOTIFY_RESERVE : Nat := QUEUE_DEPTH / 2
+
 inductive Sys4Step : Sys4 → Sys4 → Prop
   /-- A step of the joined kernel that changes no endpoint's liveness: the interrupt table is left alone. -/
   | quiet {s : Sys4} {k3' : Sys3} (h : Sys3Step s.k3 k3') (hl : k3'.k.i.live = s.k3.k.i.live) :
@@ -68,12 +71,20 @@ inductive Sys4Step : Sys4 → Sys4 → Prop
   | register {s : Sys4} {v : Vec} {e : ResId} {t : TaskId} (ho : s.q.owner e = some t) (hlt : s.q.stage t = .live)
       (hle : s.k3.k.i.live e = true) :
       Sys4Step s ⟨s.k3, { s.q with route := upd s.q.route v (some e), masked := upd s.q.masked v false }⟩
-  /-- `route::deliver`: the line masked, and the interrupt event queued at the routed endpoint. -/
+  /-- `route::deliver`: the line masked, and the interrupt event queued at the routed endpoint - only below half
+  the queue (`IRQ_NOTIFY_RESERVE`), so a flood of interrupts leaves the other half to the driver's clients. -/
   | deliver {s : Sys4} {v : Vec} {e : ResId} {m : Msg} (hr : s.q.route v = some e)
-      (hl : s.k3.k.i.live e = true) (hroom : (s.k3.k.i.q e).length < QUEUE_DEPTH) :
+      (hl : s.k3.k.i.live e = true) (hroom : (s.k3.k.i.q e).length < IRQ_NOTIFY_RESERVE) :
       Sys4Step s ⟨⟨⟨s.k3.k.c, { s.k3.k.i with q := upd s.k3.k.i.q e (s.k3.k.i.q e ++ [m]),
                                                 run := fun u => wakeRecv e (s.k3.k.i.run u) }⟩, s.k3.r⟩,
                   { s.q with masked := upd s.q.masked v true }⟩
+  /-- `route::deliver` at or above the reserve: the line is masked and nothing is queued; the notice is owed
+  (`note_missed`). The tick pays it (`retry_missed`) as a later `deliver` of the same vector, which this model allows
+  whenever the route stands: the owed bit itself is not modelled, so the model's retries are a superset of the
+  tick's. That an owed notice is paid once, and dropped with its route, is the host test's (`t14`). -/
+  | miss {s : Sys4} {v : Vec} {e : ResId} (hr : s.q.route v = some e)
+      (hfull : IRQ_NOTIFY_RESERVE ≤ (s.k3.k.i.q e).length) :
+      Sys4Step s ⟨s.k3, { s.q with masked := upd s.q.masked v true }⟩
   /-- `IrqUnmask`: the route's owner reopens the line, live or dying (as `Irq.unmask`). -/
   | unmask {s : Sys4} {v : Vec} {e : ResId} {t : TaskId} (hr : s.q.route v = some e) (ho : s.q.owner e = some t)
       (hlt : s.q.stage t = .live ∨ s.q.stage t = .dying) :
