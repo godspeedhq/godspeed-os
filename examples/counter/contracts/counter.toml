@@ -14,7 +14,7 @@ limit   = "64MiB"
 [capabilities]
 # Explicit grants only - this service can do ONLY what is listed (Commandment VII, no ambient
 # authority). The FULL set of declarable capabilities is in `contracts/schema/service.schema.json`
-# (validated by `osdev validate`) and `contracts/CLAUDE.md`. The options are: ipc_send,
+# (validated by `osdev validate`) and `contracts/README.md`. The options are: ipc_send,
 # ipc_receive, log_write, the authority keys
 # (console_push, resource_mint, service_control, cpu_clock, pci_cfg) and the driver hw_* keys.
 ipc_send    = ["fs"]        # send file-API ops (read/write /counter.dat) to the fs service
@@ -25,4 +25,4 @@ log_write   = true          # may write progress + recovery messages to the kern
 # the ready cores: the right default for almost every service. (Omitting does NOT mean "core 0".)
 # Pin a core only with a real reason (cross-core parallelism, a driver's interrupt locality, or
 # isolation) by adding `[placement]` with `core = N` (0-15); a pin is STRICT (honored, never
-# rerouted; an unavailable core rejects the spawn). CLAUDE.md §9.2/§13.2, contracts/CLAUDE.md.
+# rerouted; an unavailable core rejects the spawn). CLAUDE.md §9.2/§13.2, contracts/README.md.

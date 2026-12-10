@@ -33,7 +33,7 @@
 
 use core::sync::atomic::Ordering;
 // `portable_atomic`, not `core` - the repo-wide rule that keeps the kernel word-size portable
-// (`arch/CLAUDE.md`). Nothing here is 32-bit yet, but the rule exists so nobody has to remember.
+// (`arch/README.md`). Nothing here is 32-bit yet, but the rule exists so nobody has to remember.
 use portable_atomic::AtomicU64;
 
 /// The BCM2711 has exactly four Cortex-A72 cores, so per-core state here is a fixed array indexed by

@@ -68,7 +68,7 @@ TOKEN = re.compile(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+
 
 # A PATH-QUALIFIED citation, checked on its FINAL segment: `control::process_pending`,
 # `dwc2::hotplug_poll`. Added after the first sweep, because `TOKEN` requires the whole backtick
-# content to be one identifier and so could not see either - and `kernel/CLAUDE.md` says in as many
+# content to be one identifier and so could not see either - and `kernel/CLAUDE.md` said in as many
 # words that `control::process_pending` "does not exist". A path inside backticks is an identifier by
 # construction and never prose, so this is the cheap half of the widening: it found 5 names in 8
 # sites, with no false alarms to baseline.

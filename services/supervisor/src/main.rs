@@ -16,7 +16,7 @@
 //!   2. In non-bare-metal builds, `pong` on core 1 then `ping` on core 0 (§23.2), then the probes.
 //!   3. Spawns the service set: time, control, power, hw-enumerator, the USB hosts, block-driver, fs,
 //!      shell, the radio and audio drivers, nic-driver, net-stack - in dependency order
-//!      (`services/CLAUDE.md`).
+//!      (`services/README.md`).
 //!   4. Asks each reporting USB host for its device report, converges, and logs "supervisor: ready". A
 //!      USB device's driver - `wifi-usb` - is started on that report and on every later one (`usb_report`),
 //!      never in step 3.
@@ -2634,7 +2634,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     //
     // BEFORE nic-driver, because nic-driver declares this service as a peer (the radio is the link's
     // fifth backend, docs/wifi.md 2) and a peer already in the name-cap map wires at spawn; one that is
-    // not costs a round of failure and reacquire (services/CLAUDE.md, the spawn order is a dependency
+    // not costs a round of failure and reacquire (services/README.md, the spawn order is a dependency
     // order). The radio's own bring-up runs in its task and holds nobody up.
     // Wired to `fs` for `/system/shared/wifi/keys` (the storage chain is up by here, so the cap wires at spawn).
     #[cfg(has_wifi_driver)]

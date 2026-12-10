@@ -1653,7 +1653,7 @@ unsafe extern "C" fn df_stub() {
 
 /// Say the one thing a double fault most likely is, and stop every core. Deliberately the least it can
 /// do: a fixed string through the lock-free writer and the halt, since anything more is a chance to fault
-/// a third time (`arch/CLAUDE.md`, "a fault report needs a re-entrancy guard ... say the LEAST").
+/// a third time (`arch/README.md`, "a fault report needs a re-entrancy guard ... say the LEAST").
 extern "C" fn df_handler() -> ! {
     // SAFETY: the lock-free serial writer, valid from any context; this core is not coming back.
     unsafe {

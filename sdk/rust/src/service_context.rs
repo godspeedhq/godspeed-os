@@ -3455,7 +3455,7 @@ impl ServiceContext {
         //
         // 12 bits per slot is 4095 against a MAX_CAPS_PER_TASK of 64 - room to grow by 60x - and
         // `right` is a u8, so the whole thing lands in 24 bits with 8 to spare. This is the A-U1
-        // rule from arch/arm/CLAUDE.md: on a 32-bit ABI, a syscall argument that does not fit in one
+        // rule from arch/arm/README.md: on a 32-bit ABI, a syscall argument that does not fit in one
         // register must be narrowed at the wrapper, never assumed to survive.
         // REJECT a handle that does not fit its field instead of letting it corrupt the next one.
         //

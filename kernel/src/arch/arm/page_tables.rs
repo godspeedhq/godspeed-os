@@ -35,7 +35,7 @@ pub const PAGE_SIZE: usize = 4096;
 pub struct VirtAddr(pub u64);
 
 bitflags::bitflags! {
-    /// Neutral page flags. The names are x86-flavoured (the documented leak, `arch/CLAUDE.md`); the
+    /// Neutral page flags. The names are x86-flavoured (the documented leak, `arch/README.md`); the
     /// ARM encoder below maps them onto short-descriptor bits. `WRITABLE` off = read-only; `NO_EXEC`
     /// sets XN; `USER` grants PL0 access (`l2_small_page`). arm32 selects Normal non-cacheable
     /// from `PCD | PWT` (`fb_extra_page_flags`); `WRITE_COMBINE` only drops the shareable bit, so the
@@ -316,7 +316,7 @@ pub fn read_page_table_base() -> u64 {
 /// L1, so the flush is owed - and it is paid in `context_switch.rs`, which issues `TLBIALL` whenever
 /// TTBR0 changes, not here. No neutral code calls this now: its one neutral caller was the TLB
 /// shootdown's full-flush reload, deleted on 2026-10-10 with the shootdown (`backlog/fixed/80` K20), and it
-/// never flushed anything on this port (`arch/CLAUDE.md`).
+/// never flushed anything on this port (`arch/README.md`).
 pub unsafe fn write_page_table_base(base: u64) {
     // SAFETY: `mcr p15, 0, _, c2, c0, 0` writes TTBR0 at PL1; ISB ensures the following instruction
     // is fetched under the new tables. Caller guarantees `base` is a valid 16 KiB-aligned L1.

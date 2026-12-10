@@ -13,7 +13,7 @@ limit   = "32MiB"
 
 [capabilities]
 # Explicit grants only (Commandment VII). The FULL set of declarable capabilities is in
-# `contracts/schema/service.schema.json` (validated by `osdev validate`) and `contracts/CLAUDE.md`.
+# `contracts/schema/service.schema.json` (validated by `osdev validate`) and `contracts/README.md`.
 # The options: ipc_send, ipc_receive, log_write, the authority keys (console_push, resource_mint,
 # service_control, cpu_clock, pci_cfg) and the hw_* keys. A driver uses the hw_* options:
 

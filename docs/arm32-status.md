@@ -148,8 +148,8 @@ into the ARM image there is **one** list to edit:
 3. Rebuild: `python scripts/arm_build.py --release`. If the supervisor should *spawn* it at boot, that is
    a supervisor-manifest change (same as x86), not an ARM-specific step.
 
-A **hardware** driver is different - see `kernel/src/arch/arm/CLAUDE.md` (the ARM syscall ABI, the
-userspace-driver rule, DMA cache coherence) and `kernel/src/arch/CLAUDE.md` ("Porting a driver: the
+A **hardware** driver is different - see `kernel/src/arch/arm/README.md` (the ARM syscall ABI, the
+userspace-driver rule, DMA cache coherence) and `kernel/src/arch/README.md` ("Porting a driver: the
 method").
 
 ## Known issues / gotchas
@@ -258,7 +258,7 @@ GodspeedOS way.
 - **SDK DMA cache-coherence (SEC-28) - ANSWERED, by mapping rather than by hooks.** The other option
   `dma.rs` itself named was taken: `DMA_ARENA_UNCACHED = true` on ARM, so the kernel maps a service's DMA
   arena non-cacheable at spawn and `sdk/rust/src/dma.rs` needs no cache maintenance. `services/dwc2`
-  DMAs through it today, and `kernel/src/arch/arm/CLAUDE.md`'s SEC-28 bullet records the same answer.
+  DMAs through it today, and `kernel/src/arch/arm/README.md`'s SEC-28 bullet records the same answer.
 - **Watchdog / PM reset (`hardware_reset`) - DONE + QEMU-verified** (2026-07-23). Was a stub that spun, so
   the shell `reboot` (and the Ctrl+Alt+Del chord that routes through it) hung the Pi 2 instead of resetting
   it. Now does the BCM2835 power-management watchdog reset (`arch/arm/mod.rs`): write `PM_WDOG` (peripheral
@@ -283,9 +283,9 @@ GodspeedOS way.
 
 ## See also
 
-- **`kernel/src/arch/arm/CLAUDE.md`** - the implementer's reference: the ARM syscall ABI (and its one
+- **`kernel/src/arch/arm/README.md`** - the implementer's reference: the ARM syscall ABI (and its one
   wider-than-u32 constraint), the boot flow, the userspace-driver rule, and the SMP/DMA hazards.
-- **`kernel/src/arch/CLAUDE.md`** - the arch boundary + "Porting a driver: the method" (the doctrine).
+- **`kernel/src/arch/README.md`** - the arch boundary + "Porting a driver: the method" (the doctrine).
 - **`docs/multi-arch.md`** - the cross-arch proof and per-arch bring-up notes.
 - **Audits of this branch:** `audits/kernel-audit.md` Audit 5 (the arm32 kernel layer) and
   `audits/userspace-audit.md` Audit 4 (the arm SDK ABI).
@@ -331,7 +331,7 @@ the cause was never identified. Recording it so the next attempt does not repeat
 **Leads for the next attempt**, in the order worth trying:
 1. The only new *behaviour* in the shell's hot loop is that `sleep_ms` issues an extra syscall -
    **InspectKernel query 16** - before each sleep. Query 16 is NOT in the ungated set (`docs`/
-   `syscall/CLAUDE.md`: ungated are 0,3,9,10,11,12,13), so it is gated on INTROSPECT. Check what that
+   `syscall/README.md`: ungated are 0,3,9,10,11,12,13), so it is gated on INTROSPECT. Check what that
    syscall does on ARM from the shell's context before assuming it is harmless; caching the value once
    at startup instead of per-sleep would sidestep it entirely and is the cheapest thing to try.
 2. The shell is known to run near its 256 KiB user-stack ceiling (measured: `pipe_run` sits near that ceiling and reports a high-water mark when it moves); two extra

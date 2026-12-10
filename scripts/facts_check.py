@@ -632,8 +632,9 @@ def facts():
 # Present-tense docs only. `audits/` and `milestones/` record what WAS true and are exempt, as are
 # CLAUDE.md's dated amendment blocks (handled by the historical-line filter below).
 DOCS = ["CLAUDE.md", "README.md", "CONTRIBUTING.md", "GETTING_STARTED.md"]
-DOC_GLOBS = ["docs/*.md", "utilities/*.md", "services/*/CLAUDE.md", "kernel/src/**/CLAUDE.md",
-             "sdk/rust/CLAUDE.md", "osdev/CLAUDE.md", "tests/**/CLAUDE.md", "backlog/*.md",
+DOC_GLOBS = ["docs/*.md", "utilities/*.md", "services/*/README.md", "services/*/CLAUDE.md",
+             "kernel/README.md", "kernel/src/**/README.md", "kernel/src/**/CLAUDE.md", "sdk/rust/README.md",
+             "sdk/rust/CLAUDE.md", "osdev/README.md", "tests/**/README.md", "contracts/*.md", "backlog/*.md",
              # The PUBLISHED site. Most of its pages are `{{#include}}` views of the files above and
              # cannot drift by construction - but four are written for the site and have no source to
              # be a view OF, so they are exactly where a restated number goes stale unwatched.

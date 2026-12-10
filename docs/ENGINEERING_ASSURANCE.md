@@ -140,7 +140,7 @@ Where an invariant is not yet established by a test or an argument, its status s
 
 ### 4.2 Reproducible evidence
 
-A developer can run every QEMU suite (`osdev test <suite>`; `osdev/CLAUDE.md` lists them) and read what each check
+A developer can run every QEMU suite (`osdev test <suite>`; `osdev/README.md` lists them) and read what each check
 asserts in `osdev/src/validator.rs` and `osdev/src/shell_test.rs`. Evidence comes in four kinds, and each should be
 labelled as one of them:
 

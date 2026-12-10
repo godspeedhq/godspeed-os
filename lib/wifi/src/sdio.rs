@@ -1059,7 +1059,7 @@ pub fn walk_cis(h: &dyn SdioHost, start: u32, ctx: &ServiceContext) -> Option<Ma
     let mut reported = 0u32;
     // WHY THE WALK STOPPED, tracked rather than inferred afterwards. There are four ways out of the
     // loop below and only one of them used to say so: the tuple count. The SPAN condition simply
-    // dropped out of the `while` with nothing printed, which is the failure `arch/CLAUDE.md` rule 2
+    // dropped out of the `while` with nothing printed, which is the failure `arch/README.md` rule 2
     // names outright - a bound that does not return a result the caller reads. It matters here for a
     // concrete reason: two boots of the same chip disagreed about where this chain ends, and a silent
     // exit is why that was hard to see.

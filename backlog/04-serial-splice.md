@@ -41,7 +41,7 @@ This is the tool used to debug every other item in this folder, so its integrity
 ## Next step
 
 A design already exists, reproduced here in full because it used to live in
-`services/events/CLAUDE.md`, where nobody looking for open work would think to find it:
+`services/events/README.md`, where nobody looking for open work would think to find it:
 
 Current `kprintln!` uses a kernel-side `SpinLock` + synchronous UART write. Under heavy diagnostic load multiple cores contend for the lock and busy-wait on the UART FIFO.
 

@@ -227,7 +227,7 @@ RULES = {
         title="a file in docs/ is not reachable from the docs index",
         why="An index that calls itself the index while files are invisible to it is worse than no "
             "index. Two documents sat unlisted, and six backlog entries before that.",
-        help="Add a row to `docs/CLAUDE.md` saying what the file is FOR. A reader picks from the index; "
+        help="Add a row to `docs/README.md` saying what the file is FOR. A reader picks from the index; "
              "a one-word entry does not help them choose."),
 
     "site_check.py": dict(

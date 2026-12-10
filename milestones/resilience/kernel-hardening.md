@@ -32,7 +32,7 @@ v1/v2 established the capability model and the ring-3 boundary. This milestone i
 | Introspection capability | `capability/mod.rs:54` (`INTROSPECT_RESOURCE`) | `docs/introspection-capability.md` |
 | Service-control capability | `capability/mod.rs:63` (`SERVICE_CONTROL_RESOURCE`) | `docs/service-control-cap.md` |
 | Reboot capability | `capability/mod.rs:78` (`REBOOT_RESOURCE`) | gated `kill`/`reboot` syscalls |
-| H9 syscall-surface audit | `syscall/dispatch.rs`, `syscall/CLAUDE.md` | verdict CLEAN; doc fixes commit `7601b34` |
+| H9 syscall-surface audit | `syscall/dispatch.rs`, `syscall/README.md` | verdict CLEAN; doc fixes commit `7601b34` |
 | Unsafe-audit CI | `scripts/unsafe_check.py`, `audits/unsafe-audit.md` | §18.4; passes (447 lines / 28 files) |
 
 > The DMA-after-free safety stack (page-table reclaim guard, BME-quiesce cure, DMA permanent-reserve) and the IOMMU DMA-confinement (H1) are their own milestones - see the sibling milestone `milestones/hardware/iommu-and-dma.md`.

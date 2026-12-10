@@ -30,7 +30,7 @@ amendment 2026-09-23: five of five). So a shutdown is not a rescue. It does thre
 1. **It loses nothing you believe is saved.** File DATA written by `write_at` may still be in the device's cache
    (CLAUDE.md 6.1, 2026-07-25: "unflushed FILE DATA can be lost on a power cut"). One flush closes that.
 2. **It leaves nothing half-made.** A copy in flight has its whole extent allocated up front, so cutting it leaves
-   a full-size file with an undefined tail (`services/copier/CLAUDE.md`). Cancelling it first removes the file.
+   a full-size file with an undefined tail (`services/copier/README.md`). Cancelling it first removes the file.
 3. **It says what happened.** The machine is off, or the kernel says every core is halting and it is safe to
    switch off - never one claimed for the other.
 

@@ -11,7 +11,7 @@ WHAT IS DELIBERATELY EXEMPT, and why it is not a loophole:
 
   audits/      Append-only EVIDENCE, not documentation. An audit that found something in
                `arch/arm/dwc2.rs` must keep saying so after that file is deleted - rewriting it would
-               falsify the record. `docs/CLAUDE.md` states this split: docs are what you read, audits
+               falsify the record. `docs/README.md` states this split: docs are what you read, audits
                are evidence, CLAUDE.md is law.
 
   docs/constitution-history.md
@@ -22,7 +22,7 @@ WHAT IS DELIBERATELY EXEMPT, and why it is not a loophole:
 
 SCOPE, stated so a pass is not read as wider than it is. Paths are checked only in the PATTERNS files
 below - which include CLAUDE.md's body, COMMANDMENTS.md, CONTRIBUTING.md, SECURITY.md, examples/**,
-tests/** (not tests/conformance/, the fixture corpus), osdev/CLAUDE.md and kernel/CLAUDE.md since
+tests/** (not tests/conformance/, the fixture corpus), osdev/README.md and kernel/README.md since
 2026-10-10 (backlog/fixed/80 T8), but not backlog/*.md, whose entries are dated records - only when
 BACKTICKED, and only with a .rs/.md/.toml/.py/.json/.gsh extension: a directory or a `.sh`/`.ps1`/
 `.txt` path is never checked. `backlog/NN` citations
@@ -43,11 +43,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATTERNS = [
     "docs/*.md",
     "utilities/*.md",
-    "services/*/CLAUDE.md",
-    "kernel/src/CLAUDE.md",
-    "kernel/src/*/CLAUDE.md",
-    "kernel/src/*/*/CLAUDE.md",
-    "sdk/rust/CLAUDE.md",
+    # Each directory's README, and the few directories that also keep a CLAUDE.md of edit-time traps
+    # (2026-12-10: every directory CLAUDE.md became a README, and five keep a short trap file).
+    "*/README.md",
+    "*/*/README.md",
+    "*/*/*/README.md",
+    "*/*/*/*/README.md",
+    "*/CLAUDE.md",
+    "*/*/CLAUDE.md",
+    "*/*/*/CLAUDE.md",
     "website/src/*.md",
     "README.md",
     "GETTING_STARTED.md",
@@ -59,8 +63,6 @@ PATTERNS = [
     "COMMANDMENTS.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
-    "osdev/CLAUDE.md",
-    "kernel/CLAUDE.md",
     "examples/**/*.md",
     "tests/**/*.md",
 ]
@@ -158,13 +160,8 @@ def check_backlog_refs():
 # the same reason PLANNED is a list. Each entry is a file that was deleted and whose absence is the
 # POINT of the sentence naming it.
 HISTORICAL = {
-    # Named in order to say they do NOT exist: CLAUDE.md A.7 ("was listed here and in §5 but was never
-    # written") and kernel/CLAUDE.md ("`kernel/src/control.rs` **does not exist**"). Both files came into
-    # this scan on 2026-10-10 (backlog/fixed/80 T8), and each sentence is the correction, not the drift.
-    "docs/bootstrap.md",
-    "kernel/src/control.rs",
-    # The ARM USB stack moved to `services/dwc2`; these three docs are the record of that move, and
-    # `kernel/src/arch/arm/CLAUDE.md` says outright "That file no longer exists".
+    # The ARM USB stack moved to `services/dwc2`; the docs that name the old file are the record of
+    # that move.
     "arch/arm/dwc2.rs",
     "kernel/src/arch/arm/dwc2.rs",
     # The PIO storage path, superseded by AHCI + DMA. `docs/persistence.md` and `docs/ahci.md` record

@@ -531,7 +531,7 @@ findable, held to them by the same gates a stranger would meet. Predicted, so it
   refuses raw MMIO and raw vectors (§14.1, step C), and that is the rule, not an inconvenience.
 - `arch_seam_check.py` will require every arch to answer any new `arch::imp` member - all seven, not
   just the one with the radio.
-- This document must be listed in `docs/CLAUDE.md` or `docs_index_check.py` fails; every path it cites
+- This document must be listed in `docs/README.md` or `docs_index_check.py` fails; every path it cites
   must exist (`doc_refs.py`); every line citation must still point at what it claims
   (`line_ref_check.py`); and no em-dash anywhere.
 - The service must be `unsafe`-free. All MMIO goes through the SDK's audited `Mmio` wrapper (§18.1), and
@@ -1097,7 +1097,7 @@ covered just the bits we happen to use would forgive a real failure in the ones 
 
 Found while checking the above rather than from a failure, which is the only reason it is here: the CIS
 walk is bounded twice - a tuple count and a byte span - and **only the count reported**. The span
-condition failing dropped out of the loop with nothing printed. That is the thing `arch/CLAUDE.md` rule 2
+condition failing dropped out of the loop with nothing printed. That is the thing `arch/README.md` rule 2
 names outright: every bound must return a result the caller reads.
 
 All four exits are named now - an END tuple, the count, the span, and a failed read - and it earns its
@@ -4067,7 +4067,7 @@ shares. Below it, a `Station` trait - planned as scan, connect, add a key, open 
 frames, power, recover - that each full-MAC chip implements and that a shared host-side MLME will
 implement over a soft-MAC `RawRadio`; and an `SdioHost` trait under the two SDIO chips, so the Broadcom
 code runs on any SDIO host and the AIC gets a DesignWare one. Not in the SDK: that is the operating
-system's interface and its audited `unsafe`, and 802.11 is neither (`lib/wifi/CLAUDE.md`).
+system's interface and its audited `unsafe`, and 802.11 is neither (`lib/wifi/README.md`).
 
 (As built in step 2b-i the trait has no add-key, control-port or recover methods: keys and the port are
 inside `join`, and recovery stays in the serve loop with the SDIO host and the power pin. The 2b-i paragraph

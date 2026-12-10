@@ -21,7 +21,7 @@ limit   = "32MiB"
 #
 # WHERE TO FIND THE FULL LIST: the declarable capabilities are defined in
 # `contracts/schema/service.schema.json` (the JSON Schema that `osdev validate` enforces)
-# and documented in `contracts/CLAUDE.md`. The ones you will meet first:
+# and documented in `contracts/README.md`. The ones you will meet first:
 #   ipc_send     = ["peer", ...]      services this service may SEND IPC to
 #   ipc_receive  = ["myname", ...]    endpoint names this service OWNS and receives on
 #   log_write    = true               write the kernel log ring + serial (syscall 5)
@@ -38,4 +38,4 @@ log_write = true   # the ONLY authority hello holds
 # spread me out.") Pin a core only with a real reason - cross-core parallelism (see examples/ping),
 # a driver's interrupt locality (see examples/driver-skeleton and examples/e1000), or isolation -
 # by adding a `[placement]` section with `core = N` (0-15); the supervisor then STRICTLY honors it
-# (never reroutes; an unavailable core rejects the spawn). CLAUDE.md §9.2/§13.2, contracts/CLAUDE.md.
+# (never reroutes; an unavailable core rejects the spawn). CLAUDE.md §9.2/§13.2, contracts/README.md.

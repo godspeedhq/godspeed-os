@@ -1340,7 +1340,7 @@ fn handle_kill(name_ptr: u64, name_len: u64) -> i64 {
         // generation beyond its resource's current generation). The generation bump only ever moves
         // resources forward, so all surviving caps stay stale-or-current. This is an O(active-caps)
         // walk; the kill path is not a per-syscall hot path, so it is an acceptable home for the
-        // §7.8 check (see invariants/CLAUDE.md). (A §6.2 TCB-alive assertion sat beside it, over an
+        // §7.8 check (see invariants/README.md). (A §6.2 TCB-alive assertion sat beside it, over an
         // EMPTY set since Phase 6 made the supervisor restartable - it checked nothing, and was
         // deleted 2026-10-10, `backlog/fixed/80` K20.)
         crate::invariants::assertions::assert_cap_table_consistent();

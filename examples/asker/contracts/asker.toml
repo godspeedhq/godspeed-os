@@ -16,7 +16,7 @@ limit   = "64MiB"
 [capabilities]
 # Explicit grants only - `asker` can do ONLY what is listed (Commandment VII, no ambient authority).
 # The FULL set of declarable capabilities is in `contracts/schema/service.schema.json` (validated by
-# `osdev validate`) and `contracts/CLAUDE.md`: ipc_send, ipc_receive, log_write, the
+# `osdev validate`) and `contracts/README.md`: ipc_send, ipc_receive, log_write, the
 # authority keys (console_push, resource_mint, service_control, cpu_clock, pci_cfg) and the hw_* keys.
 ipc_send    = ["reply-server"]   # may SEND a request to reply-server (the peer it calls)
 ipc_receive = ["asker"]          # OWNS its endpoint (SPAWN_FLAG_REQ_RECV in its spawn row). The

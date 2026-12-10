@@ -17946,7 +17946,7 @@ fn build_persist_status_table(ctx: &ShellCtx) -> Option<Table> {
 fn persist_begin(ctx: &ShellCtx, path: &str, filter: &str, budget: u64) -> Result<(), ShellError> {
     // SPAWN ON DEMAND. Not at boot, so the recorder costs nothing until a capture is wanted - and
     // staying out of the boot set and the supervisor's `MANAGED` roster is what keeps this feature free
-    // of a kernel change (the kernel keeps no list of service names; `services/CLAUDE.md`).
+    // of a kernel change (the kernel keeps no list of service names; `services/README.md`).
     let spawned_here = slot_of(ctx, "recorder").is_none();
     if spawned_here && ctx.spawn("recorder").is_err() {
         gs::io::println(ctx, "events persist: could not spawn `recorder`");
@@ -24511,7 +24511,7 @@ const CP_OK: u8 = 0;
 /// written as "is the command's value its EFFECT rather than its OUTPUT", and `KIND_CHECK` broke that
 /// rule for the better: a report survives in the job's transcript until `foreground` replays it. The
 /// test that holds is whether the work is a bounded sequence of `fs` requests `copier` can describe
-/// in a fixed row and a 4 KiB transcript (`services/copier/CLAUDE.md`).
+/// in a fixed row and a 4 KiB transcript (`services/copier/README.md`).
 const KIND_COPY: u8 = 0;
 const KIND_DELETE_TREE: u8 = 1;
 const KIND_CHECK: u8 = 2;

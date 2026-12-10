@@ -14,7 +14,7 @@ limit   = "64MiB"
 [capabilities]
 # Explicit grants only - this service can do ONLY what is listed (Commandment VII, no ambient
 # authority). The FULL set of declarable capabilities is in `contracts/schema/service.schema.json`
-# (validated by `osdev validate`) and `contracts/CLAUDE.md`. The options are: ipc_send,
+# (validated by `osdev validate`) and `contracts/README.md`. The options are: ipc_send,
 # ipc_receive, log_write, the authority keys
 # (console_push, resource_mint, service_control, cpu_clock, pci_cfg) and the driver hw_* keys.
 ipc_receive = ["resource-server"]  # OWNS its endpoint - a cap holder's `resource_invoke` is routed here, badged

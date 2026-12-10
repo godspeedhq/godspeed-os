@@ -20,7 +20,7 @@ having to re-take. A baseline ratchets instead: whatever is accepted today is re
 fails, and the file may shrink freely. Same shape as `SHARED-SURFACE.baseline.txt`.
 
 WHAT IS SCANNED, so a pass is not read as wider: the docs in DOC_DIRS and DOC_FILES below only - not
-`services/*/CLAUDE.md`, `examples/**`, `kernel/CLAUDE.md`, `website/src/`, `GETTING_STARTED.md` or
+`services/*/README.md`, `examples/**`, `kernel/README.md`, `website/src/`, `GETTING_STARTED.md` or
 `CONTRIBUTING.md`. A name RESOLVES if it occurs as a WHOLE IDENTIFIER anywhere in the source text,
 comments and Python included. (Until 2026-10-10 a SUBSTRING was enough, so a dead name contained in a
 longer live one passed; the 22 names that passed only that way are recorded in the baseline as
@@ -64,7 +64,7 @@ SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "lib/wifi/src", "stdlib/ru
 # `verification` holds the invariant registry, the authoritative list of what is checked: a name in it that
 # stops resolving is a row that has stopped being true.
 DOC_DIRS = ["docs", "utilities", "backlog", "verification"]
-DOC_FILES = ["CLAUDE.md", "COMMANDMENTS.md", "README.md", "osdev/CLAUDE.md"]
+DOC_FILES = ["CLAUDE.md", "COMMANDMENTS.md", "README.md", "osdev/README.md"]
 
 # Anything that looks like a Rust item: snake_case or SCREAMING_CASE, with at least one underscore.
 # One word alone is far too often prose ("`dir`", "`sealed`") to be worth the noise.

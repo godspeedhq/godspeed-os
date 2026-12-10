@@ -18,7 +18,7 @@ limit   = "64MiB"
 # (sdk/rust/src/record.rs) and needs NO extra capability and NO kernel change - so a record producer
 # is no more privileged than `greet` (Commandment X / §4.4). (`log_write` is a v1 default minted to
 # every service; listed for clarity.) Full capability list: contracts/schema/service.schema.json +
-# contracts/CLAUDE.md.
+# contracts/README.md.
 log_write = true   # the only STATIC capability a pipe stage needs (the pipe SEND cap is delegated)
 
-# No [placement] section: round-robin across cores - the right default. CLAUDE.md §9.2/§13.2, contracts/CLAUDE.md.
+# No [placement] section: round-robin across cores - the right default. CLAUDE.md §9.2/§13.2, contracts/README.md.

@@ -1393,7 +1393,7 @@ pub fn core_irq_debug(core: u32) -> (u32, u32) {
 /// `0` disables the check, so the watchdog cannot arm on a rate we have not verified.
 ///
 /// **10 s, not x86's ~3 s**, and the asymmetry is architectural rather than arbitrary: on ARM the USB
-/// stack runs IN-KERNEL from syscall and idle context (`arch/arm/CLAUDE.md`), so a legitimate
+/// stack runs IN-KERNEL from syscall and idle context (`arch/arm/README.md`), so a legitimate
 /// interrupt-masked stretch here is a device wait - port reset, enumeration retries - measured in
 /// hundreds of milliseconds, where x86's longest kernel critical section is a TLB shootdown measured in
 /// microseconds. 10 s leaves ~20x headroom over the worst legitimate case while still catching decisively

@@ -22,7 +22,7 @@
 //! ## Reference
 //!
 //! Written from u-boot's `drivers/pci/pcie_brcmstb.c` and Linux's `drivers/pci/controller/pcie-brcmstb.c`
-//! as executable datasheets, per the driver-porting doctrine in `arch/CLAUDE.md`: the register-init
+//! as executable datasheets, per the driver-porting doctrine in `arch/README.md`: the register-init
 //! sequence and its quirks are the reusable knowledge; none of the Linux/u-boot integration is. The
 //! order below is theirs and is not arbitrary - the SerDes must leave IDDQ before the link can train,
 //! and PERST# must be released last or the endpoint never sees a clean reset edge.

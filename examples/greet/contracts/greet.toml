@@ -16,9 +16,9 @@ limit   = "64MiB"
 # cap the SHELL delegates at spawn (installed as send_peers[0], reached via gs::ipc::peer_at(&ctx, 0)) -
 # authority granted at COMPOSITION time, not held. (`log_write` itself is a v1 default minted to every
 # service; it is listed here for clarity and consistency.) The full set of declarable capabilities is
-# in contracts/schema/service.schema.json + contracts/CLAUDE.md (ipc_send, ipc_receive, log_write,
+# in contracts/schema/service.schema.json + contracts/README.md (ipc_send, ipc_receive, log_write,
 # console_push, resource_mint, service_control, cpu_clock, pci_cfg, and the hw_* keys).
 log_write = true   # the only STATIC capability a pipe stage needs (the pipe SEND cap is delegated)
 
 # No [placement] section: the supervisor/shell round-robins the stage across cores - the right
-# default. CLAUDE.md §9.2/§13.2, contracts/CLAUDE.md.
+# default. CLAUDE.md §9.2/§13.2, contracts/README.md.

@@ -186,7 +186,7 @@ around `copy` and `delete <path> recursive`; `drives check`, `drives scrub` and 
 were added while building, and the shell's `DETACHABLE` table is the list that governs. The examples
 above are illustrative rather than an enumeration, so nothing here became false - but a reader
 counting commands from this document would be two short, and `drives check` in particular is worth
-naming because `services/copier/CLAUDE.md` had ruled it out by name on an argument that did not
+naming because `services/copier/README.md` had ruled it out by name on an argument that did not
 survive (its charter is corrected in the same audit).
 
 **§4's choice was right and its capability argument was overstated.** A background job IS a spawned

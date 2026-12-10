@@ -2421,7 +2421,7 @@ impl Fs {
         }
         if u32_at(&blk, DIR_CRC_OFF) != crc32(&blk[..DIR_REC_REGION]) {
             // Report a given bad block once per mount, and say what it COSTS and what to do. Without
-            // redundancy a directory block cannot be repaired (fs/CLAUDE.md, Phase K): scrub detects
+            // redundancy a directory block cannot be repaired (fs/README.md, Phase K): scrub detects
             // bit-rot, it cannot undo it. The root block is the worst case - every path resolves
             // through it, so losing it takes the whole tree with it and the only remedy is a reformat.
             if self.last_bad_dir_lba.get() != lba {

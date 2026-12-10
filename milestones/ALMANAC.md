@@ -1352,7 +1352,7 @@ changed in two days. Everything here is the layer that decides whether the next 
 
 Not one of them found nothing, which is itself the finding - these were not hypothetical rules.
 
-- **A rule written down beside an enforced rule, enforced by nothing.** `kernel/src/arch/CLAUDE.md`
+- **A rule written down beside an enforced rule, enforced by nothing.** `kernel/src/arch/README.md`
   names "two rules the boundary is built on", and `arch_boundary_check.py` sat next to it enforcing
   only the first. Eight neutral-kernel sites were violating the second, and they surfaced only when a
   32-bit port hit them as compile errors - which is the worst way to find a rule you already wrote
@@ -1627,7 +1627,7 @@ cause. Asking a reference for "the line that sets X" returns a true line that hi
 that is a parameter, a value assembled from a constants list, a sequence returned in the order it was found
 rather than the order it runs. Every time a complete function was read in execution order - the CR4 halt,
 the bring-up sequence, the blob download - the answer was in it and correct first time. The rule already
-existed in `arch/CLAUDE.md` from an earlier bug in the same effort; this was the cost of knowing it and not
+existed in `arch/README.md` from an earlier bug in the same effort; this was the cost of knowing it and not
 applying it.
 
 ### Boot the other operating system

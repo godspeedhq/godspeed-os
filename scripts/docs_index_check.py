@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every file in `docs/` is reachable from the docs index, which CLAUDE.md 5 says is `docs/CLAUDE.md`.
+"""Every file in `docs/` is reachable from the docs index, which CLAUDE.md 5 says is `docs/README.md`.
 
 `doc_refs.py` already checks one direction - a citation names a file that exists. This checks the
 OTHER direction, and it is the one that actually failed: `gsfs-next.md`, `ipc-efficiency.md`,
@@ -22,7 +22,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = os.path.join(ROOT, 'docs')
-INDEX = os.path.join(DOCS, 'CLAUDE.md')
+INDEX = os.path.join(DOCS, 'README.md')
 
 
 def main():
@@ -30,7 +30,7 @@ def main():
         print('docs index: no docs/ directory')
         return 0
     if not os.path.isfile(INDEX):
-        print('DOCS INDEX CHECK FAILED: docs/CLAUDE.md does not exist, but CLAUDE.md 5 names it '
+        print('DOCS INDEX CHECK FAILED: docs/README.md does not exist, but CLAUDE.md 5 names it '
               'as the index')
         return 1
 
@@ -42,17 +42,17 @@ def main():
     missing = [f for f in entries if f not in index]
 
     if missing:
-        print('DOCS INDEX CHECK FAILED: %d file(s) in docs/ are named nowhere in docs/CLAUDE.md\n'
+        print('DOCS INDEX CHECK FAILED: %d file(s) in docs/ are named nowhere in docs/README.md\n'
               % len(missing))
         for f in missing:
             print('  docs/%s' % f)
-        print('\nCLAUDE.md 5 designates `docs/CLAUDE.md` as the index for this directory. A document')
+        print('\nCLAUDE.md 5 designates `docs/README.md` as the index for this directory. A document')
         print('that the index does not name is one a reader cannot find by reading the index, which')
         print('is the whole job it claims to do. Add a row to its Files table (or name it in the')
         print('prose, which also counts) - or delete the file if it is genuinely dead.')
         return 1
 
-    print('docs index: all %d file(s) under docs/ are reachable from docs/CLAUDE.md' % len(entries))
+    print('docs index: all %d file(s) under docs/ are reachable from docs/README.md' % len(entries))
     return 0
 
 

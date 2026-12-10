@@ -17,7 +17,7 @@
 //! # Provenance
 //!
 //! Every offset and bit position below was read from Linux's `stmmac` as an executable datasheet
-//! (`arch/CLAUDE.md`, "Porting a driver"), not from memory and not invented: `dwmac4.h` for the
+//! (`arch/README.md`, "Porting a driver"), not from memory and not invented: `dwmac4.h` for the
 //! register map, `dwmac4_core.c` (`dwmac4_setup`) for the MDIO address register's field masks, and
 //! `stmmac_mdio.c` (`stmmac_mdio_format_addr` / `stmmac_mdio_access`) for the access sequence. What
 //! is borrowed is the SILICON's requirement; the shape of this file - a capability service driving a

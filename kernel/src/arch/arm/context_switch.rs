@@ -17,7 +17,7 @@
 //! `task/scheduler.rs`.) Everything else is opaque to it, so the ARM layout is free to be
 //! ARM-shaped - eight callee-saved registers, `sp`, `lr` - as long as `cr3` survives as the
 //! address-space handle. On ARM that handle is **TTBR0**, stored in the low half of the `u64` `cr3`
-//! field. Keeping the x86 field *name* is the documented leak (`arch/CLAUDE.md`); renaming it to
+//! field. Keeping the x86 field *name* is the documented leak (`arch/README.md`); renaming it to
 //! page_table_base (the seam's `read_page_table_base` already says it) is a neutral-scheduler change deferred to when a second arch forces it.
 //!
 //! **Each service has its own L1** (`page_tables::L1_TABLES`); the switch writes `TTBR0`, with the
@@ -150,7 +150,7 @@ unsafe extern "C" fn first_entry_trampoline() -> ! {
 /// sharing the identity map never touches it.
 ///
 /// **When TTBR0 *does* change (a user task enters or leaves), the whole TLB is flushed (`TLBIALL`).**
-/// This is the SEC-26/27 obligation the `arch/CLAUDE.md` port contract names: unlike x86, an ARMv7
+/// This is the SEC-26/27 obligation the `arch/README.md` port contract names: unlike x86, an ARMv7
 /// TTBR0 switch does **not** implicitly flush non-global entries, so without this a stale mapping from
 /// the outgoing address space could be honoured under the incoming one. `TLBIALL` over-flushes (it
 /// drops global kernel entries too, which merely re-walk) but is unconditionally correct;

@@ -13,7 +13,7 @@ GodspeedOS is governed by a written constitution, and contributions are held to 
 - **[`CLAUDE.md`](CLAUDE.md)** - the full constitution: the invariants, the capability model, IPC, the
   scheduler, the memory model, the unsafe policy, and the contribution rules (section 21). When the
   constitution and the code disagree, the constitution wins.
-- **[`examples/`](examples/)** - the pattern primer. Every example carries its own `CLAUDE.md`
+- **[`examples/`](examples/)** - the pattern primer. Every example carries its own `README.md`
   explaining *why* it is built the way it is, grounded in a Commandment. Copy `examples/00-hello` to
   start a service; the others teach IPC, capabilities, composition, persistence, and drivers.
 - **[`GLOSSARY.md`](GLOSSARY.md)** - the abbreviations (TLB, DMA, IOMMU, AHCI, and the rest).
@@ -21,20 +21,20 @@ GodspeedOS is governed by a written constitution, and contributions are held to 
 ## Where do I start?
 
 Most contributions fall into a handful of shapes. Find yours and begin at the file named - each is a
-short, local doc that points onward. Every directory carries its own `CLAUDE.md` explaining what lives
-there and why, so when in doubt, open the one nearest the code you are editing.
+short, local doc that points onward. Most directories carry a short `README.md` saying what lives there
+and why, so when in doubt, open the one nearest the code you are editing.
 
 | I want to ... | Start here |
 |---------------|-----------|
 | Understand the philosophy before touching anything | [`COMMANDMENTS.md`](COMMANDMENTS.md), then skim [`CLAUDE.md`](CLAUDE.md) |
-| Write a new userspace service | [`GETTING_STARTED.md`](GETTING_STARTED.md) - the quickstart (copy [`examples/00-hello/`](examples/00-hello/), read its `CLAUDE.md` + [the standard library guide](website/src/stdlib.md); [`sdk/rust/CLAUDE.md`](sdk/rust/CLAUDE.md) is the layer underneath) |
+| Write a new userspace service | [`GETTING_STARTED.md`](GETTING_STARTED.md) - the quickstart (copy [`examples/00-hello/`](examples/00-hello/), read its `README.md` + [the standard library guide](website/src/stdlib.md); [`sdk/rust/README.md`](sdk/rust/README.md) is the layer underneath) |
 | Write a service, utility, app or driver outside this repository, and install it on a machine | [godspeed-cli](https://github.com/godspeedhq/godspeed-cli) - `godspeed new`, `package` and `publish`; the machine's side is [`utilities/61_godspeed.md`](utilities/61_godspeed.md) |
-| Learn one pattern (IPC, caps, composition, persistence, drivers) | The matching `examples/*/CLAUDE.md` (index: [`examples/README.md`](examples/README.md)) |
-| Add or change a syscall | `kernel/src/syscall/CLAUDE.md`, then `syscall/mod.rs` |
-| Add a new CPU architecture | [`kernel/src/arch/CLAUDE.md`](kernel/src/arch/CLAUDE.md) (the seam + the five-place checklist) |
-| Change capability or generation logic | `kernel/src/capability/CLAUDE.md` |
-| Touch IPC or routing | `kernel/src/ipc/CLAUDE.md` (and bring a benchmark - the fast path may not change without one) |
-| Add or change a test | `tests/CLAUDE.md`, then the category under `tests/qemu/` |
+| Learn one pattern (IPC, caps, composition, persistence, drivers) | The matching `examples/*/README.md` (index: [`examples/README.md`](examples/README.md)) |
+| Add or change a syscall | `kernel/src/syscall/README.md`, then `syscall/mod.rs` |
+| Add a new CPU architecture | [`kernel/src/arch/README.md`](kernel/src/arch/README.md) (the seam + the five-place checklist) |
+| Change capability or generation logic | `kernel/src/capability/README.md` |
+| Touch IPC or routing | `kernel/src/ipc/README.md` (and bring a benchmark - the fast path may not change without one) |
+| Add or change a test | `tests/README.md`, then the category under `tests/qemu/` |
 | Know the full law and the instant-reject list | [`CLAUDE.md`](CLAUDE.md) (the constitution; section 21 is the reject list) |
 | Check my change against the anti-patterns before I open a PR | [`docs/anti-patterns.md`](docs/anti-patterns.md) - the field guide to constitutional violations, each paired with the correct pattern |
 | Find something to work on, or check a bug is not already known | [`backlog/`](backlog/README.md) - open items, each with its evidence, what is RULED OUT, and the next step |
@@ -51,7 +51,7 @@ every file that kind of change has to touch. Nothing here is a toy written for t
 |---|---|---|---|
 | **Write a service** | [`examples/counter`](examples/counter/) (restart with state), then [`services/power`](services/power/src/main.rs) - a whole real service on `gs` | [`7dfe3fbd`](https://github.com/godspeedhq/godspeed-os/commit/7dfe3fbd) - every service moved onto `gs` | Use `gs` and nothing under it: `scripts/one_way_check.py` holds every crate at zero raw SDK calls that `gs` covers |
 | **Write a driver that streams** (a DMA ring kept fed) | [`services/pwm-audio`](services/pwm-audio/src/main.rs) - the Pis' jack | [`13be2d55`](https://github.com/godspeedhq/godspeed-os/commit/13be2d55), then [`3ac042c2`](https://github.com/godspeedhq/godspeed-os/commit/3ac042c2) - the Pi 4's one underrun per tone | Measure before fixing: a one-line instrument first, the fix second, each with a prediction, each tested on the board |
-| **Support new hardware in a driver** | [`services/audio-driver`](services/audio-driver/src/main.rs) - Intel HD Audio, its `PLAYABLE` table of verified codecs | [`3787e6dc`](https://github.com/godspeedhq/godspeed-os/commit/3787e6dc) (a new codec, and the mixer its path needs), [`533003cd`](https://github.com/godspeedhq/godspeed-os/commit/533003cd) (the vendor's bring-up, as Linux does it) | Copy what the reference driver writes, never a value built from bit names (`kernel/src/arch/CLAUDE.md`); read every register back and log it |
+| **Support new hardware in a driver** | [`services/audio-driver`](services/audio-driver/src/main.rs) - Intel HD Audio, its `PLAYABLE` table of verified codecs | [`3787e6dc`](https://github.com/godspeedhq/godspeed-os/commit/3787e6dc) (a new codec, and the mixer its path needs), [`533003cd`](https://github.com/godspeedhq/godspeed-os/commit/533003cd) (the vendor's bring-up, as Linux does it) | Copy what the reference driver writes, never a value built from bit names (`kernel/src/arch/README.md`); read every register back and log it |
 | **Write a driver from scratch** | [`examples/driver-skeleton`](examples/driver-skeleton/) and [`examples/e1000`](examples/e1000/) | - | The grant, the interrupt, the re-arm, the serve loop, restart from cold |
 | **Change the kernel** | [`kernel/src/task/mod.rs`](kernel/src/task/mod.rs) `pci_dev`, [`kernel/src/arch/x86_64/pci.rs`](kernel/src/arch/x86_64/pci.rs) `bar_len` | [`7956c174`](https://github.com/godspeedhq/godspeed-os/commit/7956c174) (K1, a driver's window is its BAR), [`39746569`](https://github.com/godspeedhq/godspeed-os/commit/39746569) (K2, the device the supervisor names) | New `unsafe` only in `arch/`, recorded in `audits/unsafe-audit.md`; every other port answers the new seam member; QEMU first, then a board |
 | **Add or change a shell utility** | [`utilities/57_audio.md`](utilities/57_audio.md) (the spec) and [`utilities/0_conventions.md`](utilities/0_conventions.md) | [`0c31c4d4`](https://github.com/godspeedhq/godspeed-os/commit/0c31c4d4) - Ctrl+Alt+Up, Down and M | Spec first, then the shell, its help, its test and the docs in one change |
@@ -283,7 +283,7 @@ port that edits anything else. Five ISA
 families (x86-64, AArch64, RISC-V, LoongArch, s390x) and both word sizes have been proven this way;
 the proof is `docs/multi-arch.md`.
 
-If you are porting, **read [`kernel/src/arch/CLAUDE.md`](kernel/src/arch/CLAUDE.md)** - it is the map:
+If you are porting, **read [`kernel/src/arch/README.md`](kernel/src/arch/README.md)** - it is the map:
 the seam, the surface a port must expose, the exact five-place checklist, and the per-arch bring-up
 gotchas found by actually booting. Two rules matter most, and both are load-bearing:
 

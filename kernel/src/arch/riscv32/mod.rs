@@ -6,7 +6,7 @@
 //! to a third ISA. Bodies are stubs; real bodies (Sv32 MMU - Sv39 is RV64-only - S-mode trap vec, PLIC/CLINT, SBI) come later.
 //!
 //! **BEFORE YOU WRITE THE TRAP HANDLER, read "How an arch implementation HALTS THE MACHINE" in
-//! `kernel/src/arch/CLAUDE.md`.** The single most expensive bug on the RISC-V port was a fault
+//! `kernel/src/arch/README.md`.** The single most expensive bug on the RISC-V port was a fault
 //! report that could itself fault: the handler re-entered, reported, faulted, forever - no output,
 //! no panic, one hart dark. The re-entrancy guard belongs in the handler from the first line of it,
 //! not after the first mystery halt, and the second report must say the least it possibly can
@@ -158,7 +158,7 @@ pub const ELF_CLASS: u8 = 1; // 1 = ELFCLASS32, 2 = ELFCLASS64
 /// panicking core. See the aarch64 implementation for the shape (a published flag, checked here).
 ///
 /// **STUB: a no-op here means the panic on another core never reaches this one.** Pairs with
-/// `halt_all_cores` below and is useless until that signals anybody. `arch/CLAUDE.md`, item 5.
+/// `halt_all_cores` below and is useless until that signals anybody. `arch/README.md`, item 5.
 pub fn panic_halt_check() {}
 
 /// Stop EVERY core, not just this one. Called from the panic path (§6.2, §19).
@@ -169,7 +169,7 @@ pub fn panic_halt_check() {}
 ///
 /// A real body must reach the other cores (IPI, SBI HSM, SGI - whatever this ISA has), and it must
 /// do so BEFORE SMP is enabled, not after. See "How an arch implementation HALTS THE MACHINE" in
-/// `kernel/src/arch/CLAUDE.md`, item 5.
+/// `kernel/src/arch/README.md`, item 5.
 pub fn halt_all_cores() -> ! { loop { core::hint::spin_loop(); } }
 pub fn hardware_reset() -> ! { loop { core::hint::spin_loop(); } }
 /// `PowerOff` (syscall 56): this port has no route, and says so; the caller halts every core.
@@ -249,7 +249,7 @@ pub mod page_tables {
     /// the PC disassembles mid-instruction.
     ///
     /// x86-64 is a legitimate no-op here (coherent with respect to instruction fetch). **Copying that
-    /// no-op onto a weak arch is the mistake.** See `arch/CLAUDE.md`, item 3, and
+    /// no-op onto a weak arch is the mistake.** See `arch/README.md`, item 3, and
     /// `arch/aarch64/mod.rs` / `arch/arm/page_tables.rs` for real bodies.
     ///
     /// # Safety

@@ -320,7 +320,7 @@ os/
       log.rs               # kernel ring buffer and boot record (11.4)
       bootcon/             # boot + panic framebuffer blit (11.4) - NOT a terminal; see console/
 
-  services/                # every service; services/CLAUDE.md lists them
+  services/                # every service; services/README.md lists them
     supervisor/            # restart authority + name authority (TCB); the kernel's one direct spawn
     events/
     console/               # the terminal: ANSI/CSI, grid, cursor, scroll (docs/console-service.md 9)
@@ -341,7 +341,7 @@ os/
   contracts/
     schema/service.schema.json   # the JSON Schema a service contract is validated against
 
-  docs/                  # narrative design notes; `docs/CLAUDE.md` is the index
+  docs/                  # narrative design notes; `docs/README.md` is the index
     observability.md     #   the events sink: logs, traces, metrics, persistence
     service-ownership.md #   who owns a service: images, authority, discovery
     naming-design.md     #   name resolution out of the kernel (Path C)
@@ -431,6 +431,12 @@ os/
   milestones/            # what was achieved and when; ALMANAC.md is the chronicle
   editors/               # syntax files for the gsh shell language
 ```
+
+**Directory notes.** This file is the only constitution. A directory that needs explaining has a short
+`README.md` saying what lives there and how it fits; it points here rather than restating the law. Five
+directories also keep a `CLAUDE.md` of at most fifteen lines, holding only the edit-time traps there, each
+named with the gate or section that enforces it: `kernel/src/arch/`, `kernel/src/syscall/`, `sdk/rust/`,
+`services/supervisor/` and `contracts/`. A new one is added only for a trap a gate enforces.
 
 ---
 
@@ -1632,7 +1638,7 @@ The suite is layered; each layer answers a different question about kernel corre
       └──────────────────┘  └──────────────────┘
 ```
 
-Every category is a set of `TestSpec` tables in `osdev/src/validator.rs` (§22.3), with brutal variants beside the ordinary ones. `tests/qemu/` holds the per-category guides (`tests/qemu/CLAUDE.md`, `tests/qemu/identity/CLAUDE.md`, `tests/qemu/harness/CLAUDE.md`, `tests/qemu/perf/CLAUDE.md`) and the committed performance baselines, not test sources.
+Every category is a set of `TestSpec` tables in `osdev/src/validator.rs` (§22.3), with brutal variants beside the ordinary ones. `tests/qemu/` holds the per-category guides (`tests/qemu/README.md`, `tests/qemu/identity/README.md`, `tests/qemu/harness/README.md`, `tests/qemu/perf/README.md`) and the committed performance baselines, not test sources.
 
 The base harness boots the OS with a configurable `-smp N`; multi-core tests assert on N ≥ 2. The other categories extend it with longer timeouts (stress, perf), metric collection (perf) and fault injection (chaos).
 
@@ -1795,7 +1801,7 @@ Bar: the system either continues correctly with degraded capacity, or panics lou
            └── 500 ms isolation pause (OS reclaims QEMU pages)
 ```
 
-**Spec to implementation.** The pseudocode below pins each test; the executable form lives in `osdev/`. The identity cases (Tests 1-11 and 15, plus IR1A/IR1B) are `TestSpec` entries in `osdev/src/validator.rs`, run by `osdev test identity` (24 cases). Tests 12, 13 and 14 are heavier scenarios with their own subcommands - `osdev test iommu`, `osdev test fs-restart`, `osdev test file-cap` - in `osdev/src/main.rs` and `osdev/src/shell_test.rs`. `tests/qemu/identity/CLAUDE.md` maps every spec Test to its entry.
+**Spec to implementation.** The pseudocode below pins each test; the executable form lives in `osdev/`. The identity cases (Tests 1-11 and 15, plus IR1A/IR1B) are `TestSpec` entries in `osdev/src/validator.rs`, run by `osdev test identity` (24 cases). Tests 12, 13 and 14 are heavier scenarios with their own subcommands - `osdev test iommu`, `osdev test fs-restart`, `osdev test file-cap` - in `osdev/src/main.rs` and `osdev/src/shell_test.rs`. `tests/qemu/identity/README.md` maps every spec Test to its entry.
 
 ### 22.4 Sequencing Note
 

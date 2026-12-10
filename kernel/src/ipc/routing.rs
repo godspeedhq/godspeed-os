@@ -348,7 +348,7 @@ fn say_stale_waiters(ep: EndpointId, stale: u32) {
 }
 
 // `SpinLock::ZEROED` keeps the `unsafe` zeroing in smp/spinlock.rs (a permitted
-// layer, §18.1); ipc/ stays unsafe-free (see ipc/CLAUDE.md). The all-zeroes value
+// layer, §18.1); ipc/ stays unsafe-free (see ipc/README.md). The all-zeroes value
 // is valid here: every RoutingEntry has valid=false, liveness=Alive(discriminant
 // 0), generation=0, queue slots=None, blocked fields=None; lock=AtomicBool(false).
 // This avoids the undef padding bytes that LLD rejects for a `.bss` symbol; Limine
@@ -374,7 +374,7 @@ static TABLE: SpinLock<[RoutingEntry; MAX_ENDPOINTS]> = SpinLock::ZEROED;
 /// mutually exclusive and ordered with `kill_endpoint`'s liveness bump. A registration only happens
 /// after observing the target **alive** under the lock; once `kill_endpoint` has marked it dead, a
 /// later registration refuses (returns `ReplyDead`) - so no caller can register-then-miss the wake.
-/// `AtomicU64` (not `static mut`) keeps `ipc/` unsafe-free (see ipc/CLAUDE.md).
+/// `AtomicU64` (not `static mut`) keeps `ipc/` unsafe-free (see ipc/README.md).
 static CALL_AWAIT_EP: [AtomicU64; crate::task::scheduler::MAX_TASKS] =
     [const { AtomicU64::new(0) }; crate::task::scheduler::MAX_TASKS];
 

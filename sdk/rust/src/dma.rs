@@ -12,7 +12,7 @@
 /// [`crate::ServiceContext::dma_region`]). The CPU accesses it through `base`, the device through
 /// `phys`. Both views cover the same `len` bytes one-to-one.
 ///
-/// SEC-28 (SMP-port contract, `kernel/src/arch/CLAUDE.md`): this wrapper does NO cache maintenance.
+/// SEC-28 (SMP-port contract, `kernel/src/arch/README.md`): this wrapper does NO cache maintenance.
 /// That is correct only because of how each port maps the arena (`DMA_ARENA_UNCACHED`): x86 maps it
 /// cacheable, its DMA being coherent; arm32 and aarch64, whose DMA is not, map it UNCACHED, which is
 /// their answer to SEC-28; riscv64 maps it cacheable. A port whose DMA is not coherent must map it

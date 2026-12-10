@@ -3577,7 +3577,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── a SERVICE producing records via the binary WIRE CODEC: `roster` builds a Table with the
     //    SDK, `encode`s it, and the shell `decode`s it straight back - NO `from json` round-trip
-    //    (docs/records.md, sdk/rust/CLAUDE.md). Proves records cross a service boundary as records.
+    //    (docs/records.md, sdk/rust/README.md). Proves records cross a service boundary as records.
     match run!(b"roster | where role=core\r", 16) {
         Some(r) => check!(r.contains("Matthew") && !r.contains("Mark"),
                           "roster codec: where filters records decoded from the service stream"),
