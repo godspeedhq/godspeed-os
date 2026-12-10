@@ -32,7 +32,7 @@ What the machine-checked results do NOT establish. Read this before citing any o
    code where the code is right for capability state; the spawn-name panic (LIF-L3) is a counterexample to an
    obligation the model does not yet include.
 9. **The defects are fixed in the code, not in the model's citations** (2026-12-06). Six of section 12's seven code
-   defects are fixed on the GodspeedOS branch `fix/discovery-defects`, and the seventh (SoC device DMA) is recorded
+   defects are fixed in GodspeedOS (merged at `1ff51477`), and the seventh (SoC device DMA) is recorded
    there; backlog/90 D30-D36 has each with its evidence. The capability model's `file:line` citations are still at
    `d30c6dc7`. Item 8 above describes the code at that commit.
 10. **IPC order is modelled by the start number, not the count beside it** (2026-12-07). Oldest-first is proved
@@ -53,12 +53,12 @@ What the machine-checked results do NOT establish. Read this before citing any o
     SeqCst and the models make one step.
 14. **Scheduling is modelled on its own** (Phase 6, 2026-12-07), with abstract cores and the claim as one step
     (A20). It models the kill path in the code's order, which is how it found discovery item 28; the fix
-    (D37, on `fix/discovery-defects`) is a boot flag in the model, so the model holds the kernel before and after. SCH-L4 holds only because this model has no
+    (D37, merged at `1ff51477`) is a boot flag in the model, so the model holds the kernel before and after. SCH-L4 holds only because this model has no
     capability state, and the scheduler is not joined to the capability model.
 13. **Memory isolation is modelled on its own** (Phase 5, 2026-12-07). It is not joined to the capability and IPC
     models, so "a dead task's frames are reclaimed" (the frames half of LIF-L2) is proved in the memory model only.
     Page tables are a relation (A14), the TLB is a quiescence flag (A15), and the IOMMU is assumed to do what its
-    tables say (A17). The arena zeroing is the D31 fix's, which is on `fix/discovery-defects`, not on the branch
+    tables say (A17). The arena zeroing is the D31 fix's (merged at `1ff51477`), after the commit
     this model's other citations are at.
 12. **A capability's journey is one model, but not joined to the IPC queues** (CAP-L9, 2026-12-07). The flight
     model (`MISCIS/Flight.lean`) has the capability leave the sender's table into flight and be installed from it,

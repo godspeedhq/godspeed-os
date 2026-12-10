@@ -425,7 +425,7 @@ reused slot starts without the previous life's wake flag, deadline, badge or pen
 gap the dying task, still executing, can register a call-await or a blocked send again, and nothing clears them
 afterwards: not the release, and not the next reservation. `Tests/Sched.lean` builds exactly that run and shows the
 slot's next task starting life with both. The kernel now clears them when the slot is reserved, as it already
-cleared the other four (backlog/90 D37, on `fix/discovery-defects`). The model has a switch for that change, and
+cleared the other four (backlog/90 D37, merged at `1ff51477`). The model has a switch for that change, and
 with it on, `reserve_inherits_nothing` proves the next life inherits neither; with it off, the same run still shows
 the old kernel's fault.
 

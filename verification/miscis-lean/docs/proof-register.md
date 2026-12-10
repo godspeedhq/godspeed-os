@@ -29,7 +29,7 @@ Registry: `verification/invariants/registry.md` rows CAP-001, CAP-002 cite these
 | ID | Statement | Lean | Proof | Correspondence |
 |---|---|---|---|---|
 | SUP-L1 | at most one live supervisor; same authority after respawn | `at_most_one_supervisor`; `Step.supervisor` with `SupEntry`; `provenance_step` (`Minted.catalogue`) | Machine-checked (uniqueness); at each creation, boot or respawn, its table is drawn from the catalogue and from nothing else (the step's condition), and the catalogue mints only while no supervisor lives (`provenance_step`) | Source-reviewed |
-| LIF-L1 | a failed spawn leaves no trace | `refuse` (a refused spawn changes nothing) | Holds by construction in the model: a spawn is one atomic step, so a refused one is `refuse` | Source-reviewed: the code's cleanup after a spawn that fails part-way is discovery defect 5 (frames leaked), fixed on `fix/discovery-defects`; frames are memory isolation's, not yet modelled |
+| LIF-L1 | a failed spawn leaves no trace | `refuse` (a refused spawn changes nothing) | Holds by construction in the model: a spawn is one atomic step, so a refused one is `refuse` | Source-reviewed: the code's cleanup after a spawn that fails part-way is discovery defect 5 (frames leaked), fixed (merged at `1ff51477`); frames are memory isolation's, not yet modelled |
 | LIF-L2 | death reclaims everything | `death_reclaims`, `only_kill_ends` (joined model); `reclaim_returns_frames` (memory model) | Machine-checked, the frames in the memory model | Source-reviewed |
 | LIF-L3 | spawn decoding is total (no panic) | - | **Counterexample in the code** at `d30c6dc7`: the 65-128 byte name panic (discovery 12, item 1). Fixed in the code (2026-12-06, backlog/90 D30); not modelled. **Checked by Kani since 2026-12-10**: the decoding is `kernel/src/syscall/spawn_request.rs`, and `tests/kani/src/spawn.rs` proves it never panics on any request bytes | - |
 
@@ -156,7 +156,7 @@ under the proposed kill-path change). Tests: `Tests/Sched.lean`.
 |---|---|---|---|---|---|---|
 | SCH-L1 | 9.1, SCH-001 | Dead is final within a life | `dead_stays_dead` | Machine-checked | Source-reviewed | `wake_by_slot` returns on Dead; the kill path's second Dead store is not needed in the model |
 | SCH-L2 | 9.1 | a task runs only on its pinned core | `runs_on_pinned`, `one_core` | Machine-checked | Source-reviewed | the claim protocol (`claimed_is_ours`, the Dekker handshake) is one step here |
-| SCH-L3 | SCH-002 | a reused slot inherits nothing | `reserve_resets` (four records); `reserve_inherits_nothing` (the two IPC records, with the change) | Machine-checked, all six records with the D37 fix (`fix/discovery-defects`) | Source-reviewed | a counterexample for the kernel before the fix (`zombie_records_survive`, discovery item 28) |
+| SCH-L3 | SCH-002 | a reused slot inherits nothing | `reserve_resets` (four records); `reserve_inherits_nothing` (the two IPC records, with the change) | Machine-checked, all six records with the D37 fix (merged at `1ff51477`) | Source-reviewed | a counterexample for the kernel before the fix (`zombie_records_survive`, discovery item 28) |
 | SCH-L4 | 4.3 | scheduling grants nothing | - | Holds by construction: the scheduler model has no capability state | - | not joined to the capability model; the scheduler code writes no capability table (source-reviewed) |
 | SCH-R1 | 9.1, 26.7 | a sleep returns no earlier than its deadline | `sleep_on_time` (`MISCIS/Wake.lean`, with the sleep re-checking the time); `second_sleep_early` (`Tests/Wake.lean`, the code as it is) | **Counterexample in the model** for the code; machine-checked for the repair | Source-reviewed | only the sub-tick sleep (`Armed::Pending`, today the Pi 2's) blocks once and returns: every other receive-type wait re-checks. The model is one task; the repair is not applied (`docs/discovery.md`) |
 
@@ -184,7 +184,7 @@ Tests: `Tests/Irq.lean`.
 
 | ID | Statement | Evidence | Proof | Limits |
 |---|---|---|---|---|
-| BND-L1 | every table's bound holds, and reaching it is a defined refusal | `docs/bounds.md`, all eighteen parts of section 7.1 plus the queues | Reviewed per table; proved where a theorem exists (`queue_bounded`, `within_budget`, `free_unmapped`, and `endpoint_ids_bounded` / `never_drops`: the 4096 panic is unreachable given at most 128 ids out) | four exceptions, recorded: the generation counter panics at 2^32 and the routing table panics if full at boot, both by design; a full name directory logs and drops the name instead of refusing the spawn; a Call's reply refused by a full mailbox is lost (IPC-R3) |
+| BND-L1 | every table's bound holds, and reaching it is a defined refusal | `docs/bounds.md`, all eighteen parts of section 7.1 plus the queues | Reviewed per table; proved where a theorem exists (`queue_bounded`, `within_budget`, `free_unmapped`, and `endpoint_ids_bounded` / `never_drops`: the 4096 panic is unreachable given at most 128 ids out) | four exceptions found, two remaining: the generation counter panics at 2^32 and the routing table panics if full at boot, both by design. Closed: a full name directory now refuses the spawn (D41), and a Call's reply goes to its reply place, which a full queue cannot fill (the reply tag; IPC-R3) |
 
 ## Not yet modelled
 

@@ -7,7 +7,7 @@
   relation stays consistent at every step rather than inventing an owner the kernel does not have. The per-port
   page-table formats are not modelled; that a port's tables encode the relation is source-reviewed.
 
-  Paths are relative to `kernel/src/`, at GodspeedOS d30c6dc7 plus the fix branch `fix/discovery-defects` (which
+  Paths are relative to `kernel/src/`, at GodspeedOS d30c6dc7 plus the fixes merged at `1ff51477` (which
   zeroes a DMA arena at a driver's spawn unless a live predecessor is handing over; Tests/Memory.lean models the
   kernel before that fix and shows what it broke).
 -/
@@ -98,7 +98,7 @@ inductive MemStep : Mem → Mem → Prop
       MemStep s { s with free := upd s.free f false, zero := upd s.zero f true,
                          map := s.setMap u f (some ⟨true, false⟩), used := upd s.used u (s.used u + 1) }
   /-- A driver's arena frame mapped at its spawn, with NO live predecessor of its class: zeroed first
-  (the fix on `fix/discovery-defects`, D31). -/
+  (the fix merged at `1ff51477`, D31). -/
   | grantArena {s : Mem} {u : TaskId} {f : Fr} (hl : s.stage u = .live) (hk : s.kind f = .dma)
       (hc : s.arenaOf f = s.cls u) (hcs : (s.cls u).isSome)
       (hno : ∀ v, v ≠ u → s.stage v = .live → s.cls v ≠ s.cls u) :

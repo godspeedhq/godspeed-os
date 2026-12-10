@@ -16,7 +16,7 @@
   task can register a call-await or a blocked send again.
 
   The model keeps that order. A flag fixed at boot, `fixed`, selects the kernel before or after the change that
-  closed this (backlog/90 D37, on `fix/discovery-defects`): with it, `reserve_task_slot` clears the two records too,
+  closed this (backlog/90 D37, merged at `1ff51477`): with it, `reserve_task_slot` clears the two records too,
   as it clears the other four. Proofs/Sched.lean proves the slot-reuse property for the kernel with the change;
   Tests/Sched.lean shows it failing without it.
 -/

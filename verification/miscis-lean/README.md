@@ -125,7 +125,7 @@ And for scheduling (Phase 6, `MISCIS/Sched.lean`; every theorem rests on `schInv
 - a core runs only tasks pinned to it, so a task runs on one core and never migrates (`runs_on_pinned`,
   `one_core`, SCH-L2);
 - a reused slot starts with no wake flag, deadline, badge or pending capability from its previous life
-  (`reserve_resets`, SCH-L3), and - with the D37 fix on `fix/discovery-defects` - no call-await or blocked send
+  (`reserve_resets`, SCH-L3), and - with the D37 fix (merged at `1ff51477`) - no call-await or blocked send
   either (`reserve_inherits_nothing`). Before that fix, a task killed while still executing on its core could
   register either after the kill path cleared it, and the next task in the slot inherited it (`Tests/Sched.lean`,
   discovery item 28).

@@ -6,7 +6,7 @@
   checks are the capability model's (MISCIS/Capabilities.lean); this model takes them as passed, and asks what
   the queue and the waits do afterwards. Joining the two is recorded in docs/limitations.md.
 
-  Paths are relative to `kernel/src/`, at GodspeedOS d30c6dc7 plus the fix branch `fix/discovery-defects`.
+  Paths are relative to `kernel/src/`, at GodspeedOS d30c6dc7 plus the fixes merged at `1ff51477`.
 -/
 import MISCIS.State
 
