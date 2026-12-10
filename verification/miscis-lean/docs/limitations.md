@@ -81,7 +81,7 @@ What the machine-checked results do NOT establish. Read this before citing any o
     the `ReplyDead` its sender is told is not modelled. And `ReplyDead` to the caller still means the CALLED
     incarnation is over: a server that moves the cap to a worker and then dies ends the call though the worker
     might answer, which the model allows and does not call wrong, because CLAUDE.md 8.2 says so.
-19. **The reply side is joined, and three things about it are not tied** (`MISCIS/JoinReply.lean`, 2026-12-09). The
+19. **The reply side is joined, and four things about it are not tied** (`MISCIS/JoinReply.lean`, 2026-12-09). The
     reply model runs inside the joined kernel and agrees with IPC on which endpoints are alive (J-7), and a reply lands
     only after a SEND check (J-8). Since 2026-12-10 the capability model's transfer makes `Call`'s copy one-shot as the
     kernel does; its call number is still the reply side's alone. Not tied: (a) the reply side's reply cap is not the capability model's capability,
@@ -90,7 +90,12 @@ What the machine-checked results do NOT establish. Read this before citing any o
     builds it, so a joined run where a reply actually lands is not constructed (`Tests/JoinReply.lean` shows the
     refusal instead); (c) who awaits a reply is matched at `Call` and its return, timeout and `ReplyDead`, but not kept
     as an invariant between the two sides: IPC wakes a caller at its target's death, and the reply side ends that
-    call only when its `dead` step runs. Memory, scheduling and interrupts are still not joined (item 2).
+    call only when its `dead` step runs; (d) IPC's messages carry no call number, so `ipcOnly` admits a send on a
+    numbered reply cap as an ordinary `sendRoom` into the caller's queue, which the kernel never does (a numbered send
+    goes to the reply place, `land`, or is refused with `ReplyDead`; 2026-12-10). This only ADDS runs: every kernel
+    send still has its step (a numbered one `land`, an ordinary one `sendRoom`), so every claim, being over all
+    reachable states, holds of the kernel's, which are among them; liveness, which an extra run could break, is not
+    claimed (item 6). Memory, scheduling and interrupts are still not joined (item 2).
 20. **Interrupt routing is joined by liveness, not by ownership** (`MISCIS/JoinIrq.lean`, 2026-12-09). Routes stay on
     live endpoints, or a dying task's (J-10), and a delivered interrupt is IPC's kernel message in the same step. Not
     tied: the interrupt model's owner of an endpoint id is its own record, not the capability model's task endpoint,
