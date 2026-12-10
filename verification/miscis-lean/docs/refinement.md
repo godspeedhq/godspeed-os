@@ -170,7 +170,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 
 | Model | Rust | Citation | Link today | Close with |
 |---|---|---|---|---|
-| `QUEUE_DEPTH`, `Ipc.q` | `ipc::queue::QUEUE_DEPTH`, `MessageQueue` | current | pinned: Creusot `is_full`, `enqueue`, `dequeue` (bounds); proptest `fifo_order_preserved_for_any_fill` | creusot (the queue's contents, in order) |
+| `QUEUE_DEPTH`, `Ipc.q` | `ipc::queue::QUEUE_DEPTH`, `MessageQueue` | current | pinned: Creusot `is_full`, `enqueue`, `dequeue` (bounds, and since 2026-12-10 the contents in order, through `MessageQueue::at`); proptest `fifo_order_preserved_for_any_fill` | - |
 | `Ipc.live`, `gen`, `blk`, `seq`, `next` | `RoutingEntry`, `check_live`, `PendingSends`, `take_oldest` | current | pinned: host t0, t1a-t1d, t6 | - |
 | `Run`, `Ipc.run` | `task::state::TaskState`, `sched::TASK_STATE`, `routing::CALL_AWAIT_EP` | current | review | hard |
 | `Ipc.init` | `routing::TABLE` | current | pinned **2026-12-10**: host `t15_routing_boots_empty` | - |

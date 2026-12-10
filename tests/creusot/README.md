@@ -15,13 +15,18 @@ Proved: `Rights::contains`, `narrow` (including how it keeps `ONCE`), `without` 
 `Capability::narrow_for_grant` and `without_grant`, which keep the resource, the generation and a reply cap's call
 number and never widen (MISCIS-Lean's `ReplyTag.move`); `Capability::derived`, `DeriveCap`'s rule (refused exactly
 for a `ONCE` cap, `ONCE` added exactly when asked, nothing else changed: MISCIS-Lean's `Step.derive`); `Generation::bump` below the ceiling (at `u32::MAX` it panics, which Kani shows); `MessageQueue::is_full`, `is_empty`, `enqueue` and
-`dequeue`, keeping head and length in range. The contract on each function says exactly what is claimed.
-The proofs are not vacuous: with `narrow` changed to drop `ONCE`, `enqueue` to move the head, `narrow_for_grant`
-to drop the call number, or `derived` to copy a `ONCE` cap, the proof failed.
+`dequeue`, keeping head and length in range, and keeping the CONTENTS in order: through the logic function
+`MessageQueue::at` (the message `i` places from the head, round the ring), `enqueue` keeps every message and puts the
+new one last, and `dequeue` returns the first and moves the rest up by one (MISCIS-Lean's `Ipc.q`, a list appended
+at the back and taken from the front). The contract on each function says exactly what is claimed.
+The proofs are not vacuous: with `narrow` changed to drop `ONCE`, `enqueue` to move the head or to write one slot
+past the tail, `dequeue` to take the slot after the head, `narrow_for_grant` to drop the call number, or `derived`
+to copy a `ONCE` cap, the proof failed.
 
 **Not proved:** every other function in those files, including `dequeue_matching` (a loop that would need
 invariants) and `Message::new`; `next_generation`, which Creusot cannot translate (a `static`) and is left to the
-kernel's unit tests; that the queue's slots hold messages where the length says; and, as for every result here,
+kernel's unit tests; that a slot within the length holds `Some` (the order is proved, but not that `dequeue` of a
+non-empty queue never yields `None`); and, as for every result here,
 that the kernel's target build is the same code as this host build.
 
 ## Running

@@ -24,7 +24,18 @@ pub struct MessageQueue {
     len: usize,
 }
 
+#[cfg(creusot)]
+use creusot_std::{logic::Int, macros::{logic, pearlite}};
+
 impl MessageQueue {
+    /// Creusot's view of the contents: the message `i` places from the head, round the ring. Compiled only for
+    /// the proofs (`tests/creusot`); the kernel's build never sees it.
+    #[cfg(creusot)]
+    #[logic(open(self))]
+    pub fn at(self, i: Int) -> Option<Message> {
+        pearlite! { self.slots@[(self.head@ + i) % QUEUE_DEPTH@] }
+    }
+
     pub const fn new() -> Self {
         Self {
             slots: [None; QUEUE_DEPTH],
@@ -54,11 +65,13 @@ impl MessageQueue {
     ///
     /// The bounds and the count are proved by Creusot over this function (`tests/creusot`): from a queue
     /// whose head and length are in range, they stay in range, the head does not move, and the length
-    /// grows by one or the queue was full and is unchanged.
+    /// grows by one or the queue was full and is unchanged. And the contents: every message already queued
+    /// keeps its place (`at`), and the new one is last.
     #[cfg_attr(creusot, creusot_std::macros::requires((*self).head@ < QUEUE_DEPTH@ && (*self).len@ <= QUEUE_DEPTH@))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((^self).head@ < QUEUE_DEPTH@ && (^self).len@ <= QUEUE_DEPTH@))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((^self).head == (*self).head))]
     #[cfg_attr(creusot, creusot_std::macros::ensures(match result { Ok(_) => (^self).len@ == (*self).len@ + 1, Err(_) => (*self).len@ == QUEUE_DEPTH@ && (^self).len == (*self).len }))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result == Ok(()) ==> (forall<i> 0 <= i && i < (*self).len@ ==> (^self).at(i) == (*self).at(i)) && (^self).at((*self).len@) == Some(msg)))]
     pub fn enqueue(&mut self, msg: Message) -> Result<(), Message> {
         if self.is_full() {
             return Err(msg);
@@ -72,11 +85,13 @@ impl MessageQueue {
     /// Dequeue the oldest message.
     ///
     /// Proved by Creusot as `enqueue` is: an empty queue gives nothing and is unchanged; otherwise the head
-    /// moves on by one, round the ring, and the length falls by one.
+    /// moves on by one, round the ring, and the length falls by one; the message returned is the first
+    /// (`at(0)`), and every other moves up one place.
     #[cfg_attr(creusot, creusot_std::macros::requires((*self).head@ < QUEUE_DEPTH@ && (*self).len@ <= QUEUE_DEPTH@))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((^self).head@ < QUEUE_DEPTH@ && (^self).len@ <= QUEUE_DEPTH@))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((*self).len@ == 0 ==> result == None && (^self).len == (*self).len && (^self).head == (*self).head))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((*self).len@ > 0 ==> (^self).len@ == (*self).len@ - 1 && (^self).head@ == ((*self).head@ + 1) % QUEUE_DEPTH@))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures((*self).len@ > 0 ==> result == (*self).at(0) && forall<i> 0 <= i && i < (^self).len@ ==> (^self).at(i) == (*self).at(i + 1)))]
     pub fn dequeue(&mut self) -> Option<Message> {
         if self.is_empty() {
             return None;
