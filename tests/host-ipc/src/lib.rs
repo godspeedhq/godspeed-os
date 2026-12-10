@@ -56,6 +56,9 @@ pub mod task {
     pub const PEER_NAME_BYTES: usize = 128;
 }
 
+// The kernel's IPC module root itself, so its endpoint-id allocator (`alloc_endpoint_id`, `free_endpoint_id`) runs
+// here too; its `pub mod` lines find the kernel's routing, queue, message, endpoint and names files beside it.
+#[path = "../../../kernel/src/ipc/mod.rs"]
 pub mod ipc;
 
 // The kernel's interrupt routing, as it ships (backlog/90; MISCIS-Lean `Irq.lean`, `JoinIrq.lean`).

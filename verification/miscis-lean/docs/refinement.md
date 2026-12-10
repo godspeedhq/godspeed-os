@@ -39,6 +39,9 @@ tag on one branch. Since `d30c6dc7`, where the model's citations were written, 1
 Five of the memory-group rows are the handshake's counterfactual steps (the orders the kernel does NOT use), which
 have no Rust by design. They are counted under review.
 
+**The count is as taken at `d524357f`.** Rows whose link has moved since say so in their Link column, with the date;
+the count is not re-taken row by row, because a row below often groups several of the counted steps.
+
 **The shape of it.** Capabilities and IPC are well pinned: the capability files are under Kani and Creusot, and
 `tests/host-ipc` compiles the real routing, queue and name code. Memory, scheduling and interrupts are almost
 entirely review. That is where the kernel's statics, locks and per-arch code live, and no tool in this
@@ -135,7 +138,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `privRight`, `SUPERVISOR_NAME`, `SupEntry`, `ChildEntry`, `PrivsOK` | the privilege mints and the catalogue refusal in `task::spawn_service_with_image` and `spawn_from_image`; `task::privileges_caller_lacks` | moved (`SUPERVISOR_NAME` wrong at `d30c6dc7`) | review | hard (a function of over 1,000 lines); host test where factored |
 | `State`, `Task` | `table::GLOBAL_RESOURCES`, `NEXT_GENERATION`, `names::NAMES`, `delegated::BAND`, `sched::TASK_VALID` | current or moved | review | hard (statics) |
 | `narrowRecv` | `delegated::narrow_embedded_for_receiver` | current | pinned: host `sec7_strips_grant_from_a_delegated_cap_and_only_from_one` | - |
-| `EpFree` | `ipc::alloc_endpoint_id`, `free_endpoint_id` | current | review | host test |
+| `EpFree` | `ipc::alloc_endpoint_id`, `free_endpoint_id` | current | pinned **2026-12-10**: host `t15_endpoint_ids.rs` runs the real allocator (reuse last-freed first, reserved and delegated ids refused, bounded under churn, the drop past 128) | - |
 | `killRes`, `killState`, `Step.kill` | `sched::kill_task_by_slot` and what it calls | moved (D39) | partial: host `release_owner_reclaims_exactly_what_the_owner_held` | hard |
 | `Step.refuse` | every refusing path in `dispatch` | - | review (`auxiliary.md`) | hard |
 | `Step.derive` | `dispatch::handle_derive_cap`, `Capability::derived` | moved | pinned **2026-12-10**: Creusot proves `derived` (the rule); the GRANT gate is `syscall_gate_check`'s | - |
@@ -170,7 +173,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `QUEUE_DEPTH`, `Ipc.q` | `ipc::queue::QUEUE_DEPTH`, `MessageQueue` | current | pinned: Creusot `is_full`, `enqueue`, `dequeue` (bounds); proptest `fifo_order_preserved_for_any_fill` | creusot (the queue's contents, in order) |
 | `Ipc.live`, `gen`, `blk`, `seq`, `next` | `RoutingEntry`, `check_live`, `PendingSends`, `take_oldest` | current | pinned: host t0, t1a-t1d, t6 | - |
 | `Run`, `Ipc.run` | `task::state::TaskState`, `sched::TASK_STATE`, `routing::CALL_AWAIT_EP` | current | review | hard |
-| `Ipc.init` | `routing::TABLE` | current | review | host test |
+| `Ipc.init` | `routing::TABLE` | current | pinned **2026-12-10**: host `t15_routing_boots_empty` | - |
 | `register`, `dropOn`, `wakeRecv`, `wakeOn`, `killEp`, `killTask` | `routing::register`, `take_oldest`, `enqueue_locked`, `kill_task_by_slot` | current | pinned on the routing half: host t0, t1b, t3, t9, t11 | hard (the kill path) |
 | `sendRoom`, `sendFull`, `recvEmpty`, `recvNone`, `recvPromote` | `handle_send`, `block_sender`, `handle_recv`, `dequeue_locked`, `promote_waiter` | current | pinned: host t0, t1a, t1c, t1d, t2a-c | - |
 | `kernelSend` | `interrupt::route::deliver`, `routing::enqueue_from_interrupt` | current (the half-queue reserve modelled 2026-12-10) | pinned **2026-12-10**: host t14 delivers through `enqueue_from_interrupt` | - |
@@ -215,7 +218,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 
 | Model | Rust | Citation | Link today | Close with |
 |---|---|---|---|---|
-| `Irq`, `boot`, `register`, `deliver`, `release`, `freeId`, `alloc` | `interrupt::route::IRQ_TABLE`, `register`, `deliver`, `unregister_endpoint`; `ipc::alloc_endpoint_id`, `free_endpoint_id` | current or moved | partial: route's half (`register`, `deliver`, `unregister_endpoint`, masking, the EOI) **pinned 2026-12-10** by host t14; the endpoint ids are review | host test (`ipc/mod.rs`) |
+| `Irq`, `boot`, `register`, `deliver`, `release`, `freeId`, `alloc` | `interrupt::route::IRQ_TABLE`, `register`, `deliver`, `unregister_endpoint`; `ipc::alloc_endpoint_id`, `free_endpoint_id` | current or moved | partial: route's half (`register`, `deliver`, `unregister_endpoint`, masking, the EOI) **pinned 2026-12-10** by host t14; the endpoint ids by host t15 | - |
 | `unmask` | `dispatch::handle_irq_unmask`, `route::registered_endpoint` | **changed**: no liveness check (finding 3) | modelled **2026-12-10** (a dying owner may unmask) | host test |
 | `JoinIrq.deliver` | `route::deliver`, `try_notify`, `enqueue_from_interrupt` | **changed**: the half-queue reserve and the owed notice (finding 5) | the code **pinned 2026-12-10** by host t14 (reserve, owed, paid once, dropped with its route); the reserve **modelled 2026-12-10** (`miss`), the owed bit abstracted | - |
 | `IStage`, `kill`, `reap`, `RoutesLive`, `quiet`, `life` | `kill_task_by_slot` (unregister before the endpoint dies), `release_dead_slot` | current | review | hard; source-order check (`RoutesLive`'s orders) |

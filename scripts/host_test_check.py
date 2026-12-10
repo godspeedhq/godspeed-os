@@ -116,10 +116,13 @@ def host_ipc(root):
     # The stubbed constants must match the kernel's, or the harness tests a different table size.
     with open(os.path.join(crate, "src", "lib.rs"), encoding="utf-8") as f:
         stubs = f.read()
-    for const, home in (("MAX_TASKS", "scheduler.rs"), ("PEER_NAME_BYTES", "limits.rs")):
-        with open(os.path.join(root, "kernel", "src", "task", home), encoding="utf-8") as f:
-            k = re.search(r"pub const %s: usize = (\d+);" % const, f.read())
-        h = re.search(r"pub const %s: usize = (\d+);" % const, stubs)
+    with open(os.path.join(crate, "src", "capability", "mod.rs"), encoding="utf-8") as f:
+        stubs += f.read()
+    for const, home, ty in (("MAX_TASKS", "task/scheduler.rs", "usize"), ("PEER_NAME_BYTES", "task/limits.rs", "usize"),
+                            ("DELEGATED_BASE", "capability/delegated.rs", "u64")):
+        with open(os.path.join(root, "kernel", "src", *home.split("/")), encoding="utf-8") as f:
+            k = re.search(r"pub const %s: %s = (\d+);" % (const, ty), f.read())
+        h = re.search(r"pub const %s: %s = (\d+);" % (const, ty), stubs)
         if not k or not h or k.group(1) != h.group(1):
             print(f"host tests: tests/host-ipc stubs {const} = {h and h.group(1)}, the kernel has "
                   f"{k and k.group(1)} - they must agree")
