@@ -28,6 +28,10 @@ counter-test = []
 # They are gathered under ONE feature rather than five because they share a single question - does
 # this example run at all - and five flags would be five ways to build a half-populated image.
 examples-test = []
+# Additionally embed and spawn `fault-test` (services/fault-test), which takes ONE deliberate user-mode fault
+# as it starts, to prove the kernel kills it and every core keeps running. TEST BUILDS ONLY
+# (`pi4_build.py --el0-fault-test`). Spawned once and not watched: restarting it would only fault again.
+fault-test = []
 # Additionally spawn `reply-server` + its client `asker` (examples/) on top of the bare-metal set.
 # `asker` sends `reply-server` a request carrying an embedded reply cap; reply-server replies over it;
 # the round-trip is asserted by `osdev test reply-server`. Kept OUT of the daily-driver image and

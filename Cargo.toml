@@ -13,6 +13,7 @@ members = [
     "services/hw-enumerator",
     "services/control",
     "services/mem-pressure",
+    "services/fault-test",
     "services/chaos",
     "services/block-driver",
     "services/nic-driver",

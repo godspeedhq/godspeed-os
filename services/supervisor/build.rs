@@ -52,6 +52,10 @@ fn main() {
         &[]
     };
 
+    // The deliberate-fault service, embedded ONLY for a fault-test image (`pi4_build.py --el0-fault-test`):
+    // it kills itself on every boot by design, so no image anyone uses may carry it.
+    let fault_test: &[&str] = if std::env::var("CARGO_FEATURE_FAULT_TEST").is_ok() { &["fault-test"] } else { &[] };
+
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let usb: &[&str] = match arch.as_str() {
         "x86_64"  => &["xhci", "ehci"],
@@ -178,7 +182,7 @@ fn main() {
         .to_path_buf();
 
     for name in EMBEDDED.iter().chain(usb.iter()).chain(enumerator.iter()).chain(radio.iter()).chain(usb_radio.iter()).chain(audio.iter())
-                        .chain(probe.iter()).chain(examples.iter()) {
+                        .chain(probe.iter()).chain(examples.iter()).chain(fault_test.iter()) {
         let elf = target_dir.join(name);
         // LOUD, not a fallback (invariant 12). An embedded image that silently resolved to nothing
         // would produce a supervisor that cannot start the service, failing far from the cause.

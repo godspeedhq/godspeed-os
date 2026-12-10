@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# A test service that takes ONE deliberate user-mode fault (a null read) as soon as it starts, so a test
+# image proves the kernel kills the faulting task and every core keeps running. Embedded and spawned only
+# in the supervisor's `fault-test` build (`pi4_build.py --el0-fault-test`); never in an image anyone uses.
+#
+# Not watched and not restarted: it would only fault again. The kernel's own line says the task was
+# killed; that the supervisor restarts a service after a death is shown on every port by `chaos`.
+name    = "fault-test"
+version = "0.1.0"
+
+[resources.memory]
+request = "1MiB"
+limit   = "8MiB"
+
+[capabilities]
+log_write   = true

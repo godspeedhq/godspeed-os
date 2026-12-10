@@ -354,6 +354,9 @@ static CAP_GRANT_ELF: &[u8] = include_bytes!(env!("SVC_CAP_GRANT_ELF"));
 static E1000_ELF: &[u8] = include_bytes!(env!("SVC_E1000_ELF"));
 #[cfg(feature = "examples-test")]
 static DRIVER_SKELETON_ELF: &[u8] = include_bytes!(env!("SVC_DRIVER_SKELETON_ELF"));
+// The deliberate-fault service, present only in the `fault-test` build, for the reason the examples' cfg is.
+#[cfg(feature = "fault-test")]
+static FAULT_TEST_ELF: &[u8] = include_bytes!(env!("SVC_FAULT_TEST_ELF"));
 static SHELL_ELF: &[u8] = include_bytes!(env!("SVC_SHELL_ELF"));
 static FS_ELF: &[u8] = include_bytes!(env!("SVC_FS_ELF"));
 static BLOCK_DRIVER_ELF: &[u8] = include_bytes!(env!("SVC_BLOCK_DRIVER_ELF"));
@@ -644,6 +647,10 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     ("e1000", E1000_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     #[cfg(feature = "examples-test")]
     ("driver-skeleton", DRIVER_SKELETON_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
+    // `fault-test` takes one null read and is killed for it: no endpoint, no peers, no privileges, because
+    // the only thing it does that matters is the kernel's. Not in `MANAGED`, so not watched or restarted.
+    #[cfg(feature = "fault-test")]
+    ("fault-test", FAULT_TEST_ELF, 0, 8 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     // The user's interface. GPIO is ARM-only in effect but the bit is arch-neutral: the kernel refuses
     // any the supervisor cannot delegate, and on x86 the underlying grant is simply never used. (It held
     // SET_CLOCK_FLOOR as well, until that authority was found to be checked by nothing and removed,
@@ -2508,6 +2515,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         ensure_mapped(&ctx, &mut name_map, "e1000", 0xFFFF);
         ensure_mapped(&ctx, &mut name_map, "driver-skeleton", 0xFFFF);
     }
+
+    // The deliberate fault (`pi4_build.py --el0-fault-test`). Last, so every service this boot needs is
+    // already up when the kernel shows it kills a faulting task and carries on.
+    #[cfg(feature = "fault-test")]
+    ensure_mapped(&ctx, &mut name_map, "fault-test", 0xFFFF);
 
     // reply-server + asker (examples/): the request/reply (RPC) pair. Spawned ONLY in the
     // `reply-test` build (`osdev test reply-server`); idle/absent everywhere else. reply-server owns

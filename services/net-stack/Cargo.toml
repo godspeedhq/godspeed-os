@@ -12,15 +12,6 @@ path = "src/main.rs"
 # Hold every client reply 2.5 s, so `osdev test quit` (backlog/fixed/89) can watch a person wait on this
 # service in QEMU. TEST BUILDS ONLY.
 slow-replies = []
-# Take a deliberate EL0 page fault at startup, to PROVE the kernel kills this task and keeps running
-# instead of halting the core - and that the supervisor then restarts it. TEST BUILDS ONLY.
-#
-# net-stack is the target because it actually spawns on a bare-metal Pi 4, it is restartable by
-# design, and losing networking for one restart cycle is a harmless thing to break on purpose.
-el0-fault-test = ["dep:godspeed-sdk"]
 
 [dependencies]
-# Only the `el0-fault-test` build names the SDK (its test-only `adversarial` module); every other build
-# is on `gs` alone.
-godspeed-sdk = { path = "../../sdk/rust", optional = true }
 godspeed = { path = "../../stdlib/rust" }

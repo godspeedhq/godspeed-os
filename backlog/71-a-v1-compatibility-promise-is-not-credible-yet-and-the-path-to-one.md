@@ -184,8 +184,12 @@ into `sdk/usb` and an SDK call put back into `sdk/wifi`. The 4 is now the whole 
 
 **Then 4 down to 3, 2026-12-10.** `mem-pressure`'s `el0-fault-test` feature was dead: no build script and no
 `osdev` path ever asked for it, so its SDK dependency served a build nobody made. It is deleted.
-`net-stack`'s stays, because `pi4_build.py --el0-fault-test` builds it and it is the one user-mode fault
-proven on a port that does not build `probe`.
+`net-stack`'s was live (`pi4_build.py --el0-fault-test`, the one user-mode fault proven on a port that does
+not build `probe`), so the fault moved instead, the same day, into its own test crate, `services/fault-test`,
+which the supervisor embeds and spawns once only in its `fault-test` build. `net-stack` is on `gs` alone in
+every build, and so is every production service: the list is the supervisor, `probe` and `fault-test`.
+`stdlib_gap_check` 2 -> 0: `fault_null_read` is a test crate's now, and `RIGHT_GRANT` was counted only because
+`net-stack` depended on the SDK - it defines its own.
 
 **The order agreed:** (1) close `fix/backlog-80`; (2) a branch for the two `gs::driver` mechanisms and the window and arena types they hand back, proved
 on two unlike drivers (AHCI on x86, GENET on the Pi 4) and then the rest one at a time; (3) a v1 groundwork

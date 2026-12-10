@@ -2972,18 +2972,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // ten unnamed services all collide into one row and their counters interleave. Observed as a
     // single `msgs.received 1920` belonging to nobody.
     gs::trace::as_name(&ctx, "net-stack");
-    // Force the EL0 fault the kernel's recovery path must survive (this crate's `el0-fault-test`
-    // feature). The kernel must KILL this task and keep running, and the supervisor must restart it.
-    // If the machine stops here instead, the recovery is broken and the last log line names the task.
-    #[cfg(feature = "el0-fault-test")]
-    {
-        // The one use of the SDK left here, and only in this build: the deliberate null read is the
-        // test-only `adversarial` module (CLAUDE.md 18.1), so `godspeed-sdk` is an optional dependency
-        // this feature switches on. A panic would take the same read, and Commandment V refuses one.
-        ctx.log("net-stack: el0-fault-test - deliberate null read; the kernel must kill ME, not the machine");
-        godspeed_sdk::adversarial::fault_null_read();
-        ctx.log("net-stack: STILL ALIVE after a null read - the kernel did NOT fault-kill this task");
-    }
     ctx.log("net-stack: starting");
     // Announce the API BEFORE the configuration dance. The dance can take seconds (DHCP and ARP each
     // wait out their budget when there is no link), and logging after it meant this line landed on the

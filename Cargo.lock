@@ -644,6 +644,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fault-test"
+version = "0.1.0"
+dependencies = [
+ "godspeed",
+ "godspeed-sdk",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1322,7 +1330,6 @@ name = "net-stack"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
