@@ -94,7 +94,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 | 2 | A dead task's steps until it leaves its core | model: widen memory and interrupts to the dying stage, then re-prove | finding 3 |
 | 3 | A reply cap's call number | model: add the field to `Cap`, or route `Call` through a post-with-ONCE step | finding 2 |
 | 4 | D37's two-phase clear (kill, then reserve) | **host test: done** - `tests/host-ipc/tests/t13_reuse_clears_a_late_registration.rs` | `LifeStep.killTask`, `SchStep.reserve` |
-| 5 | Interrupt routing (`interrupt/route.rs`) | host test with a controller stub, beside the real `routing.rs`; then the model's half-queue reserve | IRQ rows, finding 5 |
+| 5 | Interrupt routing (`interrupt/route.rs`) | **host test: done** - `tests/host-ipc/tests/t14_interrupt_route.rs`, the real `route.rs` beside the real `routing.rs`; the model's half-queue reserve is still to do | IRQ rows, finding 5 |
 | 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | **creusot: done** - both proved, with resource, generation and no widening | `ReplyTag.move` |
 | 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | **creusot: done** - factored as `Capability::derived` and proved | `Step.derive` |
 | 8 | The orders the proofs rest on: the handshake's four, D37's clears, and the kill path's unregister before free | a source-order check in `scripts/`. Kani cannot interleave threads | handshake rows |
@@ -159,7 +159,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `Ipc.init` | `routing::TABLE` | current | review | host test |
 | `register`, `dropOn`, `wakeRecv`, `wakeOn`, `killEp`, `killTask` | `routing::register`, `take_oldest`, `enqueue_locked`, `kill_task_by_slot` | current | pinned on the routing half: host t0, t1b, t3, t9, t11 | hard (the kill path) |
 | `sendRoom`, `sendFull`, `recvEmpty`, `recvNone`, `recvPromote` | `handle_send`, `block_sender`, `handle_recv`, `dequeue_locked`, `promote_waiter` | current | pinned: host t0, t1a, t1c, t1d, t2a-c | - |
-| `kernelSend` | `interrupt::route::deliver`, `routing::enqueue_from_interrupt` | current (the half-queue reserve is over-approximated) | review: no host test calls `enqueue_from_interrupt` | host test |
+| `kernelSend` | `interrupt::route::deliver`, `routing::enqueue_from_interrupt` | current (the half-queue reserve is over-approximated) | pinned **2026-12-10**: host t14 delivers through `enqueue_from_interrupt` | - |
 | `call` | `dispatch::do_call` | current, but a `Call` that blocks on a full queue awaits its reply once promoted, where `recvPromote` makes it plain ready | review (`do_call` is not host-compiled) | hard; host test if its routing sequence is factored out |
 | `reply` | `place_reply_locked`, `call_dequeue` | current | pinned on the routing half: host t12a-d | - |
 | `spawnTask` | `reserve_task_slot`, `commit_task` | current | review | hard |
@@ -201,9 +201,9 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 
 | Model | Rust | Citation | Link today | Close with |
 |---|---|---|---|---|
-| `Irq`, `boot`, `register`, `deliver`, `release`, `freeId`, `alloc` | `interrupt::route::IRQ_TABLE`, `register`, `deliver`, `unregister_endpoint`; `ipc::alloc_endpoint_id`, `free_endpoint_id` | current or moved | review | host test (close-first 5) |
+| `Irq`, `boot`, `register`, `deliver`, `release`, `freeId`, `alloc` | `interrupt::route::IRQ_TABLE`, `register`, `deliver`, `unregister_endpoint`; `ipc::alloc_endpoint_id`, `free_endpoint_id` | current or moved | partial: route's half (`register`, `deliver`, `unregister_endpoint`, masking, the EOI) **pinned 2026-12-10** by host t14; the endpoint ids are review | host test (`ipc/mod.rs`) |
 | `unmask` | `dispatch::handle_irq_unmask`, `route::registered_endpoint` | **changed**: no liveness check (finding 3) | review | model; host test |
-| `JoinIrq.deliver` | `route::deliver`, `try_notify`, `enqueue_from_interrupt` | **changed**: the half-queue reserve and the owed notice (finding 5) | review | model; host test |
+| `JoinIrq.deliver` | `route::deliver`, `try_notify`, `enqueue_from_interrupt` | **changed**: the half-queue reserve and the owed notice (finding 5) | the code **pinned 2026-12-10** by host t14 (reserve, owed, paid once, dropped with its route) | model |
 | `IStage`, `kill`, `reap`, `RoutesLive`, `quiet`, `life` | `kill_task_by_slot` (unregister before the endpoint dies), `release_dead_slot` | current | review | hard; source-order check (`RoutesLive`'s orders) |
 
 ### The handshake (`Handshake`)
