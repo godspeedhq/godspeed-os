@@ -24,6 +24,8 @@ and in dispatch.rs:
                  installs the capabilities, so a refusal or a failed copy leaves the receiver as it was (D27).
   callEnds       do_call ends its call (`end_call`) on every exit after `begin_call` numbers it, and after the
                  reply loop, so nothing is awaited once Call returns (MISCIS-Lean ReplyTag, `TStep.timeout`, `ret`).
+  callOnce       do_call embeds a COPY of the reply cap, numbered with the call and made one-shot (`ONCE`), not
+                 the caller's own cap (CLAUDE.md 8.2; the model's `Step.transfer` with `once`).
   capMoves       handle_send_with_cap and do_call take the sent cap out of the sender's table on each arm where
                  `enqueue` accepted the message (delivered, queued, or queue full and the sender now blocks),
                  and on no other: a refused send leaves it, for the sender to reclaim (CLAUDE.md 8.5; the
@@ -178,6 +180,11 @@ DISPATCH_RULES = [
         "scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right)",
         "install_received_caps(msg)"])),
     ("callEnds", rule_call_ends),
+    ("callOnce", rule_ordered("do_call", [
+        "let mut numbered = reply_cap;",
+        "numbered.call = call_no;",
+        "numbered.rights = numbered.rights | Rights::ONCE;",
+        "msg.caps[0]   = Some(numbered);"])),
     ("capMoves (send)", rule_cap_moves("handle_send_with_cap", "grant_slot")),
     ("capMoves (call)", rule_cap_moves("do_call", "reply_slot")),
 ]
@@ -211,6 +218,7 @@ DISPATCH_MUTANTS = [
     ("callEnds", "crate::ipc::routing::end_call(recv_ep);\n                            return RECV_TIMED_OUT;",
      "return RECV_TIMED_OUT;"),
     ("callEnds", "\n    crate::ipc::routing::end_call(recv_ep);\n", "\n"),
+    ("callOnce", "    numbered.rights = numbered.rights | Rights::ONCE;\n", ""),
     ("capMoves (send)", "        Ok(None) => {\n            scheduler::current_task_remove_cap(grant_slot);\n",
      "        Ok(None) => {\n"),
     ("capMoves (send)", "        Err(e) => ipc_err_to_i64(e), // failure before delivery - cap stays",
