@@ -392,7 +392,7 @@ os/
     syscall_gate_check.py #  every dispatch arm is gated by a recognised capability check, or ungated by
                          #   record with its reason; runs its own mutants every time (backlog/90 C4)
     source_order_check.py #  the orders MISCIS-Lean's proofs assume still hold in scheduler.rs (the
-                         #   handshake, kill, reuse) and dispatch.rs (charge, deliver, a call ends); runs its mutants
+                         #   handshake, kill, reuse) and dispatch.rs (charge, deliver, a call ends, a sent cap moves); runs its mutants
     host_test_check.py   #   the host-side tests (drivers' wire formats, `cargo test -p kernel --lib`,
                          #   `tests/host-ipc`) on every build (backlog/90 E3, E4)
     mutants_check.py     #   the kernel's mutation survivors are a ratchet (`kernel/mutants-survivors.txt`);

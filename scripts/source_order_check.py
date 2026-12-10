@@ -24,6 +24,10 @@ and in dispatch.rs:
                  installs the capabilities, so a refusal or a failed copy leaves the receiver as it was (D27).
   callEnds       do_call ends its call (`end_call`) on every exit after `begin_call` numbers it, and after the
                  reply loop, so nothing is awaited once Call returns (MISCIS-Lean ReplyTag, `TStep.timeout`, `ret`).
+  capMoves       handle_send_with_cap and do_call take the sent cap out of the sender's table on each arm where
+                 `enqueue` accepted the message (delivered, queued, or queue full and the sender now blocks),
+                 and on no other: a refused send leaves it, for the sender to reclaim (CLAUDE.md 8.5; the
+                 model's `Step.transfer`, ReplyTag `move`).
 
 Like syscall_gate_check, it runs its own mutants every time: each rule is applied to a copy of the source with its
 order broken, and must fail there, so a rule that no longer matches anything cannot pass quietly.
@@ -142,6 +146,27 @@ def rule_call_ends(src):
     return f"the reply path: {why}" if why else None
 
 
+def rule_cap_moves(fn, slot):
+    remove = f"scheduler::current_task_remove_cap({slot})"
+
+    def check(src):
+        b = body(src, fn)
+        if b is None:
+            return f"fn {fn} not found"
+        code = code_only(b)
+        at = code.find("crate::ipc::routing::enqueue(")
+        if at < 0:
+            return f"fn {fn} no longer calls enqueue"
+        why = in_order(code[at:], ["Ok(Some(receiver_slot)) =>", remove, "Ok(None) =>", remove,
+                                   "Err(IpcError::QueueFull) =>", remove])
+        if why:
+            return f"fn {fn}: an accepted send does not move the cap: {why}"
+        if code.count(remove) != 3:
+            return f"fn {fn}: `{remove}` appears {code.count(remove)} times; a refused send must leave the cap"
+        return None
+    return check
+
+
 # The same, in dispatch.rs.
 DISPATCH_RULES = [
     ("chargeFirst", rule_ordered("handle_alloc_mem", [
@@ -153,6 +178,8 @@ DISPATCH_RULES = [
         "scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right)",
         "install_received_caps(msg)"])),
     ("callEnds", rule_call_ends),
+    ("capMoves (send)", rule_cap_moves("handle_send_with_cap", "grant_slot")),
+    ("capMoves (call)", rule_cap_moves("do_call", "reply_slot")),
 ]
 
 # Each mutant breaks one rule's order in a copy of the source; the rule must then fail.
@@ -184,6 +211,12 @@ DISPATCH_MUTANTS = [
     ("callEnds", "crate::ipc::routing::end_call(recv_ep);\n                            return RECV_TIMED_OUT;",
      "return RECV_TIMED_OUT;"),
     ("callEnds", "\n    crate::ipc::routing::end_call(recv_ep);\n", "\n"),
+    ("capMoves (send)", "        Ok(None) => {\n            scheduler::current_task_remove_cap(grant_slot);\n",
+     "        Ok(None) => {\n"),
+    ("capMoves (send)", "        Err(e) => ipc_err_to_i64(e), // failure before delivery - cap stays",
+     "        Err(e) => { scheduler::current_task_remove_cap(grant_slot); ipc_err_to_i64(e) }"),
+    ("capMoves (call)", "        Ok(None) => {\n            scheduler::current_task_remove_cap(reply_slot);\n",
+     "        Ok(None) => {\n"),
 ]
 
 
