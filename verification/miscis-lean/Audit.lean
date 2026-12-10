@@ -18,6 +18,7 @@ open MISCIS
 #print axioms no_wait_on_dead
 #print axioms no_lost_wakeup
 #print axioms reregister_finds_no_sender
+#print axioms respawn_finds_no_sender
 #print axioms seqInv_reachable
 #print axioms seq_distinct
 #print axioms oldest_exists

@@ -425,7 +425,7 @@ def lost(name, source):
 
 # MISCIS-Lean restates the kernel's numbers as `def NAME : Nat := ...`, and every proof about a bound,
 # a band or a bit is about THOSE numbers. A kernel constant that moved while the model kept the old one
-# leaves 186 theorems true of a kernel that no longer exists (the refinement table's constants row,
+# leaves every theorem true of a kernel that no longer exists (the refinement table's constants row,
 # `verification/miscis-lean/docs/refinement.md`). Each pair is (Lean file, Lean name, Rust file, how to
 # read the kernel's value).
 LEAN = "verification/miscis-lean/MISCIS/"

@@ -163,6 +163,18 @@ theorem register_finds_none {s : Ipc} (hI : IpcInv s) {e : ResId} (hdead : s.liv
   have := (hI.blkFull u e m hb).1
   rw [hdead] at this; cases this
 
+/-- The second clearing D37 added, at a slot's REUSE (`reserve_task_slot` calls `forget_blocked_sender`), finds
+nothing in any reachable state either: a blocked-send record belongs to a task that is sending (`blkRun`), and a
+slot is spawned into only when its task is dead. The kernel needs it because its kill is not one step - a task
+killed in the middle of a system call on another core can block after the clearing at its death (D37) - while the
+model's `killTask` is atomic, so here the clearing at death is already the whole of it. -/
+theorem spawn_finds_none {s : Ipc} (hI : IpcInv s) {t : TaskId} (hd : s.run t = .dead) : s.blk t = none := by
+  cases hb : s.blk t with
+  | none => rfl
+  | some p =>
+    have := (hI.blkRun t p.1).2 ⟨p.2, by rw [hb]⟩
+    rw [hd] at this; cases this
+
 theorem ipcInv_sendRoom {s : Ipc} (hI : IpcInv s) {e : ResId} {m : Msg}
     (hl : s.live e = true) (hroom : (s.q e).length < QUEUE_DEPTH) :
     IpcInv { s with q := upd s.q e (s.q e ++ [m]), run := fun u => wakeRecv e (s.run u) } where
@@ -585,5 +597,11 @@ arises unless the kill path's drain is missed. -/
 theorem reregister_finds_no_sender {s : Ipc} (h : IpcReachable s) {e : ResId} (hdead : s.live e = false)
     (u : TaskId) (m : Msg) : s.blk u ≠ some (e, m) :=
   register_finds_none (ipcInv_reachable h) hdead u m
+
+/-- Reusing a dead task's slot finds no blocked-send record for it, in any reachable state: the clearing D37 added
+at reuse acts only if the kill path's is missed, which in the kernel a kill in the middle of a system call can do. -/
+theorem respawn_finds_no_sender {s : Ipc} (h : IpcReachable s) {t : TaskId} (hd : s.run t = .dead) :
+    s.blk t = none :=
+  spawn_finds_none (ipcInv_reachable h) hd
 
 end MISCIS
