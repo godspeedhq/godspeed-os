@@ -81,7 +81,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     might answer, which the model allows and does not call wrong, because CLAUDE.md 8.2 says so.
 19. **The reply side is joined, and three things about it are not tied** (`MISCIS/JoinReply.lean`, 2026-12-09). The
     reply model runs inside the joined kernel and agrees with IPC on which endpoints are alive (J-7), and a reply lands
-    only after a SEND check (J-8). Not tied: (a) the reply side's reply cap is not the capability model's capability,
+    only after a SEND check (J-8). Since 2026-12-10 the capability model's transfer makes `Call`'s copy one-shot as the
+    kernel does; its call number is still the reply side's alone. Not tied: (a) the reply side's reply cap is not the capability model's capability,
     so the check is on ANY SEND capability for the caller's mailbox, not on the numbered cap the kernel moved with the
     request; (b) the capability model's transfer of that cap to the replier is a separate step, and no joined test run
     builds it, so a joined run where a reply actually lands is not constructed (`Tests/JoinReply.lean` shows the

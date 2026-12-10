@@ -30,10 +30,10 @@ inductive FStep : FState → FState → Prop
   /-- Any capability step, with nothing in flight changing. -/
   | cap {f : FState} {c' : State} (h : Step f.c c') : FStep f ⟨c', f.flight⟩
   /-- `SendWithCap` (11), its first half: a capability held with GRANT leaves the sender's table for the message,
-  sent on a SEND capability in another slot. -/
-  | post {f : FState} {t : TaskId} {k i : Slot} {e g : Cap}
+  sent on a SEND capability in another slot. `once` is `Call`'s: the copy in the message is one-shot (`onceIf`). -/
+  | post {f : FState} {t : TaskId} {k i : Slot} {e g : Cap} {once : Bool}
       (he : Valid f.c t k SEND e) (hg : Valid f.c t i GRANT g) (hik : i ≠ k) :
-      FStep f ⟨f.c.setCap t i none, g :: f.flight⟩
+      FStep f ⟨f.c.setCap t i none, onceIf once g :: f.flight⟩
   /-- Its second half: the capability leaves the message for a free slot of a live receiver, narrowed by SEC-7. -/
   | install {f : FState} {u : TaskId} {j : Slot} {g : Cap} {l1 l2 : List Cap}
       (hf : f.flight = l1 ++ g :: l2) (hl : (f.c.tasks u).live = true) (hj : (f.c.tasks u).caps j = none) :

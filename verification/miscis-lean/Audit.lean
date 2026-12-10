@@ -109,6 +109,7 @@ open MISCIS
 #print axioms MISCIS.Tests.Provenance.child_never_gets_image
 #print axioms MISCIS.Tests.Once.reach_d4
 #print axioms MISCIS.Tests.Once.no_duplicate
+#print axioms MISCIS.Tests.Once.call_copy_is_one_shot
 #print axioms MISCIS.Tests.Join.sup_delivers
 #print axioms MISCIS.Tests.Join.child_refused
 #print axioms MISCIS.Tests.IPC.seven_once

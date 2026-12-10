@@ -35,12 +35,12 @@ theorem finv_step {f f' : FState} (hI : Inv f.c) (hF : FlightOK f) (h : FStep f 
     obtain ⟨⟨rec, hr, hle⟩, himg⟩ := hF g hg
     obtain ⟨rec', hr', hle'⟩ := gen_mono_step hI hst hr
     exact ⟨⟨rec', hr', Nat.le_trans hle hle'⟩, himg⟩
-  | @post t k i e g he hg hik =>
+  | @post t k i e g once he hg hik =>
     refine ⟨inv_remove hI t i, ?_⟩
     intro x hx
     rcases List.mem_cons.1 hx with rfl | hx
     · obtain ⟨rec, hr, hle⟩ := valid_gen hg
-      exact ⟨⟨rec, by simpa using hr, hle⟩, valid_grant_not_image hI hg⟩
+      exact ⟨⟨rec, by simpa using hr, hle⟩, by rw [onceIf_rid]; exact valid_grant_not_image hI hg⟩
     · obtain ⟨⟨rec, hr, hle⟩, himg⟩ := hF x hx
       exact ⟨⟨rec, by simpa using hr, hle⟩, himg⟩
   | @install u j g l1 l2 hf hl hj =>
@@ -152,9 +152,12 @@ theorem tab_setCap (s : State) {t : TaskId} (hl : (s.tasks t).live = true) (i : 
   unfold tabCount
   omega
 
-/-- A post moves the capability from a table into flight: the number of places holding it is unchanged. -/
+/-- A post moves the capability from a table into flight: the number of places holding it is unchanged. That is the
+plain post; `Call`'s (`once`) is like a narrowing install: the table loses the original and the flight gains the
+one-shot copy. -/
 theorem post_moves {f : FState} {t : TaskId} {i : Slot} {g : Cap} (hg : Valid f.c t i GRANT g) :
-    places ⟨f.c.setCap t i none, g :: f.flight⟩ g = places f g := by
+    places ⟨f.c.setCap t i none, onceIf false g :: f.flight⟩ g = places f g := by
+  show places ⟨f.c.setCap t i none, g :: f.flight⟩ g = places f g
   have h := tab_setCap f.c hg.1 i none g
   rw [hg.2.1] at h; simp at h
   unfold places; simp

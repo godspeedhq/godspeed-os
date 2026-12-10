@@ -38,7 +38,7 @@ theorem reach_f3 : FReachable f3 :=
   FStar.tail (star_lift reach2 []) (FStep.cap (f := ⟨st2, []⟩) step3)
 
 theorem step4 : FStep f3 f4 :=
-  FStep.post (f := f3) (t := T0) (k := S2) (i := S3) (e := toChild) (g := copy)
+  FStep.post (f := f3) (t := T0) (k := S2) (i := S3) (e := toChild) (g := copy) (once := false)
     ⟨by decide, by decide, ⟨st1.counter, .alive⟩, by decide, rfl, rfl, by decide⟩
     ⟨by decide, by decide, ⟨st1.counter, .alive⟩, by decide, rfl, rfl, by decide⟩ (by decide)
 

@@ -59,6 +59,12 @@ and each is recorded for the model to follow.
    capability model's `transfer` and `post` move a cap unchanged, while the kernel's `Call` posts its reply cap with
    ONCE added and its number stamped. So a kernel state after a `Call` is not exactly a capability-model state.
    JoinReply models the number on its own side (limitation 19). Closing it is a model change.
+   **Closed for ONCE 2026-12-10; the number is abstracted, by record.** `transfer` and Flight's `post` take a `once`
+   flag (`onceIf`), so `Call`'s copy arrives one-shot as in the kernel; every theorem re-proves, CAP-L8's "moved"
+   case now says the move may make the copy one-shot, and `call_copy_is_one_shot` (`Tests/Once.lean`) shows a
+   server cannot derive a second copy. The number stays out of `Cap`: no capability-model rule reads it, the reply
+   side models it (`ReplyTag.lean`), and Creusot proves the kernel's narrowing and copying keep it. A kernel state
+   is now a capability-model state with each cap's number forgotten.
 3. **A task marked dead still takes steps until it leaves its core.** `Sched.lean` models exactly this, but the
    memory and interrupt models require a live task for `allocMem`, `write` and `unmask`. The kernel lets a dying
    task still on its core run `AllocMem` (`current_task_claim_alloc` checks the slot is valid, not live) and
@@ -96,7 +102,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 |---|---|---|---|
 | 1 | `SpawnImage` decoding never panics (LIF-L3, the D30 class) | **kani: done** - `kernel/src/syscall/spawn_request.rs`, harnesses in `tests/kani/src/spawn.rs` | `Step.spawn` |
 | 2 | A dead task's steps until it leaves its core | **model: done** - `Mem.acts`, the dying `unmask`; re-proved | finding 3 |
-| 3 | A reply cap's call number | model: add the field to `Cap`, or route `Call` through a post-with-ONCE step | finding 2 |
+| 3 | A reply cap's call number | **model: done** - `transfer` and `post` take `once`; the number is abstracted (ReplyTag models it, Creusot pins it) | finding 2 |
 | 4 | D37's two-phase clear (kill, then reserve) | **host test: done** - `tests/host-ipc/tests/t13_reuse_clears_a_late_registration.rs` | `LifeStep.killTask`, `SchStep.reserve` |
 | 5 | Interrupt routing (`interrupt/route.rs`) | **host test: done** - `tests/host-ipc/tests/t14_interrupt_route.rs`, the real `route.rs` beside the real `routing.rs`; the model's half-queue reserve is still to do | IRQ rows, finding 5 |
 | 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | **creusot: done** - both proved, with resource, generation and no widening | `ReplyTag.move` |
@@ -120,7 +126,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `has`, `sub`, `without` | `Rights::contains`, `narrow`, `without` | current | pinned: Creusot and Kani | - |
 | rights constants | `Rights::{READ, ..., ONCE}` | moved (wrong at `d30c6dc7`) | partial: host `the_named_rights_are_the_six_low_bits` (ONCE not covered) | host test |
 | `Liveness`, `Rec`, `Valid`, `Holds`, `Live` | `table::Liveness`, `ResourceRecord`, `CapTable::get`, `holds_resource` | current | pinned: Kani `captable_get_refuses_a_cap_after_revoke_or_death_*`, host tests | - |
-| `Cap` | `capability::cap::Capability` | **changed**: the kernel's has `call` | review | model (finding 2) |
+| `Cap` | `capability::cap::Capability` | **changed**: the kernel's has `call` | abstracted by record **2026-12-10**: no capability rule reads it (finding 2) | - |
 | `MAX_TASKS`, `ENDPOINT_BASE`, `isEndpoint`, `stableIds`, `delegatable`, `bootRes`, `init` | `sched::MAX_TASKS`, `ipc::alloc_endpoint_id`, `capability::init`, `task::SUPERVISOR_DELEGATABLE` | current | review (`init`: partial) | host test (a constants check against the Lean file) |
 | `privRight`, `SUPERVISOR_NAME`, `SupEntry`, `ChildEntry`, `PrivsOK` | the privilege mints and the catalogue refusal in `task::spawn_service_with_image` and `spawn_from_image`; `task::privileges_caller_lacks` | moved (`SUPERVISOR_NAME` wrong at `d30c6dc7`) | review | hard (a function of over 1,000 lines); host test where factored |
 | `State`, `Task` | `table::GLOBAL_RESOURCES`, `NEXT_GENERATION`, `names::NAMES`, `delegated::BAND`, `sched::TASK_VALID` | current or moved | review | hard (statics) |
@@ -130,7 +136,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `Step.refuse` | every refusing path in `dispatch` | - | review (`auxiliary.md`) | hard |
 | `Step.derive` | `dispatch::handle_derive_cap`, `Capability::derived` | moved | pinned **2026-12-10**: Creusot proves `derived` (the rule); the GRANT gate is `syscall_gate_check`'s | - |
 | `Step.remove`, `Step.spendOnce` | `CapTable::remove`, `spend_once` | current | pinned: Kani `captable_insert_then_remove_round_trips`, host `a_spent_cap_is_refused_and_keeps_its_slot` | - |
-| `Step.transfer` | `handle_send_with_cap`, `install_received_caps`, `do_call` | **changed** for `Call` (finding 2) | partial: host sec7 test | model, then host test |
+| `Step.transfer` | `handle_send_with_cap`, `install_received_caps`, `do_call` | **changed** for `Call` (finding 2) | modelled **2026-12-10** (`once`); partial: host sec7 test | host test of `Call`'s ONCE copy |
 | `Step.transferDrop` | the drop branches of `install_received_caps` and `dispatch::deliver` | moved | review | host test, if moved to a host-compiled module |
 | `Step.acquire` | `handle_acquire_send_cap`, `names::lookup` | moved | partial: `tests/host-ipc/tests/t7_names.rs` | hard |
 | `Step.resourceMint`, `resourceRevoke` | `handle_resource_mint`, `handle_resource_revoke`, `delegated::allocate_for`, `revoke_owned` | moved, current | partial (mint), pinned (revoke): host tests | host test |
@@ -142,7 +148,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | Model | Rust | Citation | Link today | Close with |
 |---|---|---|---|---|
 | `FStep.cap` | as `Step` | - | inherits | - |
-| `post` | `handle_send_with_cap`, `do_call` | **changed** for `Call` | review | model (finding 2) |
+| `post` | `handle_send_with_cap`, `do_call` | **changed** for `Call` | modelled **2026-12-10** (`once`) | - |
 | `install`, `discard` | `install_received_caps` via `dispatch::deliver`; `routing::kill_endpoint` | moved, current | partial: host sec7, `t12f_the_reply_place_dies_with_its_endpoint` | hard; host test (`discard`) |
 | `Coupled`, `SysStep.life`, `LifeStep.spawnTask` | `kill_task_by_slot` and `spawn_service_with_image` as a pair; `reserve_task_slot`, `commit_task` | current | review | hard (two tables, two locks) |
 | `LifeStep.register` | `routing::try_register`, `take_stale_waiters`, `task::wake_stale_senders` | current (D36) | pinned: host `t11_a_reregistered_id_hands_back_its_stale_blocked_sender` | - |

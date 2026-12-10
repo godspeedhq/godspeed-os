@@ -11,7 +11,8 @@
      never send again (`spent_sends_nothing`);
   3. made one-shot: `DeriveCap` with the ONCE flag, from a capability that did NOT carry ONCE (so a reply cap is
      always a fresh one-shot, never a copy of another);
-  4. moved: taken from a slot that is empty after the step (or is this very slot).
+  4. moved: taken from a slot that is empty after the step (or is this very slot), possibly made one-shot on the
+     way, as `Call` sends its reply cap.
   None of the four puts the same one-shot in two places, which is "never copied".
 
   What it does not settle: discovery item 20, whether a send that blocks on a full queue and then fails because
@@ -45,8 +46,9 @@ theorem once_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {c : Ca
     (c.rights = ONCE ∧ ∃ e, (s.tasks t).caps i = some e ∧ e.rid = c.rid ∧ e.gen = c.gen) ∨
     -- 3. made one-shot from a capability without ONCE, held with GRANT
     (∃ j c0, Valid s t j GRANT c0 ∧ ¬ Rights.has c0.rights ONCE ∧ c = { c0 with rights := c0.rights ||| ONCE }) ∨
-    -- 4. moved from a slot that is empty afterwards, or is this one
-    (∃ u j c0, Valid s u j GRANT c0 ∧ c = narrowRecv c0 ∧ ((u = t ∧ j = i) ∨ (s'.tasks u).caps j = none)) := by
+    -- 4. moved from a slot that is empty afterwards, or is this one (one-shot on the way, for `Call`)
+    (∃ u j c0 b, Valid s u j GRANT c0 ∧ c = narrowRecv (onceIf b c0) ∧
+      ((u = t ∧ j = i) ∨ (s'.tasks u).caps j = none)) := by
   -- a capability that was in its slot before the step, untouched
   have kept : ∀ {s0 : State} {o : Option Cap} {u : TaskId} {k : Slot},
       ((s0.setCap u k o).tasks t).caps i = some c → ((s0.setCap u k o).tasks t).live = true →
@@ -73,14 +75,14 @@ theorem once_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {c : Ca
     · cases ho'
       exact Or.inr (Or.inl ⟨rfl, e, hv.2.1, rfl, rfl⟩)
     · exact Or.inl hk
-  | transfer u v k i' j e g _ hg _ _ _ _ =>
+  | transfer u v k i' j e g b _ hg _ _ _ _ =>
     rcases kept hc hl with ⟨rfl, rfl, ho'⟩ | hk
     · cases ho'
-      refine Or.inr (Or.inr (Or.inr ⟨u, i', g, hg, rfl, ?_⟩))
+      refine Or.inr (Or.inr (Or.inr ⟨u, i', g, b, hg, rfl, ?_⟩))
       by_cases hsame : u = t ∧ i' = i
       · exact Or.inl hsame
       · right
-        show (((s.setCap u i' none).setCap t i (some (narrowRecv g))).tasks u).caps i' = none
+        show (((s.setCap u i' none).setCap t i (some (narrowRecv (onceIf b g)))).tasks u).caps i' = none
         by_cases hut : u = t
         · subst hut
           have hii : i' ≠ i := fun h' => hsame ⟨rfl, h'⟩

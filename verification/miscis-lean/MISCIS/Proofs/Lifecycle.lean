@@ -27,7 +27,7 @@ theorem only_kill_ends {s c' : State} (h : Step s c') {t : TaskId} (hl : (s.task
   | derive u i j c once _ _ _ => simp [hl] at hd
   | remove u i _ => simp [hl] at hd
   | spendOnce u k e _ _ => simp [hl] at hd
-  | transfer u v k i j e g _ _ _ _ _ _ => simp [hl] at hd
+  | transfer u v k i j e g _ _ _ _ _ _ _ => simp [hl] at hd
   | transferDrop u k i e g _ _ _ => simp [hl] at hd
   | acquire u j n r rec m _ _ _ _ _ _ => simp [hl] at hd
   | resourceMint u j e r m g _ _ _ _ _ _ _ _ => simp [State.setRes, hl] at hd

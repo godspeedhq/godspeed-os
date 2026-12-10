@@ -60,7 +60,7 @@ theorem no_duplicate : ¬ Step d4 dup := by
   have hl : (dup.tasks T0).live = true := by decide
   have hc : (dup.tasks T0).caps S4 = some oneShot := by decide
   have ho : Rights.has oneShot.rights ONCE := by decide
-  rcases once_step h hl hc ho with ⟨_, h1⟩ | ⟨h2, _⟩ | ⟨j, c0, hv, hno, hc0⟩ | ⟨u, j, c0, hv, hc0, hw⟩
+  rcases once_step h hl hc ho with ⟨_, h1⟩ | ⟨h2, _⟩ | ⟨j, c0, hv, hno, hc0⟩ | ⟨u, j, c0, b, hv, hc0, hw⟩
   · -- kept: slot 4 was empty
     revert h1; decide
   · -- spent in place: its rights are more than ONCE
@@ -90,5 +90,14 @@ theorem no_duplicate : ¬ Step d4 dup := by
         rw [hv.2.1] at this
         simp [hrid] at this
       · have := hv.1; rw [others_dead u hu0 hu1] at this; cases this
+
+/-- `Call`'s reply cap: the copy that travels carries ONCE whatever the caller held, so the server that receives it
+cannot `DeriveCap` a second copy (`derive` needs a capability without ONCE). The rid and generation are the
+caller's: the cap still names the caller's endpoint. -/
+theorem call_copy_is_one_shot :
+    Rights.has (narrowRecv (onceIf true toChild)).rights ONCE ∧
+    (narrowRecv (onceIf true toChild)).rid = toChild.rid ∧ (narrowRecv (onceIf true toChild)).gen = toChild.gen ∧
+    ¬ Rights.has toChild.rights ONCE := by
+  decide
 
 end MISCIS.Tests.Once

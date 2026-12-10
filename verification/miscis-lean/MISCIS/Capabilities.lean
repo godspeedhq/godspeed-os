@@ -27,6 +27,13 @@ unchanged. -/
 def narrowRecv (c : Cap) : Cap :=
   if isDelegated c.rid then { c with rights := Rights.without c.rights GRANT } else c
 
+/-- The copy `Call` sends: its reply cap with ONCE added (`do_call`, `numbered.rights | Rights::ONCE`). `false` is
+an ordinary `SendWithCap`. The kernel also stamps the copy with the call's number (`Capability::call`), which this
+model abstracts: the reply side models the number (`MISCIS/ReplyTag.lean`), and Creusot proves the kernel's
+narrowing and copying keep it (`narrow_for_grant`, `without_grant`, `derived`). -/
+def onceIf (once : Bool) (c : Cap) : Cap :=
+  { c with rights := if once then c.rights ||| ONCE else c.rights }
+
 /-! ## What a spawn may put in a child's table
 
 `spawn_service_with_image`, `task/mod.rs:1492-2548`. The child's table is not chosen freely: each capability in
@@ -135,12 +142,13 @@ inductive Step : State → State → Prop where
 
   /-- `SendWithCap` (11), and the reply capability of `Call`/`ResourceInvoke`: a capability held with GRANT
   MOVES to the task that owns the target endpoint, narrowed by SEC-7. Modelled as one step from the sender's
-  table to the receiver's (the queue between them is IPC's): docs/assumptions.md. -/
-  | transfer (s : State) (t u : TaskId) (k i j : Slot) (e g : Cap) :
+  table to the receiver's (the queue between them is IPC's): docs/assumptions.md. `once` is `Call`'s: the copy
+  that travels is one-shot (`onceIf`). -/
+  | transfer (s : State) (t u : TaskId) (k i j : Slot) (e g : Cap) (once : Bool) :
       Valid s t k SEND e → Valid s t i GRANT g → i ≠ k →
       (s.tasks u).live = true → (s.tasks u).ep = some e.rid →
       ((s.setCap t i none).tasks u).caps j = none →
-      Step s ((s.setCap t i none).setCap u j (some (narrowRecv g)))
+      Step s ((s.setCap t i none).setCap u j (some (narrowRecv (onceIf once g))))
 
   /-- The same transfer, when the receiver cannot take it (its pending list or table is full): the capability
   leaves the sender and is dropped, said in the log (`install_received_caps`, `syscall/dispatch.rs:420-440`). -/

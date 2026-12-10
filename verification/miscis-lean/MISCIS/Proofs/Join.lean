@@ -238,7 +238,7 @@ theorem join_follows_cap_step {s : Sys} (h : SysReachable s) {c' : State} (hst :
     exact ⟨_, SysStep.life hstep (LifeStar.refl _) (coupled_capOnly hc (by intro v; simp) (by intro x _; simp))⟩
   | spendOnce t k cp _ _ =>
     exact ⟨_, SysStep.life hstep (LifeStar.refl _) (coupled_capOnly hc (by intro v; simp) (by intro x _; simp))⟩
-  | transfer t u k i j cp g _ _ _ _ _ _ =>
+  | transfer t u k i j cp g _ _ _ _ _ _ _ =>
     exact ⟨_, SysStep.life hstep (LifeStar.refl _) (coupled_capOnly hc (by intro v; simp) (by intro x _; simp))⟩
   | transferDrop t k i cp g _ _ _ =>
     exact ⟨_, SysStep.life hstep (LifeStar.refl _) (coupled_capOnly hc (by intro v; simp) (by intro x _; simp))⟩

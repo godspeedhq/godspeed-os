@@ -45,7 +45,8 @@ axioms):
   (`no_privilege_escalation`);
 - **a ONCE capability is never copied**, and a spent one sends nothing (CAP-L8): a ONCE capability after any step
   was there before, or is the slot's own capability spent down to ONCE alone, or is a fresh one-shot made from a
-  capability without ONCE, or was moved out of a slot left empty (`once_step`, `spent_sends_nothing`).
+  capability without ONCE, or was moved out of a slot left empty, made one-shot on the way when it is `Call`'s reply
+  cap (`once_step`, `spent_sends_nothing`, `call_copy_is_one_shot`).
 
 And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable`):
 

@@ -118,11 +118,11 @@ theorem provenance_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {
     · obtain ⟨rfl, ho⟩ := ho; cases ho
       exact Or.inl ⟨t, k, e, hv.1, hv.2.1, rfl, rfl, once_sub _, Or.inl rfl⟩
     · exact Or.inl hcp
-  | transfer u v k i' j e g _ hg _ _ _ _ =>
+  | transfer u v k i' j e g b _ hg _ _ _ _ =>
     rcases held_after_setCap hl hc with ho | hcp
     · obtain ⟨_, ho⟩ := ho; cases ho
-      exact Or.inl (copied_granted hg (narrowRecv_rid g).symm (narrowRecv_gen g).symm
-        (sub_or_once_of_sub (narrowRecv_sub g)))
+      exact Or.inl (copied_granted hg (narrowRecv_rid (onceIf b g)).symm (narrowRecv_gen (onceIf b g)).symm
+        (transfer_sub g b))
     · obtain ⟨w, j', c0, hw, hcw, hr, hg', hs, hwho⟩ := hcp
       rcases setCap_caps hcw with ⟨_, _, ho⟩ | hold
       · cases ho

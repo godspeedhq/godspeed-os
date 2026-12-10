@@ -232,15 +232,18 @@ theorem inv_acquire {s : State} (hI : Inv s) {t j n r rec m} (hd : s.dir n = som
   · intro c' h hr; cases h
     exact absurd (hr ▸ (hI.dirAlive n r hd).1) image_spawn_not_endpoint
 
-theorem inv_transfer {s : State} (hI : Inv s) {t u : TaskId} {i j : Slot} {g : Cap}
+@[simp] theorem onceIf_rid (b : Bool) (c : Cap) : (onceIf b c).rid = c.rid := rfl
+@[simp] theorem onceIf_gen (b : Bool) (c : Cap) : (onceIf b c).gen = c.gen := rfl
+
+theorem inv_transfer {s : State} (hI : Inv s) {t u : TaskId} {i j : Slot} {g : Cap} (b : Bool)
     (hv : Valid s t i GRANT g) :
-    Inv ((s.setCap t i none).setCap u j (some (narrowRecv g))) := by
+    Inv ((s.setCap t i none).setCap u j (some (narrowRecv (onceIf b g)))) := by
   have h1 := inv_remove hI t i
   apply inv_setCap h1
   · intro c' h; cases h
-    rw [narrowRecv_rid, narrowRecv_gen]; simpa using valid_gen hv
+    rw [narrowRecv_rid, narrowRecv_gen, onceIf_rid, onceIf_gen]; simpa using valid_gen hv
   · intro c' h hr; cases h
-    rw [narrowRecv_rid] at hr
+    rw [narrowRecv_rid, onceIf_rid] at hr
     exact absurd hr (valid_grant_not_image hI hv)
 
 /-! ### Steps that change resource records -/
@@ -696,7 +699,7 @@ theorem inv_step {s s' : State} (hI : Inv s) (h : Step s s') : Inv s' := by
   | derive t i j c once hv _ _ => exact inv_derive hI hv
   | remove t i _ => exact inv_remove hI t i
   | spendOnce t k e hv _ => exact inv_spendOnce hI hv
-  | transfer t u k i j e g _ hg _ _ _ _ => exact inv_transfer hI hg
+  | transfer t u k i j e g b _ hg _ _ _ _ => exact inv_transfer hI b hg
   | transferDrop t k i e g _ _ _ => exact inv_remove hI t i
   | acquire t j n r rec m _ _ hd hr _ _ => exact inv_acquire hI hd hr
   | resourceMint t j e r m g _ _ _ hdel _ hg _ _ => exact inv_resourceMint hI hdel hg
@@ -888,6 +891,14 @@ theorem derive_sub (r : Rights) (once : Bool) :
   unfold Rights.sub; apply BitVec.eq_of_getLsbD_eq; intro i _
   cases once <;> simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, Bool.false_eq_true, ↓reduceIte] <;>
     cases r.getLsbD i <;> cases ONCE.getLsbD i <;> simp
+
+theorem sub_trans {a b c : Rights} (h1 : Rights.sub a b) (h2 : Rights.sub b c) : Rights.sub a c := by
+  unfold Rights.sub at h1 h2 ⊢
+  rw [← h1, BitVec.and_assoc, h2]
+
+/-- A transfer, one-shot or not: the receiver gets the sender's rights, minus what SEC-7 takes, plus ONCE at most. -/
+theorem transfer_sub (g : Cap) (b : Bool) : Rights.sub (narrowRecv (onceIf b g)).rights (g.rights ||| ONCE) :=
+  sub_trans (narrowRecv_sub _) (derive_sub g.rights b)
 
 /-- `ResourceMint`: whatever is asked for, the capability has at most READ, WRITE and GRANT. -/
 theorem resourceMint_sub (m : Rights) :
