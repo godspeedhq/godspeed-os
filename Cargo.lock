@@ -1298,7 +1298,6 @@ name = "mem-pressure"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]

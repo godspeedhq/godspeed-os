@@ -1,5 +1,6 @@
-# The crates under services/ and examples/ that may list `godspeed-sdk` in their Cargo.toml, each with its
-# reason (scripts/sdk_dependency_check.py, backlog/71 step 2). Every other crate depends on `gs` alone.
+# The crates under services/ and examples/, and the libraries under sdk/ (named by their path), that may list
+# `godspeed-sdk` in their Cargo.toml, each with its reason (scripts/sdk_dependency_check.py, backlog/71 step
+# 2). Every other crate depends on `gs` alone.
 # MAY SHRINK, MAY NOT GROW: a crate that stops needing the SDK leaves this list, and adding one is a decision
 # with its reason here and in the commit. A reason naming something `gs` merely lacks YET is a gap to close.
 #
@@ -7,5 +8,4 @@
 
 supervisor = spawns every service: the spawn request, the privilege bits and the device classes are the SDK's spawn ABI (CLAUDE.md 14.1), which no program but the supervisor names
 probe = the test probe: the test-only `adversarial` module reaches the raw ABI on purpose (CLAUDE.md 18.1), with the spawn request and supervisor commands its scenarios drive
-mem-pressure = only its el0-fault-test build: the deliberate null read is the test-only `adversarial` module (CLAUDE.md 18.1), an optional dependency that feature switches on; every other build is on `gs` alone
-net-stack = only its el0-fault-test build, as mem-pressure: the deliberate null read (CLAUDE.md 18.1) behind an optional dependency; every other build is on `gs` alone
+net-stack = only its el0-fault-test build (`pi4_build.py --el0-fault-test`): the deliberate null read is the test-only `adversarial` module (CLAUDE.md 18.1), an optional dependency that feature switches on; every other build is on `gs` alone
