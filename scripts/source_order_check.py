@@ -5,7 +5,8 @@
 MISCIS-Lean proves the switch-in handshake safe under exactly the choices the kernel makes (`Handshake.lean`,
 `Code.kernel`), and D37 and the kill path rest on the order of a few calls. No tool here interleaves threads (Kani
 cannot), so nothing stopped one of those orders being swapped in an edit that compiles and passes every test. This
-check reads `kernel/src/task/scheduler.rs` and fails if one is no longer there:
+check reads `kernel/src/task/scheduler.rs` and `kernel/src/syscall/dispatch.rs` and fails if one is no longer
+there:
 
   leavingFirst   core_release_current stores CORE_LEAVING, then CORE_CURRENT, both SeqCst.
   curFirst       core_still_using loads CORE_CURRENT, then CORE_LEAVING, both SeqCst.
@@ -15,6 +16,12 @@ check reads `kernel/src/task/scheduler.rs` and fails if one is no longer there:
   killOrder      kill_task_by_slot stores Dead (SeqCst) before it waits on core_still_using; ends a task's
                  interrupt routes before its endpoint dies; kills an endpoint before freeing its id.
   reuseClears    reserve_task_slot clears the slot's call record and blocked send (D37).
+
+and in dispatch.rs:
+
+  chargeFirst    handle_alloc_mem charges the budget before it maps a page (MISCIS-Lean finding 3, `allocMem`).
+  deliverOrder   deliver refuses an oversized message whole, then copies it out, then records the badge and
+                 installs the capabilities, so a refusal or a failed copy leaves the receiver as it was (D27).
 
 Like syscall_gate_check, it runs its own mutants every time: each rule is applied to a copy of the source with its
 order broken, and must fail there, so a rule that no longer matches anything cannot pass quietly.
@@ -28,6 +35,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHED = os.path.join(ROOT, "kernel", "src", "task", "scheduler.rs")
+DISPATCH = os.path.join(ROOT, "kernel", "src", "syscall", "dispatch.rs")
 
 
 def body(src, name):
@@ -113,6 +121,18 @@ RULES = [
         "crate::ipc::routing::forget_blocked_sender(slot)"])),
 ]
 
+# The same, in dispatch.rs.
+DISPATCH_RULES = [
+    ("chargeFirst", rule_ordered("handle_alloc_mem", [
+        "scheduler::current_task_claim_alloc(size)",
+        "alloc_zeroed_placed("])),
+    ("deliverOrder", rule_ordered("deliver", [
+        "refuse_oversized(path, payload.len(), buf_len)",
+        "copy_out(out_buf, payload)",
+        "scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right)",
+        "install_received_caps(msg)"])),
+]
+
 # Each mutant breaks one rule's order in a copy of the source; the rule must then fail.
 MUTANTS = [
     ("leavingFirst",
@@ -133,31 +153,42 @@ MUTANTS = [
      "    Some(slot)"),
 ]
 
+DISPATCH_MUTANTS = [
+    ("chargeFirst", "    let base_va = match scheduler::current_task_claim_alloc(size) {",
+     "    let base_va = match Some(0u64) {"),
+    ("deliverOrder",
+     "    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);\n    // Its capabilities, into the receiver's table and the pending list `TakePendingCap` (12) reads.\n    install_received_caps(msg);",
+     "    install_received_caps(msg);\n    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);"),
+]
 
-def run(src):
-    return [(name, why) for name, rule in RULES for why in [rule(src)] if why]
+
+def run(src, rules=None):
+    return [(name, why) for name, rule in (RULES if rules is None else rules) for why in [rule(src)] if why]
 
 
 def main():
-    src = open(SCHED, encoding="utf-8").read().replace("\r\n", "\n")
-    bad = run(src)
+    files = [("scheduler.rs", SCHED, RULES, MUTANTS), ("dispatch.rs", DISPATCH, DISPATCH_RULES, DISPATCH_MUTANTS)]
+    bad, dead = [], []
+    for fname, path, rules, mutants in files:
+        src = open(path, encoding="utf-8").read().replace("\r\n", "\n")
+        bad += run(src, rules)
+        for name, old, new in mutants:
+            if src.count(old) < 1:
+                dead.append(f"{name}: the mutant's text is not in {fname} (update the mutant with the code)")
+                continue
+            broken = src.replace(old, new, 1)
+            if not any(n == name for n, _ in run(broken, rules)):
+                dead.append(f"{name}: the rule did not fail on its mutant")
     for name, why in bad:
         print(f"SOURCE ORDER: {name}: {why}")
-    dead = []
-    for name, old, new in MUTANTS:
-        if src.count(old) < 1:
-            dead.append(f"{name}: the mutant's text is not in scheduler.rs (update the mutant with the code)")
-            continue
-        broken = src.replace(old, new, 1)
-        if not any(n == name for n, _ in run(broken)):
-            dead.append(f"{name}: the rule did not fail on its mutant")
     for d in dead:
         print(f"SOURCE ORDER (self-test): {d}")
     if bad or dead:
         print("The orders above are the ones MISCIS-Lean's handshake and lifecycle proofs assume. Restore the order,"
               " or, if it changed deliberately, change the model and this check together.")
         return 1
-    print(f"source order: {len(RULES)} orders hold in scheduler.rs, and each fails on its mutant")
+    print(f"source order: {len(RULES)} orders hold in scheduler.rs and {len(DISPATCH_RULES)} in dispatch.rs, "
+          "and each fails on its mutant")
     return 0
 
 
