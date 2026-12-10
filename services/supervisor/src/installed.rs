@@ -28,7 +28,8 @@
 use godspeed::{self as gs, ServiceContext};
 use godspeed_package::{Arch, Kind};
 use godspeed::memory::Region;
-use godspeed_sdk::service_context::{usbdev, SpawnRequest, SPAWN_FLAG_HANDOVER, SPAWN_FLAG_REQ_CONSOLE, SPAWN_FLAG_REQ_RECV, SPAWN_FLAG_WATCHED};
+use godspeed_usb::usbdev;
+use godspeed_sdk::service_context::{SpawnRequest, SPAWN_FLAG_HANDOVER, SPAWN_FLAG_REQ_CONSOLE, SPAWN_FLAG_REQ_RECV, SPAWN_FLAG_WATCHED};
 
 /// The word an app's grant uses for the console - the screen and the keyboard while it runs - beside its peers.
 pub const CONSOLE_GRANT: &str = "console";

@@ -26,9 +26,9 @@ use core::cell::Cell;
 use godspeed as gs;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::{delay, Registers};
-use godspeed_sdk::service_context::usbdev;
-use godspeed_sdk::usbfn;
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed_usb::usbdev;
+use godspeed::driver::bus::wire as usbfn;
+use godspeed::{ipc::Message, ServiceContext};
 
 use crate::{await_hw, control_data, wait as wait_reg, Ep, Parts, CMD_ASE, CMD_IAAD, DATA_BUF, OP_ASYNCLISTADDR,
             OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QTD_ACTIVE, QTD_ERRMASK, QTD_HALTED, RECOVERY, STS_ASS, STS_IAA};
@@ -158,7 +158,7 @@ impl Host {
         }
         let op = p.first().copied().unwrap_or(0);
         // The function protocol's range, `OP_INFO` to `OP_REPLUG` less the supervisor's ask: what
-        // `godspeed_wifi::usbfn::is_request` says, written out because this host does not link `sdk/wifi`.
+        // `godspeed_wifi::usbfn::is_request` says, written out because this host does not link `lib/wifi`.
         if !(usbfn::OP_INFO..=usbfn::OP_REPLUG).contains(&op) || op == usbdev::ASK {
             return;
         }

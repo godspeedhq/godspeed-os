@@ -57,7 +57,7 @@ abbreviation first - is load-bearing, and a definition has one copy, this one.
 | GSFS | Godspeed File System | The project's own on-disk filesystem (magic `GSFS`); the kernel never learns what a file is, `fs` owns it. `GSFS0008` is the 8th on-disk format version (superblock + backup, free bitmap, self-describing file-record tree, crash-consistent redo-journal). |
 | gsh | Godspeed shell (language) | The `.gsh` shell scripting language (design sketch, `docs/scripting.md`); `no_std`, no heap, fixed/bounded storage by design. |
 | HHDM | Higher-Half Direct Map | Limine pre-maps physical memory at a known high virtual address; the kernel uses the HHDM to read ACPI tables and physical frames. |
-| HID | Human Interface Device | The USB keyboard/mouse device class; the xHCI and EHCI drivers share `sdk/rust/src/hid.rs`. |
+| HID | Human Interface Device | The USB keyboard/mouse device class; the USB host drivers (xHCI, EHCI, DWC2) share `lib/usb/src/hid.rs`, the USB domain library. |
 | IDT | Interrupt Descriptor Table | x86 interrupt-vector table installed at BSP init. |
 | IF | Interrupt Flag | x86 flag enabling interrupts; the supervisor respawn must run in the scheduler loop (IF=1), not inside a timer ISR (IF=0), so it can ACK TLB-shootdown IPIs. |
 | IOMMU | Input/Output Memory Management Unit | Translates every device DMA through a per-device page table; a domain mapping only the driver's arena confines a compromised driver and lets it leave the TCB (H1, `docs/iommu.md`). |

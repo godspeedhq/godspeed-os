@@ -131,7 +131,7 @@ tick. Comment-only fixes could not touch it because deleting the `if` is a code 
 
 ## 6. riscv64 spawns `xhci` after the `block-driver` that depends on it
 
-`services/CLAUDE.md` records the storage chain as a DEPENDENCY order and the supervisor spawns the USB
+`services/README.md` records the storage chain as a DEPENDENCY order and the supervisor spawns the USB
 host first on arm32 and aarch64 for that reason. On riscv64 `block-driver` names `xhci` as a peer
 (`supervisor/src/main.rs:326`) but `xhci` is spawned ~95 lines later (line 328 vs the aarch64 early-spawn
 block), so `block-driver` comes up without a cap to its host.
@@ -147,7 +147,7 @@ comment guarding the aarch64 case argues against exactly this, one port over.
 The enforcement layer's coverage boundaries, each of which let one of the findings above survive:
 
 - `doc_refs.py` does not scan `tests/`, `osdev/` or `examples/` - which is why five dead directory
-  references in `tests/qemu/CLAUDE.md` and a wrong kernel-hook instruction in `examples/e1000/` went
+  references in `tests/qemu/README.md` and a wrong kernel-hook instruction in `examples/e1000/` went
   unnoticed.
 - `site_check.py` globs `website/src` only, so `website/README.md` - the file that states the rule about
   which pages are hand-written, and gets it wrong - is read by nothing.

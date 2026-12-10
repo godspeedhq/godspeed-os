@@ -161,7 +161,7 @@ impl Checked {
 /// (`hwclass::`). `ahci` and `test-irq` stay in the schema and are no device a driver is given: nothing grants the
 /// first any more, and the second is a test's software vector.
 fn device_kind(name: &str) -> Option<(u32, &'static str)> {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     const KINDS: &[(&str, u32)] = &[
         ("nic", hwclass::NIC), ("xhci", hwclass::XHCI), ("ehci", hwclass::EHCI), ("dwc2", hwclass::DWC2),
         ("framebuffer", hwclass::FRAMEBUFFER), ("audio_pwm", hwclass::AUDIO_PWM), ("wifi_sdio", hwclass::WIFI_SDIO),
@@ -364,7 +364,7 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     // BUILT FOR A LAYOUT THIS MACHINE RUNS. A program reads the page the kernel writes for it at start, and
     // that page's layout changed at `LAYOUT_RELEASE` (names grew to 128 bytes). One built for an earlier
     // release would misread its own peers, so it is refused here, before anything of it runs.
-    let layout: godspeed_package::Version = godspeed_sdk::service_context::LAYOUT_RELEASE.parse()
+    let layout: godspeed_package::Version = gs::program::LAYOUT_RELEASE.parse()
         .map_err(|_| text(format_args!("this machine's layout release is not a version")))?;
     if man.os_release < layout {
         return Err(text(format_args!("it was built for GodspeedOS {}, before {} changed what a program reads at start - its publisher must rebuild it for {} or later",

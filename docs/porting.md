@@ -59,7 +59,7 @@ new `arch::imp` member, not a special case at the call site.**
 
 `arch/<isa>/` **is** kernel, so a mistake there does not kill a service - it kills the machine, and
 three of the four ways it does so are SILENT. Read
-[**"How an arch implementation HALTS THE MACHINE"**](../kernel/src/arch/CLAUDE.md) before the trap
+[**"How an arch implementation HALTS THE MACHINE"**](../kernel/src/arch/README.md) before the trap
 handler, not after the first mystery halt. It covers, with the incident that taught each:
 
 - a fault report that can itself fault (re-enters forever: no output, no panic, one core dark);
@@ -257,7 +257,7 @@ ones that carry their reason are the ones that got fixed later.
 
 ## See also
 
-- `kernel/src/arch/CLAUDE.md` - the implementer's reference: the public surface in detail, the SMP
+- `kernel/src/arch/README.md` - the implementer's reference: the public surface in detail, the SMP
   memory-ordering contract, per-arch bring-up notes found by actually booting, and the
   driver-porting doctrine.
 - `docs/multi-arch.md` - the evidence: which ISAs boot, on what hardware, with what proof.

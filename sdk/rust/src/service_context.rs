@@ -433,68 +433,9 @@ pub mod soc_nic {
     pub const DWMAC: u32 = 2;
 }
 
-/// Device classes a spawner can name in `SpawnRequest::hw_flags`. The kernel resolves the class to
-/// what its own bus scan found - a CLASS rather than an address, because the kernel keeps a permanent
-/// physical DMA reservation per device that a respawned driver must get back.
-pub mod hwclass {
-    /// `hw-enumerator`'s which-device question: `[BY_CLASS, class (3 bytes LE), PREFER_OWN]`, answered
-    /// `[bdf u32, class u32]`. The supervisor asks it to choose a PCI driver's device, which the kernel
-    /// then grants by that BDF; `hardware` asks it again to say which device that driver holds. One
-    /// definition, so the two cannot disagree. `PREFER_OWN`: the first device of the class that is not
-    /// a display's companion function, if there is one (the T630's HDMI audio, `docs/audio.md`).
-    pub const BY_CLASS:    u8 = 3;
-    pub const PREFER_OWN:  u8 = 1;
-    pub const NONE:        u32 = 0;
-    pub const NIC:         u32 = 2;
-    pub const XHCI:        u32 = 3;
-    pub const EHCI:        u32 = 4;
-    pub const DWC2:        u32 = 5;
-    pub const FRAMEBUFFER: u32 = 6;
-    /// Not a device: the software-raised test interrupt (§22 IR1). A class, so that the probe which
-    /// receives it names a CLASS like any driver and the kernel states the vector.
-    pub const TEST_IRQ:    u32 = 7;
-    /// An audio jack driven by PWM and fed by the SoC's DMA engine (the Pis, `docs/audio.md`). The kernel
-    /// routes the jack's pins and starts the PWM clock as part of the grant, then maps the PWM block and
-    /// the DMA engine side by side and grants a DMA arena.
-    pub const AUDIO_PWM:   u32 = 8;
-    /// A WiFi radio on an SDIO host at a fixed SoC address (the Pi 4's CYW43455 behind the Arasan, the
-    /// VisionFive 2 Lite's AIC8800 behind a DesignWare `dw_mmc`). The
-    /// kernel grants the host's window - and, where it can, the radio's power control - to the service
-    /// whose request names this kind, never to a service because of its name.
-    pub const WIFI_SDIO:   u32 = 9;
-
-    /// Bit 31: the value is a PCI CLASS CODE, not one of the named kinds above.
-    pub const PCI:         u32 = 1 << 31;
-    /// Bit 28: place this device behind the IOMMU (§6.4).
-    pub const PCI_CONFINE: u32 = 1 << 28;
-    /// Bit 29: this driver wants an INTERRUPT. The kernel allocates a vector from its MSI pool and
-    /// programs the device with it - the caller never names a vector, because routing one is
-    /// authority (`task::hw_irqs_for`).
-    pub const PCI_IRQ:     u32 = 1 << 29;
-
-    /// Describe a PCI device by what the BUS says it is: the industry-standard 24-bit
-    /// (class, subclass, prog-if) triple, plus which BAR holds its registers.
-    ///
-    /// This is what lets a driver be added with NO KERNEL CHANGE. `0x0C0330` is xHCI on every
-    /// machine ever built, so the kernel needs no name for it - it looks the code up in the table
-    /// its boot scan already filled. The BAR index is the one extra fact, because devices differ
-    /// (xHCI 0, AHCI 5), and an INDEX is not an address, so it is safe to accept from a caller.
-    pub const fn pci(class_code: u32, bar_ix: u32, confine: bool) -> u32 {
-        PCI | (if confine { PCI_CONFINE } else { 0 }) | ((bar_ix & 0x7) << 24) | (class_code & 0x00FF_FFFF)
-    }
-
-    /// BAR index meaning "the first mapped MEMORY BAR" rather than a numbered one.
-    ///
-    /// Use this when one driver covers devices that put their registers in different BARs - the
-    /// e1000 uses BAR0 where the RTL8168 puts I/O ports there and its registers in BAR2. Both are
-    /// "the first memory BAR", and neither driver should have to know which it got.
-    pub const BAR_AUTO: u32 = 7;
-
-    /// `pci`, for a driver that needs an INTERRUPT as well.
-    pub const fn pci_irq(class_code: u32, bar_ix: u32, confine: bool) -> u32 {
-        pci(class_code, bar_ix, confine) | PCI_IRQ
-    }
-}
+/// Device classes a spawner can name in `SpawnRequest::hw_flags` - defined in `godspeed-supcmd` since
+/// 2026-12-09, because the supervisor's `DEVICES` answer and `hw-enumerator`'s question carry the same word.
+pub use godspeed_supcmd::hwclass;
 
 impl SpawnRequest {
     /// A request with everything the kernel does not yet honour left at zero.
@@ -534,238 +475,16 @@ impl SpawnRequest {
     }
 }
 
-/// How a task ended, as the kernel says it in the death notice (`name`, NUL, then one of these). The
+/// How a task ended, as the kernel says it in the death notice - defined in `godspeed-supcmd`. The
 /// kernel's `task::death` holds the same values; `ask` asserts its copy against these.
-pub mod death {
-    /// Ended by the `kill` syscall; the name of the task that called it follows.
-    pub const KILLED: u8 = b'K';
-    /// Ended by a user-mode CPU fault; the kind below and the address (u64 LE) follow.
-    pub const FAULT: u8 = b'F';
-    /// Ended itself with `exit`; the status it gave (u32 LE) follows.
-    pub const EXITED: u8 = b'E';
-    /// A fault the port does not classify.
-    pub const F_OTHER: u8 = 0;
-    /// A load or store its page tables do not allow; the address is the data address.
-    pub const F_MEMORY: u8 = 1;
-    /// An instruction fetch its page tables do not allow; the address is the fetch address.
-    pub const F_INSTRUCTION: u8 = 2;
-    /// An instruction the CPU will not run; the address is the instruction's.
-    pub const F_ILLEGAL: u8 = 3;
-    /// x86's general protection fault; the address is the instruction's.
-    pub const F_PROTECTION: u8 = 4;
-    /// A misaligned access the CPU refuses.
-    pub const F_ALIGNMENT: u8 = 5;
-}
+pub use godspeed_supcmd::death;
 
-/// The supervisor's command channel wire format.
-///
-/// ONE definition. This lived in three services at once (`supervisor`, `control`, `shell`) - three
-/// copies of a protocol, which is the second-truth problem this project rejects everywhere else
-/// (26.4, Commandment III). A drifted copy would not fail loudly; it would send a byte the supervisor
-/// reads as a different opcode.
-///
-/// The supervisor's endpoint receives two kinds of message, told apart by the first byte:
-///
-/// ```text
-///   death notice   "pong" 0 how...               <- kernel-generated; a name, [a-z0-9-], then how it
-///                                                   ended (`death`, CLAUDE.md 6.2 amendment 2026-10-11)
-///   command        0x01 op <core u32 LE> name    <- 0x01 cannot begin a name
-///                                    name may be followed by NUL-separated PEER names
-/// ```
-///
-/// Choosing an impossible first byte means a death notice needs nothing to set it apart: it still
-/// begins with the name, as it always has (what follows the NUL is `death`'s, added 2026-10-11), so
-/// the two are unambiguous without the kernel learning anything about commands.
-pub mod supcmd {
-    /// First byte of a command. Not a legal first byte of a service name.
-    pub const MARKER:  u8 = 0x01;
-    /// Kill if alive, then spawn.
-    pub const RESTART: u8 = b'R';
-    /// Spawn a service that is not running.
-    pub const SPAWN:   u8 = b'S';
-    /// Which devices does the supervisor drive? Read only: `[MARKER, DEVICES]`, answered with
-    /// `[OK, count, entries...]` - per entry `b'H'`, the spawn row's device word (u32 LE, `hwclass`),
-    /// the service's name (length byte, bytes); or `b'U'`, a USB device it starts a driver for (vid
-    /// u16 LE, pid u16 LE, attached 0/1, the reporting host's name, the driver's name, each a length
-    /// byte and bytes). The `hardware` utility's DRIVER column (`docs/hardware-design.md`).
-    pub const DEVICES: u8 = b'D';
-    /// Why is this driver's device handled as it is? Read only: `[MARKER, WHY, name...]`, answered
-    /// with `[OK, text...]` - the reason the supervisor keeps beside the spawn rows - or `[UNKNOWN]`
-    /// for a service with none recorded. `hardware why` (`docs/hardware-design.md` 11).
-    pub const WHY:     u8 = b'W';
-    /// What has happened to the devices this supervisor drives since it started. Read only:
-    /// `[MARKER, EVENTS]`, answered with `[OK, since u32 LE, recorded u32 LE, count, entries...]` - since:
-    /// when this supervisor began its record (after its boot spawns), in seconds of uptime; recorded: every
-    /// event noted, so `recorded - count`
-    /// were overwritten; per entry the uptime second (u32 LE), an `EV_*` code, the USB vid and pid (u16
-    /// LE each, 0 for a driver event), and the driver's name (length byte, bytes). `hardware events`.
-    pub const EVENTS:  u8 = b'E';
-    /// Which services does this supervisor keep running right now? Read only: `[MARKER, MANAGED]`,
-    /// answered with `[OK, count, (len, name)*]` - the `MANAGED` services this build carries and wants
-    /// now (a USB device's driver only while its device is attached). The question `ask`'s health
-    /// answer turns on: a service on this list that is not running is down when it should be up.
-    pub const MANAGED: u8 = b'M';
-    /// How did this service last end? Read only: `[MARKER, DEATH, name...]`, answered with `[OK, since
-    /// u32 LE, deaths u32 LE, secs u32 LE, how, kind, addr u64 LE, by_len, by...]` - since: when this
-    /// supervisor began its record; deaths: the notices it has read for this name since then (0 = none,
-    /// and the rest is zero); then the newest one: its uptime second, how it ended (`death::KILLED`,
-    /// `death::FAULT`), the fault kind and address, and the name of the task that called `kill`. The
-    /// kernel says how, in the death notice; the supervisor only keeps the newest per name. `ask`.
-    pub const DEATH:   u8 = b'X';
-    /// Start an installed package: `[MARKER, INSTALL, "publisher/name version"]`. The supervisor checks the fetched
-    /// copy from the disk, grants the send peers its `grant` file names and its contract requests, and starts it
-    /// under the task name `publisher/name` (`services/supervisor/src/installed.rs`). Answered `[OK]`, or
-    /// `[FAILED, reason...]` - the reason is a sentence.
-    pub const INSTALL: u8 = b'I';
-    /// Stop an installed package and forget it: `[MARKER, UNINSTALL, "publisher/name"]`. `[OK]`, or `[UNKNOWN]` when
-    /// it was not installed.
-    pub const UNINSTALL: u8 = b'O';
-    /// Which packages has this supervisor started from the disk? Read only: `[MARKER, INSTALLED]`, answered with
-    /// `[OK, count, (len, name, running 0/1)*]`. `godspeed list installed`.
-    pub const INSTALLED: u8 = b'L';
-    /// Replace a running installed package with another version WITHOUT STOPPING IT: `[MARKER, HANDOVER, "publisher/name
-    /// version"]`. The supervisor checks the new version, starts it beside the running one, and tells the running one to
-    /// hand over (`gs::handover`). Where either version cannot - it is not running, or a contract does not declare
-    /// `handover` - it stops the old and starts the new, as INSTALL after UNINSTALL would. Answered `[OK, how]`, `how`
-    /// `b'H'` handed over live or `b'R'` restarted, or `[FAILED, reason...]`.
-    pub const HANDOVER: u8 = b'H';
-    /// A device's driver died and was restarted.
-    pub const EV_RESTARTED: u8 = 1;
-    /// A device's driver died and its restart failed.
-    pub const EV_RESTART_FAILED: u8 = 2;
-    /// A USB device was reported attached and its driver started.
-    pub const EV_ATTACHED: u8 = 3;
-    /// A USB device was reported gone and its driver stopped.
-    pub const EV_DETACHED: u8 = 4;
-    /// A device's driver was found dead by the sweep - its death notice never arrived - and restarted.
-    pub const EV_SWEPT: u8 = 5;
-    /// A USB device was reported attached and its driver could not be started.
-    pub const EV_START_FAILED: u8 = 6;
+/// The supervisor's command channel wire format - defined in `godspeed-supcmd` since 2026-12-09: a message
+/// format with no syscall in it, so not the SDK's. Its bound is built from the kernel's limits, asserted here.
+pub use godspeed_supcmd::supcmd;
+const _: () = assert!(supcmd::NAME_MAX == NAME_MAX && supcmd::MAX_SEND_PEERS == MAX_SEND_PEERS,
+    "godspeed-supcmd's copy of the kernel limits has drifted from the SDK's");
 
-    /// Reply status, one byte, so a caller can log the truth rather than assume success.
-    pub const OK:      u8 = 0;
-    pub const FAILED:  u8 = 1;
-    pub const UNKNOWN: u8 = 2;
-
-    /// Longest command payload: opcode + core + a name and its peers, each at most `NAME_MAX` bytes.
-    pub const MAX: usize = 6 + (super::MAX_SEND_PEERS + 1) * (super::NAME_MAX + 1);
-
-    /// Build `MARKER op <core> name[\0peer]*` into `buf`, returning its length.
-    pub fn encode(buf: &mut [u8; MAX], op: u8, core: u32, name: &str, peers: &[&str]) -> Option<usize> {
-        if name.is_empty() { return None; }
-        buf[0] = MARKER;
-        buf[1] = op;
-        buf[2..6].copy_from_slice(&core.to_le_bytes());
-        let mut n = 6usize;
-        let mut put = |b: &[u8], buf: &mut [u8; MAX], n: &mut usize| -> bool {
-            if *n + b.len() > MAX { return false; }
-            buf[*n..*n + b.len()].copy_from_slice(b);
-            *n += b.len();
-            true
-        };
-        if !put(name.as_bytes(), buf, &mut n) { return None; }
-        for p in peers {
-            if !put(&[0u8], buf, &mut n) || !put(p.as_bytes(), buf, &mut n) { return None; }
-        }
-        Some(n)
-    }
-}
-
-/// A USB host's report to the supervisor about a device it does not drive itself, so the supervisor can
-/// start that device's driver when it arrives and stop it when it leaves (`docs/usb-device-drivers.md`).
-///
-/// The host reports FACTS - present or not, VID:PID, how many times it has bound one - and never names a
-/// driver: which driver a device gets is the supervisor's table. Sent with `try_send` and never answered,
-/// so a host never waits on the supervisor (8.9). Each report is the host's whole state for that device,
-/// not a change, so a duplicate is harmless and a lost one is corrected by the next.
-pub mod usbdev {
-    /// The report's opcode, after `supcmd::MARKER`: `[MARKER, REPORT, present, gen(4 LE), vid(2 LE), pid(2 LE), host]`.
-    pub const REPORT: u8 = b'U';
-    /// Supervisor to host, one byte and no reply capability: send your report again. How a respawned
-    /// supervisor learns what is attached (6.2). In the host's request space beside `usbfn`'s ops (0x20 up),
-    /// clear of them and of every block and net op.
-    pub const ASK: u8 = 0x26;
-    pub const LEN: usize = 12;
-
-    /// Which host a report is from: a PC has two that bind a device for a driver of its own, `xhci` and `ehci`, and
-    /// each reports only what IT has bound - so "nothing attached" from one says nothing of the other's.
-    pub const HOST_DWC2: u8 = 0;
-    pub const HOST_XHCI: u8 = 1;
-    pub const HOST_EHCI: u8 = 2;
-    /// How many host numbers there are: a table indexed by one is this long.
-    pub const HOSTS: usize = 3;
-
-    /// The service a host number names, or `None` for a number that is not one.
-    pub fn host_name(host: u8) -> Option<&'static str> {
-        match host {
-            HOST_DWC2 => Some("dwc2"),
-            HOST_XHCI => Some("xhci"),
-            HOST_EHCI => Some("ehci"),
-            _ => None,
-        }
-    }
-
-    /// One report. `gen` counts every bind on that host, so the same dongle bound again - a replug, or the
-    /// host re-enumerating it - reads differently from the same dongle still bound.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub struct Report {
-        pub present: bool,
-        pub gen: u32,
-        pub vid: u16,
-        pub pid: u16,
-        /// The host it is from (`HOST_*`).
-        pub host: u8,
-    }
-
-    pub fn encode(r: &Report) -> [u8; LEN] {
-        let mut b = [0u8; LEN];
-        b[0] = super::supcmd::MARKER;
-        b[1] = REPORT;
-        b[2] = r.present as u8;
-        b[3..7].copy_from_slice(&r.gen.to_le_bytes());
-        b[7..9].copy_from_slice(&r.vid.to_le_bytes());
-        b[9..11].copy_from_slice(&r.pid.to_le_bytes());
-        b[11] = r.host;
-        b
-    }
-
-    /// A host's report on the USB DISK it serves: `[MARKER, STORAGE, present, host]`. Separate from [`Report`],
-    /// which is the one vendor-specific device a host binds for a driver of its own: a disk is bound INSIDE its
-    /// host, which serves its blocks over IPC, and nothing is started for it. What the supervisor does with it is
-    /// grant the system's storage driver that host as a peer, and only while the host has a disk bound
-    /// (`docs/driver-library.md`, "`block-driver`'s USB host from the device report", decided 2026-12-06). Its
-    /// whole state, never a change, so [`ASK`] is answered by sending it again, as for [`Report`]. `B` for block:
-    /// clear of every `supcmd` command byte it shares the marker with (`S` is `SPAWN`).
-    pub const STORAGE: u8 = b'B';
-    pub const STORAGE_LEN: usize = 4;
-
-    /// A storage report: whether `host` (`HOST_*`) has a disk bound.
-    pub fn encode_storage(present: bool, host: u8) -> [u8; STORAGE_LEN] {
-        [super::supcmd::MARKER, STORAGE, present as u8, host]
-    }
-
-    /// `(present, host)`, or `None` for anything that is not exactly a storage report.
-    pub fn decode_storage(p: &[u8]) -> Option<(bool, u8)> {
-        if p.len() != STORAGE_LEN || p[0] != super::supcmd::MARKER || p[1] != STORAGE || p[2] > 1 || host_name(p[3]).is_none() {
-            return None;
-        }
-        Some((p[2] == 1, p[3]))
-    }
-
-    /// `None` for anything that is not exactly a report.
-    pub fn decode(p: &[u8]) -> Option<Report> {
-        if p.len() != LEN || p[0] != super::supcmd::MARKER || p[1] != REPORT || p[2] > 1 || host_name(p[11]).is_none() {
-            return None;
-        }
-        Some(Report {
-            present: p[2] == 1,
-            gen: u32::from_le_bytes([p[3], p[4], p[5], p[6]]),
-            vid: u16::from_le_bytes([p[7], p[8]]),
-            pid: u16::from_le_bytes([p[9], p[10]]),
-            host: p[11],
-        })
-    }
-}
 
 
 // (Three probe-parameter flags that once rode in the upper bits of `Spawn`'s `arg0` sat here. Nothing
@@ -3736,7 +3455,7 @@ impl ServiceContext {
         //
         // 12 bits per slot is 4095 against a MAX_CAPS_PER_TASK of 64 - room to grow by 60x - and
         // `right` is a u8, so the whole thing lands in 24 bits with 8 to spare. This is the A-U1
-        // rule from arch/arm/CLAUDE.md: on a 32-bit ABI, a syscall argument that does not fit in one
+        // rule from arch/arm/README.md: on a 32-bit ABI, a syscall argument that does not fit in one
         // register must be narrowed at the wrapper, never assumed to survive.
         // REJECT a handle that does not fit its field instead of letting it corrupt the next one.
         //

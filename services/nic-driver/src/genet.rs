@@ -38,7 +38,7 @@
 //!   a machine that reports no calibration - which bring-up says out loud.
 //!
 //! Written against Linux's `drivers/net/ethernet/broadcom/genet/` as an executable datasheet, per the
-//! doctrine in `kernel/src/arch/CLAUDE.md`: the C driver says what the silicon wants, and we implement
+//! doctrine in `kernel/src/arch/README.md`: the C driver says what the silicon wants, and we implement
 //! that want as a capability service.
 
 use godspeed::driver::delay;

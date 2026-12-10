@@ -1157,7 +1157,7 @@ static CORE_SCHED_CTX: PerCoreMut<TaskContext> = PerCoreMut::new();
 /// (`main`, right after `smp::percpu_init` sets the width) - before any core enters `run()`. The
 /// contexts start zeroed (`run()` seeds CR3); the pending-kstack lists start empty.
 pub fn init_arenas(n: usize) {
-    // Zeroed via the arch primitive so no register name leaks into neutral code (arch/CLAUDE.md).
+    // Zeroed via the arch primitive so no register name leaks into neutral code (arch/README.md).
     const ZERO_CTX: TaskContext = TaskContext::ZERO;
     CORE_PENDING_KSTACK.init_with(n, |_| core::array::from_fn(|_| AtomicU64::new(0)));
     CORE_DEAD_CTX.init_with(n, |_| ZERO_CTX);
@@ -1257,7 +1257,7 @@ pub fn reserve_task_slot(core_id: u32) -> Option<usize> {
             let mut found = None;
             for i in 0..MAX_TASKS {
                 if !TASK_VALID[i].load(Ordering::Acquire) {
-                    // SEC-25 (SMP-port contract, kernel/src/arch/CLAUDE.md), fixed by the ARM port: write
+                    // SEC-25 (SMP-port contract, kernel/src/arch/README.md), fixed by the ARM port: write
                     // TASK_CORE (the data) BEFORE TASK_VALID (the Release flag that publishes it), and the
                     // TASK_VALID readers load with Acquire. This establishes happens-before so a weak-
                     // ordered core (Cortex-A7) that observes VALID==true also sees the data it guards; on
@@ -1452,7 +1452,7 @@ pub fn current_task_lookup_cap(slot: usize, right: Rights) -> Result<Capability,
 /// Return true if the current task holds a capability on `rid` carrying `right` - WITHOUT a
 /// generation check (`CapTable::holds_resource`), so it is for the stable gate resources only.
 /// Used to gate the syscalls that cannot pass a cap-slot (the introspection reads, `Kill`, `Reboot`,
-/// the device syscalls and more - `syscall/CLAUDE.md`). See `docs/introspection-capability.md`.
+/// the device syscalls and more - `syscall/README.md`). See `docs/introspection-capability.md`.
 pub fn current_task_holds_resource(
     rid: crate::capability::ResourceId,
     right: Rights,

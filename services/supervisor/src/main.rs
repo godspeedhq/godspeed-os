@@ -16,7 +16,7 @@
 //!   2. In non-bare-metal builds, `pong` on core 1 then `ping` on core 0 (§23.2), then the probes.
 //!   3. Spawns the service set: time, control, power, hw-enumerator, the USB hosts, block-driver, fs,
 //!      shell, the radio and audio drivers, nic-driver, net-stack - in dependency order
-//!      (`services/CLAUDE.md`).
+//!      (`services/README.md`).
 //!   4. Asks each reporting USB host for its device report, converges, and logs "supervisor: ready". A
 //!      USB device's driver - `wifi-usb` - is started on that report and on every later one (`usb_report`),
 //!      never in step 3.
@@ -37,7 +37,7 @@ use godspeed as gs;
 use godspeed_sdk::{ServiceContext, CapHandle, ipc::Message};
 use godspeed_sdk::service_context::DeadlineOutcomeInto;
 use godspeed_sdk::service_context::{death, supcmd};
-use godspeed_sdk::service_context::usbdev;
+use godspeed_usb::usbdev;
 
 // The probe parameter table is ONE file, shared by source with the other principal that spawns probes
 // (a probe respawns its own victim): `mod probes`, included from `probe/src/table.rs` below. A second
@@ -354,6 +354,9 @@ static CAP_GRANT_ELF: &[u8] = include_bytes!(env!("SVC_CAP_GRANT_ELF"));
 static E1000_ELF: &[u8] = include_bytes!(env!("SVC_E1000_ELF"));
 #[cfg(feature = "examples-test")]
 static DRIVER_SKELETON_ELF: &[u8] = include_bytes!(env!("SVC_DRIVER_SKELETON_ELF"));
+// The deliberate-fault service, present only in the `fault-test` build, for the reason the examples' cfg is.
+#[cfg(feature = "fault-test")]
+static FAULT_TEST_ELF: &[u8] = include_bytes!(env!("SVC_FAULT_TEST_ELF"));
 static SHELL_ELF: &[u8] = include_bytes!(env!("SVC_SHELL_ELF"));
 static FS_ELF: &[u8] = include_bytes!(env!("SVC_FS_ELF"));
 static BLOCK_DRIVER_ELF: &[u8] = include_bytes!(env!("SVC_BLOCK_DRIVER_ELF"));
@@ -534,7 +537,7 @@ const DEVICE_WHY: &[(&str, &str)] = &[
     ("ehci", "IOMMU passthrough, not confined: the controller legitimately reaches firmware and hub regions outside any arena that could be granted (the 0xffffffc0 accesses), so a tight confinement does not fit it (docs/iommu.md 4a)"),
     ("block-driver", "IOMMU passthrough, not confined: the AHCI controller keeps a stale firmware DMA pointer that confinement would fault (CLAUDE.md 6.4)"),
     ("audio-driver", "confined by the IOMMU where the machine has one: the command rings, the buffer list and the ring of sound are all inside its arena (CLAUDE.md 6.4)"),
-    ("nic-driver", "confined by the IOMMU where the machine has one, as every driver granted by its contract asks to be: shown in QEMU (docs/driver-library.md), the RTL8168 on the T630 not yet; on a machine with no IOMMU it is trust-critical (CLAUDE.md 6.4)"),
+    ("nic-driver", "confined by the IOMMU where the machine has one, as every driver granted by its contract asks to be: shown in QEMU (docs/driver-library.md) and on the T630's RTL8168 (CLAUDE.md 6.4, note 2026-12-08); on a machine with no IOMMU it is trust-critical (CLAUDE.md 6.4)"),
     ("console", "granted the framebuffer by kind; the kernel takes the screen back if it dies, so the machine is never mute (CLAUDE.md 11.4)"),
     ("wifi-usb", "holds no hardware: the USB host that bound the dongle serves every request it makes, and the supervisor starts it when that host reports the dongle attached (docs/wifi-usb.md)"),
 ];
@@ -644,6 +647,10 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     ("e1000", E1000_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     #[cfg(feature = "examples-test")]
     ("driver-skeleton", DRIVER_SKELETON_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
+    // `fault-test` takes one null read and is killed for it: no endpoint, no peers, no privileges, because
+    // the only thing it does that matters is the kernel's. Not in `MANAGED`, so not watched or restarted.
+    #[cfg(feature = "fault-test")]
+    ("fault-test", FAULT_TEST_ELF, 0, 8 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     // The user's interface. GPIO is ARM-only in effect but the bit is arch-neutral: the kernel refuses
     // any the supervisor cannot delegate, and on x86 the underlying grant is simply never used. (It held
     // SET_CLOCK_FLOOR as well, until that authority was found to be checked by nothing and removed,
@@ -2062,7 +2069,7 @@ fn usb_sound(ctx: &ServiceContext, map: &NameCapMap, kind: u8) {
 }
 
 /// TELL THE ONBOARD RADIO WHETHER THE DONGLE IS ATTACHED (`godspeed_wifi::wire::NOTE_USB_RADIO`, 0x2D -
-/// a literal here, as `nic-driver` writes the wire's ops, since this crate does not link `sdk/wifi`).
+/// a literal here, as `nic-driver` writes the wire's ops, since this crate does not link `lib/wifi`).
 /// The fact a radio that `/system/shared/wifi/radio` does not choose stands in on, for a chosen dongle that is not
 /// there, and stands down on when it arrives (`docs/wifi-usb.md` 49).
 ///
@@ -2509,6 +2516,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         ensure_mapped(&ctx, &mut name_map, "driver-skeleton", 0xFFFF);
     }
 
+    // The deliberate fault (`pi4_build.py --el0-fault-test`). Last, so every service this boot needs is
+    // already up when the kernel shows it kills a faulting task and carries on.
+    #[cfg(feature = "fault-test")]
+    ensure_mapped(&ctx, &mut name_map, "fault-test", 0xFFFF);
+
     // reply-server + asker (examples/): the request/reply (RPC) pair. Spawned ONLY in the
     // `reply-test` build (`osdev test reply-server`); idle/absent everywhere else. reply-server owns
     // its endpoint and has no send peer (it replies over each request's embedded reply cap), so it is
@@ -2622,7 +2634,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     //
     // BEFORE nic-driver, because nic-driver declares this service as a peer (the radio is the link's
     // fifth backend, docs/wifi.md 2) and a peer already in the name-cap map wires at spawn; one that is
-    // not costs a round of failure and reacquire (services/CLAUDE.md, the spawn order is a dependency
+    // not costs a round of failure and reacquire (services/README.md, the spawn order is a dependency
     // order). The radio's own bring-up runs in its task and holds nobody up.
     // Wired to `fs` for `/system/shared/wifi/keys` (the storage chain is up by here, so the cap wires at spawn).
     #[cfg(has_wifi_driver)]

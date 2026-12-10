@@ -114,7 +114,7 @@ pub(crate) struct Radio {
 /// How often the other radio is asked whether it is the one in use, while the current one says it is
 /// not, or does not answer. Bounded, because asking a radio that is not there costs a timeout.
 const OTHER_EVERY_MS: u64 = 5_000;
-/// `wire::USE_*` (`sdk/wifi`), as literals for the reason the op numbers are: this crate does not link it.
+/// `wire::USE_*` (`lib/wifi`), as literals for the reason the op numbers are: this crate does not link it.
 const USE_NOT: u8 = 0;
 const USE_THIS: u8 = 1;
 const USE_DEFAULT: u8 = 2;

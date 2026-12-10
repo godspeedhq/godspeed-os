@@ -48,6 +48,18 @@ struct RoutingEntry {
     /// How many tasks are blocked SENDING here (the queue was full). Their messages are in `PENDING`,
     /// one record per task; this count lets a dequeue skip the scan when nobody waits.
     waiting: u16,
+    /// The call this endpoint's owner is waiting on, or 0 (CLAUDE.md 8.2, `docs/reply-design.md`). Set by
+    /// `begin_call` before the request is sent and cleared by `end_call` on every exit from `Call`, so a
+    /// reply is accepted only while the call it answers is still waited for.
+    awaited_call: u32,
+    /// The number the next `Call` awaiting on this endpoint takes. Never 0, which means "no call". Not
+    /// reset on re-registration: a reply cap carries its endpoint's generation, so a reply to a dead
+    /// incarnation is refused by the generation check before its number is ever compared.
+    next_call: u32,
+    /// The REPLY PLACE: room for exactly the one reply the owner's `Call` awaits, outside the queue's 16
+    /// (8.5). A task has one call in flight, so one place is enough, and a reply can never be refused
+    /// for a mailbox full of other traffic - the loss `docs/reply-design.md` decision 2 closes.
+    reply: Option<Message>,
 }
 
 impl RoutingEntry {
@@ -61,6 +73,9 @@ impl RoutingEntry {
             queue: MessageQueue::new(),
             blocked_receiver: None,
             waiting: 0,
+            awaited_call: 0,
+            next_call: 0,
+            reply: None,
         }
     }
 }
@@ -333,7 +348,7 @@ fn say_stale_waiters(ep: EndpointId, stale: u32) {
 }
 
 // `SpinLock::ZEROED` keeps the `unsafe` zeroing in smp/spinlock.rs (a permitted
-// layer, §18.1); ipc/ stays unsafe-free (see ipc/CLAUDE.md). The all-zeroes value
+// layer, §18.1); ipc/ stays unsafe-free (see ipc/README.md). The all-zeroes value
 // is valid here: every RoutingEntry has valid=false, liveness=Alive(discriminant
 // 0), generation=0, queue slots=None, blocked fields=None; lock=AtomicBool(false).
 // This avoids the undef padding bytes that LLD rejects for a `.bss` symbol; Limine
@@ -359,7 +374,7 @@ static TABLE: SpinLock<[RoutingEntry; MAX_ENDPOINTS]> = SpinLock::ZEROED;
 /// mutually exclusive and ordered with `kill_endpoint`'s liveness bump. A registration only happens
 /// after observing the target **alive** under the lock; once `kill_endpoint` has marked it dead, a
 /// later registration refuses (returns `ReplyDead`) - so no caller can register-then-miss the wake.
-/// `AtomicU64` (not `static mut`) keeps `ipc/` unsafe-free (see ipc/CLAUDE.md).
+/// `AtomicU64` (not `static mut`) keeps `ipc/` unsafe-free (see ipc/README.md).
 static CALL_AWAIT_EP: [AtomicU64; crate::task::scheduler::MAX_TASKS] =
     [const { AtomicU64::new(0) }; crate::task::scheduler::MAX_TASKS];
 
@@ -439,6 +454,8 @@ pub fn register(id: EndpointId, core_id: u32, generation: Generation) {
             entry.queue.reset();
             entry.blocked_receiver = None;
             entry.waiting          = 0;
+            entry.awaited_call     = 0;
+            entry.reply            = None;
             let stale = clear_waiters_for(id);
             drop(table);
             say_stale_waiters(id, stale);
@@ -617,6 +634,8 @@ pub fn try_register(id: EndpointId, core_id: u32, generation: Generation) -> boo
             entry.queue.reset();
             entry.blocked_receiver = None;
             entry.waiting          = 0;
+            entry.awaited_call     = 0;
+            entry.reply            = None;
             let stale = clear_waiters_for(id);
             drop(table);
             say_stale_waiters(id, stale);
@@ -662,6 +681,10 @@ pub fn get_generation(id: EndpointId) -> Generation {
 /// - `Err(QueueFull)` - queue full; if `blocked_sender_slot` was `Some`, the
 ///   sender is now recorded as blocked and must call `block_and_reschedule`.
 /// - `Err(EndpointDead)` - dead endpoint or generation mismatch.
+/// - `Err(ReplyDead)` - `msg` is a reply (`msg.call != 0`) to a call that is no longer awaited: it was
+///   answered, gave up, or ended with its caller. Refused, never queued, and said (`say_stale_reply`).
+///
+/// A reply never queues and never blocks its sender: it goes to the reply place (`place_reply_locked`).
 pub fn enqueue(
     endpoint: EndpointId,
     msg: Message,
@@ -669,7 +692,89 @@ pub fn enqueue(
     blocked_sender_slot: Option<usize>,
 ) -> Result<Option<usize>, IpcError> {
     let mut table = TABLE.lock_irq();
+    if msg.call != 0 {
+        let placed = place_reply_locked(&mut *table, endpoint, msg, cap_gen);
+        drop(table);
+        if matches!(placed, Err(IpcError::ReplyDead)) {
+            say_stale_reply(endpoint);
+        }
+        return placed;
+    }
     enqueue_locked(&mut *table, endpoint, msg, cap_gen, blocked_sender_slot)
+}
+
+/// Put the reply to the awaited call in its place and hand back the waiting caller's slot to wake.
+/// Anything else carrying a number - a reply to a call that is over, or a second reply to this one,
+/// which a `ONCE` cap cannot send - is refused with `ReplyDead`: the call it answers is gone.
+fn place_reply_locked(
+    table: &mut [RoutingEntry; MAX_ENDPOINTS],
+    endpoint: EndpointId,
+    msg: Message,
+    cap_gen: Generation,
+) -> Result<Option<usize>, IpcError> {
+    let idx = find_index(table, endpoint).ok_or(IpcError::EndpointDead)?;
+    check_live(&table[idx], cap_gen)?;
+    let entry = &mut table[idx];
+    if msg.call != entry.awaited_call || entry.reply.is_some() {
+        return Err(IpcError::ReplyDead);
+    }
+    entry.reply = Some(msg);
+    Ok(entry.blocked_receiver.take())
+}
+
+/// Replies refused because the call they answer was over, since boot.
+static STALE_REPLIES: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
+
+/// Say that a reply arrived after its call was over - the first, then every 64th. Outside the table
+/// lock, as every print here (backlog/90 D28). A timed-out `CallDeadline` whose server answers late is
+/// the ordinary cause; a stream of these is a server slower than its callers' deadlines.
+fn say_stale_reply(endpoint: EndpointId) {
+    let n = STALE_REPLIES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    if n == 1 || n % 64 == 0 {
+        crate::kprintln!(
+            "ipc: a reply to endpoint {} came after the call it answers was over - refused, its sender told ReplyDead ({} since boot)",
+            endpoint.0, n);
+    }
+}
+
+/// Start a `Call` awaiting on `recv`: take the endpoint's next call number and record it as the one
+/// awaited. Called by `do_call` before the request is sent, so the reply, however fast, finds its call
+/// waiting. A reply left in the place by an earlier call is discarded and said.
+pub fn begin_call(recv: EndpointId, recv_gen: Generation) -> Result<u32, IpcError> {
+    let mut table = TABLE.lock_irq();
+    let idx = find_index(&*table, recv).ok_or(IpcError::EndpointDead)?;
+    check_live(&table[idx], recv_gen)?;
+    let entry = &mut table[idx];
+    let mut n = entry.next_call.wrapping_add(1);
+    if n == 0 {
+        n = 1;
+    }
+    entry.next_call = n;
+    entry.awaited_call = n;
+    let stale = entry.reply.take().is_some();
+    drop(table);
+    if stale {
+        say_stale_reply(recv);
+    }
+    Ok(n)
+}
+
+/// End the `Call` awaiting on `recv`, on EVERY exit from `do_call`: nothing is awaited any more, so a
+/// reply arriving from now on is refused. A reply that landed after the caller stopped looking - its
+/// deadline passed in the same instant - is discarded and said, never left for the next call.
+pub fn end_call(recv: EndpointId) {
+    let mut table = TABLE.lock_irq();
+    let stale = match find_index(&*table, recv) {
+        Some(i) => {
+            table[i].awaited_call = 0;
+            table[i].reply.take().is_some()
+        }
+        None => false,
+    };
+    drop(table);
+    if stale {
+        say_stale_reply(recv);
+    }
 }
 
 fn enqueue_locked(
@@ -771,39 +876,17 @@ fn dequeue_locked(
     Ok((msg, sender_slot))
 }
 
-/// Dequeue the oldest queued message on `endpoint` that was SENT BY the task owning `target` - the
-/// only message a blocked `Call` may take as its reply. Everything else (an unrelated client's
-/// request, a kernel notification, a stale reply from a dead incarnation whose endpoint id differs)
-/// stays queued, in order, for the ordinary `recv` loop. Same liveness check and blocked-sender
-/// promotion as `dequeue_locked`; never registers a blocked receiver (the caller does that itself,
-/// under the same lock, in `call_dequeue` step 3).
-fn dequeue_reply_locked(
-    table: &mut [RoutingEntry; MAX_ENDPOINTS],
-    endpoint: EndpointId,
-    cap_gen: Generation,
-    target: EndpointId,
-    target_gen: Generation,
-) -> Result<(Message, Option<usize>), IpcError> {
-    let idx = find_index(table, endpoint).ok_or(IpcError::EndpointDead)?;
-    check_live(&table[idx], cap_gen)?;
-    let msg = match table[idx].queue.dequeue_matching(target.0, target_gen.0) {
-        Some(m) => m,
-        None => return Err(IpcError::QueueEmpty),
-    };
-    // A slot was freed: promote the oldest blocked sender's message, exactly as dequeue_locked does.
-    let sender_slot = promote_waiter(&mut table[idx]);
-    Ok((msg, sender_slot))
-}
-
 /// Dequeue a CALL reply, or register the caller as blocked-in-CALL awaiting `target` (§8.6
 /// reply-side death-wake). Like `dequeue` on the caller's own endpoint `recv_ep`, but with the
 /// reply-side liveness guarantee that closes the hang:
 ///
-/// 1. If the REPLY is already queued on `recv_ep`, return it (`Ok`) - a delivered reply always wins,
-///    even if `target` has since died. Only a message stamped as sent by `target`'s owner counts
-///    (`dequeue_reply_locked`): the caller's endpoint also receives unrelated requests, and taking
-///    the bare queue head handed a blocked Call whichever message arrived first - the protocol
-///    desync behind the "MALFORMED reply" line and the false root-block CRC failures.
+/// 1. If the REPLY is already in `recv_ep`'s reply place, return it (`Ok`) - a delivered reply always
+///    wins, even if `target` has since died. Only the reply to THIS call is ever there: it carries the
+///    number `begin_call` gave the call, and `place_reply_locked` admits nothing else (CLAUDE.md 8.2,
+///    `docs/reply-design.md`). Taking the bare queue head handed a blocked Call whichever message
+///    arrived first - the protocol desync behind the "MALFORMED reply" line and the false root-block
+///    CRC failures - and matching by sender, which replaced that, still took a late reply or a notice
+///    from the server as the answer and never took a worker's.
 /// 2. Else, if `target` (the would-be replier) is already dead, return `Err(ReplyDead)` at once -
 ///    the reply can never come, so the caller must not block.
 /// 3. Else, record the caller as `blocked_receiver` of `recv_ep` AND register the outstanding call
@@ -814,10 +897,10 @@ fn dequeue_reply_locked(
 /// `kill_endpoint(target)` - the registration-vs-death race is closed exactly as it is for a blocked
 /// sender. `Err(EndpointDead)` here means the caller's *own* endpoint died (it is being killed).
 ///
-/// `target_gen` is the generation the request was sent at (the caller's cap to `target`). Both steps
-/// that ask about the target ask about THAT incarnation: a reply must carry it, and an entry for
-/// `target` at any other generation is a successor that never saw the request - the replier is dead
-/// (backlog/90 D5; ids are reused LIFO, so a respawn usually has the same id).
+/// `target_gen` is the generation the request was sent at (the caller's cap to `target`). Step 2 asks
+/// about THAT incarnation: an entry for `target` at any other generation is a successor that never saw
+/// the request - the replier is dead (backlog/90 D5; ids are reused LIFO, so a respawn usually has the
+/// same id).
 pub fn call_dequeue(
     recv_ep: EndpointId,
     recv_gen: Generation,
@@ -827,17 +910,23 @@ pub fn call_dequeue(
 ) -> Result<(Message, Option<usize>), IpcError> {
     let mut table = TABLE.lock_irq();
 
-    // 1. Take an already-delivered REPLY - and only a reply - without registering as blocked.
-    match dequeue_reply_locked(&mut *table, recv_ep, recv_gen, target, target_gen) {
-        Ok(got) => {
+    // 1. Take an already-delivered REPLY - and only the reply to THIS call - without registering as
+    //    blocked. It is in the reply place, put there only if it carried the awaited call's number
+    //    (`place_reply_locked`), so nothing else the target or anyone sent can be taken for it.
+    let mine = match find_index(&*table, recv_ep) {
+        Some(i) => i,
+        None => {
             clear_call_await_inner(caller_slot);
-            return Ok(got);
+            return Err(IpcError::EndpointDead);
         }
-        Err(IpcError::QueueEmpty) => {}                 // fall through to block-or-die
-        Err(e) => {                                     // our own endpoint died, etc.
-            clear_call_await_inner(caller_slot);
-            return Err(e);
-        }
+    };
+    if let Err(e) = check_live(&table[mine], recv_gen) {   // our own endpoint died, etc.
+        clear_call_await_inner(caller_slot);
+        return Err(e);
+    }
+    if let Some(reply) = table[mine].reply.take() {
+        clear_call_await_inner(caller_slot);
+        return Ok((reply, None));
     }
 
     // 2. Queue empty: if the would-be replier is already dead, the reply can never arrive.
@@ -1043,8 +1132,10 @@ pub fn kill_endpoint(endpoint: EndpointId) -> (Option<usize>, Option<usize>) {
     //
     // Bounded and rate-limited: an endpoint dying with a full queue is 16 messages, and a storm kills
     // many endpoints, so say the first and then every 64th.
-    let discarded = table[idx].queue.len();
+    let discarded = table[idx].queue.len() + usize::from(table[idx].reply.is_some());
     table[idx].queue.drain();
+    table[idx].reply = None;
+    table[idx].awaited_call = 0;
     let rx = table[idx].blocked_receiver.take();
     // The oldest blocked sender. Any others are drained by the caller with `take_blocked_sender`,
     // which every kill path runs right after this (there can be many since backlog/90 D1).

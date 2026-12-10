@@ -234,7 +234,7 @@ cannot ask a service to report it (§11.4).
 
 The Pi 4's onboard radio, and the VisionFive 2 Lite's AIC8800 (`docs/wifi-aic8800.md`: scan, WPA2 join,
 DHCP and ping over it, the cable taking the link back). The chip-independent half - the handshake, the key file, the wire protocol, the
-SDIO protocol and the `Station` a serve loop drives - is a library, `sdk/wifi`, shared with the radios to
+SDIO protocol and the `Station` a serve loop drives - is a library, `lib/wifi`, shared with the radios to
 come. A respawn adopts a firmware still running; a stopped one is power-cycled cold.
 
 **Peers:** `fs`, `power`.
@@ -374,6 +374,9 @@ for one job and ends, or is ended, when the job is done.
   input so that `q` reaches it, and it never kills itself. Its spawn-storm ammunition, and the victim
   of `chaos mem-pressure`, is **`mem-pressure`**: it allocates up to its memory limit, checks that a
   refused allocation stays refused, and waits to be killed, which is how its memory comes back.
+- **`fault-test`** is in no image anyone uses: only a fault-test build (`pi4_build.py --el0-fault-test`)
+  carries it. It takes one deliberate null read as it starts, so the boot shows the kernel killing a
+  faulting task while every core carries on. It holds nothing but its log, and it is not restarted.
 - **`observe`** is the live task view: every task's core, state, memory, restarts, queue depth and CPU
   use. It holds `INTROSPECT` and nothing else. It runs under three rows, `observe`, `observe-now` and
   `observe-live`, one binary that each row starts in a different mode.

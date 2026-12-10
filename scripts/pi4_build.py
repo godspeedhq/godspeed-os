@@ -161,15 +161,17 @@ _ORDERED = [s for s in PI4_SERVICES if s != "supervisor"] +            (["superv
 if EXAMPLES_ON:
     for _ex in ["hello", "stdlib-hello", "cap-grant", "e1000", "driver-skeleton"]:
         run(["cargo", "build", "-p", _ex, "--target", TARGET] + rel)
+if EL0_FAULT_TEST:
+    run(["cargo", "build", "-p", "fault-test", "--target", TARGET] + rel)
 for svc in _ORDERED:
     # `examples-test` adds the five examples nothing else ever spawns - the same feature
     # the x86 `osdev test examples` uses, so the proof is the same proof.
-    feats = (["--features", "bare-metal,examples-test" if EXAMPLES_ON else "bare-metal"]
-             if svc == "supervisor" else [])
-    # Prove the EL0 fault-recovery path actually fires (net-stack's `el0-fault-test` feature, a
-    # deliberate null read). Test builds only; it kills net-stack on every boot by design.
-    if svc == "net-stack" and EL0_FAULT_TEST:
-        feats = ["--features", "el0-fault-test"]
+    # Prove the EL0 fault-recovery path actually fires: `--el0-fault-test` builds `fault-test` (a service
+    # that takes one deliberate null read) and the supervisor's `fault-test` feature, which embeds and
+    # spawns it. Test builds only. It lived in net-stack until 2026-12-10; its own crate keeps the SDK
+    # out of every production service, even in a test build (backlog/71 step 2).
+    sup_feats = "bare-metal" + (",examples-test" if EXAMPLES_ON else "") + (",fault-test" if EL0_FAULT_TEST else "")
+    feats = ["--features", sup_feats] if svc == "supervisor" else []
     # CRASH-WINDOW, so this port can take a DETERMINISTIC power cut like the other three. `fs` holds
     # the commit-to-checkpoint window open for 10 s when a transaction touches a /cutme... path, so
     # one cut lands inside it rather than one in four.

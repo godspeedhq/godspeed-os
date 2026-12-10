@@ -20,7 +20,7 @@ having to re-take. A baseline ratchets instead: whatever is accepted today is re
 fails, and the file may shrink freely. Same shape as `SHARED-SURFACE.baseline.txt`.
 
 WHAT IS SCANNED, so a pass is not read as wider: the docs in DOC_DIRS and DOC_FILES below only - not
-`services/*/CLAUDE.md`, `examples/**`, `kernel/CLAUDE.md`, `website/src/`, `GETTING_STARTED.md` or
+`services/*/README.md`, `examples/**`, `kernel/README.md`, `website/src/`, `GETTING_STARTED.md` or
 `CONTRIBUTING.md`. A name RESOLVES if it occurs as a WHOLE IDENTIFIER anywhere in the source text,
 comments and Python included. (Until 2026-10-10 a SUBSTRING was enough, so a dead name contained in a
 longer live one passed; the 22 names that passed only that way are recorded in the baseline as
@@ -55,16 +55,16 @@ BASELINE = os.path.join(ROOT, "scripts", "DOC-SYMBOLS.baseline.txt")
 # library at all: every symbol `docs/stdlib-design.md` named was checked against a source set
 # that excluded the crate the document is about. A checker that silently covers nothing is
 # worse than no checker, because its silence reads as a pass.
-# `sdk/wifi/src` (2026-10-02): the radios' shared crate. When its modules moved out of `services/`,
+# `lib/wifi/src` (2026-10-02): the radios' shared crate. When its modules moved out of `services/`,
 # four names `docs/wifi.md` cites stopped resolving - which is this list doing its job, late.
 # `tests/kani/src` and `tests/host-ipc/tests` hold the harnesses and scenarios the invariant registry cites by
 # name, so they are code a doc may name (backlog/90).
-SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "sdk/wifi/src", "stdlib/rust/src", "osdev/src",
+SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "lib/wifi/src", "stdlib/rust/src", "osdev/src",
             "examples", "scripts", "tests/kani/src", "tests/host-ipc/tests"]
 # `verification` holds the invariant registry, the authoritative list of what is checked: a name in it that
 # stops resolving is a row that has stopped being true.
 DOC_DIRS = ["docs", "utilities", "backlog", "verification"]
-DOC_FILES = ["CLAUDE.md", "COMMANDMENTS.md", "README.md", "osdev/CLAUDE.md"]
+DOC_FILES = ["CLAUDE.md", "COMMANDMENTS.md", "README.md", "osdev/README.md"]
 
 # Anything that looks like a Rust item: snake_case or SCREAMING_CASE, with at least one underscore.
 # One word alone is far too often prose ("`dir`", "`sealed`") to be worth the noise.

@@ -124,8 +124,11 @@ gs app method App::fn wait_key(&self)->u8
 gs app struct App<'c>
 gs call const DEFAULT_SECS: i64
 gs call const NOTICE_AFTER_SECS: i64
+gs call enum ReqOutcome
 gs call fn request(_:&ServiceContext,_:&str,_:&Message)->Result<Message,Error>
 gs call fn request_once(_:&ServiceContext,_:&str,_:&Message,_:i64)->Result<Message,Error>
+gs call fn request_once_into(_:&ServiceContext,_:&str,_:&[u8],_:&mut[u8],_:i64)->Result<usize,Error>
+gs call fn request_once_sifted(_:&ServiceContext,_:&str,_:&Message,_:i64,_:impl FnMut(&Message)->bool)->Result<Message,Error>
 gs call fn request_watched(_:&ServiceContext,_:&str,_:&Message,_:i64,_:&dyn Watch)->Result<Message,Error>
 gs call fn request_watched_sifted(_:&ServiceContext,_:&str,_:&Message,_:i64,_:&dyn Watch,_:&mut dyn FnMut(&Message)->bool)->Result<Message,Error>
 gs call fn request_within(_:&ServiceContext,_:&str,_:&Message,_:i64)->Result<Message,Error>
@@ -137,20 +140,38 @@ gs call trait-item Watch::fn notice(&self)
 gs call trait-item Watch::fn notice_due_in(&self)->i64
 gs call trait-item Watch::fn quit(&self)
 gs call trait-item Watch::fn stopped(&self)->bool
+gs call use godspeed_sdk::service_context::ReqOutcome
+gs call variant ReqOutcome::Aborted
+gs call variant ReqOutcome::Reply(Message)
+gs call variant ReqOutcome::Timeout
 gs cap const APPEND: u8
 gs cap const GRANT: u8
+gs cap const NAME_MAX: usize
 gs cap const READ: u8
 gs cap const WRITE: u8
+gs cap enum AcquireFailure derive(Clone,Copy,Debug,Eq,PartialEq)
+gs cap field CapHandle.0: u32
 gs cap fn acquire(_:&ServiceContext,_:&str)->Result<Cap,Error>
 gs cap fn acquire_grantable(_:&ServiceContext,_:&str)->Result<Cap,Error>
 gs cap fn duplicate(_:&ServiceContext,_:Cap)->Result<Cap,Error>
 gs cap fn duplicate_once(_:&ServiceContext,_:Cap)->Result<Cap,Error>
 gs cap fn reacquire(_:&ServiceContext,_:&str)->bool
+gs cap fn reacquire_detail(_:&ServiceContext,_:&str)->Result<(),AcquireFailure>
 gs cap fn remove(_:&ServiceContext,_:Cap)
 gs cap fn self_grant(_:&ServiceContext)->Result<Cap,Error>
 gs cap impl impl From<CapHandle>for Cap
+gs cap method AcquireFailure::fn reason(self)->&'static str
+gs cap method Cap::const NONE:Cap
 gs cap method Cap::fn handle(self)->CapHandle
 gs cap struct Cap derive(Clone,Copy,Debug,Eq,PartialEq)
+gs cap struct CapHandle derive(Clone,Copy,Debug,Eq,PartialEq)
+gs cap use godspeed_sdk::CapInfo
+gs cap use godspeed_sdk::capability::CapHandle
+gs cap use godspeed_sdk::service_context::AcquireFailure
+gs cap use godspeed_sdk::service_context::NAME_MAX
+gs cap variant AcquireFailure::CapTableFull
+gs cap variant AcquireFailure::NameNotRegistered
+gs cap variant AcquireFailure::Refused
 gs crate mod addr
 gs crate mod app
 gs crate mod call
@@ -176,6 +197,7 @@ gs driver mod arena
 gs driver mod bus
 gs driver mod delay
 gs driver mod device
+gs driver mod framebuffer
 gs driver mod input
 gs driver mod irq
 gs driver mod power
@@ -185,6 +207,8 @@ gs driver use arena::Arena
 gs driver use arena::Layout
 gs driver use arena::Part
 gs driver use arena::arena
+gs driver use framebuffer::Framebuffer
+gs driver use framebuffer::framebuffer
 gs driver use registers::Registers
 gs driver use registers::registers
 gs driver::arena enum Why derive(Clone,Copy,Debug,Eq,PartialEq)
@@ -281,6 +305,8 @@ gs driver::device::soc use godspeed_sdk::service_context::soc::NONE
 gs driver::device::soc_nic use godspeed_sdk::service_context::soc_nic::DWMAC
 gs driver::device::soc_nic use godspeed_sdk::service_context::soc_nic::GENET
 gs driver::device::soc_nic use godspeed_sdk::service_context::soc_nic::NONE
+gs driver::framebuffer fn framebuffer(_:&ServiceContext)->Option<Framebuffer>
+gs driver::framebuffer use godspeed_sdk::Framebuffer
 gs driver::input fn notice_shown(_:&ServiceContext)
 gs driver::input fn push(_:&ServiceContext,_:u8)
 gs driver::input fn ready(_:&ServiceContext)
@@ -460,11 +486,11 @@ gs io::keys const MUTE_TOGGLE_SIGNAL: u8
 gs io::keys const NOTICE_SIGNAL: u8
 gs io::keys const VOLUME_DOWN_SIGNAL: u8
 gs io::keys const VOLUME_UP_SIGNAL: u8
-gs io::keys use godspeed_sdk::hid::CTRL_ALT_DEL_SIGNAL
-gs io::keys use godspeed_sdk::hid::MUTE_TOGGLE_SIGNAL
-gs io::keys use godspeed_sdk::hid::NOTICE_SIGNAL
-gs io::keys use godspeed_sdk::hid::VOLUME_DOWN_SIGNAL
-gs io::keys use godspeed_sdk::hid::VOLUME_UP_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::CTRL_ALT_DEL_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::MUTE_TOGGLE_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::NOTICE_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::VOLUME_DOWN_SIGNAL
+gs io::keys use godspeed_sdk::console_signal::VOLUME_UP_SIGNAL
 gs ipc const MAX_BYTES: usize
 gs ipc field Message.cap_count:usize
 gs ipc field Message.caps:[Option<CapHandle>;4]
@@ -510,6 +536,7 @@ gs ipc::exact variant IpcError::MessageTooLarge
 gs ipc::exact variant IpcError::QueueFull
 gs ipc::exact variant IpcError::ReplyDead
 gs ipc::exact variant IpcError::Unknown(i64)
+gs memory enum AllocError derive(Clone,Copy,Debug,Eq,PartialEq)
 gs memory method Region::fn alloc(_:&ServiceContext,_:usize)->Result<Region,AllocError>
 gs memory method Region::fn bytes(&self)->&[u8]
 gs memory method Region::fn bytes_mut(&mut self)->&mut[u8]
@@ -518,6 +545,9 @@ gs memory method Region::fn len(&self)->usize
 gs memory method Region::fn words_mut(&mut self)->&mut[u32]
 gs memory struct Region
 gs memory use godspeed_sdk::memory::Region
+gs memory use godspeed_sdk::service_context::AllocError
+gs memory variant AllocError::Denied
+gs memory variant AllocError::Failed
 gs net const NET_SECS: i64
 gs net const SOCKET_SECS: i64
 gs net const TCP_SECS: i64
@@ -575,6 +605,7 @@ gs prelude use godspeed_sdk::service_context::ServiceContext
 gs program const ARGS_MAX: usize
 gs program const ARGS_SECS: i64
 gs program const EOT: u8
+gs program const LAYOUT_RELEASE: &str
 gs program fn args<'b>(_:&ServiceContext,_:&'b mut[u8;ARGS_MAX])->&'b str
 gs program fn exit(_:&ServiceContext,_:u32)->!
 gs program fn mode(_:&ServiceContext)->u32
@@ -583,6 +614,7 @@ gs program method Output::fn finish(mut self,_:u32)->!
 gs program method Output::fn flush(&mut self)
 gs program method Output::fn new(_:&'c ServiceContext)->Output<'c>
 gs program struct Output<'c>
+gs program use godspeed_sdk::service_context::LAYOUT_RELEASE
 gs record const REC_ARENA: usize
 gs record const REC_COL_NAME: usize
 gs record const REC_MAX_COLS: usize
@@ -644,6 +676,7 @@ gs resource fn last_badge(_:&ServiceContext)->Option<(u64,u8)>
 gs resource fn mint(_:&ServiceContext,_:u8)->Result<(u64,Cap),Error>
 gs resource fn revoke(_:&ServiceContext,_:u64)->bool
 gs task const AUTHORITIES: &[(u64,&str,&str)]
+gs task const BOOT_READ_CHUNK: usize
 gs task enum ClockSource derive(Clone,Copy,Eq,PartialEq)
 gs task field Datetime.day:u8
 gs task field Datetime.hour:u8
@@ -657,6 +690,7 @@ gs task fn core_id(_:&ServiceContext)->u32
 gs task fn datetime(_:&ServiceContext)->Datetime
 gs task fn epoch_secs_monotonic(_:&ServiceContext)->i64
 gs task fn hw_random(_:&ServiceContext)->Option<u32>
+gs task fn kill(_:&ServiceContext,_:&str)->Result<(),crate::Error>
 gs task fn sleep_ms(_:&ServiceContext,_:u64)
 gs task fn sleep_quantum(_:&ServiceContext)
 gs task fn sleep_ticks(_:&ServiceContext,_:u64)
@@ -669,6 +703,7 @@ gs task method Datetime::fn from_epoch_secs(_:i64)->Datetime
 gs task method Datetime::fn weekday(&self)->u8
 gs task struct Datetime derive(Clone,Copy,Eq,PartialEq)
 gs task use godspeed_sdk::service_context::AUTHORITIES
+gs task use godspeed_sdk::service_context::BOOT_READ_CHUNK
 gs task use godspeed_sdk::service_context::ClockSource
 gs task use godspeed_sdk::service_context::Datetime
 gs task variant ClockSource::Floor
@@ -687,6 +722,7 @@ gs trace fn metric(_:&ServiceContext,_:&str,_:u64)
 gs trace fn metrics(_:&ServiceContext)->Result<Table,Error>
 gs trace fn status(_:&ServiceContext)->Result<Status,Error>
 gs trace method Outcome::fn is_failure(self)->bool
+gs trace mod wire
 gs trace struct Status derive(Clone,Copy,Debug,Eq,PartialEq)
 gs trace variant Outcome::Aborted
 gs trace variant Outcome::PeerLost
@@ -695,6 +731,42 @@ gs trace variant Outcome::Reply
 gs trace variant Outcome::Request
 gs trace variant Outcome::Timeout
 gs trace variant Outcome::Unknown
+gs trace::wire const EV_LEN: usize
+gs trace::wire const KIND_ABORTED: u8
+gs trace::wire const KIND_PEER_LOST: u8
+gs trace::wire const KIND_QUEUE_FULL: u8
+gs trace::wire const KIND_REPLY: u8
+gs trace::wire const KIND_REQUEST: u8
+gs trace::wire const KIND_TIMEOUT: u8
+gs trace::wire const MET_LEN: usize
+gs trace::wire const MET_NAME_LEN: usize
+gs trace::wire const PEER_LEN: usize
+gs trace::wire const SINK_NAME: &str
+gs trace::wire const TRACE_OP_DUMP: u8
+gs trace::wire const TRACE_OP_EVENT: u8
+gs trace::wire const TRACE_OP_LOG: u8
+gs trace::wire const TRACE_OP_LOGS: u8
+gs trace::wire const TRACE_OP_METRIC: u8
+gs trace::wire const TRACE_OP_METRICS: u8
+gs trace::wire const TRACE_OP_STATUS: u8
+gs trace::wire use godspeed_sdk::trace::EV_LEN
+gs trace::wire use godspeed_sdk::trace::KIND_ABORTED
+gs trace::wire use godspeed_sdk::trace::KIND_PEER_LOST
+gs trace::wire use godspeed_sdk::trace::KIND_QUEUE_FULL
+gs trace::wire use godspeed_sdk::trace::KIND_REPLY
+gs trace::wire use godspeed_sdk::trace::KIND_REQUEST
+gs trace::wire use godspeed_sdk::trace::KIND_TIMEOUT
+gs trace::wire use godspeed_sdk::trace::MET_LEN
+gs trace::wire use godspeed_sdk::trace::MET_NAME_LEN
+gs trace::wire use godspeed_sdk::trace::PEER_LEN
+gs trace::wire use godspeed_sdk::trace::SINK_NAME
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_DUMP
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_EVENT
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_LOG
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_LOGS
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_METRIC
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_METRICS
+gs trace::wire use godspeed_sdk::trace::TRACE_OP_STATUS
 record examples/roster/src/main.rs:service_main name
 record examples/roster/src/main.rs:service_main role
 record examples/roster/src/main.rs:service_main seat

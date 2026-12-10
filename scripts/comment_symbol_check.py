@@ -41,7 +41,7 @@ can never come back without a deliberate edit - and may not GROW without one. Th
 on every run so a drop is visible, and entries that are no longer needed are named so the ratchet
 can be tightened rather than quietly carried.
 
-SCOPE. Rust under `kernel/src`, `services`, `sdk/rust/src`, `sdk/wifi/src`, `stdlib/rust/src`, `osdev/src` and
+SCOPE. Rust under `kernel/src`, `services`, `sdk/rust/src`, `lib/wifi/src`, `stdlib/rust/src`, `osdev/src` and
 `examples`. Names are matched only in backticks: snake_case or SCREAMING_CASE with an underscore, CamelCase
 (backlog/fixed/58), and the last segment of an `a::b` path; each must equal a whole identifier in code. A
 single bare word in a comment is prose far more often than it is an identifier - the same rule
@@ -57,7 +57,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "scripts", "COMMENT-SYMBOLS.baseline.txt")
 
 # Scanned for comments AND contributing to the code corpus.
-SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "sdk/wifi/src", "stdlib/rust/src", "osdev/src", "examples"]
+SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "lib/wifi/src", "stdlib/rust/src", "osdev/src", "examples"]
 
 # Contribute to the CODE corpus only. A comment may legitimately name the checker that enforces it
 # (`util_help_coverage_problems`), and a driver comment may name a declared CONTRACT field
@@ -68,7 +68,7 @@ TOKEN = re.compile(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+
 
 # A PATH-QUALIFIED citation, checked on its FINAL segment: `control::process_pending`,
 # `dwc2::hotplug_poll`. Added after the first sweep, because `TOKEN` requires the whole backtick
-# content to be one identifier and so could not see either - and `kernel/CLAUDE.md` says in as many
+# content to be one identifier and so could not see either - and `kernel/CLAUDE.md` said in as many
 # words that `control::process_pending` "does not exist". A path inside backticks is an identifier by
 # construction and never prose, so this is the cheap half of the widening: it found 5 names in 8
 # sites, with no false alarms to baseline.

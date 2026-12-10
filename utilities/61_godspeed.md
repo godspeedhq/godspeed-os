@@ -412,6 +412,6 @@ Its supervisor row grants exactly five peers - the shell for its answer, `fs` fo
 trust record and fetched packages, `net-stack` for the registry's connection, `time` for the date, and the
 supervisor, which starts and stops an installed package for it (`supcmd::INSTALL`, `UNINSTALL`,
 `INSTALLED`) - and no privilege of any kind. Pinned in
-`COMMANDMENTS.baseline.toml`. The TLS client is `sdk/tls`; the connection is `net-stack`'s op 23, a TCP
+`COMMANDMENTS.baseline.toml`. The TLS client is `lib/tls`; the connection is `net-stack`'s op 23, a TCP
 connection held as a capability (`gs::net::Net::connect`). The `[y/N]` before a root is trusted is asked by
 the shell, which holds the console; the package manager is told only what to add.

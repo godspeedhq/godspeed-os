@@ -9,6 +9,7 @@ name = "xhci"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
+# The USB domain library (docs/driver-library.md): HID decoding and the report format.
+godspeed-usb = { path = "../../lib/usb" }
 godspeed = { path = "../../stdlib/rust" }
-godspeed-wifi = { path = "../../sdk/wifi" }
+godspeed-wifi = { path = "../../lib/wifi" }

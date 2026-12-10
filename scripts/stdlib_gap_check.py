@@ -40,18 +40,18 @@ STD = 'stdlib/rust/src'
 
 # The ratchet. Lower it freely when you close a gap. Raising it needs a line in the commit message
 # saying which SDK item an ordinary service now needs and why `gs` does not cover it.
-BASELINE = 7
+BASELINE = 0
 
 # 18.1 designates the SDK for device work; these crates are its intended callers.
 # Hand-kept, so it drifts: `audio-driver`, `pwm-audio` and `wifi-driver` arrived after it was written and
 # were counted as ordinary programs for using `Mmio` and `Dma`, which failed this check by 2 on `main`
 # and on every branch since, unnoticed because nothing ran it (2026-10-09).
 # `wifi-usb` is the USB dongle's driver and was missing for the same reason; it surfaced on 2026-10-23, when the
-# USB function protocol it speaks with its host moved from `sdk/wifi`, which this check does not scan, into the SDK.
+# USB function protocol it speaks with its host moved from `lib/wifi`, which this check does not scan, into the SDK.
 DRIVERS = {'block-driver', 'dwc2', 'ehci', 'nic-driver', 'xhci', 'driver-skeleton', 'console',
            'audio-driver', 'pwm-audio', 'wifi-driver', 'wifi-usb'}
 # Harness, adversarial and control surface - also 18.1, also not ordinary programs.
-HARNESS = {'probe', 'mem-pressure', 'control', 'chaos'}
+HARNESS = {'probe', 'mem-pressure', 'control', 'chaos', 'fault-test'}
 # Services that IMPLEMENT a wire protocol `gs` is the client for. `events` is the trace sink, so it
 # decodes the opcodes `gs::trace` encodes - the same relationship `fs` has to the filesystem protocol.
 # A protocol's server necessarily knows its own wire format; that is not a gap in the client library.

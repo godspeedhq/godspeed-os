@@ -1393,7 +1393,7 @@ pub fn core_irq_debug(core: u32) -> (u32, u32) {
 /// `0` disables the check, so the watchdog cannot arm on a rate we have not verified.
 ///
 /// **10 s, not x86's ~3 s**, and the asymmetry is architectural rather than arbitrary: on ARM the USB
-/// stack runs IN-KERNEL from syscall and idle context (`arch/arm/CLAUDE.md`), so a legitimate
+/// stack runs IN-KERNEL from syscall and idle context (`arch/arm/README.md`), so a legitimate
 /// interrupt-masked stretch here is a device wait - port reset, enumeration retries - measured in
 /// hundreds of milliseconds, where x86's longest kernel critical section is a TLB shootdown measured in
 /// microseconds. 10 s leaves ~20x headroom over the worst legitimate case while still catching decisively
@@ -1445,7 +1445,7 @@ fn rng_start() {
 /// A hardware-random u32 from the BCM2835 SoC RNG, or None if it produced nothing inside `RNG_WAIT_MS`
 /// (absent or wedged - loud, not a fallback). Ungated (InspectKernel query 19).
 ///
-/// **A cryptographic source.** The WPA2 supplicant's SNonce comes from here (`sdk/wifi/src/supplicant.rs`,
+/// **A cryptographic source.** The WPA2 supplicant's SNonce comes from here (`lib/wifi/src/supplicant.rs`,
 /// `snonce`, for `wifi-usb` on this board), as does the `random` shell utility. So the enable, the "word
 /// available" check and the pop are ONE critical section under `RNG_LOCK`: unlocked, two cores asking at
 /// once could both see one word available and both read DATA, and a nonce must not be stale or shared.

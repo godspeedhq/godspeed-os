@@ -20,7 +20,7 @@
 //! engine's position every 10 ms through `gs::driver::irq`'s no-interrupt path. The ring is about 370 ms,
 //! which is the margin a polled refill needs.
 //!
-//! **Speaks the same protocol as `audio-driver`** (`sdk/audio`), so the shell's `audio` works the same on
+//! **Speaks the same protocol as `audio-driver`** (`lib/audio`), so the shell's `audio` works the same on
 //! every board. Volume is applied to the samples: the PWM has no amplifier.
 //!
 //! **Which board** it asks the kernel: the system-on-chip (`gs::driver::device::soc`, InspectKernel query 30),

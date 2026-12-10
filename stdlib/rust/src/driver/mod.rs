@@ -11,7 +11,7 @@
 //! how to say the wait gave up, how long to hold still when no register can say, and how to wait for an
 //! interrupt without losing a request, describe neither - so they are here (`wait`, `delay`, `irq`). So are
 //! the two grants a driver names: its register window (`registers`) and its DMA arena, laid out by name
-//! (`arena`). And so are the calls a driver made to the SDK for what its grants carry with them: the input
+//! (`arena`) - and, for the one task that owns a display, its framebuffer (`framebuffer`). And so are the calls a driver made to the SDK for what its grants carry with them: the input
 //! it hands the console (`input`), its device's power (`power`), and what the kernel knows about the device
 //! that the driver cannot read for itself (`device`) - each the SDK's own call, so that a driver is written
 //! on this module and nothing beside it (step 5). And a device that has no registers of its own, because it is
@@ -21,7 +21,7 @@
 //! **There are no device CLASSES here, and there will not be.** No driver::wifi, driver::audio or
 //! driver::usb: a class API is a guess about what every device of that kind will need, made before
 //! most of them exist. A family of devices that genuinely shares a protocol gets a domain library of
-//! its own outside the standard library (`sdk/wifi` is the first), built on this module.
+//! its own outside the standard library (`lib/wifi` is the first), built on this module.
 //!
 //! # How a mechanism gets in
 //!
@@ -50,6 +50,7 @@ pub mod arena;
 pub mod bus;
 pub mod delay;
 pub mod device;
+pub mod framebuffer;
 pub mod input;
 pub mod irq;
 pub mod power;
@@ -62,3 +63,6 @@ pub mod wait;
 pub use arena::{arena, Arena, Layout, Part};
 #[cfg(not(test))]
 pub use registers::{registers, Registers};
+// A display's grant, the third kind a task names at the top: its screen's memory (2026-12-09).
+#[cfg(not(test))]
+pub use framebuffer::{framebuffer, Framebuffer};

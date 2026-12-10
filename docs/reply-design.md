@@ -1,6 +1,6 @@
 # Replies that reach their caller: two decisions
 
-**Status: for the operator's decision, 2026-12-08. Nothing here is built.** Two defects in how a `Call` gets its
+**Status: decided 2026-12-08 - the operator chose B and B - and built on `fix/reply-tag`; the hardware card is owed ("Built", at the end).** Written for the decision: Two defects in how a `Call` gets its
 reply were found by MISCIS-Lean and machine-checked there (on the `feat/miscis-lean` branch: its discovery report, items 26
 and 27, and "A Call's reply cannot enter a full queue"). Both are recorded rather than fixed because the repair is a
 design choice. This note puts the choices side by side. Both must be settled before the v1 soak (`backlog/71`), because
@@ -10,7 +10,7 @@ the repairs change how `gs::call` behaves at its edges.
 
 **1. A reply is matched by who sent it, not by which call it answers.** CLAUDE.md 8.2 says `call` dequeues "the REPLY
 specifically (matched to the reply cap)". The kernel does not look at the reply cap. `call_dequeue` takes the oldest
-message in the caller's mailbox whose sender endpoint and generation are the target's (`dequeue_reply_locked`,
+message in the caller's mailbox whose sender endpoint and generation are the target's (the reply lookup in `ipc/routing.rs`,
 `MessageQueue::dequeue_matching`). Three things follow:
 
 - **A late reply answers the wrong call.** A `CallDeadline` gives up; the server answers after all; the caller's next
@@ -103,3 +103,39 @@ honest but leaves `gs::call` reporting a timeout for a request the server answer
 
 None of this changes the surface v1 covers (`docs/compatibility.md`): the kernel and the SDK are outside it, and
 `gs::call` only stops returning answers to the wrong question.
+
+## Built (2026-12-08)
+
+Both B's, as above, with one change the build found. **The kernel makes the reply cap one-shot instead of requiring
+it to be.** `driver-packages` installs two USB driver packages that were built and signed before reply caps were
+one-shot (CLAUDE.md 8.2, amendment 2026-11-01), and they pass an ordinary cap: requiring `ONCE` refused every call they
+made (`call: godspeed/kind-usb refused ...`, 4 of 38 checks failed). `ONCE` only takes authority away, so the kernel
+now sets it on the numbered copy it sends, and refuses only a reply cap that names another endpoint than the one the
+call waits on, which nothing in the tree or in those packages does. The refusal is said in the log.
+
+**What it costs, measured.** On the host, `Capability` is 24 bytes (16 before) and a table slot, `Option<Capability>`,
+is 32 (24 before); a `Message` is 4,272 bytes (40 more: the wider capability array and the `call` number). So the 224
+task tables of 64 slots grow by about 112 KiB, the 96 queues of 16 and the 224 blocked-send records by about 70 KiB,
+and the 96 reply places add about 400 KiB: **about 580 KiB of kernel memory on every port.**
+
+**The benchmark, before and after** (`osdev test perf`, QEMU TCG on the same machine, cycles, two runs each):
+
+| | before 1 | before 2 | after 1 | after 2 |
+|---|---|---|---|---|
+| B1 same-core round trip, p50 | 1,284,668 | 996,368 | 1,185,956 | 1,027,410 |
+| B2 cross-core round trip, p50 | 5,400,045 | 2,542,354 | 6,169,750 | 2,862,681 |
+| B4 cap validation | 114,094 | 79,800 | 107,240 | 70,728 |
+| B7 cap table | 15,572 | 46,320 | 17,316 | 41,186 |
+| B9 4 KiB message copy | 680,447 | 553,512 | 581,846 | 628,489 |
+
+Two runs of the SAME kernel differ by up to 3x (B7) under emulation, so these say only that nothing moved by more than
+the noise; B2's first after-run is above both before-runs, inside a spread of 2x. They cannot show a small cost. The
+T630's BP1 on the hardware card is the number that can, and it is owed with the card.
+
+**Verified.** Host tests `tests/host-ipc/tests/t12_reply_finds_its_call.rs` (six; t12a fails with the number
+unchecked) and every older host test, four of them changed to make the call they model. QEMU x86: identity 24/0, adv
+17/0, reply-dead 5/0, fs-restart 11/0, file-cap 16/0, iommu, kinds 20/0, driver-packages 38/0. Pi 2: `selfcheck` with a
+USB stick, 205 checks before the run's bound, none failed. RISC-V: `selfcheck` 613/0. Pi 4: boots and runs everything
+but storage, which QEMU's Pi 4 does not emulate. No `ReplyDead` refusal of a late reply and no reply-cap refusal
+appeared in any run. MISCIS-Lean models the result (`feat/miscis-lean`, its reply-tag model): a `Call` returns its
+own reply, and a reply always lands.

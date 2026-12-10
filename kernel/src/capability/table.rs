@@ -315,7 +315,7 @@ pub fn cap_read_rights(slots: &CapTable, slot: usize) -> Option<super::rights::R
 pub fn mint_cap(id: ResourceId, rights: Rights) -> Capability {
     let record = GLOBAL_RESOURCES.lock_irq().get_record(id)
         .expect("mint_cap: resource not registered");
-    Capability { resource_id: id, rights, generation: record.generation }
+    Capability { resource_id: id, rights, generation: record.generation, call: 0 }
 }
 
 /// Mint a capability for `id` at a generation the caller READ, not the one the record holds now.
@@ -324,7 +324,7 @@ pub fn mint_cap(id: ResourceId, rights: Rights) -> Capability {
 /// reused, this cap carries the old life's generation and fails its check on first use, where `mint_cap`
 /// would have handed out a live cap to whoever holds the id now (backlog/90 D5).
 pub fn mint_cap_at(id: ResourceId, rights: Rights, generation: Generation) -> Capability {
-    Capability { resource_id: id, rights, generation }
+    Capability { resource_id: id, rights, generation, call: 0 }
 }
 
 /// Bump generation and mark as Dead (endpoint/service terminated → `EndpointDead`).
@@ -379,6 +379,7 @@ mod tests {
             resource_id: ResourceId(id),
             rights: Rights(rights_bits & 0b0011_1111),
             generation: Generation(gen),
+            call: 0,
         }
     }
 

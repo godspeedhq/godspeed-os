@@ -74,8 +74,8 @@ impl Utf8In {
 #[path = "../../ask/src/know.rs"]
 mod ask_know;
 mod fit;
-use godspeed_sdk::{ServiceContext, CapInfo, CapHandle, Message, IpcError, ReqOutcome, ClockSource, Datetime};
-use godspeed_sdk::record::{Table, Value, RecordSink, parse_predicate, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
+use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
+use gs::record::{Table, Value, RecordSink, parse_predicate, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
 
 /// Per-iteration sleep for the muted loop (a foreground app owns the console), in TSC cycles
 /// (~30 ms at 2 GHz; QEMU's 1-tick fallback makes it ~one quantum). Matches the `observe` q-poll
@@ -8147,7 +8147,7 @@ fn cmd_cores(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         ctx.offer_quit();
         // q quits the 5 s wait (conventions rule 10; `backlog/fixed/80` H21 - it had no way out).
         if let Some(b) = ctx.try_console_read() {
-            if godspeed_sdk::ServiceContext::QUIT_KEYS.contains(&b) {
+            if ServiceContext::QUIT_KEYS.contains(&b) {
                 gs::io::println(ctx, "cores ticks: stopped - no rate measured");
                 return Ok(());
             }
@@ -8372,7 +8372,7 @@ fn hw_usb_name(vid: u16, pid: u16) -> Option<&'static str> {
 /// The PCI class a device KIND is, where the kernel resolves that kind on the PCI bus (x86): a USB host
 /// asked for by kind is the bus's controller of that class, not a separate device.
 fn hw_kind_pci_class(kind: u32) -> Option<u32> {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     match kind {
         hwclass::XHCI => Some(0x0c0330),
         hwclass::EHCI => Some(0x0c0320),
@@ -8382,7 +8382,7 @@ fn hw_kind_pci_class(kind: u32) -> Option<u32> {
 
 /// A device granted by KIND rather than by bus (`hwclass`): its section, its name, and what it is.
 fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     Some(match kind {
         hwclass::NIC         => ("soc", "nic", "ethernet"),
         hwclass::XHCI        => ("soc", "xhci", "USB 3 host (xHCI)"),
@@ -8410,7 +8410,7 @@ fn hw_ask(ctx: &ShellCtx, peer: &str, body: &[u8]) -> Option<Message> {
 /// command's frame.
 #[inline(never)]
 fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
-    use godspeed_sdk::service_context::{hwclass, supcmd};
+    use godspeed_supcmd::{hwclass, supcmd};
     f.n = 0;
     f.cores = ctx.inspect_core_count();
     // 0 frames is impossible on a running machine, so a refusal (no INTROSPECT) is recorded as 0 and
@@ -8855,7 +8855,7 @@ fn hw_device(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
 /// What the driver holds, and what its spawn asked for. Two sources a reader can reach; the third - the
 /// kernel's record of the grant's addresses - the kernel does not report, and this says so once.
 fn hw_authority(ctx: &ServiceContext, out: &mut Out, r: &HwRow, name: &str) {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     if let Some(slot) = slot_of(ctx, name) {
         let mut caps = [CapInfo::default(); 64];
         let n = ctx.task_caps(slot, &mut caps);
@@ -9106,7 +9106,7 @@ fn hw_interrupts(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
 /// to that service, from the same decisions the overview shows, and the reason the supervisor keeps
 /// beside the spawn row (`supcmd::WHY`).
 fn hw_why(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
-    use godspeed_sdk::service_context::{hwclass, supcmd};
+    use godspeed_supcmd::{hwclass, supcmd};
     let dev = r.device.as_str();
     let name = r.driver.as_str();
     if r.section == "cpu" || r.section == "memory" {
@@ -9205,7 +9205,7 @@ fn hw_grid(ctx: &ServiceContext, out: &mut Out, t: &Table, empty: &str) {
 /// view says so rather than reporting a clean machine it did not look at.
 #[inline(never)]
 fn build_hw_problems(ctx: &ShellCtx, f: &HwFacts) -> Table {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     let mut t = Table::new(&["severity", "device", "problem", "detail"]);
     fn add(t: &mut Table, sev: &str, dev: &str, problem: &str, detail: core::fmt::Arguments) {
         let d = HwText::<96>::of(detail);
@@ -9547,7 +9547,7 @@ fn hw_compare(ctx: &ShellCtx, cwd: &Cwd, out: &mut Out, f: &HwFacts, path: &str)
 /// because `hardware` makes no kernel change; the view says so, and says from when its record runs.
 #[inline(never)]
 fn build_hw_events(ctx: &ShellCtx, f: &HwFacts) -> Option<(Table, u32, u32)> {
-    use godspeed_sdk::service_context::supcmd;
+    use godspeed_supcmd::supcmd;
     let m = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::EVENTS])?;
     let p = m.payload_bytes();
     if p.len() < 10 || p[0] != supcmd::OK { return None; }
@@ -10317,7 +10317,7 @@ fn cmd_net(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
 
 // ---- audio (utilities/57_audio.md) ----------------------------------------------------------------------
 
-/// The audio drivers, one per kind of device, all speaking `sdk/audio`'s protocol: HD Audio on x86, the
+/// The audio drivers, one per kind of device, all speaking `lib/audio`'s protocol: HD Audio on x86, the
 /// PWM jack on the Pis. A machine runs at most one; `audio` asks whichever it is.
 const AUDIO_DRIVERS: [&str; 2] = ["audio-driver", "pwm-audio"];
 
@@ -10334,7 +10334,7 @@ mod audio_wire {
 
 /// One question to the audio driver, answered at once or not at all.
 ///
-/// Every audio answer is IMMEDIATE by design (`sdk/audio`'s `wire`): a tone is started and answered, then
+/// Every audio answer is IMMEDIATE by design (`lib/audio`'s `wire`): a tone is started and answered, then
 /// followed with status. So the radio's machinery for answers it is owed does not apply - but the TAG does,
 /// for the reason it exists (backlog/fixed/70): a receive takes what is next, and an answer to a request this
 /// shell gave up on must never be read as the answer to the next one. The wait takes only the reply
@@ -11391,7 +11391,7 @@ fn find_radio(ctx: &ServiceContext) -> Option<&'static str> {
 ///
 /// Every verb here is a question put over IPC, by name, to whichever radio service is running (`RADIOS`:
 /// `wifi-driver` for an onboard radio, `wifi-usb` for a USB dongle), and the answers are that service's
-/// (`sdk/wifi/src/wire.rs`); this file formats them and asks for a passphrase where the driver says one
+/// (`lib/wifi/src/wire.rs`); this file formats them and asks for a passphrase where the driver says one
 /// is needed. The vocabulary lives once, in `wifi_wire`.
 ///
 /// **On a machine with neither, the absence line is not a stub, it is the answer.** The T630 and the
@@ -11565,7 +11565,7 @@ fn wifi_ask(ctx: &ShellCtx, req: &[u8], max_ms: u64) -> Option<Message> {
     //
     // THE QUEUE IS DRAINED FIRST: anything queued before a request is stale by construction. History, and
     // why the tag below exists: this used the `Call` form, which takes "the oldest queued message SENT BY"
-    // the driver (the kernel's `dequeue_reply_locked`) - it matches by SENDER - so a late answer to a request
+    // the driver (the kernel then matched a reply by SENDER; since 2026-12-08 it matches the call, docs/reply-design.md) - so a late answer to a request
     // this shell already gave up on was read as the answer to whatever was asked next. Draining only after a deadline, as this
     // did, is too early: the abandoned answer has not arrived yet. Boot 2026-10-01 13:58: the powercycle
     // watch gave up on six status polls while the driver brought a cold chip up, the driver answered all
@@ -12866,7 +12866,7 @@ fn wifi_info(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 fn wifi_debug(ctx: &ShellCtx, out: &mut Out, sub: &str) -> Result<(), ShellError> {
     use wifi_wire::*;
     const REPLY_MS: u64 = 3000;
-    /// Sub-codes the driver answers (`wire::dbg` in `sdk/wifi`; restated here, not imported).
+    /// Sub-codes the driver answers (`wire::dbg` in `lib/wifi`; restated here, not imported).
     const DBG_STATS: u8 = 0;
     const DBG_TRACE: u8 = 1;
     const DBG_FIRMWARE: u8 = 2;
@@ -14450,7 +14450,7 @@ fn cmd_sock(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 }
 
 // ════════════════════════════════════════════════════════════════════════════════
-// Structured records - the typed `Table` model now lives in the SDK (`godspeed_sdk::record`,
+// Structured records - the typed `Table` model now lives in the SDK (`gs::record`, re-exported from it,
 // docs/records.md) so any service can build/filter/render records, not just the shell. Imported
 // at the top of this file. The shell keeps only the *shell-specific* glue: an `OutSink` that
 // bridges the SDK renderers to the console/capture `Out`, and the producer builders below.
@@ -16766,7 +16766,7 @@ fn build_trace_table(ctx: &ShellCtx, failures_only: bool) -> Option<Table> {
     // every single run. A bound announced once in `events status` is information; the same bound
     // announced on every command is noise that trains you to ignore it. So the newest 64 are what a
     // dump shows, and `events status` remains the place that says how much history exists.
-    let req = [godspeed_sdk::trace::TRACE_OP_DUMP, REC_MAX_ROWS as u8];
+    let req = [gs::trace::wire::TRACE_OP_DUMP, REC_MAX_ROWS as u8];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -16784,8 +16784,8 @@ fn build_trace_table(ctx: &ShellCtx, failures_only: bool) -> Option<Table> {
         return None;
     }
     let n = b[0] as usize;
-    let ev = godspeed_sdk::trace::EV_LEN;
-    let pl = godspeed_sdk::trace::PEER_LEN;
+    let ev = gs::trace::wire::EV_LEN;
+    let pl = gs::trace::wire::PEER_LEN;
     // COLUMN NAMES SAY WHAT THEY HOLD. They were `eseq / t+s / peer / op / event`, which needed the
     // legend to be readable at all; these need it only for the detail:
     //   caller  - who made the call, as that service DECLARED itself (`ctx.trace_as`). A service
@@ -16826,19 +16826,19 @@ fn build_trace_table(ctx: &ShellCtx, failures_only: bool) -> Option<Table> {
         let op  = b[o+8+2*pl];
         let kind = b[o+9+2*pl];
         let kname = match kind {
-            godspeed_sdk::trace::KIND_REQUEST    => "REQUEST",
-            godspeed_sdk::trace::KIND_REPLY      => "REPLY",
-            godspeed_sdk::trace::KIND_TIMEOUT    => "TIMEOUT",
-            godspeed_sdk::trace::KIND_PEER_LOST  => "PEER_LOST",
-            godspeed_sdk::trace::KIND_QUEUE_FULL => "QUEUE_FULL",
-            godspeed_sdk::trace::KIND_ABORTED    => "ABORTED",
+            gs::trace::wire::KIND_REQUEST    => "REQUEST",
+            gs::trace::wire::KIND_REPLY      => "REPLY",
+            gs::trace::wire::KIND_TIMEOUT    => "TIMEOUT",
+            gs::trace::wire::KIND_PEER_LOST  => "PEER_LOST",
+            gs::trace::wire::KIND_QUEUE_FULL => "QUEUE_FULL",
+            gs::trace::wire::KIND_ABORTED    => "ABORTED",
             _ => "?",
         };
         // `events failures` is the same ring, FILTERED - not a second recording path. QUEUE_FULL is a
         // failure to get there, so it belongs; ABORTED is the user changing their mind, so it does not.
-        if failures_only && !matches!(kind, godspeed_sdk::trace::KIND_TIMEOUT
-                                          | godspeed_sdk::trace::KIND_PEER_LOST
-                                          | godspeed_sdk::trace::KIND_QUEUE_FULL) {
+        if failures_only && !matches!(kind, gs::trace::wire::KIND_TIMEOUT
+                                          | gs::trace::wire::KIND_PEER_LOST
+                                          | gs::trace::wire::KIND_QUEUE_FULL) {
             continue;
         }
         // The peer NAME came from the emitter, which knew it: it called `request_with_reply("fs", ..)`.
@@ -17538,7 +17538,7 @@ fn deps_draw(ctx: &ServiceContext, t: &Table, parent: &[u8], prefix: &mut [u8; 4
         let conn = if last { "\u{2514}\u{2500}\u{2500} " } else { "\u{251c}\u{2500}\u{2500} " };
         let pname = core::str::from_utf8(peer).unwrap_or("?");
         let oname = core::str::from_utf8(ops).unwrap_or("-");
-        if calls == 0 && peer == godspeed_sdk::trace::SINK_NAME.as_bytes() {
+        if calls == 0 && peer == gs::trace::wire::SINK_NAME.as_bytes() {
             // THE SINK ALWAYS READS 0, and that is not idle authority - it is the most-used capability
             // on this row. Emissions to the ring are deliberately never recorded (an observer that
             // records itself fills the ring with its own questions), so without this the line would
@@ -17776,8 +17776,8 @@ fn trace_deps(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
 /// that cannot tell those apart is worse than none.
 #[inline(never)]
 fn build_trace_metrics_table(ctx: &ShellCtx) -> Option<Table> {
-    use godspeed_sdk::trace::{MET_LEN, MET_NAME_LEN, PEER_LEN};
-    let req = [godspeed_sdk::trace::TRACE_OP_METRICS];
+    use gs::trace::wire::{MET_LEN, MET_NAME_LEN, PEER_LEN};
+    let req = [gs::trace::wire::TRACE_OP_METRICS];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -17946,7 +17946,7 @@ fn build_persist_status_table(ctx: &ShellCtx) -> Option<Table> {
 fn persist_begin(ctx: &ShellCtx, path: &str, filter: &str, budget: u64) -> Result<(), ShellError> {
     // SPAWN ON DEMAND. Not at boot, so the recorder costs nothing until a capture is wanted - and
     // staying out of the boot set and the supervisor's `MANAGED` roster is what keeps this feature free
-    // of a kernel change (the kernel keeps no list of service names; `services/CLAUDE.md`).
+    // of a kernel change (the kernel keeps no list of service names; `services/README.md`).
     let spawned_here = slot_of(ctx, "recorder").is_none();
     if spawned_here && ctx.spawn("recorder").is_err() {
         gs::io::println(ctx, "events persist: could not spawn `recorder`");
@@ -18288,7 +18288,7 @@ fn events_persist(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 /// also removes the guesswork of deciding where a name ends - `dwc2` logs its lines as `dwc2-svc:`.
 #[inline(never)]
 fn build_events_log_table(ctx: &ShellCtx) -> Option<Table> {
-    let req = [godspeed_sdk::trace::TRACE_OP_LOGS];
+    let req = [gs::trace::wire::TRACE_OP_LOGS];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -18418,7 +18418,7 @@ fn events_log_boot(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError
             return Err(ShellError::Unknown);
         }
     };
-    let mut buf = [0u8; godspeed_sdk::service_context::BOOT_READ_CHUNK];
+    let mut buf = [0u8; gs::task::BOOT_READ_CHUNK];
     let mut off = 0usize;
     while off < held {
         match ctx.boot_record_read(off, &mut buf) {
@@ -18486,7 +18486,7 @@ fn trace_metrics(ctx: &ShellCtx) -> Result<(), ShellError> {
 /// in the x86 keyboard path; one that reports what it lost is an instrument you can trust the rest of
 /// (invariant 12).
 fn trace_status(ctx: &ShellCtx) -> Result<(), ShellError> {
-    let req = [godspeed_sdk::trace::TRACE_OP_STATUS];
+    let req = [gs::trace::wire::TRACE_OP_STATUS];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -18736,9 +18736,9 @@ fn slot_of(ctx: &ServiceContext, name: &str) -> Option<u32> {
 /// any other refusal is said, because a helper this shell believes it ended and did not would be the
 /// silent kind of leak this exists to stop.
 fn end_helper(ctx: &ServiceContext, name: &str, why: &str) {
-    match ctx.kill(name) {
+    match gs::task::kill(ctx, name) {
         Ok(()) => ctx.log_fmt(format_args!("shell: ended `{}` - {}", name, why)),
-        Err(godspeed_sdk::Error::NotFound) => {}
+        Err(gs::Error::NotFound) => {}
         Err(e) => ctx.log_fmt(format_args!(
             "shell: could not end `{}` ({:?}) - it stays running, holding nothing", name, e)),
     }
@@ -18937,7 +18937,7 @@ fn cmd_observe_live(ctx: &ShellCtx) -> Result<(), ShellError> {
             let mut quit = false;
             while let Some(b) = ctx.try_console_read() {
                 // Esc as well as q, as every other wait in this shell takes (`backlog/fixed/80` H21).
-                if godspeed_sdk::ServiceContext::QUIT_KEYS.contains(&b) { quit = true; }
+                if ServiceContext::QUIT_KEYS.contains(&b) { quit = true; }
             }
             if quit { break; }
             // Break if the painter died OR its slot was reused by another spawn (name mismatch),
@@ -19348,7 +19348,7 @@ const UTILITY_START_SECS: i64 = 30;
 /// Ask the supervisor to start `svc` wired to `peers`, waiting up to `secs` with `[q]` watched. True when it said
 /// it started; the capability it hands back is released, since the stage is reached by name.
 fn spawn_watched(ctx: &ShellCtx, svc: &str, peers: &[&str], secs: i64) -> bool {
-    use godspeed_sdk::service_context::supcmd;
+    use godspeed_supcmd::supcmd;
     let mut buf = [0u8; supcmd::MAX];
     let Some(n) = supcmd::encode(&mut buf, supcmd::SPAWN, 0xFFFF, svc, peers) else { return false };
     let reply = gs::call::request_watched(ctx, "supervisor", &Message::from_bytes(&buf[..n]), secs, ctx);
@@ -19378,7 +19378,7 @@ fn task_running(ctx: &ShellCtx, name: &str) -> bool {
 /// that name, or when two publishers' do, which is said, since guessing between them would run code the operator
 /// did not choose.
 fn installed_utility(ctx: &ShellCtx, cmd: &str) -> Option<(String8L, bool)> {
-    use godspeed_sdk::service_context::supcmd;
+    use godspeed_supcmd::supcmd;
     if cmd.is_empty() || cmd.contains('/') && cmd.split('/').count() != 2 { return None; }
     let reply = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::INSTALLED])?;
     let b = reply.payload_bytes();
@@ -19419,7 +19419,7 @@ mod installed_state {
 /// command lasts as long as the app does: returned any sooner, the shell drew its prompt under the app's screen and
 /// the app's keys and the next command fought over one ring.
 fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
-    use godspeed_sdk::service_context::{death, supcmd};
+    use godspeed_supcmd::{death, supcmd};
     if !spawn_watched(ctx, task, &["shell"], UTILITY_START_SECS) {
         gs::io::println_fmt(ctx, format_args!("{}: could not be started", task));
         return Err(ShellError::Unknown);
@@ -19491,7 +19491,7 @@ fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
 /// shell, handed its arguments, its output read until its end byte and written to `out` - the console, or the
 /// next stage of a pipe - and its status said when it is not 0.
 fn run_utility(ctx: &ShellCtx, task: &str, args: &str, out: &mut Out) -> Result<(), ShellError> {
-    use godspeed_sdk::service_context::{death, supcmd};
+    use godspeed_supcmd::{death, supcmd};
     let mut cap = Cap::new();
     let how = drain_stage(ctx, task, &["shell"], Some(args.as_bytes()), &mut cap, FILTER_WAIT_SECS, None, None, 1000);
     out.put_bytes(ctx, &cap.buf[..cap.len]);
@@ -19987,7 +19987,7 @@ fn cmd_kill(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
 /// reconciles AFTER the nuke and respawns the fresh prompt, not mid-storm), then the shell LAST via its
 /// self-kill (it never returns), so every per-service report has printed before the session re-inits.
 fn kill_list(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
-    use godspeed_sdk::service_context::supcmd;
+    use godspeed_supcmd::supcmd;
     // Asked first so the names it carries outlive `segs`, which borrows them.
     let managed = if name == "all-services" { hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::MANAGED]) } else { None };
     let mut segs: [&str; ALL_SERVICES_MAX] = [""; ALL_SERVICES_MAX];
@@ -22427,11 +22427,11 @@ fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         let slot = (i % SLOTS as u64) as usize;
         let n = SIZES[(i as usize / SLOTS) % SIZES.len()];
         // SELF-DESCRIBING CONTENT, so a torn file can be DETECTED rather than merely suspected.
-        // The pattern, and the argument for it, live in `sdk::churn` - ONE definition shared by
+        // The pattern, and the argument for it, live in `godspeed_churn` (`lib/churn`) - ONE definition shared by
         // this writer and by `churn verify`, because if the two ever disagree the verifier reports
         // "NONE torn" while no longer able to recognise a tear.
-        let gen = godspeed_sdk::churn::generation(i);
-        godspeed_sdk::churn::fill(&mut buf[..n], gen);
+        let gen = godspeed_churn::generation(i);
+        godspeed_churn::fill(&mut buf[..n], gen);
         let mut pl = 0usize;
         for &b in DIR { path[pl] = b; pl += 1; }
         path[pl] = b'/'; pl += 1;
@@ -22687,9 +22687,9 @@ fn cmd_churn_verify(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
         let n = match fs_read_file(ctx, &path[..pl], &mut data, 20) { Some(n) => n, None => continue };
         checked += 1;
         if n == 0 { empty += 1; continue; }
-        // Same source as the writer (`sdk::churn`), which is the whole point of it being there. The
+        // Same source as the writer (`godspeed_churn`), which is the whole point of it being there. The
         // generation is byte 0 by construction; every later byte is then predicted.
-        if let Some(bad) = godspeed_sdk::churn::first_divergence(&data[..n]) {
+        if let Some(bad) = godspeed_churn::first_divergence(&data[..n]) {
             torn += 1;
             out.line_fmt(ctx, format_args!(
                 "churn verify: TORN - {} diverges at byte {} of {} (block {}, offset {} within it)",
@@ -24511,7 +24511,7 @@ const CP_OK: u8 = 0;
 /// written as "is the command's value its EFFECT rather than its OUTPUT", and `KIND_CHECK` broke that
 /// rule for the better: a report survives in the job's transcript until `foreground` replays it. The
 /// test that holds is whether the work is a bounded sequence of `fs` requests `copier` can describe
-/// in a fixed row and a 4 KiB transcript (`services/copier/CLAUDE.md`).
+/// in a fixed row and a 4 KiB transcript (`services/copier/README.md`).
 const KIND_COPY: u8 = 0;
 const KIND_DELETE_TREE: u8 = 1;
 const KIND_CHECK: u8 = 2;

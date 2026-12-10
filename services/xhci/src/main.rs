@@ -20,7 +20,7 @@ use godspeed::driver::delay;
 use godspeed::driver::irq::{Irq, Woke};
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::{Arena, Part, Registers};
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 /// USB mass storage (Bulk-Only Transport + SCSI). Split out because it is a self-contained protocol
 /// on top of the bulk endpoints this file configures - and because it is the capability whose absence
@@ -462,9 +462,9 @@ fn deliver_hid_report(
     d: usize,
     devs: &[Hid; MAX_HID],
     kb_last: &mut [[u8; 6]; MAX_HID],
-    kb_rep: &mut [godspeed_sdk::hid::KeyRepeat; MAX_HID],
+    kb_rep: &mut [godspeed_usb::hid::KeyRepeat; MAX_HID],
     kb_caps: &mut [bool; MAX_HID],
-    mouse: &mut [godspeed_sdk::hid::MouseTracker; MAX_HID],
+    mouse: &mut [godspeed_usb::hid::MouseTracker; MAX_HID],
 ) {
     let dev = devs[d].idx;
     let mut rep = [0u8; 8];
@@ -473,16 +473,16 @@ fn deliver_hid_report(
     }
     // An all-0xff report is a failed/stale DMA read from a device that vanished mid-transaction;
     // decoding it would push 0xff "keystrokes". The real disconnect is caught by the CCS check.
-    if !godspeed_sdk::hid::report_is_valid(&rep) {
+    if !godspeed_usb::hid::report_is_valid(&rep) {
         return;
     }
     if devs[d].is_mouse {
         mouse[d].feed(&rep, |_mask, _down| {}, |_dx, _dy| {});
-    } else if godspeed_sdk::hid::is_ctrl_alt_del(&rep) {
+    } else if godspeed_usb::hid::is_ctrl_alt_del(&rep) {
         // SEC-2: this driver holds no REBOOT. It SIGNALS the chord; the shell decides (§6.4).
-        gs::driver::input::push(&ctx, godspeed_sdk::hid::CTRL_ALT_DEL_SIGNAL);
+        gs::driver::input::push(&ctx, godspeed_usb::hid::CTRL_ALT_DEL_SIGNAL);
     } else {
-        godspeed_sdk::hid::decode_keyboard(
+        godspeed_usb::hid::decode_keyboard(
             &rep,
             &mut kb_last[d],
             &mut kb_rep[d],
@@ -2368,7 +2368,7 @@ fn serve_if_block(
     dboff: usize,
     ir0: usize,
     disk: &mut Option<msc::Disk>,
-    msg: &godspeed_sdk::Message,
+    msg: &gs::ipc::Message,
     ev_idx: &mut usize,
     ev_cycle: &mut u32,
     // HID slots whose transfer events this disk operation consumed. The caller MUST re-arm them.
@@ -2474,7 +2474,7 @@ fn serve_if_block(
     // A dropped reply is recoverable and a deadlock is not: the caller's own deadline fires, it
     // reacquires and retries (§14.3). So a full queue costs one retry instead of the machine.
     // `reply` sends non-blocking and then gives the one-shot cap back, on every path.
-    if let Err(e) = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&out[..n])) {
+    if let Err(e) = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&out[..n])) {
         // Reported, never swallowed (§26.7). The caller will time out and retry; this line is how an
         // operator knows WHY a block request went unanswered rather than inferring it.
         ctx.log_fmt(format_args!(
@@ -4938,13 +4938,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // the old hardcoded delays too fast - one keypress became `qqqqq`).
         let rep_ticks = wait::ticks_per_10ms(&ctx);
         let mut kb_rep = [
-            godspeed_sdk::hid::KeyRepeat::new_calibrated(rep_ticks),
-            godspeed_sdk::hid::KeyRepeat::new_calibrated(rep_ticks),
+            godspeed_usb::hid::KeyRepeat::new_calibrated(rep_ticks),
+            godspeed_usb::hid::KeyRepeat::new_calibrated(rep_ticks),
         ];
         let mut kb_caps = [false; MAX_HID]; // Caps Lock latch per keyboard (host-tracked toggle)
         let mut mouse = [
-            godspeed_sdk::hid::MouseTracker::new(),
-            godspeed_sdk::hid::MouseTracker::new(),
+            godspeed_usb::hid::MouseTracker::new(),
+            godspeed_usb::hid::MouseTracker::new(),
         ];
         // Snapshot every connected root-hub port at poll start: the bound HID
         // devices, plus any non-HID device (e.g. a thumbdrive). A genuinely NEW

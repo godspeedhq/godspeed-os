@@ -413,7 +413,7 @@ trap_addr                          # Linux brcmfmac sdio.c `sdpcm_shared_le.trap
 mmc_sdio_resume                    # Linux drivers/mmc/core/sdio.c - resume reinitialises nothing for a powered, non-removable card; the model `sdio::identify` adopts a running firmware by - external, 26.14
 sdhci_reset                        # Linux sdhci.c, cited for its 100 ms bound on the same reset bits wifi-driver host.rs waits on - external, 26.14
 sdhci_enable_clk                   # Linux sdhci.c, cited for its 150 ms bound on the clock-stable bit - external, 26.14
-mmc_send_io_op_cond                # Linux drivers/mmc/core/sdio_ops.c, cited for its CMD5 retry - 100 asks 10 ms apart, the one-second bound sdk/wifi sdio.rs paces its OCR wait to - external, 26.14
+mmc_send_io_op_cond                # Linux drivers/mmc/core/sdio_ops.c, cited for its CMD5 retry - 100 asks 10 ms apart, the one-second bound lib/wifi sdio.rs paces its OCR wait to - external, 26.14
 BRCMF_C_GET_PM                     # Linux brcmfmac fwil.h, cited as the source of command 85 that services/wifi-driver reads after a join - external, 26.14
 BWFM_C_GET_PM                      # OpenBSD bwfmreg.h, the same command 85, cited so the two references agree in the comment - external, 26.14
 PM_FAST                            # Linux brcmfmac power-save mode constant, cited for what that driver sets by default - external, 26.14
@@ -555,12 +555,12 @@ GET_MAX_CLOCK_RATE                 # Raspberry Pi firmware mailbox property tags
 GET_MIN_CLOCK_RATE                 # Raspberry Pi firmware mailbox property tags, cited by name (code has them as TAG_*) - external, 26.14
 SET_GPIO_STATE                     # Raspberry Pi firmware mailbox property tags, cited by name (code has them as TAG_*) - external, 26.14
 SET_PHYS_WH                        # Raspberry Pi firmware mailbox property tags, cited by name (code has them as TAG_*) - external, 26.14
-CMD_DONE                           # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and sdk/wifi - external, 26.14
-DATA_TOUNIT                        # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and sdk/wifi - external, 26.14
-DATA_OFFSET                        # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and sdk/wifi - external, 26.14
-DAT_EXP                            # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and sdk/wifi - external, 26.14
-DAT_WR                             # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and sdk/wifi - external, 26.14
-PRV_DAT_WAIT                       # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and sdk/wifi - external, 26.14
+CMD_DONE                           # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and lib/wifi - external, 26.14
+DATA_TOUNIT                        # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and lib/wifi - external, 26.14
+DATA_OFFSET                        # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and lib/wifi - external, 26.14
+DAT_EXP                            # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and lib/wifi - external, 26.14
+DAT_WR                             # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and lib/wifi - external, 26.14
+PRV_DAT_WAIT                       # SDHCI / DesignWare MMC register bits by their datasheet names, cited by wifi-driver and lib/wifi - external, 26.14
 DMA_CONTROL_ST                     # Synopsys dwmac (stmmac) register and MMC counter names, cited by nic-driver - external, 26.14
 FRAMECOUNT_G                       # Synopsys dwmac (stmmac) register and MMC counter names, cited by nic-driver - external, 26.14
 FRAMECOUNT_GB                      # Synopsys dwmac (stmmac) register and MMC counter names, cited by nic-driver - external, 26.14
@@ -581,21 +581,21 @@ EFUSE_TEST                         # Realtek register names by their datasheet n
 SYS_CLKR                           # Realtek register names by their datasheet name (code has them as REG_*), cited by wifi-usb - external, 26.14
 SYS_FUNC                           # Realtek register names by their datasheet name (code has them as REG_*), cited by wifi-usb - external, 26.14
 rtl8723a_cck_rssi                  # Linux rtl8xxxu (8723a.c), cited by wifi-usb for the CCK signal (R3b) - external, 26.14
-atomic64_inc_return                # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-BSS_CHANGED_BSSID                  # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-bss_info_changed                   # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-ccmp_encrypt_skb                   # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-ccmp_hdr2pn                        # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-ccmp_pn2hdr                        # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+atomic64_inc_return                # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+BSS_CHANGED_BSSID                  # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+bss_info_changed                   # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+ccmp_encrypt_skb                   # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+ccmp_hdr2pn                        # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+ccmp_pn2hdr                        # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
 DESC_RATE_1M                       # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
-DISABLE_KEY                        # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-ETH_HLEN                           # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+DISABLE_KEY                        # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+ETH_HLEN                           # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
 H2C_EXT                            # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
-ieee80211_add_link_elems           # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-IEEE80211_ASSOC_TIMEOUT            # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-IEEE80211_AUTH_TIMEOUT             # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-ieee80211_crypto_ccmp_decrypt      # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-ieee80211_send_assoc               # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+ieee80211_add_link_elems           # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+IEEE80211_ASSOC_TIMEOUT            # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+IEEE80211_AUTH_TIMEOUT             # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+ieee80211_crypto_ccmp_decrypt      # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+ieee80211_send_assoc               # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
 mask_hi                            # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
 mask_lo                            # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
 pkt_offset                         # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
@@ -622,9 +622,9 @@ rtl8xxxu_stop_tx_beacon            # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h
 rtl8xxxu_tx                        # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
 rtl8xxxu_update_rate_mask          # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
 RX_DESC_ENC_AES                    # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
-RX_FLAG_DECRYPTED                  # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-RX_FLAG_MIC_STRIPPED               # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
-RX_FLAG_PN_VALIDATED               # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+RX_FLAG_DECRYPTED                  # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+RX_FLAG_MIC_STRIPPED               # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+RX_FLAG_PN_VALIDATED               # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
 TXDESC_BROADMULTICAST              # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
 TXDESC_QUEUE_BE                    # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
 TXDESC_QUEUE_MGNT                  # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
@@ -635,7 +635,7 @@ TXDESC32_RETRY_LIMIT_ENABLE        # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h
 TXDESC32_SEQ_SHIFT                 # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
 TXDESC32_USE_DRIVER_RATE           # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
 update_rate_mask                   # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h, regs.h), cited by wifi-usb and dwc2 for the RTL8188CUS transmit/receive descriptors, CAM, radio off and rate mask (R5-R8) - external, 26.14
-WLAN_CIPHER_SUITE_CCMP             # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and sdk/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
+WLAN_CIPHER_SUITE_CCMP             # Linux mac80211 / include (mlme.c, wpa.c, key.c, mac80211.h), cited by wifi-usb and lib/wifi for the join, the CCMP replay check and the keys (R5-R7) - external, 26.14
 rf_regulatory                      # Linux rtl8xxxu.h struct rtl8192cu_efuse field, cited by wifi-usb for the 8188RU test in the power-off (R9) - external, 26.14
 rtl8192cu_parse_efuse              # Linux rtl8xxxu 8192c.c, cited by wifi-usb for where the 8188RU is recognised (R9) - external, 26.14
 RF6052_MAX_TX_PWR                  # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h), cited by wifi-usb for the transmit power from the efuse (R11) - external, 26.14
@@ -644,15 +644,15 @@ rtl8192c_power_base                # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h
 rtl8xxxu_config                    # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h), cited by wifi-usb for the transmit power from the efuse (R11) - external, 26.14
 rtl8xxxu_gen1_channel_to_group     # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h), cited by wifi-usb for the transmit power from the efuse (R11) - external, 26.14
 rtl8xxxu_gen1_set_tx_power         # Linux rtl8xxxu (core.c, 8192c.c, rtl8xxxu.h), cited by wifi-usb for the transmit power from the efuse (R11) - external, 26.14
-ieee80211_add_ht_ie                # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
-ieee80211_add_wmm_info_ie          # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
-IEEE80211_HT_MCS_TX_DEFINED        # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
-IEEE80211_NUM_TIDS                 # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
-rtl8xxxu_probe                     # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
-SMPS_OFF                           # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
-TXDESC32_QOS                       # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
-TXDESC32_SHORT_GI                  # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
-WLAN_STATUS_REQUEST_DECLINED       # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by sdk/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+ieee80211_add_ht_ie                # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+ieee80211_add_wmm_info_ie          # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+IEEE80211_HT_MCS_TX_DEFINED        # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+IEEE80211_NUM_TIDS                 # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+rtl8xxxu_probe                     # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+SMPS_OFF                           # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+TXDESC32_QOS                       # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+TXDESC32_SHORT_GI                  # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
+WLAN_STATUS_REQUEST_DECLINED       # Linux mac80211 / rtl8xxxu (mlme.c, core.c, rtl8xxxu.h, ieee80211.h), cited by lib/wifi and wifi-usb for WMM and HT (R12a, R12b) - external, 26.14
 XHCI_TRB_OVERFETCH                 # Linux xhci.h - the quirk (BIT_ULL 45) giving every ring segment a dummy page after it, enabled for the VIA VL805 - external, 26.14
 XHCI_AVOID_DQ_ON_LINK              # Linux xhci.h (Raspberry Pi kernel) - the VL805 cannot have an endpoint dequeue set to a Link TRB - external, 26.14
 alc_fill_eapd_coef                 # Linux patch_realtek.c - the probe-time coefficients audio-driver gives the Wyse's ALC225 (A6) - external, 26.14

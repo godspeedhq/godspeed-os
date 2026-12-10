@@ -12,7 +12,7 @@ these invariants must hold in every kernel file OUTSIDE `arch/`:
      only `arch::imp::`; naming a specific arch is exactly the leak that makes a port unbounded.
   3. No `core::sync::atomic::AtomicU64` / `AtomicI64`. RV32 has no 64-bit atomic so the `core` type
      does not exist there; `portable_atomic` supplies it at zero cost everywhere else. This is the
-     WORD-SIZE half of portability, and `arch/CLAUDE.md` calls it one of the two rules the boundary
+     WORD-SIZE half of portability, and `kernel/src/arch/README.md` calls it one of the two rules the boundary
      rests on - while nothing enforced it until a 32-bit port hit it as a compile error.
   4. No `core::arch::<isa>::` intrinsics (e.g. `core::arch::x86_64::__cpuid`); wrap them in `arch/`.
 
@@ -73,7 +73,7 @@ NAMED_ARCH = re.compile(rf"\barch::({_ARCHES})::")
 CORE_ARCH_INTRINSIC = re.compile(rf"\bcore::arch::({_ARCHES})::")  # e.g. core::arch::x86_64::__cpuid
 INLINE_ASM = re.compile(r"\b(?:core::arch::)?(?:naked_)?asm!")
 
-# WORD SIZE, not instruction set - the second of the two rules `kernel/src/arch/CLAUDE.md` says the
+# WORD SIZE, not instruction set - the second of the two rules `kernel/src/arch/README.md` says the
 # boundary is built on, and until 2026-09-13 the only one of them nothing enforced.
 #
 # 32-bit RISC-V (RV32A) has no 64-bit atomic, so `core::sync::atomic::AtomicU64` DOES NOT EXIST there.

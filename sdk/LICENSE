@@ -1,8 +1,10 @@
                                GodspeedOS SDK
 
   The Rust SDK for building GodspeedOS services (sdk/rust), the standard
-  library (stdlib/rust) and the examples (examples/). The protocol crates
-  sdk/wifi, sdk/tls and sdk/audio are GPL-2.0-only, like the OS.
+  library (stdlib/rust), the USB domain library (lib/usb), the churn pattern
+  (lib/churn), the supervisor's message format (lib/supcmd) and the examples
+  (examples/). The protocol crates lib/wifi, lib/tls and lib/audio are
+  GPL-2.0-only, like the OS.
      Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors.
 
 SPDX-License-Identifier: Apache-2.0

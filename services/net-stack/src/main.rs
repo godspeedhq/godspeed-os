@@ -26,7 +26,8 @@
 #![no_std]
 #![no_main]
 
-use godspeed_sdk::{ServiceContext, Message, DeadlineOutcome};
+use gs::{Error, ServiceContext};
+use gs::ipc::Message;
 use godspeed::cap::Cap;
 use godspeed::driver::wait::{Deadline, Budget};
 
@@ -213,7 +214,7 @@ fn nic_status_req(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, 
 ///
 /// (Note 2026-10-09: a comment here once said this pacing was GONE because `nic_req` went through the
 /// kernel's `CallDeadline`. `nic_req` does not - see `nic_req_inner` - and a full queue still comes back
-/// as `DeadlineOutcome::QueueFull`, which is what these two bound.)
+/// as `Error::Busy` (the SDK's `DeadlineOutcome::QueueFull`), which is what these two bound.)
 const NIC_BUSY_MS: u64 = 2;
 const NIC_BUSY_TRIES: u32 = 8;
 
@@ -247,7 +248,7 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
     if pending.nic_absent(ctx) {
         return None;
     }
-    // A plain bounded request (`request_with_reply_deadline_sifted`, in `sifted_req`), NOT the `Call`
+    // A plain bounded request (`gs::call::request_once_sifted`, in `sifted_req`), NOT the `Call`
     // primitive. Switching this to `Call`
     // during the x86 work is what stopped Pi 2 networking, and it was isolated by elimination on
     // hardware: with `Call`, nic-driver answers with an EMPTY status - no MAC, no link - so
@@ -266,14 +267,14 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
     // rather than closed (§26.7).
     for _ in 0..NIC_BUSY_TRIES {
         match sifted_req(ctx, pending, msg, secs) {
-            DeadlineOutcome::Reply(r) => return Some(r),
-            DeadlineOutcome::QueueFull => {
+            Ok(r) => return Some(r),
+            Err(Error::Busy) => {
                 gs::task::sleep_ms(ctx, NIC_BUSY_MS);
                 continue;
             }
-            DeadlineOutcome::SendFailed if gs::cap::reacquire(ctx, "nic-driver") =>
+            Err(Error::Unreachable) if gs::cap::reacquire(ctx, "nic-driver") =>
                 return match sifted_req(ctx, pending, msg, secs) {
-                    DeadlineOutcome::Reply(r) => Some(r),
+                    Ok(r) => Some(r),
                     _ => None,
                 },
             // A TIMEOUT ALSO DESERVES A REACQUIRE, and this is where nine net-stack restarts went
@@ -291,14 +292,14 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
                 // only the total - so an exchange whose FIRST attempt timed out and whose RETRY
                 // answered looked like one slow answer. Name both halves.
                 let what = match first {
-                    DeadlineOutcome::Timeout => "timed out",
-                    DeadlineOutcome::SendFailed => "could not be sent",
+                    Err(Error::OutcomeUnknown) => "timed out",
+                    Err(Error::Unreachable) => "could not be sent",
                     _ => "was refused",
                 };
                 let op = msg.payload_bytes().first().copied().unwrap_or(0);
                 if gs::cap::reacquire(ctx, "nic-driver") {
                     return match sifted_req(ctx, pending, msg, secs) {
-                        DeadlineOutcome::Reply(r) => {
+                        Ok(r) => {
                             ctx.log_fmt(format_args!(
                                 "net-stack: op {} to nic-driver {} on the first attempt - reacquired, and the retry was answered", op, what));
                             Some(r)
@@ -333,8 +334,8 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
 /// `docs/net-tags-design.md` sizes the tag at forty edit points whose failure mode is "a
 /// plausible-looking wrong value, not a crash". The tag is still owed for the case this cannot see
 /// (two outstanding driver requests, which nothing currently makes); it is not owed for this one.
-fn sifted_req(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, secs: i64) -> DeadlineOutcome {
-    ctx.request_with_reply_deadline_sifted("nic-driver", msg, secs, |m| {
+fn sifted_req(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, secs: i64) -> Result<Message, Error> {
+    gs::call::request_once_sifted(ctx, "nic-driver", msg, secs, |m| {
         // Read and CLEAR the badge for every message, so a socket invocation's badge cannot survive
         // to be attributed to whatever arrives next.
         let badge = gs::resource::last_badge(ctx);
@@ -2971,15 +2972,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // ten unnamed services all collide into one row and their counters interleave. Observed as a
     // single `msgs.received 1920` belonging to nobody.
     gs::trace::as_name(&ctx, "net-stack");
-    // Force the EL0 fault the kernel's recovery path must survive (this crate's `el0-fault-test`
-    // feature). The kernel must KILL this task and keep running, and the supervisor must restart it.
-    // If the machine stops here instead, the recovery is broken and the last log line names the task.
-    #[cfg(feature = "el0-fault-test")]
-    {
-        ctx.log("net-stack: el0-fault-test - deliberate null read; the kernel must kill ME, not the machine");
-        godspeed_sdk::adversarial::fault_null_read();
-        ctx.log("net-stack: STILL ALIVE after a null read - the kernel did NOT fault-kill this task");
-    }
     ctx.log("net-stack: starting");
     // Announce the API BEFORE the configuration dance. The dance can take seconds (DHCP and ARP each
     // wait out their budget when there is no link), and logging after it meant this line landed on the

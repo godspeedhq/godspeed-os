@@ -1023,7 +1023,7 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     send(&mut write_half, b"hardware why 00:03.0\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
-        Some(r) => check!(r.contains("is driven by nic-driver") && r.contains("not confined"),
+        Some(r) => check!(r.contains("is driven by nic-driver") && r.contains("confined by the IOMMU where the machine has one"),
                           "hardware why: who drives it, and the reason the supervisor records"),
         None => { println!("shell-test: FAIL - timed out after `hardware why 00:03.0`"); fail += 1; }
     }
@@ -3577,7 +3577,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── a SERVICE producing records via the binary WIRE CODEC: `roster` builds a Table with the
     //    SDK, `encode`s it, and the shell `decode`s it straight back - NO `from json` round-trip
-    //    (docs/records.md, sdk/rust/CLAUDE.md). Proves records cross a service boundary as records.
+    //    (docs/records.md, sdk/rust/README.md). Proves records cross a service boundary as records.
     match run!(b"roster | where role=core\r", 16) {
         Some(r) => check!(r.contains("Matthew") && !r.contains("Mark"),
                           "roster codec: where filters records decoded from the service stream"),
@@ -9021,7 +9021,7 @@ pub fn run_jobs(image_path: &Path, persist_path: &str, smp: u32) {
     }
     let ch_replay = run!(b"foreground 6\r", 60).unwrap_or_default();
     // THE VERIFIER MUST STILL RECOGNISE WHAT THE SERVICE WROTE. This is the assertion the whole
-    // `sdk::churn` refactor exists for: the writer moved into another crate, and if its pattern had
+    // `lib/churn` refactor exists for: the writer moved into another crate, and if its pattern had
     // drifted from the shell's checker, `churn verify` would report NONE TORN while no longer able
     // to see a tear at all.
     let ch_verify = run!(b"churn verify\r", 120).unwrap_or_default();

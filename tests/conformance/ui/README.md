@@ -1,61 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-2.0-only -->
-# `tests/conformance/ui/` - what a violation LOOKS like
+# tests/conformance/ui/
 
-`commandments_redteam.py` proves a rule can FAIL. Nothing proved the MESSAGE was any good, and
-`CLAUDE.md` 22.7 says in terms: **"A gate that fires with an unhelpful message is a finding, not a
-pass."** That is a claim about rendered text, so it needs the text as an artifact.
-
-This is rustc's UI-test shape. One file per case, each holding a deliberate violation and the EXACT
-diagnostic `conform` should print for it:
+What a gate PRINTS when it fires. `commandments_redteam.py` proves a rule can fail; these cases prove the message
+is good enough for a stranger to act on (CLAUDE.md 22.7: "A gate that fires with an unhelpful message is a
+finding, not a pass"). The shape is rustc's UI tests: each `.case` file holds a deliberate violation and the exact
+diagnostic `conform` must render for it.
 
 ```
-py scripts/conform.py --selftest
+py scripts/conform.py --selftest     # plant each case, run its checker, diff the render against `expect`
+py scripts/conform.py --gallery      # regenerate tests/conformance/GALLERY.md from the same cases
 ```
-
-## Why a case is ONE file with a `.case` extension
-
-Two constraints, and they point the same way.
-
-**The fixtures must not be scanned by the checkers they provoke.** A file containing a dead symbol and
-a stale line number, sitting in the tree, is a violation - and would fail the very gates these cases
-exist to exercise. Exempting the directory in every checker would mean an edit per checker and as
-many chances to widen an exemption by accident. Naming the file `.case` instead means almost no
-checker looks at it, because almost none of them scans that extension.
-
-The exception is `line_ending_check.py`, which scans every tracked text file whatever it is called -
-and that is right, not a leak. A `.case` file holding CRLF is a real defect: the fixture would plant
-whatever endings the checkout happened to give it rather than the bytes it declares. `.gitattributes`
-pins `*.case` to `eol=lf` for the same reason it pins `*.gsh` and `boot/**` - a file whose bytes are
-asserted must not depend on who checked the repository out.
-
-**A reviewer must be able to read the whole case at once.** The violation and its expected output in
-one file, in a diff, is the thing that makes a wording regression visible in a pull request rather than
-discovered later. That is most of the value here.
-
-So `--selftest` PLANTS each case at its target path, runs the one checker it names, renders it, restores
-the file, and diffs the render against `expected`.
-
-## The safety rules, which are not optional
-
-`commandments_redteam.py` used to restore with `git checkout`, and that is how an hour of uncommitted
-work got eaten (it restores from a snapshot now). This does not do that either:
-
-- **`--selftest` refuses to plant into a file you have uncommitted work in.** It compares the case
-  TARGETS against `git status` and stops, naming them, if any overlap - and only then: everything else
-  in the tree may be dirty, so the harness stays usable while you are working on it.
-- **Restore is byte-for-byte from an in-memory copy**, not from git. The plant never touches the index.
-- **Every case restores in a `finally`**, so a crash mid-case cannot leave a planted violation behind.
-
-## Bytes a plant needs are DECLARED, never written literally
-
-A plant that needs a character the surrounding tooling normalises away spells it `\uXXXX`, and the
-loader decodes it: an em-dash is a codepoint escape because the dash gate would otherwise fail this
-very file, and a carriage return is `\u000d` because git rewrites line endings on checkout.
-
-The CRLF case learned this the hard way. Its plant body was plain text, so the carriage returns it
-planted were the case FILE's own line endings - CRLF on a Windows checkout, LF everywhere else. The
-fixture was measuring the checkout: it fired on one machine and would have found nothing in CI. The
-loader now normalises the file's own endings, which are structure, and decodes what the plant declares.
 
 ## The case format
 
@@ -63,28 +17,27 @@ loader now normalises the file's own endings, which are structure, and decodes w
 # target: examples/00-hello/src/main.rs
 # mode: append
 # checker: scripts/comment_symbol_check.py
-# why: ...one line on what this case is testing and why it is realistic
+# why: one line on what this case tests and why it is realistic
 --- plant ---
-<the text to append, or the whole file for `mode: write`>
+<the text to plant>
 --- expect ---
 <the exact rendered diagnostic, or the single word NOTHING>
 ```
 
-`mode` may also be `create` (a new file, deleted after) or `replace` (the plant is `OLD`, a `--- with ---`
-line, then `NEW`; `OLD` must occur exactly once). A case that needs several files uses repeated
-`--- plant: <path> [append|write|create|replace] ---` blocks in place of `# target:` and `# mode:`.
+`mode` is `append`, `write` (the whole file), `create` (a new file, deleted after) or `replace` (the plant is the
+old text, a `--- with ---` line, then the new; the old text must occur exactly once). A case touching several files
+uses repeated `--- plant: <path> [mode] ---` blocks instead of `# target:` and `# mode:`. `NOTHING` asserts the
+checker stays quiet, which matters as much: a gate must be quiet in the right places.
 
-`expect: NOTHING` is a case that must produce **no** finding. Those matter as much as the others: half
-of what the 2026-09-26 comment sweep found was comments correctly RECORDING a removal, and a checker
-that fired on those would be unusable. A gate is only trustworthy if it is quiet in the right places
-too.
+## Rules
 
-## Writing a new case
-
-Make it REALISTIC. A placeholder nobody would type produces an obviously fine message; the hard cases
-are the plausible ones, where the message has to carry the reason. The first break attempted while
-building this used `paint_view` - which is in the baseline as a legitimate record, so nothing fired.
-Correct behaviour, wrong test. **A break has to be chosen as carefully as a fix.**
-
-Generate the `expect` block by running the case and pasting what you get, but only after reading it and
-deciding a stranger could act on it. The golden file defends a judgement; it cannot make one.
+- **A case is one `.case` file**, so the checkers it provokes do not scan it (only `line_ending_check.py` reads
+  every tracked text file, and `.gitattributes` pins `*.case` to LF), and a reviewer sees the violation and its
+  message together in one diff.
+- **Bytes a plant needs are declared as `\uXXXX`**, never written literally: an em-dash, or a carriage return as
+  `\u000d`. The file's own line endings are normalised, so a case cannot depend on who checked the tree out.
+- **`--selftest` is safe on a dirty tree**: it refuses to plant into a file with uncommitted changes, restores
+  byte for byte from memory rather than from git, and restores in a `finally`.
+- **Write realistic cases.** A placeholder nobody would type produces an obviously fine message; the plausible
+  break is the one whose message must carry the reason. Paste the `expect` block from a real run only after
+  deciding a stranger could act on it: the golden file defends a judgement, it cannot make one.

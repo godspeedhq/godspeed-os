@@ -335,7 +335,7 @@ mod tests {
         use super::super::generation::Generation;
         use super::super::rights::Rights;
         let rw_grant = Rights::READ | Rights::WRITE | Rights::GRANT;
-        let cap = |id| Capability { resource_id: ResourceId(id), rights: rw_grant, generation: Generation(3) };
+        let cap = |id| Capability { resource_id: ResourceId(id), rights: rw_grant, generation: Generation(3), call: 0 };
         let last = DELEGATED_BASE + DELEGATED_CAP as u64 - 1;
         for id in [DELEGATED_BASE, DELEGATED_BASE + 17, last] {
             let n = narrow_embedded_for_receiver(cap(id));

@@ -55,8 +55,8 @@
 
 use godspeed::driver::Registers;
 use crate::parts::Parts;
-use godspeed_sdk::{Message, ServiceContext};
-use godspeed_sdk::service_context::usbdev;
+use godspeed::{ipc::Message, ServiceContext};
+use godspeed_usb::usbdev;
 use godspeed as gs;
 use gs::cap::Cap;
 use gs::driver::{delay, wait::{self, Budget}};

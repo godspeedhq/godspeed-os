@@ -84,6 +84,12 @@ def main():
     ap.add_argument("--cmd", action="append", default=[])
     ap.add_argument("--chardelay", type=float, default=0.08, help="seconds between injected characters (raise if the shell drops/garbles input under TCG load)")
     ap.add_argument("--tail", type=int, default=3000)
+    # pi4_run.py's option, for the same reason: a chaos storm reads the serial line itself, so the fixed
+    # 6 s gap typed the NEXT command into it. With this, the first command waits for the prompt itself
+    # (not `supervisor: ready`), each later one for a fresh prompt, and the run for the last command's
+    # prompt - each bounded by --secs from boot.
+    ap.add_argument("--await-prompt", action="store_true",
+                    help="type each --cmd only at a fresh gsh> prompt, and wait for the last one's prompt")
     args = ap.parse_args()
 
     profile = "debug" if args.debug else "release"
@@ -126,7 +132,7 @@ def main():
     t = time.time()
     while time.time() - t < args.secs:
         s = bytes(buf)
-        if b"gsh>" in s or b"shell: ready" in s or b"supervisor: ready" in s:
+        if b"gsh>" in s or (not args.await_prompt and (b"shell: ready" in s or b"supervisor: ready" in s)):
             break
         time.sleep(0.2)
     time.sleep(1.0)
@@ -135,11 +141,21 @@ def main():
     # newline before the real commands (an empty line the shell ignores) to absorb the drop.
     if args.cmd:
         p.stdin.write(b"\n"); p.stdin.flush(); time.sleep(0.5)
-    for c in args.cmd:
+    prompts_before = 0
+    for i, c in enumerate(args.cmd):
+        if args.await_prompt and i > 0:
+            while time.time() - t < args.secs and bytes(buf).count(b"gsh>") <= prompts_before:
+                time.sleep(0.5)
+            time.sleep(2.0)
+        prompts_before = bytes(buf).count(b"gsh>")
         # Newline (not CR) is the Enter the shell acts on under QEMU -serial stdio.
         for ch in (c + "\n").encode():
             p.stdin.write(bytes([ch])); p.stdin.flush(); time.sleep(args.chardelay)
         time.sleep(6.0)
+    if args.await_prompt and args.cmd:
+        while time.time() - t < args.secs and bytes(buf).count(b"gsh>") <= prompts_before:
+            time.sleep(0.5)
+        time.sleep(1.0)
 
     # let any remaining boot output settle
     end = time.time() + max(0.0, args.secs - (time.time() - t))

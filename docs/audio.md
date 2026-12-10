@@ -370,7 +370,7 @@ WAV; per-application volume; HDMI audio.
 ### What it needs from the driver
 
 The verbs above define the driver's request protocol at A4, defined ONCE in a shared module the shell and
-the driver both use, as `sdk/wifi/src/wire.rs` is for `wifi`, and TAGGED so a late reply can never be
+the driver both use, as `lib/wifi/src/wire.rs` is for `wifi`, and TAGGED so a late reply can never be
 taken for the answer to a later question (`backlog/fixed/70`). One request per verb above - status, info,
 outputs, set output, set volume, mute, unmute, power on / off / hard, tone - and for `play` a stream: open
 with the format, PCM chunks of at most 4 KiB each answered at once with the free space left, then end. The
@@ -660,7 +660,7 @@ respawn of a 100-round chaos run.)*
 
 ## Step A4, first half: the protocol and the `audio` verbs (2026-10-03)
 
-**The protocol** is `sdk/audio`'s `wire`, read by both sides, as `sdk/wifi`'s is for the radio. Every
+**The protocol** is `lib/audio`'s `wire`, read by both sides, as `lib/wifi`'s is for the radio. Every
 request is tagged (`[TAGGED, tag, op, ...]`, answered `[TAGGED, tag, status, ...]`), so a late answer is
 never read as the next request's (backlog/fixed/70) - in the protocol from its first byte rather than added
 after. And **every answer is immediate**: `tone` starts the sound and answers, the shell follows it with
@@ -752,7 +752,7 @@ is now known rather than assumed.
 
 ## Step A5: `audio play` (2026-10-03)
 
-**The protocol** gains three requests (`sdk/audio`): `OP_OPEN` (rate, channels, bits, length - answered
+**The protocol** gains three requests (`lib/audio`): `OP_OPEN` (rate, channels, bits, length - answered
 with the room in the ring), `OP_PCM` (up to 3,556 bytes of whole frames - answered at once with how many
 were taken and the room left; frames past the room are not taken and the shell sends them again), and
 `OP_END`. Every answer is still immediate: the shell waits on the RING, in 20 ms sleeps when it is full,
@@ -824,8 +824,8 @@ day: see "No service names in the kernel" below. `hw_class_known` is now DERIVED
 it read `class <= 7`, a second copy of the decoder's range, and refused every spawn of the eighth kind
 until the first boot showed it.
 
-**The driver** (`services/pwm-audio`) speaks `sdk/audio`'s protocol, so `audio` is the same on every
-board, and shares the test tone and `/audio.settings` with `audio-driver` - both moved into `sdk/audio`
+**The driver** (`services/pwm-audio`) speaks `lib/audio`'s protocol, so `audio` is the same on every
+board, and shares the test tone and `/audio.settings` with `audio-driver` - both moved into `lib/audio`
 when the second driver needed them. The DMA engine loops a 16-period ring (about 370 ms at 44.1 kHz)
 that holds mid-scale silence when nothing plays, so sound starts and stops without a click; the driver
 writes ahead of the engine's source address, polled every 10 ms. Volume is a square law applied to the
@@ -1065,7 +1065,7 @@ control block and where in the ring it is reading, `registers` with the PWM's an
 - **No sender waits.** The request is sent by `try_send` with no reply capability, so the driver answers
   nobody: no audio driver, a driver mid-restart, a full queue or the sounds switched off all mean no
   sound, never a delay - an error is printed at once either way.
-- **The sounds are written once** (`sdk/audio`'s `sounds`), as short sequences of our own tones with a
+- **The sounds are written once** (`lib/audio`'s `sounds`), as short sequences of our own tones with a
   3 ms fade at each end, so both drivers play the same sounds and neither clicks. Each is shorter than
   either driver's ring, so it is rendered whole before it starts and never needs refilling. Mute and the
   volume apply as to anything else. A finished sound writes no log line.
@@ -1102,7 +1102,7 @@ the audio driver.
 key press and the auto-repeat pass through - so it works in `xhci`, `ehci` and `dwc2` alike with no change
 to any of them, a held Ctrl+Alt+Up sweeps the volume, and Ctrl+Alt+M is kept out of auto-repeat so a held
 key does not flap the mute. Ctrl+Alt+M is no longer the Ctrl+M carriage return it would otherwise be, and
-Ctrl+Alt+Up no longer a cursor-up; every other key means what it did. Host-tested (`sdk/rust/src/hid.rs`).
+Ctrl+Alt+Up no longer a cursor-up; every other key means what it did. Host-tested (`lib/usb/src/hid.rs`, the USB domain library since 2026-12-08).
 
 **The notice, at the prompt**, is one line above it, as read back - `volume 65  [#############-------]`,
 `volume 0 - silent`, `muted (volume 65)` - with the prompt and the half-typed line put back under it. A

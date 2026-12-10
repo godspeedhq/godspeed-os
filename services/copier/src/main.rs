@@ -50,7 +50,7 @@
 //! refuses at its own edge for the same reason.
 
 use godspeed as gs;
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 
 /// Control opcodes on this service's endpoint.
 pub const CP_OP_START: u8 = 1; // [1][kind][slen][src][dlen][dst]
@@ -83,7 +83,7 @@ pub const KIND_SCRUB: u8 = 3;
 /// The one job kind with a REAL percentage that is not a byte count: its bound is a duration, so
 /// elapsed-over-total is a true measure rather than an invented one.
 ///
-/// The content pattern is `sdk::churn`, NOT a copy of it. The shell's `churn verify` reads the same
+/// The content pattern is `godspeed_churn` (`lib/churn`), NOT a copy of it. The shell's `churn verify` reads the same
 /// module, so a writer here and a checker there cannot drift - and if they did, verify would report
 /// "NONE torn" while no longer able to recognise a tear, which is a safety check that passes
 /// because it broke.
@@ -521,8 +521,8 @@ fn churn_step(ctx: &ServiceContext, fs: &mut gs::fs::Fs, job: &mut Job) {
     let n = SIZES[(i as usize / SLOTS as usize) % SIZES.len()];
 
     let mut buf = [0u8; 3000];
-    let gen = godspeed_sdk::churn::generation(i);
-    godspeed_sdk::churn::fill(&mut buf[..n], gen);
+    let gen = godspeed_churn::generation(i);
+    godspeed_churn::fill(&mut buf[..n], gen);
 
     let mut path = [0u8; 32];
     let mut pl = 0usize;

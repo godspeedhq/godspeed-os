@@ -31,10 +31,10 @@ reports it the same way since section 27, so no board starts it at boot.
 
 The chip itself is soft-MAC (`docs/wifi.md` 59): the host builds and parses every 802.11 frame. So above
 the register file this needs a host-side MLME - scan, authenticate, associate - over a raw radio, and the
-serve loop the Broadcom and AIC8800 run moves into `sdk/wifi` so both WiFi services share it. That move
+serve loop the Broadcom and AIC8800 run moves into `lib/wifi` so both WiFi services share it. That move
 is due when a scan exists, not before.
 
-## 2. The protocol (`sdk/wifi/src/usbfn.rs`; its numbers are `sdk/rust/src/usbfn.rs` since 2026-10-23, re-exported)
+## 2. The protocol (`lib/wifi/src/usbfn.rs`; its numbers are `sdk/rust/src/usbfn.rs` since 2026-10-23, re-exported)
 
 | Op | Request | Reply |
 |---|---|---|
@@ -362,10 +362,10 @@ signal is `rtl8723au_rx_parse_phystats`: for a CCK rate, `rtl8723a_cck_rssi` (th
 name it; it lives in `8723a.c`), the LNA index picking one of four offsets; for OFDM, `pwdb / 2 - 110`. A
 frame the transfer cut short is passed up marked, not dropped silently. Five tests, on every build.
 
-**`sdk/wifi/src/mgmt.rs`** reads the frame: a beacon or probe response (frame control 0x80 or 0x50), its
+**`lib/wifi/src/mgmt.rs`** reads the frame: a beacon or probe response (frame control 0x80 or 0x50), its
 BSSID, capability, SSID (at most 32 bytes) and the channel from its DS Parameter Set - the network's own
 channel, which is not the tuned one when a neighbour's beacon leaks across. Every length is from the air,
-and an element walk that would run past the end stops. Four tests, on every build. It is in `sdk/wifi`
+and an element walk that would run past the end stops. Four tests, on every build. It is in `lib/wifi`
 because it is true of every radio that forwards raw frames.
 
 **One-way debt, recorded:** the AIC8800 forwards raw beacons too, and its scan reads them with
@@ -463,7 +463,7 @@ with nothing to show. It is the shared vector. Relabelled `USB IRQ` in the chang
 the shell's `wifi` - the sweep as a state, the scan cache, the credential table and `/wifi.keys`,
 auto-join, every reply layout, and `nic-driver`'s frame ops - was about 1,100 lines inside
 `wifi-driver`'s `main.rs`, run by the Pi 4's Broadcom and the VisionFive's AIC8800. A second service
-needed it, so it is `sdk/wifi/src/serve.rs` now (`godspeed_wifi::serve::serve`), run by both services,
+needed it, so it is `lib/wifi/src/serve.rs` now (`godspeed_wifi::serve::serve`), run by both services,
 and `wifi-driver` keeps a short `serve_radio` that calls it with its power host. The alternatives were a shared sweep piece
 with the rest left behind, which keeps two scan policies until `wifi-driver` moved, or a scan logged and
 not served; both were declined.
@@ -488,7 +488,7 @@ mechanical renames undone) shows only these differences:
   re-enters the loop on every replug.
 
 `wifi-driver`'s one-way count fell 55 -> 25. Some of that fall is calls that became `gs`, and the rest is
-code that moved into `sdk/wifi`, which the ratchet does not count. So the library's own remaining raw
+code that moved into `lib/wifi`, which the ratchet does not count. So the library's own remaining raw
 calls were converted too: what is left in `serve.rs` is two `log_fmt` calls, which have no `gs`
 replacement.
 
@@ -820,7 +820,7 @@ this card. `Handshake::new`, `group_rekey` and `eapol::describe` now take the se
 `wifi-driver`'s callers pass `"wifi-driver"`, so its lines read as before.
 
 **One-way, kept.** The 802.11-to-ethernet conversion was the AIC8800's (`aic_wire.rs`). It is 802.11, so it
-moved to `sdk/wifi/src/data.rs` with its test rather than being written a second time, and the AIC8800
+moved to `lib/wifi/src/data.rs` with its test rather than being written a second time, and the AIC8800
 imports it from there. The new direction, `to_80211`, is beside it, host-tested.
 
 **Prediction for the card** (the Pi 2, the dongle in, the key stored):
@@ -1184,7 +1184,7 @@ gateway back to back.
 A respawn gets none: `spawn[ipc]: 'wifi-usb' gets no reply mailbox - 71 of 96 routing slots free, reserve
 72`, logged at both restarts. `nic-driver` and `net-stack` have none from boot. Without one, `wifi-usb`
 awaits its replies on the endpoint where `dwc2` also sends its notices (`NOTE_BULK_IN`, `NOTE_RADIO`).
-The kernel matches a call's reply by SENDER (`dequeue_reply_locked`), not by request. So a notice from
+The kernel matched a call's reply by SENDER, not by request (until 2026-12-08, when it began matching the call itself: `docs/reply-design.md`). So a notice from
 `dwc2` can be taken as the reply, and the real reply then answers the next request: every answer one
 behind. That is exactly the log: `answered something other than CONTROL`, then `malformed` on every
 request after it.
@@ -2920,7 +2920,7 @@ that only the chosen radio rejoins. The fact is the supervisor's: a USB host's r
   host has reported (`UsbState::heard`), again on every attach and detach, and to a respawned driver - the
   supervisor tells whenever the pair (the driver's endpoint, attached) differs from the last it told
   (`tell_radio_of_dongle`), so no spawn or report path can miss it.
-- **The serve loop** (`sdk/wifi`): a radio `/wifi.radio` does not choose holds its rejoin until it is told.
+- **The serve loop** (`lib/wifi`): a radio `/wifi.radio` does not choose holds its rejoin until it is told.
   Not attached: it rejoins in the chosen radio's place - `the radio /wifi.radio chooses is not attached -
   this one rejoins in its place`. Attached: it does not rejoin, as before. Told attached while standing
   in: it leaves the network - `this one leaves the network it held in its place` - and the dongle joins as

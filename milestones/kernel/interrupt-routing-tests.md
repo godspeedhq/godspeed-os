@@ -131,7 +131,7 @@ confirm the basic path is sound.
 | `services/supervisor/src/main.rs` | Added `spawn("probe-11a")` in identity-build spawn list |
 | `osdev/src/validator.rs` | Added IR1A, IR1B to `TESTS` |
 | `audits/unsafe-audit.md` | Updated `interrupts.rs` count 9→10, permitted total 216→217 |
-| `tests/qemu/identity/CLAUDE.md` | Added IR1A/IR1B to test table |
+| `tests/qemu/identity/README.md` | Added IR1A/IR1B to test table |
 
 ### Key design decisions
 

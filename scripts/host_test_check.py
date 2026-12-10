@@ -40,9 +40,12 @@ FILES = [
     "services/wifi-usb/src/rtl_tx.rs",
     "services/wifi-usb/src/rtl_power.rs",
     # A beacon or probe response read from the raw frame, for every radio that forwards frames.
-    "sdk/wifi/src/mgmt.rs",
+    "lib/wifi/src/mgmt.rs",
     # An 802.11 data frame and the ethernet frame it carries, both ways (moved from aic_wire.rs, R5c).
-    "sdk/wifi/src/data.rs",
+    "lib/wifi/src/data.rs",
+    # USB boot-protocol keyboard and mouse: decoding, key repeat, the chords a keyboard signals. Moved from
+    # the SDK to the USB domain library on 2026-12-08, and on no automatic path before it.
+    "lib/usb/src/hid.rs",
     # `ask`'s vocabulary and every truthfulness rule: what a question is read as, and what each answer
     # must and must not say for fixtures of source replies (docs/ask-design.md 8).
     "services/ask/src/know.rs",

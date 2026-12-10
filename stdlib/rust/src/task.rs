@@ -16,6 +16,9 @@ use godspeed_sdk::service_context::ServiceContext;
 pub use godspeed_sdk::service_context::{ClockSource, Datetime};
 /// The kernel's fixed authorities: (resource id, contract name, what it allows) - for naming a capability.
 pub use godspeed_sdk::service_context::AUTHORITIES;
+/// The most one read of the kernel's boot record copies, and so the size of the buffer
+/// `ServiceContext::boot_record_read` fills (`events log boot`, CLAUDE.md 11.4). The SDK's, re-exported.
+pub use godspeed_sdk::service_context::BOOT_READ_CHUNK;
 
 /// Give up the rest of this quantum.
 ///
@@ -190,4 +193,17 @@ pub fn clock_is_set(ctx: &ServiceContext) -> bool {
 /// allowed to move (invariant 11).
 pub fn core_id(ctx: &ServiceContext) -> u32 {
     ctx.core_id()
+}
+
+/// End the task running under `name` - the kernel's `kill`, which needs `SERVICE_CONTROL`.
+///
+/// [`Error::NotFound`] when nothing runs under that name, [`Error::PermissionDenied`] when this task does not
+/// hold the authority (the kernel says which, `backlog/fixed/80` S4). A service the supervisor manages comes
+/// back on its own; ending one is not the way to stop it for good.
+pub fn kill(ctx: &ServiceContext, name: &str) -> Result<(), crate::Error> {
+    match ctx.kill(name) {
+        Ok(()) => Ok(()),
+        Err(godspeed_sdk::Error::NotFound) => Err(crate::Error::NotFound),
+        Err(_) => Err(crate::Error::PermissionDenied),
+    }
 }

@@ -13,7 +13,7 @@
 //! and the operator approved; `supervisor` is never one of them.
 
 use godspeed::{self as gs, ipc::Message, ServiceContext};
-use godspeed_sdk::service_context::supcmd;
+use godspeed_supcmd::supcmd;
 
 use godspeed_package::{Kind, Requirement, Version, VersionReq, MAX_REQUIRES};
 

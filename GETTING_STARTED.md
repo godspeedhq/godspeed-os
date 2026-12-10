@@ -100,7 +100,7 @@ own "starting"/"ready" log.
 - **[Writing a program for GodspeedOS](https://godspeedhq.github.io/godspeed-os/stdlib.html)** - the
   standard library, `gs`, that a service is written against, and its
   [API reference](https://godspeedhq.github.io/godspeed-os/api/godspeed/).
-- **[`sdk/rust/CLAUDE.md`](sdk/rust/CLAUDE.md)** - the layer underneath, `ServiceContext` and the SDK, for a
+- **[`sdk/rust/README.md`](sdk/rust/README.md)** - the layer underneath, `ServiceContext` and the SDK, for a
   driver or for reading what `gs` is built on.
 - **[`CONTRIBUTING.md`](CONTRIBUTING.md)** - the "Where do I start?" task map and the instant-reject
   rules a pull request is held to.

@@ -1727,7 +1727,7 @@ pub fn download_blob(
     /// interpret the rest of the header, which is why `clmload` came back with a generic `BCME_ERROR`
     /// rather than a specific complaint.
     ///
-    /// This is `arch/CLAUDE.md`'s rule being broken by the person who wrote it: *never assemble a register
+    /// This is `arch/README.md`'s rule being broken by the person who wrote it: *never assemble a register
     /// value out of bit names; copy the one the reference writes.* brcmfmac's
     /// `dload_buf->flag = cpu_to_le16(flag)` takes `flag` as a PARAMETER, and rather than trace where that
     /// parameter was built I assembled a value from the two constants a `#define` list happened to name. A

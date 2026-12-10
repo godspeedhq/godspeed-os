@@ -44,7 +44,7 @@ device-class API), each one added after it is found repeated in real drivers, wi
 audio as the independent test; a driver that seems to need `unsafe` asks which safe mechanism is missing.
 Two mechanisms are built (`gs::driver::wait`, `gs::driver::delay`) and nine drivers converted to them (`docs/driver-library.md`). The end state is the same one this item
 needs - drivers on `gs`, the SDK an internal layer free to change - reached one mechanism at a time rather
-than by re-export. Domain libraries like `sdk/wifi` stay outside the standard library and build on
+than by re-export. Domain libraries like `lib/wifi` stay outside the standard library and build on
 `gs::driver`. The `stdlib-design.md` section it moves is marked superseded in part, which is a recorded
 design change, not a constitutional amendment: no `unsafe` moves.
 
@@ -96,9 +96,11 @@ the 2026-10-11 survey:
 - **The rest of what a driver asked the SDK for (2026-10-22, step 5).** By the operator's decision on closing
   the branch, as thin wrappers rather than mechanisms found repeated: `gs::driver::input` (`push`, `ready`),
   `power::set` and `device` (`board_mac`, `nic_vendor_device`, `emmc_base_clock_hz`, `pci_cfg_read`), and
-  `gs::program::mode`. Counted by the one-way ratchet, every crate at zero. What a driver still takes from
-  the SDK is `godspeed_sdk::hid` (a device class, so a domain library) and the `ServiceContext` and
-  `Message` imports every service shares (`docs/driver-library.md` step 5).
+  `gs::program::mode`. Counted by the one-way ratchet, every crate at zero. What a driver still took from
+  the SDK was its HID decoding (a device class, so a domain library) and the `ServiceContext` and
+  `Message` imports every service shares (`docs/driver-library.md` step 5). On 2026-12-08 the HID decoding and
+  the USB host report moved to the USB domain library (`lib/usb`), and `xhci`, `ehci` and `dwc2` came off
+  the SDK: no driver but `console`, which is granted the framebuffer, depends on it.
 
 **The principle that decides what goes in `gs` (settled 2026-10-11).** The SDK answers *what can this
 kernel do, and how is it reached safely*: the syscall ABI and the audited `unsafe` (CLAUDE.md 18.1),
@@ -123,7 +125,7 @@ once the arena conversion has shown what one costs. No userspace cache maintenan
 arenas are uncached on the ARM boards and x86 DMA is coherent.
 
 **Step 2 is done when no service or driver crate depends on the SDK directly** - only `gs` and the domain
-libraries (`sdk/wifi`, `sdk/audio`) do, and the SDK is an internal layer. That is the finished form of the
+libraries (`lib/wifi`, `lib/audio`) do, and the SDK is an internal layer. That is the finished form of the
 one-way ratchet, and a gate can check it from the `Cargo.toml` files. Measured on 2026-10-11: **all 25
 service crates** list `godspeed-sdk` (2 of the 15 examples do), and what they name from it is mostly an
 import path `gs` already re-exports (`service_context`, 108 uses) plus `hid` (20), `trace` (18), `churn`
@@ -145,6 +147,55 @@ reason; a new crate is on `gs` alone, and an exception that stops needing the SD
 - **Gaps to close in `gs`:** `fs` and `net-stack` read a bounded call's raw result (`DeadlineOutcome`,
   `DeadlineOutcomeInto`); the example `holder` reads `ReqOutcome`, which an example should get from
   `gs::call`; `mem-pressure` needs the SDK's `AllocError`.
+
+**Closed 2026-12-09 (`feat/gs-coverage`), 14 exceptions down to 8.** Every gap above, and four of the
+"permanent" ones, moved: `fs` (`gs::call::request_once_into`, `gs::cap::reacquire_detail` and
+`AcquireFailure`, `gs::cap::Cap::NONE`), `net-stack` (`gs::call::request_once_sifted`), `holder`
+(`gs::ipc::exact` and `gs::ipc::recv_within`), `mem-pressure` (`gs::memory::AllocError`), `chaos`
+(`gs::cap::NAME_MAX`; `Datetime` was already in `gs::task`), `events` (`gs::trace::wire`, the format a
+sink speaks), `console` (`gs::driver::framebuffer`) and `copier` (the churn pattern left the SDK for its
+own crate, `lib/churn`, unchanged and still Apache-2.0). `net-stack` and `mem-pressure` stay listed for
+their `el0-fault-test` builds only: the deliberate null read is the test-only `adversarial` module (18.1),
+now an optional dependency that feature switches on. What remains is by role: the supervisor's spawn ABI,
+the four operator tools that speak `supcmd`, and `probe`. `stdlib_gap_check` 7 -> 3.
+
+**Then 8 down to 4, the same day.** The four operator tools - `shell`, `control`, `ask`, `godspeed-pm` - left
+too, once the supervisor's message format had a home outside the SDK: `lib/supcmd` holds `supcmd`, the
+death notice's codes and the device word (`hwclass`), constants and one encoder, depending on nothing
+(the operator chose its own crate over `gs`: only a program built into the image can be given the
+supervisor as a peer, so `gs`'s promise would freeze a protocol no package can send). The SDK re-exports
+it, so the spawn request is unchanged. `gs` gained the rest they named: `gs::task::kill`,
+`gs::task::BOOT_READ_CHUNK`, `gs::cap::{CapInfo, CapHandle}`, `gs::call::ReqOutcome`,
+`gs::program::LAYOUT_RELEASE`, and the event kinds and sink name in `gs::trace::wire`.
+`sdk_dependency_check.py` now also fails if a format crate (`lib/churn`, `lib/supcmd`) gains any
+dependency: with none it cannot make a syscall, so it cannot become a second way to write a program. What
+is left is the SDK's own business - the supervisor, which builds the spawn request, `probe`, and the two
+`el0-fault-test` builds. `stdlib_gap_check` 3 -> 2.
+
+**And the libraries the 4 did not count.** Step 2 as written let the domain libraries depend on the SDK, and
+the gate read only `services/` and `examples/`. Three did: `lib/usb` (the supervisor's command marker and the
+console signals), `lib/wifi` (`ServiceContext`, `Message`, the USB function protocol's numbers and six calls
+`gs` already covers) and `lib/audio` (`ServiceContext`). So every USB host, radio and audio driver still
+reached the SDK through a library while the list said it was on `gs` alone. All three are on `gs` now - the
+numbers through `gs::io::keys` and `gs::driver::bus::wire`, the marker through `godspeed-supcmd` - and both
+gates cover them: `sdk_dependency_check.py` holds a library under `lib/` (named by its path) to the same list
+as a program, and `one_way_check.py` counts its calls. Each was shown failing on an SDK dependency put back
+into `lib/usb` and an SDK call put back into `lib/wifi`. The 4 is now the whole of it.
+
+**Then 4 down to 3, 2026-12-10.** `mem-pressure`'s `el0-fault-test` feature was dead: no build script and no
+`osdev` path ever asked for it, so its SDK dependency served a build nobody made. It is deleted.
+`net-stack`'s was live (`pi4_build.py --el0-fault-test`, the one user-mode fault proven on a port that does
+not build `probe`), so the fault moved instead, the same day, into its own test crate, `services/fault-test`,
+which the supervisor embeds and spawns once only in its `fault-test` build. `net-stack` is on `gs` alone in
+every build, and so is every production service: the list is the supervisor, `probe` and `fault-test`.
+`stdlib_gap_check` 2 -> 0: `fault_null_read` is a test crate's now, and `RIGHT_GRANT` was counted only because
+`net-stack` depended on the SDK - it defines its own.
+
+**And the folder, 2026-12-10.** `sdk/` held the SDK and six crates that are not it, so the folder said the
+opposite of the rule above. The six moved to `lib/` unchanged (operator's choice of name): `usb`, `wifi` and
+`audio`, built on `gs`, and `tls`, `churn` and `supcmd`, which depend on nothing. `sdk/` is `sdk/rust` alone.
+Every gate that walked `sdk/` for them walks `lib/` now, and `unsafe_check` holds all six to
+`#![deny(unsafe_code)]`, where under `sdk/` only `wifi` and `tls` were.
 
 **The order agreed:** (1) close `fix/backlog-80`; (2) a branch for the two `gs::driver` mechanisms and the window and arena types they hand back, proved
 on two unlike drivers (AHCI on x86, GENET on the Pi 4) and then the rest one at a time; (3) a v1 groundwork

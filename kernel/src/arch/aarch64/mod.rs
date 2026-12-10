@@ -2605,7 +2605,7 @@ pub mod page_tables {
         // and why it is intermittent rather than reliable.
         //
         // `dsb ishst` is the whole obligation: make the stores visible inner-shareable before the space
-        // is installed anywhere. This is the SEC-25/SEC-27 weak-memory contract in `arch/CLAUDE.md` -
+        // is installed anywhere. This is the SEC-25/SEC-27 weak-memory contract in `arch/README.md` -
         // "every `arch::imp` primitive owes a documented SEMANTIC, not just a signature" - met at the
         // one point where a new address space becomes reachable.
         //
@@ -2747,7 +2747,7 @@ pub mod page_tables {
 
     /// Install an address space.
     ///
-    /// **No TLB maintenance here, and that is deliberate** (SEC-26, `arch/CLAUDE.md`): on AArch64 a
+    /// **No TLB maintenance here, and that is deliberate** (SEC-26, `arch/README.md`): on AArch64 a
     /// `TTBR0_EL1` write flushes nothing, so an address-space *change* must invalidate - and it does,
     /// in `context::switch_context`, which is the only path that switches between two task spaces.
     /// It is a seam member every port answers. No neutral code calls it since the shootdown path that

@@ -1,0 +1,11 @@
+[package]
+name = "godspeed-churn"
+version = "0.1.0"
+edition = "2021"
+
+# The tear pattern the `churn` power-cut test writes and checks: one definition, so the writer
+# (`services/copier`) and the checker (`services/shell`) cannot drift. Pure arithmetic: no syscall,
+# no dependency. A library, not a service: no entry point, nothing spawned.
+[lib]
+name = "godspeed_churn"
+path = "src/lib.rs"

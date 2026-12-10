@@ -55,7 +55,7 @@
 //! hammering the device, and [`until_paced`] and [`Deadline::paced`] sleep a PACE between looks.
 //!
 //! The pace is the wait's, not the caller's, and that is the point of having it here: a caller sleeping
-//! inside its own `Deadline` loop (as `xhci` and `sdk/wifi` did) leaves the uncalibrated count below
+//! inside its own `Deadline` loop (as `xhci` and `lib/wifi` did) leaves the uncalibrated count below
 //! measuring looks it does not know are seconds apart.
 //!
 //! **On an uncalibrated machine the bound is a count.** There is no other bound to have. A polling wait
@@ -131,7 +131,7 @@ pub fn calibrated(ctx: &ServiceContext) -> bool {
 /// The counter itself, in its own units.
 ///
 /// For code that MEASURES in counter ticks rather than waits on them: a benchmark that reports cycles,
-/// or a domain library that takes a timestamp (the SDK's key repeat, `godspeed_sdk::hid::KeyRepeat`).
+/// or a domain library that takes a timestamp (the USB domain library's key repeat, `godspeed_usb::hid::KeyRepeat`).
 /// **A wait is never written on this.** A loop that compares two of these against a hand-converted
 /// budget is the copy [`Deadline`] exists to replace, and it disagrees with it on exactly the machine
 /// that matters - one whose clock is uncalibrated, where this still counts but [`ticks_per_10ms`] is 0.

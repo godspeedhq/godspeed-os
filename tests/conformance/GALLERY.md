@@ -68,19 +68,19 @@ An index that calls itself the index while files are invisible to it is worse th
 
 ```
 error[GS0408]: a file in docs/ is not reachable from the docs index
-   --> docs/CLAUDE.md
+   --> docs/README.md
     |
     = rule: CLAUDE.md 5
     = why: An index that calls itself the index while files are invisible to it is worse than
            no index. Two documents sat unlisted, and six backlog entries before that.
-    = help: Add a row to `docs/CLAUDE.md` saying what the file is FOR. A reader picks from
+    = help: Add a row to `docs/README.md` saying what the file is FOR. A reader picks from
             the index; a one-word entry does not help them choose.
     = note: `py scripts/conform.py --explain GS0408` for the long form
 
   docs_index_check.py reported:
-  | DOCS INDEX CHECK FAILED: 1 file(s) in docs/ are named nowhere in docs/CLAUDE.md
+  | DOCS INDEX CHECK FAILED: 1 file(s) in docs/ are named nowhere in docs/README.md
   |   docs/zz-conform-probe.md
-  | CLAUDE.md 5 designates `docs/CLAUDE.md` as the index for this directory. A document
+  | CLAUDE.md 5 designates `docs/README.md` as the index for this directory. A document
   | (3 more lines of explanation, which the frame above covers - `py scripts/docs_index_check.py` for all of it)
 ```
 
@@ -261,7 +261,7 @@ error[GS0005]: no service may halt the machine
 
 The DECIDABLE class, and what it must look like: one line, not a frame. A fixable violation rendered as a full diagnostic whose help says "conform fixes this" is the least interesting problem taking the most space, which trains a reader to skim past the ones that matter. This case pins the compact form, and it only holds because the fixer claimed the file - a fixable rule that fails on a file the fixer cannot reach keeps its frame.
 
-*Planted in `examples/00-hello/CLAUDE.md` (`append`), caught by `scripts/dash_check.py`.*
+*Planted in `examples/00-hello/README.md` (`append`), caught by `scripts/dash_check.py`.*
 
 ```
 error[GS0101]: an em-dash or en-dash appears in a tracked text file
@@ -378,7 +378,7 @@ error[GS0102]: a tracked text file carries CRLF line endings
 
 The DECIDABLE class. One right answer, no reader needed - so `conform` fixes it and reports one line rather than a full frame. A fixable violation rendered as a full diagnostic whose help says "conform fixes this" is the least interesting problem taking the most space, which trains a reader to skim past the ones that matter.
 
-*Planted in `examples/00-hello/CLAUDE.md` (`append`), caught by `scripts/dash_check.py`.*
+*Planted in `examples/00-hello/README.md` (`append`), caught by `scripts/dash_check.py`.*
 
 ```
 error[GS0101]: an em-dash or en-dash appears in a tracked text file

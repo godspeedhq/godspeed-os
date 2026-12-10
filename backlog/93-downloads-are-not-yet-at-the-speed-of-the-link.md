@@ -73,7 +73,7 @@ On 2026-10-19 (item 12 has the figures since):
    after it:
    - `net-stack` op 21 said `did not answer ARP` for an address off the subnet, where since `3ec99a27` no ARP
      is sent; it says `is off the subnet` now, as op 23 does.
-   - `RxQueue::push` (`sdk/wifi/src/rxq.rs`) turned away a frame over `FRAME_MAX` without counting it; it
+   - `RxQueue::push` (`lib/wifi/src/rxq.rs`) turned away a frame over `FRAME_MAX` without counting it; it
      counts in `too_big` now. The AIC8800's `data_dropped` counts a frame the full queue refused as well as
      `full` does, which is two reports of one loss, now said on the field.
    - The CYW43455's join read 4 KiB, so an association event or a handshake message in a larger superframe

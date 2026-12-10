@@ -4,7 +4,7 @@ Mirrors §22 (Tests 1-10 + IR1A/IR1B). Verifies constitutional invariants on rea
 
 **Build mode:** `osdev image --mode identity`
 
-**Reference:** `tests/qemu/identity/CLAUDE.md` for full spec. This file tracks hardware results only.
+**Reference:** `tests/qemu/identity/README.md` for full spec. This file tracks hardware results only.
 
 ## Test kinds on hardware
 

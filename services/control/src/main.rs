@@ -28,8 +28,8 @@
 //! pins grew by one each to make it possible.
 
 use godspeed as gs;
-use godspeed_sdk::{ServiceContext, ipc::Message};
-use godspeed_sdk::service_context::supcmd;
+use gs::{ServiceContext, ipc::Message};
+use godspeed_supcmd::supcmd;
 
 const LINE_MAX: usize = 128;
 
@@ -41,9 +41,9 @@ fn execute(ctx: &ServiceContext, line: &str) {
         Some("KILL") => match parts.next() {
             Some(name) => {
                 ctx.log_fmt(format_args!("control: KILL {}", name));
-                match ctx.kill(name) {
+                match gs::task::kill(ctx, name) {
                     Ok(()) => ctx.log_fmt(format_args!("control: {} killed", name)),
-                    Err(godspeed_sdk::Error::NotFound) => ctx.log_fmt(format_args!("control: {} not found", name)),
+                    Err(gs::Error::NotFound) => ctx.log_fmt(format_args!("control: {} not found", name)),
                     Err(_) => ctx.log_fmt(format_args!("control: {} not killed - refused (no service_control)", name)),
                 }
             }

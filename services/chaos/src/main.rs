@@ -33,9 +33,9 @@
 #![no_main]
 
 use godspeed as gs;
-use godspeed_sdk::{ServiceContext, Message};
+use gs::{ServiceContext, ipc::Message};
 /// The longest task name the kernel holds; a victim's name is kept whole, never cut, so the kill names it.
-use godspeed_sdk::service_context::NAME_MAX;
+use gs::cap::NAME_MAX;
 use core::fmt::Write as _;
 
 // Tuning - mirrors the shell's former max-carnage, bounded (§26.6).
@@ -591,7 +591,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         match wall_offset {
             // Derived from the SAME `start_mono` the elapsed above uses, so the two always agree.
             Some(off) => {
-                let d = godspeed_sdk::Datetime::from_epoch_secs(start_mono + off);
+                let d = gs::task::Datetime::from_epoch_secs(start_mono + off);
                 let _ = write!(f, "  started {} {:04}-{:02}-{:02} {:02}:{:02}:{:02}  |  elapsed ",
                     WEEKDAYS[(d.weekday() as usize) % 7], d.year, d.month,
                     d.day, d.hour, d.minute, d.second);

@@ -1,0 +1,16 @@
+[package]
+name = "fault-test"
+version = "0.1.0"
+description = "Test service: takes one deliberate user-mode fault, to prove the kernel kills it and keeps running"
+edition = "2021"
+
+[[bin]]
+name = "fault-test"
+path = "src/main.rs"
+
+[dependencies]
+# The SDK for one thing only: its test-only `adversarial` module, which holds the deliberate null read
+# (CLAUDE.md 18.1). Everything else is `gs`. This crate exists so that no production service has to name
+# the SDK even in a test build (backlog/71 step 2): the fault lived in `net-stack` until 2026-12-10.
+godspeed-sdk = { path = "../../sdk/rust" }
+godspeed = { path = "../../stdlib/rust" }

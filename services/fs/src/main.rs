@@ -30,8 +30,9 @@
 #![no_main]
 
 use godspeed as gs;
-use godspeed_sdk::{CapHandle, Message, ServiceContext};
-use godspeed_sdk::service_context::{AcquireFailure, DeadlineOutcomeInto};
+use gs::{Error, ServiceContext};
+use gs::cap::AcquireFailure;
+use gs::ipc::Message;
 
 mod crc32;
 use crc32::crc32;
@@ -2420,7 +2421,7 @@ impl Fs {
         }
         if u32_at(&blk, DIR_CRC_OFF) != crc32(&blk[..DIR_REC_REGION]) {
             // Report a given bad block once per mount, and say what it COSTS and what to do. Without
-            // redundancy a directory block cannot be repaired (fs/CLAUDE.md, Phase K): scrub detects
+            // redundancy a directory block cannot be repaired (fs/README.md, Phase K): scrub detects
             // bit-rot, it cannot undo it. The root block is the worst case - every path resolves
             // through it, so losing it takes the whole tree with it and the only remedy is a reformat.
             if self.last_bad_dir_lba.get() != lba {
@@ -4637,10 +4638,11 @@ fn protocol_selftest(ctx: &ServiceContext) {
                    empty: &mut u32, worst: &mut u8| {
         let mut len = 0usize;
         if matches!(p.first(), Some(&o) if o & 0x7F == OP_FLASH) { flashes.set(flashes.get() + 1); }
-        // A capability handle that names nothing. Safe because no arm can reach a mint or a send
-        // without a mounted volume, and every one of those is behind the `None => no filesystem`
-        // guard this runs under.
-        serve_once(ctx, vol, 0, false, p, 0, gs::cap::Cap::from(CapHandle(0)), &mut out[..], &mut len, true);
+        // A capability that names nothing (`Cap::NONE`: no table has that slot, so any use is refused).
+        // No arm should reach a mint or a send without a mounted volume - every one of those is behind
+        // the `None => no filesystem` guard this runs under - and if one ever did, it is refused rather
+        // than sent through whatever sits in slot 0, which is what `CapHandle(0)` here used to risk.
+        serve_once(ctx, vol, 0, false, p, 0, gs::cap::Cap::NONE, &mut out[..], &mut len, true);
         *checked += 1;
         if len == 0 {
             *empty += 1;
@@ -5150,7 +5152,7 @@ fn block_rpc_into(ctx: &ServiceContext, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX
             // The DETAIL form, because the two failures want different readings and this is the line
             // an operator acts on. Rate-limited to once per outage (see `PEER_UNREACHABLE`), after a
             // flood of these shredded a hardware log.
-            match ctx.reacquire_cap_detail("block-driver") {
+            match gs::cap::reacquire_detail(ctx, "block-driver") {
                 Err(why) => {
                     report_peer_unreachable(ctx, why);
                     return None;
@@ -5158,10 +5160,8 @@ fn block_rpc_into(ctx: &ServiceContext, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX
                 Ok(_) => report_peer_recovered(ctx),
             }
         }
-        match ctx.request_with_reply_deadline_outcome_into(
-            "block-driver", treq, rbuf, BLOCK_RPC_SECS)
-        {
-            DeadlineOutcomeInto::Reply(n) => {
+        match gs::call::request_once_into(ctx, "block-driver", treq, rbuf, BLOCK_RPC_SECS) {
+            Ok(n) => {
                 if n == 0 {
                     return None;
                 }
@@ -5182,7 +5182,7 @@ fn block_rpc_into(ctx: &ServiceContext, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX
             }
             // Delivered, unanswered. The peer is alive and holding the request; re-sending would ask
             // for the work twice and desync the tags.
-            DeadlineOutcomeInto::Timeout => {
+            Err(Error::OutcomeUnknown) => {
                 ctx.log_fmt(format_args!(
                     "fs: block-driver received the request but did not reply within {} s - failing (NOT re-sent: a late reply would desync the protocol)",
                     BLOCK_RPC_SECS));
@@ -5199,7 +5199,7 @@ fn block_rpc_into(ctx: &ServiceContext, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX
             // hanging while CREATING a file (a burst of writes fills the driver's queue) while editing
             // an existing one, which writes at the same rate but starts from a warm queue, kept
             // working: 10 passed, 5 failed, and every failure a timeout rather than a wrong answer.
-            DeadlineOutcomeInto::QueueFull => {
+            Err(Error::Busy) => {
                 if attempt == 1 {
                     ctx.log("fs: block-driver queue still full after a yield - failing");
                     return None;
@@ -5209,11 +5209,17 @@ fn block_rpc_into(ctx: &ServiceContext, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX
                 continue;
             }
             // The one worth retrying.
-            DeadlineOutcomeInto::SendFailed => { last = "send failed"; }
+            Err(Error::Unreachable) => { last = "send failed"; }
             // Delivered, and block-driver died holding it. Its respawn is a fresh instance with no
             // reply to send late, and a block read, or a rewrite of the same sector, is safe to ask
             // for twice - so this is retried exactly as `SendFailed` always retried it.
-            DeadlineOutcomeInto::PeerDied => { last = "block-driver died holding the request"; }
+            Err(Error::PeerDied) => { last = "block-driver died holding the request"; }
+            // `request_once_into` answers with the four above and nothing else; anything more is a
+            // change to it that this exchange has not been taught, so it fails here, loudly.
+            Err(_) => {
+                ctx.log("fs: block-driver exchange answered with an error this path does not expect - failing");
+                return None;
+            }
         }
     }
     ctx.log_fmt(format_args!(

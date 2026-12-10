@@ -75,9 +75,14 @@
 //! it never acquires: a task holding `ACQUIRE_ANY` can reach any named service through it.
 
 use godspeed_sdk::ipc::{IpcError, Message};
-use godspeed_sdk::service_context::{DeadlineOutcome, ReqOutcome, ServiceContext};
+use godspeed_sdk::service_context::{DeadlineOutcome, DeadlineOutcomeInto, ServiceContext};
 
 use crate::error::Error;
+
+/// What a watched request ended in - its reply, a `q` from the person at the console, or no answer in time - as
+/// `ServiceContext::request_watched` and its relatives return it. Most programs want [`request_watched`]'s
+/// [`Error`] instead; this is for one that drives those calls itself. The SDK's, re-exported.
+pub use godspeed_sdk::service_context::ReqOutcome;
 
 /// How long to wait before calling an answer late, when the caller does not say.
 ///
@@ -315,6 +320,53 @@ pub fn request_once(
         Err(IpcError::ReplyDead) => Err(Error::PeerDied),
         Err(IpcError::QueueFull) => Err(Error::Busy),
         Err(_)                   => Err(Error::Unreachable),
+    }
+}
+
+/// [`request_once`] over a plain send and a bounded wait that takes only the reply `mine` accepts, for a
+/// SERVING task that must not lose a client's request while it waits on a peer of its own.
+///
+/// [`request_once`] waits with the kernel's `Call`, which matches the reply to its reply capability and
+/// leaves everything else queued; prefer it. This one exists for the caller that cannot use `Call` on a
+/// path and has a test of its own for which message is the answer - `net-stack` toward `nic-driver`, where
+/// `Call` stopped Pi 2 networking for a reason not yet established (its `nic_req_inner` records it). `mine`
+/// is asked about every message that arrives during the wait; one it refuses is the caller's to keep, and
+/// the wait goes on. No retry; the failures are [`request_once`]'s, less [`Error::PeerDied`], which a plain
+/// wait cannot see - a peer that dies holding the request is [`Error::OutcomeUnknown`] here:
+///
+/// - [`Error::Unreachable`] - the request never left. Nothing happened.
+/// - [`Error::Busy`] - the peer's queue was full. Nothing happened.
+/// - [`Error::OutcomeUnknown`] - no accepted reply in time. **It may have happened.**
+pub fn request_once_sifted(
+    ctx: &ServiceContext, peer: &str, msg: &Message, secs: i64,
+    mine: impl FnMut(&Message) -> bool,
+) -> Result<Message, Error> {
+    match ctx.request_with_reply_deadline_sifted(peer, msg, secs, mine) {
+        DeadlineOutcome::Reply(r)  => Ok(r),
+        DeadlineOutcome::SendFailed => Err(Error::Unreachable),
+        DeadlineOutcome::QueueFull  => Err(Error::Busy),
+        DeadlineOutcome::Timeout    => Err(Error::OutcomeUnknown),
+    }
+}
+
+/// [`request_once`] with the request and the reply as bytes: `req` is sent, the reply lands in `buf`, and
+/// the answer is how many bytes of `buf` it filled. For a caller that keeps a reply buffer of its own
+/// rather than taking a `Message` - `fs` toward `block-driver`, once per block. Every failure is
+/// [`request_once`]'s, with nothing retried:
+///
+/// - [`Error::Unreachable`] - the request never left. Nothing happened.
+/// - [`Error::Busy`] - the peer's queue was full. Nothing happened.
+/// - [`Error::OutcomeUnknown`] - delivered, and no reply in time. **It may have happened.**
+/// - [`Error::PeerDied`] - delivered, and the peer died before answering. **It may have happened.**
+pub fn request_once_into(
+    ctx: &ServiceContext, peer: &str, req: &[u8], buf: &mut [u8], secs: i64,
+) -> Result<usize, Error> {
+    match ctx.request_with_reply_deadline_outcome_into(peer, req, buf, secs) {
+        DeadlineOutcomeInto::Reply(n)  => Ok(n),
+        DeadlineOutcomeInto::SendFailed => Err(Error::Unreachable),
+        DeadlineOutcomeInto::QueueFull  => Err(Error::Busy),
+        DeadlineOutcomeInto::Timeout    => Err(Error::OutcomeUnknown),
+        DeadlineOutcomeInto::PeerDied   => Err(Error::PeerDied),
     }
 }
 

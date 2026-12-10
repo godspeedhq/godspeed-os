@@ -2,7 +2,7 @@
 //! The USB FUNCTION PROTOCOL's numbers: what a USB host service (`xhci`, `dwc2`, `ehci`) answers for the one device it
 //! binds for a driver of its own, and what that driver asks. A driver package speaks it through
 //! `gs::driver::bus`; the WiFi dongle's driver through `godspeed_wifi::usbfn`, which re-exports these and says
-//! what each one means in full (`sdk/wifi/src/usbfn.rs`). Every request starts with its op, and every reply with
+//! what each one means in full (`lib/wifi/src/usbfn.rs`). Every request starts with its op, and every reply with
 //! `[op, status]`.
 
 /// `[op]` -> `[op, status, vid (2 LE), pid (2 LE), gen (4 LE), ...]`: which device is bound, and which binding of it.

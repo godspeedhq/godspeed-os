@@ -16,7 +16,7 @@ limit   = "64MiB"
 [capabilities]
 # Explicit grants only - `ping` can do ONLY what is listed (Commandment VII, no ambient
 # authority). The FULL set of declarable capabilities is in `contracts/schema/service.schema.json`
-# (what `osdev validate` checks) and `contracts/CLAUDE.md`. The options are: ipc_send,
+# (what `osdev validate` checks) and `contracts/README.md`. The options are: ipc_send,
 # ipc_receive, log_write, the authority keys
 # (console_push, resource_mint, service_control, cpu_clock, pci_cfg) and the driver hw_* keys.
 ipc_send    = ["pong"]   # may SEND to pong (the peer). Reacquiring pong after a restart goes through the

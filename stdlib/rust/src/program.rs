@@ -31,6 +31,11 @@ use core::fmt;
 use crate::ipc::{self, Message};
 use crate::ServiceContext;
 
+/// The first GodspeedOS release whose program layout this one runs - the context page and `TaskStat` a program
+/// is handed. A program built before it is refused at start; a package manager checks a package against it. The
+/// SDK's, re-exported.
+pub use godspeed_sdk::service_context::LAYOUT_RELEASE;
+
 /// The end of a stream: the byte every pipe stage sends last.
 pub const EOT: u8 = 0x04;
 /// The longest argument line a program is handed: one message.

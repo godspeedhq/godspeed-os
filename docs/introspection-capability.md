@@ -26,7 +26,7 @@ property/perf harness, which calls these from many `probe` instances.
 
 But it is a standing exception to the constitution. Invariant 1 (§3.1) is "no
 ambient authority - every privileged action requires an explicit capability," and
-`kernel/src/syscall/CLAUDE.md` states the rule with "there are no exceptions."
+`kernel/src/syscall/README.md` states the rule with "there are no exceptions."
 Enumerating *every* task's name, memory, and restart count, or probing another
 named service's lifecycle generation, is information-disclosure authority - a
 confidentiality boundary the capability model is supposed to mediate. Today it is
@@ -141,7 +141,7 @@ This is a **holds-resource** check rather than the documented
 `CapTable::get(slot, right)` slot check. The intent of the §3.1 rule - *validate
 a capability before performing the privileged action* - is fully satisfied; only
 the calling convention differs, because read syscalls that consume all argument
-registers have no slot to pass. `kernel/src/syscall/CLAUDE.md` will be updated to
+registers have no slot to pass. `kernel/src/syscall/README.md` will be updated to
 record this as the sanctioned form for argument-saturated read syscalls.
 
 ### SDK is unchanged
@@ -207,7 +207,7 @@ which is why it cannot be "every probe".
   §3.1; it strengthens conformance rather than changing an invariant, so no
   CLAUDE.md invariant change is needed. (A one-line note may be added to the §7
   capability section listing `INTROSPECT_RESOURCE` among the stable resources.)
-- **`kernel/src/syscall/CLAUDE.md`:** add `INTROSPECT_RESOURCE` to the syscall
+- **`kernel/src/syscall/README.md`:** add `INTROSPECT_RESOURCE` to the syscall
   table and document the holds-resource form for argument-saturated read syscalls.
 - **`audits/unsafe-audit.md`:** unaffected - no new `unsafe` (the gate is safe Rust).
 - **`utilities/1_observe.md` §7/§8:** update from "introspection is currently
@@ -241,7 +241,7 @@ which is why it cannot be "every probe".
 4. `task/mod.rs`: carry the grant in the spawn request's privilege word
    (`privbits::INTROSPECT`), refuse any bit the spawner does not hold itself, and mint
    the cap at spawn for the services whose row asks for it.
-5. Docs: update `syscall/CLAUDE.md`, the `§7` capability list, and
+5. Docs: update `syscall/README.md`, the `§7` capability list, and
    `utilities/1_observe.md` §7/§8.
 6. Build (`osdev image`), run the identity/property/perf/adversarial suites; add the
    new "introspection denied without cap" adversarial test.

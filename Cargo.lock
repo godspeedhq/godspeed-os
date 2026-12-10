@@ -130,7 +130,7 @@ name = "ask"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-supcmd",
  "godspeed-wifi",
 ]
 
@@ -283,7 +283,6 @@ name = "chaos"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -360,7 +359,6 @@ name = "console"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
  "noto-sans-mono-bitmap",
 ]
 
@@ -375,7 +373,7 @@ name = "control"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-supcmd",
 ]
 
 [[package]]
@@ -384,7 +382,7 @@ version = "0.1.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
- "godspeed-sdk",
+ "godspeed-churn",
 ]
 
 [[package]]
@@ -521,7 +519,7 @@ name = "dwc2"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
  "godspeed-wifi",
 ]
 
@@ -572,7 +570,7 @@ name = "ehci"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
 ]
 
 [[package]]
@@ -614,7 +612,6 @@ name = "events"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -644,6 +641,14 @@ dependencies = [
  "byteorder",
  "chrono",
  "log",
+]
+
+[[package]]
+name = "fault-test"
+version = "0.1.0"
+dependencies = [
+ "godspeed",
+ "godspeed-sdk",
 ]
 
 [[package]]
@@ -698,7 +703,6 @@ name = "fs"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -808,8 +812,11 @@ name = "godspeed-audio"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
+
+[[package]]
+name = "godspeed-churn"
+version = "0.1.0"
 
 [[package]]
 name = "godspeed-package"
@@ -826,13 +833,20 @@ version = "0.1.0"
 dependencies = [
  "godspeed",
  "godspeed-package",
- "godspeed-sdk",
+ "godspeed-supcmd",
  "godspeed-tls",
 ]
 
 [[package]]
 name = "godspeed-sdk"
 version = "0.32.0"
+dependencies = [
+ "godspeed-supcmd",
+]
+
+[[package]]
+name = "godspeed-supcmd"
+version = "0.1.0"
 
 [[package]]
 name = "godspeed-tls"
@@ -851,11 +865,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "godspeed-usb"
+version = "0.1.0"
+dependencies = [
+ "godspeed",
+ "godspeed-supcmd",
+]
+
+[[package]]
 name = "godspeed-wifi"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -918,7 +939,6 @@ name = "holder"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1286,7 +1306,6 @@ name = "mem-pressure"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1311,7 +1330,6 @@ name = "net-stack"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1976,7 +1994,8 @@ version = "0.32.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
- "godspeed-sdk",
+ "godspeed-churn",
+ "godspeed-supcmd",
  "godspeed-wifi",
 ]
 
@@ -2051,6 +2070,8 @@ dependencies = [
  "godspeed-audio",
  "godspeed-package",
  "godspeed-sdk",
+ "godspeed-supcmd",
+ "godspeed-usb",
 ]
 
 [[package]]
@@ -2567,7 +2588,7 @@ name = "xhci"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
  "godspeed-wifi",
 ]
 

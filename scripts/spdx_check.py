@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Every tracked Rust file says which licence it is under, and it is the licence of its tree.
 
-WHY. `docs/licensing.md` puts the OS under GPL-2.0-only and the SDK (`sdk/rust`), the standard library
-(`stdlib/rust`) and `examples/` under Apache-2.0, and says per-file SPDX tags mark every file. Thirteen
+WHY. `docs/licensing.md` puts the OS under GPL-2.0-only and the SDK (`sdk/rust`), the USB domain library (`lib/usb`), the churn pattern (`lib/churn`), the supervisor's message format (`lib/supcmd`), the standard library (`stdlib/rust`) and `examples/` under Apache-2.0, and says per-file SPDX tags mark every file. Thirteen
 did not carry one - nine in `services/dwc2`, `net-stack`'s `tcp.rs`, `probe`'s `table.rs`,
 `wifi-driver`'s `main.rs`, `osdev`'s `fs_model.rs` - and nothing would have noticed a fourteenth
 (backlog/fixed/80 R1). A file with no tag is a file whose terms a reader must guess, and the guess matters
@@ -34,7 +33,8 @@ TAG = re.compile(r"SPDX-License-Identifier:\s*([A-Za-z0-9.+-]+)")
 KNOWN = {"GPL-2.0-only", "Apache-2.0"}
 
 # docs/licensing.md, "Licensing intent": the permissive trees. Everything else in the repository is the OS.
-TREE_LICENCE = [("sdk/rust/", "Apache-2.0"), ("stdlib/rust/", "Apache-2.0"), ("examples/", "Apache-2.0")]
+TREE_LICENCE = [("sdk/rust/", "Apache-2.0"), ("lib/usb/", "Apache-2.0"), ("lib/churn/", "Apache-2.0"), ("lib/supcmd/", "Apache-2.0"), ("stdlib/rust/", "Apache-2.0"),
+                ("examples/", "Apache-2.0")]
 
 MISMATCH_RECORDED: dict = {}
 
@@ -79,7 +79,7 @@ def main():
         for b in bad:
             print("  " + b)
         print("\nPut `// SPDX-License-Identifier: <licence>` on the first line: GPL-2.0-only for the OS,")
-        print("Apache-2.0 under sdk/rust/, stdlib/rust/ and examples/ (docs/licensing.md).")
+        print("Apache-2.0 under sdk/rust/, lib/usb/, lib/churn/, lib/supcmd/, stdlib/rust/ and examples/ (docs/licensing.md).")
         return 1
     print("spdx: all %d tracked .rs files carry a licence tag, each the licence of its tree "
           "(%d recorded exception(s))" % (len(files), len(MISMATCH_RECORDED)))

@@ -32,13 +32,13 @@ pub fn push(ctx: &ServiceContext, byte: u8) {
 }
 
 /// Say that this driver has just printed a notice over the console (a device plugged in or out), so the
-/// program reading it can put its line back: pushes `NOTICE_SIGNAL` (`godspeed_sdk::hid`), which no key
+/// program reading it can put its line back: pushes `NOTICE_SIGNAL` (`godspeed_sdk::console_signal`), which no key
 /// produces. Not an Enter, which would answer a question or run a half-typed line. Does nothing without
 /// `CONSOLE_PUSH`.
 #[cfg(not(test))]
 #[inline(always)]
 pub fn notice_shown(ctx: &ServiceContext) {
-    ctx.console_push(godspeed_sdk::hid::NOTICE_SIGNAL)
+    ctx.console_push(godspeed_sdk::console_signal::NOTICE_SIGNAL)
 }
 
 /// Say that input setup is finished - the end-of-boot signal the shell watches to clear the boot screen.

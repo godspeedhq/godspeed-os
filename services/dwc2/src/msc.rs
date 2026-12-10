@@ -13,7 +13,7 @@ use godspeed as gs;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::Registers;
 use crate::parts::Parts;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 use crate::chan::{self, Target};
 
@@ -687,7 +687,7 @@ fn with_busy_retry(
 /// once (`capless_logged` doubles as that latch) rather than dropped silently.
 pub fn serve(
     ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, disk: &mut Disk,
-    msg: &godspeed_sdk::Message, sectors: u64, reply: gs::cap::Cap,
+    msg: &godspeed::ipc::Message, sectors: u64, reply: gs::cap::Cap,
     capless_logged: &mut bool,
 ) -> bool {
     let p = msg.payload_bytes();
@@ -822,7 +822,7 @@ pub fn serve(
 
     // The outcome is CHECKED, not discarded. A failed reply means the client waits out its deadline
     // and calls this driver unresponsive while our log shows a clean run (userspace audit A8-3).
-    if gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&out[..n])).is_err()
+    if gs::ipc::reply(ctx, reply, &godspeed::ipc::Message::from_bytes(&out[..n])).is_err()
         && !*capless_logged
     {
         *capless_logged = true;

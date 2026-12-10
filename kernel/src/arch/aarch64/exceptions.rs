@@ -670,7 +670,7 @@ extern "C" fn aarch64_sync_lower_dispatch(vector: u64, frame: *mut TrapFrame) {
 /// back; a fault at EL1 halts.
 ///
 /// **A fault taken WHILE reporting one is said in a few words and halts every core** (`REPORTING`,
-/// `arch/CLAUDE.md` rule 1). Without it, the report of a kernel fault taken before the scheduler's
+/// `arch/README.md` rule 1). Without it, the report of a kernel fault taken before the scheduler's
 /// per-core arenas exist faulted on its own task lookup, re-entered, and did so 761 times until an
 /// unrelated spinlock watchdog panicked - a write to the kernel's text under W^X, found by
 /// `kernel-wx-test` (backlog/90 D21).
