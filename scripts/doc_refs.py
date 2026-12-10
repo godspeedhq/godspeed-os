@@ -14,9 +14,11 @@ WHAT IS DELIBERATELY EXEMPT, and why it is not a loophole:
                falsify the record. `docs/CLAUDE.md` states this split: docs are what you read, audits
                are evidence, CLAUDE.md is law.
 
-  CLAUDE.md    Its amendment blocks are ratified history and name files that were REMOVED by the very
-               amendment recording the removal - so they are skipped, and the BODY is checked.
-               (Until 2026-10-10 the root CLAUDE.md was not scanned at all, body included.)
+  docs/constitution-history.md
+               The constitution's amendments, word for word. They are ratified history and name files
+               that were REMOVED by the very amendment recording the removal, so the file is skipped.
+               Until 2026-12-10 they sat inside CLAUDE.md as blockquotes and those lines were skipped
+               there; CLAUDE.md is now current law only and is checked whole.
 
 SCOPE, stated so a pass is not read as wider than it is. Paths are checked only in the PATTERNS files
 below - which include CLAUDE.md's body, COMMANDMENTS.md, CONTRIBUTING.md, SECURITY.md, examples/**,
@@ -51,9 +53,8 @@ PATTERNS = [
     "GETTING_STARTED.md",
     # Added 2026-10-10 (backlog/fixed/80 T8): the constitution, the other top-level documents, the two
     # CLAUDE.md files this list had missed, and every example and test document. A dead path in any of
-    # them passed, though each is read as current. CLAUDE.md's dated amendments are ratified history
-    # that names files they removed, so its blockquoted lines are skipped (`current_text`) and only
-    # its body is checked.
+    # them passed, though each is read as current. CLAUDE.md is checked whole: its amendments moved to
+    # docs/constitution-history.md on 2026-12-10, which `current_text` skips.
     "CLAUDE.md",
     "COMMANDMENTS.md",
     "CONTRIBUTING.md",
@@ -70,10 +71,10 @@ EXEMPT_PREFIXES = ("audits/", "website/book/", "build/", "target/", "tests/confo
 
 
 def current_text(rel, text):
-    """The part of a document that claims to be current. For CLAUDE.md that is its body: the dated
-    amendments are blockquotes (`> **Amendment ...`), ratified history that may name what they removed."""
-    if rel == "CLAUDE.md":
-        return "\n".join(ln for ln in text.split("\n") if not ln.lstrip().startswith(">"))
+    """The part of a document that claims to be current: all of it, except the constitution's history,
+    whose amendments are ratified records that may name what they removed."""
+    if rel == "docs/constitution-history.md":
+        return ""
     return text
 
 PATHISH = re.compile(r"`([A-Za-z0-9_./-]+/[A-Za-z0-9_./-]+\.(?:rs|md|toml|py|json|gsh))`")
