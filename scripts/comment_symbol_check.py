@@ -62,7 +62,10 @@ SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "lib/wifi/src", "stdlib/ru
 # Contribute to the CODE corpus only. A comment may legitimately name the checker that enforces it
 # (`util_help_coverage_problems`), and a driver comment may name a declared CONTRACT field
 # (`hw_mmio`, `hw_interrupt`) - which is a real thing that exists, just not a Rust item.
-EXTRA_CODE = ["scripts", "contracts"]
+# `tests/kani/src` and `tests/host-ipc/tests` (2026-12-10): a kernel comment may name the harness that proves the
+# code beside it (`spawn_name_decode_is_total`), which is code a reader can run. `doc_symbols_check` reads both
+# for the same reason.
+EXTRA_CODE = ["scripts", "contracts", "tests/kani/src", "tests/host-ipc/tests"]
 
 TOKEN = re.compile(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)`")
 
@@ -179,6 +182,9 @@ def scan():
                 p = os.path.join(dirpath, n)
                 if n.endswith(".py"):
                     code_corpus.append(python_code_only(read(p)))
+                elif n.endswith(".rs"):
+                    # Code only: a harness's own comments do not make a name exist.
+                    code_corpus.append(split_code_and_comments(read(p))[0])
                 elif n.endswith((".toml", ".json")):
                     # A contract field or schema key is a real thing a driver comment may name.
                     # `#` comments in a contract are prose and are stripped for the same reason.
