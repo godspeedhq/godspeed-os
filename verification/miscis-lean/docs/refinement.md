@@ -93,7 +93,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 | 1 | `SpawnImage` decoding never panics (LIF-L3, the D30 class) | **kani: done** - `kernel/src/syscall/spawn_request.rs`, harnesses in `tests/kani/src/spawn.rs` | `Step.spawn` |
 | 2 | A dead task's steps until it leaves its core | model: widen memory and interrupts to the dying stage, then re-prove | finding 3 |
 | 3 | A reply cap's call number | model: add the field to `Cap`, or route `Call` through a post-with-ONCE step | finding 2 |
-| 4 | D37's two-phase clear (kill, then reserve) | host test: the routing calls it uses are already host-compiled | `LifeStep.killTask`, `SchStep.reserve` |
+| 4 | D37's two-phase clear (kill, then reserve) | **host test: done** - `tests/host-ipc/tests/t13_reuse_clears_a_late_registration.rs` | `LifeStep.killTask`, `SchStep.reserve` |
 | 5 | Interrupt routing (`interrupt/route.rs`) | host test with a controller stub, beside the real `routing.rs`; then the model's half-queue reserve | IRQ rows, finding 5 |
 | 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | creusot: `ensures result.call == self.call` | `ReplyTag.move` |
 | 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | creusot, once factored as a pure function | `Step.derive` |
@@ -143,7 +143,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `Coupled`, `SysStep.life`, `LifeStep.spawnTask` | `kill_task_by_slot` and `spawn_service_with_image` as a pair; `reserve_task_slot`, `commit_task` | current | review | hard (two tables, two locks) |
 | `LifeStep.register` | `routing::try_register`, `take_stale_waiters`, `task::wake_stale_senders` | current (D36) | pinned: host `t11_a_reregistered_id_hands_back_its_stale_blocked_sender` | - |
 | `LifeStep.killEp` | `routing::kill_endpoint` | current | pinned: host t0, t1b | - |
-| `LifeStep.killTask` | `kill_task_by_slot`, and since D37 `reserve_task_slot` | **changed**: cleared twice, at death and at reuse | partial: host t6 | host test (close-first 4) |
+| `LifeStep.killTask` | `kill_task_by_slot`, and since D37 `reserve_task_slot` | **changed**: cleared twice, at death and at reuse | partial: host t6; the order, **pinned 2026-12-10** by host t13 | model (clear at reuse too) |
 | `sendRoom` | `handle_send`, `routing::enqueue` | **changed**: a numbered reply goes to the reply place | pinned: Creusot `enqueue`, host t0, t2a | model (exclude numbered replies, or say why `ipcOnly` may ignore them) |
 | `kernelSend`, `sendFull`, `call`, `reply`, `recvEmpty`, `recvNone`, `recvPromote` | `routing::enqueue_from_interrupt`, `block_sender`, `begin_call`, `call_dequeue`, `dequeue`, `promote_waiter`, `take_oldest` | current | pinned: host t0, t1a-t1d, t2a, t2c, t12, t9; Creusot `dequeue` | - |
 | JoinReply `spawn`, `kill`, `call`, `land`, `move`, `ret`, `timeout`, `dead` | `routing::try_register`, `kill_endpoint`, `take_call_waiter`, `begin_call`, `place_reply_locked`, `call_dequeue`, `end_call`, `withdraw_receiver` | current | pinned: host t3, t5a-c, t9, t12a-f | - |
@@ -191,7 +191,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | Model | Rust | Citation | Link today | Close with |
 |---|---|---|---|---|
 | `TS`, `Sch`, `boot` | `TaskState`; `TASK_VALID`, `TASK_STATE`, `TASK_CORE`, `CORE_CURRENT`, `TASK_WAKE_PENDING`, and the routing records | current | review | hard (statics) |
-| `reserve` | `sched::reserve_task_slot` with `clear_call_await`, `forget_blocked_sender` | current, the `fixed` setting (D37) | review (the clears are host-tested; their place is not) | host test (close-first 4), source-order check |
+| `reserve` | `sched::reserve_task_slot` with `clear_call_await`, `forget_blocked_sender` | current, the `fixed` setting (D37) | partial: host t13 replays the kill-then-reserve order; that `reserve_task_slot` makes those calls is review | source-order check |
 | `commit`, `abort`, `pick`, `preempt`, `block`, `own` | `commit_task`, `cleanup_partial_spawn`, `pick_next`, the Ready-to-Running CAS, `block_and_reschedule`, `set_wake_deadline` | current | review | hard |
 | `wake`, `deliver` | `sched::wake_by_slot`, `push_pending_recv_cap` | changed, but the model is the looser | review | - |
 | `kill`, `tidy`, `leave`, `release` | `kill_task_by_slot`, `core_release_current`, `release_dead_slot` | moved (the header's line numbers) | review (`tidy`: partial, host t5, t6, t12) | hard; source-order check |
