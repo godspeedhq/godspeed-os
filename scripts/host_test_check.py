@@ -116,7 +116,7 @@ def host_ipc(root):
     # The stubbed constants must match the kernel's, or the harness tests a different table size.
     with open(os.path.join(crate, "src", "lib.rs"), encoding="utf-8") as f:
         stubs = f.read()
-    for const, home in (("MAX_TASKS", "scheduler.rs"), ("PEER_NAME_BYTES", "mod.rs")):
+    for const, home in (("MAX_TASKS", "scheduler.rs"), ("PEER_NAME_BYTES", "limits.rs")):
         with open(os.path.join(root, "kernel", "src", "task", home), encoding="utf-8") as f:
             k = re.search(r"pub const %s: usize = (\d+);" % const, f.read())
         h = re.search(r"pub const %s: usize = (\d+);" % const, stubs)

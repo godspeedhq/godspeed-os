@@ -814,138 +814,12 @@ const ACQUIRE_CAP_TABLE_FULL:      i64 = -21;
 // Syscall: Kill (8) / AcquireSendCap (10). (Spawn, 7, was retired 2026-10-10, backlog/fixed/80 K14.)
 // ---------------------------------------------------------------------------
 
-/// Upper bound on the name payload (`name` + NUL-separated peer names). It was 64, which held a
-/// name alone; a peer list needs more. Bounded and small (26.6) - the longest real payload is
-/// well under half of this.
-/// A spawn request's peer list, NUL-joined: every peer at the longest a name may be.
-const SPAWN_PAYLOAD_MAX: usize = crate::task::MAX_SEND_PEERS * (crate::task::PEER_NAME_BYTES + 1);
 
 
 // ---------------------------------------------------------------------------------------------
 // SpawnImage (52) - the caller supplies the image
 // ---------------------------------------------------------------------------------------------
 
-/// What a spawner tells the kernel about the task it wants started.
-///
-/// Fixed layout, fetched ONCE (see `handle_spawn_image`), and VERSIONED so a mismatch is a loud
-/// refusal rather than a misparse. Every field is here because step C or step D needs it, even where
-/// the kernel does not honour it yet: the ABI is the expensive thing to change, so it is shaped for
-/// the end state now and the interim is a REFUSAL, never a silent ignore
-/// (`docs/service-ownership.md`, "design C's spawn ABI for the end state").
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SpawnRequest {
-    /// Must equal `SPAWN_REQUEST_VERSION`. A spawner built against a different kernel is refused.
-    version:      u32,
-    /// bit0 has_recv_endpoint, bit1 has_console_read, bit2 strict core, bit3 peers with GRANT,
-    /// bit4 watched (the `SPAWN_FLAG_*` constants below).
-    flags:        u32,
-    image_ptr:    u64,
-    image_len:    u64,
-    name_ptr:     u64,
-    name_len:     u32,
-    /// `u32::MAX` = let the kernel round-robin (9.2).
-    core:         u32,
-    memory_limit: u64,
-    /// Privilege bitmask (SPAWN, CONSOLE_PUSH, INTROSPECT, SERVICE_CONTROL, RESOURCE_MINT, REBOOT,
-    /// ACQUIRE_ANY, ...; `task::privbits`). Honoured: each bit must be one the CALLER may delegate
-    /// (`privileges_caller_lacks`), or the request is refused.
-    privileges:   u32,
-    /// The DEVICE CLASS this service drives (`task::hw_class_of`), or 0 for none.
-    ///
-    /// A CLASS rather than raw MMIO/DMA addresses, and that is not a shortcut: the kernel keeps a
-    /// PERMANENT PHYSICAL DMA RESERVATION PER DEVICE, reused across restarts so a respawned driver
-    /// gets the same arena its controller may still be pointing at. That is per-device kernel state,
-    /// so the request has to identify the DEVICE - an address cannot express it. The kernel resolves
-    /// the class to what its own bus scan found; moving the SCAN is step D.
-    hw_flags:     u32,
-    /// Device MMIO window. REFUSED unless 0: the kernel resolves the window from the class.
-    mmio_base:    u64,
-    mmio_len:     u64,
-    /// DMA arena size in pages (honoured for every class and required for a device that DMAs, at most
-    /// `MAX_DMA_PAGES`), PCI BDF (honoured for a PCI
-    /// class), and IRQ lines (REFUSED unless `irq_count` is 0: vectors come from the class).
-    dma_pages:    u32,
-    bdf:          u32,
-    irq_count:    u32,
-    irqs:         [u8; 4],
-    /// NUL-separated peer names, resolved through the kernel name directory exactly as a contract's
-    /// `send_peers` are: the caller supplies the LIST, never the authority.
-    peers_ptr:    u64,
-    peers_len:    u32,
-    /// Caller-provided caps to install into the child, as `[label_len][label][slot_lo][slot_hi]`
-    /// repeated - the SAME encoding `SpawnWithCaps` already uses, deliberately, so there is one wire
-    /// format for this and not two.
-    installs_ptr:   u64,
-    installs_count: u32,
-    /// The service's MODE. Named `probe_mode` in `ServiceConfig` because probes were its first user,
-    /// but it is a general mode selector: `observe` reads it to choose one-shot / live / foreground,
-    /// and picks the LIVE LOOP when it is 0. Omitting it made `observe-now` spin at 100% CPU flooding
-    /// the console until the shell blocked on a send - a service that moved, spawned, ran, and did
-    /// the WRONG THING.
-    probe_mode:     u32,
-}
-
-/// Wire size of a `SpawnRequest`, in bytes. Every field at a fixed little-endian offset:
-///
-/// ```text
-///   0 version u32     36 core         u32     72 dma_pages u32
-///   4 flags   u32     40 memory_limit u64     76 bdf       u32
-///   8 image_ptr u64   48 privileges   u32     80 irq_count u32
-///  16 image_len u64   52 hw_flags     u32     84 irqs      [u8;4]
-///  24 name_ptr  u64   56 mmio_base    u64     88 peers_ptr u64
-///  32 name_len  u32   64 mmio_len     u64     96 peers_len u32
-///                                            100 reserved  u32
-///                                            104 installs_ptr   u64
-///                                            112 installs_count u32
-///                                            116 reserved       u32
-///                                            120 probe_mode     u32
-///                                            124 reserved       u32
-/// ```
-///
-/// These are exactly the offsets a `repr(C)` layout of the SDK's matching struct produces on both
-/// 32- and 64-bit targets (every `u64` lands 8-aligned), so the two agree by construction - but the
-/// KERNEL's copy is the definition, and it reads each field at a stated offset rather than trusting
-/// that agreement.
-const SPAWN_REQUEST_BYTES: usize = 128;
-
-impl SpawnRequest {
-    /// Decode the request from its wire bytes.
-    ///
-    /// EXPLICIT rather than a `repr(C)` reinterpret, deliberately. Casting the buffer to a struct
-    /// would make the ABI depend on two separate crates agreeing about padding and alignment, and it
-    /// would need `unsafe` in `syscall/`, which is one of 18.5's grandfathered floors - growable only
-    /// by amendment. Reading each field at a stated offset costs a few lines, needs no `unsafe`, and
-    /// makes the wire format something you can read off the source instead of infer from a layout.
-    fn decode(b: &[u8]) -> Self {
-        let u32_at = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-        let u64_at = |o: usize| u64::from_le_bytes([
-            b[o], b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5], b[o + 6], b[o + 7]]);
-        Self {
-            version:      u32_at(0),
-            flags:        u32_at(4),
-            image_ptr:    u64_at(8),
-            image_len:    u64_at(16),
-            name_ptr:     u64_at(24),
-            name_len:     u32_at(32),
-            core:         u32_at(36),
-            memory_limit: u64_at(40),
-            privileges:   u32_at(48),
-            hw_flags:     u32_at(52),
-            mmio_base:    u64_at(56),
-            mmio_len:     u64_at(64),
-            dma_pages:    u32_at(72),
-            bdf:          u32_at(76),
-            irq_count:    u32_at(80),
-            irqs:         [b[84], b[85], b[86], b[87]],
-            peers_ptr:    u64_at(88),
-            peers_len:    u32_at(96),
-            installs_ptr:   u64_at(104),
-            installs_count: u32_at(112),
-            probe_mode:     u32_at(120),
-        }
-    }
-}
 
 /// Bumped to 2 when `installs` was added, and to 3 when `probe_mode` was. The version field exists for
 /// exactly this: a spawner built against a different kernel is REFUSED loudly rather than misparsing a
@@ -976,6 +850,8 @@ const MAX_DMA_PAGES: u32 = 2048;
 /// said `InvalidArgument` for each, true of none of them. Clear of the cap range (-2..-7), as the
 /// acquire codes are. Every other refusal stays -1 and the kernel's own line says which it was.
 const SPAWN_ALREADY_RUNNING: i64 = -22;
+
+use super::spawn_request::{self, SpawnRequest, SPAWN_PAYLOAD_MAX, SPAWN_REQUEST_BYTES};
 
 fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
     // The SPAWN capability gates this exactly as it gates `Spawn` (3.1): supplying an image does not
@@ -1025,6 +901,8 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
             return -1;
         }
     };
+    // `read_user_bytes` returned exactly `req_len` bytes, checked equal to `SPAWN_REQUEST_BYTES` above.
+    let raw: &[u8; SPAWN_REQUEST_BYTES] = match raw.try_into() { Ok(r) => r, Err(_) => return -1 };
     let req = SpawnRequest::decode(raw);
 
     if req.version != SPAWN_REQUEST_VERSION {
@@ -1120,18 +998,19 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         return -1;
     }
 
-    let name_len = req.name_len as usize;
-    if name_len == 0 || name_len > crate::task::PEER_NAME_BYTES {
-        crate::kprintln!("task: SpawnImage refused - name length {} (must be 1..={})", name_len, crate::task::PEER_NAME_BYTES);
-        return -1;
-    }
+    let name_len = match spawn_request::name_len_ok(req.name_len) {
+        Some(n) => n,
+        None => {
+            crate::kprintln!("task: SpawnImage refused - name length {} (must be 1..={})", req.name_len, crate::task::PEER_NAME_BYTES);
+            return -1;
+        }
+    };
     let name_bytes = match read_user_bytes(req.name_ptr, name_len) { Some(b) => b, None => return -1 };
-    // Sized by the same bound the check above uses. It was 64 while the bound was 128 (names grew to 128 on
-    // 2026-10-18 for installed packages' `publisher/name`), so a 65-to-128-byte name passed the check and then
-    // panicked the kernel on this copy (MISCIS-Lean discovery report, section 12, item 1).
+    // The buffer is sized by the bound `name_len_ok` checks. It was 64 while the bound was 128, so a 65-to-128-byte
+    // name passed the check and panicked the kernel on the copy (MISCIS-Lean discovery report, section 12, item 1);
+    // Kani now proves the decode total (`spawn_name_len_matches_the_buffer`).
     let mut name_buf = [0u8; crate::task::PEER_NAME_BYTES];
-    name_buf[..name_len].copy_from_slice(name_bytes);
-    let name = match core::str::from_utf8(&name_buf[..name_len]) { Ok(s) => s, Err(_) => return -1 };
+    let name = match spawn_request::decode_name(name_bytes, &mut name_buf) { Some(s) => s, None => return -1 };
 
     // Peers: the same NUL-separated form and the same bound as the probe path.
     let mut peer_buf = [0u8; SPAWN_PAYLOAD_MAX];
@@ -1145,18 +1024,15 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
             return -1;
         }
         let pb = match read_user_bytes(req.peers_ptr, plen) { Some(b) => b, None => return -1 };
-        peer_buf[..plen].copy_from_slice(pb);
-        let ps = match core::str::from_utf8(&peer_buf[..plen]) { Ok(s) => s, Err(_) => return -1 };
-        for part in ps.split('\0') {
-            if part.is_empty() { continue; }
-            if np >= crate::task::MAX_SEND_PEERS {
+        np = match spawn_request::split_peers(pb, &mut peer_buf, &mut peers) {
+            Ok(n) => n,
+            Err(spawn_request::PeerRefusal::TooMany) => {
                 crate::kprintln!("task: SpawnImage refused - more than {} peers",
                     crate::task::MAX_SEND_PEERS);
                 return -1;
             }
-            peers[np] = part;
-            np += 1;
-        }
+            Err(_) => return -1,
+        };
     }
 
     if req.image_len == 0 || req.image_len > u32::MAX as u64 {
@@ -1184,25 +1060,16 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         return -1;
     }
     if ni > 0 {
-        // Each entry is at least 1 + 1 + 2 bytes; the buffer is read once, like every other input.
-        let ilen = ni * (2 + PEER_NAME_BYTES + 2);
-        let ibuf = match read_user_bytes(req.installs_ptr, ilen.min(crate::task::MAX_SEND_PEERS * (2 + PEER_NAME_BYTES + 2))) {
+        // Each entry is at least 1 + 1 + 2 bytes; the buffer is read once, like every other input. Each entry is
+        // parsed and then looked up before the next is parsed, so a refusal comes at the same entry as it always has.
+        let ibuf = match read_user_bytes(req.installs_ptr, spawn_request::installs_read_len(ni)) {
             Some(b) => b,
             None    => return -1,
         };
         let mut p = 0usize;
         for entry in installs.iter_mut().take(ni) {
-            if p >= ibuf.len() { return -1; }
-            let label_len = ibuf[p] as usize;
-            p += 1;
-            if label_len == 0 || label_len > PEER_NAME_BYTES || p + label_len + 2 > ibuf.len() {
-                return -1;
-            }
-            let mut nm = [0u8; PEER_NAME_BYTES];
-            nm[..label_len].copy_from_slice(&ibuf[p..p + label_len]);
-            p += label_len;
-            let slot = (ibuf[p] as usize) | ((ibuf[p + 1] as usize) << 8);
-            p += 2;
+            let parsed = match spawn_request::next_install(ibuf, &mut p) { Some(e) => e, None => return -1 };
+            let (nm, label_len, slot) = (parsed.name, parsed.name_len as usize, parsed.slot);
             let held = match scheduler::current_task_lookup_cap(slot, Rights::GRANT) {
                 Ok(c)  => c,
                 Err(e) => return cap_err_to_i64(e),

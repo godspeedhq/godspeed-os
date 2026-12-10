@@ -216,19 +216,9 @@ pub static NIC_DMA_PHYS:  portable_atomic::AtomicU64 = portable_atomic::AtomicU6
 /// lives, bounds its size (`MAX_DMA_PAGES`, the syscall) and keeps it across a driver's restarts; it no
 /// longer knows what any driver keeps in one.
 
-/// Maximum named send peers per service.
-/// Send peers a service may be wired with.
-///
-/// RAISED 4 -> 6 (2026-08-29). The shell legitimately needs five (`fs`, `block-driver`, `time`,
-/// `console`, `events`), and at four the fifth was dropped SILENTLY - the contract declared it, the
-/// service never got the cap, and the only symptom was a peer that behaved as though it did not exist.
-/// The cap itself is right (a fixed array, §26.6); the silence was the bug, and the loud reject below
-/// is the other half of this fix.
-pub const MAX_SEND_PEERS:  usize = 6;
-/// Maximum bytes per name the kernel holds: a task's, a send-peer's in ServiceContextData, a directory entry's.
-/// 128 since 2026-10-18 (was 24 for a peer, 32 for a task): an installed package runs under its
-/// `publisher/name`, which may be 128 bytes, and a name the kernel cuts short is one nobody can reach.
-pub const PEER_NAME_BYTES: usize = 128;
+// The size limits, in their own file so tests/kani compiles the kernel's real values (spawn_request.rs).
+mod limits;
+pub use limits::{MAX_SEND_PEERS, PEER_NAME_BYTES};
 
 /// One caller-supplied send-peer to install in a new task (Phase 0b, `docs/naming-design.md`):
 /// a `(label, Capability)` pair the supervisor hands the kernel at spawn, instead of the kernel

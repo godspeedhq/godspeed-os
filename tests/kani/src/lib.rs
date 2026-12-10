@@ -30,5 +30,11 @@ pub mod arch {
 
 pub mod smp;
 
+// The pure half of SpawnImage and the size limits it checks against (`spawn.rs` has its harnesses).
+pub mod syscall;
+pub mod task;
+
 #[cfg(kani)]
 mod harnesses;
+#[cfg(kani)]
+mod spawn;

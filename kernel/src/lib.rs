@@ -77,6 +77,16 @@ pub mod smp {
     pub mod names;
 }
 
+// The pure half of SpawnImage (52), and the size limits it checks against. Kani proves it never panics
+// (`tests/kani/src/spawn.rs`); the unit tests in the file compare its peer split with `str::split`.
+pub mod task {
+    mod limits;
+    pub use limits::{MAX_SEND_PEERS, PEER_NAME_BYTES};
+}
+pub mod syscall {
+    pub mod spawn_request;
+}
+
 // Bitmap allocator model - compiled only in test mode.
 // memory/bitmap.rs has no hardware dependencies and uses std (Vec, HashSet).
 #[cfg(test)]
