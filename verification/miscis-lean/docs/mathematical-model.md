@@ -397,7 +397,8 @@ is mapped only by a driver of its own class.
   which is exactly how a caller would try to sneak past, and the check's `checked_add` refuses it.
 - *W^X* (`w_xor_x`, `elf_wx`): the loader's flag rule makes a writable segment non-executable for every flags word.
 - *Budget* (`within_budget`).
-- *What can write a frame* (`who_writes`): a live task that maps it writable, or a device of a class some driver
+- *What can write a frame* (`who_writes`): a task that maps it writable and can still run (`Mem.acts`: live, or
+  marked dead while a core still runs it), or a device of a class some driver
   holds - inside its arena if the IOMMU confines it. Without confinement, a device can write any task's private
   frame; `Tests/Memory.lean` shows it, and that is CLAUDE.md 6.4's reason an unconfined DMA driver is in the TCB.
 

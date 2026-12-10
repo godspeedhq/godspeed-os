@@ -117,6 +117,7 @@ open MISCIS
 #print axioms MISCIS.Tests.Memory.old_grant_leaks
 #print axioms MISCIS.Tests.Memory.fixed_grant_zeroes
 #print axioms MISCIS.Tests.Memory.unconfined_reaches_private
+#print axioms MISCIS.Tests.Memory.dying_alloc_is_returned
 #print axioms MISCIS.Tests.Sched.reach_z9
 #print axioms MISCIS.Tests.Sched.zombie_records_survive
 #print axioms MISCIS.Tests.Irq.reach_k6

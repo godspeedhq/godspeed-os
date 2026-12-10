@@ -64,8 +64,12 @@ and each is recorded for the model to follow.
    task still on its core run `AllocMem` (`current_task_claim_alloc` checks the slot is valid, not live) and
    `IrqUnmask` (the gate is the route naming its endpoint, with no liveness check), and store to its own memory.
    Read against the code, all three look contained: a frame it maps is reclaimed after it leaves its core, and an
-   unrouted line is masked again on delivery. But in the model these steps do not exist, so no proof covers them.
-   This is limitation 21 made concrete, and the next modelling task.
+   unrouted line is masked again on delivery.
+   **Modelled 2026-12-10.** Memory's `allocMem` and `write` take `Mem.acts` (live, or dead while a core still runs
+   it), and interrupts' `unmask` takes a live or dying owner. Every theorem was re-proved unchanged except two whose
+   statements widened to say so: `who_writes` (MEM-L7) names a task that `acts`, and `unmask_by_owner` a live or
+   dying owner. `Tests/Memory.lean` part 4 reaches the window: a dead task on its core allocates, and reclaim still
+   returns the frame (`dying_alloc_is_returned`).
 4. **Arena zeroing is decided by name in the code, by device class in the model.** The kernel skips zeroing only
    when another live task has the same name (a live handover). The model allows skipping when another live task
    drives the same class. The model is the looser of the two, and the code zeroes in every case the model requires,
@@ -91,7 +95,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 | # | Link | Tool | Rows |
 |---|---|---|---|
 | 1 | `SpawnImage` decoding never panics (LIF-L3, the D30 class) | **kani: done** - `kernel/src/syscall/spawn_request.rs`, harnesses in `tests/kani/src/spawn.rs` | `Step.spawn` |
-| 2 | A dead task's steps until it leaves its core | model: widen memory and interrupts to the dying stage, then re-prove | finding 3 |
+| 2 | A dead task's steps until it leaves its core | **model: done** - `Mem.acts`, the dying `unmask`; re-proved | finding 3 |
 | 3 | A reply cap's call number | model: add the field to `Cap`, or route `Call` through a post-with-ONCE step | finding 2 |
 | 4 | D37's two-phase clear (kill, then reserve) | **host test: done** - `tests/host-ipc/tests/t13_reuse_clears_a_late_registration.rs` | `LifeStep.killTask`, `SchStep.reserve` |
 | 5 | Interrupt routing (`interrupt/route.rs`) | **host test: done** - `tests/host-ipc/tests/t14_interrupt_route.rs`, the real `route.rs` beside the real `routing.rs`; the model's half-queue reserve is still to do | IRQ rows, finding 5 |
@@ -179,9 +183,9 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `Perm` | `PageFlags`; `elf_flags::segment_writable`, `segment_no_exec`, `segment_is_wx` | current | pinned: host `wx_is_forced_noexec_and_flagged` and three more | - |
 | `allocPage` | `memory::allocator::alloc_zeroed_placed` via `loader::load_from` | current (D34) | partial: the W^X half | host test, with the frame allocator stubbed |
 | `spawn` | `spawn_service_with_image`, `set_task_memory_budget` | **changed**: the budget starts at the base footprint (finding 6) | review | kani, once the arithmetic is extracted |
-| `allocMem` | `handle_alloc_mem`, `sched::current_task_claim_alloc` | **changed**: charged before mapping, and a dying task may call it (finding 3) | review | model; then kani on the claim arithmetic |
+| `allocMem` | `handle_alloc_mem`, `sched::current_task_claim_alloc` | **changed**: charged before mapping, and a dying task may call it (finding 3) | the dying caller **modelled 2026-12-10** (`Mem.acts`); the charge order is review | kani on the claim arithmetic |
 | `grantArena`, `grantArenaHandover` | the arena step in `spawn_service_with_image`, `allocator::zero_frame`, `publish_dma_arena` | **changed**: decided by name, not class (finding 4) | review | model note; kani on the predicate, once extracted |
-| `write` | a user store through the MMU | **changed**: a dying task still on its core may store (finding 3) | review | model |
+| `write` | a user store through the MMU | **changed**: a dying task still on its core may store (finding 3) | modelled **2026-12-10** (`Mem.acts`) | - |
 | `Kind`, `Stage`, `Mem`, `boot`, `setMap`, `grantDev`, `dmaWrite`, `runOn`, `leave`, `kill`, `reclaim` | `allocator::alloc_dma_arena`, `map_fixed_device`, `reclaim_user_frames`, `core_still_using`, `core_release_current`, `kill_task_by_slot`, `iommu::confine_device` | current | review | hard (statics, per-arch tables, the IOMMU) |
 | `MemAgree`, `Cover` | `TASK_VALID` with `TASK_STATE`; `core_still_using` | current | holds by construction (one byte, one predicate) | - |
 | `MemLife`, `MemOwn`, `Sys6Step` | the rows above, composed | as above | review | hard |
@@ -202,7 +206,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | Model | Rust | Citation | Link today | Close with |
 |---|---|---|---|---|
 | `Irq`, `boot`, `register`, `deliver`, `release`, `freeId`, `alloc` | `interrupt::route::IRQ_TABLE`, `register`, `deliver`, `unregister_endpoint`; `ipc::alloc_endpoint_id`, `free_endpoint_id` | current or moved | partial: route's half (`register`, `deliver`, `unregister_endpoint`, masking, the EOI) **pinned 2026-12-10** by host t14; the endpoint ids are review | host test (`ipc/mod.rs`) |
-| `unmask` | `dispatch::handle_irq_unmask`, `route::registered_endpoint` | **changed**: no liveness check (finding 3) | review | model; host test |
+| `unmask` | `dispatch::handle_irq_unmask`, `route::registered_endpoint` | **changed**: no liveness check (finding 3) | modelled **2026-12-10** (a dying owner may unmask) | host test |
 | `JoinIrq.deliver` | `route::deliver`, `try_notify`, `enqueue_from_interrupt` | **changed**: the half-queue reserve and the owed notice (finding 5) | the code **pinned 2026-12-10** by host t14 (reserve, owed, paid once, dropped with its route) | model |
 | `IStage`, `kill`, `reap`, `RoutesLive`, `quiet`, `life` | `kill_task_by_slot` (unregister before the endpoint dies), `release_dead_slot` | current | review | hard; source-order check (`RoutesLive`'s orders) |
 

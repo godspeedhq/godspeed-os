@@ -145,7 +145,7 @@ data, and shows an unconfined device writing another task's private frame.
 | MEM-L4 | 3.2, 18 | no kernel frame is user-mapped; user pointers stay below the limit | `no_kernel_frame`; `x86_sound`, `a64_sound`, `rv64_sound`, `arm_sound`, `wrap_refused` | Machine-checked | Source-reviewed: each check is transcribed from its port | a range check, not a mapping check; ARMv7 accepts an empty range at any address up to the limit, null included |
 | MEM-L5 | H4a | W^X | `w_xor_x`, `elf_wx`, `elf_perm_wx` | Machine-checked | Source-reviewed | the loader's rule over every flags word; the encoding into each port's page-table bits is not modelled |
 | MEM-L6 | 10.2 | `AllocMem` within the limit | `within_budget` | Machine-checked | Source-reviewed | image, stack, arena, MMIO and page-table frames are not counted, as the code does not count them (discovery 12) |
-| MEM-L7 | 6.4 | DMA confined where confined | `who_writes`; `unconfined_reaches_private` | Machine-checked, given the IOMMU (A17) | Source-reviewed | the IOMMU's confinement is assumed; an unconfined device reaching any frame is shown, which is 6.4's TCB statement |
+| MEM-L7 | 6.4 | DMA confined where confined | `who_writes`; `unconfined_reaches_private`; `dying_alloc_is_returned` | Machine-checked, given the IOMMU (A17) | Source-reviewed | the IOMMU's confinement is assumed; an unconfined device reaching any frame is shown, which is 6.4's TCB statement |
 
 ## Scheduling (S), Phase 6, 2026-12-07
 

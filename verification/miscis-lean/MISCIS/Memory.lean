@@ -75,6 +75,12 @@ def Mem.boot (kind : Fr → Kind) (arenaOf : Fr → Option Nat) (confined : Nat 
   ⟨kind, arenaOf, confined, fun f => decide (kind f = .ram), fun _ _ => none, fun _ => .empty, fun _ => false,
    fun _ => none, fun _ => false, fun _ => 0, fun _ => 0⟩
 
+/-- Task `u` can still execute: live, or marked dead while some core is still running or leaving it. The kill
+claims `Dead` first and waits for the cores after (`kill_task_by_slot`), and `current_task_claim_alloc` checks only
+that the slot is valid, so in that window the task can still write its pages and call `AllocMem` (refinement
+finding 3). -/
+abbrev Mem.acts (s : Mem) (u : TaskId) : Prop := s.stage u = .live ∨ (s.stage u = .dead ∧ s.running u = true)
+
 /-- Task `u`'s table with frame `f` set to `o`. -/
 def Mem.setMap (s : Mem) (u : TaskId) (f : Fr) (o : Option Perm) : TaskId → Fr → Option Perm :=
   upd s.map u (upd (s.map u) f o)
@@ -93,7 +99,7 @@ inductive MemStep : Mem → Mem → Prop
       (hwx : ¬ (p.w = true ∧ p.x = true)) :
       MemStep s { s with free := upd s.free f false, zero := upd s.zero f true, map := s.setMap u f (some p) }
   /-- `AllocMem` (6): a free frame, zeroed, mapped read-write, counted - refused at the limit. -/
-  | allocMem {s : Mem} {u : TaskId} {f : Fr} (hl : s.stage u = .live) (hf : s.free f = true)
+  | allocMem {s : Mem} {u : TaskId} {f : Fr} (hl : s.acts u) (hf : s.free f = true)
       (hb : s.used u < s.limit u) :
       MemStep s { s with free := upd s.free f false, zero := upd s.zero f true,
                          map := s.setMap u f (some ⟨true, false⟩), used := upd s.used u (s.used u + 1) }
@@ -113,7 +119,7 @@ inductive MemStep : Mem → Mem → Prop
   | grantDev {s : Mem} {u : TaskId} {f : Fr} (hl : s.stage u = .live) (hk : s.kind f = .dev) :
       MemStep s { s with map := s.setMap u f (some ⟨true, false⟩) }
   /-- A running task writes a frame it maps writable. -/
-  | write {s : Mem} {u : TaskId} {f : Fr} {p : Perm} (hl : s.stage u = .live) (hm : s.map u f = some p)
+  | write {s : Mem} {u : TaskId} {f : Fr} {p : Perm} (hl : s.acts u) (hm : s.map u f = some p)
       (hw : p.w = true) :
       MemStep s { s with zero := upd s.zero f false }
   /-- A device of class `k`, held by a live driver, writes frame `f` by DMA. If the IOMMU confines the class, the

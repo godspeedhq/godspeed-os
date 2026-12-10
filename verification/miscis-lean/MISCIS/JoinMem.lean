@@ -44,7 +44,7 @@ inductive MemOwn : Mem → Mem → Prop
   | allocPage {s : Mem} {u : TaskId} {f : Fr} {p : Perm} (hl : s.stage u = .live) (hf : s.free f = true)
       (hwx : ¬ (p.w = true ∧ p.x = true)) :
       MemOwn s { s with free := upd s.free f false, zero := upd s.zero f true, map := s.setMap u f (some p) }
-  | allocMem {s : Mem} {u : TaskId} {f : Fr} (hl : s.stage u = .live) (hf : s.free f = true)
+  | allocMem {s : Mem} {u : TaskId} {f : Fr} (hl : s.acts u) (hf : s.free f = true)
       (hb : s.used u < s.limit u) :
       MemOwn s { s with free := upd s.free f false, zero := upd s.zero f true,
                          map := s.setMap u f (some ⟨true, false⟩), used := upd s.used u (s.used u + 1) }
@@ -58,7 +58,7 @@ inductive MemOwn : Mem → Mem → Prop
       MemOwn s { s with map := s.setMap u f (some ⟨true, false⟩) }
   | grantDev {s : Mem} {u : TaskId} {f : Fr} (hl : s.stage u = .live) (hk : s.kind f = .dev) :
       MemOwn s { s with map := s.setMap u f (some ⟨true, false⟩) }
-  | write {s : Mem} {u : TaskId} {f : Fr} {p : Perm} (hl : s.stage u = .live) (hm : s.map u f = some p)
+  | write {s : Mem} {u : TaskId} {f : Fr} {p : Perm} (hl : s.acts u) (hm : s.map u f = some p)
       (hw : p.w = true) :
       MemOwn s { s with zero := upd s.zero f false }
   | dmaWrite {s : Mem} {k : Nat} {f : Fr} (hh : ∃ u, s.stage u = .live ∧ s.cls u = some k)

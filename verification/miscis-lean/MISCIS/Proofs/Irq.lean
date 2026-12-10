@@ -171,14 +171,16 @@ theorem freed_id_unrouted {s s' : Irq} (h : IrqReachable s) (hst : IrqStep s s')
   | release => rw [h0] at h1; cases h1
   | reap => rw [h0] at h1; cases h1
 
-/-- `IrqUnmask` reopens a line only for the live task that owns the line's route. -/
+/-- `IrqUnmask` reopens a line only for the task that owns the line's route: live, or dying with its route still
+registered (a dying task's routes end at `release`, and then nothing it does reopens the line). -/
 theorem unmask_by_owner {s s' : Irq} (hst : IrqStep s s') {v : Vec} (h0 : s.masked v = true)
-    (h1 : s'.masked v = false) : ∃ e t, s.owner e = some t ∧ s.stage t = .live ∧ s'.route v = some e := by
+    (h1 : s'.masked v = false) :
+    ∃ e t, s.owner e = some t ∧ (s.stage t = .live ∨ s.stage t = .dying) ∧ s'.route v = some e := by
   cases hst with
   | @register w e t ho hl =>
     dsimp only at h1 ⊢
     by_cases hw : v = w
-    · subst hw; exact ⟨e, t, ho, hl, by simp⟩
+    · subst hw; exact ⟨e, t, ho, Or.inl hl, by simp⟩
     · rw [upd_other _ _ hw, h0] at h1; cases h1
   | @unmask w e t hr ho hl =>
     dsimp only at h1 ⊢

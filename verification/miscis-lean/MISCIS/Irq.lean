@@ -45,9 +45,11 @@ inductive IrqStep : Irq → Irq → Prop
   /-- `route::deliver`: an interrupt on a routed vector masks the line (and notifies the endpoint). -/
   | deliver {s : Irq} {v : Vec} {e : ResId} (hr : s.route v = some e) :
       IrqStep s { s with masked := upd s.masked v true }
-  /-- `IrqUnmask` (36): only the task owning the vector's route may reopen it. -/
+  /-- `IrqUnmask` (36): only the task owning the vector's route may reopen it. Live, or dying: the code's gate is
+  that the route names the caller's endpoint (`handle_irq_unmask`), with no liveness check, so a task marked dead
+  but still on its core may reopen its line until `unregister_endpoint` ends the route (refinement finding 3). -/
   | unmask {s : Irq} {v : Vec} {e : ResId} {t : TaskId} (hr : s.route v = some e) (ho : s.owner e = some t)
-      (hl : s.stage t = .live) :
+      (hl : s.stage t = .live ∨ s.stage t = .dying) :
       IrqStep s { s with masked := upd s.masked v false }
   /-- A task dies. -/
   | kill {s : Irq} {t : TaskId} (hl : s.stage t = .live) :

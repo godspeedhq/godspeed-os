@@ -74,9 +74,9 @@ inductive Sys4Step : Sys4 → Sys4 → Prop
       Sys4Step s ⟨⟨⟨s.k3.k.c, { s.k3.k.i with q := upd s.k3.k.i.q e (s.k3.k.i.q e ++ [m]),
                                                 run := fun u => wakeRecv e (s.k3.k.i.run u) }⟩, s.k3.r⟩,
                   { s.q with masked := upd s.q.masked v true }⟩
-  /-- `IrqUnmask`: the route's owner reopens the line. -/
+  /-- `IrqUnmask`: the route's owner reopens the line, live or dying (as `Irq.unmask`). -/
   | unmask {s : Sys4} {v : Vec} {e : ResId} {t : TaskId} (hr : s.q.route v = some e) (ho : s.q.owner e = some t)
-      (hlt : s.q.stage t = .live) :
+      (hlt : s.q.stage t = .live ∨ s.q.stage t = .dying) :
       Sys4Step s ⟨s.k3, { s.q with masked := upd s.q.masked v false }⟩
 
 inductive Sys4Star : Sys4 → Sys4 → Prop

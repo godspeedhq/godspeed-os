@@ -114,7 +114,8 @@ And for memory isolation (Phase 5, `MISCIS/Memory.lean`; every theorem rests on 
   MEM-L4);
 - no user mapping is writable and executable, and the loader's flag rule guarantees it for every ELF flags word
   (`w_xor_x`, `elf_wx`, MEM-L5); `AllocMem` never passes the limit (`within_budget`, MEM-L6);
-- a frame's contents change only by a live task that maps it writable, or a device of a held class - inside its
+- a frame's contents change only by a task that maps it writable and can still run (live, or dead while a core has
+  not yet left it), or a device of a held class - inside its
   arena if confined; an unconfined device can write any task's private frame, which is why it is in the TCB
   (`who_writes`, MEM-L7).
 
@@ -138,7 +139,7 @@ And for interrupt routing (Phase 7, `MISCIS/Irq.lean`; every theorem rests on `i
 - an endpoint id is freed only when no vector routes to it, so its next owner inherits no interrupt line
   (`freed_id_unrouted`, INT-L3) - the order the kill path keeps, and `Tests/Irq.lean` shows what the other order
   would do;
-- only a line's live route owner can reopen it (`unmask_by_owner`).
+- only a line's route owner can reopen it, live or dying with its route still registered (`unmask_by_owner`).
 
 For the reply side as the kernel does it after the 2026-12-08 repair (`MISCIS/ReplyTag.lean`; `tInv_reachable`):
 

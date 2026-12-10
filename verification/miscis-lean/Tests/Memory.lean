@@ -12,6 +12,8 @@
   3. An unconfined device: task X's private RAM frame is written by driver A's device. Reachable, and allowed -
      which is CLAUDE.md 6.4's point that an unconfined DMA driver is in the TCB. With the class confined, that write
      is not a step.
+  4. A task marked dead while a core still runs it (the kill's window before the cores leave): it calls `AllocMem`,
+     as the code lets it, and is then reclaimed. The frame it took goes back to the allocator.
 -/
 import MISCIS
 
@@ -134,5 +136,30 @@ theorem unconfined_reaches_private :
 
 /-- Had class 0 been confined, the same write would need frame 5 to be in class 0's arena, which it is not. -/
 theorem confined_would_refuse : ¬ (true = true → Ar 5 = some 0) := by decide
+
+/-! ## 4. A dying task still on its core allocates, and reclaim still returns the frame -/
+
+def runM (s : Mem) (u : TaskId) : Mem := { s with running := upd s.running u true }
+def leaveM (s : Mem) (u : TaskId) : Mem := { s with running := upd s.running u false }
+
+def d1 : Mem := spawnM m0 X none 4
+def d2 : Mem := runM d1 X
+def d3 : Mem := killM d2 X
+def d4 : Mem := allocMemM d3 X 5      -- dead, still on its core: AllocMem succeeds
+def d5 : Mem := leaveM d4 X
+def d6 : Mem := reclaimM d5 X
+
+theorem reach_d6 : MemStar m0 d6 :=
+  MemStar.tail (MemStar.tail (MemStar.tail (MemStar.tail (MemStar.tail (MemStar.tail (MemStar.refl _)
+    (MemStep.spawn (s := m0) (u := X) none 4 (by decide)))
+    (MemStep.runOn (s := d1) (u := X) (by decide)))
+    (MemStep.kill (s := d2) (u := X) (by decide)))
+    (MemStep.allocMem (s := d3) (u := X) (f := 5) (Or.inr ⟨by decide, by decide⟩) (by decide) (by decide)))
+    (MemStep.leave (s := d4) (u := X)))
+    (MemStep.reclaim (s := d5) (u := X) (by decide) (by decide))
+
+/-- The allocation happened while X was dead, and the frame is free again after reclaim, mapped by nobody. -/
+theorem dying_alloc_is_returned :
+    d3.stage X = .dead ∧ d4.map X 5 ≠ none ∧ d6.free 5 = true ∧ d6.map X 5 = none := by decide
 
 end MISCIS.Tests.Memory

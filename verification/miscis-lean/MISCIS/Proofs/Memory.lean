@@ -68,7 +68,7 @@ theorem memInv_addMap {s s' : Mem} (hI : MemInv s) {u : TaskId} {f : Fr} {p : Pe
     (hcls : s'.cls = s.cls) (hstage : s'.stage = s.stage) (_hlimit : s'.limit = s.limit)
     (hused : ∀ t, s'.used t ≤ s'.limit t)
     (hfree : ∀ g, s'.free g = true → s.free g = true ∧ g ≠ f)
-    (hl : s.stage u = .live) (hwx : ¬ (p.w = true ∧ p.x = true)) (hnk : s.kind f ≠ .kern)
+    (hl : s.stage u ≠ .empty) (hwx : ¬ (p.w = true ∧ p.x = true)) (hnk : s.kind f ≠ .kern)
     (hram : s.kind f = .ram → s.free f = true)
     (hdma : s.kind f = .dma → s.arenaOf f = s.cls u ∧ (s.cls u).isSome) : MemInv s' where
   disj := by
@@ -108,7 +108,7 @@ theorem memInv_addMap {s s' : Mem} (hI : MemInv s) {u : TaskId} {f : Fr} {p : Pe
   emptyNo := by
     intro t g h
     rw [hstage] at h
-    have htu : t ≠ u := fun e => by subst e; rw [hl] at h; cases h
+    have htu : t ≠ u := fun e => by subst e; exact hl h
     rw [hmap, setMap_eq]; simp [htu]; exact hI.emptyNo t g h
   dmaCls := by
     intro t g h1 h2
@@ -144,7 +144,7 @@ theorem memInv_step {s s' : Mem} (hI : MemInv s) (h : MemStep s s') : MemInv s' 
           by_cases hgf : g = f
           · subst hgf; simp at hg
           · rw [upd_other _ _ hgf] at hg; exact ⟨hg, hgf⟩)
-      hl hwx (by rw [hI.freeRam f hf]; decide) (fun _ => hf)
+      (by rw [hl]; decide) hwx (by rw [hI.freeRam f hf]; decide) (fun _ => hf)
       (by intro hk; rw [hI.freeRam f hf] at hk; cases hk)
   | @allocMem u f hl hf hb =>
     exact memInv_addMap hI (u := u) (f := f) (p := ⟨true, false⟩) rfl rfl rfl rfl rfl rfl
@@ -156,26 +156,26 @@ theorem memInv_step {s s' : Mem} (hI : MemInv s) (h : MemStep s s') : MemInv s' 
           by_cases hgf : g = f
           · subst hgf; simp at hg
           · rw [upd_other _ _ hgf] at hg; exact ⟨hg, hgf⟩)
-      hl (by decide) (by rw [hI.freeRam f hf]; decide) (fun _ => hf)
+      (by rcases hl with h | ⟨h, _⟩ <;> rw [h] <;> decide) (by decide) (by rw [hI.freeRam f hf]; decide) (fun _ => hf)
       (by intro hk; rw [hI.freeRam f hf] at hk; cases hk)
   | @grantArena u f hl hk hc hcs _ =>
     exact memInv_addMap hI (u := u) (f := f) (p := ⟨true, false⟩) rfl rfl rfl rfl rfl rfl hI.budget
       (by intro g hg
           refine ⟨hg, fun e => ?_⟩
           subst e; have := hI.freeRam g hg; rw [hk] at this; cases this)
-      hl (by decide) (by rw [hk]; decide) (by intro h'; rw [hk] at h'; cases h') (fun _ => ⟨hc, hcs⟩)
+      (by rw [hl]; decide) (by decide) (by rw [hk]; decide) (by intro h'; rw [hk] at h'; cases h') (fun _ => ⟨hc, hcs⟩)
   | @grantArenaHandover u v f hl hk hc hcs _ _ _ =>
     exact memInv_addMap hI (u := u) (f := f) (p := ⟨true, false⟩) rfl rfl rfl rfl rfl rfl hI.budget
       (by intro g hg
           refine ⟨hg, fun e => ?_⟩
           subst e; have := hI.freeRam g hg; rw [hk] at this; cases this)
-      hl (by decide) (by rw [hk]; decide) (by intro h'; rw [hk] at h'; cases h') (fun _ => ⟨hc, hcs⟩)
+      (by rw [hl]; decide) (by decide) (by rw [hk]; decide) (by intro h'; rw [hk] at h'; cases h') (fun _ => ⟨hc, hcs⟩)
   | @grantDev u f hl hk =>
     exact memInv_addMap hI (u := u) (f := f) (p := ⟨true, false⟩) rfl rfl rfl rfl rfl rfl hI.budget
       (by intro g hg
           refine ⟨hg, fun e => ?_⟩
           subst e; have := hI.freeRam g hg; rw [hk] at this; cases this)
-      hl (by decide) (by rw [hk]; decide) (by intro h'; rw [hk] at h'; cases h')
+      (by rw [hl]; decide) (by decide) (by rw [hk]; decide) (by intro h'; rw [hk] at h'; cases h')
       (by intro h'; rw [hk] at h'; cases h')
   | write _ _ _ => exact memInv_frame hI rfl rfl rfl rfl rfl rfl rfl (fun _ h => h)
   | dmaWrite _ _ => exact memInv_frame hI rfl rfl rfl rfl rfl rfl rfl (fun _ h => h)
@@ -393,9 +393,10 @@ theorem reclaim_returns_frames {s s' : Mem} (h : MemStep s s') {u : TaskId} (hd 
   | leave => exfalso; rw [hd] at he; cases he
 
 /-- MEM-L7. Who can change a frame's contents: a live task that maps it writable, or a device of a class some live
-driver holds - and if the IOMMU confines that class, only inside its arena. -/
+driver holds - and if the IOMMU confines that class, only inside its arena. The writing task may be one marked
+dead that a core has not yet left (`Mem.acts`): its mappings stand until reclaim, which waits for that core. -/
 theorem who_writes {s s' : Mem} (hst : MemStep s s') {f : Fr} (h0 : s.zero f = true) (h1 : s'.zero f = false) :
-    (∃ u p, s.stage u = .live ∧ s.map u f = some p ∧ p.w = true) ∨
+    (∃ u p, s.acts u ∧ s.map u f = some p ∧ p.w = true) ∨
     (∃ k, (∃ u, s.stage u = .live ∧ s.cls u = some k) ∧ (s.confined k = true → s.arenaOf f = some k)) := by
   cases hst with
   | @write u g p hl hm hw =>
