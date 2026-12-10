@@ -1383,18 +1383,16 @@ fn handle_acquire_send_cap(name_ptr: u64, name_len: u64, include_grant: u64) -> 
 /// caps already permit many concurrent senders, so duplication matches the IPC model.
 /// The generation check inside `current_task_lookup_cap` also forbids deriving from a stale cap.
 fn handle_derive_cap(held_slot: u64, flags: u64, _a2: u64) -> i64 {
-    let mut held = match scheduler::current_task_lookup_cap(held_slot as usize, Rights::GRANT) {
+    let held = match scheduler::current_task_lookup_cap(held_slot as usize, Rights::GRANT) {
         Ok(c)  => c,
         Err(e) => return cap_err_to_i64(e),
     };
-    // A copy of a one-shot cap would be a second shot.
-    if held.rights.contains(Rights::ONCE) {
-        return cap_err_to_i64(CapError::CapInsufficientRights);
-    }
-    if flags & DERIVE_ONCE != 0 {
-        held.rights = held.rights | Rights::ONCE;
-    }
-    match scheduler::current_task_insert_cap(held) {
+    // The rule is `Capability::derived`, proved by Creusot: a copy of a one-shot cap would be a second shot.
+    let copy = match held.derived(flags & DERIVE_ONCE != 0) {
+        Some(c) => c,
+        None    => return cap_err_to_i64(CapError::CapInsufficientRights),
+    };
+    match scheduler::current_task_insert_cap(copy) {
         Ok(slot) => slot as i64,
         Err(_)   => -1, // cap table full
     }

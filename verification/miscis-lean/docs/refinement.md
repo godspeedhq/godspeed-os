@@ -96,7 +96,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 | 4 | D37's two-phase clear (kill, then reserve) | **host test: done** - `tests/host-ipc/tests/t13_reuse_clears_a_late_registration.rs` | `LifeStep.killTask`, `SchStep.reserve` |
 | 5 | Interrupt routing (`interrupt/route.rs`) | host test with a controller stub, beside the real `routing.rs`; then the model's half-queue reserve | IRQ rows, finding 5 |
 | 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | **creusot: done** - both proved, with resource, generation and no widening | `ReplyTag.move` |
-| 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | creusot, once factored as a pure function | `Step.derive` |
+| 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | **creusot: done** - factored as `Capability::derived` and proved | `Step.derive` |
 | 8 | The orders the proofs rest on: the handshake's four, D37's clears, and the kill path's unregister before free | a source-order check in `scripts/`. Kani cannot interleave threads | handshake rows |
 | 9 | The short sleep that ended early (D40) | a QEMU test of two short sleeps in a row on ARMv7 | `Wake.sleep` |
 
@@ -124,7 +124,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `EpFree` | `ipc::alloc_endpoint_id`, `free_endpoint_id` | current | review | host test |
 | `killRes`, `killState`, `Step.kill` | `sched::kill_task_by_slot` and what it calls | moved (D39) | partial: host `release_owner_reclaims_exactly_what_the_owner_held` | hard |
 | `Step.refuse` | every refusing path in `dispatch` | - | review (`auxiliary.md`) | hard |
-| `Step.derive` | `dispatch::handle_derive_cap` | moved | review | creusot, once factored |
+| `Step.derive` | `dispatch::handle_derive_cap`, `Capability::derived` | moved | pinned **2026-12-10**: Creusot proves `derived` (the rule); the GRANT gate is `syscall_gate_check`'s | - |
 | `Step.remove`, `Step.spendOnce` | `CapTable::remove`, `spend_once` | current | pinned: Kani `captable_insert_then_remove_round_trips`, host `a_spent_cap_is_refused_and_keeps_its_slot` | - |
 | `Step.transfer` | `handle_send_with_cap`, `install_received_caps`, `do_call` | **changed** for `Call` (finding 2) | partial: host sec7 test | model, then host test |
 | `Step.transferDrop` | the drop branches of `install_received_caps` and `dispatch::deliver` | moved | review | host test, if moved to a host-compiled module |

@@ -18,6 +18,7 @@ proved=(
   capability/generation/impl_Generation/bump
   capability/cap/impl_Capability/narrow_for_grant
   capability/cap/impl_Capability/without_grant
+  capability/cap/impl_Capability/derived
   ipc/queue/impl_MessageQueue/is_full
   ipc/queue/impl_MessageQueue/is_empty
   ipc/queue/impl_MessageQueue/enqueue

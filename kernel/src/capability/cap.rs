@@ -96,11 +96,51 @@ impl Capability {
             call: self.call,
         }
     }
+
+    /// The copy `DeriveCap` (13) installs, with `ONCE` added when `once` asks for it; `None` for a cap that is
+    /// itself `ONCE`, since a copy of a one-shot cap would be a second shot (CLAUDE.md 8.2). The syscall's gate,
+    /// that the original holds GRANT, is the caller's (`dispatch::handle_derive_cap`).
+    ///
+    /// Proved by Creusot (`tests/creusot`), and it is MISCIS-Lean's `Step.derive`: refused exactly when the
+    /// original is `ONCE`; otherwise the same resource, generation and call number, the same rights but for `ONCE`,
+    /// which is set exactly when asked for. Adding `ONCE` only removes authority, so this never widens (7.3).
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(match result {
+        None => self.rights.0 & 64u8 != 0u8,
+        Some(d) => self.rights.0 & 64u8 == 0u8
+            && d.resource_id.0 == self.resource_id.0
+            && d.generation.0 == self.generation.0
+            && d.call == self.call
+            && d.rights.0 & 191u8 == self.rights.0 & 191u8
+            && (d.rights.0 & 64u8 != 0u8) == once,
+    }))]
+    pub fn derived(&self, once: bool) -> Option<Self> {
+        if self.rights.contains(Rights::ONCE) {
+            return None;
+        }
+        let mut d = *self;
+        if once {
+            d.rights = self.rights.union(Rights::ONCE);
+        }
+        Some(d)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn derived_refuses_a_once_cap_and_adds_once_only_when_asked() {
+        let base = Capability { resource_id: ResourceId(7), rights: Rights::SEND | Rights::GRANT,
+                                generation: Generation(3), call: 9 };
+        assert_eq!(base.derived(false), Some(base));
+        let once = base.derived(true).unwrap();
+        assert_eq!(once.rights, base.rights | Rights::ONCE);
+        assert_eq!((once.resource_id, once.generation, once.call), (base.resource_id, base.generation, base.call));
+        assert_eq!(once.derived(false), None);
+        assert_eq!(once.derived(true), None);
+    }
     use proptest::prelude::*;
 
     fn make_cap(rights: Rights, gen: u32) -> Capability {

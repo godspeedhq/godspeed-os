@@ -13,7 +13,7 @@ production code that keeps it, what checks it, how strongly, and what is not est
 | A. Architectural checks | `scripts/commandments.py`, `scripts/syscall_gate_check.py`, the boundary, seam, scope and unsafe checkers | `cargo run -p osdev --release -- build`, or `py scripts/build_gates.py` | every `osdev build` |
 | B. Host tests over the real kernel files | `cargo test -p kernel --lib` (unit and `proptest` property tests); `tests/host-ipc` (the real `routing.rs`, `queue.rs`, `names.rs`), whose `#[ignore]`d scenarios must still fail | `py scripts/host_test_check.py` | every `osdev build` |
 | C. Bounded model checking | `tests/kani`, over the real capability files | in WSL or Linux: `cd tests/kani && cargo kani` | `.github/workflows/verify.yml`, on a pull request touching `kernel/` |
-| C. Deductive proof | `tests/creusot`, against contracts on production functions (rights, `Generation::bump`, copying a capability, the IPC queue) | in WSL or Linux: `tests/creusot/prove.sh` | by hand, or in the container |
+| C. Deductive proof | `tests/creusot`, against contracts on production functions (rights, `Generation::bump`, copying and deriving a capability, the IPC queue) | in WSL or Linux: `tests/creusot/prove.sh` | by hand, or in the container |
 | D. QEMU suites | the CLAUDE.md 22 suites (identity, property, adversarial, chaos, ...) | `cargo run -p osdev --release -- test <suite>` | by hand; x86 QEMU only |
 | E. Hardware | the five-board cards recorded beside each fix in `backlog/90` | by hand | none |
 
