@@ -38,3 +38,5 @@ pub mod task;
 mod harnesses;
 #[cfg(kani)]
 mod spawn;
+#[cfg(kani)]
+mod budget;

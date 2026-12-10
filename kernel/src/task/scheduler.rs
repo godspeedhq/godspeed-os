@@ -1684,12 +1684,11 @@ pub fn current_task_claim_alloc(size: u64) -> Option<u64> {
         let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
         if cur >= MAX_TASKS || !TASK_VALID[cur].load(Ordering::Acquire) { return None; }
 
-        // Overflow guard: (size + 4095) wraps for very large values (e.g. u64::MAX).
-        // saturating to u64::MAX guarantees the budget check rejects the request.
-        let aligned = size.checked_add(4095).map(|v| v & !4095).unwrap_or(u64::MAX);
+        // The arithmetic is `budget::claim`, in a file of its own so Kani checks it (whole pages, never past
+        // the limit, no overflow for any size).
         let already = TASK_ALLOC_BYTES[cur];
         let limit   = TASK_LIMIT_BYTES[cur];
-        if already.saturating_add(aligned) > limit { return None; }
+        let aligned = super::budget::claim(already, limit, size)?;
 
         let va = TASK_NEXT_ALLOC_VA[cur];
         TASK_ALLOC_BYTES[cur]   = already.saturating_add(aligned);

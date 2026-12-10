@@ -82,6 +82,7 @@ pub mod smp {
 pub mod task {
     mod limits;
     pub use limits::{MAX_SEND_PEERS, PEER_NAME_BYTES};
+    pub mod budget;
 }
 pub mod syscall {
     pub mod spawn_request;

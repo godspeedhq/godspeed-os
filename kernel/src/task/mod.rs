@@ -219,6 +219,8 @@ pub static NIC_DMA_PHYS:  portable_atomic::AtomicU64 = portable_atomic::AtomicU6
 // The size limits, in their own file so tests/kani compiles the kernel's real values (spawn_request.rs).
 mod limits;
 pub use limits::{MAX_SEND_PEERS, PEER_NAME_BYTES};
+// The memory budget's arithmetic, in its own file for the same reason (tests/kani/src/budget.rs).
+mod budget;
 
 /// One caller-supplied send-peer to install in a new task (Phase 0b, `docs/naming-design.md`):
 /// a `(label, Capability)` pair the supervisor hands the kernel at spawn, instead of the kernel
