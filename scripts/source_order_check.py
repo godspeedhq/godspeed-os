@@ -22,6 +22,8 @@ and in dispatch.rs:
   chargeFirst    handle_alloc_mem charges the budget before it maps a page (MISCIS-Lean finding 3, `allocMem`).
   deliverOrder   deliver refuses an oversized message whole, then copies it out, then records the badge and
                  installs the capabilities, so a refusal or a failed copy leaves the receiver as it was (D27).
+  callEnds       do_call ends its call (`end_call`) on every exit after `begin_call` numbers it, and after the
+                 reply loop, so nothing is awaited once Call returns (MISCIS-Lean ReplyTag, `TStep.timeout`, `ret`).
 
 Like syscall_gate_check, it runs its own mutants every time: each rule is applied to a copy of the source with its
 order broken, and must fail there, so a rule that no longer matches anything cannot pass quietly.
@@ -121,6 +123,25 @@ RULES = [
         "crate::ipc::routing::forget_blocked_sender(slot)"])),
 ]
 
+def rule_call_ends(src):
+    b = body(src, "do_call")
+    if b is None:
+        return "fn do_call not found"
+    code = code_only(b)
+    start = code.find("crate::ipc::routing::begin_call(")
+    if start < 0:
+        return "do_call no longer calls begin_call"
+    after = code.find("};", start)           # the end of the `match begin_call(..)`, whose Err has no call to end
+    lines = code[after:].split("\n")
+    for i, line in enumerate(lines):
+        if re.search(r"\breturn\b", line):
+            window = "\n".join(lines[max(0, i - 3):i + 1])
+            if "end_call(recv_ep)" not in window:
+                return f"a return after begin_call does not end the call: `{line.strip()}`"
+    why = in_order(code[after:], ["call_dequeue(", "crate::ipc::routing::end_call(recv_ep);", "\n    result\n}"])
+    return f"the reply path: {why}" if why else None
+
+
 # The same, in dispatch.rs.
 DISPATCH_RULES = [
     ("chargeFirst", rule_ordered("handle_alloc_mem", [
@@ -131,6 +152,7 @@ DISPATCH_RULES = [
         "copy_out(out_buf, payload)",
         "scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right)",
         "install_received_caps(msg)"])),
+    ("callEnds", rule_call_ends),
 ]
 
 # Each mutant breaks one rule's order in a copy of the source; the rule must then fail.
@@ -159,6 +181,9 @@ DISPATCH_MUTANTS = [
     ("deliverOrder",
      "    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);\n    // Its capabilities, into the receiver's table and the pending list `TakePendingCap` (12) reads.\n    install_received_caps(msg);",
      "    install_received_caps(msg);\n    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);"),
+    ("callEnds", "crate::ipc::routing::end_call(recv_ep);\n                            return RECV_TIMED_OUT;",
+     "return RECV_TIMED_OUT;"),
+    ("callEnds", "\n    crate::ipc::routing::end_call(recv_ep);\n", "\n"),
 ]
 
 
