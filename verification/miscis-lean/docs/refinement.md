@@ -1,0 +1,214 @@
+# Refinement table: what links each model step to the Rust
+
+The proofs in this folder are about a model. Each model step names the kernel code it stands for, and the proof
+register calls that link **Source-reviewed**: someone read the step against the code. This table asks the next
+question, step by step: **what, if anything, checks that link mechanically today**, and which tool would close it.
+
+Taken at GodspeedOS `d524357f` (2026-12-10), the first commit with the model, every D30 to D41 fix and the reply
+tag on one branch. Since `d30c6dc7`, where the model's citations were written, 14 commits touched `kernel/src`.
+
+## How to read a row
+
+- **Link today**, what checks the Rust half of the step:
+  - **pinned** - a Creusot contract, a Kani harness, or a host test (`cargo test -p kernel --lib`, `tests/host-ipc`) checks the property the step relies on.
+  - **partial** - part of the step is pinned and the rest is review.
+  - **review** - nothing mechanical. The reading is the only link.
+
+  In every row, the last link is review: no tool reads the Lean and the Rust together.
+- **Citation**, the step's own citation against today's code:
+  - **current** - the code is where and what the citation says.
+  - **moved** - the code is unchanged but sits elsewhere.
+  - **changed** - the code now behaves differently from the step.
+  - **superseded** - the step models code that a fix replaced.
+- **Close with**:
+  - **creusot** - a contract on a pure function.
+  - **kani** - bounded checking: never panics, small tables.
+  - **host test**.
+  - **model** - the model must change, not the tool.
+  - **hard** - statics, locks, the scheduler, per-arch assembly. No tool here reaches it without restructuring the kernel.
+
+## The count
+
+| Group | Rows | Pinned | Partial | Review | Changed | Superseded |
+|---|---|---|---|---|---|---|
+| Capabilities, flight, join, joined reply (`Basic`, `State`, `Capabilities`, `Flight`, `Join`, `JoinReply`) | 71 | 35 | 10 | 25 | 5 | 0 |
+| IPC and replies (`IPC`, `Reply`, `ReplyTag`, `Mailbox`, `Wake`) | 71 | 38 | 0 | 22 | 2 | 11 |
+| Memory, scheduling, interrupts, the handshake and their joins | 115 | 0 | 5 | 105 | 12 | 0 |
+| **All** | **257** | **73** | **15** | **152** | **19** | **11** |
+
+Five of the memory-group rows are the handshake's counterfactual steps (the orders the kernel does NOT use), which
+have no Rust by design. They are counted under review.
+
+**The shape of it.** Capabilities and IPC are well pinned: the capability files are under Kani and Creusot, and
+`tests/host-ipc` compiles the real routing, queue and name code. Memory, scheduling and interrupts are almost
+entirely review. That is where the kernel's statics, locks and per-arch code live, and no tool in this
+repository reaches them today.
+
+## What the table found
+
+None of these is a defect in the kernel. Each is a place where the model and the code no longer say the same thing,
+and each is recorded for the model to follow.
+
+1. **The reply side is ReplyTag's now.** Today's kernel is `MISCIS/ReplyTag.lean`'s, not `Reply.lean`'s. A reply
+   goes to the endpoint's reply place, matched by call number, so the eleven `Reply.lean` and `Mailbox.lean` rows
+   about the old path are superseded. Those files stay as the record of what the old code did, and of the two
+   defects they found. A full mailbox no longer loses a `Call`'s reply (host test
+   `t12d_a_reply_is_not_lost_to_a_full_mailbox`), so `bounds.md`'s fourth exception is closed. The queue's
+   `dequeue_matching`, which the old path used, has no caller left in the kernel.
+2. **A reply cap carries a call number** (`Capability.call`, from the reply tag), which `Basic.Cap` lacks. The
+   capability model's `transfer` and `post` move a cap unchanged, while the kernel's `Call` posts its reply cap with
+   ONCE added and its number stamped. So a kernel state after a `Call` is not exactly a capability-model state.
+   JoinReply models the number on its own side (limitation 19). Closing it is a model change.
+3. **A task marked dead still takes steps until it leaves its core.** `Sched.lean` models exactly this, but the
+   memory and interrupt models require a live task for `allocMem`, `write` and `unmask`. The kernel lets a dying
+   task still on its core run `AllocMem` (`current_task_claim_alloc` checks the slot is valid, not live) and
+   `IrqUnmask` (the gate is the route naming its endpoint, with no liveness check), and store to its own memory.
+   Read against the code, all three look contained: a frame it maps is reclaimed after it leaves its core, and an
+   unrouted line is masked again on delivery. But in the model these steps do not exist, so no proof covers them.
+   This is limitation 21 made concrete, and the next modelling task.
+4. **Arena zeroing is decided by name in the code, by device class in the model.** The kernel skips zeroing only
+   when another live task has the same name (a live handover). The model allows skipping when another live task
+   drives the same class. The model is the looser of the two, and the code zeroes in every case the model requires,
+   so `zero_on_handout` (MEM-L3) still describes the code. It is recorded as an approximation.
+5. **Interrupt delivery keeps half the queue in reserve.** The kernel enqueues an interrupt event only below half
+   the queue's depth (`IRQ_NOTIFY_RESERVE`). Otherwise it masks the line and owes the notice, retried on the tick
+   (`note_missed`, `retry_missed`). The model enqueues whenever there is room and has no owed notice. Closing it is a
+   model change, then a host test of `interrupt/route.rs`.
+6. **A memory budget starts at the base footprint.** The kernel charges the image, stack and context pages to a
+   task's budget at spawn, and charges `AllocMem` before mapping. The model starts at zero and so allows more. The
+   model is looser, so nothing proved is wrong, but the limit it describes is not the kernel's.
+7. **Two citations were wrong before any drift**, at `d30c6dc7` itself: the rights constants (the cited lines are a
+   proptest) and `SUPERVISOR_NAME` (the cited line is a struct field). The code they mean is unchanged.
+8. **The handshake matches the code exactly.** Every modelled load and store in `MISCIS/Handshake.lean` is in
+   today's code in the same order and with the same ordering (SeqCst), and today's kernel is `Code.kernel`. D37's
+   fix is the `fixed` setting of `Sched.lean`. Its two clears run just after the slot is published, which is
+   harmless because nothing writes those records before the task is committed.
+
+## What closes first
+
+In order: where the model found a defect, where a citation is `changed`, and what is cheapest.
+
+| # | Link | Tool | Rows |
+|---|---|---|---|
+| 1 | `SpawnImage` decoding never panics (LIF-L3, the D30 class) | **kani: done** - `kernel/src/syscall/spawn_request.rs`, harnesses in `tests/kani/src/spawn.rs` | `Step.spawn` |
+| 2 | A dead task's steps until it leaves its core | model: widen memory and interrupts to the dying stage, then re-prove | finding 3 |
+| 3 | A reply cap's call number | model: add the field to `Cap`, or route `Call` through a post-with-ONCE step | finding 2 |
+| 4 | D37's two-phase clear (kill, then reserve) | host test: the routing calls it uses are already host-compiled | `LifeStep.killTask`, `SchStep.reserve` |
+| 5 | Interrupt routing (`interrupt/route.rs`) | host test with a controller stub, beside the real `routing.rs`; then the model's half-queue reserve | IRQ rows, finding 5 |
+| 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | creusot: `ensures result.call == self.call` | `ReplyTag.move` |
+| 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | creusot, once factored as a pure function | `Step.derive` |
+| 8 | The orders the proofs rest on: the handshake's four, D37's clears, and the kill path's unregister before free | a source-order check in `scripts/`. Kani cannot interleave threads | handshake rows |
+| 9 | The short sleep that ended early (D40) | a QEMU test of two short sleeps in a row on ARMv7 | `Wake.sleep` |
+
+## The rows
+
+Dated evidence, like `discovery.md`: correct at `d524357f`, and kept as found, with a dated note when a link
+closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/scheduler.rs`, `dispatch` is
+`kernel/src/syscall/dispatch.rs`, and `routing` is `kernel/src/ipc/routing.rs`.
+
+### Capabilities (`Basic`, `State`, `Capabilities`)
+
+| Model | Rust | Citation | Link today | Close with |
+|---|---|---|---|---|
+| `CAP_SLOTS` | `capability::table::CapTable` | current | pinned: host `cap_table_full_rejects_next_insert` | - |
+| `GEN_LIMIT`, `KillGens` | `Generation::bump`, `next_generation`, `table::ended_generation` | current | pinned: Creusot `bump`, Kani `generation_bump_never_wraps`, host tests | - |
+| `DELEGATED_BASE/END`, `isDelegated` | `delegated::DELEGATED_BASE`, `is_delegated` | current | pinned: host `is_delegated_band_bounds` | - |
+| `has`, `sub`, `without` | `Rights::contains`, `narrow`, `without` | current | pinned: Creusot and Kani | - |
+| rights constants | `Rights::{READ, ..., ONCE}` | moved (wrong at `d30c6dc7`) | partial: host `the_named_rights_are_the_six_low_bits` (ONCE not covered) | host test |
+| `Liveness`, `Rec`, `Valid`, `Holds`, `Live` | `table::Liveness`, `ResourceRecord`, `CapTable::get`, `holds_resource` | current | pinned: Kani `captable_get_refuses_a_cap_after_revoke_or_death_*`, host tests | - |
+| `Cap` | `capability::cap::Capability` | **changed**: the kernel's has `call` | review | model (finding 2) |
+| `MAX_TASKS`, `ENDPOINT_BASE`, `isEndpoint`, `stableIds`, `delegatable`, `bootRes`, `init` | `sched::MAX_TASKS`, `ipc::alloc_endpoint_id`, `capability::init`, `task::SUPERVISOR_DELEGATABLE` | current | review (`init`: partial) | host test (a constants check against the Lean file) |
+| `privRight`, `SUPERVISOR_NAME`, `SupEntry`, `ChildEntry`, `PrivsOK` | the privilege mints and the catalogue refusal in `task::spawn_service_with_image` and `spawn_from_image`; `task::privileges_caller_lacks` | moved (`SUPERVISOR_NAME` wrong at `d30c6dc7`) | review | hard (a function of over 1,000 lines); host test where factored |
+| `State`, `Task` | `table::GLOBAL_RESOURCES`, `NEXT_GENERATION`, `names::NAMES`, `delegated::BAND`, `sched::TASK_VALID` | current or moved | review | hard (statics) |
+| `narrowRecv` | `delegated::narrow_embedded_for_receiver` | current | pinned: host `sec7_strips_grant_from_a_delegated_cap_and_only_from_one` | - |
+| `EpFree` | `ipc::alloc_endpoint_id`, `free_endpoint_id` | current | review | host test |
+| `killRes`, `killState`, `Step.kill` | `sched::kill_task_by_slot` and what it calls | moved (D39) | partial: host `release_owner_reclaims_exactly_what_the_owner_held` | hard |
+| `Step.refuse` | every refusing path in `dispatch` | - | review (`auxiliary.md`) | hard |
+| `Step.derive` | `dispatch::handle_derive_cap` | moved | review | creusot, once factored |
+| `Step.remove`, `Step.spendOnce` | `CapTable::remove`, `spend_once` | current | pinned: Kani `captable_insert_then_remove_round_trips`, host `a_spent_cap_is_refused_and_keeps_its_slot` | - |
+| `Step.transfer` | `handle_send_with_cap`, `install_received_caps`, `do_call` | **changed** for `Call` (finding 2) | partial: host sec7 test | model, then host test |
+| `Step.transferDrop` | the drop branches of `install_received_caps` and `dispatch::deliver` | moved | review | host test, if moved to a host-compiled module |
+| `Step.acquire` | `handle_acquire_send_cap`, `names::lookup` | moved | partial: `tests/host-ipc/tests/t7_names.rs` | hard |
+| `Step.resourceMint`, `resourceRevoke` | `handle_resource_mint`, `handle_resource_revoke`, `delegated::allocate_for`, `revoke_owned` | moved, current | partial (mint), pinned (revoke): host tests | host test |
+| `Step.spawn` | `handle_spawn_image`, `task::spawn_from_image`, `spawn_service_with_image` | moved; D41 brought the code into line with `dir nm := e` | partial: `tests/host-ipc/tests/t8_names_full.rs`; **decoding pinned 2026-12-10** by Kani (`spawn.rs`) | hard for the rest |
+| `Step.supervisor` | `task::spawn_supervisor`, `poll_supervisor_respawn` | moved | review | hard |
+
+### The capability's journey and the join (`Flight`, `Join`, `JoinReply`)
+
+| Model | Rust | Citation | Link today | Close with |
+|---|---|---|---|---|
+| `FStep.cap` | as `Step` | - | inherits | - |
+| `post` | `handle_send_with_cap`, `do_call` | **changed** for `Call` | review | model (finding 2) |
+| `install`, `discard` | `install_received_caps` via `dispatch::deliver`; `routing::kill_endpoint` | moved, current | partial: host sec7, `t12f_the_reply_place_dies_with_its_endpoint` | hard; host test (`discard`) |
+| `Coupled`, `SysStep.life`, `LifeStep.spawnTask` | `kill_task_by_slot` and `spawn_service_with_image` as a pair; `reserve_task_slot`, `commit_task` | current | review | hard (two tables, two locks) |
+| `LifeStep.register` | `routing::try_register`, `take_stale_waiters`, `task::wake_stale_senders` | current (D36) | pinned: host `t11_a_reregistered_id_hands_back_its_stale_blocked_sender` | - |
+| `LifeStep.killEp` | `routing::kill_endpoint` | current | pinned: host t0, t1b | - |
+| `LifeStep.killTask` | `kill_task_by_slot`, and since D37 `reserve_task_slot` | **changed**: cleared twice, at death and at reuse | partial: host t6 | host test (close-first 4) |
+| `sendRoom` | `handle_send`, `routing::enqueue` | **changed**: a numbered reply goes to the reply place | pinned: Creusot `enqueue`, host t0, t2a | model (exclude numbered replies, or say why `ipcOnly` may ignore them) |
+| `kernelSend`, `sendFull`, `call`, `reply`, `recvEmpty`, `recvNone`, `recvPromote` | `routing::enqueue_from_interrupt`, `block_sender`, `begin_call`, `call_dequeue`, `dequeue`, `promote_waiter`, `take_oldest` | current | pinned: host t0, t1a-t1d, t2a, t2c, t12, t9; Creusot `dequeue` | - |
+| JoinReply `spawn`, `kill`, `call`, `land`, `move`, `ret`, `timeout`, `dead` | `routing::try_register`, `kill_endpoint`, `take_call_waiter`, `begin_call`, `place_reply_locked`, `call_dequeue`, `end_call`, `withdraw_receiver` | current | pinned: host t3, t5a-c, t9, t12a-f | - |
+| JoinReply `Sys3Step.life`, `ipcOnly` | as Join's `life` | current | review | hard |
+
+### IPC and replies (`IPC`, `ReplyTag`, `Reply`, `Mailbox`, `Wake`)
+
+| Model | Rust | Citation | Link today | Close with |
+|---|---|---|---|---|
+| `QUEUE_DEPTH`, `Ipc.q` | `ipc::queue::QUEUE_DEPTH`, `MessageQueue` | current | pinned: Creusot `is_full`, `enqueue`, `dequeue` (bounds); proptest `fifo_order_preserved_for_any_fill` | creusot (the queue's contents, in order) |
+| `Ipc.live`, `gen`, `blk`, `seq`, `next` | `RoutingEntry`, `check_live`, `PendingSends`, `take_oldest` | current | pinned: host t0, t1a-t1d, t6 | - |
+| `Run`, `Ipc.run` | `task::state::TaskState`, `sched::TASK_STATE`, `routing::CALL_AWAIT_EP` | current | review | hard |
+| `Ipc.init` | `routing::TABLE` | current | review | host test |
+| `register`, `dropOn`, `wakeRecv`, `wakeOn`, `killEp`, `killTask` | `routing::register`, `take_oldest`, `enqueue_locked`, `kill_task_by_slot` | current | pinned on the routing half: host t0, t1b, t3, t9, t11 | hard (the kill path) |
+| `sendRoom`, `sendFull`, `recvEmpty`, `recvNone`, `recvPromote` | `handle_send`, `block_sender`, `handle_recv`, `dequeue_locked`, `promote_waiter` | current | pinned: host t0, t1a, t1c, t1d, t2a-c | - |
+| `kernelSend` | `interrupt::route::deliver`, `routing::enqueue_from_interrupt` | current (the half-queue reserve is over-approximated) | review: no host test calls `enqueue_from_interrupt` | host test |
+| `call` | `dispatch::do_call` | current, but a `Call` that blocks on a full queue awaits its reply once promoted, where `recvPromote` makes it plain ready | review (`do_call` is not host-compiled) | hard; host test if its routing sequence is factored out |
+| `reply` | `place_reply_locked`, `call_dequeue` | current | pinned on the routing half: host t12a-d | - |
+| `spawnTask` | `reserve_task_slot`, `commit_task` | current | review | hard |
+| ReplyTag `Rt`, `spawn`, `kill`, `send`, `reply`, `timeout`, `ret`, `dead`, `recv` | `RoutingEntry.awaited_call`, `next_call`, `reply`; `try_register`, `kill_endpoint`, `place_reply_locked`, `end_call`, `call_dequeue` | current | pinned: host t3, t5a-c, t9, t10, t12a-f | - |
+| ReplyTag `call` | `do_call`, `routing::begin_call` | current | partial: `begin_call` host t12; `do_call` review | host test, if factored |
+| ReplyTag `move` | `handle_send_with_cap`; `Capability::narrow_for_grant`, `without_grant` | current | review | creusot (close-first 6) |
+| ReplyTag `TStamp`, `Rt.init` | `dispatch::build_message`, `TABLE` | current | review | host test |
+| Reply `RMsg`, `Rp`, `call`, `reply`, `timeout`, `ret`, `takeFrom`; Mailbox `M`, `Mb`, `reply`, `take` | the pre-reply-tag path, and `MessageQueue::dequeue_matching` | **superseded** (finding 1) | - | kept as the record of the old code |
+| Reply `Inc`, `CallRec`, `alive`, `spawn`, `kill`, `send`, `dead`, `recv`, `move`, `Stamp` | as ReplyTag's | current | as ReplyTag's | - |
+| Wake `Phase`, `W`, `tick`, `recvBlock`, `recvWake`, `fire` | `sched::TASK_WAKE_PENDING`, `block_and_reschedule`, `wake_by_slot`, `arch::arm::irq::hires_fire` | current | review | hard |
+| Wake `sleep` | `dispatch::handle_sleep`, `arch::arm::irq::hires_pending` | **changed**: since D40 (`5554f546`) the kernel is the `fixed` branch | review | QEMU test (close-first 9) |
+
+### Memory (`Memory`, `JoinMem`)
+
+| Model | Rust | Citation | Link today | Close with |
+|---|---|---|---|---|
+| `Perm` | `PageFlags`; `elf_flags::segment_writable`, `segment_no_exec`, `segment_is_wx` | current | pinned: host `wx_is_forced_noexec_and_flagged` and three more | - |
+| `allocPage` | `memory::allocator::alloc_zeroed_placed` via `loader::load_from` | current (D34) | partial: the W^X half | host test, with the frame allocator stubbed |
+| `spawn` | `spawn_service_with_image`, `set_task_memory_budget` | **changed**: the budget starts at the base footprint (finding 6) | review | kani, once the arithmetic is extracted |
+| `allocMem` | `handle_alloc_mem`, `sched::current_task_claim_alloc` | **changed**: charged before mapping, and a dying task may call it (finding 3) | review | model; then kani on the claim arithmetic |
+| `grantArena`, `grantArenaHandover` | the arena step in `spawn_service_with_image`, `allocator::zero_frame`, `publish_dma_arena` | **changed**: decided by name, not class (finding 4) | review | model note; kani on the predicate, once extracted |
+| `write` | a user store through the MMU | **changed**: a dying task still on its core may store (finding 3) | review | model |
+| `Kind`, `Stage`, `Mem`, `boot`, `setMap`, `grantDev`, `dmaWrite`, `runOn`, `leave`, `kill`, `reclaim` | `allocator::alloc_dma_arena`, `map_fixed_device`, `reclaim_user_frames`, `core_still_using`, `core_release_current`, `kill_task_by_slot`, `iommu::confine_device` | current | review | hard (statics, per-arch tables, the IOMMU) |
+| `MemAgree`, `Cover` | `TASK_VALID` with `TASK_STATE`; `core_still_using` | current | holds by construction (one byte, one predicate) | - |
+| `MemLife`, `MemOwn`, `Sys6Step` | the rows above, composed | as above | review | hard |
+
+### Scheduling (`Sched`, `JoinSched`)
+
+| Model | Rust | Citation | Link today | Close with |
+|---|---|---|---|---|
+| `TS`, `Sch`, `boot` | `TaskState`; `TASK_VALID`, `TASK_STATE`, `TASK_CORE`, `CORE_CURRENT`, `TASK_WAKE_PENDING`, and the routing records | current | review | hard (statics) |
+| `reserve` | `sched::reserve_task_slot` with `clear_call_await`, `forget_blocked_sender` | current, the `fixed` setting (D37) | review (the clears are host-tested; their place is not) | host test (close-first 4), source-order check |
+| `commit`, `abort`, `pick`, `preempt`, `block`, `own` | `commit_task`, `cleanup_partial_spawn`, `pick_next`, the Ready-to-Running CAS, `block_and_reschedule`, `set_wake_deadline` | current | review | hard |
+| `wake`, `deliver` | `sched::wake_by_slot`, `push_pending_recv_cap` | changed, but the model is the looser | review | - |
+| `kill`, `tidy`, `leave`, `release` | `kill_task_by_slot`, `core_release_current`, `release_dead_slot` | moved (the header's line numbers) | review (`tidy`: partial, host t5, t6, t12) | hard; source-order check |
+| `DeadAgree`, `Sys5Step` | IPC and the scheduler read one `TASK_STATE` byte | current | holds by construction | - |
+
+### Interrupts (`Irq`, `JoinIrq`)
+
+| Model | Rust | Citation | Link today | Close with |
+|---|---|---|---|---|
+| `Irq`, `boot`, `register`, `deliver`, `release`, `freeId`, `alloc` | `interrupt::route::IRQ_TABLE`, `register`, `deliver`, `unregister_endpoint`; `ipc::alloc_endpoint_id`, `free_endpoint_id` | current or moved | review | host test (close-first 5) |
+| `unmask` | `dispatch::handle_irq_unmask`, `route::registered_endpoint` | **changed**: no liveness check (finding 3) | review | model; host test |
+| `JoinIrq.deliver` | `route::deliver`, `try_notify`, `enqueue_from_interrupt` | **changed**: the half-queue reserve and the owed notice (finding 5) | review | model; host test |
+| `IStage`, `kill`, `reap`, `RoutesLive`, `quiet`, `life` | `kill_task_by_slot` (unregister before the endpoint dies), `release_dead_slot` | current | review | hard; source-order check (`RoutesLive`'s orders) |
+
+### The handshake (`Handshake`)
+
+| Model | Rust | Citation | Link today | Close with |
+|---|---|---|---|---|
+| `Code.kernel` and every step it allows (`cas`, `casFail`, `rel1`, `rel2`, `pass`, `fail`, `enter`, `settle`, `abortP`, `abortN`, `abort2`, `leave`, `land`, `clear`, `mark`, `load1`, `load2`, `retry`, `other`) | the Ready-to-Running CAS; `core_release_current`, `core_abort_claim`, `core_finished_leaving`, `claimed_is_ours`; the killer's Dead store and `core_still_using` | current: every load and store in the same order, SeqCst (finding 8) | review | source-order check (close-first 8); Kani cannot interleave threads |
+| `rel1'`, `rel2'`, `pass'`, `abortP'`, `abortN'` | none: the orders the kernel does not use | counterfactual | - | - |

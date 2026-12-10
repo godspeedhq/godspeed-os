@@ -172,6 +172,8 @@ consistency (item 23); and every auxiliary system call is reviewed against MISCI
 (`docs/auxiliary.md`, AUX-1), and every table's bound against what happens at it (`docs/bounds.md`, BND-L1;
 the endpoint-id panic at 4096 is proved unreachable, `endpoint_ids_bounded`). [`docs/limitations.md`](docs/limitations.md) is the full
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
+[`docs/refinement.md`](docs/refinement.md) goes one step further: for every model step, what checks its link to the
+Rust mechanically today (Creusot, Kani, a host test, or review alone), and which link to close next.
 
 ## Reading it
 

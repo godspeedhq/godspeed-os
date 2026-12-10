@@ -1,14 +1,18 @@
 # tests/kani
 
-Bounded model checking of the kernel's capability code with [Kani](https://github.com/model-checking/kani): layer C
-of `verification/README.md`. It checks the real files, not a model: `src/capability/mod.rs` and `src/smp/mod.rs`
-include `kernel/src/capability/{cap,generation,rights,table}.rs` and `kernel/src/smp/spinlock.rs` by `#[path]`,
-behind the same thin seam `kernel/src/lib.rs` gives the host tests.
+Bounded model checking of the kernel's capability code, and of how it reads a spawn request, with
+[Kani](https://github.com/model-checking/kani): layer C of `verification/README.md`. It checks the real files, not
+a model: `src/capability/mod.rs`, `src/smp/mod.rs`, `src/syscall/mod.rs` and `src/task/mod.rs` include
+`kernel/src/capability/{cap,generation,rights,table}.rs`, `kernel/src/smp/spinlock.rs`,
+`kernel/src/syscall/spawn_request.rs` and `kernel/src/task/limits.rs` by `#[path]`, behind the same thin seam
+`kernel/src/lib.rs` gives the host tests.
 
 The harnesses are in `src/harnesses.rs`; each proves its property for every value of its symbolic inputs, within
 the bound it names. They cover rights narrowing (CLAUDE.md 7.3), `validate` and its error order (7.7), generation
 bumps and their ceiling (7.5), stripping GRANT, and the capability table's slots and lazy invalidation after a
-revoke or a death. What none of them establishes: that a syscall validates before it acts
+revoke or a death. `src/spawn.rs` proves that decoding a `SpawnImage` request never panics, for any bytes the
+supervisor sends: each field at its offset, a name of every admitted length fits its buffer (the D30 panic), and the
+peer and install lists stay within their bounds (MISCIS-Lean's LIF-L3). What none of them establishes: that a syscall validates before it acts
 (`scripts/syscall_gate_check.py` does) or acts on what it validated. `verification/invariants/registry.md` records
 what checks each invariant, and how strongly.
 
