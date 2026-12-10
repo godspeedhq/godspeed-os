@@ -47,6 +47,14 @@ the count is not re-taken row by row, because a row below often groups several o
 entirely review. That is where the kernel's statics, locks and per-arch code live, and no tool in this
 repository reaches them today.
 
+**Since then (2026-12-10).** Every row now says how it is closed, or is recorded `hard` with the reason, except the
+superseded reply rows, kept as the record of the old code. What closed the memory, scheduling and interrupt rows
+was mostly not a tool reaching the statics but a smaller claim held where it lives: the orders the proofs rest on,
+in `scripts/source_order_check.py` (scheduler, dispatch and allocator, each rule failing on its own mutant); the
+pure arithmetic pulled out where Kani or a host test can run it as it ships (`task/budget.rs`,
+`ipc/receive.rs`); and the model's own constants checked against the kernel's (`scripts/facts_check.py`). The
+`hard` rows are what is left: state behind the scheduler lock that only the QEMU suites exercise.
+
 ## What the table found
 
 None of these is a defect in the kernel. Each is a place where the model and the code no longer say the same thing,
