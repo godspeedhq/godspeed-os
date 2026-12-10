@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""The orders the kernel's proofs rest on, held in the source.
+
+MISCIS-Lean proves the switch-in handshake safe under exactly the choices the kernel makes (`Handshake.lean`,
+`Code.kernel`), and D37 and the kill path rest on the order of a few calls. No tool here interleaves threads (Kani
+cannot), so nothing stopped one of those orders being swapped in an edit that compiles and passes every test. This
+check reads `kernel/src/task/scheduler.rs` and fails if one is no longer there:
+
+  leavingFirst   core_release_current stores CORE_LEAVING, then CORE_CURRENT, both SeqCst.
+  curFirst       core_still_using loads CORE_CURRENT, then CORE_LEAVING, both SeqCst.
+  abortPrev      core_abort_claim claims leaving `prev`, then releases CURRENT to IDLE; no abort names `next`.
+  recheck        every `core_release_current(cid, next)` is followed by a SeqCst fence and a re-read of
+                 TASK_STATE[next] with `claimed_is_ours`.
+  killOrder      kill_task_by_slot stores Dead (SeqCst) before it waits on core_still_using; ends a task's
+                 interrupt routes before its endpoint dies; kills an endpoint before freeing its id.
+  reuseClears    reserve_task_slot clears the slot's call record and blocked send (D37).
+
+Like syscall_gate_check, it runs its own mutants every time: each rule is applied to a copy of the source with its
+order broken, and must fail there, so a rule that no longer matches anything cannot pass quietly.
+
+The text is what is checked, not the compiled order: a compiler or CPU reordering is the SeqCst's to prevent, and
+the proofs assume sequential consistency (MISCIS-Lean limitation 23).
+"""
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCHED = os.path.join(ROOT, "kernel", "src", "task", "scheduler.rs")
+
+
+def body(src, name):
+    """The text of `fn name`, from its signature to the matching closing brace, or None."""
+    m = re.search(r"\bfn " + re.escape(name) + r"\b[^{]*\{", src)
+    if not m:
+        return None
+    depth, i = 1, m.end()
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return src[m.start():i]
+
+
+def code_only(text):
+    """Drop `//` comments, so a comment that names a call does not stand in for it."""
+    return "\n".join(line.split("//", 1)[0] for line in text.split("\n"))
+
+
+def in_order(text, anchors):
+    """None if every anchor appears, each after the one before; else what is missing or out of order."""
+    at = 0
+    for a in anchors:
+        j = text.find(a, at)
+        if j < 0:
+            return f"`{a}` missing" + (" or before the previous step" if text.find(a) >= 0 else "")
+        at = j + len(a)
+    return None
+
+
+def rule_ordered(fn, anchors):
+    def check(src):
+        b = body(src, fn)
+        if b is None:
+            return f"fn {fn} not found"
+        why = in_order(code_only(b), anchors)
+        return f"fn {fn}: {why}" if why else None
+    return check
+
+
+def rule_recheck(src):
+    code = code_only(src)
+    sites = [m.start() for m in re.finditer(r"core_release_current\(cid, next\);", code)]
+    if len(sites) < 4:
+        return f"expected the four switch-in sites of core_release_current(cid, next), found {len(sites)}"
+    for s in sites:
+        window = code[s:s + 400]
+        why = in_order(window, ["core_release_current(cid, next);", "fence(Ordering::SeqCst)",
+                                "TASK_STATE[next].load(Ordering::SeqCst)", "claimed_is_ours(next, cid)"])
+        if why:
+            line = code.count("\n", 0, s) + 1
+            return f"switch-in at line {line}: {why}"
+    return None
+
+
+def rule_no_abort_of_next(src):
+    if re.search(r"core_abort_claim\(\s*cid\s*,\s*next\s*\)", code_only(src)):
+        return "a core_abort_claim names `next`: the core is still on `prev` (D7)"
+    return None
+
+
+RULES = [
+    ("leavingFirst", rule_ordered("core_release_current", [
+        "CORE_LEAVING.get(cid).0.store(leaving as u64, Ordering::SeqCst)",
+        "CORE_CURRENT.get(cid).store(to, Ordering::SeqCst)"])),
+    ("curFirst", rule_ordered("core_still_using", [
+        "CORE_CURRENT.get(cid).load(Ordering::SeqCst)",
+        "CORE_LEAVING.get(cid).0.load(Ordering::SeqCst)"])),
+    ("abortPrev", rule_ordered("core_abort_claim", [
+        "CORE_LEAVING.get(cid).0.store(prev as u64, Ordering::SeqCst)",
+        "CORE_CURRENT.get(cid).store(IDLE, Ordering::SeqCst)"])),
+    ("abortPrev (sites)", rule_no_abort_of_next),
+    ("recheck", rule_recheck),
+    ("killOrder (claim, then wait)", rule_ordered("kill_task_by_slot", [
+        "TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst)",
+        "core_still_using(cid, slot)"])),
+    ("killOrder (routes, then endpoint)", rule_ordered("kill_task_by_slot", [
+        "crate::interrupt::route::unregister_endpoint(ep)",
+        "crate::ipc::routing::kill_endpoint(ep_id)",
+        "crate::ipc::free_endpoint_id(ep_id)"])),
+    ("reuseClears", rule_ordered("reserve_task_slot", [
+        "crate::ipc::routing::clear_call_await(slot)",
+        "crate::ipc::routing::forget_blocked_sender(slot)"])),
+]
+
+# Each mutant breaks one rule's order in a copy of the source; the rule must then fail.
+MUTANTS = [
+    ("leavingFirst",
+     "    CORE_LEAVING.get(cid).0.store(leaving as u64, Ordering::SeqCst);\n    CORE_CURRENT.get(cid).store(to, Ordering::SeqCst);",
+     "    CORE_CURRENT.get(cid).store(to, Ordering::SeqCst);\n    CORE_LEAVING.get(cid).0.store(leaving as u64, Ordering::SeqCst);"),
+    ("curFirst",
+     "    CORE_CURRENT.get(cid).load(Ordering::SeqCst) == slot\n        || CORE_LEAVING.get(cid).0.load(Ordering::SeqCst) == slot as u64",
+     "    CORE_LEAVING.get(cid).0.load(Ordering::SeqCst) == slot as u64\n        || CORE_CURRENT.get(cid).load(Ordering::SeqCst) == slot"),
+    ("abortPrev", "CORE_LEAVING.get(cid).0.store(prev as u64, Ordering::SeqCst)",
+     "CORE_LEAVING.get(cid).0.store(IDLE as u64, Ordering::SeqCst)"),
+    ("abortPrev (sites)", "core_abort_claim(cid, prev);", "core_abort_claim(cid, next);"),
+    ("recheck", "core_release_current(cid, next);\n            core::sync::atomic::fence(Ordering::SeqCst);",
+     "core_release_current(cid, next);"),
+    ("killOrder (claim, then wait)", "TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst)",
+     "TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::Relaxed)"),
+    ("killOrder (routes, then endpoint)", "crate::ipc::free_endpoint_id(ep_id);", "let _ = ep_id;"),
+    ("reuseClears", "    crate::ipc::routing::clear_call_await(slot);\n    crate::ipc::routing::forget_blocked_sender(slot);\n    Some(slot)",
+     "    Some(slot)"),
+]
+
+
+def run(src):
+    return [(name, why) for name, rule in RULES for why in [rule(src)] if why]
+
+
+def main():
+    src = open(SCHED, encoding="utf-8").read().replace("\r\n", "\n")
+    bad = run(src)
+    for name, why in bad:
+        print(f"SOURCE ORDER: {name}: {why}")
+    dead = []
+    for name, old, new in MUTANTS:
+        if src.count(old) < 1:
+            dead.append(f"{name}: the mutant's text is not in scheduler.rs (update the mutant with the code)")
+            continue
+        broken = src.replace(old, new, 1)
+        if not any(n == name for n, _ in run(broken)):
+            dead.append(f"{name}: the rule did not fail on its mutant")
+    for d in dead:
+        print(f"SOURCE ORDER (self-test): {d}")
+    if bad or dead:
+        print("The orders above are the ones MISCIS-Lean's handshake and lifecycle proofs assume. Restore the order,"
+              " or, if it changed deliberately, change the model and this check together.")
+        return 1
+    print(f"source order: {len(RULES)} orders hold in scheduler.rs, and each fails on its mutant")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -490,6 +490,10 @@ const EXTRA_CHECKS: &[&str] = &[
     // mutations of dispatch.rs were caught by 0 checks. This one reads each arm's gates, pins their
     // signatures, and runs its own 18 mutants every time (about 6 s).
     "scripts/syscall_gate_check.py",
+    // The ORDERS MISCIS-Lean's handshake and lifecycle proofs rest on (`Handshake.lean`'s `Code.kernel`, D37,
+    // the kill path). No tool interleaves threads, so a swapped pair of SeqCst stores compiled and passed every
+    // test. Reads `scheduler.rs` and runs its own mutants every time.
+    "scripts/source_order_check.py",
     // A doc that names a FUNCTION must name one that exists. `doc_refs.py` checks the other half
     // (paths), and a RENAME breaks this half silently because the prose still reads correctly -
     // four had rotted when this was written, including one in CLAUDE.md pointing at a file an

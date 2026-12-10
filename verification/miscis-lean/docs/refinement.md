@@ -97,7 +97,7 @@ In order: where the model found a defect, where a citation is `changed`, and wha
 | 5 | Interrupt routing (`interrupt/route.rs`) | **host test: done** - `tests/host-ipc/tests/t14_interrupt_route.rs`, the real `route.rs` beside the real `routing.rs`; the model's half-queue reserve is still to do | IRQ rows, finding 5 |
 | 6 | `Capability::narrow_for_grant` and `without_grant` keep `call` | **creusot: done** - both proved, with resource, generation and no widening | `ReplyTag.move` |
 | 7 | `handle_derive_cap`'s rule (GRANT required, not ONCE, may add ONCE) | **creusot: done** - factored as `Capability::derived` and proved | `Step.derive` |
-| 8 | The orders the proofs rest on: the handshake's four, D37's clears, and the kill path's unregister before free | a source-order check in `scripts/`. Kani cannot interleave threads | handshake rows |
+| 8 | The orders the proofs rest on: the handshake's four, D37's clears, and the kill path's unregister before free | **done** - `scripts/source_order_check.py`, in every build, with its own mutants | handshake rows |
 | 9 | The short sleep that ended early (D40) | a QEMU test of two short sleeps in a row on ARMv7 | `Wake.sleep` |
 
 ## The rows
@@ -210,5 +210,5 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 
 | Model | Rust | Citation | Link today | Close with |
 |---|---|---|---|---|
-| `Code.kernel` and every step it allows (`cas`, `casFail`, `rel1`, `rel2`, `pass`, `fail`, `enter`, `settle`, `abortP`, `abortN`, `abort2`, `leave`, `land`, `clear`, `mark`, `load1`, `load2`, `retry`, `other`) | the Ready-to-Running CAS; `core_release_current`, `core_abort_claim`, `core_finished_leaving`, `claimed_is_ours`; the killer's Dead store and `core_still_using` | current: every load and store in the same order, SeqCst (finding 8) | review | source-order check (close-first 8); Kani cannot interleave threads |
+| `Code.kernel` and every step it allows (`cas`, `casFail`, `rel1`, `rel2`, `pass`, `fail`, `enter`, `settle`, `abortP`, `abortN`, `abort2`, `leave`, `land`, `clear`, `mark`, `load1`, `load2`, `retry`, `other`) | the Ready-to-Running CAS; `core_release_current`, `core_abort_claim`, `core_finished_leaving`, `claimed_is_ours`; the killer's Dead store and `core_still_using` | current: every load and store in the same order, SeqCst (finding 8) | the four choices **held 2026-12-10** by `source_order_check.py`; that they suffice is the model's proof | - |
 | `rel1'`, `rel2'`, `pass'`, `abortP'`, `abortN'` | none: the orders the kernel does not use | counterfactual | - | - |
