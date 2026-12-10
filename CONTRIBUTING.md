@@ -39,6 +39,23 @@ and why, so when in doubt, open the one nearest the code you are editing.
 | Check my change against the anti-patterns before I open a PR | [`docs/anti-patterns.md`](docs/anti-patterns.md) - the field guide to constitutional violations, each paired with the correct pattern |
 | Find something to work on, or check a bug is not already known | [`backlog/`](backlog/README.md) - open items, each with its evidence, what is RULED OUT, and the next step |
 
+## How a change is reviewed: by layer
+
+Every part of GodspeedOS is open to contribution. What changes from one part to the next is how much a
+mistake there can cost, and so how closely the change is reviewed and how long that takes. The line is
+the system's own trust boundary: a bug in a service is contained by the kernel, and a bug in the kernel
+is not contained by anything.
+
+| Layer | What it covers | How it is reviewed |
+|---|---|---|
+| **Programs on `gs`** | services, drivers, utilities, apps, examples, the libraries under `lib/`, documentation | The ordinary review. Most of the checking is mechanical: a crate here is written on `gs` alone (`scripts/sdk_dependency_check.py`, `scripts/one_way_check.py`), holds no `unsafe`, and is held to the Commandments by `scripts/commandments.py`. Bring the QEMU suite for what you touched, and a run on the board if it drives hardware. |
+| **`gs` and the gates** | `stdlib/rust` (the standard library), `scripts/` | Careful. Every public item of `gs` is a promise to every program (`scripts/surface_check.py`): an addition is recorded, and a change or removal is a recorded break with its reason. A gate may only get stronger (below). |
+| **The core** | `kernel/`, the SDK (`sdk/rust`), the supervisor, `CLAUDE.md` and `COMMANDMENTS.md` | **Extra scrutiny, and slower.** This is the trusted computing base and the law. Expect to be asked for all of it: the argument that MISCIS (CLAUDE.md 4.3) is not widened, a `// SAFETY:` argument and an `audits/unsafe-audit.md` entry for any `unsafe`, the invariant's row in `verification/invariants/registry.md`, the Kani and Creusot proofs that cover the code still passing, the QEMU suites on every port, and a run on each affected board. When MISCIS-Lean, the kernel's Lean model, is merged (it is on its own branch today), a kernel change also updates the model and keeps its proofs going through, in the same pull request. A change to `CLAUDE.md` needs a written rationale and is an amendment to the constitution, recorded in `docs/constitution-history.md`. |
+
+None of this is a reason not to contribute to the core; it is the reason a core change is worth more. If
+what you need could live in a service, it should: most features do (CLAUDE.md 26.10), and a service is
+reviewed in days where a kernel change can take weeks.
+
 ## Learn from a real change
 
 Every kind of contribution below has already been made here, by the people who wrote the rules, and
@@ -203,7 +220,8 @@ A pull request is rejected without further review if it:
 - Introduces global mutable state outside a single owning service, or a silent fallback at the kernel
   boundary.
 - Adds service migration, work stealing, zero-copy IPC, or live code update (all permanently rejected).
-- Breaks the restartability of a non-TCB service, or adds a syscall that does not validate a capability.
+- Breaks the restartability of a non-TCB service, or adds a syscall that reaches authority without
+  validating a capability.
 - Adds `unsafe` without a `// SAFETY:` comment, or outside the permitted layers (section 18).
 - Changes the IPC fast path without a benchmark, or edits `CLAUDE.md` without a rationale in the commit.
 - Uses an em-dash or en-dash anywhere - only the plain hyphen is permitted (a house writing convention,
