@@ -21,7 +21,10 @@ What the machine-checked results do NOT establish. Read this before citing any o
 4. **Provenance is proved one step at a time** (2026-12-07, `provenance_step`). Every capability a task holds
    after a step was held before (by it, or by another with GRANT) or was made at one of seven mint sites. The list
    of sites is the model's reading of the code; a mint site the code has and the model lacks would not be caught
-   here, only by source review.
+   here, only by source review. **Over a whole run since 2026-12-11** (`provenance_run`,
+   `MISCIS/Proofs/ProvenanceRun.lean`): every capability a live task holds in a reachable state has an origin, an
+   earlier step of the run at which a mint site made a capability on the same resource and generation, no narrower
+   (ONCE aside). What it does not say: which chain of copies led from that mint to the holder.
 5. **Generation wrap** is modelled as a refused step (A10). The code's counter check happens after the increment;
    the model does not capture another core passing the wrap first.
 6. **Liveness is not addressed.** Nothing here says a call returns, a task runs, or the supervisor's respawn

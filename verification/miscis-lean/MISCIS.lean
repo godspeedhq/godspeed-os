@@ -13,6 +13,7 @@ import MISCIS.Join
 import MISCIS.Proofs.Join
 import MISCIS.Proofs.Order
 import MISCIS.Proofs.Provenance
+import MISCIS.Proofs.ProvenanceRun
 import MISCIS.Proofs.Once
 import MISCIS.Proofs.Outcome
 import MISCIS.Proofs.Conserve

@@ -108,6 +108,10 @@ open MISCIS
 #print axioms MISCIS.Tests.IPC.servedB_reachable
 #print axioms MISCIS.Tests.IPC.a_cannot_overtake
 #print axioms MISCIS.Tests.Provenance.child_never_gets_image
+#print axioms MISCIS.provenance_run
+#print axioms MISCIS.no_right_from_nowhere
+#print axioms MISCIS.Tests.ProvenanceRun.child_log_origin
+#print axioms MISCIS.Tests.ProvenanceRun.to_child_origin_is_spawn
 #print axioms MISCIS.Tests.Once.reach_d4
 #print axioms MISCIS.Tests.Once.no_duplicate
 #print axioms MISCIS.Tests.Once.call_copy_is_one_shot

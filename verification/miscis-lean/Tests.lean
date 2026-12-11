@@ -7,6 +7,7 @@ import Tests.IPC
 import Tests.Reply
 import Tests.Join
 import Tests.Provenance
+import Tests.ProvenanceRun
 import Tests.Once
 import Tests.Memory
 import Tests.Sched
