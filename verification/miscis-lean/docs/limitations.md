@@ -114,7 +114,12 @@ What the machine-checked results do NOT establish. Read this before citing any o
     live endpoints, or a dying task's (J-10), and a delivered interrupt is IPC's kernel message in the same step. Not
     tied: the interrupt model's owner of an endpoint id is its own record, not the capability model's task endpoint,
     and its life steps (allocate, kill, release, free, reap) are required only to keep routes on live endpoints, not to
-    match the capability model's spawn and death one for one. Memory and scheduling are still not joined (item 2).
+    match the capability model's spawn and death one for one. **The owner is tied, 2026-12-11**
+    (`MISCIS/Proofs/JoinIrqOwn.lean`, J-24): `register` now also asks what the spawn does (the task live in the
+    capability model, the endpoint its own), and in every reachable state a route's owner, while live, is the
+    capability model's live task whose own endpoint the route names; so the model's owner check on `IrqUnmask` is the
+    kernel's own-endpoint check. Nothing more is asked of the life steps. Still not tied: the life steps one for one,
+    and a dying owner's unmask, which the model allows whatever the kernel's endpoint record then says. Memory and scheduling are still not joined (item 2).
 21. **Scheduling is joined by death, not by running** (`MISCIS/JoinSched.lean`, 2026-12-09). IPC and the scheduler agree
     on which tasks are dead (J-13), which is what slot reuse and D37 turn on. **Since 2026-12-11**
     (`MISCIS/JoinSchedAct.lean`, J-20, J-21): every step a task makes itself (an IPC call, a reply landing or moved,

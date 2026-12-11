@@ -44,7 +44,7 @@ theorem sys4Act_step {s s' : Sys4} {o : Option TaskId} (h : Sys4Act s s' o) : Sy
   cases h with
   | quiet h hl => exact Sys4Step.quiet (sys3Act_step h) hl
   | life h hq hr => exact Sys4Step.life (sys3Act_step h) hq hr
-  | register ho hlt hle => exact Sys4Step.register ho hlt hle
+  | register ho hlt hle hct hep => exact Sys4Step.register ho hlt hle hct hep
   | deliver hr hl hroom => exact Sys4Step.deliver hr hl hroom
   | miss hr hfull => exact Sys4Step.miss hr hfull
   | unmask hr ho hlt => exact Sys4Step.unmask hr ho hlt

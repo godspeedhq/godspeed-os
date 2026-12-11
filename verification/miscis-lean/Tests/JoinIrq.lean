@@ -47,7 +47,8 @@ theorem reach_w2 : Sys4Reachable w2 :=
 def w3 : Sys4 := ⟨q2, { a2 with route := upd a2.route 5 (some 101), masked := upd a2.masked 5 false }⟩
 
 theorem reach_w3 : Sys4Reachable w3 :=
-  Sys4Star.tail reach_w2 (Sys4Step.register (s := w2) (v := 5) (e := 101) (t := T1) (by decide) (by decide) (by decide))
+  Sys4Star.tail reach_w2 (Sys4Step.register (s := w2) (v := 5) (e := 101) (t := T1) (by decide) (by decide) (by decide)
+    (by decide) (by decide))
 
 def w4 : Sys4 :=
   ⟨⟨⟨w3.k3.k.c, { w3.k3.k.i with q := upd w3.k3.k.i.q 101 (w3.k3.k.i.q 101 ++ [9]),

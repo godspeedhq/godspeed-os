@@ -111,7 +111,8 @@ inductive Sys4Act : Sys4 → Sys4 → Option TaskId → Prop
       (hr : RoutesLive k3'.k.i q') :
       Sys4Act s ⟨k3', q'⟩ o
   | register {s : Sys4} {v : Vec} {e : ResId} {t : TaskId} (ho : s.q.owner e = some t) (hlt : s.q.stage t = .live)
-      (hle : s.k3.k.i.live e = true) :
+      (hle : s.k3.k.i.live e = true) (hct : (s.k3.k.c.tasks t).live = true)
+      (hep : (s.k3.k.c.tasks t).ep = some e) :
       Sys4Act s ⟨s.k3, { s.q with route := upd s.q.route v (some e), masked := upd s.q.masked v false }⟩ none
   | deliver {s : Sys4} {v : Vec} {e : ResId} {m : Msg} (hr : s.q.route v = some e)
       (hl : s.k3.k.i.live e = true) (hroom : (s.k3.k.i.q e).length < IRQ_NOTIFY_RESERVE) :

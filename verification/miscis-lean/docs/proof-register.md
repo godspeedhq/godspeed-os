@@ -164,6 +164,13 @@ reads the agreement off a call in flight, and shows a life step that wakes the c
 | J-22 | 8.2, 8.6 | whoever IPC has awaiting an endpoint, the reply side has awaiting a call to it; whoever the reply side has awaiting a call, IPC has awaiting its target, or that target's incarnation is over | `j3_await_agree`; `in_flight` reads it off a call in flight, `early_wake_breaks` shows the frame rules a step out | Machine-checked | Source-reviewed: `begin_call`, `take_call_waiter`, `clear_call_await`, `kill_task_by_slot` | a life step's effect is framed (`AwFrame`), the death path's reading |
 | J-23 | 8.2, 8.6 | a call the reply side holds and IPC no longer waits on can always end, with its landed reply or with `ReplyDead` | `j3_woken_call_ends` | Machine-checked | Source-reviewed: `call_dequeue` takes the place (`routing.rs:927`), then `ReplyDead` (`routing.rs:937`) | no concrete run kills a target mid-call |
 
+**A route's owner, tied to the capability model (2026-12-11).** `MISCIS/Proofs/JoinIrqOwn.lean`; `Tests/JoinIrqOwn.lean`
+reads it off the child's routed vector, before and after an interrupt is delivered on it.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| J-24 | 12.2, 3.1 | a route's owner, while live, is the capability model's live task, and the route names its own endpoint; every route names a live task's own endpoint or a dying task's | `j4_route_owner_task`, `j4_route_is_own_or_dying`; `route_is_childs_own`, `still_owned` | Machine-checked | Source-reviewed: `route::register(irq, ep_id)` at spawn (`task/mod.rs:1835`), `handle_irq_unmask` (`dispatch.rs:630`) | a dying owner's unmask is the interrupt model's check (limitations item 20) |
+
 ## Memory isolation (M), Phase 5, 2026-12-07
 
 The model is `MISCIS/Memory.lean`; the proofs `MISCIS/Proofs/Memory.lean` and `MISCIS/Proofs/UserPtr.lean`. Every

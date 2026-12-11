@@ -193,6 +193,10 @@ open MISCIS
 #print axioms MISCIS.j3_woken_call_ends
 #print axioms MISCIS.Tests.JoinReplyAwait.in_flight
 #print axioms MISCIS.Tests.JoinReplyAwait.early_wake_breaks
+#print axioms MISCIS.j4_route_owner_task
+#print axioms MISCIS.j4_route_is_own_or_dying
+#print axioms MISCIS.Tests.JoinIrqOwn.route_is_childs_own
+#print axioms MISCIS.Tests.JoinIrqOwn.still_owned
 #print axioms MISCIS.j5a_sys5_reachable
 #print axioms MISCIS.j5a_actor_pinned
 #print axioms MISCIS.j5a_syscall_running

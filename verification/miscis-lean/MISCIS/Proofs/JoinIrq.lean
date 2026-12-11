@@ -50,7 +50,7 @@ theorem sys4Step_proj {s s' : Sys4} (h : Sys4Step s s') : Sys3Star s.k3 s'.k3 �
   cases h with
   | quiet h hl => exact ⟨Sys3Star.tail (Sys3Star.refl _) h, IrqStar.refl _⟩
   | life h hq hr => exact ⟨Sys3Star.tail (Sys3Star.refl _) h, irqLifeStar_star hq⟩
-  | register ho hlt hle => exact ⟨Sys3Star.refl _, IrqStar.tail (IrqStar.refl _) (IrqStep.register ho hlt)⟩
+  | register ho hlt hle _ _ => exact ⟨Sys3Star.refl _, IrqStar.tail (IrqStar.refl _) (IrqStep.register ho hlt)⟩
   | deliver hr hl hroom =>
     exact ⟨Sys3Star.tail (Sys3Star.refl _)
              (Sys3Step.ipcOnly (SysStep.kernelSend hl (Nat.lt_of_lt_of_le hroom (Nat.div_le_self _ _))) rfl
@@ -84,7 +84,7 @@ theorem routesLive_step {s s' : Sys4} (hI : RoutesLive s.k3.k.i s.q) (h : Sys4St
   cases h with
   | quiet h hl => intro v e hv; dsimp only at hv ⊢; rw [hl]; exact hI v e hv
   | life h hq hr => exact hr
-  | @register v e' t ho hlt hle =>
+  | @register v e' t ho hlt hle _ _ =>
     intro x e hx; dsimp only at hx ⊢
     by_cases hxv : x = v
     · subst hxv; simp at hx; subst hx; exact Or.inl hle

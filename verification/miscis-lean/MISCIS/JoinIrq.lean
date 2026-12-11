@@ -14,8 +14,10 @@
     interrupt model's step and IPC's `kernelSend` together.
   - `IrqUnmask`: the route's owner reopens the line.
 
-  Not tied, recorded in docs/limitations.md: the interrupt model's endpoint owners are its own, not the capability
-  model's task endpoints, and the right to unmask (a capability the driver holds) is the model's owner check.
+  A route's owner, while live, is the capability model's live task whose own endpoint the route names
+  (`MISCIS/Proofs/JoinIrqOwn.lean`), so the model's owner check on `IrqUnmask` is the kernel's (the caller's own
+  endpoint, `dispatch.rs:630`). Not tied, recorded in docs/limitations.md: the interrupt model's life steps are
+  required to keep routes on live endpoints, not to match the capability model's spawn and death one for one.
 -/
 import MISCIS.JoinReply
 import MISCIS.Irq
@@ -67,9 +69,12 @@ inductive Sys4Step : Sys4 → Sys4 → Prop
   | life {s : Sys4} {k3' : Sys3} {q' : Irq} (h : Sys3Step s.k3 k3') (hq : IrqLifeStar s.q q')
       (hr : RoutesLive k3'.k.i q') :
       Sys4Step s ⟨k3', q'⟩
-  /-- `route::register`: a vector routed to a live endpoint its live task owns; the line opens. -/
+  /-- `route::register`: a vector routed to a live endpoint its live task owns; the line opens. The endpoint is the
+  task's own, in the capability model too: the spawn registers `hw_irqs` to the endpoint it just made for the task
+  (`task/mod.rs:1835`). -/
   | register {s : Sys4} {v : Vec} {e : ResId} {t : TaskId} (ho : s.q.owner e = some t) (hlt : s.q.stage t = .live)
-      (hle : s.k3.k.i.live e = true) :
+      (hle : s.k3.k.i.live e = true) (hct : (s.k3.k.c.tasks t).live = true)
+      (hep : (s.k3.k.c.tasks t).ep = some e) :
       Sys4Step s ⟨s.k3, { s.q with route := upd s.q.route v (some e), masked := upd s.q.masked v false }⟩
   /-- `route::deliver`: the line masked, and the interrupt event queued at the routed endpoint - only below half
   the queue (`IRQ_NOTIFY_RESERVE`), so a flood of interrupts leaves the other half to the driver's clients. -/
