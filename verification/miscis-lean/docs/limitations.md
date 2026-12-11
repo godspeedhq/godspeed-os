@@ -124,7 +124,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     on which tasks are dead (J-13), which is what slot reuse and D37 turn on. **Since 2026-12-11**
     (`MISCIS/JoinSchedAct.lean`, J-20, J-21): every step a task makes itself (an IPC call, a reply landing or moved,
     a call's end, `IrqUnmask`) is made while a core is on it, its pinned core, and an IPC call while the scheduler
-    holds it running; it sits beside `Sys5`, and `Sys6` still joins the untagged kernel. Still not tied: IPC's
+    holds it running; it sits beside `Sys5`, and `MISCIS/JoinMemAct.lean` joins memory to it as `Sys6` joins memory to
+    `Sys5`, so the tie holds of all six together (`j6a_syscall_running`). Still not tied: IPC's
     blocked states are not matched to the scheduler's `blocked`. Capability steps carry their actor since 2026-12-11
     (item 25). Memory is the one responsibility still not joined (item 2).
 22. **Memory is joined by life and by cores, and with that all six run as one model** (`MISCIS/JoinMem.lean`,

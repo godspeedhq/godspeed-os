@@ -199,6 +199,8 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinIrqOwn.still_owned
 #print axioms MISCIS.j5a_sys5_reachable
 #print axioms MISCIS.stepAct_step
+#print axioms MISCIS.j6a_sys6_reachable
+#print axioms MISCIS.j6a_syscall_running
 #print axioms MISCIS.Tests.JoinSchedAct.remove_untied
 #print axioms MISCIS.j5a_actor_pinned
 #print axioms MISCIS.j5a_syscall_running
