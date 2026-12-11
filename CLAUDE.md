@@ -394,8 +394,9 @@ os/
     source_order_check.py #  the orders MISCIS-Lean's proofs assume still hold in scheduler.rs (the
                          #   handshake, kill, reuse) and dispatch.rs (charge, deliver, a mint, a call's
                          #   one-shot copy and its end, a sent cap's move), allocator.rs (zero before
-                         #   map) and task/mod.rs (a privilege is minted as the resource it was checked
-                         #   against); runs its own mutants every time
+                         #   map), task/mod.rs (a privilege is minted as the resource it was checked
+                         #   against) and interrupt/route.rs (a released route's line is masked); runs its
+                         #   own mutants every time
     host_test_check.py   #   the host-side tests (drivers' wire formats, `cargo test -p kernel --lib`,
                          #   `tests/host-ipc`) on every build (backlog/90 E3, E4)
     mutants_check.py     #   the kernel's mutation survivors are a ratchet (`kernel/mutants-survivors.txt`);

@@ -5,8 +5,8 @@
 MISCIS-Lean proves the switch-in handshake safe under exactly the choices the kernel makes (`Handshake.lean`,
 `Code.kernel`), and D37 and the kill path rest on the order of a few calls. No tool here interleaves threads (Kani
 cannot), so nothing stopped one of those orders being swapped in an edit that compiles and passes every test. This
-check reads `kernel/src/task/scheduler.rs`, `kernel/src/syscall/dispatch.rs`, `kernel/src/memory/allocator.rs` and
-`kernel/src/task/mod.rs`, and fails if one is no longer there:
+check reads `kernel/src/task/scheduler.rs`, `kernel/src/syscall/dispatch.rs`, `kernel/src/memory/allocator.rs`,
+`kernel/src/task/mod.rs` and `kernel/src/interrupt/route.rs`, and fails if one is no longer there:
 
   leavingFirst   core_release_current stores CORE_LEAVING, then CORE_CURRENT, both SeqCst.
   curFirst       core_still_using loads CORE_CURRENT, then CORE_LEAVING, both SeqCst.
@@ -48,6 +48,12 @@ and in task/mod.rs:
                  (RESOURCE_MINT by its own flag). The rows themselves are held to `privbits::KNOWN` by a
                  compile-time assertion beside them (MISCIS-Lean `PrivsOK`).
 
+and in interrupt/route.rs:
+
+  releaseMasks   unregister_endpoint clears each route naming the endpoint, then masks every line it released
+                 (MISCIS-Lean `IrqLife.release`: a dying task's routes go and their lines close). With killOrder's
+                 routes-before-endpoint, no route ever names a dead endpoint (`RoutesLive`).
+
 Like syscall_gate_check, it runs its own mutants every time: each rule is applied to a copy of the source with its
 order broken, and must fail there, so a rule that no longer matches anything cannot pass quietly.
 
@@ -63,6 +69,7 @@ SCHED = os.path.join(ROOT, "kernel", "src", "task", "scheduler.rs")
 DISPATCH = os.path.join(ROOT, "kernel", "src", "syscall", "dispatch.rs")
 ALLOCATOR = os.path.join(ROOT, "kernel", "src", "memory", "allocator.rs")
 TASKMOD = os.path.join(ROOT, "kernel", "src", "task", "mod.rs")
+ROUTE = os.path.join(ROOT, "kernel", "src", "interrupt", "route.rs")
 
 
 def body(src, name):
@@ -293,6 +300,20 @@ TASK_MUTANTS = [
     ("privMint", "            gpio:            bits & privbits::GPIO            != 0,\n", ""),
 ]
 
+ROUTE_RULES = [
+    ("releaseMasks", rule_ordered("unregister_endpoint", [
+        "if *slot == Some(endpoint) {",
+        "*slot = None;",
+        "irqs[released] = irq as u8;",
+        "for irq in irqs.iter().take(released) {",
+        "crate::arch::imp::ioapic::mask_vector(*irq);"])),
+]
+
+ROUTE_MUTANTS = [
+    ("releaseMasks", "        crate::arch::imp::ioapic::mask_vector(*irq);\n", ""),
+    ("releaseMasks", "                irqs[released] = irq as u8;\n", ""),
+]
+
 DISPATCH_MUTANTS = [
     ("chargeFirst", "    let base_va = match scheduler::current_task_claim_alloc(size) {",
      "    let base_va = match Some(0u64) {"),
@@ -322,7 +343,8 @@ def run(src, rules=None):
 def main():
     files = [("scheduler.rs", SCHED, RULES, MUTANTS), ("dispatch.rs", DISPATCH, DISPATCH_RULES, DISPATCH_MUTANTS),
              ("allocator.rs", ALLOCATOR, ALLOC_RULES, ALLOC_MUTANTS),
-             ("task/mod.rs", TASKMOD, TASK_RULES, TASK_MUTANTS)]
+             ("task/mod.rs", TASKMOD, TASK_RULES, TASK_MUTANTS),
+             ("interrupt/route.rs", ROUTE, ROUTE_RULES, ROUTE_MUTANTS)]
     bad, dead = [], []
     for fname, path, rules, mutants in files:
         src = open(path, encoding="utf-8").read().replace("\r\n", "\n")
@@ -343,7 +365,8 @@ def main():
               " or, if it changed deliberately, change the model and this check together.")
         return 1
     print(f"source order: {len(RULES)} orders hold in scheduler.rs, {len(DISPATCH_RULES)} in dispatch.rs, "
-          f"{len(ALLOC_RULES)} in allocator.rs and {len(TASK_RULES)} in task/mod.rs, and each fails on its mutant")
+          f"{len(ALLOC_RULES)} in allocator.rs, {len(TASK_RULES)} in task/mod.rs and {len(ROUTE_RULES)} in "
+          f"interrupt/route.rs, and each fails on its mutant")
     return 0
 
 
