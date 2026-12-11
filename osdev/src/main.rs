@@ -97,10 +97,17 @@ enum Commands {
         #[arg(long, default_value = "bare-metal")]
         mode: String,
     },
-    /// Boot the OS in QEMU with an interactive shell on stdin/stdout.
+    /// Boot the OS in QEMU with an interactive shell on stdin/stdout. With `--cmd`, boot, type each
+    /// line at the prompt in turn with nobody present, print what came back, and stop (`backlog/61`).
     Shell {
         #[arg(long, default_value = "4")]
         smp: u32,
+        /// A line to type at the gsh> prompt; repeat for more. Each waits for a fresh prompt.
+        #[arg(long)]
+        cmd: Vec<String>,
+        /// The bound on the whole scripted run, boot included, in seconds.
+        #[arg(long, default_value = "120")]
+        secs: u64,
     },
     /// Validate all service contracts against the JSON schema.
     Validate,
@@ -143,7 +150,7 @@ fn main() {
         Commands::Caps { service }   => cmd_caps(&service),
         Commands::Test { suite }     => cmd_test(&suite),
         Commands::Image { mode }     => cmd_image(&mode),
-        Commands::Shell { smp }      => cmd_shell(smp),
+        Commands::Shell { smp, cmd, secs } => cmd_shell(smp, &cmd, secs),
         Commands::Validate           => cmd_validate(),
         Commands::Conform { check, selftest, list, explain } =>
             cmd_conform(check, selftest, list, explain.as_deref()),
@@ -1813,7 +1820,7 @@ fn cmd_test(suite: &str) {
 /// Uses `-serial stdio` (bidirectional) so the shell's console_read syscall
 /// receives bytes typed in the terminal, and shell output (via ctx.log) appears
 /// on stdout. The control port (COM2) is still on TCP:5555 for `osdev restart`.
-fn cmd_shell(smp: u32) {
+fn cmd_shell(smp: u32, cmds: &[String], secs: u64) {
     // Gated for the reason `cmd_test` is: this builds through `cmd_build_bare_metal`, which runs none.
     commandment_check();
     cmd_build_bare_metal();
@@ -1827,7 +1834,11 @@ fn cmd_shell(smp: u32) {
     let limine_dir = std::path::Path::new("tools/limine");
     let image_path = disk_image::create(kernel_elf, limine_dir);
     disk_image::install_bootloader(limine_dir, &image_path);
-    qemu::run_shell(&image_path, smp);
+    if cmds.is_empty() {
+        qemu::run_shell(&image_path, smp);
+    } else if !qemu::run_shell_scripted(&image_path, smp, cmds, secs) {
+        std::process::exit(1);
+    }
 }
 
 /// Build like bare-metal, but compile the kernel with `--features

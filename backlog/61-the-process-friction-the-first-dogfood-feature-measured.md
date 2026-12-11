@@ -1,6 +1,6 @@
 # 61 - the process friction the first dogfood feature measured
 
-**Status:** OPEN - six findings, none blocking; items 2 and 3 done 2026-09-27 (`96939812`: `utilities/0_conventions.md` 2a and the `CONTRIBUTING.md` pointer); 1, 5 and 6 open, 4 kept open deliberately. Recorded because this was the first
+**Status:** OPEN - six findings, none blocking; items 2 and 3 done 2026-09-27 (`96939812`: `utilities/0_conventions.md` 2a and the `CONTRIBUTING.md` pointer); 1 done 2026-12-11 (`osdev shell --cmd`); 5 and 6 open, 4 kept open deliberately. Recorded because this was the first
 feature built *after* the rules became findable, so the friction it hit is data about the process rather
 than about the feature.
 **Found:** 2026-09-27, implementing the `wifi` verb (`1602f3df`). Each item below cost real time in that
@@ -34,6 +34,15 @@ already has a bidirectional pipe. It is only unexposed.
 **Next step:** `osdev shell --cmd "<line>"`, repeatable, matching the three port scripts' flag exactly so
 muscle memory transfers. This is the "gate the path I actually use" family of problem one layer up: the
 convenience exists on three ports and not on the one used for development.
+
+**DONE 2026-12-11.** `osdev shell --cmd "<line>"` (repeatable) and `--secs N` (the bound on the whole
+run, boot included, default 120). It waits for the first `gsh>`, types each line a byte at a time,
+waits for a FRESH prompt before the next (so a long command is not typed into, which the port scripts
+need `--await-prompt` for), prints everything COM1 said, writes it to `build/shell_serial.log`, and
+exits non-zero, naming the line, if a prompt did not come within the bound. The first run found that
+`-nographic` muxes QEMU's monitor onto stdio, so piped keystrokes reached the monitor too (`unknown
+command: 'eso'`); the scripted form boots with `-monitor none` instead. Run in QEMU:
+`osdev shell --smp 2 --cmd version --cmd "dir /"` typed both and returned `typed 2 line(s)`.
 
 ## 2. A new utility has eight registration sites, and you find the ones you missed by failing
 

@@ -124,9 +124,112 @@ pub fn run_shell(image_path: &Path, smp: u32) {
     println!("shell: launching QEMU (smp={smp}) - type 'help' at the gsh> prompt");
     println!("shell: press Ctrl-A X to quit QEMU");
 
+    let mut cmd = shell_command(&qemu, image_path, smp, false);
+    let status = cmd
+        .status()
+        .unwrap_or_else(|e| {
+            eprintln!("failed to launch QEMU at {}: {}", qemu, e);
+            eprintln!("Install QEMU from https://www.qemu.org/download/");
+            std::process::exit(1);
+        });
+
+    println!("shell: QEMU exited ({})", status);
+}
+
+/// `osdev shell --cmd`: the same boot as `run_shell`, driven with nobody present (`backlog/61` item 1),
+/// as `scripts/arm_run.py`, `pi4_run.py` and `riscv_run.py` drive theirs. Waits for the first prompt,
+/// types each line a byte at a time, and waits for a FRESH prompt before the next, so a command that
+/// runs for minutes is not typed into. Everything COM1 printed goes to stdout and to
+/// `build/shell_serial.log`. Returns false, and says why, if a prompt did not come within `secs`:
+/// a run that stopped early must not read as one that finished.
+pub fn run_shell_scripted(image_path: &Path, smp: u32, cmds: &[String], secs: u64) -> bool {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let qemu = qemu_binary();
+    println!("shell: launching QEMU (smp={smp}) to type {} line(s), bound {secs} s", cmds.len());
+    let mut cmd = shell_command(&qemu, image_path, smp, true);
+    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+       .stderr(std::process::Stdio::inherit());
+    let mut child = cmd.spawn().unwrap_or_else(|e| {
+        eprintln!("failed to launch QEMU at {}: {}", qemu, e);
+        std::process::exit(1);
+    });
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = Arc::clone(&buf);
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 { break; }
+            sink.lock().unwrap().extend_from_slice(&chunk[..n]);
+        }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let prompts = |b: &Arc<Mutex<Vec<u8>>>| -> usize {
+        let v = b.lock().unwrap();
+        v.windows(4).filter(|w| *w == b"gsh>").count()
+    };
+    // Wait for a prompt count above `seen`, or the bound. True if it came.
+    let await_prompt = |seen: usize| -> bool {
+        while Instant::now() < deadline {
+            if prompts(&buf) > seen { return true; }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        false
+    };
+
+    let mut ok = await_prompt(0);
+    let mut why = String::from("no gsh> prompt after boot");
+    if ok {
+        std::thread::sleep(Duration::from_millis(1500));
+        // QEMU's -serial stdio can drop the first byte after boot (the port scripts found it): an empty
+        // line the shell ignores absorbs it.
+        let _ = stdin.write_all(b"\n");
+        let _ = stdin.flush();
+        std::thread::sleep(Duration::from_millis(500));
+        for c in cmds {
+            let seen = prompts(&buf);
+            for byte in c.bytes().chain(std::iter::once(b'\n')) {
+                if stdin.write_all(&[byte]).and_then(|_| stdin.flush()).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if !await_prompt(seen) {
+                ok = false;
+                why = format!("no fresh gsh> prompt after `{c}`");
+                break;
+            }
+        }
+        // Let the last prompt's line finish printing.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let out = buf.lock().unwrap().clone();
+    let _ = std::fs::create_dir_all("build");
+    let _ = std::fs::write("build/shell_serial.log", &out);
+    print!("{}", String::from_utf8_lossy(&out));
+    if ok {
+        println!("\nshell: typed {} line(s); serial in build/shell_serial.log", cmds.len());
+    } else {
+        eprintln!("\nshell: STOPPED within the {secs} s bound - {why}; serial in build/shell_serial.log");
+    }
+    ok
+}
+
+/// The QEMU command line both `run_shell` forms boot with. `scripted` drops `-nographic`, which muxes
+/// QEMU's monitor onto stdio: piped input then reached the monitor as well as COM1 (the first run typed
+/// `version` and the monitor answered `unknown command: 'eso'`). With `-monitor none` stdin is COM1's alone.
+fn shell_command(qemu: &str, image_path: &Path, smp: u32, scripted: bool) -> std::process::Command {
     let image_str = image_path.to_string_lossy().replace('\\', "/");
 
-    let mut cmd = std::process::Command::new(&qemu);
+    let mut cmd = std::process::Command::new(qemu);
     cmd.args([
         "-drive",
         &format!("format=raw,file={image_str},if=ide"),
@@ -150,22 +253,18 @@ pub fn run_shell(image_path: &Path, smp: u32) {
         "hda-output,audiodev=snd0,mixer=on",
         "-display",
         "none",
-        "-nographic",
         "-no-reboot",
         "-no-shutdown",
     ]);
+    if scripted {
+        cmd.args(["-monitor", "none"]);
+    } else {
+        cmd.arg("-nographic");
+    }
     if kvm_available() {
         cmd.arg("-enable-kvm");
     }
-    let status = cmd
-        .status()
-        .unwrap_or_else(|e| {
-            eprintln!("failed to launch QEMU at {}: {}", qemu, e);
-            eprintln!("Install QEMU from https://www.qemu.org/download/");
-            std::process::exit(1);
-        });
-
-    println!("shell: QEMU exited ({})", status);
+    cmd
 }
 
 // ---------------------------------------------------------------------------
