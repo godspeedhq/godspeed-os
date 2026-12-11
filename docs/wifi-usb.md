@@ -256,6 +256,23 @@ after 3 transaction errors`), and every read after it timed out - all six downlo
 RUNNING, joined WPA2, `ping` answered. So the re-run does not rescue a stage that fails three times running,
 and a chip left that way answers nothing until it loses power, as R2b found. A boot case, not the replug
 case the card was built for. One sighting, not entered in the backlog.
+
+**Seen again, five times, after a storm, 2026-12-11 (the Pi 2 card at `46da6ce2`).** `chaos max-carnage
+all-services 100` ended with the kernel alive and storage back, and the dongle then failed exactly as above:
+the firmware verified, one block's STATUS stage errored three times, every read after it timed out, and
+`wifi-usb`'s port reset did not bring the chip back. It lost the same way on a replug with fresh power, and
+again after `kill dwc2`. After `kill all-services` the first download try failed and the second ran: RUNNING,
+joined WPA2. So the wedge is a race the chip sometimes loses, not a state the storm leaves behind. Still not
+entered in the backlog.
+
+**A second fault showed in the same run, in `dwc2` and not the chip.** The `dwc2` instance chaos restarted a
+second before the storm ended could not bring up any new HIGH-speed device: every replug, on ports 2, 4 and 5,
+failed on the first descriptor read at address 0 (`DATA-IN stage gave up after 3 transaction errors`), while
+the low-speed keyboard enumerated through its split on the same instance. `kill dwc2` cleared it: the next
+instance enumerated the dongle at once. A killed `dwc2` leaves the controller's DMA running inside its arena
+(the kernel says so at the kill), and the register dumps showed channels still enabled, so state a restart
+does not clear is the first place to look. Not understood yet; recorded rather than guessed at. The recovery
+is `kill dwc2`, then a replug.
 One more thing the R2 run settled: on the U1b run the third replug came up at full speed through the hub's
 transaction translator, and every vendor read failed. In the R2 run both replugs came up at high speed and
 read the chip at once, so that was the insertion; it is recorded here in case it returns.
