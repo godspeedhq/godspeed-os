@@ -1260,8 +1260,9 @@ service for output, and the right to claim the foreground. Asked at install like
 that matters, and it is never given silently. *(2026-10-25, as built: there is no contract key. An app is
 asked for `console` at install by its kind (`services/godspeed-pm/src/install.rs`), and the supervisor
 starts it with `SPAWN_FLAG_REQ_CONSOLE` when its grant names it (CLAUDE.md 14.1 amendment).)* *(2026-11-07:
-the foreground is a port's, and riscv64 has none: there the claim answers -1 (`backlog/90` D27), the shell keeps
-reading while an app runs, and `gs::app` carries on without the keyboard to itself.)*
+the foreground is a port's, and riscv64 had none: there the claim answered -1 (`backlog/90` D27), the shell kept
+reading while an app ran, and `gs::app` carried on without the keyboard to itself. 2026-12-11: riscv64 has it
+now, ported from the Pi 2; what it still does not do is keep other output off the screen while an app runs.)*
 
 **Lifecycle.** Started by typing its name, as a utility, and in the foreground until it ends. The shell's
 `[q]` cannot reach a program that owns the keyboard, so the way out is the app's own (its quit key) or from

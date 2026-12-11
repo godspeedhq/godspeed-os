@@ -262,8 +262,12 @@ all-services 100` ended with the kernel alive and storage back, and the dongle t
 the firmware verified, one block's STATUS stage errored three times, every read after it timed out, and
 `wifi-usb`'s port reset did not bring the chip back. It lost the same way on a replug with fresh power, and
 again after `kill dwc2`. After `kill all-services` the first download try failed and the second ran: RUNNING,
-joined WPA2. So the wedge is a race the chip sometimes loses, not a state the storm leaves behind. Still not
-entered in the backlog.
+joined WPA2. That read as a race the chip sometimes loses. **The re-card at `d5721c94` the same day says
+otherwise:** under the `dwc2` instance the storm restarted, all three downloads failed this way (ports 4, 2 and
+4, each with fresh power), as all four had on the first card; under a `dwc2` restarted calmly (`kill dwc2` or
+`kill all-services`) one failed, one ran on its second try and one on its first. So the wedge follows the
+`dwc2` instance a storm restarted, not the chip, and the recovery is a calm `kill dwc2` with the dongle
+unplugged, then plugging it in. Still not entered in the backlog.
 
 **A second fault showed in the same run, in `dwc2` and not the chip.** The `dwc2` instance chaos restarted a
 second before the storm ended could not bring up any new HIGH-speed device: every replug, on ports 2, 4 and 5,
