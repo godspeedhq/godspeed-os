@@ -1820,15 +1820,89 @@ pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {
     // mirrors the serial write to the screen rather than writing the screen separately, so the flag
     // selects nothing here. What it did select was whether the early-boot log captured the bytes,
     // which is not what any caller is asking about.
-    let _ = to_fb;
+    //
+    // It does one thing now: output from the foreground owner RENEWS its claim. `to_fb` is true exactly when
+    // the writer owns the console or nobody does - the predicate the gate uses - and drawing is the evidence
+    // that a full-screen app is still doing the job it took the console for. Same as the Pi 2 (`arch/arm`).
+    if to_fb && CONSOLE_FOREGROUND.load(Ordering::Acquire) != u32::MAX {
+        CONSOLE_FG_RENEWED.store(read_cycle_counter(), Ordering::Relaxed);
+    }
     serial_write_bytes_lockfree(s);
 }
-// No console echo and no foreground on this port yet: each says so, and its syscall answers -1 (backlog/90 D27).
+// No console echo on this port: it says so, and its syscall answers -1 (backlog/90 D27).
 pub fn set_console_echo(on: bool) -> bool { let _ = on; false }
-pub fn claim_console_foreground(task_slot: u32) -> bool { false }
-pub fn release_console_foreground() -> bool { false }
-pub fn release_console_foreground_if_owner(task_slot: u32) {}
-pub fn console_foreground_allows(task_slot: u32) -> bool { true }
+
+// Console FOREGROUND. `u32::MAX` = unclaimed (anyone may read); otherwise the task slot of the full-screen app
+// that owns the console. Same semantics as the Pi 2 (`arch/arm/mod.rs`) and x86.
+//
+// These were stubs, with the claim refused and `console_foreground_allows` hardwired to `true`. So the shell never
+// stepped aside for `chaos`: it sat blocked in `console_read` through the whole storm, and when `chaos` ended
+// nothing woke it - `gsh>` came back only when someone pressed Enter (the VisionFive card, 2026-12-11). The Pi 4
+// had the same symptom until its port got this half.
+//
+// What this port still does NOT do: keep a non-owner's output off the screen. The display mirrors the serial
+// write (`console_write_bytes_gated` above), so log lines from services a storm restarts still paint over a
+// full-screen app here. Input and the prompt are what this fixes.
+static CONSOLE_FOREGROUND: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// How long a console claim survives without the owner producing output, in seconds. A full-screen app renews
+/// by DRAWING, every frame, so a working one never notices this; one that has stopped drawing has stopped being
+/// a full-screen app, whatever its task state says. The bound is what keeps the claim from being authority a task
+/// holds for ever after it stopped using it (26.6). The Pi 2's figure, which covers its slowest `chaos` round.
+const CONSOLE_FG_LEASE_SECS: u64 = 45;
+/// When the claim was taken or last renewed, in `read_cycle_counter` ticks (the timebase).
+static CONSOLE_FG_RENEWED: AtomicU64 = AtomicU64::new(0);
+
+/// Claim exclusive console input, for a BOUNDED term.
+pub fn claim_console_foreground(task_slot: u32) -> bool {
+    CONSOLE_FG_RENEWED.store(read_cycle_counter(), Ordering::Relaxed);
+    CONSOLE_FOREGROUND.store(task_slot, Ordering::Release);
+    true
+}
+
+/// Has the current claim lapsed? Released and reported once, at the moment it happens (invariant 12).
+fn console_fg_lapsed() -> bool {
+    if CONSOLE_FOREGROUND.load(Ordering::Acquire) == u32::MAX { return false; }
+    let hz = (timebase_hz() as u64).max(1);
+    let since = read_cycle_counter().wrapping_sub(CONSOLE_FG_RENEWED.load(Ordering::Relaxed));
+    if since / hz < CONSOLE_FG_LEASE_SECS { return false; }
+    CONSOLE_FOREGROUND.store(u32::MAX, Ordering::Release);
+    wake_console_waiter();
+    serial_write_bytes_lockfree(b"console: the foreground app stopped drawing - its claim lapsed, console returned
+");
+    true
+}
+
+pub fn release_console_foreground() -> bool {
+    CONSOLE_FOREGROUND.store(u32::MAX, Ordering::Release);
+    wake_console_waiter();
+    true
+}
+
+pub fn release_console_foreground_if_owner(task_slot: u32) {
+    if CONSOLE_FOREGROUND
+        .compare_exchange(task_slot, u32::MAX, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        wake_console_waiter();
+    }
+}
+
+/// May `task_slot` read console input? True when the foreground is unclaimed or this task holds it.
+pub fn console_foreground_allows(task_slot: u32) -> bool {
+    let owner = CONSOLE_FOREGROUND.load(Ordering::Acquire);
+    if owner == u32::MAX || owner == task_slot { return true; }
+    console_fg_lapsed() // a claim nobody is renewing does not keep the console
+}
+
+/// Wake a task parked in a muted blocking console read, so a released foreground resumes it at once instead of
+/// leaving it asleep until the next keystroke.
+fn wake_console_waiter() {
+    let w = CONSOLE_READ_WAITER.load(Ordering::Acquire);
+    if w != u32::MAX {
+        crate::task::scheduler::wake_by_slot(w as usize, 0);
+    }
+}
 pub fn console_boot_complete() -> bool { false }
 /// Inject a byte as though it had been typed. The kernel uses this to deliver a newline that
 /// re-prompts a shell, and a keyboard SERVICE would use it to deliver real keys.
