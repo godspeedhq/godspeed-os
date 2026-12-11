@@ -76,6 +76,9 @@ and each is recorded for the model to follow.
    server cannot derive a second copy. The number stays out of `Cap`: no capability-model rule reads it, the reply
    side models it (`ReplyTag.lean`), and Creusot proves the kernel's narrowing and copying keep it. A kernel state
    is now a capability-model state with each cap's number forgotten.
+   **Tied for the reply side 2026-12-11** (`MISCIS/JoinReplyCap.lean`): a ghost record of which slot holds each
+   call's reply cap stands for the number, so a reply lands only through that capability and spends it
+   (limitations item 24).
 3. **A task marked dead still takes steps until it leaves its core.** `Sched.lean` models exactly this, but the
    memory and interrupt models require a live task for `allocMem`, `write` and `unmask`. The kernel lets a dying
    task still on its core run `AllocMem` (`current_task_claim_alloc` checks the slot is valid, not live) and
@@ -169,7 +172,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 | `LifeStep.register` | `routing::try_register`, `take_stale_waiters`, `task::wake_stale_senders` | current (D36) | pinned: host `t11_a_reregistered_id_hands_back_its_stale_blocked_sender` | - |
 | `LifeStep.killEp` | `routing::kill_endpoint` | current | pinned: host t0, t1b | - |
 | `LifeStep.killTask` | `kill_task_by_slot`, and since D37 `reserve_task_slot` | **changed**: cleared twice, at death and at reuse | partial: host t6; the order, **pinned 2026-12-10** by host t13 | - (the clear at reuse is shown to find nothing in the model, `respawn_finds_no_sender`, 2026-12-10: there a kill is one step) |
-| `sendRoom` | `handle_send`, `routing::enqueue` | **changed**: a numbered reply goes to the reply place | pinned: Creusot `enqueue`, host t0, t2a | - (said why, 2026-12-10: limitations item 19 (d), the extra runs only add behaviours, and no claim is liveness) |
+| `sendRoom` | `handle_send`, `routing::enqueue` | **changed**: a numbered reply goes to the reply place | pinned: Creusot `enqueue`, host t0, t2a | - (said why, 2026-12-10: limitations item 19 (d), the extra runs only add behaviours, and no claim is liveness; **closed in `Sys3c` 2026-12-11**, item 24) |
 | `kernelSend`, `sendFull`, `call`, `reply`, `recvEmpty`, `recvNone`, `recvPromote` | `routing::enqueue_from_interrupt`, `block_sender`, `begin_call`, `call_dequeue`, `dequeue`, `promote_waiter`, `take_oldest` | current | pinned: host t0, t1a-t1d, t2a, t2c, t12, t9; Creusot `dequeue` | - |
 | JoinReply `spawn`, `kill`, `call`, `land`, `move`, `ret`, `timeout`, `dead` | `routing::try_register`, `kill_endpoint`, `take_call_waiter`, `begin_call`, `place_reply_locked`, `call_dequeue`, `end_call`, `withdraw_receiver` | current | pinned: host t3, t5a-c, t9, t12a-f | - |
 | JoinReply `Sys3Step.life`, `ipcOnly` | as Join's `life` | current | review | hard |

@@ -96,6 +96,10 @@ What the machine-checked results do NOT establish. Read this before citing any o
     send still has its step (a numbered one `land`, an ordinary one `sendRoom`), so every claim, being over all
     reachable states, holds of the kernel's, which are among them; liveness, which an extra run could break, is not
     claimed (item 6). Memory, scheduling and interrupts are still not joined (item 2).
+    **(a), (b) and (d) are closed, 2026-12-11** (`MISCIS/JoinReplyCap.lean`, item 24): the reply cap is the capability
+    model's capability, a joined run where a reply lands is built (`Tests/JoinReplyCap.lean`, `returned`), and a
+    numbered send never reaches a queue. That model sits beside `Sys3` and projects onto it (`j3c_base_reachable`);
+    the joins above `Sys3` (`Sys4` to `Sys6`) are still built on `Sys3`, so for them (a) and (d) stand. (c) is open.
 20. **Interrupt routing is joined by liveness, not by ownership** (`MISCIS/JoinIrq.lean`, 2026-12-09). Routes stay on
     live endpoints, or a dying task's (J-10), and a delivered interrupt is IPC's kernel message in the same step. Not
     tied: the interrupt model's owner of an endpoint id is its own record, not the capability model's task endpoint,
@@ -124,3 +128,11 @@ What the machine-checked results do NOT establish. Read this before citing any o
     lock and returns); `claimed_is_ours`'s pin check is a step that makes the re-read fail, not a model of the pin;
     the abandoned kill (a wait that times out frees nothing) is not a step, which only removes frees. It is not
     joined to the scheduler model, where the claim stays one step (A20).
+24. **The reply cap is tied to the capability model by a ghost record of its slot** (`MISCIS/JoinReplyCap.lean`,
+    2026-12-11). The kernel keeps a call's number in the capability (`Capability::call`); the model keeps, per call,
+    the task and slot its reply cap is in (`loc`). Where this allows more than the kernel, each only adding runs, so
+    every safety claim holds of the kernel's: a capability step of another kind (a remove, an ordinary transfer, a
+    spend) may act on a call's slot without the record changing, after which no reply lands through it, which only
+    removes replies (the kernel's own transfer of a reply cap is the model's `move`); and a slot the record names may
+    come to hold another capability with SEND and ONCE for the same mailbox, through which a reply may then land
+    while that call is the one awaited. It sits beside `Sys3`, not under `Sys4` to `Sys6` (item 19).

@@ -159,6 +159,15 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinReply.reach_q3
 #print axioms MISCIS.Tests.JoinReply.call_awaited
 #print axioms MISCIS.Tests.JoinReply.no_land_without_cap
+#print axioms MISCIS.j3c_base_reachable
+#print axioms MISCIS.j3c_loc_holder
+#print axioms MISCIS.j3c_land_through_reply_cap
+#print axioms MISCIS.Tests.JoinReplyCap.reach_c5
+#print axioms MISCIS.Tests.JoinReplyCap.landed
+#print axioms MISCIS.Tests.JoinReplyCap.returned
+#print axioms MISCIS.Tests.JoinReplyCap.base_run
+#print axioms MISCIS.Tests.JoinReplyCap.numbered_send_is_ipc
+#print axioms MISCIS.Tests.JoinReplyCap.numbered_send_refused
 #print axioms MISCIS.j4_sys3_reachable
 #print axioms MISCIS.j4_irq_reachable
 #print axioms MISCIS.j4_sys_reachable

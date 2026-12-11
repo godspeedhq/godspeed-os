@@ -131,6 +131,21 @@ spawns and picks the supervisor through the whole join, and shows memory cannot 
 | J-15 | 10.1 | memory and IPC agree on which tasks are live | `j6_mem_agree` | Machine-checked | Source-reviewed | |
 | J-16 | 10.5 | a dead task's memory is reclaimed only when the scheduler has no core on it | `j6_reclaim_quiescent`, from `j6_cover`; `no_leave_while_running`, `idle_breaks` show both rule something out | Machine-checked | Source-reviewed: `core_still_using`, `CORE_LEAVING` before reclaim (`task/scheduler.rs`) | the scheduler's "on a core" and memory's "running or leaving" are tied in one direction (a core on a task is known to memory); limitations, item 22 |
 
+**The reply cap, as a capability (2026-12-11).** `MISCIS/JoinReplyCap.lean` closes three of limitation 19's four gaps.
+It keeps, as a ghost, the slot each call's reply cap is in. `Call` moves the caller's reply cap, one-shot, into the
+table of the target's owner, as the capability model's transfer, in the same step as IPC's call and the reply side's.
+A reply lands only through that slot, which must hold a valid SEND capability for the mailbox carrying ONCE, and the
+landing spends it. Moving the cap to a worker is the capability model's transfer of that slot. An ordinary send, a
+blocking send or a `Call` may not go out through such a slot. Proofs in `MISCIS/Proofs/JoinReplyCap.lean`;
+`Tests/JoinReplyCap.lean` runs boot, a call, the child's reply through the moved cap and the call's return, and shows
+that the joined IPC model's ordinary send through the reply cap is not a step here.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| J-17 | 8.2 | every joined theorem holds with the reply cap tied: each step is one or two steps of `MISCIS/JoinReply.lean` | `j3c_base_reachable` | Machine-checked | Source-reviewed | |
+| J-18 | 8.2, 7.6 | a reply lands only through the slot holding that call's reply cap, a valid SEND capability for the mailbox carrying ONCE, and the landing spends it; the slot's holder is the one the reply side names | `j3c_land_through_reply_cap`, `j3c_loc_holder`; `returned` reaches a landed reply and its return | Machine-checked | Source-reviewed: `do_call` posts the cap with ONCE and its number, `place_reply_locked` takes a numbered send, `spend_once` | the record is a ghost of `Capability::call`; limitations item 24 says where it allows more than the kernel |
+| J-19 | 8.2 | a numbered send never reaches a queue | `Sys3cStep.ipcOnly`, `Sys3cStep.call` (by construction); `numbered_send_is_ipc` and `numbered_send_refused` show the guard rules a step out | By construction | Source-reviewed: `place_reply_locked` or `ReplyDead`, never `enqueue` | |
+
 ## Memory isolation (M), Phase 5, 2026-12-07
 
 The model is `MISCIS/Memory.lean`; the proofs `MISCIS/Proofs/Memory.lean` and `MISCIS/Proofs/UserPtr.lean`. Every

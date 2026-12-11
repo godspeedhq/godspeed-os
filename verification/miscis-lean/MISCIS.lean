@@ -35,6 +35,8 @@ import MISCIS.ReplyTag
 import MISCIS.Proofs.ReplyTag
 import MISCIS.JoinReply
 import MISCIS.Proofs.JoinReply
+import MISCIS.JoinReplyCap
+import MISCIS.Proofs.JoinReplyCap
 import MISCIS.JoinIrq
 import MISCIS.Proofs.JoinIrq
 import MISCIS.JoinSched
