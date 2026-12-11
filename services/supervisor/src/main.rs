@@ -1294,19 +1294,21 @@ fn usb_class_hosts(c: &check::Contract, usb: &UsbState, pci_absent: bool) -> ([&
     (out, n)
 }
 
-/// Is there NO device of the contract's PCI class on this machine? True for a contract naming none, and where there
-/// is no configuration space to scan (no `hw-enumerator`: the Pi 2). Asked of `hw-enumerator`, as a driver's BDF is;
-/// a reporter that does not answer is NOT taken as absent, so a USB host is never granted on a guess.
-fn pci_class_absent(ctx: &ServiceContext, c: &check::Contract) -> bool {
-    let Some(class) = c.pci_class else { return true };
+/// Is there NO device of the contract's PCI class on this machine? `Some(true)` for a contract naming none, and where
+/// there is no configuration space to scan (no `hw-enumerator`: the Pi 2). Asked of `hw-enumerator`, as a driver's BDF
+/// is. `None` when it does not answer (killed, or still starting): NOT taken as absent, so a USB host is never granted
+/// on a guess, and NOT taken as present either, because a driver started on that answer would keep it for its whole
+/// life. A caller given `None` sets `UsbState::storage_unsure`, and [`storage_recheck`] asks again until it can say.
+fn pci_class_absent(ctx: &ServiceContext, c: &check::Contract) -> Option<bool> {
+    let Some(class) = c.pci_class else { return Some(true) };
     #[cfg(has_hw_enumerator)]
     {
-        matches!(ask_bdf_answer(ctx, class), Some(0))
+        ask_bdf_answer(ctx, class).map(|bdf| bdf == 0)
     }
     #[cfg(not(has_hw_enumerator))]
     {
         let _ = (ctx, class);
-        true
+        Some(true)
     }
 }
 
@@ -1314,7 +1316,13 @@ fn pci_class_absent(ctx: &ServiceContext, c: &check::Contract) -> bool {
 /// other peers, and record it in the map. `core` as [`spawn_mapped`] takes it.
 fn spawn_usb_class(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, name: &str, core: u32) -> bool {
     let Some(c) = usb_class_contract(name) else { return spawn_mapped(ctx, map, name, core) };
-    let (hosts, nh) = usb_class_hosts(&c, usb, pci_class_absent(ctx, &c));
+    let absent = pci_class_absent(ctx, &c);
+    if absent.is_none() {
+        ctx.log_fmt(format_args!(
+            "supervisor: {} started with no USB host - hw-enumerator could not say whether this machine has its PCI disk controller; asked again until it can", name));
+        usb.storage_unsure.set(true);
+    }
+    let (hosts, nh) = usb_class_hosts(&c, usb, absent == Some(true));
     let mut peers: [&str; check::MAX_PEERS] = [""; check::MAX_PEERS];
     let mut n = 0;
     for p in c.peers().filter(|p| image_holds(p) && !STORAGE_HOSTS.contains(p)) {
@@ -1327,7 +1335,39 @@ fn spawn_usb_class(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, n
         ctx.log_fmt(format_args!("supervisor: {} given {} - it reports a USB disk bound", name, hosts[0]));
     }
     // An empty list would mean "the row's own", which for this contract is the same minus the hosts.
-    spawn_mapped_with(ctx, map, name, core, &peers[..n])
+    let ok = spawn_mapped_with(ctx, map, name, core, &peers[..n]);
+    // What this instance holds, so [`storage_recheck`] can tell whether it holds what it should.
+    if let Some(i) = BUILTIN.iter().position(|b| b.0 == name) {
+        if i < usb.given.len() { usb.given[i].set(if ok { Some((hosts, nh)) } else { None }); }
+    }
+    ok
+}
+
+/// A STORAGE DRIVER STARTED ON AN UNANSWERED QUESTION IS STARTED AGAIN ONCE IT IS ANSWERED. Whether `block-driver`
+/// is given a USB host depends on `hw-enumerator` saying the machine has no PCI disk controller
+/// ([`pci_class_absent`]). Under a storm both die together; asked while `hw-enumerator` was restarting, the answer
+/// was `None`, the driver was started with no host, and nothing looked again: the host's disk report had not CHANGED,
+/// so [`storage_report`] never acted, and the driver's own self-heal needs a host it was never given. Storage stayed
+/// down after `chaos max-carnage` on the VisionFive (2026-12-11). So: while `UsbState::storage_unsure` is set, the
+/// main loop wakes on a bound and asks here; once the answer comes, a driver this supervisor started (`given`) whose
+/// hosts differ from what it should hold is restarted, by a kill the ordinary restart path answers. One adopted from
+/// a previous supervisor (`given` is `None`) is left as it is, as [`storage_report`] leaves it.
+fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
+    if !usb.storage_unsure.get() { return; }
+    for (i, b) in BUILTIN.iter().enumerate() {
+        let Some(c) = usb_class_contract(b.0) else { continue };
+        let Some(absent) = pci_class_absent(ctx, &c) else { return };   // still cannot say; the next pass asks
+        let Some(had) = usb.given.get(i).and_then(|g| g.get()) else { continue };
+        let want = usb_class_hosts(&c, usb, absent);
+        if want == had || !name_alive(ctx, b.0) { continue; }
+        ctx.log_fmt(format_args!(
+            "supervisor: {} is restarted to hold the USB host(s) it should ({} now, {} given) - hw-enumerator answers again",
+            b.0, want.1, had.1));
+        if let Err(e) = ctx.kill(b.0) {
+            ctx.log_fmt(format_args!("supervisor: {} could not be restarted ({:?}) - it keeps the hosts it has", b.0, e));
+        }
+    }
+    usb.storage_unsure.set(false);
 }
 
 /// Ask `hw-enumerator` which device carries this class code. Zero means "no answer" - the kernel
@@ -1374,6 +1414,12 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     const TRIES: u32 = 3;
     let c = class_code.to_le_bytes();
     let mut buf = [0u8; 16];
+    // A RESTARTED `hw-enumerator` is reached by looking its name up again, once. The request resolves the peer
+    // through the SDK's send-cap cache, which still holds the dead instance's cap: every ask after a restart
+    // answered `SendFailed`, for ever (298 times in one QEMU storm, 2026-12-11), and the storage driver spawned
+    // on those asks never got its USB host. `SendFailed` says the send never left, and `PeerDied` that it left
+    // for an instance that died: a class question is safe to ask again either way.
+    let mut reacquired = false;
     for _ in 0..TRIES {
         match ctx.request_with_reply_deadline_outcome_into(
             "hw-enumerator", &[OP_BY_CLASS, c[0], c[1], c[2], PREFER_OWN], &mut buf, ANSWER_SECS)
@@ -1397,7 +1443,21 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
                     "supervisor: hw-enumerator answered {} byte(s) where a class answer is 8 (an answer to another question) - discarded, asking again",
                     n));
             }
-            _ => return None,
+            DeadlineOutcomeInto::SendFailed | DeadlineOutcomeInto::PeerDied if !reacquired => {
+                reacquired = true;
+                if !gs::cap::reacquire(ctx, "hw-enumerator") {
+                    ctx.log_fmt(format_args!(
+                        "supervisor: hw-enumerator could not be reacquired by name to ask class {:#08x} - not running", class_code));
+                    return None;
+                }
+            }
+            other => {
+                // SAID, not swallowed: a caller that reads this `None` as "no answer" decides something on it
+                // (`pci_class_absent` leaves a storage driver without its USB host until it can ask again).
+                ctx.log_fmt(format_args!(
+                    "supervisor: hw-enumerator did not answer class {:#08x} ({:?})", class_code, other));
+                return None;
+            }
         }
     }
     ctx.log_fmt(format_args!(
@@ -1852,13 +1912,26 @@ struct UsbState {
     /// a running storage driver: that driver was wired by the supervisor before this one, from the same reports, and
     /// restarting it to re-learn what it already holds would take `fs`'s disk away on every supervisor respawn.
     storage_quiet: [bool; usbdev::HOSTS],
+    /// A storage driver was started, or a disk report weighed, while `hw-enumerator` could not say whether this
+    /// machine has the driver's PCI disk controller ([`pci_class_absent`] gave `None`). While set, the main loop
+    /// wakes on a bound and [`storage_recheck`] asks again. A `Cell` because the spawn paths hold `&UsbState`.
+    storage_unsure: core::cell::Cell<bool>,
+    /// The USB hosts each built-in storage driver (by `BUILTIN` index) was given when THIS supervisor last started
+    /// it; `None` for one it did not start (adopted) or whose start failed.
+    given: [core::cell::Cell<Option<([&'static str; 2], usize)>>; BUILTIN_MAX],
 }
+
+/// At least `BUILTIN.len()`: the size of `UsbState::given`, checked below.
+const BUILTIN_MAX: usize = 64;
+const _: () = assert!(BUILTIN.len() <= BUILTIN_MAX, "UsbState::given must have a place for every built-in");
 
 impl UsbState {
     const fn new() -> Self {
         UsbState { present: [false; USB_MATCH_MAX], by_host: [None; usbdev::HOSTS], reported: [false; usbdev::HOSTS],
                    heard: false, ready: false, storage: [false; usbdev::HOSTS],
-                   storage_quiet: [false; usbdev::HOSTS] }
+                   storage_quiet: [false; usbdev::HOSTS],
+                   storage_unsure: core::cell::Cell::new(false),
+                   given: [const { core::cell::Cell::new(None) }; BUILTIN_MAX] }
     }
 
     /// Each row's device is present when a host its driver is wired to has it bound.
@@ -2035,8 +2108,18 @@ fn storage_report(ctx: &ServiceContext, usb: &mut UsbState, present: bool, host:
     for (i, b) in BUILTIN.iter().enumerate() {
         let (Some(c), Some(before)) = (usb_class_contract(b.0), befores[i]) else { continue };
         if usb_class_hosts(&c, usb, true) == before { continue; }
-        // The host set changed - unless this machine has the PCI device, where no host is ever given.
-        if !pci_class_absent(ctx, &c) { continue; }
+        // The host set changed - unless this machine has the PCI device, where no host is ever given. Not known
+        // (`hw-enumerator` did not answer): asked again by `storage_recheck`, not decided on a guess.
+        match pci_class_absent(ctx, &c) {
+            Some(true) => {}
+            Some(false) => continue,
+            None => {
+                ctx.log_fmt(format_args!(
+                    "supervisor: {} - hw-enumerator could not say whether it has a PCI disk controller; asked again until it can", b.0));
+                usb.storage_unsure.set(true);
+                continue;
+            }
+        }
         if quiet {
             ctx.log_fmt(format_args!("supervisor: {} adopted with its USB host as {} last reported it - left as it is", b.0, hname));
             continue;
@@ -2709,7 +2792,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     loop {
         // While the installed list is still owed (`fs` had not answered at boot), the wait is BOUNDED so the
         // list is asked for again; once read, this blocks as it always did.
-        let msg = if inst.boot_pending() { gs::ipc::recv_within(&ctx, 2) } else { Some(gs::ipc::recv(&ctx)) };
+        // So is it while a storage driver waits on an answer `hw-enumerator` could not give (`storage_recheck`).
+        let msg = if inst.boot_pending() || usb.storage_unsure.get() { gs::ipc::recv_within(&ctx, 2) }
+                  else { Some(gs::ipc::recv(&ctx)) };
         if let Some(msg) = msg {
             handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &msg);
             name_map.release_handoff(&ctx);
@@ -2737,6 +2822,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // sent (the kernel says which, `UNHEARD` / dropped). It would otherwise stay dead forever (the "fs
         // gone from observe after a storm" bug). Cheap when nothing is dead.
         reconcile(&ctx, &mut name_map, &usb, &mut inst, &mut events);
+        storage_recheck(&ctx, &usb);
         tell_radio_of_dongle(&ctx, &name_map, &usb, &inst, &mut told_radio);
         name_map.release_handoff(&ctx);
     }
