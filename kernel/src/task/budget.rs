@@ -9,10 +9,12 @@ pub const PAGE: u64 = 4096;
 /// `AllocMem`'s claim of `size` bytes on a task that has `already` charged against `limit`.
 ///
 /// `Some(aligned)`: `size` rounded up to whole pages, and `already + aligned <= limit`, so the caller charges
-/// `aligned`. `None`: the claim would pass the limit (`AllocDenied`). A size so large that rounding it up would
-/// wrap is taken as `u64::MAX`, which no limit admits.
+/// `aligned`. `None`: the claim would pass the limit (`AllocDenied`), or the arithmetic would wrap - a size whose
+/// rounding wraps, or a charge whose true sum passes `u64::MAX` - which is refused at every limit, `u64::MAX`
+/// included (backlog/90 D43). So a granted size plus `PAGE - 1` never wraps either, which `handle_alloc_mem`'s
+/// page count relies on.
 pub fn claim(already: u64, limit: u64, size: u64) -> Option<u64> {
-    let aligned = size.checked_add(PAGE - 1).map(|v| v & !(PAGE - 1)).unwrap_or(u64::MAX);
-    if already.saturating_add(aligned) > limit { return None; }
+    let aligned = size.checked_add(PAGE - 1)? & !(PAGE - 1);
+    if already.checked_add(aligned)? > limit { return None; }
     Some(aligned)
 }

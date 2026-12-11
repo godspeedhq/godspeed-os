@@ -14,8 +14,8 @@ revoke or a death. `src/spawn.rs` proves that decoding a `SpawnImage` request ne
 supervisor sends: each field at its offset, a name of every admitted length fits its buffer (the D30 panic), and the
 peer and install lists stay within their bounds (MISCIS-Lean's LIF-L3). `src/budget.rs` checks `AllocMem`'s
 arithmetic (`kernel/src/task/budget.rs`): a granted claim keeps the task within its limit, is whole pages covering
-the request, and only a claim past the limit is refused - for any limit below `u64::MAX`, the one the supervisor
-never sends (backlog/90 D43). What none of them establishes: that a syscall validates before it acts
+the request, and only a claim past the limit is refused - for any limit, `u64::MAX` included (backlog/90 D43,
+fixed 2026-12-11). What none of them establishes: that a syscall validates before it acts
 (`scripts/syscall_gate_check.py` does) or acts on what it validated. `verification/invariants/registry.md` records
 what checks each invariant, and how strongly.
 
