@@ -64,6 +64,9 @@ pub type TaskName = crate::smp::names::Name<TASK_NAME_MAX>;
 /// This slot's name, or `""` for a slot that has none.
 pub fn task_name(slot: usize) -> TaskName { TASK_NAMES.get(slot) }
 
+/// The name of the task this core is running, or `""` when it runs none.
+pub fn current_task_name() -> TaskName { TASK_NAMES.get(current_task_slot()) }
+
 /// Is core `cid` still using `slot` - either running it, or not yet finished leaving it?
 ///
 /// The kill path's spin-wait asks this before reclaiming a task's stack and page tables. It used to

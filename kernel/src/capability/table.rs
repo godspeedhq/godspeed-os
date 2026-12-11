@@ -75,8 +75,11 @@ impl CapTable {
         if !cap.generation.matches(record.generation) {
             // Only log for endpoint resources (id>=100) to avoid startup test noise.
             if cap.resource_id.0 >= 100 {
-                crate::kprintln!("cap::get: ResourceId({}) gen mismatch cap={} rec={} liveness={:?}",
-                    cap.resource_id.0, cap.generation.0, record.generation.0, record.liveness);
+                // `by=` names the task whose system call held the stale cap, so a client that keeps a
+                // capability past its peer's restart names itself (backlog/86).
+                crate::kprintln!("cap::get: ResourceId({}) gen mismatch cap={} rec={} liveness={:?} by={}",
+                    cap.resource_id.0, cap.generation.0, record.generation.0, record.liveness,
+                    crate::task::scheduler::current_task_name());
             }
             return Err(match record.liveness {
                 Liveness::Dead    => CapError::EndpointDead,

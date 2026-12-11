@@ -83,6 +83,10 @@ pub mod task {
     mod limits;
     pub use limits::{MAX_SEND_PEERS, PEER_NAME_BYTES};
     pub mod budget;
+    // The caller's name on capability/table.rs's mismatch line: no task runs here, as `arch::imp` above.
+    pub mod scheduler {
+        pub fn current_task_name() -> &'static str { "" }
+    }
 }
 pub mod syscall {
     pub mod spawn_request;
