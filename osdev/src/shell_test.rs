@@ -3008,6 +3008,17 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         }
     } else { println!("files-test: FAIL - no flash confirm"); fail += 1; }
 
+    // WAIT OUT THE BOOT BURST before the file cases (`backlog/38`). Once per boot, at a variable point,
+    // net-stack takes its DHCP lease and pings the gateway, and `time` asks NTP and writes the clock
+    // floor through `fs`. A tab completion that landed on that burst queued its `fs` listing behind the
+    // floor write and missed its 10 s budget about one run in three - completed correctly, just late.
+    // Raising the budget is the wrong fix (the entry says why); running the cases after the burst is
+    // the one it names. Bounded, never a failure by itself, and it says what ended it.
+    match wait_boot_burst(&buf, Duration::from_secs(90)) {
+        Some(how) => println!("files-test: boot burst settled ({how})"),
+        None      => println!("files-test: boot burst NOT settled within 90 s - running the cases anyway"),
+    }
+
     // THE STANDARD TREE (`docs/filesystem-layout.md`): a format lays it down, the shell starts at home and
     // `pwd` says so, and the shell's own files land in their folders.
     match run!(b"pwd\r", 10) {
@@ -6811,6 +6822,38 @@ fn save_repro_serial(buf: &Arc<Mutex<Vec<u8>>>) -> String {
     let g = buf.lock().unwrap();
     let _ = std::fs::write(&path, &g[..]);
     path
+}
+
+/// The once-per-boot network and clock burst is over (`backlog/38`): the gateway ping has an outcome,
+/// and `time` has either recorded or failed to record the floor AFTER the network set the clock, or
+/// said the network gave no time. Reads the whole capture by position and moves no cursor, so the
+/// cases that follow read exactly what they did before. `None` if the bound passed first.
+fn wait_boot_burst(buf: &Arc<Mutex<Vec<u8>>>, bound: Duration) -> Option<&'static str> {
+    fn find(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
+        if from >= h.len() { return None; }
+        h[from..].windows(n.len()).position(|w| w == n).map(|i| i + from)
+    }
+    let end = std::time::Instant::now() + bound;
+    loop {
+        let settled = {
+            let h = buf.lock().unwrap();
+            let net = find(&h, b"echo reply (ping OK)", 0).is_some()
+                || find(&h, b"no echo reply from the gateway", 0).is_some();
+            let clock = if find(&h, b"time: no network time", 0).is_some() {
+                Some("the network gave no time")
+            } else {
+                find(&h, b"wall clock set from the network", 0).and_then(|at| {
+                    [&b"time: clock floor "[..], b"refused the clock floor", b"cannot reach fs to persist the clock floor"]
+                        .iter().any(|n| find(&h, n, at).is_some())
+                        .then_some("gateway ping done, clock floor written")
+                })
+            };
+            if net { clock } else { None }
+        };
+        if settled.is_some() { return settled; }
+        if std::time::Instant::now() >= end { return None; }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 fn collect_until(

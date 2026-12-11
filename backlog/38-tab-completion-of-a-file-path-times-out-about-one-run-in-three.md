@@ -3,7 +3,7 @@
 **Severity:** test reliability, and it has been taxing every storage session. Nothing is known to be
 broken in the shipped shell; what is measured is a suite that goes red about a third of the time for
 a reason that is not the thing under test.
-**Status: OPEN, MEASURED 2026-09-20.** Bisected far enough to exonerate the console; not root-caused.
+**Status: OPEN, FIX BUILT 2026-12-11, six of six green (below); stays open until more runs say the rate moved.** Was: OPEN, MEASURED 2026-09-20.
 
 ## The signature, which is always the same two lines
 
@@ -143,3 +143,21 @@ report an odd multi-failure, the first question is already written down.
 **Not ruled out and not yet suspected on evidence:** anything about `/docs` specifically, the
 contents of the directory at that point in the suite, or the interaction with the preceding `cd`.
 Naming a suspect without an instrument is what cost four rounds on `backlog/fixed/37`.
+
+## 2026-12-11: the suite waits out the burst; six of six green
+
+**Built, the fix the section above names.** After the format, the files suite waits (`wait_boot_burst`
+in `osdev/src/shell_test.rs`, bounded at 90 s) until the once-per-boot burst is over: the gateway ping
+has an outcome (`echo reply (ping OK)` or `no echo reply from the gateway`), and `time` has recorded,
+been refused, or failed to reach `fs` for the clock floor AFTER `wall clock set from the network`, or
+said `no network time`. It reads the capture by position and moves no cursor, so every case reads what
+it did before. It never fails the suite on its own and prints what ended it. The 10 s budget is
+unchanged.
+
+**Measured:** six runs of `osdev test files`, each `boot burst settled (gateway ping done, clock floor
+written)` and `270 passed, 0 failed`, about 3.5 minutes each on this host.
+
+**What that does and does not show.** At the old rate, one failure in three runs, six clean runs happen
+by chance about 9% of the time ((2/3)^6). So this is evidence, not proof. Another nine clean runs would
+take chance under 1%; a failure with the burst reported settled would mean the burst was not the whole
+story. Either is what moves this entry, not the six.
