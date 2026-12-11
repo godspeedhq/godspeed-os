@@ -1055,14 +1055,11 @@ pub mod privbits {
                          | GPIO | PCI_CFG | CPU_CLOCK | POWER_OFF;
 }
 
-/// Which requested privilege the CALLING task does not itself hold, if any.
-///
-/// `None` means every requested bit is one the caller could already exercise, so passing it to a
-/// child grants nothing new - the same non-escalation argument as an installed cap (7.3).
-pub fn privileges_caller_lacks(requested: u32) -> Option<&'static str> {
+/// Each privilege bit, the resource whose GRANT cap a spawner must hold to pass it on, and its name.
+/// `privileges_caller_lacks` walks it; the assertion below holds it to `KNOWN` at compile time.
+const PRIVILEGE_CHECKS: [(u32, crate::capability::cap::ResourceId, &str); 12] = {
     use crate::capability::*;
-    if requested & !privbits::KNOWN != 0 { return Some("an unknown privilege bit"); }
-    let checks: [(u32, ResourceId, &'static str); 12] = [
+    [
         (privbits::SPAWN,           SPAWN_RESOURCE,           "SPAWN"),
         (privbits::CONSOLE_PUSH,    CONSOLE_PUSH_RESOURCE,    "CONSOLE_PUSH"),
         (privbits::INTROSPECT,      INTROSPECT_RESOURCE,      "INTROSPECT"),
@@ -1075,14 +1072,58 @@ pub fn privileges_caller_lacks(requested: u32) -> Option<&'static str> {
         (privbits::PCI_CFG,         PCI_CFG_RESOURCE,         "PCI_CFG"),
         (privbits::CPU_CLOCK,       CPU_CLOCK_RESOURCE,       "CPU_CLOCK"),
         (privbits::POWER_OFF,       POWER_OFF_RESOURCE,       "POWER_OFF"),
-    ];
-    for (bit, res, label) in checks {
+    ]
+};
+
+/// Checked by every build: a privilege added to `KNOWN` without a row here would pass a spawn
+/// request's check unexamined (it is inside `KNOWN`, so not refused as unknown, and no row asks the
+/// caller to hold it), which is ambient authority (3.1). So each row is one bit, no two rows share a
+/// bit or a resource, the rows together are exactly `KNOWN`, and every pair the supervisor may
+/// delegate (`SUPERVISOR_DELEGATABLE`) is the row for its bit - a privilege is checked against the
+/// resource it is minted as (MISCIS-Lean `PrivsOK`).
+const _: () = {
+    let mut all = 0u32;
+    let mut i = 0;
+    while i < PRIVILEGE_CHECKS.len() {
+        let (bit, res, _) = PRIVILEGE_CHECKS[i];
+        assert!(bit.count_ones() == 1, "a privilege row is not one bit");
+        assert!(all & bit == 0, "two privilege rows share a bit");
+        all |= bit;
+        let mut j = 0;
+        while j < i {
+            assert!(PRIVILEGE_CHECKS[j].1 .0 != res.0, "two privilege rows share a resource");
+            j += 1;
+        }
+        i += 1;
+    }
+    assert!(all == privbits::KNOWN, "PRIVILEGE_CHECKS does not cover exactly privbits::KNOWN");
+    let mut d = 0;
+    while d < SUPERVISOR_DELEGATABLE.len() {
+        let (bit, res) = SUPERVISOR_DELEGATABLE[d];
+        let mut found = false;
+        let mut k = 0;
+        while k < PRIVILEGE_CHECKS.len() {
+            if PRIVILEGE_CHECKS[k].0 == bit && PRIVILEGE_CHECKS[k].1 .0 == res.0 { found = true; }
+            k += 1;
+        }
+        assert!(found, "a SUPERVISOR_DELEGATABLE pair is not the PRIVILEGE_CHECKS row for its bit");
+        d += 1;
+    }
+};
+
+/// Which requested privilege the CALLING task does not itself hold, if any.
+///
+/// `None` means every requested bit is one the caller could already exercise, so passing it to a
+/// child grants nothing new - the same non-escalation argument as an installed cap (7.3).
+pub fn privileges_caller_lacks(requested: u32) -> Option<&'static str> {
+    if requested & !privbits::KNOWN != 0 { return Some("an unknown privilege bit"); }
+    for (bit, res, label) in PRIVILEGE_CHECKS {
         // GRANT, not WRITE. Delegating an authority and EXERCISING it are different rights (7.4), and
         // conflating them would force the supervisor to hold every privilege it might ever pass on -
         // a maximally-privileged supervisor that could mint resources, reboot the machine and inject
         // keystrokes, purely so it could delegate those things. With GRANT-only caps it can pass them
         // on and never use them, which is strictly less authority than the alternative.
-        if requested & bit != 0 && !scheduler::current_task_holds_resource(res, Rights::GRANT) {
+        if requested & bit != 0 && !scheduler::current_task_holds_resource(res, crate::capability::Rights::GRANT) {
             return Some(label);
         }
     }
