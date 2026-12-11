@@ -19,10 +19,28 @@ open MISCIS.Tests.JoinReplyCap Rights
 
 /-! ## 1. Boot and pick -/
 
+/-- The kernel's creation of the supervisor, which no task makes. -/
+theorem stepR1a : StepAct init sr1 none := by
+  apply StepAct.supervisor
+  · intro v h; simp [init, Task.empty] at h
+  · rfl
+  · refine ⟨by decide, Or.inl (by decide), ?_⟩
+    intro v h; simp [init, Task.empty] at h
+  · decide
+  · intro k c h
+    unfold supTableR at h
+    split at h
+    · cases h; exact Or.inr (Or.inl rfl)
+    · split at h
+      · cases h; exact Or.inr (Or.inr (Or.inl rfl))
+      · split at h
+        · cases h; exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))
+        · cases h
+
 def w1r : Sys4 := ⟨⟨jr1, r1⟩, a1⟩
 
 theorem act3_1 : Sys3Act Sys3.init ⟨jr1, r1⟩ none :=
-  Sys3Act.life (s := Sys3.init) stepR1 lifeStar_i1 (join_coupled reach_jr1)
+  Sys3Act.life (s := Sys3.init) stepR1a lifeStar_i1 (join_coupled reach_jr1)
     (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (t := T0) (e := 100) (by decide) (by decide))) live_q1
       (awFrame_quiet noaw0 nort0)
 
@@ -94,5 +112,17 @@ theorem no_step_unpicked (s' : Sys5) : ¬ Sys5aStep u1 s' (some T0) := by
     | life _ _ _ hrun => exact hrun T0 rfl
   obtain ⟨c, hc⟩ := hon
   simp [h2, h1, h0, Sch.boot] at hc
+
+/-! ## 4. A capability step is the caller's too -/
+
+/-- The supervisor's `RemoveCap` of its slot 3, before any core is on it: a step of the joined kernel with
+scheduling, whose tagged form names the supervisor, and so, by `no_step_unpicked`, no step here. -/
+theorem remove_act : Sys3Act w1r.k3 ⟨⟨sr1.setCap T0 S3 none, i1⟩, r1⟩ (some T0) :=
+  Sys3Act.life (StepAct.remove sr1 T0 S3 (by decide)) (LifeStar.refl _)
+    (coupled_capOnly (join_coupled reach_jr1) (fun x => by rw [setCap_live]; rfl) (fun _ _ => rfl))
+    (RtLifeStar.refl _) live_q1 awFrame_refl
+
+theorem remove_untied : Sys5Step u1 ⟨⟨⟨⟨sr1.setCap T0 S3 none, i1⟩, r1⟩, a1⟩, h2⟩ :=
+  Sys5Step.quiet (sys4Act_step (Sys4Act.quiet (s := w1r) remove_act rfl)) rfl
 
 end MISCIS.Tests.JoinSchedAct

@@ -17,9 +17,25 @@ open Rights
 
 /-! ## 1. Tagged steps are the steps -/
 
+theorem stepAct_step {s s' : State} {o : Option TaskId} (h : StepAct s s' o) : Step s s' := by
+  cases h
+  all_goals first
+    | exact Step.refuse _
+    | (apply Step.derive <;> assumption)
+    | (apply Step.remove <;> assumption)
+    | (apply Step.spendOnce <;> assumption)
+    | (apply Step.transfer <;> assumption)
+    | (apply Step.transferDrop <;> assumption)
+    | (apply Step.acquire <;> assumption)
+    | (apply Step.resourceMint <;> assumption)
+    | (apply Step.resourceRevoke <;> assumption)
+    | (apply Step.kill <;> assumption)
+    | (apply Step.spawn <;> assumption)
+    | (apply Step.supervisor <;> assumption)
+
 theorem sysAct_step {s s' : Sys} {o : Option TaskId} (h : SysAct s s' o) : SysStep s s' := by
   cases h with
-  | life h hi hc => exact SysStep.life h hi hc
+  | life h hi hc => exact SysStep.life (stepAct_step h) hi hc
   | sendRoom hv he hep hg hr hl hroom => exact SysStep.sendRoom hv he hep hg hr hl hroom
   | kernelSend hl hroom => exact SysStep.kernelSend hl hroom
   | sendFull hv he hep hg hr hl hfull => exact SysStep.sendFull hv he hep hg hr hl hfull
@@ -31,7 +47,7 @@ theorem sysAct_step {s s' : Sys} {o : Option TaskId} (h : SysAct s s' o) : SysSt
 
 theorem sys3Act_step {s s' : Sys3} {o : Option TaskId} (h : Sys3Act s s' o) : Sys3Step s s' := by
   cases h with
-  | life h hi hc hr hlive hf => exact Sys3Step.life h hi hc hr hlive hf
+  | life h hi hc hr hlive hf => exact Sys3Step.life (stepAct_step h) hi hc hr hlive hf
   | ipcOnly h hlive haw => exact Sys3Step.ipcOnly (sysAct_step h) hlive haw
   | call hv he hep hg hr hl hroom hra hmb hlm hu hle => exact Sys3Step.call hv he hep hg hr hl hroom hra hmb hlm hu hle
   | land hv he hc hr hn hs hm haw hp => exact Sys3Step.land hv he hc hr hn hs hm haw hp

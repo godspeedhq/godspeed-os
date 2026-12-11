@@ -125,7 +125,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     (`MISCIS/JoinSchedAct.lean`, J-20, J-21): every step a task makes itself (an IPC call, a reply landing or moved,
     a call's end, `IrqUnmask`) is made while a core is on it, its pinned core, and an IPC call while the scheduler
     holds it running; it sits beside `Sys5`, and `Sys6` still joins the untagged kernel. Still not tied: IPC's
-    blocked states are not matched to the scheduler's `blocked`, and capability steps carry no actor (item 25). Memory is the one responsibility still not joined (item 2).
+    blocked states are not matched to the scheduler's `blocked`. Capability steps carry their actor since 2026-12-11
+    (item 25). Memory is the one responsibility still not joined (item 2).
 22. **Memory is joined by life and by cores, and with that all six run as one model** (`MISCIS/JoinMem.lean`,
     2026-12-09). Memory agrees with IPC on who is live (J-15), and a core the scheduler has on a task is one memory
     knows is running, so a reclaim waits for every core to leave (J-16). Not tied: memory's own steps (a frame handed
@@ -156,4 +157,9 @@ What the machine-checked results do NOT establish. Read this before citing any o
 25. **A capability step a task makes names no actor** (`MISCIS/JoinSchedAct.lean`, 2026-12-11). `DeriveCap`,
     `SendWithCap`, `AcquireSendCap` and `SpawnImage` are life steps of `MISCIS/Join.lean`, whose `Step` carries no
     task, so the actor tie (item 21) does not reach them: in the model, such a step needs no core on the task whose
-    capability it uses. The kernel runs each in its caller's context, as the tied IPC steps.
+    capability it uses. The kernel runs each in its caller's context, as the tied IPC steps. **Closed the same day**
+    (`MISCIS/StepAct.lean`): `StepAct` is `Step`, generated from it, with each step's actor (the caller of
+    `DeriveCap`, `RemoveCap`, a ONCE send, `SendWithCap` and its drop, `AcquireSendCap`, `ResourceMint`,
+    `ResourceRevoke`, `SpawnImage`; none for a refused call, a death, or the kernel's creation of the supervisor), and
+    the tagged joins' life steps carry it, so J-21 covers them. What stays open: a death names no killer, so the model
+    lets any task die at any step, its strongest assumption about faults (`Step.kill`).

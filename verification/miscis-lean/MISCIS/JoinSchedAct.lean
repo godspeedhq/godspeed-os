@@ -14,23 +14,25 @@
     holder's send), and a `Call` returning, giving up, or ending with `ReplyDead` (`call_dequeue` and `end_call` run
     in the caller after it is woken);
   - the interrupt table: `IrqUnmask`, by the route's owner.
-  Every other step names no actor: a capability step's life side, a message the kernel makes, IPC's wake of an
-  awaiting caller, an interrupt registered, delivered or missed. A capability step that a task makes (`DeriveCap`,
-  `SendWithCap`, `AcquireSendCap`) is a life step of `MISCIS/Join.lean`, which carries no task, so it is not tied
-  here; recorded in docs/limitations.md item 25.
+  - the capability model: `DeriveCap`, `RemoveCap`, a ONCE send, `SendWithCap` and its drop, `AcquireSendCap`,
+    `ResourceMint`, `ResourceRevoke` and `SpawnImage` - the caller (`MISCIS/StepAct.lean`, 2026-12-11).
+  Every other step names no actor: a refused call, a death, the kernel's creation of the supervisor, a message the
+  kernel makes, IPC's wake of an awaiting caller, an interrupt registered, delivered or missed.
 
   The tags are copies of the existing step relations with one more index; `MISCIS/Proofs/JoinSchedAct.lean` proves
   each tagged step is the untagged one, so this kernel reaches only states `MISCIS/JoinSched.lean` reaches.
 -/
 import MISCIS.JoinSched
+import MISCIS.StepAct
 
 namespace MISCIS
 open Rights
 
 /-- `SysStep`, with the task that makes it. -/
 inductive SysAct : Sys → Sys → Option TaskId → Prop
-  | life {s : Sys} {c' : State} {i' : Ipc} (h : Step s.c c') (hi : LifeStar s.i i') (hc : Coupled ⟨c', i'⟩) :
-      SysAct s ⟨c', i'⟩ none
+  | life {s : Sys} {c' : State} {i' : Ipc} {o : Option TaskId} (h : StepAct s.c c' o) (hi : LifeStar s.i i')
+      (hc : Coupled ⟨c', i'⟩) :
+      SysAct s ⟨c', i'⟩ o
   | sendRoom {s : Sys} {t : TaskId} {e : ResId} {m : Msg} {k : Slot} {cp : Cap}
       (hv : Valid s.c t k SEND cp) (he : cp.rid = e) (hep : isEndpoint e) (hg : s.i.gen e = cp.gen)
       (hr : s.i.run t = .ready) (hl : s.i.live e = true) (hroom : (s.i.q e).length < QUEUE_DEPTH) :
@@ -67,10 +69,11 @@ inductive SysAct : Sys → Sys → Option TaskId → Prop
 
 /-- `Sys3Step`, with the task that makes it. -/
 inductive Sys3Act : Sys3 → Sys3 → Option TaskId → Prop
-  | life {s : Sys3} {c' : State} {i' : Ipc} {r' : Rt} (h : Step s.k.c c') (hi : LifeStar s.k.i i')
+  | life {s : Sys3} {c' : State} {i' : Ipc} {r' : Rt} {o : Option TaskId} (h : StepAct s.k.c c' o)
+      (hi : LifeStar s.k.i i')
       (hc : Coupled ⟨c', i'⟩) (hr : RtLifeStar s.r r') (hlive : r'.live = i'.live)
       (hframe : AwFrame s.k.i s.r i' r') :
-      Sys3Act s ⟨⟨c', i'⟩, r'⟩ none
+      Sys3Act s ⟨⟨c', i'⟩, r'⟩ o
   | ipcOnly {s : Sys3} {k' : Sys} {o : Option TaskId} (h : SysAct s.k k' o) (hlive : k'.i.live = s.k.i.live)
       (haw : awaitingSet k'.i = awaitingSet s.k.i) :
       Sys3Act s ⟨k', s.r⟩ o

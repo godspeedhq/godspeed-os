@@ -153,7 +153,7 @@ send on core 0, and shows the same send before any core picks it is a step of `M
 | ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
 |---|---|---|---|---|---|---|
 | J-20 | 9.1, 9.2 | every joined theorem with scheduling holds when each step a task makes needs a core on that task | `j5a_sys5_reachable` | Machine-checked | Source-reviewed | |
-| J-21 | 9.1, 9.2, 4.3 | whoever makes a step runs on its pinned core; an IPC call is made by a task the scheduler holds running | `j5a_actor_pinned`, `j5a_syscall_running`; `sender_on_core0` reaches one, `untied_step` and `no_step_unpicked` show the tie rules a step out | Machine-checked | Source-reviewed: `handle_send`, `do_call`, `dequeue`, `call_dequeue`, `end_call` and `IrqUnmask` run in the caller | capability steps name no actor (limitations item 25) |
+| J-21 | 9.1, 9.2, 4.3 | whoever makes a step runs on its pinned core; an IPC call is made by a task the scheduler holds running | `j5a_actor_pinned`, `j5a_syscall_running`; `sender_on_core0` reaches one, `untied_step` and `no_step_unpicked` show the tie rules a step out | Machine-checked | Source-reviewed: `handle_send`, `do_call`, `dequeue`, `call_dequeue`, `end_call` and `IrqUnmask` run in the caller | a death names no killer (limitations item 25) |
 
 **Who awaits a reply, agreed (2026-12-11).** `MISCIS/Proofs/JoinReplyAwait.lean` proves IPC's awaiting callers and
 the reply side's awaited calls agree in every reachable state of `Sys3`, so of every join above it. `Tests/JoinReplyAwait.lean`
