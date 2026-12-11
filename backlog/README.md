@@ -113,6 +113,8 @@ Each file's name says what it was.
 [97](fixed/97-an-intermittent-kernel-page-fault-at-rip-0-after-idle.md)
 [98](fixed/98-dwc2-split-transactions-fail-for-a-low-speed-keyboard-behind-the-hub.md)
 [99](fixed/99-the-prompt-did-not-come-back-after-chaos-on-the-visionfive.md)
+[101](fixed/101-storage-never-came-back-after-a-storm-on-the-visionfive.md)
+[102](fixed/102-the-privilege-table-was-not-tied-to-the-known-privileges.md)
 
 ## Not required
 
