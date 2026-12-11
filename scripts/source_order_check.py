@@ -5,8 +5,8 @@
 MISCIS-Lean proves the switch-in handshake safe under exactly the choices the kernel makes (`Handshake.lean`,
 `Code.kernel`), and D37 and the kill path rest on the order of a few calls. No tool here interleaves threads (Kani
 cannot), so nothing stopped one of those orders being swapped in an edit that compiles and passes every test. This
-check reads `kernel/src/task/scheduler.rs`, `kernel/src/syscall/dispatch.rs` and `kernel/src/memory/allocator.rs`
-and fails if one is no longer there:
+check reads `kernel/src/task/scheduler.rs`, `kernel/src/syscall/dispatch.rs`, `kernel/src/memory/allocator.rs` and
+`kernel/src/task/mod.rs`, and fails if one is no longer there:
 
   leavingFirst   core_release_current stores CORE_LEAVING, then CORE_CURRENT, both SeqCst.
   curFirst       core_still_using loads CORE_CURRENT, then CORE_LEAVING, both SeqCst.
@@ -40,6 +40,14 @@ and in memory/allocator.rs:
                  mapping); a failed placement returns the frame (the model's `allocPage` and `allocMem`: free,
                  zeroed, then mapped; D27's leak).
 
+and in task/mod.rs:
+
+  privMint       a spawn mints each privilege as the resource it was checked against: every field
+                 spawn_service_with_image decodes from the request's bits names a bit with a PRIVILEGE_CHECKS row,
+                 its `if privs.<field>` block mints exactly that row's resource, and every row is decoded
+                 (RESOURCE_MINT by its own flag). The rows themselves are held to `privbits::KNOWN` by a
+                 compile-time assertion beside them (MISCIS-Lean `PrivsOK`).
+
 Like syscall_gate_check, it runs its own mutants every time: each rule is applied to a copy of the source with its
 order broken, and must fail there, so a rule that no longer matches anything cannot pass quietly.
 
@@ -54,6 +62,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHED = os.path.join(ROOT, "kernel", "src", "task", "scheduler.rs")
 DISPATCH = os.path.join(ROOT, "kernel", "src", "syscall", "dispatch.rs")
 ALLOCATOR = os.path.join(ROOT, "kernel", "src", "memory", "allocator.rs")
+TASKMOD = os.path.join(ROOT, "kernel", "src", "task", "mod.rs")
 
 
 def body(src, name):
@@ -244,6 +253,46 @@ ALLOC_MUTANTS = [
     ("zeroFirst", "unsafe { free_frame(frame) };", "let _ = frame;"),
 ]
 
+def rule_priv_mint(src):
+    code = code_only(src)
+    rows = dict(re.findall(r"\(privbits::(\w+),\s*(\w+_RESOURCE),\s*\"", code))
+    if len(rows) < 12:
+        return f"found {len(rows)} PRIVILEGE_CHECKS rows, expected 12 (the rule no longer matches the table)"
+    fn = body(code, "spawn_service_with_image")
+    if fn is None:
+        return "spawn_service_with_image not found"
+    decoded = re.findall(r"(\w+):\s*bits & privbits::(\w+)\s*!= 0", fn)
+    if not decoded:
+        return "no privilege field is decoded from the request's bits (the rule no longer matches the code)"
+    for field, bit in decoded:
+        if bit not in rows:
+            return f"`{field}` is decoded from privbits::{bit}, which has no PRIVILEGE_CHECKS row"
+        m = re.search(r"if privs\." + field + r" \{(.*?)\n    \}", fn, re.S)
+        if not m:
+            return f"no `if privs.{field}` block mints the {bit} privilege"
+        mint = re.search(r"mint_cap\((\w+),", m.group(1))
+        if not mint or mint.group(1) != rows[bit]:
+            got = mint.group(1) if mint else "nothing"
+            return f"`privs.{field}` mints {got}, but privbits::{bit} is checked against {rows[bit]}"
+    if not re.search(r"bits & privbits::RESOURCE_MINT != 0", fn) or \
+            not re.search(r"mint_cap\(" + rows.get("RESOURCE_MINT", "?") + ",", fn):
+        return "RESOURCE_MINT is not decoded from the request's bits and minted as its row's resource"
+    missing = sorted(set(rows) - {b for _, b in decoded} - {"RESOURCE_MINT"})
+    if missing:
+        return f"no field is decoded from privbits::{missing[0]}: a checked privilege is never minted"
+    return None
+
+
+TASK_RULES = [("privMint", rule_priv_mint)]
+
+TASK_MUTANTS = [
+    ("privMint", "let po_cap = mint_cap(POWER_OFF_RESOURCE, Rights::WRITE);",
+     "let po_cap = mint_cap(CPU_CLOCK_RESOURCE, Rights::WRITE);"),
+    ("privMint", "power_off:       bits & privbits::POWER_OFF       != 0,",
+     "power_off:       bits & privbits::CPU_CLOCK       != 0,"),
+    ("privMint", "            gpio:            bits & privbits::GPIO            != 0,\n", ""),
+]
+
 DISPATCH_MUTANTS = [
     ("chargeFirst", "    let base_va = match scheduler::current_task_claim_alloc(size) {",
      "    let base_va = match Some(0u64) {"),
@@ -272,7 +321,8 @@ def run(src, rules=None):
 
 def main():
     files = [("scheduler.rs", SCHED, RULES, MUTANTS), ("dispatch.rs", DISPATCH, DISPATCH_RULES, DISPATCH_MUTANTS),
-             ("allocator.rs", ALLOCATOR, ALLOC_RULES, ALLOC_MUTANTS)]
+             ("allocator.rs", ALLOCATOR, ALLOC_RULES, ALLOC_MUTANTS),
+             ("task/mod.rs", TASKMOD, TASK_RULES, TASK_MUTANTS)]
     bad, dead = [], []
     for fname, path, rules, mutants in files:
         src = open(path, encoding="utf-8").read().replace("\r\n", "\n")
@@ -292,8 +342,8 @@ def main():
         print("The orders above are the ones MISCIS-Lean's handshake and lifecycle proofs assume. Restore the order,"
               " or, if it changed deliberately, change the model and this check together.")
         return 1
-    print(f"source order: {len(RULES)} orders hold in scheduler.rs, {len(DISPATCH_RULES)} in dispatch.rs and "
-          f"{len(ALLOC_RULES)} in allocator.rs, and each fails on its mutant")
+    print(f"source order: {len(RULES)} orders hold in scheduler.rs, {len(DISPATCH_RULES)} in dispatch.rs, "
+          f"{len(ALLOC_RULES)} in allocator.rs and {len(TASK_RULES)} in task/mod.rs, and each fails on its mutant")
     return 0
 
 
