@@ -260,6 +260,19 @@ selftest drives - would make it impossible rather than merely documented. Record
 because it is a change to the shape of the serve path and this branch has had enough of those
 (§26.7).
 
+**BUILT 2026-12-11.** `serve_once` takes a `Caller` (`Client` from the serve loop, `Probe` from
+`protocol_selftest`, which was the only caller passing `quiet = true`), and a `Probe` request for
+`OP_FLASH` (either form) or `OP_RESET` is refused with `FS_ERR` before dispatch. Both arms refused on the
+probe's zero capacity before parsing anything, so the walk loses no coverage. The self-test now counts
+both and says so: `20 of them flash or reset requests, each refused before its arm because the probe
+sent it - no disk was touched`. The zero capacity stays, as a second guard.
+
+**Proved with a live control, in QEMU (`osdev test fs-check`):** with the 2026-09-20 bug put back (the
+flash arm re-deriving capacity for itself), the guard held the suite at **9 of 9**; with the same bug and
+the guard disabled, the boot-time self-test wiped the disk again, **5 passed, 4 failed**, including
+`baked file still reads back after check`, the original signature. On the committed code, 9 of 9. The
+control was never committed.
+
 ## The two ARM rows, unchanged
 
 `pi4_run.py` and `arm_run.py` use `raspi4b` and `raspi2b`, which emulate the real boards and have no

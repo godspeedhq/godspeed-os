@@ -269,6 +269,12 @@ const LAYOUT: [&[u8]; 5] = [
 ];
 const OP_LABEL: u8 = 22;
 const OP_RESET: u8 = 23;
+
+/// Who is calling `serve_once`: a client's request through the serve loop, or `protocol_selftest`'s
+/// walk of every opcode, which must never reach an arm that writes the disk (`backlog/34`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Caller { Client, Probe }
+
 // Large-file streaming (offset-addressed; stateless - each request is self-contained, §8).
 // A big file = WRITE_NEW (allocate the whole extent, size it) then a sequence of WRITE_AT
 // chunks; read it back with STAT (for the size) + a sequence of READ_AT chunks.
@@ -1008,10 +1014,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // AND IT IS DONE HERE, AT THE CALLER, NOT INSIDE THE ARMS THAT NEED IT - which is the whole
         // reason this comment is long. `protocol_selftest` walks EVERY opcode 0..=255 through
         // `serve_once`, and 21 is `OP_FLASH`, 149 is `OP_FLASH | 0x80` (forced) and 23 is `OP_RESET`.
-        // The only thing that stops that selftest formatting the live disk on every boot is the
-        // `capacity = 0` it passes in. Re-deriving inside those arms overrides the injected zero and
-        // the selftest wipes the machine's storage before the prompt appears - measured, twice per
-        // boot, and it took `fs-all` from 25 of 25 to 2 of 25 with no suite ever typing `flash`.
+        // What stopped that selftest formatting the live disk on every boot was only the `capacity = 0`
+        // it passes in. Re-deriving inside those arms overrode the injected zero and the selftest wiped
+        // the machine's storage before the prompt appeared - measured, twice per boot, and it took
+        // `fs-all` from 25 of 25 to 2 of 25 with no suite ever typing `flash`. Since 2026-12-11
+        // `serve_once` refuses those ops outright when `Caller::Probe` calls it (`backlog/34`), so the
+        // zero is no longer the only guard; re-deriving inside an arm is still wrong for that reason.
         if capacity == 0 {
             if let Some(n) = block_capacity(&ctx) {
                 if n > 0 {
@@ -1471,7 +1479,7 @@ fn serve(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: 
         f.blk_cycles.set(0);
     }
     let c_start = gs::driver::wait::ticks(ctx);
-    serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, false);
+    serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, Caller::Client);
     #[cfg(feature = "slow-replies")]
     slow_reply(ctx, p.first().copied().unwrap_or(0));
 
@@ -1500,7 +1508,7 @@ fn serve(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: 
         match Fs::mount_into(ctx, vol) {
             Ok(()) => {
                 len = 0;
-                serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, false);
+                serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, Caller::Client);
             }
             // The retry is best-effort: a re-mount that fails leaves the FIRST attempt's reply in the
             // buffer, so the caller still gets the honest error rather than silence. Said out loud,
@@ -1576,16 +1584,17 @@ fn slow_reply(ctx: &ServiceContext, op: u8) {
 /// `capacity` IS AN INJECTION POINT, NOT JUST A NUMBER - do not re-derive it inside an arm.
 ///
 /// `protocol_selftest` drives this function with every opcode from 0 to 255, and three of those are
-/// destructive: 21 `OP_FLASH`, 149 `OP_FLASH | 0x80` (forced) and 23 `OP_RESET`. What makes that
-/// safe is the `capacity = 0` the selftest passes, which every destructive arm refuses on. An arm
-/// that asks `block_capacity()` for itself ignores that zero, and the selftest then formats the
-/// machine's real disk during boot, before any prompt exists to object.
-///
-/// That is not hypothetical: it was done on 2026-09-20 and took `fs-all` from 25 of 25 to 2 of 25,
-/// with no suite typing `flash` at all. If an arm needs a fresher capacity, refresh it at the CALLER
-/// (see the serve loop), where the selftest is not involved.
+/// destructive: 21 `OP_FLASH`, 149 `OP_FLASH | 0x80` (forced) and 23 `OP_RESET`. Two guards keep that
+/// walk off the disk. The structural one: a `Caller::Probe` call never reaches those arms (it is
+/// refused just below, `backlog/34`). The older one: the `capacity = 0` the selftest passes, which every
+/// destructive arm refuses on. An arm that asks `block_capacity()` for itself ignores that zero, and
+/// on 2026-09-20 that alone made the selftest format the machine's real disk during boot, taking
+/// `fs-all` from 25 of 25 to 2 of 25 with no suite typing `flash`. If an arm needs a fresher capacity,
+/// refresh it at the CALLER (see the serve loop), where the selftest is not involved.
 fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: bool, p: &[u8],
-              tag: u8, reply: gs::cap::Cap, out: &mut [u8], out_len: &mut usize, quiet: bool) {
+              tag: u8, reply: gs::cap::Cap, out: &mut [u8], out_len: &mut usize, caller: Caller) {
+    // The probe's requests are not an operator's: say nothing per request.
+    let quiet = caller == Caller::Probe;
     let mut send = |bytes: &[u8]| {
         let n = bytes.len().min(out.len());
         // TRUNCATION MUST NOT BE SILENT. The clamp is a bounds guard, not a policy: every reply this
@@ -1616,6 +1625,14 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
     // reported "flash FAILED (no disk, or disk too small)" on a perfectly good 15 GB disk. Every opcode
     // is <= 32, so bit 7 is free for this.
     let forced = p[0] & 0x80 != 0;
+    // THE PROBE NEVER REACHES A DESTRUCTIVE ARM. Both refuse on the zero capacity the probe passes before
+    // they parse anything, so refusing them here loses none of the walk's coverage, and it means no
+    // future edit to an arm (a capacity re-derived inside it, as on 2026-09-20) can make the boot-time
+    // selftest format or erase the disk. `protocol_selftest` counts these refusals and says so once.
+    if caller == Caller::Probe && matches!(p[0] & 0x7F, OP_FLASH | OP_RESET) {
+        send(&[FS_ERR]);
+        return;
+    }
     // QUIESCED FOR A SHUTDOWN: every write is refused, loudly and with the reason, until the deadline. The
     // flash, label, reset and check arms below write the volume too, so they are refused with the file ops.
     if let Some(f) = vol.as_ref() {
@@ -4629,20 +4646,22 @@ fn protocol_selftest(ctx: &ServiceContext) {
     let mut checked = 0u32;
     let mut empty = 0u32;
     let mut worst = 0u8;
-    // The flash requests among the probes (21, and 149 forced). Each is refused on the zero capacity
-    // this test injects, and that refusal is what stops it formatting the real disk - so it is counted
-    // and said ONCE below, not logged per probe (`backlog/fixed/56`).
+    // The destructive requests among the probes (21 flash, 149 forced flash, 23 reset). `serve_once`
+    // refuses each before its arm because `Caller::Probe` sent it, so no disk is touched whatever the
+    // arms do - counted and said ONCE below, not logged per probe (`backlog/fixed/56`).
     let flashes = core::cell::Cell::new(0u32);
 
     let mut run = |vol: &mut Option<Fs>, p: &[u8], out: &mut [u8; 4096], checked: &mut u32,
                    empty: &mut u32, worst: &mut u8| {
         let mut len = 0usize;
-        if matches!(p.first(), Some(&o) if o & 0x7F == OP_FLASH) { flashes.set(flashes.get() + 1); }
+        if matches!(p.first(), Some(&o) if matches!(o & 0x7F, OP_FLASH | OP_RESET)) {
+            flashes.set(flashes.get() + 1);
+        }
         // A capability that names nothing (`Cap::NONE`: no table has that slot, so any use is refused).
         // No arm should reach a mint or a send without a mounted volume - every one of those is behind
         // the `None => no filesystem` guard this runs under - and if one ever did, it is refused rather
         // than sent through whatever sits in slot 0, which is what `CapHandle(0)` here used to risk.
-        serve_once(ctx, vol, 0, false, p, 0, gs::cap::Cap::NONE, &mut out[..], &mut len, true);
+        serve_once(ctx, vol, 0, false, p, 0, gs::cap::Cap::NONE, &mut out[..], &mut len, Caller::Probe);
         *checked += 1;
         if len == 0 {
             *empty += 1;
@@ -4690,8 +4709,8 @@ fn protocol_selftest(ctx: &ServiceContext) {
 
     if empty == 0 {
         ctx.log_fmt(format_args!(
-            "fs: protocol selftest PASS - {} malformed requests, every one answered ({} of them flash \
-             requests, each refused on the zero capacity the test injects - no disk was touched)",
+            "fs: protocol selftest PASS - {} malformed requests, every one answered ({} of them flash or \
+             reset requests, each refused before its arm because the probe sent it - no disk was touched)",
             checked, flashes.get()));
     } else {
         // LOUD, because the failure is invisible from the other end: the caller does not see a bad
