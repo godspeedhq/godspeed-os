@@ -162,5 +162,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     (`MISCIS/StepAct.lean`): `StepAct` is `Step`, generated from it, with each step's actor (the caller of
     `DeriveCap`, `RemoveCap`, a ONCE send, `SendWithCap` and its drop, `AcquireSendCap`, `ResourceMint`,
     `ResourceRevoke`, `SpawnImage`; none for a refused call, a death, or the kernel's creation of the supervisor), and
-    the tagged joins' life steps carry it, so J-21 covers them. What stays open: a death names no killer, so the model
-    lets any task die at any step, its strongest assumption about faults (`Step.kill`).
+    the tagged joins' life steps carry it, so J-21 covers them. A death names its cause too (J-25,
+    `MISCIS/Proofs/KillAct.lean`): the victim itself (a fault on its core, `Exit`) or a `Kill` by a SERVICE_CONTROL
+    holder, the kernel's three paths to `kill_task_by_slot`; so in the tagged joins a task dies only while something
+    that may end it is running. The untagged `Step.kill` keeps its assumption that any live task may die at any step,
+    and every theorem proved over it stands.

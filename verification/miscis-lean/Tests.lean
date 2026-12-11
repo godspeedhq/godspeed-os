@@ -20,6 +20,7 @@ import Tests.JoinReply
 import Tests.JoinReplyCap
 import Tests.JoinReplyAwait
 import Tests.JoinIrqOwn
+import Tests.KillAct
 import Tests.JoinSchedAct
 import Tests.JoinIrq
 import Tests.JoinSched

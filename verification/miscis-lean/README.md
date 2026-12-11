@@ -210,6 +210,7 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Handshake.lean`, `MISCIS/Proofs/Handshake.lean` | the kill-and-claim handshake, one memory access per step (`Step`, `handshake_safe`) |
 | `MISCIS/Proofs/JoinReplyAwait.lean` | IPC and the reply side agree on who awaits a reply; a woken caller's call can always end (J-22, J-23) |
 | `MISCIS/JoinMemAct.lean` (and its proofs) | memory joined to the tagged scheduling join: the actor tie of all six together (J-21a) |
+| `MISCIS/Proofs/KillAct.lean` | every death has a running cause: the victim, or a SERVICE_CONTROL holder (J-25) |
 | `MISCIS/Proofs/JoinIrqOwn.lean` | a route's owner is the capability model's live task, the route its own endpoint (J-24) |
 | `MISCIS/JoinSchedAct.lean` (and its proofs) | the scheduling join with each step's actor, capability steps included (`MISCIS/StepAct.lean`): a system call is made by a task a core runs (J-20, J-21) |
 | `MISCIS/Proofs/ProvenanceRun.lean` | CAP-L1 over a whole run: every capability held traces to a mint, no narrower (`provenance_run`) |

@@ -3,8 +3,9 @@
 
   A copy of `Step` (`MISCIS/Capabilities.lean`) with one more index, the ACTOR: the task whose system call the step
   is (`DeriveCap`, `RemoveCap`, a ONCE send, `SendWithCap` and its drop, `AcquireSendCap`, `ResourceMint`,
-  `ResourceRevoke`, `SpawnImage`), or none (a refused call or another responsibility's step, a death - by a fault,
-  or by a killer the model does not name - and the kernel's own creation of the supervisor). Each constructor's
+  `ResourceRevoke`, `SpawnImage`), or none (a refused call or another responsibility's step, and the kernel's own
+  creation of the supervisor). A death is split by who causes it, as the kernel has exactly three paths to
+  `kill_task_by_slot`: the task itself (a fault, `Exit`) or a `Kill` by a SERVICE_CONTROL holder. Each constructor's
   arguments are `Step`'s, generated from it; `MISCIS/Proofs/JoinSchedAct.lean` proves a tagged step is the step.
 -/
 import MISCIS.Capabilities
@@ -60,9 +61,16 @@ inductive StepAct : State → State → Option TaskId → Prop where
       StepAct s { s.setRes r ⟨max (rec.gen + 1) s.counter, .revoked⟩ with
                   counter := s.counter + 1, owner := upd s.owner r none } (some t)
 
-  | kill (s : State) (t : TaskId) (ge c' : Nat) (dg : ResId → Nat) :
+  /-- A task ends itself: a user-mode fault, taken on its own core (`kill_current`), or `Exit` (57). -/
+  | killSelf (s : State) (t : TaskId) (ge c' : Nat) (dg : ResId → Nat) :
       (s.tasks t).live = true → KillGens s t ge c' dg →
-      StepAct s (killState s t ge c' dg) none
+      StepAct s (killState s t ge c' dg) (some t)
+
+  /-- `Kill` (8): a holder of SERVICE_CONTROL with WRITE ends a task by name, itself included
+  (`handle_kill`, `syscall/dispatch.rs:1181`, then `kill_by_name`). -/
+  | killBy (s : State) (k t : TaskId) (ge c' : Nat) (dg : ResId → Nat) :
+      Holds s k SERVICE_CONTROL WRITE → (s.tasks t).live = true → KillGens s t ge c' dg →
+      StepAct s (killState s t ge c' dg) (some k)
 
   | spawn (s : State) (t u : TaskId) (i j : Slot) (sc : Cap) (e : ResId) (nm : Name) (peers : List Name)
       (P : List ResId) (ct : Slot → Option Cap) :

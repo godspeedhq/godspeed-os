@@ -201,6 +201,10 @@ open MISCIS
 #print axioms MISCIS.stepAct_step
 #print axioms MISCIS.j6a_sys6_reachable
 #print axioms MISCIS.j6a_syscall_running
+#print axioms MISCIS.stepAct_death
+#print axioms MISCIS.j5a_death_by
+#print axioms MISCIS.j6a_death_by
+#print axioms MISCIS.Tests.KillAct.no_death_unscheduled
 #print axioms MISCIS.Tests.JoinSchedAct.remove_untied
 #print axioms MISCIS.j5a_actor_pinned
 #print axioms MISCIS.j5a_syscall_running

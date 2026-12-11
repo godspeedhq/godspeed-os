@@ -16,8 +16,9 @@
   - the interrupt table: `IrqUnmask`, by the route's owner.
   - the capability model: `DeriveCap`, `RemoveCap`, a ONCE send, `SendWithCap` and its drop, `AcquireSendCap`,
     `ResourceMint`, `ResourceRevoke` and `SpawnImage` - the caller (`MISCIS/StepAct.lean`, 2026-12-11).
-  Every other step names no actor: a refused call, a death, the kernel's creation of the supervisor, a message the
-  kernel makes, IPC's wake of an awaiting caller, an interrupt registered, delivered or missed.
+  - a death: the task itself (a fault on its core, `Exit`), or the caller of `Kill`.
+  Every other step names no actor: a refused call, the kernel's creation of the supervisor, a message the kernel
+  makes, IPC's wake of an awaiting caller, an interrupt registered, delivered or missed.
 
   The tags are copies of the existing step relations with one more index; `MISCIS/Proofs/JoinSchedAct.lean` proves
   each tagged step is the untagged one, so this kernel reaches only states `MISCIS/JoinSched.lean` reaches.

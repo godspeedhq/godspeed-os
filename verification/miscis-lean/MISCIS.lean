@@ -42,6 +42,7 @@ import MISCIS.Proofs.JoinReplyAwait
 import MISCIS.Proofs.JoinIrqOwn
 import MISCIS.JoinMemAct
 import MISCIS.Proofs.JoinMemAct
+import MISCIS.Proofs.KillAct
 import MISCIS.JoinIrq
 import MISCIS.Proofs.JoinIrq
 import MISCIS.JoinSched
