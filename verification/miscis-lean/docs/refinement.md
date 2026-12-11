@@ -164,7 +164,7 @@ closes. Rows whose state is the same are grouped. `sched` is `kernel/src/task/sc
 |---|---|---|---|---|
 | `FStep.cap` | as `Step` | - | inherits | - |
 | `post` | `handle_send_with_cap`, `do_call` | **changed** for `Call` | modelled **2026-12-10** (`once`) | - |
-| `install`, `discard` | `install_received_caps` via `dispatch::deliver`; `routing::kill_endpoint` | moved, current | partial: host sec7, `t12f_the_reply_place_dies_with_its_endpoint` | hard; host test (`discard`) |
+| `install`, `discard` | `install_received_caps` via `dispatch::deliver`; `routing::kill_endpoint` | moved, current | partial: host sec7, `t12f_the_reply_place_dies_with_its_endpoint`; `discard` at an endpoint's death **pinned 2026-12-11** (host `tests/host-ipc/tests/t17_queue_dies_with_endpoint.rs`: the queue is empty at the death, a carried cap included, and the next owner of the id gets the whole queue; shown to bite with the drain removed) | hard for the rest (`install` through the scheduler) |
 | `Coupled`, `SysStep.life`, `LifeStep.spawnTask` | `kill_task_by_slot` and `spawn_service_with_image` as a pair; `reserve_task_slot`, `commit_task` | current | review | hard (two tables, two locks) |
 | `LifeStep.register` | `routing::try_register`, `take_stale_waiters`, `task::wake_stale_senders` | current (D36) | pinned: host `t11_a_reregistered_id_hands_back_its_stale_blocked_sender` | - |
 | `LifeStep.killEp` | `routing::kill_endpoint` | current | pinned: host t0, t1b | - |
