@@ -42,6 +42,8 @@ import MISCIS.JoinIrq
 import MISCIS.Proofs.JoinIrq
 import MISCIS.JoinSched
 import MISCIS.Proofs.JoinSched
+import MISCIS.JoinSchedAct
+import MISCIS.Proofs.JoinSchedAct
 import MISCIS.JoinMem
 import MISCIS.Proofs.JoinMem
 import MISCIS.Handshake

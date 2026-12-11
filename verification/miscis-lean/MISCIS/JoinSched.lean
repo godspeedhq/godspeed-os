@@ -15,7 +15,8 @@
 
   Not tied, recorded in docs/limitations.md: IPC's blocked states and the scheduler's `blocked` are not matched one
   for one (an IPC step is not required to be made by a task the scheduler has running), so the agreement is on
-  death, which is what slot reuse turns on.
+  death, which is what slot reuse turns on. `MISCIS/JoinSchedAct.lean` adds the second half beside this one: a
+  step a task makes needs a core on that task.
 -/
 import MISCIS.JoinIrq
 import MISCIS.Sched

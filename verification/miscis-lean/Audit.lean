@@ -189,6 +189,13 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinSched.reach_v2
 #print axioms MISCIS.Tests.JoinSched.running
 #print axioms MISCIS.Tests.JoinSched.unscheduled_breaks
+#print axioms MISCIS.j5a_sys5_reachable
+#print axioms MISCIS.j5a_actor_pinned
+#print axioms MISCIS.j5a_syscall_running
+#print axioms MISCIS.Tests.JoinSchedAct.reach_u3
+#print axioms MISCIS.Tests.JoinSchedAct.sender_on_core0
+#print axioms MISCIS.Tests.JoinSchedAct.untied_step
+#print axioms MISCIS.Tests.JoinSchedAct.no_step_unpicked
 #print axioms MISCIS.j6_sys5_reachable
 #print axioms MISCIS.j6_mem_reachable
 #print axioms MISCIS.j6_mem_agree

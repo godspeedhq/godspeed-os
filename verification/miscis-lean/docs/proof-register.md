@@ -146,6 +146,15 @@ that the joined IPC model's ordinary send through the reply cap is not a step he
 | J-18 | 8.2, 7.6 | a reply lands only through the slot holding that call's reply cap, a valid SEND capability for the mailbox carrying ONCE, and the landing spends it; the slot's holder is the one the reply side names | `j3c_land_through_reply_cap`, `j3c_loc_holder`; `returned` reaches a landed reply and its return | Machine-checked | Source-reviewed: `do_call` posts the cap with ONCE and its number, `place_reply_locked` takes a numbered send, `spend_once` | the record is a ghost of `Capability::call`; limitations item 24 says where it allows more than the kernel |
 | J-19 | 8.2 | a numbered send never reaches a queue | `Sys3cStep.ipcOnly`, `Sys3cStep.call` (by construction); `numbered_send_is_ipc` and `numbered_send_refused` show the guard rules a step out | By construction | Source-reviewed: `place_reply_locked` or `ReplyDead`, never `enqueue` | |
 
+**Scheduling, with each step's actor (2026-12-11).** `MISCIS/JoinSchedAct.lean` tags every joined step a task makes
+itself with that task, and allows it only while a core is on it. `Tests/JoinSchedAct.lean` has the running supervisor
+send on core 0, and shows the same send before any core picks it is a step of `MISCIS/JoinSched.lean` but not of this.
+
+| ID | Constitution | Statement | Lean | Proof | Correspondence | Limits |
+|---|---|---|---|---|---|---|
+| J-20 | 9.1, 9.2 | every joined theorem with scheduling holds when each step a task makes needs a core on that task | `j5a_sys5_reachable` | Machine-checked | Source-reviewed | |
+| J-21 | 9.1, 9.2, 4.3 | whoever makes a step runs on its pinned core; an IPC call is made by a task the scheduler holds running | `j5a_actor_pinned`, `j5a_syscall_running`; `sender_on_core0` reaches one, `untied_step` and `no_step_unpicked` show the tie rules a step out | Machine-checked | Source-reviewed: `handle_send`, `do_call`, `dequeue`, `call_dequeue`, `end_call` and `IrqUnmask` run in the caller | capability steps name no actor (limitations item 25) |
+
 ## Memory isolation (M), Phase 5, 2026-12-07
 
 The model is `MISCIS/Memory.lean`; the proofs `MISCIS/Proofs/Memory.lean` and `MISCIS/Proofs/UserPtr.lean`. Every

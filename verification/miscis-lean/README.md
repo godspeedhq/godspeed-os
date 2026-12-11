@@ -208,6 +208,7 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/JoinReply.lean`, `JoinIrq.lean`, `JoinSched.lean`, `JoinMem.lean` (and their proofs) | the joins, one model at a time (`Sys3` to `Sys6`): the agreement each adds, and the projections |
 | `MISCIS/JoinReplyCap.lean`, `MISCIS/Proofs/JoinReplyCap.lean`, `Tests/JoinReplyCap.lean` | the reply cap as a capability: `Call` moves it one-shot, a reply lands only through it and spends it, a numbered send never reaches a queue (`Sys3c`) |
 | `MISCIS/Handshake.lean`, `MISCIS/Proofs/Handshake.lean` | the kill-and-claim handshake, one memory access per step (`Step`, `handshake_safe`) |
+| `MISCIS/JoinSchedAct.lean` (and its proofs) | the scheduling join with each step's actor: a system call is made by a task a core runs (J-20, J-21) |
 | `MISCIS/Proofs/ProvenanceRun.lean` | CAP-L1 over a whole run: every capability held traces to a mint, no narrower (`provenance_run`) |
 | `MISCIS/Proofs/Bounds.lean` | the endpoint-id allocator: its counter never reaches the panic |
 | `docs/auxiliary.md`, `docs/bounds.md` | the AUX-1 and BND-L1 reviews, call by call and table by table |
