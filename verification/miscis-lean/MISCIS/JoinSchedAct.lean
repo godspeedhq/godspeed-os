@@ -68,7 +68,8 @@ inductive SysAct : Sys → Sys → Option TaskId → Prop
 /-- `Sys3Step`, with the task that makes it. -/
 inductive Sys3Act : Sys3 → Sys3 → Option TaskId → Prop
   | life {s : Sys3} {c' : State} {i' : Ipc} {r' : Rt} (h : Step s.k.c c') (hi : LifeStar s.k.i i')
-      (hc : Coupled ⟨c', i'⟩) (hr : RtLifeStar s.r r') (hlive : r'.live = i'.live) :
+      (hc : Coupled ⟨c', i'⟩) (hr : RtLifeStar s.r r') (hlive : r'.live = i'.live)
+      (hframe : AwFrame s.k.i s.r i' r') :
       Sys3Act s ⟨⟨c', i'⟩, r'⟩ none
   | ipcOnly {s : Sys3} {k' : Sys} {o : Option TaskId} (h : SysAct s.k k' o) (hlive : k'.i.live = s.k.i.live)
       (haw : awaitingSet k'.i = awaitingSet s.k.i) :
@@ -89,11 +90,11 @@ inductive Sys3Act : Sys3 → Sys3 → Option TaskId → Prop
       Sys3Act s ⟨s.k, s.r.landAt n c src⟩ (some u)
   | move {s : Sys3} {n : Nat} {u u' : TaskId} (hc : s.r.cap n = some u) (hr : s.r.await u = none) :
       Sys3Act s ⟨s.k, { s.r with cap := upd s.r.cap n (some u') }⟩ (some u)
-  | ret {s : Sys3} {t : TaskId} {n : Nat} {c : CallRec} {m : RMsg} {e : ResId}
-      (hi : s.k.i.run t = .awaiting e)
+  | ret {s : Sys3} {t : TaskId} {n : Nat} {c : CallRec} {m : RMsg}
       (ha : s.r.await t = some n) (hn : s.r.calls n = some c) (hm : s.r.live c.mbox = true)
       (hq : s.r.place c.mbox = some m) :
-      Sys3Act s ⟨⟨s.k.c, s.k.i.readyAt t⟩, s.r.retAt t n c m⟩ (some t)
+      Sys3Act s ⟨⟨s.k.c, if awaitingSet s.k.i t = none then s.k.i else s.k.i.readyAt t⟩, s.r.retAt t n c m⟩
+        (some t)
   | timeout {s : Sys3} {t : TaskId} {n : Nat} {c : CallRec} {e : ResId}
       (hi : s.k.i.run t = .awaiting e) (ha : s.r.await t = some n) (hn : s.r.calls n = some c) :
       Sys3Act s ⟨⟨s.k.c, s.k.i.readyAt t⟩, s.r.timeoutAt t c⟩ (some t)

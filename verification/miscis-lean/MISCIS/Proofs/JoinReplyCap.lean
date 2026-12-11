@@ -57,7 +57,7 @@ theorem j3c_step_proj {s s' : Sys3c} (hR : Sys3Reachable s.base) (h : Sys3cStep 
   have hcoup : Coupled s.k := join_coupled (j3_sys_reachable hR)
   have hla : s.r.live = s.k.i.live := j3_live_agree hR
   cases h with
-  | life hst hi hc hr hlive => exact Sys3Star.tail (Sys3Star.refl _) (Sys3Step.life hst hi hc hr hlive)
+  | life hst hi hc hr hlive hf => exact Sys3Star.tail (Sys3Star.refl _) (Sys3Step.life hst hi hc hr hlive hf)
   | ipcOnly hv hnum hlive haw => exact Sys3Star.tail (Sys3Star.refl _) (Sys3Step.ipcOnly (ipcVia_sys hv) hlive haw)
   | @call t u mb e m k i j cp g hv he hep hg hr hl hroom hra hmb hlm hu hle hnk hgv hgr hik hul hue hj =>
     have hst : Step s.k.c ((s.k.c.setCap t i none).setCap u j (some (narrowRecv (onceIf true g)))) :=
@@ -66,7 +66,7 @@ theorem j3c_step_proj {s s' : Sys3c} (hR : Sys3Reachable s.base) (h : Sys3cStep 
       coupled_capOnly hcoup (fun x => by rw [setCap_live, setCap_live]) (fun _ _ => rfl)
     have s1 : Sys3Step s.base
         ⟨⟨(s.k.c.setCap t i none).setCap u j (some (narrowRecv (onceIf true g))), s.k.i⟩, s.r⟩ :=
-      Sys3Step.life hst (LifeStar.refl _) hc1 (RtLifeStar.refl _) hla
+      Sys3Step.life hst (LifeStar.refl _) hc1 (RtLifeStar.refl _) hla awFrame_refl
     have hv1 : Valid (s.k.c.setCap t i none) t k SEND cp := valid_setCap_ne hv (Or.inr hik.symm)
     have hne : t ≠ u ∨ k ≠ j := by
       by_cases htu : t = u
@@ -82,7 +82,7 @@ theorem j3c_step_proj {s s' : Sys3c} (hR : Sys3Reachable s.base) (h : Sys3cStep 
     have hc1 : Coupled ⟨s.k.c.setCap u j (some { cp with rights := ONCE }), s.k.i⟩ :=
       coupled_capOnly hcoup (fun x => by rw [setCap_live]) (fun _ _ => rfl)
     exact Sys3Star.tail (Sys3Star.tail (Sys3Star.refl _) s1)
-      (Sys3Step.life (s := ⟨s.k, s.r.landAt n c src⟩) hst (LifeStar.refl _) hc1 (RtLifeStar.refl _) hla)
+      (Sys3Step.life (s := ⟨s.k, s.r.landAt n c src⟩) hst (LifeStar.refl _) hc1 (RtLifeStar.refl _) hla awFrame_refl)
   | @move n u u' j k j' e g hloc hc hr hv hnk hgv hjk hl' he' hj' =>
     have hst : Step s.k.c ((s.k.c.setCap u j none).setCap u' j' (some (narrowRecv (onceIf false g)))) :=
       Step.transfer s.k.c u u' k j j' e g false hv hgv hjk hl' he' hj'
@@ -90,10 +90,10 @@ theorem j3c_step_proj {s s' : Sys3c} (hR : Sys3Reachable s.base) (h : Sys3cStep 
       coupled_capOnly hcoup (fun x => by rw [setCap_live, setCap_live]) (fun _ _ => rfl)
     have s1 : Sys3Step s.base
         ⟨⟨(s.k.c.setCap u j none).setCap u' j' (some (narrowRecv (onceIf false g))), s.k.i⟩, s.r⟩ :=
-      Sys3Step.life hst (LifeStar.refl _) hc1 (RtLifeStar.refl _) hla
+      Sys3Step.life hst (LifeStar.refl _) hc1 (RtLifeStar.refl _) hla awFrame_refl
     exact Sys3Star.tail (Sys3Star.tail (Sys3Star.refl _) s1)
       (Sys3Step.move (s := ⟨⟨_, s.k.i⟩, s.r⟩) (u' := u') hc hr)
-  | ret hi ha hn hm hq => exact Sys3Star.tail (Sys3Star.refl _) (Sys3Step.ret hi ha hn hm hq)
+  | ret ha hn hm hq => exact Sys3Star.tail (Sys3Star.refl _) (Sys3Step.ret ha hn hm hq)
   | timeout hi ha hn => exact Sys3Star.tail (Sys3Star.refl _) (Sys3Step.timeout hi ha hn)
   | dead ha hn hgone hq => exact Sys3Star.tail (Sys3Star.refl _) (Sys3Step.dead ha hn hgone hq)
 
@@ -131,7 +131,7 @@ def LocOK (s : Sys3c) : Prop := ∀ n u j, s.loc n = some (u, j) → s.r.cap n =
 theorem locOK_step {s s' : Sys3c} (hI : LocOK s) (h : Sys3cStep s s') : LocOK s' := by
   intro n u j hl
   cases h with
-  | @life c' i' r' hst hi hc hr hlive =>
+  | @life c' i' r' hst hi hc hr hlive _ =>
     simp only [keepLoc] at hl
     split at hl
     · cases hl
@@ -182,7 +182,7 @@ theorem j3c_land_through_reply_cap {s s' : Sys3c} (h : Sys3cStep s s') {e : ResI
       Valid s.k.c u j SEND cp ∧ cp.rid = e ∧ Rights.has cp.rights ONCE ∧
       (s'.k.c.tasks u).caps j = some { cp with rights := ONCE } ∧ s'.loc n = none := by
   cases h with
-  | life hst hi hc hr hlive => exact absurd (rtLifeStar_place hr hnew) hold
+  | life hst hi hc hr hlive _ => exact absurd (rtLifeStar_place hr hnew) hold
   | ipcOnly => exact absurd hnew hold
   | @call t u mb e' m' k i j cp g hv he hep hg hr hl hroom hra hmb hlm hu hle hnk hgv hgr hik hul hue hj =>
     simp only [Rt.callAt] at hnew
@@ -197,7 +197,7 @@ theorem j3c_land_through_reply_cap {s s' : Sys3c} (h : Sys3cStep s s') {e : ResI
       simp [State.setCap]
     · rw [upd_other _ _ hx] at hnew; exact absurd hnew hold
   | move => exact absurd hnew hold
-  | @ret t n c m' e' hi ha hn hm hq =>
+  | @ret t n c m' ha hn hm hq =>
     simp only [Rt.retAt] at hnew
     by_cases hx : e = c.mbox
     · subst hx; simp at hnew

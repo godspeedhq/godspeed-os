@@ -128,13 +128,14 @@ def c2 : Sys3c := ⟨jr2, r2, keepLoc r2 (keepLoc r1 none0)⟩
 theorem reach_c1 : Sys3cReachable c1 :=
   Sys3cStar.tail (Sys3cStar.refl _)
     (Sys3cStep.life (s := Sys3c.init) stepR1 lifeStar_i1 (join_coupled reach_jr1)
-      (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (t := T0) (e := 100) (by decide) (by decide))) live_q1)
+      (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (t := T0) (e := 100) (by decide) (by decide))) live_q1
+      (awFrame_quiet noaw0 nort0))
 
 theorem reach_c2 : Sys3cReachable c2 :=
   Sys3cStar.tail reach_c1
     (Sys3cStep.life (s := c1) stepR2 lifeStar_i2 (join_coupled reach_jr2)
       (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (s := r1) (t := T1) (e := 101) (by decide) (by decide)))
-      live_q2)
+      live_q2 (awFrame_quiet noaw1 nort1))
 
 theorem c2_loc_none (n : Nat) : c2.loc n = none := by simp [c2, keepLoc, none0]
 
@@ -202,8 +203,8 @@ def c5 : Sys3c := ⟨⟨sr4, i3.readyAt T0⟩, c4.r.retAt T0 0 call0 reply0, c4.
 
 theorem reach_c5 : Sys3cReachable c5 :=
   Sys3cStar.tail reach_c4
-    (Sys3cStep.ret (s := c4) (t := T0) (n := 0) (c := call0) (m := reply0) (e := 101)
-      (by decide) (by decide) (by decide) (by decide) (by decide))
+    (Sys3cStep.ret (s := c4) (t := T0) (n := 0) (c := call0) (m := reply0)
+      (by decide) (by decide) (by decide) (by decide))
 
 /-- **The supervisor's call returned the child's reply** - its own, call 0's - and is ready again. -/
 theorem returned : c5.r.last T0 = some (0, reply0) ∧ c5.k.i.run T0 = .ready := by decide

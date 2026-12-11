@@ -18,6 +18,7 @@ import Tests.Mailbox
 import Tests.ReplyTag
 import Tests.JoinReply
 import Tests.JoinReplyCap
+import Tests.JoinReplyAwait
 import Tests.JoinSchedAct
 import Tests.JoinIrq
 import Tests.JoinSched

@@ -24,6 +24,7 @@ def w1r : Sys4 := ⟨⟨jr1, r1⟩, a1⟩
 theorem act3_1 : Sys3Act Sys3.init ⟨jr1, r1⟩ none :=
   Sys3Act.life (s := Sys3.init) stepR1 lifeStar_i1 (join_coupled reach_jr1)
     (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (t := T0) (e := 100) (by decide) (by decide))) live_q1
+      (awFrame_quiet noaw0 nort0)
 
 theorem act4_1 : Sys4Act Sys4.init w1r none :=
   Sys4Act.life (s := Sys4.init) act3_1

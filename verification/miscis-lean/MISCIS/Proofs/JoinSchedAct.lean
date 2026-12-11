@@ -31,12 +31,12 @@ theorem sysAct_step {s s' : Sys} {o : Option TaskId} (h : SysAct s s' o) : SysSt
 
 theorem sys3Act_step {s s' : Sys3} {o : Option TaskId} (h : Sys3Act s s' o) : Sys3Step s s' := by
   cases h with
-  | life h hi hc hr hlive => exact Sys3Step.life h hi hc hr hlive
+  | life h hi hc hr hlive hf => exact Sys3Step.life h hi hc hr hlive hf
   | ipcOnly h hlive haw => exact Sys3Step.ipcOnly (sysAct_step h) hlive haw
   | call hv he hep hg hr hl hroom hra hmb hlm hu hle => exact Sys3Step.call hv he hep hg hr hl hroom hra hmb hlm hu hle
   | land hv he hc hr hn hs hm haw hp => exact Sys3Step.land hv he hc hr hn hs hm haw hp
   | move hc hr => exact Sys3Step.move hc hr
-  | ret hi ha hn hm hq => exact Sys3Step.ret hi ha hn hm hq
+  | ret ha hn hm hq => exact Sys3Step.ret ha hn hm hq
   | timeout hi ha hn => exact Sys3Step.timeout hi ha hn
   | dead ha hn hgone hq => exact Sys3Step.dead ha hn hgone hq
 

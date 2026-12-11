@@ -22,11 +22,12 @@ def w2 : Sys4 := ⟨q2, a2⟩
 theorem step3_1 : Sys3Step Sys3.init q1 :=
   Sys3Step.life (s := Sys3.init) step1 lifeStar_i1 (join_coupled reach_j1)
     (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (t := T0) (e := 100) (by decide) (by decide))) live_q1
+      (awFrame_quiet noaw0 nort0)
 
 theorem step3_2 : Sys3Step q1 q2 :=
   Sys3Step.life (s := q1) step2 lifeStar_i2 (join_coupled reach_j2)
     (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (s := r1) (t := T1) (e := 101) (by decide) (by decide)))
-    live_q2
+    live_q2 (awFrame_quiet noaw1 nort1)
 
 theorem reach_w1 : Sys4Reachable w1 :=
   Sys4Star.tail (Sys4Star.refl _)

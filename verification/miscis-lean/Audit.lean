@@ -189,6 +189,10 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinSched.reach_v2
 #print axioms MISCIS.Tests.JoinSched.running
 #print axioms MISCIS.Tests.JoinSched.unscheduled_breaks
+#print axioms MISCIS.j3_await_agree
+#print axioms MISCIS.j3_woken_call_ends
+#print axioms MISCIS.Tests.JoinReplyAwait.in_flight
+#print axioms MISCIS.Tests.JoinReplyAwait.early_wake_breaks
 #print axioms MISCIS.j5a_sys5_reachable
 #print axioms MISCIS.j5a_actor_pinned
 #print axioms MISCIS.j5a_syscall_running

@@ -12,6 +12,7 @@
      the child cannot answer here (docs/limitations.md item 19).
 -/
 import Tests.Join
+import MISCIS.Proofs.JoinReplyAwait
 
 namespace MISCIS.Tests.JoinReply
 open MISCIS MISCIS.Tests MISCIS.Tests.Join Rights
@@ -36,16 +37,23 @@ theorem live_q1 : r1.live = i1.live := by
 theorem live_q2 : r2.live = i2.live := by
   funext x; simp only [r2, r1, Rt.spawnAt, i2, i1, Ipc.regAt, Ipc.spawnAt, Rt.init, Ipc.init]
 
+theorem noaw0 : ∀ t, awaitingSet Ipc.init t = none := fun _ => rfl
+theorem noaw1 : ∀ t, awaitingSet i1 t = none := by
+  intro t; by_cases ht : t = T0 <;> simp [awaitingSet, i1, Ipc.regAt, Ipc.spawnAt, Ipc.init, upd, ht]
+theorem nort0 : ∀ t, Rt.init.await t = none := fun _ => rfl
+theorem nort1 : ∀ t, r1.await t = none := fun _ => rfl
+
 theorem reach_q1 : Sys3Reachable q1 :=
   Sys3Star.tail (Sys3Star.refl _)
     (Sys3Step.life (s := Sys3.init) step1 lifeStar_i1 (join_coupled reach_j1)
-      (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (t := T0) (e := 100) (by decide) (by decide))) live_q1)
+      (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (t := T0) (e := 100) (by decide) (by decide))) live_q1
+      (awFrame_quiet noaw0 nort0))
 
 theorem reach_q2 : Sys3Reachable q2 :=
   Sys3Star.tail reach_q1
     (Sys3Step.life (s := q1) step2 lifeStar_i2 (join_coupled reach_j2)
       (RtLifeStar.tail (RtLifeStar.refl _) (RtLife.spawn (s := r1) (t := T1) (e := 101) (by decide) (by decide)))
-      live_q2)
+      live_q2 (awFrame_quiet noaw1 nort1))
 
 /-! ## 2. The supervisor calls the child -/
 

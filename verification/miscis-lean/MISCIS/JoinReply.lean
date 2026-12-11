@@ -20,9 +20,9 @@
   - A reply cap MOVES to a worker: the reply side's step alone (the capability model's `transfer` is its own step).
 
   What this does NOT tie, recorded in docs/limitations.md: the reply cap of the reply side is not the capability
-  model's capability (the check above is on a SEND capability for the mailbox, not on the numbered cap itself), and
-  a caller IPC woke with `ReplyDead` at its target's death is matched to the reply side's `dead` step only when
-  that step runs.
+  model's capability (the check above is on a SEND capability for the mailbox, not on the numbered cap itself).
+  A life step's effect on who awaits a reply is framed (`AwFrame`), so the two sides agree on it in every reachable
+  state (`MISCIS/Proofs/JoinReplyAwait.lean`).
 -/
 import MISCIS.Join
 import MISCIS.ReplyTag
@@ -94,10 +94,19 @@ def awaitingSet (i : Ipc) (t : TaskId) : Option ResId :=
   | .awaiting e => some e
   | _ => none
 
+/-- What a life step may do to who awaits a reply, as the kernel's death path does it. IPC takes a caller out of
+awaiting a target only when that target has died (`wakeOn`) or when the reply side ends the caller's call too (the
+caller has died: `kill_task_by_slot` clears `CALL_AWAIT_EP`); and the reply side ends a call only for a caller IPC no
+longer has awaiting. A step that changes neither side meets it (`awFrame_refl`). -/
+def AwFrame (i : Ipc) (r : Rt) (i' : Ipc) (r' : Rt) : Prop :=
+  (∀ t e, awaitingSet i t = some e → awaitingSet i' t ≠ some e → i'.live e = false ∨ r'.await t = none) ∧
+  (∀ t, r.await t ≠ none → r'.await t = none → awaitingSet i' t = none)
+
 inductive Sys3Step : Sys3 → Sys3 → Prop
   /-- A life step, the reply side's life steps with it, agreeing with IPC on what is alive. -/
   | life {s : Sys3} {c' : State} {i' : Ipc} {r' : Rt} (h : Step s.k.c c') (hi : LifeStar s.k.i i')
-      (hc : Coupled ⟨c', i'⟩) (hr : RtLifeStar s.r r') (hlive : r'.live = i'.live) :
+      (hc : Coupled ⟨c', i'⟩) (hr : RtLifeStar s.r r') (hlive : r'.live = i'.live)
+      (hframe : AwFrame s.k.i s.r i' r') :
       Sys3Step s ⟨⟨c', i'⟩, r'⟩
   /-- Any other joined step that is not a call or a reply: it changes neither liveness nor who awaits a reply,
   and leaves the reply side alone. -/
@@ -123,12 +132,13 @@ inductive Sys3Step : Sys3 → Sys3 → Prop
   /-- The holder of a reply cap hands it to a worker. -/
   | move {s : Sys3} {n : Nat} {u u' : TaskId} (hc : s.r.cap n = some u) (hr : s.r.await u = none) :
       Sys3Step s ⟨s.k, { s.r with cap := upd s.r.cap n (some u') }⟩
-  /-- The call returns what is in the place, and IPC's caller is ready. -/
-  | ret {s : Sys3} {t : TaskId} {n : Nat} {c : CallRec} {m : RMsg} {e : ResId}
-      (hi : s.k.i.run t = .awaiting e)
+  /-- The call returns what is in the place, and IPC's caller is ready. If the reply landed and the target then
+  died, IPC woke the caller already (`wakeOn`): it returns the reply all the same (`call_dequeue` takes the place
+  before it looks for `ReplyDead`). -/
+  | ret {s : Sys3} {t : TaskId} {n : Nat} {c : CallRec} {m : RMsg}
       (ha : s.r.await t = some n) (hn : s.r.calls n = some c) (hm : s.r.live c.mbox = true)
       (hq : s.r.place c.mbox = some m) :
-      Sys3Step s ⟨⟨s.k.c, s.k.i.readyAt t⟩, s.r.retAt t n c m⟩
+      Sys3Step s ⟨⟨s.k.c, if awaitingSet s.k.i t = none then s.k.i else s.k.i.readyAt t⟩, s.r.retAt t n c m⟩
   /-- A `CallDeadline` gives up, and IPC's caller is ready. -/
   | timeout {s : Sys3} {t : TaskId} {n : Nat} {c : CallRec} {e : ResId}
       (hi : s.k.i.run t = .awaiting e) (ha : s.r.await t = some n) (hn : s.r.calls n = some c) :

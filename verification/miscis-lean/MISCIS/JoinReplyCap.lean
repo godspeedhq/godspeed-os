@@ -100,7 +100,8 @@ def NotNumbered (loc : Nat → Option (TaskId × Slot)) (t : TaskId) (k : Slot) 
 inductive Sys3cStep : Sys3c → Sys3c → Prop
   /-- A life step, as `Sys3Step.life`. -/
   | life {s : Sys3c} {c' : State} {i' : Ipc} {r' : Rt} (h : Step s.k.c c') (hi : LifeStar s.k.i i')
-      (hc : Coupled ⟨c', i'⟩) (hr : RtLifeStar s.r r') (hlive : r'.live = i'.live) :
+      (hc : Coupled ⟨c', i'⟩) (hr : RtLifeStar s.r r') (hlive : r'.live = i'.live)
+      (hframe : AwFrame s.k.i s.r i' r') :
       Sys3cStep s ⟨⟨c', i'⟩, r', keepLoc r' s.loc⟩
   /-- Any other joined step that is not a call or a reply, as `Sys3Step.ipcOnly`, and never through a slot holding
   a call's reply cap. -/
@@ -141,11 +142,11 @@ inductive Sys3cStep : Sys3c → Sys3c → Prop
       (hj' : ((s.k.c.setCap u j none).tasks u').caps j' = none) :
       Sys3cStep s ⟨⟨(s.k.c.setCap u j none).setCap u' j' (some (narrowRecv (onceIf false g))), s.k.i⟩,
                    { s.r with cap := upd s.r.cap n (some u') }, upd s.loc n (some (u', j'))⟩
-  | ret {s : Sys3c} {t : TaskId} {n : Nat} {c : CallRec} {m : RMsg} {e : ResId}
-      (hi : s.k.i.run t = .awaiting e)
+  | ret {s : Sys3c} {t : TaskId} {n : Nat} {c : CallRec} {m : RMsg}
       (ha : s.r.await t = some n) (hn : s.r.calls n = some c) (hm : s.r.live c.mbox = true)
       (hq : s.r.place c.mbox = some m) :
-      Sys3cStep s ⟨⟨s.k.c, s.k.i.readyAt t⟩, s.r.retAt t n c m, s.loc⟩
+      Sys3cStep s ⟨⟨s.k.c, if awaitingSet s.k.i t = none then s.k.i else s.k.i.readyAt t⟩, s.r.retAt t n c m,
+                   s.loc⟩
   | timeout {s : Sys3c} {t : TaskId} {n : Nat} {c : CallRec} {e : ResId}
       (hi : s.k.i.run t = .awaiting e) (ha : s.r.await t = some n) (hn : s.r.calls n = some c) :
       Sys3cStep s ⟨⟨s.k.c, s.k.i.readyAt t⟩, s.r.timeoutAt t c, s.loc⟩

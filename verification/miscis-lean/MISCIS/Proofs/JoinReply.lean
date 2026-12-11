@@ -38,13 +38,22 @@ theorem sysStar_trans {a b c : Sys} (h1 : SysStar a b) (h2 : SysStar b c) : SysS
   | refl => exact h1
   | tail _ hs ih => exact SysStar.tail ih hs
 
+/-- A step that changes neither IPC's waits nor the reply side's meets the frame. -/
+theorem awFrame_refl {i : Ipc} {r : Rt} : AwFrame i r i r :=
+  ⟨fun _ _ h h' => absurd h h', fun _ h h' => absurd h' h⟩
+
+/-- Nobody awaiting before, on either side: any life step meets the frame. -/
+theorem awFrame_quiet {i i' : Ipc} {r r' : Rt} (hi : ∀ t, awaitingSet i t = none) (hr : ∀ t, r.await t = none) :
+    AwFrame i r i' r' :=
+  ⟨fun t _ h _ => absurd (h.symm.trans (hi t)) (by simp), fun t h _ => absurd (hr t) h⟩
+
 /-! ## Projection -/
 
 /-- One step of the joined kernel with its reply side is at most one step of the joined kernel, and some steps of
 the reply model. -/
 theorem sys3Step_proj {s s' : Sys3} (h : Sys3Step s s') : SysStar s.k s'.k ∧ TStar s.r s'.r := by
   cases h with
-  | life hst hi hc hr hlive =>
+  | life hst hi hc hr hlive _ =>
     exact ⟨SysStar.tail (SysStar.refl _) (SysStep.life hst hi hc), rtLifeStar_star hr⟩
   | ipcOnly hst hlive haw => exact ⟨SysStar.tail (SysStar.refl _) hst, TStar.refl _⟩
   | call hv he hep hg hr hl hroom hra hmb hlm hu hle =>
@@ -53,8 +62,16 @@ theorem sys3Step_proj {s s' : Sys3} (h : Sys3Step s s') : SysStar s.k s'.k ∧ T
   | land hv he hc hr hn hs hm haw hp =>
     exact ⟨SysStar.refl _, TStar.tail (TStar.refl _) (TStep.reply hc hr hn hs hm haw hp)⟩
   | move hc hr => exact ⟨SysStar.refl _, TStar.tail (TStar.refl _) (TStep.move hc hr)⟩
-  | ret hi ha hn hm hq =>
-    exact ⟨SysStar.tail (SysStar.refl _) (SysStep.reply hi), TStar.tail (TStar.refl _) (TStep.ret ha hn hm hq)⟩
+  | @ret t n c m ha hn hm hq =>
+    refine ⟨?_, TStar.tail (TStar.refl _) (TStep.ret ha hn hm hq)⟩
+    dsimp only
+    by_cases hw : awaitingSet s.k.i t = none
+    · simp only [hw, ite_true]; exact SysStar.refl _
+    · simp only [hw, ite_false]
+      unfold awaitingSet at hw
+      split at hw
+      · rename_i e he; exact SysStar.tail (SysStar.refl _) (SysStep.reply he)
+      · exact absurd rfl hw
   | timeout hi ha hn =>
     exact ⟨SysStar.tail (SysStar.refl _) (SysStep.reply hi), TStar.tail (TStar.refl _) (TStep.timeout ha hn)⟩
   | @dead t n c ha hn hgone hq =>
@@ -100,12 +117,16 @@ theorem j3_reply_lands {s : Sys3} (h : Sys3Reachable s) {t u : TaskId} {n : Nat}
 
 theorem j3_live_step {s s' : Sys3} (hI : s.r.live = s.k.i.live) (h : Sys3Step s s') : s'.r.live = s'.k.i.live := by
   cases h with
-  | life hst hi hc hr hlive => exact hlive
+  | life hst hi hc hr hlive _ => exact hlive
   | ipcOnly hst hlive haw => rw [hlive]; exact hI
   | call => exact hI
   | land => exact hI
   | move => exact hI
-  | ret => exact hI
+  | @ret t n c m ha hn hm hq =>
+    dsimp only
+    by_cases hw : awaitingSet s.k.i t = none
+    · simp only [hw, ite_true]; exact hI
+    · simp only [hw, ite_false]; exact hI
   | timeout => exact hI
   | @dead t n c ha hn hgone hq =>
     dsimp only
@@ -149,7 +170,7 @@ theorem j3_land_needs_send_cap {s s' : Sys3} (h : Sys3Step s s') {e : ResId} {m 
     (hnew : s'.r.place e = some m) (hold : s.r.place e ≠ some m) :
     ∃ u k cp, Valid s.k.c u k SEND cp ∧ cp.rid = e := by
   cases h with
-  | life hst hi hc hr hlive => exact absurd (rtLifeStar_place hr hnew) hold
+  | life hst hi hc hr hlive _ => exact absurd (rtLifeStar_place hr hnew) hold
   | ipcOnly => exact absurd hnew hold
   | @call t u mb e' m' k cp hv he hep hg hr hl hroom hra hmb hlm hu hle =>
     simp only [Rt.callAt] at hnew
@@ -162,7 +183,7 @@ theorem j3_land_needs_send_cap {s s' : Sys3} (h : Sys3Step s s') {e : ResId} {m 
     · subst hx; exact ⟨u, k, cp, hv, he⟩
     · rw [upd_other _ _ hx] at hnew; exact absurd hnew hold
   | move => exact absurd hnew hold
-  | @ret t n c m' e' hi ha hn hm hq =>
+  | @ret t n c m' ha hn hm hq =>
     simp only [Rt.retAt] at hnew
     by_cases hx : e = c.mbox
     · subst hx; simp at hnew

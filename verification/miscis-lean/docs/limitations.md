@@ -102,7 +102,14 @@ What the machine-checked results do NOT establish. Read this before citing any o
     **(a), (b) and (d) are closed, 2026-12-11** (`MISCIS/JoinReplyCap.lean`, item 24): the reply cap is the capability
     model's capability, a joined run where a reply lands is built (`Tests/JoinReplyCap.lean`, `returned`), and a
     numbered send never reaches a queue. That model sits beside `Sys3` and projects onto it (`j3c_base_reachable`);
-    the joins above `Sys3` (`Sys4` to `Sys6`) are still built on `Sys3`, so for them (a) and (d) stand. (c) is open.
+    the joins above `Sys3` (`Sys4` to `Sys6`) are still built on `Sys3`, so for them (a) and (d) stand.
+    **(c) is closed, 2026-12-11, in `Sys3` itself and so in every join above it** (`MISCIS/Proofs/JoinReplyAwait.lean`,
+    J-22, J-23): a life step's effect on who awaits a reply is framed as the death path does it (`AwFrame`: IPC drops
+    a caller's wait only at its target's death or with the call's end; the reply side ends a call only for a caller
+    IPC has stopped waiting on), and in every reachable state the two sides agree, the one gap being a caller IPC
+    woke at its target's death, whose call can always end. Closing it found a run the model lacked: a reply that
+    landed before its target died could not be returned, because `ret` required IPC still awaiting; `call_dequeue`
+    takes the reply place before it looks for `ReplyDead` (`routing.rs:927`), so `ret` now does not require it.
 20. **Interrupt routing is joined by liveness, not by ownership** (`MISCIS/JoinIrq.lean`, 2026-12-09). Routes stay on
     live endpoints, or a dying task's (J-10), and a delivered interrupt is IPC's kernel message in the same step. Not
     tied: the interrupt model's owner of an endpoint id is its own record, not the capability model's task endpoint,

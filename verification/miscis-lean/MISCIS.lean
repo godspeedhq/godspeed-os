@@ -38,6 +38,7 @@ import MISCIS.JoinReply
 import MISCIS.Proofs.JoinReply
 import MISCIS.JoinReplyCap
 import MISCIS.Proofs.JoinReplyCap
+import MISCIS.Proofs.JoinReplyAwait
 import MISCIS.JoinIrq
 import MISCIS.Proofs.JoinIrq
 import MISCIS.JoinSched
