@@ -2283,6 +2283,15 @@ pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {
     // Queued like the kernel log, and against the SAME ring - the wire does not care which side of
     // the syscall boundary a byte came from, and serialising only one of the two is what left the
     // visible half of the log still shredded.
+    //
+    // Output from the foreground owner RENEWS its claim, as on the Pi 2 (`arch/arm`). `to_fb` is true exactly when
+    // the writer owns the console or nobody does - the gate's own predicate - and drawing is the evidence a
+    // full-screen app is still doing its job. Nothing renewed it here, so every claim lapsed 45 s after it was
+    // taken, whatever the owner drew: `chaos max-carnage` lost the console part-way through on the Pi 4 card
+    // (2026-12-11, `its claim lapsed` with chaos still drawing), and the shell could take keys meant for chaos.
+    if to_fb && CONSOLE_FOREGROUND.load(Ordering::Acquire) != u32::MAX {
+        CONSOLE_FG_RENEWED.store(read_cycle_counter(), Ordering::Relaxed);
+    }
     serial_emit(s, false);
     // The gate is now real: `false` means a full-screen app owns the display, so this text belongs on
     // serial only.
