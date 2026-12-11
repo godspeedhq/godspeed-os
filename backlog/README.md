@@ -58,6 +58,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [91](91-a-driver-is-replaced-cold-and-a-hot-handover-for-drivers-is-designed-not-built.md) A driver is replaced cold; a hot handover for drivers is designed, not built
 - [92](92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md) An app cannot be sent to the background, so nothing can tell it a newer version is installed
 - [93](93-downloads-are-not-yet-at-the-speed-of-the-link.md) Downloads are not yet at the speed of the link: what is left on the radios, the RTL8168 and `download`
+- [100](100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) Drivers that still poll where the hardware has an interrupt: the VisionFive's `xhci` first
 
 ## Fixed
 
@@ -111,6 +112,7 @@ Each file's name says what it was.
 [96](fixed/96-a-cross-core-reply-to-the-bsp-never-reaches-its-receiver.md)
 [97](fixed/97-an-intermittent-kernel-page-fault-at-rip-0-after-idle.md)
 [98](fixed/98-dwc2-split-transactions-fail-for-a-low-speed-keyboard-behind-the-hub.md)
+[99](fixed/99-the-prompt-did-not-come-back-after-chaos-on-the-visionfive.md)
 
 ## Not required
 
