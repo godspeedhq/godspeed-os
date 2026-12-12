@@ -509,6 +509,8 @@ pub struct ShellCtx {
     /// look for the answer to the question already asked rather than wait on a new one (`copier_status`).
     copier_owed: core::cell::Cell<bool>,
     copier_owed_at: core::cell::Cell<i64>,
+    /// What the prompt keeps between lines: its `let` bindings and its functions (`backlog/105`).
+    session: core::cell::RefCell<Session>,
 }
 
 /// The shell's bounded type-ahead (see `ShellCtx::typeahead`): a FIFO of keys, and whether a key has
@@ -693,6 +695,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         copier_started: core::cell::Cell::new(false),
         copier_owed: core::cell::Cell::new(false),
         copier_owed_at: core::cell::Cell::new(0),
+        session: core::cell::RefCell::new(Session::new()),
     };
     let ctx = &ctx;
     // The boot sequence (kernel + every service's logs, the xHCI enumeration) is
@@ -750,6 +753,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     gs::io::print(ctx, "(F1=help or type 'help')\ngsh> ");
 
     let mut line = Line::new();
+    // A block typed over several lines, until its braces balance (`backlog/105`).
+    let mut pending = Pending::new();
     // A UTF-8 character arriving a byte at a time (see where it is fed).
     let mut utf8 = Utf8In::new();
     // Command history for up/down-arrow recall. `nav == hist.len()` means the live line.
@@ -812,7 +817,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     break;
                 }
             }
-            gs::io::print(ctx, PROMPT);
+            gs::io::print(ctx, line.prompt);
             muted = false;
         }
 
@@ -915,14 +920,52 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // We own echo now, so move to a fresh line ourselves (the kernel used
                 // to echo the Enter as "\r\n").
                 gs::io::print(ctx, "\r\n");
-                if line.len > 0 {
+                // A BLOCK STILL OPEN (`backlog/105`): Enter runs the input once its braces balance, and until
+                // then keeps each line and reads on under `...> `. There is no terminator to type.
+                let block = pending.len > 0 || brace_depth(line.bytes()).0 > 0;
+                if block {
+                    if !pending.push_line(line.bytes()) {
+                        gs::io::println_fmt(ctx, format_args!(
+                            "gsh: a typed block is limited to {} bytes - this one was abandoned and nothing ran (a longer one belongs in a script: run <path>)",
+                            BLOCK_MAX));
+                        pending.len = 0;
+                        line.len = 0;
+                        line.cur = 0;
+                        line.prompt = PROMPT;
+                        nav = hist.len();
+                        gs::io::print(ctx, PROMPT);
+                        continue;
+                    }
+                    line.len = 0;
+                    line.cur = 0;
+                    let (open, under) = brace_depth(pending.bytes());
+                    if open > 0 && !under {
+                        line.prompt = CONT_PROMPT;
+                        nav = hist.len();
+                        gs::io::print(ctx, CONT_PROMPT);
+                        continue;
+                    }
+                }
+                let entry: &[u8] = if block { pending.bytes() } else { line.bytes() };
+                if !trim_bytes(entry).is_empty() {
                     // Enter, before anything waits: the command clock runs from here (below).
                     let entered = gs::task::epoch_secs_monotonic(&ctx);
                     // A line that READS a secret (`input secret ...`) never enters the recall ring or
                     // /users/default/history (§8 secret taint): a password recovered on up-arrow would defeat the
                     // whole point of invisible entry. It still EXECUTES below; it just isn't remembered.
-                    if !line_reads_secret(line.bytes()) {
-                        hist.push(line.bytes());
+                    // A block is kept as ONE line, so the up arrow brings it back whole (`history_form`).
+                    let mut hb = [0u8; MAX_LINE];
+                    let keep: Option<&[u8]> = if !block {
+                        Some(entry)
+                    } else {
+                        match history_form(entry, &mut hb) { Some(n) => Some(&hb[..n]), None => None }
+                    };
+                    if block && keep.is_none() && !line_reads_secret(entry) {
+                        gs::io::println_fmt(ctx, format_args!(
+                            "(not kept in history: longer than {} characters as one line)", MAX_LINE));
+                    }
+                    if let (false, Some(h)) = (line_reads_secret(entry), keep) {
+                        hist.push(h);
                         // Write-through to the fs (best-effort). Not while a job holds `fs` inside one
                         // request (a check, a scrub, a tree delete): the load and the save would each wait
                         // their 2 s for nothing, before the command had begun. The ring is written whole, so
@@ -943,7 +986,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // request after a `q`. From Enter, so a slow history save above counts.
                     ctx.begin_command_at(entered);
                     ctx.typed.set(true);
-                    last_result = execute(&ctx, line.bytes(), &mut cwd, last_result, 0, &mut Out::Console);
+                    // A command, or the language (`classify_typed`); a block is always the language.
+                    let kind = if block { Typed::Language } else { classify_typed(ctx, entry, &ctx.session.borrow()) };
+                    last_result = match kind {
+                        Typed::Command => execute(&ctx, entry, &mut cwd, last_result, 0, &mut Out::Console),
+                        Typed::Language => run_typed(&ctx, &mut cwd, entry),
+                        Typed::Refuse(why) => { gs::io::println(ctx, why); Err(ShellError::Unknown) }
+                    };
                     ctx.end_command();
                     // A typed command that failed makes a system sound - only here, at the prompt, never
                     // in a script, so fifty errors in a script do not sound fifty times.
@@ -952,11 +1001,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         Err(_) => audio_system_sound(&ctx, audio_wire::SOUND_ERROR),
                         Ok(()) => {}
                     }
-                    line.len = 0;
-                    line.cur = 0;
                     // A helper whose work that command finished is ended before the prompt returns.
                     tidy_helpers(&ctx);
                 }
+                pending.len = 0;
+                line.len = 0;
+                line.cur = 0;
+                line.prompt = PROMPT;
                 nav = hist.len();
                 gs::io::print(ctx, PROMPT);
             }
@@ -968,7 +1019,18 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // remaining bytes are already queued (the keyboard pushes them atomically),
                 // so the rest reads blockingly.
                 match read_escape_byte(&ctx) {
-                    None => { line.clear(&ctx); nav = hist.len(); } // bare ESC → clear line
+                    None => {
+                        if line.len == 0 && pending.len > 0 {
+                            // Esc on an empty `...>` line abandons the block (`backlog/105`): none of it runs.
+                            pending.len = 0;
+                            line.prompt = PROMPT;
+                            gs::io::print(ctx, "\r\ngsh: block abandoned - nothing ran\r\n");
+                            gs::io::print(ctx, PROMPT);
+                        } else {
+                            line.clear(&ctx); // bare ESC → clear line
+                        }
+                        nav = hist.len();
+                    }
                     Some(b'[') => handle_csi(&ctx, &mut line, &mut hist, &mut nav),
                     Some(b'O') => {
                         // SS3 (F1-F4 = ESC O P/Q/R/S). F1 opens help; F2-F4 have no action.
@@ -991,6 +1053,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 gs::io::println(ctx, "^C");
                 line.len = 0;
                 line.cur = 0;
+                // ... and a block being typed is abandoned with it (`backlog/105`).
+                pending.len = 0;
+                line.prompt = PROMPT;
                 nav = hist.len();
                 gs::io::print(ctx, PROMPT);
             }
@@ -1013,7 +1078,7 @@ fn run_help_key(
     ctx.begin_command();
     *last_result = execute(ctx, b"help", cwd, *last_result, 0, &mut Out::Console);
     ctx.end_command();
-    gs::io::print(ctx, PROMPT);
+    gs::io::print(ctx, line.prompt);
     line.cur = line.len; // cursor at end after the reprint
     if line.len > 0 {
         gs::io::print(ctx, core::str::from_utf8(line.bytes()).unwrap_or(""));
@@ -1187,6 +1252,8 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
 const NO_PATH_CMDS: &[&str] = &[
     "chaos", "kill", "spawn", "restart", "ping", "net", "drives", "observe", "date", "uptime",
     "wait", "repeat", "whatis", "busiest", "random", "gpio", "events", "trace", "tcp", "serve", "cores", "fcap",
+    // A binding's name is not a path (`backlog/105`).
+    "session",
     // Take no argument at all, so nothing to complete.
     "pwd", "home",
     // An SSID is not a path. Completing one from the filesystem would be nonsense, and
@@ -1239,6 +1306,7 @@ const SELFCHECK_WORDS: [&str; SELFCHECK_PARTS.len() + 3] = {
 const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("selfcheck", &SELFCHECK_WORDS),
     ("observe", &["now"]),
+    ("session", &["forget", "clear"]),
     ("ask",     &["evidence"]),
     ("godspeed", &["search", "info", "inspect", "fetch", "list", "verify", "remove", "install", "plan", "resolve", "uninstall", "upgrade", "cleanup", "trust", "registry", "config", "check"]),
     // `cores ticks` and `fcap reuse`/`gsreuse` were in no completion table (`backlog/fixed/80` H21).
@@ -1745,7 +1813,7 @@ fn keyword_menu(ctx: &ShellCtx, line: &mut Line, tok_start: usize, cands: &[&str
     }
     if n > shown { gs::io::print(ctx, "(type more to narrow) "); }
     gs::io::print(ctx, "\r\n");
-    gs::io::print(ctx, PROMPT);
+    gs::io::print(ctx, line.prompt);
     gs::io::print(ctx, str_of(line.bytes()));
     let mut idx = usize::MAX;
     loop {
@@ -1882,7 +1950,7 @@ fn path_menu(ctx: &ShellCtx, line: &mut Line, base_len: usize, rbuf: &[u8; 512],
     }
     if n > shown { gs::io::print(ctx, "(type more to narrow) "); }
     gs::io::print(ctx, "\r\n");
-    gs::io::print(ctx, PROMPT);
+    gs::io::print(ctx, line.prompt);
     gs::io::print(ctx, str_of(line.bytes()));
 
     let mut idx = usize::MAX; // MAX = no candidate filled yet (showing the common-prefix)
@@ -2045,9 +2113,11 @@ struct Line {
     buf: [u8; MAX_LINE],
     len: usize,
     cur: usize,
+    /// The prompt this line is typed after: `gsh> `, or `...> ` inside a block (`backlog/105`).
+    prompt: &'static str,
 }
 impl Line {
-    fn new() -> Self { Line { buf: [0u8; MAX_LINE], len: 0, cur: 0 } }
+    fn new() -> Self { Line { buf: [0u8; MAX_LINE], len: 0, cur: 0, prompt: PROMPT } }
     fn bytes(&self) -> &[u8] { &self.buf[..self.len] }
 
     /// Reprint from the cursor to end-of-line, erase any stale tail (`ESC[K`), then
@@ -2190,7 +2260,7 @@ impl Line {
     /// assumes the prompt is still on the screen. It is not - `scrollback` clears on the way out,
     /// the same as `help` and `edit` - so the prompt has to be printed, not jumped to.
     fn reprint(&self, ctx: &ShellCtx) {
-        gs::io::print(ctx, PROMPT);
+        gs::io::print(ctx, self.prompt);
         if self.len > 0 {
             gs::io::print(ctx, core::str::from_utf8(&self.buf[..self.len]).unwrap_or(""));
         }
@@ -2375,6 +2445,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         // `repeat [count N] [wait S] <command ...>` - run a command again; `s` is the whole line, so the
         // command after the options keeps its quoting.
         "repeat" => return cmd_repeat(ctx, cwd, s["repeat".len()..].trim(), depth, out),
+        "session" => return cmd_session(ctx, s["session".len()..].trim(), out),
         "run" => {
             if depth > 0 {
                 gs::io::println(ctx, "run: a script cannot run another script, and neither can `repeat` or `assert` (no nesting)");
@@ -3092,6 +3163,359 @@ impl Vars {
     fn reset_to(&mut self, count: usize, alen: usize) {
         if count <= self.count { self.count = count; self.alen = alen; }
     }
+    /// Remove one global binding and ZERO its bytes (`backlog/105`: `session forget`, and a secret that
+    /// must not outlive its line). The arena is compacted over the freed span, so what is forgotten leaves
+    /// no hole and no copy. Global scope only: a function's locals die with its scope. False if absent.
+    fn forget(&mut self, name: &[u8]) -> bool {
+        if self.sp != 0 { return false; }
+        let Some(i) = (0..self.count).rev().find(|&i| self.name_eq(i, name)) else { return false };
+        if self.mutable[i] {
+            self.mut_slots[i] = [0u8; MUT_SLOT];
+        } else {
+            let off = self.val_off[i] as usize;
+            let len = self.val_len[i] as usize;
+            self.arena.copy_within(off + len..self.alen, off);
+            for b in &mut self.arena[self.alen - len..self.alen] { *b = 0; }
+            self.alen -= len;
+            for j in 0..self.count {
+                if j != i && !self.mutable[j] && self.val_off[j] as usize > off { self.val_off[j] -= len as u16; }
+            }
+        }
+        for j in i..self.count - 1 {
+            self.names[j] = self.names[j + 1];
+            self.name_len[j] = self.name_len[j + 1];
+            self.val_off[j] = self.val_off[j + 1];
+            self.val_len[j] = self.val_len[j + 1];
+            self.mutable[j] = self.mutable[j + 1];
+            self.mut_slots[j] = self.mut_slots[j + 1];
+            self.mut_len[j] = self.mut_len[j + 1];
+            self.secret[j] = self.secret[j + 1];
+        }
+        let last = self.count - 1;
+        self.names[last] = [0u8; VAR_NAME_MAX];
+        self.mut_slots[last] = [0u8; MUT_SLOT];
+        self.name_len[last] = 0;
+        self.mut_len[last] = 0;
+        self.secret[last] = false;
+        self.count -= 1;
+        true
+    }
+    /// Forget every secret-tainted global (`input secret`), saying which: at the prompt a secret lives for
+    /// the line that read it and no longer (`backlog/105`, item 4).
+    fn wipe_secrets(&mut self, ctx: &ServiceContext) {
+        while let Some(i) = (0..self.count).find(|&i| self.secret[i]) {
+            let mut nb = [0u8; VAR_NAME_MAX];
+            let nl = self.name_len[i] as usize;
+            nb[..nl].copy_from_slice(&self.names[i][..nl]);
+            if !self.forget(&nb[..nl]) { break; }
+            gs::io::println_fmt(ctx, format_args!(
+                "gsh: '{}' held a secret - wiped, it is not kept past the line that read it", str_of(&nb[..nl])));
+        }
+    }
+}
+
+// ── The gsh language at the prompt (`backlog/105`). ──
+//
+// A line typed at `gsh>` used to reach `execute` alone, which runs one command, so the language lived only
+// in scripts: `loop { ... }` typed answered `unknown: loop`. Now a language line runs as a one-line script
+// through the same interpreter `run` uses, a block typed over several lines is read until its braces
+// balance, and what a line binds stays for the session.
+
+/// How much function source the prompt keeps: every `fn` typed or imported there, rebuilt as one
+/// `fn name params{body}` line each. Full is a loud refusal to keep one more (§26.6).
+const SESSION_FN_MAX: usize = 2048;
+/// A block typed over several lines, held until its braces balance. Longer belongs in a script.
+const BLOCK_MAX: usize = 1024;
+/// The prompt while a block is open. The width of `gsh> `, so line editing keeps its column (`REDRAW`).
+const CONT_PROMPT: &str = "...> ";
+const _: () = assert!(CONT_PROMPT.len() == PROMPT.len());
+
+/// What the prompt keeps between lines: the global bindings (`let`, `let mut`) and the functions typed or
+/// imported there. Owned by the shell's context, never global (§3.9), and lost with the shell, which is what
+/// §6.2 says a restarted shell is. A script starts with a table of its own, so nothing here leaks into one.
+struct Session {
+    vars: Vars,
+    fns: [u8; SESSION_FN_MAX],
+    fns_len: usize,
+}
+impl Session {
+    fn new() -> Self { Session { vars: Vars::new(), fns: [0u8; SESSION_FN_MAX], fns_len: 0 } }
+    fn fns(&self) -> &[u8] { &self.fns[..self.fns_len] }
+}
+
+/// The lines of a block typed so far, newline-joined, until its braces balance.
+struct Pending { buf: [u8; BLOCK_MAX], len: usize }
+impl Pending {
+    fn new() -> Self { Pending { buf: [0u8; BLOCK_MAX], len: 0 } }
+    fn bytes(&self) -> &[u8] { &self.buf[..self.len] }
+    /// Append one typed line and its newline; false, keeping nothing, when that would pass `BLOCK_MAX`.
+    fn push_line(&mut self, line: &[u8]) -> bool {
+        if self.len + line.len() + 1 > BLOCK_MAX { return false; }
+        self.buf[self.len..self.len + line.len()].copy_from_slice(line);
+        self.len += line.len();
+        self.buf[self.len] = b'\n';
+        self.len += 1;
+        true
+    }
+}
+
+/// How many `{` the text leaves open, counted as the interpreter reads braces: not inside quotes, not in
+/// a `#` comment, with quote state ending at a newline (`find_open_brace`). Also whether a `}` ever
+/// closed more than was open, which no further typing can mend.
+fn brace_depth(b: &[u8]) -> (i32, bool) {
+    let mut depth = 0i32;
+    let mut under = false;
+    let mut quote = 0u8;
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\n' { quote = 0; i += 1; continue; }
+        if quote != 0 { if c == quote { quote = 0; } i += 1; continue; }
+        match c {
+            b'\'' | b'"' => quote = c,
+            b'#' if i == 0 || b[i - 1].is_ascii_whitespace() => {
+                while i < b.len() && b[i] != b'\n' { i += 1; }
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => { depth -= 1; if depth < 0 { under = true; } }
+            _ => {}
+        }
+        i += 1;
+    }
+    (depth, under)
+}
+
+/// The words that make a typed line a gsh statement rather than a command (`docs/scripting.md`).
+const LANG_WORDS: &[&str] = &["let", "if", "for", "loop", "switch", "fn", "import", "from", "defer", "fail", "skip"];
+
+/// What the prompt does with a complete typed line.
+enum Typed {
+    /// A command, run by `execute` exactly as before.
+    Command,
+    /// A gsh statement, run as a one-line script over the session (`run_typed`).
+    Language,
+    /// A statement that means nothing at the top of the prompt; the sentence says why.
+    Refuse(&'static str),
+}
+
+/// Is a typed line a command or the language? The language when it starts with a language word, reassigns
+/// (`x = ...`, the second token exactly `=`, the rule `run_stmt` reads), calls a function the session
+/// holds, opens or closes a block, or holds a `$` reference outside single quotes - which a command never
+/// meant: at the prompt a `$name` used to be passed on as the text `$name`. Everything else is a command.
+fn classify_typed(ctx: &ServiceContext, line: &[u8], sess: &Session) -> Typed {
+    let s = str_of(trim_bytes(line));
+    let b = s.as_bytes();
+    if b.first().map_or(false, |&c| c == b'{' || c == b'}') { return Typed::Language; }
+    let mut he = 0usize;
+    while he < b.len() && !b[he].is_ascii_whitespace() && b[he] != b'{' { he += 1; }
+    let head = &s[..he];
+    let rest = s[he..].trim_start();
+    match head {
+        "break" | "continue" => return Typed::Refuse("gsh: 'break' and 'continue' leave a loop, and at the prompt there is none"),
+        "return" => return Typed::Refuse("gsh: 'return' leaves a function, and at the prompt there is none"),
+        _ => {}
+    }
+    if LANG_WORDS.contains(&head) { return Typed::Language; }
+    if valid_var_name(head) && (rest == "=" || rest.starts_with("= ")) { return Typed::Language; }
+    if !head.is_empty() && prescan_fns_in(ctx, sess.fns(), false).lookup(sess.fns(), head.as_bytes()).is_some() {
+        return Typed::Language;
+    }
+    // Only single quotes stop expansion (`expand_cmd`); inside double quotes a `$` is a reference.
+    let mut single = false;
+    for (i, &c) in b.iter().enumerate() {
+        if single { if c == b'\'' { single = false; } continue; }
+        if c == b'\'' { single = true; continue; }
+        if c == b'$' && b.get(i + 1).map_or(false, |&n| n == b'_' || n == b'(' || n.is_ascii_alphabetic()) {
+            return Typed::Language;
+        }
+    }
+    Typed::Command
+}
+
+/// Run a typed line or block as a one-line script over the prompt's session (`backlog/105`).
+///
+/// The session's functions are written in front of the text, except those the text defines again, which
+/// it replaces; the text is minified as a script is when it loads (`compact_step`) and its imports are
+/// resolved; then it runs quiet - no `> stmt` transcript, no summary, as a library command runs - through
+/// `run_lines_in` over the session's own table, so its global bindings outlive the line. A `q` stops it
+/// between statements through the command's watch, as for any command. Afterwards every function the
+/// buffer holds becomes the session's, and a secret it read is wiped.
+///
+/// Statements run one level down (`depth` 1), as in any script, so a library command, `run`, `repeat` and
+/// `assert` are refused inside a typed line for the reason they are inside a script: each is one more
+/// interpreter on the shell's stack. `#[inline(never)]` keeps the script buffer off the prompt loop's frame.
+#[inline(never)]
+fn run_typed(ctx: &ShellCtx, cwd: &mut Cwd, text: &[u8]) -> Result<(), ShellError> {
+    let Ok(mut sess) = ctx.session.try_borrow_mut() else {
+        gs::io::println(ctx, "gsh: a typed line is already running");
+        return Err(ShellError::Unknown);
+    };
+    let mut script = [0u8; SCRIPT_MAX];
+    let typed_ft = prescan_fns_in(ctx, text, false);
+    let old_ft = prescan_fns_in(ctx, sess.fns(), false);
+    let mut w = 0usize;
+    for fi in 0..old_ft.count {
+        let no = old_ft.name_off[fi] as usize;
+        let name = &sess.fns()[no..no + old_ft.name_len[fi] as usize];
+        if typed_ft.lookup(text, name).is_some() { continue; }
+        let dl = build_fn_def(&mut script[w..], name, sess.fns(), 0, &old_ft, fi);
+        if dl == 0 || w + dl + 1 > script.len() { break; }
+        w += dl;
+        script[w] = b'\n';
+        w += 1;
+    }
+    let prefix = w;
+    if prefix + text.len() + 1 > script.len() {
+        gs::io::println_fmt(ctx, format_args!(
+            "gsh: this line and the session's functions do not fit the {}-byte script buffer - nothing was run", SCRIPT_MAX));
+        return Err(ShellError::Unknown);
+    }
+    script[prefix..prefix + text.len()].copy_from_slice(text);
+    let (mut code, _) = compact_step(&mut script, prefix, prefix + text.len(), true);
+    let (open, under) = brace_depth(&script[prefix..code]);
+    if under || open != 0 {
+        gs::io::println(ctx, if under { "gsh: a '}' with no '{' to close - nothing was run" }
+                             else { "gsh: unbalanced braces - nothing was run" });
+        return Err(ShellError::Unknown);
+    }
+    resolve_imports(ctx, &mut script, &mut code);
+    let params = Params::empty("gsh");
+    let r = run_lines_in(ctx, cwd, &script[..code], 0, &mut Out::Console, &params, true, None, false, &mut sess.vars);
+    // Keep every function the buffer now holds: the session's own, and any the line defined or imported.
+    let ft = prescan_fns_in(ctx, &script[..code], false);
+    let mut nf = [0u8; SESSION_FN_MAX];
+    let mut n = 0usize;
+    for fi in 0..ft.count {
+        let no = ft.name_off[fi] as usize;
+        let name = &script[no..no + ft.name_len[fi] as usize];
+        let dl = build_fn_def(&mut nf[n..], name, &script, 0, &ft, fi);
+        if dl == 0 || n + dl + 1 > SESSION_FN_MAX {
+            gs::io::println_fmt(ctx, format_args!(
+                "gsh: no room to keep function '{}' for the session ({} bytes of functions at most) - `session forget` one",
+                str_of(name), SESSION_FN_MAX));
+            continue;
+        }
+        n += dl;
+        nf[n] = b'\n';
+        n += 1;
+    }
+    sess.fns = nf;
+    sess.fns_len = n;
+    sess.vars.wipe_secrets(ctx);
+    r
+}
+
+/// A block as ONE history line (`backlog/105`, item 6), so the up arrow recalls it whole: comments and
+/// indentation gone (the minifier a script loads through), its lines joined as the interpreter reads them -
+/// a space after a `{` and before a `}` or an `else`, `; ` between statements. `None` when the result is
+/// longer than a history line.
+fn history_form(block: &[u8], out: &mut [u8; MAX_LINE]) -> Option<usize> {
+    let mut tmp = [0u8; BLOCK_MAX + 1];
+    let n = block.len().min(BLOCK_MAX);
+    tmp[..n].copy_from_slice(&block[..n]);
+    let (code, _) = compact_step(&mut tmp, 0, n, true);
+    let mut w = 0usize;
+    for l in tmp[..code].split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
+        if w > 0 {
+            let sep: &[u8] = if out[w - 1] == b'{' || l[0] == b'}' || matches_kw(l, 0, b"else") { b" " } else { b"; " };
+            if w + sep.len() > MAX_LINE { return None; }
+            out[w..w + sep.len()].copy_from_slice(sep);
+            w += sep.len();
+        }
+        if w + l.len() > MAX_LINE { return None; }
+        out[w..w + l.len()].copy_from_slice(l);
+        w += l.len();
+    }
+    Some(w)
+}
+
+/// `session` (`utilities/66_session.md`): what the prompt keeps between lines (`backlog/105`). Bare, it
+/// lists the bindings and functions as gsh lines (a producer: `session | match name`); `forget <name>`
+/// removes one, zeroing its bytes; `clear` removes all.
+fn cmd_session(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
+    let Ok(mut s) = ctx.session.try_borrow_mut() else {
+        gs::io::println(ctx, "session: run it on a line of its own - a typed line that is running holds the session");
+        return Err(ShellError::Unknown);
+    };
+    let (verb, rest) = split_first(arg.trim());
+    match verb {
+        "" => { session_list(ctx, &s, out); Ok(()) }
+        "forget" => {
+            let name = rest.trim();
+            if name.is_empty() || name.contains(char::is_whitespace) {
+                gs::io::println(ctx, "usage: session forget <name>   (one binding or function; `session` lists them)");
+                return Err(ShellError::Unknown);
+            }
+            let var = s.vars.forget(name.as_bytes());
+            let func = session_forget_fn(ctx, &mut s, name.as_bytes());
+            if var || func {
+                gs::io::println_fmt(ctx, format_args!("session: forgot {}{}", if func { "fn " } else { "" }, name));
+                Ok(())
+            } else {
+                gs::io::println_fmt(ctx, format_args!("session: nothing called '{}' is set", name));
+                Err(ShellError::FileNotFound)
+            }
+        }
+        "clear" if rest.is_empty() => {
+            let nv = s.vars.count;
+            let nfn = prescan_fns_in(ctx, s.fns(), false).count;
+            // Assigning a fresh table overwrites the old one's bytes, so nothing of it is left behind.
+            s.vars = Vars::new();
+            s.fns = [0u8; SESSION_FN_MAX];
+            s.fns_len = 0;
+            gs::io::println_fmt(ctx, format_args!("session: cleared {} binding(s) and {} function(s)", nv, nfn));
+            Ok(())
+        }
+        _ => {
+            gs::io::println(ctx, "usage: session | session forget <name> | session clear   (session help)");
+            Err(ShellError::Unknown)
+        }
+    }
+}
+
+/// The session as gsh lines, one per binding then one per function: `let x = 5`, `let mut n = 'a b'`,
+/// `fn greet name`. A value is quoted when it is empty or holds a space, so the line reads back as typed.
+fn session_list(ctx: &ShellCtx, s: &Session, out: &mut Out) {
+    let v = &s.vars;
+    for i in 0..v.count {
+        let name = str_of(&v.names[i][..v.name_len[i] as usize]);
+        let m = if v.mutable[i] { "mut " } else { "" };
+        if v.secret[i] {
+            out.line_fmt(ctx, format_args!("let {}{} = (a secret, not shown)", m, name));
+            continue;
+        }
+        let val = v.value(i);
+        let q = if val.is_empty() || val.iter().any(|c| c.is_ascii_whitespace()) { "'" } else { "" };
+        out.line_fmt(ctx, format_args!("let {}{} = {}{}{}", m, name, q, str_of(val), q));
+    }
+    let b = s.fns();
+    let ft = prescan_fns_in(ctx, b, false);
+    for fi in 0..ft.count {
+        let no = ft.name_off[fi] as usize;
+        let name = str_of(&b[no..no + ft.name_len[fi] as usize]);
+        let params = str_of(trim_bytes(&b[ft.params_off[fi] as usize..ft.params_end[fi] as usize]));
+        out.line_fmt(ctx, format_args!("fn {}{}{}", name, if params.is_empty() { "" } else { " " }, params));
+    }
+    if v.count == 0 && ft.count == 0 {
+        out.line(ctx, "session: nothing set - a let or fn typed at the prompt is kept here until the shell restarts");
+    }
+}
+
+/// Remove one function from the session by name, zeroing its bytes. Each is stored as `fn <name>...{...}`
+/// and a newline (`build_fn_def`), so it spans from three bytes before its name to the newline after its `}`.
+fn session_forget_fn(ctx: &ShellCtx, s: &mut Session, name: &[u8]) -> bool {
+    let ft = prescan_fns_in(ctx, s.fns(), false);
+    let Some(fi) = ft.lookup(s.fns(), name) else { return false };
+    let start = (ft.name_off[fi] as usize).saturating_sub(3);
+    let mut end = ft.body_end[fi] as usize + 1;
+    if end < s.fns_len && s.fns[end] == b'\n' { end += 1; }
+    let len = s.fns_len;
+    s.fns.copy_within(end..len, start);
+    let n = len - (end - start);
+    for b in &mut s.fns[n..len] { *b = 0; }
+    s.fns_len = n;
+    true
 }
 
 /// Print the loud message for a variable error (`name` is the offending binding).
@@ -4303,7 +4727,11 @@ impl FnTable {
 
 /// One pass over the buffer, recording every top-level `fn name params { … }`. Skips over the bodies
 /// of `fn`/`if`/`switch` blocks so a `fn` nested in a block is not indexed (functions are top-level).
-fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable {
+fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable { prescan_fns_in(ctx, b, true) }
+
+/// [`prescan_fns`], silent when `loud` is false: the prompt indexes its session's functions more than
+/// once per line (`backlog/105`), and only the pass that runs the line may speak.
+fn prescan_fns_in(ctx: &ServiceContext, b: &[u8], loud: bool) -> FnTable {
     let mut t = FnTable::new();
     let mut pos = 0usize;
     while pos < b.len() {
@@ -4314,11 +4742,11 @@ fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable {
             let ns = skip_ws(b, pos + 2);
             let mut ne = ns;
             while ne < b.len() && !b[ne].is_ascii_whitespace() && b[ne] != b'{' { ne += 1; }
-            let open = match find_open_brace(b, ne) { Some(o) => o, None => { gs::io::println(ctx, "gsh: fn: missing '{'"); break; } };
-            let end = match find_matching_brace(b, open) { Some(e) => e, None => { gs::io::println(ctx, "gsh: fn: unbalanced braces"); break; } };
+            let open = match find_open_brace(b, ne) { Some(o) => o, None => { if loud { gs::io::println(ctx, "gsh: fn: missing '{'"); } break; } };
+            let end = match find_matching_brace(b, open) { Some(e) => e, None => { if loud { gs::io::println(ctx, "gsh: fn: unbalanced braces"); } break; } };
             if ne > ns && t.count < FN_MAX {
                 if t.lookup(b, &b[ns..ne]).is_some() {
-                    gs::io::println_fmt(ctx, format_args!("gsh: function '{}' already defined (import it 'as' another name)", str_of(&b[ns..ne])));
+                    if loud { gs::io::println_fmt(ctx, format_args!("gsh: function '{}' already defined (import it 'as' another name)", str_of(&b[ns..ne]))); }
                 } else {
                     let i = t.count;
                     t.name_off[i] = ns as u16; t.name_len[i] = (ne - ns) as u8;
@@ -4326,7 +4754,7 @@ fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable {
                     t.body_start[i] = (open + 1) as u16; t.body_end[i] = end as u16;
                     t.count += 1;
                 }
-            } else if t.count >= FN_MAX {
+            } else if t.count >= FN_MAX && loud {
                 gs::io::println_fmt(ctx, format_args!("gsh: too many functions (max {})", FN_MAX));
             }
             pos = end + 1;
@@ -4461,6 +4889,15 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
     // Per-run interpreter state: a bounded variable table, allocated once HERE (above `execute`) and
     // threaded by &mut into `run_stmt` - it never reaches `execute`/`pipe_run`'s frame. No heap (§26.6).
     let mut vars = Vars::new();
+    run_lines_in(ctx, cwd, src, depth, out, params, quiet, tally, abortable, &mut vars)
+}
+
+/// [`run_lines`] over a variable table the caller owns: a script's own fresh one, or the prompt's session
+/// table (`backlog/105`), whose global bindings outlive the line. On the way out every scope the run left
+/// open is closed, so the table holds the run's GLOBAL bindings and nothing else.
+#[inline(never)]
+fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out, params: &Params, quiet: bool,
+                tally: Option<&mut Tally>, abortable: bool, vars: &mut Vars) -> Result<(), ShellError> {
     let mut ran = 0u32;
     let mut failed = 0u32;
     let mut aborted = false;
@@ -4526,7 +4963,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); }
                     else {
                         let stmt_ = str_of(&b[co_..co_ + cl_]);
-                        if dispatch_call(ctx, b, stmt_, &ft, fi_, &mut vars, params) {
+                        if dispatch_call(ctx, b, stmt_, &ft, fi_, &mut *vars, params) {
                             frames[sp] = BlockKind::IfCall { body: bd_, body_end: be_, negate: ng_ };
                             sp += 1;
                             pos = ft.body_start[fi_] as usize;
@@ -4549,13 +4986,13 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                 BlockKind::SwitchArm(end) => { sp -= 1; pos = end + 1; }
                 BlockKind::Call(ret) => { // function body done: run its defers, drop scope, resume
                     sp -= 1;
-                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                     vars.exit_scope();
                     pos = ret;
                 }
                 BlockKind::For { var, body, body_end, base, abase, it } => {
                     vars.reset_to(base, abase); // drop this pass's body locals
-                    match for_step(ctx, b, &mut vars, var, it, params) {
+                    match for_step(ctx, b, &mut *vars, var, it, params) {
                         Some(next_it) => { frames[sp - 1] = BlockKind::For { var, body, body_end, base, abase, it: next_it }; pos = body; }
                         None => { sp -= 1; pos = body_end + 1; }
                     }
@@ -4574,7 +5011,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     // The function that was the `if` condition just returned. Drop its scope + defers
                     // like a Call, then BRANCH on its result instead of resuming.
                     sp -= 1;
-                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                     vars.exit_scope();
                     if last.is_ok() ^ negate {
                         // true -> enter the if-body via an If frame (its `}` skips the else-chain, as usual).
@@ -4586,7 +5023,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                         if matches_kw(b, p, b"else") {
                             let ae = skip_ws(b, p + 4);
                             if matches_kw(b, ae, b"if") {
-                                process_step!(handle_if(b, ae + 2, ctx, cwd, &vars, params, last, sdepth, &ft));
+                                process_step!(handle_if(b, ae + 2, ctx, cwd, &*vars, params, last, sdepth, &ft));
                             } else {
                                 match find_open_brace(b, ae) {
                                     Some(eo) => { if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); } else { frames[sp] = BlockKind::If; sp += 1; pos = eo + 1; } }
@@ -4602,7 +5039,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     // The captured function returned: drop its scope + defers like a Call, stop
                     // capturing, and bind its OUTPUT (now in fncap) to the `let` variable.
                     sp -= 1;
-                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                     vars.exit_scope();
                     capturing = false;
                     if fncap.overflow {
@@ -4632,9 +5069,9 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
         // an `if` or `switch` construct.
         if matches_kw(b, pos, b"if") || matches_kw(b, pos, b"switch") {
             let step = if matches_kw(b, pos, b"if") {
-                handle_if(b, pos + 2, ctx, cwd, &vars, params, last, sdepth, &ft)
+                handle_if(b, pos + 2, ctx, cwd, &*vars, params, last, sdepth, &ft)
             } else {
-                handle_switch(b, pos + 6, ctx, &vars, params, last)
+                handle_switch(b, pos + 6, ctx, &*vars, params, last)
             };
             process_step!(step);
             continue;
@@ -4675,7 +5112,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
             } else {
                 parse_for_iter(b, rest_start, open)
             };
-            match for_step(ctx, b, &mut vars, var, it0, params) {
+            match for_step(ctx, b, &mut *vars, var, it0, params) {
                 Some(next_it) => {
                     if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; break; }
                     frames[sp] = BlockKind::For { var, body: open + 1, body_end: end, base, abase, it: next_it };
@@ -4728,7 +5165,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
         if head == "return" {
             if !hrest.is_empty() {
                 let mut eb = ExpBuf::new();
-                last = if expand_cmd(ctx, hrest, &vars, params, &mut eb).is_ok() {
+                last = if expand_cmd(ctx, hrest, &*vars, params, &mut eb).is_ok() {
                     execute(ctx, eb.as_bytes(), cwd, last, sdepth, &mut Out::Console)
                 } else { Err(ShellError::Unknown) };
             }
@@ -4738,7 +5175,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                 sp -= 1;
                 match frames[sp] {
                     BlockKind::Call(ret) => {
-                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                         vars.exit_scope();
                         pos = ret;
                         found = true;
@@ -4749,7 +5186,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     // cannot reproduce here. Refuse it LOUDLY (never leak the scope): exit cleanly, mark
                     // the run failed, and stop.
                     BlockKind::IfCall { body_end, .. } => {
-                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                         vars.exit_scope();
                         gs::io::println(ctx, "gsh: 'return' inside a function used as an 'if' condition is not supported");
                         last = Err(ShellError::Unknown); failed += 1; pos = body_end + 1;
@@ -4757,7 +5194,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                         break;
                     }
                     BlockKind::CaptureCall { resume, .. } => {
-                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                         vars.exit_scope();
                         capturing = false; fncap.reset();
                         gs::io::println(ctx, "gsh: 'return' inside a captured function is not supported");
@@ -4779,8 +5216,11 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
             while i > 0 {
                 i -= 1;
                 match frames[i] {
-                    BlockKind::For { body_end, it, .. } => {
+                    BlockKind::For { body_end, it, base, abase, .. } => {
                         if is_break {
+                            // The body's locals go with the loop, as they do at its normal end: kept, a
+                            // `let` in the body would be "already declared" the next time the loop ran.
+                            vars.reset_to(base, abase);
                             // exiting a for-line loop for good -> delete its captured temp file.
                             if let ForIter::FileLines { id, .. } = it {
                                 let mut tb = [0u8; FL_TEMP_MAX];
@@ -4792,8 +5232,8 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                         done = true;
                         break;
                     }
-                    BlockKind::Loop { body_end, .. } => {
-                        if is_break { sp = i; pos = body_end + 1; }   // pop loop + inner frames, exit past `}`
+                    BlockKind::Loop { body_end, base, abase, .. } => {
+                        if is_break { vars.reset_to(base, abase); sp = i; pos = body_end + 1; } // pop loop + inner frames, exit past `}`
                         else { sp = i + 1; pos = body_end; }           // keep loop; jump to `}` -> next iteration
                         done = true;
                         break;
@@ -4827,7 +5267,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
         if !s.contains('|') {
             if let Some(fi) = ft.lookup(b, head.as_bytes()) {
                 if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: call/block nesting too deep"); failed += 1; break; }
-                if dispatch_call(ctx, b, s, &ft, fi, &mut vars, params) {
+                if dispatch_call(ctx, b, s, &ft, fi, &mut *vars, params) {
                     frames[sp] = BlockKind::Call(next); // resume after the call when the body returns
                     sp += 1;
                     pos = ft.body_start[fi] as usize;
@@ -4849,7 +5289,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     last = Err(ShellError::Unknown); failed += 1; pos = next;
                 } else if sp >= IF_DEPTH_MAX {
                     gs::io::println(ctx, "gsh: call/block nesting too deep"); failed += 1; break;
-                } else if dispatch_call(ctx, b, inner, &ft, fi, &mut vars, params) {
+                } else if dispatch_call(ctx, b, inner, &ft, fi, &mut *vars, params) {
                     let name_off = name.as_ptr() as usize - b.as_ptr() as usize;
                     frames[sp] = BlockKind::CaptureCall { name_off, name_len: name.len(), mutable, resume: next };
                     sp += 1;
@@ -4884,10 +5324,10 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
             };
             if capturing {
                 let mut o = Out::FnCap(&mut fncap);
-                outcome(run_stmt(ctx, cwd, s, last, sdepth, &mut vars, params, &mut o))
+                outcome(run_stmt(ctx, cwd, s, last, sdepth, &mut *vars, params, &mut o))
             } else {
                 let mut o = Out::Console;
-                outcome(run_stmt(ctx, cwd, s, last, sdepth, &mut vars, params, &mut o))
+                outcome(run_stmt(ctx, cwd, s, last, sdepth, &mut *vars, params, &mut o))
             }
         };
         last = res;
@@ -4936,7 +5376,19 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
         }
     }
     // Script exit (normal end OR `fail`): run any remaining defers - LIFO, across all scopes (§5).
-    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, 0, &mut vars, params, out, sdepth);
+    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, 0, &mut *vars, params, out, sdepth);
+    // Close what the run left open - a `fail` or a `q` inside a loop or a function - innermost first, so
+    // the table ends holding the run's global bindings only. A fresh table is dropped anyway; the
+    // prompt's session table is kept, and must not keep a loop's or a function's locals (`backlog/105`).
+    while sp > 0 {
+        sp -= 1;
+        match frames[sp] {
+            BlockKind::Loop { base, abase, .. } | BlockKind::For { base, abase, .. } => vars.reset_to(base, abase),
+            BlockKind::Call(_) | BlockKind::IfCall { .. } | BlockKind::CaptureCall { .. } => vars.exit_scope(),
+            _ => {}
+        }
+    }
+    while vars.sp > 0 { vars.exit_scope(); }
     // End-of-run summary: PASS/FAIL per EXECUTED statement, from the recorded spans.
     // "FAIL  " is deliberately not the word "FAILED" the harness greens on absence of.
     // Quiet (library command): no report - each failing section already printed its own error,
@@ -5505,6 +5957,17 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     // Files from the web (utilities/65_download.md).
     ("wget",  "download"),
     ("curl",  "download"),
+    // The POSIX shell's own words (`backlog/105`): the gsh language runs at the prompt, in its own form.
+    ("while", "loop { if !<condition> { break } ... }"),
+    ("until", "loop { if <condition> { break } ... }"),
+    // Not `do` or `done`: `done` is the state `jobs` prints for a finished job, so a hint on it would
+    // misread the machine's own output as a command, and `do` is as common a word.
+    ("then",  "if <condition> { ... }"),
+    ("fi",    "} - a block ends with a brace"),
+    ("elif",  "} else if <condition> {"),
+    ("esac",  "switch <value> { ... }"),
+    ("unset", "session forget <name>"),
+    ("export", "let <name> = <value>"),
 ];
 
 /// The hint for a word we do not have, if there is one worth giving.
@@ -5516,6 +5979,7 @@ fn foreign_hint(cmd: &str) -> Option<&'static str> {
 const UTILS: &[&str] = &[
     "help", "result", "run", "assert", "selfcheck",
     "echo", "input", "clear", "about", "version", "mem", "cores", "date", "net", "ping", "sock", "uptime", "wait", "repeat", "whatis", "status", "observe", "caps", "roster",
+    "session",
     "spawn", "kill", "restart", "reboot", "shutdown", "chaos", "drives", "dir", "cd", "pwd", "home", "read", "write", "edit", "fcap",
     // Seven that answered a command and not `<cmd> version` / `<cmd> help` (`backlog/fixed/80` H8):
     // `fmt help` read "help" as a path, and `whatis` called all seven unknown.
@@ -5730,6 +6194,11 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
         ], true),
         "wait" => help_block(ctx, "wait", "do nothing for N seconds (q aborts)", &[
             ("wait <seconds>", "pause for N wall-clock seconds; q/Esc aborts with Err", "wait 2"),
+        ], true),
+        "session" => help_block(ctx, "session", "what the prompt keeps between lines: its let bindings and functions", &[
+            ("session", "list them, as gsh lines (a producer: session | match <name>)", "session"),
+            ("session forget <name>", "remove one binding or function", "session forget x"),
+            ("session clear", "remove them all", "session clear"),
         ], true),
         "repeat" => help_block(ctx, "repeat", "run a command again and again (q stops it)", &[
             ("repeat <command ...>", "run it, then again, until q", "repeat mem"),
@@ -6439,6 +6908,12 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ("date", "epoch") => help_block(ctx, "date epoch", "seconds since 1970-01-01", &[
             ("date epoch", "print epoch seconds (not POSIX 'unix')", "date epoch"),
         ], false),
+        ("session", "forget") => help_block(ctx, "session forget", "remove one binding or function from the session", &[
+            ("session forget <name>", "the binding or function called <name>; its bytes are zeroed", "session forget x"),
+        ], false),
+        ("session", "clear") => help_block(ctx, "session clear", "remove every binding and function the prompt keeps", &[
+            ("session clear", "the session is empty afterwards, as after a shell restart", "session clear"),
+        ], false),
         ("cores", "ticks") => help_block(ctx, "cores ticks", "each core's scheduler-quantum rate over 5 s", &[
             ("cores ticks", "timer ticks plus yields per second, per core, sampled for 5 s by the RTC; q stops it", "cores ticks"),
         ], false),
@@ -6585,6 +7060,7 @@ static HELP: &[HelpRow] = &[
     Row("echo <text>", "print text"),
     Row("result", "the last command's result (Ok / Err)"),
     Row("run <script> [save <out>]", "run a script (.gsh); `save` writes the report to a file"),
+    Row("session [forget <name> | clear]", "what the prompt keeps: let bindings and fn typed there (the language runs at the prompt)"),
     Row("selfcheck [part] [save <out>]", "run the built-in self-check suite, or one named part of it"),
     Row("fcap", "file-as-capability self-check (diagnostic; fcap help)"),
     Row("fmt <script>", "format a .gsh script to the standard layout, in place (fmt check: report only)"),
@@ -19540,7 +20016,7 @@ fn is_producer_builtin(name: &str) -> bool {
     // a few times: `help | write /big.txt; help | write append /big.txt; …`.
     matches!(name, "read" | "echo" | "tree" | "input"
                  | "about" | "version" | "whatis" | "mem" | "cores" | "date" | "net" | "ping" | "sock" | "help" | "pwd"
-                 | "wifi" | "audio" | "hardware" | "random" | "tcp" | "churn")
+                 | "wifi" | "audio" | "hardware" | "random" | "tcp" | "churn" | "session")
 }
 
 /// Which `wifi` verbs may start a pipe: the REPORTS, whose value is their output (`utilities/56_wifi.md`
@@ -19582,6 +20058,8 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
             _ => Some("pipe: pipe a report: godspeed search, info, inspect, list, plan, resolve, registry, config or check"),
         },
         "churn" if arg.split_whitespace().next() == Some("verify") => None,
+        "session" if arg.trim().is_empty() => None,
+        "session" => Some("pipe: 'session forget' and 'session clear' are actions - the listing is the report: session | match <name>"),
         "churn" => Some("pipe: only 'churn verify' is a report - 'churn <seconds>', 'tear' and 'reset' are actions and cannot start a pipe"),
         _ => None,
     }
@@ -19611,6 +20089,7 @@ fn run_producer(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool
     let (cmd, arg) = split_first(cmdline);
     match cmd {
         "echo"         => { let _ = cmd_echo(ctx, arg, out); }
+        "session"      => { let _ = cmd_session(ctx, arg, out); }
         "read"         => { let _ = cmd_read(ctx, cwd, arg, out); }
         // "dir" and "find" are record producers (handled on the record path), not text here.
         "tree"         => { let _ = cmd_tree(ctx, cwd, arg, out); }

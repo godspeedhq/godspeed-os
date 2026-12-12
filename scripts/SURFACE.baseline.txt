@@ -1047,6 +1047,7 @@ util name seal
 util name select
 util name selfcheck
 util name serve
+util name session
 util name shutdown
 util name sock
 util name sort
@@ -1155,6 +1156,8 @@ util sub reboot cancel
 util sub reboot now
 util sub reboot status
 util sub scrollback save
+util sub session clear
+util sub session forget
 util sub shutdown cancel
 util sub shutdown now
 util sub shutdown status
