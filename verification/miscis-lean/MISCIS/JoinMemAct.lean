@@ -6,11 +6,43 @@
   constructor is `Sys6Step`'s. `MISCIS/Proofs/JoinMemAct.lean` proves each step here is a step of `Sys6` (so every
   theorem of the whole joined kernel holds) and that its scheduling part is a run of the tagged join (so the actor
   theorems hold of the whole joined kernel too).
+
+  Memory's own steps carry their actor too (`MemAct`, 2026-12-12): a task's `AllocMem` and its own stores are its
+  own, made while a core is on it; a page loaded or a window granted at spawn is the kernel's (inside the spawner's
+  `SpawnImage`, on a task that has not run), and a DMA write is a device's. `MISCIS/Proofs/JoinMemAct.lean` proves a
+  task that writes or allocates is on its pinned core and memory holds it running.
 -/
 import MISCIS.JoinMem
 import MISCIS.JoinSchedAct
 
 namespace MISCIS
+
+/-- `MemOwn`, with the task that makes each step: the task itself for `AllocMem` and a store, none for what the
+kernel does at spawn (a page loaded, a DMA or device window granted) and for a device's DMA write. -/
+inductive MemAct : Mem → Mem → Option TaskId → Prop
+  | allocPage {s : Mem} {u : TaskId} {f : Fr} {p : Perm} (hl : s.stage u = .live) (hf : s.free f = true)
+      (hwx : ¬ (p.w = true ∧ p.x = true)) :
+      MemAct s { s with free := upd s.free f false, zero := upd s.zero f true, map := s.setMap u f (some p) } none
+  | allocMem {s : Mem} {u : TaskId} {f : Fr} (hl : s.acts u) (hf : s.free f = true)
+      (hb : s.used u < s.limit u) :
+      MemAct s { s with free := upd s.free f false, zero := upd s.zero f true,
+                         map := s.setMap u f (some ⟨true, false⟩), used := upd s.used u (s.used u + 1) } (some u)
+  | grantArena {s : Mem} {u : TaskId} {f : Fr} (hl : s.stage u = .live) (hk : s.kind f = .dma)
+      (hc : s.arenaOf f = s.cls u) (hcs : (s.cls u).isSome)
+      (hno : ∀ v, v ≠ u → s.stage v = .live → s.cls v ≠ s.cls u) :
+      MemAct s { s with zero := upd s.zero f true, map := s.setMap u f (some ⟨true, false⟩) } none
+  | grantArenaHandover {s : Mem} {u v : TaskId} {f : Fr} (hl : s.stage u = .live) (hk : s.kind f = .dma)
+      (hc : s.arenaOf f = s.cls u) (hcs : (s.cls u).isSome)
+      (hv : v ≠ u) (hvl : s.stage v = .live) (hvc : s.cls v = s.cls u) :
+      MemAct s { s with map := s.setMap u f (some ⟨true, false⟩) } none
+  | grantDev {s : Mem} {u : TaskId} {f : Fr} (hl : s.stage u = .live) (hk : s.kind f = .dev) :
+      MemAct s { s with map := s.setMap u f (some ⟨true, false⟩) } none
+  | write {s : Mem} {u : TaskId} {f : Fr} {p : Perm} (hl : s.acts u) (hm : s.map u f = some p)
+      (hw : p.w = true) :
+      MemAct s { s with zero := upd s.zero f false } (some u)
+  | dmaWrite {s : Mem} {k : Nat} {f : Fr} (hh : ∃ u, s.stage u = .live ∧ s.cls u = some k)
+      (hconf : s.confined k = true → s.arenaOf f = some k) :
+      MemAct s { s with zero := upd s.zero f false } none
 
 inductive Sys6aStep : Sys6 → Sys6 → Prop
   | quiet {s : Sys6} {k5' : Sys5} {o : Option TaskId} (h : Sys5aStep s.k5 k5' o)
@@ -24,7 +56,9 @@ inductive Sys6aStep : Sys6 → Sys6 → Prop
       (hc : s.k5.h.core t = c) (hfree : s.k5.h.cur c = none) (hl : s.m.stage t = .live) :
       Sys6aStep s ⟨⟨s.k5.k4, { s.k5.h with st := upd s.k5.h.st t .running, cur := upd s.k5.h.cur c (some t) }⟩,
                   { s.m with running := upd s.m.running t true }⟩
-  | mem {s : Sys6} {m' : Mem} (hm : MemOwn s.m m') : Sys6aStep s ⟨s.k5, m'⟩
+  /-- One of memory's own steps; one a task makes needs a core on that task. -/
+  | mem {s : Sys6} {m' : Mem} {o : Option TaskId} (hm : MemAct s.m m' o) (hrun : ∀ t, o = some t → OnCore s.k5.h t) :
+      Sys6aStep s ⟨s.k5, m'⟩
   | leave {s : Sys6} {u : TaskId} (hgone : ∀ c, s.k5.h.cur c ≠ some u) :
       Sys6aStep s ⟨s.k5, { s.m with running := upd s.m.running u false }⟩
 

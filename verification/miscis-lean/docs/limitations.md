@@ -133,9 +133,14 @@ What the machine-checked results do NOT establish. Read this before citing any o
     (item 25). Memory is the one responsibility still not joined (item 2).
 22. **Memory is joined by life and by cores, and with that all six run as one model** (`MISCIS/JoinMem.lean`,
     2026-12-09). Memory agrees with IPC on who is live (J-15), and a core the scheduler has on a task is one memory
-    knows is running, so a reclaim waits for every core to leave (J-16). Not tied: memory's own steps (a frame handed
-    out, a window granted, a write, a DMA write) are not required to be made by the task the scheduler is running, and
-    the tie between cores runs one way, from the scheduler to memory. The joins are layered, each adding one part to
+    knows is running, so a reclaim waits for every core to leave (J-16). **Memory's own steps carry their actor since
+    2026-12-12** (`MemAct` in `MISCIS/JoinMemAct.lean`, J-28): a task's `AllocMem` and its own stores are made only
+    while a core is on it, so in the whole kernel with actors a task that writes or allocates is on its pinned core
+    and memory holds it running (`j6a_mem_by`); a page loaded or a window granted at spawn is the kernel's, and a DMA
+    write a device's, and those name no task. Every model built on `Sys6a` (items 26 and 27) has the tie. The tie
+    between cores still runs one way, from the scheduler to memory, and the other way is not the kernel's: memory's
+    `running` is "a core is running OR LEAVING it" (`CORE_LEAVING`), and the scheduler model has no leaving, so a task
+    memory holds running with no core on it is the leaving window, which only delays a reclaim (item 23 models it). The joins are layered, each adding one part to
     the one before (`Sys3` to `Sys6`), and each proves its theorems by projection onto the parts it adds to; so every
     earlier theorem holds of the whole, and every agreement listed in items 19 to 22 holds at once in every state the
     whole reaches. The limits of each join (items 19 to 22) and items 1, 3, 6 and 7 still stand: the model is not the

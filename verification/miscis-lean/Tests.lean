@@ -28,3 +28,4 @@ import Tests.JoinMem
 import Tests.Handshake
 import Tests.JoinAll
 import Tests.JoinBlock
+import Tests.JoinMemAct

@@ -209,7 +209,7 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/JoinReplyCap.lean`, `MISCIS/Proofs/JoinReplyCap.lean`, `Tests/JoinReplyCap.lean` | the reply cap as a capability: `Call` moves it one-shot, a reply lands only through it and spends it, a numbered send never reaches a queue (`Sys3c`) |
 | `MISCIS/Handshake.lean`, `MISCIS/Proofs/Handshake.lean` | the kill-and-claim handshake, one memory access per step (`Step`, `handshake_safe`) |
 | `MISCIS/Proofs/JoinReplyAwait.lean` | IPC and the reply side agree on who awaits a reply; a woken caller's call can always end (J-22, J-23) |
-| `MISCIS/JoinMemAct.lean` (and its proofs) | memory joined to the tagged scheduling join: the actor tie of all six together (J-21a) |
+| `MISCIS/JoinMemAct.lean` (and its proofs), `Tests/JoinMemAct.lean` | memory joined to the tagged scheduling join: the actor tie of all six together (J-21a), memory's own steps included (J-28) |
 | `MISCIS/Proofs/KillAct.lean` | every death has a running cause: the victim, or a SERVICE_CONTROL holder (J-25) |
 | `MISCIS/JoinAll.lean`, `MISCIS/Proofs/JoinAll.lean`, `Tests/JoinAll.lean` | the whole joined kernel with the reply cap a capability: `Sys6a` and `Sys3c` in lockstep, and a run where a reply lands (J-26) |
 | `MISCIS/JoinBlock.lean`, `MISCIS/Proofs/JoinBlock.lean`, `Tests/JoinBlock.lean` | IPC's waits tied to the scheduler's `blocked`: a task IPC releases is woken, no wakeup is lost (J-27) |

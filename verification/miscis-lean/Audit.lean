@@ -243,3 +243,7 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinBlock.woken
 #print axioms MISCIS.Tests.JoinBlock.lost_wakeup_6a
 #print axioms MISCIS.Tests.JoinBlock.lost_wakeup_refused
+#print axioms MISCIS.j6a_mem_by
+#print axioms MISCIS.Tests.JoinMemAct.untied_alloc
+#print axioms MISCIS.Tests.JoinMemAct.no_alloc_unpicked'
+#print axioms MISCIS.Tests.JoinMemAct.alloc_on_core
