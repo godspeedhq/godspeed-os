@@ -13,7 +13,8 @@ prompt. It is the trivial, sequential case of Appendix D.2 ("`cmd1; cmd2`") - a 
 runner** in its simplest use - but the gsh LANGUAGE is complete and this said it did not exist.
 `let` / `let mut`, `if` / `else if` / `else`, `switch`, `fn` with parameters and bounded recursion,
 `import`, arithmetic and `$()` capture are all built (`docs/scripting.md`, whose own status line reads
-COMPLETE). Appendix D's "far-future" framing was overtaken.
+COMPLETE). Appendix D's "far-future" framing was overtaken. Since 2026-12-12 the language also runs at
+the prompt, without a script (`docs/scripting.md` section 14, `backlog/105`).
 
 ```
 gsh> run /suite.gsh
