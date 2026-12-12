@@ -236,3 +236,10 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinAll.reach_A7
 #print axioms MISCIS.Tests.JoinAll.returned_all
 #print axioms MISCIS.Tests.JoinAll.landed_all
+#print axioms MISCIS.jb_6a_reachable
+#print axioms MISCIS.jb_blocked_waits
+#print axioms MISCIS.Tests.JoinBlock.reach_B6
+#print axioms MISCIS.Tests.JoinBlock.blocked_on_ipc
+#print axioms MISCIS.Tests.JoinBlock.woken
+#print axioms MISCIS.Tests.JoinBlock.lost_wakeup_6a
+#print axioms MISCIS.Tests.JoinBlock.lost_wakeup_refused

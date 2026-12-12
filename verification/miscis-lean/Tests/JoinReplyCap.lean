@@ -3,7 +3,7 @@
   something out.
 
   1. Boot with a supervisor whose table holds, beside SPAWN and IMAGE_SPAWN, a SEND|GRANT capability for its own
-     mailbox (slot 3), which its catalogue allows (`SupEntry`); it spawns a child, as in the join tests.
+     mailbox (slot 3) and a RECV one (slot 4), which its catalogue allows (`SupEntry`); it spawns a child, as in the join tests.
   2. The supervisor CALLS the child: the request is queued at the child's endpoint, and the supervisor's capability
      for its mailbox moves, one-shot, into the child's slot 1, where the record puts call 0's reply cap.
   3. The child REPLIES through that slot: the reply lands in the supervisor's reply place and the capability is
@@ -26,9 +26,12 @@ def S3 : Slot := ⟨3, by decide⟩
 /-- The supervisor's own mailbox capability: the reply cap it will lend to a call. -/
 def mine : Cap := ⟨100, SEND ||| GRANT, MISCIS.init.counter⟩
 
+/-- And the right to receive on it (`Tests/JoinBlock.lean` blocks the supervisor in `recv`). -/
+def mineRecv : Cap := ⟨100, RECV, MISCIS.init.counter⟩
+
 def supTableR : Slot → Option Cap := fun k =>
   if k.val = 0 then some ⟨SPAWN, WRITE, 0⟩ else if k.val = 1 then some ⟨IMAGE_SPAWN, WRITE, 0⟩
-  else if k.val = 3 then some mine else none
+  else if k.val = 3 then some mine else if k.val = 4 then some mineRecv else none
 
 def sr1 : State :=
   { tasks   := upd init.tasks T0 ⟨true, true, supTableR, [], some 100⟩
@@ -52,7 +55,9 @@ theorem stepR1 : Step init sr1 := by
       · cases h; exact Or.inr (Or.inr (Or.inl rfl))
       · split at h
         · cases h; exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))
-        · cases h
+        · split at h
+          · cases h; exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))
+          · cases h
 
 theorem sr_spawn_valid : Valid sr1 T0 S0 WRITE ⟨SPAWN, WRITE, 0⟩ :=
   ⟨by decide, by decide, ⟨0, .alive⟩, by decide, rfl, rfl, by decide⟩

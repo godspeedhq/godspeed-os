@@ -27,3 +27,4 @@ import Tests.JoinSched
 import Tests.JoinMem
 import Tests.Handshake
 import Tests.JoinAll
+import Tests.JoinBlock

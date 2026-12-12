@@ -56,3 +56,5 @@ import MISCIS.Handshake
 import MISCIS.Proofs.Handshake
 import MISCIS.JoinAll
 import MISCIS.Proofs.JoinAll
+import MISCIS.JoinBlock
+import MISCIS.Proofs.JoinBlock

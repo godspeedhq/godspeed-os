@@ -128,8 +128,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     (`MISCIS/JoinSchedAct.lean`, J-20, J-21): every step a task makes itself (an IPC call, a reply landing or moved,
     a call's end, `IrqUnmask`) is made while a core is on it, its pinned core, and an IPC call while the scheduler
     holds it running; it sits beside `Sys5`, and `MISCIS/JoinMemAct.lean` joins memory to it as `Sys6` joins memory to
-    `Sys5`, so the tie holds of all six together (`j6a_syscall_running`). Still not tied: IPC's
-    blocked states are not matched to the scheduler's `blocked`. Capability steps carry their actor since 2026-12-11
+    `Sys5`, so the tie holds of all six together (`j6a_syscall_running`). IPC's blocked states are
+    tied to the scheduler's `blocked` since 2026-12-12, in the form the kernel holds (item 27). Capability steps carry their actor since 2026-12-11
     (item 25). Memory is the one responsibility still not joined (item 2).
 22. **Memory is joined by life and by cores, and with that all six run as one model** (`MISCIS/JoinMem.lean`,
     2026-12-09). Memory agrees with IPC on who is live (J-15), and a core the scheduler has on a task is one memory
@@ -181,3 +181,17 @@ What the machine-checked results do NOT establish. Read this before citing any o
     that every step of the kernel has its step here is argued, not proved: `Sys3c`'s steps are the kernel's (item
     24), and each kind is shown made by the whole kernel's steps in `Tests/JoinAll.lean` (spawn, call, landing,
     return), not as a theorem for every state. Item 24's allowances (more than the kernel) carry over unchanged.
+27. **No wakeup is lost: IPC's waits are tied to the scheduler's `blocked`** (`MISCIS/JoinBlock.lean`, 2026-12-12).
+    The kernel's tie is not "waiting if and only if blocked": a receiver registers its wait before it blocks and may
+    be preempted between the two (`TASK_WAKE_PENDING`), a receiver may be woken with no message and looks again,
+    and a task blocks for reasons IPC does not know (a sleep, `Park`). What it holds is that IPC wakes every task it
+    releases. The model records, as a ghost, whether IPC held a task waiting when it blocked, and a step is one step
+    of the whole kernel with actors followed by any number of the scheduler's wakes, a task IPC releases that was
+    blocked on IPC being woken in it; so the scheduler never holds a task blocked on IPC that IPC has let go
+    (`jb_blocked_waits`, J-27), and every theorem of `Sys6a` still holds (`jb_6a_reachable`). Spurious wakes stay
+    allowed. Not claimed: that a blocked task is ever woken while IPC still holds it waiting (a liveness claim,
+    item 6), or anything of the states between the release and its wake (the kernel makes both under one lock);
+    the reason is the model's ghost, the kernel's `TaskState` (`BlockedOnRecv`, `BlockedOnSend`) being the code's
+    form of it, and the requirement that IPC's releases bring their wakes is source-reviewed, not derived. This
+    sits beside item 26's model, not joined to it: each is a lockstep on `Sys6a`, and a model with both ghosts is
+    not built.

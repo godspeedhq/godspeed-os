@@ -35,7 +35,9 @@ theorem stepR1a : StepAct init sr1 none := by
       · cases h; exact Or.inr (Or.inr (Or.inl rfl))
       · split at h
         · cases h; exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))
-        · cases h
+        · split at h
+          · cases h; exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))
+          · cases h
 
 def w1r : Sys4 := ⟨⟨jr1, r1⟩, a1⟩
 
