@@ -116,6 +116,7 @@ Each file's name says what it was.
 [101](fixed/101-storage-never-came-back-after-a-storm-on-the-visionfive.md)
 [102](fixed/102-the-privilege-table-was-not-tied-to-the-known-privileges.md) [103](fixed/103-the-licence-does-not-follow-the-architecture.md)
 [105](fixed/105-the-gsh-language-runs-only-in-a-script.md) [106](fixed/106-every-key-appears-twice-after-an-app-closes.md)
+[107](fixed/107-five-miscis-lean-models-were-joined-only-partly.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required
