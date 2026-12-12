@@ -99,9 +99,9 @@ def main() -> int:
     else:
         print(f"host tests: kernel --lib - {summary[-1]}")
     # THE TLS CLIENT'S TESTS (backlog/112). `lib/tls` verifies the certificate chain of every registry a
-    # machine fetches from, and its tests (the RFC 8448 handshake, the registry's real chain, the ECDSA and
-    # RSA test PKIs) ran on no automatic path, exactly as the kernel's did above. Release, because the
-    # big-number and curve arithmetic make a debug run seven times slower: about 6 s warm, 40 s cold.
+    # machine fetches from, and its tests (the RFC 8448 handshake, the registry's real chain, the test PKI)
+    # ran on no automatic path, exactly as the kernel's did above. Release, because the curve arithmetic
+    # makes a debug run several times slower.
     r = subprocess.run(["cargo", "test", "-q", "--release", "-p", "godspeed-tls", "--lib"], cwd=root,
                        capture_output=True, text=True)
     summary = [l for l in r.stdout.splitlines() if l.startswith("test result:")]

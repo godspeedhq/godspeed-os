@@ -764,20 +764,12 @@ is fine because the client pins roots, never leaves. Writing the handshake here 
 that nobody has audited, so it is tested against RFC 8448's traces, fuzzed as a parser, and kept to the one
 peer it serves.
 
-**RSA, added 2026-12-12 (backlog/112),** so that a registry of one's own can sit behind an RSA certificate,
-which is what most servers have. The hard part was the one named above, and it is met without a heap: the
-public operation runs on a fixed 4096-bit integer (`crypto-bigint`, already built as p256's arithmetic) in
-`lib/tls/src/rsa.rs`, keys of 2048 to 4096 bits. Certificates may be signed with PKCS#1 v1.5 or PSS over
-SHA-256, SHA-384 or SHA-512; the handshake takes RSA-PSS, the only RSA TLS 1.3 allows there. The client offers
-ECDSA first, so a server with both kinds of certificate still sends its ECDSA one: checked the same day with
-`openssl s_client` making the new offer, the registry sent the chain in the table above, unchanged, and
-signed with ecdsa_secp256r1_sha256. Tested on the registry's own RSA cross-sign (trusting ISRG Root X1, the
-path turns on X1's PKCS#1 signature), on an RSA test PKI made with openssl (both paddings, a forged bit, a
-1024-bit server key), and on RFC 8448's 1024-bit certificate, which the 2048-bit floor refuses and which
-verifies when the floor is lowered, so the floor is the reason. **What RSA support does not do:** reach a
-server whose chain ends at a root not in `/system/services/godspeed/roots/`, which holds ISRG Root X2 alone
-at first. Most RSA chains end at another root (Let's Encrypt's RSA chains at ISRG Root X1), so such a
-server needs its root added there, by the operator.
+**RSA: built and withdrawn, 2026-12-12 (backlog/112).** RSA verification was written without a heap (PKCS#1
+v1.5 and PSS on a fixed 4096-bit integer), tested, and passed the live suite, then taken out by the
+operator's decision: the registry works end to end with ECDSA, a registry of one's own can use an ECDSA
+certificate at no cost, and unaudited signature code that nothing needs is surface without a use (CLAUDE.md
+26.2). It is commit `789f6156` on `feat/registry-address`, to bring back if a real need appears. ECDSA-only
+limits which servers can be reached; it does not weaken a connection that is made.
 
 **Built, 2026-10-16: `lib/tls` (`godspeed-tls`), a library, no service uses it yet.** The three parts
 above, as proposed. `no_std`, no heap, no `unsafe`; the caller owns the socket and every buffer, and hands

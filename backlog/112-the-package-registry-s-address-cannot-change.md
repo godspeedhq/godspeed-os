@@ -15,10 +15,9 @@
    only way to give `default` a new address today is to hand-edit the configuration file. Removing
    `default` and adding a new name instead leaves every package fetched from it answering "the registry it
    came from is no longer in `godspeed registry`".
-4. **Running your own registry is possible but its requirements were not written down in one place,** and
-   the TLS client (`lib/tls/src/client.rs`) verified ECDSA only (P-256, P-384), so a registry behind an RSA
-   certificate, the most common kind, could not be reached at all. The chain must end at a root in the
-   `tls-roots` folder, which holds ISRG Root X2 alone at first.
+4. **Running your own registry is possible but its requirements were not written down in one place.** The
+   TLS client (`lib/tls/src/client.rs`) verifies ECDSA only (P-256, P-384), and the chain must end at a root
+   in the `tls-roots` folder, which holds ISRG Root X2 alone at first.
 
 ## What is ruled out
 
@@ -35,8 +34,10 @@
    at one of them and signed by the default's root is moved to the current address by the next command,
    which says so. The operator chose this over leaving it to each machine's operator.
 3. The hosting requirements written in `utilities/61_godspeed.md` section 2.
-3a. RSA in the TLS client (the operator's call, 2026-12-12): certificates signed with PKCS#1 v1.5 or PSS,
-   the handshake with RSA-PSS, keys of 2048 to 4096 bits, with no heap. ECDSA stays offered first.
+3a. RSA is NOT supported, said plainly (the operator's call, 2026-12-12). It was built (commit `789f6156`:
+   PKCS#1 v1.5 and PSS, heap-free, 9 tests, the live suite 174/0) and withdrawn: the registry works end to
+   end with ECDSA, and a registry of one's own can use an ECDSA certificate. ECDSA-only limits reach, not
+   security.
 4. **The new domain is not set up yet.** The default stays at the `workers.dev` address until the domain
    serves the registry. Then, in one change: the new address goes in `DEFAULT_REGISTRY`, the old one in
    `RETIRED_DEFAULTS`, and the new domain's certificate chain is checked live against the TLS client's
@@ -50,15 +51,13 @@
 - `main.rs`: the `move` subcommand, and the automatic move in `load`, which every command reads through.
 - The shell: the `[y/N]` question, the help text, and `move` refused as the start of a pipe.
 - `utilities/61_godspeed.md`: the command, moving, and running a registry of your own.
-- RSA: `lib/tls/src/rsa.rs` (PKCS#1 v1.5 and PSS on a fixed 4096-bit `crypto-bigint` integer), wired into
-  the verifier and the ClientHello; 9 new tests, among them the registry's real RSA cross-sign to ISRG Root
-  X1, and RFC 8448's 1024-bit certificate, refused by the floor and verified with the floor lowered once.
-  The live registry still sends its ECDSA chain for the new offer (`openssl s_client`, same day).
-- `scripts/host_test_check.py` runs the TLS crate's 55 tests on every build; nothing ran them before. A
-  broken PKCS#1 check was seen to fail it.
+- `scripts/host_test_check.py` runs the TLS crate's 46 tests on every build; nothing ran them before. With
+  the P-256 handshake scheme mapped to the P-384 verifier, it failed.
+- `osdev test godspeed` checks `registry move` (asks, moves, refuses the same address, an unknown registry,
+  `http://`, and a pipe): 174 passed, 0 failed against the live registry, 2026-12-12.
 
 ## Next
 
-Whether to ship ISRG Root X1 in the default roots, so Let's Encrypt RSA servers are reachable without
-adding it by hand: a trust decision, the operator's. Build and pass every gate; run `move` and the automatic move in QEMU (the automatic move with a test build
-whose `RETIRED_DEFAULTS` names the address the image starts at); then the domain, when it is live.
+The automatic move is host-tested only: it cannot run in QEMU until `RETIRED_DEFAULTS` names an address
+(or a test build makes it name the one the image starts at). Then the domain, when it is live, and the
+matching move in `godspeed-cli`, whose trust state is kept per URL (a folder named after the URL, in that repository's fetch command).

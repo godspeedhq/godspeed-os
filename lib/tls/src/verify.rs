@@ -7,17 +7,17 @@
 //! [rustls-webpki](https://github.com/rustls/webpki) builds and checks the path: every signature in the
 //! chain, every validity period against the caller's clock, basic constraints, key usage for a TLS
 //! server, name constraints, and the server name against the leaf's subjectAltName. It is built without
-//! `alloc` and without its own cryptography; the signatures it asks for are [`ALGORITHMS`] below: ECDSA by
-//! RustCrypto's `p256` and `p384`, RSA by this crate's `rsa`.
+//! `alloc` and without its own cryptography; the ECDSA it asks for is [`ECDSA_ALGORITHMS`] below,
+//! RustCrypto's `p256` and `p384`.
 //!
 //! The roots, the server name and the time are the caller's (`docs/developer-services-design.md` 10.8).
 //! Nothing here holds a default root: a verifier with no roots trusts nothing.
 //!
-//! # ECDSA and RSA
+//! # ECDSA only
 //!
-//! In a certificate: ECDSA on P-256 or P-384 with SHA-256 or SHA-384; RSA PKCS#1 v1.5 or PSS with SHA-256,
-//! SHA-384 or SHA-512, on a key of 2048 to 4096 bits (`rsa`). In the handshake, what TLS 1.3 allows of each:
-//! ECDSA with the curve's own hash, and RSA-PSS (RFC 8446 4.2.3). Ed25519 and Ed448 are not taken anywhere.
+//! P-256 and P-384, each with SHA-256 or SHA-384. That is every signature in the registry's chain
+//! (`docs/developer-services-design.md` 10.3); an RSA certificate anywhere on the path is refused,
+//! including the RSA cross-signed root a server may also send, which is simply not used.
 //!
 //! # No revocation
 //!
@@ -33,11 +33,7 @@ use rustls_pki_types::{
 };
 use webpki::{EndEntityCert, Error as PkiError, KeyUsage};
 
-use crate::client::{
-    CertificateChain, ServerVerifier, ECDSA_SECP256R1_SHA256, ECDSA_SECP384R1_SHA384, RSA_PSS_RSAE_SHA256,
-    RSA_PSS_RSAE_SHA384, RSA_PSS_RSAE_SHA512,
-};
-use crate::rsa;
+use crate::client::{CertificateChain, ServerVerifier, ECDSA_SECP256R1_SHA256, ECDSA_SECP384R1_SHA384};
 use crate::{CertProblem, TlsError};
 
 /// The most trusted roots one verifier takes.
@@ -117,66 +113,8 @@ static P256_SHA384: Ecdsa = Ecdsa { curve: Curve::P256, hash: Hash::Sha384 };
 static P384_SHA256: Ecdsa = Ecdsa { curve: Curve::P384, hash: Hash::Sha256 };
 static P384_SHA384: Ecdsa = Ecdsa { curve: Curve::P384, hash: Hash::Sha384 };
 
-#[derive(Clone, Copy, Debug)]
-enum Padding {
-    Pkcs1,
-    Pss,
-}
-
-/// One RSA signature algorithm, as webpki asks for it. The key is an ordinary RSA key (rsaEncryption) for
-/// both paddings: a key restricted to PSS (id-RSASSA-PSS) is not taken.
-#[derive(Debug)]
-struct Rsa {
-    padding: Padding,
-    hash: rsa::Hash,
-}
-
-impl SignatureVerificationAlgorithm for Rsa {
-    fn verify_signature(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), InvalidSignature> {
-        let key = rsa::PublicKey::from_der(public_key).map_err(|_| InvalidSignature)?;
-        match self.padding {
-            Padding::Pkcs1 => key.verify_pkcs1(self.hash, message, signature),
-            Padding::Pss => key.verify_pss(self.hash, message, signature),
-        }
-        .map_err(|_| InvalidSignature)
-    }
-
-    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
-        alg_id::RSA_ENCRYPTION
-    }
-
-    fn signature_alg_id(&self) -> AlgorithmIdentifier {
-        match (self.padding, self.hash) {
-            (Padding::Pkcs1, rsa::Hash::Sha256) => alg_id::RSA_PKCS1_SHA256,
-            (Padding::Pkcs1, rsa::Hash::Sha384) => alg_id::RSA_PKCS1_SHA384,
-            (Padding::Pkcs1, rsa::Hash::Sha512) => alg_id::RSA_PKCS1_SHA512,
-            (Padding::Pss, rsa::Hash::Sha256) => alg_id::RSA_PSS_SHA256,
-            (Padding::Pss, rsa::Hash::Sha384) => alg_id::RSA_PSS_SHA384,
-            (Padding::Pss, rsa::Hash::Sha512) => alg_id::RSA_PSS_SHA512,
-        }
-    }
-}
-
-static RSA_PKCS1_SHA256: Rsa = Rsa { padding: Padding::Pkcs1, hash: rsa::Hash::Sha256 };
-static RSA_PKCS1_SHA384: Rsa = Rsa { padding: Padding::Pkcs1, hash: rsa::Hash::Sha384 };
-static RSA_PKCS1_SHA512: Rsa = Rsa { padding: Padding::Pkcs1, hash: rsa::Hash::Sha512 };
-static RSA_PSS_SHA256: Rsa = Rsa { padding: Padding::Pss, hash: rsa::Hash::Sha256 };
-static RSA_PSS_SHA384: Rsa = Rsa { padding: Padding::Pss, hash: rsa::Hash::Sha384 };
-static RSA_PSS_SHA512: Rsa = Rsa { padding: Padding::Pss, hash: rsa::Hash::Sha512 };
-
 /// Every signature a certificate on the path may carry.
-pub static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
-    &P256_SHA256,
-    &P256_SHA384,
-    &P384_SHA256,
-    &P384_SHA384,
-    &RSA_PKCS1_SHA256,
-    &RSA_PKCS1_SHA384,
-    &RSA_PKCS1_SHA512,
-    &RSA_PSS_SHA256,
-    &RSA_PSS_SHA384,
-    &RSA_PSS_SHA512,
-];
+pub static ECDSA_ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[&P256_SHA256, &P256_SHA384, &P384_SHA256, &P384_SHA384];
 
 const EMPTY_ANCHOR: TrustAnchor<'static> =
     TrustAnchor { subject: Der::from_slice(&[]), subject_public_key_info: Der::from_slice(&[]), name_constraints: None };
@@ -239,7 +177,7 @@ impl<'r> WebPkiVerifier<'r> {
         let leaf_der = CertificateDer::from_slice(leaf);
         let ee = EndEntityCert::try_from(&leaf_der).map_err(problem)?;
         ee.verify_for_usage(
-            ALGORITHMS,
+            ECDSA_ALGORITHMS,
             &anchors[..n_anchors],
             &intermediates[..n],
             self.now,
@@ -286,15 +224,10 @@ impl ServerVerifier for WebPkiVerifier<'_> {
             return Err(TlsError::UnexpectedMessage);
         }
         // In TLS 1.3 the scheme names the curve too (RFC 8446 4.2.3), so a P-384 key under 0x0403 fails
-        // webpki's key-type check below rather than being verified as something it is not; so does an RSA key
-        // under an ECDSA scheme and the reverse. PKCS#1 v1.5 is not a handshake signature in TLS 1.3, so its
-        // schemes are refused here although the client lists them for certificates.
+        // webpki's key-type check below rather than being verified as something it is not.
         let alg: &dyn SignatureVerificationAlgorithm = match scheme {
             ECDSA_SECP256R1_SHA256 => &P256_SHA256,
             ECDSA_SECP384R1_SHA384 => &P384_SHA384,
-            RSA_PSS_RSAE_SHA256 => &RSA_PSS_SHA256,
-            RSA_PSS_RSAE_SHA384 => &RSA_PSS_SHA384,
-            RSA_PSS_RSAE_SHA512 => &RSA_PSS_SHA512,
             _ => return Err(TlsError::BadSignature),
         };
         let der = CertificateDer::from_slice(&self.leaf[..self.leaf_len]);
