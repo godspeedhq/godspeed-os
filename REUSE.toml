@@ -1,0 +1,65 @@
+#  Licensing of every file that does not say its own licence in a header (REUSE convention,
+#  https://reuse.software/spec-3.3/). A file's own `SPDX-License-Identifier` wins; `scripts/spdx_check.py`
+#  fails if the two ever disagree, so this file and the headers always say the same thing.
+#
+#  The last annotation that matches a path wins, so the general rule comes first and the trees that differ
+#  follow. The trees and their reasons are `docs/licensing.md` section 1 and `POLICY` in
+#  `scripts/spdx_check.py`.
+version = 1
+
+# Everything outside the protected core: documentation, the website, specifications, tooling, scripts,
+# examples, services and drivers.
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Bankole Ogundero and the GodspeedOS contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# The protected core: the kernel, the supervisor, and the verification that is about them.
+[[annotations]]
+path = ["kernel/**", "services/supervisor/**", "verification/**", "tests/kani/**", "tests/creusot/**", "tests/host-ipc/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Bankole Ogundero and the GodspeedOS contributors"
+SPDX-License-Identifier = "GPL-2.0-only"
+
+# Not relicensed until their provenance review clears them (audits/2026-12-12-licensing-audit.md).
+[[annotations]]
+path = ["services/wifi-usb/**", "services/wifi-driver/**", "services/dwc2/**", "services/godspeed-pm/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Bankole Ogundero and the GodspeedOS contributors"
+SPDX-License-Identifier = "GPL-2.0-only"
+
+# Interfaces and libraries a GPL binary (the supervisor, or a WiFi driver still under review) links or compiles
+# in: they keep a GPL-2.0-compatible option.
+[[annotations]]
+path = ["sdk/rust/**", "stdlib/rust/**", "lib/supcmd/**", "lib/usb/**", "lib/churn/**", "lib/audio/**", "lib/wifi/**", "lib/tls/**", "contracts/**", "services/*/contracts/**", "assets/**", "services/probe/src/table.rs", "services/godspeed-pm/src/toml_lines.rs", "services/godspeed-pm/src/meta.rs", "services/godspeed-pm/src/check.rs"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Bankole Ogundero and the GodspeedOS contributors"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# Vendor device firmware, under each vendor's own terms (docs/licensing.md 5a).
+[[annotations]]
+path = "nonfree/aic8800d80/**"
+precedence = "override"
+SPDX-FileCopyrightText = "AICSemi; see nonfree/aic8800d80/LICENCE and PROVENANCE"
+SPDX-License-Identifier = "LicenseRef-AICSemi-AIC8800D80-firmware"
+
+[[annotations]]
+path = "nonfree/brcm43455/**"
+precedence = "override"
+SPDX-FileCopyrightText = "Broadcom / Cypress (Infineon); see nonfree/brcm43455/LICENCE and PROVENANCE"
+SPDX-License-Identifier = "LicenseRef-Broadcom-CYW43455-firmware"
+
+[[annotations]]
+path = "nonfree/rtl8192cu/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2010 Realtek Semiconductor Corporation"
+SPDX-License-Identifier = "LicenseRef-Realtek-RTL8192CU-firmware"
+
+# Compiled from Linux's device tree sources for the board (jh7110s-starfive-visionfive-2-lite.dts and the
+# JH7110 .dtsi files it includes), which are `GPL-2.0 OR MIT` (audit F8).
+[[annotations]]
+path = "boot/visionfive/dtbs/**"
+precedence = "override"
+SPDX-FileCopyrightText = ["2022-2025 StarFive Technology Co., Ltd.", "2022 Emil Renner Berthing", "2025 Hal Feng"]
+SPDX-License-Identifier = "GPL-2.0-only OR MIT"
