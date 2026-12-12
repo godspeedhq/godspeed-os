@@ -31,6 +31,7 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `compatibility.md` | What v1 promises not to break (gated by `scripts/surface_check.py`) |
 | `licensing.md` | The split licensing model: GPL-2.0-only core, `MIT OR Apache-2.0` interfaces, Apache-2.0 elsewhere; the FAQ; why `nonfree/` firmware is committed |
 | `system-interface-exception.md` | The syscall/IPC exception for the kernel and supervisor: a DRAFT under legal review, not in force |
+| `miscis-certification.md` | Making MISCIS independently assessable: the boundary, pathways compared, existing evidence, gaps, roadmap and costs (`backlog/104`) |
 | `verification-road-map.md` | Post-v1 verification work (non-normative) |
 | `cluster-design.md` | Multi-node cluster mode, far future (CLAUDE.md Appendix C.4) |
 | `prime.md` | GodspeedOS Prime, a minimal self-installing core. Design, not built |

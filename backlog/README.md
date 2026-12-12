@@ -60,6 +60,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [93](93-downloads-are-not-yet-at-the-speed-of-the-link.md) Downloads are not yet at the speed of the link: what is left on the radios, the RTL8168 and `download`
 - [100](100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) Drivers that still poll where the hardware has an interrupt: the VisionFive's `xhci` first
 - [103](103-the-licence-does-not-follow-the-architecture.md) The licence does not follow the architecture: one copyleft over services that are separate programs
+- [104](104-miscis-certification.md) MISCIS certification readiness: make the kernel independently assessable (post-v1, zero-cost first)
 
 ## Fixed
 
