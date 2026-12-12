@@ -59,6 +59,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [92](92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md) An app cannot be sent to the background, so nothing can tell it a newer version is installed
 - [93](93-downloads-are-not-yet-at-the-speed-of-the-link.md) Downloads are not yet at the speed of the link: what is left on the radios, the RTL8168 and `download`
 - [100](100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) Drivers that still poll where the hardware has an interrupt: the VisionFive's `xhci` first
+- [103](103-the-licence-does-not-follow-the-architecture.md) The licence does not follow the architecture: one copyleft over services that are separate programs
 
 ## Fixed
 
