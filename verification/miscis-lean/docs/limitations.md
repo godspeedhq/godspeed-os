@@ -121,8 +121,9 @@ What the machine-checked results do NOT establish. Read this before citing any o
     (`MISCIS/Proofs/JoinIrqOwn.lean`, J-24): `register` now also asks what the spawn does (the task live in the
     capability model, the endpoint its own), and in every reachable state a route's owner, while live, is the
     capability model's live task whose own endpoint the route names; so the model's owner check on `IrqUnmask` is the
-    kernel's own-endpoint check. Nothing more is asked of the life steps. Still not tied: the life steps one for one,
-    and a dying owner's unmask, which the model allows whatever the kernel's endpoint record then says. Memory and scheduling are still not joined (item 2).
+    kernel's own-endpoint check. Nothing more is asked of the life steps. **Both points left open here are closed,
+    2026-12-12** (item 28): the life steps one for one with spawn and death, and a dying owner's unmask, which passes
+    the kernel's own-endpoint check because `TASK_ENDPOINT` still holds the routed endpoint. Memory and scheduling are still not joined (item 2).
 21. **Scheduling is joined by death, not by running** (`MISCIS/JoinSched.lean`, 2026-12-09). IPC and the scheduler agree
     on which tasks are dead (J-13), which is what slot reuse and D37 turn on. **Since 2026-12-11**
     (`MISCIS/JoinSchedAct.lean`, J-20, J-21): every step a task makes itself (an IPC call, a reply landing or moved,
@@ -200,3 +201,17 @@ What the machine-checked results do NOT establish. Read this before citing any o
     form of it, and the requirement that IPC's releases bring their wakes is source-reviewed, not derived. This
     sits beside item 26's model, not joined to it: each is a lockstep on `Sys6a`, and a model with both ghosts is
     not built.
+28. **Interrupt life is one for one with spawn and death, and a dying owner's unmask is the kernel's**
+    (`MISCIS/JoinIrqLife.lean`, 2026-12-12). A ghost per task slot stands for `TASK_ENDPOINT`: set when the
+    capability model brings a task to life, kept through its death until the slot is used again, as the kernel keeps
+    it until a spawn rewrites it. Each step of the whole kernel with actors must bring the interrupt model's life
+    steps with the capability model's: a task is live for interrupts exactly when it is for capabilities, an id is
+    given to a task only in the step that spawns it. Proved (J-29): the two agree on who is live; a live task's
+    `TASK_ENDPOINT` is its endpoint; and a route's live or dying owner has the routed endpoint in `TASK_ENDPOINT`, so
+    every `IrqUnmask` the model allows, a dying owner's included, passes `handle_irq_unmask`'s check, though the
+    capability model has forgotten the dead task's endpoint. `Tests/JoinIrqLife.lean` builds the first death through
+    every layer (the supervisor faults on its core) and its dying unmask. Not claimed: that the kernel refuses
+    nothing the model allows the other way (a task whose `TASK_ENDPOINT` names a route it does not own in the
+    interrupt model is refused by the model, which only removes runs); the ids a spawn takes beyond the task's
+    own endpoint are not matched to anything in the capability model, which has one endpoint per task. Like items
+    26 and 27 it is a lockstep on `Sys6a`, beside them.

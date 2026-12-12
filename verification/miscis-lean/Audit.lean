@@ -247,3 +247,12 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinMemAct.untied_alloc
 #print axioms MISCIS.Tests.JoinMemAct.no_alloc_unpicked'
 #print axioms MISCIS.Tests.JoinMemAct.alloc_on_core
+#print axioms MISCIS.death_coupled
+#print axioms MISCIS.jI_6a_reachable
+#print axioms MISCIS.jI_stage_agree
+#print axioms MISCIS.jI_ep_agree
+#print axioms MISCIS.jI_unmask_own
+#print axioms MISCIS.Tests.JoinIrqLife.reach_IU
+#print axioms MISCIS.Tests.JoinIrqLife.dying_unmask
+#print axioms MISCIS.Tests.JoinIrqLife.irq_kill_untied
+#print axioms MISCIS.Tests.JoinIrqLife.irq_kill_refused

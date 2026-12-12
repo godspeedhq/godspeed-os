@@ -224,6 +224,46 @@ theorem birth_joins {s : Sys} (h : SysReachable s) {c' : State} (hst : Step s.c 
       have hx' : s.i.live x = true := by simpa [Ipc.regAt, Ipc.spawnAt, upd, hxe] using hx
       exact hc.gen x hx'
 
+/-- The IPC side of a death, concretely: when the capability model ends task `t`, whose endpoint is `e`, IPC ends `e`
+and then `t`, and the two still agree. (`join_follows_cap_step` uses it; a test can name the state it reaches.) -/
+theorem death_coupled {s : Sys} (h : SysReachable s) {t : TaskId} {e : ResId} (ge cn : Nat) (dg : ResId → Nat)
+    (hep : (s.c.tasks t).ep = some e) :
+    Coupled ⟨killState s.c t ge cn dg, (s.i.killEpAt e).killTaskAt t⟩ := by
+  have hc := join_coupled h
+  have hI := inv_reachable (join_cap_reachable h)
+  refine ⟨?_, ?_, ?_⟩
+  · intro x
+    show upd s.i.live e false x = true ↔
+      (isEndpoint x ∧ ∃ rec, killRes s.c t ge dg x = some rec ∧ rec.live = .alive)
+    by_cases hx : x = e
+    · subst hx
+      have : killRes s.c t ge dg x = (s.c.res x).map (fun _ => ⟨ge, .dead⟩) := by simp [killRes, hep]
+      rw [this]; simp
+    · rw [upd_other _ _ hx]
+      by_cases ho : s.c.owner x = some e
+      · have hdel : isDelegated x := hI.ownerDel x e ho
+        have hne : ¬ isEndpoint x := fun he => endpoint_not_delegated he hdel
+        rw [hc.ep x]; simp [hne]
+      · have : killRes s.c t ge dg x = s.c.res x := by simp [killRes, hep, hx, ho]
+        rw [this]; exact hc.ep x
+  · intro x
+    show (upd s.c.tasks t Task.empty x).live = true ↔ upd (fun u => wakeOn e (s.i.run u)) t .dead x ≠ .dead
+    by_cases hx : x = t
+    · subst hx; simp [Task.empty]
+    · rw [upd_other _ _ hx, upd_other _ _ hx]
+      exact (hc.task x).trans (not_congr wakeOn_dead.symm)
+  · intro x hx
+    have hx0 : upd s.i.live e false x = true := hx
+    by_cases hxe : x = e
+    · subst hxe; simp at hx0
+    · rw [upd_other _ _ hxe] at hx0
+      show ∃ rec, killRes s.c t ge dg x = some rec ∧ rec.gen = upd s.i.gen e (s.i.gen e + 1) x
+      rw [upd_other _ _ hxe]
+      have hex : isEndpoint x := ((hc.ep x).1 hx0).1
+      have ho : s.c.owner x ≠ some e := fun ho => endpoint_not_delegated hex (hI.ownerDel x e ho)
+      have : killRes s.c t ge dg x = s.c.res x := by simp [killRes, hep, hxe, ho]
+      rw [this]; exact hc.gen x hx0
+
 theorem join_follows_cap_step {s : Sys} (h : SysReachable s) {c' : State} (hst : Step s.c c') :
     ∃ i', SysStep s ⟨c', i'⟩ := by
   have hc := join_coupled h
@@ -276,40 +316,9 @@ theorem join_follows_cap_step {s : Sys} (h : SysReachable s) {c' : State} (hst :
         have : killRes s.c t ge dg x = s.c.res x := by simp [killRes, hep]
         rw [this]; exact hc.gen x hx
     | some e =>
-      refine ⟨(s.i.killEpAt e).killTaskAt t,
-        SysStep.life hstep (LifeStar.tail (LifeStar.tail (LifeStar.refl _) LifeStep.killEp) LifeStep.killTask) ?_⟩
-      refine ⟨?_, ?_, ?_⟩
-      · intro x
-        show upd s.i.live e false x = true ↔
-          (isEndpoint x ∧ ∃ rec, killRes s.c t ge dg x = some rec ∧ rec.live = .alive)
-        by_cases hx : x = e
-        · subst hx
-          have : killRes s.c t ge dg x = (s.c.res x).map (fun _ => ⟨ge, .dead⟩) := by simp [killRes, hep]
-          rw [this]; simp
-        · rw [upd_other _ _ hx]
-          by_cases ho : s.c.owner x = some e
-          · have hdel : isDelegated x := hI.ownerDel x e ho
-            have hne : ¬ isEndpoint x := fun he => endpoint_not_delegated he hdel
-            rw [hc.ep x]; simp [hne]
-          · have : killRes s.c t ge dg x = s.c.res x := by simp [killRes, hep, hx, ho]
-            rw [this]; exact hc.ep x
-      · intro x
-        show (upd s.c.tasks t Task.empty x).live = true ↔ upd (fun u => wakeOn e (s.i.run u)) t .dead x ≠ .dead
-        by_cases hx : x = t
-        · subst hx; simp [Task.empty]
-        · rw [upd_other _ _ hx, upd_other _ _ hx]
-          exact (hc.task x).trans (not_congr wakeOn_dead.symm)
-      · intro x hx
-        have hx0 : upd s.i.live e false x = true := hx
-        by_cases hxe : x = e
-        · subst hxe; simp at hx0
-        · rw [upd_other _ _ hxe] at hx0
-          show ∃ rec, killRes s.c t ge dg x = some rec ∧ rec.gen = upd s.i.gen e (s.i.gen e + 1) x
-          rw [upd_other _ _ hxe]
-          have hex : isEndpoint x := ((hc.ep x).1 hx0).1
-          have ho : s.c.owner x ≠ some e := fun ho => endpoint_not_delegated hex (hI.ownerDel x e ho)
-          have : killRes s.c t ge dg x = s.c.res x := by simp [killRes, hep, hxe, ho]
-          rw [this]; exact hc.gen x hx0
+      exact ⟨(s.i.killEpAt e).killTaskAt t,
+        SysStep.life hstep (LifeStar.tail (LifeStar.tail (LifeStar.refl _) LifeStep.killEp) LifeStep.killTask)
+          (death_coupled h ge cn dg hep)⟩
   | spawn t u i j sc e nm peers P ct _ _ _ hu hut hfree _ _ _ _ _ =>
     refine ⟨_, birth_joins h hstep hu hfree (fun _ => rfl) ?_⟩
     intro x

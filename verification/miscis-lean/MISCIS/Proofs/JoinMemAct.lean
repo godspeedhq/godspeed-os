@@ -49,6 +49,11 @@ theorem sys6aStar_proj {a b : Sys6} (h : Sys6aStar a b) : Sys6Star a b ∧ Sys5a
     · rw [he]; exact ih.2
     · exact Sys5aStar.tail ih.2 h5
 
+theorem sys6aStar_trans {a b c : Sys6} (h1 : Sys6aStar a b) (h2 : Sys6aStar b c) : Sys6aStar a c := by
+  induction h2 with
+  | refl => exact h1
+  | tail _ hs ih => exact Sys6aStar.tail ih hs
+
 theorem j6a_sys6_reachable {s : Sys6} (h : Sys6aReachable s) : Sys6Reachable s := by
   obtain ⟨kind, arenaOf, confined, hs⟩ := h
   exact ⟨kind, arenaOf, confined, (sys6aStar_proj hs).1⟩

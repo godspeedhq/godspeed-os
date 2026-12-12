@@ -58,3 +58,5 @@ import MISCIS.JoinAll
 import MISCIS.Proofs.JoinAll
 import MISCIS.JoinBlock
 import MISCIS.Proofs.JoinBlock
+import MISCIS.JoinIrqLife
+import MISCIS.Proofs.JoinIrqLife

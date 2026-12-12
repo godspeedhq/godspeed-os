@@ -19,11 +19,6 @@ import MISCIS.Proofs.JoinMemAct
 namespace MISCIS
 open Rights
 
-theorem sys6aStar_trans {a b c : Sys6} (h1 : Sys6aStar a b) (h2 : Sys6aStar b c) : Sys6aStar a c := by
-  induction h2 with
-  | refl => exact h1
-  | tail _ hs ih => exact Sys6aStar.tail ih hs
-
 theorem sysAll_init_rc (kind : Fr → Kind) (arenaOf : Fr → Option Nat) (confined : Nat → Bool) :
     (SysAll.init kind arenaOf confined).rc = Sys3c.init := rfl
 
