@@ -36,6 +36,14 @@ pub const DEFAULT_REGISTRY: Registry<'static> = Registry {
     pin: "sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d",
 };
 
+/// The addresses the default registry has had before `DEFAULT_REGISTRY.url`, oldest first. A registry still
+/// at one of them AND signed by the default's root is the default registry at an address it has left, and
+/// every command moves it to the current one (`moved_from_retired`), keeping its name and root: installed
+/// packages remember their registry by name, so they keep updating. Empty while the default has never moved.
+/// When it moves, the address it leaves is added here and never taken out, so a machine that was off through
+/// several moves still arrives.
+pub const RETIRED_DEFAULTS: &[&str] = &[];
+
 /// One plain setting: its name, its default, and what it is (shown by `godspeed config`).
 pub struct Key {
     pub name: &'static str,
@@ -301,6 +309,36 @@ pub fn name_check(name: &str) -> Result<(), &'static str> {
 
 fn url_check(url: &str) -> Result<(), &'static str> {
     self::url(url).map(|_| ())
+}
+
+/// Whether two registry addresses name the same place: the same host, port and path once read, so a
+/// trailing `/` or a written-out `:443` does not make one address two. An address that does not read is the
+/// same as nothing.
+pub fn same_address(a: &str, b: &str) -> bool {
+    matches!((url(a), url(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Whether `r` is `current` at an address it has left: signed by `current`'s root, at one of `retired`, and
+/// not at `current`'s address already. A registry signed by another root is never moved, whatever its
+/// address, because the root is what says which registry it is.
+pub fn is_retired(r: &Registry<'_>, retired: &[&str], current: &Registry<'_>) -> bool {
+    r.pin == current.pin && !same_address(r.url, current.url) && retired.iter().any(|old| same_address(r.url, old))
+}
+
+/// `regs` into `out`, each one `is_retired` given `current`'s address and keeping its name and root. The
+/// number moved; 0 leaves `out` a copy.
+pub fn moved_from_retired<'f>(regs: &[Registry<'f>], retired: &[&str], current: Registry<'f>,
+                              out: &mut [Registry<'f>; MAX_REGISTRIES]) -> usize {
+    let mut moved = 0;
+    for (slot, r) in out.iter_mut().zip(regs.iter()) {
+        *slot = if is_retired(r, retired, &current) {
+            moved += 1;
+            Registry { url: current.url, ..*r }
+        } else {
+            *r
+        };
+    }
+    moved
 }
 
 /// The registry's signing root: `sha256:` and 64 hex digits.
@@ -711,6 +749,69 @@ mod tests {
         }
         assert!(pin_check("sha256:abc").is_err());
         assert!(pin_check(PIN_B).is_ok());
+    }
+
+    /// Each retired address reads, and none is the current one, which would move a registry onto itself.
+    #[test]
+    fn every_retired_default_is_an_address_the_default_has_left() {
+        for old in RETIRED_DEFAULTS {
+            assert_eq!(url(old).map(|_| ()), Ok(()), "{old}");
+            assert!(!same_address(old, DEFAULT_REGISTRY.url), "{old} is the current address");
+        }
+    }
+
+    #[test]
+    fn addresses_that_read_the_same_are_the_same() {
+        assert!(same_address("https://a.example", "https://a.example/"));
+        assert!(same_address("https://a.example:443/", "https://a.example/"));
+        assert!(!same_address("https://a.example:8443/", "https://a.example/"));
+        assert!(!same_address("https://a.example/x/", "https://a.example/"));
+        assert!(!same_address("http://a.example/", "http://a.example/"), "not a registry address at all");
+    }
+
+    /// The default registry moves when it is at an address it has left and signed by its own root; nothing
+    /// else moves: not one signed by another root at that address, not one already at the new address.
+    #[test]
+    fn the_default_moves_from_an_address_it_has_left_and_nothing_else_does() {
+        let current = Registry { name: "default", url: "https://registry.example/", pin: DEFAULT_REGISTRY.pin };
+        let retired = ["https://old.example.workers.dev", "https://older.example/"];
+        let regs = [
+            Registry { name: "default", url: "https://old.example.workers.dev/", pin: DEFAULT_REGISTRY.pin },
+            Registry { name: "mirror", url: "https://old.example.workers.dev", pin: PIN_B },
+            Registry { name: "copy", url: "https://older.example", pin: DEFAULT_REGISTRY.pin },
+            Registry { name: "fresh", url: "https://registry.example", pin: DEFAULT_REGISTRY.pin },
+        ];
+        let mut out = [DEFAULT_REGISTRY; MAX_REGISTRIES];
+        assert_eq!(moved_from_retired(&regs, &retired, current, &mut out), 2);
+        assert_eq!(out[0], Registry { name: "default", url: current.url, pin: DEFAULT_REGISTRY.pin });
+        assert_eq!(out[1], regs[1], "another root is another registry, whatever its address");
+        assert_eq!(out[2], Registry { name: "copy", url: current.url, pin: DEFAULT_REGISTRY.pin });
+        assert_eq!(out[3], regs[3], "already there");
+        // With no retired address, nothing moves: the list as built today.
+        assert_eq!(moved_from_retired(&regs, &[], current, &mut out), 0);
+        assert_eq!(&out[..regs.len()], &regs);
+    }
+
+    /// Moved and written back, the file reads with the new address, the same name, root and `use`, and every
+    /// other line kept: the whole of what a command does to a machine still at the old address.
+    #[test]
+    fn a_moved_file_reads_back_with_only_the_address_changed() {
+        let current = Registry { name: "default", url: "https://registry.example/", pin: DEFAULT_REGISTRY.pin };
+        let old = ["# mine\nregistry default https://old.example.workers.dev ", DEFAULT_REGISTRY.pin,
+                   "\nregistry mirror https://m.example/ ", PIN_B, "\nuse default\ntimeout-secs 9\n"].concat();
+        let c = parse(Some(old.as_bytes()));
+        assert!(c.problem.is_none(), "{:?}", c.problem);
+        let mut regs = [DEFAULT_REGISTRY; MAX_REGISTRIES];
+        let k = c.registries().len();
+        assert_eq!(moved_from_retired(c.registries(), &["https://old.example.workers.dev/"], current, &mut regs), 1);
+        let mut out = [0u8; FILE_MAX];
+        let m = with_registries(&old, &regs[..k], c.in_use().name, &mut out).unwrap_or(0);
+        let again = parse(Some(&out[..m]));
+        assert!(again.problem.is_none(), "{:?}", again.problem);
+        assert_eq!(again.in_use(), Registry { name: "default", url: current.url, pin: DEFAULT_REGISTRY.pin });
+        assert_eq!(again.find("mirror"), c.find("mirror"));
+        assert_eq!(again.get("timeout-secs"), "9");
+        assert!(text(&out, m).starts_with("# mine\n"));
     }
 
     #[test]

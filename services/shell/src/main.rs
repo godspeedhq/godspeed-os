@@ -6300,6 +6300,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("godspeed registry add <name> <url> <root>", "know another registry; asks [y/N] before trusting its signing root", "godspeed registry add mirror https://mirror.example/ sha256:..."),
             ("godspeed registry use <name>", "search and install from that one from now on", "godspeed registry use mirror"),
             ("godspeed registry remove <name>", "forget one; the one in use is refused", "godspeed registry remove mirror"),
+            ("godspeed registry move <name> <url>", "the same registry at a new address, its name and root kept; asks [y/N]", "godspeed registry move mirror https://new.example/"),
             ("godspeed config [<key>]", "the plain settings, or one, and whether each came from the file or the default", "godspeed config timeout-secs"),
             ("godspeed config set <key> <value>", "change one setting, checked first; the rest of the file is kept", "godspeed config set timeout-secs 45"),
             ("godspeed check", "reach the registry in use over TLS, verified to the trusted roots, one row per step", "godspeed check"),
@@ -6718,6 +6719,8 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("godspeed registry add <name> <url> <root> [yes]", "a name (lower-case, digits, hyphens), an https:// address, and sha256: plus 64 hex digits; asks [y/N] first unless `yes`", "godspeed registry add mirror https://mirror.example/ sha256:..."),
             ("godspeed registry use <name>", "only the one in use is searched and installed from, so a package is never found in two places", "godspeed registry use mirror"),
             ("godspeed registry remove <name>", "the one in use is refused; use another first", "godspeed registry remove mirror"),
+            ("godspeed registry move <name> <url> [yes]", "a new address for the same registry: its name, its root and what was fetched from it carry over; asks [y/N] first unless `yes`", "godspeed registry move mirror https://new.example/"),
+            ("when the default moves", "a registry still at an address the default registry has left, signed by its root, is moved to the new one by the next command, which says so", ""),
             ("what an install remembers", "the registry it came from: an update fetches from there, not from whichever is in use", ""),
         ], false),
         ("godspeed", "search") => help_block(ctx, "godspeed search", "the packages the registry vouches for", &[
@@ -16182,6 +16185,34 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
         }
         line = core::str::from_utf8(&line_buf[..n]).unwrap_or("");
     }
+    // MOVING A REGISTRY is asked first too: its requests go to another host from now on. Its root stays, so
+    // nothing served there is believed unless that root signs it.
+    if nw >= 4 && words[0] == "registry" && words[1] == "move" {
+        let yes = nw == 5 && words[4] == "yes";
+        if nw > 5 || (nw == 5 && !yes) {
+            gs::io::println(ctx, "usage: godspeed registry move <name> <url> [yes]");
+            return Err(ShellError::Unknown);
+        }
+        gs::io::println_fmt(ctx, format_args!(
+            "registry {} moves to {} - its requests go there from now on, and only what its own root signs is believed.",
+            words[2], words[3]));
+        if !yes {
+            gs::io::print(ctx, " Move it? [y/N]: ");
+            if !read_confirm(ctx) {
+                gs::io::println(ctx, "godspeed: cancelled - nothing was moved");
+                return Ok(());
+            }
+        }
+        let mut n = 0usize;
+        for (i, w) in words[..4].iter().enumerate() {
+            let b = w.as_bytes();
+            if n + b.len() + 1 > line_buf.len() { break; }
+            if i > 0 { line_buf[n] = b' '; n += 1; }
+            line_buf[n..n + b.len()].copy_from_slice(b);
+            n += b.len();
+        }
+        line = core::str::from_utf8(&line_buf[..n]).unwrap_or("");
+    }
     // TRUSTING A KEY DIRECTLY is asked first, with what it means: no registry vouches for what it signs, and nothing
     // but this machine's operator can withdraw it.
     if nw >= 4 && words[0] == "trust" && words[1] == "add" {
@@ -20056,7 +20087,7 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
         "audio" => audio_pipe_refusal(arg),
         "godspeed" => match (arg.split_whitespace().next(), arg.split_whitespace().nth(1)) {
             (Some("config"), Some("set")) => Some("pipe: 'godspeed config set' is an action, not a report, so it cannot start a pipe - the reports are: godspeed search, info, list, plan, resolve, registry, config and check"),
-            (Some("registry"), Some("add" | "use" | "remove")) => Some("pipe: that 'godspeed registry' verb is an action, not a report, so it cannot start a pipe - the reports are: godspeed search, info, list, plan, resolve, registry, config and check"),
+            (Some("registry"), Some("add" | "use" | "remove" | "move")) => Some("pipe: that 'godspeed registry' verb is an action, not a report, so it cannot start a pipe - the reports are: godspeed search, info, list, plan, resolve, registry, config and check"),
             (Some("fetch" | "remove" | "install" | "uninstall" | "upgrade"), _) | (Some("trust"), Some("reset" | "add" | "remove")) => Some("pipe: 'godspeed fetch', 'remove', 'install', 'uninstall', 'upgrade', 'trust reset', 'trust add' and 'trust remove' are actions, not reports, so they cannot start a pipe - the reports are: godspeed search, info, inspect, list, plan, resolve, verify, trust, registry, config and check"),
             (Some("config"), _) | (Some("check"), None) | (Some("registry"), None) | (Some("search"), _) | (Some("info"), _) | (Some("list"), _)
                 | (Some("verify"), _) | (Some("trust"), None) | (Some("plan" | "resolve"), Some(_)) => None,

@@ -57,11 +57,14 @@ BASELINE = os.path.join(ROOT, "scripts", "DOC-SYMBOLS.baseline.txt")
 # worse than no checker, because its silence reads as a pass.
 # `lib/wifi/src` (2026-10-02): the radios' shared crate. When its modules moved out of `services/`,
 # four names `docs/wifi.md` cites stopped resolving - which is this list doing its job, late.
+# `lib` as a whole (2026-12-12, backlog/112): only `lib/wifi/src` was listed, so a constant of the TLS client
+# (`lib/tls/src/client.rs`) that `utilities/61_godspeed.md` names read as stale. Every crate beside `gs` is
+# code a doc may name; `target` inside each is skipped below.
 # `tests/kani/src` and `tests/host-ipc/tests` hold the harnesses and scenarios the invariant registry cites by
 # name, so they are code a doc may name (backlog/90).
 # `verification/miscis-lean` (2026-12-06): the Lean model's theorems, which the registry and its own docs cite by
 # name (`stale_never_valid`); its `.lean` files are source like the rest. Its build output (`.lake`) is skipped.
-SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "lib/wifi/src", "stdlib/rust/src", "osdev/src",
+SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "lib", "stdlib/rust/src", "osdev/src",
             "examples", "scripts", "tests/kani/src", "tests/host-ipc/tests", "verification/miscis-lean"]
 # `verification` holds the invariant registry, the authoritative list of what is checked: a name in it that
 # stops resolving is a row that has stopped being true.

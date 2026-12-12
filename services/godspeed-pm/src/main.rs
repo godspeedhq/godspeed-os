@@ -94,7 +94,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 ("add", Some(name), Some(url), Some(pin), None) => registry_add(&ctx, name, url, pin, &mut r),
                 ("use", Some(name), None, None, None) => registry_use(&ctx, name, &mut r),
                 ("remove", Some(name), None, None, None) => registry_remove(&ctx, name, &mut r),
-                _ => r.fail("usage", "godspeed registry [add <name> <url> <root> | use <name> | remove <name>]",
+                ("move", Some(name), Some(url), None, None) => registry_move(&ctx, name, url, &mut r),
+                _ => r.fail("usage", "godspeed registry [add <name> <url> <root> | use <name> | remove <name> | move <name> <url>]",
                             "`godspeed registry help` says what each does"),
             }
         }
@@ -363,7 +364,7 @@ fn load<'b>(ctx: &ServiceContext, r: &mut Rows, buf: &'b mut [u8; config::FILE_M
         return Err(cell(format_args!("could not create {}: {:?}", config::DIR, e)));
     }
     match fs.read_into(config::PATH, buf) {
-        Ok(n) => return Ok(n),
+        Ok(n) => return Ok(move_retired(ctx, r, buf, n)),
         Err(gs::Error::NotFound) => {}
         Err(gs::Error::BufferTooSmall) => {
             return Err(cell(format_args!("{} is larger than {} bytes", config::PATH, config::FILE_MAX)))
@@ -377,6 +378,51 @@ fn load<'b>(ctx: &ServiceContext, r: &mut Rows, buf: &'b mut [u8; config::FILE_M
     }
     r.row("written", config::PATH, "first start: the defaults, so the file shows what is in effect");
     Ok(n)
+}
+
+/// A registry still at an address the default registry has left, and signed by its root, is moved to the
+/// current address before any command uses the file (`config::RETIRED_DEFAULTS`): the file is rewritten and a
+/// row names each one moved. Its name and root are kept, so what this machine trusts from it and the packages
+/// fetched from it, which remember it by name, carry over. A file with a problem is left for the command to
+/// report; a move that cannot be written is said in a row, and the command goes on at the old address.
+#[inline(never)]
+fn move_retired(ctx: &ServiceContext, r: &mut Rows, buf: &mut [u8; config::FILE_MAX], n: usize) -> usize {
+    if config::RETIRED_DEFAULTS.is_empty() {
+        return n;
+    }
+    let mut out = [0u8; config::FILE_MAX];
+    let m = {
+        let Ok(text) = core::str::from_utf8(&buf[..n]) else { return n };
+        let c = config::parse(Some(&buf[..n]));
+        if c.problem.is_some() {
+            return n;
+        }
+        let mut regs = [config::DEFAULT_REGISTRY; config::MAX_REGISTRIES];
+        let k = c.registries().len();
+        if config::moved_from_retired(c.registries(), config::RETIRED_DEFAULTS, config::DEFAULT_REGISTRY, &mut regs) == 0 {
+            return n;
+        }
+        let Some(m) = config::with_registries(text, &regs[..k], c.in_use().name, &mut out) else {
+            r.row("not moved", config::PATH, "the registry's new address would make the file larger than 2 KiB");
+            return n;
+        };
+        if config::parse(Some(&out[..m])).problem.is_some() {
+            r.row("not moved", config::PATH, "the file with the new address would not read; it is left as it was");
+            return n;
+        }
+        for (old, new) in c.registries().iter().zip(regs.iter()) {
+            if old.url != new.url {
+                r.row(new.name, new.url, cell(format_args!("moved from {}: the default registry's new address, same signing root", old.url)).as_str());
+            }
+        }
+        m
+    };
+    if let Err(e) = gs::fs::Fs::new(ctx).write(config::PATH, &out[..m]) {
+        r.row("not moved", config::PATH, cell(format_args!("could not be written ({:?}); still at the old address", e)).as_str());
+        return n;
+    }
+    buf[..m].copy_from_slice(&out[..m]);
+    m
 }
 
 /// The default roots folder is given ISRG Root X2 when it does not exist yet. A folder that exists is
@@ -586,6 +632,34 @@ fn registry_remove(ctx: &ServiceContext, name: &str, r: &mut Rows) {
     }
     if write_registries(ctx, r, text, &regs[..k], c.in_use().name) {
         r.row(name, "removed", "-");
+    }
+}
+
+/// `godspeed registry move <name> <url>`: the same registry at a new address. Its name and signing root stay,
+/// so what this machine has accepted from it carries over, and the packages fetched from it (which remember it
+/// by name) update from the new address. Nothing served there is believed unless signed by that root. The
+/// shell has already asked, since requests now go to another host.
+fn registry_move(ctx: &ServiceContext, name: &str, url: &str, r: &mut Rows) {
+    let mut buf = [0u8; config::FILE_MAX];
+    let Some((c, text)) = registries_for_change(ctx, r, &mut buf) else { return };
+    let Some(old) = c.find(name) else {
+        return r.fail(name, "not known", "`godspeed registry` lists the registries this machine knows");
+    };
+    let new = config::Registry { url, ..old };
+    if let Err(why) = config::check_registry(&new) {
+        return r.fail(name, url, why);
+    }
+    if config::same_address(old.url, url) {
+        return r.fail(name, url, "that is its address already");
+    }
+    let mut regs = [config::DEFAULT_REGISTRY; config::MAX_REGISTRIES];
+    let k = c.registries().len();
+    for (slot, reg) in regs.iter_mut().zip(c.registries().iter()) {
+        *slot = if reg.name == name { new } else { *reg };
+    }
+    if write_registries(ctx, r, text, &regs[..k], c.in_use().name) {
+        registry_row(r, &new, c.in_use().name == name);
+        r.row("was", old.url, "what was fetched from it updates from the new address");
     }
 }
 

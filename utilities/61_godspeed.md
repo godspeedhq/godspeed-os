@@ -57,6 +57,7 @@ godspeed registry                                  the registries this machine k
 godspeed registry add <name> <url> <root> [yes]    know another; asks [y/N] before trusting its root
 godspeed registry use <name>                       search and install from that one from now on
 godspeed registry remove <name>                    forget one (not the one in use)
+godspeed registry move <name> <url> [yes]          the same registry at a new address; asks [y/N]
 godspeed config [<key>]                            the plain settings, or one, and where each came from
 godspeed config set <key> <value>                  change one setting, checked first
 godspeed check                                     reach the registry in use over verified TLS, one row per step
@@ -93,6 +94,30 @@ is always in use.
 quietly change where installed packages update from, and a package with the same name on another registry,
 signed by another key, could replace one. If that registry has been removed, the command says so rather
 than trying another.
+
+**A registry that moves keeps its name and root.** `godspeed registry move <name> <url>` gives a registry
+a new address and changes nothing else, so what this machine has accepted from it (its trust record, kept
+under its name) carries over, and the packages fetched from it, which remember it by name, update from the
+new address. It asks `[y/N]` first, because requests go to another host from then on; `yes` answers in
+advance. Nothing served at the new address is believed unless the registry's own root signs it, so a move
+can lose access to packages but cannot let another registry's packages in. Removing a registry and adding
+it under a new name would instead leave every package fetched from it naming a registry this machine no
+longer knows.
+
+**When the default registry moves, machines follow on their own.** The addresses the default registry has
+left are listed in the package manager (`RETIRED_DEFAULTS` in `services/godspeed-pm/src/config.rs`). A
+registry still at one of them, AND signed by the default's root, is moved to the current address by the
+next command, which says so in a row naming the old address. A registry signed by any other root is never
+moved, whatever its address. The list is empty while the default has never moved; an address is added when
+it is left and never taken out, so a machine that was off through several moves still arrives.
+
+**Running a registry of your own.** A registry is static files served over HTTPS, in the layout a package
+file carries (`docs/developer-services-design.md` 15.1), signed by a root whose SHA-256 is the pin on its
+line here. What reaches it is this machine's TLS client (`lib/tls`), which asks for TLS 1.3 with
+`TLS_AES_128_GCM_SHA256` and X25519 and verifies ECDSA signatures only (P-256 and P-384): a server with an
+RSA certificate chain is not reachable. The chain must end at a certificate authority in the `tls-roots`
+folder (section 3), which holds ISRG Root X2 alone at first; another authority, or your own, is one DER file
+added there. `godspeed check <https-url>` reaches one page through every step and says which one fails.
 
 `godspeed registry` is one row per registry: `item` its name, `value` its address, `note` the root it is
 signed by and, for the one in use, `in use`.
