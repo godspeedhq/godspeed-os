@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Conformance: `osdev conform`, and the Python question
 
 **Status:** BUILT as `scripts/conform.py`, with the `osdev conform` shim in front of it

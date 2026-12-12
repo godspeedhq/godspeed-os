@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """No document may show a SUBCOMMAND or a TEST SUITE the code does not have.
 
 WHY THIS EXISTS. The enforcement layer checks that a documented NAME resolves somewhere

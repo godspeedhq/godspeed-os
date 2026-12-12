@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """`conform` - one front door to the enforcement layer, rendering like `rustc`.
 
 WHY THIS EXISTS. The rules of this project are mechanised and good: some fifty scripts, and `osdev`'s

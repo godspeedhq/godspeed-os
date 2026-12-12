@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `audio` - sound: what is playing, the volume, the codec's power, a test tone
 
 Version reported by `audio version`. Implementation shape: **shell built-in**, asking the board's audio

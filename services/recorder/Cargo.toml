@@ -1,5 +1,6 @@
 [package]
 name = "recorder"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "Writes the events log to a file for `events persist`"
 edition = "2021"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """A `path.rs:NNN` citation in a LIVE document must point at something recognisable.
 
 WHY THIS EXISTS. A line number is the fastest-rotting citation in the repository: every edit above

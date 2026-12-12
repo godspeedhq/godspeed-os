@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """Boot the AArch64 (Pi 4) GodspeedOS kernel in QEMU raspi4b and capture serial output.
 
 Usage:

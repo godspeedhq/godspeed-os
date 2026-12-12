@@ -1,5 +1,6 @@
 [package]
 name = "console"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "The terminal: owns the display and draws text, the cursor and scrolling"
 edition = "2021"

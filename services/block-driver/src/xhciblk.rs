@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Reach the USB disk through the **USB host SERVICE** (`xhci`, or `dwc2` on the Pi 2) instead of the
 //! in-kernel USB stack that used to carry it.
 //!

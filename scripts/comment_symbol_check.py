@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """A backticked name in a Rust COMMENT must name something that exists in the CODE.
 
 WHY THIS EXISTS. `doc_symbols_check.py` asks this of every backticked name in 163 documents, and

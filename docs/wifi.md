@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 
 > **Note 2026-10-13: the keys moved.** This record names `/wifi.keys` and `/wifi.radio`, which is where they
 > were when each section was written. Since the filesystem layout (`docs/filesystem-layout.md`) they are

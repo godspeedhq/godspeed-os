@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """The orders the kernel's proofs rest on, held in the source.
 
 MISCIS-Lean proves the switch-in handshake safe under exactly the choices the kernel makes (`Handshake.lean`,

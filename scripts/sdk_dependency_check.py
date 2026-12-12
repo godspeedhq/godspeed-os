@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """ONLY `gs`: which crates may depend on the SDK at all, each one named with its reason.
 
 `backlog/71`, step 2: "done when no service or driver crate depends on the SDK directly - only `gs` and the

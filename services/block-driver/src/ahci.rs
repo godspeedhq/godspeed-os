@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! AHCI (SATA) backend for `block-driver` (docs/ahci.md).
 //!
 //! A DMA + MMIO driver: the kernel maps the HBA's ABAR (MMIO) and grants a

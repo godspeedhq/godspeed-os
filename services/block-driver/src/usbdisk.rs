@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `block-driver` USB backend: a USB mass-storage stick, reached over IPC through the USB host SERVICE
 //! (`xhciblk`: `dwc2` on the Pi 2, `xhci` on the Pi 4 and the VisionFive 2).
 //!

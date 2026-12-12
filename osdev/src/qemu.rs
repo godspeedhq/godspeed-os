@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! QEMU invocation for `osdev run` (§17).
 //!
 //! Launches `qemu-system-x86_64` with the given disk image and SMP count.

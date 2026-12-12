@@ -5,6 +5,7 @@
 # by `#[path]`, exactly as they are, so a harness checks the code that ships, not a copy of it.
 [package]
 name = "kernel-kani"
+license = "GPL-2.0-only"
 version = "0.1.0"
 edition = "2021"
 publish = false

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # tests/conformance/ui/
 
 What a gate PRINTS when it fires. `commandments_redteam.py` proves a rule can fail; these cases prove the message

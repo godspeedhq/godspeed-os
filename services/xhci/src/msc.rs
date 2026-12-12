@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! USB mass storage (Bulk-Only Transport + SCSI transparent) for the `xhci` service.
 //!
 //! This was the piece missing from the userspace USB driver, and its absence was the whole reason

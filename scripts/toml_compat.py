@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """`tomllib` where Python has it, and a parser for the TOML THIS REPOSITORY WRITES where it does not.
 
 WHY THIS EXISTS. `README.md` declares Python 3.8 as the floor, and `scripts/commandments.py` - which

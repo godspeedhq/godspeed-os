@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `ask` - plain questions about this machine, answered from what its services know
 
 Implementation shape: **a foreground program for one question** (`services/ask`), started by the shell,

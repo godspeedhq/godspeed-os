@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """THE COVERED SURFACE HOLDS: what `docs/compatibility.md` promises not to break, checked against a snapshot.
 
 `backlog/71`, step 3: "a checked-in snapshot of the public `gs` surface and the utility vocabulary, and a

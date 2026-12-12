@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """Every syscall arm is GATED by a capability check, or ungated BY RECORD (backlog/90 C4, E2).
 
     python syscall_gate_check.py                       check the tree's kernel/src/syscall/dispatch.rs

@@ -1,5 +1,6 @@
 [package]
 name = "dwc2"
+license = "GPL-2.0-only"
 version = "0.1.0"
 description = "The Raspberry Pi 2's USB host driver: keyboard, mass storage, ethernet and a WiFi dongle"
 edition = "2021"

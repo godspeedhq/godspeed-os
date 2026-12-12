@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Contract validation - §13.4.
 //! Identity test harness - §22.
 //!

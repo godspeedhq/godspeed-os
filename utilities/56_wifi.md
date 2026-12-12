@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `wifi` - join and inspect a wireless network
 
 Version reported by `wifi version`. Implementation shape: **shell built-in, every verb** (`cmd_wifi` in

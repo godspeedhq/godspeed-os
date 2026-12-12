@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The ONE device this host binds for a driver of its own (2026-10-23): what `xhci` and `dwc2` do for a USB device
 //! an installed driver package names (`hw_usb`, `docs/developer-services-design.md` 13.1), done on the USB 2.0
 //! controller - the T630's back sockets, behind its rate-matching hub, or a device straight on any root port, every one

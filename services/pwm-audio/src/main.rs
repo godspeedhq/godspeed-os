@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `pwm-audio`: the Raspberry Pi's 3.5 mm jack, driven by PWM and fed by the SoC's DMA engine
 //! (`docs/audio.md`, "The Pis").
 //!

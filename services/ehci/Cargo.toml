@@ -1,5 +1,6 @@
 [package]
 name = "ehci"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "USB 2.0 host driver for the PCs"
 edition = "2021"

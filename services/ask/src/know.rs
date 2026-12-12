@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! What `ask` knows, with no system attached: how a question is read, and how the answers its sources
 //! gave become an answer whose every line is a FACT, an INFERENCE or an UNKNOWN (`docs/ask-design.md`).
 //!

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """The declared minimum Python version must be the TRUE one.
 
 A contributor needs to know the oldest Python this repository runs on. The number was measured by hand on

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """D40's regression test: on ARMv7, no short sleep ends before its time.
 
 A `Sleep` under 10 ms on ARMv7 used to block once and return, and a wake left pending by anything else ended the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The BCM2711's built-in Ethernet MAC (Broadcom GENET v5), driven from USERSPACE.
 //!
 //! ## Why this file exists

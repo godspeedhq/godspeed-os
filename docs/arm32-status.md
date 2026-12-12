@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # ARM32 (Raspberry Pi 2) port - status
 
 This is the living status of the 32-bit ARM (ARMv7-A, BCM2836) port, merged and on `main`. It records

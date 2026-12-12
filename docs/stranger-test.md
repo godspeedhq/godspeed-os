@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # The Godspeed Stranger Test
 
 **The protocol. The bar it measures against is `CLAUDE.md` §22.7, which is where the commitment

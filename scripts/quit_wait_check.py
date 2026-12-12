@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """NO SILENT WAIT IN THE SHELL: every wait the shell makes says `[q] quit` past 2 s, or says why it cannot.
 
 The operator, 2026-10-13: "Any utility or blocking action that requires a user to wait should have [q] quit or

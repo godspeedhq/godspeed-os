@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Pixel and glyph rendering for the framebuffer console.
 //!
 //! Everything here writes into a **linear framebuffer** the architecture hands over as a plain

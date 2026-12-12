@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! THE RADIO AS THE LINK'S SECOND BACKEND (`docs/wifi.md` 2): the radio's service reached over the frame
 //! ops, and which of the cable and the radio carries `net-stack`'s frames. Moved out of `genet.rs` whole
 //! when the VisionFive's `dwmac` gained the same bridge (`docs/wifi-aic8800.md`, phase V6), so the rule -

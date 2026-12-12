@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // No `unsafe` in this crate, enforced by the compiler (CLAUDE.md 18.2): registers and DMA memory are
 // reached through `gs::driver`'s `Registers` and arena parts. `deny` rather than `forbid` for one reason - the
 // exported `service_main` symbol needs `#[allow(unsafe_code)]`, because a `#[no_mangle]` declaration is

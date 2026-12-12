@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! A shadow topology model: what the driver believes is attached, and where.
 //!
 //! **Step 1 of `docs/xhci-topology.md`, and deliberately behaviour-neutral.** Nothing here binds,

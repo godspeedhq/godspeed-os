@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The terminal: an ANSI state machine over a character grid.
 //!
 //! This is the whole terminal model - the escape parser, the UTF-8 decoder, the shadow grid, the cursor,

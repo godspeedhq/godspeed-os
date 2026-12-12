@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `block-driver` ARM backend: BCM2835 EMMC (Arasan SDHCI), PIO/polled.
 //!
 //! The Raspberry Pi 2's SD card is on the Arasan EMMC (a standard SD Host Controller) at

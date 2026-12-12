@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Scripted smoke-test for `osdev test shell`.
 //!
 //! Boots the OS (bare-metal mode: pong + ping + observe + shell, no probes)

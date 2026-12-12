@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """Compare a cargo-mutants run of the kernel against the committed survivor baseline (backlog/90 E3).
 
     python scripts/mutants_check.py mutants.out            check a run's missed.txt against the baseline

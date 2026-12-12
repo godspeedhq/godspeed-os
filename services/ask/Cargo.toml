@@ -1,5 +1,6 @@
 [package]
 name = "ask"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "Answers one question about this machine from the services that know, then ends"
 edition = "2021"

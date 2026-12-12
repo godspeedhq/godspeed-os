@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # A native standard library for GodspeedOS - Phase 1 design report
 
 **Status: Phase 1 report, REVIEWED AND APPROVED 2026-09-23. The first slice is implemented** on

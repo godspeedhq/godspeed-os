@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `dwmac` - the Synopsys DesignWare MAC on the StarFive JH7110 (VisionFive 2).
 //!
 //! **This file began by IDENTIFYING the part, before it moved a frame** - it carries frames now, through

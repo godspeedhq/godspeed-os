@@ -15,6 +15,7 @@
 # workspace member and its own workspace root, like tests/kani. scripts/host_test_check.py runs it.
 [package]
 name = "host-ipc"
+license = "GPL-2.0-only"
 version = "0.0.0"
 edition = "2021"
 publish = false

@@ -1,5 +1,6 @@
 [package]
 name = "power"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "Power policy: leases the Arm clock to services that need the cores fast"
 edition = "2021"

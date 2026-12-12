@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `hardware` - what this machine is, what drives each part of it, and what is wrong
 
 **Status: STEPS 1 TO 3 BUILT (2026-10-08 and 09); step 4, `power`, designed and not built. No kernel

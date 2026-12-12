@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Developer services: building a service from outside the tree into an image
 
 **Status: PROPOSAL, 2026-10-15, for sections 1-8: nothing in them is built and nothing in them is approved. The

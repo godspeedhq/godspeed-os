@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Getting Started with GodspeedOS
 
 The fast path from zero to your first running service. This page is the on-ramp; the rules behind the

@@ -1,5 +1,5 @@
 #![deny(unsafe_code)]
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 #![no_std]
 #![no_main]
 //! The shell - the user's interface to GodspeedOS, and a capability broker (Appendix B.3).

@@ -1,5 +1,6 @@
 [package]
 name = "chaos"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "Fault injection: kills and storms services to prove they recover"
 edition = "2021"

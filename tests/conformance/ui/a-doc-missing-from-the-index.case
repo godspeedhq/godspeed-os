@@ -6,7 +6,7 @@
 # why: from the index, so a file nobody can reach is a file nobody reads. `mode: create` exists for
 # why: this shape of rule: it can only be tripped by a file that does not exist yet.
 --- plant ---
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # A probe document
 
 Created by a conformance case and deleted immediately afterwards.

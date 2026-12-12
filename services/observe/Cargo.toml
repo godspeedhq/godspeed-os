@@ -1,5 +1,6 @@
 [package]
 name = "observe"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "Live view of tasks, cores and memory, like top"
 edition = "2021"

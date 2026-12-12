@@ -1,5 +1,6 @@
 [package]
 name = "godspeed-pm"
+license = "GPL-2.0-only"
 version = "0.1.0"
 description = "The native package manager: its settings, and the registry reached over verified TLS"
 edition = "2021"

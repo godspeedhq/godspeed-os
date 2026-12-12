@@ -1,5 +1,6 @@
 [package]
 name = "pwm-audio"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "The Raspberry Pis' 3.5 mm audio jack: PWM fed by the DMA engine"
 edition = "2021"

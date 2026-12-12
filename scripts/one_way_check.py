@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """ONE WAY TO WRITE A SERVICE: a ratchet on raw-SDK calls that the standard library already covers.
 
 The operator, 2026-10-05, preparing v1: "I want there to be a consistent way of writing services and

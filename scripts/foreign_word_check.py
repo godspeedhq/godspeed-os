@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """No document may show a POSIX/DOS word being USED as a Godspeed command.
 
 WHY THIS EXISTS. `ls` became `dir` on the `feat/gsfs` branch. The rename reached the shell, the

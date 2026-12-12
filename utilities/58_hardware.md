@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `hardware` - what this machine is, and what drives each part of it
 
 Implementation shape: **shell built-in**, asking each device's owner - the kernel's introspection for
