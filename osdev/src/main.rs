@@ -1786,6 +1786,7 @@ fn cmd_test(suite: &str) {
         "driver-packages" => run_driver_packages_test(),
         "download"       => run_download_test(),
         "registry-domain" => run_registry_domain_test(),
+        "self-hosted-registry" => run_self_hosted_registry_test(),
         "fs-metafull"    => run_fs_metafull_test(),
         "fs-unplug"      => run_python_suite("fs: pull the DISK out mid-write (§3.7)", "fs_unplug.py"),
         "cross-isa"      => run_cross_isa_test(),
@@ -4189,6 +4190,89 @@ fn run_registry_domain_test() {
     gsfs_add_file(persist, "sim-registry-root.der", &root);
     gsfs_layout(persist);
     crate::shell_test::run_registry_domain(&image_path, persist, 2);
+}
+
+/// `osdev test self-hosted-registry` (backlog/fixed/113): a registry that is only a folder of files. godspeed-registry's
+/// `godspeed-trust` (checked out beside this repository) makes one from nothing - its own keys, root and namespaces -
+/// and publishes a CLI-built package file into it; `scripts/simulated_registry.py` serves the folder as a plain file
+/// server; a machine pinned to that folder's root searches, fetches, installs and runs from it. Nothing of the official
+/// registry is involved. Needs the network only to resolve the sslip.io name (the files are local).
+fn run_self_hosted_registry_test() {
+    println!("\n=== self-hosted-registry: a registry that is only a folder ===");
+    let registry_repo = std::path::Path::new("../godspeed-registry");
+    if !registry_repo.join("tools/trust/Cargo.toml").exists() {
+        eprintln!("self-hosted-registry: needs godspeed-registry checked out beside this repository ({}): its \
+                   tools/trust makes the registry folder", registry_repo.display());
+        std::process::exit(1);
+    }
+    let status = std::process::Command::new("cargo")
+        .args(["build", "--release", "-q", "-p", "godspeed-trust", "--manifest-path"])
+        .arg(registry_repo.join("Cargo.toml"))
+        .status().unwrap_or_else(|e| panic!("failed to run cargo build for godspeed-trust: {e}"));
+    if !status.success() { eprintln!("build: godspeed-trust FAILED"); std::process::exit(1); }
+    let tool = registry_repo.join("target/release/godspeed-trust");
+
+    // ---- THE FOLDER, from nothing: three keys, root 1, namespaces naming the fixtures' publisher key, one release.
+    let base = std::path::PathBuf::from("build/tests/selfreg");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("keys")).expect("create build/tests/selfreg");
+    let run = |args: &[&str], input: Option<&str>| -> String {
+        let mut cmd = std::process::Command::new(&tool);
+        cmd.args(args).current_dir(&base).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap_or_else(|e| panic!("godspeed-trust: {e}"));
+        if let Some(text) = input {
+            use std::io::Write;
+            child.stdin.take().expect("stdin").write_all(text.as_bytes()).expect("write stdin");
+        }
+        let out = child.wait_with_output().expect("godspeed-trust");
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            eprintln!("self-hosted-registry: godspeed-trust {} FAILED:\n{said}", args.join(" "));
+            std::process::exit(1);
+        }
+        said
+    };
+    let mut public = Vec::new();
+    for k in ["root", "namespaces", "online"] {
+        let file = format!("keys/{k}.key");
+        run(&["keygen", &file], None);
+        public.push(run(&["pubkey", &file], None).lines().next().unwrap_or_default().trim().to_string());
+    }
+    // The fixtures' publisher key: its secret is printed in osdev/fixtures/README.md, on purpose.
+    let publisher = run(&["pubkey", "--stdin"], Some("7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57"))
+        .lines().find(|l| l.starts_with("ed25519:")).unwrap_or_default().trim().to_string();
+    let (root_key, ns_key, online_key) = (&public[0], &public[1], &public[2]);
+    run(&["root", "--dir", "reg/trust", "--expires", "2030-01-01T00:00:00Z",
+          "--role", &format!("root=1:{root_key}"), "--role", &format!("namespaces=1:{ns_key}"),
+          "--role", &format!("snapshot=1:{online_key}"), "--role", &format!("timestamp=1:{online_key}")], None);
+    run(&["sign", "reg/trust/root/1.toml", "--key", "keys/root.key"], None);
+    run(&["namespaces", "--dir", "reg/trust", "add", "godspeed", &publisher], None);
+    run(&["sign", "reg/trust/namespaces.toml", "--key", "keys/namespaces.key"], None);
+    let gsp = std::fs::canonicalize("osdev/fixtures/hello-utility-0.9.0.gsp").expect("osdev/fixtures/hello-utility-0.9.0.gsp");
+    let published = run(&["publish", "--registry", "reg", "--key", "keys/online.key", &gsp.to_string_lossy()], None);
+    print!("{published}");
+
+    // The pin: the SHA-256 of root 1, exactly as it will be served.
+    let pin = std::process::Command::new("python")
+        .args(["-c", "import hashlib,sys;print('sha256:'+hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())"])
+        .arg(base.join("reg/trust/root/1.toml"))
+        .output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if !pin.starts_with("sha256:") { eprintln!("self-hosted-registry: could not hash root 1"); std::process::exit(1); }
+
+    build_blockdev_fs("selftest", "");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let persist = "build/tests/persist_self_hosted.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    let root = std::fs::read("osdev/fixtures/sim-registry-root.der").expect("osdev/fixtures/sim-registry-root.der");
+    gsfs_add_file(persist, "sim-registry-root.der", &root);
+    gsfs_layout(persist);
+    let folder = std::fs::canonicalize(base.join("reg")).expect("the registry folder");
+    crate::shell_test::run_self_hosted_registry(&image_path, persist, 2, &folder, &pin);
 }
 
 fn run_jobs_test() {

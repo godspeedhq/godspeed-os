@@ -29,7 +29,7 @@ before `LAYOUT_RELEASE`; the suite says so).
 
 | File | Used by | What it is |
 |---|---|---|
-| `hello-utility-0.9.0.gsp` | `osdev test gsp` | the `hello-utility` template at a version the registry does not have |
+| `hello-utility-0.9.0.gsp` | `osdev test gsp`; `osdev test self-hosted-registry` publishes it into a registry made from nothing | the `hello-utility` template at a version the registry does not have |
 | `dep-store-0.1.0.gsp`, `dep-user-0.1.0.gsp` | `osdev test deps` | `dep-user` requires `godspeed/dep-store ^0.1.0` and sends it one line; the log shows it started first and was reached |
 | `kind-{service,utility,app,driver}-0.1.0.gsp` | `osdev test kinds` | one of each kind, exactly as the CLI scaffolds it; the driver drives QEMU's `edu` by registers, interrupt and DMA |
 | `kind-nic-0.1.0.gsp` | `osdev test driver-packages` | takes the ethernet device over from `nic-driver` and reads its MAC (e1000 or RTL8168), read-only |
@@ -39,8 +39,8 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `kind-rtl-0.1.0.gsp` | `osdev test driver-packages` (does nothing off an RTL8168), and the T630 and Wyse cards | takes the RTL8168 over and uses registers, interrupt and DMA arena, one logged step at a time |
 | `kind-dongle-0.1.0.gsp` | the hardware cards only, all four architectures | takes the RTL8188CUS WiFi dongle (`0bda:8176`) over from `wifi-usb`, read-only; packaged with no `--arch` |
 | `gts-root-r4.der` | `osdev test download` | Google Trust Services' GTS Root R4 (public), from `https://i.pki.goog/r4.crt`, SHA-256 `34:9D:FA:40:58:C5:E2:63:12:3B:39:8A:E7:95:57:3C:4E:13:13:C8:3F:E6:8F:93:55:6C:D5:E8:03:1B:3C:7D` |
-| `sim-registry-root.der` | `osdev test registry-domain` | a TEST certificate authority (P-384, "Godspeed Simulated Registry Root", 2026 to 2036) whose key was thrown away once it signed the certificate below; the suite puts it in the guest's roots folder |
-| `sim-registry.pem`, `sim-registry.key` | `scripts/simulated_registry.py` | the simulated domain's certificate (P-256, `registry.10-0-2-2.sslip.io`, signed by the root above) and its private key. The key is a TEST secret, committed on purpose: it is trusted only by a machine whose roots folder holds `sim-registry-root.der`, which only that suite puts there |
+| `sim-registry-root.der` | `osdev test registry-domain`, `osdev test self-hosted-registry` | a TEST certificate authority (P-384, "Godspeed Simulated Registry Root", 2026 to 2036) whose key was thrown away once it signed the certificate below; the suite puts it in the guest's roots folder |
+| `sim-registry.pem`, `sim-registry.key` | `scripts/simulated_registry.py` | the simulated domain's certificate (P-256, `registry.10-0-2-2.sslip.io`, signed by the root above) and its private key, for the proxy and for the plain folder server alike. The key is a TEST secret, committed on purpose: it is trusted only by a machine whose roots folder holds `sim-registry-root.der`, which only that suite puts there |
 
 `kind-nic`, `kind-usb`, `kind-stick`, `kind-rtl` and `kind-dongle` are the driver template changed in two places,
 its contract (the device it names) and `src/main.rs`. `dep-*` were made from the `hello-service` template; their

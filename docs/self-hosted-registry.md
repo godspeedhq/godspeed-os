@@ -1,6 +1,6 @@
 # Running a package registry of your own
 
-**Status: current for reading a registry; producing one is not built yet (`backlog/113`).**
+**Status: current (`backlog/fixed/113`).**
 
 A Godspeed machine installs software from a **registry**, and the registry it starts with is the official
 one. This note is for anyone who wants the same thing on storage of their own: a company mirror, a private
@@ -69,7 +69,7 @@ of your own so you choose the certificate. Upload the folder with whatever that 
 part of the OS.
 
 The machine has no SFTP, SMB or storage-provider client, deliberately: each would be a second protocol to
-maintain and defend, and HTTPS already reaches every one of them (`backlog/113`, "Ruled out"). For a machine
+maintain and defend, and HTTPS already reaches every one of them (`backlog/fixed/113`, "Ruled out"). For a machine
 with no network at all, carry a package as one file: `godspeed fetch <name> offline` on a machine that can
 reach a registry, then `godspeed install <file>.gsp` on the one that cannot.
 
@@ -95,7 +95,7 @@ gsh> godspeed search hello
 mine <new address>` keeps its name and root, so what was installed from it keeps updating
 (`utilities/61_godspeed.md`).
 
-## 5. What works today: a mirror
+## 5. A mirror of an existing registry
 
 A copy of an existing registry's files is a registry, under **that registry's pin**: the signatures are the
 original registry's, so the machine trusts it exactly as much. Copy every file under `trust/`, `index/` and
@@ -105,12 +105,32 @@ original registry's, so the machine trusts it exactly as much. Copy every file u
 expired one. The official registry re-signs its timestamp every six hours, so a mirror copied daily is
 always current.
 
-## 6. What is not built yet
+## 6. A registry with a root of your own
 
-**A registry with a root of your own.** Root and namespaces can be made and signed offline with
-godspeed-registry's trust tool (tools/trust: `keygen`, `root`, `namespaces`, `sign`, `verify`). But today
-only the official registry's Worker writes the package indexes and signs the snapshot and the timestamp, so
-nothing else can publish into a tree or keep its timestamp fresh. The work is recorded in `backlog/113`: a
-CLI command that builds and signs the tree into a folder from signed `.gsp` files, a `refresh` that re-signs
-the timestamp on a schedule of your choosing, and a test that installs from such a folder served by a plain
-file server.
+godspeed-registry's trust tool (its tools/trust, run with `cargo run -p godspeed-trust --`) makes and keeps
+the whole folder, doing for it what the official registry's Worker does:
+
+```text
+godspeed-trust keygen keys/root.key        (and keys/namespaces.key, keys/online.key)
+godspeed-trust root --dir reg/trust --expires 2030-01-01T00:00:00Z --role root=1:<root key>
+    --role namespaces=1:<namespaces key> --role snapshot=1:<online key> --role timestamp=1:<online key>
+godspeed-trust sign reg/trust/root/1.toml --key keys/root.key
+godspeed-trust namespaces --dir reg/trust add <publisher> <the publisher's public key>
+godspeed-trust sign reg/trust/namespaces.toml --key keys/namespaces.key
+godspeed-trust publish --registry reg --key keys/online.key <name>-<version>.gsp
+godspeed-trust refresh --registry reg --key keys/online.key
+```
+
+- **Keys.** The root and namespaces keys decide who may publish; keep them offline. The online key signs the
+  snapshot and the timestamp, so it sits wherever `refresh` runs.
+- **Publishing.** A publisher makes a package file with `godspeed package --local` and signs it with the key
+  the namespaces list for them. `publish` checks every file against the manifest and the signature against
+  the namespaces, refuses to change a version already published, writes the files and the index, and
+  re-signs.
+- **Keeping it fresh.** Run `refresh` at least once a day from any scheduler (cron, a cloud function, a CI
+  job), then upload the folder. It re-signs only what changed or is near expiry.
+- **The pin** is the SHA-256 of root 1, the file 1.toml under reg/trust/root (section 4).
+
+`osdev test self-hosted-registry` does all of this from nothing: it makes the keys, the root and the
+namespaces, publishes a package file, serves the folder from a plain file server, and has a machine refuse it
+under a wrong pin, then search, fetch, install and run from it under the right one.

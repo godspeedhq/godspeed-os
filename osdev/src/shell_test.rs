@@ -12894,8 +12894,6 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
 /// old machine - its settings name the registry at `workers.dev` - and the next command must move it, keeping the name
 /// and the root, and reach the new address over verified TLS.
 pub fn run_registry_domain(image_path: &Path, persist_path: &str, smp: u32) {
-    use std::io::BufRead;
-    const SIM_PORT: u16 = 8443;
     const OLD: &str = "https://godspeed-registry.bankole-422.workers.dev";
     const NEW: &str = "https://registry.10-0-2-2.sslip.io:8443";
     const PIN: &str = "sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d";
@@ -12907,37 +12905,7 @@ pub fn run_registry_domain(image_path: &Path, persist_path: &str, smp: u32) {
         else { println!("registry-domain: FAIL - {}", $label); fail += 1; }
     }; }
 
-    // ---- THE SIMULATED DOMAIN on this host. Its port is in the image, so it cannot move: a port in use is said, not
-    //      worked around.
-    if std::net::TcpListener::bind(("127.0.0.1", SIM_PORT)).is_err() {
-        eprintln!("registry-domain: port {SIM_PORT} is in use on this host; the simulated registry needs it");
-        std::process::exit(1);
-    }
-    let mut server = match std::process::Command::new("python")
-        .args(["scripts/simulated_registry.py", &SIM_PORT.to_string()])
-        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
-        Ok(s) => s,
-        Err(e) => { eprintln!("registry-domain: cannot start scripts/simulated_registry.py ({e})"); std::process::exit(1); }
-    };
-    let served: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    {
-        let served2 = Arc::clone(&served);
-        let out = server.stdout.take().expect("the server's output");
-        thread::spawn(move || {
-            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                served2.lock().unwrap().push(line);
-            }
-        });
-    }
-    let started = std::time::Instant::now();
-    while !served.lock().unwrap().iter().any(|l| l.starts_with("listening")) {
-        if started.elapsed() > Duration::from_secs(15) {
-            server.kill().ok();
-            eprintln!("registry-domain: the simulated registry never said it was listening");
-            std::process::exit(1);
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
+    let (mut server, served) = start_sim_registry("registry-domain", None);
 
     let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
     let disk_str = disk.to_string_lossy().replace('\\', "/");
@@ -13041,5 +13009,157 @@ pub fn run_registry_domain(image_path: &Path, persist_path: &str, smp: u32) {
     let _ = server.wait();
     let _ = std::fs::write("build/tests/registry_domain_serial.log", &*buf.lock().unwrap());
     println!("\nregistry-domain: {pass} passed, {fail} failed (serial: build/tests/registry_domain_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// `scripts/simulated_registry.py` on this host's port 8443, as `registry.10-0-2-2.sslip.io`: proxying the real
+/// registry, or serving `folder` as plain files. The child and the lines it prints (`served <status> <path>`).
+/// Its port is in the images and the guest's settings, so it cannot move: a port in use is said, not worked around.
+fn start_sim_registry(suite: &str, folder: Option<&Path>) -> (std::process::Child, Arc<Mutex<Vec<String>>>) {
+    use std::io::BufRead;
+    const SIM_PORT: u16 = 8443;
+    if std::net::TcpListener::bind(("127.0.0.1", SIM_PORT)).is_err() {
+        eprintln!("{suite}: port {SIM_PORT} is in use on this host; the simulated registry needs it");
+        std::process::exit(1);
+    }
+    let mut cmd = std::process::Command::new("python");
+    cmd.arg("scripts/simulated_registry.py").arg(SIM_PORT.to_string());
+    if let Some(f) = folder { cmd.arg(f); }
+    let mut server = match cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(s) => s,
+        Err(e) => { eprintln!("{suite}: cannot start scripts/simulated_registry.py ({e})"); std::process::exit(1); }
+    };
+    let served: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let served2 = Arc::clone(&served);
+        let out = server.stdout.take().expect("the server's output");
+        thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                served2.lock().unwrap().push(line);
+            }
+        });
+    }
+    let started = std::time::Instant::now();
+    while !served.lock().unwrap().iter().any(|l| l.starts_with("listening")) {
+        if started.elapsed() > Duration::from_secs(15) {
+            server.kill().ok();
+            eprintln!("{suite}: the simulated registry never said it was listening");
+            std::process::exit(1);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    (server, served)
+}
+
+/// `osdev test self-hosted-registry` (backlog/fixed/113): `folder` is a registry made from nothing by `godspeed-trust` -
+/// its own root, pinned by `pin` - holding `godspeed/hello-utility` 0.9.0, served as plain files at
+/// `https://registry.10-0-2-2.sslip.io:8443/`. The machine is pointed at it and installs from it; a wrong pin is
+/// refused first.
+pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32, folder: &Path, pin: &str) {
+    const ADDRESS: &str = "https://registry.10-0-2-2.sslip.io:8443/";
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("self-hosted-registry: PASS - {}", $label); pass += 1; }
+        else { println!("self-hosted-registry: FAIL - {}", $label); fail += 1; }
+    }; }
+    let (mut server, served) = start_sim_registry("self-hosted-registry", Some(folder));
+
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-cpu",     "qemu64,+rdrand",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { server.kill().ok(); eprintln!("self-hosted-registry: QEMU launch failed: {e}"); std::process::exit(1); }
+    };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); server.kill().ok(); eprintln!("self-hosted-registry: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); server.kill().ok(); eprintln!("self-hosted-registry: never reached a prompt"); std::process::exit(1);
+    }
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let _ = collect_until(&buf, &mut cursor, b"echo reply (ping OK)", Duration::from_secs(60));
+
+    // ---- THE CERTIFICATE'S ROOT: the folder's server holds a test certificate, so its authority is trusted first.
+    let _ = run!(b"godspeed config\r", 60);
+    let copied = run!(b"copy /sim-registry-root.der /system/services/godspeed/roots/sim-registry-root.der\r", 30);
+    check!(!copied.contains("error") && !copied.contains("not found"), "the test certificate's authority is put in the roots folder");
+
+    // ---- A WRONG PIN: the same address, another root expected. Nothing from it is believed.
+    const WRONG: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let _ = run!(format!("godspeed registry add wrongpin {ADDRESS} {WRONG} yes\r").as_bytes(), 60);
+    let _ = run!(b"godspeed registry use wrongpin\r", 60);
+    let wrong = run!(b"godspeed list available\r", 180);
+    if wrong.contains("did not resolve") {
+        println!("self-hosted-registry: the name did not resolve - this host is offline or sslip.io is unreachable");
+        check!(false, "registry.10-0-2-2.sslip.io resolves through the guest's DNS");
+    } else {
+        check!(wrong.contains("is not the root wrongpin pins") && !wrong.contains("godspeed/hello-utility"),
+               "a registry whose root 1 is not the pinned one is refused, and nothing it lists is shown");
+
+        // ---- THE RIGHT PIN.
+        let added = run!(format!("godspeed registry add mine {ADDRESS} {pin} yes\r").as_bytes(), 60);
+        check!(added.contains("mine") && added.contains(ADDRESS), "the folder's registry is added under its own root");
+        let _ = run!(b"godspeed registry use mine\r", 60);
+        let listed = run!(b"godspeed list available\r", 180);
+        println!("self-hosted-registry: `godspeed list available` said:\n{}", listed.trim_end_matches("gsh>").trim());
+        check!(listed.contains("godspeed/hello-utility") && listed.contains("first contact: root 1 matched the pin"),
+               "its signed snapshot lists the published package, and root 1 matched the pin");
+        let info = run!(b"godspeed info godspeed/hello-utility\r", 180);
+        check!(info.contains("godspeed/hello-utility 0.9.0") && info.contains("latest; published"),
+               "`godspeed info` reads the index godspeed-trust wrote");
+        let fetched = run!(b"godspeed fetch godspeed/hello-utility\r", 240);
+        check!(fetched.contains("godspeed/hello-utility 0.9.0") && fetched.contains("fetched"),
+               "`godspeed fetch` verifies the release through the whole chain and fetches it");
+        let inst = run!(b"godspeed install godspeed/hello-utility yes\r", 180);
+        check!(inst.contains("a utility: type `hello-utility") && !inst.contains("operator trusts"),
+               "it installs as any registry's package: the registry's namespaces vouch for its key, no `trust add`");
+        let ran = run!(b"hello-utility Ada\r", 60);
+        check!(ran.contains("hello, Ada"), "and it runs");
+        let lines = served.lock().unwrap().clone();
+        check!(lines.iter().any(|l| l == "served 200 /trust/timestamp.toml")
+               && lines.iter().any(|l| l == "served 200 /packages/godspeed/hello-utility/0.9.0/x86_64.elf")
+               && lines.iter().any(|l| l == "served 404 /trust/root/2.toml"),
+               format!("every byte came from the folder ({} requests): the timestamp, the binary, and a 404 for a root not made",
+                       lines.iter().filter(|l| l.starts_with("served")).count()));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::write("build/tests/self_hosted_serial.log", &*buf.lock().unwrap());
+    println!("\nself-hosted-registry: {pass} passed, {fail} failed (serial: build/tests/self_hosted_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }
