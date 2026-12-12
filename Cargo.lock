@@ -853,6 +853,7 @@ name = "godspeed-tls"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "crypto-bigint",
  "ecdsa",
  "hkdf",
  "hmac",

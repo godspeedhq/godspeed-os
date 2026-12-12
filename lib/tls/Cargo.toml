@@ -32,3 +32,6 @@ rustls-pki-types = { version = "1.12", default-features = false }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 ecdsa = { version = "0.16", default-features = false, features = ["der", "verifying"] }
+# RSA (`rsa.rs`): the modular exponentiation on a fixed 4096-bit integer. MIT OR Apache-2.0, already built as
+# p256's and p384's arithmetic; without `rand`, the one default feature.
+crypto-bigint = { version = "0.5", default-features = false }

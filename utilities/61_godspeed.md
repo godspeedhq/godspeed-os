@@ -114,10 +114,11 @@ it is left and never taken out, so a machine that was off through several moves 
 **Running a registry of your own.** A registry is static files served over HTTPS, in the layout a package
 file carries (`docs/developer-services-design.md` 15.1), signed by a root whose SHA-256 is the pin on its
 line here. What reaches it is this machine's TLS client (`lib/tls`), which asks for TLS 1.3 with
-`TLS_AES_128_GCM_SHA256` and X25519 and verifies ECDSA signatures only (P-256 and P-384): a server with an
-RSA certificate chain is not reachable. The chain must end at a certificate authority in the `tls-roots`
-folder (section 3), which holds ISRG Root X2 alone at first; another authority, or your own, is one DER file
-added there. `godspeed check <https-url>` reaches one page through every step and says which one fails.
+`TLS_AES_128_GCM_SHA256` and X25519, and takes an ECDSA certificate (P-256 or P-384) or an RSA one (2048 to
+4096 bits). The chain must end at a certificate authority in the `tls-roots` folder (section 3), which holds
+ISRG Root X2 alone at first; another authority, or your own, is one DER file added there. Most RSA chains
+end at another root than X2 (Let's Encrypt's RSA ones at ISRG Root X1), so an RSA registry usually needs
+its root added. `godspeed check <https-url>` reaches one page through every step and says which one fails.
 
 `godspeed registry` is one row per registry: `item` its name, `value` its address, `note` the root it is
 signed by and, for the one in use, `in use`.

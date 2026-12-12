@@ -24,8 +24,8 @@
 //! # Scope, deliberately narrow
 //!
 //! A client, never a server. TLS 1.3 only. One cipher suite, TLS_AES_128_GCM_SHA256, which RFC 8446 makes
-//! mandatory for every server, and one key exchange, X25519. Certificates are checked by ECDSA only (the
-//! registry's chain is ECDSA end to end, `docs/developer-services-design.md` 10.3). Nothing is taken from
+//! mandatory for every server, and one key exchange, X25519. Certificates are checked by ECDSA or RSA
+//! (`verify`, `rsa`; `docs/developer-services-design.md` 10.3), and ECDSA is offered first. Nothing is taken from
 //! a configuration that lives in this crate: the server name, the root certificates and the current time
 //! are the caller's (10.8).
 //!
@@ -48,6 +48,7 @@ pub mod client;
 mod codec;
 pub mod ecdhe;
 pub mod record;
+pub mod rsa;
 pub mod schedule;
 pub mod verify;
 

@@ -8403,6 +8403,29 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     let gone = run!(b"godspeed registry\r", 60);
     check!(!gone.contains("mirror") && gone.contains("in use"), "and the default is the only one, in use");
 
+    // ---- MOVING a registry (backlog/112): a new address, the same name and root.
+    let _ = run!(format!("godspeed registry add mirror https://mirror.example/ {PIN} yes\r").as_bytes(), 60);
+    send(&mut write_half, b"godspeed registry move mirror https://moved.example/\r");
+    let asked = collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(20)).unwrap_or_default();
+    check!(asked.contains("registry mirror moves to https://moved.example/"), "`registry move` names the new address and asks");
+    let declined = run!(b"n\r", 30);
+    check!(declined.contains("cancelled - nothing was moved"), "answering no moves nothing");
+    let moved = run!(b"godspeed registry move mirror https://moved.example/ yes\r", 60);
+    check!(moved.contains("https://moved.example/") && moved.contains("https://mirror.example/"),
+           "`registry move ... yes` moves it and says where from");
+    let after = run!(b"godspeed registry\r", 60);
+    check!(after.contains("https://moved.example/") && !after.contains("https://mirror.example/")
+           && after.contains("signed by sha256:bbbb"), "the list shows the new address and the same root");
+    let same = run!(b"godspeed registry move mirror https://moved.example yes\r", 60);
+    check!(same.contains("its address already"), "a move to the address it has is refused");
+    let unknown = run!(b"godspeed registry move nowhere https://x.example/ yes\r", 60);
+    check!(unknown.contains("not known"), "a registry this machine does not know cannot be moved");
+    let plain = run!(b"godspeed registry move mirror http://moved.example/ yes\r", 60);
+    check!(plain.contains("https:// only"), "a move to an http:// address is refused with the reason");
+    let movepipe = run!(b"godspeed registry move mirror https://x.example/ yes | count\r", 30);
+    check!(movepipe.contains("is an action, not a report"), "`godspeed registry move` refuses to start a pipe");
+    let _ = run!(b"godspeed registry remove mirror\r", 60);
+
     // ---- PIPES: the reports are records; the actions refuse.
     let piped = run!(b"godspeed config | where item=timeout-secs\r", 60);
     check!(piped.contains("45") && !piped.contains("tls-roots"), "`godspeed config` pipes as records");

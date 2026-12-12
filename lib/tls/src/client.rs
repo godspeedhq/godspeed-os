@@ -66,11 +66,30 @@ const TLS13: u16 = 0x0304;
 const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
 const X25519: u16 = 0x001d;
 
-/// The signature schemes this client offers (RFC 8446 4.2.3): ECDSA on P-256 and P-384, nothing else. The
-/// registry's chain is ECDSA end to end (`docs/developer-services-design.md` 10.3). Offering them is not
-/// accepting them: the [`ServerVerifier`] decides.
+/// The signature schemes this client offers (RFC 8446 4.2.3), in its order of preference: ECDSA first, so a
+/// server holding both kinds of certificate sends its ECDSA one, then RSA. Offering them is not accepting
+/// them: the [`ServerVerifier`] decides.
 pub const ECDSA_SECP256R1_SHA256: u16 = 0x0403;
 pub const ECDSA_SECP384R1_SHA384: u16 = 0x0503;
+/// RSA-PSS with an ordinary RSA key: what an RSA server signs CertificateVerify with in TLS 1.3.
+pub const RSA_PSS_RSAE_SHA256: u16 = 0x0804;
+pub const RSA_PSS_RSAE_SHA384: u16 = 0x0805;
+pub const RSA_PSS_RSAE_SHA512: u16 = 0x0806;
+/// RSA PKCS#1 v1.5. TLS 1.3 never signs a handshake with it, but certificates are signed with it, and RFC 8446
+/// 4.2.3 lets a client list it to say so; a server that picks its chain by this list needs to see it.
+pub const RSA_PKCS1_SHA256: u16 = 0x0401;
+pub const RSA_PKCS1_SHA384: u16 = 0x0501;
+pub const RSA_PKCS1_SHA512: u16 = 0x0601;
+const OFFERED_SCHEMES: [u16; 8] = [
+    ECDSA_SECP256R1_SHA256,
+    ECDSA_SECP384R1_SHA384,
+    RSA_PSS_RSAE_SHA256,
+    RSA_PSS_RSAE_SHA384,
+    RSA_PSS_RSAE_SHA512,
+    RSA_PKCS1_SHA256,
+    RSA_PKCS1_SHA384,
+    RSA_PKCS1_SHA512,
+];
 
 /// The ServerHello random that marks a HelloRetryRequest: SHA-256 of "HelloRetryRequest" (RFC 8446 4.1.3).
 const HELLO_RETRY_RANDOM: [u8; 32] = [
@@ -772,8 +791,9 @@ fn write_client_hello(hello: &Hello<'_>, public: &[u8; X25519_LEN], out: &mut [u
     w.u16(ext::SIGNATURE_ALGORITHMS)?;
     let e = w.begin(2)?;
     let list = w.begin(2)?;
-    w.u16(ECDSA_SECP256R1_SHA256)?;
-    w.u16(ECDSA_SECP384R1_SHA384)?;
+    for scheme in OFFERED_SCHEMES {
+        w.u16(scheme)?;
+    }
     w.end(list);
     w.end(e);
 
