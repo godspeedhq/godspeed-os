@@ -61,6 +61,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [100](100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) Drivers that still poll where the hardware has an interrupt: the VisionFive's `xhci` first
 - [104](104-miscis-certification.md) MISCIS certification readiness: make the kernel independently assessable (post-v1, zero-cost first)
 - [105](105-the-gsh-language-runs-only-in-a-script.md) The gsh language runs only in a script, not at the prompt
+- [106](106-every-key-appears-twice-after-an-app-closes.md) Every key typed on an x86 keyboard appears twice after an app has closed
 
 ## Fixed
 
