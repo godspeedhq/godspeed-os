@@ -60,8 +60,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [93](93-downloads-are-not-yet-at-the-speed-of-the-link.md) Downloads are not yet at the speed of the link: what is left on the radios, the RTL8168 and `download`
 - [100](100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) Drivers that still poll where the hardware has an interrupt: the VisionFive's `xhci` first
 - [104](104-miscis-certification.md) MISCIS certification readiness: make the kernel independently assessable (post-v1, zero-cost first)
-- [105](105-the-gsh-language-runs-only-in-a-script.md) The gsh language runs only in a script, not at the prompt
-- [106](106-every-key-appears-twice-after-an-app-closes.md) Every key typed on an x86 keyboard appears twice after an app has closed
 
 ## Fixed
 
@@ -118,6 +116,7 @@ Each file's name says what it was.
 [99](fixed/99-the-prompt-did-not-come-back-after-chaos-on-the-visionfive.md)
 [101](fixed/101-storage-never-came-back-after-a-storm-on-the-visionfive.md)
 [102](fixed/102-the-privilege-table-was-not-tied-to-the-known-privileges.md) [103](fixed/103-the-licence-does-not-follow-the-architecture.md)
+[105](fixed/105-the-gsh-language-runs-only-in-a-script.md) [106](fixed/106-every-key-appears-twice-after-an-app-closes.md)
 
 ## Not required
 

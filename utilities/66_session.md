@@ -1,7 +1,7 @@
 # Utility: `session` - what the prompt keeps between lines
 
 **Utility:** `session` - list, forget or clear the bindings and functions typed at the prompt
-**Status:** Built 2026-12-12 (`backlog/105`). As-built reference.
+**Status:** Built 2026-12-12 (`backlog/fixed/105`). As-built reference.
 **Shape:** shell built-in (see `0_conventions.md` section 2).
 
 ---

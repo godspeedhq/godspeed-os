@@ -1,14 +1,15 @@
 # 106. Every key typed on an x86 keyboard appears twice after an app has closed
 
-**Status: OPEN (2026-12-12), fix in `9c098867`, awaiting the Wyse.** It moves to `fixed/` when the Wyse
-shows single characters on its own keyboard after `selfcheck`.
+**Status: FIXED (2026-12-12),** `9c098867` on `feat/v1-groundwork`. Verified on the Wyse the same day: on
+its own keyboard after `selfcheck` (673 run, 0 failed), `dir`, an up arrow and `let gw = 192.168.11.1` /
+`echo $gw` each appeared once on serial, and the recalled `dir` printed no `[A`.
 
 ## What happens
 
 On the Dell Wyse, typing on its own USB keyboard after `selfcheck` put every character on the console twice
 (`lleett  ggww`, `ddiirr`), and arrow keys appeared as `[A`, `[D` and `[3~`. The lines the shell read were
 right (every command ran as typed); only the echo was doubled. The `selfcheck` line typed before it was not.
-Found while testing `backlog/105` on the Wyse; typing was on the physical keyboard, not the serial terminal.
+Found while testing `backlog/fixed/105` on the Wyse; typing was on the physical keyboard, not the serial terminal.
 
 ## Why
 

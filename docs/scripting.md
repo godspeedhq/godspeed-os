@@ -58,7 +58,7 @@
 
 - **At the prompt** (§14) - the language runs where commands are typed: a statement line runs as a
   one-line script, a block is read under `...> ` until its braces balance, and what a line binds stays for
-  the session (`session`). 2026-12-12, `backlog/105`.
+  the session (`session`). 2026-12-12, `backlog/fixed/105`.
 
 The output-capture cluster (`for line in (producer)`, `if myfn`, `$(fn)`) closed the set, so **Tier 2
 is complete**. Capture behaviour is pinned by `osdev test files` plus the baked `osdev test script`.
@@ -834,7 +834,7 @@ loop {
 
 ## 14. At the prompt
 
-The language runs where commands are typed, not only in a script (`backlog/105`). A line typed at `gsh>`
+The language runs where commands are typed, not only in a script (`backlog/fixed/105`). A line typed at `gsh>`
 is a **statement** when it starts with a language word (`let`, `if`, `for`, `loop`, `switch`, `fn`,
 `import`, `from`, `defer`, `fail`, `skip`), reassigns (`x = ...`), calls a function defined at the prompt,
 or holds a `$` reference outside single quotes; anything else is a command, run as it always was. A

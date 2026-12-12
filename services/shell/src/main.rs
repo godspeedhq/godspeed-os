@@ -509,7 +509,7 @@ pub struct ShellCtx {
     /// look for the answer to the question already asked rather than wait on a new one (`copier_status`).
     copier_owed: core::cell::Cell<bool>,
     copier_owed_at: core::cell::Cell<i64>,
-    /// What the prompt keeps between lines: its `let` bindings and its functions (`backlog/105`).
+    /// What the prompt keeps between lines: its `let` bindings and its functions (`backlog/fixed/105`).
     session: core::cell::RefCell<Session>,
 }
 
@@ -753,7 +753,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     gs::io::print(ctx, "(F1=help or type 'help')\ngsh> ");
 
     let mut line = Line::new();
-    // A block typed over several lines, until its braces balance (`backlog/105`).
+    // A block typed over several lines, until its braces balance (`backlog/fixed/105`).
     let mut pending = Pending::new();
     // A UTF-8 character arriving a byte at a time (see where it is fed).
     let mut utf8 = Utf8In::new();
@@ -920,7 +920,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // We own echo now, so move to a fresh line ourselves (the kernel used
                 // to echo the Enter as "\r\n").
                 gs::io::print(ctx, "\r\n");
-                // A BLOCK STILL OPEN (`backlog/105`): Enter runs the input once its braces balance, and until
+                // A BLOCK STILL OPEN (`backlog/fixed/105`): Enter runs the input once its braces balance, and until
                 // then keeps each line and reads on under `...> `. There is no terminator to type.
                 let block = pending.len > 0 || brace_depth(line.bytes()).0 > 0;
                 if block {
@@ -1025,7 +1025,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 match read_escape_byte(&ctx) {
                     None => {
                         if line.len == 0 && pending.len > 0 {
-                            // Esc on an empty `...>` line abandons the block (`backlog/105`): none of it runs.
+                            // Esc on an empty `...>` line abandons the block (`backlog/fixed/105`): none of it runs.
                             pending.len = 0;
                             line.prompt = PROMPT;
                             gs::io::print(ctx, "\r\ngsh: block abandoned - nothing ran\r\n");
@@ -1057,7 +1057,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 gs::io::println(ctx, "^C");
                 line.len = 0;
                 line.cur = 0;
-                // ... and a block being typed is abandoned with it (`backlog/105`).
+                // ... and a block being typed is abandoned with it (`backlog/fixed/105`).
                 pending.len = 0;
                 line.prompt = PROMPT;
                 nav = hist.len();
@@ -1256,7 +1256,7 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
 const NO_PATH_CMDS: &[&str] = &[
     "chaos", "kill", "spawn", "restart", "ping", "net", "drives", "observe", "date", "uptime",
     "wait", "repeat", "whatis", "busiest", "random", "gpio", "events", "trace", "tcp", "serve", "cores", "fcap",
-    // A binding's name is not a path (`backlog/105`).
+    // A binding's name is not a path (`backlog/fixed/105`).
     "session",
     // Take no argument at all, so nothing to complete.
     "pwd", "home",
@@ -2117,7 +2117,7 @@ struct Line {
     buf: [u8; MAX_LINE],
     len: usize,
     cur: usize,
-    /// The prompt this line is typed after: `gsh> `, or `...> ` inside a block (`backlog/105`).
+    /// The prompt this line is typed after: `gsh> `, or `...> ` inside a block (`backlog/fixed/105`).
     prompt: &'static str,
 }
 impl Line {
@@ -3167,7 +3167,7 @@ impl Vars {
     fn reset_to(&mut self, count: usize, alen: usize) {
         if count <= self.count { self.count = count; self.alen = alen; }
     }
-    /// Remove one global binding and ZERO its bytes (`backlog/105`: `session forget`, and a secret that
+    /// Remove one global binding and ZERO its bytes (`backlog/fixed/105`: `session forget`, and a secret that
     /// must not outlive its line). The arena is compacted over the freed span, so what is forgotten leaves
     /// no hole and no copy. Global scope only: a function's locals die with its scope. False if absent.
     fn forget(&mut self, name: &[u8]) -> bool {
@@ -3205,7 +3205,7 @@ impl Vars {
         true
     }
     /// Forget every secret-tainted global (`input secret`), saying which: at the prompt a secret lives for
-    /// the line that read it and no longer (`backlog/105`, item 4).
+    /// the line that read it and no longer (`backlog/fixed/105`, item 4).
     fn wipe_secrets(&mut self, ctx: &ServiceContext) {
         while let Some(i) = (0..self.count).find(|&i| self.secret[i]) {
             let mut nb = [0u8; VAR_NAME_MAX];
@@ -3218,7 +3218,7 @@ impl Vars {
     }
 }
 
-// ── The gsh language at the prompt (`backlog/105`). ──
+// ── The gsh language at the prompt (`backlog/fixed/105`). ──
 //
 // A line typed at `gsh>` used to reach `execute` alone, which runs one command, so the language lived only
 // in scripts: `loop { ... }` typed answered `unknown: loop`. Now a language line runs as a one-line script
@@ -3337,7 +3337,7 @@ fn classify_typed(ctx: &ServiceContext, line: &[u8], sess: &Session) -> Typed {
     Typed::Command
 }
 
-/// Run a typed line or block as a one-line script over the prompt's session (`backlog/105`).
+/// Run a typed line or block as a one-line script over the prompt's session (`backlog/fixed/105`).
 ///
 /// The session's functions are written in front of the text, except those the text defines again, which
 /// it replaces; the text is minified as a script is when it loads (`compact_step`) and its imports are
@@ -3410,7 +3410,7 @@ fn run_typed(ctx: &ShellCtx, cwd: &mut Cwd, text: &[u8]) -> Result<(), ShellErro
     r
 }
 
-/// A block as ONE history line (`backlog/105`, item 6), so the up arrow recalls it whole: comments and
+/// A block as ONE history line (`backlog/fixed/105`, item 6), so the up arrow recalls it whole: comments and
 /// indentation gone (the minifier a script loads through), its lines joined as the interpreter reads them -
 /// a space after a `{` and before a `}` or an `else`, `; ` between statements. `None` when the result is
 /// longer than a history line.
@@ -3434,7 +3434,7 @@ fn history_form(block: &[u8], out: &mut [u8; MAX_LINE]) -> Option<usize> {
     Some(w)
 }
 
-/// `session` (`utilities/66_session.md`): what the prompt keeps between lines (`backlog/105`). Bare, it
+/// `session` (`utilities/66_session.md`): what the prompt keeps between lines (`backlog/fixed/105`). Bare, it
 /// lists the bindings and functions as gsh lines (a producer: `session | match name`); `forget <name>`
 /// removes one, zeroing its bytes; `clear` removes all.
 fn cmd_session(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
@@ -4734,7 +4734,7 @@ impl FnTable {
 fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable { prescan_fns_in(ctx, b, true) }
 
 /// [`prescan_fns`], silent when `loud` is false: the prompt indexes its session's functions more than
-/// once per line (`backlog/105`), and only the pass that runs the line may speak.
+/// once per line (`backlog/fixed/105`), and only the pass that runs the line may speak.
 fn prescan_fns_in(ctx: &ServiceContext, b: &[u8], loud: bool) -> FnTable {
     let mut t = FnTable::new();
     let mut pos = 0usize;
@@ -4897,7 +4897,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
 }
 
 /// [`run_lines`] over a variable table the caller owns: a script's own fresh one, or the prompt's session
-/// table (`backlog/105`), whose global bindings outlive the line. On the way out every scope the run left
+/// table (`backlog/fixed/105`), whose global bindings outlive the line. On the way out every scope the run left
 /// open is closed, so the table holds the run's GLOBAL bindings and nothing else.
 #[inline(never)]
 fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out, params: &Params, quiet: bool,
@@ -5383,7 +5383,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
     run_defers(ctx, cwd, b, &mut defers, &mut ndefer, 0, &mut *vars, params, out, sdepth);
     // Close what the run left open - a `fail` or a `q` inside a loop or a function - innermost first, so
     // the table ends holding the run's global bindings only. A fresh table is dropped anyway; the
-    // prompt's session table is kept, and must not keep a loop's or a function's locals (`backlog/105`).
+    // prompt's session table is kept, and must not keep a loop's or a function's locals (`backlog/fixed/105`).
     while sp > 0 {
         sp -= 1;
         match frames[sp] {
@@ -5967,7 +5967,7 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     // Files from the web (utilities/65_download.md).
     ("wget",  "download"),
     ("curl",  "download"),
-    // The POSIX shell's own words (`backlog/105`): the gsh language runs at the prompt, in its own form.
+    // The POSIX shell's own words (`backlog/fixed/105`): the gsh language runs at the prompt, in its own form.
     ("while", "loop { if !<condition> { break } ... }"),
     ("until", "loop { if <condition> { break } ... }"),
     // Not `do` or `done`: `done` is the state `jobs` prints for a finished job, so a hint on it would

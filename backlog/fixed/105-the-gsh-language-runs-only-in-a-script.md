@@ -1,7 +1,12 @@
 # 105. The gsh language runs only in a script, not at the prompt
 
-**Status: OPEN (2026-12-12).** Opened at the operator's request, on `feat/prompt-language`. The decisions
-below are the operator's, taken on the recommendations recorded with them.
+**Status: FIXED (2026-12-12),** `1e5ac149` to `5515e5a0` and `7b4156f6` on `feat/v1-groundwork`. The gsh
+language runs at the prompt, and its limits are written down as decisions (below). Verified on all four
+ports on `7b4156f6`: `selfcheck` with no failure (VisionFive 677, Pi 2 670, Pi 4 679, Wyse 673), and at the
+prompt a `let` carried between lines, a block read under `...>` until its braces balanced, the block recalled
+by the up arrow as one line, a typed `loop` stopped with `q`, Esc abandoning an open block, `run` refused
+inside a typed line, a secret wiped, and `session`, `session forget` and `session clear`. The Wyse run found
+`backlog/fixed/106`, which is not this item's.
 
 ## What happens
 
