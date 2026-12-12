@@ -30,11 +30,12 @@ pub const MAX_REGISTRIES: usize = 8;
 pub const NAME_MAX: usize = 32;
 
 /// The registry a new machine knows, and is using.
-pub const DEFAULT_REGISTRY: Registry<'static> = Registry {
-    name: "default",
-    url: "https://godspeed-registry.bankole-422.workers.dev",
-    pin: "sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d",
-};
+#[cfg(not(feature = "simulated-domain"))]
+pub const DEFAULT_REGISTRY: Registry<'static> = Registry { name: "default", url: WORKERS_DEV, pin: DEFAULT_PIN };
+/// The default registry's address while it has no domain of its own.
+const WORKERS_DEV: &str = "https://godspeed-registry.bankole-422.workers.dev";
+/// The default registry's signing root: what it is, wherever it is served from.
+const DEFAULT_PIN: &str = "sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d";
 
 /// The addresses the default registry has had before `DEFAULT_REGISTRY.url`, oldest first. A registry still
 /// at one of them AND signed by the default's root is the default registry at an address it has left, and
@@ -42,7 +43,17 @@ pub const DEFAULT_REGISTRY: Registry<'static> = Registry {
 /// packages remember their registry by name, so they keep updating. Empty while the default has never moved.
 /// When it moves, the address it leaves is added here and never taken out, so a machine that was off through
 /// several moves still arrives.
+#[cfg(not(feature = "simulated-domain"))]
 pub const RETIRED_DEFAULTS: &[&str] = &[];
+
+/// THE MOVE, REHEARSED (`osdev test registry-domain`, never an image): the default registry at a domain of its
+/// own, which public DNS (sslip.io) answers with QEMU's host address, where `scripts/simulated_registry.py`
+/// serves the real registry's signed files under a test certificate. `workers.dev` is the address it has left.
+#[cfg(feature = "simulated-domain")]
+pub const DEFAULT_REGISTRY: Registry<'static> =
+    Registry { name: "default", url: "https://registry.10-0-2-2.sslip.io:8443", pin: DEFAULT_PIN };
+#[cfg(feature = "simulated-domain")]
+pub const RETIRED_DEFAULTS: &[&str] = &[WORKERS_DEV];
 
 /// One plain setting: its name, its default, and what it is (shown by `godspeed config`).
 pub struct Key {

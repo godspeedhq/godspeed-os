@@ -12886,3 +12886,160 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     println!("\ndownload: {pass} passed, {fail} failed (serial: build/tests/download_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }
+
+/// `osdev test registry-domain` (backlog/112): the default registry's move to a domain of its own, rehearsed. The image's
+/// `godspeed-pm` is built with `simulated-domain`: its default is `https://registry.10-0-2-2.sslip.io:8443` and
+/// `workers.dev` is the address it left. `scripts/simulated_registry.py` serves that name on this host (QEMU's 10.0.2.2)
+/// under a test certificate whose root is on the disk, with the real registry's signed files. The guest is made an
+/// old machine - its settings name the registry at `workers.dev` - and the next command must move it, keeping the name
+/// and the root, and reach the new address over verified TLS.
+pub fn run_registry_domain(image_path: &Path, persist_path: &str, smp: u32) {
+    use std::io::BufRead;
+    const SIM_PORT: u16 = 8443;
+    const OLD: &str = "https://godspeed-registry.bankole-422.workers.dev";
+    const NEW: &str = "https://registry.10-0-2-2.sslip.io:8443";
+    const PIN: &str = "sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d";
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("registry-domain: PASS - {}", $label); pass += 1; }
+        else { println!("registry-domain: FAIL - {}", $label); fail += 1; }
+    }; }
+
+    // ---- THE SIMULATED DOMAIN on this host. Its port is in the image, so it cannot move: a port in use is said, not
+    //      worked around.
+    if std::net::TcpListener::bind(("127.0.0.1", SIM_PORT)).is_err() {
+        eprintln!("registry-domain: port {SIM_PORT} is in use on this host; the simulated registry needs it");
+        std::process::exit(1);
+    }
+    let mut server = match std::process::Command::new("python")
+        .args(["scripts/simulated_registry.py", &SIM_PORT.to_string()])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(s) => s,
+        Err(e) => { eprintln!("registry-domain: cannot start scripts/simulated_registry.py ({e})"); std::process::exit(1); }
+    };
+    let served: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let served2 = Arc::clone(&served);
+        let out = server.stdout.take().expect("the server's output");
+        thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                served2.lock().unwrap().push(line);
+            }
+        });
+    }
+    let started = std::time::Instant::now();
+    while !served.lock().unwrap().iter().any(|l| l.starts_with("listening")) {
+        if started.elapsed() > Duration::from_secs(15) {
+            server.kill().ok();
+            eprintln!("registry-domain: the simulated registry never said it was listening");
+            std::process::exit(1);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-cpu",     "qemu64,+rdrand",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { server.kill().ok(); eprintln!("registry-domain: QEMU launch failed: {e}"); std::process::exit(1); }
+    };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); server.kill().ok(); eprintln!("registry-domain: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); server.kill().ok(); eprintln!("registry-domain: never reached a prompt"); std::process::exit(1);
+    }
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let _ = collect_until(&buf, &mut cursor, b"echo reply (ping OK)", Duration::from_secs(60));
+
+    // ---- A NEW MACHINE starts at the new address.
+    let fresh = run!(b"godspeed registry\r", 60);
+    check!(fresh.contains(NEW) && fresh.contains("in use"), "a machine built after the move starts with the default at the new address");
+
+    // ---- AN OLD MACHINE: its settings still name the default registry at the address it has left.
+    let _ = run!(format!("write /system/services/godspeed/config registry default {OLD} {PIN}\r").as_bytes(), 30);
+    let old = run!(b"read /system/services/godspeed/config\r", 30);
+    check!(old.contains(OLD) && !old.contains(NEW), "the settings are made an old machine's: the default at workers.dev");
+
+    // ---- ITS NEXT COMMAND MOVES IT, and says so.
+    let moved = run!(b"godspeed registry\r", 60);
+    println!("registry-domain: the first command on the old machine said:\n{}", moved.trim_end_matches("gsh>").trim());
+    check!(moved.contains(&format!("moved from {OLD}")), "the next command moves the default and names the address it left");
+    check!(moved.contains(NEW) && moved.contains("in use") && moved.contains("signed by sha256:d769"),
+           "the default is at the new address, still in use, still signed by the same root");
+    let file = run!(b"read /system/services/godspeed/config\r", 30);
+    check!(file.contains(NEW) && !file.contains(OLD), "the settings file now names the new address, and not the old");
+    let again = run!(b"godspeed registry\r", 60);
+    check!(!again.contains("moved from") && again.contains(NEW), "a second command moves nothing: it is moved once");
+
+    // ---- THE NEW ADDRESS, over verified TLS: refused until its certificate's root is trusted, then reached.
+    let untrusted = run!(b"godspeed check\r", 150);
+    if untrusted.contains("did not resolve") {
+        println!("registry-domain: the name did not resolve - this host is offline or sslip.io is unreachable");
+        check!(false, "registry.10-0-2-2.sslip.io resolves through the guest's DNS");
+    } else {
+        check!(untrusted.contains("does not reach any root"), "before its root is trusted, the new address is refused, and the reason given");
+        let copied = run!(b"copy /sim-registry-root.der /system/services/godspeed/roots/sim-registry-root.der\r", 30);
+        check!(!copied.contains("error") && !copied.contains("not found"), "the simulated domain's root is put beside the registry's");
+        let live = run!(b"godspeed check\r", 150);
+        println!("registry-domain: `godspeed check` said:\n{}", live.trim_end_matches("gsh>").trim());
+        check!(live.contains("registry.10-0-2-2.sslip.io") && live.contains("verified") && live.contains("HTTP/1.1 200"),
+               "`godspeed check` reaches the new address, verified, and it answers HTTP 200");
+        let first = run!(b"godspeed list available\r", 180);
+        check!(first.contains("godspeed/hello") && first.contains("first contact: root 1 matched the pin"),
+               "the registry's signed files, served from the new address, match the same pin");
+        let search = run!(b"godspeed search hel\r", 180);
+        check!(search.contains("godspeed/hello") && search.contains("against the root this machine already trusts"),
+               "a search at the new address verifies against the root this machine kept");
+        let n = served.lock().unwrap().iter().filter(|l| l.starts_with("served 200")).count();
+        check!(n > 0 && served.lock().unwrap().iter().any(|l| l.contains("/trust/root/1.toml")),
+               format!("the simulated domain served the guest ({n} answers, root 1 among them): the traffic went to the new address"));
+    }
+
+    // ---- ANOTHER REGISTRY at the old address, signed by another root, is another registry: never moved.
+    const OTHER: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let _ = run!(format!("godspeed registry add other {OLD} {OTHER} yes\r").as_bytes(), 60);
+    let other = run!(b"godspeed registry\r", 60);
+    check!(other.contains("other") && other.contains(OLD) && !other.contains("moved from"),
+           "a registry at the old address with another root is left where it is");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::write("build/tests/registry_domain_serial.log", &*buf.lock().unwrap());
+    println!("\nregistry-domain: {pass} passed, {fail} failed (serial: build/tests/registry_domain_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}

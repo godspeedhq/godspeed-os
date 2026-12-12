@@ -56,8 +56,19 @@
 - `osdev test godspeed` checks `registry move` (asks, moves, refuses the same address, an unknown registry,
   `http://`, and a pipe): 174 passed, 0 failed against the live registry, 2026-12-12.
 
+- The automatic move, rehearsed in QEMU before the domain exists: `osdev test registry-domain` builds
+  `godspeed-pm` with `simulated-domain` (its default at `https://registry.10-0-2-2.sslip.io:8443`, workers.dev
+  retired). Public DNS (sslip.io) answers that name with QEMU's host address, where
+  `scripts/simulated_registry.py` serves the real registry's files under a test certificate
+  (`osdev/fixtures/sim-registry-*`). An old machine's settings moved on its first command and once only; the
+  new address was refused until its root was trusted, then reached over verified TLS; the signed files matched
+  the same pin; a registry at the old address with another root stayed. 13 passed, 0 failed, 2026-12-12.
+- `godspeed-cli`, branch `feat/registry-address` (`be8fcaf`, not pushed): a list of retired official addresses (empty), followed
+  by `resolve` and said on stderr; a token stored at an old address is the official registry's; the trust
+  remembered for an old address moves to the new one once. 4 unit tests.
+
 ## Next
 
-The automatic move is host-tested only: it cannot run in QEMU until `RETIRED_DEFAULTS` names an address
-(or a test build makes it name the one the image starts at). Then the domain, when it is live, and the
-matching move in `godspeed-cli`, whose trust state is kept per URL (a folder named after the URL, in that repository's fetch command).
+The domain itself, when it is bought. Then, in one release of each: its address becomes `DEFAULT_REGISTRY.url`
+here and `OFFICIAL` in the CLI, workers.dev goes into `RETIRED_DEFAULTS` and the CLI's list, and
+`godspeed-registry` serves reads at it (its README's custom domain step).

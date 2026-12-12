@@ -1785,6 +1785,7 @@ fn cmd_test(suite: &str) {
         "kinds"          => run_kinds_test(),
         "driver-packages" => run_driver_packages_test(),
         "download"       => run_download_test(),
+        "registry-domain" => run_registry_domain_test(),
         "fs-metafull"    => run_fs_metafull_test(),
         "fs-unplug"      => run_python_suite("fs: pull the DISK out mid-write (§3.7)", "fs_unplug.py"),
         "cross-isa"      => run_cross_isa_test(),
@@ -1970,13 +1971,13 @@ fn cmd_build_blockdev() { build_blockdev_fs("selftest", ""); }
 /// compiled with `bd_features` (e.g. `io-error-test` to exercise the I/O retry path; `""` for
 /// none).
 fn build_blockdev_fs(fs_features: &str, bd_features: &str) {
-    build_blockdev_fs_with(fs_features, bd_features, "");
+    build_blockdev_fs_with(fs_features, bd_features, "", "");
 }
 
 /// `build_blockdev_fs`, with `ehci` built with `ehci_features` - before the supervisor that embeds it and the kernel
 /// that embeds the supervisor, so the image carries it. `osdev test driver-packages` builds it with `bind-any-class`;
 /// every other suite builds it plain, so the next build after this one carries the feature no more.
-fn build_blockdev_fs_with(fs_features: &str, bd_features: &str, ehci_features: &str) {
+fn build_blockdev_fs_with(fs_features: &str, bd_features: &str, ehci_features: &str, godspeed_features: &str) {
     clean_supervisor();
     // Force a fresh `fs` (and `block-driver` if it gets a feature) so the test features are
     // compiled in even if a prior plain build cached them.
@@ -2006,6 +2007,12 @@ fn build_blockdev_fs_with(fs_features: &str, bd_features: &str, ehci_features: &
         if *crate_name == "ehci" && !ehci_features.is_empty() {
             args.push("--features");
             args.push(ehci_features);
+        }
+        // `osdev test registry-domain` builds it with `simulated-domain`; every other suite plain, which cargo
+        // rebuilds because the features differ.
+        if *crate_name == "godspeed-pm" && !godspeed_features.is_empty() {
+            args.push("--features");
+            args.push(godspeed_features);
         }
         let status = std::process::Command::new("cargo")
             .args(&args)
@@ -4095,7 +4102,7 @@ fn run_driver_packages_test() {
 === driver-packages: a device taken over, and a USB device through its host ===");
     // `ehci` with `bind-any-class`, for this suite only: it binds QEMU's stick for `kind-stick` (`services/ehci`,
     // `bound::bindable`).
-    build_blockdev_fs_with("selftest", "", "ehci/bind-any-class");
+    build_blockdev_fs_with("selftest", "", "ehci/bind-any-class", "");
     let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
     if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
     let limine_dir = std::path::Path::new("tools/limine");
@@ -4158,6 +4165,30 @@ fn run_download_test() {
     gsfs_add_file(persist, "big.bin", &big);
     gsfs_layout(persist);
     crate::shell_test::run_download(&image_path, persist, 2);
+}
+
+/// `osdev test registry-domain`: the default registry's move to a domain of its own, rehearsed before the domain
+/// exists (backlog/112). `godspeed-pm` is built with `simulated-domain`, so its default is
+/// `https://registry.10-0-2-2.sslip.io:8443` and `workers.dev` is the address it left; `scripts/simulated_registry.py`
+/// serves that name on this host with a test certificate, whose root is baked onto the disk. Needs the network:
+/// the name is resolved by public DNS and the files come from the real registry.
+fn run_registry_domain_test() {
+    println!("
+=== registry-domain: the default registry moves, and a machine follows ===");
+    build_blockdev_fs_with("selftest", "", "", "godspeed-pm/simulated-domain");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_registry_domain.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    let root = std::fs::read("osdev/fixtures/sim-registry-root.der").expect("osdev/fixtures/sim-registry-root.der");
+    gsfs_add_file(persist, "sim-registry-root.der", &root);
+    gsfs_layout(persist);
+    crate::shell_test::run_registry_domain(&image_path, persist, 2);
 }
 
 fn run_jobs_test() {

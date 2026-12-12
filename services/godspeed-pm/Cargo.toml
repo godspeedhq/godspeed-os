@@ -17,3 +17,8 @@ godspeed-tls = { path = "../../lib/tls" }
 # artifact checks, no_std and heapless (`docs/developer-services-design.md` 10.6, option 1: a git dependency
 # on a tagged release of the CLI repository, the smallest of the three; the choice is recorded there).
 godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "6bc893aca94335f98e908476ab98aabfaac8638b", default-features = false }
+
+[features]
+# `osdev test registry-domain` only, never an image: the default registry as it will be once it has moved to a
+# domain of its own, simulated on the test host (`scripts/simulated_registry.py`, backlog/112).
+simulated-domain = []
