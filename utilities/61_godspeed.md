@@ -118,7 +118,8 @@ line here. What reaches it is this machine's TLS client (`lib/tls`), which asks 
 supported**, and a server whose certificate chain is RSA cannot be reached. Give the registry an ECDSA
 certificate instead; Let's Encrypt issues them, and the official registry's is one. The chain must end at a certificate authority in the `tls-roots`
 folder (section 3), which holds ISRG Root X2 alone at first; another authority, or your own, is one DER file
-added there. `godspeed check <https-url>` reaches one page through every step and says which one fails.
+added there. `godspeed check <https-url>` reaches one page through every step and says which one fails. The whole guide,
+mirroring a registry on storage of your own included, is `docs/self-hosted-registry.md`.
 
 `godspeed registry` is one row per registry: `item` its name, `value` its address, `note` the root it is
 signed by and, for the one in use, `in use`.
