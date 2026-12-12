@@ -82,8 +82,12 @@ fn on_registry(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Ro
     let mut attempt = 0u32;
     loop {
         attempt += 1;
-        let result = https::session(ctx, ready.url.host, ready.url.port, &list[..roots.count], ready.now, ready.timeout,
-                                    |s| f(s, r));
+        let result = if config::plain(ready.reg.url) {
+            let mut p = crate::source::Plain { ctx, host: ready.url.host, port: ready.url.port, timeout: ready.timeout };
+            Ok(f(&mut p, r))
+        } else {
+            https::session(ctx, ready.url.host, ready.url.port, &list[..roots.count], ready.now, ready.timeout, |s| f(s, r))
+        };
         let why = match result {
             Ok(Ok(())) => return,
             Ok(Err(why)) => why,

@@ -6,7 +6,7 @@ A Godspeed machine installs software from a **registry**, and the registry it st
 one. This note is for anyone who wants the same thing on storage of their own: a company mirror, a private
 set of packages, a machine that should not depend on the official service being up.
 
-The short version: **a registry is a folder of signed files served over HTTPS.** What stores the folder is
+The short version: **a registry is a folder of signed files served over HTTPS** (or plain HTTP in a lab, section 4). What stores the folder is
 your choice. The machine checks every file against signatures before it keeps anything, so it never has to
 trust the storage, the network or the server.
 
@@ -87,13 +87,19 @@ Then, on the Godspeed machine:
 ```text
 gsh> godspeed check https://packages.example.org/
 gsh> godspeed registry add mine https://packages.example.org/ sha256:<the 64 hex digits>
-gsh> godspeed registry use mine
+gsh> edit /system/services/godspeed/config
 gsh> godspeed search hello
 ```
 
-`registry add` shows the root and asks before trusting it. If the registry moves, `godspeed registry move
-mine <new address>` keeps its name and root, so what was installed from it keeps updating
-(`utilities/61_godspeed.md`).
+`registry add` checks the address and the root and prints the line to add: `registry mine
+https://packages.example.org/ sha256:...`. Put it in the settings file with `edit`, and make the `use` line
+`use mine`; the package manager only reads that file, and `godspeed registry` names any problem in it by its
+line. If the registry moves, change the address on its line: its name and root stay, so what was installed
+from it keeps updating (`utilities/61_godspeed.md`).
+
+**In a lab, plain HTTP is enough.** A folder served by any web server with no certificate, even by address
+(`http://192.168.4.40:8000/`), is a registry: the signatures are checked exactly as over TLS, so nothing it
+did not sign is believed. What is fetched can be seen on the network, and every command says so.
 
 ## 5. A mirror of an existing registry
 

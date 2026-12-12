@@ -774,9 +774,6 @@ record services/ask/src/main.rs:send_answer label
 record services/ask/src/main.rs:send_answer rule
 record services/ask/src/main.rs:send_answer source
 record services/ask/src/main.rs:send_answer text
-record services/godspeed-pm/src/chain.rs:show key
-record services/godspeed-pm/src/chain.rs:show note
-record services/godspeed-pm/src/chain.rs:show value
 record services/godspeed-pm/src/download.rs:run key
 record services/godspeed-pm/src/download.rs:run note
 record services/godspeed-pm/src/download.rs:run value
@@ -809,6 +806,9 @@ record services/godspeed-pm/src/main.rs:fail value
 record services/godspeed-pm/src/main.rs:service_main item
 record services/godspeed-pm/src/main.rs:service_main note
 record services/godspeed-pm/src/main.rs:service_main value
+record services/godspeed-pm/src/main.rs:trust_show key
+record services/godspeed-pm/src/main.rs:trust_show note
+record services/godspeed-pm/src/main.rs:trust_show value
 record services/godspeed-pm/src/packages.rs:cleanup package
 record services/godspeed-pm/src/packages.rs:cleanup size
 record services/godspeed-pm/src/packages.rs:cleanup version

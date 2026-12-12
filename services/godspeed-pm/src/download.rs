@@ -312,7 +312,7 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
 /// GET over plain HTTP: the same framing (`http.rs`) and stall bound as `https.rs`, with no TLS between. The body
 /// goes to `sink` only for a 200, which `on_head` is told about first; any other answer comes back with its head
 /// and nothing delivered.
-fn plain_get(ctx: &ServiceContext, u: &Url<'_>, timeout: u32, on_head: &mut dyn FnMut(&Head) -> bool,
+pub(crate) fn plain_get(ctx: &ServiceContext, u: &Url<'_>, timeout: u32, on_head: &mut dyn FnMut(&Head) -> bool,
              sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<Head, Fail> {
     let mut net = gs::net::Net::new(ctx);
     let ip = net.resolve(u.host).map_err(Fail::Resolve)?;

@@ -558,55 +558,52 @@ pub fn verify<'d>(ctx: &ServiceContext, s: &mut dyn Source, base: &str, reg: &Re
     Ok(Verified { root, timestamp, snapshot, namespaces, first_contact, offline, record: None })
 }
 
-/// `godspeed trust`: what this machine has accepted from each registry the configuration knows - the root, the
-/// pin it was reached under, the newest timestamp and namespaces versions, and the publishers' keys - read from
-/// its own record, with no network.
+/// `godspeed trust`, for one registry the configuration knows: what this machine has accepted from it - the root,
+/// the pin it was reached under, the newest timestamp and namespaces versions, and the publishers' keys - read
+/// from its own record, with no network. A CARD: `title` starts it, the shell indents the rest under it. The
+/// caller sets the columns (`key value note`) once, before the first.
 #[inline(never)]
-pub fn show(ctx: &ServiceContext, r: &mut crate::Rows, regs: &[Registry<'_>], using: &str) {
+pub fn show(ctx: &ServiceContext, r: &mut crate::Rows, reg: &Registry<'_>, using: bool) {
     let mut fs = gs::fs::Fs::new(ctx);
-    // A CARD per registry: `title` starts each, the shell indents the rest under it.
-    r.columns(&["key", "value", "note"]);
-    for reg in regs {
-        let dir = store_dir(reg);
-        let at = |name: &str| { let mut p = dir; p.push(name); p };
-        let in_use = if reg.name == using { "in use" } else { "" };
-        let mut pin_buf = [0u8; 128];
-        let pin = match fs.read_into(at("pin").as_str(), &mut pin_buf) {
-            Ok(n) => core::str::from_utf8(&pin_buf[..n]).unwrap_or("").trim(),
-            Err(_) => {
-                r.row("title", reg.name, in_use);
-                r.row("state", "never reached", "its root is met at the next command that reaches it");
-                continue;
-            }
-        };
-        let mut root_buf = [0u8; ROOT_MAX];
-        let root_len = fs.read_into(at("root.toml").as_str(), &mut root_buf).unwrap_or(0);
-        let mut seen_buf = [0u8; 128];
-        let seen_len = fs.read_into(at("seen").as_str(), &mut seen_buf).unwrap_or(0);
-        let (ts, ns, _) = read_seen(core::str::from_utf8(&seen_buf[..seen_len]).unwrap_or(""));
-        let root = core::str::from_utf8(&root_buf[..root_len]).ok().and_then(|t| Root::parse(t).ok());
-        r.row("title", reg.name, in_use);
-        let Some(root) = root else {
-            r.fail(reg.name, "unreadable", "this machine's record of it does not read: `godspeed trust reset` starts again");
-            continue;
-        };
-        r.row("root", crate::cell(format_args!("{}", root.header.version)).as_str(),
-              crate::cell(format_args!("expires {}", root.header.expires)).as_str());
-        r.row("timestamp", crate::cell(format_args!("{}", ts.unwrap_or(0))).as_str(), "the newest accepted; an older one is refused");
-        r.row("namespaces", crate::cell(format_args!("{}", ns.unwrap_or(0))).as_str(), "the newest accepted; an older one is refused");
-        r.row("pin", pin, if pin == reg.pin { "the configuration's" }
-              else { "NOT the pin now in the configuration - commands refuse it until `godspeed trust reset`" });
-        let mut ns_buf = [0u8; NAMESPACES_MAX];
-        let ns_len = fs.read_into(at("namespaces.toml").as_str(), &mut ns_buf).unwrap_or(0);
-        if let Some(n) = core::str::from_utf8(&ns_buf[..ns_len]).ok().and_then(|t| Namespaces::parse(t).ok()) {
-            for (publisher, status, key) in n.entries() {
-                let st = match status {
-                    godspeed_package::trust::KeyStatus::Active => crate::cell(format_args!("active")),
-                    godspeed_package::trust::KeyStatus::Retired(at) => crate::cell(format_args!("retired {}", at)),
-                    godspeed_package::trust::KeyStatus::Revoked(at) => crate::cell(format_args!("REVOKED {}", at)),
-                };
-                r.row(crate::cell(format_args!("key {}/", publisher)).as_str(), crate::cell(format_args!("{}", key)).as_str(), st.as_str());
-            }
+    let dir = store_dir(reg);
+    let at = |name: &str| { let mut p = dir; p.push(name); p };
+    let in_use = if using { "in use" } else { "" };
+    let mut pin_buf = [0u8; 128];
+    let pin = match fs.read_into(at("pin").as_str(), &mut pin_buf) {
+        Ok(n) => core::str::from_utf8(&pin_buf[..n]).unwrap_or("").trim(),
+        Err(_) => {
+            r.row("title", reg.name, in_use);
+            r.row("state", "never reached", "its root is met at the next command that reaches it");
+            return;
+        }
+    };
+    let mut root_buf = [0u8; ROOT_MAX];
+    let root_len = fs.read_into(at("root.toml").as_str(), &mut root_buf).unwrap_or(0);
+    let mut seen_buf = [0u8; 128];
+    let seen_len = fs.read_into(at("seen").as_str(), &mut seen_buf).unwrap_or(0);
+    let (ts, ns, _) = read_seen(core::str::from_utf8(&seen_buf[..seen_len]).unwrap_or(""));
+    let root = core::str::from_utf8(&root_buf[..root_len]).ok().and_then(|t| Root::parse(t).ok());
+    r.row("title", reg.name, in_use);
+    let Some(root) = root else {
+        r.fail(reg.name, "unreadable", "this machine's record of it does not read: `godspeed trust reset` starts again");
+        return;
+    };
+    r.row("root", crate::cell(format_args!("{}", root.header.version)).as_str(),
+          crate::cell(format_args!("expires {}", root.header.expires)).as_str());
+    r.row("timestamp", crate::cell(format_args!("{}", ts.unwrap_or(0))).as_str(), "the newest accepted; an older one is refused");
+    r.row("namespaces", crate::cell(format_args!("{}", ns.unwrap_or(0))).as_str(), "the newest accepted; an older one is refused");
+    r.row("pin", pin, if pin == reg.pin { "the configuration's" }
+          else { "NOT the pin now in the configuration - commands refuse it until `godspeed trust reset`" });
+    let mut ns_buf = [0u8; NAMESPACES_MAX];
+    let ns_len = fs.read_into(at("namespaces.toml").as_str(), &mut ns_buf).unwrap_or(0);
+    if let Some(n) = core::str::from_utf8(&ns_buf[..ns_len]).ok().and_then(|t| Namespaces::parse(t).ok()) {
+        for (publisher, status, key) in n.entries() {
+            let st = match status {
+                godspeed_package::trust::KeyStatus::Active => crate::cell(format_args!("active")),
+                godspeed_package::trust::KeyStatus::Retired(at) => crate::cell(format_args!("retired {}", at)),
+                godspeed_package::trust::KeyStatus::Revoked(at) => crate::cell(format_args!("REVOKED {}", at)),
+            };
+            r.row(crate::cell(format_args!("key {}/", publisher)).as_str(), crate::cell(format_args!("{}", key)).as_str(), st.as_str());
         }
     }
 }

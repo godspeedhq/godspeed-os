@@ -4,8 +4,8 @@
 
 ## What is wrong
 
-1. **The default registry's address is a personal `workers.dev` address.** `DEFAULT_REGISTRY` in
-   `services/godspeed-pm/src/config.rs` is `https://godspeed-registry.bankole-422.workers.dev`, compiled
+1. **The default registry's address is a personal `workers.dev` address.** The default registry (then a
+   constant in `config.rs`, now the `registry default` line of `services/godspeed-pm/default-config`) is `https://godspeed-registry.bankole-422.workers.dev`, compiled
    into every image. It should be a proper domain name.
 2. **A registry's address cannot be changed.** `godspeed registry` has `add`, `use` and `remove`, and
    nothing that updates a registry once it is added. `remove` refuses the registry in use.
@@ -28,25 +28,26 @@
 
 ## The plan (decided 2026-12-12 by the operator)
 
-1. `godspeed registry move <name> <url> [yes]`: the same registry at a new address, keeping its name and
-   root, asked `[y/N]` in the shell because requests go to another host.
-2. Machines move on their own: `RETIRED_DEFAULTS` lists every address the default has left. A registry still
-   at one of them and signed by the default's root is moved to the current address by the next command,
-   which says so. The operator chose this over leaving it to each machine's operator.
+1. A registry's address can change, keeping its name and root. (First built as `godspeed registry move`;
+   since backlog/fixed/114 the operator changes the address on its line, and `move` says so.)
+2. Machines move on their own: every address the default has left is a `retired` line in the image's
+   `default-config`. A registry still at one of them and signed by the default's root is reached at the
+   current address by every command, which says so and asks for its line to be changed (backlog/fixed/114: the
+   program no longer writes the file). The operator chose this over leaving it to each machine's operator.
 3. The hosting requirements written in `utilities/61_godspeed.md` section 2.
 3a. RSA is NOT supported, said plainly (the operator's call, 2026-12-12). It was built (commit `789f6156`:
    PKCS#1 v1.5 and PSS, heap-free, 9 tests, the live suite 174/0) and withdrawn: the registry works end to
    end with ECDSA, and a registry of one's own can use an ECDSA certificate. ECDSA-only limits reach, not
    security.
 4. **The new domain is not set up yet.** The default stays at the `workers.dev` address until the domain
-   serves the registry. Then, in one change: the new address goes in `DEFAULT_REGISTRY`, the old one in
-   `RETIRED_DEFAULTS`, and the new domain's certificate chain is checked live against the TLS client's
+   serves the registry. Then, in one change: the new address goes on the `registry default` line, the old one
+   on a `retired default` line, and the new domain's certificate chain is checked live against the TLS client's
    limits. A Cloudflare custom domain may be issued by another certificate authority than `workers.dev`'s
    Let's Encrypt, and if so that root ships in the `tls-roots` folder too.
 
 ## Done so far on the branch
 
-- `config.rs`: `RETIRED_DEFAULTS` (empty), `same_address`, `is_retired`, `moved_from_retired`, with four host
+- `config.rs`: a list of retired addresses (empty), `same_address`, and the move (now `moved`), with four host
   tests. A test was seen to fail with the root check removed.
 - `main.rs`: the `move` subcommand, and the automatic move in `load`, which every command reads through.
 - The shell: the `[y/N]` question, the help text, and `move` refused as the start of a pipe.
@@ -69,6 +70,7 @@
 
 ## Next
 
-The domain itself, when it is bought. Then, in one release of each: its address becomes `DEFAULT_REGISTRY.url`
-here and `OFFICIAL` in the CLI, workers.dev goes into `RETIRED_DEFAULTS` and the CLI's list, and
+The domain itself, when it is bought. Then, in one release of each: its address goes on the `registry default`
+line of `services/godspeed-pm/default-config` and in `OFFICIAL` in the CLI, workers.dev on a `retired default`
+line and in the CLI's list, and
 `godspeed-registry` serves reads at it (its README's custom domain step).

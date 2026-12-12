@@ -913,10 +913,18 @@ remember the registry it came from, so switching does not change where it update
 and is rewritten in the new form by the first registry change. `trust-root` as a key survives only in
 that old form.
 
-**Edited through the utility**, not only by hand: `godspeed config set <key> <value>` checks the value first
-(a URL that parses, a fingerprint of the right form, a folder that exists) and refuses with the reason, so a
-typo is caught when it is made rather than at the next install. The file stays plain text, and `edit` works
-on it too.
+**Changed 2026-12-12 by the operator (backlog/fixed/114): the file is the operator's, and the program only reads
+it.** It is written once, on first start, from the registries the image ships
+(`services/godspeed-pm/default-config`, a file, so the default registry's address is not Rust either) and
+every default. After that nothing rewrites it: `godspeed registry add` and `use`, and `godspeed config set`,
+check what they are given (a URL that parses, a fingerprint of the right form, a number in range) and print
+the line to put in the file with `edit`, so a typo is still caught when it is made, and a power cut can never
+leave a half-written file, because no command writes one. `remove` and `move` are gone: deleting a line and
+changing an address are edits. `#` turns a registry off. The file is read a line at a time, so it may name
+any number of registries; `godspeed registry` names every problem in it by its line. A registry may be plain
+`http://`, by name or IPv4 address, with a warning on every command, because the signatures and not TLS are
+what it is trusted for (`utilities/61_godspeed.md` 2). A file in the old form above still reads, as before,
+and is no longer rewritten.
 
 **What a hostile edit could do, recorded rather than hidden.** Until folder capabilities exist
 (`docs/filesystem-layout.md` phase 2), any service with a send cap to `fs` can write this file. Changing

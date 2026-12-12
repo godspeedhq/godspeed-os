@@ -18,9 +18,12 @@ Given a FOLDER instead, it is a plain file server and nothing more: each path is
 `osdev test self-hosted-registry` (backlog/fixed/113) serves a registry folder made by godspeed-registry's
 `godspeed-trust publish` this way, to show a registry needs no service behind it, only files.
 
+With `plain` after the folder it serves it over plain HTTP, no certificate at all: a lab's registry, reached
+by the PC's IPv4 address (`http://10.0.2.2:<port>/`), which the signatures alone make trustworthy (backlog/fixed/114).
+
 Each request is printed as one line, `served <status> <path>`, so the suite can show traffic went here.
 
-    python scripts/simulated_registry.py <port> [<folder>]
+    python scripts/simulated_registry.py <port> [<folder> [plain]]
 """
 import os
 import ssl
@@ -87,19 +90,24 @@ class Registry(BaseHTTPRequestHandler):
 
 def main():
     global FOLDER
-    if len(sys.argv) not in (2, 3):
+    plain = len(sys.argv) == 4 and sys.argv[3] == "plain"
+    if len(sys.argv) not in (2, 3) and not plain:
         print(__doc__.strip().splitlines()[-1].strip())
         return 2
     port = int(sys.argv[1])
-    if len(sys.argv) == 3:
+    if len(sys.argv) >= 3:
         FOLDER = os.path.abspath(sys.argv[2])
         if not os.path.isdir(FOLDER):
             print("not a folder: %s" % FOLDER, file=sys.stderr)
             return 2
+    server = ThreadingHTTPServer(("127.0.0.1", port), Registry)
+    if plain:
+        print("listening on 127.0.0.1:%d, plain http, serving %s" % (port, FOLDER), flush=True)
+        server.serve_forever()
+        return 0
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(os.path.join(FIXTURES, "sim-registry.pem"), os.path.join(FIXTURES, "sim-registry.key"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), Registry)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
     print("listening on 127.0.0.1:%d as registry.10-0-2-2.sslip.io, serving %s" % (port, FOLDER or UPSTREAM), flush=True)
     server.serve_forever()

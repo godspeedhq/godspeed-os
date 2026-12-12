@@ -54,3 +54,11 @@
 + gs io::keys use godspeed_sdk::console_signal::NOTICE_SIGNAL
 + gs io::keys use godspeed_sdk::console_signal::VOLUME_DOWN_SIGNAL
 + gs io::keys use godspeed_sdk::console_signal::VOLUME_UP_SIGNAL
+
+## 2026-12-12: godspeed trust: the card's columns (key value note) are unchanged; they are set once by trust_show, which calls chain::show per registry, since the settings file is now streamed (backlog/114)
+- record services/godspeed-pm/src/chain.rs:show key
+- record services/godspeed-pm/src/chain.rs:show note
+- record services/godspeed-pm/src/chain.rs:show value
++ record services/godspeed-pm/src/main.rs:trust_show key
++ record services/godspeed-pm/src/main.rs:trust_show note
++ record services/godspeed-pm/src/main.rs:trust_show value

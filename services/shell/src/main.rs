@@ -6296,15 +6296,13 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("godspeed upgrade <publisher/name>[,...] | all [yes]", "fetch the newest release of what is installed and install it in its place; asks [y/N]", "godspeed upgrade all"),
             ("godspeed uninstall <publisher/name>[,...] [purge] [yes]", "stop it and no longer start it at boot; the fetched copy stays, unless `purge`", "godspeed uninstall godspeed/hello purge"),
             ("godspeed cleanup [yes]", "delete every fetched copy nothing uses; asks [y/N]; package files are not touched", "godspeed cleanup"),
-            ("godspeed registry", "the registries this machine knows; exactly one is in use", "godspeed registry"),
-            ("godspeed registry add <name> <url> <root>", "know another registry; asks [y/N] before trusting its signing root", "godspeed registry add mirror https://mirror.example/ sha256:..."),
-            ("godspeed registry use <name>", "search and install from that one from now on", "godspeed registry use mirror"),
-            ("godspeed registry remove <name>", "forget one; the one in use is refused", "godspeed registry remove mirror"),
-            ("godspeed registry move <name> <url>", "the same registry at a new address, its name and root kept; asks [y/N]", "godspeed registry move mirror https://new.example/"),
+            ("godspeed registry", "the registries this machine knows, exactly one in use, and every problem in the file by its line", "godspeed registry"),
+            ("godspeed registry add <name> <url> <root>", "check another registry and print its line to add to the file", "godspeed registry add mirror https://mirror.example/ sha256:..."),
+            ("godspeed registry use <name>", "check it is known, and print the `use` line that makes it the one in use", "godspeed registry use mirror"),
             ("godspeed config [<key>]", "the plain settings, or one, and whether each came from the file or the default", "godspeed config timeout-secs"),
-            ("godspeed config set <key> <value>", "change one setting, checked first; the rest of the file is kept", "godspeed config set timeout-secs 45"),
-            ("godspeed check", "reach the registry in use over TLS, verified to the trusted roots, one row per step", "godspeed check"),
-            ("the file", "/system/services/godspeed/config, one `key value` per line; `edit` works on it too", ""),
+            ("godspeed config set <key> <value>", "check a setting and print its line", "godspeed config set timeout-secs 45"),
+            ("godspeed check", "reach the registry in use (over TLS, verified to the trusted roots, unless it is plain http), one row per step", "godspeed check"),
+            ("the file", "/system/services/godspeed/config is yours, changed with `edit`; godspeed writes it once, on first start, and then only reads it. # turns a line off", ""),
             ("the roots", "/system/services/godspeed/roots/: the certificate authorities TLS accepts, one file each", ""),
             ("godspeed search | where item=package", "a report is records: item, value, note", "godspeed config | where note=file"),
         ], false),
@@ -6709,18 +6707,20 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("wifi radio powercycle", "cut and restore the CHIP's power and restart the driver on it - the radio comes back from power-on and rejoins", "wifi radio powercycle"),
         ], false),
         ("godspeed", "config") => help_block(ctx, "godspeed config", "the package manager's plain settings", &[
-            ("godspeed config", "each setting: item (the key), value, note (file or default); the file is written with the defaults on first start", "godspeed config"),
+            ("godspeed config", "each setting: item (the key), value, note (file or default); the file is written once, on first start, then only read", "godspeed config"),
             ("godspeed config <key>", "one setting", "godspeed config timeout-secs"),
-            ("godspeed config set <key> <value>", "tls-roots (a folder ending in /), timeout-secs (1-100), max-package-mib (1-4096)", "godspeed config set timeout-secs 45"),
+            ("godspeed config set <key> <value>", "checks the value and prints its line; you put it in /system/services/godspeed/config with `edit`", "godspeed config set timeout-secs 45"),
             ("registries", "not settings: a registry is a name, an address and its signing root - `godspeed registry`", ""),
         ], false),
         ("godspeed", "registry") => help_block(ctx, "godspeed registry", "the registries this machine knows, and the one in use", &[
-            ("godspeed registry", "one row each: item (its name), value (its address), note (in use, and the root it is signed by)", "godspeed registry"),
-            ("godspeed registry add <name> <url> <root> [yes]", "a name (lower-case, digits, hyphens), an https:// address, and sha256: plus 64 hex digits; asks [y/N] first unless `yes`", "godspeed registry add mirror https://mirror.example/ sha256:..."),
-            ("godspeed registry use <name>", "only the one in use is searched and installed from, so a package is never found in two places", "godspeed registry use mirror"),
-            ("godspeed registry remove <name>", "the one in use is refused; use another first", "godspeed registry remove mirror"),
-            ("godspeed registry move <name> <url> [yes]", "a new address for the same registry: its name, its root and what was fetched from it carry over; asks [y/N] first unless `yes`", "godspeed registry move mirror https://new.example/"),
-            ("when the default moves", "a registry still at an address the default registry has left, signed by its root, is moved to the new one by the next command, which says so", ""),
+            ("godspeed registry", "one row each: item (its name), value (its address), note (in use, and the root it is signed by); then every problem in the file, by its line", "godspeed registry"),
+            ("the file", "/system/services/godspeed/config is yours: change it with `edit`; godspeed only reads it, any number of registries", "edit /system/services/godspeed/config"),
+            ("godspeed registry add <name> <url> <root>", "checks a name (lower-case, digits, hyphens), an address and sha256: plus 64 hex digits, and prints the line to add", "godspeed registry add mirror https://mirror.example/ sha256:..."),
+            ("godspeed registry use <name>", "prints the `use` line: only the one in use is searched and installed from, so a package is never found in two places", "godspeed registry use mirror"),
+            ("turn one off", "put # in front of its line; `use` naming it says which line", ""),
+            ("remove or move one", "delete its line, or change its address: its name and root keep what was fetched from it", ""),
+            ("http://", "a registry may be plain http, by name or IPv4 address (a lab): every command says what is fetched is visible on the network; every signature is still checked", "godspeed registry add lab http://192.168.4.40:8000/ sha256:..."),
+            ("when a shipped registry moves", "a registry still at an address the image says it has left, signed by its root, is reached at the new one, and every command says to change its line", ""),
             ("what an install remembers", "the registry it came from: an update fetches from there, not from whichever is in use", ""),
         ], false),
         ("godspeed", "search") => help_block(ctx, "godspeed search", "the packages the registry vouches for", &[
@@ -16139,7 +16139,7 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     godspeed_show(ctx, fmt_into(&mut q, format_args!("download {} {}", link, path)))
 }
 
-/// `godspeed registry [add | use | remove]`, `godspeed config [set]`, `godspeed check`
+/// `godspeed registry [add | use]`, `godspeed config [set]`, `godspeed check`
 /// (`utilities/61_godspeed.md`). The table without its `status` row, as a grid; the command fails when
 /// the status says so.
 #[inline(never)]
@@ -16148,8 +16148,9 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
         gs::io::println(ctx, "usage: godspeed search | info | fetch | install | upgrade | uninstall | list | verify | remove | trust | registry | config | check - `godspeed help` says what each does");
         return Err(ShellError::Unknown);
     }
-    // TRUSTING A NEW ROOT IS ASKED FIRST, here where the console is: the package manager answers in a
-    // table and cannot read a key. `yes` as a last word answers it, as for `seal`, so a script can.
+    // TRUSTING A KEY IS ASKED FIRST, here where the console is: the package manager answers in a table and
+    // cannot read a key. `yes` as a last word answers it, as for `seal`, so a script can. (A registry is not
+    // asked about: `godspeed registry add` writes nothing, it prints the line the operator puts in the file.)
     let mut words: [&str; 8] = [""; 8];
     let mut nw = 0usize;
     for w in arg.split_whitespace() {
@@ -16159,60 +16160,6 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     }
     let mut line_buf = [0u8; 512];
     let mut line = arg.trim();
-    if nw >= 5 && words[0] == "registry" && words[1] == "add" {
-        let yes = nw == 6 && words[5] == "yes";
-        if nw > 6 || (nw == 6 && !yes) {
-            gs::io::println(ctx, "usage: godspeed registry add <name> <url> <root> [yes]");
-            return Err(ShellError::Unknown);
-        }
-        gs::io::println_fmt(ctx, format_args!(
-            "registry {} at {} - anything signed by {} will be trusted as coming from it.", words[2], words[3], words[4]));
-        if !yes {
-            gs::io::print(ctx, " Trust this root? [y/N]: ");
-            if !read_confirm(ctx) {
-                gs::io::println(ctx, "godspeed: cancelled - nothing was added");
-                return Ok(());
-            }
-        }
-        // The request without the `yes`: the package manager is never told a person agreed, only what to add.
-        let mut n = 0usize;
-        for (i, w) in words[..5].iter().enumerate() {
-            let b = w.as_bytes();
-            if n + b.len() + 1 > line_buf.len() { break; }
-            if i > 0 { line_buf[n] = b' '; n += 1; }
-            line_buf[n..n + b.len()].copy_from_slice(b);
-            n += b.len();
-        }
-        line = core::str::from_utf8(&line_buf[..n]).unwrap_or("");
-    }
-    // MOVING A REGISTRY is asked first too: its requests go to another host from now on. Its root stays, so
-    // nothing served there is believed unless that root signs it.
-    if nw >= 4 && words[0] == "registry" && words[1] == "move" {
-        let yes = nw == 5 && words[4] == "yes";
-        if nw > 5 || (nw == 5 && !yes) {
-            gs::io::println(ctx, "usage: godspeed registry move <name> <url> [yes]");
-            return Err(ShellError::Unknown);
-        }
-        gs::io::println_fmt(ctx, format_args!(
-            "registry {} moves to {} - its requests go there from now on, and only what its own root signs is believed.",
-            words[2], words[3]));
-        if !yes {
-            gs::io::print(ctx, " Move it? [y/N]: ");
-            if !read_confirm(ctx) {
-                gs::io::println(ctx, "godspeed: cancelled - nothing was moved");
-                return Ok(());
-            }
-        }
-        let mut n = 0usize;
-        for (i, w) in words[..4].iter().enumerate() {
-            let b = w.as_bytes();
-            if n + b.len() + 1 > line_buf.len() { break; }
-            if i > 0 { line_buf[n] = b' '; n += 1; }
-            line_buf[n..n + b.len()].copy_from_slice(b);
-            n += b.len();
-        }
-        line = core::str::from_utf8(&line_buf[..n]).unwrap_or("");
-    }
     // TRUSTING A KEY DIRECTLY is asked first, with what it means: no registry vouches for what it signs, and nothing
     // but this machine's operator can withdraw it.
     if nw >= 4 && words[0] == "trust" && words[1] == "add" {
@@ -16870,15 +16817,18 @@ fn godspeed_present(ctx: &ShellCtx, mut t: Table) -> Result<(), ShellError> {
     let answered = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status");
     // The status row's note is what a list's rows do not say about themselves (the chain it was verified
     // by, a count, why it is empty), so it is printed under the answer rather than dropped with the row.
-    let mut note = String8L::new();
+    // As long as the package manager's longest note (`Long`: two settings lines, a warning that a registry
+    // moved or is plain http before the chain it was verified by), so neither is cut.
+    let mut note = [0u8; 1024];
+    let mut nl = 0usize;
     if let Some(r) = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"status") {
-        note.set(t.cell_bytes(r, 2));
+        nl = copy_cell(&mut note, t.cell_bytes(r, 2));
     }
     let first = String8L::from(t.col_name(0));
     t.filter(core::str::from_utf8(first.as_bytes()).unwrap_or("item"), "!=", "status");
     godspeed_render(ctx, &t, failed);
-    if note.n > 0 && note.as_bytes() != b"-" {
-        gs::io::println_fmt(ctx, format_args!("  {}", core::str::from_utf8(note.as_bytes()).unwrap_or("")));
+    if nl > 0 && &note[..nl] != b"-" {
+        gs::io::println_fmt(ctx, format_args!("  {}", core::str::from_utf8(&note[..nl]).unwrap_or("")));
     }
     if !answered {
         gs::io::println(ctx, "godspeed: the answer had no status - treat it as incomplete");
@@ -20086,10 +20036,8 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
         "wifi" => wifi_pipe_refusal(arg),
         "audio" => audio_pipe_refusal(arg),
         "godspeed" => match (arg.split_whitespace().next(), arg.split_whitespace().nth(1)) {
-            (Some("config"), Some("set")) => Some("pipe: 'godspeed config set' is an action, not a report, so it cannot start a pipe - the reports are: godspeed search, info, list, plan, resolve, registry, config and check"),
-            (Some("registry"), Some("add" | "use" | "remove" | "move")) => Some("pipe: that 'godspeed registry' verb is an action, not a report, so it cannot start a pipe - the reports are: godspeed search, info, list, plan, resolve, registry, config and check"),
             (Some("fetch" | "remove" | "install" | "uninstall" | "upgrade"), _) | (Some("trust"), Some("reset" | "add" | "remove")) => Some("pipe: 'godspeed fetch', 'remove', 'install', 'uninstall', 'upgrade', 'trust reset', 'trust add' and 'trust remove' are actions, not reports, so they cannot start a pipe - the reports are: godspeed search, info, inspect, list, plan, resolve, verify, trust, registry, config and check"),
-            (Some("config"), _) | (Some("check"), None) | (Some("registry"), None) | (Some("search"), _) | (Some("info"), _) | (Some("list"), _)
+            (Some("config"), _) | (Some("check"), None) | (Some("registry"), _) | (Some("search"), _) | (Some("info"), _) | (Some("list"), _)
                 | (Some("verify"), _) | (Some("trust"), None) | (Some("plan" | "resolve"), Some(_)) => None,
             // A report; a file named by a full path, because a pipe stage is not given the folder it was typed in.
             (Some("inspect"), Some(x)) if !x.ends_with(".gsp") || x.starts_with('/') => None,
@@ -20129,7 +20077,9 @@ fn is_record_producer_service(name: &str) -> bool {
 fn run_producer(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool {
     let (cmd, arg) = split_first(cmdline);
     match cmd {
-        "echo"         => { let _ = cmd_echo(ctx, arg, out); }
+        // One surrounding pair of quotes is stripped here as at the prompt (`utilities/8_echo.md` 2), so
+        // `echo "# a line" | write f` writes the line, not its quotes.
+        "echo"         => { let _ = cmd_echo(ctx, strip_quotes(arg.trim()), out); }
         "session"      => { let _ = cmd_session(ctx, arg, out); }
         "read"         => { let _ = cmd_read(ctx, cwd, arg, out); }
         // "dir" and "find" are record producers (handled on the record path), not text here.

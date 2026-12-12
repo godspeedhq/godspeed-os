@@ -38,6 +38,24 @@ impl Source for Session<'_, '_, '_, '_> {
     }
 }
 
+/// A plain `http://` registry (backlog/fixed/114): one connection per file, nothing encrypted and nothing about the
+/// server checked. What is fetched is believed exactly as from an https registry: only when the chain from the
+/// pinned root signs it, so the transport decides what is visible on the network, not what is trusted.
+pub struct Plain<'c> {
+    pub ctx: &'c ServiceContext,
+    pub host: &'c str,
+    pub port: u16,
+    pub timeout: u32,
+}
+
+impl Source for Plain<'_> {
+    fn get_sized(&mut self, path: &str, on_head: &mut dyn FnMut(&Head) -> bool, sink: &mut dyn FnMut(&[u8]) -> bool)
+        -> Result<Head, Fail> {
+        let u = crate::config::Url { host: self.host, port: self.port, base: path };
+        crate::download::plain_get(self.ctx, &u, self.timeout, on_head, sink)
+    }
+}
+
 /// The longest file path a `.gsp` may be opened from.
 pub const GSP_FILE_MAX: usize = 200;
 

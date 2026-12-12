@@ -1,6 +1,6 @@
 # 114. The registry settings are a fixed table the program rewrites
 
-**Status: OPEN (2026-12-12),** being fixed on `feat/registry-address`.
+**Status: FIXED (2026-12-12),** on `feat/registry-address`, QEMU-verified; not pushed, no hardware card.
 
 ## What is wrong
 
@@ -8,11 +8,11 @@
    `services/godspeed-pm/src/config.rs`: the whole settings file is read into one 2 KiB buffer and its
    registries into a table of eight. The bound is how the reader is built, not a rule anyone chose.
 2. **The program rewrites the file the operator owns.** `godspeed registry add`, `use`, `remove` and `move`,
-   `godspeed config set`, and the automatic move of the default registry (`move_retired` in `main.rs`) each
+   `godspeed config set`, and the automatic move of the default registry (in `main.rs`) each
    rebuild the file and write it over the old one in one `fs.write`. `fs` keeps its metadata crash-consistent,
    not a file's contents (CLAUDE.md 6.1), so a power cut during any of them can leave a file that does not
    read. And a file a program rewrites is not plainly the operator's.
-3. **What a new machine knows is Rust.** `DEFAULT_REGISTRY` and `RETIRED_DEFAULTS` are constants in
+3. **What a new machine knows is Rust.** The default registry and the addresses it has left are constants in
    `config.rs`; changing the default registry's domain means editing code.
 4. **A registry is HTTPS only, by a DNS name.** `config::url` refuses `http://` and an IP address. A lab or
    test server with no certificate, or no name, cannot be a registry, although the signatures, not TLS, are
@@ -51,8 +51,24 @@
 6. **Plain `http://` registries, by name or IPv4 address,** with a row on every command that reads one: what
    is fetched is visible on the network; the signatures are still checked.
 
-## Next
+## Done
 
-Build 1 to 6 in that order, then the documentation (`utilities/61_godspeed.md`, `docs/self-hosted-registry.md`,
-`docs/developer-services-design.md` 10.8), then the QEMU suites that drive `registry add`, `use` and `move`
-(`registry`, `registry-domain`, `self-hosted-registry`, and the plain-HTTP case in the last).
+- `config.rs` reads the file through a fixed window, a line at a time (`Lines`, over a `Text` that is the
+  file through `fs` or bytes in a test): any number of registries, a line at most 512 characters. Repeated
+  names are found with a fixed bit filter and a rescan only on a likely repeat, so memory does not grow with
+  the file. 21 host tests, among them a reader fed one byte a call, 1000 registries, a repeat 300 lines
+  apart, every problem by its line, and both shipped files; six mutants of the reader, each caught.
+- `services/godspeed-pm/default-config` (and `default-config-simulated` for the rehearsal build) is what a new
+  machine starts with, compiled in and written once, on first start. The default registry and its retired
+  addresses are lines in it, not Rust.
+- `godspeed registry add` and `use`, and `godspeed config set`, check and print their line; `remove`, `move`
+  and `registry list` point at the file. The shell asks nothing for them now. A retired address is reached at
+  its new one on every command, which asks for the line to be changed.
+- Plain `http://` registries by name or IPv4 address (`source::Plain` over `download::plain_get`), with a
+  warning in every answer's status note, and `godspeed check` reaching one without TLS.
+- Two shell faults found on the way: `echo "..."` in a pipe kept its quotes, against `utilities/8_echo.md`;
+  and the status note under a list was cut at 240 bytes, which a warning and a verification chain together
+  pass.
+- QEMU: `osdev test godspeed` 167 passed, 0 failed (the live registry included); `registry-domain` 15/0;
+  `self-hosted-registry` 13/0, now also installing from the same folder over plain HTTP by `10.0.2.2`. All
+  2026-12-12.

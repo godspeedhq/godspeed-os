@@ -53,14 +53,12 @@ godspeed upgrade <publisher/name>[,...] | all [yes] fetch the newest release of 
 godspeed uninstall <publisher/name>[,...] [yes]    stop them, and no longer start them at boot; asks [y/N] for each
 godspeed uninstall <publisher/name>[,...] purge [yes]  and delete every fetched version too; asks [y/N], naming both
 godspeed cleanup [yes]                             delete every fetched copy nothing uses, and interrupted fetches; asks [y/N]
-godspeed registry                                  the registries this machine knows; one is in use
-godspeed registry add <name> <url> <root> [yes]    know another; asks [y/N] before trusting its root
-godspeed registry use <name>                       search and install from that one from now on
-godspeed registry remove <name>                    forget one (not the one in use)
-godspeed registry move <name> <url> [yes]          the same registry at a new address; asks [y/N]
+godspeed registry                                  the registries this machine knows, the one in use, every problem in the file
+godspeed registry add <name> <url> <root>          check another and print the line to add to the file
+godspeed registry use <name>                       check it is known and print the `use` line
 godspeed config [<key>]                            the plain settings, or one, and where each came from
-godspeed config set <key> <value>                  change one setting, checked first
-godspeed check                                     reach the registry in use over verified TLS, one row per step
+godspeed config set <key> <value>                  check a setting and print its line
+godspeed check                                     reach the registry in use (verified TLS, unless plain http), one row per step
 godspeed help                                      what each does
 godspeed version
 ```
@@ -76,40 +74,54 @@ is never found in two places at once.
 
 A registry is three things, kept together on one line of the file:
 
-- a **name** - what `use` and `remove` call it: 1 to 32 lower-case letters, digits and hyphens;
-- an **address** - `https://` only, because the transport is TLS;
+- a **name** - what `use` calls it: 1 to 32 lower-case letters, digits and hyphens;
+- an **address** - `https://` and a DNS name, which TLS checks the certificate against; or plain `http://`,
+  by a DNS name or an IPv4 address (below);
 - a **signing root** - `sha256:` and 64 hex digits, the root its metadata must be signed by. Each registry
   has its own, so switching registries switches which root is checked and never trusts one registry with
   another's root. It is checked on first contact with the registry: root 1 must have this SHA-256
   (section 4a, step 1).
 
-`godspeed registry add` shows the root and asks `[y/N]` before trusting it, because trusting a root is
-trusting whoever holds its key. `yes` as the last word answers in advance, as for `seal` and `chaos
-max-carnage`; the line naming the root still prints. A registry is added known, not in use, and the answer
-says `godspeed registry use <name>` to switch. `remove` refuses the one in use: switch first, so something
-is always in use.
+**The file is the operator's.** The package manager writes it once, on first start, and from then on only
+reads it (backlog/fixed/114), so a power cut during a command can never leave it half written, and nothing but the
+operator changes it. `godspeed registry add` checks the name, the address and the root, checks the name is
+not in the file already, and prints the line to add; `godspeed registry use` checks the registry is in the
+file and prints the `use` line. The operator puts the line in with `edit`. There is no `remove` or `move`:
+deleting a line removes a registry, changing its address moves it, and both commands say so. Putting `#` in
+front of a line turns a registry off and keeps it; a `use` naming it says which line. There is no limit on
+how many registries the file names: it is read a line at a time.
+
+**Plain `http://` is allowed, with a warning.** A lab's or a test's server may have no certificate and no
+name, so a registry's address may be `http://` by a DNS name or an IPv4 address
+(`http://192.168.4.40:8000/`). What makes a registry trustworthy is its signatures, not TLS: every document
+is still checked against the pinned root, and nothing unsigned is believed. What plain HTTP loses is privacy
+(what is fetched can be seen on the network) and the certainty of reaching the server at all, which the
+signed timestamp's one-day expiry bounds. Every command that uses a plain registry says so in its `status`
+row. The registries shipped in the image are always `https://`, and a registry with no signing root is never
+accepted.
 
 **A fetched package remembers the registry it came from** (in its `origin`), and `list updates` and
 `upgrade` ask there, not whichever registry is in use at the time. Otherwise switching registries would
 quietly change where installed packages update from, and a package with the same name on another registry,
-signed by another key, could replace one. If that registry has been removed, the command says so rather
-than trying another.
+signed by another key, could replace one. If that registry has been taken out of the file, the command says so
+rather than trying another.
 
-**A registry that moves keeps its name and root.** `godspeed registry move <name> <url>` gives a registry
-a new address and changes nothing else, so what this machine has accepted from it (its trust record, kept
-under its name) carries over, and the packages fetched from it, which remember it by name, update from the
-new address. It asks `[y/N]` first, because requests go to another host from then on; `yes` answers in
-advance. Nothing served at the new address is believed unless the registry's own root signs it, so a move
-can lose access to packages but cannot let another registry's packages in. Removing a registry and adding
-it under a new name would instead leave every package fetched from it naming a registry this machine no
-longer knows.
+**A registry that moves keeps its name and root.** Changing the address on its line changes nothing else,
+so what this machine has accepted from it (its trust record, kept under its name) carries over, and the
+packages fetched from it, which remember it by name, update from the new address. Nothing served at the new
+address is believed unless the registry's own root signs it, so a move can lose access to packages but cannot
+let another registry's packages in. Taking a registry out and adding it under a new name would instead leave
+every package fetched from it naming a registry this machine no longer knows.
 
-**When the default registry moves, machines follow on their own.** The addresses the default registry has
-left are listed in the package manager (`RETIRED_DEFAULTS` in `services/godspeed-pm/src/config.rs`). A
-registry still at one of them, AND signed by the default's root, is moved to the current address by the
-next command, which says so in a row naming the old address. A registry signed by any other root is never
-moved, whatever its address. The list is empty while the default has never moved; an address is added when
-it is left and never taken out, so a machine that was off through several moves still arrives.
+**When a shipped registry moves, machines follow on their own.** The registries a new machine knows, and
+every address one of them has left, are a file built into the image, not code:
+`services/godspeed-pm/default-config`, whose `retired <name> <old address>` lines say what was left. A
+registry still at a retired address, AND signed by that registry's root, is reached at the current address by
+every command, which says so and asks for its line to be changed; `godspeed registry` notes it as `MOVED`, with
+the line. Nothing is written for the operator. A registry signed by any other root is never moved, whatever
+its address. A retired line is added when an address is left and never taken out, so a machine that was off
+through several moves still arrives. A `retired` line in the machine's own file is a problem: it is the
+image's to say.
 
 **Running a registry of your own.** A registry is static files served over HTTPS, in the layout a package
 file carries (`docs/developer-services-design.md` 15.1), signed by a root whose SHA-256 is the pin on its
@@ -122,11 +134,12 @@ added there. `godspeed check <https-url>` reaches one page through every step an
 mirroring a registry on storage of your own included, is `docs/self-hosted-registry.md`.
 
 `godspeed registry` is one row per registry: `item` its name, `value` its address, `note` the root it is
-signed by and, for the one in use, `in use`.
+signed by and, for the one in use, `in use`; plain http and a move are noted too. Then every problem in the
+file, one row each by its line, so a file being edited is checked in one go.
 
 ## 3. The settings
 
-`/system/services/godspeed/config`, `#` starting a comment:
+`/system/services/godspeed/config`, one entry a line, `#` starting a comment:
 
 ```
 registry default https://godspeed-registry.bankole-422.workers.dev sha256:d769...146d
@@ -136,9 +149,10 @@ timeout-secs 30
 max-package-mib 64
 ```
 
-A missing file is written with these defaults on first start, so the file always shows what is in effect,
-and `godspeed config` says of each plain setting whether it came from the `file` or is the `default`
-because the key is absent.
+A missing file is written on first start from the image's registries (`services/godspeed-pm/default-config`)
+and every default, so the file shows what is in effect, and `godspeed config` says of each plain setting
+whether it came from the `file` or is the `default` because the key is absent. That is the only time it is
+written. A line is at most 512 characters, an address at most 400.
 
 | key | default | what it is |
 |---|---|---|
@@ -150,17 +164,18 @@ because the key is absent.
 A registry is not a plain setting: `godspeed config set registry` is refused with the command that manages
 registries, and so is `trust-root`.
 
-A file with a problem - an unknown key, a key set twice, a value that does not check, a `use` naming no
-registry, several registries and no `use` line - is never half used: every command names the line and
-refuses until it is fixed. Which registry is in use is never guessed.
+A file with a problem - an unknown key, a key set twice, a value that does not check, two registries of one
+name, a `use` naming no registry or one turned off, several registries and no `use` line - is never half
+used: every command names the first problem by its line and refuses until it is fixed, and `godspeed
+registry` names them all. Which registry is in use is never guessed. A file that names no registry at all
+uses the image's.
 
 **A file written before registries had names** - `registry <url>`, and perhaps `trust-root <root>` on its
-own line - reads as one registry called `default`, in use. The first registry command that changes the
-file rewrites it in the form above; every other line is kept as it was.
+own line - reads as one registry called `default`, in use, and keeps working. A named registry beside it is
+a problem: give the old line a name and a root first.
 
-`godspeed config set` checks the value before writing (a folder ending in `/`, a number in range), keeps
-every other line of the file as it was, and refuses a change that would leave the file unreadable. `edit`
-works on the file too.
+`godspeed config set` checks the value (a folder ending in `/`, a number in range) and prints the line to
+put in the file, in place of that key's line.
 
 ## 4. `godspeed check`
 

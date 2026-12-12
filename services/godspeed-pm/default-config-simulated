@@ -1,0 +1,8 @@
+# THE MOVE, REHEARSED: the default-config an image built for `osdev test registry-domain` carries (the
+# `simulated-domain` feature), never a release. The default registry at a domain of its own, which public DNS
+# (sslip.io) answers with QEMU's host address, where scripts/simulated_registry.py serves the real registry's
+# signed files under a test certificate. The workers.dev address is the one it has left. See default-config.
+
+registry default https://registry.10-0-2-2.sslip.io:8443 sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d
+use default
+retired default https://godspeed-registry.bankole-422.workers.dev
