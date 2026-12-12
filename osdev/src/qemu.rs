@@ -171,7 +171,9 @@ pub fn run_shell_scripted(image_path: &Path, smp: u32, cmds: &[String], secs: u6
     let deadline = Instant::now() + Duration::from_secs(secs);
     let prompts = |b: &Arc<Mutex<Vec<u8>>>| -> usize {
         let v = b.lock().unwrap();
-        v.windows(4).filter(|w| *w == b"gsh>").count()
+        // `...> ` is the prompt inside a block typed over several lines (`backlog/105`): the shell is
+        // waiting for the next line, so it is a fresh prompt as much as `gsh> ` is.
+        v.windows(4).filter(|w| *w == b"gsh>" || *w == b"...>").count()
     };
     // Wait for a prompt count above `seen`, or the bound. True if it came.
     let await_prompt = |seen: usize| -> bool {
