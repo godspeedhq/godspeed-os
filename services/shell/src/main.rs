@@ -3342,9 +3342,9 @@ fn classify_typed(ctx: &ServiceContext, line: &[u8], sess: &Session) -> Typed {
 /// between statements through the command's watch, as for any command. Afterwards every function the
 /// buffer holds becomes the session's, and a secret it read is wiped.
 ///
-/// Statements run one level down (`depth` 1), as in any script, so a library command, `run`, `repeat` and
-/// `assert` are refused inside a typed line for the reason they are inside a script: each is one more
-/// interpreter on the shell's stack. `#[inline(never)]` keeps the script buffer off the prompt loop's frame.
+/// Statements run one level down (`depth` 1), as in any script, so `run`, `selfcheck` and a library command
+/// are refused inside a typed line for the reason they are inside a script: each is one more interpreter on
+/// the shell's stack. (`repeat` and `assert` run.) `#[inline(never)]` keeps the script buffer off the prompt loop's frame.
 #[inline(never)]
 fn run_typed(ctx: &ShellCtx, cwd: &mut Cwd, text: &[u8]) -> Result<(), ShellError> {
     let Ok(mut sess) = ctx.session.try_borrow_mut() else {

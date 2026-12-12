@@ -77,14 +77,15 @@ reached, and each is also the point at which the work belongs in a script.
 | A typed block holds 1024 bytes | The block is abandoned and nothing of it runs; the message says to put it in a script |
 | A block in history is one 256-character line | A longer block runs, and is said not to be kept |
 | The session holds 32 bindings, 4 KiB of values (48 bytes for a `let mut`), 2 KiB of function source | A binding or function past it is refused, by name |
-| `run`, `repeat`, `assert` and the library commands are refused inside a typed line | As inside a script: each is one more interpreter on the shell's 256 KiB stack. Type them on a line of their own |
+| `run`, `selfcheck` and the library commands (`health`, `online`, `size`, `busiest`) are refused inside a typed line | As inside a script: each is one more interpreter on the shell's 256 KiB stack. Type them on a line of their own. `repeat` and `assert` do run; `help` and `docs` print whole rather than open their browser |
 | `session` is refused inside a typed line | The running line holds the session; type `session` on its own |
 | A string, a quote or a `$( )` does not continue onto the next line | Only an open `{` does (§2) |
 | `else` goes on the `}` line | A balanced `if` runs on Enter, before a separate `else` line could arrive |
 | A `{` or `}` is structural at the prompt, as in a script | `echo {` opens a block; quote it (`echo '{'`) to print a brace |
 | A `$` is a reference at the prompt now | `echo $5` still prints `$5` (a digit is not a name), but `echo $x` expands `x` or fails loudly; quote it (`echo '$x'`) for the text |
 | Nothing from the prompt reaches a script | A `run` starts with an empty table of its own |
-| A line that uses `$` runs as a statement, so it cannot hand a session value to `run`, `repeat` or a library command | `run /s.gsh $gw` and `repeat wait 60 ping count 1 $gw` are refused; type the value itself, or write the loop at the prompt: `loop { ping count 1 $gw; if !wait 60 { break } }` |
+| A line that uses `$` runs as a statement, so it cannot hand a session value to `run` or `selfcheck` | `run /s.gsh $gw` is refused; type the value itself. `repeat wait 60 ping count 1 $gw` works |
+| A `for` loop's variable stays after the loop, as in a script | `for f in range 3 { ... }` leaves `let mut f = 2` in the session; `session forget f` removes it |
 | The session is lost when the shell restarts | As every other part of a restarted shell is (CLAUDE.md 6.2) |
 | A secret is not kept past its line | `input secret` values are wiped after the line that read them, so a secret cannot be reused on the next line |
 
