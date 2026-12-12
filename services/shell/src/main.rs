@@ -5444,7 +5444,13 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
     }
     // A script stopped with `q` says so; a part of `selfcheck` leaves that to the suite's own line.
     if aborted && tally.is_none() {
-        out.line(ctx, "run: STOPPED at your request - the statements after this point did not run");
+        // Quiet is a line typed at the prompt or a library command, neither of which the operator started
+        // with `run`, so it is not named `run` here.
+        out.line(ctx, if quiet {
+            "stopped at your request - the statements after this point did not run"
+        } else {
+            "run: STOPPED at your request - the statements after this point did not run"
+        });
     }
     if let Some(t) = tally {
         t.ran += ran;
