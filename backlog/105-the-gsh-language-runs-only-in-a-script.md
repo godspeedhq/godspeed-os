@@ -61,12 +61,36 @@ language from its own prompt.
 8. **POSIX words point at ours.** `while`, `until`, `do`, `done`, `then`, `fi`, `elif`, `esac`, `unset`
    and `export` join `FOREIGN_HINTS`: each answers with the gsh form and runs nothing.
 
-## What the first version does not do
+## Limits, on purpose
 
-- **A library command, `run`, `repeat` or `assert` inside a typed block is refused**, as inside any
-  script, because each is one more interpreter on the shell's stack. A typed loop calling `selfcheck` is
-  the case that wants it. Lifting it needs the shell's deepest path measured with it allowed (the Pi 4's
-  shell stack overflow is still open, which is the reason not to guess) and is left open here.
+The operator's direction (2026-12-12): nobody is expected to paste a `selfcheck` script into the prompt, so
+the prompt's limits are written down as decisions, not as debt to lift. They keep a typed line small, and
+each is the point at which the work belongs in a script. `docs/scripting.md` section 14 is where a reader
+meets them; the same list:
+
+**Limits, on purpose.** The prompt is for a line or a short block typed by a person. A script is for
+anything longer, and `run` is how it runs. Each limit below is a fixed ceiling, refused loudly when it is
+reached, and each is also the point at which the work belongs in a script.
+
+| Limit | What happens at it |
+|---|---|
+| A typed block holds 1024 bytes | The block is abandoned and nothing of it runs; the message says to put it in a script |
+| A block in history is one 256-character line | A longer block runs, and is said not to be kept |
+| The session holds 32 bindings, 4 KiB of values (48 bytes for a `let mut`), 2 KiB of function source | A binding or function past it is refused, by name |
+| `run`, `repeat`, `assert` and the library commands are refused inside a typed line | As inside a script: each is one more interpreter on the shell's 256 KiB stack. Type them on a line of their own |
+| `session` is refused inside a typed line | The running line holds the session; type `session` on its own |
+| A string, a quote or a `$( )` does not continue onto the next line | Only an open `{` does (§2) |
+| `else` goes on the `}` line | A balanced `if` runs on Enter, before a separate `else` line could arrive |
+| A `{` or `}` is structural at the prompt, as in a script | `echo {` opens a block; quote it (`echo '{'`) to print a brace |
+| A `$` is a reference at the prompt now | `echo $5` still prints `$5` (a digit is not a name), but `echo $x` expands `x` or fails loudly; quote it (`echo '$x'`) for the text |
+| Nothing from the prompt reaches a script | A `run` starts with an empty table of its own |
+| A line that uses `$` runs as a statement, so it cannot hand a session value to `run`, `repeat` or a library command | `run /s.gsh $gw` and `repeat wait 60 ping count 1 $gw` are refused; type the value itself, or write the loop at the prompt: `loop { ping count 1 $gw; if !wait 60 { break } }` |
+| The session is lost when the shell restarts | As every other part of a restarted shell is (CLAUDE.md 6.2) |
+| A secret is not kept past its line | `input secret` values are wiped after the line that read them, so a secret cannot be reused on the next line |
+
+Two changes from the design above, both made while building: `do` and `done` are not hinted (`done` is the
+state `jobs` prints for a finished job, and the foreign-word gate flagged that output as a command), and
+the foreign-word gate now reads every hint, where it skipped any whose answer was not plain words.
 
 ## Closing it
 
