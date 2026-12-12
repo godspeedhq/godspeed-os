@@ -116,7 +116,11 @@ Each file's name says what it was.
 [101](fixed/101-storage-never-came-back-after-a-storm-on-the-visionfive.md)
 [102](fixed/102-the-privilege-table-was-not-tied-to-the-known-privileges.md) [103](fixed/103-the-licence-does-not-follow-the-architecture.md)
 [105](fixed/105-the-gsh-language-runs-only-in-a-script.md) [106](fixed/106-every-key-appears-twice-after-an-app-closes.md)
-[107](fixed/107-five-miscis-lean-models-were-joined-only-partly.md)
+[107](fixed/107-the-reply-cap-was-a-capability-only-below-the-whole-kernel.md)
+[108](fixed/108-a-wakeup-could-be-lost-between-ipc-and-the-scheduler.md)
+[109](fixed/109-memory-steps-were-not-tied-to-the-running-task.md)
+[110](fixed/110-interrupt-life-was-not-one-for-one-with-spawn-and-death.md)
+[111](fixed/111-the-handshake-model-was-not-joined-to-the-scheduler-model.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required
