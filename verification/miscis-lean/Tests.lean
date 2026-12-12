@@ -30,3 +30,4 @@ import Tests.JoinAll
 import Tests.JoinBlock
 import Tests.JoinMemAct
 import Tests.JoinIrqLife
+import Tests.JoinHandshake

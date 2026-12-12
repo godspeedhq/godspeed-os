@@ -213,6 +213,7 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Proofs/KillAct.lean` | every death has a running cause: the victim, or a SERVICE_CONTROL holder (J-25) |
 | `MISCIS/JoinAll.lean`, `MISCIS/Proofs/JoinAll.lean`, `Tests/JoinAll.lean` | the whole joined kernel with the reply cap a capability: `Sys6a` and `Sys3c` in lockstep, and a run where a reply lands (J-26) |
 | `MISCIS/JoinBlock.lean`, `MISCIS/Proofs/JoinBlock.lean`, `Tests/JoinBlock.lean` | IPC's waits tied to the scheduler's `blocked`: a task IPC releases is woken, no wakeup is lost (J-27) |
+| `MISCIS/JoinHandshake.lean`, `MISCIS/Proofs/JoinHandshake.lean`, `Tests/JoinHandshake.lean` | every interleaving of the kill-and-claim handshake is a run of the scheduler model (J-30) |
 | `MISCIS/JoinIrqLife.lean`, `MISCIS/Proofs/JoinIrqLife.lean`, `Tests/JoinIrqLife.lean` | interrupt life one for one with spawn and death; a dying owner's unmask passes the kernel's own-endpoint check (J-29) |
 | `MISCIS/Proofs/JoinIrqOwn.lean` | a route's owner is the capability model's live task, the route its own endpoint (J-24) |
 | `MISCIS/JoinSchedAct.lean` (and its proofs) | the scheduling join with each step's actor, capability steps included (`MISCIS/StepAct.lean`): a system call is made by a task a core runs (J-20, J-21) |

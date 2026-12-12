@@ -60,3 +60,5 @@ import MISCIS.JoinBlock
 import MISCIS.Proofs.JoinBlock
 import MISCIS.JoinIrqLife
 import MISCIS.Proofs.JoinIrqLife
+import MISCIS.JoinHandshake
+import MISCIS.Proofs.JoinHandshake

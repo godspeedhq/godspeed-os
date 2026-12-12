@@ -154,8 +154,8 @@ What the machine-checked results do NOT establish. Read this before citing any o
     `timer_tick_from_irq`, `run` and `block_and_reschedule` are source-reviewed to make the same accesses in the same
     order; one switching core, one claim, one killer (a second killer of the same task finds it Dead under the slot
     lock and returns); `claimed_is_ours`'s pin check is a step that makes the re-read fail, not a model of the pin;
-    the abandoned kill (a wait that times out frees nothing) is not a step, which only removes frees. It is not
-    joined to the scheduler model, where the claim stays one step (A20).
+    the abandoned kill (a wait that times out frees nothing) is not a step, which only removes frees. **Joined to
+    the scheduler model 2026-12-12** (item 29): every interleaving reads as a run of it.
 24. **The reply cap is tied to the capability model by a ghost record of its slot** (`MISCIS/JoinReplyCap.lean`,
     2026-12-11). The kernel keeps a call's number in the capability (`Capability::call`); the model keeps, per call,
     the task and slot its reply cap is in (`loc`). Where this allows more than the kernel, each only adding runs, so
@@ -215,3 +215,16 @@ What the machine-checked results do NOT establish. Read this before citing any o
     interrupt model is refused by the model, which only removes runs); the ids a spawn takes beyond the task's
     own endpoint are not matched to anything in the capability model, which has one endpoint per task. Like items
     26 and 27 it is a lockstep on `Sys6a`, beside them.
+29. **The interleaved handshake refines the scheduler model** (`MISCIS/JoinHandshake.lean`, 2026-12-12). Each
+    handshake state is read as a scheduler state: `p` and `n` are two slots pinned to core 0, a slot is in use until
+    the killer frees it, core 0's CORE_CURRENT is `n` from the re-read that confirms the claim on and `p` before it,
+    and a task the scheduler would call Running with no core on it is Ready. Proved (J-30): every step the kernel's
+    code allows is zero, one or two scheduler steps (the claim is `pick` at the re-read, the store of Dead is `kill`
+    then `tidy`, the free is `release` with its guard met), so every handshake state is a scheduler state reached
+    from boot and the scheduler model's theorems hold of it. A20's one-step claim is thereby a proved abstraction of
+    the access-by-access one, for this race. `Tests/JoinHandshake.lean` shows the code without the re-read reaching
+    a state the scheduler model never does (core 0 on a released slot). Not claimed: the scheduler model has no
+    CORE_LEAVING, so it cannot see the core still on `p`'s stack after the re-read, and would allow a release of `p`
+    there that the handshake never takes; that window is `handshake_safe`'s alone, which is why the handshake model
+    stays beside the scheduler's, not inside it. The join is for the handshake's one core, one claim and one killer
+    (item 23), and is not carried up into `Sys5` or `Sys6`, whose scheduler steps stay whole.

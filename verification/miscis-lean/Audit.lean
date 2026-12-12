@@ -256,3 +256,12 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinIrqLife.dying_unmask
 #print axioms MISCIS.Tests.JoinIrqLife.irq_kill_untied
 #print axioms MISCIS.Tests.JoinIrqLife.irq_kill_refused
+#print axioms MISCIS.Handshake.sch_init
+#print axioms MISCIS.Handshake.refine_step
+#print axioms MISCIS.Handshake.handshake_sch_reachable
+#print axioms MISCIS.Handshake.handshake_cur_valid
+#print axioms MISCIS.Handshake.free_is_release
+#print axioms MISCIS.Tests.JoinHandshake.good_reachable
+#print axioms MISCIS.Tests.JoinHandshake.good_state
+#print axioms MISCIS.Tests.JoinHandshake.bad_run
+#print axioms MISCIS.Tests.JoinHandshake.bad_unreachable
