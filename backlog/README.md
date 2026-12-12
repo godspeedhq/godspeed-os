@@ -53,7 +53,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [75](75-one-directory-lists-the-same-name-twice.md) One directory lists the same name twice
 - [78](78-a-device-behind-the-wyse-usb3-hub-wedges-the-xhci-command-ring.md) A device behind the Wyse's USB3 hub wedges `xhci`'s command ring, and the keyboard is lost until a root port changes
 - [86](86-a-client-sends-to-events-one-generation-late-after-a-kill-storm.md) Some client sends to `events` one generation late for about 30 s after a kill storm
-- [87](87-the-wyse-serial-echo-corrupts-what-was-typed.md) The Wyse's echo of a typed line was corrupted while the shell received it clean
 - [90](90-adversarial-verification-and-executable-commandments.md) Adversarial verification of the kernel, and the commandments made more executable
 - [91](91-a-driver-is-replaced-cold-and-a-hot-handover-for-drivers-is-designed-not-built.md) A driver is replaced cold; a hot handover for drivers is designed, not built
 - [92](92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md) An app cannot be sent to the background, so nothing can tell it a newer version is installed
@@ -117,6 +116,7 @@ Each file's name says what it was.
 [101](fixed/101-storage-never-came-back-after-a-storm-on-the-visionfive.md)
 [102](fixed/102-the-privilege-table-was-not-tied-to-the-known-privileges.md) [103](fixed/103-the-licence-does-not-follow-the-architecture.md)
 [105](fixed/105-the-gsh-language-runs-only-in-a-script.md) [106](fixed/106-every-key-appears-twice-after-an-app-closes.md)
+[87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required
 
