@@ -1,108 +1,130 @@
 # GodspeedOS Licensing
 
-> **Status:** **Settled.** This is the recorded licensing decision, now backed by real
-> `LICENSE` files: the OS is **GPL-2.0-only** (repo-root `LICENSE`) and the SDK + examples
-> are **Apache-2.0** (`sdk/LICENSE`). Per-file `SPDX-License-Identifier` tags mark every
-> source file's zone. This document records the *strategy* and *rationale* behind that text.
+> **Status: split licensing, 2026-12-12.** A copyleft core and a permissive ecosystem. Each file's
+> `SPDX-License-Identifier` (or `REUSE.toml`, for a file that cannot carry one) is what decides; the texts
+> are in `LICENSES/`, and `scripts/spdx_check.py` holds the repository to this page on every build. The
+> evidence behind every placement is `audits/2026-12-12-licensing-audit.md`.
 >
-> **Where the terms are written.** `sdk/LICENSE` carries the Apache-2.0 text for the SDK
-> (`sdk/rust`), the standard library (`stdlib/rust`) and `examples/`; the last two have no `LICENSE`
-> file of their own and are marked by their SPDX tags, and nor do the three Apache-2.0 crates under `lib/`. The protocol crates beside the SDK - `lib/wifi`,
-> `lib/tls` and `lib/audio` - are GPL-2.0-only, like the OS, and their tags say so. The USB domain library, `lib/usb`, is
-> Apache-2.0 instead: a contributor's USB driver links it, as it links `gs` (operator, 2026-12-09).
-> So is `lib/churn`, the tear pattern of the `churn` power-cut test: it left the SDK on 2026-12-09
-> unchanged, and keeps the licence it had there. And `lib/supcmd`, the supervisor's message format,
-> which followed it the same day for the same reason.
-> `scripts/spdx_check.py` checks on every build that each tracked `.rs` file carries a tag, and that
-> the tag is its tree's licence.
+> **This page explains; it is not legal advice.** It says what the licences permit and what the project
+> intends, in plain words. Where the two could differ, the licence texts govern, and where a point is
+> still with a lawyer, this page says so.
 
-## 1. The decision
+**Strong guarantees at the centre. Maximum freedom at the edges.** Build whatever you want on GodspeedOS,
+commercialise it, run your own infrastructure and own your distribution. When you distribute a modified
+version of the protected core, keep that core open.
 
-| Component | License | Why |
+## 1. Which licence covers what
+
+| Component | Licence | Why |
 |-----------|---------|-----|
-| **The OS** - kernel + trusted root (`supervisor`, arch, smp) + system services (`events`, `block-driver`, `fs`, drivers, `shell`) + host tooling (`osdev`) + tests | **GPL-2.0-only** (like Linux) | The OS itself stays free and open; improvements flow back. |
-| **SDK** (`sdk/rust`) and the **standard library** (`stdlib/rust`) | **Apache-2.0** | Services link them; permissive keeps the app ecosystem free to choose any license. Apache-2.0 adds an explicit patent grant over plain MIT. |
-| **The churn pattern** (`lib/churn`) | **Apache-2.0** | Moved out of the SDK unchanged on 2026-12-09 (it is arithmetic, not a kernel call), so it keeps the SDK's licence; only `copier` and the shell link it. |
-| **The supervisor's message format** (`lib/supcmd`) | **Apache-2.0** | Moved out of the SDK unchanged on 2026-12-09 (constants and one encoder, no kernel call), so it keeps the SDK's licence; the SDK re-exports it, and the supervisor and the in-tree tools that ask it link it. |
-| **The USB domain library** (`lib/usb`) | **Apache-2.0** | A contributor's USB driver links it, as it links `gs`, so it is permissive for the same reason; its code came from the SDK as Apache-2.0 (operator, 2026-12-09). |
-| **Examples** (`examples/`) | **Apache-2.0** | They are reference apps meant to be copied as the starting point for real services; permissive keeps that copy unencumbered. |
-| **Userspace services / apps** | **Any license** (their authors' choice) | They are separate programs over IPC - not derivative works of the kernel. A service built against the SDK carries **no copyleft**, so proprietary commercial services are fine. |
-| **Bundled bootloader** (Limine) | **BSD-2-Clause** (upstream; preserve its notice) | A separate program; GPL-compatible (§3). |
+| **The kernel, MISCIS** (`kernel/`, every `arch/<isa>`) | **GPL-2.0-only** | The protected foundation: capability enforcement, memory isolation, scheduling, IPC, interrupts, SMP routing. |
+| **The supervisor** (`services/supervisor/`) | **GPL-2.0-only** | Supervisor recovery, service lifecycle and the trusted root. |
+| **Their verification** (`verification/`, `tests/kani`, `tests/creusot`, `tests/host-ipc`) | **GPL-2.0-only** | The Lean model of the kernel, and the proofs and host tests that compile the kernel's own files. |
+| **The SDK, `gs` and the libraries** (`sdk/rust`, `stdlib/rust`, `lib/*`) | **MIT OR Apache-2.0** | Every program links them. A GPL binary (the supervisor, or a driver still under review) links some of them too, and Apache-2.0 alone cannot be linked into GPL-2.0-only code; the MIT option can. Everyone else may take them under Apache-2.0 and its patent grant. |
+| **Public interfaces** (`contracts/`, every service's `contracts/*.toml`, the banner in `assets/`) | **MIT OR Apache-2.0** | The contract format is how any program, from anyone, declares what it needs; the supervisor compiles each contract in. |
+| **Four files the supervisor compiles in** (`services/probe/src/table.rs`, `services/godspeed-pm/src/{toml_lines,meta,check}.rs`) | **MIT OR Apache-2.0** | They are compiled into the GPL supervisor by `#[path]`. |
+| **System services and drivers** (`events`, `fs`, `console`, `shell`, `net-stack`, `block-driver`, `xhci`, `nic-driver`, ...) | **Apache-2.0** | Separate programs over IPC. Permissive, so a company may modify one and keep its changes. |
+| **Tools, scripts, examples** (`osdev/`, `scripts/`, `editors/`, `examples/`) | **Apache-2.0** | Build and deployment tooling, and the reference programs people copy to start their own. |
+| **Documentation** (`docs/`, `website/`, `utilities/`, top-level `.md`) | **Apache-2.0** | Original prose and public specifications, permissive so that anyone may implement them. Code a page includes keeps its own licence (section 10). |
+| **Not yet relicensed:** `services/wifi-usb`, `services/wifi-driver`, `services/dwc2` | **GPL-2.0-only** (unchanged) | Each contains material derived from GPL-licensed Linux or vendor drivers. They stay GPL until each item is reimplemented or cleared (audit, provenance). Being separate programs, they impose nothing on anything else. |
+| **Not yet relicensed:** `services/godspeed-pm` | **GPL-2.0-only** (unchanged) | Its pinned `godspeed-package` dependency (from `godspeed-cli`) is GPL-2.0-only at that revision. |
+| **Vendor firmware** (`nonfree/*`) | **each vendor's terms** | See 5a. |
+| **Third-party work** carried or quoted | **its own terms** | `THIRD-PARTY-NOTICES.md`, and each image's licence bundle (section 7). |
 
-### 1a. Two SDK files relicensed, 2026-10-25
+The rest of this page explains why, what that lets you do, and when an obligation applies.
 
-`sdk/rust/src/trace.rs` and the SDK's `churn` module (since 2026-12-09 its own crate, `lib/churn/src/lib.rs`) carried GPL-2.0-only tags from their first commits,
-inside the Apache-2.0 SDK, and no commit or document gave a reason. It mattered most for `trace.rs`: the
-SDK's own `service_context.rs` calls it on every send and publish, so every program built on the SDK or
-on `gs` compiled GPL code in, which is the case this split exists to prevent. Both files have one
-author, the copyright holder, who relicensed them Apache-2.0 on 2026-10-25, so the SDK is wholly what
-the table above says it is. `scripts/spdx_check.py` had recorded the two as named exceptions; it records
-none now.
+## 2. Why the split
 
-The one-line summary: **copyleft OS, permissive ecosystem.** GodspeedOS-the-OS is
-GPL-2.0-only and open; what you build *on* it (against the Apache-2.0 SDK) is yours.
+GodspeedOS takes Linux's reciprocity for its core and FreeBSD's freedom for everything else.
 
-## 2. The license boundary is the capability/IPC boundary
+- **The core is small and is the system.** The value of GodspeedOS is the coherence of its model:
+  explicit authority, bounded behaviour, restartability (CLAUDE.md 26.1). The kernel and the supervisor
+  are where that model lives. If you ship an improved capability check, scheduler, IPC path or recovery
+  mechanism, the people who receive it get its source and can improve it in turn.
+- **Everything else is the frontier.** Drivers, services, applications, distributions and infrastructure
+  are where companies and individuals build their own products. A permissive licence there means nobody
+  has to ask whether their work can stay theirs.
+- **The microkernel makes the line real.** Linux needs a note to say a program using system calls is not a
+  derived work, because its drivers live in the kernel. Here every driver and service is a separate program
+  in its own address space, so the licence boundary and the architecture's boundary are the same line.
 
-A microkernel gives GodspeedOS something Linux never cleanly had: an **unambiguous
-non-derivative line.**
+## 3. The boundary is the system interface
 
-- Userspace services are **separate programs** that talk to the kernel only over the
-  syscall ABI / capability IPC. They are never linked into the kernel, never share its
-  address space (§2.2, §3.2, §10.1).
-- Therefore a service is **not a derivative work** of the kernel. The GPL's copyleft
-  reaches the kernel and the trusted root; it does **not** reach across the IPC boundary
-  to userspace.
-- Linux needs a "userspace programs that use syscalls are not derivative works" clarifying
-  note because its boundary is fuzzier (in-kernel modules, etc.). GodspeedOS's strict
-  isolation makes the boundary **structural**, not a promise - the IPC edge *is* the
-  license edge.
+A program on GodspeedOS reaches the kernel only through system calls, and the supervisor and other services
+only through IPC messages and capabilities. It is never linked into the kernel or the supervisor, and never
+shares their memory (CLAUDE.md 3, 10.1).
 
-**The SDK is the one thing that needs care,** because services *link* it. A GPL SDK could
-force apps to GPL by linkage. So the SDK is **permissive** (or LGPL): the kernel stays
-copyleft, but linking the SDK imposes nothing on the app. This is what keeps the
-"portable world" / app ecosystem (`docs/prime.md`) open to any license.
+So the copyright holder's position is that a program which uses the kernel or the supervisor only that way
+is **not a work based on them**, and the GPL does not reach it. That covers a program that:
 
-## 3. The bundled bootloader (Limine)
+- invokes system calls, holds or passes capabilities, or uses the capability system in any way;
+- talks to the supervisor or any service over IPC, or implements a documented service protocol;
+- links the SDK, `gs` or a library under `lib/` (they are permissive for exactly this reason);
+- runs as a service, driver or application, or is installed as a package.
 
-- **Limine is BSD-2-Clause** (permissive). BSD-2-Clause is **GPL-compatible**: permissive
-  code may be bundled with and distributed alongside a GPL project; the only obligation is
-  preserving Limine's copyright notice.
-- Limine is a **separate program** (the bootloader binary), not linked into the kernel -
-  they communicate via the Limine Boot Protocol (a data handoff at boot, `arch/x86_64/
-  boot.rs`). So the licenses do not entangle, exactly as a GPL Linux booted by GPL GRUB or
-  by a BSD bootloader is fine.
-- **Not a lock-in:** Limine is a v1 commitment (Appendix A), not permanent. The kernel owns
-  the handoff; swapping bootloaders (GRUB, direct UEFI, custom) is bounded work in one file.
-  The Prime A/B model's UEFI-boot-variable variant is bootloader-agnostic (`docs/prime.md
-  §8.2`). Limine is kept because it's good, not because we must.
+**What is settled and what is not.** The position above is the project's stated intent. Whether a program
+is a derived work is decided by copyright law, not by any licensor, so this is an interpretation and not a
+guarantee. To make it citable, and to cover the one place where the line is not physical (the supervisor's
+binary contains the images of the services it starts, and an OEM's would contain its own), a formal
+additional permission is drafted: the **System Interface Exception** (`docs/system-interface-exception.md`).
+**It is a DRAFT under legal review and is not in force.** Until it is adopted, the GPL-2.0-only text alone
+governs the kernel and the supervisor.
 
-## 4. Why copyleft for the OS
+**What stays copyleft.** The exception, once adopted, would not weaken the core: a modification of the
+kernel or the supervisor, code linked into either, and code running in the kernel's privileged mode remain
+GPL-2.0-only.
 
-- GodspeedOS's value is the **coherence of the model** (§26.1, *"the model is the
-  product"*). Copyleft keeps that model - and every improvement to it - open and shared,
-  which is the point of building a small, fully-understood system in the open.
-- Copyleft on the *kernel* + permissive *ecosystem* is a deliberate balance: the commons
-  (the OS) stays a commons; the frontier (apps) stays free. It is the opposite of a
-  permissive kernel that can be taken closed.
+## 4. What companies and individuals may do
 
-## 5. The recorded choices
+Subject to each licence's conditions (keeping notices, and for the core, offering source when you
+distribute it), you may:
 
-These were the open questions; they are now decided:
+- **Develop proprietary drivers, services and applications** and distribute them under any licence,
+  including closed source. Link the SDK and `gs` under MIT or Apache-2.0; their terms ask you to keep their
+  notice, nothing more.
+- **Modify Apache-2.0 components** (system services, drivers, tools) **and keep the changes private**, in
+  your own products as well. Apache-2.0 asks you to keep its notices and to mark files you changed; it does
+  not ask you to publish anything.
+- **Use and modify the kernel and supervisor privately** or inside your organisation, with no obligation to
+  publish. The GPL's obligations start only when you distribute.
+- **Create an independent GodspeedOS distribution**, with your own selection of services, your own builds
+  and your own release cycle and update policy.
+- **Operate private or public package repositories**, build and sign your own packages, and keep your own
+  signing keys and trust roots (section 8).
+- **Commercialise products built on GodspeedOS**: sell devices, images, support or services.
+- **Operate entirely independently of GodspeedHQ**: nothing in the system requires GodspeedHQ's
+  repositories, registration, licensing servers, signing keys or distribution services.
 
-1. **GPLv2 vs GPLv3 → GPL-2.0-only.** "Like Linux" - the OS is **GPL-2.0-only**. This is the
-   plain, broadly-understood copyleft for a kernel; the anti-tivoization and patent clauses of
-   GPLv3 were not worth the narrower compatibility surface for v1.
-2. **SDK permissive license → Apache-2.0** (for both the SDK *and* the examples). Apache-2.0
-   adds an explicit patent grant over plain MIT. Note the well-known one-way edge: Apache-2.0 is
-   GPLv3-compatible but *not* GPLv2-compatible - which is exactly why the SDK is a **separate,
-   permissively-licensed** component a service merely links, never code pulled into the
-   GPL-2.0-only kernel. The capability/IPC boundary (§2) keeps the two zones from entangling.
-3. **Where the `LICENSE` files live:** repo-root `LICENSE` (the OS, GPL-2.0-only) + `sdk/LICENSE`
-   (the SDK + examples, Apache-2.0). Every source file additionally carries a one-line
-   `// SPDX-License-Identifier: <id>` tag naming its zone.
-4. **Contributor terms:** a `CONTRIBUTING`/DCO (sign-off) vs a CLA - how inbound
-   contributions are licensed. *(Still to formalize; does not affect the license of the code in tree.)*
+What the licences do not give you: the right to use the GodspeedOS name or marks as if your product were the
+project's own (Apache-2.0 section 6 says so explicitly; the GPL is silent and trademark law applies). The
+project has no trademark policy yet (audit, L9).
+
+### Writing a proprietary service or driver
+
+1. Start from an example (`examples/`, Apache-2.0) or from nothing; your code is yours under any licence.
+2. Depend on `gs` (and, for a driver, `gs::driver`); keep the MIT or Apache-2.0 notice in what you ship.
+3. Declare its needs in a contract, and build it as a package (`utilities/61_godspeed.md`); sign it with
+   your own key.
+4. Install it from your own registry or as a `.gsp` file. Nothing of yours is linked into the kernel or the
+   supervisor; the supervisor reads your package from disk and starts it in its own address space.
+
+If you build your proprietary program into your own supervisor image, as the in-tree services are, that is
+the case the draft exception's paragraph 2 exists for. Until it is adopted, installing it as a package is
+the arrangement with the clearest separation.
+
+## 5. Which GPL, and why
+
+| | GPL-2.0-only (chosen) | GPL-2.0-or-later | GPL-3.0 |
+|---|---|---|---|
+| Apache-2.0-only code can be linked in | no (hence the dual-licensed libraries) | no, unless taken under 3 | yes |
+| Explicit patent licence | implied only | implied only | yes |
+| Installation information for consumer devices ("anti-tivoization") | not required | not required | required |
+| Who decides future terms | the copyright holder | the FSF may | the copyright holder |
+
+GPL-2.0-only is the kernel licence people already understand, and it does not require an OEM that locks a
+device to its own signing keys to hand those keys over, which GPL-3.0 does for consumer products. That keeps
+the core welcoming to exactly the adopters the permissive edge is for. "Or later" would give a third party a
+say over future terms. Nothing in the audit was material enough to change this.
 
 ## 5a. Vendor device firmware, and the `nonfree/` tree
 
@@ -152,11 +174,105 @@ these blobs are still committed under `nonfree/`, not delivered as packages.)*
 The aggregation point matters and is worth stating plainly: the firmware is **data uploaded to a device**,
 not code linked into a GPL work. It does not make the OS a derivative of it, nor the reverse.
 
----
+## 6. When the GPL's obligations apply, and when they do not
 
-## 6. Scope of this document
+**They apply when you distribute** the kernel or the supervisor, or a modified version of either, in source
+or binary form, inside an image, a device or a download. Then you must license that part to your recipients
+under GPL-2.0-only and give them its complete corresponding source, or a written offer of it valid for three
+years (GPL-2.0 section 3).
 
-The `LICENSE` files (repo-root GPL-2.0-only, `sdk/LICENSE` Apache-2.0) are the legal
-instruments; this document records the *strategy* behind them - copyleft OS, permissive
-ecosystem, IPC as the boundary - so the architecture and the license stay aligned rather than
-fighting each other.
+**They do not apply when:**
+
+- you use, modify or run the kernel or the supervisor privately, or inside your organisation;
+- you write, run or distribute programs that use the system interface (section 3);
+- you modify or distribute Apache-2.0 or MIT-licensed components (their own, lighter conditions apply).
+
+**What the GPL never requires.** It does not require you to send changes upstream, to publish them on
+GitHub or anywhere else, or to offer source to anyone who did not receive the binary from you. Contributing
+back is welcome, and a choice.
+
+## 7. How the licences are written down
+
+- **Per file.** Every source file says its licence in an `SPDX-License-Identifier` line. A file that cannot
+  carry one (images, JSON, firmware, the Lean files) is covered by `REUSE.toml`, following the REUSE
+  convention (https://reuse.software).
+- **The texts.** `LICENSES/` holds every licence the repository uses, unmodified: GPL-2.0-only, Apache-2.0,
+  MIT, and each vendor's firmware terms (identical copies of `nonfree/*/LICENCE`). `LICENSE` at the root is
+  the GPL-2.0 text of the core. Each library (`lib/*`, the SDK, `gs`) and `examples/` also carries
+  `LICENSE-MIT` and `LICENSE-APACHE`, so it is unambiguous when copied out on its own.
+- **Cargo.** Every crate's `license` field states its licence, so a crate taken out of this repository
+  still says what it is.
+- **The check.** `scripts/spdx_check.py`, run on every build, fails when a file has no licence or the wrong
+  one for its tree, when a crate's field disagrees, when a GPL-2.0-only crate links or compiles in anything
+  GPL-2.0 cannot carry, when a third-party crate's licence is not on its allow-list, or when a licence text
+  has drifted. It proves each rule against a planted defect every time it runs.
+- **Release artefacts.** Every board image's build writes a licence bundle beside it
+  (`scripts/licence_bundle.py`, into `build/licences/`): `NOTICE`, `THIRD-PARTY-NOTICES.md`, `LICENSES/`, the
+  licence and notice files of every third-party crate linked into the OS, Limine's terms, and the commit the
+  image was built from. The release workflow builds it with `--strict`, so a missing notice or a modified
+  tree fails the release, and publishes it, and the source archive of the released commit, beside the
+  images.
+
+## 8. Independent distributions and package repositories
+
+Nothing in GodspeedOS depends on infrastructure the project runs.
+
+- **The kernel and the supervisor contact no network service.**
+- **Package repositories are configuration.** `godspeed-pm` ships one default registry, and a `registry`
+  line in its settings replaces it, mirrors it or adds others, each pinned to that registry's own root of
+  trust (`services/godspeed-pm/src/config.rs`). A distribution can run its own registry with its own keys.
+- **Trust is per machine.** What a machine trusts is recorded on that machine
+  (`/system/services/godspeed/trust/<registry>/`), and a package is verified against the publisher's key
+  and the machine's trust record (CLAUDE.md 14.1). There is no central authority to register with.
+- **Builds and signing are yours.** Every image is built from this repository with `scripts/board.py`, and
+  packages are signed with keys you hold.
+
+## 9. Questions commercial adopters ask
+
+**Can we ship a closed-source driver for our hardware?** Yes. A driver is a userspace service. Write it
+against `gs`, and distribute it under any licence (section 4).
+
+**Can we modify `fs`, `net-stack` or another service and not publish the change?** Yes. They are
+Apache-2.0: keep the notices, mark the files you changed, and the changes are yours.
+
+**We changed the kernel. Must we publish it?** Only if you distribute it, and then only to the people you
+distribute it to: they receive the source of your kernel under GPL-2.0-only. Private and internal use
+creates no obligation.
+
+**Does running our proprietary application on a GPL kernel make it GPL?** The project's position is no
+(section 3). The formal exception that states it is a draft under legal review.
+
+**Must we contribute our changes back, or put them on GitHub?** No licence here requires that.
+
+**Can we run our own package registry and signing keys?** Yes (section 8).
+
+**Can we sell devices or images built on GodspeedOS?** Yes. If they contain the kernel or the supervisor,
+offer their corresponding source with them, and carry the notices in the licence bundle.
+
+**Is a WiFi driver that is still GPL a problem for us?** Not for your code: it is a separate program. If you
+modify and distribute that driver, its source goes with it under GPL-2.0-only.
+
+**Why "MIT OR Apache-2.0" for the libraries?** You choose. Apache-2.0 gives you an explicit patent licence;
+MIT is what lets a GPL-2.0-only program, like the supervisor, link the same library.
+
+**Does any of this cost money or need permission?** No. There is no commercial licence, no licence server
+and no registration.
+
+## 10. Code shown on this site
+
+This site's own pages are Apache-2.0. Where a page shows source code, or links into the repository, that code
+keeps the licence its file states: **the kernel's and the supervisor's code is GPL-2.0-only** even when it
+appears inside an Apache-2.0 page, the libraries' code is `MIT OR Apache-2.0`, and third-party material keeps
+its own terms (`THIRD-PARTY-NOTICES.md`). The API reference generated from the SDK documents `MIT OR
+Apache-2.0` code. The licence of every file is in its first lines or in `REUSE.toml`.
+
+## 11. History
+
+- **Until 2026-12-12** the whole OS, services and tools included, was GPL-2.0-only, and the SDK, `gs`,
+  `lib/usb`, `lib/churn`, `lib/supcmd` and the examples were Apache-2.0. Releases up to v0.32.0 carry those
+  terms, and anyone may keep using them under them.
+- **2026-10-25:** two SDK files tagged GPL-2.0-only inside the Apache-2.0 SDK (`trace.rs`, and the `churn`
+  module, since `lib/churn`) were relicensed by their author, the copyright holder.
+- **2026-12-12:** the split above. The services, drivers, tools and documentation moved to Apache-2.0, and
+  the libraries to `MIT OR Apache-2.0`, by the copyright holder, the only human author in the history.
+  Trees whose provenance review found GPL-derived material were left as they were.

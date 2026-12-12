@@ -29,7 +29,8 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `anti-patterns.md` | Constitutional violations, each with the correct pattern (CLAUDE.md 21) |
 | `stranger-test.md` | The protocol for CLAUDE.md 22.7 |
 | `compatibility.md` | What v1 promises not to break (gated by `scripts/surface_check.py`) |
-| `licensing.md` | GPL-2.0-only OS, Apache-2.0 SDK and examples; why `nonfree/` firmware is committed |
+| `licensing.md` | The split licensing model: GPL-2.0-only core, `MIT OR Apache-2.0` interfaces, Apache-2.0 elsewhere; the FAQ; why `nonfree/` firmware is committed |
+| `system-interface-exception.md` | The syscall/IPC exception for the kernel and supervisor: a DRAFT under legal review, not in force |
 | `verification-road-map.md` | Post-v1 verification work (non-normative) |
 | `cluster-design.md` | Multi-node cluster mode, far future (CLAUDE.md Appendix C.4) |
 | `prime.md` | GodspeedOS Prime, a minimal self-installing core. Design, not built |

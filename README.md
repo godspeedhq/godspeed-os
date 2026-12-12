@@ -94,6 +94,8 @@ website/     the documentation site           editors/      gsh syntax highlight
 
 ## Licence
 
-The operating system is GPL-2.0-only ([LICENSE](LICENSE), [NOTICE](NOTICE)). The SDK, the standard library,
-`lib/usb`, `lib/churn`, `lib/supcmd` and the examples are Apache-2.0 ([sdk/LICENSE](sdk/LICENSE)), so a service
-written against them is free of the kernel's copyleft. `lib/wifi`, `lib/tls` and `lib/audio` are GPL-2.0-only.
+Split-licensed: a copyleft core and a permissive ecosystem ([NOTICE](NOTICE), [docs/licensing.md](docs/licensing.md)).
+The kernel and the supervisor are GPL-2.0-only ([LICENSE](LICENSE)). The SDK, the standard library and the libraries
+under `lib/` are `MIT OR Apache-2.0`, and the services, drivers, tools, examples and documentation are Apache-2.0, so
+a program written against them is free of the kernel's copyleft. Three WiFi and USB drivers and `godspeed-pm` stay
+GPL-2.0-only for now; the licensing page says why. Every licence text is in [LICENSES/](LICENSES).

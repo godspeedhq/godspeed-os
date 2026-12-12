@@ -81,8 +81,8 @@ a `halt_all_cores` that reaches the other cores, I-cache publication. Then `chao
 
 CLAUDE.md 26.14: the C driver tells us what the silicon wants, and we implement that want as a small
 capability service, discarding how Linux talks to its own kernel. Read the reference as an executable
-datasheet; reimplement, never translate (the kernel is GPL-2.0, driver services link the Apache-2.0
-SDK, so cite behaviour, never paste code); prefer the simplest working reference (BSD, u-boot) for the
+datasheet; reimplement, never translate (the kernel is GPL-2.0-only and driver services are Apache-2.0
+over a `MIT OR Apache-2.0` SDK, so cite behaviour, never paste code); prefer the simplest working reference (BSD, u-boot) for the
 sequence and Linux for quirks; scope to the chips we run. QEMU is not silicon.
 
 **Never assemble a register value out of bit names. Copy the one the reference writes**, for the

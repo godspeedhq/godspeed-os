@@ -333,15 +333,27 @@ viewer's clock. Leave it a literal. When a later year sees substantial developme
 **range** - `Copyright (C) 2026-2027 ...` - as a deliberate edit (the end year is the last year of
 real change, a build-time authorship fact, still not a clock read). Because the notice is one shared
 string, change **every** copy together: `about` and `version` output (`services/shell/src/main.rs`),
-`NOTICE`, `LICENSE` / `sdk/LICENSE`, and the canonical credit line in `utilities/0_conventions.md`
+`NOTICE`, `REUSE.toml`, and the canonical credit line in `utilities/0_conventions.md`
 (rule 5/6); a shell test pins the exact string, so a partial bump fails loudly.
 
 ## License
 
-By contributing, you agree your contributions are licensed under the project's terms: the OS is
-**GPL-2.0-only** (root `LICENSE`); the SDK (`sdk/rust`), the standard library (`stdlib/rust`) and the
-examples are **Apache-2.0** (`sdk/LICENSE`); the protocol crates `lib/wifi`, `lib/tls` and `lib/audio`
-are GPL-2.0-only. Each file's `SPDX-License-Identifier` header is what decides, and a new file carries the
-one its directory uses; [`docs/licensing.md`](docs/licensing.md) has the reasoning.
+**Inbound equals outbound.** A contribution is licensed under the licence of the files it changes or adds,
+and nothing more: GPL-2.0-only in the kernel, the supervisor and their verification; `MIT OR Apache-2.0` in
+the SDK, `gs`, `lib/` and the contracts; Apache-2.0 everywhere else. There is no copyright assignment and no
+contributor licence agreement; you keep the copyright to what you write.
+
+Each file's `SPDX-License-Identifier` says which licence applies, and a new file carries the one its tree uses
+(`scripts/spdx_check.py` fails the build otherwise). A file that cannot carry a comment is covered in
+`REUSE.toml`. [`docs/licensing.md`](docs/licensing.md) has the whole model.
+
+**Code you did not write.** Do not paste code from another project. Reading a reference to learn what the
+hardware needs is encouraged (CLAUDE.md 26.14); copying its implementation is not, above all from GPL
+sources into a permissive tree. If a short quotation is necessary, say where it comes from and under what
+licence, and add its notice to `THIRD-PARTY-NOTICES.md` in the same change.
+
+**Sign your work.** End each commit message with a `Signed-off-by:` line, certifying the Developer Certificate
+of Origin (https://developercertificate.org): that you wrote the change, or otherwise have the right to submit
+it under the licence of the files it touches.
 
 Welcome aboard. Build something that survives the fire.

@@ -3,35 +3,44 @@
               A capability-based microkernel operating system.
      Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors.
 
-SPDX-License-Identifier: GPL-2.0-only
+GodspeedOS is split-licensed: a small copyleft core, and a permissive ecosystem around it. The full
+explanation, with a guide for companies building on GodspeedOS, is docs/licensing.md (and the Licensing
+page of the website). Each file's SPDX-License-Identifier, or REUSE.toml for a file that cannot carry one,
+says which licence that file is under; the texts are in LICENSES/.
 
-GodspeedOS is free software. You may redistribute it and/or modify it under the
-terms of the GNU General Public License, version 2 (GPL-2.0-only) as published by
-the Free Software Foundation - the same license as the Linux kernel. The complete
-text of that license follows this notice.
+  THE CORE IS GPL-2.0-only: the kernel (MISCIS, kernel/), the supervisor (services/supervisor/), and the
+  verification that is about them (verification/, tests/kani, tests/creusot, tests/host-ipc). If you
+  distribute a modified kernel or supervisor, you distribute its source under the same licence. Using,
+  modifying or running them privately or inside your organisation creates no obligation to publish
+  anything.
 
-  COMMERCIAL USE IS WELCOME. The copyleft of the GPL applies to the OPERATING
-  SYSTEM itself: if you modify the kernel, the trusted root (the supervisor), or
-  the system services and distribute your version, you must release those changes
-  under this same license, so the community keeps them.
+  THE INTERFACES ARE "MIT OR Apache-2.0": the SDK (sdk/rust), the standard library gs (stdlib/rust), the
+  libraries under lib/, the contract schema and every service's contract, and the four files the
+  supervisor compiles in from other crates. You may take them under either licence; the MIT option is
+  what lets the GPL-2.0-only supervisor link them.
 
-  USERSPACE IS FREE. This copyright does NOT cover userspace services that use the
-  kernel through its normal syscall / capability / IPC boundary. Writing a service
-  against the GodspeedOS SDK and running it on the kernel is ordinary use of the
-  system and does NOT make that service a derived work of the kernel - exactly as a
-  userspace program calling Linux syscalls is not a derived work of Linux. You may
-  therefore build and distribute services, including proprietary and commercial
-  ones, on GodspeedOS freely. The SDK (under sdk/) is licensed under Apache-2.0
-  (see sdk/LICENSE), so this boundary is explicit and proprietary services are
-  unambiguous.
+  EVERYTHING ELSE IS Apache-2.0: system services, drivers, tools,
+  scripts, examples, documentation and the website - with the exceptions below.
 
-This program is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
-PARTICULAR PURPOSE. See the GNU General Public License below for more details.
+  NOT YET RELICENSED, so still GPL-2.0-only: services/wifi-usb, services/wifi-driver and services/dwc2,
+  whose code includes material derived from GPL-licensed Linux drivers and is under provenance review,
+  and services/godspeed-pm, which links a GPL-2.0-only library from another repository.
+  (audits/2026-12-12-licensing-audit.md says what each is waiting for.)
 
-================================================================================
+PROGRAMS THAT RUN ON GODSPEEDOS. A service, driver or application is a separate program in its own address
+space that reaches the kernel through system calls and reaches the supervisor and other services through
+IPC messages and capabilities. The copyright holder does not regard such a program as a work based on the
+kernel or the supervisor, and the libraries it links to do so are permissive, so you may write, keep
+private, sell and distribute such programs under any licence. A formal additional permission saying this,
+the System Interface Exception, is drafted in docs/system-interface-exception.md. It is a DRAFT under legal
+review and is NOT yet part of any licence: until it is adopted, the GPL-2.0-only text alone governs the
+kernel and the supervisor.
 
-The complete text of the GNU General Public License, version 2, is in the LICENSE
-file alongside this NOTICE. GodspeedOS (the kernel, the supervisor, the system
-services, the tests, and the osdev tooling) is licensed GPL-2.0-only. The
-GodspeedOS SDK and the examples are licensed under Apache-2.0; see sdk/LICENSE.
+THIRD-PARTY WORK. GodspeedOS carries, links or quotes the work of others: Limine (BSD-2-Clause) in x86
+images, the Noto Sans Mono glyphs (SIL OFL 1.1), Rust crates under MIT, BSD, ISC and Apache-2.0 terms,
+short passages from ISC- and BSD-licensed WiFi code, and vendor firmware under nonfree/. Their notices are
+in THIRD-PARTY-NOTICES.md, nonfree/*/LICENCE, and the licence bundle each image build writes
+(scripts/licence_bundle.py).
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the licence texts in LICENSES/.
