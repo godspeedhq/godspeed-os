@@ -101,7 +101,9 @@ def foreign_words():
             "        This check derives its list from that table rather than keeping its own.\n"
             "        If the table moved or was renamed, point this script at it - do not paste a copy.")
     body = re.sub(r"//[^\n]*", "", m.group(1))
-    return dict(re.findall(r'\(\s*"([a-z0-9_-]+)"\s*,\s*"([a-z0-9_ -]+)"\s*\)', body))
+    # The answer may be a whole gsh form (`while` -> `loop { if !<condition> { break } ... }`), so it is read as
+    # any quoted text: a narrower pattern skipped such an entry, and its word went unchecked (2026-12-12).
+    return dict(re.findall(r'\(\s*"([a-z0-9_-]+)"\s*,\s*"([^"]+)"\s*\)', body))
 
 
 def main():
