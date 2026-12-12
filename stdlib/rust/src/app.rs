@@ -68,8 +68,11 @@ impl<'c> App<'c> {
     }
 
     /// Give the console back to the shell and end this program with `status`.
+    ///
+    /// Echo is left OFF. The shell echoes what is typed itself and keeps the kernel's echo off while it
+    /// has the console, so turning it back on here made every key appear twice after an app closed (on
+    /// x86, the one port whose kernel echoes; first seen on the Wyse, 2026-12-12).
     pub fn close(self, status: u32) -> ! {
-        self.ctx.console_echo(true);
         self.ctx.release_console_foreground();
         crate::program::exit(self.ctx, status)
     }

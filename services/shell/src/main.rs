@@ -1003,6 +1003,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                     // A helper whose work that command finished is ended before the prompt returns.
                     tidy_helpers(&ctx);
+                    // The shell owns echo (see where the loop starts). A program that had the console may
+                    // have turned the kernel's echo back on, which on x86 doubles every key typed after it;
+                    // it is turned off again before the next prompt rather than trusted.
+                    ctx.console_echo(false);
                 }
                 pending.len = 0;
                 line.len = 0;
