@@ -102,7 +102,10 @@ What the machine-checked results do NOT establish. Read this before citing any o
     **(a), (b) and (d) are closed, 2026-12-11** (`MISCIS/JoinReplyCap.lean`, item 24): the reply cap is the capability
     model's capability, a joined run where a reply lands is built (`Tests/JoinReplyCap.lean`, `returned`), and a
     numbered send never reaches a queue. That model sits beside `Sys3` and projects onto it (`j3c_base_reachable`);
-    the joins above `Sys3` (`Sys4` to `Sys6`) are still built on `Sys3`, so for them (a) and (d) stand.
+    the joins above `Sys3` (`Sys4` to `Sys6`) are built on `Sys3`. **For the whole joined kernel they are closed too,
+    2026-12-12** (`MISCIS/JoinAll.lean`, J-26, item 26): the whole kernel with actors (`Sys6a`) and the record, its
+    kernel-with-reply-side moving only as `Sys3c` does, reaches only states both reach, and a reply lands in it
+    (`Tests/JoinAll.lean`).
     **(c) is closed, 2026-12-11, in `Sys3` itself and so in every join above it** (`MISCIS/Proofs/JoinReplyAwait.lean`,
     J-22, J-23): a life step's effect on who awaits a reply is framed as the death path does it (`AwFrame`: IPC drops
     a caller's wait only at its target's death or with the call's end; the reply side ends a call only for a caller
@@ -154,7 +157,7 @@ What the machine-checked results do NOT establish. Read this before citing any o
     spend) may act on a call's slot without the record changing, after which no reply lands through it, which only
     removes replies (the kernel's own transfer of a reply cap is the model's `move`); and a slot the record names may
     come to hold another capability with SEND and ONCE for the same mailbox, through which a reply may then land
-    while that call is the one awaited. It sits beside `Sys3`, not under `Sys4` to `Sys6` (item 19).
+    while that call is the one awaited. It sits beside `Sys3`, not under `Sys4` to `Sys6`; item 26 joins the two.
 25. **A capability step a task makes names no actor** (`MISCIS/JoinSchedAct.lean`, 2026-12-11). `DeriveCap`,
     `SendWithCap`, `AcquireSendCap` and `SpawnImage` are life steps of `MISCIS/Join.lean`, whose `Step` carries no
     task, so the actor tie (item 21) does not reach them: in the model, such a step needs no core on the task whose
@@ -167,3 +170,14 @@ What the machine-checked results do NOT establish. Read this before citing any o
     holder, the kernel's three paths to `kill_task_by_slot`; so in the tagged joins a task dies only while something
     that may end it is running. The untagged `Step.kill` keeps its assumption that any live task may die at any step,
     and every theorem proved over it stands.
+26. **The reply cap is a capability in the whole joined kernel, by lockstep** (`MISCIS/JoinAll.lean`, 2026-12-12). A
+    state is the whole kernel with actors (`Sys6a`) and item 24's record. A step either leaves the kernel with its
+    reply side alone (a pick, a scheduler or memory step) or is a step of `Sys3c` that the whole kernel makes as a
+    run of its own steps ending where `Sys3c`'s does: a `Call` is the capability model's transfer of the reply cap
+    and then IPC's call, a landing is the reply and then the spend, each made by a task a core is on; an interrupt
+    delivery is `Sys3c`'s kernel send. So every theorem of `Sys6a` and of `Sys3c` holds of every state reached
+    (J-26). Not claimed: the states inside such a run are `Sys6a`'s and nothing is proved of them here (the kernel
+    makes a `Call`'s transfer and its queueing under one lock, `do_call`, so no other task sees between them); and
+    that every step of the kernel has its step here is argued, not proved: `Sys3c`'s steps are the kernel's (item
+    24), and each kind is shown made by the whole kernel's steps in `Tests/JoinAll.lean` (spawn, call, landing,
+    return), not as a theorem for every state. Item 24's allowances (more than the kernel) carry over unchanged.

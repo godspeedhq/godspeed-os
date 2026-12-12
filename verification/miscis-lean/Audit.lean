@@ -229,3 +229,10 @@ open MISCIS
 #print axioms MISCIS.Tests.Handshake.no_recheck
 #print axioms MISCIS.Tests.Handshake.recheck_saves
 #print axioms MISCIS.Tests.Handshake.frees_after
+#print axioms MISCIS.jall_6a_reachable
+#print axioms MISCIS.jall_3c_reachable
+#print axioms MISCIS.jall_loc_holder
+#print axioms MISCIS.jall_land_through_reply_cap
+#print axioms MISCIS.Tests.JoinAll.reach_A7
+#print axioms MISCIS.Tests.JoinAll.returned_all
+#print axioms MISCIS.Tests.JoinAll.landed_all

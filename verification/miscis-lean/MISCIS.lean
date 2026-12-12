@@ -54,3 +54,5 @@ import MISCIS.JoinMem
 import MISCIS.Proofs.JoinMem
 import MISCIS.Handshake
 import MISCIS.Proofs.Handshake
+import MISCIS.JoinAll
+import MISCIS.Proofs.JoinAll
