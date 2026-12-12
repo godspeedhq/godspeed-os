@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """ONE way to build a bootable image, for any of the four ports.
 
     py scripts/board.py pi2 | pi4 | visionfive | x86  [--crash-window]
@@ -145,6 +145,10 @@ def main():
             fail("%s is OLDER than this build - it was not regenerated.\n"
                  "        Flashing it would test the previous image." % rel)
         print("  %-42s %9d bytes" % (rel, os.path.getsize(p)))
+    # The notices that must travel with the image (docs/licensing.md 7). Never fails a board build; a gap is
+    # printed as NOT RELEASABLE, and the release workflow runs it with --strict.
+    print("")
+    subprocess.call([sys.executable, os.path.join(ROOT, "scripts", "licence_bundle.py")], cwd=ROOT)
     print("")
     print("  deploy:")
     for line in b["deploy"]:
