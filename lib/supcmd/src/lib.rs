@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The supervisor's messages: what its endpoint receives, and the device word its answers carry.
 //!
 //! **A message format, never a library for writing programs.** Everything here is a constant or a

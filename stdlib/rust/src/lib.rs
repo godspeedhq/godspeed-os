@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The GodspeedOS standard library.
 //!
 //! Small, typed wrappers over the mechanisms GodspeedOS already has, so that writing a program does

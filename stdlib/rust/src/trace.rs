@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! What this service is doing, and what every service has done: metrics, traces and the log tail.
 //!
 //! # Two halves, and only one of them was reachable

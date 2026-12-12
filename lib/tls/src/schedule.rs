@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The TLS 1.3 key schedule (RFC 8446 7.1), for SHA-256 and no pre-shared key.
 //!
 //! ```text

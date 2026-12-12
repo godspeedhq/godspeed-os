@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! An 802.11 DATA frame and the ethernet frame it carries, both ways - for every radio whose host sees the
 //! raw frames: the AIC8800 hands up 802.11 data frames, and the RTL8188CUS both hands them up and takes
 //! them from the host to send.

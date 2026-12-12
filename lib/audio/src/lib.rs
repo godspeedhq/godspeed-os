@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! What the audio driver and the shell's `audio` utility say to each other (`docs/audio.md`).
 //!
 //! # Why it is a crate

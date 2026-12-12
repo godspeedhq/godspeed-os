@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # The EHCI USB host driver (legacy controllers; the T630 has one, the Wyse 5070 does not). Pinned to
 # core 3 for interrupt locality (§12.2). Runs in IOMMU passthrough rather than confined, because it
 # legitimately reaches firmware and hub regions - see CLAUDE.md §6.4 and docs/iommu.md.

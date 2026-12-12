@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! An 802.11 beacon or probe response, read from the raw frame: who sent it, its capability field, and its
 //! information elements - the SSID and the channel among them.
 //!

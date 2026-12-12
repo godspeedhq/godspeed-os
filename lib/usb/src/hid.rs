@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! USB HID boot-protocol decoding, shared by the USB host drivers (`xhci`, `ehci`, `dwc2`).
 //!
 //! Moved here from the SDK on 2026-12-08: it describes a device CLASS, so it is a domain library and

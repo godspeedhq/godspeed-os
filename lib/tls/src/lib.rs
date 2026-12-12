@@ -1,12 +1,12 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A TLS 1.3 client for GodspeedOS, written here from RFC 8446.
 //!
 //! # Why this exists
 //!
 //! The native `godspeed` package manager reads the registry over HTTPS, and the operator ruled out plain
 //! HTTP (`docs/developer-services-design.md` 10.3). No TLS library fits this tree as it stands: the one
-//! that fits the no-heap rule is Apache-2.0 only, which GPL-2.0-only cannot include, and the others need
-//! a heap or are C. So the protocol is written here, the way Linux's own TLS is a userspace library: the
+//! that fits the no-heap rule was Apache-2.0 only, which the GPL-2.0-only package manager could not link,
+//! and the others need a heap or are C. So the protocol is written here, the way Linux's own TLS is a userspace library: the
 //! kernel learns nothing about it.
 //!
 //! # What is ours and what is not

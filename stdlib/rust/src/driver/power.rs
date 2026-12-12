@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A driver's POWER: cutting and restoring the power of the device it was granted.
 //!
 //! # Why this exists

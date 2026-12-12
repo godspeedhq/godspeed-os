@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! RFC 8448 section 3, "Simple 1-RTT Handshake": every value the tests check, generated from the RFC text
 //! by a script, never copied by hand. The handshake uses X25519 and TLS_AES_128_GCM_SHA256, the same key
 //! exchange and cipher suite this client uses, so these are the exact computations it performs.

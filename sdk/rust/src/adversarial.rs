@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Adversarial test primitives for the §22 red-team / fuzz / chaos harness (the `probe` service).
 //!
 //! These are the one thing a test service legitimately needs that a safe wrapper cannot otherwise

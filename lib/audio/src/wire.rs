@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The request/reply vocabulary between the audio drivers (`audio-driver`, `pwm-audio`) and the shell's
 //! `audio`.
 //!

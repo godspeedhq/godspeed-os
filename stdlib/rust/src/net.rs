@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The network, without the packing.
 //!
 //! # What this wraps, and what it deliberately does not

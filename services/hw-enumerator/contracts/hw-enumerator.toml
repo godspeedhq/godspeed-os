@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # Hardware DISCOVERY in userspace (step D2, docs/service-ownership.md).
 #
 # §4.3 names six kernel responsibilities and bus enumeration is not among them. The kernel keeps only

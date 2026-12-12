@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The station's half of WPA2, run by the host on every radio: the four-way handshake (`Handshake`) and
 //! the group-key rekey that follows it (`group_rekey`), with the keys an association keeps between the
 //! two (`Keys`).

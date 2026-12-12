@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The console stream's signals: bytes outside ASCII that a keyboard driver pushes into the console's input ring
 //! to SAY something happened - a chord, a device notice - for the program reading the console to act on.
 //!

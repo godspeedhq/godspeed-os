@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! ServiceContext - entry-point type handed to every service's `service_main`.
 //!
 //! Provides safe, named access to the capabilities the service declared in its

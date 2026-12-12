@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # `chaos` is the fault injector: it kills services, storms spawns, and floods queues to prove the system
 # recovers (Commandment II). It needs SERVICE_CONTROL to kill and SPAWN to storm. Like all of its
 # authority, they come from the supervisor's spawn request (chaos's IMAGES row: SPAWN, INTROSPECT,

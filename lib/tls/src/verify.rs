@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The server's identity: its certificate chain checked to one of the caller's trusted roots, and its CertificateVerify
 //! signature checked with the leaf certificate's key.
 //!

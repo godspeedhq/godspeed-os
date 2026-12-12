@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! One way to ask a service for something, and get an honest answer.
 //!
 //! # Why this exists

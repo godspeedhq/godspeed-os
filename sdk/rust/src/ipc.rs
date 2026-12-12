@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! IPC syscall wrappers - §8.2.
 //!
 //! Typed wrappers so service code cannot accidentally call the wrong syscall

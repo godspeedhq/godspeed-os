@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The USB FUNCTION PROTOCOL's numbers: what a USB host service (`xhci`, `dwc2`, `ehci`) answers for the one device it
 //! binds for a driver of its own, and what that driver asks. A driver package speaks it through
 //! `gs::driver::bus`; the WiFi dongle's driver through `godspeed_wifi::usbfn`, which re-exports these and says

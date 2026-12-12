@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The USB domain library: what `xhci`, `ehci` and `dwc2` share that is USB's rather than Godspeed's.
 //!
 //! - [`hid`]: the boot-protocol keyboard and mouse - decoding, key repeat, the chords a keyboard signals.

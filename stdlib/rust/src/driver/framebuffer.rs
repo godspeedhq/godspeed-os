@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A display's FRAMEBUFFER: the screen's memory the kernel granted at spawn, to the one task that owns the
 //! display (CLAUDE.md 11.4, "Ownership transfers to the service when the kernel GRANTS it").
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A driver's INPUT: handing what the user typed to the console, and saying input is up.
 //!
 //! # Why this exists

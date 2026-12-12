@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # The user's interface, and a capability broker (Appendix B.3) - not a Unix shell: no fork, no exec, no
 # inherited descriptors. It reads the console, and either answers itself or asks a service.
 #

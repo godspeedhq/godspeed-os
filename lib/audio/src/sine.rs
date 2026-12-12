@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The test tone every audio driver plays for `audio tone`, written once.
 //!
 //! A sine wave from a phase accumulator, in fixed point - no floating point and no table. One full turn

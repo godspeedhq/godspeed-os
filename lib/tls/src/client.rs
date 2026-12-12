@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The TLS 1.3 client handshake (RFC 8446 4) and the connection after it.
 //!
 //! # How a caller drives it

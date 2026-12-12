@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! What can go wrong, and which of those you may safely try again.
 //!
 //! # This is not a new failure model

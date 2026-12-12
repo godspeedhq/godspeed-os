@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # `copier` - copies one file, detached from the prompt, so a long copy does not own the console.
 #
 # NOT SPAWNED AT BOOT. The shell starts it on `background <cmd>` (copy, delete, check, scrub, churn -

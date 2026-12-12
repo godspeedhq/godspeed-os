@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A LIVE HANDOVER: a running service replaced by a new version without stopping - its state carried across, its
 //! name never unanswered.
 //!

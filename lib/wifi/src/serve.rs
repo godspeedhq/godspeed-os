@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The serve loop every radio shares: what `wifi` asks, answered; the frame ops `nic-driver` asks,
 //! answered; the scan cache, the credential table and `/system/shared/wifi/keys`, auto-join and the rejoin after
 //! `radio on`. ONE copy, run by every radio service over its [`Station`].

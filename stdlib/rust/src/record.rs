@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Typed records: one table, and every rendering derived from it.
 //!
 //! # Why this is a re-export and not a wrapper

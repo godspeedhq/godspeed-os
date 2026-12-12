@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # The USB WiFi dongle's driver (docs/wifi-usb.md): a Realtek RTL8188CUS today, reached through whichever
 # USB host service has bound it as the radio - `dwc2` on the Pi 2, `xhci` elsewhere - over
 # `godspeed_wifi::usbfn`.

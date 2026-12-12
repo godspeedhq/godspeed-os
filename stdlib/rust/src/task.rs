@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! This service's own execution: giving up the CPU, waiting, and what time it is.
 //!
 //! # Waiting is not the same as sleeping

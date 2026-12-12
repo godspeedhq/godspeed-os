@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # The wall clock, as a service rather than a kernel responsibility (finding C1-6).
 #
 # §4.3 names six kernel responsibilities and timekeeping is not among them. The kernel keeps only the

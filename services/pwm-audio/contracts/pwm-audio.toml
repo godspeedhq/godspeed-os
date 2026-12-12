@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # THE RASPBERRY PIS (Pi 2 and Pi 4) ONLY. The 3.5 mm jack, driven by PWM and fed by the SoC's DMA engine
 # (docs/audio.md, "The Pis").
 #

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A USB host's report to the supervisor about a device it does not drive itself, so the supervisor can
 //! start that device's driver when it arrives and stop it when it leaves (`docs/usb-device-drivers.md`).
 //!

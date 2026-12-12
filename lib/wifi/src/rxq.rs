@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The received-frame queue between a radio and `nic-driver`: frames a pull read off the chip, held until
 //! the stack asks for them. Every radio has one; only how a pull fills it is the chip's.
 

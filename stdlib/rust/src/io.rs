@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Writing to the screen.
 //!
 //! # The authority every function here needs is `log_write`

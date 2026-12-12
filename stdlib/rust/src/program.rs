@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A program that does one job and ends: a `utility`.
 //!
 //! A service runs until it is stopped. A utility is started by the shell for one command line, is handed

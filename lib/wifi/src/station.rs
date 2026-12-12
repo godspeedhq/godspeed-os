@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A `Station`: what the serve loop asks of a radio, whichever radio it is.
 //!
 //! The loop owns the policy every radio shares - the scan cache, the credential table and `/system/shared/wifi/keys`,

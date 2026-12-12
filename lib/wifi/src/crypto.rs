@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The cryptography a WPA2-PSK station needs, and no more: SHA-1, HMAC-SHA1, PBKDF2 and the 802.11 PRF over
 //! them, and AES-128 with the RFC 3394 key unwrap for message 3.
 //!

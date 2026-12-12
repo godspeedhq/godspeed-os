@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `/system/shared/wifi/keys`: the credential table on disk, so a machine that boots with a radio joins the network it
 //! last joined and is ready to go (`utilities/56_wifi.md` 6, decided by the operator 2026-09-30).
 //!

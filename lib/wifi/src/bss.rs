@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A scan's result, as every radio reports it: the networks heard, what their beacons say about how they
 //! are secured, and the fixed record layout a `wifi list` reply carries them in.
 //!

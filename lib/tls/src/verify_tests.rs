@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The verifier, against the registry's real chain and a test PKI made with openssl.
 
 use crate::certs as c;

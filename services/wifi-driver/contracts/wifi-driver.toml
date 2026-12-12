@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # AArch64 (Raspberry Pi 4: the onboard CYW43455 on the Arasan host) and riscv64 (VisionFive 2 Lite: the
 # AIC8800D80 on its dw_mmc host), each reached over SDIO. The notes and the window below are the Pi 4's; on
 # each board the kernel grants the window by device kind.

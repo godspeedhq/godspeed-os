@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! DMA arena access for userspace driver services (§12, §18).
 //!
 //! Part of the SDK's audited hardware/ABI layer (§18.1), alongside `mmio.rs` and

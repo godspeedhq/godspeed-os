@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! EAPOL-Key frames: the four messages of the WPA2 handshake, as they arrive on the data channel.
 //!
 //! The radios' firmware does not run the supplicant (the Broadcom's: `docs/wifi.md` §37), so the handshake is the host's - as it is for

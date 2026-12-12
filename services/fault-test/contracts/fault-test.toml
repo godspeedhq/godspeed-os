@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # A test service that takes ONE deliberate user-mode fault (a null read) as soon as it starts, so a test
 # image proves the kernel kills the faulting task and every core keeps running. Embedded and spawned only
 # in the supervisor's `fault-test` build (`pi4_build.py --el0-fault-test`); never in an image anyone uses.

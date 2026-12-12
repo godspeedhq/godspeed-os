@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The TLS 1.3 record layer (RFC 8446 5), protected with AES-128-GCM.
 //!
 //! A protected record on the wire is

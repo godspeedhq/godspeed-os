@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Raw syscall wrapper - **one `raw_syscall` per ISA**, and the whole of the SDK's raw assembly.
 //!
 //! This is the seam CLAUDE.md 18.1 names by hand: "the syscall ABI (`raw_syscall`, inline `asm!`)".

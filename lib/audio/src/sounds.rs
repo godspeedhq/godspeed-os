@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The system sounds (`docs/audio.md`, "System sounds"), written once for every audio driver.
 //!
 //! **Generated, never read from disk.** Errors happen when things are going wrong, `fs` being down among

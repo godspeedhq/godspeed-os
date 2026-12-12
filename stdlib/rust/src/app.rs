@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A program with the screen and the keyboard to itself while it runs: an `app`.
 //!
 //! An app is a utility ([`crate::program`]) that, for as long as it runs, OWNS the console: what it prints is the

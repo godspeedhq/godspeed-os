@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Invoking a delegated resource capability, once, for everything that has one.
 //!
 //! `fs` mints file capabilities and `net-stack` mints socket, listener and connection capabilities.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # X86 ONLY. An Intel High Definition Audio controller (docs/audio.md): QEMU's `intel-hda`, and the
 # T630's chipset audio.
 #

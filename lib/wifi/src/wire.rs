@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The request/reply vocabulary between a radio driver and the shell's `wifi` utility. One definition, read
 //! by both sides (the frame ops `nic-driver` uses, `OP_NET_*` 0x10-0x12, are below) - it used to be the
 //! driver's `scan::reply` and a hand-kept mirror of it in the shell (`wifi_wire`), the same fact twice.

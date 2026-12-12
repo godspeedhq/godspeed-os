@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Every secret, key and record of RFC 8448 section 3, reproduced. Host tests: `cargo test -p godspeed-tls`.
 
 use crate::ecdhe;

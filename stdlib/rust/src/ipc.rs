@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Messages between services: sending one, receiving one, and what the failures mean.
 //!
 //! # The model in four sentences

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Waiting for a device's INTERRUPT - and for requests, on the same endpoint, without losing one.
 //!
 //! # Why this exists

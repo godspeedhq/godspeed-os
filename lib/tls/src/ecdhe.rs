@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The X25519 key exchange (RFC 7748, as RFC 8446 4.2.8 uses it).
 //!
 //! The private key is 32 random bytes the caller supplies (from InspectKernel query 19), used for one

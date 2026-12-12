@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! What the kernel knows about a driver's DEVICE that the driver cannot read for itself.
 //!
 //! # Why this exists

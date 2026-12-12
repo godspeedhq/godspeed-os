@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! THE USB RADIO'S FUNCTION PROTOCOL: what a USB host service (`dwc2`, and `xhci` since U2a) answers for the one
 //! device it has bound as a WiFi radio, and what `wifi-usb` asks. ONE definition, read by both sides. Since
 //! 2026-10-23 a host binds any vendor-specific device the same way, for an installed driver package, which asks the

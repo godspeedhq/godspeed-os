@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The SDIO card protocol, over any SDIO host: identify what is on the bus, read and write its
 //! registers (CMD52), move blocks (CMD53), and walk its CIS.
 //!

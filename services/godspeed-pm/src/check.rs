@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A fetched package, checked from the disk alone.
 //!
 //! The signature over its manifest, the signing key's standing in this machine's trust record, the contract

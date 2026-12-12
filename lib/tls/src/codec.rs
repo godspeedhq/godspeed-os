@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Reading and writing TLS's wire encoding (RFC 8446 3): big-endian integers and length-prefixed vectors.
 //!
 //! A [`Reader`] never panics on a short or malformed input: every read is checked and a failure is

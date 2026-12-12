@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The chip-independent half of a WiFi driver, shared by every radio GodspeedOS drives.
 //!
 //! # Why this exists

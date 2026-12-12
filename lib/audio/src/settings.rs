@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A driver's `settings` file: the volume, the mute and the output, kept across a restart
 //! (`utilities/57_audio.md`), written once for every audio driver - the HD Audio driver on x86 and the PWM
 //! jack driver on the Pis keep the same file in the same words, each in its own folder

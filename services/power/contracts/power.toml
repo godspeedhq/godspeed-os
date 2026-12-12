@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # The machine's power policy, as a service (docs/power.md).
 #
 # It owns two things: the Arm cores' clock (below), and a shutdown's warnings and the tidy-up three seconds

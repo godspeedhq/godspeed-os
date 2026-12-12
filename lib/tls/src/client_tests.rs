@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The client state machine, driven through RFC 8448 section 3's handshake byte for byte, then through
 //! every way a server can get it wrong.
 
