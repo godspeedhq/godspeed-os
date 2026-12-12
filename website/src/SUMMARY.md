@@ -79,6 +79,7 @@
   - [`version`](utilities/version.md)
   - [`wait`](utilities/wait.md)
   - [`repeat`](utilities/repeat.md)
+  - [`session`](utilities/session.md)
   - [`whatis`](utilities/whatis.md)
   - [`trace`](utilities/trace.md)
   - [`events`](utilities/events.md)
