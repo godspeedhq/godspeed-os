@@ -43,7 +43,7 @@ On `feat/registry-address`, `4aa29573`:
 - **A gate that compares** the baselines and `EXTRA_CHECKS` against the base branch and fails on growth without a
   recorded reason. Left until this branch is on `main`, since a comparison made before then would trip on this
   branch's own growth. Until it exists, the direction rule is held by review alone.
-- **Enforcement on GitHub.** `main` has no branch protection, so `CODEOWNERS` requests a review and does not
+- **Enforcement on GitHub** (backlog/125, the operator's). `main` has no branch protection, so `CODEOWNERS` requests a review and does not
   require one. Requiring it is a repository setting ("Require review from Code Owners"); with one owner it would
   also need an administrator's bypass for the owner's own pull requests, since GitHub does not let an author
   approve their own.
