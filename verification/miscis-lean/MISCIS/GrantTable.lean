@@ -6,6 +6,10 @@
   One `Row` per spawn row Commandment VII pins, and `installed` for an installed package (no privilege;
   the keyboard for an app whose grant names the console). `pinned` is each row's privileges: `priv:X`,
   and `flag:REQ_CONSOLE` as CONSOLE_READ. MISCIS/Grants.lean proves what a run may make of them.
+
+  `peerNames` is each row's `peer:` pins, every name numbered (`Nm`, `supervisor` being SUPERVISOR_NAME);
+  `peersGrant` says which rows' peer capabilities carry GRANT, `peerAny` which rows' peers are chosen per
+  spawn (never `supervisor`). MISCIS/Peers.lean proves who can send to whom from them.
 -/
 import MISCIS.Basic
 
@@ -87,5 +91,97 @@ def pinned : Row → List ResId
   | .wifi_driver => []
   | .wifi_usb => []
   | .xhci => [CONSOLE_PUSH]
+
+/-- Every name a row or a pin uses, numbered. -/
+abbrev Nm.supervisor : Name := SUPERVISOR_NAME
+abbrev Nm.ask : Name := 1
+abbrev Nm.ask_net : Name := 2
+abbrev Nm.asker : Name := 3
+abbrev Nm.audio_driver : Name := 4
+abbrev Nm.block_driver : Name := 5
+abbrev Nm.cap_grant : Name := 6
+abbrev Nm.chaos : Name := 7
+abbrev Nm.console : Name := 8
+abbrev Nm.control : Name := 9
+abbrev Nm.copier : Name := 10
+abbrev Nm.counter : Name := 11
+abbrev Nm.dwc2 : Name := 12
+abbrev Nm.ehci : Name := 13
+abbrev Nm.events : Name := 14
+abbrev Nm.fs : Name := 15
+abbrev Nm.godspeed_pm : Name := 16
+abbrev Nm.greet : Name := 17
+abbrev Nm.holder : Name := 18
+abbrev Nm.hw_enumerator : Name := 19
+abbrev Nm.installed : Name := 20
+abbrev Nm.net_stack : Name := 21
+abbrev Nm.nic_driver : Name := 22
+abbrev Nm.observe : Name := 23
+abbrev Nm.observe_live : Name := 24
+abbrev Nm.observe_now : Name := 25
+abbrev Nm.ping : Name := 26
+abbrev Nm.pong : Name := 27
+abbrev Nm.power : Name := 28
+abbrev Nm.probe_table : Name := 29
+abbrev Nm.pwm_audio : Name := 30
+abbrev Nm.recorder : Name := 31
+abbrev Nm.reply_server : Name := 32
+abbrev Nm.resource_server : Name := 33
+abbrev Nm.shell : Name := 34
+abbrev Nm.stdlib_hello : Name := 35
+abbrev Nm.time : Name := 36
+abbrev Nm.wifi_driver : Name := 37
+abbrev Nm.wifi_usb : Name := 38
+abbrev Nm.xhci : Name := 39
+
+/-- The send peers a row pins. -/
+def peerNames : Row → List Name
+  | .ask => [Nm.block_driver, Nm.dwc2, Nm.fs, Nm.shell, Nm.supervisor, Nm.wifi_driver, Nm.wifi_usb, Nm.xhci]
+  | .ask_net => [Nm.net_stack, Nm.shell, Nm.supervisor, Nm.wifi_driver, Nm.wifi_usb]
+  | .asker => [Nm.reply_server]
+  | .audio_driver => [Nm.fs]
+  | .block_driver => [Nm.dwc2, Nm.events, Nm.xhci]
+  | .cap_grant => []
+  | .chaos => [Nm.supervisor]
+  | .console => [Nm.events]
+  | .control => [Nm.events, Nm.supervisor]
+  | .copier => [Nm.audio_driver, Nm.fs, Nm.pwm_audio]
+  | .counter => [Nm.fs]
+  | .dwc2 => [Nm.events, Nm.supervisor, Nm.wifi_usb]
+  | .ehci => [Nm.events, Nm.supervisor]
+  | .fs => [Nm.block_driver, Nm.events]
+  | .godspeed_pm => [Nm.fs, Nm.net_stack, Nm.shell, Nm.supervisor, Nm.time]
+  | .greet => [Nm.pong]
+  | .hw_enumerator => [Nm.events]
+  | .installed => []
+  | .net_stack => [Nm.events, Nm.nic_driver]
+  | .nic_driver => [Nm.dwc2, Nm.events, Nm.wifi_driver, Nm.wifi_usb]
+  | .observe => []
+  | .observe_live => []
+  | .observe_now => []
+  | .ping => [Nm.pong]
+  | .power => [Nm.copier, Nm.fs]
+  | .probe_table => []
+  | .pwm_audio => [Nm.fs]
+  | .recorder => [Nm.events, Nm.fs]
+  | .resource_server => [Nm.holder]
+  | .shell => [Nm.block_driver, Nm.console, Nm.events, Nm.fs, Nm.supervisor, Nm.time]
+  | .stdlib_hello => [Nm.fs]
+  | .time => [Nm.events, Nm.fs, Nm.net_stack]
+  | .wifi_driver => [Nm.fs, Nm.power]
+  | .wifi_usb => [Nm.dwc2, Nm.fs, Nm.xhci]
+  | .xhci => [Nm.events, Nm.supervisor, Nm.wifi_usb]
+
+/-- A row whose peer capabilities carry GRANT (`SPAWN_FLAG_PEERS_GRANT`). -/
+def peersGrant : Row → Bool
+  | .probe_table => true
+  | _ => false
+
+/-- A row whose peers are chosen per spawn, never `supervisor`: a probe's from the probe table, a package's
+from its approved grant. -/
+def peerAny : Row → Bool
+  | .probe_table => true
+  | .installed => true
+  | _ => false
 
 end MISCIS

@@ -228,3 +228,12 @@ What the machine-checked results do NOT establish. Read this before citing any o
     there that the handshake never takes; that window is `handshake_safe`'s alone, which is why the handshake model
     stays beside the scheduler's, not inside it. The join is for the handshake's one core, one claim and one killer
     (item 23), and is not carried up into `Sys5` or `Sys6`, whose scheduler steps stay whole.
+30. **Who can send to whom is provenance, not exclusion** (CAP-L12, `MISCIS/Peers.lean`, 2026-12-13). Proved: an
+    endpoint holder is its owner, the supervisor, an ACQUIRE_ANY row, a row whose spawn could name the endpoint, or
+    was handed it at runtime by a live task holding it with GRANT. Not claimed: that nobody else ever reaches it,
+    which is false by design (every task holds its own endpoint with GRANT and makes reply capabilities from it;
+    the supervisor holds each child's with GRANT). The spawn step takes two things as given: that the supervisor
+    names only peers its row allows (gated by `grant_table_check.py`, not proved of the Rust), and that the kernel
+    installs only capabilities on those peers' endpoints, without GRANT unless the row is PEERS_GRANT (read in
+    `spawn_service_with_image` and `narrow_installed`, not modelled). An endpoint's name is a ghost fixed when it
+    is made; the directory is proved to agree with it.

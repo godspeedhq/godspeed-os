@@ -166,13 +166,14 @@ theorem provenance_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {
     · by_cases htv : t = v
       · subst htv
         have hc' : ct i = some c := by simpa [upd, htu] using hc
-        rcases hct i c hc' with h1 | h2 | h3 | h4 | ⟨p, hp, h5⟩ | ⟨i', hv', _⟩ | ⟨n, r, rec, hd, hr, h7 | h7⟩
+        rcases hct i c hc' with h1 | h2 | h3 | h4 | ⟨p, hp, h5⟩ | ⟨i', c0, hv', _, hic⟩ | ⟨n, r, rec, hd, hr, h7 | h7⟩
         · subst h1; exact Or.inr Minted.logWrite
         · subst h2; exact Or.inr (Minted.freshEndpoint hfree (Or.inl rfl))
         · subst h3; exact Or.inr (Minted.freshEndpoint hfree (Or.inr rfl))
         · subst h4; exact Or.inr Minted.devicePower
         · subst h5; exact Or.inr (Minted.delegated (hP p hp).1 (hP p hp).2)
-        · exact Or.inl (copied_granted hv' rfl rfl (sub_or_once _))
+        · exact Or.inl (copied_granted hv' (installCopy_rid hic).symm (installCopy_gen hic).symm
+            (sub_or_once_of_sub (installCopy_sub hic)))
         · subst h7; exact Or.inr (Minted.directory hd hr (Or.inl rfl))
         · subst h7; exact Or.inr (Minted.directory hd hr (Or.inr rfl))
       · have hl' : (s.tasks t).live = true := by simpa [upd, htu, htv] using hl

@@ -397,10 +397,11 @@ os/
                          #   map), task/mod.rs (a privilege is minted as the resource it was checked
                          #   against) and interrupt/route.rs (a released route's line is masked); runs its
                          #   own mutants every time
-    grant_table_check.py #   MISCIS-Lean's `GrantTable.lean` is the privileges Commandment VII pins per spawn
-                         #   row, and the supervisor sets a spawn's privileges nowhere else; the proofs in
-                         #   `Proofs/Grants.lean` (only the shell powers off, ...) read that table. Runs its
-                         #   own mutants every time
+    grant_table_check.py #   MISCIS-Lean's `GrantTable.lean` is the privileges and send peers Commandment VII
+                         #   pins per spawn row, and the supervisor sets a spawn's privileges and peers from
+                         #   nowhere else; the proofs in `Proofs/Grants.lean` (only the shell powers off, ...)
+                         #   and `Proofs/Peers.lean` (who can send to the supervisor, ...) read that table.
+                         #   Runs its own mutants every time
     host_test_check.py   #   the host-side tests (drivers' wire formats, `cargo test -p kernel --lib`,
                          #   `tests/host-ipc`) on every build (backlog/90 E3, E4)
     mutants_check.py     #   the kernel's mutation survivors are a ratchet (`kernel/mutants-survivors.txt`);
@@ -1300,6 +1301,12 @@ a non-PCI class, any privilege the caller does not hold itself (`privileges_call
 MMIO addresses and raw interrupt vectors**. A driver names a device class and the kernel resolves the
 window, arena, BDF and vector against its own bus scan (§12.3).
 
+**What a child is wired with, it cannot pass on.** A send peer reaches the child as SEND, whether the kernel
+resolves it by name or the spawner installs a capability it holds (the supervisor's name-to-cap map):
+`narrow_installed` takes GRANT off an installed capability, as SEC-7 already did for a delegated one. Only a spawn
+with `SPAWN_FLAG_PEERS_GRANT` (one test probe) gets its peers with GRANT. A child is wired to send to its peers,
+not to hand them on (8.5, third check). Who can send to whom, given that, is proved in MISCIS-Lean (CAP-L12).
+
 **Recorded limitation (26.7): the supervisor's reach is wider than when the kernel held every image.**
 A runtime-compromised supervisor can supply any bytes and run them under any name. This does not move
 the TCB (the supervisor is the trusted root, §6.1, and its compromise was always systemic), but the
@@ -1329,7 +1336,7 @@ restart, with nothing cached between. An installed package:
 None of this adds a syscall, a privilege bit or a kernel responsibility: the supervisor already starts
 images and already decides with what.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13).
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 

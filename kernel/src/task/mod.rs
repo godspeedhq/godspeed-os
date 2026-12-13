@@ -2032,11 +2032,12 @@ fn spawn_service_with_image(
     // 1. Install caller-supplied caps (a copy the caller already held, GRANT-validated in the
     //    syscall handler - non-escalating §7.3). Each becomes a send-peer under its label, so the
     //    child resolves `ctx.capability(label)` identically. A delegated peer not in the contract
-    //    (e.g. `greet`'s sink at index 0) arrives this way too.
+    //    (e.g. `greet`'s sink at index 0) arrives this way too. It arrives WITHOUT GRANT unless the
+    //    spawn asks for grantable peers, exactly as a name-wired peer does (backlog/fixed/122).
     if let Some(installs) = installs {
         for entry in installs {
             if peer_count >= MAX_SEND_PEERS { break; }
-            match caps.insert(entry.cap) {
+            match caps.insert(crate::capability::delegated::narrow_installed(entry.cap, send_peers_grant)) {
                 Ok(cap_slot) => {
                     let len = (entry.name_len as usize).min(PEER_NAME_BYTES);
                     peer_data[peer_count].0 = cap_slot as u32;

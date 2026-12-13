@@ -1156,6 +1156,19 @@ rule in the same change, with its date added to that section's History line.
 > supervisor already spawns by class), no kernel change and no new syscall, and `IMAGE_SPAWN` stays the
 > supervisor's alone. MISCIS is unchanged.
 
+> **Amendment 2026-12-13 (backlog/fixed/122): a peer the spawner installs arrives without GRANT.** The supervisor wires
+> some services' peers from its name-to-cap map rather than through the directory (`spawn_wired`: `fs` with
+> `block-driver`, `net-stack` with `nic-driver`, the shell and five more with `fs`, a USB device's driver with its
+> host). Its map holds the SEND|GRANT capabilities `SpawnImage` returns, and the kernel installed a copy with every
+> right kept, so each of those services could hand its peer to any task it could send to; the same peer resolved by
+> name arrived as SEND only. Found while scoping the proof of who can send to whom, which would otherwise have had
+> to list "installed by the supervisor, with GRANT" as a source for ten rows. The kernel now narrows an installed
+> capability as it narrows a name-wired one (`narrow_installed`, `capability/delegated.rs`): GRANT is kept only
+> under `SPAWN_FLAG_PEERS_GRANT`, and a delegated capability loses it regardless (SEC-7). No service re-granted a
+> peer it was wired with; the ones that hand out capabilities hand out their own files, sockets and reply
+> capabilities, which they make with GRANT themselves. No syscall, no flag and no right is added; MISCIS is
+> unchanged. The model's `ChildEntry` narrows its install case to match, and CAP-L12 proves the rest.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

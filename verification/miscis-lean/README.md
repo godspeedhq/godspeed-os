@@ -60,6 +60,15 @@ axioms):
   `control` and the probes (`service_control_holders`); `godspeed-pm` can never `Kill` (`godspeed_pm_cannot_kill`);
   the keyboard is read by the shell, `chaos`, `observe-live` and installed apps (`keyboard_readers`). The one
   assumption, read in the supervisor's source and not proved: a spawn names only its row's privileges.
+- **who can send to whom** (CAP-L12, backlog/fixed/122): a live task holding a live capability to an endpoint is
+  its owner, the supervisor, a task whose row pins ACQUIRE_ANY, or one whose spawn could name that endpoint as a
+  peer (its row's `peer:` pins, or any name but `supervisor` for a spawn on command, a probe or an installed
+  package); otherwise it obtained the capability at runtime, and another live task holding it with GRANT handed it
+  over (`endpoint_holder`, `obtained_by_granter`). Held WITH GRANT, the peer case needs a PEERS_GRANT row
+  (`endpoint_grant_holder`, `pinned_peer_no_grant`), true since the kernel takes GRANT off a capability the
+  spawner installs. So `supervisor_senders` lists the rows that can reach the supervisor and
+  `block_driver_senders` those that can reach `block-driver`. Assumed, read in the source: a spawn names only
+  peers its row allows, and the kernel installs only what it resolved for them.
 
 And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable`):
 

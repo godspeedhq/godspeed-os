@@ -164,6 +164,14 @@ theorem narrowRecv_rid (c : Cap) : (narrowRecv c).rid = c.rid := by
   unfold narrowRecv; split <;> rfl
 theorem narrowRecv_gen (c : Cap) : (narrowRecv c).gen = c.gen := by
   unfold narrowRecv; split <;> rfl
+theorem installCopy_rid {c0 c : Cap} (h : InstallCopy c0 c) : c.rid = c0.rid := by
+  rcases h with h | h <;> subst h
+  · exact narrowRecv_rid c0
+  · rfl
+theorem installCopy_gen {c0 c : Cap} (h : InstallCopy c0 c) : c.gen = c0.gen := by
+  rcases h with h | h <;> subst h
+  · exact narrowRecv_gen c0
+  · rfl
 
 /-- A step that only writes one capability slot keeps `Inv`, provided the capability it writes (if any) names a
 registered resource at no higher a generation, and is on IMAGE_SPAWN only if the task is the supervisor and the
@@ -498,13 +506,13 @@ theorem privOK_not_image {s : State} {t P p} (hP : PrivsOK s t P) (hp : p ∈ P)
 theorem child_gen {s : State} (hI : Inv s) {t : TaskId} {e : ResId} {P : List ResId} {c : Cap}
     (hfree : EpFree s e) (hP : PrivsOK s t P) (h : ChildEntry s t e s.counter P c) :
     ∃ rec, resetRes s e c.rid = some rec ∧ c.gen ≤ rec.gen := by
-  rcases h with h | h | h | h | ⟨p, hp, h⟩ | ⟨i, hv, _⟩ | ⟨n, r, rec, hd, hr, h | h⟩
+  rcases h with h | h | h | h | ⟨p, hp, h⟩ | ⟨i, c0, hv, _, hc⟩ | ⟨n, r, rec, hd, hr, h | h⟩
   · subst h; exact ⟨_, reset_stable hI hfree (by decide), Nat.le_refl _⟩
   · subst h; exact ⟨⟨s.counter, .alive⟩, by simp [resetRes], Nat.le_refl _⟩
   · subst h; exact ⟨⟨s.counter, .alive⟩, by simp [resetRes], Nat.le_refl _⟩
   · subst h; exact ⟨_, reset_stable hI hfree (by decide), Nat.le_refl _⟩
   · subst h; exact ⟨_, reset_stable hI hfree (privOK_stable hP hp), Nat.le_refl _⟩
-  · rw [reset_ne (valid_ne_free hfree hv)]; exact valid_gen hv
+  · rw [installCopy_rid hc, installCopy_gen hc, reset_ne (valid_ne_free hfree hv)]; exact valid_gen hv
   · subst h; exact ⟨rec, by rw [reset_ne (dir_ne_free hI hfree hd)]; exact hr, Nat.le_refl _⟩
   · subst h; exact ⟨rec, by rw [reset_ne (dir_ne_free hI hfree hd)]; exact hr, Nat.le_refl _⟩
 
@@ -512,13 +520,13 @@ theorem child_gen {s : State} (hI : Inv s) {t : TaskId} {e : ResId} {P : List Re
 theorem child_not_image {s : State} (hI : Inv s) {t : TaskId} {e : ResId} {P : List ResId} {c : Cap}
     (hfree : EpFree s e) (hP : PrivsOK s t P) (h : ChildEntry s t e s.counter P c) :
     c.rid ≠ IMAGE_SPAWN := by
-  rcases h with h | h | h | h | ⟨p, hp, h⟩ | ⟨i, hv, _⟩ | ⟨n, r, rec, hd, hr, h | h⟩
+  rcases h with h | h | h | h | ⟨p, hp, h⟩ | ⟨i, c0, hv, _, hc⟩ | ⟨n, r, rec, hd, hr, h | h⟩
   · subst h; decide
   · subst h; intro he; exact image_spawn_not_endpoint (he ▸ hfree.1)
   · subst h; intro he; exact image_spawn_not_endpoint (he ▸ hfree.1)
   · subst h; decide
   · subst h; exact privOK_not_image hP hp
-  · exact valid_grant_not_image hI hv
+  · rw [installCopy_rid hc]; exact valid_grant_not_image hI hv
   · subst h; intro he; exact image_spawn_not_endpoint (he ▸ (hI.dirAlive n r hd).1)
   · subst h; intro he; exact image_spawn_not_endpoint (he ▸ (hI.dirAlive n r hd).1)
 
@@ -884,6 +892,24 @@ theorem narrowRecv_sub (c : Cap) : Rights.sub (narrowRecv c).rights c.rights := 
   · exact without_sub _ _
   · unfold Rights.sub; apply BitVec.eq_of_getLsbD_eq; intro i _
     simp only [BitVec.getLsbD_and]; cases c.rights.getLsbD i <;> simp
+
+/-- A right a subset has, the whole has. -/
+theorem has_of_sub {a b m : Rights} (h : Rights.sub a b) (ha : Rights.has a m) : Rights.has b m := by
+  unfold Rights.sub at h; unfold Rights.has at ha ⊢
+  apply BitVec.eq_of_getLsbD_eq; intro i _
+  have h1 := congrArg (fun x => x.getLsbD i) h
+  have h2 := congrArg (fun x => x.getLsbD i) ha
+  simp only [BitVec.getLsbD_and] at h1 h2 ⊢
+  cases ha' : a.getLsbD i <;> cases hb : b.getLsbD i <;> cases hm : m.getLsbD i <;> simp_all
+
+/-- An installed copy has no right the original lacked (backlog/fixed/122). -/
+theorem installCopy_sub {c0 c : Cap} (h : InstallCopy c0 c) : Rights.sub c.rights c0.rights := by
+  rcases h with h | h <;> subst h
+  · exact narrowRecv_sub c0
+  · exact without_sub _ _
+
+theorem installCopy_no_once {c0 c : Cap} (h : InstallCopy c0 c) (hn : ¬ Rights.has c0.rights ONCE) :
+    ¬ Rights.has c.rights ONCE := fun ho => hn (has_of_sub (installCopy_sub h) ho)
 
 /-- `DeriveCap`: the copy has the source's rights, plus ONCE at most - and ONCE only LIMITS. -/
 theorem derive_sub (r : Rights) (once : Bool) :

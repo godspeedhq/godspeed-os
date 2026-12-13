@@ -284,3 +284,16 @@ open MISCIS
 #print axioms MISCIS.Tests.Grants.reach_shell
 #print axioms MISCIS.Tests.Grants.observe_cannot_name_power_off
 #print axioms MISCIS.Tests.Grants.forged_unreachable
+#print axioms MISCIS.installCopy_sub
+#print axioms MISCIS.pstep_gstep
+#print axioms MISCIS.peerInv_reach
+#print axioms MISCIS.obtained_by_granter
+#print axioms MISCIS.endpoint_holder
+#print axioms MISCIS.endpoint_grant_holder
+#print axioms MISCIS.pinned_peer_no_grant
+#print axioms MISCIS.supervisor_senders
+#print axioms MISCIS.block_driver_senders
+#print axioms MISCIS.Tests.Peers.reach_ask
+#print axioms MISCIS.Tests.Peers.observe_cannot_name_supervisor
+#print axioms MISCIS.Tests.Peers.command_cannot_name_supervisor
+#print axioms MISCIS.Tests.Peers.forged_unreachable

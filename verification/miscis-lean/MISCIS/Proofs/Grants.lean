@@ -89,13 +89,14 @@ theorem child_priv {s : State} {row : TaskId → Row} (hI : Inv s) (hG : PrivHel
     {P : List ResId} {r : Row} {c : Cap} (hfree : EpFree s e) (hpin : ∀ p ∈ P, p ∈ pinned r)
     (h : ChildEntry s t e s.counter P c) (hp : c.rid ∈ privIds) (hu : usable c.rights) :
     ¬ Rights.has c.rights GRANT ∧ c.rid ∈ pinned r := by
-  rcases h with h | h | h | h | ⟨p, hpP, h⟩ | ⟨i, hv, _⟩ | ⟨n, r', rec, hd, _, h | h⟩
+  rcases h with h | h | h | h | ⟨p, hpP, h⟩ | ⟨i, c0, hv, _, hic⟩ | ⟨n, r', rec, hd, _, h | h⟩
   · subst h; exact absurd hp (by decide)
   · subst h; exact (priv_not_endpoint hp hfree.1).elim
   · subst h; exact (priv_not_endpoint hp hfree.1).elim
   · subst h; exact absurd hp (by decide)
   · subst h; exact ⟨privRight_no_grant p, hpin p hpP⟩
-  · exact absurd hu (unusable_granted hG hv hp)
+  · rw [installCopy_rid hic] at hp
+    exact absurd (usable_of_sub (sub_or_once_of_sub (installCopy_sub hic)) hu) (unusable_granted hG hv hp)
   · subst h; exact (priv_not_endpoint hp (hI.dirAlive n r' hd).1).elim
   · subst h; exact (priv_not_endpoint hp (hI.dirAlive n r' hd).1).elim
 

@@ -67,3 +67,5 @@ import MISCIS.Proofs.Sender
 import MISCIS.GrantTable
 import MISCIS.Grants
 import MISCIS.Proofs.Grants
+import MISCIS.Peers
+import MISCIS.Proofs.Peers

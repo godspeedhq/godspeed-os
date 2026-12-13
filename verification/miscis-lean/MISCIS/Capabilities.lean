@@ -34,6 +34,12 @@ narrowing and copying keep it (`narrow_for_grant`, `without_grant`, `derived`). 
 def onceIf (once : Bool) (c : Cap) : Cap :=
   { c with rights := if once then c.rights ||| ONCE else c.rights }
 
+/-- What an installed capability becomes in the child (`narrow_installed`, `capability/delegated.rs`, backlog/fixed/122):
+without GRANT, unless the spawn asks for grantable peers (`SPAWN_FLAG_PEERS_GRANT`), and a delegated one without
+GRANT either way (SEC-7). The flag is not modelled, so either form is allowed. -/
+def InstallCopy (c0 c : Cap) : Prop :=
+  c = narrowRecv c0 ∨ c = { c0 with rights := Rights.without c0.rights GRANT }
+
 /-! ## What a spawn may put in a child's table
 
 `spawn_service_with_image`, `task/mod.rs:1492-2548`. The child's table is not chosen freely: each capability in
@@ -52,8 +58,9 @@ def ChildEntry (s : State) (t : TaskId) (e : ResId) (g : Nat) (P : List ResId) (
   -- a privilege the request names (each checked below against what the spawner holds with GRANT)
   (∃ p ∈ P, c = ⟨p, privRight p, 0⟩) ∨
   -- an "install": a copy of a capability the spawner holds with GRANT and without ONCE
-  -- (`syscall/dispatch.rs` SpawnImage installs; CLAUDE.md 8.2 note 2026-11-02)
-  (∃ i, Valid s t i GRANT c ∧ ¬ Rights.has c.rights ONCE) ∨
+  -- (`syscall/dispatch.rs` SpawnImage installs; CLAUDE.md 8.2 note 2026-11-02), narrowed as it arrives
+  -- (`narrow_installed`, `capability/delegated.rs`, backlog/fixed/122)
+  (∃ i c0, Valid s t i GRANT c0 ∧ ¬ Rights.has c0.rights ONCE ∧ InstallCopy c0 c) ∨
   -- a send peer named in the request, resolved through the directory at the generation it has now, with or
   -- without GRANT (`task/mod.rs:2005-2035`). NOT checked against anything the spawner holds: discovery report
   -- section 12; the authority comes from holding IMAGE_SPAWN.

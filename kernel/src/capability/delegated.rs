@@ -141,6 +141,17 @@ pub fn narrow_embedded_for_receiver(cap: super::cap::Capability) -> super::cap::
     }
 }
 
+/// A capability a spawner INSTALLS in its child's table (`SpawnImage`'s installs, the supervisor wiring a peer
+/// from its name-to-cap map) arrives as a name-wired peer does: without GRANT, unless the spawn asks for grantable
+/// peers (`SPAWN_FLAG_PEERS_GRANT`). The spawner holds the cap with GRANT (it must, to install it), but the child
+/// is wired to SEND to its peer, not to hand it on (CLAUDE.md 8.5, third check). A delegated cap loses GRANT either
+/// way (SEC-7). Before backlog/fixed/122 an install kept every right, so a child wired from the map could re-delegate
+/// its peer and the same child wired by name could not.
+pub fn narrow_installed(cap: super::cap::Capability, peers_grant: bool) -> super::cap::Capability {
+    let cap = narrow_embedded_for_receiver(cap);
+    if peers_grant { cap } else { cap.without_grant() }
+}
+
 /// Allocate a fresh delegated resource owned by `owner`, register it in the global table,
 /// and return its `ResourceId`. `None` if the band is full (loud failure at the caller).
 /// Generation is monotonic across reuse (ABA-safe, see module docs).
@@ -345,6 +356,25 @@ mod tests {
         for id in [100, DELEGATED_BASE - 1, last + 1] {
             assert!(narrow_embedded_for_receiver(cap(id)) == cap(id), "id {id} is an endpoint, kept whole");
         }
+    }
+
+    /// backlog/fixed/122: an installed cap loses GRANT unless the spawn asks for grantable peers, and a delegated one
+    /// loses it regardless; every other right, the resource and the generation are kept.
+    #[test]
+    fn an_installed_cap_arrives_without_grant_unless_peers_grant() {
+        use super::super::cap::Capability;
+        use super::super::generation::Generation;
+        use super::super::rights::Rights;
+        let cap = |id, r| Capability { resource_id: ResourceId(id), rights: r, generation: Generation(5), call: 0 };
+        let sg = Rights::SEND | Rights::GRANT;
+        let n = narrow_installed(cap(100, sg), false);
+        assert_eq!((n.resource_id, n.rights.0, n.generation.0), (ResourceId(100), Rights::SEND.0, 5));
+        assert!(narrow_installed(cap(100, sg), true) == cap(100, sg), "PEERS_GRANT keeps an endpoint whole");
+        let rwg = Rights::READ | Rights::WRITE | Rights::GRANT;
+        for pg in [false, true] {
+            assert_eq!(narrow_installed(cap(DELEGATED_BASE, rwg), pg).rights.0, (Rights::READ | Rights::WRITE).0);
+        }
+        assert!(narrow_installed(cap(100, Rights::SEND), false) == cap(100, Rights::SEND));
     }
 
     /// The cursor wraps: with the band filled to its last slot and one slot freed behind the cursor,

@@ -988,7 +988,9 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
     // Peers likewise: a caller that has caps to provide passes them, otherwise the declared list.
     let use_peers = if peers.is_empty() { table_peers } else { peers };
     // Caller-provided peer caps, when there are any. The kernel checks each holds GRANT, so passing
-    // them is non-escalating (7.3) - the supervisor could transfer them outright.
+    // them is non-escalating (7.3) - the supervisor could transfer them outright - and installs each
+    // WITHOUT GRANT unless the spawn is PEERS_GRANT (`narrow_installed`, backlog/fixed/122): a wired peer
+    // can send to its peer, not hand it on.
     let mut ibuf = [0u8; 256];
     if !installs.is_empty() && !req.set_installs(&mut ibuf, installs) { return Some(Err(godspeed_sdk::Error::InvalidArgument)); }
     let mut buf = [0u8; 128];
@@ -1104,7 +1106,8 @@ pub fn spawn_probe_row(ctx: &ServiceContext, r: probes::Row) -> Result<(), godsp
 //
 // As the supervisor spawns the real services it records, in a bounded no-heap map, the SEND|GRANT
 // endpoint cap each spawn hands back. It is what wires dependents: `spawn_wired` installs a peer's
-// cap from here, and a restart refreshes the entry in place. Only what `map_keeps` names is kept -
+// cap from here (the kernel takes GRANT off the child's copy, backlog/fixed/122), and a restart refreshes
+// the entry in place. Only what `map_keeps` names is kept -
 // watched services, USB device drivers, and peers some row names - so on-demand programs never fill
 // it. The 195 test probes are test infra (out of scope) and are spawned with their parameters from
 // `probe/src/table.rs` - the table that used to be 193 rows of the kernel service catalogue
