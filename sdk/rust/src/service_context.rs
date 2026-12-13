@@ -407,6 +407,9 @@ pub mod privbits {
     /// Turn the machine off, now or at a deadline the kernel holds, or halt it where it cannot cut its own
     /// power (`PowerOff`, syscall 56). Held by the shell, for the operator (`docs/shutdown.md`).
     pub const POWER_OFF:       u32 = 1 << 14;
+    /// Ask the supervisor to start, stop or replace an installed package (`supcmd` `INSTALL`, `UNINSTALL`,
+    /// `HANDOVER`), and nothing else: no syscall checks it. Held by `godspeed-pm` (backlog/fixed/118).
+    pub const PACKAGE_CONTROL: u32 = 1 << 15;
 }
 
 /// Which system-on-chip this board is built on (`ServiceContext::soc`, InspectKernel query 30). The kernel's
@@ -476,8 +479,10 @@ impl SpawnRequest {
 }
 
 /// Bit 40 of what `LastRecvBadge` returns: the sender held `SERVICE_CONTROL` with WRITE (the kernel's
-/// `scheduler::SENDER_CONTROLS`, the same bit).
+/// `ipc::message::SENDER_CONTROLS`, the same bit).
 pub const SENDER_CONTROLS: u64 = 1 << 40;
+/// Bit 41: the sender held `PACKAGE_CONTROL` with WRITE (the kernel's `ipc::message::SENDER_PACKAGES`).
+pub const SENDER_PACKAGES: u64 = 1 << 41;
 
 /// What the kernel says about the message just received (`ServiceContext::last_recv`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -486,6 +491,8 @@ pub struct LastRecv {
     pub badge: Option<(u64, u8)>,
     /// The sender held `SERVICE_CONTROL` with WRITE when it sent the message (backlog/fixed/118).
     pub sender_controls: bool,
+    /// The sender held `PACKAGE_CONTROL` with WRITE: a package's install, uninstall or handover, nothing else.
+    pub sender_packages: bool,
 }
 
 /// How a task ended, as the kernel says it in the death notice - defined in `godspeed-supcmd`. The
@@ -3517,6 +3524,7 @@ impl ServiceContext {
         LastRecv {
             badge: if id == 0 { None } else { Some((id, ((packed >> 32) & 0xFF) as u8)) },
             sender_controls: packed & SENDER_CONTROLS != 0,
+            sender_packages: packed & SENDER_PACKAGES != 0,
         }
     }
 

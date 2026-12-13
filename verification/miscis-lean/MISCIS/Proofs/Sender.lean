@@ -1,18 +1,20 @@
 /-
   MISCIS/Proofs/Sender.lean - the sender's stamp cannot be forged (backlog/fixed/118).
 
-  `SInv` holds in every reachable stamped state (`sinv_reachable`), so a receiver whose last-received flag is set
-  got it from a task that held SERVICE_CONTROL with WRITE at some moment of the run (`controls_flag_honest`): no
+  For a stamped resource `r` (SERVICE_CONTROL or PACKAGE_CONTROL, MISCIS/Sender.lean), `SInv` holds in every
+  reachable stamped state (`sinv_reachable`), so a receiver whose last-received flag is set got it from a task that
+  held `r` with WRITE at some moment of the run (`controls_flag_honest`): no
   queue, no receive taken from the middle of one, no kernel-made message and no capability step can produce a set
   flag from a task that never held it. That is what lets the supervisor refuse a restart or a spawn from a sender
-  that could not have given it itself.
+  that could not have given it itself, and a package command from one that held neither. `packages_flag_honest` is
+  the same theorem for PACKAGE_CONTROL, named, because that is the stamp `godspeed-pm` rides.
 -/
 import MISCIS.Sender
 
 namespace MISCIS
 open Rights
 
-theorem sinv_init : SInv SState.init := by
+theorem sinv_init (r : ResId) : SInv r (SState.init r) := by
   refine ⟨fun _ h => h, ?_, ?_⟩
   · intro e x hx _
     have hx : x ∈ ([] : List Stamped) := hx
@@ -21,7 +23,7 @@ theorem sinv_init : SInv SState.init := by
     have h : false = true := h
     simp at h
 
-theorem sinv_step {s s' : SState} (hi : SInv s) (h : SStep s s') : SInv s' := by
+theorem sinv_step {r : ResId} {s s' : SState} (hi : SInv r s) (h : SStep r s s') : SInv r s' := by
   obtain ⟨h1, h2, h3⟩ := hi
   cases h with
   | cap c' _ =>
@@ -102,20 +104,26 @@ theorem sinv_step {s s' : SState} (hi : SInv s) (h : SStep s s') : SInv s' := by
       exact h2 e' x hx hc
 
 /-- The invariant holds in every reachable stamped state. -/
-theorem sinv_reachable {s : SState} (h : SReach s) : SInv s := by
+theorem sinv_reachable {r : ResId} {s : SState} (h : SReach r s) : SInv r s := by
   induction h with
-  | init => exact sinv_init
+  | init => exact sinv_init r
   | step _ hs ih => exact sinv_step ih hs
 
-/-- A set flag is honest: the task that sent the message a receiver last took held SERVICE_CONTROL with WRITE at
-some moment of the run. A task that never held it can never be read as having sent with it. -/
-theorem controls_flag_honest {s : SState} (h : SReach s) {t : TaskId} (hl : s.last t = true) :
+/-- A set flag is honest: the task that sent the message a receiver last took held `r` with WRITE at some moment of
+the run. A task that never held it can never be read as having sent with it. -/
+theorem controls_flag_honest {r : ResId} {s : SState} (h : SReach r s) {t : TaskId} (hl : s.last t = true) :
     s.ever (s.lastFrom t) :=
   (sinv_reachable h).2.2 t hl
 
-/-- ...and the same of every message still queued: a stamped message's sender held SERVICE_CONTROL with WRITE. -/
-theorem queued_flag_honest {s : SState} (h : SReach s) {e : ResId} {x : Stamped} (hx : x ∈ s.q e)
+/-- ...and the same of every message still queued: a stamped message's sender held `r` with WRITE. -/
+theorem queued_flag_honest {r : ResId} {s : SState} (h : SReach r s) {e : ResId} {x : Stamped} (hx : x ∈ s.q e)
     (hc : x.controls = true) : s.ever x.sender :=
   (sinv_reachable h).2.1 e x hx hc
+
+/-- The package stamp (bit 41), named: a receiver that reads it set got the message from a task that held
+PACKAGE_CONTROL with WRITE at some moment of the run - `godspeed-pm`, or another holder the supervisor named. -/
+theorem packages_flag_honest {s : SState} (h : SReach PACKAGE_CONTROL s) {t : TaskId} (hl : s.last t = true) :
+    s.ever (s.lastFrom t) :=
+  controls_flag_honest h hl
 
 end MISCIS

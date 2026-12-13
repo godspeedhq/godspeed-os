@@ -11,7 +11,7 @@ use crate::arch::imp::context_switch::TaskContext;
 use crate::arch::imp::page_tables::{
     get_hhdm_offset, PageFlags, VirtAddr, PAGE_SIZE,
 };
-use crate::capability::{mint_cap, Rights, LOG_WRITE_RESOURCE, SPAWN_RESOURCE, CONSOLE_READ_RESOURCE, CONSOLE_PUSH_RESOURCE, INTROSPECT_RESOURCE, SERVICE_CONTROL_RESOURCE, RESOURCE_MINT_RESOURCE, REBOOT_RESOURCE, ACQUIRE_ANY_RESOURCE, GPIO_DEVICE_RESOURCE, FIRE_IRQ_RESOURCE, IMAGE_SPAWN_RESOURCE, PCI_CFG_RESOURCE, DEVICE_POWER_RESOURCE, CPU_CLOCK_RESOURCE, POWER_OFF_RESOURCE};
+use crate::capability::{mint_cap, Rights, LOG_WRITE_RESOURCE, SPAWN_RESOURCE, CONSOLE_READ_RESOURCE, CONSOLE_PUSH_RESOURCE, INTROSPECT_RESOURCE, SERVICE_CONTROL_RESOURCE, RESOURCE_MINT_RESOURCE, REBOOT_RESOURCE, ACQUIRE_ANY_RESOURCE, GPIO_DEVICE_RESOURCE, FIRE_IRQ_RESOURCE, IMAGE_SPAWN_RESOURCE, PCI_CFG_RESOURCE, DEVICE_POWER_RESOURCE, CPU_CLOCK_RESOURCE, POWER_OFF_RESOURCE, PACKAGE_CONTROL_RESOURCE};
 use crate::capability::cap::ResourceId;
 use crate::capability::generation::Generation;
 use crate::ipc::endpoint::EndpointId;
@@ -1048,16 +1048,20 @@ pub mod privbits {
     /// POWER_OFF: turn the machine off, now or at the kernel's one deadline, or halt every core where it cannot
     /// (`PowerOff`, syscall 56). Held by the shell for the operator, beside REBOOT (`docs/shutdown.md`).
     pub const POWER_OFF:       u32 = 1 << 14;
+    /// PACKAGE_CONTROL: ask the supervisor to start, stop or replace an installed package, and nothing else. No
+    /// syscall checks it; the kernel stamps it on what its holder sends (`Message::sender_packages`). Held by
+    /// `godspeed-pm` (backlog/fixed/118).
+    pub const PACKAGE_CONTROL: u32 = 1 << 15;
     /// Every bit this kernel understands. Anything outside it is refused, so a newer spawner cannot
     /// quietly ask for a privilege this kernel would ignore.
     pub const KNOWN: u32 = SPAWN | CONSOLE_PUSH | INTROSPECT | SERVICE_CONTROL
                          | FIRE_IRQ | REBOOT | ACQUIRE_ANY | RESOURCE_MINT
-                         | GPIO | PCI_CFG | CPU_CLOCK | POWER_OFF;
+                         | GPIO | PCI_CFG | CPU_CLOCK | POWER_OFF | PACKAGE_CONTROL;
 }
 
 /// Each privilege bit, the resource whose GRANT cap a spawner must hold to pass it on, and its name.
 /// `privileges_caller_lacks` walks it; the assertion below holds it to `KNOWN` at compile time.
-const PRIVILEGE_CHECKS: [(u32, crate::capability::cap::ResourceId, &str); 12] = {
+const PRIVILEGE_CHECKS: [(u32, crate::capability::cap::ResourceId, &str); 13] = {
     use crate::capability::*;
     [
         (privbits::SPAWN,           SPAWN_RESOURCE,           "SPAWN"),
@@ -1072,6 +1076,7 @@ const PRIVILEGE_CHECKS: [(u32, crate::capability::cap::ResourceId, &str); 12] = 
         (privbits::PCI_CFG,         PCI_CFG_RESOURCE,         "PCI_CFG"),
         (privbits::CPU_CLOCK,       CPU_CLOCK_RESOURCE,       "CPU_CLOCK"),
         (privbits::POWER_OFF,       POWER_OFF_RESOURCE,       "POWER_OFF"),
+        (privbits::PACKAGE_CONTROL, PACKAGE_CONTROL_RESOURCE, "PACKAGE_CONTROL"),
     ]
 };
 
@@ -1152,6 +1157,7 @@ const SUPERVISOR_DELEGATABLE: &[(u32, crate::capability::cap::ResourceId)] = &[
     (privbits::PCI_CFG,         PCI_CFG_RESOURCE),
     (privbits::CPU_CLOCK,       CPU_CLOCK_RESOURCE),
     (privbits::POWER_OFF,       POWER_OFF_RESOURCE),
+    (privbits::PACKAGE_CONTROL, PACKAGE_CONTROL_RESOURCE),
 ];
 
 /// The privileges a CATALOGUE spawn is granted (`service_privileges`). The catalogue is `supervisor`
@@ -1169,6 +1175,7 @@ struct Privileges {
     pci_cfg:         bool, // PCI_CFG: read PCI config space via CF8/CFC (hw-enumerator, step D2)
     cpu_clock:       bool, // CPU_CLOCK: set the Arm cores to their minimum or maximum rate (power)
     power_off:       bool, // POWER_OFF: turn the machine off, or halt it (the shell)
+    package_control: bool, // PACKAGE_CONTROL: ask the supervisor to start or stop a package (godspeed-pm)
     gpio:            bool, // GPIO_DEVICE: drive the SoC GPIO pins (ARM `gpio` shell command)
     /// IMAGE_SPAWN: start a task from a CALLER-SUPPLIED image (`SpawnImage`). The supervisor alone -
     /// see `IMAGE_SPAWN_RESOURCE` for why this is not the same authority as `spawn`, and why it is
@@ -1239,6 +1246,8 @@ fn service_privileges(name: &str) -> Privileges {
         cpu_clock: false,
         // POWER_OFF: the same shape - the shell's spawn request asks for it.
         power_off: false,
+        // PACKAGE_CONTROL: the same shape - godspeed-pm's spawn request asks for it.
+        package_control: false,
         //   the shell's `gpio` command drives the SoC pins (the gated `Gpio` syscall, 45).
         gpio: false, // delegated in the spawn request (step C)
     }
@@ -1653,6 +1662,7 @@ fn spawn_service_with_image(
             pci_cfg:         bits & privbits::PCI_CFG         != 0,
             cpu_clock:       bits & privbits::CPU_CLOCK       != 0,
             power_off:       bits & privbits::POWER_OFF       != 0,
+            package_control: bits & privbits::PACKAGE_CONTROL != 0,
             // NO BIT, and none is coming. A spawner cannot pass on the authority to spawn arbitrary
             // images: that is exactly the widening this capability exists to close, and a wire bit
             // for it would re-open the hole one grant later.
@@ -1965,6 +1975,14 @@ fn spawn_service_with_image(
         caps.insert(po_cap)
             .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
         crate::kprintln!("spawn[power]: '{}' may turn the machine off (POWER_OFF)", name);
+    }
+
+    // PACKAGE_CONTROL: godspeed-pm asks the supervisor to start or stop an installed package. No syscall checks it;
+    // the send path stamps it (`Message::sender_packages`, in `syscall/dispatch.rs`). WRITE alone, the right that stamp asks for, as SERVICE_CONTROL's.
+    if privs.package_control {
+        let pk_cap = mint_cap(PACKAGE_CONTROL_RESOURCE, Rights::WRITE);
+        caps.insert(pk_cap)
+            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
     }
 
     // DEVICE_POWER: derived from the DEVICE GRANT, not from a privilege bit the spawner passes. A service

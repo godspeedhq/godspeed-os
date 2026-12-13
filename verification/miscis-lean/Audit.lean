@@ -268,5 +268,6 @@ open MISCIS
 #print axioms sinv_reachable
 #print axioms controls_flag_honest
 #print axioms queued_flag_honest
+#print axioms packages_flag_honest
 #print axioms MISCIS.Tests.Sender.reach_k2
 #print axioms MISCIS.Tests.Sender.forged_unreachable

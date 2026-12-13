@@ -45,6 +45,7 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("adv-a16", 216, true, 0, None, &[]),
     ("adv-a17", 217, true, 0, None, &[]),
     ("adv-a18", 218, true, 0, None, &[]),
+    ("adv-a18p", 219, true, 0, None, &[]),
     ("adv-a2", 81, false, 0, None, &[]),
     ("adv-a3", 82, false, 4, None, &[]),
     ("adv-a4", 83, true, 0, None, &[]),
@@ -259,6 +260,9 @@ pub fn privileges_of(name: &str) -> u32 {
     // adv-a18 is the NEGATIVE pin of the supervisor's command gate (backlog/fixed/118): it must hold no
     // SERVICE_CONTROL, so a restart it asks for can be shown refused.
     if name == "adv-a18" { p &= !privbits::SERVICE_CONTROL; }
+    // adv-a18p holds what godspeed-pm holds instead: PACKAGE_CONTROL, and no SERVICE_CONTROL.
+    if name == "adv-a18p" { p &= !privbits::SERVICE_CONTROL; }
+    if name == "adv-a18p" { p |= privbits::PACKAGE_CONTROL; }
     // adv-a13 is the §22 Test A13 NEGATIVE pin: it must hold NO ACQUIRE_ANY, so that
     // AcquireSendCap can be shown to deny a non-holder. Excluding it here is the test's subject.
     if name != "adv-a13" { p |= privbits::ACQUIRE_ANY; }

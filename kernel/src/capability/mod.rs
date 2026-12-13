@@ -176,6 +176,14 @@ pub const CPU_CLOCK_RESOURCE: ResourceId = ResourceId(18);
 /// and holds the deadline; when, and whether at all, are the holder's (26.10, `docs/shutdown.md`).
 pub const POWER_OFF_RESOURCE: ResourceId = ResourceId(19);
 
+/// Authority to ask the supervisor to start, stop or replace an INSTALLED PACKAGE (`supcmd` `INSTALL`,
+/// `UNINSTALL`, `HANDOVER`), and nothing else. NO SYSCALL CHECKS IT: the kernel's only part is to mint it at spawn
+/// and to stamp, on every message its holder sends, that the sender held it (`Message::sender_packages`), as it
+/// stamps SERVICE_CONTROL. The supervisor reads the stamp. Held by `godspeed-pm`, which used to need
+/// SERVICE_CONTROL for this and so could also `Kill` any task (backlog/fixed/118, narrowed 2026-12-13). A privilege
+/// bit, delegatable. What a package is, and what starting one means, the kernel never learns (26.10).
+pub const PACKAGE_CONTROL_RESOURCE: ResourceId = ResourceId(20);
+
 pub fn init() {
     table::init_global();
     // Register stable kernel resources (generation 0 forever - §7.5).
@@ -198,5 +206,6 @@ pub fn init() {
     table::register_resource(DEVICE_POWER_RESOURCE);
     table::register_resource(CPU_CLOCK_RESOURCE);
     table::register_resource(POWER_OFF_RESOURCE);
+    table::register_resource(PACKAGE_CONTROL_RESOURCE);
     crate::kprintln!("capability: subsystem ready");
 }

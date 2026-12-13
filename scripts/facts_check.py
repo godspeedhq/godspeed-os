@@ -479,7 +479,7 @@ def lean_constant_pairs():
         pairs.append(("Basic.lean", r, cap + "rights.rs", r))
     for s in ("LOG_WRITE", "SPAWN", "CONSOLE_READ", "CONSOLE_PUSH", "INTROSPECT", "SERVICE_CONTROL",
               "RESOURCE_MINT", "REBOOT", "ACQUIRE_ANY", "FIRE_IRQ", "IMAGE_SPAWN", "PCI_CFG",
-              "DEVICE_POWER", "CPU_CLOCK", "POWER_OFF"):
+              "DEVICE_POWER", "CPU_CLOCK", "POWER_OFF", "PACKAGE_CONTROL"):
         pairs.append(("Basic.lean", s, cap + "mod.rs", s + "_RESOURCE"))
     pairs.append(("Basic.lean", "GPIO", cap + "mod.rs", "GPIO_DEVICE_RESOURCE"))
     return pairs
@@ -534,7 +534,7 @@ def lean_constant_problems():
         (real_lean, lambda r: read(r).replace("Rights(1 << 6)", "Rights(1 << 7)")),
         (real_lean, lambda r: read(r).replace("AtomicU64::new(100)", "AtomicU64::new(101)")),
         (real_lean, lambda r: read(r).replace("DELEGATED_CAP: usize = 2048", "DELEGATED_CAP: usize = 2047")),
-        (real_lean, lambda r: read(r) + "\npub const STRAY_RESOURCE: ResourceId = ResourceId(20);\n"
+        (real_lean, lambda r: read(r) + "\npub const STRAY_RESOURCE: ResourceId = ResourceId(21);\n"
                     if r.endswith("capability/mod.rs") else read(r)),
     ]
     for i, (lr, rr) in enumerate(mutants):

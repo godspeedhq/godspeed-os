@@ -34,6 +34,9 @@ pub struct Message {
     /// supervisor, can refuse a command its sender could not have given itself. It says what the sender HELD,
     /// never who it is (invariant 3).
     pub sender_controls: bool,
+    /// Whether the sender held `PACKAGE_CONTROL` with WRITE when it sent it, stamped the same way (bit 41): the
+    /// narrower authority the supervisor takes for a package's install, uninstall or handover, and for nothing else.
+    pub sender_packages: bool,
     /// The PRIMARY endpoint id of the task that SENT this message, stamped by the kernel's syscall
     /// send paths (`0` = kernel-generated or unstamped). It was how a blocked `Call` found its REPLY:
     /// `call_dequeue` matched `sender_ep == target`. Since 2026-12-08 a reply is found by its `call`
@@ -77,6 +80,7 @@ impl Message {
             badge_id: 0,
             badge_right: 0,
             sender_controls: false,
+            sender_packages: false,
             sender_ep: 0,
             sender_gen: 0,
             call: 0,
@@ -102,6 +106,7 @@ impl Message {
             badge_id:    0,
             badge_right: 0,
             sender_controls: false,
+            sender_packages: false,
             sender_ep:   0,   // kernel-generated: no sending task, never matches a Call's replier
             sender_gen:  0,
             call:        0,
@@ -138,6 +143,22 @@ impl From<CapError> for IpcError {
     fn from(e: CapError) -> Self {
         IpcError::Cap(e)
     }
+}
+
+/// Bit 40 of what `LastRecvBadge` returns: the sender of the message just received held `SERVICE_CONTROL` with
+/// WRITE when it sent it (`Message::sender_controls`, backlog/fixed/118). The SDK's `SENDER_CONTROLS` is the same bit.
+pub const SENDER_CONTROLS: u64 = 1 << 40;
+/// Bit 41: the sender held `PACKAGE_CONTROL` with WRITE (`Message::sender_packages`). The SDK's `SENDER_PACKAGES`.
+pub const SENDER_PACKAGES: u64 = 1 << 41;
+
+/// What `LastRecvBadge` returns for a message: the delegated-resource badge in bits 0-39 (`badge_id` in 0-31, its
+/// right in 32-39; all zero for an unbadged message), [`SENDER_CONTROLS`] and [`SENDER_PACKAGES`]. Pure, so the
+/// host tests below pin it; `deliver` stores it through `scheduler::set_last_recv_badge`.
+pub const fn pack_last_recv(badge_id: u64, badge_right: u8, sender_controls: bool, sender_packages: bool) -> u64 {
+    let badge = if badge_id == 0 { 0 } else { ((badge_right as u64) << 32) | badge_id };
+    let c = if sender_controls { SENDER_CONTROLS } else { 0 };
+    let p = if sender_packages { SENDER_PACKAGES } else { 0 };
+    badge | c | p
 }
 
 #[cfg(test)]
@@ -180,5 +201,24 @@ mod tests {
             let msg = Message::new(&data).unwrap();
             prop_assert_eq!(msg.payload_bytes(), data.as_slice());
         }
+    }
+
+    #[test]
+    fn last_recv_packs_the_badge_and_both_sender_bits_apart() {
+        // Nothing to say: zero, so nothing from an earlier receive is read as this one's.
+        assert_eq!(pack_last_recv(0, 0, false, false), 0);
+        // An unbadged message keeps the right out too: the badge is all or nothing.
+        assert_eq!(pack_last_recv(0, 0x3, false, false), 0);
+        // The badge in 0-39: the id in 0-31, its right in 32-39.
+        assert_eq!(pack_last_recv(7, 0x3, false, false), (0x3u64 << 32) | 7);
+        // Each sender bit is its own, and neither reaches the badge's bits or the other's.
+        assert_eq!(pack_last_recv(0, 0, true, false), SENDER_CONTROLS);
+        assert_eq!(pack_last_recv(0, 0, false, true), SENDER_PACKAGES);
+        assert_eq!(pack_last_recv(7, 0xFF, true, true), (0xFFu64 << 32) | 7 | SENDER_CONTROLS | SENDER_PACKAGES);
+        assert_eq!(SENDER_CONTROLS & SENDER_PACKAGES, 0);
+        assert_eq!((SENDER_CONTROLS | SENDER_PACKAGES) & 0xFF_FFFF_FFFF, 0, "both sit above the badge's 40 bits");
+        // The SDK reads them at these places (`service_context::SENDER_CONTROLS`, `SENDER_PACKAGES`).
+        assert_eq!(SENDER_CONTROLS, 1 << 40);
+        assert_eq!(SENDER_PACKAGES, 1 << 41);
     }
 }

@@ -590,6 +590,11 @@ CPU_CLOCK          = 18
 # SHELL alone: ending the session is the operator's, beside REBOOT. `power` reads the deadline and holds no
 # shutdown authority. A second holder (a power button, docs/shutdown.md) is a decision recorded here. CLAUDE.md 12.3.
 POWER_OFF          = 19
+# PACKAGE CONTROL - ask the supervisor to start, stop or replace an INSTALLED PACKAGE, and nothing else. No
+# syscall checks it: the kernel mints it and stamps on each message its holder sends that the sender held it
+# (bit 41 of `LastRecvBadge`, beside SERVICE_CONTROL's 40). Held by `godspeed-pm`, which needed SERVICE_CONTROL
+# for this and so could also `Kill` any task. Narrowed 2026-12-13, backlog/fixed/118; CLAUDE.md 14.4.
+PACKAGE_CONTROL    = 20
 
 
 [kernel.arch_roles]
@@ -847,10 +852,10 @@ SpawnImage               = 52
 # godspeed-pm reaches the supervisor (2026-10-17) to have it start, stop and list an INSTALLED package
 # (`supcmd::INSTALL`, `UNINSTALL`, `INSTALLED`): IMAGE_SPAWN is the supervisor's alone and undelegated, so the
 # package manager asks rather than spawns. CLAUDE.md 14.1 amendment of the same date.
-# priv:SERVICE_CONTROL (2026-12-13, backlog/fixed/118): the supervisor now starts, stops or replaces something only
-# for a sender the kernel says holds it, so the package manager holds it to ask. It also lets it `Kill`, which it
-# does not do.
-"godspeed-pm" = ["peer:fs", "peer:net-stack", "peer:shell", "peer:supervisor", "peer:time", "priv:SERVICE_CONTROL"]
+# priv:PACKAGE_CONTROL (2026-12-13, backlog/fixed/118): the supervisor starts, stops or replaces a package only for
+# a sender the kernel says holds it (or SERVICE_CONTROL), so the package manager holds it to ask. It held
+# SERVICE_CONTROL for a few hours the same day, which also let it `Kill` any task; this one reaches nothing else.
+"godspeed-pm" = ["peer:fs", "peer:net-stack", "peer:shell", "peer:supervisor", "peer:time", "priv:PACKAGE_CONTROL"]
 # ask-net: the same program, started for a network question, with that question's peers instead
 # (`board::ASK_NET_PEERS`): the shell, the supervisor, `net-stack` (its status) and the board's radio.
 "ask-net" = ["peer:net-stack", "peer:shell", "peer:supervisor", "peer:wifi-driver", "peer:wifi-usb", "priv:INTROSPECT"]
@@ -950,11 +955,13 @@ SpawnImage               = 52
 # whose subject is being denied it), INTROSPECT (the prop- and stress- drivers read generations), and the
 # software test interrupt for probe-11a. A probe granted REBOOT would appear here. RESOURCE_MINT is adv-a17's
 # alone: a holder cannot make a one-shot copy of a resource it was handed, so the probe mints its own to show
-# that an invocation spends one (CLAUDE.md 8.2, backlog/90 D5).
-"probe-table" = ["hw:TEST_IRQ", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
+# that an invocation spends one (CLAUDE.md 8.2, backlog/90 D5). PACKAGE_CONTROL is adv-a18p's alone, in place of
+# SERVICE_CONTROL: it holds what godspeed-pm holds, to show a restart refused and a package command let through
+# (CLAUDE.md 14.4, backlog/fixed/118).
+"probe-table" = ["hw:TEST_IRQ", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:PACKAGE_CONTROL", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 # kernel-delegatable: SUPERVISOR_DELEGATABLE in kernel/src/task/mod.rs, the ceiling on every row above - the
 # kernel refuses any privilege the supervisor cannot delegate. IMAGE_SPAWN is absent by design (14.1).
-"kernel-delegatable" = ["priv:ACQUIRE_ANY", "priv:CONSOLE_PUSH", "priv:CPU_CLOCK", "priv:FIRE_IRQ", "priv:GPIO", "priv:INTROSPECT", "priv:PCI_CFG", "priv:POWER_OFF", "priv:REBOOT", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
+"kernel-delegatable" = ["priv:ACQUIRE_ANY", "priv:CONSOLE_PUSH", "priv:CPU_CLOCK", "priv:FIRE_IRQ", "priv:GPIO", "priv:INTROSPECT", "priv:PACKAGE_CONTROL", "priv:PCI_CFG", "priv:POWER_OFF", "priv:REBOOT", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 
 # --------------------------------------------------------------------------------------------------
 # Commandment IV - which contract capability key corresponds to which privilege bit. Read by

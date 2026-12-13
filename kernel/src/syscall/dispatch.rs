@@ -476,7 +476,7 @@ fn deliver(path: &str, msg: &Message, out_buf: u64, buf_len: usize) -> i64 {
     }
     // The delegated-resource badge (7.10), for `LastRecvBadge`; an unbadged message clears it, so a stale badge
     // from an earlier receive is never read as this one's.
-    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right, msg.sender_controls);
+    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right, msg.sender_controls, msg.sender_packages);
     // Its capabilities, into the receiver's table and the pending list `TakePendingCap` (12) reads.
     install_received_caps(msg);
     payload.len() as i64
@@ -794,6 +794,9 @@ fn build_message(msg_ptr: u64, msg_len: u64) -> Result<Message, i64> {
     // the badge; the supervisor refuses a restart or a spawn without it.
     msg.sender_controls = scheduler::current_task_holds_resource(
         crate::capability::SERVICE_CONTROL_RESOURCE, Rights::WRITE);
+    // ...and PACKAGE_CONTROL, the narrower one: a package's install, uninstall or handover, and nothing else.
+    msg.sender_packages = scheduler::current_task_holds_resource(
+        crate::capability::PACKAGE_CONTROL_RESOURCE, Rights::WRITE);
     Ok(msg)
 }
 

@@ -1170,6 +1170,17 @@ rule in the same change, with its date added to that section's History line.
 > Chosen over the supervisor minting its own command capability (which would have made its RESOURCE_MINT usable and
 > needed a re-issue after every supervisor respawn) and over a forwarding service.
 
+> **Amendment 2026-12-13, later the same day: a package command needs only `package_control`.** Giving
+> `godspeed-pm` SERVICE_CONTROL to ask for a package's install also let it `Kill` any task, authority it never
+> uses: an ambient grant in all but name. A new privilege, PACKAGE_CONTROL (resource 20, bit 15), is minted at
+> spawn like any other and checked by no syscall; the kernel stamps a second fact beside the first, whether the
+> sender holds it (`Message::sender_packages`, bit 41 of `LastRecvBadge`). The supervisor does `INSTALL`,
+> `UNINSTALL` and `HANDOVER` for a holder of either privilege, and `RESTART` and `SPAWN` for a SERVICE_CONTROL
+> holder only. `godspeed-pm` holds PACKAGE_CONTROL alone. Still no syscall, right or responsibility: a second
+> kernel-set field and a second table scan per send. MISCIS-Lean's Sender model now takes the stamped resource as a
+> parameter, so its theorems hold for both. The supervisor minting a capability of its own was ruled out again: it
+> holds RESOURCE_MINT to pass on, not to use, and a minted one would die with it.
+
 ## 14.5 Kill Semantics
 
 > **Amendment 2026-10-17 (`Exit`, syscall 57): a program may END ITSELF, with a status, and the death notice

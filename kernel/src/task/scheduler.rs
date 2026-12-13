@@ -1584,26 +1584,19 @@ pub fn for_each_cap_of<F: FnMut(&Capability)>(slot: usize, mut f: F) {
     unsafe { TASK_CAP[slot].assume_init_ref() }.for_each_slot(&mut f);
 }
 
-/// Bit 40 of what `LastRecvBadge` returns: the sender of the message just received held `SERVICE_CONTROL` with
-/// WRITE when it sent it (`Message::sender_controls`, backlog/fixed/118). The SDK's `SENDER_CONTROLS` is the same bit.
-pub const SENDER_CONTROLS: u64 = 1 << 40;
-
-/// What `LastRecvBadge` returns for a message: the delegated-resource badge in bits 0-39 (`badge_id` in 0-31, its
-/// right in 32-39; all zero for an unbadged message) and [`SENDER_CONTROLS`]. Pure, so the host tests pin it.
-pub const fn pack_last_recv(badge_id: u64, badge_right: u8, sender_controls: bool) -> u64 {
-    let badge = if badge_id == 0 { 0 } else { ((badge_right as u64) << 32) | badge_id };
-    if sender_controls { badge | SENDER_CONTROLS } else { badge }
-}
+// What `LastRecvBadge` returns, and its two sender bits, are `ipc::message`'s: pure, so `cargo test -p kernel --lib`
+// pins them there.
+use crate::ipc::message::pack_last_recv;
 
 /// Record the delegated-resource badge of a just-delivered message, and whether its sender held `SERVICE_CONTROL`,
 /// for the current (receiving) task (§7.10). An unbadged message from a sender without it stores 0, so nothing
 /// from an earlier receive is ever read as this one's. Packed so the `LastRecvBadge` syscall returns it in one
 /// register.
-pub fn set_last_recv_badge(badge_id: u64, badge_right: u8, sender_controls: bool) {
+pub fn set_last_recv_badge(badge_id: u64, badge_right: u8, sender_controls: bool, sender_packages: bool) {
     let cid = current_core_id();
     let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
     if cur < MAX_TASKS {
-        TASK_LAST_BADGE[cur].store(pack_last_recv(badge_id, badge_right, sender_controls), Ordering::Relaxed);
+        TASK_LAST_BADGE[cur].store(pack_last_recv(badge_id, badge_right, sender_controls, sender_packages), Ordering::Relaxed);
     }
 }
 

@@ -280,6 +280,7 @@ const MODE_ADV_A13:         u32 = 163; // AcquireSendCap denied without ACQUIRE_
 const MODE_ADV_A16:         u32 = 216; // CallDeadline bounded on the SEND leg too (a full, undrained target)
 const MODE_ADV_A17:         u32 = 217; // a reply cap carries one message and cannot be copied
 const MODE_ADV_A18:         u32 = 218; // the supervisor refuses a restart from a sender without SERVICE_CONTROL
+const MODE_ADV_A18P:        u32 = 219; // ...and PACKAGE_CONTROL reaches a package command, never a restart
 
 // Brutal property test modes - Milestone 16.
 const MODE_PROP_BP1:        u32 = 104; // BP1: cap unforgeability - 100k iterations
@@ -426,6 +427,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         MODE_ADV_A16         => mode_adv_a16(&ctx),
         MODE_ADV_A17         => mode_adv_a17(&ctx),
         MODE_ADV_A18         => mode_adv_a18(&ctx),
+        MODE_ADV_A18P        => mode_adv_a18p(&ctx),
         MODE_CHAOS_C2        => mode_chaos_c2(&ctx),
         MODE_CHAOS_C2_MON    => mode_chaos_c2_monitor(&ctx),
         MODE_CHAOS_C3        => mode_chaos_c3(&ctx),
@@ -2372,6 +2374,38 @@ fn mode_adv_a18(ctx: &ServiceContext) -> ! {
         _ => { ctx.log("adv: A18 FAIL - a question from a non-holder was not answered"); idle(ctx); }
     }
     ctx.log("adv: A18 pass - the supervisor refused a restart from a sender without service_control, and answered its question");
+    idle(ctx)
+}
+
+fn mode_adv_a18p(ctx: &ServiceContext) -> ! {
+    // A18, the narrow half (backlog/fixed/118, narrowed 2026-12-13). This probe holds PACKAGE_CONTROL and NO
+    // SERVICE_CONTROL, as `godspeed-pm` does: a restart must still be refused, while a package command must get past
+    // the gate (whatever the supervisor then says about a package that is not installed).
+    use godspeed_sdk::service_context::supcmd;
+    let mut buf = [0u8; supcmd::MAX];
+    let Some(n) = supcmd::encode(&mut buf, supcmd::RESTART, u32::MAX, "adv-a18p", &[]) else {
+        ctx.log("adv: A18P FAIL - the command could not be encoded");
+        idle(ctx);
+    };
+    match gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&buf[..n]), 10) {
+        Ok(r) if r.payload_bytes().first() == Some(&supcmd::FAILED)
+              && r.payload_bytes().windows(15).any(|w| w == b"service_control") => {}
+        Ok(_) => { ctx.log("adv: A18P FAIL - a restart from a PACKAGE_CONTROL holder was not refused"); idle(ctx); }
+        Err(e) => { ctx.log_fmt(format_args!("adv: A18P FAIL - the supervisor did not answer: {:?}", e)); idle(ctx); }
+    }
+    let mut cmd = [0u8; 2 + 16];
+    cmd[0] = supcmd::MARKER;
+    cmd[1] = supcmd::UNINSTALL;
+    cmd[2..2 + 16].copy_from_slice(b"adv/not-a-thing!");
+    match gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&cmd), 10) {
+        Ok(r) if r.payload_bytes().windows(7).any(|w| w == b"refused") => {
+            ctx.log("adv: A18P FAIL - a package command from a PACKAGE_CONTROL holder was refused at the gate");
+            idle(ctx);
+        }
+        Ok(_) => {}
+        Err(e) => { ctx.log_fmt(format_args!("adv: A18P FAIL - the supervisor did not answer: {:?}", e)); idle(ctx); }
+    }
+    ctx.log("adv: A18P pass - PACKAGE_CONTROL reached a package command, and a restart was still refused");
     idle(ctx)
 }
 

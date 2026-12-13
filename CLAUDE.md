@@ -1366,20 +1366,23 @@ supervisor.restart(service_name, placement_override?: CoreId) -> Result<()>
 ```
 
 Required capability: `service_control`. The supervisor holds it and delegates it, through the spawn
-request, to the operator's tools: the shell, `chaos`, `control` and `godspeed-pm` (and test probes). A
-caller without it is refused with `CapNotHeld`, and `restart` then spawns nothing.
+request, to the operator's tools: the shell, `chaos` and `control` (and test probes). A caller without it is
+refused with `CapNotHeld`, and `restart` then spawns nothing.
 
 **The supervisor asks the same question.** Its endpoint takes commands from every task holding a send
 capability to it, the read-only `ask` and the USB hosts included. So it starts, stops, restarts or replaces
 a service or a package (`supcmd` `RESTART`, `SPAWN`, `INSTALL`, `UNINSTALL`, `HANDOVER`) only for a sender
 the kernel says held `service_control` with WRITE when it sent the command, and refuses any other, saying
-why. The kernel stamps that one fact on every message a task sends (`Message::sender_controls`), with the
-check `Kill` makes, and the receiver reads it with the badge (`LastRecvBadge`, bit 40). It says what the
-sender held, never who it is (invariant 3), and no payload can set it. Questions stay open to every sender.
-A caller may not name `supervisor` as a peer of a service it asks to start. Pinned by A18; the stamp's
-honesty is `controls_flag_honest` in MISCIS-Lean.
+why. A package's `INSTALL`, `UNINSTALL` or `HANDOVER` is also done for a sender that held
+`package_control`, a privilege no syscall checks, so its holder can ask for those and reach nothing else:
+`godspeed-pm` holds it, not `service_control`, which would also let it `Kill` any task. The kernel stamps
+each fact on every message a task sends (`Message::sender_controls`, `sender_packages`), with the check
+`Kill` makes for its own resource, and the receiver reads both with the badge (`LastRecvBadge`, bits 40 and
+41). They say what the sender held, never who it is (invariant 3), and no payload can set them. Questions
+stay open to every sender. A caller may not name `supervisor` as a peer of a service it asks to start.
+Pinned by A18; the stamps' honesty is `controls_flag_honest` and `packages_flag_honest` in MISCIS-Lean.
 
-History: docs/constitution-history.md (14.4: 2026-12-13).
+History: docs/constitution-history.md (14.4: 2026-12-13, twice).
 
 - **`kill`** - immediate. The killed service does not get a chance to clean up. Clean shutdown is a separate codepath.
 - **`restart`** - kill followed by spawn. Placement is determined as follows:

@@ -36,7 +36,7 @@
 use godspeed as gs;
 use godspeed_sdk::{ServiceContext, CapHandle, ipc::Message};
 use godspeed_sdk::service_context::DeadlineOutcomeInto;
-use godspeed_sdk::service_context::{death, supcmd};
+use godspeed_sdk::service_context::{death, supcmd, LastRecv};
 use godspeed_usb::usbdev;
 
 // The probe parameter table is ONE file, shared by source with the other principal that spawns probes
@@ -73,15 +73,26 @@ use godspeed_usb::usbdev;
 /// must never block the supervisor, which is the one service everything else depends on, and a
 /// retained return address burns a cap-table slot per request (the `events` leak, §26.6).
 fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, events: &DevEvents,
-                  inst: &mut installed::Installed, payload: &[u8], controls: bool) -> bool {
+                  inst: &mut installed::Installed, payload: &[u8], sender: LastRecv) -> bool {
     if payload.first() != Some(&supcmd::MARKER) { return false; }
     // WHO MAY CHANGE WHAT RUNS (backlog/fixed/118). Every holder of a send capability to this endpoint can send a
     // command, and the questions and USB reports come from tasks with no authority over services at all (`ask`,
     // the USB hosts). So a command that starts, stops or replaces something is done only for a sender the kernel
     // says held SERVICE_CONTROL with WRITE when it sent it (`last_recv`, read in the receive loop): the authority
     // the kernel's own `Kill` asks for (14.4). The questions stay open to every sender.
-    let changes = payload.len() > 1 && matches!(payload[1],
-        supcmd::RESTART | supcmd::SPAWN | supcmd::INSTALL | supcmd::UNINSTALL | supcmd::HANDOVER);
+    //
+    // A PACKAGE is narrower: its install, uninstall and handover are also done for a sender that held
+    // PACKAGE_CONTROL, which no syscall checks and so cannot `Kill` anything. `godspeed-pm` holds that one, not
+    // SERVICE_CONTROL (narrowed 2026-12-13). Restarting or starting a built-in service still needs SERVICE_CONTROL.
+    let services = payload.len() > 1 && matches!(payload[1], supcmd::RESTART | supcmd::SPAWN);
+    let packages = payload.len() > 1 && matches!(payload[1], supcmd::INSTALL | supcmd::UNINSTALL | supcmd::HANDOVER);
+    let refused: Option<&[u8]> = if services && !sender.sender_controls {
+        Some(b"refused: the sender does not hold service_control (CLAUDE.md 14.4)")
+    } else if packages && !(sender.sender_controls || sender.sender_packages) {
+        Some(b"refused: the sender holds neither service_control nor package_control (CLAUDE.md 14.4)")
+    } else {
+        None
+    };
 
     // `supcmd::DEVICES`, `EVENTS` and `WHY` answer with a body rather than a status byte; everything else
     // leaves it empty.
@@ -97,13 +108,12 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
     // reads the package from `fs`) receives replies that replace it. Taken after, an install's answer had nowhere
     // to go and `godspeed install` waited out its deadline on a package that had started.
     let reply = gs::ipc::take_sent_cap(ctx);
-    let status = if changes && !controls {
-        const WHY: &[u8] = b"refused: the sender does not hold service_control (CLAUDE.md 14.4)";
-        ctx.log_fmt(format_args!("supervisor: command '{}' refused - its sender does not hold service_control",
-            payload[1] as char));
+    let status = if let Some(why) = refused {
+        ctx.log_fmt(format_args!("supervisor: command '{}' {}", payload[1] as char,
+            core::str::from_utf8(why).unwrap_or("refused")));
         body[0] = supcmd::FAILED;
-        body[1..1 + WHY.len()].copy_from_slice(WHY);
-        body_len = 1 + WHY.len();
+        body[1..1 + why.len()].copy_from_slice(why);
+        body_len = 1 + why.len();
         supcmd::FAILED
     } else if payload.len() == 2 && payload[1] == supcmd::DEVICES {
         body_len = devices_answer(usb, ctx.soc() != godspeed_sdk::service_context::soc::NONE, &mut body);
@@ -601,11 +611,12 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     // (`docs/developer-services-design.md` 10.2). Its peers are exactly what that command uses: the shell
     // for the answer, `fs` for its settings and roots (`/system/services/godspeed/`), `net-stack` for the
     // registry's connection, `time` for the date a certificate is checked against, and this supervisor, which
-    // starts and stops an installed package for it (`supcmd::INSTALL`, `UNINSTALL`, `INSTALLED`). SERVICE_CONTROL,
-    // because those commands change what runs and this supervisor does them only for a holder (backlog/fixed/118).
+    // starts and stops an installed package for it (`supcmd::INSTALL`, `UNINSTALL`, `INSTALLED`). PACKAGE_CONTROL,
+    // because those commands change what runs and this supervisor does them only for a holder; not SERVICE_CONTROL,
+    // which would also let it `Kill` any task (backlog/fixed/118, narrowed 2026-12-13).
     ("godspeed-pm", GODSPEED_PM_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 16 * 1024 * 1024, u32::MAX,
      &["shell", "fs", "net-stack", "time", "supervisor"],
-     godspeed_sdk::service_context::privbits::SERVICE_CONTROL, 0, 0),
+     godspeed_sdk::service_context::privbits::PACKAGE_CONTROL, 0, 0),
     ("asker", ASKER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &["reply-server"], 0, 0, 0),
     // FIRST service to move carrying a PRIVILEGE. RESOURCE_MINT arrives in the spawn request and the
     // kernel refuses it unless the SUPERVISOR holds it too - so this passes authority on, never mints.
@@ -2819,8 +2830,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                   else { Some(gs::ipc::recv(&ctx)) };
         if let Some(msg) = msg {
             // Read at once, before anything else is received: the next message replaces it.
-            let controls = ctx.last_recv().sender_controls;
-            handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &msg, controls);
+            let sender = ctx.last_recv();
+            handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &msg, sender);
             name_map.release_handoff(&ctx);
         }
         inst.try_boot(&ctx);
@@ -2837,8 +2848,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         let mut drained = 0;
         while drained < DRAIN_MAX {
             let Some(next) = gs::ipc::try_recv(&ctx) else { break };
-            let controls = ctx.last_recv().sender_controls;
-            handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &next, controls);
+            let sender = ctx.last_recv();
+            handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &next, sender);
             name_map.release_handoff(&ctx);
             drained += 1;
         }
@@ -2879,7 +2890,7 @@ impl core::fmt::Display for How<'_> {
 /// One message on the supervisor's endpoint: an operator command, or a death notification. Taken out of
 /// the main loop so the loop can drain its queue before the reconcile sweep (see there).
 fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut UsbState, events: &mut DevEvents,
-                  inst: &mut installed::Installed, msg: &Message, controls: bool) {
+                  inst: &mut installed::Installed, msg: &Message, sender: LastRecv) {
     // A USB host's device report, before the commands it shares `supcmd::MARKER` with: it carries no reply
     // capability and is never answered.
     if let Some(r) = usbdev::decode(msg.payload_bytes()) {
@@ -2892,7 +2903,7 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
         return;
     }
     // A command, or a death notification? The first byte decides (see supcmd::MARKER).
-    if handle_command(ctx, name_map, usb, events, inst, msg.payload_bytes(), controls) { return; }
+    if handle_command(ctx, name_map, usb, events, inst, msg.payload_bytes(), sender) { return; }
     // The notice is the name, a NUL, and how the task ended (`death`): the kernel says how; this keeps the
     // newest per name for `supcmd::DEATH`, whatever happens to the restart below.
     let p = msg.payload_bytes();
@@ -3081,6 +3092,7 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a16"); // CallDeadline bounded on the send leg (self-contained)
     let _ = probes::probe(&ctx, "adv-a17"); // a reply cap carries one message
     let _ = probes::probe(&ctx, "adv-a18"); // no restart for a sender without SERVICE_CONTROL
+    let _ = probes::probe(&ctx, "adv-a18p"); // PACKAGE_CONTROL: a package command, never a restart
     // Passive/victim services before their attackers so endpoints exist when
     // attacker SEND caps are wired at spawn time.
     let _ = probes::probe(&ctx, "adv-a1");
@@ -3384,6 +3396,7 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a16"); // CallDeadline bounded on the send leg (self-contained)
     let _ = probes::probe(&ctx, "adv-a17"); // a reply cap carries one message
     let _ = probes::probe(&ctx, "adv-a18"); // no restart for a sender without SERVICE_CONTROL
+    let _ = probes::probe(&ctx, "adv-a18p"); // PACKAGE_CONTROL: a package command, never a restart
 
     // --- Brutal performance-benchmark probes - Milestone 19 ---
     // Sender/controller BEFORE echo/recv so endpoints register first.

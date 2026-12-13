@@ -47,9 +47,11 @@ axioms):
   was there before, or is the slot's own capability spent down to ONCE alone, or is a fresh one-shot made from a
   capability without ONCE, or was moved out of a slot left empty, made one-shot on the way when it is `Call`'s reply
   cap (`once_step`, `spent_sends_nothing`, `call_copy_is_one_shot`).
-- **the sender's stamp cannot be forged** (CAP-L10, backlog/fixed/118): a message's SERVICE_CONTROL flag, set by the
-  kernel and read by the supervisor before it restarts or starts anything, is set only for a task that held
-  SERVICE_CONTROL with WRITE at some moment of the run (`controls_flag_honest`, `queued_flag_honest`).
+- **the sender's stamps cannot be forged** (CAP-L10, backlog/fixed/118): a message's SERVICE_CONTROL flag and its
+  PACKAGE_CONTROL flag, set by the kernel and read by the supervisor before it restarts, starts or installs
+  anything, are each set only for a task that held that resource with WRITE at some moment of the run. The model
+  takes the resource as a parameter (`controls_flag_honest`, `queued_flag_honest`; `packages_flag_honest` for
+  PACKAGE_CONTROL by name).
 
 And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable`):
 

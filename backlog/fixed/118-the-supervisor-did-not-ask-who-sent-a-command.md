@@ -81,6 +81,23 @@ Which of these closes F1:
 - **Limit, recorded:** the flag says the sender held the capability when it sent, not that it still does when the
   command runs. A holder that sends and then drops it has its command carried out, which it could have done itself.
 
+## Narrowed (2026-12-13, later)
+
+The automated security review of the commit flagged `godspeed-pm`'s SERVICE_CONTROL as over-broad: it asked only
+for package commands, and the privilege also let it `Kill` any task. The operator agreed it read as ambient
+authority and chose a privilege of its own over moving the supervisor calls into the shell.
+
+- **PACKAGE_CONTROL** (resource 20, `privbits::PACKAGE_CONTROL` bit 15): minted at spawn, delegatable, and checked
+  by NO syscall. The send funnel stamps it beside the first fact (`Message::sender_packages`, bit 41 of
+  `LastRecvBadge`; `pack_last_recv` moved to `ipc/message.rs`, where `cargo test -p kernel --lib` now pins both bits).
+- The supervisor does `INSTALL`, `UNINSTALL` and `HANDOVER` for a holder of either privilege, and `RESTART` and
+  `SPAWN` for a SERVICE_CONTROL holder only. `godspeed-pm` holds PACKAGE_CONTROL alone.
+- **Pinned** by A18's second probe, `adv-a18p` (PACKAGE_CONTROL, no SERVICE_CONTROL): its restart is refused, its
+  package command passes the gate. MISCIS-Lean's Sender model takes the stamped resource as a parameter, so
+  `controls_flag_honest` holds for both; `packages_flag_honest` names the second (265 theorems).
+- **Cost:** a second scan of the sender's table per send. CLAUDE.md 14.4 and `docs/constitution-history.md` record
+  the amendment.
+
 ## Benchmark (2026-12-13)
 
 `osdev test perf` (B1-B10), KVM in WSL, one QEMU at a time, three runs each of the commit before (ac4b57f8) and of
