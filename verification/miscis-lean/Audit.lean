@@ -297,3 +297,13 @@ open MISCIS
 #print axioms MISCIS.Tests.Peers.observe_cannot_name_supervisor
 #print axioms MISCIS.Tests.Peers.command_cannot_name_supervisor
 #print axioms MISCIS.Tests.Peers.forged_unreachable
+#print axioms MISCIS.gen_mono_star
+#print axioms MISCIS.epOwned_reachable
+#print axioms MISCIS.endpoint_one_owner
+#print axioms MISCIS.name_repointed_fresh
+#print axioms MISCIS.Tests.Owner.reach4
+#print axioms MISCIS.Tests.Owner.restart_repoints
+#print axioms MISCIS.Tests.Owner.restart_name_newer
+#print axioms MISCIS.Tests.Owner.old_cap_not_live
+#print axioms MISCIS.Tests.Owner.restarted_one_owner
+#print axioms MISCIS.Tests.Owner.twoOwners_unreachable

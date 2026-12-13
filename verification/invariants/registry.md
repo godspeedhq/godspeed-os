@@ -18,6 +18,9 @@ belongs to, the production code that keeps it, what checks it and how strongly, 
   (`verification/miscis-lean`), over every step an adversarial userspace can take. About the MODEL: that the model
   matches the Rust is source-reviewed, not checked by a tool (`verification/miscis-lean/docs/limitations.md`).
 
+**Which test a proof stands behind.** `verification/miscis-lean/docs/test-map.md` gives each section 22 test one
+row: proved in the model, partly, or outside it, with the theorems (`scripts/test_map_check.py`).
+
 **Where each kind of evidence comes from.** Kani harnesses: `tests/kani` (CI: `.github/workflows/verify.yml`). Creusot proofs: `tests/creusot`, against
 contracts written on the production functions.
 Host tests over the real IPC and naming files: `tests/host-ipc`. The kernel's own unit tests:

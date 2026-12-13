@@ -34,3 +34,4 @@ import Tests.JoinHandshake
 import Tests.Sender
 import Tests.Grants
 import Tests.Peers
+import Tests.Owner

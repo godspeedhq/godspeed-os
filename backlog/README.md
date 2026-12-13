@@ -61,7 +61,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [104](104-miscis-certification.md) MISCIS certification readiness: make the kernel independently assessable (post-v1, zero-cost first)
 - [112](112-the-package-registry-s-address-cannot-change.md) The package registry's address cannot change, and the default one carries a personal name
 - [119](119-there-is-no-way-to-measure-the-network-s-speed.md) There is no way to measure the network's speed: `net speed`
-- [123](123-the-section-22-tests-and-the-lean-proofs-are-not-mapped.md) The section 22 tests and the Lean proofs are not mapped to each other
 
 ## Fixed
 
@@ -132,6 +131,7 @@ Each file's name says what it was.
 [118](fixed/118-the-supervisor-did-not-ask-who-sent-a-command.md)
 [120](fixed/120-the-registry-settings-were-edited-by-remembering-their-path.md) [121](fixed/121-who-can-hold-a-privilege-is-pinned-but-not-proved.md)
 [122](fixed/122-who-can-send-to-a-service-is-not-proved-and-wired-peers-arrive-grantable.md)
+[123](fixed/123-the-section-22-tests-and-the-lean-proofs-are-not-mapped.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required

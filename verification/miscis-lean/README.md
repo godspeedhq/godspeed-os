@@ -69,6 +69,12 @@ axioms):
   spawner installs. So `supervisor_senders` lists the rows that can reach the supervisor and
   `block_driver_senders` those that can reach `block-driver`. Assumed, read in the source: a spawn names only
   peers its row allows, and the kernel installs only what it resolved for them.
+- **every live endpoint has one owner** (CAP-L13, section 22 P5): an endpoint whose record is Alive is the own
+  endpoint of exactly one live task (`endpoint_one_owner`).
+- **a restart re-points a name to a newer incarnation** (CAP-L14, section 22 P8): a step that makes a name point
+  somewhere new brought a task to life owning that endpoint, at a generation above every endpoint capability held
+  before it (`name_repointed_fresh`). `Tests/Owner.lean` kills a child and respawns it under the same name and
+  endpoint id, and the supervisor's capability to the old one is not live.
 
 And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable`):
 
@@ -198,6 +204,9 @@ the endpoint-id panic at 4096 is proved unreachable, `endpoint_ids_bounded`). [`
 list, and [`docs/proof-register.md`](docs/proof-register.md) tracks every obligation from the discovery report.
 [`docs/refinement.md`](docs/refinement.md) goes one step further: for every model step, what checks its link to the
 Rust mechanically today (Creusot, Kani, a host test, or review alone), and which link to close next.
+[`docs/test-map.md`](docs/test-map.md) takes each section 22 test (CLAUDE.md 22, `osdev/src/validator.rs`) and says
+whether its claim is proved here, partly, or outside the model, with the theorems; `scripts/test_map_check.py`
+holds it in `osdev`'s build (backlog/fixed/123).
 
 ## Reading it
 
@@ -241,6 +250,8 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/JoinSchedAct.lean` (and its proofs) | the scheduling join with each step's actor, capability steps included (`MISCIS/StepAct.lean`): a system call is made by a task a core runs (J-20, J-21) |
 | `MISCIS/Proofs/ProvenanceRun.lean` | CAP-L1 over a whole run: every capability held traces to a mint, no narrower (`provenance_run`) |
 | `MISCIS/Proofs/Bounds.lean` | the endpoint-id allocator: its counter never reaches the panic |
+| `MISCIS/Proofs/Owner.lean`, `Tests/Owner.lean` | one owner per live endpoint, and a restart's name at a newer incarnation (CAP-L13, CAP-L14) |
+| `docs/test-map.md` | each section 22 test: proved, partly, or outside the model, and by which theorems |
 | `docs/auxiliary.md`, `docs/bounds.md` | the AUX-1 and BND-L1 reviews, call by call and table by table |
 | `Tests.lean` and `Tests/` | non-vacuity, one file per model: interesting states are reachable, and each invariant can fail |
 | `Audit.lean` | which axioms each theorem rests on |

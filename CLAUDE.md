@@ -402,6 +402,9 @@ os/
                          #   nowhere else; the proofs in `Proofs/Grants.lean` (only the shell powers off, ...)
                          #   and `Proofs/Peers.lean` (who can send to the supervisor, ...) read that table.
                          #   Runs its own mutants every time
+    test_map_check.py    #   every section 22 test has one row in `verification/miscis-lean/docs/test-map.md`:
+                         #   proved, partly or outside the model, naming only audited theorems. Runs its own
+                         #   mutants every time
     host_test_check.py   #   the host-side tests (drivers' wire formats, `cargo test -p kernel --lib`,
                          #   `tests/host-ipc`) on every build (backlog/90 E3, E4)
     mutants_check.py     #   the kernel's mutation survivors are a ratchet (`kernel/mutants-survivors.txt`);

@@ -1,6 +1,6 @@
 # 123. The section 22 tests and the Lean proofs are not mapped to each other
 
-**Status: OPEN (2026-12-13).** Asked for by the operator the same day: can the seven test categories (identity,
+**Status: FIXED (2026-12-13).** Asked for by the operator the same day: can the seven test categories (identity,
 property, fuzz, stress, performance, adversarial, chaos) be proved in Lean too?
 
 ## What is wrong
@@ -43,3 +43,30 @@ Three categories state universal claims, which is what Lean proves:
    a row names is in `Audit.lean`'s axiom audit, and a row may not say "proved" without one.
 3. The rows that are in reach but unproved become the proof work, one theorem per test, each with a `Tests/`
    example showing it is not vacuous, as backlog/fixed/121 did.
+
+## Done
+
+On `feat/registry-address`:
+
+- **The map**, `verification/miscis-lean/docs/test-map.md`: one row for each of the 97 tests in CLAUDE.md 22 and
+  `osdev/src/validator.rs` (the brutal variants covered by their base tests' rows, the brutal identity tests T11 to
+  T13 with rows of their own). 24 are proved in the model, 20 partly, and 53 are outside it, each with its reason.
+  Most proved rows needed no new proof: the theorems existed and had not been tied to the tests.
+- **The gate**, `scripts/test_map_check.py`, in `osdev`'s `EXTRA_CHECKS`: every test ID in both places has exactly one
+  row, no row names a test in neither, every theorem a row names is printed by `Audit.lean`, a `proved` or `partly`
+  row names one, and an `outside` row names none and says why. Eleven mutants, run every time.
+- **The two rows in reach with no theorem**, now proved (`MISCIS/Proofs/Owner.lean`, `Tests/Owner.lean`):
+  - P5, CAP-L13: `endpoint_one_owner`, from the invariant `EpOwned` (`epOwned_reachable`). A forged state with two
+    owners of one endpoint is unreachable (`twoOwners_unreachable`). **Shown to bite:** with the spawn's rule that
+    no live task owns the endpoint it is given removed from `EpFree`, `Owner.lean` no longer proves, and nothing
+    else in the model needed that rule.
+  - P8, CAP-L14: `name_repointed_fresh`. The test run kills a child and respawns it under the same name and endpoint
+    id (`reach4`): the name resolves at generation 4, and the supervisor's generation-2 capability to the old child
+    is not live (`old_cap_not_live`). It also stands behind Tests 6B, 10B and 11.
+  - `gen_mono_star` (P2) was proved but not audited; it is now.
+- MISCIS-Lean's check: 301 audited theorems (from 291), no axiom beyond the accepted three. The register's CAP-L13
+  and CAP-L14, the README, the invariant registry and CLAUDE.md 5's script list point at the map.
+
+**Not covered**, as planned: a row's theorems are read against its test's claim by a person, not checked to state
+it. The partly rows say what they leave out; the most common gaps are the error code (the model does not
+distinguish them), the kill after a fault, and anything timed.

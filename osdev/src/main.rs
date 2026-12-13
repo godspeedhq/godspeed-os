@@ -505,6 +505,11 @@ const EXTRA_CHECKS: &[&str] = &[
     // privileges Commandment VII pins per spawn row; this fails if the two differ, or if the supervisor sets a
     // spawn's privileges anywhere VII does not read. Runs its own mutants every time.
     "scripts/grant_table_check.py",
+    // WHICH SECTION 22 TESTS A PROOF STANDS BEHIND (backlog/fixed/123). Each test has one row in
+    // `verification/miscis-lean/docs/test-map.md`: proved, partly, or outside the model, with the theorems; this
+    // fails on a test with no row, a row for no test, or a theorem the axiom audit does not print. Runs its own
+    // mutants every time.
+    "scripts/test_map_check.py",
     // A doc that names a FUNCTION must name one that exists. `doc_refs.py` checks the other half
     // (paths), and a RENAME breaks this half silently because the prose still reads correctly -
     // four had rotted when this was written, including one in CLAUDE.md pointing at a file an
