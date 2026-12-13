@@ -4220,6 +4220,11 @@ fn run_self_hosted_registry_test() {
     let gsp = std::fs::canonicalize("osdev/fixtures/hello-utility-0.9.0.gsp").expect("osdev/fixtures/hello-utility-0.9.0.gsp");
     let published = run(&["publish", "--registry", "reg", "--key", "keys/online.key", &gsp.to_string_lossy()], None);
     print!("{published}");
+    // A package that needs another (backlog/fixed/117): what it needs comes from the registry it came from.
+    for f in ["dep-store-0.1.0.gsp", "dep-user-0.1.0.gsp"] {
+        let gsp = std::fs::canonicalize(format!("osdev/fixtures/{f}")).unwrap_or_else(|e| panic!("osdev/fixtures/{f}: {e}"));
+        print!("{}", run(&["publish", "--registry", "reg", "--key", "keys/online.key", &gsp.to_string_lossy()], None));
+    }
 
     // The pin: the SHA-256 of root 1, exactly as it will be served.
     let pin = std::process::Command::new("python")

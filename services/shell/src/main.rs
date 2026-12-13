@@ -6756,6 +6756,8 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ("godspeed", "fetch") => help_block(ctx, "godspeed fetch", "verify a package and fetch it here - fetched, not installed", &[
             ("godspeed fetch <publisher/name>[@version]", "the latest, or the version named", "godspeed fetch godspeed/hello@0.1.0"),
             ("godspeed fetch <publisher/name>[@version] offline", "and write it here as one file too, <name>-<version>.gsp, which `godspeed install` installs on a machine with no network", "godspeed fetch godspeed/hello offline"),
+            ("godspeed fetch <publisher/name>[@version] from <registry>", "from that registry alone, even when another offers it too; refused if it was fetched here from another", "godspeed fetch godspeed/hello from default"),
+            ("which registry", "a package fetched here is fetched again, and upgraded, only from the registry it came from", ""),
             ("what is checked", "the manifest by the index's digest, its signature by a key the signed namespaces vouch for, the contract and this machine's binary by the manifest's digests and sizes", ""),
             ("where it goes", "/system/packages/<publisher>/<name>/<version>/: the binary, manifest, signature, contract and where it came from", ""),
             ("what it does not do", "run it, or grant what its contract requests: `godspeed install` does that, and asks first", ""),
@@ -6789,11 +6791,12 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ], false),
         ("godspeed", "plan") => help_block(ctx, "godspeed plan", "what installing a package takes, without installing it", &[
             ("godspeed plan <publisher/name>[@version]", "one row per package, in the order to install them: package, version, kind, asks and state", "godspeed plan godspeed/hello"),
-            ("state", "`install, needed by ...` (fetched and checked), `fetch, needed by ...` (not here yet; version is the range), and `install` for the package asked for, last", ""),
+            ("state", "`install, needed by ...` (fetched and checked), `fetch from <registry>, needed by ...` (not here yet; version is the range; fetched from the registry the package came from), and `install` for the package asked for, last", ""),
             ("a report", "it pipes, as records", "godspeed plan godspeed/hello | where state=install"),
         ], false),
         ("godspeed", "resolve") => help_block(ctx, "godspeed resolve", "the newest release on the registry in a range", &[
             ("godspeed resolve <publisher/name> <range>", "a range is ^, = or >= and a whole version", "godspeed resolve godspeed/hello ^0.3.0"),
+            ("godspeed resolve <publisher/name> <range> from <registry>", "on that registry alone", "godspeed resolve godspeed/hello ^0.3.0 from default"),
             ("a report", "it pipes, as records", "godspeed resolve godspeed/hello ^0.3.0 | where item=version"),
         ], false),
         ("godspeed", "upgrade") => help_block(ctx, "godspeed upgrade", "the newest release of what is installed, in its place", &[
@@ -16588,15 +16591,18 @@ const PLAN_ROWS: usize = 9;
 
 /// One row of a plan, copied out of the package manager's table.
 #[derive(Clone, Copy)]
-struct PlanRow { pkg: [u8; 128], pl: usize, ver: [u8; 24], vl: usize, kind: [u8; 16], kl: usize, asks: [u8; 192], al: usize, by: [u8; 128], bl: usize, fetch: bool }
+struct PlanRow { pkg: [u8; 128], pl: usize, ver: [u8; 24], vl: usize, kind: [u8; 16], kl: usize, asks: [u8; 192], al: usize, by: [u8; 128], bl: usize,
+                 from: [u8; 32], fl: usize, fetch: bool }
 
 impl PlanRow {
-    const EMPTY: PlanRow = PlanRow { pkg: [0; 128], pl: 0, ver: [0; 24], vl: 0, kind: [0; 16], kl: 0, asks: [0; 192], al: 0, by: [0; 128], bl: 0, fetch: false };
+    const EMPTY: PlanRow = PlanRow { pkg: [0; 128], pl: 0, ver: [0; 24], vl: 0, kind: [0; 16], kl: 0, asks: [0; 192], al: 0, by: [0; 128], bl: 0,
+                                     from: [0; 32], fl: 0, fetch: false };
     fn pkg(&self) -> &str { core::str::from_utf8(&self.pkg[..self.pl]).unwrap_or("") }
     fn ver(&self) -> &str { core::str::from_utf8(&self.ver[..self.vl]).unwrap_or("") }
     fn kind(&self) -> &str { core::str::from_utf8(&self.kind[..self.kl]).unwrap_or("") }
     fn asks(&self) -> &str { core::str::from_utf8(&self.asks[..self.al]).unwrap_or("") }
     fn by(&self) -> &str { core::str::from_utf8(&self.by[..self.bl]).unwrap_or("") }
+    fn from(&self) -> &str { core::str::from_utf8(&self.from[..self.fl]).unwrap_or("") }
 }
 
 fn copy_cell(dst: &mut [u8], src: &[u8]) -> usize {
@@ -16626,16 +16632,28 @@ fn read_plan(ctx: &ShellCtx, spec: &str, rows: &mut [PlanRow; PLAN_ROWS], q: &mu
         row.al = copy_cell(&mut row.asks, t.cell_bytes(r, 3));
         let state = t.cell_bytes(r, 4);
         row.fetch = state.starts_with(b"fetch");
+        // `fetch from <registry>, needed by ...`: the registry the package asked for came from (backlog/fixed/117).
+        if let Some(rest) = state.strip_prefix(b"fetch from ") {
+            let end = rest.iter().position(|&b| b == b',').unwrap_or(rest.len());
+            row.fl = copy_cell(&mut row.from, &rest[..end]);
+        }
         if let Some(at) = state.windows(10).position(|w| w == b"needed by ") { row.bl = copy_cell(&mut row.by, &state[at + 10..]); }
         n += 1;
     }
     Some(n)
 }
 
-/// The newest release of `pkg` in `range` on the registry, fetched: true when it is now here.
+/// The newest release of `pkg` in `range` on registry `from`, fetched: true when it is now here. A requirement is
+/// fetched from the registry the package that needs it came from, and no other (backlog/fixed/117); `from` is empty
+/// for a package file's, which has no registry: the one that publishes it, as for any fetch.
 #[inline(never)]
-fn fetch_in_range(ctx: &ShellCtx, pkg: &str, range: &str, q: &mut [u8; 512]) -> bool {
-    let Some(t) = build_godspeed_table(ctx, fmt_into(q, format_args!("resolve {} {}", pkg, range)), None) else {
+fn fetch_in_range(ctx: &ShellCtx, pkg: &str, range: &str, from: &str, q: &mut [u8; 512]) -> bool {
+    // ` from <registry>`, or nothing: a registry's name is at most 32 bytes.
+    let mut ob = [0u8; 40];
+    let ol = if from.is_empty() { 0 } else { 6 + copy_cell(&mut ob[6..], from.as_bytes()) };
+    ob[..6].copy_from_slice(b" from ");
+    let on = core::str::from_utf8(&ob[..ol]).unwrap_or("");
+    let Some(t) = build_godspeed_table(ctx, fmt_into(q, format_args!("resolve {} {}{}", pkg, range, on)), None) else {
         gs::io::println(ctx, "godspeed: the package manager did not answer");
         return false;
     };
@@ -16646,8 +16664,8 @@ fn fetch_in_range(ctx: &ShellCtx, pkg: &str, range: &str, q: &mut [u8; 512]) -> 
     let mut ver = [0u8; 24];
     let vl = copy_cell(&mut ver, t.cell_bytes(row, 1));
     let v = core::str::from_utf8(&ver[..vl]).unwrap_or("");
-    gs::io::println_fmt(ctx, format_args!("  {} {} is needed - fetching {} {}", pkg, range, pkg, v));
-    godspeed_show(ctx, fmt_into(q, format_args!("fetch {}@{}", pkg, v))).is_ok()
+    gs::io::println_fmt(ctx, format_args!("  {} {} is needed - fetching {} {}{}", pkg, range, pkg, v, on));
+    godspeed_show(ctx, fmt_into(q, format_args!("fetch {}@{}{}", pkg, v, on))).is_ok()
 }
 
 /// What installing `spec` takes, when that is more than `spec` alone: requirements not fetched are fetched (the newest
@@ -16665,7 +16683,7 @@ fn install_plan(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &m
         for i in 0..n {
             if !rows[i].fetch { continue; }
             let row = rows[i];
-            if !fetch_in_range(ctx, row.pkg(), row.ver(), q) { return Some(false); }
+            if !fetch_in_range(ctx, row.pkg(), row.ver(), row.from(), q) { return Some(false); }
             fetched_any = true;
         }
         if !fetched_any { break; }

@@ -1616,7 +1616,8 @@ version = "^1.2.0"
 Before it asks anything, `godspeed install <pkg>` works out every package the install needs, from the verified
 snapshot:
 
-- for each requirement, the newest release that satisfies its range;
+- for each requirement, the newest release that satisfies its range, on the registry the package that needs it
+  came from and no other; one here from another registry is refused, naming both (backlog/fixed/117);
 - an INSTALLED version that satisfies it is kept, and not fetched again;
 - an installed version that does not satisfy it is refused, naming both. A plan never upgrades something the
   operator did not ask to upgrade;

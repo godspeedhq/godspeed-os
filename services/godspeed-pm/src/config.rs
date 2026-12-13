@@ -282,7 +282,7 @@ pub fn entry(raw: &str) -> Result<Entry<'_>, Wrong<'_>> {
     }
 }
 
-/// A registry line turned off with a `#` in front: what it would be, so `use` naming it can say so.
+/// A registry line turned off with a `#` in front: what it would be, so a command naming it can say so.
 pub fn commented_registry(raw: &str) -> Option<Registry<'_>> {
     let t = raw.trim_start();
     if !t.starts_with('#') {
@@ -716,7 +716,7 @@ pub fn check_registry(r: &Registry<'_>) -> Result<(), &'static str> {
     pin_check(r.pin)
 }
 
-/// A registry's name: what `use` calls it. Letters, digits and hyphens.
+/// A registry's name: what commands and fetched packages call it. Letters, digits and hyphens.
 pub fn name_check(name: &str) -> Result<(), &'static str> {
     let ok = !name.is_empty() && name.len() <= NAME_MAX && !name.starts_with('-')
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');

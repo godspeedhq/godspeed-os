@@ -32,6 +32,7 @@ godspeed search <word> [from <n>]                  the packages the registries v
 godspeed info <publisher/name>[@version]           its versions, then what it is: description, licence, release, what it ships and requests, who signed it
 godspeed fetch <publisher/name>[@version]          verify a package end to end and fetch it here - fetched, not installed
 godspeed fetch <publisher/name>[@version] offline  and write it here as one file, <name>-<version>.gsp, for a machine with no network
+godspeed fetch <publisher/name>[@version] from <registry>  from that registry alone, even when another offers the name too
 godspeed inspect <publisher/name>[@version]        every check installing makes, this machine's binary included - nothing kept
 godspeed inspect <file>.gsp                        the same for a package file, with no network
 godspeed list available [from <n>]                 every package each registry offers, 40 a page
@@ -48,7 +49,7 @@ godspeed install <publisher/name>[,...] [yes]      start fetched packages, now a
 godspeed install <publisher/name> grant <p>,...    the same with the peers named, and no question
 godspeed install <file>.gsp [yes] [accept-old]     a package file, with no network (4d)
 godspeed plan <publisher/name>[@version]           what installing it takes: what it requires, in the order to install (4f)
-godspeed resolve <publisher/name> <range>          the newest release on the registry in a range, such as ^1.2.0 (4f)
+godspeed resolve <publisher/name> <range> [from <registry>]  the newest release in a range, such as ^1.2.0 (4f)
 godspeed upgrade <publisher/name>[,...] | all [yes] fetch the newest release of what is installed and install it; asks
 godspeed uninstall <publisher/name>[,...] [yes]    stop them, and no longer start them at boot; asks [y/N] for each
 godspeed uninstall <publisher/name>[,...] purge [yes]  and delete every fetched version too; asks [y/N], naming both
@@ -73,9 +74,15 @@ file is written from it once there is a disk to write it to.
 **Every registry the file names is searched**, unless a `#` turns it off (backlog/fixed/115). `search` and `list
 available` list what each offers; `info`, `fetch`, `inspect`, `list versions` and `resolve` find the one
 registry that publishes a package and use it. **A package two registries offer is refused, never picked**: the
-command names both, and the operator turns off the one not meant with `#`. So there is no priority between
-registries, and nothing chooses between two packages of one name behind the operator's back. With one
-registry in the file nothing is asked first: it is that one.
+command names both, and the operator says which, with `from <registry>` on the command or a `#` in front of the
+one not meant. So there is no priority between registries, and nothing chooses between two packages of one name
+behind the operator's back. With one registry in the file nothing is asked first: it is that one.
+
+**A package fetched here is asked of the registry it came from, and no other** (backlog/fixed/117). `info`,
+`fetch`, `upgrade` and the rest go to that registry even when another offers the same name, and are refused,
+saying why, when its line is turned off or gone; `fetch ... from` another registry is refused too. What a
+package REQUIRES comes from the registry the package came from as well (4f). A package of the same name on
+another registry, signed by another key, never takes the place of one fetched here.
 
 A registry is three things, kept together on one line of the file:
 
@@ -89,10 +96,22 @@ A registry is three things, kept together on one line of the file:
 
 **The file is the operator's.** The package manager writes it once, on first start, and from then on only
 reads it (backlog/fixed/114), so a power cut during a command can never leave it half written, and nothing but the
-operator changes it, with `edit`; `godspeed registry` then checks every line. Adding a registry is adding
-its line; deleting the line removes it, changing its address moves it. Putting `#` in front of a line turns a
-registry off and keeps it. There is no limit on how many registries the file names: it is read a line at a
-time.
+operator changes it, with `edit`; `godspeed registry` then checks every line. Every change below takes effect at
+the next command, with nothing to restart. There is no limit on how many registries the file names: it is read a
+line at a time.
+
+| to | change the file | what follows |
+|---|---|---|
+| add a registry | add its line, `registry <name> <address> <pin>` | searched from the next command on. On first contact its root 1 must have the pinned SHA-256, or nothing from it is believed |
+| turn one off for a while | put `#` in front of its line | not searched. What was fetched from it is not looked for elsewhere: asking about or upgrading it is refused, naming the line, until the `#` comes off |
+| take one away | delete its line | the same, for good. What is installed from it keeps starting, since every start is checked against the trust record kept on this machine, not against the file |
+| move one | change the address on its line | its name and root stay, so what was accepted from it and what was fetched from it carry over (below) |
+| reach one without TLS | give it an `http://` address | allowed, with a warning on every command (below) |
+| take a name two offer | nothing: add `from <registry>` to `fetch` or `resolve` | that registry alone is asked. Or put `#` in front of the other |
+| go back to what the image ships | delete every `registry` line | a file that names no registry uses the image's. Turning every one off with `#` is a problem instead, never the image's put in their place |
+
+A line that does not check - a name used twice, an address that is neither `https://` nor `http://`, a pin
+that is not `sha256:` and 64 hex digits - stops every command, naming its line, until it is mended (section 3).
 
 **Plain `http://` is allowed, with a warning.** A lab's or a test's server may have no certificate and no
 name, so a registry's address may be `http://` by a DNS name or an IPv4 address
@@ -132,7 +151,7 @@ added there. `godspeed check <https-url>` reaches one page through every step an
 mirroring a registry on storage of your own included, is `docs/self-hosted-registry.md`.
 
 `godspeed registry` is one row per registry: `item` its name, `value` its address, `note` the root it is
-signed by; plain http and a move are noted too. Then every problem in the
+signed by; plain http is noted too. Then every problem in the
 file, one row each by its line, so a file being edited is checked in one go.
 
 ## 3. The settings
@@ -394,6 +413,13 @@ question for all of them. A built-in service (`fs`, `net-stack`) is never requir
 kept; one fetched in range is planned; one neither is fetched - the newest release in range, found by `godspeed
 resolve` - and then planned too. Then it asks once:
 
+**What a package requires comes from the registry the package came from** (backlog/fixed/117), and is fetched
+from there even when another registry offers the same name: the publisher of `dep-user` meant the `dep-store`
+beside it, not one of that name signed by someone else. A requirement already here that came from another
+registry is refused, naming both; `godspeed remove` it, and the install fetches it from the right one. A package
+file the operator trusts has no registry behind it, so what it needs comes from the one registry that publishes
+it, and a name two registries offer is refused, as for any fetch.
+
 ```
 gsh> godspeed install godspeed/dep-user
 godspeed/dep-user 0.1.0 needs 1 more package:
@@ -405,8 +431,8 @@ Install all 2 and grant them? (no privilege) [y/N]:
 On yes they install in that order, the dependency first; one that does not start stops the rest, and what was
 installed before it stays installed. `yes` on the command line answers it, as for one package.
 
-**Refused, with nothing installed:** a requirement no release satisfies, or that no registry has; one installed
-outside its range (`godspeed upgrade` it first); two that no one version of a package satisfies; packages that
+**Refused, with nothing installed:** a requirement no release satisfies, or that its registry does not have; one
+here from another registry than the package's; one installed outside its range (`godspeed upgrade` it first); two that no one version of a package satisfies; packages that
 require each other; a chain of more than 4 packages, the one asked for included, or more than 8 besides it; a requirement that is a
 utility or an app, which runs to end rather than to be needed.
 
@@ -417,8 +443,9 @@ requirement is not running is not started, with a line saying which.
 
 `godspeed plan <pkg>` shows what an install would take without doing it: one row per package, in the order to
 install them, columns `package version kind asks state` - `state` is `install, needed by <pkg>` (fetched and
-checked) or `fetch, needed by <pkg>` (not here yet; its version column is the range, and kind and asks are `-`),
-and the package asked for is last, `install`.
+checked) or `fetch from <registry>, needed by <pkg>` (not here yet, and fetched from that registry, the one the
+package came from; its version column is the range, and kind and asks are `-`; a package file's says only
+`fetch`), and the package asked for is last, `install`.
 
 ## 5. Pipes
 

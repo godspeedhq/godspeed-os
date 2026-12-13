@@ -112,7 +112,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         (Some("fetch"), Some(name)) if words.clone().next().is_none() => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::fetch(&ctx, r, ready, roots, name, None)),
         (Some("fetch"), Some(name)) => match (words.next(), words.next(), words.next()) {
             (Some("save"), Some(file), None) => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::fetch(&ctx, r, ready, roots, name, Some(file))),
-            _ => r.fail("usage", "godspeed fetch <publisher/name>[@version] [offline]", "`offline` writes it as one file too, for a machine with no network"),
+            // From one registry, named: how a requirement is fetched from the registry of the package that needs it.
+            (Some("from"), Some(reg), None) => with_ready(&ctx, &mut r, Pick::From(name, reg), &mut |ready, roots, r| packages::fetch(&ctx, r, ready, roots, name, None)),
+            _ => r.fail("usage", "godspeed fetch <publisher/name>[@version] [offline | from <registry>]", "`offline` writes it as one file too, for a machine with no network"),
         },
         (Some("list"), Some("available")) => match page_from(&mut words) {
             Ok(from) => listing(&ctx, &mut r, None, from),
@@ -162,9 +164,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         (Some("install"), None) => r.fail("usage", "godspeed install <publisher/name>[@version]", "a fetched package to install"),
         // What installing a package takes: its requirements, resolved, in the order to install them (`install.rs`).
         (Some("plan"), Some(name)) if words.clone().next().is_none() => install::plan(&ctx, &mut r, name),
-        (Some("resolve"), Some(name)) => match (words.next(), words.next()) {
-            (Some(range), None) => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::resolve(&ctx, r, ready, roots, name, range)),
-            _ => r.fail("usage", "godspeed resolve <publisher/name> <range>", "a package and the versions that will do"),
+        (Some("resolve"), Some(name)) => match (words.next(), words.next(), words.next(), words.next()) {
+            (Some(range), None, _, _) => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::resolve(&ctx, r, ready, roots, name, range)),
+            (Some(range), Some("from"), Some(reg), None) =>
+                with_ready(&ctx, &mut r, Pick::From(name, reg), &mut |ready, roots, r| packages::resolve(&ctx, r, ready, roots, name, range)),
+            _ => r.fail("usage", "godspeed resolve <publisher/name> <range> [from <registry>]", "a package and the versions that will do"),
         },
         // What the package manager keeps that nothing uses: listed, and deleted only once the shell has asked.
         (Some("cleanup"), None) => packages::cleanup(&ctx, &mut r, false),
@@ -775,9 +779,12 @@ enum Pick<'a> {
     Named(&'a str),
     /// Every one searched, in the file's order, until one fails: a listing.
     Each,
-    /// The one that publishes this package. With one registry searched, that one, asked nothing first; with
-    /// several, each is asked, and a package two of them offer is refused, naming both, never picked.
+    /// The one that publishes this package. A package fetched here is asked of the registry it came from and no
+    /// other (backlog/fixed/117). Otherwise, with one registry searched, that one, asked nothing first; with several,
+    /// each is asked, and a package two of them offer is refused, naming both, never picked.
     Package(&'a str),
+    /// The registry named, for this package: refused when the package is fetched here from another.
+    From(&'a str, &'a str),
 }
 
 /// The configuration, the registry or registries `pick` names, the clock and the roots, then `f` for each: what
@@ -806,7 +813,32 @@ fn with_ready(ctx: &ServiceContext, r: &mut Rows, pick: Pick<'_>, f: &mut dyn Fn
                 on(r, &c, config::Reg::of(reg), now, &roots, f);
             }
         }),
+        Pick::From(which, from) => {
+            let name = which.split('@').next().unwrap_or(which);
+            match packages::origin(ctx, name) {
+                Err(why) => return r.fail("fetched", packages::DIR, why.as_str()),
+                Ok(packages::CameFrom::One(o)) if o.as_str() != from => return r.fail("package", name, long(format_args!(
+                    "fetched here from {}, not {}: a package is taken only from the registry it came from", o.as_str(), from)).as_str()),
+                Ok(packages::CameFrom::Two(a, b)) => return two_origins(r, name, &a, &b),
+                _ => {}
+            }
+            if let Some(reg) = named(&mut t, &c, r, from) {
+                on(r, &c, reg, now, &roots, f);
+            }
+        }
         Pick::Package(which) => {
+            let name = which.split('@').next().unwrap_or(which);
+            match packages::origin(ctx, name) {
+                Err(why) => return r.fail("fetched", packages::DIR, why.as_str()),
+                Ok(packages::CameFrom::One(o)) => {
+                    if let Some(reg) = origin_named(&mut t, &c, r, name, o.as_str()) {
+                        on(r, &c, reg, now, &roots, f);
+                    }
+                    return;
+                }
+                Ok(packages::CameFrom::Two(a, b)) => return two_origins(r, name, &a, &b),
+                Ok(packages::CameFrom::Nowhere) => {}
+            }
             if let Some(reg) = config::only(&mut t, &c) {
                 return on(r, &c, reg, now, &roots, f);
             }
@@ -821,17 +853,44 @@ fn with_ready(ctx: &ServiceContext, r: &mut Rows, pick: Pick<'_>, f: &mut dyn Fn
                 });
             });
             if r.failed { return; }
-            let name = which.split('@').next().unwrap_or(which);
             match (first, second) {
                 (None, _) => r.fail("package", name, cell(format_args!(
                     "published by none of the {} registries searched - `godspeed registry` lists them", c.count())).as_str()),
                 (Some(a), Some(b)) => r.fail("package", name, long(format_args!(
-                    "offered by {} and {}{}: which is meant is not guessed - put # in front of the one you do not mean in {}",
-                    a.get().name, b.get().name, if more > 0 { " and others" } else { "" }, config::PATH)).as_str()),
+                    "offered by {} and {}{}: which is meant is not guessed - add `from {}` to the command, or put # in front of the one you do not mean in {}",
+                    a.get().name, b.get().name, if more > 0 { " and others" } else { "" }, a.get().name, config::PATH)).as_str()),
                 (Some(a), None) => on(r, &c, a, now, &roots, f),
             }
         }
     }
+}
+
+/// The registry a fetched package came from, the only one it is asked of (backlog/fixed/117), or a failure row
+/// saying why it cannot be.
+fn origin_named(t: &mut FileText<'_>, c: &config::Config, r: &mut Rows, pkg: &str, origin: &str) -> Option<config::Reg> {
+    if origin == check::OPERATOR {
+        r.fail("package", pkg, "fetched here from a package file the operator trusts, not from a registry: a newer file updates it");
+        return None;
+    }
+    match config::find(t, c, origin) {
+        config::Found::Yes(reg, _) => Some(reg),
+        config::Found::Commented(line) => {
+            r.fail("package", pkg, long(format_args!("fetched here from {}, whose line ({}) in {} starts with #: a package is asked only of the registry it came from",
+                                                     origin, line, config::PATH)).as_str());
+            None
+        }
+        config::Found::No => {
+            r.fail("package", pkg, long(format_args!("fetched here from {}, which {} no longer names: a package is asked only of the registry it came from",
+                                                     origin, config::PATH)).as_str());
+            None
+        }
+    }
+}
+
+/// A package fetched here from two registries: which is meant is not guessed.
+fn two_origins(r: &mut Rows, pkg: &str, a: &Cell, b: &Cell) {
+    r.fail("package", pkg, long(format_args!("fetched here from both {} and {}: which is meant is not guessed - `godspeed list fetched` shows which copy came from where, and `godspeed remove` takes one away",
+                                             a.as_str(), b.as_str())).as_str());
 }
 
 /// `f` with `reg` ready to reach: its warnings said, its address read.

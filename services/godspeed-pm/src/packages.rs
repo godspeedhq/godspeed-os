@@ -1325,6 +1325,36 @@ fn copy_into(dst: &mut [u8], src: &[u8]) -> usize {
     n
 }
 
+/// Where the fetched copies of a package came from (backlog/fixed/117).
+pub enum CameFrom {
+    /// Nothing of it is fetched here.
+    Nowhere,
+    /// Every copy came from this registry, or from a file the operator trusts (`check::OPERATOR`).
+    One(Cell),
+    /// Copies came from two places: which is meant is not guessed.
+    Two(Cell, Cell),
+}
+
+/// Where the fetched copies of `pkg` (`publisher/name`) came from. A package fetched here is asked of, updated from
+/// and given its requirements by that registry and no other, so a package of the same name on another registry,
+/// signed by another key, never takes its place (`utilities/61_godspeed.md` 2).
+#[inline(never)]
+pub fn origin(ctx: &ServiceContext, pkg: &str) -> Result<CameFrom, Cell> {
+    let mut all = [Fetched::EMPTY; MAX_FETCHED];
+    let mut more = false;
+    let n = fetched(ctx, &mut all, &mut more).map_err(|e| cell(format_args!("the fetched packages could not be listed: {:?}", e)))?;
+    let mut one: Option<Cell> = None;
+    for f in all.iter().take(n) {
+        if cell(format_args!("{}/{}", f.publisher(), f.name())).as_str() != pkg { continue; }
+        match one {
+            None => one = Some(cell(format_args!("{}", f.registry()))),
+            Some(a) if a.as_str() == f.registry() => {}
+            Some(a) => return Ok(CameFrom::Two(a, cell(format_args!("{}", f.registry())))),
+        }
+    }
+    Ok(one.map_or(CameFrom::Nowhere, CameFrom::One))
+}
+
 /// The versions fetched here, in folder order: each with the registry it came from and its size on disk.
 /// `Ok(n)` with the first `n` of `out` filled; `more` is set when there were more than `out` holds.
 pub fn fetched(ctx: &ServiceContext, out: &mut [Fetched; MAX_FETCHED], more: &mut bool) -> Result<usize, gs::Error> {

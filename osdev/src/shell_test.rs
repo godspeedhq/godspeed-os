@@ -13059,8 +13059,9 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
         check!(labbed.contains("godspeed/hello-utility") && labbed.contains("first contact: root 1 matched the pin"),
                "a plain http registry by IPv4 address lists the package, its root 1 matching the pin");
         check!(labbed.contains("is plain http"), "and the answer warns that it is plain http");
-        let labinfo = run!(b"godspeed info godspeed/hello-utility\r", 180);
-        check!(labinfo.contains("godspeed/hello-utility 0.9.0"), "`godspeed info` reads its index over plain http");
+        // A package not fetched here: hello-utility was fetched from mine, so it is asked of mine alone (backlog/fixed/117).
+        let labinfo = run!(b"godspeed info godspeed/dep-store\r", 180);
+        check!(labinfo.contains("godspeed/dep-store 0.1.0"), "`godspeed info` reads its index over plain http");
         check!(lab_served.lock().unwrap().iter().any(|l| l == "served 200 /trust/timestamp.toml"),
                "the plain server served the signed timestamp: the traffic went to it");
 
@@ -13077,19 +13078,45 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
         let second = run!(b"godspeed info godspeed/hello\r", 300);
         check!(second.contains("godspeed/hello 0.4.0") && second.contains("latest; published"),
                "a package only the second registry publishes is found there, with no edit");
+        // A PACKAGE FETCHED HERE is asked of the registry it came from and no other (backlog/fixed/117), though the
+        // official registry offers a godspeed/hello-utility too.
         let twice = run!(b"godspeed info godspeed/hello-utility\r", 300);
-        check!(twice.contains("offered by mine and default") && twice.contains("not guessed") && !twice.contains("latest; published"),
-               "a package two registries offer is refused, naming both, never picked");
-        let fetch_twice = run!(b"godspeed fetch godspeed/hello-utility\r", 300);
-        check!(fetch_twice.contains("offered by mine and default"), "and so is fetching it");
+        check!(twice.contains("godspeed/hello-utility 0.9.0") && !twice.contains("offered by"),
+               "a package fetched here is asked of the registry it came from, though another offers the name too");
+        let elsewhere = run!(b"godspeed fetch godspeed/hello-utility from default\r", 300);
+        check!(elsewhere.contains("fetched here from mine, not default") && !elsewhere.contains("0.3.0"),
+               "and it is never fetched from another registry, even when asked by name");
         let mine_off = format!("# {mine_line}");
         file_of!(&[mine_off.as_str(), dl.as_str()]);
         let one = run!(b"godspeed info godspeed/hello-utility\r", 300);
-        check!(one.contains("godspeed/hello-utility 0.3.0"), "with # in front of one, the other's is the one found");
-        // The same root at two addresses is two registries too: a name both offer is still refused.
+        check!(one.contains("fetched here from mine") && one.contains("starts with #") && !one.contains("0.3.0"),
+               "with # in front of its registry, it is not looked for on the other");
+        // The same root at two addresses is two registries too: a name both offer, fetched from neither, is refused.
         file_of!(&[mine_line.as_str(), lab_line.as_str()]);
-        let mirrored = run!(b"godspeed info godspeed/hello-utility\r", 300);
-        check!(mirrored.contains("offered by mine and lab"), "the same folder at two addresses offers one name twice, and it is refused");
+        let mirrored = run!(b"godspeed info godspeed/dep-store\r", 300);
+        check!(mirrored.contains("offered by mine and lab") && mirrored.contains("not guessed"),
+               "the same folder at two addresses offers one name twice, and it is refused, naming both");
+
+        // ---- A REQUIREMENT COMES FROM THE REGISTRY ITS PACKAGE CAME FROM (backlog/fixed/117). Both registries offer
+        //      godspeed/dep-store; godspeed/dep-user, fetched from mine, needs it.
+        let user = run!(b"godspeed fetch godspeed/dep-user from mine\r", 300);
+        check!(user.contains("godspeed/dep-user 0.1.0") && user.contains("fetched"), "`fetch ... from mine` takes a name two offer from the one named");
+        let _ = run!(b"godspeed fetch godspeed/dep-store from lab\r", 300);
+        let crossed = run!(b"godspeed plan godspeed/dep-user\r", 120);
+        check!(crossed.contains("needs godspeed/dep-store from mine") && crossed.contains("came from lab"),
+               "a requirement fetched from another registry is refused, naming both");
+        let _ = run!(b"godspeed remove godspeed/dep-store\r", 60);
+        let planned = run!(b"godspeed plan godspeed/dep-user\r", 120);
+        check!(planned.contains("fetch from mine, needed by godspeed/dep-user"), "the plan fetches it from mine, the registry dep-user came from");
+        let both = run!(b"godspeed install godspeed/dep-user yes\r", 600);
+        println!("self-hosted-registry: installing a package that needs another said:\n{}", both.trim_end_matches("gsh>").trim());
+        check!(both.contains("fetching godspeed/dep-store 0.1.0 from mine") && both.contains("godspeed/dep-store 0.1.0")
+               && both.contains("godspeed/dep-user 0.1.0") && !both.contains("offered by"),
+               "installing it fetches the requirement from mine, though lab offers it too, and installs both");
+        let fetched = run!(b"godspeed list fetched\r", 60);
+        check!(fetched.lines().any(|l| l.contains("godspeed/dep-store") && l.contains("mine") && !l.contains("lab")),
+               "`godspeed list fetched` says the requirement came from mine");
+        let _ = run!(b"godspeed uninstall godspeed/dep-user,godspeed/dep-store yes\r", 120);
         let updates = run!(b"godspeed list updates\r", 300);
         check!(updates.contains("godspeed/hello-utility") && !updates.contains("offered by"),
                "what was installed still updates from the registry it came from, whatever else is searched");
