@@ -132,6 +132,7 @@ Each file's name says what it was.
 [120](fixed/120-the-registry-settings-were-edited-by-remembering-their-path.md) [121](fixed/121-who-can-hold-a-privilege-is-pinned-but-not-proved.md)
 [122](fixed/122-who-can-send-to-a-service-is-not-proved-and-wired-peers-arrive-grantable.md)
 [123](fixed/123-the-section-22-tests-and-the-lean-proofs-are-not-mapped.md)
+[124](fixed/124-the-tools-were-reviewed-as-gently-as-the-library.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required
