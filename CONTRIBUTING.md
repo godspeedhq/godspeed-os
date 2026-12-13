@@ -49,7 +49,8 @@ is not contained by anything.
 | Layer | What it covers | How it is reviewed |
 |---|---|---|
 | **Programs on `gs`** | services, drivers, utilities, apps, examples, the libraries under `lib/`, documentation | The ordinary review. Most of the checking is mechanical: a crate here is written on `gs` alone (`scripts/sdk_dependency_check.py`, `scripts/one_way_check.py`), holds no `unsafe`, and is held to the Commandments by `scripts/commandments.py`. Bring the QEMU suite for what you touched, and a run on the board if it drives hardware. |
-| **`gs` and the gates** | `stdlib/rust` (the standard library), `scripts/` | Careful. Every public item of `gs` is a promise to every program (`scripts/surface_check.py`): an addition is recorded, and a change or removal is a recorded break with its reason. A gate may only get stronger (below). |
+| **`gs`** | `stdlib/rust` (the standard library) | Careful. Every public item of `gs` is a promise to every program (`scripts/surface_check.py`): an addition is recorded, and a change or removal is a recorded break with its reason. |
+| **The tools** | the gates in `scripts/`, every baseline they read (`*.baseline.*`, `scripts/*.baseline.txt`, `kernel/mutants-survivors.txt`), `osdev/` (its `EXTRA_CHECKS` and the test specs in `validator.rs`), `verification/` (the invariant registry, MISCIS-Lean and its test map), `tests/kani`, `tests/creusot`, `tests/host-ipc`, `tests/conformance/`, `.github/` | **By direction.** These decide whether the next change is allowed in, and a tool that stops noticing still passes, so nobody is told. A change that makes a tool stricter is reviewed carefully: a new or tightened gate, with the mutants that show it refuses what it was written to refuse. A change that makes one looser gets the scrutiny of the core: a baseline that grows, an exemption widened, a checker taken out of `EXTRA_CHECKS`, a mutant or a test spec removed, a theorem or an `Audit.lean` line dropped, a diagnostic made vaguer. It needs its written reason in the pull request, and a looser gate is never in the same pull request as the code it would have refused (below). |
 | **The core** | `kernel/`, the SDK (`sdk/rust`), the supervisor, `CLAUDE.md` and `COMMANDMENTS.md` | **Extra scrutiny, and slower.** This is the trusted computing base and the law. Expect to be asked for all of it: the argument that MISCIS (CLAUDE.md 4.3) is not widened, a `// SAFETY:` argument and an `audits/unsafe-audit.md` entry for any `unsafe`, the invariant's row in `verification/invariants/registry.md`, the Kani and Creusot proofs that cover the code still passing, the QEMU suites on every port, and a run on each affected board. A kernel change also updates MISCIS-Lean, the kernel's Lean model in `verification/miscis-lean`, and keeps its proofs going through, in the same pull request. A change to `CLAUDE.md` needs a written rationale and is an amendment to the constitution, recorded in `docs/constitution-history.md`. |
 
 None of this is a reason not to contribute to the core; it is the reason a core change is worth more. If
@@ -263,6 +264,11 @@ stop noticing. Each of these is a weakening, however reasonable it looks in a di
 **Adding a user-facing command?** `utilities/0_conventions.md` §2a lists the eight places a new verb has
 to be registered and the rule that decides whether its spec belongs in `utilities/` or in `docs/` - both
 are enforced by checkers, and both were written down only after a verb was implemented without them.
+
+**A gate and the code it gates change in separate pull requests.** A pull request that loosens a tool and
+also changes what that tool checks cannot show that the gate was right to move: split it, so the looser
+gate is reviewed on its own reason before anything depends on it. A pull request that adds or tightens a
+gate together with the fix for what it found is fine, and the usual way a gate grows.
 
 **One question settles a hard case:** after your change, does the gate still refuse what it was written
 to refuse? A green run is not the answer to that - a check that has stopped working is also green, and

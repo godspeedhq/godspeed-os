@@ -1,0 +1,28 @@
+# Who must review a change, by path (CONTRIBUTING.md, "How a change is reviewed: by layer").
+# GitHub asks these owners for a review on any pull request that touches the path. The last matching
+# line wins, so the general rule is first and each narrower one after it. Owners are GitHub logins.
+
+# Everything else: the ordinary review.
+*                                   @bjo004
+
+# The core: the trusted computing base and the law.
+/kernel/                            @bjo004
+/sdk/rust/                          @bjo004
+/services/supervisor/               @bjo004
+/CLAUDE.md                          @bjo004
+/COMMANDMENTS.md                    @bjo004
+/docs/constitution-history.md       @bjo004
+
+# The tools: what decides whether the next change is allowed in. A looser tool is reviewed as the core.
+/scripts/                           @bjo004
+/osdev/                             @bjo004
+/verification/                      @bjo004
+/tests/kani/                        @bjo004
+/tests/creusot/                     @bjo004
+/tests/host-ipc/                    @bjo004
+/tests/conformance/                 @bjo004
+/.github/                           @bjo004
+*.baseline.*                        @bjo004
+/kernel/mutants-survivors.txt       @bjo004
+/REUSE.toml                         @bjo004
+/CONTRIBUTING.md                    @bjo004
