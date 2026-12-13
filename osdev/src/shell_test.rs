@@ -8319,6 +8319,14 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
            && (first_tcp.contains("tcp: connected to nothing") || first_tcp.contains("byte(s) back")),
            "the boot's first `tcp` reaches net-stack, whatever order the shell and net-stack started in");
 
+    // ---- NO FILESYSTEM YET: the disk is blank (`run_godspeed_test`), and every package command says what to do
+    //      first, not the error's name (backlog/fixed/115). The image's registry is there all along; its file is not.
+    let nofs = run!(b"godspeed search hello\r", 60);
+    check!(nofs.contains("no filesystem - run `drives flash` first") && !nofs.contains("NoFilesystem"),
+           "with no filesystem, a godspeed command says to run `drives flash` first");
+    let nofs_list = run!(b"godspeed list installed\r", 60);
+    check!(nofs_list.contains("no filesystem - run `drives flash` first"), "and so does one that reads no settings");
+
     // ---- `drives flash ... yes` answers the confirmation in advance (`utilities/15_drives.md`), and the
     //      fresh volume is the one every check below runs on.
     let flashed = run!(b"drives flash data yes\r", 60);
@@ -8331,8 +8339,9 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     let bare = run!(b"godspeed\r", 20);
     check!(bare.contains("usage: godspeed search") && bare.contains("registry"), "a bare `godspeed` prints its usage");
     let help = run!(b"godspeed help\r", 20);
-    check!(help.contains("godspeed check") && help.contains("godspeed registry add") && help.contains("godspeed config set"),
-           "`godspeed help` lists every command");
+    check!(help.contains("godspeed check") && help.contains("godspeed registry") && !help.contains("godspeed registry add")
+           && !help.contains("godspeed config set"),
+           "`godspeed help` lists every command, and no longer `registry add` or `config set`");
 
     // ---- FIRST START writes the file with every default, so it shows what is in effect.
     let first = run!(b"godspeed config\r", 60);
@@ -8341,12 +8350,13 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(first.contains("/system/services/godspeed/roots/isrg-root-x2.der"),
            "the roots folder is given ISRG Root X2 on first start");
     let regs = run!(b"godspeed registry\r", 60);
-    check!(regs.contains("default") && regs.contains("https://godspeed-registry.bankole-422.workers.dev") && regs.contains("in use"),
-           "`godspeed registry` lists the default registry, in use");
+    check!(regs.contains("default") && regs.contains("https://godspeed-registry.bankole-422.workers.dev")
+           && regs.contains("signed by sha256:d769") && !regs.contains("in use"),
+           "`godspeed registry` lists the default registry and its root, and none is `in use`");
     let file = run!(b"read /system/services/godspeed/config\r", 30);
-    check!(file.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:") && file.contains("use default")
-           && file.contains("timeout-secs 30"),
-           "the file on disk holds the registry line, the `use` line and the settings");
+    check!(file.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:") && !file.contains("use default")
+           && file.contains("Every one is searched") && file.contains("timeout-secs 30"),
+           "the file on disk holds the registry line, says every one is searched, has no `use` line, and the settings");
     let again = run!(b"godspeed config\r", 60);
     check!(!again.contains("written") && again.contains("file"),
            "a second `godspeed config` writes nothing and reads every value from the file");
@@ -8365,107 +8375,102 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
         }
     }}; }
 
-    // ---- SET checks the value and prints its line.
+    // ---- A SETTING is its line (backlog/fixed/115): `config set` is gone, and `godspeed config` checks the file.
     let set = run!(b"godspeed config set timeout-secs 45\r", 60);
-    check!(set.contains("timeout-secs 45") && set.contains("not written"), "`config set` checks the value and prints its line");
+    check!(set.contains("usage") && set.contains("godspeed config [<key>]"), "`config set` is gone: a usage error");
     let unchanged = run!(b"read /system/services/godspeed/config\r", 30);
     check!(unchanged.contains("timeout-secs 30") && !unchanged.contains("timeout-secs 45"), "and writes nothing: the file is as it was");
-    file_of!(&[dl, "use default", "timeout-secs 45"]);
+    file_of!(&[dl, "timeout-secs 45"]);
     let one = run!(b"godspeed config timeout-secs\r", 60);
     check!(one.contains("45") && one.contains("file") && !one.contains("tls-roots"),
            "a value the operator put in the file is read from it, and `godspeed config <key>` shows that one");
-    let notset = run!(b"godspeed config set registry https://registry.example/\r", 60);
-    check!(notset.contains("not set here") && notset.contains("godspeed registry"),
-           "a registry is not a plain setting, and the refusal names the command for it");
     let notshown = run!(b"godspeed config registry\r", 60);
     check!(notshown.contains("not a plain setting"), "`godspeed config registry` points at `godspeed registry`");
-    let nokey = run!(b"godspeed config set speed 9\r", 60);
-    check!(nokey.contains("not a setting"), "an unknown key is refused, naming the settings");
-    let range = run!(b"godspeed config set timeout-secs 0\r", 60);
-    check!(range.contains("1 to 100"), "a value out of range is refused with the range");
+    file_of!(&[dl, "timeout-secs 0"]);
+    let range = run!(b"godspeed config\r", 60);
+    check!(range.contains("line 2") && range.contains("1 to 100"), "a value out of range is a problem by its line, with the range");
 
-    // ---- REGISTRIES: `add` and `use` check and print; the file says which are known and which is in use.
+    // ---- REGISTRIES are lines of the file, every one searched (backlog/fixed/115). `add`, `use` and the rest are gone.
     const PIN: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let mirror_line = format!("registry mirror https://mirror.example/ {PIN}");
     let ml = mirror_line.as_str();
-    let added = run!(format!("godspeed registry add mirror https://mirror.example/ {PIN}\r").as_bytes(), 60);
-    check!(added.contains(ml) && added.contains("not written") && added.contains("use mirror"),
-           "`registry add` prints the registry's line to add, and the `use` line that would make it the one in use");
-    let none = run!(b"godspeed registry\r", 60);
-    check!(!none.contains("mirror"), "and writes nothing: the list is unchanged");
-    file_of!(&[dl, ml, "use default", "timeout-secs 45"]);
+    for gone in ["add mirror https://mirror.example/ sha256:abc", "use mirror", "remove mirror", "move mirror https://m.example/", "list"] {
+        let said = run!(format!("godspeed registry {gone}\r").as_bytes(), 60);
+        check!(said.contains("usage") && said.contains("change them with `edit`"),
+               format!("`godspeed registry {gone}` is gone: a usage error saying registries are lines of the file"));
+    }
+    file_of!(&[dl, ml, "timeout-secs 45"]);
     let two = run!(b"godspeed registry\r", 60);
-    check!(two.contains("https://mirror.example/") && two.contains("in use; signed by sha256:d769"),
-           "the line put in the file is listed, and the default is still the one in use");
-    let dup = run!(format!("godspeed registry add mirror https://other.example/ {PIN}\r").as_bytes(), 60);
-    check!(dup.contains("already known") && dup.contains("line 2"), "a name already in the file is refused, naming its line");
-    let http = run!(format!("godspeed registry add lab http://registry.example/ {PIN}\r").as_bytes(), 60);
-    check!(http.contains("registry lab http://registry.example/") && http.contains("plain http"),
-           "a plain http:// registry is accepted, with a warning");
-    let ip = run!(format!("godspeed registry add lab http://10.0.2.2:8000/ {PIN}\r").as_bytes(), 60);
-    check!(ip.contains("registry lab http://10.0.2.2:8000/"), "a plain http registry may be named by its IPv4 address");
-    let tlsip = run!(format!("godspeed registry add lab https://10.0.2.2/ {PIN}\r").as_bytes(), 60);
-    check!(tlsip.contains("must be a DNS name"), "an https registry by address is refused: TLS checks a name");
-    let badpin = run!(b"godspeed registry add short https://short.example/ sha256:abc\r", 60);
-    check!(badpin.contains("64 hex digits"), "a signing root of the wrong form is refused");
-    let used = run!(b"godspeed registry use mirror\r", 60);
-    check!(used.contains("use mirror") && used.contains("not written"), "`registry use` prints the `use` line");
-    let unknown = run!(b"godspeed registry use nowhere\r", 60);
-    check!(unknown.contains("not known"), "`registry use` of a name not in the file is refused");
-    file_of!(&[dl, ml, "use mirror", "timeout-secs 45"]);
-    let check_mirror = run!(b"godspeed check\r", 90);
-    check!(check_mirror.contains("https://mirror.example/") && check_mirror.contains("mirror (in use)"),
-           "`godspeed check` reaches the registry the file's `use` line names, not the first one listed");
+    check!(two.contains("https://mirror.example/") && two.contains("signed by sha256:d769") && two.contains("signed by sha256:bbbb"),
+           "the line put in the file is listed beside the default, each with its root");
+    let dup_line = format!("registry mirror https://other.example/ {PIN}");
+    file_of!(&[dl, ml, dup_line.as_str()]);
+    let dup = run!(b"godspeed registry\r", 60);
+    check!(dup.contains("line 3: a registry called mirror is on line 2 already"), "a name twice in the file is a problem, naming both lines");
+    let http_line = format!("registry lab http://registry.example/ {PIN}");
+    file_of!(&[dl, http_line.as_str()]);
+    let http = run!(b"godspeed registry\r", 60);
+    check!(http.contains("http://registry.example/") && http.contains("plain http, visible on the network"),
+           "a plain http:// registry is accepted, and noted as plain");
+    let ip_line = format!("registry lab http://10.0.2.2:8000/ {PIN}");
+    file_of!(&[dl, ip_line.as_str()]);
+    let ip = run!(b"godspeed registry\r", 60);
+    check!(ip.contains("http://10.0.2.2:8000/") && !ip.contains("problem"), "a plain http registry may be named by its IPv4 address");
+    let tlsip_line = format!("registry lab https://10.0.2.2/ {PIN}");
+    file_of!(&[dl, tlsip_line.as_str()]);
+    let tlsip = run!(b"godspeed registry\r", 60);
+    check!(tlsip.contains("must be a DNS name"), "an https registry by address is a problem: TLS checks a name");
+    file_of!(&[dl, "registry short https://short.example/ sha256:abc"]);
+    let badpin = run!(b"godspeed registry\r", 60);
+    check!(badpin.contains("64 hex digits"), "a signing root of the wrong form is a problem");
+    // `use` and `trust-root` are gone (backlog/fixed/115): before v1, an older file is not kept readable.
+    file_of!(&[dl, ml, "use mirror", "trust-root sha256:abc"]);
+    let useline = run!(b"godspeed registry\r", 60);
+    check!(useline.contains("line 3: no setting is called 'use'") && useline.contains("line 4: no setting is called 'trust-root'"),
+           "a `use` or `trust-root` line is an unknown key, by its line");
+    file_of!(&[dl, ml, "timeout-secs 45"]);
+    let check_both = run!(b"godspeed check\r", 150);
+    check!(check_both.contains("https://mirror.example/") && check_both.contains("godspeed-registry.bankole-422.workers.dev"),
+           "`godspeed check` reaches every registry, one that fails not hiding the other");
     let regpipe = run!(b"godspeed registry | count\r", 60);
     check!(regpipe.contains('2'), "`godspeed registry` pipes as records, one per registry");
     let piped = run!(b"godspeed config | where item=timeout-secs\r", 60);
     check!(piped.contains("45") && !piped.contains("tls-roots"), "`godspeed config` pipes as records");
-    let remove = run!(b"godspeed registry remove mirror\r", 30);
-    check!(remove.contains("delete its line"), "`registry remove` says to delete its line: the file is the operator's");
-    let mv = run!(b"godspeed registry move mirror https://moved.example/\r", 30);
-    check!(mv.contains("change the address on its line"), "`registry move` says to change the address on its line");
-    let lst = run!(b"godspeed registry list\r", 30);
-    check!(lst.contains("the list is `godspeed registry`"), "`registry list` points at `godspeed registry`");
 
-    // ---- # TURNS A REGISTRY OFF, and a `use` naming it says which line.
+    // ---- # TURNS A REGISTRY OFF; every one turned off is a problem, never the image's put in their place.
     let off_line = format!("# {ml}");
-    file_of!(&[dl, off_line.as_str(), "use default"]);
+    file_of!(&[dl, off_line.as_str()]);
     let offlist = run!(b"godspeed registry\r", 60);
-    check!(!offlist.contains("https://mirror.example/") && offlist.contains("in use"), "a registry whose line starts with # is not listed");
-    let offuse = run!(b"godspeed registry use mirror\r", 60);
-    check!(offuse.contains("turned off") && offuse.contains("its line (2)"), "`registry use` of a turned-off registry names its line");
-    file_of!(&[dl, off_line.as_str(), "use mirror"]);
-    let offused = run!(b"godspeed registry\r", 60);
-    check!(offused.contains("line 3") && offused.contains("line 2 starts with #"),
-           "a `use` line naming a turned-off registry is a problem, naming both lines");
+    check!(!offlist.contains("https://mirror.example/") && offlist.contains("godspeed-registry.bankole-422.workers.dev"),
+           "a registry whose line starts with # is not listed, nor searched");
+    let all_off = format!("# {dl}");
+    file_of!(&[all_off.as_str(), off_line.as_str()]);
+    let alloff = run!(b"godspeed search hello\r", 60);
+    check!(alloff.contains("line 1: every registry is turned off with #"),
+           "every registry turned off is a problem by its line: the image's is not searched behind the operator's back");
 
     // ---- EVERY PROBLEM IN THE FILE, each by its line; a command that uses the file refuses it whole.
-    file_of!(&[dl, "colour blue", "use default", "speed 9"]);
+    file_of!(&[dl, "colour blue", "timeout-secs 9", "speed 9"]);
     let broken = run!(b"godspeed registry\r", 60);
     check!(broken.contains("line 2: no setting is called 'colour'") && broken.contains("line 4: no setting is called 'speed'"),
            "`godspeed registry` names every problem in the file, each by its line");
     let cfgbroken = run!(b"godspeed config\r", 60);
     check!(cfgbroken.contains("no setting is called 'colour'"), "`godspeed config` names the problem too");
-    let regbroken = run!(format!("godspeed registry add other https://other.example/ {PIN}\r").as_bytes(), 60);
-    check!(regbroken.contains("no setting is called 'colour'"), "a registry is not checked against a file that does not say what it means");
+    let regbroken = run!(b"godspeed search hello\r", 60);
+    check!(regbroken.contains("no setting is called 'colour'"), "no registry is searched under a file that does not say what it means");
 
-    // ---- A FILE FROM BEFORE NAMED REGISTRIES reads as one called `default`, and is left as it is.
+    // ---- THE ONE-WORD FORM `registry <url>` is gone: a registry line is a name, an address and a root.
     file_of!(&["registry https://godspeed-registry.bankole-422.workers.dev"]);
     let old = run!(b"godspeed registry\r", 60);
-    check!(old.contains("default") && old.contains("in use") && old.contains("https://godspeed-registry.bankole-422.workers.dev"),
-           "an old `registry <url>` file reads as one registry called `default`, in use");
-    let other_line = format!("registry other https://other.example/ {PIN}");
-    file_of!(&["registry https://godspeed-registry.bankole-422.workers.dev", other_line.as_str()]);
-    let mixed = run!(b"godspeed registry\r", 60);
-    check!(mixed.contains("the old form"), "the old form beside a named registry is refused, saying what to do");
+    check!(old.contains("line 1: a registry is `registry <name> <url> <sha256:root>`"), "`registry <url>` is a problem by its line");
     let _ = run!(b"delete /system/services/godspeed/config\r", 30);
 
     // ---- THE ROOTS: an empty folder trusts nothing, and says so before any connection.
     let _ = run!(b"mkdir /noroots\r", 30);
-    file_of!(&[dl, "use default", "tls-roots /noroots/"]);
+    file_of!(&[dl, "tls-roots /noroots/"]);
     let empty = run!(b"godspeed check\r", 60);
     check!(empty.contains("no certificate authority is trusted"), "`check` with no roots refuses before connecting");
-    file_of!(&[dl, "use default"]);
+    file_of!(&[dl]);
 
     // ---- THE REGISTRY, over verified TLS. Needs the network.
     let live = run!(b"godspeed check\r", 150);
@@ -12825,7 +12830,6 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     let _ = run!(b"delete /users/default/hello.txt\r", 30);
     let copied = run!(b"copy /gts-root-r4.der /system/services/godspeed/roots/gts-root-r4.der\r", 30);
     check!(!copied.contains("error") && !copied.contains("not found"), "GTS Root R4 is beside the registry's root");
-    let _ = run!(b"godspeed config set timeout-secs 20\r", 30);
     // Not 16 MiB: that one size is refused by the server (403), 10 MB and 25 MB are not (2026-10-18).
     for (bytes, secs) in [(1_000_000u64, 300u64), (10_000_000, 900)] {
         let line = format!("godspeed check https://speed.cloudflare.com/__down?bytes={bytes}\r");
@@ -12954,7 +12958,7 @@ pub fn run_registry_domain(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ---- A NEW MACHINE starts at the new address.
     let fresh = run!(b"godspeed registry\r", 60);
-    check!(fresh.contains(NEW) && fresh.contains("in use"), "a machine built after the move starts with the default at the new address");
+    check!(fresh.contains(NEW) && fresh.contains("signed by sha256:d769"), "a machine built after the move starts with the default at the new address");
 
     // ---- AN OLD MACHINE: its settings still name the default registry at the address it has left.
     let _ = run!(format!("write /system/services/godspeed/config registry default {OLD} {PIN}\r").as_bytes(), 30);
@@ -12967,7 +12971,7 @@ pub fn run_registry_domain(image_path: &Path, persist_path: &str, smp: u32) {
     println!("registry-domain: the first command on the old machine said:\n{}", moved.trim_end_matches("gsh>").trim());
     check!(moved.contains(&format!("MOVED to {NEW}")) && moved.contains("change line 1"),
            "`godspeed registry` says the default has moved, where to, and which line to change");
-    check!(moved.contains("in use") && moved.contains("signed by sha256:d769"), "the default is still in use, still signed by the same root");
+    check!(moved.contains("signed by sha256:d769"), "the default is still signed by the same root");
     let file = run!(b"read /system/services/godspeed/config\r", 30);
     check!(file.contains(OLD) && !file.contains(NEW), "nothing is written: the file still names the old address, for the operator to change");
     let again = run!(b"godspeed registry\r", 60);
@@ -13002,7 +13006,6 @@ pub fn run_registry_domain(image_path: &Path, persist_path: &str, smp: u32) {
     const OTHER: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let _ = run!(format!("echo \"registry default {OLD} {PIN}\" | write /system/services/godspeed/config\r").as_bytes(), 30);
     let _ = run!(format!("echo \"registry other {OLD} {OTHER}\" | write append /system/services/godspeed/config\r").as_bytes(), 30);
-    let _ = run!(b"echo \"use default\" | write append /system/services/godspeed/config\r", 30);
     let other = run!(b"godspeed registry\r", 60);
     let other_row = other.lines().find(|l| l.contains("sha256:bbbb")).unwrap_or("");
     check!(other_row.contains(OLD) && !other_row.contains("MOVED"), "a registry at the old address with another root is left where it is");
@@ -13010,7 +13013,7 @@ pub fn run_registry_domain(image_path: &Path, persist_path: &str, smp: u32) {
     // ---- THE OPERATOR CHANGES THE LINE, and the move is no longer said.
     let _ = run!(format!("echo \"registry default {NEW} {PIN}\" | write /system/services/godspeed/config\r").as_bytes(), 30);
     let changed = run!(b"godspeed registry\r", 60);
-    check!(changed.contains(NEW) && changed.contains("in use") && !changed.contains("MOVED"),
+    check!(changed.contains(NEW) && changed.contains("signed by sha256:d769") && !changed.contains("MOVED"),
            "once the line names the new address, nothing is said about a move");
 
     let _ = child.kill();
@@ -13147,7 +13150,7 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
             let _ = run!(format!("echo \"{l}\" | {to} {CFG}\r").as_bytes(), 30);
         }
     }}; }
-    file_of!(&[format!("registry wrongpin {ADDRESS} {WRONG}").as_str(), "use wrongpin"]);
+    file_of!(&[format!("registry wrongpin {ADDRESS} {WRONG}").as_str()]);
     let wrong = run!(b"godspeed list available\r", 180);
     if wrong.contains("did not resolve") {
         println!("self-hosted-registry: the name did not resolve - this host is offline or sslip.io is unreachable");
@@ -13156,10 +13159,9 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
         check!(wrong.contains("is not the root wrongpin pins") && !wrong.contains("godspeed/hello-utility"),
                "a registry whose root 1 is not the pinned one is refused, and nothing it lists is shown");
 
-        // ---- THE RIGHT PIN.
-        let added = run!(format!("godspeed registry add mine {ADDRESS} {pin}\r").as_bytes(), 60);
-        check!(added.contains(&format!("registry mine {ADDRESS} {pin}")), "`registry add` prints the folder's registry's line, under its own root");
-        file_of!(&[format!("registry mine {ADDRESS} {pin}").as_str(), "use mine"]);
+        // ---- THE RIGHT PIN: the folder's registry, its line put in the file.
+        let mine_line = format!("registry mine {ADDRESS} {pin}");
+        file_of!(&[mine_line.as_str()]);
         let listed = run!(b"godspeed list available\r", 180);
         println!("self-hosted-registry: `godspeed list available` said:\n{}", listed.trim_end_matches("gsh>").trim());
         check!(listed.contains("godspeed/hello-utility") && listed.contains("first contact: root 1 matched the pin"),
@@ -13185,7 +13187,8 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
         // ---- THE SAME FOLDER OVER PLAIN HTTP, by this PC's IPv4 address (backlog/fixed/114): a lab's server with no
         //      certificate. The signatures are what is trusted, so it is installed from as any registry is.
         let (mut lab, lab_port, lab_served) = start_plain_registry("self-hosted-registry", folder);
-        file_of!(&[format!("registry lab http://10.0.2.2:{lab_port}/ {pin}").as_str(), "use lab"]);
+        let lab_line = format!("registry lab http://10.0.2.2:{lab_port}/ {pin}");
+        file_of!(&[lab_line.as_str()]);
         let labbed = run!(b"godspeed list available\r", 180);
         println!("self-hosted-registry: over plain http, `godspeed list available` said:\n{}", labbed.trim_end_matches("gsh>").trim());
         check!(labbed.contains("godspeed/hello-utility") && labbed.contains("first contact: root 1 matched the pin"),
@@ -13195,6 +13198,36 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
         check!(labinfo.contains("godspeed/hello-utility 0.9.0"), "`godspeed info` reads its index over plain http");
         check!(lab_served.lock().unwrap().iter().any(|l| l == "served 200 /trust/timestamp.toml"),
                "the plain server served the signed timestamp: the traffic went to it");
+
+        // ---- EVERY REGISTRY IS SEARCHED (backlog/fixed/115). The folder publishes godspeed/hello-utility 0.9.0; the
+        //      official registry publishes godspeed/hello and its own godspeed/hello-utility 0.3.0.
+        let shipped = std::fs::read_to_string("services/godspeed-pm/default-config").expect("services/godspeed-pm/default-config");
+        let dl = shipped.lines().find(|l| l.starts_with("registry default ")).expect("the shipped default registry").to_string();
+        file_of!(&[mine_line.as_str(), dl.as_str()]);
+        let both = run!(b"godspeed search hello\r", 300);
+        println!("self-hosted-registry: with two registries, `godspeed search hello` said:\n{}", both.trim_end_matches("gsh>").trim());
+        check!(both.contains("godspeed/hello-utility") && both.contains("0.9.0") && both.contains("0.3.0") && both.contains("mine")
+               && both.contains("default") && both.contains("every registry's chain verified"),
+               "a search lists what every registry offers, each row saying which registry");
+        let second = run!(b"godspeed info godspeed/hello\r", 300);
+        check!(second.contains("godspeed/hello 0.4.0") && second.contains("latest; published"),
+               "a package only the second registry publishes is found there, with no edit");
+        let twice = run!(b"godspeed info godspeed/hello-utility\r", 300);
+        check!(twice.contains("offered by mine and default") && twice.contains("not guessed") && !twice.contains("latest; published"),
+               "a package two registries offer is refused, naming both, never picked");
+        let fetch_twice = run!(b"godspeed fetch godspeed/hello-utility\r", 300);
+        check!(fetch_twice.contains("offered by mine and default"), "and so is fetching it");
+        let mine_off = format!("# {mine_line}");
+        file_of!(&[mine_off.as_str(), dl.as_str()]);
+        let one = run!(b"godspeed info godspeed/hello-utility\r", 300);
+        check!(one.contains("godspeed/hello-utility 0.3.0"), "with # in front of one, the other's is the one found");
+        // The same root at two addresses is two registries too: a name both offer is still refused.
+        file_of!(&[mine_line.as_str(), lab_line.as_str()]);
+        let mirrored = run!(b"godspeed info godspeed/hello-utility\r", 300);
+        check!(mirrored.contains("offered by mine and lab"), "the same folder at two addresses offers one name twice, and it is refused");
+        let updates = run!(b"godspeed list updates\r", 300);
+        check!(updates.contains("godspeed/hello-utility") && !updates.contains("offered by"),
+               "what was installed still updates from the registry it came from, whatever else is searched");
         let _ = lab.kill();
         let _ = lab.wait();
     }

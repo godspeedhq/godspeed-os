@@ -1,12 +1,12 @@
-# The registries a new Godspeed machine starts with (backlog/fixed/114).
+# The registries a new Godspeed machine starts with (backlog/fixed/114, backlog/115).
 #
 # This file is compiled into the image. On a machine's first start the package manager writes its own settings,
-# /system/services/godspeed/config, from the `registry` and `use` lines here, and never writes that file again:
+# /system/services/godspeed/config, from the `registry` lines here, and never writes that file again:
 # from then on it is the operator's, changed with `edit`. Changing the official registry's address is changing
 # this file and releasing an image.
 #
-#   registry <name> <address> <signing root>   a registry a new machine knows: https://, by a DNS name
-#   use <name>                                 the one it searches and installs from
+#   registry <name> <address> <signing root>   a registry a new machine knows and searches: https://, by a DNS
+#                                              name. Every one is searched; a package two offer is refused
 #   retired <name> <old address>               an address that registry has left. A machine whose registry is
 #                                              still there, signed by the same root, uses the address above and
 #                                              says so. A line here is never taken out, so a machine that missed
@@ -15,4 +15,3 @@
 # The signing root is the SHA-256 of the registry's trust/root/1.toml. It does not change when the address does.
 
 registry default https://godspeed-registry.bankole-422.workers.dev sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d
-use default

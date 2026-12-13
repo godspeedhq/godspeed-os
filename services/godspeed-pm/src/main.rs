@@ -79,32 +79,23 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let text = core::str::from_utf8(&line[..len]).unwrap_or("");
     let mut words = text.split_whitespace();
     let mut r = Rows::new(&["item", "value", "note"]);
+    // NO FILESYSTEM: the settings, what is fetched and what is installed all live on the disk, so there is nothing
+    // to do until it has one. Said first, as what to do, not as the error's name.
+    if let Err(gs::Error::NoFilesystem) = gs::fs::Fs::new(&ctx).exists(config::PATH) {
+        r.fail("filesystem", "none", "no filesystem - run `drives flash` first: packages and their trust are kept on the disk");
+        r.send(&ctx);
+        gs::ipc::park(&ctx);
+    }
     match (words.next(), words.next()) {
         (Some("config"), None) => config_show(&ctx, None, &mut r),
-        (Some("config"), Some("set")) => match (words.next(), words.next(), words.next()) {
-            (Some(k), Some(v), None) => config_set(k, v, &mut r),
-            _ => r.fail("usage", "godspeed config set <key> <value>", "one key, one value"),
-        },
         (Some("config"), Some(key)) => match words.next() {
             None => config_show(&ctx, Some(key), &mut r),
-            Some(_) => r.fail("usage", "godspeed config [<key>] | godspeed config set <key> <value>", "one key"),
+            Some(_) => r.fail("usage", "godspeed config [<key>]", "one key"),
         },
         (Some("registry"), None) => registry_list(&ctx, &mut r),
-        (Some("registry"), Some(verb)) => {
-            let (a, b, c, d) = (words.next(), words.next(), words.next(), words.next());
-            match (verb, a, b, c, d) {
-                ("add", Some(name), Some(url), Some(pin), None) => registry_add(&ctx, name, url, pin, &mut r),
-                ("use", Some(name), None, None, None) => registry_use(&ctx, name, &mut r),
-                // The file is the operator's (backlog/fixed/114): these are edits to it, said as such.
-                ("remove", ..) => r.fail("registry remove", config::PATH,
-                                         "delete its line with `edit` - or put # in front, which turns it off and keeps it"),
-                ("move", ..) => r.fail("registry move", config::PATH,
-                                       "change the address on its line with `edit`: its name and root keep what was fetched from it"),
-                ("list", None, ..) => r.fail("registry list", "godspeed registry", "the list is `godspeed registry`, with nothing after it"),
-                _ => r.fail("usage", "godspeed registry [add <name> <url> <root> | use <name>]",
-                            "`godspeed registry help` says what each does"),
-            }
-        }
+        // A registry is a line of the file, the operator's to change with `edit` (backlog/fixed/114, backlog/fixed/115).
+        (Some("registry"), Some(_)) => r.fail("usage", "godspeed registry",
+                                              cell(format_args!("the registries are lines of {}: change them with `edit`", config::PATH)).as_str()),
         (Some("check"), None) => check(&ctx, &mut r, None),
         // `download`, the shell's own command (`utilities/65_download.md`): the shell resolved the path.
         (Some("download"), Some(link)) => match (words.next(), words.next()) {
@@ -113,25 +104,25 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         },
         (Some("check"), Some(page)) if words.clone().next().is_none() => check(&ctx, &mut r, Some(page)),
         (Some("search"), Some(word)) => match page_from(&mut words) {
-            Ok(from) => with_ready(&ctx, &mut r, None, |ready, roots, r| packages::search(&ctx, r, ready, roots, Some(word), from)),
+            Ok(from) => listing(&ctx, &mut r, Some(word), from),
             Err(()) => r.fail("usage", "godspeed search <word> [from <n>]", "`from` and a number: where the page starts"),
         },
         (Some("search"), _) => r.fail("usage", "godspeed search <word>", "a word is needed; `godspeed list available` lists everything"),
-        (Some("info"), Some(name)) if words.clone().next().is_none() => with_ready(&ctx, &mut r, None, |ready, roots, r| packages::info(&ctx, r, ready, roots, name)),
-        (Some("fetch"), Some(name)) if words.clone().next().is_none() => with_ready(&ctx, &mut r, None, |ready, roots, r| packages::fetch(&ctx, r, ready, roots, name, None)),
+        (Some("info"), Some(name)) if words.clone().next().is_none() => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::info(&ctx, r, ready, roots, name)),
+        (Some("fetch"), Some(name)) if words.clone().next().is_none() => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::fetch(&ctx, r, ready, roots, name, None)),
         (Some("fetch"), Some(name)) => match (words.next(), words.next(), words.next()) {
-            (Some("save"), Some(file), None) => with_ready(&ctx, &mut r, None, |ready, roots, r| packages::fetch(&ctx, r, ready, roots, name, Some(file))),
+            (Some("save"), Some(file), None) => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::fetch(&ctx, r, ready, roots, name, Some(file))),
             _ => r.fail("usage", "godspeed fetch <publisher/name>[@version] [offline]", "`offline` writes it as one file too, for a machine with no network"),
         },
         (Some("list"), Some("available")) => match page_from(&mut words) {
-            Ok(from) => with_ready(&ctx, &mut r, None, |ready, roots, r| packages::search(&ctx, r, ready, roots, None, from)),
+            Ok(from) => listing(&ctx, &mut r, None, from),
             Err(()) => r.fail("usage", "godspeed list available [from <n>]", "`from` and a number: where the page starts"),
         },
         (Some("list"), Some("fetched")) if words.clone().next().is_none() => packages::list_fetched(&ctx, &mut r),
         (Some("list"), Some("installed")) if words.clone().next().is_none() => install::list(&ctx, &mut r),
         (Some("list"), Some("updates")) if words.clone().next().is_none() => list_updates(&ctx, &mut r),
         (Some("list"), Some("versions")) => match (words.next(), words.next()) {
-            (Some(name), None) => with_ready(&ctx, &mut r, None, |ready, roots, r| packages::versions(&ctx, r, ready, roots, name)),
+            (Some(name), None) => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::versions(&ctx, r, ready, roots, name)),
             _ => r.fail("usage", "godspeed list versions <publisher/name>", "one package"),
         },
         (Some("list"), _) => r.fail("usage", "godspeed list available | fetched | installed | updates | versions <publisher/name>", "say which"),
@@ -160,7 +151,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // A FILE, or a release on the registry: checked as installing would check it, and nothing kept.
         (Some("inspect"), Some(file)) if words.clone().next().is_none() && file.ends_with(".gsp") => unpack(&ctx, &mut r, file, false, true),
         (Some("inspect"), Some(name)) if words.clone().next().is_none() =>
-            with_ready(&ctx, &mut r, None, |ready, roots, r| packages::inspect(&ctx, r, ready, roots, name)),
+            with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::inspect(&ctx, r, ready, roots, name)),
         (Some("inspect"), _) => r.fail("usage", "godspeed inspect <publisher/name>[@version] | <file>.gsp",
                                        "a release on the registry, or a package file"),
         (Some("unpack"), Some(file)) => match (words.next(), words.next()) {
@@ -172,7 +163,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // What installing a package takes: its requirements, resolved, in the order to install them (`install.rs`).
         (Some("plan"), Some(name)) if words.clone().next().is_none() => install::plan(&ctx, &mut r, name),
         (Some("resolve"), Some(name)) => match (words.next(), words.next()) {
-            (Some(range), None) => with_ready(&ctx, &mut r, None, |ready, roots, r| packages::resolve(&ctx, r, ready, roots, name, range)),
+            (Some(range), None) => with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::resolve(&ctx, r, ready, roots, name, range)),
             _ => r.fail("usage", "godspeed resolve <publisher/name> <range>", "a package and the versions that will do"),
         },
         // What the package manager keeps that nothing uses: listed, and deleted only once the shell has asked.
@@ -203,14 +194,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 #[inline(never)]
 fn unpack(ctx: &ServiceContext, r: &mut Rows, file: &str, accept_old: bool, inspect: bool) {
     let Some((mut t, c)) = read_settings(ctx, r) else { return };
-    let using = config::in_use(&mut t, &c);
+    // A package file names its registry by the root it carries, not by an address (backlog/fixed/115).
+    let mut by_pin = |pin: &str| {
+        let mut hit = None;
+        config::each_registry(&mut t, &c, |reg, _| if hit.is_none() && reg.pin == pin { hit = Some(config::Reg::of(reg)) });
+        hit
+    };
     let clock = match gs::task::wall_clock(ctx) {
         Some((now, _)) if now > 0 => Some(now as u64),
         _ => None,
     };
     let max_bytes = config::number_of(c.get("max-package-mib")) as u64 * 1024 * 1024;
     let max_age = config::number_of(c.get("offline-max-age-days")) as u64;
-    packages::unpack(ctx, r, &using.get(), max_bytes, clock, max_age, file, accept_old, inspect);
+    packages::unpack(ctx, r, &mut by_pin, max_bytes, clock, max_age, file, accept_old, inspect);
 }
 
 /// `[from <n>]` at the end of a listing: where its page starts. Nothing is 0; anything else is a usage error.
@@ -276,8 +272,13 @@ impl Rows {
     /// A warning, said in the status row before its note. Two at most; a third is dropped, which only a
     /// registry both moved and plain http and then warned about again could reach.
     pub(crate) fn warn(&mut self, args: core::fmt::Arguments<'_>) {
+        // Said once: a registry is reached twice when it is first asked whether it has a package (backlog/fixed/115).
+        let w = long(args);
+        if self.warns[..self.nwarn].iter().any(|x| x.as_str() == w.as_str()) {
+            return;
+        }
         if self.nwarn < self.warns.len() {
-            self.warns[self.nwarn] = long(args);
+            self.warns[self.nwarn] = w;
             self.nwarn += 1;
         }
     }
@@ -413,6 +414,7 @@ fn settings<'c>(ctx: &'c ServiceContext, r: &mut Rows) -> Result<FileText<'c>, C
     match fs.exists(config::PATH) {
         Ok(true) => return Ok(FileText { fs }),
         Ok(false) => {}
+        Err(gs::Error::NoFilesystem) => return Err(cell(format_args!("no filesystem - run `drives flash` first"))),
         Err(e) => return Err(cell(format_args!("could not read {}: {:?}", config::PATH, e))),
     }
     if let Err(e) = fs.create_dir_all(config::DIR) {
@@ -491,11 +493,7 @@ fn problem_text(p: &config::Problem) -> Long {
         Bad::Invalid(why) => long(format_args!("line {}: {} ({})", p.line, why, w)),
         Bad::RegistryForm => long(format_args!("line {}: a registry is `registry <name> <url> <sha256:root>`", p.line)),
         Bad::SameName => long(format_args!("line {}: a registry called {} is on line {} already", p.line, w, p.at)),
-        Bad::NoSuchRegistry => long(format_args!("line {}: `use {}` names no registry in the file", p.line, w)),
-        Bad::CommentedOut => long(format_args!("line {}: `use {}` names a registry turned off: line {} starts with #", p.line, w, p.at)),
-        Bad::NoneInUse => long(format_args!("several registries and no `use` line - which one is in use is not guessed")),
-        Bad::StrayTrustRoot => long(format_args!("line {}: a signing root belongs on its registry's line now", p.line)),
-        Bad::Mixed => long(format_args!("`registry <url>` (the old form) beside named registries - give it a name and a root")),
+        Bad::AllOff => long(format_args!("line {}: every registry is turned off with #, so none would be searched", p.line)),
         Bad::RetiredHere => long(format_args!("line {}: `retired` lines are the image's (services/godspeed-pm/default-config), not this file's", p.line)),
         Bad::NotText => long(format_args!("line {}: not text", p.line)),
         Bad::TooLong => long(format_args!("line {}: longer than {} characters", p.line, config::LINE_MAX)),
@@ -510,8 +508,8 @@ fn config_show(ctx: &ServiceContext, key: Option<&str>, r: &mut Rows) {
     };
     let c = config::read(&mut t, false, |_| {});
     if let Some(k) = key {
-        if matches!(k, "registry" | "trust-root") {
-            return r.fail(k, "not a plain setting", "registries are `godspeed registry`: the list, and the one in use");
+        if k == "registry" {
+            return r.fail(k, "not a plain setting", "registries are `godspeed registry`: every one searched, and their problems");
         }
         let Some(i) = config::KEYS.iter().position(|x| x.name == k) else {
             return r.fail(k, "not a setting", "the settings are tls-roots, timeout-secs, max-package-mib, offline-max-age-days");
@@ -530,35 +528,16 @@ fn config_show(ctx: &ServiceContext, key: Option<&str>, r: &mut Rows) {
     }
 }
 
-/// `godspeed config set <key> <value>`: the value checked, and the line to put in the file. Nothing is written:
-/// the file is the operator's (backlog/fixed/114).
-fn config_set(key: &str, value: &str, r: &mut Rows) {
-    // A registry is a name, an address and the root it is signed by, so it is never one setting.
-    if matches!(key, "registry" | "trust-root") {
-        return r.fail(key, "not set here", "registries are `godspeed registry add` and `use`");
-    }
-    if !config::KEYS.iter().any(|k| k.name == key) {
-        return r.fail(key, "not a setting", "the settings are tls-roots, timeout-secs, max-package-mib, offline-max-age-days");
-    }
-    if let Err(why) = config::check(key, value) {
-        return r.fail(key, value, why);
-    }
-    r.row("line", long(format_args!("{} {}", key, value)).as_str(),
-          long(format_args!("checked, not written: put it in {} with `edit`, in place of the {} line", config::PATH, key)).as_str());
-}
-
-/// `godspeed registry`: every registry, one row each, the one in use said so - and every problem in the file,
-/// each by its line, so a file being edited is checked in one go.
+/// `godspeed registry`: every registry searched, one row each, and every problem in the file, each by its line,
+/// so a file being edited is checked in one go.
 fn registry_list(ctx: &ServiceContext, r: &mut Rows) {
     let mut t = match settings(ctx, r) {
         Ok(t) => t,
         Err(why) => return r.fail("config", "unreadable", why.as_str()),
     };
     let c = config::read(&mut t, false, |p| r.fail("problem", config::PATH, problem_text(p).as_str()));
-    let using = if c.problem.is_none() { Some(config::in_use(&mut t, &c)) } else { None };
     config::each_registry(&mut t, &c, |reg, line| {
-        let in_use = using.is_some_and(|u| u.get().name == reg.name);
-        let mut note = long(format_args!("{}signed by {}", if in_use { "in use; " } else { "" }, reg.pin));
+        let mut note = long(format_args!("signed by {}", reg.pin));
         if line == 0 {
             let _ = write!(note, "; the shipped registry: the file names none");
         }
@@ -570,41 +549,6 @@ fn registry_list(ctx: &ServiceContext, r: &mut Rows) {
         }
         r.row(reg.name, reg.url, note.as_str());
     });
-}
-
-/// `godspeed registry add <name> <url> <root>`: each part checked, the name checked against the file, and the line
-/// to add printed. Nothing is written and nothing trusted: the line is what the operator puts in the file, and
-/// first contact checks root 1 against the pin as for any registry.
-fn registry_add(ctx: &ServiceContext, name: &str, url: &str, pin: &str, r: &mut Rows) {
-    let new = config::Registry { name, url, pin };
-    if let Err(why) = config::check_registry(&new) {
-        return r.fail(name, url, why);
-    }
-    let Some((mut t, c)) = read_settings(ctx, r) else { return };
-    match config::find(&mut t, &c, name) {
-        config::Found::Yes(_, line) => {
-            return r.fail(name, "already known", cell(format_args!("line {} of {}; add this one under another name", line, config::PATH)).as_str());
-        }
-        config::Found::Commented(line) => {
-            r.warn(format_args!("a registry called {} is turned off on line {}: this line is another, and both cannot be on", name, line));
-        }
-        config::Found::No => {}
-    }
-    r.row("line", long(format_args!("registry {} {} {}", name, url, pin)).as_str(),
-          long(format_args!("checked, not written: add it to {} with `edit`", config::PATH)).as_str());
-    r.row("next", cell(format_args!("use {}", name)).as_str(), "as the `use` line, to search and install from it");
-    if config::plain(url) {
-        r.warn(format_args!("{} is plain http: what is fetched is visible on the network; every signature is still checked", name));
-    }
-}
-
-/// `godspeed registry use <name>`: the registry found, and the `use` line printed.
-fn registry_use(ctx: &ServiceContext, name: &str, r: &mut Rows) {
-    let Some((mut t, c)) = read_settings(ctx, r) else { return };
-    let Some(reg) = named(&mut t, &c, r, name) else { return };
-    r.row("line", cell(format_args!("use {}", name)).as_str(),
-          long(format_args!("checked, not written: put it in {} in place of the `use` line, with `edit`", config::PATH)).as_str());
-    r.row(name, reg.get().url, cell(format_args!("signed by {}", reg.get().pin)).as_str());
 }
 
 /// The default roots folder is given ISRG Root X2 when it does not exist yet. A folder that exists is
@@ -651,20 +595,32 @@ fn download(ctx: &ServiceContext, r: &mut Rows, link: &str, dest: &str) {
 /// end and thrown away: how fast this machine downloads from there, through every step a fetch takes.
 fn check(ctx: &ServiceContext, r: &mut Rows, page: Option<&str>) {
     let Some((mut t, c)) = read_settings(ctx, r) else { return };
-    let using_reg = reaching(r, config::in_use(&mut t, &c));
-    let using = using_reg.get();
-    if page.is_none() && config::plain(using.url) {
-        return check_plain(ctx, r, &using, config::number_of(c.get("timeout-secs")));
+    match page {
+        Some(_) => check_one(ctx, r, &c, None, page),
+        // Every registry searched, one after another: one that cannot be reached does not hide the others.
+        None => config::each_registry(&mut t, &c, |reg, _| {
+            let held = reaching(r, config::Reg::of(reg));
+            check_one(ctx, r, &c, Some(&held.get()), None);
+        }),
     }
-    let url = match page {
-        Some(p) => match config::page(p) {
+}
+
+/// `godspeed check` of one registry, or of one page.
+#[inline(never)]
+fn check_one(ctx: &ServiceContext, r: &mut Rows, c: &config::Config, reg: Option<&config::Registry<'_>>, page: Option<&str>) {
+    if let Some(reg) = reg.filter(|reg| config::plain(reg.url)) {
+        return check_plain(ctx, r, reg, config::number_of(c.get("timeout-secs")));
+    }
+    let url = match (page, reg) {
+        (Some(p), _) => match config::page(p) {
             Ok(u) => { r.row("page", p, "read to its end and thrown away"); u }
             Err(why) => return r.fail("page", p, why),
         },
-        None => match config::url(using.url) {
-            Ok(u) => { r.row("registry", using.url, cell(format_args!("{} (in use)", using.name)).as_str()); u }
-            Err(why) => return r.fail("registry", using.url, why),
+        (None, Some(reg)) => match config::url(reg.url) {
+            Ok(u) => { r.row("registry", reg.url, reg.name); u }
+            Err(why) => return r.fail("registry", reg.url, why),
         },
+        (None, None) => return,
     };
 
     let Some((now, source_word)) = clock(ctx, r) else { return };
@@ -710,12 +666,12 @@ fn check(ctx: &ServiceContext, r: &mut Rows, page: Option<&str>) {
 /// `godspeed check` for a plain `http://` registry: reached and its first page read, one row per step. There is no
 /// certificate and no clock to check, and the rows say so rather than leave them out.
 #[inline(never)]
-fn check_plain(ctx: &ServiceContext, r: &mut Rows, using: &config::Registry<'_>, timeout: u32) {
-    let url = match config::url(using.url) {
+fn check_plain(ctx: &ServiceContext, r: &mut Rows, reg: &config::Registry<'_>, timeout: u32) {
+    let url = match config::url(reg.url) {
         Ok(u) => u,
-        Err(why) => return r.fail("registry", using.url, why),
+        Err(why) => return r.fail("registry", reg.url, why),
     };
-    r.row("registry", using.url, cell(format_args!("{} (in use)", using.name)).as_str());
+    r.row("registry", reg.url, reg.name);
     r.row("tls", "none", "plain http: the server is not checked, and what is fetched is visible on the network");
     let began = gs::driver::wait::counter_ms(ctx);
     let mut total = 0u64;
@@ -829,36 +785,109 @@ fn read_roots(ctx: &ServiceContext, r: &mut Rows, folder: &str, out: &mut Roots)
     true
 }
 
-/// The configuration, a registry (the one in use, or `which` by name), the clock and the roots, then `f`: what
+/// Which registry a command reaches (backlog/fixed/115).
+enum Pick<'a> {
+    /// The one called this: what a fetched package's updates are asked of, its origin.
+    Named(&'a str),
+    /// Every one searched, in the file's order, until one fails: a listing.
+    Each,
+    /// The one that publishes this package. With one registry searched, that one, asked nothing first; with
+    /// several, each is asked, and a package two of them offer is refused, naming both, never picked.
+    Package(&'a str),
+}
+
+/// The configuration, the registry or registries `pick` names, the clock and the roots, then `f` for each: what
 /// every registry command needs before it connects. Each that is missing is a row saying so, and `f` does not
 /// run.
 #[inline(never)]
-fn with_ready(ctx: &ServiceContext, r: &mut Rows, which: Option<&str>, f: impl FnOnce(&packages::Ready<'_>, &Roots, &mut Rows)) {
+fn with_ready(ctx: &ServiceContext, r: &mut Rows, pick: Pick<'_>, f: &mut dyn FnMut(&packages::Ready<'_>, &Roots, &mut Rows)) {
     let Some((mut t, c)) = read_settings(ctx, r) else { return };
-    let found = match which {
-        None => config::in_use(&mut t, &c),
-        Some(name) => match named(&mut t, &c, r, name) {
-            Some(reg) => reg,
-            None => return,
-        },
-    };
-    let held = reaching(r, found);
+    // The clock still matters to plain http: every signed document's expiry is checked against it.
+    let Some((now, _)) = clock(ctx, r) else { return };
+    // The roots, when any registry reached is https; a plain one has no certificate to check.
+    let mut https = false;
+    config::each_registry(&mut t, &c, |reg, _| {
+        https |= !config::plain(config::moved(reg).map_or(config::Reg::of(reg), |m| m).get().url);
+    });
+    let mut roots = Roots::new();
+    if https && !read_roots(ctx, r, c.get("tls-roots"), &mut roots) { return; }
+    match pick {
+        Pick::Named(name) => {
+            if let Some(reg) = named(&mut t, &c, r, name) {
+                on(r, &c, reg, now, &roots, f);
+            }
+        }
+        Pick::Each => config::each_registry(&mut t, &c, |reg, _| {
+            if !r.failed {
+                on(r, &c, config::Reg::of(reg), now, &roots, f);
+            }
+        }),
+        Pick::Package(which) => {
+            if let Some(reg) = config::only(&mut t, &c) {
+                return on(r, &c, reg, now, &roots, f);
+            }
+            let (mut first, mut second, mut more) = (None, None, 0usize);
+            config::each_registry(&mut t, &c, |reg, _| {
+                if r.failed { return; }
+                let this = config::Reg::of(reg);
+                on(r, &c, this, now, &roots, &mut |ready, roots, r| {
+                    if packages::lists(ctx, r, ready, roots, which) == Some(true) {
+                        if first.is_none() { first = Some(this); } else if second.is_none() { second = Some(this); } else { more += 1; }
+                    }
+                });
+            });
+            if r.failed { return; }
+            let name = which.split('@').next().unwrap_or(which);
+            match (first, second) {
+                (None, _) => r.fail("package", name, cell(format_args!(
+                    "published by none of the {} registries searched - `godspeed registry` lists them", c.count())).as_str()),
+                (Some(a), Some(b)) => r.fail("package", name, long(format_args!(
+                    "offered by {} and {}{}: which is meant is not guessed - put # in front of the one you do not mean in {}",
+                    a.get().name, b.get().name, if more > 0 { " and others" } else { "" }, config::PATH)).as_str()),
+                (Some(a), None) => on(r, &c, a, now, &roots, f),
+            }
+        }
+    }
+}
+
+/// `f` with `reg` ready to reach: at the address it has moved to, if it has (with the warnings), its address read.
+fn on(r: &mut Rows, c: &config::Config, reg: config::Reg, now: u64, roots: &Roots,
+      f: &mut dyn FnMut(&packages::Ready<'_>, &Roots, &mut Rows)) {
+    let held = reaching(r, reg);
     let reg = held.get();
     let url = match config::url(reg.url) {
         Ok(u) => u,
         Err(why) => return r.fail("registry", reg.url, why),
     };
-    // The clock still matters to plain http: every signed document's expiry is checked against it.
-    let Some((now, _)) = clock(ctx, r) else { return };
-    let mut roots = Roots::new();
-    // A plain registry has no certificate to check, so it needs no certificate authority either.
-    if !config::plain(reg.url) && !read_roots(ctx, r, c.get("tls-roots"), &mut roots) { return; }
     let ready = packages::Ready {
         reg, url, now,
         timeout: config::number_of(c.get("timeout-secs")),
         max_bytes: config::number_of(c.get("max-package-mib")) as u64 * 1024 * 1024,
     };
-    f(&ready, &roots, r);
+    f(&ready, roots, r);
+}
+
+/// `godspeed search <word>` and `godspeed list available`: one page through every registry searched, each row
+/// saying where it came from when there are several (backlog/fixed/115).
+#[inline(never)]
+fn listing(ctx: &ServiceContext, r: &mut Rows, word: Option<&str>, from: usize) {
+    let registries = match read_settings(ctx, r) {
+        Some((_, c)) => c.count(),
+        None => return,
+    };
+    let mut page = packages::Page { word, from, registries, total: 0, shown: 0 };
+    let mut set = false;
+    with_ready(ctx, r, Pick::Each, &mut |ready, roots, r| {
+        if !set {
+            page.columns(r);
+            set = true;
+        }
+        packages::search(ctx, r, ready, roots, &mut page);
+    });
+    if registries > 1 && set && !r.failed {
+        let count = page.count();
+        r.note(format_args!("{}every registry's chain verified - `godspeed trust` shows what each is signed by", count.as_str()));
+    }
 }
 
 /// `godspeed list updates`: each fetched package against the registry IT came from (an installed package
@@ -884,7 +913,7 @@ fn list_updates(ctx: &ServiceContext, r: &mut Rows) {
             r.note(format_args!("an unpublished package trusted by the operator is updated by installing a newer file"));
             continue;
         }
-        with_ready(ctx, r, Some(reg_name.as_str()), |ready, roots, r| packages::updates(ctx, r, ready, roots, &all[..n]));
+        with_ready(ctx, r, Pick::Named(reg_name.as_str()), &mut |ready, roots, r| packages::updates(ctx, r, ready, roots, &all[..n]));
     }
 }
 
@@ -892,9 +921,8 @@ fn list_updates(ctx: &ServiceContext, r: &mut Rows) {
 #[inline(never)]
 fn trust_show(ctx: &ServiceContext, r: &mut Rows) {
     let Some((mut t, c)) = read_settings(ctx, r) else { return };
-    let using = config::in_use(&mut t, &c);
     r.columns(&["key", "value", "note"]);
-    config::each_registry(&mut t, &c, |reg, _| chain::show(ctx, r, reg, reg.name == using.get().name));
+    config::each_registry(&mut t, &c, |reg, _| chain::show(ctx, r, reg));
     keys::show(ctx, r);
 }
 

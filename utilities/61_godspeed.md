@@ -28,13 +28,13 @@ RNG and RNG200, the JH7110's TRNG).
 ## 1. The command
 
 ```
-godspeed search <word> [from <n>]                  the packages the registry vouches for whose name holds the word, 40 a page
+godspeed search <word> [from <n>]                  the packages the registries vouch for whose name holds the word, 40 a page
 godspeed info <publisher/name>[@version]           its versions, then what it is: description, licence, release, what it ships and requests, who signed it
 godspeed fetch <publisher/name>[@version]          verify a package end to end and fetch it here - fetched, not installed
 godspeed fetch <publisher/name>[@version] offline  and write it here as one file, <name>-<version>.gsp, for a machine with no network
 godspeed inspect <publisher/name>[@version]        every check installing makes, this machine's binary included - nothing kept
 godspeed inspect <file>.gsp                        the same for a package file, with no network
-godspeed list available [from <n>]                 every package the registry in use offers, 40 a page
+godspeed list available [from <n>]                 every package each registry offers, 40 a page
 godspeed list fetched                              the packages fetched here, with their sizes
 godspeed list installed                            the packages installed, and whether each is running
 godspeed list updates                              each fetched package against the registry it came from
@@ -53,12 +53,9 @@ godspeed upgrade <publisher/name>[,...] | all [yes] fetch the newest release of 
 godspeed uninstall <publisher/name>[,...] [yes]    stop them, and no longer start them at boot; asks [y/N] for each
 godspeed uninstall <publisher/name>[,...] purge [yes]  and delete every fetched version too; asks [y/N], naming both
 godspeed cleanup [yes]                             delete every fetched copy nothing uses, and interrupted fetches; asks [y/N]
-godspeed registry                                  the registries this machine knows, the one in use, every problem in the file
-godspeed registry add <name> <url> <root>          check another and print the line to add to the file
-godspeed registry use <name>                       check it is known and print the `use` line
+godspeed registry                                  the registries this machine searches, and every problem in the file
 godspeed config [<key>]                            the plain settings, or one, and where each came from
-godspeed config set <key> <value>                  check a setting and print its line
-godspeed check                                     reach the registry in use (verified TLS, unless plain http), one row per step
+godspeed check                                     reach every registry (verified TLS, unless plain http), one row per step
 godspeed help                                      what each does
 godspeed version
 ```
@@ -66,30 +63,36 @@ godspeed version
 A bare `godspeed` prints its usage and fails (rule 1). Every command reads the settings file first, so an
 edit takes effect at the next command; there is nothing to reload.
 
+**It needs a filesystem.** The settings, what is fetched and what is installed are all kept on the disk, so on
+a machine where `drives flash` has not been run every command answers "no filesystem - run `drives flash`
+first" and does nothing else. The image's registry address is there all along, in the image; the settings
+file is written from it once there is a disk to write it to.
+
 ## 2. Registries
 
-A machine knows up to eight registries, and **exactly one is in use**: the one searched, and the one a new
-install comes from. There is no priority between registries because only one is ever asked, so a package
-is never found in two places at once.
+**Every registry the file names is searched**, unless a `#` turns it off (backlog/fixed/115). `search` and `list
+available` list what each offers; `info`, `fetch`, `inspect`, `list versions` and `resolve` find the one
+registry that publishes a package and use it. **A package two registries offer is refused, never picked**: the
+command names both, and the operator turns off the one not meant with `#`. So there is no priority between
+registries, and nothing chooses between two packages of one name behind the operator's back. With one
+registry in the file nothing is asked first: it is that one.
 
 A registry is three things, kept together on one line of the file:
 
-- a **name** - what `use` calls it: 1 to 32 lower-case letters, digits and hyphens;
+- a **name** - what commands and fetched packages call it: 1 to 32 lower-case letters, digits and hyphens;
 - an **address** - `https://` and a DNS name, which TLS checks the certificate against; or plain `http://`,
   by a DNS name or an IPv4 address (below);
 - a **signing root** - `sha256:` and 64 hex digits, the root its metadata must be signed by. Each registry
-  has its own, so switching registries switches which root is checked and never trusts one registry with
-  another's root. It is checked on first contact with the registry: root 1 must have this SHA-256
+  has its own, so one registry is never trusted with another's root, and a key one registry vouches for
+  signs nothing fetched from another. It is checked on first contact with the registry: root 1 must have this SHA-256
   (section 4a, step 1).
 
 **The file is the operator's.** The package manager writes it once, on first start, and from then on only
 reads it (backlog/fixed/114), so a power cut during a command can never leave it half written, and nothing but the
-operator changes it. `godspeed registry add` checks the name, the address and the root, checks the name is
-not in the file already, and prints the line to add; `godspeed registry use` checks the registry is in the
-file and prints the `use` line. The operator puts the line in with `edit`. There is no `remove` or `move`:
-deleting a line removes a registry, changing its address moves it, and both commands say so. Putting `#` in
-front of a line turns a registry off and keeps it; a `use` naming it says which line. There is no limit on
-how many registries the file names: it is read a line at a time.
+operator changes it, with `edit`; `godspeed registry` then checks every line. Adding a registry is adding
+its line; deleting the line removes it, changing its address moves it. Putting `#` in front of a line turns a
+registry off and keeps it. There is no limit on how many registries the file names: it is read a line at a
+time.
 
 **Plain `http://` is allowed, with a warning.** A lab's or a test's server may have no certificate and no
 name, so a registry's address may be `http://` by a DNS name or an IPv4 address
@@ -101,9 +104,10 @@ row. The registries shipped in the image are always `https://`, and a registry w
 accepted.
 
 **A fetched package remembers the registry it came from** (in its `origin`), and `list updates` and
-`upgrade` ask there, not whichever registry is in use at the time. Otherwise switching registries would
-quietly change where installed packages update from, and a package with the same name on another registry,
-signed by another key, could replace one. If that registry has been taken out of the file, the command says so
+`upgrade` ask there. Otherwise adding a registry would quietly change where installed packages update from,
+and a package with the same name on another registry, signed by another key, could replace one. **A package
+file** names its registry by the root it carries: it is checked against the registry whose pin is the SHA-256
+of its root 1, and refused, saying so, when no registry here has it. If that registry has been taken out of the file, the command says so
 rather than trying another.
 
 **A registry that moves keeps its name and root.** Changing the address on its line changes nothing else,
@@ -134,7 +138,7 @@ added there. `godspeed check <https-url>` reaches one page through every step an
 mirroring a registry on storage of your own included, is `docs/self-hosted-registry.md`.
 
 `godspeed registry` is one row per registry: `item` its name, `value` its address, `note` the root it is
-signed by and, for the one in use, `in use`; plain http and a move are noted too. Then every problem in the
+signed by; plain http and a move are noted too. Then every problem in the
 file, one row each by its line, so a file being edited is checked in one go.
 
 ## 3. The settings
@@ -143,7 +147,6 @@ file, one row each by its line, so a file being edited is checked in one go.
 
 ```
 registry default https://godspeed-registry.bankole-422.workers.dev sha256:d769...146d
-use default
 tls-roots /system/services/godspeed/roots/
 timeout-secs 30
 max-package-mib 64
@@ -161,29 +164,23 @@ written. A line is at most 512 characters, an address at most 400.
 | `max-package-mib` | 64 | the largest package that will be downloaded, 1 to 4096 |
 | `offline-max-age-days` | 30 | how old a package file's registry check may be before installing it asks, 0 to 3650 (4d) |
 
-A registry is not a plain setting: `godspeed config set registry` is refused with the command that manages
-registries, and so is `trust-root`.
+A registry is not a plain setting: `godspeed config registry` points at `godspeed registry`.
 
 A file with a problem - an unknown key, a key set twice, a value that does not check, two registries of one
-name, a `use` naming no registry or one turned off, several registries and no `use` line - is never half
-used: every command names the first problem by its line and refuses until it is fixed, and `godspeed
-registry` names them all. Which registry is in use is never guessed. A file that names no registry at all
-uses the image's.
+name, every registry turned off - is never half used: every command names the first problem by its line and
+refuses until it is fixed, and `godspeed registry` names them all. A file that names no registry at all uses
+the image's; one whose every registry is turned off is a problem, not the image's registry put in their place.
 
-**A file written before registries had names** - `registry <url>`, and perhaps `trust-root <root>` on its
-own line - reads as one registry called `default`, in use, and keeps working. A named registry beside it is
-a problem: give the old line a name and a root first.
-
-`godspeed config set` checks the value (a folder ending in `/`, a number in range) and prints the line to
-put in the file, in place of that key's line.
+A setting is changed by changing its line with `edit`, and `godspeed config` checks the value (a folder ending in `/`, a number in range).
 
 ## 4. `godspeed check`
 
-One row per step, stopping at the first that fails and saying why:
+For each registry in turn, one row per step, stopping at the first that fails and saying why, then on to the
+next registry, so one that cannot be reached does not hide the others:
 
 | item | value | note |
 |---|---|---|
-| `registry` | the address of the registry in use | its name, and `(in use)` |
+| `registry` | the registry's address | its name |
 | `clock` | the date a certificate is checked against | its source: hardware clock, network time, or a floor from the last boot. No clock, no check: `date sync` first |
 | `roots` | how many | the folder they were read from |
 | `address` | the registry's IPv4 address | its name |
@@ -220,14 +217,14 @@ the shared crate's):
 
 | command | rows |
 |---|---|
-| `search`, `list available` | a list, `package latest description`, a page of 40 from `from <n>` (default 0): each package's latest version and description, from its own index and manifest by the verified digests; the count, which are here, the command for the next page and the chain in the status note |
+| `search`, `list available` | a list, `package latest description`, a page of 40 from `from <n>` (default 0), counted through every registry in the file's order: each package's latest version and description, from its own index and manifest by the verified digests; the count, which are here, the command for the next page and the chain in the status note. With more than one registry a fourth column, `registry`, says where each came from, and the note says every registry's chain was verified (`godspeed trust` shows each). A registry that fails fails the listing, naming it |
 | `info` | a CARD (`key value note`): `title` (the release, the latest or not, when and by whom), `about` (its description), `licence`, `built for` (the release, beside this machine's), `ships` (its architectures, and whether this machine's is one), `requests`, `signed` (the key, shortened, and its standing), `versions`; the chain, through the contract, in the status note. Checked as `fetch` checks it |
 | `fetch` | progress while it works (the chain's steps, then a bar as the binary downloads), then a CARD: `title` (fetched, or already fetched, and from where), `about` (the folder), `binary` (this machine's architecture and size), `built for`, `requests`, `signed`, `installed no`; the chain, through the binary, in the status note |
 | `list fetched` | a list, `package version from size state`, `size` in bytes (a pipe can compare it; the console shows KiB); the count and total in the status note |
 | `list installed` | a list, `package version state` (section 4b); the count in the status note, or, with none, the command that installs one |
-| `list updates` | a list, `package have latest status`: newer (with the command that fetches it), up to date, or no longer listed. Each is asked of the registry it came from, not the one in use |
+| `list updates` | a list, `package have latest status`: newer (with the command that fetches it), up to date, or no longer listed. Each is asked of the registry it came from |
 | `verify` | a list, `package version status detail`, `status` `intact` or `DAMAGED`; the count in the status note. A damaged copy fails the command |
-| `trust` | a CARD per registry: `title` (its name, in use or not), `root` (and its expiry), `timestamp`, `namespaces`, `pin` (and whether it is the configuration's), then a `key <publisher>/` row per key, whole, with its standing |
+| `trust` | a CARD per registry: `title` (its name, and its address), `root` (and its expiry), `timestamp`, `namespaces`, `pin` (and whether it is the configuration's), then a `key <publisher>/` row per key, whole, with its standing |
 | `trust reset` | `forgotten`, or `nothing to forget` |
 | `remove` | `removed` and the folder |
 
@@ -443,9 +440,8 @@ godspeed config | where note=file
 godspeed check | where item=tls
 ```
 
-`godspeed fetch`, `remove`, `install`, `uninstall`, `upgrade`, `trust reset`, `trust add` and `trust remove`,
-`godspeed config set` and `godspeed registry add`, `use` and `remove` are actions and refuse to start a pipe,
-with the sentence naming the reports. `godspeed cleanup` piped is its listing alone: nothing is asked, so
+`godspeed fetch`, `remove`, `install`, `uninstall`, `upgrade`, `trust reset`, `trust add` and `trust remove`
+are actions and refuse to start a pipe, with the sentence naming the reports. `godspeed cleanup` piped is its listing alone: nothing is asked, so
 nothing is deleted. A package file given to `inspect` in a pipe is named by its full path.
 
 ## 6. What it holds

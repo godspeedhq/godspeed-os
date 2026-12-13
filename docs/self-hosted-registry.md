@@ -86,15 +86,16 @@ Then, on the Godspeed machine:
 
 ```text
 gsh> godspeed check https://packages.example.org/
-gsh> godspeed registry add mine https://packages.example.org/ sha256:<the 64 hex digits>
 gsh> edit /system/services/godspeed/config
+gsh> godspeed registry
 gsh> godspeed search hello
 ```
 
-`registry add` checks the address and the root and prints the line to add: `registry mine
-https://packages.example.org/ sha256:...`. Put it in the settings file with `edit`, and make the `use` line
-`use mine`; the package manager only reads that file, and `godspeed registry` names any problem in it by its
-line. If the registry moves, change the address on its line: its name and root stay, so what was installed
+In the settings file add the line `registry mine https://packages.example.org/ sha256:<the 64 hex digits>`.
+The package manager only reads that file, and `godspeed registry` names any problem in it by its line. Every
+registry in the file is searched, so `godspeed search hello` now lists yours beside the official one, with a
+column saying which; a package both offer is refused, naming both, until you put `#` in front of the one you
+do not mean (`utilities/61_godspeed.md` 2). If the registry moves, change the address on its line: its name and root stay, so what was installed
 from it keeps updating (`utilities/61_godspeed.md`).
 
 **In a lab, plain HTTP is enough.** A folder served by any web server with no certificate, even by address

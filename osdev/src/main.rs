@@ -4040,8 +4040,8 @@ fn run_godspeed_test() {
     disk_image::install_bootloader(limine_dir, &image_path);
     let _ = std::fs::create_dir_all("build/tests");
     let persist = "build/tests/persist_godspeed.img";
+    // BLANK: no filesystem until the suite's `drives flash`, so it sees what a machine never flashed says first.
     std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("create disk");
-    format_superblock(persist);
     crate::shell_test::run_godspeed(&image_path, persist, 2);
 }
 

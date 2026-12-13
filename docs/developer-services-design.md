@@ -911,7 +911,7 @@ signing root, so switching never trusts one registry with another's key; and an 
 remember the registry it came from, so switching does not change where it updates from
 (`utilities/61_godspeed.md` 2). A file in the form above still reads, as one registry called `default`,
 and is rewritten in the new form by the first registry change. `trust-root` as a key survives only in
-that old form.
+that old form. (`use` and its commands went in backlog/fixed/115, below.)
 
 **Changed 2026-12-12 by the operator (backlog/fixed/114): the file is the operator's, and the program only reads
 it.** It is written once, on first start, from the registries the image ships
@@ -925,6 +925,18 @@ any number of registries; `godspeed registry` names every problem in it by its l
 `http://`, by name or IPv4 address, with a warning on every command, because the signatures and not TLS are
 what it is trusted for (`utilities/61_godspeed.md` 2). A file in the old form above still reads, as before,
 and is no longer rewritten.
+
+**Changed 2026-12-12 by the operator (backlog/fixed/115): every registry is searched.** Installing from a second
+registry no longer means switching first. Every registry the file names, unless a `#` turns it off, is
+searched; a package is fetched from the one registry that publishes it, and one two registries offer is
+refused, naming both, never picked, which is where this differs from dnf, whose priorities and versions pick
+silently and whose imported keys sign any package. Each registry keeps its own root, and a fetched package
+still updates from its origin. A package file is checked against the registry whose pin its own root 1 has.
+`godspeed registry add` and `use`, and `godspeed config set`, are gone: they printed what the file says, and
+`godspeed registry` and `godspeed config` check the file by line. Before v1 nothing in the field needs the
+old forms, so they are gone too, not kept readable: a `use` or `trust-root` line is an unknown key, and the
+one-word `registry <url>` is not a registry line. The paragraphs above that say an older file still reads
+describe what was true until this change.
 
 **What a hostile edit could do, recorded rather than hidden.** Until folder capabilities exist
 (`docs/filesystem-layout.md` phase 2), any service with a send cap to `fs` can write this file. Changing

@@ -62,3 +62,12 @@
 + record services/godspeed-pm/src/main.rs:trust_show key
 + record services/godspeed-pm/src/main.rs:trust_show note
 + record services/godspeed-pm/src/main.rs:trust_show value
+
+## 2026-12-12: backlog/115: search and list available keep package latest description, set by Page::columns now, and gain a registry column when several registries are searched
+- record services/godspeed-pm/src/packages.rs:search description
+- record services/godspeed-pm/src/packages.rs:search latest
+- record services/godspeed-pm/src/packages.rs:search package
++ record services/godspeed-pm/src/packages.rs:columns description
++ record services/godspeed-pm/src/packages.rs:columns latest
++ record services/godspeed-pm/src/packages.rs:columns package
++ record services/godspeed-pm/src/packages.rs:columns registry

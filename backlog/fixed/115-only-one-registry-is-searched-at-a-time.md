@@ -1,6 +1,6 @@
 # 115. Only one registry is searched at a time
 
-**Status: OPEN (2026-12-12),** being fixed on `feat/registry-address`.
+**Status: FIXED (2026-12-13),** on `feat/registry-address`, QEMU-verified; not pushed, no hardware card.
 
 ## What is wrong
 
@@ -40,17 +40,35 @@
    before).
 4. **A package file is checked against the registry whose pin is its root,** found by the SHA-256 of the root 1
    it carries, not the one in use.
-5. **`use` lines are no longer read.** A file that has one still reads (every machine written since 2026-10-16
-   has `use default`), and `godspeed registry` says the line can go. No registry on, every one turned off with
-   `#`, is a problem by line; a file naming none at all uses the image's, as before.
-6. **`godspeed registry add` and `use`, and `godspeed config set`, go,** each answering with the line of the file
-   to change, as `remove` and `move` already do. `godspeed registry` and `godspeed config` stay: what is in
-   effect, and every problem by line.
+5. **`use` goes, and so do the older forms.** Godspeed is not at v1, so nothing in the field is kept readable
+   (the operator, 2026-12-12): a `use` or `trust-root` line is an unknown key, and the one-word `registry <url>`
+   is not a registry line. No registry on, every one turned off with `#`, is a problem by line; a file naming
+   none at all uses the image's.
+6. **`godspeed registry add` and `use`, `remove`, `move` and `list`, and `godspeed config set`, go.** Each is a
+   usage error now. `godspeed registry` and `godspeed config` stay: what is in effect, and every problem by
+   line.
 7. **No filesystem is said as such:** "no filesystem - run `drives flash` first", before anything else is tried.
 
-## Next
+## Done
 
-Build 1 to 7, the shell's help and refusals, the documentation (`utilities/61_godspeed.md`,
-`docs/self-hosted-registry.md`, `docs/developer-services-design.md` 10.8), and the QEMU suites (`godspeed`,
-`registry-domain`, `self-hosted-registry`): two registries searched together, a name on both refused, a package
-installed from the second with no edit.
+- Every registry not turned off with `#` is searched (`with_ready` in `services/godspeed-pm/src/main.rs`).
+  `search` and `list available` list every one's packages with a `registry` column (`Page` in `packages.rs`); a
+  name found on one is fetched from it, on none is "published by none", on two or more is refused naming both and
+  saying to turn one off with `#`. With one registry in the file nothing is looked up first.
+- A package file is checked against the registry whose pin is the SHA-256 of the root it carries, so an offline
+  install needs no choice of registry; one whose root is no registry's in the file is refused, saying so.
+- `use`, `trust-root` and the one-word `registry <url>` are gone from the reader (`config.rs`): the first two are
+  unknown keys and the third is not a registry line, each reported by its line. Every registry turned off is a
+  problem by line; a file naming none uses the image's. The shipped files have no `use` line.
+- `godspeed registry add`, `use`, `remove`, `move` and `list`, and `godspeed config set`, are usage errors that
+  point at the file and `edit`. Their shell help is gone.
+- With no filesystem every godspeed command answers "no filesystem - run `drives flash` first", before anything
+  else is tried; the `godspeed` suite now boots on a blank disk to check it.
+- Kept: the retired-address move (`retired` lines, `config::moved`). It is the path for the default registry's
+  own move to its domain, not compatibility with an older file; whether it goes before v1, there being no
+  machine yet to move, is the operator's call (proposed 2026-12-13).
+- Gates: dash, doc refs, backlog, doc symbols, comment symbols, doc commands, surface (the search columns
+  accepted and blessed), commandments 22, stack fit on four targets; host tests pass.
+- QEMU: `osdev test godspeed` 164 passed, 0 failed; `self-hosted-registry` 19/0, now with two registries searched
+  together, a name on both refused, a package installed from the second with no edit, and one turned off with
+  `#`; `registry-domain` 15/0. All 2026-12-13.

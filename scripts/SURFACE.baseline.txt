@@ -813,6 +813,10 @@ record services/godspeed-pm/src/packages.rs:cleanup package
 record services/godspeed-pm/src/packages.rs:cleanup size
 record services/godspeed-pm/src/packages.rs:cleanup version
 record services/godspeed-pm/src/packages.rs:cleanup why
+record services/godspeed-pm/src/packages.rs:columns description
+record services/godspeed-pm/src/packages.rs:columns latest
+record services/godspeed-pm/src/packages.rs:columns package
+record services/godspeed-pm/src/packages.rs:columns registry
 record services/godspeed-pm/src/packages.rs:info key
 record services/godspeed-pm/src/packages.rs:info note
 record services/godspeed-pm/src/packages.rs:info value
@@ -830,9 +834,6 @@ record services/godspeed-pm/src/packages.rs:list_fetched version
 record services/godspeed-pm/src/packages.rs:resolve key
 record services/godspeed-pm/src/packages.rs:resolve note
 record services/godspeed-pm/src/packages.rs:resolve value
-record services/godspeed-pm/src/packages.rs:search description
-record services/godspeed-pm/src/packages.rs:search latest
-record services/godspeed-pm/src/packages.rs:search package
 record services/godspeed-pm/src/packages.rs:updates have
 record services/godspeed-pm/src/packages.rs:updates latest
 record services/godspeed-pm/src/packages.rs:updates package

@@ -563,16 +563,15 @@ pub fn verify<'d>(ctx: &ServiceContext, s: &mut dyn Source, base: &str, reg: &Re
 /// from its own record, with no network. A CARD: `title` starts it, the shell indents the rest under it. The
 /// caller sets the columns (`key value note`) once, before the first.
 #[inline(never)]
-pub fn show(ctx: &ServiceContext, r: &mut crate::Rows, reg: &Registry<'_>, using: bool) {
+pub fn show(ctx: &ServiceContext, r: &mut crate::Rows, reg: &Registry<'_>) {
     let mut fs = gs::fs::Fs::new(ctx);
     let dir = store_dir(reg);
     let at = |name: &str| { let mut p = dir; p.push(name); p };
-    let in_use = if using { "in use" } else { "" };
     let mut pin_buf = [0u8; 128];
     let pin = match fs.read_into(at("pin").as_str(), &mut pin_buf) {
         Ok(n) => core::str::from_utf8(&pin_buf[..n]).unwrap_or("").trim(),
         Err(_) => {
-            r.row("title", reg.name, in_use);
+            r.row("title", reg.name, reg.url);
             r.row("state", "never reached", "its root is met at the next command that reaches it");
             return;
         }
@@ -583,7 +582,7 @@ pub fn show(ctx: &ServiceContext, r: &mut crate::Rows, reg: &Registry<'_>, using
     let seen_len = fs.read_into(at("seen").as_str(), &mut seen_buf).unwrap_or(0);
     let (ts, ns, _) = read_seen(core::str::from_utf8(&seen_buf[..seen_len]).unwrap_or(""));
     let root = core::str::from_utf8(&root_buf[..root_len]).ok().and_then(|t| Root::parse(t).ok());
-    r.row("title", reg.name, in_use);
+    r.row("title", reg.name, reg.url);
     let Some(root) = root else {
         r.fail(reg.name, "unreadable", "this machine's record of it does not read: `godspeed trust reset` starts again");
         return;

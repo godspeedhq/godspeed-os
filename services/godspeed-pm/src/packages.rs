@@ -157,16 +157,90 @@ fn clip(s: &str, n: usize) -> Cell {
 /// answer holds 64 rows. The next page is `from` the end of this one, and the note says the command.
 pub const PAGE: usize = 40;
 
+/// A listing's page across every registry searched (backlog/fixed/115): each registry's matches follow the last's, and
+/// `from` counts through all of them. `registries` is how many are searched; with more than one, each row says
+/// which it came from, and the caller writes the note.
+pub struct Page<'w> {
+    pub word: Option<&'w str>,
+    pub from: usize,
+    pub registries: usize,
+    /// Matches counted, and rows given, by the registries listed so far.
+    pub total: usize,
+    pub shown: usize,
+}
+
+impl Page<'_> {
+    /// The count, and the next page's command, for the note.
+    pub fn count(&self) -> Cell {
+        let (from, np, total) = (self.from, self.shown, self.total);
+        let next = from + np;
+        if total == 0 {
+            cell(format_args!("0 packages  -  "))
+        } else if np == 0 {
+            cell(format_args!("{} package{}, none from {}  -  ", total, if total == 1 { "" } else { "s" }, from))
+        } else if next < total || from > 0 {
+            let more = if next < total {
+                let cmd = match self.word {
+                    Some(w) => cell(format_args!("godspeed search {} from {}", w, next)),
+                    None => cell(format_args!("godspeed list available from {}", next)),
+                };
+                cell(format_args!("; next: `{}`", cmd.as_str()))
+            } else { cell(format_args!("")) };
+            cell(format_args!("{} packages, {} to {} here{}  -  ", total, from + 1, next, more.as_str()))
+        } else {
+            cell(format_args!("{} package{}  -  ", total, if total == 1 { "" } else { "s" }))
+        }
+    }
+
+    /// The columns: a fourth, `registry`, when more than one is searched.
+    pub fn columns(&self, r: &mut Rows) {
+        if self.registries > 1 {
+            r.columns(&["package", "latest", "description", "registry"]);
+        } else {
+            r.columns(&["package", "latest", "description"]);
+        }
+    }
+}
+
+/// Whether the registry `ready` names publishes `which` (`publisher/name`, any `@version` aside): its chain
+/// verified, and its snapshot asked. What finds the one registry a package is fetched from when several are
+/// searched (backlog/fixed/115). `None` after a row saying why it could not be asked.
+#[inline(never)]
+pub fn lists(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Roots, which: &str) -> Option<bool> {
+    let (name, _) = match spec(which) {
+        Ok(x) => x,
+        Err(why) => {
+            r.fail("package", which, why);
+            return None;
+        }
+    };
+    let full = cell(format_args!("{}", name));
+    let mut docs = Docs::new();
+    let mut found = None;
+    crate::progress(ctx, format_args!("asking {} for {}", ready.reg.name, full.as_str()));
+    on_registry(ctx, r, ready, roots, |s, _| {
+        let mut iso = [0u8; 20];
+        let v = chain::verify(ctx, s, ready.url.base, &ready.reg, chain::iso(ready.now, &mut iso), &mut docs)?;
+        found = Some(chain::index_of(ctx, &v, full.as_str())?.is_some());
+        Ok(())
+    });
+    found
+}
+
 /// `godspeed search <word>`: the packages the verified snapshot lists whose name holds `word`; with no word
-/// (`godspeed list available`), every one. A page of [`PAGE`] at a time, starting `from` that many matches in.
-/// Columns `package latest description`. The names come from the snapshot kept on disk, read a line at a time,
+/// (`godspeed list available`), every one. A page of [`PAGE`] at a time, starting `from` that many matches in,
+/// counted through every registry searched ([`Page`]). Columns `package latest description`, and `registry`
+/// when there are several; the caller sets them. The names come from the snapshot kept on disk, read a line at a time,
 /// so the registry's size is the disk's business, not the stack's; the latest version and the description are
 /// each listed package's own index and manifest, by the digests the verified snapshot and index name; `fetch`
 /// also checks the publisher's signature. The count, the next page and the chain are the status note.
 #[inline(never)]
-pub fn search(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Roots, word: Option<&str>, from: usize) {
+pub fn search(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Roots, page: &mut Page<'_>) {
     let mut docs = Docs::new();
     let base = ready.url.base;
+    let word = page.word;
+    // Where this registry's matches start in the whole listing, and how many rows are left on the page.
+    let (before, room) = (page.total, PAGE - page.shown.min(PAGE));
     on_registry(ctx, r, ready, roots, |s, r| {
         let mut iso = [0u8; 20];
         let v = chain::verify(ctx, s, base, &ready.reg, chain::iso(ready.now, &mut iso), &mut docs)?;
@@ -177,7 +251,7 @@ pub fn search(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Roo
         let (mut np, mut total) = (0usize, 0usize);
         chain::each_index(ctx, &v.snapshot, &mut |name, d| {
             if word.is_some_and(|w| !name.contains(w)) { return true; }
-            if total >= from && np < PAGE && name.len() <= 128 {
+            if before + total >= page.from && np < room && name.len() <= 128 {
                 names[np][..name.len()].copy_from_slice(name.as_bytes());
                 lens[np] = name.len();
                 digests[np] = *d;
@@ -216,28 +290,19 @@ pub fn search(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Roo
             }
             found[k] = (latest, desc);
         }
-        r.columns(&["package", "latest", "description"]);
         for k in 0..np {
             let name = core::str::from_utf8(&names[k][..lens[k]]).unwrap_or("");
             let (latest, desc) = &found[k];
             let lt = match latest { Some(l) => cell(format_args!("{}", l)), None => cell(format_args!("-")) };
-            r.entry(&[C::S(name), C::S(lt.as_str()), C::S(desc.as_str())]);
+            r.entry(&[C::S(name), C::S(lt.as_str()), C::S(desc.as_str()), C::S(ready.reg.name)]);
         }
-        let next = from + np;
-        let count = if total == 0 {
-            cell(format_args!("0 packages  -  "))
-        } else if np == 0 {
-            cell(format_args!("{} package{}, none from {}  -  ", total, if total == 1 { "" } else { "s" }, from))
-        } else if next < total || from > 0 {
-            let more = if next < total {
-                let cmd = match word { Some(w) => cell(format_args!("godspeed search {} from {}", w, next)), None => cell(format_args!("godspeed list available from {}", next)) };
-                cell(format_args!("; next: `{}`", cmd.as_str()))
-            } else { cell(format_args!("")) };
-            cell(format_args!("{} packages, {} to {} here{}  -  ", total, from + 1, next, more.as_str()))
-        } else {
-            cell(format_args!("{} package{}  -  ", total, if total == 1 { "" } else { "s" }))
-        };
-        chain_note(r, &v, count.as_str());
+        // Counted only now, with nothing left to fail: a retried session must not count twice.
+        page.total += total;
+        page.shown += np;
+        if page.registries == 1 {
+            let count = page.count();
+            chain_note(r, &v, count.as_str());
+        }
         Ok(())
     });
 }
@@ -878,8 +943,8 @@ fn keep(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, how: &Keep<'_>, 
 /// is, so this answers with the release it kept, for the shell to ask about.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub fn unpack(ctx: &ServiceContext, r: &mut Rows, reg: &config::Registry<'_>, max_bytes: u64, clock: Option<u64>,
-              max_age_days: u64, file: &str, accept_old: bool, inspect: bool) {
+pub fn unpack(ctx: &ServiceContext, r: &mut Rows, by_pin: &mut dyn FnMut(&str) -> Option<config::Reg>, max_bytes: u64,
+              clock: Option<u64>, max_age_days: u64, file: &str, accept_old: bool, inspect: bool) {
     let Some(arch) = this_arch() else {
         return r.fail("arch", env!("GODSPEED_PM_TARGET"), "no package architecture is named for this machine's target");
     };
@@ -929,16 +994,32 @@ pub fn unpack(ctx: &ServiceContext, r: &mut Rows, reg: &config::Registry<'_>, ma
     let now = match clock { Some(c) => chain::iso(c, &mut iso), None => "unknown" };
     // UNPUBLISHED: no registry documents at all, so nothing but this machine's operator can vouch for its key.
     if unpublished {
+        let none = config::Registry { name: "", url: "", pin: "" };
         let mut kept = LocalKeep { name: &name, version, arch, file, now, max_bytes, inspect };
         if let Err(why) = keep_local(ctx, &mut src, r, &mut kept) {
             let (item, text) = match why {
                 Why::Net(_) => ("file", cell(format_args!("it could not be read to the end - copy it again"))),
-                w => why_text(&w, reg),
+                w => why_text(&w, &none),
             };
             r.fail(item, file, text.as_str());
         }
         return;
     }
+    // WHICH REGISTRY: the one whose pin is the root this file carries, whatever else is searched (backlog/fixed/115).
+    let found = {
+        let mut root = [0u8; chain::ROOT_MAX];
+        let n = match chain::required(&mut src, "", "trust/root/1.toml", &mut root, "root 1") {
+            Ok(n) => n,
+            Err(_) => return r.fail("file", file, "it holds no readable root 1 (trust/root/1.toml), which a published file carries"),
+        };
+        let pin = cell(format_args!("{}", godspeed_package::Sha256Digest::of(&root[..n])));
+        match by_pin(pin.as_str()) {
+            Some(f) => f,
+            None => return r.fail("registry", pin.as_str(), cell(format_args!(
+                "the root this file is signed under is no registry's in {}: add that registry's line", config::PATH)).as_str()),
+        }
+    };
+    let reg = &found.get();
     let how = Keep { reg, base: "", now, max_bytes, offline: Some(Offline { file, clock, max_age_days, accept_old }), inspect };
     let mut record = [0u8; chain::NAMESPACES_MAX];
     let mut docs = Docs::with_record(&mut record);

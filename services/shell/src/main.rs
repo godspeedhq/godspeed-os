@@ -6296,12 +6296,9 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("godspeed upgrade <publisher/name>[,...] | all [yes]", "fetch the newest release of what is installed and install it in its place; asks [y/N]", "godspeed upgrade all"),
             ("godspeed uninstall <publisher/name>[,...] [purge] [yes]", "stop it and no longer start it at boot; the fetched copy stays, unless `purge`", "godspeed uninstall godspeed/hello purge"),
             ("godspeed cleanup [yes]", "delete every fetched copy nothing uses; asks [y/N]; package files are not touched", "godspeed cleanup"),
-            ("godspeed registry", "the registries this machine knows, exactly one in use, and every problem in the file by its line", "godspeed registry"),
-            ("godspeed registry add <name> <url> <root>", "check another registry and print its line to add to the file", "godspeed registry add mirror https://mirror.example/ sha256:..."),
-            ("godspeed registry use <name>", "check it is known, and print the `use` line that makes it the one in use", "godspeed registry use mirror"),
+            ("godspeed registry", "the registries this machine searches - every one not turned off with # - and every problem in the file by its line", "godspeed registry"),
             ("godspeed config [<key>]", "the plain settings, or one, and whether each came from the file or the default", "godspeed config timeout-secs"),
-            ("godspeed config set <key> <value>", "check a setting and print its line", "godspeed config set timeout-secs 45"),
-            ("godspeed check", "reach the registry in use (over TLS, verified to the trusted roots, unless it is plain http), one row per step", "godspeed check"),
+            ("godspeed check", "reach every registry (over TLS, verified to the trusted roots, unless it is plain http), one row per step", "godspeed check"),
             ("the file", "/system/services/godspeed/config is yours, changed with `edit`; godspeed writes it once, on first start, and then only reads it. # turns a line off", ""),
             ("the roots", "/system/services/godspeed/roots/: the certificate authorities TLS accepts, one file each", ""),
             ("godspeed search | where item=package", "a report is records: item, value, note", "godspeed config | where note=file"),
@@ -6709,22 +6706,22 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ("godspeed", "config") => help_block(ctx, "godspeed config", "the package manager's plain settings", &[
             ("godspeed config", "each setting: item (the key), value, note (file or default); the file is written once, on first start, then only read", "godspeed config"),
             ("godspeed config <key>", "one setting", "godspeed config timeout-secs"),
-            ("godspeed config set <key> <value>", "checks the value and prints its line; you put it in /system/services/godspeed/config with `edit`", "godspeed config set timeout-secs 45"),
+            ("changing one", "change its line in /system/services/godspeed/config with `edit`; `godspeed config` then checks the file", "edit /system/services/godspeed/config"),
             ("registries", "not settings: a registry is a name, an address and its signing root - `godspeed registry`", ""),
         ], false),
-        ("godspeed", "registry") => help_block(ctx, "godspeed registry", "the registries this machine knows, and the one in use", &[
-            ("godspeed registry", "one row each: item (its name), value (its address), note (in use, and the root it is signed by); then every problem in the file, by its line", "godspeed registry"),
+        ("godspeed", "registry") => help_block(ctx, "godspeed registry", "the registries this machine searches", &[
+            ("godspeed registry", "one row each: item (its name), value (its address), note (the root it is signed by); then every problem in the file, by its line", "godspeed registry"),
             ("the file", "/system/services/godspeed/config is yours: change it with `edit`; godspeed only reads it, any number of registries", "edit /system/services/godspeed/config"),
-            ("godspeed registry add <name> <url> <root>", "checks a name (lower-case, digits, hyphens), an address and sha256: plus 64 hex digits, and prints the line to add", "godspeed registry add mirror https://mirror.example/ sha256:..."),
-            ("godspeed registry use <name>", "prints the `use` line: only the one in use is searched and installed from, so a package is never found in two places", "godspeed registry use mirror"),
-            ("turn one off", "put # in front of its line; `use` naming it says which line", ""),
+            ("add one", "a line `registry <name> <address> <sha256:root>`: a name (lower-case, digits, hyphens), and the SHA-256 of its trust/root/1.toml", ""),
+            ("every one is searched", "a package is fetched from the one registry that has it; one two of them offer is refused, naming both, never picked", ""),
+            ("turn one off", "put # in front of its line", ""),
             ("remove or move one", "delete its line, or change its address: its name and root keep what was fetched from it", ""),
-            ("http://", "a registry may be plain http, by name or IPv4 address (a lab): every command says what is fetched is visible on the network; every signature is still checked", "godspeed registry add lab http://192.168.4.40:8000/ sha256:..."),
+            ("http://", "a registry may be plain http, by name or IPv4 address (a lab): every command says what is fetched is visible on the network; every signature is still checked", ""),
             ("when a shipped registry moves", "a registry still at an address the image says it has left, signed by its root, is reached at the new one, and every command says to change its line", ""),
-            ("what an install remembers", "the registry it came from: an update fetches from there, not from whichever is in use", ""),
+            ("what an install remembers", "the registry it came from: an update fetches from there", ""),
         ], false),
-        ("godspeed", "search") => help_block(ctx, "godspeed search", "the packages the registry vouches for", &[
-            ("godspeed search <word> [from <n>]", "those whose name holds the word, from the verified snapshot, 40 a page from the n-th; the chain root -> timestamp -> snapshot is checked first, and said under the list", "godspeed search hello"),
+        ("godspeed", "search") => help_block(ctx, "godspeed search", "the packages the registries vouch for", &[
+            ("godspeed search <word> [from <n>]", "those whose name holds the word, from each registry's verified snapshot, 40 a page from the n-th; each chain root -> timestamp -> snapshot is checked first; with several registries a fourth column says which", "godspeed search hello"),
             ("everything", "`godspeed list available`", "godspeed list available"),
             ("first contact", "root 1 must match the pin on the registry's line; after that, every root and version seen is remembered, so nothing older is accepted", ""),
         ], false),
@@ -6765,7 +6762,7 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("what it does not do", "run it, or grant what its contract requests: `godspeed install` does that, and asks first", ""),
         ], false),
         ("godspeed", "list") => help_block(ctx, "godspeed list", "packages: say which list", &[
-            ("godspeed list available [from <n>]", "every package the registry in use offers, from its verified snapshot kept on disk, 40 a page; the note gives the next page's command", "godspeed list available from 40"),
+            ("godspeed list available [from <n>]", "every package each registry offers, from its verified snapshot kept on disk, 40 a page; the note gives the next page's command", "godspeed list available from 40"),
             ("godspeed list fetched", "the packages fetched here: publisher/name@version, the registry it came from and its size; the total under the list", "godspeed list fetched"),
             ("godspeed list installed", "what is installed, and whether the supervisor has each running", "godspeed list installed"),
             ("godspeed list updates", "each fetched package against the registry it came from: newer there, up to date, or no longer listed", "godspeed list updates"),
@@ -15469,8 +15466,8 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         Stream::Bytes(cap)
     } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records {
         let arg = split_first(stages[0]).1;
-        // An ACTION refuses here too: `godspeed config set ... | count` would otherwise run the set while
-        // looking like a report, which is the one thing a refusal exists to prevent.
+        // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
+        // a report, which is the one thing a refusal exists to prevent.
         if c0 == "godspeed" {
             if let Some(why) = producer_refusal(c0, arg) {
                 gs::io::println(ctx, why);
@@ -15491,8 +15488,8 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
                 let q = match split_first(arg) { ("evidence", rest) if !rest.is_empty() => rest, _ => arg };
                 match build_ask_table(ctx, q) { Some(t) => t, None => return Err(ShellError::Unknown) }
             }
-            // `godspeed config | where note=file`: the reports as records. `config set` is refused before
-            // here (`producer_refusal`): its value is its effect.
+            // `godspeed config | where note=file`: the reports as records. An action is refused before here
+            // (`producer_refusal`): its value is its effect.
             "godspeed" => match build_godspeed_table(ctx, arg, None) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "wifi" if arg.trim() == "hardware" => build_wifi_hardware_table(ctx),
             "audio" if arg.trim() == "hardware" => build_audio_hardware_table(ctx),
@@ -16150,7 +16147,7 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     }
     // TRUSTING A KEY IS ASKED FIRST, here where the console is: the package manager answers in a table and
     // cannot read a key. `yes` as a last word answers it, as for `seal`, so a script can. (A registry is not
-    // asked about: `godspeed registry add` writes nothing, it prints the line the operator puts in the file.)
+    // asked about: it is a line the operator puts in the file.)
     let mut words: [&str; 8] = [""; 8];
     let mut nw = 0usize;
     for w in arg.split_whitespace() {
