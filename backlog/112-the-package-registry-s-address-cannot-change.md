@@ -1,6 +1,7 @@
 # 112. The package registry's address cannot change, and the default one carries a personal name
 
-**Status: OPEN (2026-12-12),** being fixed on `feat/registry-address`.
+**Status: OPEN (2026-12-12),** waiting on the domain. Everything that does not need it is done and merged
+into `feat/v1-groundwork` (2026-12-13); what is left is under Next.
 
 ## What is wrong
 
