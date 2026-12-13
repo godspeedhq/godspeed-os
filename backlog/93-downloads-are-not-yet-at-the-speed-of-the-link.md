@@ -375,6 +375,19 @@ so the figures above stay with the work they explain. In this order:
    kernel change and the operator's to decide). Measured on the x86 boards too, where `xhci` is not the limit the
    Pi 2's `dwc2` is.
 
+**Progress on `feat/net-speed` (2026-12-13, QEMU only, no card yet):**
+
+- Step 1: `net speed` is built (backlog/119). QEMU's user network, plain http to a server on the host: latency
+  3 ms, download 1.9 MiB/s, upload about 350 KiB/s with 804 sends refused for want of room in `SND_BUF`. QEMU
+  figures say nothing about a board's; the first card is the T630's cable and a radio.
+- Step 4: the plain `http://` reads and sends of `download` and `net speed` wait as `https://` does
+  (`https::idle`: yield first, park only after a quiet spell), not a tick at once.
+- Found on the way, and fixed: `net-stack` dropped every full 1 KiB TCP send that arrived while it was asking
+  `nic-driver` for frames, because a held request could be at most 1024 bytes and such a send is 1027
+  (`HELD_BYTES`). Its client timed out. Nothing sent that much at once before `net speed`'s upload.
+- `net-stack`'s own count (`gs::net::Spent`, read with `Stream::spent`) starts at a connection's first read, so it
+  does not split an upload's time; the card says so rather than show zeroes. Step 5 needs it, and changes it there.
+
 **The ceiling, restated so it is not forgotten:** every frame crosses services by copy in messages of at most
 4 KiB (CLAUDE.md 2.5, 8.5); the estimate is 15 to 30 MB/s on the cable for this design. The T630 is at 3.0 to 3.8.
 There is room of five to ten times before that question is the operator's.

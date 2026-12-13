@@ -52,6 +52,8 @@ FILES = [
     "services/godspeed-pm/src/config.rs",
     "services/godspeed-pm/src/http.rs",
     "services/godspeed-pm/src/toml_lines.rs",
+    # `net speed`'s targets file, one line at a time, and its rates (utilities/40_net.md 2a).
+    "services/godspeed-pm/src/speed_lines.rs",
     "services/time/src/ntp_file.rs",
     # A progress line narrowed to the console: the bar gives way first (2026-10-19).
     "services/shell/src/fit.rs",

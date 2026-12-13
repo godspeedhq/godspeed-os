@@ -544,10 +544,15 @@ pub struct Held {
 /// frame and covers the realistic case, which is one client re-sending into one busy moment.
 const STASH_N: usize = 4;
 
-/// The largest request body that can be held. A status query is two bytes, a DNS lookup a hostname, a
-/// TCP transact a shell command line. A socket send may legitimately be larger, and one that does not
+/// The largest request body that can be held: the largest a `gs::net` client sends, so no request it makes is
+/// too big to keep. That is a UDP `send_to` - the tag and the patience byte, the address (6) and 1024 bytes of
+/// data; a TCP send is three bytes and the same 1024 (`stdlib/rust/src/net.rs`). A request that still does not
 /// fit is dropped rather than truncated - a request half-kept would be served as a DIFFERENT request.
-const HELD_BYTES: usize = 1024;
+///
+/// It was 1024, which no full-size send fits: every 1 KiB TCP send that arrived while this service was asking
+/// `nic-driver` for frames was dropped, and its client timed out. Nothing sent that much at once until
+/// `net speed`'s upload (backlog/119), which broke on its first send in QEMU (2026-12-13).
+const HELD_BYTES: usize = 2 + 6 + 1024;
 
 /// The DEFAULT hold for a request that does not say how long its client will wait.
 ///
@@ -1421,6 +1426,12 @@ const COP_SEND: u8 = 1;
 const COP_CLOSE: u8 = 2;
 /// Connection: report state, bytes readable, and bytes unacknowledged - without moving any of it.
 const COP_STAT: u8 = 3;
+/// Connection: where this service's time has gone since its count began (`tcp::Spent`), and this connection's
+/// unacknowledged bytes, without moving any data: what `net speed` reports as the split between `nic-driver`,
+/// this service and waiting to be asked (backlog/119). The count is the service's, not this connection's: it
+/// starts at a connection's first read and starts again when a read connection is released, so a caller
+/// compares two answers and takes a smaller one as a restart, never as a measure.
+const COP_SPENT: u8 = 4;
 
 /// Build one UDP datagram from `src_port` to `dest_ip:dest_port`, addressed through `gw_mac`, into `frame`.
 /// Returns the frame's length. The UDP checksum is left zero, which IPv4 permits.
@@ -3733,6 +3744,26 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         resp[3..5].copy_from_slice(&un.to_le_bytes());
                         resp[5] = c.fault as u8;
                         6
+                    }
+                    // Sixteen little-endian u32s, in the order `gs::net::Spent` reads them: milliseconds and
+                    // counts, never ticks, so the client needs no clock of this service's. A first byte of 1
+                    // says it is this answer and not a refusal's `[0]`.
+                    COP_SPENT if right & RIGHT_READ != 0 => {
+                        let sp = &tcpst.spent;
+                        let per_ms = ticks_ms(&ctx, 1).max(1);
+                        let ms = |t: u64| (t / per_ms).min(u32::MAX as u64) as u32;
+                        let wall = if sp.since == 0 { 0 } else { gs::driver::wait::ticks(&ctx).wrapping_sub(sp.since) };
+                        let vals: [u32; 16] = [
+                            ms(wall), sp.reads, ms(sp.read_ticks), sp.polls, ms(sp.poll_ticks), sp.drains,
+                            ms(sp.drain_ticks), sp.frames, sp.empty, sp.sends, ms(sp.send_ticks), sp.gaps,
+                            sp.gap_ms.min(u32::MAX as u64) as u32, sp.seg_ahead, sp.seg_old,
+                            tcpst.conns[i].unacked().min(u32::MAX as usize) as u32,
+                        ];
+                        resp[0] = 1;
+                        for (k, v) in vals.iter().enumerate() {
+                            resp[1 + 4 * k..5 + 4 * k].copy_from_slice(&v.to_le_bytes());
+                        }
+                        1 + 4 * vals.len()
                     }
                     // A refused operation answers `[0]` rather than nothing, for the same
                     // reason: the caller learns what happened rather than inferring it.

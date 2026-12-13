@@ -48,6 +48,20 @@ pub(crate) const IDLE_MS: u64 = 2;
 /// this is read within an ask of it.
 pub(crate) const SPIN_US: u64 = 2_000;
 
+/// One wait after an ask of `net-stack` that moved nothing (a read that found no data, a send it had no room
+/// for): a yield while `quiet` is younger than [`SPIN_US`], an [`IDLE_MS`] park after. `quiet` is when the asks
+/// began finding nothing; the caller clears it when one moves a byte. Every wait on a connection here is this
+/// one, so plain http and the sends do not park a whole tick where https reads would only yield (backlog/93
+/// item 4: a ~30 us read against a ~10 ms park).
+pub(crate) fn idle(ctx: &ServiceContext, quiet: &mut Option<gs::driver::wait::Since>) {
+    let since = *quiet.get_or_insert_with(|| gs::driver::wait::Since::now(ctx));
+    if since.passed(ctx, gs::driver::wait::Budget::us(SPIN_US)) {
+        gs::task::sleep_ms(ctx, IDLE_MS);
+    } else {
+        gs::task::yield_now(ctx);
+    }
+}
+
 /// Where a session's time went, in counter ticks: what a download reports so the stage that holds it back is
 /// measured rather than guessed (`backlog/93`). The handshake is in it, in both the reads and the decrypting
 /// (its records are opened by `read_record` too, the certificate checks with them). Single-threaded, so the
@@ -63,6 +77,11 @@ pub struct Timing {
     pub idle: u64,
     /// Opening records (TLS's `read_record`).
     pub decrypt: u64,
+    /// Sends `net-stack` had no room for, and the waits after them.
+    pub full: u32,
+    pub full_wait: u64,
+    /// Sealing records to send (TLS's `seal`).
+    pub encrypt: u64,
 }
 
 /// Where it ended, when it did not succeed.
@@ -174,19 +193,68 @@ impl Session<'_, '_, '_, '_> {
     /// Send the first `n` bytes of `out`, as much as `net-stack` takes at a time, until it stalls.
     fn send_out(&mut self, n: usize) -> Result<(), Fail> {
         let mut off = 0usize;
+        let mut quiet = None;
         while off < n {
             let took = self.stream.send(&self.out[off..n]).map_err(|_| Fail::Transport)?;
             if took > 0 {
                 self.moved();
+                quiet = None;
             } else {
                 if self.stalled() {
                     return Err(Fail::Timeout);
                 }
-                gs::task::sleep_ms(self.ctx, IDLE_MS);
+                let t = gs::driver::wait::ticks(self.ctx);
+                idle(self.ctx, &mut quiet);
+                self.timing.full += 1;
+                self.timing.full_wait += gs::driver::wait::ticks(self.ctx).wrapping_sub(t);
             }
             off += took;
         }
         Ok(())
+    }
+
+    /// Where `net-stack`'s time has gone, and this connection's unacknowledged bytes (`gs::net::Spent`).
+    pub fn spent(&mut self) -> Option<gs::net::Spent> {
+        self.stream.spent().ok()
+    }
+
+    /// POST `len` bytes to `path`, the body written piece by piece by `fill` into the buffer it is given, which
+    /// returns how much it wrote. `fill` returning 0 stops the upload where it is (a time cap): the session ends
+    /// with it and the answer is `Ok(None)`. Otherwise the server's answer, its body read to its end and dropped.
+    /// `sent` is told the body's bytes as each piece is taken by `net-stack`.
+    pub fn post(&mut self, path: &str, len: u64, fill: &mut dyn FnMut(&mut [u8]) -> usize,
+                sent: &mut dyn FnMut(u64)) -> Result<Option<Head>, Fail> {
+        if self.broken {
+            return Err(Fail::Closed);
+        }
+        self.moved();
+        let mut req = [0u8; 512];
+        let n = post_request(&mut req, self.host, path, len);
+        let sealed = self.tls.seal(&req[..n], self.out).map_err(Fail::Tls)?;
+        self.send_out(sealed)?;
+        // A piece and its record fit `out`: the record's header, its type byte and its tag are 22 bytes.
+        let mut piece = [0u8; OUT_MAX - 64];
+        let mut left = len;
+        while left > 0 {
+            let want = (left as usize).min(piece.len());
+            let got = fill(&mut piece[..want]).min(want);
+            if got == 0 {
+                self.broken = true;
+                return Ok(None);
+            }
+            let t = gs::driver::wait::ticks(self.ctx);
+            let sealed = self.tls.seal(&piece[..got], self.out).map_err(Fail::Tls)?;
+            self.timing.encrypt += gs::driver::wait::ticks(self.ctx).wrapping_sub(t);
+            self.send_out(sealed)?;
+            left -= got as u64;
+            sent(got as u64);
+        }
+        let r = self.answer(&mut |_| true, &mut |_| true);
+        match r {
+            Ok(h) if !h.close => {}
+            _ => self.broken = true,
+        }
+        r.map(Some)
     }
 
     /// The next TLS event, with any reply TLS asks for sent. `None` means the connection ended (the peer
@@ -222,12 +290,7 @@ impl Session<'_, '_, '_, '_> {
                     if self.stalled() {
                         return Err(Fail::Timeout);
                     }
-                    let since = *quiet.get_or_insert_with(|| gs::driver::wait::Since::now(self.ctx));
-                    if since.passed(self.ctx, gs::driver::wait::Budget::us(SPIN_US)) {
-                        gs::task::sleep_ms(self.ctx, IDLE_MS);
-                    } else {
-                        gs::task::yield_now(self.ctx);
-                    }
+                    idle(self.ctx, &mut quiet);
                     self.timing.empty += 1;
                     self.timing.idle += gs::driver::wait::ticks(self.ctx).wrapping_sub(t);
                 }
@@ -288,7 +351,13 @@ impl Session<'_, '_, '_, '_> {
         let len = request(&mut req, self.host, path);
         let n = self.tls.seal(&req[..len], self.out).map_err(Fail::Tls)?;
         self.send_out(n)?;
+        self.answer(on_head, sink)
+    }
 
+    /// The answer to the request just sent: its head, and its body to `sink` when the status is 200 (read to its
+    /// end otherwise, so the connection stays in step).
+    fn answer(&mut self, on_head: &mut dyn FnMut(&Head) -> bool, sink: &mut dyn FnMut(&[u8]) -> bool)
+        -> Result<Head, Fail> {
         let mut head_buf = [0u8; HEAD_MAX];
         let mut head_len = 0usize;
         let mut head: Option<Head> = None;
@@ -353,6 +422,29 @@ pub(crate) fn request(out: &mut [u8; 512], host: &str, path: &str) -> usize {
     let mut n = 0usize;
     for part in ["GET ", path, " HTTP/1.1\r\nHost: ", host, "\r\nUser-Agent: godspeed/0.2\r\nAccept: */*\r\n",
                  "Connection: keep-alive\r\n\r\n"] {
+        let b = part.as_bytes();
+        let take = b.len().min(out.len() - n);
+        out[n..n + take].copy_from_slice(&b[..take]);
+        n += take;
+    }
+    n
+}
+
+/// A POST of `len` bytes of octets, kept alive like [`request`]: the head only, the body follows it.
+pub(crate) fn post_request(out: &mut [u8; 512], host: &str, path: &str, len: u64) -> usize {
+    let mut digits = [0u8; 20];
+    let mut d = digits.len();
+    let mut v = len;
+    loop {
+        d -= 1;
+        digits[d] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 { break; }
+    }
+    let len_text = core::str::from_utf8(&digits[d..]).unwrap_or("0");
+    let mut n = 0usize;
+    for part in ["POST ", path, " HTTP/1.1\r\nHost: ", host, "\r\nUser-Agent: godspeed/0.2\r\nAccept: */*\r\n",
+                 "Content-Type: application/octet-stream\r\nContent-Length: ", len_text, "\r\nConnection: keep-alive\r\n\r\n"] {
         let b = part.as_bytes();
         let take = b.len().min(out.len() - n);
         out[n..n + take].copy_from_slice(&b[..take]);

@@ -45,6 +45,8 @@ mod https;
 mod meta;
 mod packages;
 mod source;
+mod speed;
+mod speed_lines;
 mod toml_lines;
 
 use core::fmt::Write as _;
@@ -82,7 +84,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // NO FILESYSTEM: the settings, what is fetched and what is installed all live on the disk, so there is nothing
     // to do until it has one. Said first, as what to do, not as the error's name.
     if let Err(gs::Error::NoFilesystem) = gs::fs::Fs::new(&ctx).exists(config::PATH) {
-        r.fail("filesystem", "none", "no filesystem - run `drives flash` first: packages and their trust are kept on the disk");
+        r.fail("filesystem", "none", if text.starts_with("speed") {
+            "no filesystem - run `drives flash` first: the speed targets and the trusted roots are kept on the disk"
+        } else {
+            "no filesystem - run `drives flash` first: packages and their trust are kept on the disk"
+        });
         r.send(&ctx);
         gs::ipc::park(&ctx);
     }
@@ -103,6 +109,15 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             _ => r.fail("usage", "download <link> [to <file>]", "one link, and where to put it"),
         },
         (Some("check"), Some(page)) if words.clone().next().is_none() => check(&ctx, &mut r, Some(page)),
+        // `net speed`, the shell's (`speed.rs`): `config`, or `run <card|table> <over> <link-mbit> [<target>]`.
+        (Some("speed"), Some("config")) if words.clone().next().is_none() => speed::config_show(&ctx, &mut r),
+        (Some("speed"), Some("run")) => match (words.next(), words.next(), words.next(), words.next(), words.next()) {
+            (Some(view @ ("card" | "table")), Some(over), Some(mbit), target, None) => {
+                let mbit = mbit.parse::<u64>().unwrap_or(0);
+                with_setup(&ctx, &mut r, &mut |setup, r| speed::run(&ctx, r, setup, view, over, mbit, target));
+            }
+            _ => r.fail("usage", "net speed [<target>]", "a target's name, or an address"),
+        },
         (Some("search"), Some(word)) => match page_from(&mut words) {
             Ok(from) => listing(&ctx, &mut r, Some(word), from),
             Err(()) => r.fail("usage", "godspeed search <word> [from <n>]", "`from` and a number: where the page starts"),
@@ -239,7 +254,7 @@ pub(crate) struct Rows {
 
 /// One cell of a [`Rows::entry`]: text, or a number a pipe can compare (`where size>1000000`).
 #[derive(Clone, Copy)]
-pub(crate) enum C<'a> { S(&'a str), N(u64) }
+pub(crate) enum C<'a> { S(&'a str), N(u64), E }
 
 impl Rows {
     fn new(cols: &[&str]) -> Rows {
@@ -262,7 +277,7 @@ impl Rows {
     pub(crate) fn entry(&mut self, cells: &[C<'_>]) {
         let mut vals = [Value::Empty; 8];
         for (i, c) in cells.iter().enumerate().take(8) {
-            vals[i] = match *c { C::S(s) => self.t.intern(s.as_bytes()), C::N(n) => Value::Int(n) };
+            vals[i] = match *c { C::S(s) => self.t.intern(s.as_bytes()), C::N(n) => Value::Int(n), C::E => Value::Empty };
         }
         let n = self.t.ncols();
         self.t.add_row(&vals[..n]);
@@ -555,6 +570,13 @@ fn default_roots(ctx: &ServiceContext, r: &mut Rows, folder: &str) {
 /// `download <link> <path>`: the settings, the clock if it is set, and the roots, then `download::run`.
 #[inline(never)]
 fn download(ctx: &ServiceContext, r: &mut Rows, link: &str, dest: &str) {
+    with_setup(ctx, r, &mut |setup, r| download::run(ctx, r, link, dest, setup));
+}
+
+/// What a fetch of any link needs, read once: the settings, the clock if it is set (only `https://` needs it, so
+/// its absence is not a failure here), and the roots; then `f`.
+#[inline(never)]
+fn with_setup(ctx: &ServiceContext, r: &mut Rows, f: &mut dyn FnMut(&download::Setup<'_>, &mut Rows)) {
     let Some((_, c)) = read_settings(ctx, r) else { return };
     // The clock only matters to https; a plain http download needs none, so its absence is not a failure here.
     let (now, clock_word) = match gs::task::wall_clock(ctx) {
@@ -574,7 +596,7 @@ fn download(ctx: &ServiceContext, r: &mut Rows, link: &str, dest: &str) {
     let setup = download::Setup {
         roots: &roots[..store.count], now, clock_word, folder, timeout: config::number_of(c.get("timeout-secs")),
     };
-    download::run(ctx, r, link, dest, &setup);
+    f(&setup, r);
 }
 
 /// Reach the registry over verified TLS, one row per step.
