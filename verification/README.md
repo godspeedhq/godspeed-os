@@ -41,3 +41,5 @@ exercises is a coverage gap, and the registry row is where it is written down.
 
 `verification/Containerfile` pins the same Ubuntu, Rust toolchain, Kani and Creusot, so a failing proof reruns
 exactly; its first lines say how to build and run it.
+
+**The supervisor's policy** is a separate layer, not yet started: [`supervisor/discovery.md`](supervisor/discovery.md) lists what there is to prove and three findings.
