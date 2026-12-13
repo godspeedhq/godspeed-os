@@ -104,3 +104,8 @@ Built on `feat/prompt-language`, the shell suite and `osdev test files` green in
 (`docs/scripting.md`, `utilities/33_run.md`, the help text, the new `session` spec) saying the language
 runs at the prompt, `surface_check` recording the prompt change, and one hardware card typing a block at
 the prompt.
+
+**Regression, fixed 2026-12-13.** `from` was in `LANG_WORDS` whole, so a typed `from version` (the record command
+`from`) went to the import parser and printed "import: expected 'from <path> import <name> ...'". The shell suite
+caught it. `classify_typed` now sends a line to the language only when `import` is its third word, and the shell
+test pins both readings.

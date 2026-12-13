@@ -1,6 +1,6 @@
-# 120. The registry settings are edited by remembering their path: `godspeed config edit`
+# 120. The registry settings were edited by remembering their path: `godspeed config edit`
 
-**Status: OPEN (2026-12-13).** Asked for by the operator; nothing is built.
+**Status: FIXED (2026-12-13).** Asked for by the operator the same day.
 
 ## What is wrong
 
@@ -31,3 +31,17 @@ godspeed config edit      the settings file, opened in the editor, and checked w
 `godspeed config edit` opens the file, writes it first when missing, and reports the check when the editor closes;
 `utilities/61_godspeed.md` and the shell's help say so; the shell test opens it, saves a bad line, and sees the
 line named.
+
+## Done (2026-12-13)
+
+- `godspeed config edit` is the shell's (`godspeed_config_edit`, `services/shell/src/main.rs`): a missing file is
+  written first by asking the package manager for `config`, which writes it on first start as before; the file
+  opens in `cmd_edit`; when the editor closes, the shell prints "as it is now" and runs `godspeed registry`, which
+  names every problem by its line. Anything after `edit` is a usage error. No authority is added: the shell already
+  held `fs` and already asked the package manager.
+- `utilities/61_godspeed.md` and the shell's `godspeed` and `godspeed config` help point at it instead of the path;
+  `godspeed config` still names the path, and `edit /system/services/godspeed/config` still works, unchecked.
+- **Pinned** in `osdev test godspeed`: the file deleted, `config edit` writes it and opens the editor, `^Q` closes it
+  and the registry report follows, the file is the shipped one, a trailing word is refused, and a bad line typed and
+  saved is named as line 1 when the editor closes.
+- `net speed config edit` (backlog/119) will reuse the same shape when 119 is built.

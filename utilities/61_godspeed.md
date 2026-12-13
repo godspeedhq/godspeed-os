@@ -56,6 +56,7 @@ godspeed uninstall <publisher/name>[,...] purge [yes]  and delete every fetched 
 godspeed cleanup [yes]                             delete every fetched copy nothing uses, and interrupted fetches; asks [y/N]
 godspeed registry                                  the registries this machine searches, and every problem in the file
 godspeed config [<key>]                            the plain settings, or one, and where each came from
+godspeed config edit                               the settings file in the editor, then checked by its lines
 godspeed check                                     reach every registry (verified TLS, unless plain http), one row per step
 godspeed help                                      what each does
 godspeed version
@@ -96,7 +97,7 @@ A registry is three things, kept together on one line of the file:
 
 **The file is the operator's.** The package manager writes it once, on first start, and from then on only
 reads it (backlog/fixed/114), so a power cut during a command can never leave it half written, and nothing but the
-operator changes it, with `edit`; `godspeed registry` then checks every line. Every change below takes effect at
+operator changes it: `godspeed config edit` opens it in the editor and checks every line when the editor closes. Every change below takes effect at
 the next command, with nothing to restart. There is no limit on how many registries the file names: it is read a
 line at a time.
 
@@ -184,7 +185,11 @@ name, every registry turned off - is never half used: every command names the fi
 refuses until it is fixed, and `godspeed registry` names them all. A file that names no registry at all uses
 the image's; one whose every registry is turned off is a problem, not the image's registry put in their place.
 
-A setting is changed by changing its line with `edit`, and `godspeed config` checks the value (a folder ending in `/`, a number in range).
+A setting is changed by changing its line: `godspeed config edit` opens the file in the shell's editor (written
+first, from the image's registries and every default, if it is missing) and, when the editor closes, runs
+`godspeed registry`, which names every problem by its line (backlog/fixed/120). `edit
+/system/services/godspeed/config` opens the same file without the check. `godspeed config` checks the values (a
+folder ending in `/`, a number in range).
 
 ## 4. `godspeed check`
 

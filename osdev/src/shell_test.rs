@@ -1868,6 +1868,13 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains(&format!("from {ver}")) && r.contains("Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors"), "from version: number + creator credit"),
         None    => { println!("shell-test: FAIL - timed out after `from version`"); fail += 1; }
     }
+    // `from` is also the gsh statement `from <path> import <name>`: a line whose third word is `import` goes to the
+    // language, everything else stays the command above (the two were confused, 2026-12-13).
+    send(&mut write_half, b"from /no-such-lib.gsh import f\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
+        Some(r) => check!(r.contains("import: cannot load '/no-such-lib.gsh'"), "from <path> import <name> at the prompt is the import statement"),
+        None    => { println!("shell-test: FAIL - timed out after `from ... import`"); fail += 1; }
+    }
     send(&mut write_half, b"select help\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
         Some(r) => check!(r.contains(&format!("select {ver}")) && r.contains("status | select name core state"), "select help: header + real example"),
@@ -8360,6 +8367,39 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     let again = run!(b"godspeed config\r", 60);
     check!(!again.contains("written") && again.contains("file"),
            "a second `godspeed config` writes nothing and reads every value from the file");
+
+    // ---- `godspeed config edit` (backlog/fixed/120): the file in the shell's editor, written first if it is missing,
+    //      and checked when the editor closes. Deleted here so the first step is seen; it is written back unchanged.
+    let _ = run!(b"delete /system/services/godspeed/config\r", 30);
+    send(&mut write_half, b"godspeed config edit\r");
+    let opened = collect_until(&buf, &mut cursor, b"Ctrl-S save", Duration::from_secs(60)).unwrap_or_default();
+    check!(opened.contains("written") && opened.contains("Ctrl-S save"),
+           "`godspeed config edit` on a missing file writes it first, then opens it in the editor");
+    send(&mut write_half, b"\x11"); // ^Q: nothing changed, so it closes at once
+    let closed = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).unwrap_or_default();
+    check!(closed.contains("as it is now") && closed.contains("default") && closed.contains("signed by sha256:d769"),
+           "closing the editor checks the file: `godspeed registry` lists what it now holds");
+    let back = run!(b"read /system/services/godspeed/config\r", 30);
+    check!(back.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:") && back.contains("timeout-secs 30"),
+           "the file `config edit` wrote is the shipped one");
+    let extra = run!(b"godspeed config edit now\r", 30);
+    check!(extra.contains("usage: godspeed config edit"), "`godspeed config edit` takes nothing after it");
+    // A bad line saved in the editor is named by its number the moment the editor closes. The cursor opens at the
+    // top, so the typed line becomes line 1; the shipped file is put back after.
+    send(&mut write_half, b"godspeed config edit\r");
+    if collect_until(&buf, &mut cursor, b"Ctrl-S save", Duration::from_secs(60)).is_some() {
+        send(&mut write_half, b"registry broken\r\x13"); // a registry line with no address, then ^S
+        thread::sleep(Duration::from_millis(400));             // let the save land
+        send(&mut write_half, b"\x11");                       // ^Q: saved, so it closes
+        let named = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).unwrap_or_default();
+        check!(named.contains("line 1") && named.contains("a registry is"),
+               "a bad line saved in `godspeed config edit` is named by its number when the editor closes");
+    } else {
+        check!(false, "`godspeed config edit` opened the editor a second time");
+    }
+    let _ = run!(b"delete /system/services/godspeed/config\r", 30);
+    let restored = run!(b"godspeed config\r", 60);
+    check!(restored.contains("written"), "the shipped file is written back for the checks below");
 
     // ---- THE FILE IS THE OPERATOR'S (backlog/fixed/114): godspeed wrote it once, above, and from now on only reads it.
     //      Each command that would change it checks what it is given and prints the line instead. These checks

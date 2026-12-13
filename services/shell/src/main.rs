@@ -3320,7 +3320,12 @@ fn classify_typed(ctx: &ServiceContext, line: &[u8], sess: &Session) -> Typed {
         "return" => return Typed::Refuse("gsh: 'return' leaves a function, and at the prompt there is none"),
         _ => {}
     }
-    if LANG_WORDS.contains(&head) { return Typed::Language; }
+    // `from` is two things: the statement `from <path> import <name>` and the record command `from` (`from json`,
+    // `from version`). Only the statement has `import` as its third word, so that is the test; the bare word
+    // would hand `from version` to the import parser.
+    if head == "from" {
+        if rest.split_whitespace().nth(1) == Some("import") { return Typed::Language; }
+    } else if LANG_WORDS.contains(&head) { return Typed::Language; }
     if valid_var_name(head) && (rest == "=" || rest.starts_with("= ")) { return Typed::Language; }
     if !head.is_empty() && prescan_fns_in(ctx, sess.fns(), false).lookup(sess.fns(), head.as_bytes()).is_some() {
         return Typed::Language;
@@ -6298,8 +6303,9 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("godspeed cleanup [yes]", "delete every fetched copy nothing uses; asks [y/N]; package files are not touched", "godspeed cleanup"),
             ("godspeed registry", "the registries this machine searches - every one not turned off with # - and every problem in the file by its line", "godspeed registry"),
             ("godspeed config [<key>]", "the plain settings, or one, and whether each came from the file or the default", "godspeed config timeout-secs"),
+            ("godspeed config edit", "the settings file in the editor, then checked by its lines", "godspeed config edit"),
             ("godspeed check", "reach every registry (over TLS, verified to the trusted roots, unless it is plain http), one row per step", "godspeed check"),
-            ("the file", "/system/services/godspeed/config is yours, changed with `edit`; godspeed writes it once, on first start, and then only reads it. # turns a line off", ""),
+            ("the file", "/system/services/godspeed/config is yours, changed with `godspeed config edit`; godspeed writes it once, on first start, and then only reads it. # turns a line off", "godspeed config edit"),
             ("the roots", "/system/services/godspeed/roots/: the certificate authorities TLS accepts, one file each", ""),
             ("godspeed search | where item=package", "a report is records: item, value, note", "godspeed config | where note=file"),
         ], false),
@@ -6706,12 +6712,13 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ("godspeed", "config") => help_block(ctx, "godspeed config", "the package manager's plain settings", &[
             ("godspeed config", "each setting: item (the key), value, note (file or default); the file is written once, on first start, then only read", "godspeed config"),
             ("godspeed config <key>", "one setting", "godspeed config timeout-secs"),
-            ("changing one", "change its line in /system/services/godspeed/config with `edit`; `godspeed config` then checks the file", "edit /system/services/godspeed/config"),
+            ("godspeed config edit", "the settings file in the editor (written first if missing), and checked by its lines when the editor closes", "godspeed config edit"),
+            ("changing one", "change its line with `godspeed config edit`, or `edit /system/services/godspeed/config`; `godspeed config` then checks the file", "godspeed config edit"),
             ("registries", "not settings: a registry is a name, an address and its signing root - `godspeed registry`", ""),
         ], false),
         ("godspeed", "registry") => help_block(ctx, "godspeed registry", "the registries this machine searches", &[
             ("godspeed registry", "one row each: item (its name), value (its address), note (the root it is signed by); then every problem in the file, by its line", "godspeed registry"),
-            ("the file", "/system/services/godspeed/config is yours: change it with `edit`; godspeed only reads it, any number of registries", "edit /system/services/godspeed/config"),
+            ("the file", "/system/services/godspeed/config is yours: change it with `godspeed config edit`; godspeed only reads it, any number of registries", "godspeed config edit"),
             ("add one", "a line `registry <name> <address> <sha256:root>`: a name (lower-case, digits, hyphens), and the SHA-256 of its trust/root/1.toml", ""),
             ("every one is searched", "a package is fetched from the one registry that has it; one two of them offer is refused, naming both, never picked", ""),
             ("turn one off", "put # in front of its line", ""),
@@ -16231,6 +16238,15 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     if words[0] == "cleanup" {
         return godspeed_cleanup(ctx, &words[..nw]);
     }
+    // THE SETTINGS FILE, OPENED HERE (backlog/fixed/120): the editor is the shell's, so the package manager never takes
+    // the screen, and the file is checked the moment the editor closes rather than at the next command.
+    if nw >= 2 && words[0] == "config" && words[1] == "edit" {
+        if nw > 2 {
+            gs::io::println(ctx, "usage: godspeed config edit");
+            return Err(ShellError::Unknown);
+        }
+        return godspeed_config_edit(ctx, cwd);
+    }
     // A PACKAGE FILE installs in two steps: checked and unpacked, then installed as any fetched package.
     if nw >= 2 && words[0] == "install" && words[1].ends_with(".gsp") {
         return godspeed_install_file(ctx, cwd, &words[1..nw]);
@@ -16240,6 +16256,36 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
         return godspeed_lifecycle(ctx, &words[..nw]);
     }
     godspeed_show(ctx, line)
+}
+
+/// The package manager's settings file (`services/godspeed-pm/src/config.rs`, `PATH`).
+const GODSPEED_CONFIG: &str = "/system/services/godspeed/config";
+
+/// `godspeed config edit`: the settings file in the editor, then checked (backlog/fixed/120).
+///
+/// A missing file is written first, by asking the package manager for `config`, which writes it on first start from the
+/// image's registries and every default: the editor opens on what is in effect, never on a blank page. When the editor
+/// closes, `godspeed registry` reads the file again and names every problem by its line, so a mistake is seen before
+/// the operator walks away from it. Nothing is changed by this but what the operator saves.
+#[inline(never)]
+fn godspeed_config_edit(ctx: &ShellCtx, cwd: &Cwd) -> Result<(), ShellError> {
+    match fs_stat_r(ctx, GODSPEED_CONFIG.as_bytes()) {
+        Ok(st) if st.is_dir => {
+            gs::io::println_fmt(ctx, format_args!("godspeed: {} is a folder, not the settings file", GODSPEED_CONFIG));
+            return Err(ShellError::Unknown);
+        }
+        Ok(_) => {}
+        Err(gs::Error::NotFound) => godspeed_show(ctx, "config")?,
+        Err(gs::Error::Cancelled) => return Ok(()),
+        Err(gs::Error::NoFilesystem) => {
+            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            return Err(ShellError::Unknown);
+        }
+        Err(_) => { gs::io::println(ctx, "godspeed: storage unavailable"); return Err(ShellError::Unknown); }
+    }
+    cmd_edit(ctx, cwd, GODSPEED_CONFIG)?;
+    gs::io::println_fmt(ctx, format_args!("godspeed: {} as it is now:", GODSPEED_CONFIG));
+    godspeed_show(ctx, "registry")
 }
 
 /// `godspeed install|uninstall|upgrade <pkg>[,<pkg>...] [yes]`, and `upgrade all`: each package asked about once,

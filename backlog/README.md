@@ -61,7 +61,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [104](104-miscis-certification.md) MISCIS certification readiness: make the kernel independently assessable (post-v1, zero-cost first)
 - [112](112-the-package-registry-s-address-cannot-change.md) The package registry's address cannot change, and the default one carries a personal name
 - [119](119-there-is-no-way-to-measure-the-network-s-speed.md) There is no way to measure the network's speed: `net speed`
-- [120](120-the-registry-settings-are-edited-by-remembering-their-path.md) The registry settings are edited by remembering their path: `godspeed config edit`
 
 ## Fixed
 
@@ -130,6 +129,7 @@ Each file's name says what it was.
 [116](fixed/116-the-registry-move-follows-machines-that-do-not-exist.md)
 [117](fixed/117-a-requirement-could-come-from-another-registry.md)
 [118](fixed/118-the-supervisor-did-not-ask-who-sent-a-command.md)
+[120](fixed/120-the-registry-settings-were-edited-by-remembering-their-path.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required
