@@ -633,6 +633,15 @@ static ADV_TESTS: &[TestSpec] = &[
             timeout_secs: 30,
         },
     },
+    TestSpec {
+        id: "A18", name: "supervisor_refuses_a_command_without_service_control",
+        spec_ref: "CLAUDE.md 14.4; backlog/fixed/118 - services/supervisor/src/main.rs handle_command",
+        kind: TestKind::WatchSerial {
+            expect:       &["adv: A18 pass"],
+            fail_on:      &["KERNEL PANIC", "adv: A18 FAIL"],
+            timeout_secs: 30,
+        },
+    },
 ];
 
 // ---------------------------------------------------------------------------

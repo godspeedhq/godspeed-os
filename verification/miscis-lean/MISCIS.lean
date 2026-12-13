@@ -62,3 +62,5 @@ import MISCIS.JoinIrqLife
 import MISCIS.Proofs.JoinIrqLife
 import MISCIS.JoinHandshake
 import MISCIS.Proofs.JoinHandshake
+import MISCIS.Sender
+import MISCIS.Proofs.Sender

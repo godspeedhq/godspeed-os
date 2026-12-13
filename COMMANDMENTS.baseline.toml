@@ -843,11 +843,14 @@ SpawnImage               = 52
 # godspeed-pm (2026-10-16, docs/developer-services-design.md 10): the native package manager, a foreground
 # program for one `godspeed` command. The shell for its answer; `fs` for its own settings and roots under
 # /system/services/godspeed/; `net-stack` for the registry's TCP connection (op 23); `time` for the date a
-# certificate is checked against. No privilege of any kind.
+# certificate is checked against.
 # godspeed-pm reaches the supervisor (2026-10-17) to have it start, stop and list an INSTALLED package
 # (`supcmd::INSTALL`, `UNINSTALL`, `INSTALLED`): IMAGE_SPAWN is the supervisor's alone and undelegated, so the
-# package manager asks rather than spawns. It gains no privilege; CLAUDE.md 14.1 amendment of the same date.
-"godspeed-pm" = ["peer:fs", "peer:net-stack", "peer:shell", "peer:supervisor", "peer:time"]
+# package manager asks rather than spawns. CLAUDE.md 14.1 amendment of the same date.
+# priv:SERVICE_CONTROL (2026-12-13, backlog/fixed/118): the supervisor now starts, stops or replaces something only
+# for a sender the kernel says holds it, so the package manager holds it to ask. It also lets it `Kill`, which it
+# does not do.
+"godspeed-pm" = ["peer:fs", "peer:net-stack", "peer:shell", "peer:supervisor", "peer:time", "priv:SERVICE_CONTROL"]
 # ask-net: the same program, started for a network question, with that question's peers instead
 # (`board::ASK_NET_PEERS`): the shell, the supervisor, `net-stack` (its status) and the board's radio.
 "ask-net" = ["peer:net-stack", "peer:shell", "peer:supervisor", "peer:wifi-driver", "peer:wifi-usb", "priv:INTROSPECT"]

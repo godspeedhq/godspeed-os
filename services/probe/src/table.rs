@@ -44,6 +44,7 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("adv-a13", 163, false, 0, None, &[]),
     ("adv-a16", 216, true, 0, None, &[]),
     ("adv-a17", 217, true, 0, None, &[]),
+    ("adv-a18", 218, true, 0, None, &[]),
     ("adv-a2", 81, false, 0, None, &[]),
     ("adv-a3", 82, false, 4, None, &[]),
     ("adv-a4", 83, true, 0, None, &[]),
@@ -255,6 +256,9 @@ pub fn row(name: &str) -> Option<Row> {
 pub fn privileges_of(name: &str) -> u32 {
     // Every probe kills victims to exercise kill/revocation, and spawns them to begin with.
     let mut p = privbits::SPAWN | privbits::SERVICE_CONTROL;
+    // adv-a18 is the NEGATIVE pin of the supervisor's command gate (backlog/fixed/118): it must hold no
+    // SERVICE_CONTROL, so a restart it asks for can be shown refused.
+    if name == "adv-a18" { p &= !privbits::SERVICE_CONTROL; }
     // adv-a13 is the §22 Test A13 NEGATIVE pin: it must hold NO ACQUIRE_ANY, so that
     // AcquireSendCap can be shown to deny a non-holder. Excluding it here is the test's subject.
     if name != "adv-a13" { p |= privbits::ACQUIRE_ANY; }

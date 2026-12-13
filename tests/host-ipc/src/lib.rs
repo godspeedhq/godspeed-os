@@ -62,10 +62,7 @@ pub mod task {
 pub mod ipc;
 
 // The kernel's interrupt routing, as it ships (backlog/90; MISCIS-Lean `Irq.lean`, `JoinIrq.lean`).
-pub mod interrupt {
-    #[path = "../../../../kernel/src/interrupt/route.rs"]
-    pub mod route;
-}
+pub mod interrupt;
 
 /// Take interrupt `irq` as the arch layer's handler would: `route::deliver`, with interrupts masked.
 pub fn take_irq(irq: u8) {

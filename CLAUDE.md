@@ -523,8 +523,10 @@ respawn is logged with a running count (26.7), so a loop is visible.
 death-notification loop. Clients see a temporary `EndpointDead` or lookup miss, reacquire by name
 through the kernel directory, and retry (14.3). A killed or crashed `shell` comes back as a fresh
 prompt: the in-flight command is lost (a re-init, not a resume), the session recovers. An installed
-package is restarted at most five times a boot, and not at all once it has ended itself with `Exit`
-(14.1, 14.5). Only a boot-time spawn failure is fatal (11.3).
+package is restarted at most five times in one supervisor's lifetime, and not at all once it has ended
+itself with `Exit` (14.1, 14.5). The count is the supervisor's and starts again when the supervisor is
+respawned; each respawn is logged with its running count, so a package that keeps killing the supervisor
+is visible. Only a boot-time spawn failure is fatal (11.3).
 
 **The death notice says how the task ended.** A task ends by the `kill` syscall, by a user-mode CPU
 fault (a service that panics ends as a fault), or by `Exit` (14.5). The notice the kernel sends the
@@ -542,7 +544,7 @@ say (26.10).
 kernel panic on all cores.** Silent recovery of TCB state risks undefined system state. Loud failure
 plus clean restart is the only safe v1 option.
 
-History: docs/constitution-history.md (6.2: 2026-06-21, 2026-10-11).
+History: docs/constitution-history.md (6.2: 2026-06-21, 2026-10-11, 2026-12-13).
 
 ### 6.3 Reducing TCB Over Time - **goal reached, at the floor**
 
@@ -1309,7 +1311,7 @@ restart, with nothing cached between. An installed package:
 
 1. Is given no privilege bit, and send peers only where its signed contract requests them and the operator approved them, never `supervisor`.
 2. Runs under its package name, `publisher/name`, which no built-in service can hold, so it can never stand in for one when a client reacquires a name.
-3. Is restarted at most five times a boot (`RESTARTS_MAX`), then left down, loudly.
+3. Is restarted at most five times in one supervisor's lifetime (`RESTARTS_MAX`), then left down, loudly (6.2).
 4. If its kind is `app` (`gs::app`), is started with `SPAWN_FLAG_REQ_CONSOLE` only when its grant names `console`, which install asks about by name; an app whose grant does not is refused. The console is a spawn flag, not a privilege bit, and a service or a utility is never given it. The kernel takes the console back when the app dies.
 5. If its kind is `driver`, is given one device, each part named in its signed contract and approved by the operator: a PCI device by class (`hw_pci_class`), resolved by the kernel's bus scan, with its register window, its interrupt when asked (`hw_pci_irq`, vector allocated by the kernel) and a DMA arena of the size asked (`hw_dma`, at most 2 MiB, never an address); or a USB device by vendor and product (`hw_usb`), with no hardware authority of its own - its host (`xhci`, `dwc2`, `ehci`) serves its transfers to it (`gs::driver::bus`). Confinement is requested; whether it happens is the kernel's, per device (§6.4).
 6. Takes over, rather than shares, a device an in-tree driver drives: the supervisor stops that driver while the package is installed and restarts it when the package is uninstalled, ends, or is left down. The kernel does not enforce one holder per PCI device; the supervisor does.
@@ -1323,7 +1325,7 @@ restart, with nothing cached between. An installed package:
 None of this adds a syscall, a privilege bit or a kernel responsibility: the supervisor already starts
 images and already decides with what.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06).
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 
@@ -1364,8 +1366,20 @@ supervisor.restart(service_name, placement_override?: CoreId) -> Result<()>
 ```
 
 Required capability: `service_control`. The supervisor holds it and delegates it, through the spawn
-request, to the operator's tools: the shell, `chaos` and `control` (and test probes). A caller without
-it is refused with `CapNotHeld`, and `restart` then spawns nothing.
+request, to the operator's tools: the shell, `chaos`, `control` and `godspeed-pm` (and test probes). A
+caller without it is refused with `CapNotHeld`, and `restart` then spawns nothing.
+
+**The supervisor asks the same question.** Its endpoint takes commands from every task holding a send
+capability to it, the read-only `ask` and the USB hosts included. So it starts, stops, restarts or replaces
+a service or a package (`supcmd` `RESTART`, `SPAWN`, `INSTALL`, `UNINSTALL`, `HANDOVER`) only for a sender
+the kernel says held `service_control` with WRITE when it sent the command, and refuses any other, saying
+why. The kernel stamps that one fact on every message a task sends (`Message::sender_controls`), with the
+check `Kill` makes, and the receiver reads it with the badge (`LastRecvBadge`, bit 40). It says what the
+sender held, never who it is (invariant 3), and no payload can set it. Questions stay open to every sender.
+A caller may not name `supervisor` as a peer of a service it asks to start. Pinned by A18; the stamp's
+honesty is `controls_flag_honest` in MISCIS-Lean.
+
+History: docs/constitution-history.md (14.4: 2026-12-13).
 
 - **`kill`** - immediate. The killed service does not get a chance to clean up. Clean shutdown is a separate codepath.
 - **`restart`** - kill followed by spawn. Placement is determined as follows:
@@ -1612,7 +1626,7 @@ The suite is layered; each layer answers a different question about kernel corre
 | Fuzz        | Crash resistance under adversarial inputs            | Kernel panics on user-controllable input          | Active |
 | Stress      | Survival under sustained load                        | Drift, leaks, or corruption appear over time      | Active |
 | Performance | Latency / throughput benchmarks                      | A measured number regressed                       | B1-B10 |
-| Adversarial | Capability isolation under attack                    | An attack succeeds where the spec says it fails   | A1-A17 |
+| Adversarial | Capability isolation under attack                    | An attack succeeds where the spec says it fails   | A1-A18 |
 | Chaos       | Graceful degradation under partial failures          | A defined failure mode is not handled cleanly     | Active |
 
 ```text
@@ -1764,6 +1778,7 @@ Adversarial tests run services that try to break the capability model's claim of
 | A15 | A bad user pointer kills the caller, not the kernel                                 |
 | A16 | `CallDeadline` to a full queue nobody drains returns on its deadline, never blocks for ever |
 | A17 | A reply cap carries one message: a second send and a copy are both refused          |
+| A18 | A task without `service_control` asks the supervisor to restart a service: refused, its question still answered |
 
 Bar: every attack returns a defined error. An attack that succeeds is a security hole; one that panics the kernel is a kernel bug. Both are mandatory fixes.
 

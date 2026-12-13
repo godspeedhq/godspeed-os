@@ -265,3 +265,8 @@ open MISCIS
 #print axioms MISCIS.Tests.JoinHandshake.good_state
 #print axioms MISCIS.Tests.JoinHandshake.bad_run
 #print axioms MISCIS.Tests.JoinHandshake.bad_unreachable
+#print axioms sinv_reachable
+#print axioms controls_flag_honest
+#print axioms queued_flag_honest
+#print axioms MISCIS.Tests.Sender.reach_k2
+#print axioms MISCIS.Tests.Sender.forged_unreachable

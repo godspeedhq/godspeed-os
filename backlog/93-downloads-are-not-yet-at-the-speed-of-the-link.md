@@ -350,3 +350,31 @@ at about 50 KiB/s, and plugging the cable in part way through stalled it for abo
 the frames to the cable on its next read of the link bit, while `net-stack` kept the radio's address and
 gateway until its next address check (`ADDR_CHECK_SECS`), so the download's frames went to the other
 network. Every backend with a radio routes by that live bit (`dwc2`'s, GENET's, dwmac's and the RTL8168's).)*
+
+## 2026-12-13: the next round, cable and USB radio first
+
+Taken up again at the operator's word ("I think we can eke out more power"). Kept here rather than in a new entry,
+so the figures above stay with the work they explain. In this order:
+
+1. **Measure first, with `net speed` (backlog/119).** Every figure above includes TLS, the disk or the bar. A LAN run
+   against `scripts/speed_server.py` over plain HTTP gives the network path alone, cable and radio, both directions,
+   with `net-stack`'s own breakdown. Each step below is one change per card, judged by that figure.
+2. **Why the data does not arrive (item 12's open question).** On the T630 the reads cost about 31 us and 115 of 2,515
+   found nothing and waited 1,082 ms: the sender is not sending faster. The suspects, read before changed: the
+   window `net-stack` advertises and how soon it reopens it, the pace of its acknowledgements (delayed ACKs against a
+   sender in slow start), and whether a loss costs a timeout rather than a fast retransmit.
+3. **Batch the cable's frames everywhere.** `OP_NET_RX_BATCH` (several received frames in one exchange, `f78b7b91`)
+   took the Pi 2's ask of its driver from 2,720 to 1,590 us. The RTL8168, e1000, GENET and dwmac paths should take
+   it too, so a 4 KiB message carries as many frames as fit rather than one.
+4. **A plain `http://` read still parks for a tick** after finding nothing (`godspeed-pm/src/download.rs`; only
+   `https://` busy-polls since `fb417544`). A 10 ms tick against a ~30 us read is the difference between megabytes
+   and kilobytes a second; the same wait in `net speed` must not repeat it.
+5. **The send path** (item 7): `SND_BUF` is 2 KiB. `net speed`'s upload figure is the first real measure of it.
+6. **The USB radio (RTL8188CUS, `wifi-usb`)**, from the Pi 2's list above, in order: receive aggregation (several
+   frames to a USB transfer, as `rtl8xxxu` can), the gen-1 IQ calibration, then the reply mailbox (backlog/74, a
+   kernel change and the operator's to decide). Measured on the x86 boards too, where `xhci` is not the limit the
+   Pi 2's `dwc2` is.
+
+**The ceiling, restated so it is not forgotten:** every frame crosses services by copy in messages of at most
+4 KiB (CLAUDE.md 2.5, 8.5); the estimate is 15 to 30 MB/s on the cable for this design. The T630 is at 3.0 to 3.8.
+There is room of five to ten times before that question is the operator's.

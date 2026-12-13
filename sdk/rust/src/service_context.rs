@@ -475,6 +475,19 @@ impl SpawnRequest {
     }
 }
 
+/// Bit 40 of what `LastRecvBadge` returns: the sender held `SERVICE_CONTROL` with WRITE (the kernel's
+/// `scheduler::SENDER_CONTROLS`, the same bit).
+pub const SENDER_CONTROLS: u64 = 1 << 40;
+
+/// What the kernel says about the message just received (`ServiceContext::last_recv`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastRecv {
+    /// The delegated-resource badge, `(resource_id, right)`, when the message was an invocation of one (7.10).
+    pub badge: Option<(u64, u8)>,
+    /// The sender held `SERVICE_CONTROL` with WRITE when it sent the message (backlog/fixed/118).
+    pub sender_controls: bool,
+}
+
 /// How a task ended, as the kernel says it in the death notice - defined in `godspeed-supcmd`. The
 /// kernel's `task::death` holds the same values; `ask` asserts its copy against these.
 pub use godspeed_supcmd::death;
@@ -3490,12 +3503,20 @@ impl ServiceContext {
     /// means an ordinary message (no badge - handle it on the name-addressed path). The badge
     /// cannot be forged over a plain `send`, so its presence is trustworthy. Syscall 33.
     pub fn last_recv_badge(&self) -> Option<(u64, u8)> {
+        self.last_recv().badge
+    }
+
+    /// What the kernel says about the message just `recv`'d, read (and cleared) at once: its delegated-resource
+    /// badge, as [`Self::last_recv_badge`] gives it, and whether its SENDER held `SERVICE_CONTROL` with WRITE when it
+    /// sent it (backlog/fixed/118). Both are set by the kernel alone, never by a payload. Call it right after the
+    /// receive: the next message received, a call's reply included, replaces both. Syscall 33.
+    pub fn last_recv(&self) -> LastRecv {
         // SAFETY: syscall(33) = LastRecvBadge; reads+clears this task's stored badge.
         let packed = unsafe { raw_syscall(33, 0, 0, 0) } as u64;
-        if packed == 0 {
-            None
-        } else {
-            Some((packed & 0xFFFF_FFFF, ((packed >> 32) & 0xFF) as u8))
+        let id = packed & 0xFFFF_FFFF;
+        LastRecv {
+            badge: if id == 0 { None } else { Some((id, ((packed >> 32) & 0xFF) as u8)) },
+            sender_controls: packed & SENDER_CONTROLS != 0,
         }
     }
 

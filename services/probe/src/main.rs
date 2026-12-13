@@ -279,6 +279,7 @@ const MODE_ADV_A12:         u32 = 162; // reboot denied without REBOOT cap
 const MODE_ADV_A13:         u32 = 163; // AcquireSendCap denied without ACQUIRE_ANY / declared peer
 const MODE_ADV_A16:         u32 = 216; // CallDeadline bounded on the SEND leg too (a full, undrained target)
 const MODE_ADV_A17:         u32 = 217; // a reply cap carries one message and cannot be copied
+const MODE_ADV_A18:         u32 = 218; // the supervisor refuses a restart from a sender without SERVICE_CONTROL
 
 // Brutal property test modes - Milestone 16.
 const MODE_PROP_BP1:        u32 = 104; // BP1: cap unforgeability - 100k iterations
@@ -424,6 +425,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         MODE_ADV_A13         => mode_adv_a13(&ctx),
         MODE_ADV_A16         => mode_adv_a16(&ctx),
         MODE_ADV_A17         => mode_adv_a17(&ctx),
+        MODE_ADV_A18         => mode_adv_a18(&ctx),
         MODE_CHAOS_C2        => mode_chaos_c2(&ctx),
         MODE_CHAOS_C2_MON    => mode_chaos_c2_monitor(&ctx),
         MODE_CHAOS_C3        => mode_chaos_c3(&ctx),
@@ -2341,6 +2343,35 @@ fn mode_adv_a17(ctx: &ServiceContext) -> ! {
         idle(ctx);
     }
     ctx.log("adv: A17 pass - a reply cap took one message, refused a second, and could not be copied");
+    idle(ctx)
+}
+
+fn mode_adv_a18(ctx: &ServiceContext) -> ! {
+    // A18 - the supervisor is not a confused deputy (backlog/fixed/118). This probe holds a send capability to it
+    // and NO SERVICE_CONTROL (`privileges_of`), so a command that changes what runs must be refused, saying why,
+    // while a question is still answered. The target is this probe's own row: were the refusal missing, it would
+    // be killed and started again, and the pass line would never be printed.
+    use godspeed_sdk::service_context::supcmd;
+    let mut buf = [0u8; supcmd::MAX];
+    let Some(n) = supcmd::encode(&mut buf, supcmd::RESTART, u32::MAX, "adv-a18", &[]) else {
+        ctx.log("adv: A18 FAIL - the command could not be encoded");
+        idle(ctx);
+    };
+    match gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&buf[..n]), 10) {
+        Ok(r) if r.payload_bytes().first() == Some(&supcmd::FAILED)
+              && r.payload_bytes().windows(15).any(|w| w == b"service_control") => {}
+        Ok(r) => {
+            ctx.log_fmt(format_args!("adv: A18 FAIL - a restart from a non-holder was answered {:?}",
+                r.payload_bytes().first()));
+            idle(ctx);
+        }
+        Err(e) => { ctx.log_fmt(format_args!("adv: A18 FAIL - the supervisor did not answer: {:?}", e)); idle(ctx); }
+    }
+    match gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&[supcmd::MARKER, supcmd::MANAGED]), 10) {
+        Ok(r) if r.payload_bytes().first() == Some(&supcmd::OK) => {}
+        _ => { ctx.log("adv: A18 FAIL - a question from a non-holder was not answered"); idle(ctx); }
+    }
+    ctx.log("adv: A18 pass - the supervisor refused a restart from a sender without service_control, and answered its question");
     idle(ctx)
 }
 

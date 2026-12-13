@@ -1340,16 +1340,50 @@ pub enum CameFrom {
 /// signed by another key, never takes its place (`utilities/61_godspeed.md` 2).
 #[inline(never)]
 pub fn origin(ctx: &ServiceContext, pkg: &str) -> Result<CameFrom, Cell> {
-    let mut all = [Fetched::EMPTY; MAX_FETCHED];
-    let mut more = false;
-    let n = fetched(ctx, &mut all, &mut more).map_err(|e| cell(format_args!("the fetched packages could not be listed: {:?}", e)))?;
+    // The package's OWN folder, not the shared list `fetched` builds: that list stops at fixed counts, and a package
+    // past them would read as fetched nowhere - which means "ask every registry", the open search this rule exists to
+    // close. So every doubt fails closed: a folder that cannot be listed, more versions than are read, and an
+    // origin record that names no registry (`?`, which no settings line names) are all refusals, not "nowhere".
+    const VERSIONS: usize = 16;
+    let mut fs = gs::fs::Fs::new(ctx);
+    let mut dir = Path::new();
+    dir.push(DIR).push(pkg);
+    let mut vers = [[0u8; 32]; VERSIONS];
+    let mut vlen = [0usize; VERSIONS];
+    let mut nv = 0usize;
+    let mut over = false;
+    match fs.list_dir(dir.as_str(), |e| {
+        if e.is_dir { if nv < VERSIONS { vlen[nv] = copy_into(&mut vers[nv], e.name); nv += 1; } else { over = true; } }
+        true
+    }) {
+        Ok(_) => {}
+        Err(gs::Error::NotFound) => return Ok(CameFrom::Nowhere),
+        Err(e) => return Err(cell(format_args!("{} could not be listed: {:?}", dir.as_str(), e))),
+    }
+    if over {
+        return Err(cell(format_args!("{} holds more than {} versions, so where it came from is not read: `godspeed remove` some",
+            pkg, VERSIONS)));
+    }
     let mut one: Option<Cell> = None;
-    for f in all.iter().take(n) {
-        if cell(format_args!("{}/{}", f.publisher(), f.name())).as_str() != pkg { continue; }
+    for k in 0..nv {
+        let version = Fetched::s(&vers[k][..vlen[k]]);
+        if version.ends_with(".partial") { continue; }
+        let mut op = dir;
+        op.push("/").push(version).push("/origin");
+        let mut ob = [0u8; ORIGIN_MAX];
+        let got = fs.read_into(op.as_str(), &mut ob).unwrap_or(0);
+        let text = core::str::from_utf8(&ob[..got]).unwrap_or("");
+        let operator = text.lines().any(|l| l == "trusted operator");
+        let reg = text.lines().find_map(|l| l.strip_prefix("registry ")).and_then(|l| l.split_whitespace().next())
+            .unwrap_or(if operator { check::OPERATOR } else { "?" });
+        if reg == "?" {
+            return Err(cell(format_args!("{} {} has no readable origin record ({}), so where it came from is not known",
+                pkg, version, op.as_str())));
+        }
         match one {
-            None => one = Some(cell(format_args!("{}", f.registry()))),
-            Some(a) if a.as_str() == f.registry() => {}
-            Some(a) => return Ok(CameFrom::Two(a, cell(format_args!("{}", f.registry())))),
+            None => one = Some(cell(format_args!("{}", reg))),
+            Some(a) if a.as_str() == reg => {}
+            Some(a) => return Ok(CameFrom::Two(a, cell(format_args!("{}", reg)))),
         }
     }
     Ok(one.map_or(CameFrom::Nowhere, CameFrom::One))

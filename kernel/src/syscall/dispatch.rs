@@ -476,7 +476,7 @@ fn deliver(path: &str, msg: &Message, out_buf: u64, buf_len: usize) -> i64 {
     }
     // The delegated-resource badge (7.10), for `LastRecvBadge`; an unbadged message clears it, so a stale badge
     // from an earlier receive is never read as this one's.
-    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);
+    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right, msg.sender_controls);
     // Its capabilities, into the receiver's table and the pending list `TakePendingCap` (12) reads.
     install_received_caps(msg);
     payload.len() as i64
@@ -789,6 +789,11 @@ fn build_message(msg_ptr: u64, msg_len: u64) -> Result<Message, i64> {
     // ...and WHICH incarnation of it (backlog/90 D5): ids are reused, so the id alone matched a dead
     // predecessor's late reply. Recorded per task at spawn, so this is one atomic load, not a lookup.
     msg.sender_gen = if msg.sender_ep == 0 { 0 } else { scheduler::current_task_endpoint_gen() };
+    // ...and whether it holds SERVICE_CONTROL with WRITE (backlog/fixed/118): read from its table now, the same check
+    // `Kill` gates on, so a capability removed is a capability no longer vouched for. The receiver reads it with
+    // the badge; the supervisor refuses a restart or a spawn without it.
+    msg.sender_controls = scheduler::current_task_holds_resource(
+        crate::capability::SERVICE_CONTROL_RESOURCE, Rights::WRITE);
     Ok(msg)
 }
 

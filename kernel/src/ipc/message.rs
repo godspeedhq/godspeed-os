@@ -28,6 +28,12 @@ pub struct Message {
     /// is the cap right the kernel validated for this invocation (the owner enforces op ≤ right).
     pub badge_id: u64,
     pub badge_right: u8,
+    /// Whether the task that SENT this held `SERVICE_CONTROL` with WRITE when it sent it (backlog/fixed/118),
+    /// stamped by the kernel's one user send funnel and never by a payload; `false` for a message the kernel made.
+    /// It reaches the receiver beside the badge (`LastRecvBadge`, bit 40), so a service that acts for others, the
+    /// supervisor, can refuse a command its sender could not have given itself. It says what the sender HELD,
+    /// never who it is (invariant 3).
+    pub sender_controls: bool,
     /// The PRIMARY endpoint id of the task that SENT this message, stamped by the kernel's syscall
     /// send paths (`0` = kernel-generated or unstamped). It was how a blocked `Call` found its REPLY:
     /// `call_dequeue` matched `sender_ep == target`. Since 2026-12-08 a reply is found by its `call`
@@ -70,6 +76,7 @@ impl Message {
             cap_count: 0,
             badge_id: 0,
             badge_right: 0,
+            sender_controls: false,
             sender_ep: 0,
             sender_gen: 0,
             call: 0,
@@ -94,6 +101,7 @@ impl Message {
             cap_count:   0,
             badge_id:    0,
             badge_right: 0,
+            sender_controls: false,
             sender_ep:   0,   // kernel-generated: no sending task, never matches a Call's replier
             sender_gen:  0,
             call:        0,

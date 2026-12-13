@@ -339,6 +339,12 @@ rule in the same change, with its date added to that section's History line.
 > `el0-fault-test`); `osdev test identity` 24/0 and `adv` 15/0. `docs/ask-design.md` 6 recorded this
 > as the missing contract.
 
+> **Amendment 2026-12-13 (backlog/fixed/118, F3): "five times a boot" is five times in one supervisor's lifetime.**
+> The restart count of an installed package lives in the supervisor's memory and starts at zero when the supervisor
+> is respawned, so the sentence promised more than the code kept. The sentence is made true rather than the count
+> made durable: keeping it across a respawn needs storage the supervisor does not depend on, and the respawn line
+> already counts supervisor respawns, so a package that keeps killing the supervisor is visible.
+
 ## 6.4 DMA-Capable Drivers and the IOMMU (H1)
 
 > **Amendment 2026-06-12 (H1).** Adopts IOMMU DMA-confinement as the mechanism that
@@ -1149,6 +1155,20 @@ rule in the same change, with its date added to that section's History line.
 > **What does not change:** no privilege bit (the device is a hardware class in the spawn request, and the
 > supervisor already spawns by class), no kernel change and no new syscall, and `IMAGE_SPAWN` stays the
 > supervisor's alone. MISCIS is unchanged.
+
+## 14.4 Supervisor API
+
+> **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**
+> 14.4 said a caller without `service_control` is refused; that held for the kernel's `Kill`, not for the supervisor's
+> commands, which it carried out for any task holding a send capability to it - `ask` and the USB hosts among them, a
+> confused deputy. Every message arrives on one endpoint, so the supervisor cannot tell commands apart by where they
+> arrive, and a reply capability does not identify its sender. The kernel now stamps one fact on every message a task
+> sends, whether the sender holds SERVICE_CONTROL with WRITE (the check `Kill` makes), carried to the receiver beside
+> the badge in `LastRecvBadge` (bit 40). The supervisor refuses `RESTART`, `SPAWN`, `INSTALL`, `UNINSTALL` and
+> `HANDOVER` without it; `godspeed-pm` is given SERVICE_CONTROL to ask. No syscall, right or responsibility is added:
+> one kernel-set field on the IPC path, like `sender_ep`. A caller naming `supervisor` as a peer is refused (F2).
+> Chosen over the supervisor minting its own command capability (which would have made its RESOURCE_MINT usable and
+> needed a re-issue after every supervisor respawn) and over a forwarding service.
 
 ## 14.5 Kill Semantics
 

@@ -109,7 +109,7 @@ The evidence is unusually strong for a project of this size, and it is mostly ma
 | Host tests | The real IPC, routing and naming files on the host, including scenarios that pin each fixed defect | `tests/host-ipc`, `cargo test -p kernel --lib` | every build |
 | Mutation testing | Which kernel mutants survive the host tests; the survivor list may only shrink | `kernel/mutants-survivors.txt`, `scripts/mutants_check.py` | dispatched |
 | Architectural gates | The six responsibilities, syscall gating, arch boundary, unsafe audit, source orders the proofs assume | `scripts/commandments.py`, `scripts/syscall_gate_check.py`, `scripts/source_order_check.py`, `scripts/unsafe_check.py` and others | every build |
-| QEMU suites | Identity Tests 1-15, property P1-P10, fuzz F1-F8, stress, adversarial A1-A17, chaos | `osdev/src/validator.rs` | by hand; x86 QEMU only |
+| QEMU suites | Identity Tests 1-15, property P1-P10, fuzz F1-F8, stress, adversarial A1-A18, chaos | `osdev/src/validator.rs` | by hand; x86 QEMU only |
 | Hardware cards | Five boards per fix | `backlog/90` and the fixed entries | by hand |
 | Reproducible proof environment | Pinned Ubuntu, Rust, Kani, Creusot | `verification/Containerfile` | by hand |
 | Pinned compiler | A dated nightly, so a commit names its compiler | `rust-toolchain.toml` | every build |

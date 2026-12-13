@@ -203,7 +203,7 @@ DISPATCH_RULES = [
     ("deliverOrder", rule_ordered("deliver", [
         "refuse_oversized(path, payload.len(), buf_len)",
         "copy_out(out_buf, payload)",
-        "scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right)",
+        "scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right, msg.sender_controls)",
         "install_received_caps(msg)"])),
     ("callEnds", rule_call_ends),
     ("callOnce", rule_ordered("do_call", [
@@ -318,8 +318,8 @@ DISPATCH_MUTANTS = [
     ("chargeFirst", "    let base_va = match scheduler::current_task_claim_alloc(size) {",
      "    let base_va = match Some(0u64) {"),
     ("deliverOrder",
-     "    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);\n    // Its capabilities, into the receiver's table and the pending list `TakePendingCap` (12) reads.\n    install_received_caps(msg);",
-     "    install_received_caps(msg);\n    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);"),
+     "    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right, msg.sender_controls);\n    // Its capabilities, into the receiver's table and the pending list `TakePendingCap` (12) reads.\n    install_received_caps(msg);",
+     "    install_received_caps(msg);\n    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right, msg.sender_controls);"),
     ("callEnds", "crate::ipc::routing::end_call(recv_ep);\n                            return RECV_TIMED_OUT;",
      "return RECV_TIMED_OUT;"),
     ("callEnds", "\n    crate::ipc::routing::end_call(recv_ep);\n", "\n"),

@@ -1,7 +1,7 @@
-# 118. The supervisor does not ask who sent a command
+# 118. The supervisor did not ask who sent a command
 
-**Status: OPEN (2026-12-13).** Found by `verification/supervisor/discovery.md` (F1, F2, F3). F3 and F2 have a
-fix with no kernel change; F1 waits on one decision, below.
+**Status: FIXED (2026-12-13),** on `feat/registry-address`. Found by `verification/supervisor/discovery.md` (F1, F2,
+F3). The operator chose (a), the kernel badge.
 
 ## What is wrong
 
@@ -57,3 +57,48 @@ Which of these closes F1:
 - **F3**: the sentence is made true (CLAUDE.md 6.2 and 14.1 say "per supervisor lifetime"), and the respawn
   line already counts supervisor respawns, so a package that keeps killing the supervisor is visible. Keeping
   the count across a respawn needs storage the supervisor does not depend on, and is not worth it before v1.
+
+## Done (2026-12-13)
+
+- **F1, option (a).** The kernel stamps every message a task sends with whether it holds SERVICE_CONTROL with WRITE
+  (`Message::sender_controls`, `kernel/src/ipc/message.rs`), in the one user send funnel beside `sender_ep`
+  (`kernel/src/syscall/dispatch.rs`), with the check `Kill` makes. A message the kernel makes carries `false`.
+  `deliver` records it with the badge (`set_last_recv_badge`, `pack_last_recv`, bit 40 of `LastRecvBadge`); the
+  SDK reads both at once (`ServiceContext::last_recv`), and `last_recv_badge` is unchanged for `fs`. No syscall,
+  right or kernel responsibility is added.
+- The supervisor reads it straight after each receive and refuses `RESTART`, `SPAWN`, `INSTALL`, `UNINSTALL` and
+  `HANDOVER` from a sender without it, answering `FAILED` with the reason and logging it. Questions and USB
+  reports stay open. `godspeed-pm` is given SERVICE_CONTROL (its row, `COMMANDMENTS.baseline.toml`).
+- **F2.** A caller naming `supervisor` as a peer of a service it asks to start is refused.
+- **F3.** CLAUDE.md 6.2 and 14.1 say "five times in one supervisor's lifetime".
+- CLAUDE.md 14.4 states the rule; the amendment is in `docs/constitution-history.md`.
+- **Pinned** by A18 (`adv-a18`, a probe with no SERVICE_CONTROL: its restart is refused, its question answered),
+  and in MISCIS-Lean by `controls_flag_honest` and `queued_flag_honest` (`MISCIS/Sender.lean`,
+  `MISCIS/Proofs/Sender.lean`): a set flag always comes from a task that held SERVICE_CONTROL with WRITE at some
+  moment of the run, whatever the queues, receives and capability steps do. The check now audits 264 theorems.
+- **Cost:** one scan of the sender's 64-slot table per send, with no lock (`holds_resource`), on the IPC path
+  (CLAUDE.md 21: the benchmark is below).
+- **Limit, recorded:** the flag says the sender held the capability when it sent, not that it still does when the
+  command runs. A holder that sends and then drops it has its command carried out, which it could have done itself.
+
+## Benchmark (2026-12-13)
+
+`osdev test perf` (B1-B10), KVM in WSL, one QEMU at a time, three runs each of the commit before (ac4b57f8) and of
+this change, interleaved. Cycles; the median of three, and the change in it:
+
+| | before | after | median |
+|---|---|---|---|
+| B1 same-core round trip p50 | 839,588 / 1,082,722 / 1,111,154 | 988,582 / 1,139,500 / 1,224,032 | +5.2% |
+| B2 cross-core round trip p50 | 1,774,090 / 5,086,878 / 2,427,088 | 1,344,006 / 2,636,242 / 2,695,902 | +8.6% |
+| B4 cap validation | 240,234 / 237,293 / 310,240 | 225,192 / 275,533 / 253,650 | +5.6% |
+| B9 4 KiB send | 2,569,620 / 2,260,681 / 2,495,964 | 2,626,811 / 2,405,442 / 2,539,674 | +1.8% |
+| B6 kill + spawn | 11,305,346 / 13,251,184 / 11,238,342 | 13,084,210 / 14,642,892 / 15,917,371 | +29.5% |
+
+- **The IPC path moves inside its own noise.** B1, B2, B4 and B9 change by 2-9% at the median, while the three
+  runs of the SAME build differ by up to 30% (B1) and 3x (B2). The stamp is at most 64 slot compares per send
+  against a round trip near a million cycles, which is below what this rig can see.
+- **B7 and B8 each had one wild run** (858,139 and 617,678) and a third that matches before (391,708 against 380,853;
+  268,262 against 262,788). B8 is an `AllocMem` loop with no IPC in it.
+- **B6 is NOT explained.** All three runs after are above all three before. The stamp is not on that path: `kill`
+  and a spawn make no user send, and the death notice the kernel makes carries `false` without a scan. Recorded as
+  seen, not explained away; a hardware run of BP6 (`iso-bp5`) is what would say whether it is real.
