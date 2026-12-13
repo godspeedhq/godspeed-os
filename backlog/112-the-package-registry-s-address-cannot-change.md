@@ -24,30 +24,30 @@
 - **Changing a registry's signing root silently.** The root is what says which registry it is. A move keeps
   the root; a registry with another root is another registry.
 - **Following a retired address for a registry signed by any other root.** Only the default's own root
-  moves automatically.
+  moved automatically, while that existed.
+- **Moving machines on their own at all, before v1** (the operator, 2026-12-13). No machine is in use yet, so
+  nothing needs following (CLAUDE.md 26.2); the move is the operator's edit of a line. It comes back, from this
+  entry's history, if machines in the field ever need it.
 
 ## The plan (decided 2026-12-12 by the operator)
 
 1. A registry's address can change, keeping its name and root. (First built as `godspeed registry move`;
    since backlog/fixed/114 the operator changes the address on its line, and `move` says so.)
-2. Machines move on their own: every address the default has left is a `retired` line in the image's
-   `default-config`. A registry still at one of them and signed by the default's root is reached at the
-   current address by every command, which says so and asks for its line to be changed (backlog/fixed/114: the
-   program no longer writes the file). The operator chose this over leaving it to each machine's operator.
+2. Machines moved on their own, through `retired` lines in the image's `default-config`. Built, then
+   taken out on 2026-12-13 with its `registry-domain` suite (above, "ruled out").
 3. The hosting requirements written in `utilities/61_godspeed.md` section 2.
 3a. RSA is NOT supported, said plainly (the operator's call, 2026-12-12). It was built (commit `789f6156`:
    PKCS#1 v1.5 and PSS, heap-free, 9 tests, the live suite 174/0) and withdrawn: the registry works end to
    end with ECDSA, and a registry of one's own can use an ECDSA certificate. ECDSA-only limits reach, not
    security.
 4. **The new domain is not set up yet.** The default stays at the `workers.dev` address until the domain
-   serves the registry. Then, in one change: the new address goes on the `registry default` line, the old one
-   on a `retired default` line, and the new domain's certificate chain is checked live against the TLS client's
-   limits. A Cloudflare custom domain may be issued by another certificate authority than `workers.dev`'s
+   serves the registry. Then, in one change: the new address goes on the `registry default` line, and the new
+   domain's certificate chain is checked live against the TLS client's limits. A Cloudflare custom domain may be issued by another certificate authority than `workers.dev`'s
    Let's Encrypt, and if so that root ships in the `tls-roots` folder too.
 
 ## Done so far on the branch
 
-- `config.rs`: a list of retired addresses (empty), `same_address`, and the move (now `moved`), with four host
+- `config.rs`: a list of retired addresses (empty), an address comparison, and the move, with four host
   tests. A test was seen to fail with the root check removed.
 - `main.rs`: the `move` subcommand, and the automatic move in `load`, which every command reads through.
 - The shell: the `[y/N]` question, the help text, and `move` refused as the start of a pipe.
@@ -57,13 +57,18 @@
 - `osdev test godspeed` checks `registry move` (asks, moves, refuses the same address, an unknown registry,
   `http://`, and a pipe): 174 passed, 0 failed against the live registry, 2026-12-12.
 
-- The automatic move, rehearsed in QEMU before the domain exists: `osdev test registry-domain` builds
-  `godspeed-pm` with `simulated-domain` (its default at `https://registry.10-0-2-2.sslip.io:8443`, workers.dev
+- The automatic move, rehearsed in QEMU before the domain exists: a `registry-domain` suite (since removed) built
+  `godspeed-pm` with a `simulated-domain` feature (its default at `https://registry.10-0-2-2.sslip.io:8443`, workers.dev
   retired). Public DNS (sslip.io) answers that name with QEMU's host address, where
   `scripts/simulated_registry.py` serves the real registry's files under a test certificate
   (`osdev/fixtures/sim-registry-*`). An old machine's settings moved on its first command and once only; the
   new address was refused until its root was trusted, then reached over verified TLS; the signed files matched
   the same pin; a registry at the old address with another root stayed. 13 passed, 0 failed, 2026-12-12.
+- 2026-12-13, the operator: the automatic move is taken out (the `retired` lines, `config::moved`,
+  `default-config-simulated`, the `simulated-domain` feature and the `registry-domain` suite). Reaching a
+  registry at its own domain over verified TLS stays tested by `osdev test self-hosted-registry`, which serves
+  a folder at the same sslip.io name and test certificate. The CLI's list of retired official addresses, on
+  `godspeed-cli`'s unpushed branch, is the same mechanism and is still there.
 - `godspeed-cli`, branch `feat/registry-address` (`be8fcaf`, not pushed): a list of retired official addresses (empty), followed
   by `resolve` and said on stderr; a token stored at an old address is the official registry's; the trust
   remembered for an old address moves to the new one once. 4 unit tests.
@@ -71,6 +76,5 @@
 ## Next
 
 The domain itself, when it is bought. Then, in one release of each: its address goes on the `registry default`
-line of `services/godspeed-pm/default-config` and in `OFFICIAL` in the CLI, workers.dev on a `retired default`
-line and in the CLI's list, and
+line of `services/godspeed-pm/default-config` and in `OFFICIAL` in the CLI, and
 `godspeed-registry` serves reads at it (its README's custom domain step).

@@ -125,6 +125,7 @@ Each file's name says what it was.
 [113](fixed/113-a-registry-of-your-own-needs-the-official-worker.md)
 [114](fixed/114-the-registry-settings-are-a-fixed-table-the-program-rewrites.md)
 [115](fixed/115-only-one-registry-is-searched-at-a-time.md)
+[116](fixed/116-the-registry-move-follows-machines-that-do-not-exist.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required

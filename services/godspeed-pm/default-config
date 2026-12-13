@@ -1,4 +1,4 @@
-# The registries a new Godspeed machine starts with (backlog/fixed/114, backlog/115).
+# The registries a new Godspeed machine starts with (backlog/fixed/114, backlog/fixed/115).
 #
 # This file is compiled into the image. On a machine's first start the package manager writes its own settings,
 # /system/services/godspeed/config, from the `registry` lines here, and never writes that file again:
@@ -7,10 +7,6 @@
 #
 #   registry <name> <address> <signing root>   a registry a new machine knows and searches: https://, by a DNS
 #                                              name. Every one is searched; a package two offer is refused
-#   retired <name> <old address>               an address that registry has left. A machine whose registry is
-#                                              still there, signed by the same root, uses the address above and
-#                                              says so. A line here is never taken out, so a machine that missed
-#                                              several moves still arrives.
 #
 # The signing root is the SHA-256 of the registry's trust/root/1.toml. It does not change when the address does.
 

@@ -938,6 +938,12 @@ old forms, so they are gone too, not kept readable: a `use` or `trust-root` line
 one-word `registry <url>` is not a registry line. The paragraphs above that say an older file still reads
 describe what was true until this change.
 
+**Changed 2026-12-13 by the operator: a registry's move is the operator's edit.** The image's `retired` lines,
+which moved a machine still at an address the default registry had left, are gone with the
+`registry-domain` suite that rehearsed them: no machine is in use yet, so none needs following (CLAUDE.md
+26.2). When the default registry gets its own domain, its line in `services/godspeed-pm/default-config`
+changes and a machine set up before that changes its own line.
+
 **What a hostile edit could do, recorded rather than hidden.** Until folder capabilities exist
 (`docs/filesystem-layout.md` phase 2), any service with a send cap to `fs` can write this file. Changing
 `registry` gains it nothing: the pinned trust root refuses metadata the registry did not sign. Adding a TLS

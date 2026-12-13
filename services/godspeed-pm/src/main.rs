@@ -227,7 +227,7 @@ pub(crate) struct Rows {
     note: Cell,
     /// The columns are `item value note`, the shape every answer had and every failure still has.
     triple: bool,
-    /// What the operator should know whatever the answer's shape (a registry moved, or plain http): put before
+    /// What the operator should know whatever the answer's shape (a registry is plain http): put before
     /// the note in the `status` row, so a list's own columns do not lose it.
     warns: [Long; 2],
     nwarn: usize,
@@ -269,8 +269,7 @@ impl Rows {
         self.note = cell(args);
     }
 
-    /// A warning, said in the status row before its note. Two at most; a third is dropped, which only a
-    /// registry both moved and plain http and then warned about again could reach.
+    /// A warning, said in the status row before its note. Two at most; a third is dropped.
     pub(crate) fn warn(&mut self, args: core::fmt::Arguments<'_>) {
         // Said once: a registry is reached twice when it is first asked whether it has a package (backlog/fixed/115).
         let w = long(args);
@@ -441,7 +440,7 @@ fn read_settings<'c>(ctx: &'c ServiceContext, r: &mut Rows) -> Option<(FileText<
             return None;
         }
     };
-    let c = config::read(&mut t, false, |_| {});
+    let c = config::read(&mut t, |_| {});
     if let Some(p) = c.problem {
         r.fail("config", config::PATH, problem_text(&p).as_str());
         return None;
@@ -449,19 +448,8 @@ fn read_settings<'c>(ctx: &'c ServiceContext, r: &mut Rows) -> Option<(FileText<
     Some((t, c))
 }
 
-/// A registry about to be reached: at the address its shipped registry has moved to, when the image says it has
-/// left this one (`config::moved`), and a warning for each thing the operator should know - that it moved, and
-/// what to change; that it is plain http. Nothing is written: the move is made at every command until the line
-/// is changed.
+/// A registry about to be reached, with a warning when it is plain http.
 fn reaching(r: &mut Rows, reg: config::Reg) -> config::Reg {
-    let reg = match config::moved(&reg.get()) {
-        Some(m) => {
-            r.warn(format_args!("registry {} has moved to {} (same signing root): change its line in {}",
-                                m.get().name, m.get().url, config::PATH));
-            m
-        }
-        None => reg,
-    };
     if config::plain(reg.get().url) {
         r.warn(format_args!("registry {} is plain http: what is fetched is visible on the network; every signature is still checked",
                             reg.get().name));
@@ -494,7 +482,6 @@ fn problem_text(p: &config::Problem) -> Long {
         Bad::RegistryForm => long(format_args!("line {}: a registry is `registry <name> <url> <sha256:root>`", p.line)),
         Bad::SameName => long(format_args!("line {}: a registry called {} is on line {} already", p.line, w, p.at)),
         Bad::AllOff => long(format_args!("line {}: every registry is turned off with #, so none would be searched", p.line)),
-        Bad::RetiredHere => long(format_args!("line {}: `retired` lines are the image's (services/godspeed-pm/default-config), not this file's", p.line)),
         Bad::NotText => long(format_args!("line {}: not text", p.line)),
         Bad::TooLong => long(format_args!("line {}: longer than {} characters", p.line, config::LINE_MAX)),
         Bad::Unreadable => long(format_args!("{} could not be read", config::PATH)),
@@ -506,7 +493,7 @@ fn config_show(ctx: &ServiceContext, key: Option<&str>, r: &mut Rows) {
         Ok(t) => t,
         Err(why) => return r.fail("config", "unreadable", why.as_str()),
     };
-    let c = config::read(&mut t, false, |_| {});
+    let c = config::read(&mut t, |_| {});
     if let Some(k) = key {
         if k == "registry" {
             return r.fail(k, "not a plain setting", "registries are `godspeed registry`: every one searched, and their problems");
@@ -535,7 +522,7 @@ fn registry_list(ctx: &ServiceContext, r: &mut Rows) {
         Ok(t) => t,
         Err(why) => return r.fail("config", "unreadable", why.as_str()),
     };
-    let c = config::read(&mut t, false, |p| r.fail("problem", config::PATH, problem_text(p).as_str()));
+    let c = config::read(&mut t, |p| r.fail("problem", config::PATH, problem_text(p).as_str()));
     config::each_registry(&mut t, &c, |reg, line| {
         let mut note = long(format_args!("signed by {}", reg.pin));
         if line == 0 {
@@ -543,9 +530,6 @@ fn registry_list(ctx: &ServiceContext, r: &mut Rows) {
         }
         if config::plain(reg.url) {
             let _ = write!(note, "; plain http, visible on the network");
-        }
-        if let Some(m) = config::moved(reg) {
-            let _ = write!(note, "; MOVED to {}: change line {}", m.get().url, line);
         }
         r.row(reg.name, reg.url, note.as_str());
     });
@@ -807,7 +791,7 @@ fn with_ready(ctx: &ServiceContext, r: &mut Rows, pick: Pick<'_>, f: &mut dyn Fn
     // The roots, when any registry reached is https; a plain one has no certificate to check.
     let mut https = false;
     config::each_registry(&mut t, &c, |reg, _| {
-        https |= !config::plain(config::moved(reg).map_or(config::Reg::of(reg), |m| m).get().url);
+        https |= !config::plain(reg.url);
     });
     let mut roots = Roots::new();
     if https && !read_roots(ctx, r, c.get("tls-roots"), &mut roots) { return; }
@@ -850,7 +834,7 @@ fn with_ready(ctx: &ServiceContext, r: &mut Rows, pick: Pick<'_>, f: &mut dyn Fn
     }
 }
 
-/// `f` with `reg` ready to reach: at the address it has moved to, if it has (with the warnings), its address read.
+/// `f` with `reg` ready to reach: its warnings said, its address read.
 fn on(r: &mut Rows, c: &config::Config, reg: config::Reg, now: u64, roots: &Roots,
       f: &mut dyn FnMut(&packages::Ready<'_>, &Roots, &mut Rows)) {
     let held = reaching(r, reg);
@@ -934,7 +918,7 @@ fn trust_reset(ctx: &ServiceContext, r: &mut Rows, name: &str) {
         Err(why) => return r.fail("config", "unreadable", why.as_str()),
     };
     // Forgetting is allowed whatever else the file says: it is how a pin that changed is met again.
-    let c = config::read(&mut t, false, |_| {});
+    let c = config::read(&mut t, |_| {});
     if let Some(reg) = named(&mut t, &c, r, name) {
         chain::reset(ctx, r, &reg.get());
     }

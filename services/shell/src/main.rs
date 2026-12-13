@@ -6717,7 +6717,6 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("turn one off", "put # in front of its line", ""),
             ("remove or move one", "delete its line, or change its address: its name and root keep what was fetched from it", ""),
             ("http://", "a registry may be plain http, by name or IPv4 address (a lab): every command says what is fetched is visible on the network; every signature is still checked", ""),
-            ("when a shipped registry moves", "a registry still at an address the image says it has left, signed by its root, is reached at the new one, and every command says to change its line", ""),
             ("what an install remembers", "the registry it came from: an update fetches from there", ""),
         ], false),
         ("godspeed", "search") => help_block(ctx, "godspeed search", "the packages the registries vouch for", &[
@@ -16815,7 +16814,7 @@ fn godspeed_present(ctx: &ShellCtx, mut t: Table) -> Result<(), ShellError> {
     // The status row's note is what a list's rows do not say about themselves (the chain it was verified
     // by, a count, why it is empty), so it is printed under the answer rather than dropped with the row.
     // As long as the package manager's longest note (`Long`: two settings lines, a warning that a registry
-    // moved or is plain http before the chain it was verified by), so neither is cut.
+    // is plain http before the chain it was verified by), so neither is cut.
     let mut note = [0u8; 1024];
     let mut nl = 0usize;
     if let Some(r) = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"status") {

@@ -117,15 +117,9 @@ address is believed unless the registry's own root signs it, so a move can lose 
 let another registry's packages in. Taking a registry out and adding it under a new name would instead leave
 every package fetched from it naming a registry this machine no longer knows.
 
-**When a shipped registry moves, machines follow on their own.** The registries a new machine knows, and
-every address one of them has left, are a file built into the image, not code:
-`services/godspeed-pm/default-config`, whose `retired <name> <old address>` lines say what was left. A
-registry still at a retired address, AND signed by that registry's root, is reached at the current address by
-every command, which says so and asks for its line to be changed; `godspeed registry` notes it as `MOVED`, with
-the line. Nothing is written for the operator. A registry signed by any other root is never moved, whatever
-its address. A retired line is added when an address is left and never taken out, so a machine that was off
-through several moves still arrives. A `retired` line in the machine's own file is a problem: it is the
-image's to say.
+**The registries a new machine knows** are a file built into the image, not code:
+`services/godspeed-pm/default-config`. A machine already set up keeps the address its own file names; when a
+shipped registry moves, the operator changes that line. Nothing moves a machine on its own.
 
 **Running a registry of your own.** A registry is static files served over HTTPS, in the layout a package
 file carries (`docs/developer-services-design.md` 15.1), signed by a root whose SHA-256 is the pin on its

@@ -27,7 +27,7 @@
 //! the caller, never picked, so there is no priority to decide.
 //!
 //! WHAT A NEW MACHINE STARTS WITH is not Rust: it is `services/godspeed-pm/default-config` ([`SHIPPED`]), in this
-//! file's own form plus `retired` lines, which say where a shipped registry has moved from ([`moved`]).
+//! file's own form. Changing the official registry's address is changing that file and building a new image.
 
 /// The file, in the service's own folder (`docs/filesystem-layout.md`, L2).
 pub const DIR: &str = "/system/services/godspeed";
@@ -47,14 +47,9 @@ pub const VALUE_MAX: usize = 200;
 /// The largest first-start file: the shipped registries and every setting. A host test keeps it inside.
 pub const FIRST_MAX: usize = 4096;
 
-/// What a new machine starts with (backlog/fixed/114): its registries and the one in use, and the addresses those
-/// registries have left. Changing the official registry's address is changing this file.
-#[cfg(not(feature = "simulated-domain"))]
+/// What a new machine starts with (backlog/fixed/114): its registries. Changing the official registry's address is
+/// changing this file.
 pub const SHIPPED: &[u8] = include_bytes!("../default-config");
-/// THE MOVE, REHEARSED (`osdev test registry-domain`, never an image): the default registry at a domain of its
-/// own, and the `workers.dev` address it has left.
-#[cfg(feature = "simulated-domain")]
-pub const SHIPPED: &[u8] = include_bytes!("../default-config-simulated");
 
 /// One plain setting: its name, its default, and what it is (shown by `godspeed config`).
 pub struct Key {
@@ -248,8 +243,6 @@ pub enum Entry<'l> {
     /// Empty, or only a comment.
     Blank,
     Registry(Registry<'l>),
-    /// `retired <name> <old url>`: in the shipped file only.
-    Retired(&'l str, &'l str),
     /// A plain setting: its place in [`KEYS`], and its value.
     Setting(usize, &'l str),
 }
@@ -275,14 +268,6 @@ pub fn entry(raw: &str) -> Result<Entry<'_>, Wrong<'_>> {
             }
             (None, ..) => Err((Bad::NoValue, "registry")),
             _ => Err((Bad::RegistryForm, "registry")),
-        },
-        "retired" => match (w1, w2, w3) {
-            (Some(name), Some(old), None) => {
-                name_check(name).map_err(|why| (Bad::Invalid(why), "retired"))?;
-                self::url(old).map_err(|why| (Bad::Invalid(why), "retired"))?;
-                Ok(Entry::Retired(name, old))
-            }
-            _ => Err((Bad::Invalid("retired <name> <old address>"), "retired")),
         },
         _ => {
             let Some(i) = KEYS.iter().position(|k| k.name == key) else {
@@ -412,8 +397,6 @@ pub enum Bad {
     /// Every registry the file names is turned off with `#`; `line` is the first. Nothing would be searched, and
     /// the image's registry is not used in their place behind the operator's back.
     AllOff,
-    /// `retired` outside the shipped file: where a shipped registry has moved is the image's to say.
-    RetiredHere,
     NotText,
     TooLong,
     Unreadable,
@@ -433,16 +416,15 @@ impl Config {
     /// How many registries are searched: the file's, or the image's when the file names none.
     pub fn count(&self) -> usize {
         if self.registries == 0 {
-            read(&mut Bytes(SHIPPED), true, |_| {}).registries
+            read(&mut Bytes(SHIPPED), |_| {}).registries
         } else {
             self.registries
         }
     }
 }
 
-/// Read the whole file and check every line. `shipped` is the shipped file ([`SHIPPED`]), where `retired` lines
-/// belong. `each` is told every problem, in order; the first is also `problem`.
-pub fn read<T: Text>(t: &mut T, shipped: bool, mut each: impl FnMut(&Problem)) -> Config {
+/// Read the whole file and check every line. `each` is told every problem, in order; the first is also `problem`.
+pub fn read<T: Text>(t: &mut T, mut each: impl FnMut(&Problem)) -> Config {
     let mut c = Config {
         values: core::array::from_fn(|i| (Small::of(KEYS[i].default), Source::Default)),
         first_off: None,
@@ -499,11 +481,6 @@ pub fn read<T: Text>(t: &mut T, shipped: bool, mut each: impl FnMut(&Problem)) -
                 }
                 c.registries += 1;
             }
-            Ok(Entry::Retired(..)) => {
-                if !shipped {
-                    note(&mut c, Problem::new(no, Bad::RetiredHere, "retired"));
-                }
-            }
             Ok(Entry::Setting(i, v)) => {
                 if set & (1 << i) != 0 {
                     note(&mut c, Problem::new(no, Bad::Twice, KEYS[i].name));
@@ -537,7 +514,7 @@ pub enum Found {
 pub fn find<T: Text>(t: &mut T, c: &Config, name: &str) -> Found {
     if c.registries == 0 {
         // A file that names no registry knows the shipped ones, as a new machine does.
-        let sc = read(&mut Bytes(SHIPPED), true, |_| {});
+        let sc = read(&mut Bytes(SHIPPED), |_| {});
         return match find(&mut Bytes(SHIPPED), &sc, name) {
             Found::Yes(r, _) => Found::Yes(r, 0),
             _ => Found::No,
@@ -654,44 +631,9 @@ impl Seen {
 /// The first registry [`SHIPPED`] names: what a host test expects a file naming none to search.
 #[cfg(test)]
 fn shipped_first() -> Reg {
-    shipped_first_of(SHIPPED)
+    read(&mut Bytes(SHIPPED), |_| {}).first.unwrap_or(Reg { name: Small::EMPTY, url: Small::EMPTY, pin: Small::EMPTY })
 }
 
-#[cfg(test)]
-fn shipped_first_of(bytes: &[u8]) -> Reg {
-    read(&mut Bytes(bytes), true, |_| {}).first.unwrap_or(Reg { name: Small::EMPTY, url: Small::EMPTY, pin: Small::EMPTY })
-}
-
-/// `r` at the address its registry has moved to, when [`SHIPPED`] says so: a `retired <name> <old>` line whose
-/// old address is `r`'s, naming a shipped registry signed by `r`'s root and now elsewhere. Its name and root
-/// are kept, so what this machine has accepted from it and the packages fetched from it carry over. A registry
-/// signed by another root is never moved, whatever its address, because the root is what says which it is.
-pub fn moved(r: &Registry<'_>) -> Option<Reg> {
-    moved_in(SHIPPED, r)
-}
-
-fn moved_in(shipped: &[u8], r: &Registry<'_>) -> Option<Reg> {
-    let c = read(&mut Bytes(shipped), true, |_| {});
-    let mut lines = Lines::new();
-    let mut line = Line::new();
-    let mut t = Bytes(shipped);
-    loop {
-        match lines.next(&mut t, &mut line) {
-            Step::Line => {}
-            Step::TooLong => continue,
-            Step::Unreadable | Step::End => return None,
-        }
-        let Some(Ok(Entry::Retired(name, old))) = line.text().map(entry) else { continue };
-        if !same_address(r.url, old) {
-            continue;
-        }
-        if let Found::Yes(s, _) = find(&mut Bytes(shipped), &c, name) {
-            if s.pin.as_str() == r.pin && !same_address(r.url, s.url.as_str()) {
-                return Some(Reg { name: Small::of(r.name), url: s.url, pin: s.pin });
-            }
-        }
-    }
-}
 
 /// The file written on first start: the shipped registries, every setting at its default,
 /// and what each is, so the file always shows what is in effect and nothing is a hidden default (26.4). `None`
@@ -781,12 +723,6 @@ pub fn name_check(name: &str) -> Result<(), &'static str> {
     if ok { Ok(()) } else { Err("a registry's name is 1 to 32 lower-case letters, digits and hyphens") }
 }
 
-/// Whether two registry addresses name the same place: the same scheme, host, port and path once read, so a
-/// trailing `/` or a written-out `:443` does not make one address two. An address that does not read is the
-/// same as nothing.
-pub fn same_address(a: &str, b: &str) -> bool {
-    plain(a) == plain(b) && matches!((url(a), url(b)), (Ok(x), Ok(y)) if x == y)
-}
 
 /// The registry's signing root: `sha256:` and 64 hex digits.
 pub fn pin_check(pin: &str) -> Result<(), &'static str> {
@@ -989,7 +925,7 @@ mod tests {
 
     fn cfg(text: &str) -> (Config, Vec<Problem>) {
         let mut all = Vec::new();
-        let c = read(&mut Bytes(text.as_bytes()), false, |p| all.push(*p));
+        let c = read(&mut Bytes(text.as_bytes()), |p| all.push(*p));
         (c, all)
     }
 
@@ -1027,7 +963,7 @@ mod tests {
                 Err(())
             }
         }
-        let c = read(&mut Broken, false, |_| {});
+        let c = read(&mut Broken, |_| {});
         assert_eq!(c.problem.map(|p| p.what), Some(Bad::Unreadable));
     }
 
@@ -1039,7 +975,7 @@ mod tests {
             text += &reg_line(&std::format!("r{i}"), &std::format!("https://r{i}.example/"), PIN_B);
         }
         let mut t = Bytes(text.as_bytes());
-        let c = read(&mut t, false, |_| {});
+        let c = read(&mut t, |_| {});
         assert!(c.problem.is_none(), "{:?}", c.problem);
         assert!(matches!(find(&mut t, &c, "r999"), Found::Yes(r, 1000) if r.get().url == "https://r999.example/"));
         assert_eq!((c.count(), only(&mut t, &c)), (1000, None));
@@ -1047,7 +983,7 @@ mod tests {
         each_registry(&mut t, &c, |_, _| n += 1);
         assert_eq!(n, 1000);
         // The same read a byte at a time.
-        let c = read(&mut Drip(text.as_bytes()), false, |_| {});
+        let c = read(&mut Drip(text.as_bytes()), |_| {});
         assert!(c.problem.is_none());
     }
 
@@ -1070,7 +1006,7 @@ mod tests {
         let file = [reg_line("default", "https://a.example/", PIN_A), reg_line("mirror", "https://b.example/", PIN_B),
                     ].concat();
         let mut t = Bytes(file.as_bytes());
-        let c = read(&mut t, false, |_| {});
+        let c = read(&mut t, |_| {});
         assert!(c.problem.is_none(), "{:?}", c.problem);
         assert_eq!(c.count(), 2);
         let mut names = Vec::new();
@@ -1081,7 +1017,7 @@ mod tests {
         assert_eq!(only(&mut t, &c), None, "two: each is asked");
         let one = reg_line("a", "https://a.example/", PIN_B);
         let mut t = Bytes(one.as_bytes());
-        let c = read(&mut t, false, |_| {});
+        let c = read(&mut t, |_| {});
         assert_eq!(only(&mut t, &c).map(|r| r.get().name == "a"), Some(true));
         for gone in ["use a\n", "trust-root sha256:x\n"] {
             assert_eq!(cfg(gone).0.problem.map(|p| p.what), Some(Bad::UnknownKey), "{gone}");
@@ -1120,17 +1056,15 @@ mod tests {
         assert_eq!(cfg("# x\ntimeout-secs 0\n").0.problem.map(|p| p.line), Some(2));
         let mut bytes = Vec::from(&b"timeout-secs 5\n"[..]);
         bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
-        assert_eq!(read(&mut Bytes(&bytes), false, |_| {}).problem.map(|p| (p.what, p.line)), Some((Bad::NotText, 2)));
+        assert_eq!(read(&mut Bytes(&bytes), |_| {}).problem.map(|p| (p.what, p.line)), Some((Bad::NotText, 2)));
         let long = std::format!("timeout-secs 5\n# {}\n", "x".repeat(LINE_MAX));
         assert_eq!(cfg(&long).0.problem.map(|p| (p.what, p.line)), Some((Bad::TooLong, 2)));
-        // Where a shipped registry has moved from is the image's to say, never the machine's file.
-        assert_eq!(cfg("retired default https://old.example/\n").0.problem.map(|p| p.what), Some(Bad::RetiredHere));
     }
 
     #[test]
     fn no_registry_line_is_the_shipped_ones() {
         let mut t = Bytes(b"timeout-secs 9\n");
-        let c = read(&mut t, false, |_| {});
+        let c = read(&mut t, |_| {});
         assert!(c.problem.is_none());
         assert_eq!(only(&mut t, &c), Some(shipped_first()));
         let name = shipped_first();
@@ -1140,13 +1074,11 @@ mod tests {
         assert_eq!(lines, [0]);
     }
 
-    /// The shipped file, both of them: it reads; it names a registry and no `use`; every registry is https; every
-    /// `retired` line names a registry it has, at an address that reads and is not that registry's own; and the
-    /// first-start file made from it fits and reads back with the same registry in use.
+    /// The shipped file: it reads, it names a registry, and every registry is https.
     fn shipped_holds(bytes: &[u8]) {
         let mut problems = Vec::new();
         let mut t = Bytes(bytes);
-        let c = read(&mut t, true, |p| problems.push(*p));
+        let c = read(&mut t, |p| problems.push(*p));
         assert!(problems.is_empty(), "{problems:?}");
         assert!(c.first.is_some(), "a registry");
         let mut regs = 0;
@@ -1155,20 +1087,10 @@ mod tests {
             assert!(!plain(r.url), "{} is http://: what a new machine trusts out of the box is https", r.name);
         });
         assert!(regs >= 1);
-        let mut lines = Lines::new();
-        let mut line = Line::new();
-        while lines.next(&mut t, &mut line) == Step::Line {
-            if let Some(Ok(Entry::Retired(name, old))) = line.text().map(entry) {
-                let Found::Yes(r, _) = find(&mut Bytes(bytes), &c, name) else { panic!("retired {name}: no such registry") };
-                assert!(!same_address(old, r.get().url), "retired {name} {old}: its current address");
-            }
-        }
     }
 
     #[test]
     fn the_shipped_files_read() {
-        shipped_holds(include_bytes!("../default-config"));
-        shipped_holds(include_bytes!("../default-config-simulated"));
         shipped_holds(SHIPPED);
     }
 
@@ -1177,13 +1099,12 @@ mod tests {
         let mut buf = [0u8; FIRST_MAX];
         let n = first_start_file(&mut buf).expect("fits");
         let mut t = Bytes(&buf[..n]);
-        let c = read(&mut t, false, |_| {});
+        let c = read(&mut t, |_| {});
         assert!(c.problem.is_none(), "{:?}", c.problem);
         assert_eq!(only(&mut t, &c), Some(shipped_first()));
         for (i, k) in KEYS.iter().enumerate() {
             assert_eq!(c.value(i), (k.default, Source::File));
         }
-        assert!(!core::str::from_utf8(&buf[..n]).unwrap().contains("retired"));
     }
 
     #[test]
@@ -1193,30 +1114,6 @@ mod tests {
         }
     }
 
-    /// A registry at an address its shipped registry has left, signed by that registry's root, moves; nothing
-    /// else does: not one signed by another root there, not one already at the new address.
-    #[test]
-    fn a_registry_moves_from_an_address_it_has_left_and_nothing_else_does() {
-        let shipped = [reg_line("default", "https://registry.example/", PIN_A),
-                       String::from("retired default https://old.example.workers.dev
-retired default https://older.example/
-")].concat();
-        let s = shipped.as_bytes();
-        let new = "https://registry.example/";
-        let at_old = Registry { name: "mine", url: "https://old.example.workers.dev/", pin: PIN_A };
-        assert_eq!(moved_in(s, &at_old).map(|m| m.get() == Registry { name: "mine", url: new, pin: PIN_A }), Some(true),
-                   "its name kept, its address the new one");
-        assert!(moved_in(s, &Registry { url: "https://older.example", ..at_old }).is_some(), "from any address it has left");
-        assert_eq!(moved_in(s, &Registry { pin: PIN_B, ..at_old }), None, "another root is another registry");
-        assert_eq!(moved_in(s, &Registry { url: new, ..at_old }), None, "already there");
-        assert_eq!(moved_in(s, &Registry { url: "https://other.example/", ..at_old }), None, "never there");
-        // Today's image ships no retired address, so nothing moves; the rehearsal's moves workers.dev.
-        assert_eq!(moved_in(include_bytes!("../default-config"), &Registry { name: "default", url: "https://x.example/", pin: PIN_A }), None);
-        let sim = include_bytes!("../default-config-simulated");
-        let d = shipped_first_of(include_bytes!("../default-config"));
-        let wd = Registry { name: "default", url: d.get().url, pin: d.get().pin };
-        assert_eq!(moved_in(sim, &wd).map(|m| m.get().url == shipped_first_of(sim).get().url), Some(true));
-    }
 
     #[test]
     fn registry_addresses() {
@@ -1235,16 +1132,6 @@ retired default https://older.example/
         assert!(url(&long).is_err());
     }
 
-    #[test]
-    fn addresses_that_read_the_same_are_the_same() {
-        assert!(same_address("https://a.example", "https://a.example/"));
-        assert!(same_address("https://a.example:443/", "https://a.example/"));
-        assert!(same_address("http://a.example:80/", "http://a.example/"));
-        assert!(!same_address("https://a.example:8443/", "https://a.example/"));
-        assert!(!same_address("https://a.example/x/", "https://a.example/"));
-        assert!(!same_address("http://a.example:443/", "https://a.example/"), "another scheme is another place");
-        assert!(!same_address("ftp://a.example/", "ftp://a.example/"), "not a registry address at all");
-    }
 
     #[test]
     fn registry_names_and_pins() {
