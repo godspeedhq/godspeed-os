@@ -738,7 +738,7 @@ def _parse_case(path):
     That distinction was learned the hard way twice. This loader used to read with `newline=""` and
     let whatever endings the file happened to carry become part of the plant, on the argument that
     "some fixtures are ABOUT bytes" - and one is: the CRLF case plants a boot config with carriage
-    returns. But `* text=auto` gives a Windows checkout CRLF and everyone else LF, so that fixture
+    returns. But `* text=auto` gave a Windows checkout CRLF and everyone else LF, so that fixture
     measured the CHECKOUT rather than the checker: it fired here and would have found nothing in CI.
     And a CRLF case file breaks `--- with ---`, so two `mode: replace` cases reported a malformed
     case on a machine where nothing was malformed.

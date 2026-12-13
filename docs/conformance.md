@@ -202,8 +202,9 @@ Every one of these was found by running the tool on the real tree, and none of t
 code. That is the argument for UI fixtures arriving a day early.
 
 **1. The fixer invented its own scope.** First run offered to "fix" 562 files. This is a Windows
-checkout and `.gitattributes` says `* text=auto`, so CRLF in the working tree is NORMAL; only `*.sh`,
-`*.gsh`, `*.gs` and `boot/**` are declared `eol=lf`. It also stripped trailing whitespace, which NO
+checkout and `.gitattributes` then said `* text=auto`, so CRLF in the working tree was NORMAL; only `*.sh`,
+`*.gsh`, `*.gs` and `boot/**` were declared `eol=lf`. (Since 2026-12-13 the catch-all is `* text=auto eol=lf`,
+which is git's to apply; the gate still checks the working tree only under the named rules.) It also stripped trailing whitespace, which NO
 gate polices - a rule invented by the tool, which is §26.2 backwards. Fixed by DERIVING scope from the
 checkers: it imports `dash_check` for its file set and `line_ending_check` for its `.gitattributes`
 rules. **That is now the rule: `conform` may only fix what a gate would fail you for, and it takes the

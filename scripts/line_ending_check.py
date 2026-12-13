@@ -76,6 +76,13 @@ def matches(rel, pattern):
     (`*.sh`). An unhandled shape is reported rather than silently matching nothing, because a pattern
     this cannot read is a rule that is not being enforced.
     """
+    if pattern == "*":
+        # The catch-all `* text=auto eol=lf` is git's rule, applied on checkout and on commit, so a CR
+        # an editor adds never reaches the repository. This check is for bytes that leave the
+        # machine WITHOUT passing through git (a card, a binary that bakes a script in), and those
+        # have rules of their own below it. Matching nothing here is the reading of that rule, not
+        # a failure to read it.
+        return False
     if pattern.endswith("/**"):
         return rel.startswith(pattern[:-2])
     if pattern.startswith("*."):
