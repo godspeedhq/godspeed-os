@@ -501,6 +501,10 @@ const EXTRA_CHECKS: &[&str] = &[
     // the kill path). No tool interleaves threads, so a swapped pair of SeqCst stores compiled and passed every
     // test. Reads `scheduler.rs` and runs its own mutants every time.
     "scripts/source_order_check.py",
+    // WHO CAN EVER HOLD A PRIVILEGE (MISCIS-Lean CAP-L11). The Lean model's grant table is generated from the
+    // privileges Commandment VII pins per spawn row; this fails if the two differ, or if the supervisor sets a
+    // spawn's privileges anywhere VII does not read. Runs its own mutants every time.
+    "scripts/grant_table_check.py",
     // A doc that names a FUNCTION must name one that exists. `doc_refs.py` checks the other half
     // (paths), and a RENAME breaks this half silently because the prose still reads correctly -
     // four had rotted when this was written, including one in CLAUDE.md pointing at a file an

@@ -271,3 +271,16 @@ open MISCIS
 #print axioms packages_flag_honest
 #print axioms MISCIS.Tests.Sender.reach_k2
 #print axioms MISCIS.Tests.Sender.forged_unreachable
+#print axioms privHeld_reach
+#print axioms greach_reachable
+#print axioms holder_row
+#print axioms usable_never_granted
+#print axioms only_shell_powers_off
+#print axioms only_shell_reboots
+#print axioms service_control_holders
+#print axioms package_control_holders
+#print axioms godspeed_pm_cannot_kill
+#print axioms keyboard_readers
+#print axioms MISCIS.Tests.Grants.reach_shell
+#print axioms MISCIS.Tests.Grants.observe_cannot_name_power_off
+#print axioms MISCIS.Tests.Grants.forged_unreachable

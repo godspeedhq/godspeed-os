@@ -129,7 +129,7 @@ Each file's name says what it was.
 [116](fixed/116-the-registry-move-follows-machines-that-do-not-exist.md)
 [117](fixed/117-a-requirement-could-come-from-another-registry.md)
 [118](fixed/118-the-supervisor-did-not-ask-who-sent-a-command.md)
-[120](fixed/120-the-registry-settings-were-edited-by-remembering-their-path.md)
+[120](fixed/120-the-registry-settings-were-edited-by-remembering-their-path.md) [121](fixed/121-who-can-hold-a-privilege-is-pinned-but-not-proved.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required

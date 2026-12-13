@@ -397,6 +397,10 @@ os/
                          #   map), task/mod.rs (a privilege is minted as the resource it was checked
                          #   against) and interrupt/route.rs (a released route's line is masked); runs its
                          #   own mutants every time
+    grant_table_check.py #   MISCIS-Lean's `GrantTable.lean` is the privileges Commandment VII pins per spawn
+                         #   row, and the supervisor sets a spawn's privileges nowhere else; the proofs in
+                         #   `Proofs/Grants.lean` (only the shell powers off, ...) read that table. Runs its
+                         #   own mutants every time
     host_test_check.py   #   the host-side tests (drivers' wire formats, `cargo test -p kernel --lib`,
                          #   `tests/host-ipc`) on every build (backlog/90 E3, E4)
     mutants_check.py     #   the kernel's mutation survivors are a ratchet (`kernel/mutants-survivors.txt`);

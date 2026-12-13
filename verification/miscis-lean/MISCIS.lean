@@ -64,3 +64,6 @@ import MISCIS.JoinHandshake
 import MISCIS.Proofs.JoinHandshake
 import MISCIS.Sender
 import MISCIS.Proofs.Sender
+import MISCIS.GrantTable
+import MISCIS.Grants
+import MISCIS.Proofs.Grants

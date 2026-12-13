@@ -32,3 +32,4 @@ import Tests.JoinMemAct
 import Tests.JoinIrqLife
 import Tests.JoinHandshake
 import Tests.Sender
+import Tests.Grants

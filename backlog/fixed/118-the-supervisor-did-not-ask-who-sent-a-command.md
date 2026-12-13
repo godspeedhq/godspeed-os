@@ -97,6 +97,14 @@ authority and chose a privilege of its own over moving the supervisor calls into
   `controls_flag_honest` holds for both; `packages_flag_honest` names the second (265 theorems).
 - **Cost:** a second scan of the sender's table per send. CLAUDE.md 14.4 and `docs/constitution-history.md` record
   the amendment.
+- **Benchmark** (B1-B10, `5b3b8eb5` before against `3e114ccb` after, three interleaved runs each, KVM in WSL, one
+  QEMU at a time; the scripts are the 118 round's). Median change: B1 p50 +9.5%, B2 p50 +41% (its runs spread
+  2.0M-4.4M cycles), B3 +0.4%, B4 +7.7%, B5 +28.5%, B6 +37.2%, B7 +35.4%, B8 +8.9%, B9 +5.3%, B10 +18.5%. Most of
+  those ranges overlap between before and after, so they are noise at this sample size. **B6 does not overlap:**
+  restart cost was 12.1M-13.9M cycles before and 17.5M-24.5M after, in all three pairs. It rose in the 118 round
+  too (11.2M-13.3M to 13.1M-15.9M), and that round's after agrees with this round's before, so the two rises add up.
+  **Not explained.** Neither change adds more to a restart than a few table checks and one more privilege row,
+  hundreds of cycles against millions. Recorded rather than explained away; finding the cause is open.
 
 ## Benchmark (2026-12-13)
 
