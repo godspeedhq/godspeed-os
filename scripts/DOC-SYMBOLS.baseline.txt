@@ -146,3 +146,4 @@ amdvi_translation_result           # docs/driver-library.md - QEMU amd-iommu tra
 dma_alloc_coherent                 # docs/driver-porting.md - Linux DMA API, EXTERNAL; the 'in a Linux driver' column of the table mapping a C driver's kernel calls to gs::driver (26.14)
 request_irq                        # docs/driver-porting.md - Linux interrupt API, EXTERNAL; same table, mapped to gs::driver::irq
 dev_err                            # docs/driver-porting.md - Linux device logging, EXTERNAL; same table, mapped to ctx.log_fmt
+hw_pci_id                          # backlog/127 - the contract key it designs; not built yet, leaves when it is

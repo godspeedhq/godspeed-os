@@ -1,0 +1,114 @@
+# 127. A PCI driver package cannot name its device, only its class
+
+**Status: OPEN (2026-12-14). Designed, not built.** Found by the stranger test of the porting guide
+(`docs/stranger-test.md` runs 5 to 7, evidence `audits/2026-12-14-driver-porting-stranger-test.md`). The operator
+asked for the design to be decided in the spirit of the project rather than left as questions; the decisions are
+below with their reasons, and are the operator's to overturn.
+
+## What is wrong
+
+A driver package's contract asks for a PCI device by class (`hw_pci_class`) and nothing else. On a machine with two
+devices of that class the package is granted the first in bus order, whichever chip it was written for.
+
+Under `gdcs run`, whose machine always has an e1000 beside the device a driver declares, an RTL8139 driver package
+had three problems:
+- **It was granted the e1000** (`00:04.0`) and not the RTL8139 (`00:05.0`).
+- **The supervisor stood down the in-tree `nic-driver`** that was driving the e1000, so the machine lost its network.
+- **The package then refused the device** (by its identity check), so neither card was driven. A package without
+  that check wrote RTL8139 registers into the Intel card.
+
+A USB driver package already names its device by vendor and product (`hw_usb = "0403:6001"`). A PCI one cannot.
+
+## Why it happens: the facts, as read on 2026-12-14
+
+- **The installed-package path sends no device.** `services/supervisor/src/installed.rs` sets `req.bdf = 0`, so
+  the kernel falls back to `find_by_class`, the first of the class, and says so: `task: NO BDF supplied for class
+  0x020000 - fell back to the kernel's own scan`. The in-tree drivers do not take that path: the supervisor asks
+  `hw-enumerator` for the BDF (`ask_bdf_for_class` in `services/supervisor/src/main.rs`, op 3) and hands it over.
+- **The kernel already does the rest safely.** It treats a supplied BDF as "which device", refuses one that does not
+  exist or is of another class, and logs which it granted (`pci_dev` and `bdf` in `kernel/src/task/mod.rs`).
+- **The reporter already knows the identity.** `hw-enumerator` holds each device's vendor and device ID, and its op 2
+  record reports them. Op 3 (the BDF of the first device of a class) is its one search, and it already takes an
+  optional byte for a narrower question (`PREFER_OWN`).
+- **The stand-down follows the class, not the device.** The supervisor stands down whichever in-tree driver drives
+  the class (`in_tree_driver_of`), and records the hold by class key (`device_key`, `class_of`, `holds`), so it
+  cannot tell "the package takes my device" from "the package takes a different device of my class".
+
+## The design, decided
+
+1. **A contract key `hw_pci_id = "vvvv:dddd"`**, vendor and device in hex, in the form `hw_usb` already uses.
+   - **It narrows the class; it does not replace it.** A contract with `hw_pci_id` must still state `hw_pci_class`.
+     The class says what kind of device the driver drives and is what the kernel checks a supplied BDF against; the
+     ID says which one. A contract naming only an ID is refused by the schema.
+   - **It is optional.** A driver for a standard interface (xHCI, AHCI, HD Audio) rightly asks by class and drives
+     any device of it. A driver for one chip names the chip.
+   - **Why:** the contract is the reviewable statement of what a driver may touch (§13.6, §26.9). "Any ethernet
+     controller" is more than an RTL8139 driver needs and more than an operator should be asked to approve.
+     Naming the device states the authority exactly, and enforcing it beats interpreting it (invariant 7).
+2. **`hw-enumerator` answers the narrower question.** Op 3 takes an optional vendor and device after its prefer
+   byte, and answers the first device of the class that matches, or 0. The reply still names its question: the
+   class and, when asked, the ID, so a late answer to another question is refused as today.
+   - **Why:** reporting what is on the bus is this service's job; choosing which device a driver gets stays the
+     supervisor's. It is a fact query, not a policy.
+3. **The supervisor resolves the device for every driver package**, class-only ones included, through the same
+   `ask_bdf_answer` the in-tree drivers use, and puts the BDF in the spawn request.
+   - **If nothing matches, the package is not started.** The supervisor says which ID it looked for, stands nothing
+     down, and gives no fallback to "the first of the class".
+   - **Why:**
+     - The silent kernel fallback (`NO BDF supplied`) ends for packages, as it already has for in-tree drivers.
+     - The device stood down and the device granted become one decision taken in one place.
+     - A missing device is a loud refusal, never a different device (invariant 12, §2.4).
+4. **The stand-down is by device, not by class.** An in-tree driver is stood down only when the device the package
+   was granted is the one that driver is given: the BDF `ask_bdf_for_class` resolves for its row.
+   - **The hold is recorded by BDF**, so the death notice, the reconcile sweep and uninstall all give back exactly
+     the device that was taken.
+   - **Why:** a package driving the second card must not take the first card's driver down with it. "Taken over,
+     never shared" stays true, about the device that is actually taken.
+5. **No kernel change.** No new syscall, privilege, `InspectKernel` query or spawn-request field: the request's
+   `bdf` already exists, and the kernel's checks on it already hold. MISCIS does not move (§4.3, §4.4).
+6. **No new "what was I given" call in `gs::driver`.** With `hw_pci_id` the grant is exact, so a driver need not
+   check what it was handed.
+   - **Why not build one:** it would answer a question the contract now settles. Features are pulled into existence,
+     not added because they may be useful (§26.2). `nic_vendor_device` stays as it is, and the guide's advice
+     changes from "check the identity" to "name it in the contract".
+7. **Two devices with the same vendor and device ID** (two identical cards) are driven by one package, on the first
+   in bus order. Choosing between identical devices is a different feature, and nothing needs it yet (§26.2).
+   Recorded as a limitation where the key is documented.
+
+## What changes
+
+- **Contract and checks:** `contracts/schema/service.schema.json` gains `hw_pci_id`, valid only beside
+  `hw_pci_class`. The supervisor's contract parser and `check` read it. `godspeed check` in the CLI gets it through
+  the platform file's schema. GDCS's `S1.device` must accept it; its title says "by class or kind".
+- **`hw-enumerator` op 3:** the optional ID, and its reply naming the question.
+- **Supervisor (`installed.rs`):** resolve the BDF for every driver package; refuse when absent; stand down and hold
+  by device.
+- **Docs:**
+  - CLAUDE.md §14.1 item 5 ("a PCI device by class") gains "optionally narrowed to one device by vendor and
+    product (`hw_pci_id`)", with its rationale in the commit message.
+  - `docs/driver-porting.md`'s identity paragraph becomes "name it".
+  - `docs/developer-services-design.md` describes the key where it describes `hw_usb`, and `utilities/61_godspeed.md`
+    where it says a driver package's device is a PCI class or a USB device by vendor and product.
+  - The install question names the device it asks about.
+- **Surface:** a new contract key is growth, blessed by `scripts/surface_check.py`.
+
+## How it is shown to work
+
+1. **Positive:** `gdcs run` on run 7's package with `hw_pci_id = "10ec:8139"` added.
+   - The package is granted `00:05.0`, the RTL8139, and the kernel logs `device chosen by SUPPLIED BDF`.
+   - `nic-driver` is NOT stood down and keeps the e1000's link.
+   - The declared behaviour passes.
+2. **Refusal:** the same package on a machine with no RTL8139.
+   - It is not started, and the supervisor says which ID it looked for.
+   - Nothing is stood down, and the network stays up.
+3. **No regression:**
+   - A class-only package still takes over the in-tree driver of the device it is granted: `osdev test kinds`
+     (`edu`), and a class-only RTL8139 package under GDCS, now handed the first of the class by a supplied BDF.
+   - The driver-package suites pass, and uninstalling gives the device back.
+4. **Hardware, the operator's:** one card, on the T630 (RTL8168, the in-tree `nic-driver`'s device, taken over by a
+   package naming `10ec:8168`, then given back).
+
+## Not done here
+
+Choosing between two identical devices (7); a USB host package naming its controller beyond its class. Neither
+has a user.

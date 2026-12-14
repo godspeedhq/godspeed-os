@@ -255,7 +255,7 @@ Three things the contract does NOT do for you, each raised by a stranger followi
   `gs::driver::device::nic_vendor_device` returns `vendor | device << 16`. A driver without that check
   wrote its registers into the e1000 (`docs/stranger-test.md`, run 6). A PCI contract cannot yet name the
   device it wants by vendor and product, as a USB one can with `hw_usb`, so where the first of the class
-  is not yours, say so and stop: the check makes a wrong grant loud, it cannot make it right.
+  is not yours, say so and stop: the check makes a wrong grant loud, it cannot make it right (`backlog/127`).
 - **It is not where bus mastering is turned on.** A driver cannot write PCI configuration space. The
   kernel enables the device's bus mastering and memory decoding when it starts a driver it grants DMA (on
   x86 the boot log says `bus-master + memory-space ENABLED for DMA driver spawn`).
