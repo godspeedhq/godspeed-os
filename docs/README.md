@@ -56,6 +56,7 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `hw-bare-metal-freeze-j5005.md` | The Wyse 5070 (J5005) boot freeze. Resolved |
 | `hardware-design.md` | The `hardware` utility (`utilities/58_hardware.md`) |
 | **Drivers** | |
+| `driver-porting.md` | Porting a driver: reading a C driver and writing ours, shown on every driver in the tree |
 | `driver-library.md` | `gs::driver`: the device-neutral mechanisms a driver is built from |
 | `ahci.md` | The AHCI (SATA) backend of `block-driver` |
 | `usb-hub.md` | Enumeration through USB hubs in `xhci` |

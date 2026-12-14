@@ -147,3 +147,6 @@ kib_per_s                          # backlog/119 - a column of `net speed`'s tab
 link_pct                           # backlog/119 - a column of `net speed`'s table, agreed in the mock; not built yet, leaves when it is
 mbit_per_s                         # backlog/119 - a column of `net speed`'s table, agreed in the mock; not built yet, leaves when it is
 waited_ms                          # backlog/119 - a column of `net speed`'s table, agreed in the mock; not built yet, leaves when it is
+dma_alloc_coherent                 # docs/driver-porting.md - Linux DMA API, EXTERNAL; the 'in a Linux driver' column of the table mapping a C driver's kernel calls to gs::driver (26.14)
+request_irq                        # docs/driver-porting.md - Linux interrupt API, EXTERNAL; same table, mapped to gs::driver::irq
+dev_err                            # docs/driver-porting.md - Linux device logging, EXTERNAL; same table, mapped to ctx.log_fmt

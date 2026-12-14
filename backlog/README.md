@@ -134,6 +134,7 @@ Each file's name says what it was.
 [122](fixed/122-who-can-send-to-a-service-is-not-proved-and-wired-peers-arrive-grantable.md)
 [123](fixed/123-the-section-22-tests-and-the-lean-proofs-are-not-mapped.md)
 [124](fixed/124-the-tools-were-reviewed-as-gently-as-the-library.md)
+[126](fixed/126-there-is-no-guide-to-porting-a-driver-only-the-rule.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required

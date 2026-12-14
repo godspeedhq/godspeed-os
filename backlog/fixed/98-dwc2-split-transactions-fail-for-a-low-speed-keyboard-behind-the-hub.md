@@ -185,6 +185,10 @@ NYET=6, XactErr=7, BblErr=8, FrmOvrun=9, DataTgl=10`.
 
 **`HCSPLT = 0x8000c101`** (split descriptor) - CORRECT:
 
+> **Not correct, as section 0 says** (noted 2026-12-14, `backlog/fixed/126`). This table was written before
+> the fix and shows the SWAPPED layout: `PrtAddr` (the hub port) is bits 6:0 and `HubAddr` is 13:7. The
+> value decoded here is the bug. Kept as the record of what was believed.
+
 | field | bits | value | meaning |
 |-------|------|-------|---------|
 | SplEna | 31 | 1 | split enabled |
