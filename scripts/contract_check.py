@@ -580,6 +580,15 @@ def main() -> int:
             if tv != kv and (name, field) not in EXAMPLE_EXEMPT:
                 failures.append(f"  FAIL  {name} ({rel}): {what}: {tv} (.toml) != {kv} (spawn row)")
 
+    # ONE CORE OR MANY, THE SAME SYSTEM (backlog/fixed/128, CLAUDE.md 11.3). A contract in this tree that REQUIRES a core
+    # other than 0 would leave its service off every machine without that core; core 0 is on every machine. A
+    # service that wants a core says `prefer_core`. (An installed package may require one: that is its own choice.)
+    for path in sorted(list(SERVICES.glob("*/contracts/*.toml")) + list(EXAMPLES.glob("*/contracts/*.toml"))):
+        t = parse_toml(path)
+        if t["strict"] and t["core"] not in (None, 0):
+            failures.append(f"  FAIL  {path.relative_to(REPO_ROOT).as_posix()}: REQUIRES core {t['core']} - the system "
+                            f"must start whole on one core (CLAUDE.md 11.3); say `prefer_core = {t['core']}`")
+
     if failures:
         print("Contract reconcile - FAILURES (a .toml disagrees with the kernel service_config):")
         for f in failures:

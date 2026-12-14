@@ -249,8 +249,13 @@ const BOOT_WAIT_SECS: i64 = 120;
 
 impl Installed {
     pub fn new(ctx: &ServiceContext) -> Installed {
-        // A PCI identity is reported only for a controller on a bus; a SoC MAC, and every Arm port, reports 0.
-        let nic_on_bus = godspeed::driver::device::nic_vendor_device(ctx) != 0;
+        // An ethernet controller on a bus, as `hw-enumerator` reports it (it is running by now): a SoC MAC is on
+        // none. Asked of the bus's reporter, not of the kernel, whose query 14 answers only for the device its
+        // CALLER was granted (backlog/fixed/129).
+        #[cfg(has_hw_enumerator)]
+        let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00).is_some_and(|bdf| bdf != 0);
+        #[cfg(not(has_hw_enumerator))]
+        let nic_on_bus = false;
         Installed { e: [None; MAX_INSTALLED], image: None, boot_pending: false, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
     }
 
@@ -681,8 +686,9 @@ impl Installed {
             stood_down = crate::in_tree_usb_driver_of(vid, pid, Some(h));
         } else if driver {
             // ONE DEVICE, BY CLASS OR BY KIND. The class or kind is the contract's, signed; the operator approved it
-            // ("device"); the kernel finds which device that is from its own bus scan (a BDF of 0) or from what it
-            // knows of the board, exactly as for an in-tree driver (docs/developer-services-design.md 13.1). An
+            // ("device"). WHICH device: for a PCI class, the one `hw-enumerator` names, exactly as for a built-in driver
+            // (`crate::pci_device_for`), or none and the package is not started; for a kind, what the kernel knows of
+            // the board (docs/developer-services-design.md 13.1). An
             // interrupt and a DMA arena are given when the contract asks, the arena only when the operator answered
             // its own question.
             let Some(key) = device_key(&checked.contract) else {
@@ -697,8 +703,24 @@ impl Installed {
                 return Err(text(format_args!("its contract asks for DMA memory, and its grant does not give it - its device could not reach memory")));
             }
             req.hw_flags = grant.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE);
+            // A kind is confined on the contract's word, as a class is (`hw_confine`; a package cannot say false).
+            use godspeed_sdk::service_context::hwclass;
+            if req.hw_flags != 0 && req.hw_flags & hwclass::PCI == 0 && checked.contract.confine {
+                req.hw_flags |= hwclass::PCI_CONFINE;
+            }
             if grant.needs_endpoint { req.flags |= SPAWN_FLAG_REQ_RECV; }
+            // Named BEFORE anything is stood down, so a package whose device cannot be named takes nothing with it.
             req.bdf = 0;
+            if req.hw_flags & godspeed_sdk::service_context::hwclass::PCI != 0 {
+                let class = req.hw_flags & 0x00FF_FFFF;
+                req.bdf = crate::pci_device_for(ctx, pkg, class, false).ok_or_else(|| text(format_args!(
+                    "no device of its class {:06x} was named by hw-enumerator on this machine, so it is given none", class)))?;
+            }
+            // The EHCI kind names its device as a class does (backlog/fixed/129).
+            if req.hw_flags & !hwclass::PCI_CONFINE == hwclass::EHCI {
+                req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, false).ok_or_else(|| text(format_args!(
+                    "no EHCI was named by hw-enumerator on this machine, so it is given none")))?;
+            }
             req.dma_pages = grant.dma_pages;
             stood_down = self.in_tree_driver(key);
         }

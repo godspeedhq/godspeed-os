@@ -799,6 +799,18 @@ pub fn task_hw_kind(slot: usize) -> u32 {
     if slot < MAX_TASKS { TASK_HW_KIND[slot].load(Ordering::Acquire) } else { 0 }
 }
 
+/// The bus device (BDF) each task was GRANTED, DMA or not; `0xFFFF` for none. Written on every spawn, so a reused
+/// slot never inherits it. InspectKernel 14 and 15 answer for it (backlog/fixed/129). Not `TASK_HW_BDF`, which holds only
+/// a device whose bus mastering was turned on, for the kill path to quiesce: a registers-only device has none.
+static TASK_DEVICE: [core::sync::atomic::AtomicU32; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicU32::new(0xFFFF) }; MAX_TASKS];
+pub fn set_task_device(slot: usize, bdf: u32) {
+    if slot < MAX_TASKS { TASK_DEVICE[slot].store(bdf, Ordering::Release); }
+}
+pub fn task_device(slot: usize) -> u32 {
+    if slot < MAX_TASKS { TASK_DEVICE[slot].load(Ordering::Acquire) } else { 0xFFFF }
+}
+
 /// The receive endpoint of the live task granted device `kind`, if there is one. A device kind has at
 /// most one holder - a window is granted once - so the first live match is the only one.
 pub fn live_endpoint_of_kind(kind: u32) -> Option<EndpointId> {

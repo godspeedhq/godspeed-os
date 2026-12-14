@@ -759,7 +759,6 @@ fn periodic_timer_count() -> u32 {
     if t > 0 { t as u32 } else { PERIODIC_TIMER_COUNT }
 }
 
-const TIMER_CORES: usize = 64;
 const TIMER_UNSET: u8 = 0;
 const TIMER_QUANTUM: u8 = 1;
 const TIMER_IDLE: u8 = 2;
@@ -783,41 +782,58 @@ const TIMER_STARVE_QUANTA: u64 = 50;
 /// - a timer that has not fired for `TIMER_STARVE_QUANTA` quanta is not rewritten until it does, so
 ///   a core switching between idle and work faster than either period still ticks - at worst every
 ///   ~1.5 s, inside the watchdog's 3 s.
-static TIMER_MODE: [core::sync::atomic::AtomicU8; TIMER_CORES] =
-    [const { core::sync::atomic::AtomicU8::new(TIMER_UNSET) }; TIMER_CORES];
-static TIMER_LAST_FIRED: [core::sync::atomic::AtomicU64; TIMER_CORES] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; TIMER_CORES];
+///
+/// ONE SLOT PER CORE THE MACHINE HAS, a boot arena sized from the core count like every other per-core table
+/// (`smp::percpu`). It was a fixed 64-entry array until 2026-12-14, so a core numbered 64 or more was never
+/// checked for a starved timer, and nothing said so (backlog/fixed/128). Before the arena exists only the boot core
+/// runs, and it reads as `TIMER_UNSET`, as a core past the array did.
+struct TimerSlot {
+    mode: core::sync::atomic::AtomicU8,
+    last_fired: core::sync::atomic::AtomicU64,
+}
+static TIMER: crate::smp::percpu::PerCore<TimerSlot> = crate::smp::percpu::PerCore::new();
+
+/// Allocate the timer arena for `n` cores. Once, at boot, from `syscall_entry::init_percore_arenas`.
+pub fn init_timer_arena(n: usize) {
+    TIMER.init_with(n, |_| TimerSlot {
+        mode: core::sync::atomic::AtomicU8::new(TIMER_UNSET),
+        last_fired: core::sync::atomic::AtomicU64::new(0),
+    });
+}
+
+/// Core `c`'s slot, once the arena exists.
+fn timer_slot(c: usize) -> Option<&'static TimerSlot> {
+    (TIMER.initialised() && c < crate::smp::percpu::num_cores()).then(|| TIMER.get(c))
+}
 
 fn timer_core() -> usize {
     crate::task::scheduler::current_core_id()
 }
 
 fn timer_mode() -> u8 {
-    let c = timer_core();
-    if c < TIMER_CORES { TIMER_MODE[c].load(Ordering::Relaxed) } else { TIMER_UNSET }
+    timer_slot(timer_core()).map_or(TIMER_UNSET, |t| t.mode.load(Ordering::Relaxed))
 }
 
 fn set_timer_mode(m: u8) {
-    let c = timer_core();
-    if c < TIMER_CORES { TIMER_MODE[c].store(m, Ordering::Relaxed); }
+    if let Some(t) = timer_slot(timer_core()) { t.mode.store(m, Ordering::Relaxed); }
 }
 
 /// This core's timer interrupt arrived (called from the timer path's arrival stamp, `note_irq`).
 pub fn note_timer_fired(core: usize) {
-    if core < TIMER_CORES {
-        TIMER_LAST_FIRED[core].store(super::syscall_entry::read_cycle_counter(), Ordering::Relaxed);
+    if let Some(t) = timer_slot(core) {
+        t.last_fired.store(super::syscall_entry::read_cycle_counter(), Ordering::Relaxed);
     }
 }
 
 /// Has this core's timer gone `TIMER_STARVE_QUANTA` without firing? False when the TSC rate is not
 /// calibrated (no quantum to count in) or the timer has not fired yet since boot.
 fn timer_starved() -> bool {
-    let c = timer_core();
     let q = TSC_TICKS_PER_QUANTUM.load(Ordering::Relaxed);
-    if c >= TIMER_CORES || q == 0 {
+    let Some(t) = timer_slot(timer_core()) else { return false };
+    if q == 0 {
         return false;
     }
-    let last = TIMER_LAST_FIRED[c].load(Ordering::Relaxed);
+    let last = t.last_fired.load(Ordering::Relaxed);
     last != 0
         && super::syscall_entry::read_cycle_counter().wrapping_sub(last) > q.saturating_mul(TIMER_STARVE_QUANTA)
 }
@@ -836,7 +852,7 @@ fn timer_starved() -> bool {
 /// Safe per §18.5: writing a timer register is not memory-unsafe, and the only precondition is
 /// ordering (call from the steady-state scheduler loop) - a documented contract, not an unsafe one.
 pub fn rearm_idle_timer() {
-    // Already counting the idle period, or starved: leave the countdown to finish (see `TIMER_MODE`).
+    // Already counting the idle period, or starved: leave the countdown to finish (see `TIMER`).
     if timer_mode() == TIMER_IDLE || timer_starved() {
         return;
     }
@@ -877,7 +893,7 @@ pub fn rearm_idle_timer() {
 ///   was missing is **never halt without a freshly armed wake**.
 pub fn rearm_quantum_timer() {
     // Already counting the quantum - in TSC-Deadline mode a deadline is always in flight then, since
-    // the timer path re-arms one on every tick - or starved: leave it (see `TIMER_MODE`). "Never halt
+    // the timer path re-arms one on every tick - or starved: leave it (see `TIMER`). "Never halt
     // without a freshly armed wake" is kept by the first: an armed quantum IS a wake in flight.
     if timer_mode() == TIMER_QUANTUM || timer_starved() {
         return;

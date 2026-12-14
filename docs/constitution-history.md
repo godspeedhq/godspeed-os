@@ -549,6 +549,11 @@ rule in the same change, with its date added to that section's History line.
 > that IS shared with x86 is inherent: a keyboard's keystrokes are commands (SEC-2). `audits/security-audit.md`
 > Audit 2 (SEC-29/30) is the full treatment.
 
+> **Amendment 2026-12-14 (backlog/fixed/129): a device kind is confined on the contract's word.** The kernel decided
+> confinement for a device kind (an xHCI by kind was confined, anything else not), so `ehci`'s passthrough was a
+> kernel rule its contract could not state. A kind now carries the request's confinement bit as a PCI class does;
+> `ehci`'s contract says `hw_confine = false` and the supervisor's `UNCONFINED` records why, beside `block-driver`.
+
 ## 7.8 Capability Table Concurrency
 
 > **v1 implementation note:** A single global lock is acceptable for the v1 milestone. Syscall-path serialization is a known performance cost; sharded or RCU-based designs are explicit v2 work and require benchmarks before adoption.
@@ -691,6 +696,13 @@ rule in the same change, with its date added to that section's History line.
 > preference now says `prefer_core`; `ping` keeps `core = 0`. Nothing is interpreted: the key says which, and
 > `scripts/contract_check.py` fails a spawn row whose strict flag disagrees with its contract. No kernel change: the
 > kernel already had both rules. Pinned by Test 10C.
+
+> **Amendment 2026-12-14 (backlog/fixed/128): one core or many, the same system.** Required placement gave the system
+> a new way to differ on a smaller machine, and nothing stopped a system service from using it. The operator:
+> "Godspeed should be able to run on 1 core as easily as very many cores". A contract in this tree may require only
+> core 0; `scripts/contract_check.py` fails any other, and `osdev test cores` boots 1, 4 and 16 cores and compares
+> the services each runs. Found with it and fixed: x86's timer bookkeeping was a fixed 64-entry table, so a core
+> numbered 64 or more was never checked for a starved timer; it is a per-core arena now, like every other.
 
 ## 10.5 TLB Coherence
 
@@ -1016,6 +1028,12 @@ rule in the same change, with its date added to that section's History line.
 > cannot. The kernel refuses a PCI grant with no device named, as it already refused one whose device is absent or
 > of another class. The operator declined a further kernel check of the device's vendor and device ID: deciding
 > which device of a class a driver gets is policy, and stays in the supervisor (backlog/127).
+
+> **Amendment 2026-12-14 (backlog/fixed/129): the EHCI kind names its device.** After the kernel stopped choosing a
+> PCI device for a class, it still chose one for the `ehci` kind: the first EHCI on the bus, whose interrupt, handoff
+> and FLR report boot also set up alone. The kind now carries the BDF the supervisor names from `hw-enumerator`, the
+> kernel refuses one that is not an EHCI, and boot sets up every EHCI alike. It stays a kind because its interrupt is
+> the kernel's fixed EHCI vector on MSI or legacy INTx, which the generic PCI path does not route.
 
 ## 13.2 Placement Field (Strict)
 

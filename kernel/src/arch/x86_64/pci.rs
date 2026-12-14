@@ -172,6 +172,13 @@ pub fn first_memory_bar(d: &PciDevice) -> u64 {
 /// being TAUGHT that "EHCI" is a thing to hold four variables for. 0x0C0320 is the device's own claim.
 pub fn ehci() -> Option<PciDevice> { find_by_class(0x0C_03_20) }
 
+/// The EHCI at `bdf`, if there is one there: the device a spawn named (backlog/fixed/129). `ehci()` above is for
+/// questions about the bus (is there one; which controller a fault came from), never for which to drive.
+fn ehci_at(bdf: u32) -> Option<PciDevice> {
+    let n = DEVICE_COUNT.load(Ordering::Relaxed) as usize;
+    (0..n.min(MAX_DEVICES)).filter_map(device_at).find(|d| d.bdf == bdf && d.class_code == 0x0C_03_20)
+}
+
 /// No PC has a DWC2.
 /// Not a scan result: there is no bus to scan for an on-SoC part, which is why
 /// `HwClass::found` asked `cfg!(target_arch = "arm")` here before this existed.
@@ -541,8 +548,8 @@ pub fn set_power_d0(bdf: u32) {
 ///
 /// And it is not needed: the `ehci` SERVICE drives that keyboard itself (HID decode, key repeat,
 /// Ctrl+Alt+Del), so nothing depends on the firmware continuing to poll it.
-pub fn ehci_bios_handoff() {
-    let Some(dev) = ehci() else { return };
+pub fn ehci_bios_handoff(bdf: u32) {
+    let Some(dev) = ehci_at(bdf) else { return };
     let mmio = dev.bar[0];
     let bdf = dev.bdf;
     if mmio == 0 || bdf == 0xFFFF {
@@ -765,7 +772,14 @@ pub fn xhci_bios_handoff() {
 /// machine does not scrub the controller's stale firmware-era internal DMA state.
 /// Detection only - does not perform the reset. No-op if no EHCI.
 pub fn ehci_flr_probe() {
-    let Some(dev) = ehci() else { return };
+    // Every EHCI on the bus: a report about the bus, so none is chosen.
+    let n = DEVICE_COUNT.load(Ordering::Relaxed) as usize;
+    for d in (0..n.min(MAX_DEVICES)).filter_map(device_at).filter(|d| d.class_code == 0x0C_03_20) {
+        ehci_flr_probe_one(d);
+    }
+}
+
+fn ehci_flr_probe_one(dev: PciDevice) {
     let bdf = dev.bdf;
     if bdf == 0xFFFF {
         return;
@@ -1114,9 +1128,10 @@ fn usb_irq_dest_lapic(driver_core: u32) -> u8 {
 /// (backlog/fixed/80 K17). Recorded rather than assumed: an earlier note in `route_ehci_intx` says routing
 /// INTx to an AP's LAPIC id dropped it on the T630. That was a boot-time route, before the APs were
 /// up; whether a route made after they are delivers is what the T630 card for K17 must show.
-pub fn program_ehci_msi(core_id: u32) -> bool {
-    let Some(dev) = ehci() else { return false };
-    if EHCI_INTX.load(Ordering::Relaxed) {
+pub fn program_ehci_msi(core_id: u32, bdf: u32) -> bool {
+    let Some(dev) = ehci_at(bdf) else { return false };
+    let on_intx = dev.index < 32 && EHCI_INTX.load(Ordering::Relaxed) & (1 << dev.index) != 0;
+    if on_intx {
         let dest = usb_irq_dest_lapic(core_id);
         for gsi in ehci_intx_candidates(dev.irq_line) {
             crate::arch::x86_64::ioapic::set_dest(gsi, dest);
@@ -1130,7 +1145,7 @@ pub fn program_ehci_msi(core_id: u32) -> bool {
     // MSI first, MSI-X only as a fallback - see `msi_ordering`.
     let ok = program_msi(bdf, vector, dest) || program_msix(bdf, vector, dest);
     if !ok {
-        EHCI_INTX.store(true, Ordering::Relaxed);
+        if dev.index < 32 { EHCI_INTX.fetch_or(1 << dev.index, Ordering::Relaxed); }
         crate::kprintln!(
             "ehci: no MSI/MSI-X capability - controller uses legacy INTx (IOAPIC routing needed)"
         );
@@ -1138,9 +1153,10 @@ pub fn program_ehci_msi(core_id: u32) -> bool {
     ok
 }
 
-/// Set when `program_ehci_msi` finds the EHCI has no MSI or MSI-X, so the spawn-time re-aim knows
-/// the controller is on INTx and leaves it there. Written once, at boot, before any spawn.
-static EHCI_INTX: AtomicBool = AtomicBool::new(false);
+/// One bit per EHCI (its index in the scan table) that `program_ehci_msi` found to have no MSI or MSI-X, so the
+/// spawn-time re-aim knows that controller is on INTx and leaves it there. Written at boot, before any spawn.
+/// Per device since 2026-12-14, when the boot path began setting up every EHCI rather than the first (backlog/fixed/129).
+static EHCI_INTX: AtomicU32 = AtomicU32::new(0);
 
 /// Route the EHCI's legacy INTx pin through the IOAPIC to the kernel's EHCI vector (§12), for
 /// a controller with no MSI.
@@ -1153,8 +1169,8 @@ static EHCI_INTX: AtomicBool = AtomicBool::new(false);
 /// EHCI uses INTx (AHCI polls, xHCI is MSI), so the spurious candidates never fire; the one that
 /// matches the hardware delivers. Each is registered as a level route so dispatch masks - and the
 /// driver unmasks - the whole set together. No-op if no EHCI. Call after `ioapic::init()`.
-pub fn route_ehci_intx() {
-    let Some(dev_pci) = ehci() else { return };
+pub fn route_ehci_intx(bdf: u32) {
+    let Some(dev_pci) = ehci_at(bdf) else { return };
     let vector = crate::arch::x86_64::interrupts::EHCI_MSI_VECTOR;
     // Deliver to the BSP (core 0) - a legacy PCI INTx pin routes through the IOAPIC only to the
     // BSP on this hardware (unlike an MSI, which can target any core). Verified on the T630: INTx

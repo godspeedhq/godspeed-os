@@ -1,6 +1,10 @@
 # 127. A PCI driver package cannot name its device, only its class
 
-**Status: OPEN (2026-12-14). Designed, not built.** Found by the stranger test of the porting guide
+**Status: OPEN (2026-12-14). Step 3 built, the rest designed.** Step 3 was built the same day with the operator's
+"built-in drivers should not be special": the supervisor names the device of EVERY PCI driver, built-in and package
+alike, from `hw-enumerator` (`pci_device_for`), and the kernel's first-of-class fallback is removed, so a PCI grant
+with no device named is refused (CLAUDE.md 12.3, 2026-12-14). Still to build: the `hw_pci_id` key (1, 2), the
+stand-down by device (4) and the docs (6). Found by the stranger test of the porting guide
 (`docs/stranger-test.md` runs 5 to 7, evidence `audits/2026-12-14-driver-porting-stranger-test.md`). Decided in the
 spirit of the project, then put to the operator, who agreed with every one (2026-12-14):
 - the key narrows the class (1);
@@ -25,10 +29,11 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
 
 ## Why it happens: the facts, as read on 2026-12-14
 
-- **The installed-package path sends no device.** `services/supervisor/src/installed.rs` sets `req.bdf = 0`, so
-  the kernel falls back to `find_by_class`, the first of the class, and says so: `task: NO BDF supplied for class
-  0x020000 - fell back to the kernel's own scan`. The in-tree drivers do not take that path: the supervisor asks
-  `hw-enumerator` for the BDF (`ask_bdf_answer` in `services/supervisor/src/main.rs`, op 3) and hands it over.
+- **The installed-package path sent no device** (until step 3 was built). `services/supervisor/src/installed.rs` set
+  `req.bdf = 0`, so the kernel fell back to `find_by_class`, the first of the class, and said so: `task: NO BDF
+  supplied for class 0x020000 - fell back to the kernel's own scan`. The in-tree drivers asked `hw-enumerator` for
+  the BDF (`ask_bdf_answer` in `services/supervisor/src/main.rs`, op 3), and fell back to the kernel's scan when it
+  did not answer. Both now go through `pci_device_for`, and neither falls back.
 - **The kernel already does the rest safely.** It treats a supplied BDF as "which device", refuses one that does not
   exist or is of another class, and logs which it granted (`pci_dev` and `bdf` in `kernel/src/task/mod.rs`).
 - **The reporter already knows the identity.** `hw-enumerator` holds each device's vendor and device ID, and its op 2
@@ -58,8 +63,10 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
    `ask_bdf_answer` the in-tree drivers use, and puts the BDF in the spawn request.
    - **If nothing matches, the package is not started.** The supervisor says which ID it looked for, stands nothing
      down, and gives no fallback to "the first of the class".
+   - **Built 2026-12-14** for class-only packages, and for built-in drivers too: `pci_device_for`. The ID narrowing
+     joins it with (1) and (2).
    - **Why:**
-     - The silent kernel fallback (`NO BDF supplied`) ends for packages, as it already has for in-tree drivers.
+     - The kernel fallback (`NO BDF supplied`) ends, for packages and in-tree drivers alike; it is removed.
      - The device stood down and the device granted become one decision taken in one place.
      - A missing device is a loud refusal, never a different device (invariant 12, §2.4).
 4. **The stand-down is by device, not by class.** An in-tree driver is stood down only when the device the package

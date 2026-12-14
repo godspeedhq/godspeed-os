@@ -518,7 +518,7 @@ pub mod pci {
     ///
     /// A no-op where there is no BIOS to hand off from. `task/mod.rs` called it under
     /// `#[cfg(target_arch = "x86_64")]`, which is a fact about firmware written into a neutral file.
-    pub fn ehci_bios_handoff() {}
+    pub fn ehci_bios_handoff(_bdf: u32) {}
 
     pub fn xhci() -> Option<PciDevice> { None }
     pub fn nic() -> Option<PciDevice> { None }
@@ -533,8 +533,8 @@ pub mod pci {
     pub fn set_power_d0(bdf: u32) {}
     pub fn xhci_bios_handoff() {}
     pub fn ehci_flr_probe() {}
-    pub fn program_ehci_msi(_core_id: u32) -> bool { false }
-    pub fn route_ehci_intx() {}
+    pub fn program_ehci_msi(_core_id: u32, _bdf: u32) -> bool { false }
+    pub fn route_ehci_intx(_bdf: u32) {}
 }
 
 // ---------------------------------------------------------------------------

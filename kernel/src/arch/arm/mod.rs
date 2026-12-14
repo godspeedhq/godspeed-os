@@ -2855,7 +2855,7 @@ pub mod pci {
     ///
     /// A no-op where there is no BIOS to hand off from. `task/mod.rs` called it under
     /// `#[cfg(target_arch = "x86_64")]`, which is a fact about firmware written into a neutral file.
-    pub fn ehci_bios_handoff() {}
+    pub fn ehci_bios_handoff(_bdf: u32) {}
 
     pub fn xhci() -> Option<PciDevice> { None }
     pub fn nic() -> Option<PciDevice> { None }
@@ -2896,8 +2896,8 @@ pub mod pci {
     pub fn program_msix(_bdf: u32, _vector: u8, _dest: u8) -> bool { false }
     /// No LAPIC on ARM; the pool is x86-only until this port grows a generic MSI path.
     pub fn msi_dest_lapic(_core_id: u32) -> u8 { 0 }
-    pub fn program_ehci_msi(_core_id: u32) -> bool { false }
-    pub fn route_ehci_intx() {}
+    pub fn program_ehci_msi(_core_id: u32, _bdf: u32) -> bool { false }
+    pub fn route_ehci_intx(_bdf: u32) {}
 }
 
 // ---------------------------------------------------------------------------

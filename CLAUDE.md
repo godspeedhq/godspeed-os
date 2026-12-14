@@ -580,7 +580,8 @@ TCB. Out-of-arena DMA is pinned by 22 Test 12.
 
 **Who asks and who decides.** A driver's contract asks for confinement (`hw_confine`, on by default;
 only a system driver may say false, with its reason recorded, and an installed package that says false
-is refused); whether a device IS confined is the kernel's decision, per device. On a driver's death the kernel stops
+is refused), for a PCI class and a device kind alike, and the kernel reads the request's bit rather than deciding
+for a kind; whether a device CAN be confined is the kernel's to say, per device. On a driver's death the kernel stops
 its device's bus mastering and releases its confinement, keyed on the device the task holds, never on
 its name. Each confined device has its own IOMMU domain ID, because AMD-Vi caches translations by domain
 (`kernel/src/arch/x86_64/iommu.rs`, `domain_of`). See `docs/iommu.md`.
@@ -591,9 +592,9 @@ its name. Each confined device has its own IOMMU domain ID, because AMD-Vi cache
   controller makes legitimately is inside its arena, and `audio-driver`'s interrupt is plain MSI in
   configuration space, out of the driver's reach.
 - **In passthrough:** `block-driver`, whose AHCI controller keeps a stale firmware DMA pointer that
-  confinement would fault (its contract says `hw_confine = false`, the one entry in the supervisor's
-  `UNCONFINED`); and `ehci`, which legitimately reaches firmware and hub regions outside any arena that
-  could be granted, so the kernel does not confine its device class (`docs/iommu.md` 4a).
+  confinement would fault; and `ehci`, which legitimately reaches firmware and hub regions outside any arena
+  that could be granted (`docs/iommu.md` 4a). Each contract says `hw_confine = false`, and each is an entry in
+  the supervisor's `UNCONFINED` with that reason.
 - **Unexplained, and a package's:** an installed driver package given the T630's RTL8168 confined made
   one DMA read the IOMMU refused, outside any arena; `nic-driver` on the same card does not
   (`docs/developer-services-design.md`).
@@ -623,7 +624,7 @@ nothing it lacked, since it could already type `reboot`. The chord is handled at
 while a full-screen app owns the console, quit it first. The residual - a keyboard can type - is
 inherent to being a keyboard (`audits/security-audit.md` SEC-2).
 
-History: docs/constitution-history.md (6.4: 2026-06-12, 2026-07-16, 2026-07-19, 2026-07-23, 2026-08-09, 2026-08-17, 2026-09-12, 2026-10-03, 2026-10-08, 2026-12-06, 2026-12-08).
+History: docs/constitution-history.md (6.4: 2026-06-12, 2026-07-16, 2026-07-19, 2026-07-23, 2026-08-09, 2026-08-17, 2026-09-12, 2026-10-03, 2026-10-08, 2026-12-06, 2026-12-08, 2026-12-14).
 
 ---
 
@@ -989,7 +990,13 @@ This is consistent with invariant 11 (identity is stable; location is not). Stic
 
 **How the code holds it.** The supervisor sends `SPAWN_FLAG_CORE_STRICT` for a contract's `core`, an operator's `--core N` and a restart's `placement_override` (§14.4), and the kernel honours that core or rejects the spawn with `PlacementInvalid` (`resolve_spawn_core`). A `prefer_core` travels without the flag and falls back loudly. `scripts/contract_check.py` fails a spawn row whose flag disagrees with its contract's key. Pinned by §22 Test 10C.
 
-History: docs/constitution-history.md (9.2: 2026-12-14).
+**One core or many, the same system.** A contract in this tree may REQUIRE only core 0, which every machine has, so
+the system starts whole on one core (§11.3); a service that wants another core prefers it. `scripts/contract_check.py`
+fails any other, and `osdev test cores` boots 1, 4 and 16 cores and fails unless each runs the same services, none
+refused for its core. An installed package may require a core: refusing it where that core is absent is its own
+stated choice.
+
+History: docs/constitution-history.md (9.2: 2026-12-14, twice).
 
 ### 9.3 Yield
 
@@ -1169,7 +1176,9 @@ hw_pci_bar   = 0          # which BAR holds the registers - an index, never an a
 hw_pci_irq   = true       # the kernel allocates a vector and programs MSI/MSI-X
 ```
 
-A non-PCI device (an SoC block) is named by kind instead, `hw_device = "wifi_sdio"`. `hw_mmio` and `hw_interrupt` remain in the schema as statements for review only; nothing grants from them. The kernel grants exactly what the spawn request names (§13.6).
+A non-PCI device (an SoC block) is named by kind instead, `hw_device = "wifi_sdio"`. The `ehci` kind is on PCI and
+names its device as a class does: the supervisor names the BDF, the kernel refuses one that is not an EHCI, and
+boot sets up every EHCI alike rather than the first. `hw_mmio` and `hw_interrupt` remain in the schema as statements for review only; nothing grants from them. The kernel grants exactly what the spawn request names (§13.6).
 
 **What a device grant includes, and what the kernel learns.** Every grant is keyed on the device KIND the request names (`map_fixed_device`, `fixed_device_present` for the Pis' SoC blocks; the PCI class otherwise), never on a service's name. The one service name the kernel knows is `supervisor`, because it spawns and respawns it (§6.2). Death notification and the restart count follow `SPAWN_FLAG_WATCHED`, set by the supervisor from its `MANAGED` roster (checked by `V-managed-watched` in `scripts/commandments.py`). The display is reclaimed from, and console output delivered to, the task granted the `FRAMEBUFFER` kind. A grant is made usable at spawn where the device needs it: the kernel powers the Pi 4's SD domain before granting the radio's window, and for the Pis' audio jack (`HwClass::AudioPwm`) routes the two pins to the PWM and starts the PWM clock at a fixed rate. Rates, volume, timing and all other policy are the driver's (§26.10).
 
@@ -1183,7 +1192,7 @@ A non-PCI device (an SoC block) is named by kind instead, `hw_device = "wifi_sdi
 
 **What `PowerOff` cannot do (recorded, §26.7).** The kernel does not interpret ACPI bytecode, so a machine that gates S5 on the firmware's `\_PTS` method (the HP T630) halts instead of powering off, and says so. The Pi 2 cannot cut its own 5 V and halts. The Pi 4's firmware cuts its rails only where its EEPROM sets `POWER_OFF_ON_HALT=1`. The VisionFive's firmware cannot reach its power chip and stops inside the call, so the kernel says what to do before making it. Of the five boards, the Wyse powers off and the rest halt, each saying which (`docs/shutdown.md`).
 
-History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14).
+History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, twice).
 
 ---
 
@@ -2199,7 +2208,7 @@ test required_core_absent_is_refused:
     boot(smp=4)
     s = spawn(contract="placement.core=15")          # REQUIRED, and core 15 does not exist
 
-    assert serial_contains("failed: PlacementInvalid")
+    assert serial_contains("spawn REFUSED (PlacementInvalid")
     assert not serial_contains("preferred core 15 is not ready")   # never moved, as a preference is
     assert s.is_not_running()
     assert kernel_did_not_panic()

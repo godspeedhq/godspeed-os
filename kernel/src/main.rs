@@ -310,8 +310,13 @@ pub extern "C" fn kernel_main(boot_info_ptr: *const arch::imp::BootInfo) -> ! {
     // pre-smp::init). An MSI is re-aimed at the driver's own core when the driver is spawned
     // (`task::spawn_from_image`, backlog/fixed/80 K27); here it can only reach the BSP. Interrupters stay
     // off until each userspace driver enables them, so nothing fires yet.
-    if !arch::imp::pci::program_ehci_msi(0) {
-        arch::imp::pci::route_ehci_intx();
+    //
+    // EVERY EHCI on the bus, alike: which one a driver drives is the supervisor's to name at its spawn, and
+    // that spawn re-aims the named one (backlog/fixed/129). Setting up only the first was a choice made here.
+    for d in (0..arch::imp::pci::MAX_DEVICES).filter_map(arch::imp::pci::device_at).filter(|d| d.class_code == 0x0C_03_20) {
+        if !arch::imp::pci::program_ehci_msi(0, d.bdf) {
+            arch::imp::pci::route_ehci_intx(d.bdf);
+        }
     }
 
     // Take a USB controller from the firmware (BIOS→OS handoff) before the IOMMU

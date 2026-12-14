@@ -14398,26 +14398,10 @@ fn net_lease(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 /// `net` (bare) - the network status: IP, gateway (+MAC), and whether the gateway pings. Raw facts,
 /// no verdict (utilities/0_conventions.md rule 7).
 fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
-    // Diagnostic FIRST (independent of net-stack, so it shows even if net-stack is down): the NIC the
-    // KERNEL discovered - vendor:device and which register BAR it mapped. This is which chip nic-driver
-    // should be driving (Phase 4).
-    let vd = gs::driver::device::nic_vendor_device(&ctx);
-    // vendor:device is a PCI fact, so a controller built into the SoC (the VisionFive's dwmac, the Pi 4's
-    // GENET) has none, and this line used to print `(none)` above a driver that was working. Say what
-    // the zero means instead: no PCI card, and where the kernel granted a window, a built-in controller.
-    let mmio = ctx.nic_mmio_base();
-    if vd == 0 {
-        if mmio != 0 {
-            out.line_fmt(ctx, format_args!("nic      built in, not on PCI  mmio {:#x}", mmio));
-        } else {
-            out.line(ctx, "nic      no PCI network card - a built-in or USB one, if driven, answers below");
-        }
-    } else {
-        let chip = if vd == 0x8168_10EC { "RTL8168" } else if vd == 0x100E_8086 { "e1000" } else { "unknown" };
-        out.line_fmt(ctx, format_args!(
-            "nic      {:04x}:{:04x}  mmio {:#x}  ({})", vd & 0xFFFF, vd >> 16, mmio, chip));
-    }
-
+    // (A first line here printed "the NIC the kernel discovered" - InspectKernel 14 and 15, which named the first
+    // ethernet controller on the bus. Those queries answer only for the device their CALLER was granted since
+    // 2026-12-14 (backlog/fixed/129), and the shell is granted none. Which card is on the bus is `hardware pci`; which
+    // one is driven, and whether it answers, is nic-driver's line below.)
     // Query nic-driver directly (the shell holds ACQUIRE_ANY) for its MAC + link/TX/RX - proves whether
     // MMIO reaches the NIC (Phase 4). Abortable: press q if it stalls.
     let mut nic_link_up = true;   // the LIVE link (p[7]); ties net-stack's gateway/ping lines to reality

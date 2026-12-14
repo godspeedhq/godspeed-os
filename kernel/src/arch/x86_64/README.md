@@ -20,7 +20,7 @@ runs once on the BSP before any other subsystem; `ap_init(core_id)` runs once pe
 - **Never halt without a freshly armed wake.** In TSC-Deadline mode (the Wyse) the timer is one-shot,
   so the scheduler's idle path arms one before `wait_for_interrupt`: an AP `rearm_idle_timer`, the BSP
   `rearm_quantum_timer`, because it drives the tick. In periodic mode (QEMU, the T630) every write of
-  the initial count restarts the countdown, so `TIMER_MODE` in `boot.rs` keeps re-arms from doing it
+  the initial count restarts the countdown, so `TIMER` in `boot.rs` keeps re-arms from doing it
   needlessly. Whether a core may `hlt` at all is decided at boot (`IDLE_CAN_HALT`): on Goldmont+ it
   spins, because firmware can power-gate the LAPIC and drop ticks.
 - **Serial.** COM1 is written only by `serial_write_byte`, `serial_write_bytes_lockfree` (what

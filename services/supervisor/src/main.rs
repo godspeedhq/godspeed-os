@@ -808,6 +808,9 @@ const BOARD_PLACED: &[(&str, u32)] = &[
     ("block-driver", board::BLOCK_CORE),
 ];
 
+/// The PCI class of the EHCI kind's device (USB 2, EHCI): the device a spawn of that kind names (backlog/fixed/129).
+pub const EHCI_CLASS: u32 = 0x0C_03_20;
+
 /// A BUILT-IN DRIVER WHOSE DEVICE THE IOMMU MUST NOT CONFINE, and why: the only drivers a contract's
 /// `hw_confine = false` is honoured for (operator, 2026-12-04, option 1 of `docs/driver-library.md`, "a driver the
 /// IOMMU must not confine"). A package that asks is refused; a built-in not named here is not started. Without an
@@ -815,6 +818,7 @@ const BOARD_PLACED: &[(&str, u32)] = &[
 /// bounded it (CLAUDE.md 6.4).
 const UNCONFINED: &[(&str, &str)] = &[
     ("block-driver", "the AHCI controller keeps a stale DMA pointer from the firmware, and confinement faults it - measured on the T630 (CLAUDE.md 6.4)"),
+    ("ehci", "the controller legitimately reaches firmware and hub regions outside any arena that could be granted, and confinement faults the keyboard - the T630 (docs/iommu.md 4a)"),
 ];
 
 /// Who a spawn row's peers are: written in the row, or requested by its contract.
@@ -986,22 +990,41 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
     // does not itself hold, so this passes authority on rather than minting it.
     req.privileges   = privs;
     req.probe_mode   = mode;
-    req.hw_flags     = hw;
+    // A device KIND is put behind the IOMMU on the contract's word, as a PCI class is (`hw_confine`, true unless
+    // `UNCONFINED` records why not, 6.4): the kernel reads the bit and no longer decides it for a kind (backlog/fixed/129).
+    // Added here, at the spawn, and not to `row.hw`, which the device questions compare kinds against.
+    let kind_confined = hw != 0 && hw & godspeed_sdk::service_context::hwclass::PCI == 0
+        && matches!(&row.peers, RowPeers::Contract(c) if c.confine);
+    req.hw_flags     = hw | if kind_confined { godspeed_sdk::service_context::hwclass::PCI_CONFINE } else { 0 };
     // WHICH device this class means (step D3), named by the system's reporter and by nothing else. An identifier,
     // not an address: the kernel reads that device's registers to learn its BAR and IRQ and refuses a device that
     // is not there or not of the class, so this grants nothing naming the class would not. A built-in driver is
     // not special here: like an installed package it is started on the device `hw-enumerator` names, or not at
     // all, loudly. The kernel no longer guesses (it took the first of the class when given none, which is a
     // choice and so policy, 26.10; removed 2026-12-14).
+    //
+    // A driver whose contract names ANOTHER disk as well (`hw_usb_class`: `block-driver`, whose disk is the AHCI
+    // controller on a PC and a USB stick everywhere else) is started without a PCI device where none is named, and
+    // given none: no window, no arena, no interrupt. Its contract says it has a second way to its work.
     if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
-        match pci_device_for(ctx, name, hw & 0x00FF_FFFF) {
+        let other_way = usb_class_contract(name).is_some();
+        match pci_device_for(ctx, name, hw & 0x00FF_FFFF, other_way) {
+            Some(0) => { req.hw_flags = 0; req.dma_pages = 0; }
+            Some(bdf) => req.bdf = bdf,
+            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+        }
+    }
+    // The EHCI kind is on PCI, and names its device the same way: the one `hw-enumerator` names for the EHCI class
+    // (backlog/fixed/129). The kernel took the first EHCI on the bus until 2026-12-14.
+    if hw & !godspeed_sdk::service_context::hwclass::PCI_CONFINE == godspeed_sdk::service_context::hwclass::EHCI {
+        match pci_device_for(ctx, name, EHCI_CLASS, false) {
             Some(bdf) => req.bdf = bdf,
             None => return Some(Err(godspeed_sdk::Error::NotFound)),
         }
     }
     // The DMA arena, in 4 KiB pages: a SIZE, never an address - the kernel decides WHERE it lives, and refuses a
     // DMA device whose request names none. A `BUILTIN` driver's comes from its contract (`hw_dma`).
-    req.dma_pages    = row.dma_pages;
+    req.dma_pages    = if req.hw_flags == 0 && hw != 0 { 0 } else { row.dma_pages };
     // Peers likewise: a caller that has caps to provide passes them, otherwise the declared list.
     let use_peers = if peers.is_empty() { table_peers } else { peers };
     // Caller-provided peer caps, when there are any. The kernel checks each holds GRANT, so passing
@@ -1053,7 +1076,7 @@ fn usb_host() -> Option<&'static str> {
 /// `nic_on_bus`: the kernel's `NIC` kind is a PCI ethernet controller on this machine. On riscv64 the kind resolves
 /// to the bus's controller when the scan finds one (QEMU `virt`'s e1000) and to the SoC MAC otherwise, so there a
 /// `NIC`-kind row drives class 0x020000 too, and a package that takes that class over must stand it down. Without
-/// this the two would share the device. Asked of the kernel once (`Installed::new`), never assumed from the ISA.
+/// this the two would share the device. Asked of `hw-enumerator` once (`Installed::new`), never assumed from the ISA.
 fn in_tree_driver_of(class: u32, nic_on_bus: bool) -> Option<&'static str> {
     use godspeed_sdk::service_context::hwclass;
     rows()
@@ -1426,23 +1449,26 @@ fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
 
 /// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`. `None` when it names none, or
 /// cannot be asked - and then the driver is not started, and this says which and why (invariant 12). Where there is
-/// no reporter (no PCI on this board) there is no PCI driver either, and asking is a loud no.
-fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u32> {
+/// no reporter (no PCI on this board) no PCI device can be named.
+///
+/// `other_way`: its contract names a second device it can do its work through (`hw_usb_class`). Then no device named
+/// is `Some(0)`, start it with no PCI device, said - never a guess at one.
+fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool) -> Option<u32> {
     #[cfg(has_hw_enumerator)]
-    {
-        match ask_bdf_answer(ctx, class) {
-            Some(0) => ctx.log_fmt(format_args!(
-                "supervisor: {} not started - hw-enumerator reports no device of class {:#08x} on this machine", name, class)),
-            Some(bdf) => return Some(bdf),
-            None => ctx.log_fmt(format_args!(
-                "supervisor: {} not started - hw-enumerator did not say which device carries class {:#08x}, and a driver is started only on a device the system named", name, class)),
-        }
-        None
-    }
+    let why = match ask_bdf_answer(ctx, class) {
+        Some(0) => "hw-enumerator reports no device of it on this machine",
+        Some(bdf) => return Some(bdf),
+        None => "hw-enumerator did not say which device carries it",
+    };
     #[cfg(not(has_hw_enumerator))]
-    {
+    let why = "this board has no hw-enumerator to name a PCI device";
+    if other_way {
         ctx.log_fmt(format_args!(
-            "supervisor: {} not started - it drives PCI class {:#08x}, and this board has no hw-enumerator to name a PCI device", name, class));
+            "supervisor: {} started with no PCI device of class {:#08x} - {}; its contract's other device (hw_usb_class) is its way to its work", name, class, why));
+        Some(0)
+    } else {
+        ctx.log_fmt(format_args!(
+            "supervisor: {} not started - it drives PCI class {:#08x} and {}, and a driver is started only on a device the system named", name, class, why));
         None
     }
 }

@@ -166,8 +166,13 @@ leaves no way to require a core), or a new key, the operator chose the key. Most
 - `scripts/contract_check.py` reads both keys and fails a spawn row whose `SPAWN_FLAG_CORE_STRICT` disagrees with
   its contract (checked: dropping the flag from `ping`'s row fails it).
 - The schema (`contracts/schema/service.schema.json`) has `prefer_core` and refuses both keys together.
-- No kernel change beyond comments: the kernel already had both rules (`resolve_spawn_core`). What was missing was
-  the supervisor saying which one a contract meant.
+- One kernel line: the refusal is now said (`task: required core N is not ready - spawn REFUSED (PlacementInvalid`),
+  because the syscall answers a bare -1 and Test 10C's first run could not see it. The kernel already had both
+  rules (`resolve_spawn_core`); what was missing was the supervisor saying which one a contract meant.
 
 **Pinned by** section 22 Test 10C (`osdev test identity`): `probe-10c` requires core 15 on a four-core boot, and
 the kernel must refuse it with `PlacementInvalid` and never print the preference fallback.
+
+**Evidence (QEMU, 2026-12-14).** `osdev test identity` 25 passed, 0 failed, 10C among them; `kinds`, `audio`,
+`driver-packages` and `cores` passed on the same tree. A system service may now require only core 0
+(`backlog/fixed/128`).

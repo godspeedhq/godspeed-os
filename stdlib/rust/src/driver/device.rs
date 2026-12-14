@@ -26,7 +26,8 @@ pub fn board_mac(ctx: &ServiceContext) -> Option<[u8; 6]> {
     ctx.board_mac()
 }
 
-/// The discovered NIC's PCI identity as `vendor | device << 16`, or 0 when there is none.
+/// The PCI identity, as `vendor | device << 16`, of the device this driver was granted, or 0 when it holds
+/// none. It answers for the caller's own device and no other, so it says which chip a driver drives.
 #[cfg(not(test))]
 #[inline(always)]
 pub fn nic_vendor_device(ctx: &ServiceContext) -> u32 {

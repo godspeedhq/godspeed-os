@@ -1497,7 +1497,7 @@ static TESTS: &[TestSpec] = &[
         kind: TestKind::WatchSerial {
             // `probe-10c` REQUIRES core 15 and the identity boot has four: refused, and never moved to a core that is
             // up (which would print the preference line instead).
-            expect:       &["task: SpawnImage 'probe-10c' failed: PlacementInvalid", "supervisor: probe-10c not started"],
+            expect:       &["task: required core 15 is not ready - spawn REFUSED (PlacementInvalid", "supervisor: probe-10c not started"],
             fail_on:      &["KERNEL PANIC", "10C FAIL", "preferred core 15 is not ready"],
             timeout_secs: 60,
         },

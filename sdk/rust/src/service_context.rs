@@ -2864,9 +2864,10 @@ impl ServiceContext {
         if ret < 0 { 0 } else { ret as u32 }
     }
 
-    /// The discovered NIC's PCI identity as `vendor | device<<16` (0 if no NIC), via InspectKernel
-    /// query 14. A NIC driver reads it to know which chip it is driving (e.g. Intel e1000 =
-    /// 0x100E_8086 vs Realtek RTL8168 = 0x8168_10EC). Ungated - task-neutral hardware info.
+    /// The PCI identity, as `vendor | device<<16`, of the device THIS TASK was granted at spawn (0 if it
+    /// holds none), via InspectKernel query 14. A NIC driver reads it to know which chip it is driving
+    /// (e.g. Intel e1000 = 0x100E_8086 vs Realtek RTL8168 = 0x8168_10EC). Ungated: it says nothing about
+    /// any device but the caller's own (backlog/fixed/129).
     pub fn nic_vendor_device(&self) -> u32 {
         // SAFETY: syscall(13) = InspectKernel; query_id=14 = NIC vendor|device.
         let ret = unsafe { raw_syscall(13, 14, 0, 0) };
@@ -2927,8 +2928,8 @@ impl ServiceContext {
         (ret & 0b100) != 0
     }
 
-    /// The NIC's register-space MMIO base (the BAR the PCI scan chose), 0 if none. InspectKernel query
-    /// 15, ungated. A diagnostic - a driver reads it to confirm which BAR it was handed.
+    /// The first memory BAR of the PCI device THIS TASK was granted, 0 if none. InspectKernel query 15,
+    /// ungated. A diagnostic - a driver reads it to confirm which BAR it was handed.
     pub fn nic_mmio_base(&self) -> u64 {
         // SAFETY: syscall(13) = InspectKernel; query_id=15 = NIC MMIO base.
         let ret = unsafe { raw_syscall(13, 15, 0, 0) };

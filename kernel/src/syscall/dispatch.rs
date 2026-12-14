@@ -2063,9 +2063,12 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         // Caller-specific, so ungated (like query 0). The muted shell polls this to stay quiet + redraw
         // its prompt only when it regains the keyboard.
         13 => crate::arch::imp::console_foreground_allows(scheduler::current_task_slot() as u32) as i64,
-        // NIC vendor | device<<16 from the PCI scan (0 if no NIC). Task-neutral hardware info, ungated:
-        // nic-driver reads it to know which chip it drives (e1000 vs RTL8168). Networking Phase 4.
-        14 => crate::arch::imp::pci::nic()
+        // vendor | device<<16 of the PCI device THE CALLER WAS GRANTED at spawn (0 if it holds none):
+        // nic-driver reads it to know which chip it drives (e1000 vs RTL8168). Caller-specific, so ungated
+        // (like query 0): it tells a task about its own grant and nothing else. It answered for the FIRST
+        // ethernet controller on the bus until 2026-12-14, which on a machine with two told a driver granted
+        // one card the identity of the other - an answer that chose a device (backlog/fixed/129, 26.10).
+        14 => caller_pci_device()
             .map_or(0, |d| d.vendor as u32 | ((d.device as u32) << 16)) as i64,
         // 29 = which ethernet controller is SOLDERED TO THE SOC (`task::soc_nic`: 0 none, 1 GENET, 2 DWMAC).
         // Query 14's twin for a controller on no bus, which has no vendor/device pair to report, so
@@ -2074,9 +2077,9 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         29 => crate::arch::imp::soc_nic() as i64,
         // Which system-on-chip this is (`task::soc`). Ungated, as 29: task-neutral hardware info, and no authority.
         30 => crate::arch::imp::soc() as i64,
-        // NIC MMIO base (the register-space BAR the PCI scan chose), 0 if none. Ungated hardware fact;
-        // a diagnostic for the driver (which BAR did the memory-BAR scan pick). Networking Phase 4.
-        15 => crate::arch::imp::pci::nic()
+        // The first memory BAR of the PCI device the CALLER was granted, 0 if none: a diagnostic for the
+        // driver (which BAR did the memory-BAR scan pick). Caller-specific like 14, and for the same reason.
+        15 => caller_pci_device()
             .map_or(0, |d| crate::arch::imp::pci::first_memory_bar(&d)) as i64,
         // TSC ticks per 10 ms quantum, from the boot-time CPUID calibration (boot.rs). Ungated,
         // task-neutral timing (like the raw TSC, query 3): userspace turns a TSC delta into milliseconds
@@ -2817,4 +2820,13 @@ fn cap_err_to_i64(e: CapError) -> i64 {
         CapError::EndpointDead          => -7,
         CapError::GenerationMismatch    => -6, // maps to CapRevoked
     }
+}
+
+/// The PCI device the calling task was granted at spawn (`scheduler::task_device`), or `None` when it holds none.
+/// InspectKernel 14 and 15 answer for this device and no other (backlog/fixed/129).
+fn caller_pci_device() -> Option<crate::arch::imp::pci::PciDevice> {
+    use crate::arch::imp::pci;
+    let bdf = scheduler::task_device(scheduler::current_task_slot());
+    if bdf == 0xFFFF { return None; }
+    (0..pci::MAX_DEVICES).filter_map(pci::device_at).find(|d| d.bdf == bdf)
 }

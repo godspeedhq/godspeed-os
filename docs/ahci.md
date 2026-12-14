@@ -42,9 +42,9 @@ drivers follow (docs/iommu.md).
 **It is still in passthrough, and that is now a decision rather than a stage.** The
 T630's BIOS hands the SATA controller over carrying a stale firmware DMA pointer, and
 confining the device makes the controller's first access fault - the same quirk that
-keeps `ehci` in passthrough. The kernel states it at the policy site:
-`kernel/src/task/mod.rs`, the `confine` flag on `HwClass::Pci` (read by `iommu_confine`), *"Not ehci + block-driver, which keep a stale firmware DMA pointer
-that confinement would fault, so they stay in passthrough"*. **`xhci` and `audio-driver` are the only confined
+keeps `ehci` in passthrough. The contract states it (`hw_confine = false`), the supervisor's `UNCONFINED` records
+why, and the kernel reads the spawn request's confinement bit (`HW_PCI_CONFINE`) for a PCI class and a device kind
+alike; it decided this for kinds itself until 2026-12-14 (`backlog/fixed/129`). **`xhci` and `audio-driver` are the only confined
 in-tree drivers** (both confined on the T630; CLAUDE.md 6.4, note 2026-10-08); an installed driver
 package given a PCI device is spawned asking for confinement too (`services/supervisor/src/installed.rs`). So `block-driver` is trust-critical on every machine,
 IOMMU or not, exactly as §6.4 says an unconfined DMA driver must be.

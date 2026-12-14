@@ -3501,7 +3501,7 @@ pub mod pci {
     ///
     /// A no-op where there is no BIOS to hand off from. `task/mod.rs` called it under
     /// `#[cfg(target_arch = "x86_64")]`, which is a fact about firmware written into a neutral file.
-    pub fn ehci_bios_handoff() {}
+    pub fn ehci_bios_handoff(_bdf: u32) {}
 
     pub fn xhci() -> Option<PciDevice> {
         if let Some(d) = find_by_class(0x0c_03_30) {
@@ -3852,8 +3852,8 @@ pub mod pci {
         cfg_write32(bdf, 0x04, cmd);
         Some(pin)
     }
-    pub fn program_ehci_msi(_core_id: u32) -> bool { false }
-    pub fn route_ehci_intx() {}
+    pub fn program_ehci_msi(_core_id: u32, _bdf: u32) -> bool { false }
+    pub fn route_ehci_intx(_bdf: u32) {}
 }
 
 // ---------------------------------------------------------------------------

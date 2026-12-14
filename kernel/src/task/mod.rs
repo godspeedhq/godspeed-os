@@ -442,7 +442,11 @@ enum HwClass {
     Pci { class_code: u32, bar_ix: u8, dma_pages: u32, confine: bool, bdf: u32 },
     // ---- The legacy per-class names, still populated by the scan and still the default path until
     // every caller names a class code. They go away with their last reader.
-    Nic, Xhci, Ehci,
+    Nic, Xhci,
+    /// The EHCI the SPAWNER named, by BDF (0 = none named): a kind, because its interrupt is the kernel's
+    /// fixed EHCI vector, on MSI or legacy INTx, which the generic PCI path does not route. It took the first
+    /// EHCI on the bus until 2026-12-14, a choice the kernel had no basis for (26.10, backlog/fixed/129).
+    Ehci { bdf: u32 },
 }
 
 /// PERMANENT per-device DMA reservations for PCI devices found by the scan (§12 DMA
@@ -471,7 +475,7 @@ impl HwClass {
         match self {
             HwClass::Nic => kind::NIC,
             HwClass::Xhci => kind::XHCI,
-            HwClass::Ehci => kind::EHCI,
+            HwClass::Ehci { .. } => kind::EHCI,
             HwClass::Dwc2 => kind::DWC2,
             HwClass::Framebuffer => kind::FRAMEBUFFER,
             HwClass::TestIrq => kind::TEST_IRQ,
@@ -498,7 +502,7 @@ impl HwClass {
             // mailbox call on the Pi) and the floor that brought it up is the one that knows.
             HwClass::Framebuffer => crate::bootcon::grant().is_some(),
             HwClass::Xhci => crate::arch::imp::pci::xhci().is_some(),
-            HwClass::Ehci => crate::arch::imp::pci::ehci().is_some(),
+            HwClass::Ehci { bdf } => ehci_named(bdf).is_some(),
             // Present if the bus reports one. On a port with no PCI the arch stub answers None,
             // which is the same "no NIC here" this used to get from a static nothing ever set.
             HwClass::Nic  => crate::arch::imp::pci::nic().is_some()
@@ -529,7 +533,7 @@ impl HwClass {
         match self {
             HwClass::Pci { .. } => self.pci_dev(),
             HwClass::Xhci => pci::xhci(),
-            HwClass::Ehci => pci::ehci(),
+            HwClass::Ehci { bdf } => ehci_named(bdf),
             HwClass::Nic => pci::nic(),
             _ => None,
         }
@@ -598,7 +602,7 @@ impl HwClass {
             // out to be.
             HwClass::Framebuffer => 0,
             HwClass::Xhci => crate::arch::imp::pci::xhci().map_or(0, |d| d.bar[0]),
-            HwClass::Ehci => crate::arch::imp::pci::ehci().map_or(0, |d| d.bar[0]),
+            HwClass::Ehci { bdf } => ehci_named(bdf).map_or(0, |d| d.bar[0]),
             // A DEVICE OF THE CLASS IS A DEVICE, whatever chip it turns out to be. This arm used to
             // read a per-class static AND require the vendor to be one of two the kernel had been
             // taught (`0x100E_8086` e1000, `0x8168_10EC` RTL8168). That whitelist is precisely what
@@ -641,7 +645,7 @@ impl HwClass {
             HwClass::Dwc2 => &DWC2_DMA_PHYS,
             HwClass::AudioPwm => &AUDIO_PWM_DMA_PHYS,
             HwClass::Xhci => &XHCI_DMA_PHYS,
-            HwClass::Ehci => &EHCI_DMA_PHYS,
+            HwClass::Ehci { .. } => &EHCI_DMA_PHYS,
             HwClass::Nic  => &NIC_DMA_PHYS,
             // None of these DMA, so none ever reaches here - `needs_dma()` gates every caller. They
             // return a real slot rather than panicking because an unreachable arm that aborts is a
@@ -658,18 +662,6 @@ impl HwClass {
                     _ => &PCI_DMA_PHYS[0],
                 },
             HwClass::None | HwClass::Framebuffer | HwClass::TestIrq | HwClass::WifiSdio => &XHCI_DMA_PHYS,
-        }
-    }
-    /// Confine this DMA-capable driver via the IOMMU? xHCI, plus any PCI spawn whose request asks for it
-    /// (`audio-driver` does; CLAUDE.md 6.4, the 2026-10-03 amendment). Not ehci + block-driver, which
-    /// keep a stale firmware DMA pointer that confinement would fault, so they stay in passthrough.
-    fn iommu_confine(self) -> bool {
-        match self {
-            // Policy, so the caller states it (§6.4). `ehci` and `block-driver` keep a stale
-            // firmware DMA pointer that confinement would fault, which is why this was never
-            // "confine every driver" in the first place.
-            HwClass::Pci { confine, .. } => confine,
-            _ => self == HwClass::Xhci,
         }
     }
     /// The device's PCI BDF (bus/device/function) for the bus-master + D0 enable, or 0xFFFF if none.
@@ -712,7 +704,7 @@ impl HwClass {
             // NO BDF SUPPLIED: no device, so no bus mastering to enable (`pci_dev` said why).
             HwClass::Pci { .. } => 0xFFFF,
             HwClass::Xhci => crate::arch::imp::pci::xhci().map_or(0xFFFF, |d| d.bdf),
-            HwClass::Ehci => crate::arch::imp::pci::ehci().map_or(0xFFFF, |d| d.bdf),
+            HwClass::Ehci { bdf } => ehci_named(bdf).map_or(0xFFFF, |d| d.bdf),
             HwClass::Nic  => crate::arch::imp::pci::nic().map_or(0xFFFF, |d| d.bdf),
             HwClass::None => 0xFFFF,
         }
@@ -862,7 +854,32 @@ fn hw_pci_of(class: u32, dma_pages: u32, bdf: u32) -> HwClass {
 /// Does this `hw_flags` describe a PCI device? A BDF means nothing for the named non-bus kinds
 /// (`Dwc2` is soldered on, the framebuffer is a boot handoff, the test IRQ is software), so supplying
 /// one for those is a caller error worth refusing rather than ignoring.
-pub fn hw_class_is_pci(class: u32) -> bool { class & HW_PCI_FLAG != 0 }
+pub fn hw_class_is_pci(class: u32) -> bool {
+    // The EHCI kind is on PCI too, and names its device as a class does (backlog/fixed/129).
+    class & HW_PCI_FLAG != 0 || class & !HW_PCI_CONFINE == kind::EHCI
+}
+
+/// The EHCI the spawner named at `bdf`, checked: `None`, said, when none was named or the device there is not
+/// an EHCI. The kernel never picks one (26.10, backlog/fixed/129).
+fn ehci_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
+    use crate::arch::imp::pci;
+    if bdf == 0 {
+        crate::kprintln!("task: no EHCI named - REFUSED, no device granted (the spawner names the device; the kernel does not choose one)");
+        return None;
+    }
+    let d = (0..pci::MAX_DEVICES).filter_map(pci::device_at).find(|d| d.bdf == bdf);
+    match d {
+        Some(d) if d.class_code == 0x0C_03_20 => Some(d),
+        Some(d) => {
+            crate::kprintln!("task: BDF {:#06x} was named as an EHCI but is class {:#08x} - REFUSED, no device granted", bdf, d.class_code);
+            None
+        }
+        None => {
+            crate::kprintln!("task: BDF {:#06x} was named as an EHCI and no device is there - REFUSED, no device granted", bdf);
+            None
+        }
+    }
+}
 
 /// The named device kinds a spawn request may carry (the SDK's `hwclass` constants), shared with the
 /// arch layer: it answers by KIND - is this kind present, map its window, can its power be cut - and
@@ -910,10 +927,11 @@ pub mod soc_nic {
 /// Resolve a spawn request's device class to the kernel's own scan results.
 fn hw_class_of(class: u32) -> HwClass {
     if class & HW_PCI_FLAG != 0 { return hw_pci_of(class, 0, 0); }
-    match class {
+    // A kind may carry the confinement bit, as a PCI class does (backlog/fixed/129); it is not part of the kind.
+    match class & !HW_PCI_CONFINE {
         kind::NIC => HwClass::Nic,
         kind::XHCI => HwClass::Xhci,
-        kind::EHCI => HwClass::Ehci,
+        kind::EHCI => HwClass::Ehci { bdf: 0 },
         kind::DWC2 => HwClass::Dwc2,
         kind::FRAMEBUFFER => HwClass::Framebuffer,
         kind::TEST_IRQ => HwClass::TestIrq,
@@ -938,7 +956,7 @@ fn hw_class_of(class: u32) -> HwClass {
 fn hw_irqs_for(class: HwClass) -> &'static [u8] {
     match class {
         HwClass::Xhci => &[crate::arch::imp::interrupts::XHCI_MSI_VECTOR],
-        HwClass::Ehci => &[crate::arch::imp::interrupts::EHCI_MSI_VECTOR],
+        HwClass::Ehci { .. } => &[crate::arch::imp::interrupts::EHCI_MSI_VECTOR],
         // THROUGH THE SEAM, like the two above it. These read
         //
         //     #[cfg(target_arch = "arm")]      HwClass::Dwc2 => &[arch::imp::irq::USB_VECTOR],
@@ -1294,7 +1312,11 @@ fn resolve_spawn_core(core_override: Option<u32>, preferred_core: u32) -> Result
         // scheduler runs. A contract's `prefer_core = N` arrives as `preferred_core` and falls
         // back below, loudly (backlog/fixed/01).
         Some(n) if crate::smp::core::is_ready(n) => Ok(n),
-        Some(_) => Err(SpawnError::PlacementInvalid),
+        Some(n) => {
+            // SAID, because the syscall's answer is a bare -1 and the refusal is the whole point (invariant 12).
+            crate::kprintln!("task: required core {} is not ready - spawn REFUSED (PlacementInvalid, §9.2)", n);
+            Err(SpawnError::PlacementInvalid)
+        }
         None if preferred_core == u32::MAX => {
             // The k-th READY core, not core k: the ready ids need not be 0..count (D17).
             let count = crate::smp::core::ready_count() as u32;
@@ -1393,8 +1415,15 @@ pub fn spawn_from_image(
     let core_id = resolve_spawn_core(core_override, core_preferred)?;
     let mem = if memory_limit == 0 { 64 * 1024 * 1024 } else { memory_limit };
 
-    let hw = if hw_class & HW_PCI_FLAG != 0 { hw_pci_of(hw_class, dma_pages, bdf) }
-             else { hw_class_of(hw_class) };
+    let hw = match if hw_class & HW_PCI_FLAG != 0 { hw_pci_of(hw_class, dma_pages, bdf) } else { hw_class_of(hw_class) } {
+        // The EHCI kind is on PCI, so it carries the device the spawner named, as a class does.
+        HwClass::Ehci { .. } => HwClass::Ehci { bdf },
+        h => h,
+    };
+    // Whether to put the device behind the IOMMU (6.4) is the SPAWNER's to say, for a kind as for a PCI class:
+    // the request's `HW_PCI_CONFINE` bit. The kernel decided it for kinds until 2026-12-14 (an xHCI by kind was
+    // confined, anything else not), which is a choice made for a driver (26.10, backlog/fixed/129).
+    let confine = match hw { HwClass::Pci { confine, .. } => confine, _ => hw_class & HW_PCI_CONFINE != 0 };
 
     // A PCI driver that asked for an interrupt gets a pool vector, allocated once per DEVICE and
     // programmed into its MSI. Held in a local so it can be passed as a slice - `hw_irqs_for`
@@ -1411,12 +1440,12 @@ pub fn spawn_from_image(
     // nothing linking the two (backlog/fixed/80 K27); the supervisor's row is now the one statement. An
     // MSI is reprogrammed; an INTx controller (the T630) has its IOAPIC entries re-aimed instead
     // (K17). The result is not an error either way: false only says the controller is on INTx.
-    if hw == HwClass::Ehci {
-        crate::arch::imp::pci::program_ehci_msi(core_id);
+    if let HwClass::Ehci { bdf } = hw {
+        crate::arch::imp::pci::program_ehci_msi(core_id, bdf);
     }
     let result = spawn_service_with_image(name, image, core_id, has_recv_endpoint, peers, mode,
                                           peers_grant, mem, irqs, has_console_read,
-                                          Some(privileges), Some(hw), dma_pages, installs, watched);
+                                          Some(privileges), Some(hw), confine, dma_pages, installs, watched);
     if let Err(ref e) = result {
         crate::kprintln!("task: SpawnImage '{}' failed: {:?}", name, e);
     }
@@ -1542,6 +1571,8 @@ fn spawn_service_with_image(
     // `Some(class)` = the SPAWNER named the device this service drives. `None` = resolve it by name
     // from `service_hw`, the catalogue path, which goes away with the catalogue.
     hw_override:       Option<HwClass>,
+    // Put that device behind the IOMMU where one can confine it: the spawner's word (`HW_PCI_CONFINE`, 6.4).
+    hw_confine:        bool,
     // The DMA arena's size in pages, from the spawn request: the driver's fact, never the kernel's. 0 for
     // a spawn with no device (the supervisor's own).
     dma_asked:         u32,
@@ -2143,8 +2174,8 @@ fn spawn_service_with_image(
         // gets a controller nobody else is running.
         // No cfg: whether there is firmware to take the controller FROM is a fact about this
         // machine's firmware, and the arch states it (an empty body where there is no BIOS).
-        if hw == HwClass::Ehci && bar != 0 {
-            crate::arch::imp::pci::ehci_bios_handoff();
+        if matches!(hw, HwClass::Ehci { .. }) && bar != 0 {
+            crate::arch::imp::pci::ehci_bios_handoff(hw.bdf());
         }
         if bar != 0 {
             let mmio_flags = PageFlags::PRESENT
@@ -2411,7 +2442,7 @@ fn spawn_service_with_image(
                 {
                     use core::sync::atomic::Ordering::Relaxed;
                     use crate::arch::imp::pci;
-                    if CONFINE_USB_DRIVERS && hw.iommu_confine() {
+                    if CONFINE_USB_DRIVERS && hw_confine {
                         // THIS driver's device, not "the xHCI". This read `pci::XHCI_BDF`, so it
                         // confined the xHCI controller whenever ANY driver asked to be confined -
                         // harmless only while `xhci` was the sole one that did (`audio-driver` asks
@@ -2615,6 +2646,7 @@ fn spawn_service_with_image(
     // They replace two lists of service names and four name checks (`docs/audio.md`).
     scheduler::set_task_watched(task_slot, watched);
     scheduler::set_task_hw_kind(task_slot, hw.kind_code());
+    scheduler::set_task_device(task_slot, hw.bdf());
     // The display's grant is the kind's record from here on; the unwind's marker is done with.
     let _ = FB_GRANTED_TO.compare_exchange(task_slot, usize::MAX, core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Relaxed);
     unsafe {
@@ -2652,7 +2684,7 @@ fn wake_stale_senders() {
 }
 
 pub fn spawn_supervisor() {
-    match spawn_service_with_image("supervisor", crate::loader::ImageSource::Kernel(SUPERVISOR_ELF), 0, true, &[], 0, false, 64 * 1024 * 1024, &[], false, None, None, 0, None, false) {
+    match spawn_service_with_image("supervisor", crate::loader::ImageSource::Kernel(SUPERVISOR_ELF), 0, true, &[], 0, false, 64 * 1024 * 1024, &[], false, None, None, false, 0, None, false) {
         Ok(_) => crate::kprintln!("task: supervisor spawned on core 0"),
         Err(e) => panic!("supervisor spawn failed: {:?}", e),
     }
@@ -2763,7 +2795,7 @@ pub fn poll_supervisor_respawn() {
     let (irqs0, _) = crate::arch::imp::core_irq_debug(0);
     let spawned = spawn_service_with_image(
         "supervisor", crate::loader::ImageSource::Kernel(SUPERVISOR_ELF), 0, true, &[], 0, false,
-        64 * 1024 * 1024, &[], false, None, None, 0, None, false,
+        64 * 1024 * 1024, &[], false, None, None, false, 0, None, false,
     );
     let took = crate::arch::imp::read_cycle_counter().wrapping_sub(t0);
     let (irqs1, _) = crate::arch::imp::core_irq_debug(0);

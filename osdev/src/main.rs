@@ -1792,6 +1792,7 @@ fn cmd_test(suite: &str) {
         "gsp"            => run_gsp_test(),
         "deps"           => run_deps_test(),
         "kinds"          => run_kinds_test(),
+        "cores"          => run_cores_test(),
         "driver-packages" => run_driver_packages_test(),
         "download"       => run_download_test(),
         "net-speed"      => run_net_speed_test(),
@@ -4095,6 +4096,69 @@ fn run_kinds_test() {
     }
     gsfs_layout(persist);
     crate::shell_test::run_kinds(&image_path, persist, 2);
+}
+
+/// `osdev test cores`: ONE CORE OR MANY, THE SAME SYSTEM (backlog/fixed/128, CLAUDE.md 11.3). The daily image boots at
+/// `-smp 1`, `4` and `16`, `status` is typed at each prompt, and the test fails unless every boot reached its prompt,
+/// every boot runs the same set of services, and no boot refused a spawn for its core (`PlacementInvalid`). Sixteen is
+/// more cores than any board this runs on and more than any contract can name (0-15).
+fn run_cores_test() {
+    println!("
+=== cores: one core or many, the same system ===");
+    commandment_check();
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+
+    // The service names a `status` table lists: its second column, from the header to the next prompt.
+    fn services(log: &str) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let Some(at) = log.rfind("slot  name") else { return out };
+        for line in log[at..].lines().skip(1) {
+            if line.contains("gsh>") { break; }
+            let mut cols = line.split_whitespace();
+            if let (Some(slot), Some(name)) = (cols.next(), cols.next()) {
+                if slot.parse::<u32>().is_ok() { out.insert(name.to_string()); }
+            }
+        }
+        out
+    }
+
+    let mut failures = Vec::new();
+    let mut shapes: Vec<(u32, std::collections::BTreeSet<String>)> = Vec::new();
+    for smp in [1u32, 4, 16] {
+        let typed = qemu::run_shell_scripted(&image_path, smp, &["status".to_string()], 240);
+        let log = String::from_utf8_lossy(&std::fs::read("build/shell_serial.log").unwrap_or_default()).into_owned();
+        let _ = std::fs::write(format!("build/tests/cores_smp{smp}.log"), &log);
+        if !typed { failures.push(format!("-smp {smp}: no prompt, or no answer to `status`")); continue; }
+        let want = format!("smp: {} core{} ready", smp, if smp == 1 { "" } else { "s" });
+        if !log.contains(&want) { failures.push(format!("-smp {smp}: the kernel did not say `{want}`")); }
+        if log.contains("PlacementInvalid") { failures.push(format!("-smp {smp}: a spawn was refused for its core")); }
+        let set = services(&log);
+        if set.is_empty() { failures.push(format!("-smp {smp}: `status` listed no services")); }
+        println!("cores: -smp {smp}: {} service(s): {}", set.len(), set.iter().cloned().collect::<Vec<_>>().join(" "));
+        shapes.push((smp, set));
+    }
+    if let Some((base_smp, base)) = shapes.first().cloned() {
+        for (smp, set) in &shapes[1..] {
+            let missing: Vec<_> = base.difference(set).cloned().collect();
+            let extra: Vec<_> = set.difference(&base).cloned().collect();
+            if !missing.is_empty() || !extra.is_empty() {
+                failures.push(format!("-smp {smp} runs a different system from -smp {base_smp}: missing {:?}, extra {:?}", missing, extra));
+            }
+        }
+    }
+    if failures.is_empty() {
+        println!("cores: PASS - the same {} service(s) on 1, 4 and 16 cores, none refused for its core",
+            shapes.first().map_or(0, |s| s.1.len()));
+    } else {
+        for f in &failures { eprintln!("cores: FAIL - {f}"); }
+        std::process::exit(1);
+    }
 }
 
 /// `osdev test driver-packages`: a driver package that takes a device over from a GodspeedOS driver (`kind-nic`), one

@@ -171,6 +171,9 @@ static USER_READ_SCRATCH: PerCoreMut<[u8; crate::ipc::message::MAX_MESSAGE_SIZE]
 pub fn init_percore_arenas(n: usize) {
     USER_COPY_ACTIVE.init_with(n, |_| AtomicBool::new(false));
     USER_READ_SCRATCH.init_with(n, |_| [0u8; crate::ipc::message::MAX_MESSAGE_SIZE]);
+    // The timer and interrupt bookkeeping, one slot per core rather than a fixed 64 (backlog/fixed/128).
+    super::boot::init_timer_arena(n);
+    super::init_irq_debug_arena(n);
 }
 
 /// True iff `core` is mid user-copy - consulted by `pf_handler` to attribute a CPL0 user-VA fault to a

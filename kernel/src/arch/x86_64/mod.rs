@@ -394,16 +394,28 @@ pub fn board_mac_packed() -> Option<u64> { None }
 /// watchdog hunts (a core whose timer stopped IS the wedge), but it is not "all interrupts", and a
 /// reader comparing this with ARM's number should know the difference.
 ///
-/// A FIXED ARRAY, not a `PerCore` arena, and deliberately: this is stamped from an interrupt that
-/// fires long before any per-core arena is allocated, so an arena here would be a null dereference
-/// inside an ISR. 64 slots is 512 bytes of .bss and covers every machine this runs on; a core id past
-/// it is simply not counted rather than wrapped onto another core's tally, because a diagnostic that
-/// quietly attributes one core's interrupts to another is worse than one that says nothing.
-const IRQ_DEBUG_CORES: usize = 64;
-static IRQ_COUNT: [core::sync::atomic::AtomicU32; IRQ_DEBUG_CORES] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; IRQ_DEBUG_CORES];
-static IRQ_LAST_VEC: [core::sync::atomic::AtomicU32; IRQ_DEBUG_CORES] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; IRQ_DEBUG_CORES];
+/// A `PerCore` arena, one slot per core the machine has (backlog/fixed/128; a fixed 64-slot array until
+/// 2026-12-14, which did not count a core numbered 64 or more). It is stamped from an interrupt that can
+/// fire before the arena is allocated, so it is read only once `initialised()`: the boot core's first
+/// ticks, before `percpu_init`, are not counted. That costs nothing the liveness panic reads, which
+/// fires seconds later; touching an unallocated arena inside an ISR would cost the machine.
+struct IrqDebug {
+    count: core::sync::atomic::AtomicU32,
+    last_vec: core::sync::atomic::AtomicU32,
+}
+static IRQ_DEBUG: crate::smp::percpu::PerCore<IrqDebug> = crate::smp::percpu::PerCore::new();
+
+/// Allocate the IRQ diagnostic arena for `n` cores. Once, at boot, from `syscall_entry::init_percore_arenas`.
+pub fn init_irq_debug_arena(n: usize) {
+    IRQ_DEBUG.init_with(n, |_| IrqDebug {
+        count: core::sync::atomic::AtomicU32::new(0),
+        last_vec: core::sync::atomic::AtomicU32::new(0),
+    });
+}
+
+fn irq_debug_slot(core: usize) -> Option<&'static IrqDebug> {
+    (IRQ_DEBUG.initialised() && core < crate::smp::percpu::num_cores()).then(|| IRQ_DEBUG.get(core))
+}
 
 /// Record that this core TOOK an interrupt. Stamped BEFORE any handling, so the count proves the
 /// interrupt arrived rather than that its handler finished - a handler that hangs is precisely the
@@ -412,12 +424,12 @@ static IRQ_LAST_VEC: [core::sync::atomic::AtomicU32; IRQ_DEBUG_CORES] =
 pub fn note_irq(vector: u32) {
     use core::sync::atomic::Ordering;
     let cid = crate::task::scheduler::current_core_id();
-    if cid < IRQ_DEBUG_CORES {
-        IRQ_COUNT[cid].fetch_add(1, Ordering::Relaxed);
-        IRQ_LAST_VEC[cid].store(vector, Ordering::Relaxed);
+    if let Some(d) = irq_debug_slot(cid) {
+        d.count.fetch_add(1, Ordering::Relaxed);
+        d.last_vec.store(vector, Ordering::Relaxed);
     }
     // The timer path is the only caller; it says when this core's timer last fired, which the idle
-    // path's re-arm reads so it never restarts a countdown that is starving (`boot::TIMER_MODE`).
+    // path's re-arm reads so it never restarts a countdown that is starving (`boot::TIMER`).
     if vector == 32 {
         boot::note_timer_fired(cid);
     }
@@ -432,13 +444,11 @@ pub fn publish_bsp_lapic_id() {
     ap_boot::publish_bsp_lapic_id();
 }
 
-/// `(timer interrupts taken, last vector)` for `core`, for the liveness panic. See `IRQ_DEBUG_CORES`
+/// `(timer interrupts taken, last vector)` for `core`, for the liveness panic. See `IRQ_DEBUG`
 /// above for what is counted and why.
 pub fn core_irq_debug(core: u32) -> (u32, u32) {
     use core::sync::atomic::Ordering;
-    let i = core as usize;
-    if i >= IRQ_DEBUG_CORES { return (0, 0); }
-    (IRQ_COUNT[i].load(Ordering::Relaxed), IRQ_LAST_VEC[i].load(Ordering::Relaxed))
+    irq_debug_slot(core as usize).map_or((0, 0), |d| (d.count.load(Ordering::Relaxed), d.last_vec.load(Ordering::Relaxed)))
 }
 
 /// Counter ticks (in `read_cycle_counter` units) a core may make NO forward progress before the
