@@ -2,9 +2,12 @@
 
 **Status: OPEN (2026-12-14). Designed, not built.** Found by the stranger test of the porting guide
 (`docs/stranger-test.md` runs 5 to 7, evidence `audits/2026-12-14-driver-porting-stranger-test.md`). Decided in the
-spirit of the project, then put to the operator, who agreed with every one (2026-12-14): the key narrows the class
-(1), a missing device is refused (3), every driver package has its device resolved by the supervisor (3), and no
-identity call is added (6).
+spirit of the project, then put to the operator, who agreed with every one (2026-12-14):
+- the key narrows the class (1);
+- a missing device is refused (3);
+- every driver package has its device resolved by the supervisor (3);
+- the kernel does not verify the ID, because the kernel does no policy (5);
+- no identity call is added (6).
 
 ## What is wrong
 
@@ -65,8 +68,24 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
      the device that was taken.
    - **Why:** a package driving the second card must not take the first card's driver down with it. "Taken over,
      never shared" stays true, about the device that is actually taken.
-5. **No kernel change.** No new syscall, privilege, `InspectKernel` query or spawn-request field: the request's
-   `bdf` already exists, and the kernel's checks on it already hold. MISCIS does not move (§4.3, §4.4).
+5. **No kernel change, by decision rather than by avoidance.** No new syscall, privilege, `InspectKernel` query or
+   spawn-request field: the request's `bdf` already exists, and the kernel's checks on it already hold. MISCIS
+   does not move (§4.3, §4.4).
+   - **Finding the device by ID in the kernel was ruled out.** Searching its scan by vendor and device would grow
+     the very scan `docs/service-ownership.md` step D3 is retiring, where `hw-enumerator` reports what is on the
+     bus and the supervisor decides.
+   - **The kernel verifying the ID was considered and declined (the operator, 2026-12-14: "Kernel doesn't do
+     policy").**
+     - **The option:** the spawn request would carry the contract's vendor:device, and the kernel would refuse a
+       supplied BDF whose ID differs, as it refuses one of the wrong class.
+     - **Why declined:** which of several devices of a class a driver drives is a choice, and choices are policy
+       (§26.10). The kernel's class check stays, because it answers what kind of authority a grant is.
+   - **The residual, recorded (§26.7).** The kernel cannot tell the device asked for from another of the same
+     class. If `hw-enumerator` answered with the wrong BDF of the right class, the kernel would grant it. That is
+     the class of bug the T630 had on 2026-10-08, with stale answers. The guard is the answer naming its question:
+     the reply echoes the class and the ID it was asked, and the supervisor refuses one that does not match (2).
+     The supervisor is the trusted root that chooses every grant already (§6.1), so this puts no new trust
+     anywhere.
 6. **No new "what was I given" call in `gs::driver`, and the identity check the guide teaches is retired.**
    - **The fact this turns on.** `nic_vendor_device` answers `InspectKernel` query 14, which is `pci::nic()`, which
      is `find_by_class(0x020000)`. It names the FIRST network controller on the bus, not the caller's. A driver
