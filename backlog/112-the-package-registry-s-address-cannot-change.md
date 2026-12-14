@@ -68,11 +68,11 @@ into `feat/v1-groundwork` (2026-12-13); what is left is under Next.
 - 2026-12-13, the operator: the automatic move is taken out (the `retired` lines, `config::moved`,
   `default-config-simulated`, the `simulated-domain` feature and the `registry-domain` suite). Reaching a
   registry at its own domain over verified TLS stays tested by `osdev test self-hosted-registry`, which serves
-  a folder at the same sslip.io name and test certificate. The CLI's list of retired official addresses, on
-  `godspeed-cli`'s unpushed branch, is the same mechanism and is still there.
-- `godspeed-cli`, branch `feat/registry-address` (`be8fcaf`, not pushed): a list of retired official addresses (empty), followed
-  by `resolve` and said on stderr; a token stored at an old address is the official registry's; the trust
-  remembered for an old address moves to the new one once. 4 unit tests.
+  a folder at the same sslip.io name and test certificate.
+- `godspeed-cli`: the same mechanism (`be8fcaf`, a list of retired official addresses followed by `resolve`,
+  with 4 unit tests) was reverted by `e5aaa52` for the same reason, leaving the CLI as its `main` has it. The
+  branch, `feat/registry-address`, was deleted on 2026-12-14. Moving the official registry is changing
+  `OFFICIAL` in a CLI release.
 
 ## Next
 
