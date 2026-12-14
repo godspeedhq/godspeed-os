@@ -86,7 +86,10 @@ over a `MIT OR Apache-2.0` SDK, so cite behaviour, never paste code); prefer the
 sequence and Linux for quirks; scope to the chips we run. QEMU is not silicon.
 
 **Never assemble a register value out of bit names. Copy the one the reference writes**, for the
-transport and command in use: which bits go together is itself a hardware fact (the Pi 4 radio lost
-five fixes to one guessed clock-request value, `docs/wifi.md`). Make per-part values a table, read
-every written register back, and when the reference and your value differ, the reference wins unless
-a recorded deviation says why.
+transport and command in use: which bits go together is itself a hardware fact (the Pi 4 radio spent
+six boots, and ruled out five wrong explanations, on one guessed clock-request value, `docs/wifi.md`
+section 20). Make per-part values a table, read every written register back, and when the reference
+and your value differ, the reference wins unless a recorded deviation says why.
+
+The method step by step, with what each step cost when it was skipped and every driver in the tree as an
+example, is `docs/driver-porting.md`.
