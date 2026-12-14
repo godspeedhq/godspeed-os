@@ -50,4 +50,4 @@ ipc_send = ["dwc2", "xhci", "events"]
 [placement]
 # Core 1. A PREFERENCE: on a board whose USB host is a DWC2 the supervisor moves it to core 2, away from `dwc2`'s
 # split transactions on core 0 (`BOARD_PLACED`, `board::BLOCK_CORE`).
-core = 1
+prefer_core = 1

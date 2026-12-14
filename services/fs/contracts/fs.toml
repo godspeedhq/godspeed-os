@@ -16,4 +16,4 @@ log_write   = true
 resource_mint = true
 
 [placement]
-core = 1
+prefer_core = 1

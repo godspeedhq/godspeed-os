@@ -29,7 +29,7 @@ use godspeed::{self as gs, ServiceContext};
 use godspeed_package::{Arch, Kind};
 use godspeed::memory::Region;
 use godspeed_usb::usbdev;
-use godspeed_sdk::service_context::{SpawnRequest, SPAWN_FLAG_HANDOVER, SPAWN_FLAG_REQ_CONSOLE, SPAWN_FLAG_REQ_RECV, SPAWN_FLAG_WATCHED};
+use godspeed_sdk::service_context::{SpawnRequest, SPAWN_FLAG_CORE_STRICT, SPAWN_FLAG_HANDOVER, SPAWN_FLAG_REQ_CONSOLE, SPAWN_FLAG_REQ_RECV, SPAWN_FLAG_WATCHED};
 
 /// The word an app's grant uses for the console - the screen and the keyboard while it runs - beside its peers.
 pub const CONSOLE_GRANT: &str = "console";
@@ -703,7 +703,10 @@ impl Installed {
             stood_down = self.in_tree_driver(key);
         }
         req.memory_limit = memory_limit(&checked.contract);
-        req.core = checked.contract.core.unwrap_or(u32::MAX);
+        // Where its contract says, and how: a required core (`core`) is STRICT, so a machine without it refuses the
+        // package with `PlacementInvalid` rather than moving it; a preferred one (`prefer_core`) falls back, loudly.
+        req.core = checked.contract.placement.map_or(u32::MAX, |p| p.core());
+        if checked.contract.placement.is_some_and(|p| p.strict()) { req.flags |= SPAWN_FLAG_CORE_STRICT; }
         // A handover-capable start carries a fresh KEY in its spawn mode, which only this supervisor can set: an offer
         // must carry it, so no client of the service can make it hand its state away (`gs::handover`).
         // No hardware random source, no key, and so no handover for this start: it is recorded as unable, and an upgrade

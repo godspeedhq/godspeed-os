@@ -71,3 +71,9 @@
 + record services/godspeed-pm/src/packages.rs:columns latest
 + record services/godspeed-pm/src/packages.rs:columns package
 + record services/godspeed-pm/src/packages.rs:columns registry
+
+## 2026-12-14: placement.prefer_core is a new key (CLAUDE.md 9.2, backlog/fixed/01): its 0-15 range narrows nothing a contract could say before, since the key was refused outright
+- contract constraint $.placement.prefer_core maximum=15
+- contract constraint $.placement.prefer_core minimum=0
++ contract key $.placement.prefer_core
++ contract type $.placement.prefer_core integer

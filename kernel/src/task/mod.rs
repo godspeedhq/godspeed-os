@@ -538,8 +538,14 @@ impl HwClass {
     fn pci_dev(self) -> Option<crate::arch::imp::pci::PciDevice> {
         use crate::arch::imp::pci;
         let HwClass::Pci { class_code, bdf, .. } = self else { return None };
+        // NO DEVICE NAMED, NO DEVICE GRANTED. The kernel took the first device of the class here until
+        // 2026-12-14; which device a driver drives is a choice, and the kernel has no basis to make it (26.10).
+        // The spawner names it (the supervisor, from `hw-enumerator`), and the kernel checks what it was told.
         if bdf == 0 {
-            return pci::find_by_class(class_code);
+            crate::kprintln!(
+                "task: no device named for class {:#08x} - REFUSED, no device granted (the spawner names the device; the kernel does not choose one)",
+                class_code);
+            return None;
         }
         let d = (0..pci::MAX_DEVICES).filter_map(pci::device_at).find(|d| d.bdf == bdf)?;
         if d.class_code != class_code {
@@ -676,17 +682,17 @@ impl HwClass {
             HwClass::WifiSdio => 0xFFFF,
             HwClass::Framebuffer => 0xFFFF, // not a PCI device
             HwClass::TestIrq     => 0xFFFF, // not a device at all - a software-raised vector
-            // A SUPPLIED BDF WINS, because it is the caller saying WHICH device rather than the
-            // kernel guessing from a class. `find_by_class` returns the FIRST match, so on a machine
-            // with two devices of one class it picks by scan order - which is not a decision the
-            // kernel has any basis to make. Zero means "not supplied": fall back to the class.
+            // THE SUPPLIED BDF, because it is the caller saying WHICH device. `find_by_class` returns the
+            // FIRST match, so on a machine with two devices of one class it picks by scan order - which is
+            // not a decision the kernel has any basis to make. Zero means "not supplied": no device.
             HwClass::Pci { class_code, bdf, .. } if bdf != 0 => {
                 // The device `pci_dev` resolved, so the bus mastering and the confinement are the same
                 // device the window, arena and vector came from. One it refused gets none of them.
                 if self.pci_dev().is_none() {
                     return 0xFFFF;
                 }
-                // Cross-check while both paths exist (step D3 is additive until the scan goes).
+                // Said beside the first of the class, so a log shows when the device granted is NOT simply the first
+                // (the audio test's decoy, `osdev test audio`). A remark, never a decision.
                 let by_class = crate::arch::imp::pci::find_by_class(class_code).map_or(0xFFFF, |d| d.bdf);
                 if by_class != 0xFFFF && by_class != bdf {
                     crate::kprintln!(
@@ -703,21 +709,8 @@ impl HwClass {
                 }
                 bdf
             }
-            // NO BDF SUPPLIED - the kernel falls back to its own scan, and SAYS SO.
-            //
-            // This is the last thing standing between here and D3's actual goal, and until now it was
-            // silent. Every driver spawn on all four machines logged "chosen by SUPPLIED BDF", but a
-            // spawn that took THIS path logged nothing at all, so "the reporter always answers" was an
-            // inference from an absence rather than a fact - which is the exact shape of mistake this
-            // work keeps uncovering. One line converts it into evidence: if no hardware run ever
-            // prints it, the fallback is dead code and the scan can go with it.
-            HwClass::Pci { class_code, .. } => {
-                let by_class = crate::arch::imp::pci::find_by_class(class_code).map_or(0xFFFF, |d| d.bdf);
-                crate::kprintln!(
-                    "task: NO BDF supplied for class {:#08x} - fell back to the kernel's own scan, which says {:#06x}",
-                    class_code, by_class);
-                by_class
-            }
+            // NO BDF SUPPLIED: no device, so no bus mastering to enable (`pci_dev` said why).
+            HwClass::Pci { .. } => 0xFFFF,
             HwClass::Xhci => crate::arch::imp::pci::xhci().map_or(0xFFFF, |d| d.bdf),
             HwClass::Ehci => crate::arch::imp::pci::ehci().map_or(0xFFFF, |d| d.bdf),
             HwClass::Nic  => crate::arch::imp::pci::nic().map_or(0xFFFF, |d| d.bdf),
@@ -1295,15 +1288,11 @@ fn resolve_spawn_core(core_override: Option<u32>, preferred_core: u32) -> Result
     use core::sync::atomic::{AtomicU32, Ordering};
     static RR: AtomicU32 = AtomicU32::new(0);
     match core_override {
-        // A core requested with SPAWN_FLAG_CORE_STRICT - an operator's `--core N`, or a restart's
-        // placement_override - is STRICT (§9.2): if it is not ready, REJECT with PlacementInvalid
-        // rather than placing the service on a core no scheduler runs (which would strand it).
-        //
-        // NOT this arm: a CONTRACT's `placement.core`. That arrives as `preferred_core` (see
-        // `SPAWN_FLAG_CORE_STRICT` in syscall/dispatch.rs) and is rerouted, not rejected - which is
-        // what §9.2 and §13.2 forbid in the strictest language the constitution uses. That gap is
-        // backlog/01 and is a CLAUDE.md decision, not an implementation one. What the arm below
-        // does guarantee is that the reroute is LOUD.
+        // A core requested with SPAWN_FLAG_CORE_STRICT - a contract's `core = N`, an operator's
+        // `--core N`, or a restart's placement_override - is REQUIRED (§9.2): if it is not ready,
+        // REJECT with PlacementInvalid rather than place the service elsewhere or on a core no
+        // scheduler runs. A contract's `prefer_core = N` arrives as `preferred_core` and falls
+        // back below, loudly (backlog/fixed/01).
         Some(n) if crate::smp::core::is_ready(n) => Ok(n),
         Some(_) => Err(SpawnError::PlacementInvalid),
         None if preferred_core == u32::MAX => {
@@ -1317,9 +1306,9 @@ fn resolve_spawn_core(core_override: Option<u32>, preferred_core: u32) -> Result
             if crate::smp::core::is_ready(preferred_core) {
                 Ok(preferred_core)
             } else {
-                // A PREFERENCE that could not be honoured is reported (invariant 12). It stays a
-                // reroute - §11.3 needs a machine with fewer ready cores to come up - but a silent
-                // reroute is the exact failure backlog/01 opened on, and saying so costs nothing.
+                // A PREFERENCE that could not be honoured is reported (invariant 12). It is a
+                // reroute because the contract said `prefer_core`, not `core` (§9.2): a machine with
+                // fewer ready cores still comes up (§11.3), and says where each service went.
                 let count = crate::smp::core::ready_count() as u32;
                 let chosen = crate::smp::core::nth_ready(RR.fetch_add(1, Ordering::Relaxed) % count.max(1))
                     .unwrap_or(0);

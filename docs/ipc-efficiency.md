@@ -42,7 +42,7 @@ of round trips, not the cost of one.
 
 **Does this become an IPC in a loop, or an IPC once at setup?**
 
-Once at setup is free. D3's `ask_bdf_for_class` runs about six times a boot: ~300 us total, irrelevant.
+Once at setup is free. D3's `ask_bdf_answer` runs about six times a boot: ~300 us total, irrelevant.
 Drivers are usually safe for a different reason - device latency swamps the message. A measured block
 operation took 31 ms, of which IPC is roughly 0.2%.
 

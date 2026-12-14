@@ -974,7 +974,7 @@ current time are arguments, never constants, so the library has no address in it
 **Added 2026-10-17 as a proposal; approved the same day (11.5), and the OS side is built:**
 `scripts/platform_file.py` writes the file in the release workflow and checks it on every `osdev build`
 (11.4). The first release to carry it is the next one; the CLI's side is its own repository's to release
-after that (its `backlog/01`). The
+after that (item 01 of that repository's backlog). The
 `godspeed` CLI no longer needs a clone of this repository (`godspeed-cli` 0.2.0, the CLI repository's
 docs/no-checkout.md). The first time it needs a release, it fetches six files from the release's tag,
 resolved first to one commit, and caches them with their digests. That works today with nothing changed

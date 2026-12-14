@@ -24,4 +24,6 @@ log_write       = true
 ipc_receive     = ["supervisor"]
 
 [placement]
-core = 0
+# The kernel spawns the supervisor on core 0, the boot core, without SPAWN_FLAG_CORE_STRICT
+# (`task::spawn_supervisor`), so this is a preference by what the kernel does, not a requirement it enforces.
+prefer_core = 0

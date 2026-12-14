@@ -23,10 +23,12 @@ limit   = "64MiB"
 ipc_receive = ["pong"]        # OWNS and receives on its own "pong" endpoint
 log_write   = true            # may write the kernel log ring + serial (syscall 5); NOT to any service
 
-# No [placement] section, so no STRICT pin. The supervisor's spawn row still PREFERS core 1 (it spawns
-# pong there at boot, falling back to core 0), which is what puts ping and pong on different cores.
-# pong may land on a DIFFERENT core after a restart, while its NAME stays stable (identity over
-# location, Commandment V / Invariant 11).
-# Add `[placement] core = N` (0-15) only with a real reason to pin (cross-core parallelism, a
-# driver's interrupt locality, or isolation); a pin is STRICT (honored, never rerouted; an
-# unavailable core rejects the spawn). CLAUDE.md §9.2/§13.2, contracts/README.md.
+[placement]
+# A PREFERENCE, not a requirement: core 1 when it is up (what puts ping and pong on different cores),
+# otherwise round-robin, and the kernel says so. pong may land on a DIFFERENT core after a restart,
+# while its NAME stays stable (identity over location, Commandment V / Invariant 11).
+# The two keys say which you mean (CLAUDE.md 9.2):
+#   `prefer_core = N` - this core if it is up, another if not. Most services that name a core mean this.
+#   `core = N`        - this core or not at all: an unavailable core rejects the spawn (PlacementInvalid).
+#                       Only with a real reason the service cannot run elsewhere, as `ping` has.
+prefer_core = 1

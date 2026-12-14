@@ -59,4 +59,4 @@ console_push = true
 log_write   = true
 
 [placement]
-core = 2
+prefer_core = 2

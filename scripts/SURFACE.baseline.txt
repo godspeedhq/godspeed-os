@@ -18,6 +18,8 @@ contract constraint $.name pattern="^[a-z][a-z0-9-]*$"
 contract constraint $.placement additionalProperties=false
 contract constraint $.placement.core maximum=15
 contract constraint $.placement.core minimum=0
+contract constraint $.placement.prefer_core maximum=15
+contract constraint $.placement.prefer_core minimum=0
 contract constraint $.resources additionalProperties=false
 contract constraint $.resources.memory additionalProperties=false
 contract constraint $.resources.memory.limit pattern="^\\d+(KiB|MiB|GiB)$"
@@ -49,6 +51,7 @@ contract key $.capabilities.spawn
 contract key $.name
 contract key $.placement
 contract key $.placement.core
+contract key $.placement.prefer_core
 contract key $.resources
 contract key $.resources.memory
 contract key $.resources.memory.limit
@@ -95,6 +98,7 @@ contract type $.capabilities.spawn[] string
 contract type $.name string
 contract type $.placement object
 contract type $.placement.core integer
+contract type $.placement.prefer_core integer
 contract type $.resources object
 contract type $.resources.memory object
 contract type $.resources.memory.limit string

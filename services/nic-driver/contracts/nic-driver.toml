@@ -76,10 +76,10 @@ ipc_send  = ["dwc2", "wifi-driver", "wifi-usb", "events"]
 
 [placement]
 # Core 1 on every port, as a PREFERENCE: a preference falls back to round-robin when that core is not ready
-# (only a caller's explicit core, a RESTART override, is strict). Read by the supervisor at spawn.
+# and the kernel says so; `core` would REQUIRE it (CLAUDE.md 9.2). Read by the supervisor at spawn.
 #
 # Note 2026-10-09: the paragraphs that stood here said the decision is arch-conditional, that arm32 leaves
 # this service unpinned (or puts it on core 1 beside net-stack), and that the single source is
 # `ServiceConfig.preferred_core` in kernel/src/task/mod.rs. The kernel's table now holds the supervisor
 # alone, and the supervisor's row carries one core for every port.
-core = 1
+prefer_core = 1

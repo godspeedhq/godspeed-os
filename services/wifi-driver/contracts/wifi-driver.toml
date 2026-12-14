@@ -63,4 +63,4 @@ ipc_send    = ["fs", "power"]
 # console are on core 0, `block-driver` on 1, `xhci` on 2. This is a PREFERENCE - the supervisor falls
 # back to round-robin if that core is not ready - so it costs nothing on a machine that comes up with
 # fewer cores.
-core = 3
+prefer_core = 3

@@ -32,4 +32,4 @@ console_push = true
 log_write   = true
 
 [placement]
-core = 3
+prefer_core = 3

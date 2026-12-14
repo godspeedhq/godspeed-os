@@ -20,4 +20,4 @@ ipc_receive = ["events"]
 # wrecking the microframe timing of the USB driver sharing its core.
 #
 # A diagnostic sink does not belong on the interactive core, on either arch.
-core = 2
+prefer_core = 2

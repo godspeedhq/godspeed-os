@@ -24,7 +24,7 @@ request = "8MiB"
 limit   = "16MiB"
 
 [placement]
-core = 2
+prefer_core = 2
 
 [capabilities]
 # `hw_pci_bar` is an INDEX, not an address: HD Audio puts its registers in BAR0.

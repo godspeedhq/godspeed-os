@@ -17,8 +17,9 @@ build, hold the declaration and the grant together:
   Every capability key in the schema must be mapped in `[kernel.contract_privileges]` or listed in
   `[kernel.contract_not_reconciled]` of `COMMANDMENTS.baseline.toml`.
 
-`placement.core` is checked for range only (0-15). The code treats it as a preference, not the strict
-rule CLAUDE.md 13.2 states; that gap is recorded in `backlog/01-placement-invalid-never-enforced.md`.
+`placement.core` REQUIRES a core and `placement.prefer_core` prefers one (CLAUDE.md 9.2, 13.2); the schema checks
+each for range (0-15) and refuses both together, and `contract_check.py` fails a spawn row whose strict flag
+disagrees with the key (`backlog/fixed/01`).
 `hw_pio` and `spawn` are dead keys, kept because removing a key is a breaking change.
 
 ## Changing the schema

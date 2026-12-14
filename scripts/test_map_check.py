@@ -52,7 +52,7 @@ def constitution_ids(text):
     if sec is None:
         return None
     ids = set(re.findall(r"(?m)^\| ([PFSBAC]\d+)\s+\|", sec))
-    halves = re.findall(r"(?m)^#### (\d+)\.([AB]) ", sec)
+    halves = re.findall(r"(?m)^#### (\d+)\.([A-Z]) ", sec)
     with_halves = {n for n, _ in halves}
     ids |= {n + h for n, h in halves}
     for n in re.findall(r"(?m)^### Test (\d+):", sec):

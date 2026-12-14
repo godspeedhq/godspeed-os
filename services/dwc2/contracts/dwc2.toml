@@ -38,4 +38,4 @@ console_push = true
 log_write   = true
 
 [placement]
-core = 0
+prefer_core = 0

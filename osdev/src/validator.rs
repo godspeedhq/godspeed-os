@@ -1492,6 +1492,16 @@ static TESTS: &[TestSpec] = &[
             timeout_secs: 60, // identity-only supervisor: ready ~3s; reacquisition phase ~5s; 60s is ~6× margin
         },
     },
+    TestSpec {
+        id: "10C", name: "required_core_absent_is_refused", spec_ref: "§22 Test 10C",
+        kind: TestKind::WatchSerial {
+            // `probe-10c` REQUIRES core 15 and the identity boot has four: refused, and never moved to a core that is
+            // up (which would print the preference line instead).
+            expect:       &["task: SpawnImage 'probe-10c' failed: PlacementInvalid", "supervisor: probe-10c not started"],
+            fail_on:      &["KERNEL PANIC", "10C FAIL", "preferred core 15 is not ready"],
+            timeout_secs: 60,
+        },
+    },
     // ----------------------------------------------------------------
     // Interrupt-routing identity tests - §12.2, §12.3.
     // ----------------------------------------------------------------

@@ -11,8 +11,8 @@ Both are grandfathered `unsafe` floors (18.5): new `unsafe` goes in a permitted 
   privilege the caller lacks (`privileges_caller_lacks`).
 - **Placement** (`resolve_spawn_core`): a strict core (`SPAWN_FLAG_CORE_STRICT`) fails with
   `PlacementInvalid`; any other requested core is a preference, rerouted to round-robin with a log
-  line if it is not ready. That reroutes a contract's `placement.core`, which 9.2 says must be rejected
-  (`backlog/01`, open).
+  line if it is not ready. The supervisor sets the flag for a contract's `core` and not for its
+  `prefer_core` (9.2, `backlog/fixed/01`).
 - **Death (6.2, 14.5)**: a fault, `Kill` and `Exit` all reach `scheduler::kill_task_by_slot` with a
   `Cause`. It releases the device and IRQ routes first, kills the endpoints, waits until no core is
   running or leaving the task (`core_still_using`), then frees. A `SPAWN_FLAG_WATCHED` task's death is

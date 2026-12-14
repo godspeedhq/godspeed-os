@@ -25,4 +25,4 @@ log_write   = true
 [placement]
 # Core 0, except on a board whose USB host is a DWC2: there the supervisor places it on core 3 and says why
 # (`BOARD_PLACED`, `board::CONSOLE_CORE` in services/supervisor/src/main.rs).
-core = 0
+prefer_core = 0

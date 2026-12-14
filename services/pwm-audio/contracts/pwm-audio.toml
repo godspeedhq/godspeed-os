@@ -16,7 +16,7 @@ request = "8MiB"
 limit   = "16MiB"
 
 [placement]
-core = 2
+prefer_core = 2
 
 [capabilities]
 hw_device   = "audio_pwm"

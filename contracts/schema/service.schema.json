@@ -143,12 +143,19 @@
     "placement": {
       "type": "object",
       "additionalProperties": false,
+      "not": { "required": ["core", "prefer_core"] },
       "properties": {
         "core": {
           "type": "integer",
           "minimum": 0,
           "maximum": 15,
-          "description": "Required core ID (§9.2). Omit for round-robin."
+          "description": "REQUIRED core (§9.2): started on this core or not at all - PlacementInvalid when it is not up. Omit placement for round-robin."
+        },
+        "prefer_core": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15,
+          "description": "PREFERRED core (§9.2): this core when it is up, otherwise round-robin, and the kernel says so. Not with `core`."
         }
       }
     }

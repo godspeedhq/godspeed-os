@@ -68,9 +68,6 @@ def example_contracts():
 # A field an example's contract cannot state truly, by name and with the reason - the same shape as
 # `service_embed_check.ARCH_EXEMPT`. An exemption is a sentence somebody wrote, never a silence.
 EXAMPLE_EXEMPT = {
-    ("pong", "core"): "its spawn row PREFERS core 1 and falls back to core 0 when 1 is not up (what puts "
-                      "ping and pong on different cores); a contract's `placement.core` is a STRICT pin "
-                      "that rejects the spawn instead (13.2), so neither spelling is true of the other",
     ("greet", "send"): "two spawn modes, one contract: as a PIPE STAGE (the example's whole lesson) the "
                        "shell delegates its one peer at spawn and the contract rightly names none; its "
                        "supervisor row wires `pong` only so the shell's `spawnwired` self-check can prove "
@@ -89,10 +86,12 @@ def parse_toml(path: Path) -> dict:
     if m:
         limit = int(m.group(1)) * 1024 * 1024
 
-    core = None
-    m = re.search(r'\bcore\s*=\s*(\d+)', text)
+    # `core = N` REQUIRES the core, `prefer_core = N` prefers it (CLAUDE.md 9.2). Both are read, and which one:
+    # a spawn row must carry SPAWN_FLAG_CORE_STRICT exactly when its contract requires its core.
+    core, strict = None, False
+    m = re.search(r'(?m)^\s*(prefer_core|core)\s*=\s*(\d+)', text)
     if m:
-        core = int(m.group(1))
+        core, strict = int(m.group(2)), m.group(1) == "core"
 
     send = []
     m = re.search(r'ipc_send\s*=\s*\[([^\]]*)\]', text)
@@ -121,7 +120,7 @@ def parse_toml(path: Path) -> dict:
 
     resource_mint = bool(re.search(r'resource_mint\s*=\s*true', text))
 
-    return {"limit": limit, "core": core, "send": send,
+    return {"limit": limit, "core": core, "strict": strict, "send": send,
             "hw_device": return_pci or hw_device, "resource_mint": resource_mint}
 
 
@@ -368,6 +367,8 @@ def parse_supervisor_images(name: str):
         # the x86-intended core. Without it the shell's row raised a ValueError rather than reporting a
         # mismatch - a checker that CRASHES is worse than one that fails, since it reports nothing at all.
         "core":  _core_of(core_expr, src),
+        # STRICT when the row's flags carry SPAWN_FLAG_CORE_STRICT: the row requires its core (CLAUDE.md 9.2).
+        "strict": "SPAWN_FLAG_CORE_STRICT" in m.group(1),
         # DEDUPED, because the comment above says UNION and a union is a set. Concatenating the
         # branches was indistinguishable from a union until a peer appeared in MORE THAN ONE branch -
         # `events` is the first, since every port traces - and then `block-driver` read as
@@ -530,6 +531,10 @@ def main() -> int:
         if t["limit"] != k["limit"]:
             failures.append(
                 f"  FAIL  {name}: memory limit {t['limit']} (.toml) != {k['limit']} (kernel memory_limit)")
+        if t["core"] is not None and t["strict"] != k.get("strict", False):
+            failures.append(
+                f"  FAIL  {name}: the contract {'REQUIRES' if t['strict'] else 'only PREFERS'} core {t['core']} "
+                f"but its spawn row {'carries' if k.get('strict') else 'lacks'} SPAWN_FLAG_CORE_STRICT (CLAUDE.md 9.2)")
         if t["core"] != k["core"]:
             failures.append(
                 f"  FAIL  {name}: placement.core {t['core']} (.toml) != preferred_core {k['core']} (kernel)")
@@ -569,6 +574,8 @@ def main() -> int:
             continue
         for field, tv, kv, what in (("limit", t["limit"], k["limit"], "memory limit"),
                                     ("core", t["core"], k["core"], "placement.core vs the row's core"),
+                                    ("strict", t["strict"], k.get("strict", False),
+                                     "a required core (`core`) vs SPAWN_FLAG_CORE_STRICT on the row"),
                                     ("send", sorted(t["send"]), sorted(k["send"]), "ipc_send vs the row's peers")):
             if tv != kv and (name, field) not in EXAMPLE_EXEMPT:
                 failures.append(f"  FAIL  {name} ({rel}): {what}: {tv} (.toml) != {kv} (spawn row)")

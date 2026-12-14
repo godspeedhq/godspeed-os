@@ -837,7 +837,7 @@ const ACQUIRE_CAP_TABLE_FULL:      i64 = -21;
 const SPAWN_REQUEST_VERSION:  u32 = 3;
 const SPAWN_FLAG_REQ_RECV:    u32 = 1 << 0;
 const SPAWN_FLAG_REQ_CONSOLE: u32 = 1 << 1;
-/// `core` is a STRICT placement (a restart's `--core N`), not a table's PREFERRED core. See §9.2 and
+/// `core` is a REQUIRED placement (a contract's `core = N`, a restart's `--core N`), not a PREFERRED one. See §9.2 and
 /// the SDK constant of the same name for why conflating the two stops a machine booting.
 const SPAWN_FLAG_CORE_STRICT: u32 = 1 << 2;
 /// Report this task's death to the supervisor and count it as a restart. The SPAWNER says so; the kernel
@@ -1049,9 +1049,9 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         crate::kprintln!("task: SpawnImage refused - image length {}", req.image_len);
         return -1;
     }
-    // STRICT placement vs a PREFERENCE (9.2) - see `SPAWN_FLAG_CORE_STRICT`. A caller's explicit
-    // `--core N` must be honoured or rejected; a table's preferred core must fall back to
-    // round-robin so a machine with fewer ready cores still comes up (11.3).
+    // STRICT placement vs a PREFERENCE (9.2) - see `SPAWN_FLAG_CORE_STRICT`. A required core must be
+    // honoured or rejected; a preferred core falls back to round-robin so a machine with fewer ready
+    // cores still comes up (11.3). The spawner says which; the kernel does not decide.
     let strict = req.flags & SPAWN_FLAG_CORE_STRICT != 0;
     let core_override  = if req.core == u32::MAX || !strict { None } else { Some(req.core) };
     let core_preferred = if req.core == u32::MAX || strict  { u32::MAX } else { req.core };

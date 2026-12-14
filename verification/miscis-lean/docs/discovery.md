@@ -783,7 +783,7 @@ showed false. Host tests `tests/host-ipc/tests/t12_reply_finds_its_call.rs`; QEM
 13. **The spawn name length** (14.1 says 1..=64; the code accepts 128).
 14. **Boot order** (11.1 starts the other cores before the supervisor; `main.rs:392-393` does the opposite).
 15. **The service registers its name** (14.1 step 7); the kernel does it at spawn (`task/mod.rs:1690`).
-16. **Strict placement** (9.2, 13.2); a contracted core that is not ready is rerouted (known, `backlog/01`).
+16. **Strict placement** (9.2, 13.2); a contracted core that is not ready is rerouted (known, `backlog/01`; fixed 2026-12-14 by `core` and `prefer_core`, `backlog/fixed/01`).
 17. **"One memcpy"** (20); a message is copied four times.
 18. **P7 still says "after unmap + TLB shootdown"** (22); the broadcast was removed (10.5, 2026-10-10).
 19. **Counts:** Appendix C.2 says 28 queries with 16 ungated (there are 29 and 17); the baseline comment says 49

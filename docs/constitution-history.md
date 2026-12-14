@@ -677,6 +677,21 @@ rule in the same change, with its date added to that section's History line.
 > dies wakes it loudly rather than hanging it. Pinned by `osdev test reply-dead` (the reply-side twin
 > of §22 Test 4).
 
+## 9.2 Placement (Strict)
+
+> **Amendment 2026-12-14 (backlog/fixed/01): a contract says whether its core is REQUIRED or PREFERRED, and the code
+> enforces what it says.** Since 2026-09 the rule here (a contracted core is honoured or the spawn is rejected with
+> `PlacementInvalid`) and the code disagreed: a contract's `placement.core` reached the kernel as a preference and
+> was rerouted when its core was not up, so the strictest language in the constitution described nothing that ran.
+> Enforcing it as written was tried once and broke `-smp 2` boots (`events` and `xhci`, both core 2, never
+> started), because most contracts that named a core meant "spread me here when you can", and five said so in a
+> comment the supervisor could not read. The operator chose two keys over either half-answer: `core = N` is a
+> requirement, sent with `SPAWN_FLAG_CORE_STRICT` and rejected with `PlacementInvalid`; `prefer_core = N` is a
+> preference, placed there when the core is up and otherwise round-robin, loudly. Every contract that meant a
+> preference now says `prefer_core`; `ping` keeps `core = 0`. Nothing is interpreted: the key says which, and
+> `scripts/contract_check.py` fails a spawn row whose strict flag disagrees with its contract. No kernel change: the
+> kernel already had both rules. Pinned by Test 10C.
+
 ## 10.5 TLB Coherence
 
 > **Amendment 2026-10-10 (backlog/fixed/80 K20): this section names the guarantee, not a mechanism, and the
@@ -994,6 +1009,29 @@ rule in the same change, with its date added to that section's History line.
 > at a prompt); hardware-verified on all five boards the same day. The Pi 4's first card cut its last line on reset;
 > the UART wait that fixed it is in `arch/`, and the Pi 2 and the Pi 4's re-card show the lines whole.
 
+> **Amendment 2026-12-14: the kernel never chooses a PCI device.** A PCI grant used to carry an optional BDF, and
+> with none the kernel took the first device of the class from its own scan. Which device a driver drives is a
+> choice, and the kernel has no basis to make it (26.10). The supervisor now names the device for every PCI driver,
+> built-in or installed alike - the BDF `hw-enumerator` reports for the class - and starts none, loudly, when it
+> cannot. The kernel refuses a PCI grant with no device named, as it already refused one whose device is absent or
+> of another class. The operator declined a further kernel check of the device's vendor and device ID: deciding
+> which device of a class a driver gets is policy, and stays in the supervisor (backlog/127).
+
+## 13.2 Placement Field (Strict)
+
+> **Amendment 2026-12-14 (backlog/fixed/01): a contract says whether its core is REQUIRED or PREFERRED, and the code
+> enforces what it says.** Since 2026-09 the rule here (a contracted core is honoured or the spawn is rejected with
+> `PlacementInvalid`) and the code disagreed: a contract's `placement.core` reached the kernel as a preference and
+> was rerouted when its core was not up, so the strictest language in the constitution described nothing that ran.
+> Enforcing it as written was tried once and broke `-smp 2` boots (`events` and `xhci`, both core 2, never
+> started), because most contracts that named a core meant "spread me here when you can", and five said so in a
+> comment the supervisor could not read. The operator chose two keys over either half-answer: `core = N` is a
+> requirement, sent with `SPAWN_FLAG_CORE_STRICT` and rejected with `PlacementInvalid`; `prefer_core = N` is a
+> preference, placed there when the core is up and otherwise round-robin, loudly. Every contract that meant a
+> preference now says `prefer_core`; `ping` keeps `core = 0`. Nothing is interpreted: the key says which, and
+> `scripts/contract_check.py` fails a spawn row whose strict flag disagrees with its contract. No kernel change: the
+> kernel already had both rules. Pinned by Test 10C. (Amended with 9.2, which carries the rule.)
+
 ## 13.6 Runtime Enforcement
 
 > **Amendment 2026-09-14: the capability table is populated from the SPAWN REQUEST, not from the
@@ -1169,6 +1207,11 @@ rule in the same change, with its date added to that section's History line.
 > capabilities, which they make with GRANT themselves. No syscall, no flag and no right is added; MISCIS is
 > unchanged. The model's `ChildEntry` narrows its install case to match, and CAP-L12 proves the rest.
 
+> **Amendment 2026-12-14: an installed driver package's PCI device is named by `hw-enumerator`, as a built-in's
+> is.** Item 5 said a package's PCI device was "resolved by the kernel's bus scan", which was the kernel's first
+> device of the class. It is now the device `hw-enumerator` names and the kernel checks (12.3's amendment of the
+> same day). Built-in drivers are not special: one rule names every PCI driver's device.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**
@@ -1322,6 +1365,13 @@ rule in the same change, with its date added to that section's History line.
 > safe `raw_syscall` that would collapse all of them remains the recorded route. Necessity: a service
 > cannot reach a syscall any other way. Safety: the kernel validates the capability before touching
 > any pin, and the call passes two integers.
+
+## Test 10: Restart With Core Reassignment
+
+> **Amendment 2026-12-14: Test 10C, a required core that is not up is refused.** Tests 10A and 10B pin a restart's
+> placement override. Nothing pinned a CONTRACT's required core, because none was enforced (9.2's amendment of the
+> same day). 10C spawns a probe that requires core 15 on a four-core boot and asserts `PlacementInvalid`, and that
+> the preference fallback line never appears, so the probe was refused rather than moved.
 
 ## Test 11: Name Resolves After Restart, via the Kernel Directory (Path C / Phase 4)
 

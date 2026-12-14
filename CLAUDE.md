@@ -964,26 +964,32 @@ The classic deadlock - A and B both call `send` to a full queue - is the develop
 When the supervisor spawns a service:
 
 ```
-1. If the contract specifies [placement] core = N:
+1. If the contract REQUIRES a core ([placement] core = N):
    - If core N exists and is ready, spawn on N.
    - Otherwise, spawn rejected with PlacementInvalid.
      The supervisor logs the rejection and skips the service.
      The system continues with the services that did start.
-2. If no placement specified:
+2. If the contract PREFERS a core ([placement] prefer_core = N):
+   - If core N exists and is ready, spawn on N.
+   - Otherwise, round-robin across ready cores, and the kernel says where it went.
+3. If no placement specified:
    - Round-robin across ready cores.
-3. Once placed, the service stays on that core for its lifetime.
+4. Once placed, the service stays on that core for its lifetime.
 ```
 
-> **Rationale (strict):** Contracts are enforced, not interpreted (§3.7). A contract that names a core means the developer expressed deployment intent. Silently rerouting to a different core would be exactly the kind of reinterpretation a capability-based system is designed to forbid. Contracted placement is deployment-coupled by design.
+> **Rationale (strict):** Contracts are enforced, not interpreted (§3.7). A contract says which it means, by its key: `core` is deployment intent, and rerouting it would be exactly the reinterpretation a capability-based system forbids; `prefer_core` asks for a core where one is up, and falling back is what it asked for. The two are never guessed from one another. A contract that names neither cannot be placed wrongly.
 
 **On restart:** the placement decision is re-evaluated from scratch using the rules above. The supervisor does not remember the previous core.
 
-- If the contract specified a core, that core is required again. If it is unavailable, the restart fails with `PlacementInvalid` - the same strict rule as initial spawn.
+- If the contract requires a core, that core is required again. If it is unavailable, the restart fails with `PlacementInvalid` - the same strict rule as initial spawn.
+- If the contract prefers a core, it is preferred again, and the fallback may differ from the previous core.
 - If the contract did not specify a core, round-robin selects a fresh core, which may differ from the previous one.
 
 This is consistent with invariant 11 (identity is stable; location is not). Sticky placement would make location stable across restart, contradicting the principle. Mid-execution migration remains forbidden.
 
-**Known gap (recorded, §26.7): the code enforces strictness only for an explicit override.** A spawn request carries `SPAWN_FLAG_CORE_STRICT` only for an operator's `--core N` or a restart's `placement_override` (§14.4); that core is honoured or rejected with `PlacementInvalid`. A contract's `placement.core` reaches the kernel as a *preference* and falls back, loudly, to round-robin when that core is not ready, so a machine with fewer cores still boots. The rule above is the law and the code falls short of it; the decision is open in `backlog/01-placement-invalid-never-enforced.md`.
+**How the code holds it.** The supervisor sends `SPAWN_FLAG_CORE_STRICT` for a contract's `core`, an operator's `--core N` and a restart's `placement_override` (§14.4), and the kernel honours that core or rejects the spawn with `PlacementInvalid` (`resolve_spawn_core`). A `prefer_core` travels without the flag and falls back loudly. `scripts/contract_check.py` fails a spawn row whose flag disagrees with its contract's key. Pinned by §22 Test 10C.
+
+History: docs/constitution-history.md (9.2: 2026-12-14).
 
 ### 9.3 Yield
 
@@ -1154,7 +1160,7 @@ If the driver runs on a different core than the one receiving the IRQ, routing c
 
 ### 12.3 Driver Capabilities
 
-A driver names a **device class**, never an address or a vector. The kernel resolves the register window, the DMA arena, the PCI BDF and the interrupt vector against its own bus scan or the board's fixed-device table, and refuses raw MMIO addresses and raw interrupt vectors in a spawn request (§14.1).
+A driver names a **device class**, never an address or a vector. For a PCI device the supervisor names WHICH device, the BDF `hw-enumerator` reports for the class, and the kernel checks that device is on its bus and of that class and resolves its register window, DMA arena and interrupt vector from it; a PCI grant with no device named is refused, so the kernel never picks one (§26.10). A fixed device is resolved from the board's fixed-device table. A spawn request with a raw MMIO address or a raw interrupt vector is refused (§14.1).
 
 ```toml
 [capabilities]
@@ -1177,7 +1183,7 @@ A non-PCI device (an SoC block) is named by kind instead, `hw_device = "wifi_sdi
 
 **What `PowerOff` cannot do (recorded, §26.7).** The kernel does not interpret ACPI bytecode, so a machine that gates S5 on the firmware's `\_PTS` method (the HP T630) halts instead of powering off, and says so. The Pi 2 cannot cut its own 5 V and halts. The Pi 4's firmware cuts its rails only where its EEPROM sets `POWER_OFF_ON_HALT=1`. The VisionFive's firmware cannot reach its power chip and stops inside the call, so the kernel says what to do before making it. Of the five boards, the Wyse powers off and the rest halt, each saying which (`docs/shutdown.md`).
 
-History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15).
+History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14).
 
 ---
 
@@ -1199,23 +1205,18 @@ ipc_receive = ["ping"]
 log_write   = true
 
 [placement]
-core = 0    # optional; if omitted, supervisor uses round-robin
+core = 0    # optional: REQUIRED core; `prefer_core = N` prefers one instead; omitted, round-robin
 ```
 
 ### 13.2 Placement Field (Strict)
 
 - **Omitted** → supervisor places via round-robin across available cores.
-- **Specified** → supervisor requires that exact core. If unavailable, spawn is rejected with `PlacementInvalid`.
+- **`core = N`** → supervisor requires that exact core. If unavailable, spawn is rejected with `PlacementInvalid`.
+- **`prefer_core = N`** → that core when it is up; otherwise round-robin, said in the log. Not with `core`.
 
-> **Strict semantics:** A contract that names a core is a deployment-intent statement. The supervisor will not silently reroute to a different core. If `placement.core = 2` and core 2 didn't come up, the service does not start; the supervisor logs the rejection and continues. Contract authors should specify placement only when they have a real reason.
+> **Strict semantics:** A contract that requires a core is a deployment-intent statement. The supervisor will not reroute it. If `placement.core = 2` and core 2 didn't come up, the service does not start; the supervisor logs the rejection and continues. A contract that only wants to spread load says `prefer_core`, and nothing reads one as the other. Contract authors should name a core only with a real reason, and require one only when the service cannot run anywhere else.
 
-**Recorded limitation (26.7): the code does not yet meet this rule.** Only an explicit core from the
-caller (a restart's `placement_override`, `osdev restart --core N`) is sent with
-`SPAWN_FLAG_CORE_STRICT` and rejected with `PlacementInvalid`. A contract's `placement.core` reaches the
-kernel as a preference, and when that core is not ready the kernel places the service round-robin and
-logs that it did (`resolve_spawn_core` in `kernel/src/task/mod.rs`). Open in
-`backlog/01-placement-invalid-never-enforced.md`, which is a constitutional decision, not an
-implementation one.
+History: docs/constitution-history.md (13.2: 2026-12-14).
 
 ### 13.3 Request, Not Permission
 
@@ -1327,7 +1328,7 @@ restart, with nothing cached between. An installed package:
 2. Runs under its package name, `publisher/name`, which no built-in service can hold, so it can never stand in for one when a client reacquires a name.
 3. Is restarted at most five times in one supervisor's lifetime (`RESTARTS_MAX`), then left down, loudly (6.2).
 4. If its kind is `app` (`gs::app`), is started with `SPAWN_FLAG_REQ_CONSOLE` only when its grant names `console`, which install asks about by name; an app whose grant does not is refused. The console is a spawn flag, not a privilege bit, and a service or a utility is never given it. The kernel takes the console back when the app dies.
-5. If its kind is `driver`, is given one device, each part named in its signed contract and approved by the operator: a PCI device by class (`hw_pci_class`), resolved by the kernel's bus scan, with its register window, its interrupt when asked (`hw_pci_irq`, vector allocated by the kernel) and a DMA arena of the size asked (`hw_dma`, at most 2 MiB, never an address); or a USB device by vendor and product (`hw_usb`), with no hardware authority of its own - its host (`xhci`, `dwc2`, `ehci`) serves its transfers to it (`gs::driver::bus`). Confinement is requested; whether it happens is the kernel's, per device (§6.4).
+5. If its kind is `driver`, is given one device, each part named in its signed contract and approved by the operator: a PCI device by class (`hw_pci_class`), the device `hw-enumerator` names for the class and the kernel checks, exactly as for a built-in driver (§12.3), with its register window, its interrupt when asked (`hw_pci_irq`, vector allocated by the kernel) and a DMA arena of the size asked (`hw_dma`, at most 2 MiB, never an address); or a USB device by vendor and product (`hw_usb`), with no hardware authority of its own - its host (`xhci`, `dwc2`, `ehci`) serves its transfers to it (`gs::driver::bus`). Confinement is requested; whether it happens is the kernel's, per device (§6.4).
 6. Takes over, rather than shares, a device an in-tree driver drives: the supervisor stops that driver while the package is installed and restarts it when the package is uninstalled, ends, or is left down. The kernel does not enforce one holder per PCI device; the supervisor does.
 
 **Recorded limitations of installed packages (26.7):**
@@ -1339,7 +1340,7 @@ restart, with nothing cached between. An installed package:
 None of this adds a syscall, a privilege bit or a kernel responsibility: the supervisor already starts
 images and already decides with what.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice).
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 
@@ -2191,6 +2192,21 @@ test client_reacquires_after_core_change:
     assert pong.received("hello")
 ```
 
+#### 10.C - Negative: A Required Core That Is Not Up
+
+```
+test required_core_absent_is_refused:
+    boot(smp=4)
+    s = spawn(contract="placement.core=15")          # REQUIRED, and core 15 does not exist
+
+    assert serial_contains("failed: PlacementInvalid")
+    assert not serial_contains("preferred core 15 is not ready")   # never moved, as a preference is
+    assert s.is_not_running()
+    assert kernel_did_not_panic()
+```
+
+History: docs/constitution-history.md (Test 10: 2026-12-14).
+
 ---
 
 ### Test 11: Name Resolves After Restart, via the Kernel Directory (Path C / Phase 4)
@@ -2516,8 +2532,8 @@ since been built (restartable `block-driver` and `fs`, §6.1; a network stack, `
 - **Name directory** - the kernel's minimal `name → EndpointId` map (`ipc::names`) plus a gated "mint a SEND cap by name" (`AcquireSendCap`). The bounded recovery anchor: the supervisor wires services from a `name → cap` map and clients reacquire names through the directory (`docs/naming-design.md` §3.7).
 - **`ONCE`** - Not a right but a limit on the others: a cap carrying it delivers one message and is then spent; it can be moved but not copied (§8.2). The SDK's request paths and `gs::cap::duplicate_once` make reply caps with it; a cap duplicated plainly is an ordinary cap.
 - **`osdev`** - Host-side CLI for building, testing, and controlling the OS in QEMU (§17).
-- **Placement** - Strict assignment of a service to a specific core at spawn time. Re-evaluated from scratch on every spawn, including post-restart spawns; the previous core is not remembered.
-- **PlacementInvalid** - Error returned when a contracted core is unavailable; spawn rejected, supervisor logs and skips.
+- **Placement** - Assignment of a service to a core at spawn time: required (`core`), preferred (`prefer_core`) or round-robin. Re-evaluated from scratch on every spawn, including post-restart spawns; the previous core is not remembered.
+- **PlacementInvalid** - Error returned when a required core is unavailable; spawn rejected, supervisor logs and skips.
 - **Quantum** - The 10 ms time slice after which the per-core scheduler preempts.
 - **Reply cap** - A one-shot (`ONCE`) capability to the caller's own endpoint, sent inside a `Call` request so the replier can reply to it. The kernel tracks, per blocked caller, the target endpoint it awaits; if that endpoint dies, the caller is woken with `ReplyDead` (§8.2, §8.6).
 - **ReplyDead** - Error returned when the replier's endpoint dies while the caller is blocked in a `Call` awaiting its reply (value -12; §7.7, §8.6). The reply-side twin of `EndpointDead`, on the same generation/liveness mechanism.

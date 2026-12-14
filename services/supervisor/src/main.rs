@@ -716,7 +716,10 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     // `wifi-driver` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "wifi_sdio"`).
     // `audio-driver` is not here: it comes in through the contributor's door, `BUILTIN` below.
     // `pwm-audio` is not here either: `BUILTIN`, by its contract's device kind (`hw_device = "audio_pwm"`).
-    ("ping", PING_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, 0, &["pong"], 0, 0, 0),
+    // `ping` REQUIRES core 0 (its contract's `core = 0`, the cross-core demo of 23.1), so its row is STRICT: on core 0
+    // or refused. Every other row's core is a preference, as its contract's `prefer_core` says.
+    ("ping", PING_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV | godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT,
+     64 * 1024 * 1024, 0, &["pong"], 0, 0, 0),
     ("upper", UPPER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     ("mem-pressure", MEM_PRESSURE_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     ("roster", ROSTER_ELF, 0, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
@@ -798,7 +801,8 @@ const SYSTEM_ONLY: &[(&str, u32)] = &[
 /// contract is one file for every board, so the contract states its preference and this states where the board
 /// moves it (operator, 2026-12-06: "the supervisor's dwc2 placement wins over a contract's preference, recorded
 /// beside it"). On every other board each core here is the contract's own. Built-in drivers only: an installed
-/// package's core is its contract's.
+/// package's core is its contract's. A PREFERENCE only (`prefer_core`): a contract that REQUIRES a core (`core`) is
+/// never moved, and a built-in that requires one and is named here is not started (`Row::from_contract`).
 const BOARD_PLACED: &[(&str, u32)] = &[
     ("console", board::CONSOLE_CORE),
     ("block-driver", board::BLOCK_CORE),
@@ -888,7 +892,18 @@ impl Row {
                 format_args!("it asks not to be confined (hw_confine = false), and no reason is recorded for it (UNCONFINED)"));
             return Err(t);
         }
-        let core = BOARD_PLACED.iter().find(|&&(n, _)| n == name).map(|&(_, k)| k).or(c.core).unwrap_or(u32::MAX);
+        let board = BOARD_PLACED.iter().find(|&&(n, _)| n == name).map(|&(_, k)| k);
+        if let (Some(_), Some(p)) = (board, c.placement) {
+            if p.strict() {
+                let mut t = check::Text::new();
+                let _ = core::fmt::Write::write_fmt(&mut t, format_args!(
+                    "it REQUIRES core {} (`core`), and BOARD_PLACED moves it - a board may move a preference (`prefer_core`), never a requirement", p.core()));
+                return Err(t);
+            }
+        }
+        let core = board.or(c.placement.map(|p| p.core())).unwrap_or(u32::MAX);
+        // A required core travels as STRICT (9.2): started there or refused with `PlacementInvalid`, never moved.
+        let flags = flags | if c.placement.is_some_and(|p| p.strict()) { godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT } else { 0 };
         Ok(Row { name, image, flags, mem: installed::memory_limit(&c), core,
                  privs, mode: 0, hw: grant.hw_flags, kind: grant.kind, dma_pages: grant.dma_pages, peers: RowPeers::Contract(c) })
     }
@@ -957,11 +972,11 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
         }
     };
     let mut req = godspeed_sdk::service_context::SpawnRequest::new(image, name);
-    // An explicit core from the caller wins (a RESTART override, 14.4); otherwise the table's
-    // preference, which is what the contract declares. The DIFFERENCE between those two is carried
-    // explicitly: an override is STRICT (reject if that core is not ready), a preference FALLS BACK
-    // to round-robin. Sending the preference as an override is what made `events` and `xhci` fail to
-    // spawn at all on a 2-core machine instead of landing on another core.
+    // An explicit core from the caller wins (a RESTART override, 14.4), and is STRICT. Otherwise the row's, which
+    // is what the contract says: STRICT when the contract REQUIRES it (`core`, carried in the row's flags), a
+    // preference that falls back to round-robin when it only PREFERS it (`prefer_core`). The two are told apart
+    // by the contract's own key, never guessed: sending every preference as strict is what once made `events`
+    // and `xhci` fail to spawn at all on a 2-core machine (CLAUDE.md 9.2).
     let caller_chose = !(core == 0xFFFF || core == u32::MAX);
     req.core         = if caller_chose { core } else { table_core };
     req.flags        = flags | if caller_chose { godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT } else { 0 }
@@ -972,15 +987,17 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
     req.privileges   = privs;
     req.probe_mode   = mode;
     req.hw_flags     = hw;
-    // WHICH device this class means, when the reporter told us (step D3). An identifier, not an
-    // address: the kernel reads that device's registers to learn its BAR and IRQ, so this grants
-    // nothing naming the class would not - it only removes the kernel's need to GUESS which device a
-    // class refers to. Zero when unknown, which is the pre-D3 behaviour exactly.
-    #[cfg(has_hw_enumerator)]
-    {
-        req.bdf = if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
-            ask_bdf_for_class(ctx, hw & 0x00FF_FFFF)
-        } else { 0 };
+    // WHICH device this class means (step D3), named by the system's reporter and by nothing else. An identifier,
+    // not an address: the kernel reads that device's registers to learn its BAR and IRQ and refuses a device that
+    // is not there or not of the class, so this grants nothing naming the class would not. A built-in driver is
+    // not special here: like an installed package it is started on the device `hw-enumerator` names, or not at
+    // all, loudly. The kernel no longer guesses (it took the first of the class when given none, which is a
+    // choice and so policy, 26.10; removed 2026-12-14).
+    if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
+        match pci_device_for(ctx, name, hw & 0x00FF_FFFF) {
+            Some(bdf) => req.bdf = bdf,
+            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+        }
     }
     // The DMA arena, in 4 KiB pages: a SIZE, never an address - the kernel decides WHERE it lives, and refuses a
     // DMA device whose request names none. A `BUILTIN` driver's comes from its contract (`hw_dma`).
@@ -1077,9 +1094,10 @@ pub fn spawn_probe_row(ctx: &ServiceContext, r: probes::Row) -> Result<(), godsp
     let mut req = godspeed_sdk::service_context::SpawnRequest::new(PROBE_ELF, name);
     req.flags = if recv { godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV } else { 0 };
     if probes::peers_grant_of(name) { req.flags |= godspeed_sdk::service_context::SPAWN_FLAG_PEERS_GRANT; }
-    // A probe's core is a PREFERENCE, as a catalogue row's was: a machine with fewer cores must still
-    // run the suite rather than lose the probes that name a core it lacks.
+    // A probe's core is a PREFERENCE: a machine with fewer cores must still run the suite rather than lose the
+    // probes that name a core it lacks. Except where requiring it is the test (`core_strict_of`, §22 Test 10C).
     req.core         = core.unwrap_or(u32::MAX);
+    if probes::core_strict_of(name) { req.flags |= godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT; }
     req.memory_limit = if mem_mib == 0 { 64 * 1024 * 1024 } else { (mem_mib as u64) * 1024 * 1024 };
     req.privileges   = probes::privileges_of(name);
     req.probe_mode   = mode;
@@ -1406,8 +1424,31 @@ fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
     usb.storage_unsure.set(false);
 }
 
-/// Ask `hw-enumerator` which device carries this class code. Zero means "no answer" - the kernel
-/// then resolves the class against its own scan, exactly as before D3.
+/// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`. `None` when it names none, or
+/// cannot be asked - and then the driver is not started, and this says which and why (invariant 12). Where there is
+/// no reporter (no PCI on this board) there is no PCI driver either, and asking is a loud no.
+fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u32> {
+    #[cfg(has_hw_enumerator)]
+    {
+        match ask_bdf_answer(ctx, class) {
+            Some(0) => ctx.log_fmt(format_args!(
+                "supervisor: {} not started - hw-enumerator reports no device of class {:#08x} on this machine", name, class)),
+            Some(bdf) => return Some(bdf),
+            None => ctx.log_fmt(format_args!(
+                "supervisor: {} not started - hw-enumerator did not say which device carries class {:#08x}, and a driver is started only on a device the system named", name, class)),
+        }
+        None
+    }
+    #[cfg(not(has_hw_enumerator))]
+    {
+        ctx.log_fmt(format_args!(
+            "supervisor: {} not started - it drives PCI class {:#08x}, and this board has no hw-enumerator to name a PCI device", name, class));
+        None
+    }
+}
+
+/// Ask `hw-enumerator` which device carries this class code: `Some(bdf)`, `Some(0)` when it has none, `None` when
+/// it gave no answer - and then the driver asking is not started ([`pci_device_for`]).
 ///
 /// **ASKED AT SPAWN TIME, NOT CACHED, and that is deliberate.** A cached table would be a SNAPSHOT,
 /// and the thing it describes changes: `hw-enumerator` restarts like any service, and a driver
@@ -1420,7 +1461,7 @@ fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
 /// forbidden) and unowned global mutable state (§3.9, Commandment VI). Both, in one helper, to avoid
 /// one IPC round trip per driver spawn. The checker refused it, correctly.
 ///
-/// Best effort: any failure returns 0 and the machine boots exactly as it did before.
+/// Any failure is `None`, said, and the driver is not started: a driver is never handed a device by guess.
 ///
 /// **AN ANSWER IS TAKEN ONLY FOR THE QUESTION IT NAMES.** The reply comes back on this service's
 /// mailbox, where an answer that missed its deadline is still waiting - and the next question takes it.
@@ -1430,13 +1471,7 @@ fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
 /// address, and confined the SATA controller to `xhci`'s arena and `xhci` to the audio driver's. So
 /// `hw-enumerator` echoes the class it was asked about, and an answer for another class is said and
 /// discarded: the question is asked again, which takes the answer that is now waiting, up to
-/// `TRIES` times. Still no matching answer is 0 - the kernel's own scan - never a wrong device.
-#[cfg(has_hw_enumerator)]
-fn ask_bdf_for_class(ctx: &ServiceContext, class_code: u32) -> u32 {
-    ask_bdf_answer(ctx, class_code).unwrap_or(0)
-}
-
-/// [`ask_bdf_for_class`], telling "no device of the class" (`Some(0)`) from "no answer" (`None`).
+/// `TRIES` times. Still no matching answer is `None` - the driver is not started - never a wrong device.
 #[cfg(has_hw_enumerator)]
 fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     use godspeed_sdk::service_context::hwclass::{BY_CLASS as OP_BY_CLASS, PREFER_OWN};
@@ -1446,7 +1481,7 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     // The reporter says which device is a companion; preferring the other is this decision.
     const ANSWER_SECS: i64 = 2;
     // One stale answer costs one more ask; more than that in a row is a reporter that is not answering
-    // this question, and the kernel's scan is the better answer.
+    // this question, and the driver waits for a reporter that does rather than take a guess.
     const TRIES: u32 = 3;
     let c = class_code.to_le_bytes();
     let mut buf = [0u8; 16];
@@ -1474,7 +1509,7 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
                 // Too short to name its question: the device count (4 bytes) or an unknown-op `?` (1).
                 // Not this question's, so not used. (A late 17-byte device record never gets here: the
                 // reply buffer is 16 bytes, the kernel refuses a reply larger than the buffer it was
-                // told of, and that refusal ends the asking below - the kernel's own scan answers.)
+                // told of, and that refusal ends the asking below - no answer, and no driver.)
                 ctx.log_fmt(format_args!(
                     "supervisor: hw-enumerator answered {} byte(s) where a class answer is 8 (an answer to another question) - discarded, asking again",
                     n));
@@ -1497,7 +1532,7 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
         }
     }
     ctx.log_fmt(format_args!(
-        "supervisor: no answer from hw-enumerator named class {:#08x} in {} asks - the kernel resolves it from its own scan",
+        "supervisor: no answer from hw-enumerator named class {:#08x} in {} asks",
         class_code, TRIES));
     None
 }
@@ -2479,6 +2514,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         let _ = probes::probe(&ctx, "probe-yielder"); // Test 8A
         let _ = probes::probe(&ctx, "probe-hog");     // Test 8B (tight loop; preemption via ping)
         let _ = probes::probe(&ctx, "probe-9b");      // Test 9B
+        // Test 10C: a REQUIRED core that is not up is refused (PlacementInvalid), never moved. Said here as well as
+        // by the kernel, so a probe that started anyway is a visible failure.
+        match probes::probe(&ctx, "probe-10c") {
+            Err(_) => ctx.log_fmt(format_args!("supervisor: probe-10c not started - it requires core 15")),
+            Ok(()) => ctx.log_fmt(format_args!("supervisor: probe-10c STARTED though it requires core 15 - 10C FAIL")),
+        }
         // Memory-limit probes - Tests 7A and 7B.
         let _ = probes::probe(&ctx, "probe-7a");
         let _ = probes::probe(&ctx, "probe-7b");

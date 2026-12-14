@@ -1,11 +1,11 @@
 # 1. `PlacementInvalid` is never constructed - a contracted core is silently ignored
 
-**Status: STILL OPEN 2026-09-20, and the TITLE is now the wrong complaint.** `PlacementInvalid`
-IS constructed (`resolve_spawn_core` in `kernel/src/task/mod.rs`) - but only for a core requested with
-`SPAWN_FLAG_CORE_STRICT`, which is an operator's `--core N` or a restart's `placement_override`. A
-CONTRACT's `placement.core` still arrives as a PREFERENCE and is still rerouted. The decision this
-entry asks for below has not been made; what happened is that a third option was built for a
-different path. See "What is true as of 2026-09-20" at the end.
+**Status: CLOSED 2026-12-14.** Neither option 1 nor option 2: the operator chose two keys. A contract that
+REQUIRES a core says `core = N`, is sent with `SPAWN_FLAG_CORE_STRICT`, and is refused with `PlacementInvalid` when
+that core is not up; one that PREFERS a core says `prefer_core = N` and falls back, loudly. CLAUDE.md 9.2 and 13.2
+were amended to say so, and pinned by section 22 Test 10C. See "Closed 2026-12-14" at the end. (The status that
+stood here until then: STILL OPEN 2026-09-20, the title being the wrong complaint, since `PlacementInvalid` was
+constructed for a caller's strict core and never for a contract's.)
 
 **Severity:** constitutional. The code and CLAUDE.md disagree, so one of them is wrong (26.3).
 **Found:** 2026-09-06, booting `osdev run --smp 1` to see what single-core costs.
@@ -143,3 +143,31 @@ The entry's second charge also stands unqualified: **contract placement has stil
 enforced on any machine**, so every `placement.core` in every contract has been advisory for the
 life of the project, and any conclusion drawn from "it runs on core N" is a conclusion about
 round-robin.
+
+## Closed 2026-12-14: two keys, and the contract says which
+
+**The decision (operator, 2026-12-14).** Asked to choose between enforcing `placement.core` strictly (option 1, which
+would leave `xhci` and `ehci` unstarted on a two-core machine), amending the law to a preference (option 2, which
+leaves no way to require a core), or a new key, the operator chose the key. Most contracts that named a core meant
+"put me here when you can": five said so in a COMMENT (`block-driver`, `console`, `net-stack`, `nic-driver`,
+`wifi-driver`), which no program read. A comment is not a contract (invariant 7), so the intent moved into one.
+
+**What changed.**
+
+- The contract reader (`services/godspeed-pm/src/check.rs`, shared by the supervisor) reads `core` as
+  `Placement::Core` and `prefer_core` as `Placement::Prefer`, and refuses a contract that names both.
+- A built-in driver whose contract requires its core is spawned with `SPAWN_FLAG_CORE_STRICT`
+  (`Row::from_contract`); so is an installed package (`installed.rs`); so is `ping`'s hand-written row, the one
+  service that requires its core (core 0, the cross-core demo). `BOARD_PLACED` may move a preference, never a
+  requirement: a built-in that requires a core and is named there is not started.
+- Every other contract that named a core now says `prefer_core`, `pong` included, whose exemption in
+  `scripts/contract_check.py` went with the change: it can now say what its row does. The supervisor's own
+  contract says `prefer_core = 0`, because that is what the kernel's spawn of it does.
+- `scripts/contract_check.py` reads both keys and fails a spawn row whose `SPAWN_FLAG_CORE_STRICT` disagrees with
+  its contract (checked: dropping the flag from `ping`'s row fails it).
+- The schema (`contracts/schema/service.schema.json`) has `prefer_core` and refuses both keys together.
+- No kernel change beyond comments: the kernel already had both rules (`resolve_spawn_core`). What was missing was
+  the supervisor saying which one a contract meant.
+
+**Pinned by** section 22 Test 10C (`osdev test identity`): `probe-10c` requires core 15 on a four-core boot, and
+the kernel must refuse it with `PlacementInvalid` and never print the preference fallback.

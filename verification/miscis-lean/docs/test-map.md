@@ -47,6 +47,7 @@ T11 to T13 make claims of their own and have rows.
 | 9A | a send crosses cores | partly | `delivers_step`, `j5a_actor_pinned` | the send step has no core condition, so it is the same on any core; the IPI that wakes the receiver is not modelled |
 | 9B | a forged capability is refused across cores | proved | `no_right_from_nowhere`, `provenance_run` | the error code |
 | 10A | a restart with a placement override runs on the new core | outside | | placement is the supervisor's and the scheduler's choice of core, not modelled as policy |
+| 10C | a contract that requires a core the machine does not have is refused, never moved | outside | | placement is the supervisor's and the scheduler's choice of core, not modelled as policy |
 | 10B | after a restart on another core, the old capability is dead and the name resolves anew | proved | `stale_never_valid`, `name_repointed_fresh`, `Tests.Owner.old_cap_not_live` | which core the new instance runs on |
 | 11 | a name resolves to the new instance after a restart | proved | `name_repointed_fresh`, `Tests.Owner.restart_repoints` | the supervisor's restart and its log lines |
 | 12 | a confined driver cannot DMA outside its arena | partly | `who_writes`, `Tests.Memory.unconfined_reaches_private` | the model takes a confined device's reach as its arena; whether the IOMMU really refuses is what the test checks |

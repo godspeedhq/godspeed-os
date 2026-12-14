@@ -163,6 +163,9 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("probe-sender", 2, false, 0, Some(0), &["probe-recv"]),
     ("probe-victim", 0, true, 0, Some(0), &[]),
     ("probe-yielder", 6, false, 0, Some(0), &[]),
+    // §22 Test 10C: REQUIRES core 15 (`core_strict_of`), which no identity boot has, so the kernel must refuse it
+    // with `PlacementInvalid`. Its mode is the harmless yielder's, should it ever wrongly start.
+    ("probe-10c", 6, false, 0, Some(15), &[]),
     ("prop-bp1", 104, false, 0, None, &[]),
     ("prop-bp10", 113, false, 0, None, &[]),
     ("prop-bp2", 105, false, 0, None, &[]),
@@ -289,6 +292,10 @@ pub fn hw_class_of(name: &str) -> u32 {
 /// Handing out a re-delegatable capability is itself a grant, so this is authority too - carried as
 /// a spawn FLAG now rather than a name the kernel keeps.
 pub fn peers_grant_of(name: &str) -> bool { name == "probe-5a-send" }
+
+/// Does this probe REQUIRE its core, rather than prefer it (CLAUDE.md 9.2)? Every probe's core is a preference, so
+/// a machine with fewer cores still runs the suite, except `probe-10c`, whose requirement is the test (§22 Test 10C).
+pub fn core_strict_of(name: &str) -> bool { name == "probe-10c" }
 
 /// Spawn a probe by name, supplying its parameters from the table above.
 ///

@@ -867,12 +867,15 @@ responsibility: config reads, MSI programming and interrupt routing are all alre
 (§4.3). What leaves is the SCAN, which is semantics.
 
 **Slice 3 (HALF BUILT): the supervisor passes the BDF in the spawn request.** It does - `req.bdf`,
-from `ask_bdf_for_class` - and a supplied BDF WINS over the class when the kernel picks the device.
+from `ask_bdf_answer` - and a supplied BDF WINS over the class when the kernel picks the device.
 What is not built is the other half: MMIO and IRQ still come from `find_by_class`, not from that BDF.
 *(2026-10-25: built since 2026-10-09, `39746569`. `HwClass::pci_dev` in `kernel/src/task/mod.rs` is the
 one place that picks the device, and a supplied BDF selects the window, the arena, the vector, the
 confinement and the bus mastering together; a BDF whose device is not of the requested class is
-refused. `find_by_class` remains the fallback when no BDF is supplied, and says so.)*
+refused. `find_by_class` remained the fallback when no BDF is supplied, and said so.)*
+*(2026-12-14: the fallback is gone. A PCI grant with no BDF is refused, and the supervisor starts a
+PCI driver, built-in or installed, only on the device `hw-enumerator` names (`pci_device_for`), so the kernel
+no longer chooses a device for anyone (26.10).)*
 
 **Slice 4 (BUILT): the assignment / re-enumeration split - and half of it needed no code.**
 
@@ -1000,7 +1003,7 @@ Each responsibility that leaves the kernel turns a syscall into an IPC round tri
 trip costs roughly 5-10x a syscall - not from inefficiency, but because it is two privilege
 transitions and two context switches rather than one transition and a return.
 
-That is affordable for what D moves, and the reason is FREQUENCY rather than cost: `ask_bdf_for_class`
+That is affordable for what D moves, and the reason is FREQUENCY rather than cost: `ask_bdf_answer`
 runs about six times a boot. The test to apply before moving anything else is "does this become an IPC
 in a loop, or an IPC once at setup?" - and the measured numbers, the ranked efficiency backlog, and
 what is permanently off the table (zero-copy, per §2.5) are in `docs/ipc-efficiency.md`.

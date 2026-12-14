@@ -357,14 +357,13 @@ pub const SPAWN_FLAG_REQ_RECV:    u32 = 1 << 0;
 pub const SPAWN_FLAG_REQ_CONSOLE: u32 = 1 << 1;
 /// `core` is a STRICT placement, not a preference.
 ///
-/// The two are different rules (9.2) and the kernel has always had both: an explicitly-requested core
-/// (a restart's `--core N`) is REJECTED with `PlacementInvalid` when that core is not ready, because
-/// silently placing the service elsewhere would defeat the point of asking. A catalogue row's
-/// PREFERRED core falls back to round-robin instead, so a machine with fewer cores still boots.
+/// The two are different rules (9.2) and the kernel has both: a REQUIRED core - a contract's `core = N`, or a
+/// restart's `--core N` - is REJECTED with `PlacementInvalid` when that core is not ready, because placing the
+/// service elsewhere would defeat the point of asking. A PREFERRED core - a contract's `prefer_core = N` - falls
+/// back to round-robin instead, loudly, so a machine with fewer cores still boots.
 ///
-/// Without this bit a moved service's table preference read as an override, and every service naming
-/// a core the machine does not have failed to spawn rather than degrading - `events` and `xhci` (both
-/// core 2) simply vanished under `-smp 2`, which 11.3 requires to keep working.
+/// The spawner sets this bit from the contract's own key and never guesses: sending every preference as strict
+/// is what once made `events` and `xhci` (both core 2) vanish under `-smp 2`, which 11.3 requires to keep working.
 pub const SPAWN_FLAG_CORE_STRICT: u32 = 1 << 2;
 /// Mint the child's name-wired peer caps WITH `GRANT`, so it can re-delegate them.
 ///

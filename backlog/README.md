@@ -22,7 +22,6 @@ stays in CLAUDE.md and is not a backlog item.
 
 ## Open
 
-- [1](01-placement-invalid-never-enforced.md) A contract's `placement.core` is rerouted rather than refused; `PlacementInvalid` is raised only for a core asked for strictly (`--core N`, a restart's override)
 - [4](04-serial-splice.md) The kernel splices one log line into another under load
 - [13](13-ehci-holds-core-when-unplugged.md) EHCI holds a core while a device is unplugged, and xHCI `Enable Slot` timeouts
 - [15](15-nic-rx-coverage.md) The NIC receive ring is only drained when somebody asks
@@ -68,7 +67,7 @@ stays in CLAUDE.md and is not a backlog item.
 
 Each file's name says what it was.
 
-[2](fixed/02-single-core-support.md) [3](fixed/03-pi4-shell-stack-smash.md)
+[1](fixed/01-placement-invalid-never-enforced.md) [2](fixed/02-single-core-support.md) [3](fixed/03-pi4-shell-stack-smash.md)
 [5](fixed/05-pi2-clock-floor-never-persists.md) [6](fixed/06-kernel-ring-not-drainable.md)
 [8](fixed/08-d3-assignment-vs-reenumeration.md) [11](fixed/11-ehci-bios-handoff.md)
 [12](fixed/12-xhci-probe-blocks-input.md) [14](fixed/14-riscv64-port.md)

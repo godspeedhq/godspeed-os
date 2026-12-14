@@ -28,7 +28,7 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
 - **The installed-package path sends no device.** `services/supervisor/src/installed.rs` sets `req.bdf = 0`, so
   the kernel falls back to `find_by_class`, the first of the class, and says so: `task: NO BDF supplied for class
   0x020000 - fell back to the kernel's own scan`. The in-tree drivers do not take that path: the supervisor asks
-  `hw-enumerator` for the BDF (`ask_bdf_for_class` in `services/supervisor/src/main.rs`, op 3) and hands it over.
+  `hw-enumerator` for the BDF (`ask_bdf_answer` in `services/supervisor/src/main.rs`, op 3) and hands it over.
 - **The kernel already does the rest safely.** It treats a supplied BDF as "which device", refuses one that does not
   exist or is of another class, and logs which it granted (`pci_dev` and `bdf` in `kernel/src/task/mod.rs`).
 - **The reporter already knows the identity.** `hw-enumerator` holds each device's vendor and device ID, and its op 2
@@ -63,7 +63,7 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
      - The device stood down and the device granted become one decision taken in one place.
      - A missing device is a loud refusal, never a different device (invariant 12, §2.4).
 4. **The stand-down is by device, not by class.** An in-tree driver is stood down only when the device the package
-   was granted is the one that driver is given: the BDF `ask_bdf_for_class` resolves for its row.
+   was granted is the one that driver is given: the BDF `ask_bdf_answer` resolves for its row.
    - **The hold is recorded by BDF**, so the death notice, the reconcile sweep and uninstall all give back exactly
      the device that was taken.
    - **Why:** a package driving the second card must not take the first card's driver down with it. "Taken over,

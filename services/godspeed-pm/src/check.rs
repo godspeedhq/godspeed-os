@@ -123,9 +123,25 @@ pub struct Contract {
     /// the contract says `false`, which is SYSTEM-ONLY (operator, 2026-12-04): honoured only for a built-in the
     /// supervisor's `UNCONFINED` names with its reason, and refused for a package.
     pub confine: bool,
-    /// `[placement] core`: the core it prefers. A PREFERENCE: a core that is not there falls back to round-robin,
-    /// so a contract written on a four-core machine still starts on a two-core one. `None` for no preference.
-    pub core: Option<u32>,
+    /// `[placement]`: the core it runs on, and whether that is a requirement or a preference (CLAUDE.md 9.2). `None`
+    /// when the contract names neither, and the supervisor places it round-robin.
+    pub placement: Option<Placement>,
+}
+
+/// Where a contract asks to run, in the contract's own words: no reading of intent (invariant 7).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Placement {
+    /// `core = N`: REQUIRED. Started on core N or not at all - `PlacementInvalid` when that core is not up.
+    Core(u32),
+    /// `prefer_core = N`: a PREFERENCE. Core N when it is up, otherwise round-robin, and the kernel says so.
+    Prefer(u32),
+}
+
+impl Placement {
+    /// The core named.
+    pub fn core(self) -> u32 { match self { Placement::Core(c) | Placement::Prefer(c) => c } }
+    /// Is it a requirement?
+    pub fn strict(self) -> bool { matches!(self, Placement::Core(_)) }
 }
 
 impl Contract {
@@ -184,6 +200,18 @@ fn size_of(s: &str) -> Option<u64> {
     num.trim().parse::<u64>().ok()?.checked_mul(mul)
 }
 
+/// `[placement] core` (`strict`) or `prefer_core`, on line `n`. One or the other: a core is required or preferred,
+/// and a contract that said both would leave the supervisor to decide which it meant.
+fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text> {
+    let key = if strict { "core" } else { "prefer_core" };
+    let c = u32::try_from(c).map_err(|_| text(format_args!("contract.toml line {}: placement.{} is a core number", n, key)))?;
+    if out.placement.is_some() {
+        return Err(text(format_args!("contract.toml line {}: placement names a core twice - `core` (required) or `prefer_core` (preferred), not both", n)));
+    }
+    out.placement = Some(if strict { Placement::Core(c) } else { Placement::Prefer(c) });
+    Ok(())
+}
+
 /// The contract's name, version, and what it requests (`Contract`).
 ///
 /// ONE reader for every contract the supervisor acts on: a fetched package's, and since 2026-12-04 a built-in
@@ -192,7 +220,7 @@ fn size_of(s: &str) -> Option<u64> {
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
                              pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
-                             core: None, device_kind: None };
+                             placement: None, device_kind: None };
     let (mut name, mut version) = (None, None);
     let mut table = "";
     for (n, l) in lines(c) {
@@ -244,9 +272,8 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
                 out.usb_class = Some(0x08);
             }
             Line::Pair("hw_confine", Val::Bool(b)) if table == "capabilities" => out.confine = b,
-            Line::Pair("core", Val::Int(c)) if table == "placement" => {
-                out.core = Some(u32::try_from(c).map_err(|_| text(format_args!("contract.toml line {}: placement.core is a core number", n)))?);
-            }
+            Line::Pair("core", Val::Int(c)) if table == "placement" => place(&mut out, n, c, true)?,
+            Line::Pair("prefer_core", Val::Int(c)) if table == "placement" => place(&mut out, n, c, false)?,
             Line::Pair("limit", Val::Str(s)) if table == "resources.memory" => {
                 out.memory_limit = size_of(s).ok_or_else(|| text(format_args!("contract.toml line {}: `{}` is not a size", n, s)))?;
             }
