@@ -1,9 +1,10 @@
 # 127. A PCI driver package cannot name its device, only its class
 
 **Status: OPEN (2026-12-14). Designed, not built.** Found by the stranger test of the porting guide
-(`docs/stranger-test.md` runs 5 to 7, evidence `audits/2026-12-14-driver-porting-stranger-test.md`). The operator
-asked for the design to be decided in the spirit of the project rather than left as questions; the decisions are
-below with their reasons, and are the operator's to overturn.
+(`docs/stranger-test.md` runs 5 to 7, evidence `audits/2026-12-14-driver-porting-stranger-test.md`). Decided in the
+spirit of the project, then put to the operator, who agreed with every one (2026-12-14): the key narrows the class
+(1), a missing device is refused (3), every driver package has its device resolved by the supervisor (3), and no
+identity call is added (6).
 
 ## What is wrong
 
@@ -66,11 +67,22 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
      never shared" stays true, about the device that is actually taken.
 5. **No kernel change.** No new syscall, privilege, `InspectKernel` query or spawn-request field: the request's
    `bdf` already exists, and the kernel's checks on it already hold. MISCIS does not move (§4.3, §4.4).
-6. **No new "what was I given" call in `gs::driver`.** With `hw_pci_id` the grant is exact, so a driver need not
-   check what it was handed.
-   - **Why not build one:** it would answer a question the contract now settles. Features are pulled into existence,
-     not added because they may be useful (§26.2). `nic_vendor_device` stays as it is, and the guide's advice
-     changes from "check the identity" to "name it in the contract".
+6. **No new "what was I given" call in `gs::driver`, and the identity check the guide teaches is retired.**
+   - **The fact this turns on.** `nic_vendor_device` answers `InspectKernel` query 14, which is `pci::nic()`, which
+     is `find_by_class(0x020000)`. It names the FIRST network controller on the bus, not the caller's. A driver
+     cannot read its own configuration space either: `PciCfgRead` needs `PCI_CFG`, which only `hw-enumerator`
+     holds.
+   - **Why that is enough.** A package that names its chip in `hw_pci_id` is given exactly that chip, so it needs
+     no check. With this change, the check `docs/driver-porting.md` teaches would be WRONG for it: given the
+     RTL8139 as the second card, it would be told "e1000" and stop. A class-only package is still given the first
+     device of its class (3), which for a network card is the one `nic_vendor_device` names. So the call stays
+     correct where it is used: `nic-driver` drives the e1000 and the RTL8168 by class.
+   - **What changes with the build.**
+     - The guide's identity paragraph becomes "name it in the contract".
+     - `nic_vendor_device`'s doc says it names the first network controller on the bus, not necessarily yours.
+   - **Recorded, not built.** A class-only driver for any class but network cannot tell which chip it was given.
+     Nothing needs that yet (§26.2). The first driver that does is the reason to add "my device" as a kernel query
+     answering only the caller's own grant.
 7. **Two devices with the same vendor and device ID** (two identical cards) are driven by one package, on the first
    in bus order. Choosing between identical devices is a different feature, and nothing needs it yet (§26.2).
    Recorded as a limitation where the key is documented.
@@ -86,7 +98,9 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
 - **Docs:**
   - CLAUDE.md §14.1 item 5 ("a PCI device by class") gains "optionally narrowed to one device by vendor and
     product (`hw_pci_id`)", with its rationale in the commit message.
-  - `docs/driver-porting.md`'s identity paragraph becomes "name it".
+  - `docs/driver-porting.md`'s identity paragraph becomes "name it in the contract" (6).
+  - `nic_vendor_device`'s doc comment (`stdlib/rust/src/driver/device.rs`): the first network controller on the
+    bus, not necessarily the caller's (6).
   - `docs/developer-services-design.md` describes the key where it describes `hw_usb`, and `utilities/61_godspeed.md`
     where it says a driver package's device is a PCI class or a USB device by vendor and product.
   - The install question names the device it asks about.
