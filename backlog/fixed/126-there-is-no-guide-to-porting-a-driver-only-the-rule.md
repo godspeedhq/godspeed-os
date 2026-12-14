@@ -58,3 +58,29 @@ kept as the record. And two steps commit messages called
 clock select) were in the deleted kernel driver and are not in `services/dwc2`; section 2 of
 `backlog/fixed/98` names the firmware's USB power-on as the key step instead. The guide cites neither, and
 nothing was changed for them.
+
+## Tested, not asserted (2026-12-14)
+
+The operator asked for the guide to be tested rather than claimed. Three strangers, each the least capable
+model, ported a device the tree does not drive, the RTL8139, from its Linux and u-boot drivers. Each package was
+booted in QEMU with its frames captured, then run under GDCS. Runs 5 to 7 are in `docs/stranger-test.md`; the
+console lines, pcaps and GDCS results are in `audits/2026-12-14-driver-porting-stranger-test.md`.
+
+**What the test changed in the guide.** The guide as first committed left out three things, and run 6 failed on
+two of them:
+- **The BAR.** It named an I/O BAR and was given no registers.
+- **The identity check.** It skipped it, was handed GDCS's e1000, and wrote into it.
+
+They are now stated beside the contract example: name a memory BAR or `"auto"`; confirm the device is yours;
+bus mastering is the kernel's. Run 7, with that paragraph, sent the frame on its first boot unaided.
+
+**Run 5 was the tester's error:** the guide was on another branch than the tree the stranger was given. It is
+kept as a control.
+
+**Found and not fixed here.** A PCI contract cannot name a device by vendor and product, so with two of a class
+a package is granted the first. Under GDCS that stood down the in-tree `nic-driver` and handed its e1000 to an
+RTL8139 driver that refused it. The guide records it. The fix is a supervisor and kernel change, left for the
+operator to decide on.
+
+**The CLI's site** (`godspeed-cli`, `site/kinds.html`) now links to the guide in the book, rather than
+restating it.

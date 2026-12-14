@@ -239,6 +239,30 @@ log_write   = true
 
 An SoC block is named by kind instead: `pwm-audio` asks for `hw_device = "audio_pwm"`.
 
+Three things the contract does NOT do for you, each raised by a stranger following this guide
+(`docs/stranger-test.md`, runs 5 to 7):
+
+- **`hw_pci_bar` must name a MEMORY BAR.** Registers are granted as a memory window; an I/O-port BAR is
+  never granted. Many cards put I/O ports in BAR 0 and the same registers again in a memory BAR (QEMU's
+  RTL8139 in BAR 1; the RTL8168 in BAR 2), and a reference driver that can use either will not say which
+  one you want. `hw_pci_bar = "auto"` asks for the first memory BAR, which is what `nic-driver`'s contract
+  does. Today a contract that names an I/O BAR is given NO registers and nothing says why:
+  `gs::driver::registers` returns `None`, so check it and say so in your log.
+- **It does not check that the device is yours.** A contract asks by class, so a driver for one ethernet
+  chip is given whichever ethernet controller the kernel found, and on a machine with two of a class it is
+  given the first: GDCS's machine always has an e1000, and an RTL8139 driver run there was handed it.
+  Confirm the identity before writing a register: for a network card,
+  `gs::driver::device::nic_vendor_device` returns `vendor | device << 16`. A driver without that check
+  wrote its registers into the e1000 (`docs/stranger-test.md`, run 6). A PCI contract cannot yet name the
+  device it wants by vendor and product, as a USB one can with `hw_usb`, so where the first of the class
+  is not yours, say so and stop: the check makes a wrong grant loud, it cannot make it right.
+- **It is not where bus mastering is turned on.** A driver cannot write PCI configuration space. The
+  kernel enables the device's bus mastering and memory decoding when it starts a driver it grants DMA (on
+  x86 the boot log says `bus-master + memory-space ENABLED for DMA driver spawn`).
+
+The API itself is the source of `stdlib/rust/src/driver/`, one module per row of the table above, each
+documented where it is defined; `docs/driver-library.md` is how it came to be.
+
 What does NOT cross: their locking, their power management framework,
 their sysfs and debugfs, their reference counting, and their retry policies, which are judgements and
 are ours to make.
