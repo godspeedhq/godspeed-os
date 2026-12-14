@@ -628,6 +628,13 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, setup: &Setup<'_>, view: &str, ov
                     let own = (sp.read_ms as u64 + sp.poll_ms as u64).saturating_sub(nic);
                     let asked = (sp.ms as u64).saturating_sub(sp.read_ms as u64 + sp.poll_ms as u64);
                     let _ = write!(note, "; nic-driver {} ms, net-stack {} ms, net-stack waiting to be asked {} ms", nic, own, asked);
+                    // How many frames one ask of the driver brought, and how many frames went back: the ask is
+                    // a driver round trip, so this says whether the time is the asking or the network.
+                    if sp.drains > 0 {
+                        let per = sp.frames as u64 * 10 / sp.drains as u64;
+                        let _ = write!(note, "; {} asks of nic-driver brought {}.{} frames each, {} frames sent",
+                                       sp.drains, per / 10, per % 10, sp.sends);
+                    }
                     if sp.gaps > 0 || sp.segs_again > 0 {
                         let _ = write!(note, "; {} gaps (the data waited {} ms), {} segments came again", sp.gaps, sp.gap_ms, sp.segs_again);
                     }
