@@ -551,6 +551,22 @@ gs memory variant AllocError::Failed
 gs net const NET_SECS: i64
 gs net const SOCKET_SECS: i64
 gs net const TCP_SECS: i64
+gs net field Spent.drain_ms:u32
+gs net field Spent.drains:u32
+gs net field Spent.drains_empty:u32
+gs net field Spent.frames:u32
+gs net field Spent.gap_ms:u32
+gs net field Spent.gaps:u32
+gs net field Spent.ms:u32
+gs net field Spent.poll_ms:u32
+gs net field Spent.polls:u32
+gs net field Spent.read_ms:u32
+gs net field Spent.reads:u32
+gs net field Spent.segs_again:u32
+gs net field Spent.segs_ahead:u32
+gs net field Spent.send_ms:u32
+gs net field Spent.sends:u32
+gs net field Spent.unacked:u32
 gs net field Status.dns:Ipv4
 gs net field Status.gateway:Ipv4
 gs net field Status.gateway_mac:[u8;6]
@@ -588,11 +604,13 @@ gs net method Status::fn usable(&self)->bool
 gs net method Stream::fn close(mut self)->Result<(),Error>
 gs net method Stream::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
 gs net method Stream::fn send(&mut self,_:&[u8])->Result<usize,Error>
+gs net method Stream::fn spent(&mut self)->Result<Spent,Error>
 gs net method Stream::fn take_held(&mut self)->Option<Message>
 gs net struct Conn<'c,'n:'c,'a:'n>
 gs net struct Listener<'n,'a:'n>
 gs net struct Net<'a>
 gs net struct Socket<'n,'a:'n>
+gs net struct Spent derive(Clone,Copy,Debug,Default,Eq,PartialEq) non_exhaustive
 gs net struct Status derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs net struct Stream<'n,'a:'n>
 gs net use crate::addr::Ipv4
@@ -846,6 +864,18 @@ record services/godspeed-pm/src/packages.rs:versions by
 record services/godspeed-pm/src/packages.rs:versions published
 record services/godspeed-pm/src/packages.rs:versions state
 record services/godspeed-pm/src/packages.rs:versions version
+record services/godspeed-pm/src/speed.rs:run bytes
+record services/godspeed-pm/src/speed.rs:run key
+record services/godspeed-pm/src/speed.rs:run kib_per_s
+record services/godspeed-pm/src/speed.rs:run link_pct
+record services/godspeed-pm/src/speed.rs:run mbit_per_s
+record services/godspeed-pm/src/speed.rs:run ms
+record services/godspeed-pm/src/speed.rs:run note
+record services/godspeed-pm/src/speed.rs:run over
+record services/godspeed-pm/src/speed.rs:run target
+record services/godspeed-pm/src/speed.rs:run test
+record services/godspeed-pm/src/speed.rs:run value
+record services/godspeed-pm/src/speed.rs:run waited_ms
 record services/shell/src/main.rs:build_audio_hardware_table device
 record services/shell/src/main.rs:build_audio_hardware_table driver
 record services/shell/src/main.rs:build_audio_hardware_table in_use
@@ -1151,6 +1181,7 @@ util sub net dns
 util sub net lease
 util sub net renew
 util sub net scan
+util sub net speed
 util sub net stats
 util sub observe now
 util sub reboot cancel

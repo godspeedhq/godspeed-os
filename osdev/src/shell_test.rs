@@ -12931,6 +12931,137 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// `osdev test net-speed` (backlog/119): `net speed` against `scripts/speed_server.py` on this host, which the guest
+/// reaches at QEMU's host address (10.0.2.2): a run on the console and in a pipe, and the settings file - written on
+/// first use, a bad line named by its number, a line turned off with `#` honoured, a target by name. Needs nothing
+/// online; the figures are QEMU's user network and say nothing about a board's.
+pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
+    use std::io::BufRead;
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("net-speed: PASS - {}", $label); pass += 1; }
+        else { println!("net-speed: FAIL - {}", $label); fail += 1; }
+    }; }
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    // THE SERVER a contributor runs on their own PC, on loopback here: QEMU's user network brings 10.0.2.2 to it.
+    let sport = pick_free_port();
+    let mut server = match std::process::Command::new("python")
+        .args(["scripts/speed_server.py", "--bind", "127.0.0.1", "--port", &sport.to_string()])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(s) => s,
+        Err(e) => { eprintln!("net-speed: cannot start scripts/speed_server.py ({e})"); std::process::exit(1); }
+    };
+    let served: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    if let Some(out) = server.stdout.take() {
+        let s2 = Arc::clone(&served);
+        thread::spawn(move || { for l in std::io::BufReader::new(out).lines().map_while(Result::ok) { s2.lock().unwrap().push(l); } });
+    }
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-cpu",     "qemu64,+rdrand",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { let _ = server.kill(); eprintln!("net-speed: QEMU launch failed: {e}"); std::process::exit(1); }
+    };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); let _ = server.kill(); eprintln!("net-speed: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); let _ = server.kill(); eprintln!("net-speed: never reached a prompt"); std::process::exit(1);
+    }
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let _ = collect_until(&buf, &mut cursor, b"echo reply (ping OK)", Duration::from_secs(60));
+    let shown = |t: &str| t.trim_end_matches("gsh>").trim().to_string();
+
+    // THE FILE, WRITTEN ON FIRST USE from the image's: Cloudflare over plain http is the one that runs with no name.
+    let cfg = run!(b"net speed config\r", 60);
+    println!("net-speed: `net speed config` said:\n{}", shown(&cfg));
+    check!(cfg.contains("/system/services/net/speed") && cfg.contains("http://speed.cloudflare.com") && cfg.contains("runs this one"),
+           "the first `net speed config` writes the image's targets and names the one that runs");
+    check!(cfg.contains("cloudflare-tls") && cfg.contains("turned off"), "the TLS target is shipped turned off with #");
+
+    // A RUN, by address, against the server on this host.
+    let card = run!(format!("net speed 10.0.2.2:{sport}\r").as_bytes(), 120);
+    println!("net-speed: `net speed 10.0.2.2:{sport}` said:\n{}", shown(&card));
+    check!(card.contains("latency") && card.contains("download") && card.contains("upload") && card.contains("Mbit/s"),
+           "a run by address answers latency, download and upload, in bytes and bits");
+    check!(card.contains("plain http") && card.contains("time") && card.contains("found nothing"),
+           "the card says it was plain http, and where the time went");
+    check!(!card.contains("failed"), "and nothing in it failed");
+    let lines = served.lock().unwrap().clone();
+    check!(lines.iter().any(|l| l.contains("download")) && lines.iter().any(|l| l.contains("upload")),
+           "speed_server.py saw a download and an upload");
+
+    // PIPED, a table of numbers with no status row.
+    let piped = run!(format!("net speed 10.0.2.2:{sport} | select test kib_per_s mbit_per_s\r").as_bytes(), 120);
+    println!("net-speed: piped it said:\n{}", shown(&piped));
+    check!(piped.contains("latency") && piped.contains("download") && piped.contains("upload") && piped.contains("kib_per_s")
+           && !piped.contains("status"), "piped, one row per test with its numbers, and no status row");
+
+    // THE FILE IS THE OPERATOR'S: a line that does not read is named, and the file is not half used.
+    let _ = run!(b"write /system/services/net/speed \"mypc\"\r", 30);
+    let bad = run!(b"net speed config\r", 60);
+    check!(bad.contains("line 1") && bad.contains("two words"), "a bad line is named by its number and what is wrong");
+    let bad_run = run!(b"net speed\r", 60);
+    check!(bad_run.contains("line 1") && !bad_run.contains("download"), "and nothing runs from a file with a bad line");
+    // A target by name, then the same line turned off.
+    let _ = run!(format!("write /system/services/net/speed \"mypc http://10.0.2.2:{sport}\"\r").as_bytes(), 30);
+    let named = run!(b"net speed mypc\r", 120);
+    check!(named.contains("mypc") && named.contains("download") && !named.contains("failed"), "a target runs by its name");
+    let _ = run!(format!("write /system/services/net/speed \"# mypc http://10.0.2.2:{sport}\"\r").as_bytes(), 30);
+    let off = run!(b"net speed mypc\r", 60);
+    check!(off.contains("turned off") && !off.contains("download"), "a target turned off with # is refused, and says so");
+    let none_on = run!(b"net speed\r", 60);
+    check!(none_on.contains("none on"), "with every target off, bare `net speed` says so");
+    let unknown = run!(b"net speed nosuch\r", 60);
+    check!(unknown.contains("not a target"), "a name the file does not have is refused");
+    // Deleted, the file is the image's again on next use.
+    let _ = run!(b"delete /system/services/net/speed\r", 30);
+    let again = run!(b"net speed config\r", 60);
+    check!(again.contains("http://speed.cloudflare.com") && again.contains("written"), "deleted, the image's targets are written again");
+    let hint = run!(b"speedtest\r", 30);
+    check!(hint.contains("net speed"), "`speedtest` answers with the Godspeed word");
+    check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::write("build/tests/net_speed_serial.log", &*buf.lock().unwrap());
+    println!("\nnet-speed: {pass} passed, {fail} failed (serial: build/tests/net_speed_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `scripts/simulated_registry.py` on this host's port 8443, as `registry.10-0-2-2.sslip.io`, serving `folder` as
 /// plain files. The child and the lines it prints (`served <status> <path>`).
 /// Its port is in the images and the guest's settings, so it cannot move: a port in use is said, not worked around.

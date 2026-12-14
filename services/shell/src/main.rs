@@ -1320,7 +1320,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("trace",   &["blocked", "chain", "deps", "endpoint", "endpoints"]),
     ("busiest", &["mem", "restarts", "queue"]),
     ("date",    &["epoch", "sync"]),
-    ("net",     &["dns", "stats", "arp", "scan", "renew", "lease"]),
+    ("net",     &["dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
     ("drives",  &["flash", "label", "reset", "check", "scrub"]),
     ("wifi",    &["scan", "list", "join", "leave", "status", "info", "debug", "forget", "stored", "radio", "hardware"]),
     // Only the verbs that are BUILT: completing one that answers "not built yet" would teach a word
@@ -2500,6 +2500,9 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "events"  => cmd_events(ctx, s["events".len()..].trim()),
         "trace"   => cmd_trace(ctx, s["trace".len()..].trim()),
         "date"    => cmd_date(ctx, if argc >= 2 { args[1] } else { "" }, out),
+        // `net speed` takes the folder this was typed in, for `net speed config edit`'s editor.
+        "net" if split_first(s["net".len()..].trim()).0 == "speed" =>
+            net_speed(ctx, cwd, split_first(s["net".len()..].trim()).1.trim()),
         "net"     => cmd_net(ctx, s["net".len()..].trim(), out),
         "wifi"    => cmd_wifi(ctx, s["wifi".len()..].trim(), out),
         "audio"   => cmd_audio(ctx, cwd, s["audio".len()..].trim(), out),
@@ -5972,6 +5975,8 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     // Files from the web (utilities/65_download.md).
     ("wget",  "download"),
     ("curl",  "download"),
+    // How fast the network is (utilities/40_net.md 2a). Another company's word for it; this one says what it reads.
+    ("speedtest", "net speed"),
     // The POSIX shell's own words (`backlog/fixed/105`): the gsh language runs at the prompt, in its own form.
     ("while", "loop { if !<condition> { break } ... }"),
     ("until", "loop { if <condition> { break } ... }"),
@@ -6246,6 +6251,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("net arp <ip>", "resolve one host's MAC by ARP", "net arp 192.168.4.1"),
             ("net scan", "ARP-sweep the local /24 for live hosts", "net scan"),
             ("net renew", "re-run DHCP/ARP after plugging in a cable (recover without a reboot)", "net renew"),
+            ("net speed [<target>]", "how fast: latency, download and upload, and where the time went", "net speed"),
             ("net | write <path>", "snapshot the status to a file", "net | write /netstat.txt"),
         ], true),
         "wifi" => help_block(ctx, "wifi", "join and inspect a wireless network", &[
@@ -6639,6 +6645,15 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ], false),
         ("net", "stats") => help_block(ctx, "net stats", "the NIC's raw registers", &[
             ("net stats", "dump the NIC's raw registers (chip state: RE/RCR/RX ring)", "net stats"),
+        ], false),
+        ("net", "speed") => help_block(ctx, "net speed", "how fast the network is, and where the time goes", &[
+            ("net speed", "the first target in the settings (the image's: Cloudflare, plain http): latency, download, upload", "net speed"),
+            ("net speed <name>", "a target named in the settings", "net speed mypc"),
+            ("net speed <ip|host>[:port]", "an address there and then, plain http; `py scripts/speed_server.py` on a PC answers it", "net speed 192.168.1.20:8080"),
+            ("net speed config", "the targets, which one runs with no name, and the file's path", "net speed config"),
+            ("net speed config edit", "the settings file in the editor, checked by its lines when the editor closes", "net speed config edit"),
+            ("piped", "one row per test, every figure a number: test bytes ms kib_per_s mbit_per_s link_pct waited_ms target over", "net speed | select test kib_per_s"),
+            ("what it moves", "25 MiB down and 10 MiB up, or 25 s each, whichever ends first; nothing is written to the disk", "net speed"),
         ], false),
         ("net", "lease") => help_block(ctx, "net lease", "one word: is there a DHCP lease", &[
             ("net lease", "prints `ok` (DHCP granted an address, or no link so nothing to lease), `none` (link up, on the fallback address), or nothing if net-stack does not answer - built for `selfcheck`", "net lease"),
@@ -15451,6 +15466,8 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
     let (c0, _) = split_first(stages[0]);
     // `wifi list` and `wifi hardware` are the `wifi` verbs that are tables; `status`, `info` and the rest are labelled lines.
     let wifi_records = c0 == "wifi" && matches!(split_first(stages[0]).1.trim(), "list" | "hardware");
+    // `net speed` and `net speed config` are tables; bare `net` is labelled lines.
+    let net_speed_records = c0 == "net" && split_first(split_first(stages[0]).1.trim()).0 == "speed";
     // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
     // device in full are labelled lines.
     let audio_records = c0 == "audio" && matches!(split_first(stages[0]).1.trim(), "outputs" | "hardware");
@@ -15473,7 +15490,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         }
         if cap.overflow { gs::io::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
         Stream::Bytes(cap)
-    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records {
+    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || net_speed_records {
         let arg = split_first(stages[0]).1;
         // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
         // a report, which is the one thing a refusal exists to prevent.
@@ -15500,6 +15517,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
             // `godspeed config | where note=file`: the reports as records. An action is refused before here
             // (`producer_refusal`): its value is its effect.
             "godspeed" => match build_godspeed_table(ctx, arg, None) { Some(t) => t, None => return Err(ShellError::Unknown) },
+            "net" => match build_net_speed_table(ctx, split_first(arg.trim()).1.trim()) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "wifi" if arg.trim() == "hardware" => build_wifi_hardware_table(ctx),
             "audio" if arg.trim() == "hardware" => build_audio_hardware_table(ctx),
             "audio" => match build_audio_outputs_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
@@ -16256,6 +16274,97 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
         return godspeed_lifecycle(ctx, &words[..nw]);
     }
     godspeed_show(ctx, line)
+}
+
+/// `net speed`'s targets (`services/godspeed-pm/src/speed.rs`, `PATH`).
+const NET_SPEED_FILE: &str = "/system/services/net/speed";
+
+/// `net speed [config [edit] | <target>]` (`utilities/40_net.md` 2a, backlog/119). The measuring is the package
+/// manager's, beside `download`, which already holds the network, TLS and the roots (`speed.rs`); the shell reads
+/// which link carries the frames and how fast it is, which only `nic-driver` knows, and passes it along.
+#[inline(never)]
+fn net_speed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
+    let mut w = arg.split_whitespace();
+    match (w.next(), w.next(), w.next()) {
+        (Some("config"), None, _) => godspeed_show(ctx, "speed config"),
+        (Some("config"), Some("edit"), None) => net_speed_config_edit(ctx, cwd),
+        (Some("config"), _, _) | (_, Some(_), _) => {
+            gs::io::println(ctx, "usage: net speed [<target>] | net speed config [edit] - `net speed help` says more");
+            Err(ShellError::Unknown)
+        }
+        (target, None, _) => {
+            let mut q = [0u8; 512];
+            let line = net_speed_line(ctx, "card", target, &mut q);
+            godspeed_show(ctx, line)
+        }
+    }
+}
+
+/// The package manager's command for a run: `speed run <view> <over> <link-mbit> [<target>]`.
+fn net_speed_line<'b>(ctx: &ShellCtx, view: &str, target: Option<&str>, q: &'b mut [u8; 512]) -> &'b str {
+    let (over, mbit) = net_link_facts(ctx);
+    fmt_into(q, format_args!("speed run {} {} {}{}{}", view, over, mbit, if target.is_some() { " " } else { "" }, target.unwrap_or("")))
+}
+
+/// Which link carries the frames (`cable`, `wifi`, `none`, or `unknown` when `nic-driver` did not answer) and its
+/// negotiated speed in Mbit/s, 0 when not known: the same answer `net` reads (`net_status`).
+fn net_link_facts(ctx: &ShellCtx) -> (&'static str, u32) {
+    let NetQ::Reply(r) = net_query(ctx, "nic-driver", &Message::from_bytes(&[3u8]), 3, None) else { return ("unknown", 0) };
+    let p = r.payload_bytes();
+    let speed = if p.len() >= 32 { match p[15] & 0x03 { 3 => 1000, 2 => 100, 1 => 10, _ => 0 } } else { 0 };
+    match p.len() {
+        8 => (if p[7] != 0 { "cable" } else { "none" }, 0),
+        9 => (match p[8] { 1 => "cable", 2 => "wifi", _ => "none" }, 0),
+        n if n >= 15 => (if p[7] != 0 { "cable" } else { "none" }, speed),
+        _ => ("unknown", 0),
+    }
+}
+
+/// `net speed` in a pipe: one row per test, every figure a number. The `status` row is taken off, as the console
+/// takes it off; a failure is shown as the console shows it, and ends the pipe.
+#[inline(never)]
+fn build_net_speed_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
+    let mut w = arg.split_whitespace();
+    let mut q = [0u8; 512];
+    let line = match (w.next(), w.next()) {
+        (Some("config"), None) => "speed config",
+        (target, None) if target != Some("config") && target != Some("help") => net_speed_line(ctx, "table", target, &mut q),
+        _ => {
+            gs::io::println(ctx, "net speed: in a pipe, `net speed [<target>]` or `net speed config`");
+            return None;
+        }
+    };
+    let mut t = build_godspeed_table(ctx, line, None)?;
+    if (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed") {
+        let _ = godspeed_present(ctx, t);
+        return None;
+    }
+    let first = String8L::from(t.col_name(0));
+    t.filter(core::str::from_utf8(first.as_bytes()).unwrap_or("test"), "!=", "status");
+    Some(t)
+}
+
+/// `net speed config edit`: the targets in the editor, then checked, as `godspeed config edit` is
+/// (backlog/fixed/120). A missing file is written first from the image's, so the editor opens on what is in effect.
+#[inline(never)]
+fn net_speed_config_edit(ctx: &ShellCtx, cwd: &Cwd) -> Result<(), ShellError> {
+    match fs_stat_r(ctx, NET_SPEED_FILE.as_bytes()) {
+        Ok(st) if st.is_dir => {
+            gs::io::println_fmt(ctx, format_args!("net speed: {} is a folder, not the settings file", NET_SPEED_FILE));
+            return Err(ShellError::Unknown);
+        }
+        Ok(_) => {}
+        Err(gs::Error::NotFound) => godspeed_show(ctx, "speed config")?,
+        Err(gs::Error::Cancelled) => return Ok(()),
+        Err(gs::Error::NoFilesystem) => {
+            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            return Err(ShellError::Unknown);
+        }
+        Err(_) => { gs::io::println(ctx, "net speed: storage unavailable"); return Err(ShellError::Unknown); }
+    }
+    cmd_edit(ctx, cwd, NET_SPEED_FILE)?;
+    gs::io::println_fmt(ctx, format_args!("net speed: {} as it is now:", NET_SPEED_FILE));
+    godspeed_show(ctx, "speed config")
 }
 
 /// The package manager's settings file (`services/godspeed-pm/src/config.rs`, `PATH`).

@@ -28,7 +28,7 @@ use godspeed::{self as gs, ServiceContext};
 
 use crate::config::{self, Url};
 use crate::http::{head_end, parse_head, Body, Head};
-use crate::https::{self, Fail, HEAD_MAX, IDLE_MS};
+use crate::https::{self, Fail, HEAD_MAX};
 use crate::{cell, Rows};
 
 /// Redirects followed before giving up: what `wget` and browsers allow, about.
@@ -329,11 +329,12 @@ fn plain_exchange(ctx: &ServiceContext, stream: &mut gs::net::Stream<'_, '_>, u:
     let mut req = [0u8; 512];
     let n = https::request(&mut req, u.host, u.base);
     let mut off = 0usize;
+    let mut quiet = None;
     while off < n {
         let took = stream.send(&req[off..n]).map_err(|_| Fail::Transport)?;
-        if took > 0 { moved = gs::task::uptime_secs(ctx); } else {
+        if took > 0 { moved = gs::task::uptime_secs(ctx); quiet = None; } else {
             if stalled(moved) { return Err(Fail::Timeout); }
-            gs::task::sleep_ms(ctx, IDLE_MS);
+            https::idle(ctx, &mut quiet);
         }
         off += took;
     }
@@ -353,10 +354,11 @@ fn plain_exchange(ctx: &ServiceContext, stream: &mut gs::net::Stream<'_, '_>, u:
         };
         if got == 0 {
             if stalled(moved) { return Err(Fail::Timeout); }
-            gs::task::sleep_ms(ctx, IDLE_MS);
+            https::idle(ctx, &mut quiet);
             continue;
         }
         moved = gs::task::uptime_secs(ctx);
+        quiet = None;
         let mut from = 0usize;
         if head.is_none() {
             let before = head_len;

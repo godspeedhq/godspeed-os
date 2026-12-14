@@ -375,6 +375,37 @@ so the figures above stay with the work they explain. In this order:
    kernel change and the operator's to decide). Measured on the x86 boards too, where `xhci` is not the limit the
    Pi 2's `dwc2` is.
 
+**Progress on `feat/net-speed` (2026-12-13, QEMU only, no card yet):**
+
+- Step 1: `net speed` is built (backlog/119). QEMU's user network, plain http to a server on the host: latency
+  3 ms, download 1.9 MiB/s, upload about 350 KiB/s with 804 sends refused for want of room in `SND_BUF`. QEMU
+  figures say nothing about a board's; the first card is the T630's cable and a radio.
+- Step 4: the plain `http://` reads and sends of `download` and `net speed` wait as `https://` does
+  (`https::idle`: yield first, park only after a quiet spell), not a tick at once.
+- Found on the way, and fixed: `net-stack` dropped every full 1 KiB TCP send that arrived while it was asking
+  `nic-driver` for frames, because a held request could be at most 1024 bytes and such a send is 1027
+  (`HELD_BYTES`). Its client timed out. Nothing sent that much at once before `net speed`'s upload.
+- `net-stack`'s own count (`gs::net::Spent`, read with `Stream::spent`) starts at a connection's first read, so it
+  does not split an upload's time; the card says so rather than show zeroes. Step 5 needs it, and changes it there.
+- Step 2, read and measured in QEMU (2026-12-14): **TCP is not what holds a download back there.** The 25 MiB
+  download's 15,267 ms in `net-stack`: 9,212 asks of `nic-driver` took 10,056 ms (1,091 us each) and brought
+  18,263 frames, 60 asks finding none; 1,876 frames went back (one per 9.7 segments, which is `ACK_EVERY`), 1,058 ms
+  at 564 us each; the reader's 6,407 reads cost 103 ms and none found nothing. No gap, no segment ahead of one, no
+  retransmission, so neither the window, the acknowledgements nor a loss came into it. Read in the code, nothing
+  there looks wrong: the window is the free space of a 256 KiB arena (32 KiB over a radio) and is told again as
+  reads free it, acknowledgements go every 8 segments and at once when the burst pauses, three duplicates
+  retransmit without the timer, and a shut window is probed. QEMU's network loses nothing and has no round trip
+  worth the name, so those can only show on a board: the card now says how many frames each ask of `nic-driver`
+  brought and how many were sent, beside the gaps and retransmissions it already showed when there were any.
+- **Step 3 as written has nothing left to give on the e1000 and the RTL8168.** Their drain ([9]) already batches,
+  and two full frames is all a 4 KiB message holds (`BATCH_MSG_MAX` 3,072); QEMU's 2.0 frames an ask is that
+  ceiling. What is left is the COST of an ask, not how many frames it carries: in QEMU an ask is about two of the
+  sends' round trips. Two ways to cut it, neither decided: the driver copying a frame out of its arena a word at a
+  time rather than a byte (`Dma::read8` per byte; on the Pis the arena is uncached, so each is a memory access),
+  and the driver sending frames as they arrive rather than waiting to be asked (the "notify on RX" `nic_drain`'s
+  note already names, a protocol addition). GENET and dwmac are the same: both batch already, to the same 3,072
+  bytes, and both copy a byte at a time (`genet.rs`, `dwmac_ring.rs`).
+
 **The ceiling, restated so it is not forgotten:** every frame crosses services by copy in messages of at most
 4 KiB (CLAUDE.md 2.5, 8.5); the estimate is 15 to 30 MB/s on the cable for this design. The T630 is at 3.0 to 3.8.
 There is room of five to ten times before that question is the operator's.

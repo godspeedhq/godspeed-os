@@ -1,7 +1,9 @@
 # 119. There is no way to measure the network's speed: `net speed`
 
-**Status: OPEN (2026-12-13).** Asked for by the operator: "just as we use speedtest to test our internet, I want
-GodspeedOS to be able to do the same". Design agreed in conversation the same day; nothing is built.
+**Status: OPEN, BUILT (2026-12-13), card owed.** Asked for by the operator: "just as we use speedtest to test our
+internet, I want GodspeedOS to be able to do the same". Design agreed in conversation the same day. Built on
+`feat/net-speed` and passing `osdev test net-speed` in QEMU (16 checks); closed when the T630's cable and one radio
+have given their first figures, recorded in backlog/93. "As built" at the end says where it differs from the mock.
 
 ## Why
 
@@ -135,3 +137,24 @@ settings' (`utilities/61_godspeed.md` 3, backlog/fixed/114):
 above, the card and the piped table as the mock shows them; `utilities/40_net.md` and its help say so; `scripts/speed_server.py` exists; the shell test covers the
 settings (a bad line named, `#` honoured) and a run against a QEMU host server; and a card on the T630's cable and
 one radio gives the first real figures, recorded in backlog/93.
+
+## As built (2026-12-13)
+
+- **In `godspeed-pm`, beside `download`** (`services/godspeed-pm/src/speed.rs`, the file's lines in `speed_lines.rs`
+  with host tests): it already holds `net-stack`, TLS, the roots and `fs`. The shell asks it as `speed ...` and adds
+  the link facts only `nic-driver` has. No new peer, no privilege. `gs::net::Stream::spent` (new) reads `net-stack`'s
+  count over the connection's own capability.
+- **The image's default target is plain http** (`http://speed.cloudflare.com`), with the TLS line shipped turned
+  off: Cloudflare's chain ends at GTS Root R4, which the image's roots do not hold (only ISRG Root X2), so the
+  https line fails until the operator adds that root. Plain http is also the measure of the bare path the mock
+  argued for. Reversible by one line of `speed_lines::SHIPPED`.
+- **Amounts:** 25 MiB down, 10 MiB up, or 25 s each. Upload stopped at the cap is counted to what the target
+  acknowledged (sent less `net-stack`'s unacknowledged bytes), on a connection of its own; a capped download
+  leaves the first one mid-answer.
+- **`over` is `cable` or `wifi`**, from `nic-driver`'s link answer; a USB radio is not told apart from the SDIO
+  radio, and a radio's rate is not read, so its `link_pct` is empty. The card does not name the chip, and the
+  running header line of the mock is not printed (the progress line names the target).
+- **The upload's `time` row** has no `net-stack` split: its count starts at a connection's first read (backlog/93,
+  progress). The download's has it.
+- **Found and fixed on the way:** `net-stack` dropped full-size TCP sends met during a driver exchange
+  (`HELD_BYTES`, backlog/93 progress).
