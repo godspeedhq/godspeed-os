@@ -1114,7 +1114,7 @@ pub fn cpu_clock(_max: bool) -> Option<u32> { None }
 /// on this board it never reads it: the disk is a USB stick behind `dwc2`, and the
 /// EMMC is the boot card, which writing to destroyed two of them. A grant nothing uses is standing
 /// authority a compromise inherits (3.1, 26.9).
-pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u64, u64)> {
+pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32, param: u32) -> Option<(u64, u64)> {
     use crate::memory::frame::PhysAddr;
     use page_tables::{PageFlags, VirtAddr};
     use crate::task::kind as k;
@@ -1130,14 +1130,18 @@ pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u
         // shared status, so granting it grants every channel: no more DMA reach than an unconfined
         // driver has on this board anyway (6.4), and more than the grant names, which is recorded.
         k::AUDIO_PWM => {
-            if !audio_jack_prepare() {
+            let Some(divi) = audio_pwm_divider(param) else {
+                crate::kprintln!("audio: a PWM clock of {} Hz cannot be made from PLLD ({} Hz) by an integer divider - REFUSED, no window granted", param, PLLD_HZ);
+                return None;
+            };
+            if !audio_jack_prepare(divi) {
                 crate::kprintln!("audio: the PWM clock did not report stopping - started anyway; the driver will say what it hears");
             }
             let flags = PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE
                 | PageFlags::NO_EXEC | PageFlags::PCD;
             pt.map(VirtAddr(DRIVER_MMIO_VA as u64), PhysAddr(PERIPHERAL_BASE as u64 + 0x20_C000), flags).ok()?;
             pt.map(VirtAddr(DRIVER_MMIO_VA as u64 + 0x1000), PhysAddr(PERIPHERAL_BASE as u64 + 0x7000), flags).ok()?;
-            crate::kprintln!("audio: jack pins 40/45 on PWM0, PWM clock PLLD/{} - granting PWM + DMA", AUDIO_PWM_DIVI);
+            crate::kprintln!("audio: jack pins 40/45 on PWM0, PWM clock PLLD/{} = {} Hz - granting PWM + DMA", divi, param);
             return Some((DRIVER_MMIO_VA as u64, 0x2000));
         }
         _ => return None,
@@ -2798,8 +2802,18 @@ const CM_KILL: u32 = 1 << 5;
 const CM_ENAB: u32 = 1 << 4;
 /// PLLD, 500 MHz on this board: the steady source. PLLC is the core clock and moves with it.
 const CM_SRC_PLLD: u32 = 6;
-/// PLLD / 2 = 250 MHz, the PWM clock `pwm-audio` divides into its sample rate (`probe_mode` 2).
-const AUDIO_PWM_DIVI: u32 = 2;
+/// PLLD's rate on this board.
+const PLLD_HZ: u32 = 500_000_000;
+
+/// The PWM clock's integer divider for `hz` from PLLD: `None` when PLLD does not divide into it exactly or the
+/// divider is outside its 12-bit field. A rate the clock cannot make is refused, never approximated. The rate is
+/// the driver's, from its contract (`hw_clock_hz`); the kernel chose the divider itself until 2026-12-14 (26.10,
+/// backlog/fixed/130).
+fn audio_pwm_divider(hz: u32) -> Option<u32> {
+    if hz == 0 || PLLD_HZ % hz != 0 { return None; }
+    let d = PLLD_HZ / hz;
+    (1..=4095).contains(&d).then_some(d)
+}
 
 /// Make the audio jack usable, as part of granting it: route its two pins to PWM0 and start the PWM
 /// clock. Both live in SHARED blocks - every pin's function in the GPIO page, every clock in the clock
@@ -2810,7 +2824,7 @@ const AUDIO_PWM_DIVI: u32 = 2;
 /// wait for BUSY to clear, set the divider, set the source, then enable. The BUSY wait is bounded; a
 /// clock that will not stop is reported, and the window is still granted, so the driver says what it
 /// finds rather than the spawn failing silently.
-fn audio_jack_prepare() -> bool {
+fn audio_jack_prepare(divi: u32) -> bool {
     // SAFETY: GPFSEL4, the pull registers and the clock manager's PWM pair are BCM2835 MMIO inside the
     // Device-mapped peripheral window. Read-modify-write of GPFSEL4 changes only pins 40 and 45; the
     // pull strobe clocks only those two pins; CM_PWMCTL/DIV belong to the PWM clock alone.
@@ -2830,7 +2844,7 @@ fn audio_jack_prepare() -> bool {
         for _ in 0..1_000_000 {
             if CM_PWMCTL.read_volatile() & CM_BUSY == 0 { stopped = true; break; }
         }
-        CM_PWMDIV.write_volatile(CM_PASSWORD | (AUDIO_PWM_DIVI << 12));
+        CM_PWMDIV.write_volatile(CM_PASSWORD | (divi << 12));
         for _ in 0..1000 { core::arch::asm!("nop", options(nomem, nostack)); }
         CM_PWMCTL.write_volatile(CM_PASSWORD | CM_SRC_PLLD);
         for _ in 0..1000 { core::arch::asm!("nop", options(nomem, nostack)); }
@@ -2859,6 +2873,11 @@ pub mod pci {
 
     pub fn xhci() -> Option<PciDevice> { None }
     pub fn nic() -> Option<PciDevice> { None }
+    /// The xHCI soldered to this board's SoC, offered as a window; `None`: none here (backlog/fixed/130).
+    pub fn xhci_on_soc() -> Option<PciDevice> { None }
+    /// The ethernet MAC soldered to this board's SoC, offered as a window; `None`: none here, or a fixed block the
+    /// arch maps by kind instead (backlog/fixed/130).
+    pub fn nic_on_soc() -> Option<PciDevice> { None }
     /// The length of memory BAR `ix`, or 0 when it is not measured - the case on this port: the spawn
     /// then maps the fixed 64 KiB window it always has, and says so (x86's `pci::bar_len` sizes it;
     /// backlog/fixed/80 K1).

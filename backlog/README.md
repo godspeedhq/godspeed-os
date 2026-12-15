@@ -135,7 +135,7 @@ Each file's name says what it was.
 [123](fixed/123-the-section-22-tests-and-the-lean-proofs-are-not-mapped.md)
 [124](fixed/124-the-tools-were-reviewed-as-gently-as-the-library.md)
 [126](fixed/126-there-is-no-guide-to-porting-a-driver-only-the-rule.md)
-[128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md)
+[128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md) [130](fixed/130-the-kernel-still-made-five-small-choices.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required

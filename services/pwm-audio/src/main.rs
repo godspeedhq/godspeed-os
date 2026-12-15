@@ -132,11 +132,13 @@ struct Board {
     /// firmware's channel mask on each board: 0x7f35 on the Pi 2, 0x07f5 on the Pi 4).
     dreq: u32,
     channel: usize,
-    /// The PWM clock the kernel started: PLLD / 2 on the Pi 2, PLLD / 6 on the Pi 4.
+    /// The PWM clock the kernel started, at the rate this driver's contract names (`hw_clock_hz`, 125 MHz on both
+    /// boards: PLLD / 4 on the Pi 2, PLLD / 6 on the Pi 4). The Pi 2 ran at PLLD / 2 = 250 MHz until 2026-12-14, when
+    /// the rate became the driver's to name (backlog/fixed/130).
     clock_hz: u32,
 }
 
-const PI2: Board = Board { name: "Pi 2", pwm: 0x000, fifo_bus: 0x7E20_C018, dreq: 5, channel: 11, clock_hz: 250_000_000 };
+const PI2: Board = Board { name: "Pi 2", pwm: 0x000, fifo_bus: 0x7E20_C018, dreq: 5, channel: 11, clock_hz: 125_000_000 };
 const PI4: Board = Board { name: "Pi 4", pwm: 0x800, fifo_bus: 0x7E20_C818, dreq: 1, channel: 7, clock_hz: 125_000_000 };
 
 /// What is playing: a tone, or a stream a sender feeds.

@@ -51,6 +51,7 @@ fn spawn_request_decode_reads_each_field_at_its_offset() {
     assert_eq!(r.installs_ptr, u64_le(&b, 104));
     assert_eq!(r.installs_count, u32_le(&b, 112));
     assert_eq!(r.probe_mode, u32_le(&b, 120));
+    assert_eq!(r.hw_clock_hz, u32_le(&b, 124));
 }
 
 /// The length rule: `name_len_ok` admits exactly 1..=`PEER_NAME_BYTES`, and the kernel's name buffer is

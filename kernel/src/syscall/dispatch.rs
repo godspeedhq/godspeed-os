@@ -831,15 +831,14 @@ const ACQUIRE_CAP_TABLE_FULL:      i64 = -21;
 // ---------------------------------------------------------------------------------------------
 
 
-/// Bumped to 2 when `installs` was added, and to 3 when `probe_mode` was. The version field exists for
-/// exactly this: a spawner built against a different kernel is REFUSED loudly rather than misparsing a
+/// Bumped to 2 when `installs` was added, to 3 when `probe_mode` was, and to 4 when `hw_clock_hz` was. The version
+/// field exists for exactly this: a spawner built against a different kernel is REFUSED loudly rather than misparsing a
 /// shorter struct.
-const SPAWN_REQUEST_VERSION:  u32 = 3;
+const SPAWN_REQUEST_VERSION:  u32 = 4;
 const SPAWN_FLAG_REQ_RECV:    u32 = 1 << 0;
 const SPAWN_FLAG_REQ_CONSOLE: u32 = 1 << 1;
-/// `core` is a REQUIRED placement (a contract's `core = N`, a restart's `--core N`), not a PREFERRED one. See §9.2 and
-/// the SDK constant of the same name for why conflating the two stops a machine booting.
-const SPAWN_FLAG_CORE_STRICT: u32 = 1 << 2;
+// Bit 2 was `SPAWN_FLAG_CORE_STRICT`: the kernel no longer reads it, because every core is the spawner's to name
+// and every named core is required (backlog/fixed/130).
 /// Report this task's death to the supervisor and count it as a restart. The SPAWNER says so; the kernel
 /// keeps no list of which services matter (`docs/audio.md`, "No service names in the kernel").
 const SPAWN_FLAG_WATCHED: u32 = 1 << 4;
@@ -1049,12 +1048,23 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         crate::kprintln!("task: SpawnImage refused - image length {}", req.image_len);
         return -1;
     }
-    // STRICT placement vs a PREFERENCE (9.2) - see `SPAWN_FLAG_CORE_STRICT`. A required core must be
-    // honoured or rejected; a preferred core falls back to round-robin so a machine with fewer ready
-    // cores still comes up (11.3). The spawner says which; the kernel does not decide.
-    let strict = req.flags & SPAWN_FLAG_CORE_STRICT != 0;
-    let core_override  = if req.core == u32::MAX || !strict { None } else { Some(req.core) };
-    let core_preferred = if req.core == u32::MAX || strict  { u32::MAX } else { req.core };
+    // A memory limit is the spawner's to name. 0 used to be read as 64 MiB, a size the kernel chose for the
+    // caller (26.10, backlog/fixed/130); it is refused, and said.
+    if req.memory_limit == 0 {
+        crate::kprintln!("task: SpawnImage of {} refused - memory limit 0: the spawner names a size", name);
+        return -1;
+    }
+    // A clock rate belongs to the one kind whose grant starts a clock, and that kind needs one: the rate is the
+    // spawner's (the kernel chose the audio PWM's divider until 2026-12-14, backlog/fixed/130). Anything else is refused.
+    let audio_pwm = req.hw_flags & !crate::task::HW_PCI_CONFINE == crate::task::kind::AUDIO_PWM;
+    if audio_pwm != (req.hw_clock_hz != 0) {
+        crate::kprintln!("task: SpawnImage of {} refused - a clock rate ({} Hz) is named for the audio PWM kind, and only for it",
+            name, req.hw_clock_hz);
+        return -1;
+    }
+    // The spawner names the core, every time, and the kernel places the task there or refuses (9.2). Whether the
+    // contract required it or preferred it, and where to go when a preferred core is down, are the spawner's: the
+    // kernel read `SPAWN_FLAG_CORE_STRICT` and ran its own round-robin until 2026-12-14 (backlog/fixed/130).
 
     // Caller-provided caps for the child's peers. Same encoding and the SAME AUTHORITY RULE as
     // `SpawnWithCaps`: the caller must already hold each cap WITH GRANT, so copying it into the child
@@ -1134,8 +1144,7 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
     let spawned = crate::task::spawn_from_image(
         name,
         crate::loader::ImageSource::User { base: req.image_ptr, len: req.image_len as usize },
-        core_override,
-        core_preferred,
+        req.core,
         req.memory_limit,
         req.flags & SPAWN_FLAG_REQ_RECV    != 0,
         req.flags & SPAWN_FLAG_REQ_CONSOLE != 0,
@@ -1149,6 +1158,7 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         req.flags & SPAWN_FLAG_PEERS_GRANT != 0,
         req.flags & SPAWN_FLAG_WATCHED     != 0,
         req.flags & SPAWN_FLAG_HANDOVER    != 0,
+        req.hw_clock_hz,
     );
     // The placeholder goes whatever happened; on success the real cap takes the slot it leaves free.
     scheduler::current_task_remove_cap(reserved);
@@ -2098,13 +2108,14 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         18 => {
             use core::sync::atomic::Ordering::Relaxed;
             use crate::arch::imp::pci;
-            let x = pci::xhci().is_some() as i64;
+            let x = (pci::xhci().is_some() || pci::xhci_on_soc().is_some()) as i64;
             let e = pci::ehci().is_some() as i64;
             // A NIC of the class counts, whatever chip it is. This used to require the vendor to be
             // one of two the kernel had been taught, so a third card reported "no NIC" on a machine
             // that plainly had one - the kernel answering a question about the BUS with an opinion
             // about DRIVERS. Whether it can be driven is the driver's business.
-            let nic = (pci::nic().is_some() || crate::arch::imp::soc_nic() != crate::task::soc_nic::NONE) as i64;
+            let nic = (pci::nic().is_some() || pci::nic_on_soc().is_some()
+                       || crate::arch::imp::soc_nic() != crate::task::soc_nic::NONE) as i64;
             x | (e << 1) | (nic << 2)
         }
         // A hardware-random u32 (the SoC RNG on the Pis, the TRNG on the VisionFive), or -1 where there is
@@ -2148,6 +2159,10 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         6 => scheduler::core_active_ticks(arg1 as usize) as i64,
         7 => scheduler::core_total_ticks(arg1 as usize) as i64,
         8 => crate::smp::core::ready_count() as i64,
+        // 31: the `arg1`-th ready core's id, counting from 0 in id order, or -1 past the last. The spawner places
+        // every service (9.2) and needs the ready ids, which need not be 0..count (backlog/90 D17); a count alone
+        // cannot name a core that exists. Gated like 8 (backlog/fixed/130).
+        31 => crate::smp::core::nth_ready(arg1 as u32).map_or(-1, |c| c as i64),
         // 24/25: the two facts the blocked-chain walk needs (`utilities/46_trace.md`). Both EXPOSE
         // state the kernel already keeps for correctness - 24 is the endpoint a task owns (already
         // read to compute its queue depth), 25 is the endpoint it is blocked-in-CALL awaiting, which
@@ -2691,9 +2706,9 @@ fn handle_cpu_clock(max: u64) -> i64 {
 /// - `arg0 = 0`: power off NOW. Does not return: the machine is off, or every core is halted
 ///   (`scheduler::power_off_now`).
 /// - `arg0 = 1` / `3`, `arg1 = secs` (1 ..= 24 h): set the machine's one pending action - a power-off (1) or a
-///   reboot (3) - `secs` from now. 0 when this is now the pending one; 1 when one of the same kind already due at
-///   the same time or SOONER was kept (earliest wins, so nobody can postpone what somebody else asked for); 2 when
-///   the other kind is pending, which is kept; -1 for a time out of range.
+///   reboot (3) - `secs` from now. 0 when this is now the pending one; 1 when one of the same kind is pending, which
+///   is kept (one slot: to change its time, cancel and set again; the kernel does not choose between two times,
+///   backlog/fixed/130); 2 when the other kind is pending, which is kept; -1 for a time out of range.
 /// - `arg0 = 2` / `4`: cancel the pending power-off (2) or reboot (4). 0 when there was one, 1 when none is
 ///   pending, 2 when the pending one is the other kind, which is kept.
 ///
@@ -2734,7 +2749,7 @@ fn handle_power_off(op: u64, secs: u64) -> i64 {
                     0
                 }
                 scheduler::PowerChange::Unchanged => {
-                    crate::kprintln!("{}: '{}' asked for {} s; one is already due sooner ({} s) and is kept",
+                    crate::kprintln!("{}: '{}' asked for {} s; one is already pending (in {} s) and is kept",
                                      noun, name, secs, scheduler::power_pending().map_or(0, |p| p.0));
                     1
                 }

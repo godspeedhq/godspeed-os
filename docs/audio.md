@@ -798,7 +798,7 @@ inferred, were the input to the kernel proposal below.
 |---|---|---|
 | PWM block | PWM0, ARM `0x3F20C000` | PWM1, ARM `0xFE20C800` |
 | Jack pins, alt 0 | GPIO 40 right, GPIO 45 left | GPIO 40 right, GPIO 41 left |
-| PWM clock | PLLD 500 MHz / 2 = 250 MHz | PLLD 750 MHz / 6 = 125 MHz |
+| PWM clock (the contract's `hw_clock_hz`, the kernel derives the divider) | PLLD 500 MHz / 4 = 125 MHz (/ 2 = 250 MHz until 2026-12-14, `backlog/fixed/130`) | PLLD 750 MHz / 6 = 125 MHz |
 | DMA request line | 5 | 1 |
 
 The DMA engine sees RAM at `0xC0000000 | phys` on both, so the arena must be below 1 GiB on the Pi 4.

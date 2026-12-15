@@ -1172,7 +1172,8 @@ pub const DRIVER_MMIO_VA: u64 = 0x6000_0000;
 /// "No service names in the kernel"). One on this port: the VisionFive's WiFi radio's SD host, `mmc1`,
 /// and only where the boot census saw it answer (`sdio::present`) - QEMU's `virt` has none, so it gets
 /// nothing. One page: the `dw_mmc` registers and its FIFO window (at +0x100 or +0x200) both fit in it.
-pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u64, u64)> {
+/// `_param` is the setup value a kind is given (the audio PWM clock rate); no kind here takes one.
+pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32, _param: u32) -> Option<(u64, u64)> {
     use crate::memory::frame::PhysAddr;
     use page_tables::{PageFlags, VirtAddr};
     if kind != crate::task::kind::WIFI_SDIO {
@@ -2865,9 +2866,8 @@ pub mod rtc {
 /// Is there an ethernet controller SOLDERED TO THE SOC - one on no bus the kernel can walk?
 /// See the x86 original for why this is not a second source for `pci::nic()`.
 ///
-/// The VisionFive's DesignWare MAC, exactly when it is the controller `pci::nic()` offers: the device
-/// tree gave a window and no PCI ethernet controller was found first (QEMU `virt` has an e1000, and
-/// there the bus answers). Until 2026-10-28 this said `false` and `pci::nic()`'s fallback alone carried
+/// The VisionFive's DesignWare MAC, whenever the device tree gave its window, whatever is on the bus
+/// (until 2026-12-14 only when no PCI ethernet controller was found first, backlog/fixed/130). Until 2026-10-28 this said `false` and `pci::nic()`'s fallback alone carried
 /// the SoC MAC, which left a driver no way to know WHICH silicon it was granted but the ISA
 /// (`backlog/fixed/21`).
 /// Which system-on-chip this is (`task::soc`), from the device tree at boot: a JH7110 where the tree has its
@@ -2877,7 +2877,7 @@ pub fn soc() -> u32 { SOC.load(core::sync::atomic::Ordering::Acquire) }
 static SOC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(crate::task::soc::NONE);
 
 pub fn soc_nic() -> u32 {
-    if pci::find_by_class(0x02_00_00).is_none() && net::window() != 0 {
+    if net::window() != 0 {
         crate::task::soc_nic::DWMAC
     } else {
         crate::task::soc_nic::NONE
@@ -3478,14 +3478,9 @@ pub mod pci {
     }
 
     pub fn ehci() -> Option<PciDevice> { find_by_class(0x0c_03_20) }
-    /// The machine's xHCI controller, whether or not it arrived on a bus.
-    ///
-    /// **On this board the controller is soldered to the SoC, and the neutral kernel asks for it
-    /// here.** That is not a mismatch to route around. The question the class resolution asks is "is
-    /// there an xHCI controller, and where does it start", and this port can answer it; the answer
-    /// simply does not come from a configuration space. So the bus scan is tried first, as it must be
-    /// on a machine that has a card, and the SoC controller is offered when the scan finds nothing -
-    /// carrying the no-bus sentinel for its address, because it genuinely has none.
+    /// The VisionFive's xHCI is soldered to the SoC, and `xhci_on_soc` below offers it, carrying the
+    /// no-bus sentinel for its address because it genuinely has none. `xhci` is the bus's alone, as on
+    /// every port; which of the two a spawn of the kind gets is the spawner's to name (backlog/fixed/130).
     ///
     /// It follows that this driver is a TCB member on this board, for exactly the reason CLAUDE.md
     /// 6.4 gives for the Pi 4: there is no IOMMU here to confine it, so a compromised driver can aim
@@ -3503,10 +3498,11 @@ pub mod pci {
     /// `#[cfg(target_arch = "x86_64")]`, which is a fact about firmware written into a neutral file.
     pub fn ehci_bios_handoff(_bdf: u32) {}
 
-    pub fn xhci() -> Option<PciDevice> {
-        if let Some(d) = find_by_class(0x0c_03_30) {
-            return Some(d);
-        }
+    pub fn xhci() -> Option<PciDevice> { find_by_class(0x0c_03_30) }
+    /// The VisionFive's xHCI, soldered to the SoC: offered as a window with the no-bus sentinel for its address,
+    /// because it has none. Asked for by a spawn of the kind that names no bus device; it is never a fallback
+    /// from the bus, which the kernel searched first until 2026-12-14 (a choice between two devices, backlog/fixed/130).
+    pub fn xhci_on_soc() -> Option<PciDevice> {
         let base = super::usb::window();
         if base == 0 {
             return None;
@@ -3523,17 +3519,11 @@ pub mod pci {
             device: 0,
         })
     }
-    /// The machine's ethernet controller, whether or not it arrived on a bus.
-    ///
-    /// Same shape and same reasoning as `xhci()` above: the class resolution asks "is there an
-    /// ethernet controller, and where does it start", and on this board the answer is a Synopsys
-    /// DesignWare MAC soldered to the SoC rather than a card. The bus scan is tried first, because a
-    /// machine with a card should use it, and the SoC controller is offered only when the scan finds
-    /// nothing - with the no-bus sentinel for its address, because it genuinely has none.
-    pub fn nic() -> Option<PciDevice> {
-        if let Some(d) = find_by_class(0x02_00_00) {
-            return Some(d);
-        }
+    /// The bus's ethernet controller. The VisionFive's Synopsys DesignWare MAC is soldered to the SoC and
+    /// offered by `nic_on_soc` instead, as `xhci_on_soc` offers its xHCI (backlog/fixed/130).
+    pub fn nic() -> Option<PciDevice> { find_by_class(0x02_00_00) }
+    /// The VisionFive's DesignWare MAC, soldered to the SoC, as `xhci_on_soc` offers its xHCI (backlog/fixed/130).
+    pub fn nic_on_soc() -> Option<PciDevice> {
         let base = super::net::window();
         if base == 0 {
             return None;

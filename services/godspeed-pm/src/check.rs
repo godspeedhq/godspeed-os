@@ -100,6 +100,8 @@ pub struct Contract {
     /// kind and its name. The kernel resolves the window from what it knows of the board, exactly as it resolves a
     /// PCI class from its bus scan; a contract never names an address (operator, 2026-12-04: open to contributors).
     pub device_kind: Option<(u32, &'static str)>,
+    /// `hw_clock_hz`: the clock rate the kernel starts with a fixed kind's grant (the audio PWM); 0 for none.
+    pub clock_hz: u32,
     /// `hw_usb`: the USB device a driver drives, as (vendor, product); `None` for anything else.
     pub usb: Option<(u16, u16)>,
     /// `handover`: it can hand its state to a newer version of itself and end (`gs::handover`).
@@ -220,7 +222,7 @@ fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text>
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
                              pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
-                             placement: None, device_kind: None };
+                             placement: None, device_kind: None, clock_hz: 0 };
     let (mut name, mut version) = (None, None);
     let mut table = "";
     for (n, l) in lines(c) {
@@ -247,6 +249,10 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             Line::Pair("hw_pci_bar", Val::Int(b)) if table == "capabilities" && b <= 5 => out.pci_bar = b as u32,
             Line::Pair("hw_pci_bar", Val::Str("auto")) if table == "capabilities" => out.pci_bar = 7,
             Line::Pair("hw_pci_irq", Val::Bool(b)) if table == "capabilities" => out.pci_irq = b,
+            Line::Pair("hw_clock_hz", Val::Int(hz)) if table == "capabilities" => {
+                out.clock_hz = u32::try_from(hz).ok().filter(|&h| h > 0).ok_or_else(|| text(format_args!(
+                    "contract.toml line {}: hw_clock_hz is a rate in Hz, 1 to {}", n, u32::MAX)))?;
+            }
             Line::Pair("hw_device", Val::Str(s)) if table == "capabilities" => {
                 out.device_kind = Some(device_kind(s).ok_or_else(|| text(format_args!(
                     "contract.toml line {}: hw_device `{}` is not a device kind a driver is given", n, s)))?);

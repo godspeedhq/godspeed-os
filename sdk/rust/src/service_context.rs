@@ -347,23 +347,24 @@ pub struct SpawnRequest {
     /// Mode selector. Named for probes, its first user, but general: `observe` reads it to choose
     /// one-shot / live / foreground, and takes the LIVE LOOP at 0.
     pub probe_mode:     u32,
-    pub _pad3:          u32,
+    /// The clock rate, in Hz, the kernel starts for a device kind whose grant includes starting a clock: the Pis'
+    /// audio PWM (`hw_clock_hz` in the driver's contract). 0 for every other spawn. The kernel derives the
+    /// divider from the source it knows and refuses a rate it cannot make exactly (backlog/fixed/130).
+    pub hw_clock_hz:    u32,
 }
 
-/// 2 since `installs` was added, 3 since `probe_mode` was. A spawner built against a different kernel
-/// is refused loudly.
-pub const SPAWN_REQUEST_VERSION:  u32 = 3;
+/// 2 since `installs` was added, 3 since `probe_mode` was, 4 since `hw_clock_hz` was. A spawner built against a
+/// different kernel is refused loudly.
+pub const SPAWN_REQUEST_VERSION:  u32 = 4;
 pub const SPAWN_FLAG_REQ_RECV:    u32 = 1 << 0;
 pub const SPAWN_FLAG_REQ_CONSOLE: u32 = 1 << 1;
-/// `core` is a STRICT placement, not a preference.
+/// The SPAWNER's mark that a row's core is REQUIRED (a contract's `core = N`, a restart's `--core N`), not
+/// PREFERRED (`prefer_core = N`). The supervisor reads it when it chooses the core it names (CLAUDE.md 9.2) and clears
+/// it from the request it sends: the kernel places every spawn on the core named, or refuses, and has not read this bit
+/// since 2026-12-14, when the choice of a core for a preference that is down left it (backlog/fixed/130).
 ///
-/// The two are different rules (9.2) and the kernel has both: a REQUIRED core - a contract's `core = N`, or a
-/// restart's `--core N` - is REJECTED with `PlacementInvalid` when that core is not ready, because placing the
-/// service elsewhere would defeat the point of asking. A PREFERRED core - a contract's `prefer_core = N` - falls
-/// back to round-robin instead, loudly, so a machine with fewer cores still boots.
-///
-/// The spawner sets this bit from the contract's own key and never guesses: sending every preference as strict
-/// is what once made `events` and `xhci` (both core 2) vanish under `-smp 2`, which 11.3 requires to keep working.
+/// Never guessed from anything but the contract's own key: sending every preference as strict is what once made
+/// `events` and `xhci` (both core 2) vanish under `-smp 2`, which 11.3 requires to keep working.
 pub const SPAWN_FLAG_CORE_STRICT: u32 = 1 << 2;
 /// Mint the child's name-wired peer caps WITH `GRANT`, so it can re-delegate them.
 ///
@@ -451,7 +452,7 @@ impl SpawnRequest {
             dma_pages: 0, bdf: 0, irq_count: 0, irqs: [0; 4],
             peers_ptr: 0, peers_len: 0, _pad: 0,
             installs_ptr: 0, installs_count: 0, _pad2: 0,
-            probe_mode: 0, _pad3: 0,
+            probe_mode: 0, hw_clock_hz: 0,
         }
     }
 
@@ -3060,12 +3061,26 @@ impl ServiceContext {
     ///
     /// Wraps InspectKernel query 8.
     pub fn inspect_core_count(&self) -> u32 {
-        // SAFETY: syscall(13) = InspectKernel; query_id=8.
-        let ret = unsafe { raw_syscall(13, 8, 0, 0) };
+        let ret = Self::inspect_cores(8, 0);
         // A refusal or an error is NOT "one core": it said 1 until 2026-10-10, so a caller without
         // INTROSPECT reported a one-core machine (`backlog/fixed/80` H20). 0 is "the kernel did not say", and
         // a caller must not present it as a count.
         if ret <= 0 { 0 } else { ret as u32 }
+    }
+
+    /// The `k`-th ready core's id, counting from 0 in id order; `None` past the last, or when refused.
+    ///
+    /// Wraps InspectKernel query 31. Ready ids need not be `0..count` (a core that failed to start leaves a gap),
+    /// so a spawner choosing a core asks by position, never by assuming the count is a range (backlog/fixed/130).
+    pub fn inspect_ready_core(&self, k: u32) -> Option<u32> {
+        let ret = Self::inspect_cores(31, k as u64);
+        if ret < 0 { None } else { Some(ret as u32) }
+    }
+
+    /// The one call site the two core queries (8 and 31) share, so the second added no `unsafe` (18.5's floor).
+    fn inspect_cores(query: u64, arg1: u64) -> i64 {
+        // SAFETY: syscall(13) = InspectKernel with integers only, no pointer: query 8 or 31.
+        unsafe { raw_syscall(13, query, arg1, 0) }
     }
 
     /// Terminal geometry as `(rows, cols)` text cells, or `(0, 0)` if it cannot be determined.
@@ -3821,8 +3836,8 @@ impl ServiceContext {
     }
 
     /// Set the machine's one pending power-off `secs` from now (1 ..= 24 h), held by the KERNEL so it survives
-    /// every service (`docs/shutdown.md` 6). `0`: this is now the pending one. `1`: one due sooner was kept
-    /// (earliest wins). `2`: a reboot is pending, and is kept. `-1`: out of range. `-2`: refused (no `POWER_OFF`).
+    /// every service (`docs/shutdown.md` 6). `0`: this is now the pending one. `1`: one is already pending,
+    /// and is kept (cancel it first to change its time). `2`: a reboot is pending, and is kept. `-1`: out of range. `-2`: refused (no `POWER_OFF`).
     pub fn power_off_in(&self, secs: u64) -> i64 {
         self.power_off_call(1, secs)
     }
@@ -4128,12 +4143,12 @@ impl ServiceContext {
         self.console_write(if clear_eol { "\x1b[K\n" } else { "\n" });
     }
 
-    /// Spawn a service by name on the kernel-selected core.
+    /// Spawn a service by name on the core the supervisor chooses.
     pub fn spawn(&self, name: &str) -> Result<(), crate::Error> {
         self.spawn_on(name, 0xFFFF)
     }
 
-    /// Spawn a service by name on `core` (0xFFFF = kernel round-robin).
+    /// Spawn a service by name on `core` (0xFFFF = the supervisor's round-robin, 9.2).
     ///
     /// **Asks the SUPERVISOR when this service can reach it**, and the kernel otherwise.
     ///

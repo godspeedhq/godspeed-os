@@ -69,7 +69,7 @@ enum Commands {
     /// Restart a running service (sends command to OS via control serial port).
     Restart {
         service: String,
-        /// Core to restart the service on (§9.2).  Omit for kernel round-robin.
+        /// Core to restart the service on (§9.2).  Omit for the supervisor's round-robin.
         #[arg(long)]
         core: Option<u32>,
     },

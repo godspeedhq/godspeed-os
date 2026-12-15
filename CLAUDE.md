@@ -262,7 +262,7 @@ owns it:
 | `CpuClock` (55) | set the Arm clock to the firmware's minimum or maximum | §12.3 |
 | `PowerOff` (56) | power off or reboot, now or at the one pending deadline | §12.3 |
 | `Exit` (57) | a task ends itself with a status | §14.5 |
-| `InspectKernel` queries 27-30 | the boot record, the pending deadline, `soc_nic`, `soc` | §11.4, §12.3, §18.5 |
+| `InspectKernel` queries 27-31 | the boot record, the pending deadline, `soc_nic`, `soc`, the k-th ready core | §11.4, §12.3, §18.5, §9.2 |
 | The name directory (`ipc::names`) | the recovery anchor for names | §6.1, §6.2 |
 
 **Why these stay in the kernel.** Each was checked against one test: can a service do it without being
@@ -287,7 +287,7 @@ given more than the kernel now does?
 The rule: **a kernel mechanism that narrows an all-powerful channel is smaller than the service that would
 own the channel instead.** Count authority, not lines.
 
-History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09).
+History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14).
 
 ---
 
@@ -972,11 +972,16 @@ When the supervisor spawns a service:
      The system continues with the services that did start.
 2. If the contract PREFERS a core ([placement] prefer_core = N):
    - If core N exists and is ready, spawn on N.
-   - Otherwise, round-robin across ready cores, and the kernel says where it went.
+   - Otherwise, round-robin across ready cores, and the supervisor says where it went.
 3. If no placement specified:
    - Round-robin across ready cores.
 4. Once placed, the service stays on that core for its lifetime.
 ```
+
+**The supervisor chooses; the kernel places.** Every rule above is the supervisor's. A spawn request always names
+one core, and the kernel places the task there or refuses it with `PlacementInvalid`: it keeps no round-robin of
+its own and never moves a spawn. Choosing a core for a service that did not name one is a choice, and the kernel
+has no basis to make it (§26.10).
 
 > **Rationale (strict):** Contracts are enforced, not interpreted (§3.7). A contract says which it means, by its key: `core` is deployment intent, and rerouting it would be exactly the reinterpretation a capability-based system forbids; `prefer_core` asks for a core where one is up, and falling back is what it asked for. The two are never guessed from one another. A contract that names neither cannot be placed wrongly.
 
@@ -988,7 +993,7 @@ When the supervisor spawns a service:
 
 This is consistent with invariant 11 (identity is stable; location is not). Sticky placement would make location stable across restart, contradicting the principle. Mid-execution migration remains forbidden.
 
-**How the code holds it.** The supervisor sends `SPAWN_FLAG_CORE_STRICT` for a contract's `core`, an operator's `--core N` and a restart's `placement_override` (§14.4), and the kernel honours that core or rejects the spawn with `PlacementInvalid` (`resolve_spawn_core`). A `prefer_core` travels without the flag and falls back loudly. `scripts/contract_check.py` fails a spawn row whose flag disagrees with its contract's key. Pinned by §22 Test 10C.
+**How the code holds it.** The supervisor's `place` names the core: a contract's `core`, an operator's `--core N` and a restart's `placement_override` (§14.4) as given, a `prefer_core` while that core is ready, and otherwise the next ready core in turn, read from the kernel by position (InspectKernel query 31), since ready ids need not be `0..count`. The kernel honours the core named or rejects the spawn with `PlacementInvalid` (`resolve_spawn_core`). A spawn row marks a required core with `SPAWN_FLAG_CORE_STRICT`, which the supervisor reads and the kernel does not, and `scripts/contract_check.py` fails a row whose mark disagrees with its contract's key. Pinned by §22 Test 10C.
 
 **One core or many, the same system.** A contract in this tree may REQUIRE only core 0, which every machine has, so
 the system starts whole on one core (§11.3); a service that wants another core prefers it. `scripts/contract_check.py`
@@ -996,7 +1001,7 @@ fails any other, and `osdev test cores` boots 1, 4 and 16 cores and fails unless
 refused for its core. An installed package may require a core: refusing it where that core is absent is its own
 stated choice.
 
-History: docs/constitution-history.md (9.2: 2026-12-14, twice).
+History: docs/constitution-history.md (9.2: 2026-12-14, three times).
 
 ### 9.3 Yield
 
@@ -1178,9 +1183,12 @@ hw_pci_irq   = true       # the kernel allocates a vector and programs MSI/MSI-X
 
 A non-PCI device (an SoC block) is named by kind instead, `hw_device = "wifi_sdio"`. The `ehci` kind is on PCI and
 names its device as a class does: the supervisor names the BDF, the kernel refuses one that is not an EHCI, and
-boot sets up every EHCI alike rather than the first. `hw_mmio` and `hw_interrupt` remain in the schema as statements for review only; nothing grants from them. The kernel grants exactly what the spawn request names (§13.6).
+boot sets up every EHCI alike rather than the first. The `nic` and `xhci` kinds name their device the same way; a
+BDF of 0 names the controller soldered to the SoC, on a board that has one (the VisionFive's DWMAC, the Pi 4's
+GENET and its xHCI), and the kernel never takes the first of a class for a kind. `hw_mmio` and `hw_interrupt` remain in the schema as statements for review only; nothing grants from them. The kernel grants exactly what the spawn request names (§13.6).
 
-**What a device grant includes, and what the kernel learns.** Every grant is keyed on the device KIND the request names (`map_fixed_device`, `fixed_device_present` for the Pis' SoC blocks; the PCI class otherwise), never on a service's name. The one service name the kernel knows is `supervisor`, because it spawns and respawns it (§6.2). Death notification and the restart count follow `SPAWN_FLAG_WATCHED`, set by the supervisor from its `MANAGED` roster (checked by `V-managed-watched` in `scripts/commandments.py`). The display is reclaimed from, and console output delivered to, the task granted the `FRAMEBUFFER` kind. A grant is made usable at spawn where the device needs it: the kernel powers the Pi 4's SD domain before granting the radio's window, and for the Pis' audio jack (`HwClass::AudioPwm`) routes the two pins to the PWM and starts the PWM clock at a fixed rate. Rates, volume, timing and all other policy are the driver's (§26.10).
+**What a device grant includes, and what the kernel learns.** Every grant is keyed on the device KIND the request names (`map_fixed_device`, `fixed_device_present` for the Pis' SoC blocks; the PCI class otherwise), never on a service's name. The one service name the kernel knows is `supervisor`, because it spawns and respawns it (§6.2). Death notification and the restart count follow `SPAWN_FLAG_WATCHED`, set by the supervisor from its `MANAGED` roster (checked by `V-managed-watched` in `scripts/commandments.py`). The display is reclaimed from, and console output delivered to, the task granted the `FRAMEBUFFER` kind. A grant is made usable at spawn where the device needs it: the kernel powers the Pi 4's SD domain before granting the radio's window, and for the Pis' audio jack (`HwClass::AudioPwm`) routes the two pins to the PWM and starts the PWM clock at the rate the contract names (`hw_clock_hz`, the one
+setting a grant carries), refusing the grant when no integer divider of the board's PLLD makes it exactly. Rates, volume, timing and all other policy are the driver's (§26.10).
 
 **Recorded cost (§26.7).** The Pis' audio driver is granted the DMA engine's whole page, which holds all fifteen channels. That is more than the grant names but no more reach than it already has: no IOMMU confines DMA on those boards (§6.4).
 
@@ -1188,11 +1196,11 @@ boot sets up every EHCI alike rather than the first. `hw_mmio` and `hw_interrupt
 
 1. **`DevicePower` (syscall 54).** Cuts and restores the power of the caller's granted device. `DEVICE_POWER` is minted at spawn only to the one holder of a fixed peripheral window whose device the arch layer can power (`device_power_control`), never by privilege bit. The pin is the one the arch layer names for the granted kind (`device_power`); success means the pin read back at the level asked for. Answered on the Pi 4 (`WL_ON`, through the firmware's GPIO expander) and the VisionFive 2 Lite (the AIC8800's power pin, kind `WIFI_SDIO`); every other port answers `false`, and the syscall says so. The kernel does not know what the device is or when to cut it; hold-off and settle times live in the driver. It is shown to recover a stopped radio firmware, not shown to be the only thing that would.
 2. **`CpuClock` (syscall 55).** Sets the Arm clock to the firmware's own minimum or maximum (the caller cannot name a rate) and returns what it reads back. Gated by `CPU_CLOCK` (resource 18), delegated by the supervisor to `power` alone, because the clock is one machine-wide setting. The policy is `power`'s: the clock is at its maximum while any lease is open and its minimum otherwise, and a lease (at most 30 s) nobody releases expires on its own, so a holder that dies cannot pin the machine fast (`docs/power.md`). Only the Pi 4 answers; every other port returns `None`.
-3. **`PowerOff` (syscall 56).** Op 0 turns the machine off now; ops 1 and 3 set the machine's ONE pending action, a power-off or a reboot, 1 s to 24 h ahead; ops 2 and 4 cancel it. Power-off ops are gated by `POWER_OFF` (resource 19), reboot ops by `REBOOT`; both are held by the shell alone, since ending the session is the operator's, and a second holder is a recorded decision in the Commandments baseline. The kernel holds the deadline on the scheduler's existing tick and fires it whether or not any service is alive, so a shutdown cannot be lost with a service. It is monotonic time, not the wall clock; earliest wins within a kind; any holder may cancel; while one kind is pending the other is refused; every change is logged with the caller; a reboot clears it. InspectKernel query 28 answers `secs * 2 + kind` (1 for a reboot), or -1, **ungated**, so a deadline planted by a compromised holder can never be hidden; it discloses no task's state and confers no authority. A due reboot resets through `hardware_reset`, as `Reboot` (18) does; `reboot now` and Ctrl+Alt+Del use `Reboot`. Each port answers the seam member `power_off` (ACPI S5 on x86 from the FADT and `\_S5`, the Pis' power-management watchdog, RISC-V SRST), which returns only with the reason the hardware did not turn off; then `halt_all_cores`, and the last line says it is safe to switch off. A halt asked for is not a crash and is not printed as one. `power` holds no shutdown authority; it reads the deadline, warns, and does a bounded tidy-up three seconds before it. A holder never offers shutdown-on-request to other services. SEC-2's keyboard residual applies: anything that can type can type `shutdown` (§6.4).
+3. **`PowerOff` (syscall 56).** Op 0 turns the machine off now; ops 1 and 3 set the machine's ONE pending action, a power-off or a reboot, 1 s to 24 h ahead; ops 2 and 4 cancel it. Power-off ops are gated by `POWER_OFF` (resource 19), reboot ops by `REBOOT`; both are held by the shell alone, since ending the session is the operator's, and a second holder is a recorded decision in the Commandments baseline. The kernel holds the deadline on the scheduler's existing tick and fires it whether or not any service is alive, so a shutdown cannot be lost with a service. It is monotonic time, not the wall clock; one is pending at a time, and a second is refused while it is, so moving one is a cancel and a set (the kernel does not choose between two requests); any holder may cancel; while one kind is pending the other is refused; every change is logged with the caller; a reboot clears it. InspectKernel query 28 answers `secs * 2 + kind` (1 for a reboot), or -1, **ungated**, so a deadline planted by a compromised holder can never be hidden; it discloses no task's state and confers no authority. A due reboot resets through `hardware_reset`, as `Reboot` (18) does; `reboot now` and Ctrl+Alt+Del use `Reboot`. Each port answers the seam member `power_off` (ACPI S5 on x86 from the FADT and `\_S5`, the Pis' power-management watchdog, RISC-V SRST), which returns only with the reason the hardware did not turn off; then `halt_all_cores`, and the last line says it is safe to switch off. A halt asked for is not a crash and is not printed as one. `power` holds no shutdown authority; it reads the deadline, warns, and does a bounded tidy-up three seconds before it. A holder never offers shutdown-on-request to other services. SEC-2's keyboard residual applies: anything that can type can type `shutdown` (§6.4).
 
 **What `PowerOff` cannot do (recorded, §26.7).** The kernel does not interpret ACPI bytecode, so a machine that gates S5 on the firmware's `\_PTS` method (the HP T630) halts instead of powering off, and says so. The Pi 2 cannot cut its own 5 V and halts. The Pi 4's firmware cuts its rails only where its EEPROM sets `POWER_OFF_ON_HALT=1`. The VisionFive's firmware cannot reach its power chip and stops inside the call, so the kernel says what to do before making it. Of the five boards, the Wyse powers off and the rest halt, each saying which (`docs/shutdown.md`).
 
-History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, twice).
+History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, three times).
 
 ---
 
@@ -1219,13 +1227,13 @@ core = 0    # optional: REQUIRED core; `prefer_core = N` prefers one instead; om
 
 ### 13.2 Placement Field (Strict)
 
-- **Omitted** → supervisor places via round-robin across available cores.
+- **Omitted** → the supervisor names the next ready core in turn (round-robin).
 - **`core = N`** → supervisor requires that exact core. If unavailable, spawn is rejected with `PlacementInvalid`.
-- **`prefer_core = N`** → that core when it is up; otherwise round-robin, said in the log. Not with `core`.
+- **`prefer_core = N`** → that core when it is up; otherwise the supervisor's round-robin, said in the log. Not with `core`.
 
 > **Strict semantics:** A contract that requires a core is a deployment-intent statement. The supervisor will not reroute it. If `placement.core = 2` and core 2 didn't come up, the service does not start; the supervisor logs the rejection and continues. A contract that only wants to spread load says `prefer_core`, and nothing reads one as the other. Contract authors should name a core only with a real reason, and require one only when the service cannot run anywhere else.
 
-History: docs/constitution-history.md (13.2: 2026-12-14).
+History: docs/constitution-history.md (13.2: 2026-12-14, twice).
 
 ### 13.3 Request, Not Permission
 
@@ -1273,7 +1281,7 @@ History: docs/constitution-history.md (13.6: 2026-09-14).
 ### 14.1 Spawn
 
 1. Supervisor takes the service's image and its row in the spawn table (the contract was validated at BUILD time, §13.4 - nothing parses TOML here).
-2. Determines core placement (round-robin or contract override per §9.2; see the §13.2 limitation).
+2. Chooses the core (§9.2): the contract's, a preference while it is up, or its own round-robin.
 3. Asks the kernel to create a new task on that core with `SpawnImage` (syscall 52), in a **spawn request** carrying the image, privilege word, send peers, memory limit and device class.
 4. Kernel refuses any privilege the supervisor does not itself hold (`SUPERVISOR_DELEGATABLE`), so a spawner passes on what it has and never mints.
 5. Kernel mints capabilities per the **spawn request** (each tagged with current resource generation).
@@ -1284,8 +1292,8 @@ History: docs/constitution-history.md (13.6: 2026-09-14).
 ```text
   Supervisor ─── spawn(name, request) ───▶  Kernel
                                                │
-                              resolve placement (§9.2):
-                              contract core or round-robin
+                              place on the core named (§9.2),
+                              never another
                                                │
                         Err(PlacementInvalid) ◀─┤  (core unavailable: stop here)
                                                │
@@ -1310,7 +1318,8 @@ name (§14.3) would wire themselves to it. Other services ask the supervisor ove
 **What the kernel refuses**, so that supplying an image is not supplying a machine. The request is a
 fixed, versioned struct, and the kernel rejects a wrong version or size, an unreadable buffer, a name
 outside 1..=128 bytes (`PEER_NAME_BYTES`), a `dma_pages` over its cap, an unknown device class, a BDF on
-a non-PCI class, any privilege the caller does not hold itself (`privileges_caller_lacks`), and **raw
+a non-PCI class, a memory limit of 0 (the spawner names a size; the kernel picks none), any privilege the caller does
+not hold itself (`privileges_caller_lacks`), and **raw
 MMIO addresses and raw interrupt vectors**. A driver names a device class and the kernel resolves the
 window, arena, BDF and vector against its own bus scan (§12.3).
 
@@ -1349,7 +1358,7 @@ restart, with nothing cached between. An installed package:
 None of this adds a syscall, a privilege bit or a kernel responsibility: the supervisor already starts
 images and already decides with what.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14).
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 

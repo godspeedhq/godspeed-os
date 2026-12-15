@@ -1265,12 +1265,12 @@ pub const DRIVER_MMIO_VA: u64 = 0x6000_0000;
 /// **BY DEVICE KIND, NEVER BY SERVICE NAME** (`docs/audio.md`, "No service names in the kernel"). Keyed
 /// on the name, this was the name-keyed authority table `docs/service-ownership.md` says cannot be
 /// enforced once the supervisor holds the images. The kind is what the spawn request asks for.
-pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u64, u64)> {
+pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32, param: u32) -> Option<(u64, u64)> {
     #[cfg(not(feature = "pi4"))]
     {
         // No fixed peripheral windows on the QEMU `virt` variant: it has no GENET and no Pi
         // peripherals at all, so there is nothing to grant.
-        let _ = (pt, kind);
+        let _ = (pt, kind, param);
         None
     }
 
@@ -1303,14 +1303,18 @@ pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u
             // channel: no more DMA reach than an unconfined driver has on this board anyway (6.4), and
             // more than the grant names, which is recorded.
             k::AUDIO_PWM if fixed_device_present(k::AUDIO_PWM) => {
-                if !audio_jack_prepare() {
+                let Some(divi) = audio_pwm_divider(param) else {
+                    crate::kprintln!("audio: a PWM clock of {} Hz cannot be made from PLLD ({} Hz) by an integer divider - REFUSED, no window granted", param, PLLD_HZ);
+                    return None;
+                };
+                if !audio_jack_prepare(divi) {
                     crate::kprintln!("audio: the PWM clock did not report stopping - started anyway; the driver will say what it hears");
                 }
                 let flags = PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE
                     | PageFlags::NO_EXEC | PageFlags::PCD;
                 pt.map(VirtAddr(DRIVER_MMIO_VA), PhysAddr(0xFE20_C000), flags).ok()?;
                 pt.map(VirtAddr(DRIVER_MMIO_VA + 0x1000), PhysAddr(0xFE00_7000), flags).ok()?;
-                crate::kprintln!("audio: jack pins 40/41 on PWM1, PWM clock PLLD/{} - granting PWM + DMA", AUDIO_PWM_DIVI);
+                crate::kprintln!("audio: jack pins 40/41 on PWM1, PWM clock PLLD/{} = {} Hz - granting PWM + DMA", divi, param);
                 return Some((DRIVER_MMIO_VA, 0x2000));
             }
             _ => return None,
@@ -3220,9 +3224,19 @@ const CM_PASSWORD: u32 = 0x5A << 24;
 /// PLLD, 750 MHz on this board: the steady source. PLLC is the core clock and moves with it.
 #[cfg(feature = "pi4")]
 const CM_SRC_PLLD: u32 = 6;
-/// PLLD / 6 = 125 MHz, the PWM clock `pwm-audio` divides into its sample rate (`probe_mode` 4).
+/// PLLD's rate on this board.
 #[cfg(feature = "pi4")]
-const AUDIO_PWM_DIVI: u32 = 6;
+const PLLD_HZ: u32 = 750_000_000;
+#[cfg(feature = "pi4")]
+/// The PWM clock's integer divider for `hz` from PLLD: `None` when PLLD does not divide into it exactly or the
+/// divider is outside its 12-bit field. A rate the clock cannot make is refused, never approximated. The rate is
+/// the driver's, from its contract (`hw_clock_hz`); the kernel chose the divider itself until 2026-12-14 (26.10,
+/// backlog/fixed/130).
+fn audio_pwm_divider(hz: u32) -> Option<u32> {
+    if hz == 0 || PLLD_HZ % hz != 0 { return None; }
+    let d = PLLD_HZ / hz;
+    (1..=4095).contains(&d).then_some(d)
+}
 
 /// Make the audio jack usable, as part of granting it: route its two pins to PWM1 and start the PWM
 /// clock. Both live in SHARED blocks - every pin's function in the GPIO page, every clock in the clock
@@ -3233,7 +3247,7 @@ const AUDIO_PWM_DIVI: u32 = 6;
 /// Circle's sequence (`lib/gpioclock.cpp`): kill the clock and wait for BUSY to clear, set the divider,
 /// set the source, then enable. The BUSY wait is bounded and its failure reported, not fatal.
 #[cfg(feature = "pi4")]
-fn audio_jack_prepare() -> bool {
+fn audio_jack_prepare(divi: u32) -> bool {
     // SAFETY: GPFSEL4, GPIO_PUP_PDN_CNTRL_REG2 and the clock manager's PWM pair are BCM2711 MMIO reached
     // through `mmio()`. Read-modify-write of GPFSEL4 and the pull register changes only pins 40 and 41;
     // CM_PWMCTL/DIV belong to the PWM clock alone.
@@ -3254,7 +3268,7 @@ fn audio_jack_prepare() -> bool {
         for _ in 0..1_000_000 {
             if ctl.read_volatile() & (1 << 7) == 0 { stopped = true; break; } // BUSY clear
         }
-        div.write_volatile(CM_PASSWORD | (AUDIO_PWM_DIVI << 12));
+        div.write_volatile(CM_PASSWORD | (divi << 12));
         for _ in 0..1000 { core::hint::spin_loop(); }
         ctl.write_volatile(CM_PASSWORD | CM_SRC_PLLD);
         for _ in 0..1000 { core::hint::spin_loop(); }
@@ -3301,6 +3315,11 @@ pub mod pci {
     /// it is true; here it was not, and a false statement in a comment is a trap for whoever reads it
     /// next looking for the table that does exist twenty lines below.)
     pub fn nic() -> Option<PciDevice> { None }
+    /// The xHCI soldered to this board's SoC, offered as a window; `None`: none here (backlog/fixed/130).
+    pub fn xhci_on_soc() -> Option<PciDevice> { None }
+    /// The ethernet MAC soldered to this board's SoC, offered as a window; `None`: none here, or a fixed block the
+    /// arch maps by kind instead (backlog/fixed/130).
+    pub fn nic_on_soc() -> Option<PciDevice> { None }
     /// Sized BAR lengths, [device][bar] by table index; 0 = not sized yet. A BAR's size is fixed by the
     /// device, so it is measured once, on the first grant, and reused by every respawn.
     static DEV_BAR_LEN: [AtomicU64; MAX_DEVICES * 6] = [const { AtomicU64::new(0) }; MAX_DEVICES * 6];

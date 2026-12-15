@@ -414,7 +414,7 @@ enum HwClass {
     Dwc2,
     // An audio jack driven by PWM and fed by the SoC's DMA engine (the Pis, `docs/audio.md`): soldered
     // to the SoC, so named, like the DWC2.
-    AudioPwm,
+    AudioPwm { clock_hz: u32 },
     // A WiFi radio on an SDIO host at a fixed SoC address (the Pi 4's CYW43455 behind the Arasan, the
     // VisionFive 2 Lite's AIC8800 behind a DesignWare `dw_mmc`). A
     // kind, so the kernel grants the window and the power control to what the spawn request ASKED FOR,
@@ -440,9 +440,11 @@ enum HwClass {
     ///               IDENTIFIER, not an address: the kernel reads that device's registers to learn
     ///               what it is worth, so naming it grants nothing a class name would not.
     Pci { class_code: u32, bar_ix: u8, dma_pages: u32, confine: bool, bdf: u32 },
-    // ---- The legacy per-class names, still populated by the scan and still the default path until
-    // every caller names a class code. They go away with their last reader.
-    Nic, Xhci,
+    // ---- Kinds that are on a bus on some boards and soldered to the SoC on others. `bdf` is the bus device the
+    // SPAWNER named (checked to be of the class), or 0 for the controller soldered to this board's SoC. Until
+    // 2026-12-14 the kernel resolved the kind itself: the first of the class on the bus, else the SoC's (riscv64),
+    // a choice between two devices it had no basis for (26.10, backlog/fixed/130).
+    Nic { bdf: u32 }, Xhci { bdf: u32 },
     /// The EHCI the SPAWNER named, by BDF (0 = none named): a kind, because its interrupt is the kernel's
     /// fixed EHCI vector, on MSI or legacy INTx, which the generic PCI path does not route. It took the first
     /// EHCI on the bus until 2026-12-14, a choice the kernel had no basis for (26.10, backlog/fixed/129).
@@ -464,8 +466,8 @@ impl HwClass {
     fn fixed_kind(self) -> Option<u32> {
         match self {
             HwClass::Dwc2 => Some(kind::DWC2),
-            HwClass::Nic => Some(kind::NIC),
-            HwClass::AudioPwm => Some(kind::AUDIO_PWM),
+            HwClass::Nic { bdf: 0 } => Some(kind::NIC),
+            HwClass::AudioPwm { .. } => Some(kind::AUDIO_PWM),
             HwClass::WifiSdio => Some(kind::WIFI_SDIO),
             _ => None,
         }
@@ -473,16 +475,21 @@ impl HwClass {
     /// The kind code recorded per task (`scheduler::set_task_hw_kind`); 0 for none or a PCI device.
     fn kind_code(self) -> u32 {
         match self {
-            HwClass::Nic => kind::NIC,
-            HwClass::Xhci => kind::XHCI,
+            HwClass::Nic { .. } => kind::NIC,
+            HwClass::Xhci { .. } => kind::XHCI,
             HwClass::Ehci { .. } => kind::EHCI,
             HwClass::Dwc2 => kind::DWC2,
             HwClass::Framebuffer => kind::FRAMEBUFFER,
             HwClass::TestIrq => kind::TEST_IRQ,
-            HwClass::AudioPwm => kind::AUDIO_PWM,
+            HwClass::AudioPwm { .. } => kind::AUDIO_PWM,
             HwClass::WifiSdio => kind::WIFI_SDIO,
             HwClass::Pci { .. } | HwClass::None => 0,
         }
+    }
+    /// What the arch's setup of a fixed kind is given: the audio PWM clock's rate in Hz, the spawner's choice
+    /// (backlog/fixed/130); 0 for every other kind.
+    fn fixed_param(self) -> u32 {
+        match self { HwClass::AudioPwm { clock_hz } => clock_hz, _ => 0 }
     }
     /// Did the PCI scan find this class of controller?
     fn found(self) -> bool {
@@ -496,17 +503,17 @@ impl HwClass {
             // a `pci::` scan like the three below it.
             HwClass::Dwc2 => pci::dwc2_present(),
             // Soldered to the SoC like the DWC2, so the ARCH answers, by kind.
-            HwClass::AudioPwm => crate::arch::imp::fixed_device_present(kind::AUDIO_PWM),
+            HwClass::AudioPwm { .. } => crate::arch::imp::fixed_device_present(kind::AUDIO_PWM),
             HwClass::WifiSdio => crate::arch::imp::fixed_device_present(kind::WIFI_SDIO),
             // Not a bus device at all: the display is found at boot (a Limine descriptor on x86, a GPU
             // mailbox call on the Pi) and the floor that brought it up is the one that knows.
             HwClass::Framebuffer => crate::bootcon::grant().is_some(),
-            HwClass::Xhci => crate::arch::imp::pci::xhci().is_some(),
+            HwClass::Xhci { bdf } => xhci_named(bdf).is_some(),
             HwClass::Ehci { bdf } => ehci_named(bdf).is_some(),
-            // Present if the bus reports one. On a port with no PCI the arch stub answers None,
-            // which is the same "no NIC here" this used to get from a static nothing ever set.
-            HwClass::Nic  => crate::arch::imp::pci::nic().is_some()
-                             || crate::arch::imp::soc_nic() != soc_nic::NONE,
+            // The named bus device, or with none named the SoC's MAC: a window the arch offers (riscv64) or a
+            // fixed block it maps by kind (the Pi 4's GENET).
+            HwClass::Nic { bdf } => nic_named(bdf).is_some()
+                             || (bdf == 0 && crate::arch::imp::soc_nic() != soc_nic::NONE),
             // Not a device: the software-generated test interrupt (`FireIrq`) that IR1 delivers.
             // Always "present" because the kernel raises it itself - there is nothing to scan for.
             HwClass::TestIrq => true,
@@ -532,9 +539,9 @@ impl HwClass {
         use crate::arch::imp::pci;
         match self {
             HwClass::Pci { .. } => self.pci_dev(),
-            HwClass::Xhci => pci::xhci(),
+            HwClass::Xhci { bdf } => xhci_named(bdf),
             HwClass::Ehci { bdf } => ehci_named(bdf),
-            HwClass::Nic => pci::nic(),
+            HwClass::Nic { bdf } => nic_named(bdf),
             _ => None,
         }
     }
@@ -601,7 +608,7 @@ impl HwClass {
             // needs geometry as well as a window, and because its size is whatever the display turned
             // out to be.
             HwClass::Framebuffer => 0,
-            HwClass::Xhci => crate::arch::imp::pci::xhci().map_or(0, |d| d.bar[0]),
+            HwClass::Xhci { bdf } => xhci_named(bdf).map_or(0, |d| d.bar[0]),
             HwClass::Ehci { bdf } => ehci_named(bdf).map_or(0, |d| d.bar[0]),
             // A DEVICE OF THE CLASS IS A DEVICE, whatever chip it turns out to be. This arm used to
             // read a per-class static AND require the vendor to be one of two the kernel had been
@@ -610,7 +617,7 @@ impl HwClass {
             // by its own class code - and been handed no MMIO, because the kernel had not heard of
             // it. Whether a driver can drive the chip it finds is the DRIVER's judgement, and it can
             // read the vendor id for itself (InspectKernel query 14).
-            HwClass::Nic => crate::arch::imp::pci::nic()
+            HwClass::Nic { bdf } => nic_named(bdf)
                 .map_or(0, |d| crate::arch::imp::pci::first_memory_bar(&d)),
             _ => 0,
         }
@@ -643,10 +650,10 @@ impl HwClass {
     fn dma_phys_slot(self) -> &'static portable_atomic::AtomicU64 {
         match self {
             HwClass::Dwc2 => &DWC2_DMA_PHYS,
-            HwClass::AudioPwm => &AUDIO_PWM_DMA_PHYS,
-            HwClass::Xhci => &XHCI_DMA_PHYS,
+            HwClass::AudioPwm { .. } => &AUDIO_PWM_DMA_PHYS,
+            HwClass::Xhci { .. } => &XHCI_DMA_PHYS,
             HwClass::Ehci { .. } => &EHCI_DMA_PHYS,
-            HwClass::Nic  => &NIC_DMA_PHYS,
+            HwClass::Nic { .. } => &NIC_DMA_PHYS,
             // None of these DMA, so none ever reaches here - `needs_dma()` gates every caller. They
             // return a real slot rather than panicking because an unreachable arm that aborts is a
             // crash waiting for a refactor, and a wrong-but-unused reservation is not. It must STAY
@@ -670,7 +677,7 @@ impl HwClass {
         use core::sync::atomic::Ordering::Relaxed;
         match self {
             HwClass::Dwc2 => 0xFFFF, // no PCI on this board, so no bus-master enable to perform
-            HwClass::AudioPwm => 0xFFFF, // the same: an SoC block, not a PCI device
+            HwClass::AudioPwm { .. } => 0xFFFF, // the same: an SoC block, not a PCI device
             HwClass::WifiSdio => 0xFFFF,
             HwClass::Framebuffer => 0xFFFF, // not a PCI device
             HwClass::TestIrq     => 0xFFFF, // not a device at all - a software-raised vector
@@ -703,9 +710,9 @@ impl HwClass {
             }
             // NO BDF SUPPLIED: no device, so no bus mastering to enable (`pci_dev` said why).
             HwClass::Pci { .. } => 0xFFFF,
-            HwClass::Xhci => crate::arch::imp::pci::xhci().map_or(0xFFFF, |d| d.bdf),
+            HwClass::Xhci { bdf } => xhci_named(bdf).map_or(0xFFFF, |d| d.bdf),
             HwClass::Ehci { bdf } => ehci_named(bdf).map_or(0xFFFF, |d| d.bdf),
-            HwClass::Nic  => crate::arch::imp::pci::nic().map_or(0xFFFF, |d| d.bdf),
+            HwClass::Nic { bdf } => nic_named(bdf).map_or(0xFFFF, |d| d.bdf),
             HwClass::None => 0xFFFF,
         }
     }
@@ -855,8 +862,38 @@ fn hw_pci_of(class: u32, dma_pages: u32, bdf: u32) -> HwClass {
 /// (`Dwc2` is soldered on, the framebuffer is a boot handoff, the test IRQ is software), so supplying
 /// one for those is a caller error worth refusing rather than ignoring.
 pub fn hw_class_is_pci(class: u32) -> bool {
-    // The EHCI kind is on PCI too, and names its device as a class does (backlog/fixed/129).
-    class & HW_PCI_FLAG != 0 || class & !HW_PCI_CONFINE == kind::EHCI
+    // The EHCI kind is on PCI too, and names its device as a class does (backlog/fixed/129); the NIC and xHCI kinds
+    // name one where theirs is on a bus (backlog/fixed/130).
+    class & HW_PCI_FLAG != 0 || matches!(class & !HW_PCI_CONFINE, kind::EHCI | kind::NIC | kind::XHCI)
+}
+
+/// The bus device the spawner named for a kind at `bdf`, checked to be of `class`: `None`, said, when no device
+/// is there or it is another class. Never a search: the kernel does not choose a device (26.10).
+fn kind_on_bus(bdf: u32, class: u32, what: &str) -> Option<crate::arch::imp::pci::PciDevice> {
+    use crate::arch::imp::pci;
+    match (0..pci::MAX_DEVICES).filter_map(pci::device_at).find(|d| d.bdf == bdf) {
+        Some(d) if d.class_code == class => Some(d),
+        Some(d) => {
+            crate::kprintln!("task: BDF {:#06x} was named as {} but is class {:#08x} - REFUSED, no device granted", bdf, what, d.class_code);
+            None
+        }
+        None => {
+            crate::kprintln!("task: BDF {:#06x} was named as {} and no device is there - REFUSED, no device granted", bdf, what);
+            None
+        }
+    }
+}
+
+/// The xHCI a spawn of the kind names: the bus device at `bdf`, or with 0 the controller soldered to this board's
+/// SoC (`pci::xhci_on_soc`, the VisionFive's). Never the first of the class (backlog/fixed/130).
+fn xhci_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
+    if bdf == 0 { crate::arch::imp::pci::xhci_on_soc() } else { kind_on_bus(bdf, 0x0C_03_30, "an xHCI") }
+}
+
+/// The ethernet controller a spawn of the kind names: the bus device at `bdf`, or with 0 the SoC's MAC where the
+/// arch offers it as a window (`pci::nic_on_soc`, the VisionFive's); the Pi 4's GENET is a fixed block instead.
+fn nic_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
+    if bdf == 0 { crate::arch::imp::pci::nic_on_soc() } else { kind_on_bus(bdf, 0x02_00_00, "an ethernet controller") }
 }
 
 /// The EHCI the spawner named at `bdf`, checked: `None`, said, when none was named or the device there is not
@@ -867,18 +904,7 @@ fn ehci_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
         crate::kprintln!("task: no EHCI named - REFUSED, no device granted (the spawner names the device; the kernel does not choose one)");
         return None;
     }
-    let d = (0..pci::MAX_DEVICES).filter_map(pci::device_at).find(|d| d.bdf == bdf);
-    match d {
-        Some(d) if d.class_code == 0x0C_03_20 => Some(d),
-        Some(d) => {
-            crate::kprintln!("task: BDF {:#06x} was named as an EHCI but is class {:#08x} - REFUSED, no device granted", bdf, d.class_code);
-            None
-        }
-        None => {
-            crate::kprintln!("task: BDF {:#06x} was named as an EHCI and no device is there - REFUSED, no device granted", bdf);
-            None
-        }
-    }
+    kind_on_bus(bdf, 0x0C_03_20, "an EHCI")
 }
 
 /// The named device kinds a spawn request may carry (the SDK's `hwclass` constants), shared with the
@@ -929,13 +955,13 @@ fn hw_class_of(class: u32) -> HwClass {
     if class & HW_PCI_FLAG != 0 { return hw_pci_of(class, 0, 0); }
     // A kind may carry the confinement bit, as a PCI class does (backlog/fixed/129); it is not part of the kind.
     match class & !HW_PCI_CONFINE {
-        kind::NIC => HwClass::Nic,
-        kind::XHCI => HwClass::Xhci,
+        kind::NIC => HwClass::Nic { bdf: 0 },
+        kind::XHCI => HwClass::Xhci { bdf: 0 },
         kind::EHCI => HwClass::Ehci { bdf: 0 },
         kind::DWC2 => HwClass::Dwc2,
         kind::FRAMEBUFFER => HwClass::Framebuffer,
         kind::TEST_IRQ => HwClass::TestIrq,
-        kind::AUDIO_PWM => HwClass::AudioPwm,
+        kind::AUDIO_PWM => HwClass::AudioPwm { clock_hz: 0 },
         kind::WIFI_SDIO => HwClass::WifiSdio,
         _ => HwClass::None,
     }
@@ -955,7 +981,7 @@ fn hw_class_of(class: u32) -> HwClass {
 /// caller's design.
 fn hw_irqs_for(class: HwClass) -> &'static [u8] {
     match class {
-        HwClass::Xhci => &[crate::arch::imp::interrupts::XHCI_MSI_VECTOR],
+        HwClass::Xhci { .. } => &[crate::arch::imp::interrupts::XHCI_MSI_VECTOR],
         HwClass::Ehci { .. } => &[crate::arch::imp::interrupts::EHCI_MSI_VECTOR],
         // THROUGH THE SEAM, like the two above it. These read
         //
@@ -971,7 +997,9 @@ fn hw_irqs_for(class: HwClass) -> &'static [u8] {
         // defined `GENET_VECTOR = 0x2A` - a second copy of a constant, inside the leak (Commandment
         // III). The seam answer names the constant.
         HwClass::Dwc2 => crate::arch::imp::interrupts::DWC2_VECTORS,
-        HwClass::Nic  => crate::arch::imp::interrupts::SOC_NIC_VECTORS,
+        HwClass::Nic { bdf: 0 } => crate::arch::imp::interrupts::SOC_NIC_VECTORS,
+        // A card on a bus named by kind is served as the kind always served one: no vector, the driver polls.
+        HwClass::Nic { .. } => &[],
         // The SOFTWARE test interrupt (§22 IR1): `control` raises vector 33 with FireIrq and the
         // kernel must route it to the registered driver's endpoint. It is a vector like any other -
         // the caller names the class and the kernel states the number - which is what lets the probe
@@ -980,7 +1008,7 @@ fn hw_irqs_for(class: HwClass) -> &'static [u8] {
         HwClass::Framebuffer | HwClass::None => &[],
         // No vector: the DMA engine's interrupt lines are shared between channels, and routing one
         // would hand over the others'. The driver polls its ring, which `gs::driver::irq` supports.
-        HwClass::AudioPwm | HwClass::WifiSdio => &[],
+        HwClass::AudioPwm { .. } | HwClass::WifiSdio => &[],
         // NO VECTOR YET, and this is the honest edge of step D1 rather than an oversight.
         //
         // The named classes above return a vector the KERNEL assigned and programmed into the
@@ -1299,48 +1327,21 @@ fn service_config(name: &str) -> Option<(&'static str, ServiceConfig)> {
 // Public spawn API.
 // ---------------------------------------------------------------------------
 
-/// Resolve which core a spawn lands on: an explicit (strict) override, else the
-/// preferred core (falling back, loudly, to round-robin if it isn't ready), else
-/// round-robin across ready cores (`preferred_core == u32::MAX`).
-fn resolve_spawn_core(core_override: Option<u32>, preferred_core: u32) -> Result<u32, SpawnError> {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static RR: AtomicU32 = AtomicU32::new(0);
-    match core_override {
-        // A core requested with SPAWN_FLAG_CORE_STRICT - a contract's `core = N`, an operator's
-        // `--core N`, or a restart's placement_override - is REQUIRED (§9.2): if it is not ready,
-        // REJECT with PlacementInvalid rather than place the service elsewhere or on a core no
-        // scheduler runs. A contract's `prefer_core = N` arrives as `preferred_core` and falls
-        // back below, loudly (backlog/fixed/01).
-        Some(n) if crate::smp::core::is_ready(n) => Ok(n),
-        Some(n) => {
-            // SAID, because the syscall's answer is a bare -1 and the refusal is the whole point (invariant 12).
-            crate::kprintln!("task: required core {} is not ready - spawn REFUSED (PlacementInvalid, §9.2)", n);
-            Err(SpawnError::PlacementInvalid)
-        }
-        None if preferred_core == u32::MAX => {
-            // The k-th READY core, not core k: the ready ids need not be 0..count (D17).
-            let count = crate::smp::core::ready_count() as u32;
-            Ok(if count == 0 { 0 } else {
-                crate::smp::core::nth_ready(RR.fetch_add(1, Ordering::Relaxed) % count).unwrap_or(0)
-            })
-        }
-        None => {
-            if crate::smp::core::is_ready(preferred_core) {
-                Ok(preferred_core)
-            } else {
-                // A PREFERENCE that could not be honoured is reported (invariant 12). It is a
-                // reroute because the contract said `prefer_core`, not `core` (§9.2): a machine with
-                // fewer ready cores still comes up (§11.3), and says where each service went.
-                let count = crate::smp::core::ready_count() as u32;
-                let chosen = crate::smp::core::nth_ready(RR.fetch_add(1, Ordering::Relaxed) % count.max(1))
-                    .unwrap_or(0);
-                crate::kprintln!(
-                    "task: preferred core {} is not ready - placing on core {} instead (§9.2 preference)",
-                    preferred_core, chosen);
-                Ok(chosen)
-            }
-        }
+/// The core a spawn named, if it is ready; otherwise `PlacementInvalid`, said. The SPAWNER chooses every core (9.2):
+/// a required one, a preferred one while it is up, or one of its own choosing. The kernel placed a spawn that named
+/// none, or whose preferred core was down, by its own round-robin until 2026-12-14, a choice made for the service
+/// (26.10, backlog/fixed/130).
+fn resolve_spawn_core(core_id: u32) -> Result<u32, SpawnError> {
+    if crate::smp::core::is_ready(core_id) {
+        return Ok(core_id);
     }
+    // SAID, because the syscall's answer is a bare -1 and the refusal is the whole point (invariant 12).
+    if core_id == u32::MAX {
+        crate::kprintln!("task: no core named - spawn REFUSED (PlacementInvalid, §9.2: the spawner names the core)");
+    } else {
+        crate::kprintln!("task: required core {} is not ready - spawn REFUSED (PlacementInvalid, §9.2)", core_id);
+    }
+    Err(SpawnError::PlacementInvalid)
 }
 
 /// Spawn a task from an image the CALLER supplied (step C, `SpawnImage`).
@@ -1359,11 +1360,8 @@ fn resolve_spawn_core(core_override: Option<u32>, preferred_core: u32) -> Result
 pub fn spawn_from_image(
     name:              &str,
     image:             crate::loader::ImageSource,
-    // A STRICT placement: reject with `PlacementInvalid` if that core is not ready (§9.2).
-    core_override:     Option<u32>,
-    // The service's PREFERRED core (`u32::MAX` = none): used only when there is no override, and
-    // falls back to round-robin if that core is not ready, so a machine with fewer cores still boots.
-    core_preferred:    u32,
+    // The core the spawner chose: placed there, or refused with `PlacementInvalid` if it is not ready (§9.2).
+    core:              u32,
     memory_limit:      u64,
     has_recv_endpoint: bool,
     has_console_read:  bool,
@@ -1394,6 +1392,8 @@ pub fn spawn_from_image(
     watched:           bool,
     // A live handover (`SPAWN_FLAG_HANDOVER`): start beside the ONE task already running under this name.
     handover:          bool,
+    // The clock rate to start for the audio PWM kind, the spawner's choice; 0 for every other spawn (backlog/fixed/130).
+    hw_clock_hz:       u32,
 ) -> Result<Option<EndpointId>, SpawnError> {
     if service_config(name).is_some() {
         crate::kprintln!("task: SpawnImage '{}' rejected: that name belongs to the kernel catalogue", name);
@@ -1412,12 +1412,17 @@ pub fn spawn_from_image(
         }
     }
 
-    let core_id = resolve_spawn_core(core_override, core_preferred)?;
-    let mem = if memory_limit == 0 { 64 * 1024 * 1024 } else { memory_limit };
+    let core_id = resolve_spawn_core(core)?;
+    let mem = memory_limit;
 
     let hw = match if hw_class & HW_PCI_FLAG != 0 { hw_pci_of(hw_class, dma_pages, bdf) } else { hw_class_of(hw_class) } {
-        // The EHCI kind is on PCI, so it carries the device the spawner named, as a class does.
+        // The EHCI kind is on PCI, so it carries the device the spawner named, as a class does; the NIC and xHCI kinds
+        // carry it where their device is on a bus, and 0 for the SoC's (backlog/fixed/130).
         HwClass::Ehci { .. } => HwClass::Ehci { bdf },
+        HwClass::Nic { .. } => HwClass::Nic { bdf },
+        HwClass::Xhci { .. } => HwClass::Xhci { bdf },
+        // The audio PWM's clock is started at the rate the spawner named (backlog/fixed/130).
+        HwClass::AudioPwm { .. } => HwClass::AudioPwm { clock_hz: hw_clock_hz },
         h => h,
     };
     // Whether to put the device behind the IOMMU (6.4) is the SPAWNER's to say, for a kind as for a PCI class:
@@ -2321,13 +2326,18 @@ fn spawn_service_with_image(
                 None => (0, 0),
             }
         } else if let Some((va, len)) = hw.fixed_kind()
-            .and_then(|k| crate::arch::imp::map_fixed_device(&mut page_table, k))
+            .and_then(|k| crate::arch::imp::map_fixed_device(&mut page_table, k, hw.fixed_param()))
         {
             // Non-PCI fixed-physical peripheral MMIO grant (§12.3 for a bus with no PCI scan - the Pi's
             // peripherals are at fixed addresses). The arch layer maps the window Device+USER and returns
             // its (VA, len); on x86 this is always None (PCI BARs handle it above).
             crate::kprintln!("spawn[mmio]: '{}' fixed peripheral -> VA {:#x} ({} B)", name, va, len);
             (va, len)
+        } else if matches!(hw, HwClass::AudioPwm { .. }) && hw.found() {
+            // The jack is here and its grant could not be made (a rate the clock cannot make, said by the arch):
+            // the spawn fails rather than start a driver with no window.
+            cleanup_partial_spawn(task_slot, name, own_endpoint);
+            return Err(SpawnError::MapFailed);
         } else {
             (0, 0)
         }

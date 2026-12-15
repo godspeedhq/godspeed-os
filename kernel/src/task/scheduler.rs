@@ -532,11 +532,10 @@ pub fn clear_wake_deadline(slot: usize) {
 // `time` sets that from the network, and a spoofed clock must not move a shutdown), and what falls due at it:
 // turn the machine off, or reboot it. 0 = none pending. It is the kernel's own scheduled action, not a
 // service's state: the kernel holds it so that it survives the death of every service that asked for it or
-// counts it down - and it is gone at reboot, as all kernel memory is. EARLIEST WINS: a holder may bring it
-// forward and never push it back, so no holder can postpone what another asked for. Any holder of the right
-// for its kind may cancel it. A request of the OTHER kind while one is pending is refused rather than
-// replacing it, so a reboot can never quietly swallow a shutdown or the other way round. Every change is
-// logged by the syscall with who.
+// counts it down - and it is gone at reboot, as all kernel memory is. It is ONE SLOT: a request while one is
+// pending, of either kind, is refused and the pending one kept, so the kernel never chooses between two holders'
+// times (it kept the earlier until 2026-12-14, a choice made for them: 26.10, backlog/fixed/130). Any holder of the
+// right for its kind may cancel it, and set again. Every change is logged by the syscall with who.
 
 /// The pending action, as `(the BSP tick it falls due at) << 1 | (1 for a reboot, 0 for a power-off)`; 0 =
 /// none. One word, so a set, a cancel and the tick that fires it each see the time and the kind together.
@@ -551,15 +550,13 @@ const POWER_OFF_TICKS_PER_SEC: u64 = 100;
 pub enum PowerChange {
     /// Done: this request is now the pending one, or the pending one is cancelled.
     Done,
-    /// Nothing changed: one of the same kind already falls due at the same time or sooner (arm), or none is
-    /// pending (disarm).
+    /// Nothing changed: one of the same kind is already pending (arm), or none is pending (disarm).
     Unchanged,
     /// Refused: the action pending is the other kind.
     OtherKind,
 }
 
-/// Set the power action `secs` from now - a reboot when `reboot` - unless one of the same kind is already due
-/// at the same time or sooner, or one of the other kind is pending.
+/// Set the power action `secs` from now - a reboot when `reboot` - unless one is already pending, of either kind.
 pub fn power_arm(secs: u64, reboot: bool) -> PowerChange {
     let at = MONOTONIC_TICKS.load(Ordering::Relaxed)
         .saturating_add(secs.saturating_mul(POWER_OFF_TICKS_PER_SEC)).max(1);
@@ -567,12 +564,7 @@ pub fn power_arm(secs: u64, reboot: bool) -> PowerChange {
     let mut cur = POWER_PENDING.load(Ordering::Acquire);
     loop {
         if cur != 0 {
-            if (cur & 1 == 1) != reboot {
-                return PowerChange::OtherKind;
-            }
-            if cur >> 1 <= at {
-                return PowerChange::Unchanged;
-            }
+            return if (cur & 1 == 1) != reboot { PowerChange::OtherKind } else { PowerChange::Unchanged };
         }
         match POWER_PENDING.compare_exchange(cur, word, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return PowerChange::Done,

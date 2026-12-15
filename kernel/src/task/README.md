@@ -9,10 +9,9 @@ Both are grandfathered `unsafe` floors (18.5): new `unsafe` goes in a permitted 
 
 - **Spawn (14.1)** takes everything from the spawn request and reads no contract (13.6); it refuses any
   privilege the caller lacks (`privileges_caller_lacks`).
-- **Placement** (`resolve_spawn_core`): a strict core (`SPAWN_FLAG_CORE_STRICT`) fails with
-  `PlacementInvalid`; any other requested core is a preference, rerouted to round-robin with a log
-  line if it is not ready. The supervisor sets the flag for a contract's `core` and not for its
-  `prefer_core` (9.2, `backlog/fixed/01`).
+- **Placement** (`resolve_spawn_core`): the task goes on the core the request names, or the spawn
+  fails with `PlacementInvalid`. Which core, a preference that is down or no core asked for, is the
+  supervisor's choice (9.2, `backlog/fixed/130`); the kernel keeps no round-robin.
 - **Death (6.2, 14.5)**: a fault, `Kill` and `Exit` all reach `scheduler::kill_task_by_slot` with a
   `Cause`. It releases the device and IRQ routes first, kills the endpoints, waits until no core is
   running or leaving the task (`core_still_using`), then frees. A `SPAWN_FLAG_WATCHED` task's death is

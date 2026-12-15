@@ -8518,10 +8518,11 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
     match act.set(ctx, secs) {
         0 => {}
         1 => {
-            let sooner = act.pending(ctx).unwrap_or(0);
+            let when = act.pending(ctx).unwrap_or(0);
             gs::io::println_fmt(ctx, format_args!(
-                "{}: one is already due sooner, in {} - it is kept (`{} cancel` stops it)", cmd, Delay(sooner), cmd));
-            return Ok(());
+                "{}: refused - one is already pending, in {}, and is kept (`{} cancel` first, then set the new time)",
+                cmd, Delay(when), cmd));
+            return Err(ShellError::Unknown);
         }
         2 => {
             let other = act.other().cmd();

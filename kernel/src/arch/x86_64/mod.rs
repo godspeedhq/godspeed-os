@@ -327,7 +327,7 @@ pub use syscall_entry::{read_cycle_counter, read_user_bytes, validate_user_ptr, 
 /// Non-PCI fixed-physical peripheral MMIO grant (the ARM Pi path). x86 discovers driver MMIO from the
 /// PCI scan (handled in the spawn path via `HwClass::mmio_bar`), so there is never a fixed-physical
 /// window to grant here - always `None`.
-pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32) -> Option<(u64, u64)> { None }
+pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32, _param: u32) -> Option<(u64, u64)> { None }
 
 /// One 32-bit word from the CPU's RDRAND, or `None` where there is none (CPUID.01H:ECX[30] clear) or it
 /// did not deliver in ten tries, the bound Intel documents for a transient underflow (Digital Random

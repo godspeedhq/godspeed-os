@@ -268,7 +268,7 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
                         if ok { spawned_cap = map.get(name).map(CapHandle); }
                         ok
                     } else {
-                        match spawn_by_image(ctx, name, core, &peers[..np], &[]) {
+                        match spawn_by_image(ctx, &map.next_core, name, core, &peers[..np], &[]) {
                             Some(Ok(c))  => { spawned_cap = c; true }
                             Some(Err(_)) => false,
                             // No image here means no way to start it: the kernel's by-name pipe spawn
@@ -810,6 +810,19 @@ const BOARD_PLACED: &[(&str, u32)] = &[
 
 /// The PCI class of the EHCI kind's device (USB 2, EHCI): the device a spawn of that kind names (backlog/fixed/129).
 pub const EHCI_CLASS: u32 = 0x0C_03_20;
+/// The PCI classes of the two kinds that are on a bus on some boards and soldered to the SoC on others: xHCI, ethernet.
+pub const XHCI_CLASS: u32 = 0x0C_03_30;
+pub const NIC_CLASS: u32 = 0x02_00_00;
+
+/// The PCI class behind a device kind that may be on a bus (`XHCI`, `NIC`), `None` for any other.
+pub fn kind_bus_class(hw: u32) -> Option<u32> {
+    use godspeed_sdk::service_context::hwclass;
+    match hw & !hwclass::PCI_CONFINE {
+        hwclass::XHCI => Some(XHCI_CLASS),
+        hwclass::NIC => Some(NIC_CLASS),
+        _ => None,
+    }
+}
 
 /// A BUILT-IN DRIVER WHOSE DEVICE THE IOMMU MUST NOT CONFINE, and why: the only drivers a contract's
 /// `hw_confine = false` is honoured for (operator, 2026-12-04, option 1 of `docs/driver-library.md`, "a driver the
@@ -943,9 +956,31 @@ fn check_builtin(ctx: &ServiceContext) {
 }
 
 
+/// The core a spawn is placed on (CLAUDE.md 9.2), the supervisor's choice: the kernel places a spawn on the core it
+/// is given, or refuses, and ran the round-robin below itself until 2026-12-14 (26.10, backlog/fixed/130).
+///
+/// A REQUIRED core (`strict`) is named as it is, up or not, so the kernel refuses it with `PlacementInvalid` when it
+/// is not: never moved. A PREFERRED core is named while it is up. Otherwise, or with no core asked for, the next ready
+/// core in turn, by position among the ready ids (which need not be `0..count`), and a preference that moved is said.
+pub fn place(ctx: &ServiceContext, next: &core::cell::Cell<u32>, name: &str, core: u32, strict: bool) -> u32 {
+    let asked = core != u32::MAX && core != 0xFFFF;
+    let ready = |c: u32| (0..).map_while(|k| ctx.inspect_ready_core(k)).any(|r| r == c);
+    if asked && (strict || ready(core)) {
+        return core;
+    }
+    let k = next.get();
+    next.set(k.wrapping_add(1));
+    let chosen = ctx.inspect_ready_core(k % ctx.inspect_core_count().max(1)).unwrap_or(0);
+    if asked {
+        ctx.log_fmt(format_args!(
+            "supervisor: {}'s preferred core {} is not ready - placing it on core {} instead (9.2 preference)", name, core, chosen));
+    }
+    chosen
+}
+
 /// Spawn `name` from a supervisor-held image, if we hold one. `None` means no image by that name is
 /// held here; the caller then asks the kernel, whose catalogue holds only the supervisor (step C).
-fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
+fn spawn_by_image(ctx: &ServiceContext, next: &core::cell::Cell<u32>, name: &str, core: u32, peers: &[&str],
                   installs: &[(&str, CapHandle)])
     -> Option<Result<Option<CapHandle>, godspeed_sdk::Error>>
 {
@@ -981,9 +1016,11 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
     // preference that falls back to round-robin when it only PREFERS it (`prefer_core`). The two are told apart
     // by the contract's own key, never guessed: sending every preference as strict is what once made `events`
     // and `xhci` fail to spawn at all on a 2-core machine (CLAUDE.md 9.2).
+    // The supervisor chooses the core it names ([`place`]); the strict mark is its own and is not sent.
     let caller_chose = !(core == 0xFFFF || core == u32::MAX);
-    req.core         = if caller_chose { core } else { table_core };
-    req.flags        = flags | if caller_chose { godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT } else { 0 }
+    let strict       = caller_chose || flags & godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT != 0;
+    req.core         = place(ctx, next, name, if caller_chose { core } else { table_core }, strict);
+    req.flags        = (flags & !godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT)
                      | if is_watched(name) { godspeed_sdk::service_context::SPAWN_FLAG_WATCHED } else { 0 };
     req.memory_limit = mem;
     // Privileges the supervisor asks the child be given. The kernel refuses any bit the SUPERVISOR
@@ -996,6 +1033,8 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
     let kind_confined = hw != 0 && hw & godspeed_sdk::service_context::hwclass::PCI == 0
         && matches!(&row.peers, RowPeers::Contract(c) if c.confine);
     req.hw_flags     = hw | if kind_confined { godspeed_sdk::service_context::hwclass::PCI_CONFINE } else { 0 };
+    // The clock a kind's grant starts (the audio PWM), at the rate its contract names (backlog/fixed/130).
+    req.hw_clock_hz  = match &row.peers { RowPeers::Contract(c) => c.clock_hz, _ => 0 };
     // WHICH device this class means (step D3), named by the system's reporter and by nothing else. An identifier,
     // not an address: the kernel reads that device's registers to learn its BAR and IRQ and refuses a device that
     // is not there or not of the class, so this grants nothing naming the class would not. A built-in driver is
@@ -1018,6 +1057,13 @@ fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
     // (backlog/fixed/129). The kernel took the first EHCI on the bus until 2026-12-14.
     if hw & !godspeed_sdk::service_context::hwclass::PCI_CONFINE == godspeed_sdk::service_context::hwclass::EHCI {
         match pci_device_for(ctx, name, EHCI_CLASS, false) {
+            Some(bdf) => req.bdf = bdf,
+            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+        }
+    }
+    // The xHCI and NIC kinds name a card on the bus where there is one, and otherwise the SoC's controller (0).
+    if let Some(class) = kind_bus_class(hw) {
+        match kind_device_for(ctx, name, class) {
             Some(bdf) => req.bdf = bdf,
             None => return Some(Err(godspeed_sdk::Error::NotFound)),
         }
@@ -1073,10 +1119,9 @@ fn usb_host() -> Option<&'static str> {
 /// The in-tree driver whose spawn row names PCI class `class`, if one does: the driver a package that names that class
 /// takes the device over from (`installed.rs`, `Installed::holds`).
 ///
-/// `nic_on_bus`: the kernel's `NIC` kind is a PCI ethernet controller on this machine. On riscv64 the kind resolves
-/// to the bus's controller when the scan finds one (QEMU `virt`'s e1000) and to the SoC MAC otherwise, so there a
-/// `NIC`-kind row drives class 0x020000 too, and a package that takes that class over must stand it down. Without
-/// this the two would share the device. Asked of `hw-enumerator` once (`Installed::new`), never assumed from the ISA.
+/// `nic_on_bus`: a PCI ethernet controller is on this machine's bus. A `NIC`-kind row is started on a card on the bus
+/// where there is one (`kind_device_for`), so it drives class 0x020000 too, and a package that takes that class over
+/// must stand it down. Without this the two would share the device. Asked of `hw-enumerator` once (`Installed::new`), never assumed from the ISA.
 fn in_tree_driver_of(class: u32, nic_on_bus: bool) -> Option<&'static str> {
     use godspeed_sdk::service_context::hwclass;
     rows()
@@ -1119,8 +1164,10 @@ pub fn spawn_probe_row(ctx: &ServiceContext, r: probes::Row) -> Result<(), godsp
     if probes::peers_grant_of(name) { req.flags |= godspeed_sdk::service_context::SPAWN_FLAG_PEERS_GRANT; }
     // A probe's core is a PREFERENCE: a machine with fewer cores must still run the suite rather than lose the
     // probes that name a core it lacks. Except where requiring it is the test (`core_strict_of`, §22 Test 10C).
-    req.core         = core.unwrap_or(u32::MAX);
-    if probes::core_strict_of(name) { req.flags |= godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT; }
+    // A probe is a test row, outside the spawn state, so a probe with no core starts its turn from its own name:
+    // the probes with no core spread over the ready cores, and the same suite places them the same way each run.
+    let next = core::cell::Cell::new(name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)));
+    req.core         = place(ctx, &next, name, core.unwrap_or(u32::MAX), probes::core_strict_of(name));
     req.memory_limit = if mem_mib == 0 { 64 * 1024 * 1024 } else { (mem_mib as u64) * 1024 * 1024 };
     req.privileges   = probes::privileges_of(name);
     req.probe_mode   = mode;
@@ -1171,6 +1218,9 @@ struct NameCapMap {
     /// (`release_handoff`, once per message). One slot - a new one frees the old - so the supervisor
     /// never holds more than one cap to an on-demand program, and none between messages.
     handoff: u32,
+    /// The round-robin cursor for a spawn whose core is the supervisor's to choose ([`place`]): kept with the
+    /// spawn state, never a static (Commandment VI), and lost with a supervisor restart like the map itself.
+    next_core: core::cell::Cell<u32>,
 }
 impl NameCapMap {
     const fn new() -> Self {
@@ -1180,6 +1230,7 @@ impl NameCapMap {
             caps:  [u32::MAX; NAME_MAP_MAX],
             count: 0,
             handoff: u32::MAX,
+            next_core: core::cell::Cell::new(0),
         }
     }
     /// Hold `cap` for the caller of the spawn that produced it, freeing any cap held before.
@@ -1250,7 +1301,7 @@ fn spawn_wired(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, peers: &[
     // A supervisor-held image goes down SpawnImage, carrying the same provided caps. Without this
     // a wired service could not move at all: `fs` is spawned with `block-driver`'s cap PROVIDED
     // rather than name-resolved, and the kernel has no row to spawn it from once its image is here.
-    if let Some(r) = spawn_by_image(ctx, name, 0xFFFF, &[], &installs[..n]) {
+    if let Some(r) = spawn_by_image(ctx, &map.next_core, name, 0xFFFF, &[], &installs[..n]) {
         return match r {
             Ok(Some(cap)) => {
                 record_name(ctx, map, name, cap);
@@ -1328,7 +1379,7 @@ fn spawn_mapped(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u3
 /// [`spawn_mapped`] with its peers given (none: the row's own).
 fn spawn_mapped_with(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u32, peers: &[&str]) -> bool {
     // A supervisor-held image goes down the SpawnImage path; the kernel has no row for it.
-    if let Some(r) = spawn_by_image(ctx, name, core, peers, &[]) {
+    if let Some(r) = spawn_by_image(ctx, &map.next_core, name, core, peers, &[]) {
         return match r {
             Ok(Some(cap)) => { record_name(ctx, map, name, cap); true }
             Ok(None) => true,            // spawned; no endpoint to record
@@ -1470,6 +1521,28 @@ fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool)
         ctx.log_fmt(format_args!(
             "supervisor: {} not started - it drives PCI class {:#08x} and {}, and a driver is started only on a device the system named", name, class, why));
         None
+    }
+}
+
+/// The device a spawn of the `XHCI` or `NIC` kind names: the one `hw-enumerator` names for the kind's class on the
+/// bus, or 0 for the controller soldered to this board's SoC when the bus has none. A card on the bus is preferred
+/// to the SoC's controller, and that preference is the supervisor's: the kernel searched the bus first itself until
+/// 2026-12-14, a choice between two devices (backlog/fixed/130). `None`: no answer, and the driver is not started.
+pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u32> {
+    #[cfg(has_hw_enumerator)]
+    {
+        let answer = ask_bdf_answer(ctx, class);
+        if answer.is_none() {
+            ctx.log_fmt(format_args!(
+                "supervisor: {} not started - hw-enumerator did not say whether a device of class {:#08x} is on the bus, so the device it drives cannot be named", name, class));
+        }
+        answer
+    }
+    #[cfg(not(has_hw_enumerator))]
+    {
+        // No bus to report on this board: the kind means the SoC's controller.
+        let _ = (ctx, name, class);
+        Some(0)
     }
 }
 

@@ -98,7 +98,7 @@ let core_preferred = if req.core == u32::MAX ||  strict { u32::MAX } else { req.
 | what asked for the core | arrives as | core not ready |
 |---|---|---|
 | operator `--core N`, restart `placement_override` | `core_override` | **`PlacementInvalid`**, spawn rejected |
-| a contract's `placement.core` | `core_preferred` | **round-robin**, service starts elsewhere |
+| a contract's `placement.core` | core_preferred | **round-robin**, service starts elsewhere |
 
 So a third option was built, and it is neither of the two this entry said to choose between:
 **strict for an operator, advisory for a contract.** That is a defensible design - the reason is in

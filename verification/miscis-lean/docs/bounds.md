@@ -24,7 +24,7 @@ code, not machine-checked.
 | Per-core state | one per core | fixed arrays sized at boot | yes | reviewed |
 | Generation counter | 2^32 | `next_generation` panics on wrap (`capability/generation.rs:71`), deliberately: a reused generation would revive stale capabilities, and 2^32 generations is about 136 years at one spawn per second | a panic, by design | the model refuses the step (A10); reviewed |
 | Supervisor respawn flags | one | a flag, not a count | yes | reviewed |
-| Power deadline | one | earliest wins; a second of the other kind is refused (CLAUDE.md 12.3) | yes | reviewed |
+| Power deadline | one | one slot: a second set of either kind is refused (CLAUDE.md 12.3) | yes | reviewed |
 | IPC queues | 16 per endpoint | a full queue blocks the sender, or `TrySend` / a kernel message is refused | yes | `queue_bounded`, `send_outcome_exhaustive` (proved); a refused reply is lost to its caller (`dropped_never_received`; `docs/discovery.md`, "A Call's reply cannot enter a full queue") |
 
 ## Result

@@ -207,6 +207,12 @@ pub fn xhci() -> Option<PciDevice> { find_by_class(0x0C_03_30) }
 /// the device's own claim about what it is, and the table records claims.
 pub fn nic() -> Option<PciDevice> { find_by_class(0x02_00_00) }
 
+/// The xHCI soldered to this board's SoC, offered as a window; `None`: none here (backlog/fixed/130).
+pub fn xhci_on_soc() -> Option<PciDevice> { None }
+/// The ethernet MAC soldered to this board's SoC, offered as a window; `None`: none here, or a fixed block the
+/// arch maps by kind instead (backlog/fixed/130).
+pub fn nic_on_soc() -> Option<PciDevice> { None }
+
 
 
 

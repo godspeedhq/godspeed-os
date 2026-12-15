@@ -40,7 +40,8 @@ reboot in 3s   [q] quit   [b] background
 - **One deadline, one action.** While a shutdown is pending, `reboot <delay>` is refused and names it, and the
   other way round: neither can quietly replace the other. `shutdown status` and `shutdown cancel` name a pending
   reboot rather than pretending there is nothing.
-- **Earliest wins.** A second `reboot` for LATER than the pending one is refused; one for sooner moves it forward.
+- **One at a time.** A second `reboot` while one is pending, sooner or later, is refused and names it; to change the
+  time, `reboot cancel` and set it again.
 - **Under a minute**, the countdown runs in the foreground on one line with `[q] quit` and `[b] background`. `q`
   cancels the reboot (rule 11); `b` gives the prompt back and the reboot goes on. **A minute or more** gives the
   prompt back at once.

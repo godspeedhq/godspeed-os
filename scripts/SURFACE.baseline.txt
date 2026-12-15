@@ -29,6 +29,7 @@ contract key $.capabilities
 contract key $.capabilities.console_push
 contract key $.capabilities.cpu_clock
 contract key $.capabilities.handover
+contract key $.capabilities.hw_clock_hz
 contract key $.capabilities.hw_confine
 contract key $.capabilities.hw_device
 contract key $.capabilities.hw_dma
@@ -69,6 +70,7 @@ contract type $.capabilities object
 contract type $.capabilities.console_push boolean
 contract type $.capabilities.cpu_clock boolean
 contract type $.capabilities.handover boolean
+contract type $.capabilities.hw_clock_hz integer
 contract type $.capabilities.hw_confine boolean
 contract type $.capabilities.hw_device string
 contract type $.capabilities.hw_dma string

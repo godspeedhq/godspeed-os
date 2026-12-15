@@ -29,7 +29,7 @@ use godspeed::{self as gs, ServiceContext};
 use godspeed_package::{Arch, Kind};
 use godspeed::memory::Region;
 use godspeed_usb::usbdev;
-use godspeed_sdk::service_context::{SpawnRequest, SPAWN_FLAG_CORE_STRICT, SPAWN_FLAG_HANDOVER, SPAWN_FLAG_REQ_CONSOLE, SPAWN_FLAG_REQ_RECV, SPAWN_FLAG_WATCHED};
+use godspeed_sdk::service_context::{SpawnRequest, SPAWN_FLAG_HANDOVER, SPAWN_FLAG_REQ_CONSOLE, SPAWN_FLAG_REQ_RECV, SPAWN_FLAG_WATCHED};
 
 /// The word an app's grant uses for the console - the screen and the keyboard while it runs - beside its peers.
 pub const CONSOLE_GRANT: &str = "console";
@@ -225,6 +225,9 @@ fn alive(ctx: &ServiceContext, name: &str) -> bool {
 
 pub struct Installed {
     e: [Option<Entry>; MAX_INSTALLED],
+    /// The round-robin cursor for a package whose core is the supervisor's to choose (`crate::place`): the packages
+    /// take their turns among themselves, as the built-ins do in the name-cap map (backlog/fixed/130).
+    next_core: core::cell::Cell<u32>,
     image: Option<Region>,
     /// The installed list is still to be read at boot: `fs` has not answered yet (`try_boot`).
     boot_pending: bool,
@@ -256,7 +259,7 @@ impl Installed {
         let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
-        Installed { e: [None; MAX_INSTALLED], image: None, boot_pending: false, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
+        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
     }
 
     /// The built-in driver of the device `key` ([`device_key`]) on this machine: of a PCI class
@@ -721,14 +724,21 @@ impl Installed {
                 req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, false).ok_or_else(|| text(format_args!(
                     "no EHCI was named by hw-enumerator on this machine, so it is given none")))?;
             }
+            // The xHCI and NIC kinds: a card on the bus where there is one, else the SoC's controller (backlog/fixed/130).
+            if let Some(class) = crate::kind_bus_class(req.hw_flags) {
+                req.bdf = crate::kind_device_for(ctx, pkg, class).ok_or_else(|| text(format_args!(
+                    "hw-enumerator did not say whether a device of class {:06x} is on the bus, so it is given none", class)))?;
+            }
             req.dma_pages = grant.dma_pages;
+            req.hw_clock_hz = checked.contract.clock_hz;
             stood_down = self.in_tree_driver(key);
         }
         req.memory_limit = memory_limit(&checked.contract);
-        // Where its contract says, and how: a required core (`core`) is STRICT, so a machine without it refuses the
-        // package with `PlacementInvalid` rather than moving it; a preferred one (`prefer_core`) falls back, loudly.
-        req.core = checked.contract.placement.map_or(u32::MAX, |p| p.core());
-        if checked.contract.placement.is_some_and(|p| p.strict()) { req.flags |= SPAWN_FLAG_CORE_STRICT; }
+        // Where its contract says, and how: a required core (`core`) is named as it is, so a machine without it refuses
+        // the package with `PlacementInvalid` rather than moving it; a preferred one (`prefer_core`) is moved by the
+        // supervisor when it is down, loudly ([`crate::place`]).
+        req.core = crate::place(ctx, &self.next_core, pkg, checked.contract.placement.map_or(u32::MAX, |p| p.core()),
+                                checked.contract.placement.is_some_and(|p| p.strict()));
         // A handover-capable start carries a fresh KEY in its spawn mode, which only this supervisor can set: an offer
         // must carry it, so no client of the service can make it hand its state away (`gs::handover`).
         // No hardware random source, no key, and so no handover for this start: it is recorded as unable, and an upgrade

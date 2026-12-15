@@ -144,6 +144,12 @@ rule in the same change, with its date added to that section's History line.
 > The rule this records: **a kernel mechanism that narrows an all-powerful channel is smaller than the service
 > that would own the channel instead.** Count authority, not lines.
 
+> **Amendment 2026-12-14 (backlog/fixed/130): InspectKernel query 31, the k-th ready core.** The kernel stopped
+> choosing a core for a spawn that names none (9.2's amendment of the same day), so the supervisor chooses, and must
+> name a core that exists. Query 8 gives only the count, and ready ids need not be `0..count`. Query 31 answers the
+> id at a position, -1 past the last, gated by `INTROSPECT` like 8. A read of a fact the kernel holds, not a
+> responsibility; it shares one SDK call site with query 8, so no `unsafe` line was added (18.5).
+
 ## 6.1 TCB Members
 
 > **Amendment 2026-06-12 (H1): DMA-capable drivers are no longer an unconditional TCB
@@ -704,6 +710,15 @@ rule in the same change, with its date added to that section's History line.
 > the services each runs. Found with it and fixed: x86's timer bookkeeping was a fixed 64-entry table, so a core
 > numbered 64 or more was never checked for a starved timer; it is a per-core arena now, like every other.
 
+> **Amendment 2026-12-14 (backlog/fixed/130): the supervisor chooses every core; the kernel only places.** The kernel
+> ran a round-robin for a spawn that named no core, and moved a preferred core that was down onto it. Both are
+> choices the kernel has no basis to make (26.10); the operator asked that all policy leave the kernel save four
+> (the supervisor's respawn, the 10 ms quantum, the queue depth with its reply place, and the kernel's own bounds).
+> The supervisor's `place` now names one core for every spawn - required as given, preferred while ready, otherwise
+> the next ready core in turn, its cursor kept with its spawn state - and the kernel places on it or refuses with
+> `PlacementInvalid`. `SPAWN_FLAG_CORE_STRICT` stays as the spawn row's mark of a required core, read by the
+> supervisor and `contract_check.py`; the kernel no longer reads it.
+
 ## 10.5 TLB Coherence
 
 > **Amendment 2026-10-10 (backlog/fixed/80 K20): this section names the guarantee, not a mechanism, and the
@@ -1035,6 +1050,16 @@ rule in the same change, with its date added to that section's History line.
 > kernel refuses one that is not an EHCI, and boot sets up every EHCI alike. It stays a kind because its interrupt is
 > the kernel's fixed EHCI vector on MSI or legacy INTx, which the generic PCI path does not route.
 
+> **Amendment 2026-12-14 (backlog/fixed/130): three choices leave the kernel's device grants and its deadline.**
+> (1) The `nic` and `xhci` kinds carry the BDF the supervisor names, as `ehci` does; 0 names the controller soldered
+> to the SoC (`nic_on_soc`, `xhci_on_soc`, new seam members on every port), and the kernel no longer takes the first
+> device of a class for a kind. (2) The Pis' audio PWM clock runs at the rate the contract names, `hw_clock_hz`, a new
+> spawn-request field (version 4); the kernel derives the divider from PLLD and refuses a rate no integer divider
+> makes. The operator chose one rate for both boards, 125 MHz, so the Pi 2 moves from 250 MHz. (3) A pending
+> shutdown or reboot is one slot: a second request while one is pending is refused rather than the earlier kept by
+> the kernel's choice, and moving one is a cancel and a set. Separately, a spawn request with a memory limit of 0 is
+> refused, where the kernel used to supply its own default (14.1).
+
 ## 13.2 Placement Field (Strict)
 
 > **Amendment 2026-12-14 (backlog/fixed/01): a contract says whether its core is REQUIRED or PREFERRED, and the code
@@ -1049,6 +1074,9 @@ rule in the same change, with its date added to that section's History line.
 > preference now says `prefer_core`; `ping` keeps `core = 0`. Nothing is interpreted: the key says which, and
 > `scripts/contract_check.py` fails a spawn row whose strict flag disagrees with its contract. No kernel change: the
 > kernel already had both rules. Pinned by Test 10C. (Amended with 9.2, which carries the rule.)
+
+> **Amendment 2026-12-14 (backlog/fixed/130): the round-robin is the supervisor's.** An omitted placement and a
+> preference whose core is down are placed by the supervisor's round-robin, not the kernel's (9.2's amendment).
 
 ## 13.6 Runtime Enforcement
 
@@ -1229,6 +1257,11 @@ rule in the same change, with its date added to that section's History line.
 > is.** Item 5 said a package's PCI device was "resolved by the kernel's bus scan", which was the kernel's first
 > device of the class. It is now the device `hw-enumerator` names and the kernel checks (12.3's amendment of the
 > same day). Built-in drivers are not special: one rule names every PCI driver's device.
+
+> **Amendment 2026-12-14 (backlog/fixed/130): the supervisor chooses the core, and names a memory limit.** Step 2 is
+> the supervisor's choice of one core (9.2's amendment), and the kernel places on it or refuses; it no longer
+> resolves a placement. A spawn request with a memory limit of 0 is refused: the kernel supplied a default for it,
+> which was a size chosen for a service by the kernel.
 
 ## 14.4 Supervisor API
 

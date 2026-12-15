@@ -11602,7 +11602,9 @@ pub fn run_shutdown(image_path: &Path, persist_path: &str, smp: u32) {
     check(s.contains("no other jobs") && !s.contains("\nno jobs"),
           "and says `no other jobs` under it, not `no jobs` as if the line did not count");
     let s = run!(b"shutdown 20m\r");
-    check(s.contains("already due sooner"), "a LATER shutdown is refused - nobody can postpone one already set");
+    check(s.contains("one is already pending"), "a LATER shutdown is refused: the pending one is kept");
+    let s = run!(b"shutdown 5m\r");
+    check(s.contains("one is already pending"), "a SOONER shutdown is refused too: the kernel does not choose between two times");
     let s = run!(b"shutdown status\r");
     check(s.contains("a shutdown is pending"), "`shutdown status` reads the kernel's deadline");
     let s = run!(b"shutdown cancel\r");
@@ -11652,7 +11654,9 @@ pub fn run_shutdown(image_path: &Path, persist_path: &str, smp: u32) {
     let s = run!(b"jobs\r");
     check(s.contains("reboot in ") && s.contains("`reboot cancel`"), "`jobs` lists the pending reboot");
     let s = run!(b"reboot 20m\r");
-    check(s.contains("already due sooner"), "a LATER reboot is refused");
+    check(s.contains("one is already pending"), "a LATER reboot is refused");
+    let s = run!(b"reboot 5m\r");
+    check(s.contains("one is already pending"), "and a SOONER one");
     let s = run!(b"shutdown 5m\r");
     check(s.contains("refused - a reboot is pending"), "a shutdown is refused while a reboot is pending - one deadline");
     let s = run!(b"shutdown status\r");

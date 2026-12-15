@@ -83,7 +83,7 @@ pub fn ap_init(core_id: u32) { unimplemented!("s390x::ap_init") }
 pub use interrupts::{disable_interrupts, enable_interrupts, wait_for_interrupt, local_irq_save, local_irq_restore};
 pub use page_tables::{read_page_table_base, write_page_table_base, invalidate_tlb_page};
 /// Non-PCI fixed-physical peripheral MMIO grant (ARM Pi path); no fixed windows on this arch stub.
-pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32) -> Option<(u64, u64)> { None }
+pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32, _param: u32) -> Option<(u64, u64)> { None }
 
 // No hardware-RNG backend exposed on this arch yet (x86 RDRAND is a trivial follow-up).
 pub fn hw_random() -> Option<u32> { None }
@@ -448,6 +448,11 @@ pub mod pci {
 
     pub fn xhci() -> Option<PciDevice> { None }
     pub fn nic() -> Option<PciDevice> { None }
+    /// The xHCI soldered to this board's SoC, offered as a window; `None`: none here (backlog/fixed/130).
+    pub fn xhci_on_soc() -> Option<PciDevice> { None }
+    /// The ethernet MAC soldered to this board's SoC, offered as a window; `None`: none here, or a fixed block the
+    /// arch maps by kind instead (backlog/fixed/130).
+    pub fn nic_on_soc() -> Option<PciDevice> { None }
     /// The length of memory BAR `ix`, or 0 when it is not measured - the case on this port: the spawn
     /// then maps the fixed 64 KiB window it always has, and says so (x86's `pci::bar_len` sizes it;
     /// backlog/fixed/80 K1).

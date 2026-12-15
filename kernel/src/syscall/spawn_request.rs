@@ -31,7 +31,8 @@ pub struct SpawnRequest {
     pub image_len:    u64,
     pub name_ptr:     u64,
     pub name_len:     u32,
-    /// `u32::MAX` = let the kernel round-robin (9.2).
+    /// The core the task is placed on, chosen by the spawner (9.2); one that is not ready, `u32::MAX` among them, is
+    /// refused with `PlacementInvalid`.
     pub core:         u32,
     pub memory_limit: u64,
     /// Privilege bitmask (SPAWN, CONSOLE_PUSH, INTROSPECT, SERVICE_CONTROL, RESOURCE_MINT, REBOOT,
@@ -71,6 +72,10 @@ pub struct SpawnRequest {
     /// the console until the shell blocked on a send - a service that moved, spawned, ran, and did
     /// the WRONG THING.
     pub probe_mode:     u32,
+    /// The clock rate, in Hz, to start for a device kind whose grant starts a clock (the Pis' audio PWM); 0 for
+    /// every other spawn. The spawner's choice, from the driver's contract: the kernel chose the divider until
+    /// 2026-12-14 (26.10, backlog/fixed/130).
+    pub hw_clock_hz:    u32,
 }
 
 /// Wire size of a `SpawnRequest`, in bytes. Every field at a fixed little-endian offset:
@@ -87,7 +92,7 @@ pub struct SpawnRequest {
 ///                                            112 installs_count u32
 ///                                            116 reserved       u32
 ///                                            120 probe_mode     u32
-///                                            124 reserved       u32
+///                                            124 hw_clock_hz    u32
 /// ```
 ///
 /// These are exactly the offsets a `repr(C)` layout of the SDK's matching struct produces on both
@@ -132,6 +137,7 @@ impl SpawnRequest {
             installs_ptr:   u64_at(104),
             installs_count: u32_at(112),
             probe_mode:     u32_at(120),
+            hw_clock_hz:    u32_at(124),
         }
     }
 }
