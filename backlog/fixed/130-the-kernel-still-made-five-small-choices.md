@@ -76,5 +76,18 @@ QEMU, 2026-12-14, one at a time:
 A note on the riscv64 run: `board.py visionfive` leaves a VisionFive-configured ELF where `riscv_run.py` looks, and
 it does not boot in `virt`; rebuild with `riscv_build.py --release` before a QEMU run.
 
+HP T630, 2026-12-16, image `df08321e` built clean (`board.py x86`), cable in:
+
+- 17 tasks on cores 0-3, none refused, no preference moved.
+- `ehci` was granted the EHCI at 00:12.0, named by the supervisor and set up by the boot path that now prepares
+  every EHCI (`backlog/fixed/129`): "*** boot KEYBOARD on hub port 3 ***", and every command below was typed on it.
+- `nic-driver` granted the RTL8168 by class: DHCP 192.168.4.24, ping to the gateway, NTP, `net dns example.com`
+  answered 172.66.147.243, and the TCP selftest passed.
+- `shutdown 5m`, then `shutdown 2`: "refused - one is already pending, in 4m 56s, and is kept", and the kernel
+  said "'shell' asked for 120 s; one is already pending (in 296 s) and is kept". `shutdown cancel` cleared it.
+- Not changed here, and already recorded: `ehci` polls input at the 10 ms tick because the legacy INTx does not
+  reach the kernel on this board (`backlog/fixed/11`), and the RTL8168's idle receiver restarts after 1 s
+  without a frame (`nic-driver`, `RTL_STALE_RX_MS`).
+
 Cards owed: VisionFive (item 3, the DWMAC by kind), Pi 4 (items 3 and 4: GENET, xHCI, the jack at /6), Pi 2
 (item 4, the jack at /4).
