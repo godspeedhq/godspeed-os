@@ -1,6 +1,6 @@
 # 134. The Wyse double-faulted half a second into `chaos max-carnage`, beside a core that did not know its own id
 
-**Status: OPEN (2026-12-17). Seen once; not yet reproduced or understood.** Found on the Dell Wyse 5070 card for
+**Status: OPEN (2026-12-17). Seen once in two 100-round runs; not understood. Both reports now say enough to place it the next time (step 2 built, QEMU-verified); the Wyse runs chaos until it does.** Found on the Dell Wyse 5070 card for
 the `backlog/133` image (`1129ab08`, whose `tcp.rs` is `ef9fd959`'s; the kernel is the same).
 
 ## What was seen
@@ -38,12 +38,32 @@ smp: LAPIC id 0x00000002 matches no ready core - it runs as core 0, on core 0's 
   passed 100 rounds on this kernel (`0573c6e8`, `backlog/fixed/131`).
 - **Whether it repeats.** The seed replays chaos's draws, not their timing.
 
+## Step 1: the rerun (2026-12-17)
+
+The same image, `chaos max-carnage all-services 100`, a new seed drawn (215601152267340, not the crash's
+226450318165483): 100 rounds, 320 deaths recovered, no panic, no id miss, every service alive after
+(`observe now`, 15 live). So it does not come on demand; it has to be caught when it comes.
+
+## Step 2: reports that place it (built 2026-12-17, QEMU-verified)
+
+- **The double fault** (`df_handler`, `kernel/src/arch/x86_64/boot.rs`) keeps its first line and adds a second:
+  this core's LAPIC id and the ready core that has it, or `NO ready core has this id`; the RIP and RSP the CPU
+  saved in the #DF frame, which `df_stub` now passes; and CR2, the last page fault's address, which for a stack
+  overflow is in the guard page. Still fixed strings and hex through the lock-free writer; no new `unsafe`
+  block, the reads are inside the handler's one.
+- **The id miss** (`check_this_core_known`, `kernel/src/smp/core.rs`) prints, after its line, the table it
+  searched: each core's index, its recorded id and its ready flag. Ids zeroed or a ready flag gone would mean
+  the per-core arena (carved once at boot, never freed) was overwritten; all ready with this id among them would
+  mean the read itself was wrong. `ready_core_of` is the lookup both reports use: unlike `lapic_to_core_id` it
+  answers a miss as none, not core 0.
+- **Shown in QEMU** with `kstack-overflow-test` and `lapic-miss-test` together, `-smp 4`: the miss printed four
+  rows, ids 0 to 3, all ready; the overflow printed `double fault: LAPIC id 0x0 (core 0x0), RIP
+  0xffffffff801163a8, RSP 0xffffffff8071dc50, CR2 0xffffffff8071dc48`, CR2 8 bytes below the saved RSP, in the
+  guard page. Plain build with every gate; `osdev test identity` 25 passed, `osdev test chaos` 8 passed.
+
 ## Next
 
-1. Rerun on the Wyse, the same image and seed, to see whether it repeats.
-2. Make the two reports say enough to place it, in QEMU first: the double fault names its core's LAPIC id and
-   the faulting RSP and RIP from its frame, through the same fixed-format, lock-free writer as the miss line;
-   the miss line prints the id table and ready flags it searched.
+Chaos on the Wyse with this image until it crashes again; then read the two reports.
 
 ## The Wyse's `net speed` on this image
 

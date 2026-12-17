@@ -77,6 +77,21 @@ pub fn lapic_to_core_id(lapic_id: u32) -> u32 {
     0
 }
 
+/// The ready core whose id is `lapic_id`, or `None` if no ready core has it. Unlike `lapic_to_core_id`, a
+/// miss is not answered as core 0: the two fault reports that use this (`check_this_core_known` and x86's
+/// double-fault handler) exist to say that a core is NOT one the kernel knows (backlog/134).
+pub fn ready_core_of(lapic_id: u32) -> Option<u32> {
+    if !CORES.initialised() || !CORE_LAPIC_ID.initialised() {
+        return None;
+    }
+    for i in 0..num_cores() {
+        if CORES.get(i).ready.load(Ordering::Acquire) && CORE_LAPIC_ID.get(i).load(Ordering::Relaxed) == lapic_id {
+            return Some(i as u32);
+        }
+    }
+    None
+}
+
 /// This core's hardware id - the LAPIC id on x86, the hart or MPIDR affinity elsewhere - as the arch
 /// reads it. The one `unsafe` read `task::scheduler::current_core_id` used to make itself, here in a
 /// permitted layer (18.5).
@@ -105,10 +120,8 @@ pub fn check_this_core_known() {
             id = 0xDEAD;
         }
     }
-    for i in 0..num_cores() {
-        if CORES.get(i).ready.load(Ordering::Acquire) && CORE_LAPIC_ID.get(i).load(Ordering::Relaxed) == id {
-            return;
-        }
+    if ready_core_of(id).is_some() {
+        return;
     }
     if MISS_SAID.swap(true, Ordering::Relaxed) {
         return;
@@ -119,6 +132,25 @@ pub fn check_this_core_known() {
         line[16 + k] = digits[((id >> (28 - 4 * k)) & 0xf) as usize];
     }
     crate::arch::imp::serial_write_bytes_lockfree(&line);
+    // The table it searched, one entry per core: its id and whether it is ready. A miss with every core
+    // ready and this id among them would be a torn read; one with a core not ready, or an id changed since
+    // bring-up, is the corruption backlog/134 asks about. Fixed-width, one write per core, no formatting.
+    for i in 0..num_cores() {
+        let mut e = *b"smp:   core 0x0000 has id 0x00000000, ready 0\n";
+        put_hex(&mut e[14..18], i as u32);
+        put_hex(&mut e[28..36], CORE_LAPIC_ID.get(i).load(Ordering::Relaxed));
+        e[44] = if CORES.get(i).ready.load(Ordering::Acquire) { b'1' } else { b'0' };
+        crate::arch::imp::serial_write_bytes_lockfree(&e);
+    }
+}
+
+/// Write `v`'s low hex digits into `out`, most significant first, filling it exactly.
+fn put_hex(out: &mut [u8], v: u32) {
+    let digits = b"0123456789abcdef";
+    let n = out.len();
+    for (k, b) in out.iter_mut().enumerate() {
+        *b = digits[((v >> (4 * (n - 1 - k))) & 0xf) as usize];
+    }
 }
 
 /// Set once the arch has reported its cores; after it, a miss is not bring-up (`check_this_core_known`).

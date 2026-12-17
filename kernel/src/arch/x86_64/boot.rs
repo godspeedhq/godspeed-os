@@ -1661,21 +1661,47 @@ unsafe extern "C" fn spurious_stub() {
 }
 
 /// #DF entry, on IST1. A double fault is not recoverable, so nothing is saved and nothing returns: the
-/// stack is 16-aligned and the CPU pushed six words, so the `call` leaves the ABI's alignment.
+/// stack is 16-aligned and the CPU pushed six words, so the `call` leaves the ABI's alignment. The handler
+/// is given the address of those six words (error code, RIP, CS, RFLAGS, RSP, SS) in `rdi`.
 #[unsafe(naked)]
 unsafe extern "C" fn df_stub() {
-    core::arch::naked_asm!("call {h}", "ud2", h = sym df_handler)
+    core::arch::naked_asm!("mov rdi, rsp", "call {h}", "ud2", h = sym df_handler)
 }
 
-/// Say the one thing a double fault most likely is, and stop every core. Deliberately the least it can
-/// do: a fixed string through the lock-free writer and the halt, since anything more is a chance to fault
-/// a third time (`arch/README.md`, "a fault report needs a re-entrancy guard ... say the LEAST").
-extern "C" fn df_handler() -> ! {
-    // SAFETY: the lock-free serial writer, valid from any context; this core is not coming back.
+/// Say the one thing a double fault most likely is, where it was, and stop every core. Still the least it
+/// can do (`arch/README.md`, "a fault report needs a re-entrancy guard ... say the LEAST"): fixed strings and
+/// hex through the lock-free writer, then the halt. What it adds is what places a fault: this core's LAPIC id
+/// and whether a ready core has it, the RIP and RSP the CPU saved (the SDM leaves them undefined for a #DF;
+/// in practice they are where the first fault was), and CR2, the address of the last page fault, which for
+/// a stack overflow is in the guard page. The Wyse double-faulted in chaos beside a core that did not know
+/// its own id, and the old report could not say which core faulted or where (backlog/134).
+extern "C" fn df_handler(frame: *const u64) -> ! {
+    let id: u32;
+    // SAFETY: `frame` is the CPU's six-word #DF frame on this core's IST1 stack, which `df_stub` passed
+    // and which nothing else writes while this core runs here; the LAPIC id read is the arch's own MMIO
+    // read, mapped since boot; reading CR2 has no side effects; the lock-free serial writer is valid from
+    // any context. This core is not coming back.
     unsafe {
+        let rip = frame.add(1).read_volatile();
+        let rsp = frame.add(4).read_volatile();
+        let cr2: u64;
+        core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
+        id = get_lapic_id();
         serial_puts_nolck(b"
 KERNEL PANIC: double fault - most likely a kernel stack overflow into its guard page (backlog/90 D20)
-");
+double fault: LAPIC id ");
+        serial_hex64_nolck(id as u64);
+        match crate::smp::core::ready_core_of(id) {
+            Some(c) => { serial_puts_nolck(b" (core "); serial_hex64_nolck(c as u64); serial_puts_nolck(b")"); }
+            None => serial_puts_nolck(b" (NO ready core has this id)"),
+        }
+        serial_puts_nolck(b", RIP ");
+        serial_hex64_nolck(rip);
+        serial_puts_nolck(b", RSP ");
+        serial_hex64_nolck(rsp);
+        serial_puts_nolck(b", CR2 ");
+        serial_hex64_nolck(cr2);
+        serial_puts_nolck(b"\n");
     }
     super::halt_all_cores()
 }
