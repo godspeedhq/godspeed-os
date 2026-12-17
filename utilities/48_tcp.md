@@ -82,7 +82,7 @@ Every failure is named rather than folded into "it did not work":
 ## Bounds
 
 One transaction is capped at 8 seconds and at a fixed number of protocol steps; a connection holds a
-2 KiB send arena and a 256 KiB receive arena (8 KiB if the large one could not be had), and **at most 2
+256 KiB send arena and a 1 MiB receive arena (2 KiB and 8 KiB if the large ones could not be had), and **at most 2
 connections** exist at once; when they are all taken, one whose client has not used it for 15 s is released
 for a new one. The advertised receive window is the free space in that receive arena, scaled (RFC 7323), so
 the peer is told exactly what this machine can hold (`docs/tcp-design.md`).

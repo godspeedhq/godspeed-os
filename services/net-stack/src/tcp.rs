@@ -24,7 +24,7 @@ use godspeed::ServiceContext;
 /// Connections held at once. TWO, not a larger round number, because the transaction model uses
 /// exactly one at a time and a table sized for concurrency that does not exist yet is the
 /// speculative abstraction §26.2 forbids. Each connection costs its small arenas in `service_main`'s frame
-/// (about 10 KiB) and a 256 KiB region beside it ([`RCV_BIG`]). FOUR was tried on 2026-10-18 and overflowed
+/// (about 10 KiB) and two regions beside it ([`RCV_BIG`], [`SND_BIG`]). FOUR was tried on 2026-10-18 and overflowed
 /// that 256 KiB stack at start in QEMU, a crash loop; what it was for - two connections left by programs ended
 /// with `q` filling the table on the VisionFive - is answered by reclaiming an abandoned one
 /// (`Tcp::reclaim_idle`) instead.
@@ -36,9 +36,11 @@ pub const SND_SMALL: usize = 2048;
 /// Per-connection send arena, the LARGE one: a region asked of the kernel once per slot, beside [`RCV_BIG`]
 /// ([`Tcp::give_buffers`]). It is the most this machine can have on the wire unacknowledged, so with the small
 /// arena an upload moved 2 KiB a round trip: 9 KiB/s on the T630's cable and its USB radio alike (2026-12-17,
-/// backlog/fixed/132). 64 KiB is the window a peer that does not scale can offer, so a larger arena would sit unused
-/// against most of them; `cwnd` still decides how much of it goes out.
-pub const SND_BIG: usize = 64 * 1024;
+/// backlog/fixed/132). 64 KiB took the T630's cable upload to 1.8 MiB/s, which over Cloudflare's ~35 ms is that
+/// window a round trip; 256 KiB lifts it fourfold against a peer that scales its window (backlog/133). `cwnd`
+/// and the peer's window still decide how much of it goes out. A ring, so an acknowledgement moves a head
+/// rather than copying what is left down to the front.
+pub const SND_BIG: usize = 256 * 1024;
 /// Per-connection receive arena, the SMALL one: inside the connection, in `service_main`'s frame. Its FREE
 /// SPACE is what we advertise as the window, so it is the most un-read data a peer can push at this machine,
 /// and so how much a download moves per round trip. It is what a connection has when the large one below
@@ -52,9 +54,9 @@ pub const RCV_SMALL: usize = 8192;
 ///
 /// **What it is for: a download as fast as the link.** A sender may have at most one window un-acknowledged,
 /// so a connection moves at most `window / round trip`: 8 KiB over a 25 ms internet path is 320 KiB/s
-/// whatever the link can do. 256 KiB over the same path is 10 MiB/s, which is past what this stack can take
-/// in through 4 KiB messages today, so the window stops being the limit.
-pub const RCV_BIG: usize = 256 * 1024;
+/// whatever the link can do. 256 KiB over Cloudflare's ~35 ms is 7.3 MiB/s, and the T630's cable download
+/// reached 6.8 (2026-12-17): the window was the limit again, so 1 MiB (backlog/133).
+pub const RCV_BIG: usize = 1024 * 1024;
 /// The most a connection over a RADIO offers ([`Conn::small_window`]): 32 KiB, half of the 64 KiB region
 /// each radio driver reads the chip into, so a burst the window allows always fits one read. Under 64 KiB,
 /// so the window field holds it unscaled and the SYN asks no scale. It was [`RCV_SMALL`], 8 KiB, which over
@@ -252,6 +254,8 @@ pub struct Conn {
     /// In `snd_big` when this slot has one ([`Tcp::give_buffers`]) and in `snd_small` when it does not.
     snd_small: [u8; SND_SMALL],
     snd_big: Option<godspeed::memory::Region>,
+    /// Where the oldest unacknowledged byte (`snd_una`) is in the arena: a ring of `snd_len` bytes from here.
+    snd_head: usize,
     snd_len: usize,
 
     /// Received, in-order, not yet read by the client: a ring of `rcv_len` bytes from `rcv_head`, in
@@ -365,7 +369,7 @@ impl Conn {
             state: State::Closed, fault: Fault::None, rid: 0, accepted: false, peer_mac: [0; 6],
             local_port: 0, remote_ip: [0; 4], remote_port: 0,
             snd_una: 0, snd_nxt: 0, snd_wnd: 0, iss: 0, rcv_nxt: 0,
-            snd_small: [0u8; SND_SMALL], snd_big: None, snd_len: 0,
+            snd_small: [0u8; SND_SMALL], snd_big: None, snd_head: 0, snd_len: 0,
             rcv_small: [0u8; RCV_SMALL], rcv_big: None, rcv_head: 0, rcv_len: 0,
             rcv_shift: 0, snd_shift: 0, peer_ws: None, rcv_limit: RCV_BIG,
             ooo: [(0, 0); MAX_OOO], ooo_n: 0, gap_since_ms: 0,
@@ -416,6 +420,36 @@ impl Conn {
     /// The send arena's size: the region, or the small arena.
     fn snd_cap(&self) -> usize {
         match &self.snd_big { Some(r) => r.len().min(SND_BIG), None => SND_SMALL }
+    }
+
+    /// Append to the send ring, as much as fits. How many bytes were taken.
+    fn snd_push(&mut self, data: &[u8]) -> usize {
+        let n = data.len().min(self.snd_room());
+        let cap = self.snd_cap();
+        let at = (self.snd_head + self.snd_len) % cap;
+        let first = n.min(cap - at);
+        self.snd_arena_mut()[at..at + first].copy_from_slice(&data[..first]);
+        self.snd_arena_mut()[..n - first].copy_from_slice(&data[first..n]);
+        self.snd_len += n;
+        n
+    }
+
+    /// Drop `n` acknowledged bytes from the front of the send ring: the head moves, nothing is copied.
+    fn snd_drop(&mut self, n: usize) {
+        self.snd_head = (self.snd_head + n) % self.snd_cap();
+        self.snd_len -= n;
+        if self.snd_len == 0 { self.snd_head = 0; }
+    }
+
+    /// Copy `out.len()` unacknowledged bytes, from `off` past `snd_una`, out of the ring.
+    fn snd_copy(&self, off: usize, out: &mut [u8]) {
+        let cap = self.snd_cap();
+        let a = self.snd_arena();
+        let start = (self.snd_head + off) % cap;
+        let first = out.len().min(cap - start);
+        out[..first].copy_from_slice(&a[start..start + first]);
+        let rest = out.len() - first;
+        out[first..].copy_from_slice(&a[..rest]);
     }
 
     fn snd_arena(&self) -> &[u8] {
@@ -1187,12 +1221,7 @@ impl Tcp {
     pub fn write(&mut self, rid: u64, data: &[u8]) -> usize {
         let c = match self.by_rid(rid) { Some(c) => c, None => return 0 };
         if !matches!(c.state, State::Established | State::CloseWait) { return 0; }
-        let room = c.snd_room();
-        let n = data.len().min(room);
-        let at = c.snd_len;
-        c.snd_arena_mut()[at..at + n].copy_from_slice(&data[..n]);
-        c.snd_len += n;
-        n
+        c.snd_push(data)
     }
 
     /// Take up to `out.len()` bytes of received data. Returns how many were copied.
@@ -1317,6 +1346,30 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     let n2 = emit(&mut buf, &net.peer_mac, &net.our_mac, &net.our_ip, &[10, 0, 0, 2],
                   1234, 80, 100, 1, ACK, 2048, b"hi");
     check(n2 == HDR + 2, "an ordinary segment carries no options", &mut pass, &mut fail);
+
+    // ---- the send ring keeps its bytes in order across the wrap (backlog/133) ----
+    //
+    // An upload of zeroes cannot show a ring that puts bytes in the wrong place, so this does, on the small
+    // arena (2 KiB): 1500 bytes in, 1200 acknowledged, 1500 more in, which wraps; what is read back from the
+    // oldest unacknowledged byte must be the last 300 of the first and all of the second, and a retransmission
+    // reads from an offset into it.
+    {
+        let mut c = Conn::free();
+        let a: [u8; 1500] = core::array::from_fn(|i| (i % 251) as u8);
+        let b: [u8; 1500] = core::array::from_fn(|i| (i % 241) as u8 ^ 0x5a);
+        check(c.snd_push(&a) == 1500, "the send ring takes what fits", &mut pass, &mut fail);
+        c.snd_drop(1200);
+        check(c.snd_push(&b) == 1500, "the send ring takes more after an acknowledgement, across its wrap", &mut pass, &mut fail);
+        check(c.snd_push(&b) == SND_SMALL - 1800, "and no more than its room", &mut pass, &mut fail);
+        let mut out = [0u8; 1800];
+        c.snd_copy(0, &mut out);
+        check(out[..300] == a[1200..] && out[300..] == b[..], "the send ring reads back in order across its wrap", &mut pass, &mut fail);
+        let mut mid = [0u8; 400];
+        c.snd_copy(200, &mut mid);
+        check(mid[..100] == a[1400..] && mid[100..] == b[..300], "a read from an offset crosses the wrap correctly", &mut pass, &mut fail);
+        c.snd_drop(c.snd_len);
+        check(c.snd_len == 0 && c.snd_head == 0, "an emptied send ring starts again at its front", &mut pass, &mut fail);
+    }
 
     // ---- the option WALKER handles what a real peer sends, and what a hostile one does ----
     check(parse_mss(&[1, 1, 2, 4, 0x05, 0xb4]) == Some(1460),
@@ -2053,9 +2106,7 @@ impl Tcp {
                     // arena. Only real data is dropped from it.
                     let data_acked = acked.min(c.snd_len);
                     if data_acked > 0 {
-                        let len = c.snd_len;
-                        c.snd_arena_mut().copy_within(data_acked..len, 0);
-                        c.snd_len -= data_acked;
+                        c.snd_drop(data_acked);
                     }
                     c.snd_una = seg.ack;
                     c.retx_count = 0;
@@ -2257,7 +2308,7 @@ impl Tcp {
             if c.snd_len > 0 {
                 let n = c.snd_len.min(c.smss());
                 let mut tmp = [0u8; MSS];
-                tmp[..n].copy_from_slice(&c.snd_arena()[..n]);
+                c.snd_copy(0, &mut tmp[..n]);
                 let w = c.adv(false);
                 c.rtt_timing = false;              // Karn: a resent segment cannot be timed
                 if c.retx_at_ms == 0 { c.retx_at_ms = now + c.rto_ms; }
@@ -2301,7 +2352,7 @@ impl Tcp {
             if c.snd_len > 0 {
                 let n = c.snd_len.min(c.smss());
                 let mut tmp = [0u8; MSS];
-                tmp[..n].copy_from_slice(&c.snd_arena()[..n]);
+                c.snd_copy(0, &mut tmp[..n]);
                 let w = c.adv(false);
                 return emit(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
                             c.local_port, c.remote_port, c.snd_una, c.rcv_nxt,
@@ -2396,7 +2447,7 @@ impl Tcp {
                 let n = (c.snd_len - sent_off).min(c.smss()).min(allowed);
                 if n > 0 {
                     let mut tmp = [0u8; MSS];
-                    tmp[..n].copy_from_slice(&c.snd_arena()[sent_off..sent_off + n]);
+                    c.snd_copy(sent_off, &mut tmp[..n]);
                     let seq = c.snd_nxt;
                     c.snd_nxt = c.snd_nxt.wrapping_add(n as u32);
                     if !c.rtt_timing {
@@ -2439,7 +2490,8 @@ impl Tcp {
                     // or it would be discarded as acknowledging something never sent. Advancing it
                     // also arms the retransmission timer, which is what bounds this against a peer
                     // that has silently gone away.
-                    let b = [c.snd_arena()[sent_off]];
+                    let mut b = [0u8; 1];
+                    c.snd_copy(sent_off, &mut b);
                     let seq = c.snd_nxt;
                     c.snd_nxt = c.snd_nxt.wrapping_add(1);
                     if c.retx_at_ms == 0 { c.retx_at_ms = now + c.rto_ms; }

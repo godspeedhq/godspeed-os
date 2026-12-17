@@ -8785,7 +8785,14 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
         check!(di.contains("asks for: device") && di.contains("driving that device"),
                "installing a driver asks for its device, by name, and says it starts at every boot driving it");
         check!(di.contains("its device, checked from disk"), "the supervisor starts it with its device");
-        check!(di.contains("hello-driver: device id 0x010000ed, alive true, 5! = 120"),
+        // The driver prints from its own task, on whatever core it was given, when it gets there: the install's
+        // answer and the prompt after it can come first, and did, two runs in four on 2026-12-17 (backlog/133).
+        // So the line is waited for, not expected inside the install's window: it must still appear, and still
+        // before the next command is sent.
+        const DRIVER_LINE: &[u8] = b"hello-driver: device id 0x010000ed, alive true, 5! = 120";
+        let driver_said = di.as_bytes().windows(DRIVER_LINE.len()).any(|w| w == DRIVER_LINE)
+            || collect_until(&buf, &mut cursor, DRIVER_LINE, Duration::from_secs(20)).is_some();
+        check!(driver_said,
                "the driver reads QEMU edu's identity, its liveness register inverts, and the device computes 5! = 120");
         let du = run!(b"godspeed uninstall godspeed/hello-driver yes\r", 60);
         check!(du.contains("uninstalled") && du.contains("stopped"), "and `godspeed uninstall` stops it");

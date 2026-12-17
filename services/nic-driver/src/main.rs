@@ -469,6 +469,54 @@ fn note_unsound(ctx: &ServiceContext, n: u32, o1: u32, idx: usize, restarts: u32
 /// Answer a request on `reply_cap` and give the capability back - both halves, every time, so a reply
 /// slot cannot leak (CLAUDE.md 8.5); `gs::ipc::reply` is the two as one call. The outcome is counted,
 /// never discarded (`note_reply`).
+/// WHERE A BATCH ASK'S TIME GOES (backlog/133). On the T630 a download asked this driver for frames 9,130
+/// times in 3.6 s, about 300 us an ask for 1.9 frames, and a 4 KiB message holds two full frames, so a
+/// larger batch is not the answer. This splits each `[9]` ask's cost in two: INSIDE this driver, from the
+/// request's arrival to its answer sent (the ring walk, the copy out of DMA memory, the reply), and BETWEEN
+/// asks, from an answer to the next request (net-stack's own work and the messaging both ways).
+///
+/// Only a busy stretch is counted: a gap over [`AskClock::IDLE_US`] is an idle poll, not a download, and is
+/// left out of both. A line every [`AskClock::WINDOW`] busy asks, then the counts start again, so each line
+/// is one window, never a total since boot. Each timestamp is a syscall (`read_tsc`); what one costs is
+/// measured at start and said in the line, so the instrument's own share can be taken off.
+struct AskClock { epoch: wait::Since, last_end: u64, asks: u32, frames: u32, inside_us: u64, between_us: u64, tsc_us: u64 }
+
+impl AskClock {
+    const WINDOW: u32 = 4096;
+    const IDLE_US: u64 = 10_000;
+
+    fn new(ctx: &ServiceContext) -> AskClock {
+        let epoch = wait::Since::now(ctx);
+        // What one counter read costs: 64 back to back, timed by the reads around them.
+        let a = epoch.elapsed_us(ctx);
+        for _ in 0..64 { let _ = wait::ticks(ctx); }
+        let tsc_us = (epoch.elapsed_us(ctx) - a) / 64;
+        AskClock { epoch, last_end: 0, asks: 0, frames: 0, inside_us: 0, between_us: 0, tsc_us }
+    }
+
+    /// Now, in microseconds since the clock started.
+    fn now(&self, ctx: &ServiceContext) -> u64 { self.epoch.elapsed_us(ctx) }
+
+    /// One `[9]` ask answered: it arrived at `got`, and brought `frames`.
+    fn answered(&mut self, ctx: &ServiceContext, got: u64, frames: u8, nic: &str) {
+        let end = self.now(ctx);
+        let gap = got.saturating_sub(self.last_end);
+        self.last_end = end;
+        if gap > Self::IDLE_US { return; }
+        self.asks += 1;
+        self.frames += frames as u32;
+        self.inside_us += end.saturating_sub(got);
+        self.between_us += gap;
+        if self.asks < Self::WINDOW { return; }
+        let n = self.asks as u64;
+        ctx.log_fmt(format_args!(
+            "nic-driver: {} batch asks in a busy stretch ({}): {} frames, {}.{} an ask; {} us an ask inside this driver (ring, copy, reply), {} us between asks (net-stack and the messaging); a counter read costs {} us, two an ask",
+            n, nic, self.frames, self.frames as u64 / n, (self.frames as u64 * 10 / n) % 10,
+            self.inside_us / n, self.between_us / n, self.tsc_us));
+        self.asks = 0; self.frames = 0; self.inside_us = 0; self.between_us = 0;
+    }
+}
+
 fn answer(ctx: &ServiceContext, reply_cap: godspeed::cap::Cap, body: &[u8], fails: &mut u32) {
     note_reply(godspeed::ipc::reply(ctx, reply_cap, &Message::from_bytes(body)), ctx, fails);
 }
@@ -575,6 +623,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
     let mut radio = Radio::new("wifi-usb");
     let mut carrier = Carrier::None;
     let mut radio_tx_fail: u32 = 0;
+    let mut clock = AskClock::new(ctx);
     loop {
         // A REQUEST THE RADIO WAIT KEPT IS SERVED FIRST - it arrived before anything the recv below could
         // return (`Radio::held`).
@@ -585,6 +634,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                 match godspeed::ipc::take_sent_cap(ctx) { Some(c) => (req, c), None => continue }
             }
         };
+        let got = clock.now(ctx);
         // THE CABLE, read live on every request: PHYSTATUS is one register read, not the MDIO
         // transactions GENET pays, so nothing is gained by remembering it. A `chaos link-flap` override
         // counts as the cable, so a forced DOWN hands the frames to the radio as an unplug would.
@@ -761,6 +811,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             }
             out[0] = nfr;
             answer(ctx, reply_cap, &out[..opos], &mut reply_fails);
+            clock.answered(ctx, got, nfr, "the radio");
             continue;
         }
         if { let p = req.payload_bytes(); p.len() == 1 && p[0] == 9 } {
@@ -838,6 +889,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                 }
             }
             answer(ctx, reply_cap, &out[..opos], &mut reply_fails);
+            clock.answered(ctx, got, out[0], "RTL8168");
             continue;
         }
 
@@ -1631,8 +1683,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut rx_idx = 0usize;
     // Counts replies that could not be delivered; see `note_reply`.
     let mut reply_fails = 0u32;
+    let mut clock = AskClock::new(&ctx);
     loop {
         let req = godspeed::ipc::recv(&ctx);
+        let got = clock.now(&ctx);
         // The reply cap is the ONLY authority to answer net-stack (Commandment VII, §8.5).
         let reply_cap = match godspeed::ipc::take_sent_cap(&ctx) {
             Some(c) => c,
@@ -1723,6 +1777,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             out[0] = nfr;
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out[..opos])), &ctx, &mut reply_fails);
             godspeed::cap::remove(&ctx, reply_cap);
+            clock.answered(&ctx, got, nfr, "e1000");
             continue;
         }
 
