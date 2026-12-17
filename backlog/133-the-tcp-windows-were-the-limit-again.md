@@ -1,6 +1,6 @@
 # 133. The TCP windows were the limit again, once the upload was fixed
 
-**Status: OPEN (2026-12-17). The 1 MiB receive window and the 256 KiB send arena made the T630 worse and are both taken back; the per-ask time is measured and is not the driver's. Next: why a same-core ask costs about 230 us.** Asked for by the operator after the `backlog/fixed/132` card:
+**Status: OPEN (2026-12-17). The 1 MiB receive window and the 256 KiB send arena made the T630 worse and are both taken back (carded at `d1996a41`); the per-ask time is measured and is not the driver's. Open: whether the send ring costs the cable upload (1.3 against 1.8 MiB/s in one run), then why a same-core ask costs about 230 us.** Asked for by the operator after the `backlog/fixed/132` card:
 "Are you sure that's the best speed we can get? Can we eek out more for my internet's quite quick." Steps 1 and 3 of
 the plan agreed then; step 2 (the RTL8168's receive batching) is `backlog/93` step 3, next.
 
@@ -62,6 +62,27 @@ the messaging), over windows of 4,096 busy asks, and says what its own counter r
   ask, so about 230 us of each is the messaging and scheduling around the ask, not the driver's work, against
   about 50 us for a same-core round trip in BP1. A counter read measured under 1 us. That 230 us is the
   download's next question: it is what limits how fast frames come off the ring, and so how large a window can be.
+
+## The T630 card, 2026-12-17, image `d1996a41` (both taken back)
+
+| link | download | upload | before (`d8415da8`) |
+|------|----------|--------|---------------------|
+| cable | 6.4 MiB/s | **1.3 MiB/s** | 6.8 down, 1.8 up |
+| USB radio | 439 KiB/s (stopped at the 25 s cap) | 770 KiB/s | 440 down, 767 up |
+
+- `selfcheck` on the radio: ran 674, failed 0, skipped 1 (the QEMU-only `selfcheck-driver` device).
+- **The download is back.** No overrun during it: every `RTL8168 receiver restarted` line in this log says
+  "nothing was collected for 1 s and the chip did not say it stopped", four at boot before any traffic and the
+  rest once a second after the cable test, when the cable carried nothing; none has the overrun ISR 0x00d5 of
+  the `da56d328` card.
+- **The radio is where it was** on both counts.
+- **The cable upload is not.** 1.3 MiB/s against 1.8 at `d8415da8`, with the send arena the same 64 KiB. The
+  code between the two is the send ring (`snd_push`, `snd_drop`, `snd_copy` in place of a `copy_within`) and the
+  `AskClock` instrument in `nic-driver`. One run cannot tell that from the Internet's own variation; the upload
+  ramped from 45 KiB/s and reached 1.3 MiB/s only at its end. Owed: two more cable runs, and if they stay low, an
+  A/B of the ring.
+- `AskClock` on the cable download: 34 and 39 us an ask inside the driver, 229 and 603 us between asks, 1.7 and
+  1.9 frames an ask, as on the `da56d328` card.
 
 ## Evidence owed
 
