@@ -59,6 +59,8 @@ const FRAME_SIZE_USIZE: usize = FRAME_SIZE as usize;
 
 static mut BITMAP_PTR: *mut u8 = core::ptr::null_mut(); // free bitmap, at an HHDM virtual address
 static mut KPT_PTR:    *mut u8 = core::ptr::null_mut(); // kernel-PT-protected bitmap
+/// Frees of a per-core arena's frame refused (backlog/134); counted so the report can be rate-limited.
+static ARENA_FREES_REFUSED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static mut BITMAP_LEN: usize = 0; // bytes per bitmap = ceil(max_ram_frame / 8); the frame cap is ALLOCATOR.max_ram_frame
 
 /// The free bitmap as a slice (HHDM-backed).
@@ -359,6 +361,19 @@ impl BitmapAllocator {
                 "free_frame: REFUSED to free kernel PT frame idx={} phys={:#x}",
                 idx, idx as u64 * FRAME_SIZE
             );
+            return;
+        }
+        // A per-core boot arena is never freed (`smp::percpu`). A free of one of its frames means something
+        // is freeing a frame it does not own - on the Wyse, core 0's and core 1's ready flags were
+        // overwritten in chaos (backlog/134) - so refuse it and say so: the first, then every 512th.
+        if let Some(arena) = crate::smp::percpu::arena_of(idx as u64 * FRAME_SIZE) {
+            let n = ARENA_FREES_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+            if n == 1 || n % 512 == 0 {
+                crate::kprintln!(
+                    "free_frame: REFUSED to free phys {:#x}, a frame of per-core arena #{} - a boot arena is never freed, so something freed a frame it does not own (backlog/134; refusal #{})",
+                    idx as u64 * FRAME_SIZE, arena, n
+                );
+            }
             return;
         }
         // DMA permanent-reserve (§12): frames backing a driver's DMA arena are never returned to the

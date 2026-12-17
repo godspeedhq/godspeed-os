@@ -1,6 +1,6 @@
 # 134. The Wyse double-faulted half a second into `chaos max-carnage`, beside a core that did not know its own id
 
-**Status: OPEN (2026-12-17). Seen once in two 100-round runs; not understood. Both reports now say enough to place it the next time (step 2 built, QEMU-verified); the Wyse runs chaos until it does.** Found on the Dell Wyse 5070 card for
+**Status: OPEN (2026-12-17). Seen twice in three 100-round runs. The second crash showed the cause's shape: the ready flags of cores 0 and 1 in the core table were cleared, their ids intact, and the kernel never clears one. Who wrote them is not known; step 3 watches the table for the writer.** Found on the Dell Wyse 5070 card for
 the `backlog/133` image (`1129ab08`, whose `tcp.rs` is `ef9fd959`'s; the kernel is the same).
 
 ## What was seen
@@ -61,9 +61,71 @@ The same image, `chaos max-carnage all-services 100`, a new seed drawn (21560115
   0xffffffff801163a8, RSP 0xffffffff8071dc50, CR2 0xffffffff8071dc48`, CR2 8 bytes below the saved RSP, in the
   guard page. Plain build with every gate; `osdev test identity` 25 passed, `osdev test chaos` 8 passed.
 
-## Next
+## The second crash, on the step 2 image (`5c58ecbd`, 2026-12-17)
 
-Chaos on the Wyse with this image until it crashes again; then read the two reports.
+`chaos max-carnage all-services 100`, seed 261159505790497. Under a second into chaos, at 11:01:59.772, the id
+miss said, with its new table:
+
+```
+smp: LAPIC id 0x00000002 matches no ready core - it runs as core 0, on core 0's per-core state (backlog/90 D28; said once)
+smp:   core 0x0000 has id 0x00000000, ready 0
+smp:   core 0x0001 has id 0x00000002, ready 0
+smp:   core 0x0002 has id 0x00000004, ready 1
+smp:   core 0x0003 has id 0x00000006, ready 1
+```
+
+- **The ids are right and two ready flags are gone.** The read was not wrong: core 1's id register said 2 and
+  its recorded id says 2. The ids and the flags live in two arenas: the ids in `CORE_LAPIC_ID` (4 bytes per
+  core), the flags in `CORES` (8 bytes per core: a core index, then the flag). `mark_ready` sets a flag once and
+  nothing in the kernel clears one, so the first two entries of `CORES` were written by something else, while
+  `CORE_LAPIC_ID` was not touched. What else in those 16 bytes changed is not known; the report prints only the
+  flag.
+- **The supervisor saw it too.** Its next placement said `nic-driver's preferred core 1 is not ready - placing
+  it on core 2 instead`; it reads the ready flags through InspectKernel query 31. So the kernel's table really
+  changed; the report did not misread it.
+- **Then the machine stopped.** At 11:02:00.019 a `USER PF: fault_addr=0x0 ... GS.base=0xffff80000000a000`
+  (separated from `nic-driver`'s boot lines that were written into it): a task read address 0 on a core using
+  core 0's syscall slot (`0x...a000`; core 1's is `0x...a010`), so the core running as core 0. Then `???` and
+  three `EXCEPTION:` reports written over one another. That is the ordinary end of `halt_all_cores`: each `?` is
+  one core taking the halt NMI in `exception_halt`, and each `EXCEPTION:` is its report (the same three lines
+  follow every halt in QEMU). So one core halted the other three, and the only line it said before was the
+  `USER PF`. `pf_handler` halts after a ring-3 fault only if `kill_current` comes back, and it said nothing when
+  it did. On a core running as core 0, `current_task_slot` is core 0's task: it would kill that one, not the
+  task that faulted, and come back. That fits; it is not shown. No double-fault line this time.
+- **What this explains of the first crash.** A core whose flag is gone runs as core 0: on core 0's current task,
+  syscall slot and kernel stack, beside core 0 itself. Two cores on one kernel stack is how the first crash
+  double-faulted. The corruption is the cause; the faults are what follows from it.
+- **What it does not say:** who wrote the table. It is carved once at boot from `alloc_contiguous` and never
+  freed; it is the kernel's alone, mapped only through the direct map.
+- **A lead, not shown: both crashes came as `xhci` was respawned.** The first at the line `task: 'xhci' spawned
+  OK on core 2`; the second 23 ms after `xhci`'s spawn (its DMA arena at phys `0x3f31000`, bus mastering enabled
+  at 11:01:59.749, the miss at .772). The Wyse has no IOMMU the kernel drives, so `xhci`'s controller can write
+  any physical address, and an xHCI TRB is 16 bytes, the size of the two entries cleared. In QEMU the per-core
+  arenas sit below 1 MiB (`0x6a000` to `0x87000`); where they sit on the Wyse is what step 3 prints first.
+
+## Step 3: watch the table for the writer (built 2026-12-17)
+
+- **Each arena's address at boot.** `percpu::alloc_arena` says each per-core arena's type, page count and
+  physical address, so the next report can be set beside what sits next to the table.
+- **A free of an arena frame is refused and said.** Unlike a DMA arena, a per-core arena had no protection from
+  `free_frame`, so a kill-path reclaim walking a stale page table could hand one back to the pool, and its next
+  owner would write it. `allocator::free` now asks `percpu::arena_of` and refuses such a free with a
+  `free_frame: REFUSED to free phys ..., a frame of per-core arena #N` line (the first, then every 512th). If this
+  line appears, it names the cause; if the refusal also stops the crash, that is the fix.
+- **A hardware write watch on the table, on every x86 core.** Each core points DR0 to DR3 at the table's first
+  four entries, data writes only, on its first tick once it is ready (`boot::arm_core_state_watch`, from
+  `note_irq`); its own `mark_ready` was the last legitimate write. A CPU store there raises #DB, and `db_handler`
+  says DR6 (which entry), the LAPIC id, the RIP after the writing instruction, CS and RSP, then halts every core.
+  If the flags are cleared and the watch does not fire, the writer is not a CPU store through the kernel's own
+  address for the table: a device's DMA, or a second mapping of the frame.
+- **The miss table shows each entry's index too**, the entry's own first word, set to the core's number at
+  boot and never written: if it changed as well, the entry was overwritten whole.
+- **A fault handler whose `kill_current` comes back says so** (`say_kill_returned`, in `pf_handler`,
+  `gpf_handler` and `exc_dispatch`) with this core's id and whether a ready core has it, before it halts every
+  core, rather than halting in silence.
+- **Proved to fire** with `core-state-write-test`: core 1's 300th tick clears its own flag with an ordinary store.
+  In QEMU, `-smp 4`: `write watch: DR6 0x00000000ffff0ff2 (bit k: entry k, ...), LAPIC id 0x1, the instruction
+  before RIP 0xffffffff8010b500, CS 0x8`: bit 1, core 1's entry, from core 1, in ring 0. Then every core halted.
 
 ## The Wyse's `net speed` on this image
 

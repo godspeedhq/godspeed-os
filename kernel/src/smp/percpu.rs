@@ -21,7 +21,7 @@
 //! `task/scheduler.rs` (§18.5) - stay `unsafe`-free behind the safe accessors, the `SpinLock` discipline.
 
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Total cores the per-core arenas were sized for (Limine's live count, no ceiling). Set once at boot,
 /// before any AP starts; read everywhere a per-core loop needs the live width.
@@ -49,8 +49,51 @@ fn alloc_arena<T>(n: usize) -> *mut T {
     let pages = (bytes + 0xFFF) / 0x1000;
     let phys = crate::memory::allocator::alloc_contiguous(pages.max(1))
         .expect("percpu: frame allocator could not back a per-core arena");
+    record_arena(phys, pages.max(1), core::any::type_name::<T>());
     let hhdm = crate::arch::imp::page_tables::get_hhdm_offset();
     (hhdm + phys) as *mut T
+}
+
+// ---- Every arena's frames, recorded, and a free of one refused (backlog/134) ----
+//
+// On the Wyse the ready flags of cores 0 and 1 in `smp::core`'s arena were overwritten during chaos, while
+// the arena is carved once at boot and never freed. These arenas come from `alloc_contiguous`, which, unlike
+// a DMA arena, is not protected from `free_frame`: a kill-path reclaim walking a stale page table could hand
+// one back to the pool, and its next owner would write into it. So each carve is said at boot with its
+// physical address, and `allocator::free` refuses, and says, a free of any of their frames (`arena_of`).
+
+/// The most arenas recorded. Twelve are carved today on x86; a carve past this is said and not watched.
+const MAX_ARENAS: usize = 32;
+static ARENA_PHYS: [AtomicU64; MAX_ARENAS] = [const { AtomicU64::new(0) }; MAX_ARENAS];
+static ARENA_PAGES: [AtomicU32; MAX_ARENAS] = [const { AtomicU32::new(0) }; MAX_ARENAS];
+static ARENA_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Bit `i` set: arena `i` has been reported freed, so it is not said again.
+static ARENA_SAID: AtomicU32 = AtomicU32::new(0);
+
+fn record_arena(phys: u64, pages: usize, what: &str) {
+    let i = ARENA_COUNT.fetch_add(1, Ordering::Relaxed);
+    crate::kprintln!("percpu: arena #{} {} - {} page(s) at phys {:#x}", i, what, pages, phys);
+    if i >= MAX_ARENAS {
+        crate::kprintln!("percpu: arena #{} is past the {} watched; it is not checked", i, MAX_ARENAS);
+        return;
+    }
+    ARENA_PAGES[i].store(pages as u32, Ordering::Relaxed);
+    ARENA_PHYS[i].store(phys, Ordering::Release);
+}
+
+/// Which recorded arena, if any, holds the frame at `phys`. `allocator::free` asks it so a free of a boot
+/// arena's frame is refused and said rather than handed to the next owner. Lock-free reads of values
+/// written once at boot, so it can run under the allocator's lock.
+pub fn arena_of(phys: u64) -> Option<usize> {
+    let n = ARENA_COUNT.load(Ordering::Relaxed).min(MAX_ARENAS);
+    for i in 0..n {
+        let base = ARENA_PHYS[i].load(Ordering::Acquire);
+        let len = ARENA_PAGES[i].load(Ordering::Relaxed) as u64 * 0x1000;
+        if base != 0 && phys >= base && phys < base + len {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// A boot-allocated array of one `T` per core, accessed by SHARED reference ([`get`](PerCore::get)).
@@ -93,6 +136,12 @@ impl<T: Sync + 'static> PerCore<T> {
         // SAFETY: `base` points to `num_cores()` initialised, never-freed slots; `core < num_cores()`
         // by the caller's contract; `T: Sync` makes the shared `&T` sound across cores.
         unsafe { &*base.add(core) }
+    }
+
+    /// The arena's base address (0 before `init_with`), for a diagnostic that watches its bytes (x86's
+    /// debug-register watch on `smp::core`'s table, backlog/134). Forms no reference.
+    pub fn base_addr(&self) -> usize {
+        self.base.load(Ordering::Acquire) as usize
     }
 
     /// True once `init_with` has run (the arena is allocated). Lets a caller that might run BEFORE boot

@@ -42,6 +42,20 @@ FAILS. They may decrease freely.
 
 ---
 
+## 2026-12-17 - a write watch on the core table (backlog/134)
+
+On the Wyse, in chaos, the ready flags of cores 0 and 1 in `smp::core`'s table were cleared while their ids
+stayed intact, and the kernel never clears one. Each x86 core now points its debug registers at the table's
+entries once it is ready, so the next CPU write there traps and names the instruction; and a fault handler
+whose `kill_current` comes back says so before it halts. The free refusal for
+per-core arena frames (`allocator::free`, `percpu::arena_of`) adds no unsafe.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `arch/x86_64/boot.rs` | 107 -> 112 (+5) | `arm_core_state_watch`: one block writing DR0-DR3 and DR7 (ring 0, no memory touched). `db_stub`: the `#[unsafe(naked)]` attribute and the `unsafe extern "C" fn` of a #DB entry that passes the frame and calls the handler, the pattern of `df_stub`. `db_handler`: one block reading the five-word frame `db_stub` passed, DR6 and the LAPIC id, and writing through the lock-free serial writer, before every core is halted. `say_kill_returned`: one block reading the LAPIC id and writing through the lock-free serial writer, so a fault handler whose `kill_current` came back says so before it halts every core. |
+
+---
+
 ## 2026-12-04 - which system-on-chip this is: InspectKernel query 30 (feat/v1-groundwork)
 
 A new ungated query, so a driver for a fixed device - `pwm-audio` first - tells the boards that carry it apart from
@@ -2828,7 +2842,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/riscv64/mod.rs | 66 | permitted |
 | arch/s390x/mod.rs | 19 | permitted |
 | arch/x86_64/ap_boot.rs | 3 | permitted |
-| arch/x86_64/boot.rs | 107 | permitted |
+| arch/x86_64/boot.rs | 112 | permitted |
 | arch/x86_64/context_switch.rs | 11 | permitted |
 | arch/x86_64/fb.rs | 2 | permitted |
 | arch/x86_64/interrupts.rs | 26 | permitted |

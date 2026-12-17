@@ -1598,6 +1598,9 @@ pub(super) unsafe fn init_idt() {
         // silent reset.
         idt[8] = IdtEntry::new(df_stub as *const () as u64);
         idt[8].ist = 1;
+        // IDT[1] = #DB: the debug-register write watch on the core table (`arm_core_state_watch`,
+        // backlog/134). Nothing else in the kernel sets a debug register or the trap flag.
+        idt[1] = IdtEntry::new(db_stub as *const () as u64);
         idt[13]   = IdtEntry::new(gpf_stub  as *const () as u64);
         idt[14]   = IdtEntry::new(pf_stub   as *const () as u64);
         idt[32]   = IdtEntry::new(timer);
@@ -1701,6 +1704,103 @@ double fault: LAPIC id ");
         serial_hex64_nolck(rsp);
         serial_puts_nolck(b", CR2 ");
         serial_hex64_nolck(cr2);
+        serial_puts_nolck(b"\n");
+    }
+    super::halt_all_cores()
+}
+
+/// A fault handler's `kill_current` came back, so the faulting task was not the one killed and this core
+/// is about to halt every core. Said, because the halt itself says nothing: on the Wyse a `USER PF` was
+/// followed by every core halting and no reason (backlog/134), on a core that ran as core 0 and so held
+/// core 0's current task, not its own.
+fn say_kill_returned(what: &[u8]) {
+    // SAFETY: the LAPIC id read is the arch's own MMIO read, mapped since boot; the lock-free serial writer
+    // is valid from any context, which a fault handler is.
+    unsafe {
+        let id = get_lapic_id();
+        serial_puts_nolck(b"\nKERNEL PANIC: a ring-3 ");
+        serial_puts_nolck(what);
+        serial_puts_nolck(b" killed a task and the handler came back, so the task that faulted is still on this core - halting (backlog/134); LAPIC id ");
+        serial_hex64_nolck(id as u64);
+        match crate::smp::core::ready_core_of(id) {
+            Some(c) => { serial_puts_nolck(b" (core "); serial_hex64_nolck(c as u64); serial_puts_nolck(b")\n"); }
+            None => serial_puts_nolck(b" (NO ready core has this id, so it ran as core 0)\n"),
+        }
+    }
+}
+
+// ---- The core table's write watch (backlog/134) ----
+//
+// On the Wyse, during chaos, the ready flags of cores 0 and 1 in `smp::core`'s table were cleared while their
+// ids stayed intact; the kernel sets a ready flag once and never clears it, and a core whose flag is gone runs
+// as core 0, on core 0's kernel stack, which is how the machine double-faulted. Each core points its four
+// debug registers at the table's first four 8-byte entries, write-only, once it is ready, so the next CPU
+// write there traps here and names the instruction. A write that does not trap is not a CPU store through
+// the kernel's own address for the table: a device's DMA, or a second mapping of the frame.
+
+/// Bit `c`: core `c` has armed its watch.
+static WATCH_ARMED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Point this core's debug registers at the core table, once, after the core is ready (its own
+/// `mark_ready` is the last legitimate write). Called from the timer path (`note_irq`).
+pub fn arm_core_state_watch(core: usize) {
+    use core::sync::atomic::Ordering;
+    if core >= 64 || WATCH_ARMED.load(Ordering::Relaxed) & (1 << core) != 0 {
+        return;
+    }
+    if !crate::smp::core::is_ready(core as u32) {
+        return;
+    }
+    let Some((base, bytes)) = crate::smp::core::state_watch_range() else { return };
+    WATCH_ARMED.fetch_or(1 << core, Ordering::Relaxed);
+    let n = ((bytes + 7) / 8).min(4);
+    // Each slot k: local enable (bit 2k), R/W = 01 (data writes only, bits 16+4k), LEN = 10 (8 bytes,
+    // bits 18+4k). The table is page-aligned and each entry is 8 bytes, so every slot is 8-aligned.
+    let mut dr7: u64 = 0;
+    for k in 0..n {
+        dr7 |= (1 << (2 * k)) | (0b01 << (16 + 4 * k)) | (0b10 << (18 + 4 * k));
+    }
+    let a = |k: usize| if k < n { base + 8 * k as u64 } else { 0 };
+    // SAFETY: writing DR0-DR3 and DR7 is valid in ring 0 and touches no memory; the addresses are the
+    // core table's own entries, and a hit raises #DB, which `db_stub` handles.
+    unsafe {
+        core::arch::asm!("mov dr0, {0}", "mov dr1, {1}", "mov dr2, {2}", "mov dr3, {3}", "mov dr7, {4}",
+            in(reg) a(0), in(reg) a(1), in(reg) a(2), in(reg) a(3), in(reg) dr7,
+            options(nomem, nostack, preserves_flags));
+    }
+}
+
+/// #DB entry. The CPU pushed five words (RIP, CS, RFLAGS, RSP, SS), so the stack is 8 off the ABI's
+/// alignment; it is put right before the call. The handler is given the frame's address in `rdi`.
+#[unsafe(naked)]
+unsafe extern "C" fn db_stub() {
+    core::arch::naked_asm!("mov rdi, rsp", "sub rsp, 8", "call {h}", "ud2", h = sym db_handler)
+}
+
+/// A write hit the core table (or some other #DB arrived): say which entry, on which core, and where the
+/// writing instruction was, then stop the machine. A data breakpoint is a trap, so RIP is the instruction
+/// AFTER the write.
+extern "C" fn db_handler(frame: *const u64) -> ! {
+    // SAFETY: `frame` is the CPU's five-word #DB frame, which `db_stub` passed; reading DR6 and the
+    // LAPIC id has no side effects; the lock-free serial writer is valid from any context. This core is
+    // not coming back.
+    unsafe {
+        let rip = frame.read_volatile();
+        let cs = frame.add(1).read_volatile();
+        let rsp = frame.add(3).read_volatile();
+        let dr6: u64;
+        core::arch::asm!("mov {}, dr6", out(reg) dr6, options(nomem, nostack, preserves_flags));
+        let id = get_lapic_id();
+        serial_puts_nolck(b"\nKERNEL PANIC: a CPU write to the core table (backlog/134)\nwrite watch: DR6 ");
+        serial_hex64_nolck(dr6);
+        serial_puts_nolck(b" (bit k: entry k, the entry of core k), LAPIC id ");
+        serial_hex64_nolck(id as u64);
+        serial_puts_nolck(b", the instruction before RIP ");
+        serial_hex64_nolck(rip);
+        serial_puts_nolck(b", CS ");
+        serial_hex64_nolck(cs);
+        serial_puts_nolck(b", RSP ");
+        serial_hex64_nolck(rsp);
         serial_puts_nolck(b"\n");
     }
     super::halt_all_cores()
@@ -1915,6 +2015,7 @@ unsafe extern "C" fn gpf_handler(error_code: u64, fault_rip: u64, saved_cs: u64)
     // not return for a ring-3 fault). Only a ring-0 #GP (or a defensive fall-through) halts all cores.
     if saved_cs & 3 != 0 {
         crate::task::kill_current(crate::task::death::F_PROTECTION, fault_rip);
+        say_kill_returned(b"#GP");
     }
     crate::arch::x86_64::halt_all_cores()
 }
@@ -2017,6 +2118,7 @@ unsafe extern "C" fn pf_handler(error_code: u64, fault_rip: u64, hw_user_rsp: u6
         // An instruction fetch sets error-code bit 4 (I/D); the address is CR2 either way.
         let kind = if error_code & (1 << 4) != 0 { crate::task::death::F_INSTRUCTION } else { crate::task::death::F_MEMORY };
         crate::task::kill_current(kind, cr2);
+        say_kill_returned(b"#PF");
     }
     crate::arch::x86_64::halt_all_cores()
 }
@@ -2259,6 +2361,7 @@ unsafe extern "C" fn exc_dispatch(w0: u64, w1: u64, w2: u64, w3: u64, cs: u64) -
         // w0 for a frame without an error code (where w1 is CS), w1 for one with.
         let rip = if w1 == cs { w0 } else { w1 };
         crate::task::kill_current(crate::task::death::F_OTHER, rip); // ring-3: task dies, reschedule (does not return for a ring-3 fault)
+        say_kill_returned(b"exception");
     }
     crate::arch::x86_64::halt_all_cores() // ring-0, or a defensive fall-through
 }

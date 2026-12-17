@@ -432,6 +432,8 @@ pub fn note_irq(vector: u32) {
     // path's re-arm reads so it never restarts a countdown that is starving (`boot::TIMER`).
     if vector == 32 {
         boot::note_timer_fired(cid);
+        // The core table's write watch, armed on this core's first tick once it is ready (backlog/134).
+        boot::arm_core_state_watch(cid);
     }
 }
 

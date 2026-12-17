@@ -107,6 +107,12 @@ pub fn current_lapic_id() -> u32 {
 /// would ask `lapic_to_core_id` which core it is on. Not a panic: a core that checks in late (backlog/90
 /// D17) runs before it is ready, and that is the case worth seeing.
 pub fn check_this_core_known() {
+    #[cfg(feature = "core-state-write-test")]
+    if CORES_REPORTED.load(Ordering::Relaxed) {
+        if let Some(c) = ready_core_of(current_lapic_id()) {
+            test_clobber_own_ready(c as usize);
+        }
+    }
     if !CORES_REPORTED.load(Ordering::Relaxed) || MISS_SAID.load(Ordering::Relaxed) {
         return;
     }
@@ -136,11 +142,35 @@ pub fn check_this_core_known() {
     // ready and this id among them would be a torn read; one with a core not ready, or an id changed since
     // bring-up, is the corruption backlog/134 asks about. Fixed-width, one write per core, no formatting.
     for i in 0..num_cores() {
-        let mut e = *b"smp:   core 0x0000 has id 0x00000000, ready 0\n";
+        // `index` is the entry's own first word, set to the core's number at boot and never written again: if
+        // it changed too, the entry was overwritten whole, not only its flag (backlog/134).
+        let mut e = *b"smp:   core 0x0000 has id 0x00000000, ready 0, index 0x00000000\n";
         put_hex(&mut e[14..18], i as u32);
         put_hex(&mut e[28..36], CORE_LAPIC_ID.get(i).load(Ordering::Relaxed));
+        put_hex(&mut e[55..63], CORES.get(i).id);
         e[44] = if CORES.get(i).ready.load(Ordering::Acquire) { b'1' } else { b'0' };
         crate::arch::imp::serial_write_bytes_lockfree(&e);
+    }
+}
+
+/// The core table's address and length in bytes, for x86's debug-register write watch (backlog/134), or
+/// `None` before the arena exists. Each core's entry is 8 bytes (`id`, then `ready`).
+pub fn state_watch_range() -> Option<(u64, usize)> {
+    let base = CORES.base_addr();
+    if base == 0 {
+        return None;
+    }
+    Some((base as u64, num_cores() * core::mem::size_of::<CoreState>()))
+}
+
+/// `core-state-write-test`: core 1's 300th tick clears its own ready flag with an ordinary store, the
+/// write the Wyse saw happen, so the x86 write watch is shown to catch it (backlog/134). Test builds only.
+#[cfg(feature = "core-state-write-test")]
+pub fn test_clobber_own_ready(core: usize) {
+    static TICKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if core == 1 && TICKS.fetch_add(1, Ordering::Relaxed) == 300 {
+        crate::arch::imp::serial_write_bytes_lockfree(b"core-state-write-test: core 1 clears its own ready flag\n");
+        CORES.get(1).ready.store(false, Ordering::Release);
     }
 }
 
