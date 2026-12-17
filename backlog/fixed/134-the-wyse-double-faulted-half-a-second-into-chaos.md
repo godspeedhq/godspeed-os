@@ -1,6 +1,6 @@
 # 134. The Wyse double-faulted half a second into `chaos max-carnage`, beside a core that did not know its own id
 
-**Status: OPEN (2026-12-17). Seen twice in four 100-round runs. The cleared entries were the first 16 bytes of physical memory: on the Wyse the core table was carved at physical 0, where firmware writes. x86 now hands out nothing below 1 MiB (step 4); the Wyse runs chaos on it, and a page-0 watch says whether anything still writes there.** Found on the Dell Wyse 5070 card for
+**Status: FIXED (2026-12-17), Wyse-verified at `ff54d949`: five 100-round `chaos max-carnage all-services` runs, no crash, no ready flag lost, nothing written to page 0. The cause was where the core table lay, at physical 0, which firmware called usable; x86 now hands out nothing below 1 MiB. Who wrote page 0 is not known.**
 the `backlog/133` image (`1129ab08`, whose `tcp.rs` is `ef9fd959`'s; the kernel is the same).
 
 ## What was seen
@@ -190,3 +190,39 @@ as `xhci` was respawned still points at a controller DMA to address 0, or the fi
 **What closes this entry:** chaos runs on the Wyse with the floor, with no ready flag lost and no double
 fault, over at least the four runs it took to see the crash twice. A `lowmem:` line in those runs names the
 writer's timing; none says only that nothing wrote while watched.
+
+## Post-mortem (2026-12-17): five clean runs on the Wyse
+
+`ff54d949` on the Dell Wyse 5070, one boot, five runs of `chaos max-carnage all-services 100` (seeds
+271590056388364, 223143184354611, 263423952103880, 277087239141165, 239544821583302): 500 rounds, 3631 kills,
+the kernel alive after each. The boot said the floor and the watch:
+
+```
+allocator: no frame below phys 0x100000 is handed out - firmware writes there (backlog/134); the lowest usable frame is 0x0
+percpu: arena #0 kernel::smp::core::CoreState - 1 page(s) at phys 0x100000
+lowmem: watching phys 0x0..0x40, which the kernel no longer uses (backlog/134)
+```
+
+No `lowmem:` change, no `write watch:`, no refused free, no id miss, no "preferred core is not ready". Before
+the floor it crashed in two of four runs; five clean runs by chance alone would be about 3 in 100.
+
+**What it was.** Every core finds itself in a table of per-core state carved at boot from the first free
+frames. On the Wyse the firmware's memory map calls physical page 0 usable, the allocator had no low-memory
+rule, and the table landed there. Something cleared 16 bytes of it, two cores' ready flags; a core whose flag
+was gone matched no ready core, ran as core 0 on core 0's task and kernel stack, and two cores on one stack
+double-faulted. QEMU's map reserves page 0, so QEMU never showed it.
+
+**What is not known: the writer.** It was not a kernel store the write watch saw, and in 31 minutes of chaos
+nothing wrote page 0 once the kernel left it. Both crashes followed an `xhci` respawn, so a controller DMA to
+a null address, or firmware's legacy-USB handling, remains the likeliest; neither is shown. The `lowmem:`
+watch stays in, so a later write to page 0 on any x86 machine is said with its time.
+
+**What this left in the kernel**, all kept:
+
+- `page_tables::FIRST_ALLOCATABLE_PHYS` (x86 1 MiB, the rest 0) and the allocator's refusal below it.
+- `boot::check_low_memory`, the page-0 watch, and `lowmem-write-test`.
+- The core table's debug-register write watch and `core-state-write-test`; the arena list and refused-free
+  check (`percpu::arena_of`); the index column in the id-miss table; `say_kill_returned`.
+- Three ring-3 holes the commit reviews found on the way, each with an A14 case: a ring-3 `#DB` kills the task
+  (`adv-fault-db`), SYSCALL clears TF (`adv-fault-tf`), and every entry clears DF
+  (`x86::log_with_direction_flag`).
