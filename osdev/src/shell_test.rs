@@ -13021,7 +13021,10 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
            "a run by address answers latency, download and upload, in bytes and bits");
     check!(card.contains("plain http") && card.contains("time") && card.contains("found nothing"),
            "the card says it was plain http, and where the time went");
-    check!(!card.contains("failed"), "and nothing in it failed");
+    // The CARD's rows, not the whole console: a service's own log line shares the serial stream, and one that
+    // says "failed" about something else (the SDK dropping a metric sample under load) is not the card failing.
+    let card_failed = |t: &str| t.lines().any(|l| l.starts_with(' ') && l.contains("failed"));
+    check!(!card_failed(&card), "and nothing in it failed");
     let lines = served.lock().unwrap().clone();
     check!(lines.iter().any(|l| l.contains("download")) && lines.iter().any(|l| l.contains("upload")),
            "speed_server.py saw a download and an upload");
@@ -13041,7 +13044,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     // A target by name, then the same line turned off.
     let _ = run!(format!("write /system/services/net/speed \"mypc http://10.0.2.2:{sport}\"\r").as_bytes(), 30);
     let named = run!(b"net speed mypc\r", 120);
-    check!(named.contains("mypc") && named.contains("download") && !named.contains("failed"), "a target runs by its name");
+    check!(named.contains("mypc") && named.contains("download") && !card_failed(&named), "a target runs by its name");
     let _ = run!(format!("write /system/services/net/speed \"# mypc http://10.0.2.2:{sport}\"\r").as_bytes(), 30);
     let off = run!(b"net speed mypc\r", 60);
     check!(off.contains("turned off") && !off.contains("download"), "a target turned off with # is refused, and says so");
@@ -13057,6 +13060,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(hint.contains("net speed"), "`speedtest` answers with the Godspeed word");
     check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
 
+    for l in served.lock().unwrap().iter() { println!("net-speed: the server saw: {}", l.trim()); }
     let _ = child.kill();
     let _ = child.wait();
     let _ = server.kill();

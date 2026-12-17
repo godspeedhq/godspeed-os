@@ -29,9 +29,16 @@ use godspeed::ServiceContext;
 /// with `q` filling the table on the VisionFive - is answered by reclaiming an abandoned one
 /// (`Tcp::reclaim_idle`) instead.
 pub const MAX_CONNS: usize = 2;
-/// Per-connection send arena: data handed to us that the peer has not acknowledged yet. A segment
-/// cannot be dropped from here until its ACK arrives, because retransmission is reading from it.
-pub const SND_BUF: usize = 2048;
+/// Per-connection send arena, the SMALL one: data handed to us that the peer has not acknowledged yet. A
+/// segment cannot be dropped from here until its ACK arrives, because retransmission is reading from it. It is
+/// what a connection has when the large one below could not be had, and what the startup self-test uses.
+pub const SND_SMALL: usize = 2048;
+/// Per-connection send arena, the LARGE one: a region asked of the kernel once per slot, beside [`RCV_BIG`]
+/// ([`Tcp::give_buffers`]). It is the most this machine can have on the wire unacknowledged, so with the small
+/// arena an upload moved 2 KiB a round trip: 9 KiB/s on the T630's cable and its USB radio alike (2026-12-17,
+/// backlog/132). 64 KiB is the window a peer that does not scale can offer, so a larger arena would sit unused
+/// against most of them; `cwnd` still decides how much of it goes out.
+pub const SND_BIG: usize = 64 * 1024;
 /// Per-connection receive arena, the SMALL one: inside the connection, in `service_main`'s frame. Its FREE
 /// SPACE is what we advertise as the window, so it is the most un-read data a peer can push at this machine,
 /// and so how much a download moves per round trip. It is what a connection has when the large one below
@@ -240,9 +247,11 @@ pub struct Conn {
     /// Next byte we expect from the peer. This is what we ACK.
     pub rcv_nxt: u32,
 
-    /// Unacknowledged outbound data. `snd_buf[..snd_len]` corresponds to sequence numbers
+    /// Unacknowledged outbound data. the arena's `[..snd_len]` corresponds to sequence numbers
     /// `snd_una .. snd_una + snd_len`.
-    snd_buf: [u8; SND_BUF],
+    /// In `snd_big` when this slot has one ([`Tcp::give_buffers`]) and in `snd_small` when it does not.
+    snd_small: [u8; SND_SMALL],
+    snd_big: Option<godspeed::memory::Region>,
     snd_len: usize,
 
     /// Received, in-order, not yet read by the client: a ring of `rcv_len` bytes from `rcv_head`, in
@@ -356,7 +365,7 @@ impl Conn {
             state: State::Closed, fault: Fault::None, rid: 0, accepted: false, peer_mac: [0; 6],
             local_port: 0, remote_ip: [0; 4], remote_port: 0,
             snd_una: 0, snd_nxt: 0, snd_wnd: 0, iss: 0, rcv_nxt: 0,
-            snd_buf: [0u8; SND_BUF], snd_len: 0,
+            snd_small: [0u8; SND_SMALL], snd_big: None, snd_len: 0,
             rcv_small: [0u8; RCV_SMALL], rcv_big: None, rcv_head: 0, rcv_len: 0,
             rcv_shift: 0, snd_shift: 0, peer_ws: None, rcv_limit: RCV_BIG,
             ooo: [(0, 0); MAX_OOO], ooo_n: 0, gap_since_ms: 0,
@@ -376,8 +385,10 @@ impl Conn {
     /// for it back.
     fn reset(&mut self) {
         let big = self.rcv_big.take();
+        let snd = self.snd_big.take();
         *self = Conn::free();
         self.rcv_big = big;
+        self.snd_big = snd;
     }
 
     pub fn in_use(&self) -> bool { self.state != State::Closed || self.rid != 0 }
@@ -401,6 +412,39 @@ impl Conn {
     pub fn small_window(&mut self) {
         self.rcv_limit = RCV_RADIO;
     }
+
+    /// The send arena's size: the region, or the small arena.
+    fn snd_cap(&self) -> usize {
+        match &self.snd_big { Some(r) => r.len().min(SND_BIG), None => SND_SMALL }
+    }
+
+    fn snd_arena(&self) -> &[u8] {
+        let cap = self.snd_cap();
+        match &self.snd_big { Some(r) => &r.bytes()[..cap], None => &self.snd_small[..] }
+    }
+
+    fn snd_arena_mut(&mut self) -> &mut [u8] {
+        let cap = self.snd_cap();
+        match &mut self.snd_big { Some(r) => &mut r.bytes_mut()[..cap], None => &mut self.snd_small[..] }
+    }
+
+    /// Whether `poll_one` has new data it may send now: some not yet sent, inside both the peer's window and
+    /// `cwnd`. What a writer keeps polling for (`COP_SEND`), so what it wrote goes out at once.
+    pub fn can_send(&self) -> bool {
+        if !matches!(self.state, State::Established | State::CloseWait) { return false; }
+        let sent_off = self.snd_nxt.wrapping_sub(self.snd_una) as usize;
+        let usable = (self.snd_wnd as usize).min(self.cwnd as usize);
+        sent_off < self.snd_len && usable > sent_off
+    }
+
+    /// Whether written data is waiting that has not been sent, whether or not the windows let it go now.
+    pub fn has_unsent(&self) -> bool {
+        matches!(self.state, State::Established | State::CloseWait)
+            && (self.snd_nxt.wrapping_sub(self.snd_una) as usize) < self.snd_len
+    }
+
+    /// Free space in the send arena: how much the next write can take.
+    pub fn snd_room(&self) -> usize { self.snd_cap() - self.snd_len }
 
     fn rcv_ring(&mut self) -> &mut [u8] {
         let cap = self.rcv_cap();
@@ -985,11 +1029,13 @@ impl Tcp {
         self.damaged_len = 0;
     }
 
-    /// Give every slot its large receive arena ([`RCV_BIG`]), asked of the kernel once. How many slots got
-    /// one: a slot that did not keeps the small arena and works, slower, and the caller says so (26.7).
-    /// `spare` is a region already asked for (the self-test's), used first.
-    pub fn give_buffers(&mut self, ctx: &ServiceContext, mut spare: Option<godspeed::memory::Region>) -> usize {
+    /// Give every slot its large receive arena ([`RCV_BIG`]) and its large send arena ([`SND_BIG`]), each
+    /// asked of the kernel once. How many slots got each: a slot that did not keeps the small arena and works,
+    /// slower, and the caller says so (26.7). `spare` is a region already asked for (the self-test's), used
+    /// first.
+    pub fn give_buffers(&mut self, ctx: &ServiceContext, mut spare: Option<godspeed::memory::Region>) -> (usize, usize) {
         let mut given = 0usize;
+        let mut snd_given = 0usize;
         for c in self.conns.iter_mut() {
             if c.rcv_big.is_none() { c.rcv_big = spare.take(); }
             if c.rcv_big.is_none() {
@@ -998,8 +1044,12 @@ impl Tcp {
                 }
             }
             if c.rcv_big.is_some() { given += 1; }
+            if c.snd_big.is_none() {
+                c.snd_big = godspeed::memory::Region::alloc(ctx, SND_BIG).ok();
+            }
+            if c.snd_big.is_some() { snd_given += 1; }
         }
-        given
+        (given, snd_given)
     }
 
     /// Record one transmitted frame by its TCP flags, and whether the driver answered.
@@ -1027,6 +1077,16 @@ impl Tcp {
     }
 
     /// Is a slot free for a new connection now?
+    /// Whether any connection has data the windows let go now ([`Conn::can_send`]): the serve loop then
+    /// polls without waiting, as it does while frames arrive, and sends it (backlog/132).
+    pub fn can_send_any(&self) -> bool { self.conns.iter().any(|c| c.can_send()) }
+
+    /// Whether any connection has data on the wire not yet acknowledged: the serve loop then polls every
+    /// tick rather than every `POLL_MS`, so an acknowledgement is read when it comes (backlog/132).
+    pub fn in_flight(&self) -> bool {
+        self.conns.iter().any(|c| matches!(c.state, State::Established | State::CloseWait) && c.snd_len > 0)
+    }
+
     pub fn has_free_slot(&self) -> bool {
         self.conns.iter().any(|c| !c.in_use())
     }
@@ -1127,9 +1187,10 @@ impl Tcp {
     pub fn write(&mut self, rid: u64, data: &[u8]) -> usize {
         let c = match self.by_rid(rid) { Some(c) => c, None => return 0 };
         if !matches!(c.state, State::Established | State::CloseWait) { return 0; }
-        let room = SND_BUF - c.snd_len;
+        let room = c.snd_room();
         let n = data.len().min(room);
-        c.snd_buf[c.snd_len..c.snd_len + n].copy_from_slice(&data[..n]);
+        let at = c.snd_len;
+        c.snd_arena_mut()[at..at + n].copy_from_slice(&data[..n]);
         c.snd_len += n;
         n
     }
@@ -1992,7 +2053,8 @@ impl Tcp {
                     // arena. Only real data is dropped from it.
                     let data_acked = acked.min(c.snd_len);
                     if data_acked > 0 {
-                        c.snd_buf.copy_within(data_acked..c.snd_len, 0);
+                        let len = c.snd_len;
+                        c.snd_arena_mut().copy_within(data_acked..len, 0);
                         c.snd_len -= data_acked;
                     }
                     c.snd_una = seg.ack;
@@ -2195,7 +2257,7 @@ impl Tcp {
             if c.snd_len > 0 {
                 let n = c.snd_len.min(c.smss());
                 let mut tmp = [0u8; MSS];
-                tmp[..n].copy_from_slice(&c.snd_buf[..n]);
+                tmp[..n].copy_from_slice(&c.snd_arena()[..n]);
                 let w = c.adv(false);
                 c.rtt_timing = false;              // Karn: a resent segment cannot be timed
                 if c.retx_at_ms == 0 { c.retx_at_ms = now + c.rto_ms; }
@@ -2239,7 +2301,7 @@ impl Tcp {
             if c.snd_len > 0 {
                 let n = c.snd_len.min(c.smss());
                 let mut tmp = [0u8; MSS];
-                tmp[..n].copy_from_slice(&c.snd_buf[..n]);
+                tmp[..n].copy_from_slice(&c.snd_arena()[..n]);
                 let w = c.adv(false);
                 return emit(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
                             c.local_port, c.remote_port, c.snd_una, c.rcv_nxt,
@@ -2334,7 +2396,7 @@ impl Tcp {
                 let n = (c.snd_len - sent_off).min(c.smss()).min(allowed);
                 if n > 0 {
                     let mut tmp = [0u8; MSS];
-                    tmp[..n].copy_from_slice(&c.snd_buf[sent_off..sent_off + n]);
+                    tmp[..n].copy_from_slice(&c.snd_arena()[sent_off..sent_off + n]);
                     let seq = c.snd_nxt;
                     c.snd_nxt = c.snd_nxt.wrapping_add(n as u32);
                     if !c.rtt_timing {
@@ -2377,7 +2439,7 @@ impl Tcp {
                     // or it would be discarded as acknowledging something never sent. Advancing it
                     // also arms the retransmission timer, which is what bounds this against a peer
                     // that has silently gone away.
-                    let b = [c.snd_buf[sent_off]];
+                    let b = [c.snd_arena()[sent_off]];
                     let seq = c.snd_nxt;
                     c.snd_nxt = c.snd_nxt.wrapping_add(1);
                     if c.retx_at_ms == 0 { c.retx_at_ms = now + c.rto_ms; }

@@ -58,8 +58,8 @@ On 2026-10-19 (item 12 has the figures since):
    `.partial` it already keeps.
 6. **Writing to the disk halves a download in QEMU** (fetch 872 KiB/s, `download` about 300 KiB/s). Not
    measured on a board.
-7. **The send path, and `upload`.** Agreed order: `download` first, then make the send path fast (`SND_BUF`
-   is 2 KiB), then an `upload` utility, for an upload speed figure (reported, not passed or failed) and
+7. **The send path, and `upload`.** Agreed order: `download` first, then make the send path fast (the send arena
+   was 2 KiB, backlog/132), then an `upload` utility, for an upload speed figure (reported, not passed or failed) and
    sending files to a server.
 8. **Two connections at most** (`MAX_CONNS`). Four overflowed net-stack's stack; raising it needs the frames
    measured first.
@@ -369,7 +369,8 @@ so the figures above stay with the work they explain. In this order:
 4. **A plain `http://` read still parks for a tick** after finding nothing (`godspeed-pm/src/download.rs`; only
    `https://` busy-polls since `fb417544`). A 10 ms tick against a ~30 us read is the difference between megabytes
    and kilobytes a second; the same wait in `net speed` must not repeat it.
-5. **The send path** (item 7): `SND_BUF` is 2 KiB. `net speed`'s upload figure is the first real measure of it.
+5. **The send path** (item 7): the send arena was 2 KiB and a send waited for the scheduled poll. Taken up as
+   backlog/132, with its own card.
 6. **The USB radio (RTL8188CUS, `wifi-usb`)**, from the Pi 2's list above, in order: receive aggregation (several
    frames to a USB transfer, as `rtl8xxxu` can), the gen-1 IQ calibration, then the reply mailbox (backlog/74, a
    kernel change and the operator's to decide). Measured on the x86 boards too, where `xhci` is not the limit the
@@ -388,7 +389,7 @@ so the figures above stay with the work they explain. In this order:
 **Progress on `feat/net-speed` (2026-12-13, QEMU only, no card yet):**
 
 - Step 1: `net speed` is built (backlog/fixed/119). QEMU's user network, plain http to a server on the host: latency
-  3 ms, download 1.9 MiB/s, upload about 350 KiB/s with 804 sends refused for want of room in `SND_BUF`. QEMU
+  3 ms, download 1.9 MiB/s, upload about 350 KiB/s with 804 sends refused for want of room in the 2 KiB send arena. QEMU
   figures say nothing about a board's; the first card is the T630's cable and a radio.
 - Step 4: the plain `http://` reads and sends of `download` and `net speed` wait as `https://` does
   (`https::idle`: yield first, park only after a quiet spell), not a tick at once.

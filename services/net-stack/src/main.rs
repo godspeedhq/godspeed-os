@@ -1878,6 +1878,11 @@ fn poll_step(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState,
         t.spent.drain_ticks += td.wrapping_sub(t0);
     }
     let any = poll_frames(ctx, pending, st, t, net, asks, batch.as_ref(), t0, budget);
+    // WHAT THE WINDOWS NOW ALLOW GOES OUT IN THIS STEP: an acknowledgement just read may have opened them, and
+    // `poll_frames` sent at most one segment per connection (backlog/132).
+    for i in 0..tcp::MAX_CONNS {
+        if t.conns[i].can_send() { push_out(ctx, pending, t, net, i, t0, budget); }
+    }
     if counting && t.spent.since != 0 {
         t.spent.poll_ticks += gs::driver::wait::ticks(ctx).wrapping_sub(t0);
     }
@@ -2003,6 +2008,30 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
         }
     }
     any
+}
+
+/// Send what connection `i`'s windows allow now, segment after segment, without asking the driver for frames
+/// in between (backlog/132). `poll_one` gives one frame a call, so a poll alone sent one segment per connection
+/// per poll. Bounded by the caller's budget, counted from `t0`.
+fn push_out(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net: &tcp::Net, i: usize, t0: u64, budget: u64) {
+    let mut out = [0u8; 1600];
+    while t.conns[i].can_send() && gs::driver::wait::ticks(ctx).wrapping_sub(t0) < budget {
+        let n = t.poll_one(ctx, net, i, &mut out);
+        if n == 0 { break; }
+        let ts = gs::driver::wait::ticks(ctx);
+        let taken = nic_req_ms(ctx, pending, &Message::from_bytes(&out[..n]), POLL_TX_MS);
+        if t.spent.since != 0 {
+            t.spent.sends += 1;
+            t.spent.send_ticks += gs::driver::wait::ticks(ctx).wrapping_sub(ts);
+        }
+        if taken.is_none() {
+            t.poll_tx_slow = t.poll_tx_slow.saturating_add(1);
+            if t.poll_tx_slow == 1 || t.poll_tx_slow % 64 == 0 {
+                ctx.log_fmt(format_args!(
+                    "net-stack: a pushed frame was not taken by the driver within {} ms ({} so far) - the peer will retransmit", POLL_TX_MS, t.poll_tx_slow));
+            }
+        }
+    }
 }
 
 /// Feed a DRAIN BATCH (op 9) into the state machine.
@@ -3047,7 +3076,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut tcpst = tcp::Tcp::new(boot_tsc_hz, gs::driver::wait::ticks(&ctx));
     tcpst.warn_if_no_clock(&ctx);
     // The large receive arenas, asked for once. A slot without one still works, at the small window - said.
-    let given = tcpst.give_buffers(&ctx, spare);
+    let (given, snd_given) = tcpst.give_buffers(&ctx, spare);
+    if snd_given == tcp::MAX_CONNS {
+        ctx.log_fmt(format_args!("net-stack: tcp send arena {} KiB per connection", tcp::SND_BIG / 1024));
+    } else {
+        ctx.log_fmt(format_args!("net-stack: tcp - only {} of {} connections have the {} KiB send arena; the rest keep {} KiB, so an upload on them is slower",
+            snd_given, tcp::MAX_CONNS, tcp::SND_BIG / 1024, tcp::SND_SMALL / 1024));
+    }
     if given == tcp::MAX_CONNS {
         ctx.log_fmt(format_args!("net-stack: tcp receive window {} KiB per connection, scaled (RFC 7323)", tcp::RCV_BIG / 1024));
     } else {
@@ -3294,7 +3329,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // Any work owed on a schedule has to be driven by the schedule. Gating it on the
                     // service being idle means the busier it gets, the less it keeps its promises -
                     // which is exactly backwards.
-                    let interval = if streaming { 0 } else { ticks_ms(&ctx, POLL_MS) };
+                    // THREE PACES (backlog/132). Frames arriving, or data the windows let go: no wait. Data
+                    // on the wire awaiting its acknowledgement: every tick, so the acknowledgement is read
+                    // when it comes - left to POLL_MS, an upload on the T630 moved 2 KiB every 220 ms whatever
+                    // the link (9 KiB/s), while QEMU, whose every poll found frames, never waited at all.
+                    // Otherwise POLL_MS, so an idle machine costs what it did.
+                    let in_flight = tcpst.in_flight();
+                    let interval = if streaming { 0 } else if in_flight { ticks_ms(&ctx, 1) } else { ticks_ms(&ctx, POLL_MS) };
                     if gs::driver::wait::ticks(&ctx).wrapping_sub(last_poll) >= interval {
                         last_poll = gs::driver::wait::ticks(&ctx);
                         let st = NetState { our_ip, our_mac, gw_mac, gw_known, leased,
@@ -3303,8 +3344,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         // every established connection carries its own peer MAC on the `Conn`,
                         // so `poll_one` addresses its frames correctly whatever is passed here.
                         let net = tcp::Net { our_mac, peer_mac: gw_mac, our_ip };
-                        streaming = poll_step(&ctx, pending, &st, &mut tcpst, &net, &mut asks)
-                            && tcpst.conns.iter().any(|c| c.state == tcp::State::Established);
+                        streaming = (poll_step(&ctx, pending, &st, &mut tcpst, &net, &mut asks)
+                            && tcpst.conns.iter().any(|c| c.state == tcp::State::Established))
+                            || tcpst.can_send_any();
                         // WHILE FRAMES ARE ARRIVING, KEEP TAKING THEM, for up to STREAM_BURST_MS: one poll is one
                         // batch, two full frames at most, and a wait between batches is a scheduler tick on a
                         // board however short it is asked to be. Paced by the tick, the VisionFive took 465
@@ -3315,7 +3357,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             && gs::driver::wait::ticks(&ctx).wrapping_sub(burst) < ticks_ms(&ctx, STREAM_BURST_MS)
                         {
                             last_poll = gs::driver::wait::ticks(&ctx);
-                            streaming = poll_step(&ctx, pending, &st, &mut tcpst, &net, &mut asks);
+                            streaming = poll_step(&ctx, pending, &st, &mut tcpst, &net, &mut asks) || tcpst.can_send_any();
                         }
                     }
                     // AND THE ASK DEADLINES, HERE AS WELL AS AT THE TOP. This wait goes round without
@@ -3331,7 +3373,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         if pending.has_work() { continue 'serve; }
                         continue;
                     }
-                    if let Some(m) = gs::ipc::recv_within_ms(&ctx, POLL_MS) { break m; }
+                    if let Some(m) = gs::ipc::recv_within_ms(&ctx, if tcpst.in_flight() { 1 } else { POLL_MS }) { break m; }
                     // ---- DO NOT SLEEP ON WORK WE ALREADY HAVE ----
                     //
                     // The poll step just ran, and `nic_req`'s sifting displaces any client request
@@ -3718,9 +3760,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                     COP_SEND if right & RIGHT_WRITE != 0 => {
                         let took = tcpst.write(rid, body);
-                        // SHORT WRITES ARE REPORTED, not silently truncated. The send arena is
-                        // fixed, and a client that offered more than fits has to know how much was
-                        // taken or it will lose the tail without being told (§26.7).
                         resp[0] = (took & 0xff) as u8;
                         resp[1] = (took >> 8) as u8;
                         2

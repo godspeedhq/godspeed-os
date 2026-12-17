@@ -61,6 +61,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [112](112-the-package-registry-s-address-cannot-change.md) The package registry's address cannot change, and the default one carries a personal name
 - [125](125-main-does-not-require-the-code-owners-review.md) `main` does not require the code owner's review: `CODEOWNERS` asks, nothing enforces
 - [127](127-a-pci-driver-package-cannot-name-its-device.md) A PCI driver package cannot name its device, only its class: every PCI driver's device is now named by the supervisor (step 3, built); `hw_pci_id` still to build
+- [132](132-an-upload-ran-at-9-kib-s-whatever-the-link.md) An upload ran at 9 KiB/s whatever the link: a send waited for the scheduled poll, and the send arena was 2 KiB
 
 ## Fixed
 

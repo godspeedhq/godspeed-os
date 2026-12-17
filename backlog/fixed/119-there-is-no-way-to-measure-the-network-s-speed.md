@@ -99,7 +99,7 @@ note text is the console's alone.
 - **No verdict.** The card does not say why it was slow ("your router", "the server"); the `time` row says where
   the time went, measured, and the reader judges. A guessed cause is the thing this project refuses to print.
 - **No dial, no colour.** The bar `download` already draws is enough, and a pipe carries no decoration.
-- **Upload stops at a time cap** as well as a size, because it will start slow (`SND_BUF`, backlog/93 item 7), and
+- **Upload stops at a time cap** as well as a size, because it will start slow (the 2 KiB send arena, backlog/93 item 7, since backlog/132), and
   a test that takes minutes will not be run.
 
 ## The targets, and the settings
@@ -127,7 +127,7 @@ settings' (`utilities/61_godspeed.md` 3, backlog/fixed/114):
 ## Recorded
 
 - Running it against Cloudflare tells Cloudflare this machine's address, as any speed test does; the spec says so.
-- Upload depends on the send path backlog/93 item 7 names (`SND_BUF` is 2 KiB): the first figures will be low, and
+- Upload depends on the send path backlog/93 item 7 names (the send arena was 2 KiB; backlog/132): the first figures will be low, and
   that is a finding, not a reason to wait.
 - Peers: whatever runs it already reaches `net-stack`; `fs` for the settings. No privilege.
 
