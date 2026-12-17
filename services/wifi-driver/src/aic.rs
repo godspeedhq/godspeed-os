@@ -95,6 +95,9 @@ pub const VENDOR_BUS_HZ: u32 = 5_000_000;
 /// and the chip's interrupt sources enabled at both ends - which this host never takes, but the chip may
 /// gate the status register's reporting on them, so they are set exactly as the reference sets them.
 fn setup(h: &dyn SdioHost, ctx: &ServiceContext) -> bool {
+    // The 4-bit bus first, where Linux's SDIO core makes it, before any function driver runs
+    // (`backlog/135` step 2). A card that cannot is said and run 1-bit, as before.
+    let _ = sd::enable_4bit_bus(h, ctx);
     if !sd::set_block_size(h, F1, BLOCK_U32 as u16, ctx) || !sd::enable_function(h, F1, ctx) {
         return false;
     }

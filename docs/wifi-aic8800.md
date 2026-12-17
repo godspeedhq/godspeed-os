@@ -393,8 +393,9 @@ image this radio runs on 4 data lines at 4.95 MHz, about 2.5 MB/s of bus, where 
 400 kHz, about 50 KB/s.
 
 That is also why the two 25 MHz cards failed (`backlog/135`): nothing on this board runs the chip that fast.
-The driver now does the vendor's step at the vendor's point (`aic::setup`, `VENDOR_BUS_HZ`), still on one
-data line; the 4-bit bus is the next card, one change at a time.
+The driver now does the vendor's step at the vendor's point (`aic::setup`, `VENDOR_BUS_HZ`), and before it
+Linux's: the 4-bit bus (`sd::enable_4bit_bus`). The clock alone took the radio from 103 to about 800 KiB/s
+down (`backlog/135`).
 
 ## 6. Talking to the firmware
 

@@ -1,7 +1,7 @@
 # 135. The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 
-**Status: OPEN (2026-12-17). Step 1 built (the vendor's 4.95 MHz at the vendor's point, still one line), owed a
-VisionFive card; step 2 (the 4-bit bus) after it.** Taken up from `backlog/93` on the operator's word, after the
+**Status: OPEN (2026-12-17). Step 1 (the vendor's 4.95 MHz) carded at `18303cd8`: the radio about 8 times faster.
+Step 2 (the 4-bit bus) built, owed a VisionFive card.** Taken up from `backlog/93` on the operator's word, after the
 card round at `0ba68d1e`: "wifi on the vision5 is dog slow".
 
 ## What was seen
@@ -49,7 +49,22 @@ Not needed for steps 1 and 2, which never run above 4.95 MHz; recorded for whoev
    and the runtime run at it. Prediction: the clock line reads `4950000 Hz (asked 5000000 Hz, ciu 49500000 Hz,
    div 5)`; the upload, about 9 s at 400 kHz, takes well under half that; the radio joins; `net speed` over it
    rises several-fold from 103 KiB/s.
-2. **The 4-bit bus**: CCCR bus interface control (`0x07`) to 4-bit, then the host's `CTYPE` to 4-bit, as
-   `sdio_enable_4bit_bus` does. Linux does this before the vendor's clock change; it goes in as its own card.
+   **Carded 2026-12-17 at `18303cd8`, the cable out:** `dw_mmc card clock 4950000 Hz (asked 5000000 Hz, ciu
+   49500000 Hz, div 5)` straight after function setup; fmacfw's 327,440 bytes in 3,206 ms; joined; no bus error.
+
+   | radio | before (`0ba68d1e`) | step 1 (`18303cd8`) |
+   |---|---|---|
+   | download | 103 KiB/s | 815, 784 KiB/s |
+   | upload | 81 KiB/s | 494, 475 KiB/s |
+
+   The cable beside it unchanged (3.5 and 3.3 MiB/s down, 1.0 MiB/s and 956 KiB/s up).
+2. **Built: the 4-bit bus**, as Linux's `sdio_enable_4bit_bus` does and where its SDIO core does it, before any
+   function driver: first in `aic::setup`, the card's Bus Interface Control (`0x07`) bits 1:0 to `0b10` and
+   read back, then the host's `CTYPE` (`sd::enable_4bit_bus`, `SdioHost::set_bus_width_4`). The card says it
+   can: CCCR caps `0x1f`, LSC clear, a full-speed card; bus iface read `0x40` before. A card or host that
+   will not is logged and run 1-bit, as before. Prediction: `4-bit bus - card bus iface 0x40 -> 0x42, host
+   follows`, then the clock line ending `4-bit bus`; fmacfw well under its 3.2 s; `net speed` over the radio
+   up again, though by less than four times if the 32 KiB window (`backlog/136`'s first limit, which this
+   board's radio shares) is now what holds it: 815 KiB/s is already near what 32 KiB a round trip allows.
 3. **Only if both hold, and only with a reason:** high speed (CCCR `0x13`) or a clock above the vendor's.
    The vendor does not, so this would be past the reference and needs its own evidence first.
