@@ -356,7 +356,7 @@ network. Every backend with a radio routes by that live bit (`dwc2`'s, GENET's, 
 Taken up again at the operator's word ("I think we can eke out more power"). Kept here rather than in a new entry,
 so the figures above stay with the work they explain. In this order:
 
-1. **Measure first, with `net speed` (backlog/119).** Every figure above includes TLS, the disk or the bar. A LAN run
+1. **Measure first, with `net speed` (backlog/fixed/119).** Every figure above includes TLS, the disk or the bar. A LAN run
    against `scripts/speed_server.py` over plain HTTP gives the network path alone, cable and radio, both directions,
    with `net-stack`'s own breakdown. Each step below is one change per card, judged by that figure.
 2. **Why the data does not arrive (item 12's open question).** On the T630 the reads cost about 31 us and 115 of 2,515
@@ -375,9 +375,19 @@ so the figures above stay with the work they explain. In this order:
    kernel change and the operator's to decide). Measured on the x86 boards too, where `xhci` is not the limit the
    Pi 2's `dwc2` is.
 
+**The first card, T630, 2026-12-17 (`0573c6e8`, `net speed` against Cloudflare, plain http; backlog/fixed/119):**
+
+- Cable (RTL8168): latency 40 ms; download **6.5 MiB/s**, 25 MiB in 3.8 s (was 3.0 to 3.8 MiB/s by `download`).
+  Of its 3.8 s: 9,123 asks of `nic-driver` took 2,819 ms and brought 1.9 frames each, `net-stack` 133 ms, `net-stack`
+  waiting to be asked 854 ms; the reader waited 0.3 s. Upload **9 KiB/s**, 5,217 sends refused for room.
+- USB radio (RTL8188CUS): latency 50 ms; download **629 KiB/s** in the 25 s cap, the reader waiting 18.8 s of it;
+  39,976 asks of `nic-driver` brought 0.2 frames each. Upload **9 KiB/s**, 4,305 sends refused for room.
+- The upload is the same 9 KiB/s on both: about 2 KiB every 220 ms, the poll interval twice, not a round trip.
+  Step 5 is the next work.
+
 **Progress on `feat/net-speed` (2026-12-13, QEMU only, no card yet):**
 
-- Step 1: `net speed` is built (backlog/119). QEMU's user network, plain http to a server on the host: latency
+- Step 1: `net speed` is built (backlog/fixed/119). QEMU's user network, plain http to a server on the host: latency
   3 ms, download 1.9 MiB/s, upload about 350 KiB/s with 804 sends refused for want of room in `SND_BUF`. QEMU
   figures say nothing about a board's; the first card is the T630's cable and a radio.
 - Step 4: the plain `http://` reads and sends of `download` and `net speed` wait as `https://` does

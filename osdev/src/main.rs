@@ -4235,7 +4235,7 @@ fn run_download_test() {
     crate::shell_test::run_download(&image_path, persist, 2);
 }
 
-/// `osdev test net-speed` (backlog/119): `net speed` against `scripts/speed_server.py` on this host. Offline.
+/// `osdev test net-speed` (backlog/fixed/119): `net speed` against `scripts/speed_server.py` on this host. Offline.
 fn run_net_speed_test() {
     println!("\n=== net-speed: `net speed` against a server on this host ===");
     build_blockdev_fs("selftest", "");

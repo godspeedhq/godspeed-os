@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A speed test server for a PC on your network, for `net speed` (utilities/40_net.md 2a, backlog/119).
+"""A speed test server for a PC on your network, for `net speed` (utilities/40_net.md 2a, backlog/fixed/119).
 
     py scripts/speed_server.py              # every address of this PC, port 8080
     py scripts/speed_server.py --port 9000

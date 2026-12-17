@@ -1,6 +1,6 @@
 # 119. There is no way to measure the network's speed: `net speed`
 
-**Status: OPEN, BUILT (2026-12-13), card owed.** Asked for by the operator: "just as we use speedtest to test our
+**Status: FIXED (2026-12-17), T630 carded on its cable and the USB radio (Evidence, at the end).** Asked for by the operator: "just as we use speedtest to test our
 internet, I want GodspeedOS to be able to do the same". Design agreed in conversation the same day. Built on
 `feat/net-speed` and passing `osdev test net-speed` in QEMU (16 checks); closed when the T630's cable and one radio
 have given their first figures, recorded in backlog/93. "As built" at the end says where it differs from the mock.
@@ -158,3 +158,16 @@ one radio gives the first real figures, recorded in backlog/93.
   progress). The download's has it.
 - **Found and fixed on the way:** `net-stack` dropped full-size TCP sends met during a driver exchange
   (`HELD_BYTES`, backlog/93 progress).
+
+## Evidence
+
+T630, 2026-12-17, image `0573c6e8`, `net speed` against Cloudflare over plain http:
+
+| link | latency | download | upload |
+|------|---------|----------|--------|
+| cable, RTL8168, 1000 Mbit/s | 40 ms (connect 70 ms) | 6.5 MiB/s, 55 Mbit/s: 25.0 MiB in 3.8 s, 5% of the link | 9 KiB/s: 231 KiB in the 25 s cap, 5217 sends refused for room |
+| USB radio, RTL8188CUS, -44 dBm | 50 ms (connect 164 ms) | 629 KiB/s, 5 Mbit/s: 15.3 MiB in the 25 s cap | 9 KiB/s: 228 KiB in the 25 s cap, 4305 sends refused for room |
+
+The same upload on two links 3 ms of latency apart says the send path, not the network, sets it: backlog/93 step 5.
+Recorded there with the download's split. The card also showed the T630's settings file still carrying `use`,
+removed in backlog/fixed/115, refused by line, and fixed by the operator with `edit`.

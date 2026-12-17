@@ -12935,7 +12935,7 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// `osdev test net-speed` (backlog/119): `net speed` against `scripts/speed_server.py` on this host, which the guest
+/// `osdev test net-speed` (backlog/fixed/119): `net speed` against `scripts/speed_server.py` on this host, which the guest
 /// reaches at QEMU's host address (10.0.2.2): a run on the console and in a pipe, and the settings file - written on
 /// first use, a bad line named by its number, a line turned off with `#` honoured, a target by name. Needs nothing
 /// online; the figures are QEMU's user network and say nothing about a board's.

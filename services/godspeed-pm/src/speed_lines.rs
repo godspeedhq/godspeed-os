@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! `net speed`'s settings lines and its arithmetic (`utilities/40_net.md` 2a, backlog/119), with nothing outside
+//! `net speed`'s settings lines and its arithmetic (`utilities/40_net.md` 2a, backlog/fixed/119), with nothing outside
 //! `core`, so `scripts/host_test_check.py` runs the tests below on every build.
 //!
 //! **The file** is `/system/services/net/speed`, the operator's, one target a line: a name and an address,

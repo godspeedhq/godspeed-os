@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! `net speed`: how fast this machine's network is, and where the time goes (backlog/119, `utilities/40_net.md`).
+//! `net speed`: how fast this machine's network is, and where the time goes (backlog/fixed/119, `utilities/40_net.md`).
 //!
 //! **In this program, beside `download`, for the reason `download` is:** it needs exactly what the package manager
 //! already holds - `net-stack` for the connections, TLS and the roots for an `https://` target, `fs` for its

@@ -24,7 +24,7 @@ godspeed config edit      the settings file, opened in the editor, and checked w
   command.
 - `godspeed config` stays a report, pipes as records, and keeps naming the path, for scripts and for anyone who
   would rather `edit` it by hand.
-- The same shape serves `net speed config edit` (backlog/119); built once, used by both.
+- The same shape serves `net speed config edit` (backlog/fixed/119); built once, used by both.
 
 ## Done when
 
@@ -44,4 +44,4 @@ line named.
 - **Pinned** in `osdev test godspeed`: the file deleted, `config edit` writes it and opens the editor, `^Q` closes it
   and the registry report follows, the file is the shipped one, a trailing word is refused, and a bad line typed and
   saved is named as line 1 when the editor closes.
-- `net speed config edit` (backlog/119) will reuse the same shape when 119 is built.
+- `net speed config edit` (backlog/fixed/119) will reuse the same shape when 119 is built.

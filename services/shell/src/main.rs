@@ -16264,7 +16264,7 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
 /// `net speed`'s targets (`services/godspeed-pm/src/speed.rs`, `PATH`).
 const NET_SPEED_FILE: &str = "/system/services/net/speed";
 
-/// `net speed [config [edit] | <target>]` (`utilities/40_net.md` 2a, backlog/119). The measuring is the package
+/// `net speed [config [edit] | <target>]` (`utilities/40_net.md` 2a, backlog/fixed/119). The measuring is the package
 /// manager's, beside `download`, which already holds the network, TLS and the roots (`speed.rs`); the shell reads
 /// which link carries the frames and how fast it is, which only `nic-driver` knows, and passes it along.
 #[inline(never)]

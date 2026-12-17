@@ -551,7 +551,7 @@ const STASH_N: usize = 4;
 ///
 /// It was 1024, which no full-size send fits: every 1 KiB TCP send that arrived while this service was asking
 /// `nic-driver` for frames was dropped, and its client timed out. Nothing sent that much at once until
-/// `net speed`'s upload (backlog/119), which broke on its first send in QEMU (2026-12-13).
+/// `net speed`'s upload (backlog/fixed/119), which broke on its first send in QEMU (2026-12-13).
 const HELD_BYTES: usize = 2 + 6 + 1024;
 
 /// The DEFAULT hold for a request that does not say how long its client will wait.
@@ -1428,7 +1428,7 @@ const COP_CLOSE: u8 = 2;
 const COP_STAT: u8 = 3;
 /// Connection: where this service's time has gone since its count began (`tcp::Spent`), and this connection's
 /// unacknowledged bytes, without moving any data: what `net speed` reports as the split between `nic-driver`,
-/// this service and waiting to be asked (backlog/119). The count is the service's, not this connection's: it
+/// this service and waiting to be asked (backlog/fixed/119). The count is the service's, not this connection's: it
 /// starts at a connection's first read and starts again when a read connection is released, so a caller
 /// compares two answers and takes a smaller one as a restart, never as a measure.
 const COP_SPENT: u8 = 4;
