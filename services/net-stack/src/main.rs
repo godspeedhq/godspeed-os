@@ -1971,6 +1971,7 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
         // Unread bytes keep a slot only while its client may still read them (`Conn::reapable`).
         if c.reapable() {
             let rid = c.rid;
+            t.spent.srtt_ms = c.srtt_ms();
             t.forget(rid);
             let _ = gs::resource::revoke(ctx, rid);
             ctx.log("net-stack: a finished connection was reaped and its slot released");
@@ -2893,6 +2894,9 @@ fn report_spent(ctx: &ServiceContext, sp: &mut tcp::Spent) {
         ctx.log_fmt(format_args!(
             "net-stack: the connection's gaps - {} opened and filled, the data waited {} ms behind them, the longest {} ms",
             sp.gaps, sp.gap_ms, sp.gap_max_ms));
+        ctx.log_fmt(format_args!(
+            "net-stack: the connection's window - round trip {} ms (smoothed), {} data segments came with under two segments of window left, at most {} KiB unread",
+            sp.srtt_ms, sp.win_low, sp.unread_max / 1024));
     }
     *sp = tcp::Spent::default();
 }

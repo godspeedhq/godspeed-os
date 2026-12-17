@@ -402,6 +402,9 @@ impl Conn {
 
     pub fn in_use(&self) -> bool { self.state != State::Closed || self.rid != 0 }
 
+    /// The smoothed round trip (RFC 6298), 0 before any sample: the SYN and the first data sent are timed.
+    pub fn srtt_ms(&self) -> u64 { self.srtt_ms }
+
     /// The receive arena's size: the region, or the small arena, and no more than this connection may offer.
     fn rcv_cap(&self) -> usize {
         let have = match &self.rcv_big { Some(r) => r.len().min(RCV_BIG), None => RCV_SMALL };
@@ -955,6 +958,14 @@ pub struct Spent {
     pub gaps: u32,
     pub gap_ms: u64,
     pub gap_max_ms: u64,
+    /// The window a data segment found when it came: how many came while the window we offered was under
+    /// two segments, and the most unread data the arena held. A window that is often nearly shut with the
+    /// arena full means the client's reads are the limit; one that stays open means the window's size is
+    /// not (backlog/136, step 1). The connection's smoothed round trip, taken when it was released, is beside them:
+    /// a window a round trip is the most a download can move.
+    pub win_low: u32,
+    pub unread_max: u32,
+    pub srtt_ms: u64,
 }
 
 impl Tcp {
@@ -974,7 +985,8 @@ impl Tcp {
             tx_log: [0u8; 24], tx_n: 0,
             spent: Spent { since: 0, reads: 0, read_bytes: 0, read_ticks: 0, read_polls: 0, stashed: 0, polls: 0,
                            poll_ticks: 0, drains: 0, drain_ticks: 0, frames: 0, empty: 0, sends: 0, send_ticks: 0,
-                           seg_next: 0, seg_ahead: 0, seg_past: 0, seg_old: 0, gaps: 0, gap_ms: 0, gap_max_ms: 0 },
+                           seg_next: 0, seg_ahead: 0, seg_past: 0, seg_old: 0, gaps: 0, gap_ms: 0, gap_max_ms: 0,
+                           win_low: 0, unread_max: 0, srtt_ms: 0 },
         }
     }
 
@@ -2168,6 +2180,11 @@ impl Tcp {
                     } else {
                         s.seg_old = s.seg_old.saturating_add(1);
                     }
+                    let win = c.window() as usize;
+                    if win < 2 * c.smss() {
+                        s.win_low = s.win_low.saturating_add(1);
+                    }
+                    s.unread_max = s.unread_max.max((c.rcv_cap() - win) as u32);
                 }
                 if seg.seq == c.rcv_nxt {
                     let had_hole = c.ooo_n > 0;
