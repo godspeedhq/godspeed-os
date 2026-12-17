@@ -55,8 +55,13 @@ pub const RCV_SMALL: usize = 8192;
 /// **What it is for: a download as fast as the link.** A sender may have at most one window un-acknowledged,
 /// so a connection moves at most `window / round trip`: 8 KiB over a 25 ms internet path is 320 KiB/s
 /// whatever the link can do. 256 KiB over Cloudflare's ~35 ms is 7.3 MiB/s, and the T630's cable download
-/// reached 6.8 (2026-12-17): the window was the limit again, so 1 MiB (backlog/133).
-pub const RCV_BIG: usize = 1024 * 1024;
+/// reached 6.8 (2026-12-17).
+///
+/// **Not larger than the NIC's receive ring holds.** 1 MiB was tried (backlog/133) and the T630's download fell
+/// from 6.8 MiB/s to 2.7: a window lets the sender put that much on the wire at once, the RTL8168's 256-frame
+/// ring (about 370 KiB of segments) filled, the chip stopped its receiver ten times in one download, and 2,699
+/// segments had to be sent again. A larger window needs the frames taken off the ring faster first.
+pub const RCV_BIG: usize = 256 * 1024;
 /// The most a connection over a RADIO offers ([`Conn::small_window`]): 32 KiB, half of the 64 KiB region
 /// each radio driver reads the chip into, so a burst the window allows always fits one read. Under 64 KiB,
 /// so the window field holds it unscaled and the SYN asks no scale. It was [`RCV_SMALL`], 8 KiB, which over

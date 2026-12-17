@@ -1,6 +1,6 @@
 # 133. The TCP windows were the limit again, once the upload was fixed
 
-**Status: OPEN (2026-12-17), built, T630 card owed.** Asked for by the operator after the `backlog/fixed/132` card:
+**Status: OPEN (2026-12-17). The 1 MiB receive window made the T630 download worse and is taken back; the per-ask time is measured and is not the driver's. Next: why a same-core ask costs about 230 us.** Asked for by the operator after the `backlog/fixed/132` card:
 "Are you sure that's the best speed we can get? Can we eek out more for my internet's quite quick." Steps 1 and 3 of
 the plan agreed then; step 2 (the RTL8168's receive batching) is `backlog/93` step 3, next.
 
@@ -40,6 +40,27 @@ the messaging), over windows of 4,096 busy asks, and says what its own counter r
 - One `godspeed` check was found racing, not broken: the hello-driver package prints from its own task, and its line
   came after the install's prompt in two runs of four, one with this change and one without it, while the
   instrument showed `net-stack` never busy. The check now waits up to 20 s for the line before the next command.
+
+## The T630 card, 2026-12-17, image `da56d328`
+
+| link | download | upload | before (`d8415da8`) |
+|------|----------|--------|---------------------|
+| cable | **2.7 MiB/s**, 2,699 segments sent again, 11 gaps waiting 6.3 s | 1.5 MiB/s | 6.8 down, 1.8 up |
+| USB radio, two runs | 371 and 515 KiB/s | 529 and 642 KiB/s | 440 down, 767 up |
+
+- **The 1 MiB receive window is what made the cable download worse.** The RTL8168's ring is 256 frames, about
+  370 KiB of segments; a 1 MiB window let Cloudflare send more than that at once, the chip stopped its receiver
+  ten times in the one download (`RTL8168 receiver restarted`, ISR 0x00d5), and 5,014 segments arrived ahead of a
+  gap. `RCV_BIG` is back to 256 KiB, with why beside it. The radio's window is `RCV_RADIO`, 32 KiB, unchanged,
+  so its figures moving both ways is the radio, not this.
+- **The 256 KiB send ring did not raise the upload** (1.5 against 1.8, one run each), so 64 KiB was not its limit
+  after all; the round trip arithmetic matched by coincidence. It stays: it costs nothing, and with it the send
+  arena is ruled out. What limits the upload is not yet measured.
+- **Where an ask's time goes (`AskClock`):** on the cable, 20 to 35 us an ask inside `nic-driver` (ring, copy,
+  reply) and 320 to 670 us between asks. `net-stack` counted 3,506 ms in 13,597 asks of `nic-driver`, 258 us an
+  ask, so about 230 us of each is the messaging and scheduling around the ask, not the driver's work, against
+  about 50 us for a same-core round trip in BP1. A counter read measured under 1 us. That 230 us is the
+  download's next question: it is what limits how fast frames come off the ring, and so how large a window can be.
 
 ## Evidence owed
 
