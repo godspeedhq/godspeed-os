@@ -36,11 +36,11 @@ pub const SND_SMALL: usize = 2048;
 /// Per-connection send arena, the LARGE one: a region asked of the kernel once per slot, beside [`RCV_BIG`]
 /// ([`Tcp::give_buffers`]). It is the most this machine can have on the wire unacknowledged, so with the small
 /// arena an upload moved 2 KiB a round trip: 9 KiB/s on the T630's cable and its USB radio alike (2026-12-17,
-/// backlog/fixed/132). 64 KiB took the T630's cable upload to 1.8 MiB/s, which over Cloudflare's ~35 ms is that
-/// window a round trip; 256 KiB lifts it fourfold against a peer that scales its window (backlog/133). `cwnd`
-/// and the peer's window still decide how much of it goes out. A ring, so an acknowledgement moves a head
-/// rather than copying what is left down to the front.
-pub const SND_BIG: usize = 256 * 1024;
+/// backlog/fixed/132). 64 KiB took the T630's cable upload to 1.8 MiB/s. 256 KiB was tried (backlog/133) and the
+/// upload was lower in all three runs (cable 1.5 MiB/s, the USB radio 529 and 642 KiB/s against 767), so it is
+/// back to 64 KiB until what limits an upload is measured. `cwnd` and the peer's window still decide how much of
+/// it goes out. A ring, so an acknowledgement moves a head rather than copying what is left down to the front.
+pub const SND_BIG: usize = 64 * 1024;
 /// Per-connection receive arena, the SMALL one: inside the connection, in `service_main`'s frame. Its FREE
 /// SPACE is what we advertise as the window, so it is the most un-read data a peer can push at this machine,
 /// and so how much a download moves per round trip. It is what a connection has when the large one below

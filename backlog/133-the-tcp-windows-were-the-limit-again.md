@@ -1,6 +1,6 @@
 # 133. The TCP windows were the limit again, once the upload was fixed
 
-**Status: OPEN (2026-12-17). The 1 MiB receive window made the T630 download worse and is taken back; the per-ask time is measured and is not the driver's. Next: why a same-core ask costs about 230 us.** Asked for by the operator after the `backlog/fixed/132` card:
+**Status: OPEN (2026-12-17). The 1 MiB receive window and the 256 KiB send arena made the T630 worse and are both taken back; the per-ask time is measured and is not the driver's. Next: why a same-core ask costs about 230 us.** Asked for by the operator after the `backlog/fixed/132` card:
 "Are you sure that's the best speed we can get? Can we eek out more for my internet's quite quick." Steps 1 and 3 of
 the plan agreed then; step 2 (the RTL8168's receive batching) is `backlog/93` step 3, next.
 
@@ -53,9 +53,10 @@ the messaging), over windows of 4,096 busy asks, and says what its own counter r
   ten times in the one download (`RTL8168 receiver restarted`, ISR 0x00d5), and 5,014 segments arrived ahead of a
   gap. `RCV_BIG` is back to 256 KiB, with why beside it. The radio's window is `RCV_RADIO`, 32 KiB, unchanged,
   so its figures moving both ways is the radio, not this.
-- **The 256 KiB send ring did not raise the upload** (1.5 against 1.8, one run each), so 64 KiB was not its limit
-  after all; the round trip arithmetic matched by coincidence. It stays: it costs nothing, and with it the send
-  arena is ruled out. What limits the upload is not yet measured.
+- **The 256 KiB send ring lowered the upload in all three runs** (cable 1.5 against 1.8 MiB/s, the radio 529 and
+  642 against 767 KiB/s), so `SND_BIG` is back to 64 KiB; the ring stays, at that size. Whether the larger one
+  overran something further along, as the receive window overran the ring, is not shown: the card does not count
+  an upload's resends. What limits the upload is not yet measured.
 - **Where an ask's time goes (`AskClock`):** on the cable, 20 to 35 us an ask inside `nic-driver` (ring, copy,
   reply) and 320 to 670 us between asks. `net-stack` counted 3,506 ms in 13,597 asks of `nic-driver`, 258 us an
   ask, so about 230 us of each is the messaging and scheduling around the ask, not the driver's work, against
