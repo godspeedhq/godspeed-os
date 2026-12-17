@@ -1,6 +1,6 @@
 # 132. An upload ran at 9 KiB/s whatever the link
 
-**Status: OPEN (2026-12-17), fix built, T630 card owed.** Found by the T630 card for `backlog/fixed/119`, and taken up
+**Status: FIXED (2026-12-17), T630-verified: upload 9 KiB/s to 1.8 MiB/s on the cable and 767 KiB/s on the USB radio.** Found by the T630 card for `backlog/fixed/119`, and taken up
 on the operator's word: "yeah fix it now". It is `backlog/93` step 5 (the send path), given its own entry so it can
 close on its own card.
 
@@ -48,6 +48,13 @@ Two things in `net-stack`, each enough on its own:
   587 before (QEMU's acknowledgements come within a millisecond, so it cannot show the T630's gain; it shows nothing
   was lost, the client on either core); `osdev test godspeed` 170 of 170.
 
-## Evidence owed
+- T630, 2026-12-17, image `d8415da8` built clean, `net speed` against Cloudflare (boot: `tcp send arena 64 KiB per
+  connection`):
 
-- T630: `net speed` on the cable and on the USB radio.
+  | link | latency | download | upload, before | upload, after |
+  |------|---------|----------|----------------|---------------|
+  | cable, RTL8168 | 60 ms | 6.8 MiB/s | 9 KiB/s | **1.8 MiB/s**: 10 MiB in 5.5 s, 27 sends refused for room |
+  | USB radio, RTL8188CUS | 60 ms | 440 KiB/s | 9 KiB/s | **767 KiB/s**: 10 MiB in 13.3 s, 356 sends refused for room |
+
+  No pushed frame refused by the driver, no retransmission on the upload connections. The radio's upload is now
+  faster than its download; the download's limit is the radio's receive path (`backlog/93` step 6).

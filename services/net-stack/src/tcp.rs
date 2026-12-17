@@ -36,7 +36,7 @@ pub const SND_SMALL: usize = 2048;
 /// Per-connection send arena, the LARGE one: a region asked of the kernel once per slot, beside [`RCV_BIG`]
 /// ([`Tcp::give_buffers`]). It is the most this machine can have on the wire unacknowledged, so with the small
 /// arena an upload moved 2 KiB a round trip: 9 KiB/s on the T630's cable and its USB radio alike (2026-12-17,
-/// backlog/132). 64 KiB is the window a peer that does not scale can offer, so a larger arena would sit unused
+/// backlog/fixed/132). 64 KiB is the window a peer that does not scale can offer, so a larger arena would sit unused
 /// against most of them; `cwnd` still decides how much of it goes out.
 pub const SND_BIG: usize = 64 * 1024;
 /// Per-connection receive arena, the SMALL one: inside the connection, in `service_main`'s frame. Its FREE
@@ -1078,11 +1078,11 @@ impl Tcp {
 
     /// Is a slot free for a new connection now?
     /// Whether any connection has data the windows let go now ([`Conn::can_send`]): the serve loop then
-    /// polls without waiting, as it does while frames arrive, and sends it (backlog/132).
+    /// polls without waiting, as it does while frames arrive, and sends it (backlog/fixed/132).
     pub fn can_send_any(&self) -> bool { self.conns.iter().any(|c| c.can_send()) }
 
     /// Whether any connection has data on the wire not yet acknowledged: the serve loop then polls every
-    /// tick rather than every `POLL_MS`, so an acknowledgement is read when it comes (backlog/132).
+    /// tick rather than every `POLL_MS`, so an acknowledgement is read when it comes (backlog/fixed/132).
     pub fn in_flight(&self) -> bool {
         self.conns.iter().any(|c| matches!(c.state, State::Established | State::CloseWait) && c.snd_len > 0)
     }

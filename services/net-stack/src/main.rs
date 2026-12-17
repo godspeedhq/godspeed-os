@@ -1879,7 +1879,7 @@ fn poll_step(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState,
     }
     let any = poll_frames(ctx, pending, st, t, net, asks, batch.as_ref(), t0, budget);
     // WHAT THE WINDOWS NOW ALLOW GOES OUT IN THIS STEP: an acknowledgement just read may have opened them, and
-    // `poll_frames` sent at most one segment per connection (backlog/132).
+    // `poll_frames` sent at most one segment per connection (backlog/fixed/132).
     for i in 0..tcp::MAX_CONNS {
         if t.conns[i].can_send() { push_out(ctx, pending, t, net, i, t0, budget); }
     }
@@ -2011,7 +2011,7 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
 }
 
 /// Send what connection `i`'s windows allow now, segment after segment, without asking the driver for frames
-/// in between (backlog/132). `poll_one` gives one frame a call, so a poll alone sent one segment per connection
+/// in between (backlog/fixed/132). `poll_one` gives one frame a call, so a poll alone sent one segment per connection
 /// per poll. Bounded by the caller's budget, counted from `t0`.
 fn push_out(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net: &tcp::Net, i: usize, t0: u64, budget: u64) {
     let mut out = [0u8; 1600];
@@ -3329,7 +3329,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // Any work owed on a schedule has to be driven by the schedule. Gating it on the
                     // service being idle means the busier it gets, the less it keeps its promises -
                     // which is exactly backwards.
-                    // THREE PACES (backlog/132). Frames arriving, or data the windows let go: no wait. Data
+                    // THREE PACES (backlog/fixed/132). Frames arriving, or data the windows let go: no wait. Data
                     // on the wire awaiting its acknowledgement: every tick, so the acknowledgement is read
                     // when it comes - left to POLL_MS, an upload on the T630 moved 2 KiB every 220 ms whatever
                     // the link (9 KiB/s), while QEMU, whose every poll found frames, never waited at all.

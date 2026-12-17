@@ -59,7 +59,7 @@ On 2026-10-19 (item 12 has the figures since):
 6. **Writing to the disk halves a download in QEMU** (fetch 872 KiB/s, `download` about 300 KiB/s). Not
    measured on a board.
 7. **The send path, and `upload`.** Agreed order: `download` first, then make the send path fast (the send arena
-   was 2 KiB, backlog/132), then an `upload` utility, for an upload speed figure (reported, not passed or failed) and
+   was 2 KiB, backlog/fixed/132), then an `upload` utility, for an upload speed figure (reported, not passed or failed) and
    sending files to a server.
 8. **Two connections at most** (`MAX_CONNS`). Four overflowed net-stack's stack; raising it needs the frames
    measured first.
@@ -370,7 +370,7 @@ so the figures above stay with the work they explain. In this order:
    `https://` busy-polls since `fb417544`). A 10 ms tick against a ~30 us read is the difference between megabytes
    and kilobytes a second; the same wait in `net speed` must not repeat it.
 5. **The send path** (item 7): the send arena was 2 KiB and a send waited for the scheduled poll. Taken up as
-   backlog/132, with its own card.
+   backlog/fixed/132, with its own card.
 6. **The USB radio (RTL8188CUS, `wifi-usb`)**, from the Pi 2's list above, in order: receive aggregation (several
    frames to a USB transfer, as `rtl8xxxu` can), the gen-1 IQ calibration, then the reply mailbox (backlog/74, a
    kernel change and the operator's to decide). Measured on the x86 boards too, where `xhci` is not the limit the
@@ -385,6 +385,8 @@ so the figures above stay with the work they explain. In this order:
   39,976 asks of `nic-driver` brought 0.2 frames each. Upload **9 KiB/s**, 4,305 sends refused for room.
 - The upload is the same 9 KiB/s on both: about 2 KiB every 220 ms, the poll interval twice, not a round trip.
   Step 5 is the next work.
+- Step 5 done (backlog/fixed/132, image `d8415da8`): upload **1.8 MiB/s** on the cable and **767 KiB/s** on the USB
+  radio. The radio now sends faster than it receives (download 440 KiB/s), so step 6 is where it stands.
 
 **Progress on `feat/net-speed` (2026-12-13, QEMU only, no card yet):**
 

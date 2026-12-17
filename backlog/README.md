@@ -61,7 +61,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [112](112-the-package-registry-s-address-cannot-change.md) The package registry's address cannot change, and the default one carries a personal name
 - [125](125-main-does-not-require-the-code-owners-review.md) `main` does not require the code owner's review: `CODEOWNERS` asks, nothing enforces
 - [127](127-a-pci-driver-package-cannot-name-its-device.md) A PCI driver package cannot name its device, only its class: every PCI driver's device is now named by the supervisor (step 3, built); `hw_pci_id` still to build
-- [132](132-an-upload-ran-at-9-kib-s-whatever-the-link.md) An upload ran at 9 KiB/s whatever the link: a send waited for the scheduled poll, and the send arena was 2 KiB
 
 ## Fixed
 
@@ -135,7 +134,7 @@ Each file's name says what it was.
 [123](fixed/123-the-section-22-tests-and-the-lean-proofs-are-not-mapped.md)
 [124](fixed/124-the-tools-were-reviewed-as-gently-as-the-library.md)
 [126](fixed/126-there-is-no-guide-to-porting-a-driver-only-the-rule.md)
-[128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md) [130](fixed/130-the-kernel-still-made-five-small-choices.md) [119](fixed/119-there-is-no-way-to-measure-the-network-s-speed.md) [131](fixed/131-the-t630-xhci-would-not-reset-until-the-dongle-was-pulled.md)
+[128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md) [130](fixed/130-the-kernel-still-made-five-small-choices.md) [119](fixed/119-there-is-no-way-to-measure-the-network-s-speed.md) [131](fixed/131-the-t630-xhci-would-not-reset-until-the-dongle-was-pulled.md) [132](fixed/132-an-upload-ran-at-9-kib-s-whatever-the-link.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
 
 ## Not required
