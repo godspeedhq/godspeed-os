@@ -434,6 +434,10 @@ pub fn note_irq(vector: u32) {
         boot::note_timer_fired(cid);
         // The core table's write watch, armed on this core's first tick once it is ready (backlog/134).
         boot::arm_core_state_watch(cid);
+        // And who writes physical page 0, where the Wyse carved that table (backlog/134).
+        if cid == 0 {
+            boot::check_low_memory();
+        }
     }
 }
 

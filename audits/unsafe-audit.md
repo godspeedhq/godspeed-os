@@ -42,6 +42,17 @@ FAILS. They may decrease freely.
 
 ---
 
+## 2026-12-17 - x86 keeps out of its first 1 MiB, and watches what it left (backlog/134)
+
+The Wyse's core table was carved at physical 0, where firmware writes. The allocator now hands out
+nothing below `page_tables::FIRST_ALLOCATABLE_PHYS` (x86: 1 MiB; every other port 0; no unsafe).
+
+| File | Lines | Why |
+|------|-------|-----|
+| `arch/x86_64/boot.rs` | 112 -> 115 (+3) | `check_low_memory`: one block of volatile word reads of the first 64 bytes of the lowest frame the boot memory map called usable (physical 0 on the Wyse) through the direct map, only when that frame is below the 1 MiB floor; and one block writing through the lock-free serial writer when they change. Reads only, but for one block under the `lowmem-write-test` feature (test builds only) that writes one word at offset 0x8 so the watch is shown to fire. |
+
+---
+
 ## 2026-12-17 - every kernel entry clears the direction flag (backlog/134)
 
 Exception and interrupt delivery do not clear RFLAGS.DF, and only SYSCALL's SFMASK did, so a task that set
@@ -2869,7 +2880,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/riscv64/mod.rs | 66 | permitted |
 | arch/s390x/mod.rs | 19 | permitted |
 | arch/x86_64/ap_boot.rs | 3 | permitted |
-| arch/x86_64/boot.rs | 112 | permitted |
+| arch/x86_64/boot.rs | 115 | permitted |
 | arch/x86_64/context_switch.rs | 11 | permitted |
 | arch/x86_64/fb.rs | 2 | permitted |
 | arch/x86_64/interrupts.rs | 26 | permitted |

@@ -61,6 +61,18 @@ static mut BITMAP_PTR: *mut u8 = core::ptr::null_mut(); // free bitmap, at an HH
 static mut KPT_PTR:    *mut u8 = core::ptr::null_mut(); // kernel-PT-protected bitmap
 /// Frees of a per-core arena's frame refused (backlog/134); counted so the report can be rate-limited.
 static ARENA_FREES_REFUSED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The lowest frame the boot memory map called usable RAM (`u64::MAX` for none), set once at init. A
+/// usable region is in every port's direct map, so a diagnostic may read the frame through it (x86's
+/// low-memory watch, backlog/134). On the Dell Wyse 5070 it is physical 0.
+static LOWEST_USABLE_PHYS: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(u64::MAX);
+
+/// The lowest physical frame the boot memory map called usable, or `None` (see `LOWEST_USABLE_PHYS`).
+pub fn lowest_usable_phys() -> Option<u64> {
+    match LOWEST_USABLE_PHYS.load(core::sync::atomic::Ordering::Relaxed) {
+        u64::MAX => None,
+        p => Some(p),
+    }
+}
 static mut BITMAP_LEN: usize = 0; // bytes per bitmap = ceil(max_ram_frame / 8); the frame cap is ALLOCATOR.max_ram_frame
 
 /// The free bitmap as a slice (HHDM-backed).
@@ -166,6 +178,7 @@ impl BitmapAllocator {
             let start = frame_align_up(region.base);
             let end   = frame_align_down(region.base + region.len);
             if end <= start { continue; }
+            LOWEST_USABLE_PHYS.fetch_min(start, core::sync::atomic::Ordering::Relaxed);
             let last = (end / FRAME_SIZE) as usize;
             if last > self.max_valid_frame { self.max_valid_frame = last; }
             if end - start > largest_len { largest_len = end - start; largest_start = start; }
@@ -219,12 +232,21 @@ impl BitmapAllocator {
                 if kend > kstart && frame_phys >= kstart && frame_phys < kend { continue; }
                 // Skip the bitmaps' own storage (carved above) so alloc never hands it out.
                 if idx >= carve_first && idx < carve_last { continue; }
+                // Skip what the port reserves to firmware (x86: the first 1 MiB; backlog/134).
+                if frame_phys < crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS { continue; }
                 // SAFETY: idx < frame_cap == FRAME_CAP → within BITMAP_LEN; single-threaded init.
                 unsafe { bitmap_set_free(idx) };
                 self.free_frames += 1;
             }
         }
         self.total_frames = self.free_frames;
+        if crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS > 0 {
+            crate::kprintln!(
+                "allocator: no frame below phys {:#x} is handed out - firmware writes there (backlog/134); the lowest usable frame is {:#x}",
+                crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS,
+                LOWEST_USABLE_PHYS.load(core::sync::atomic::Ordering::Relaxed)
+            );
+        }
     }
 
     // SAFETY: caller must hold ALLOC_LOCKED; BITMAP and ALLOCATOR are exclusively accessible under the lock.

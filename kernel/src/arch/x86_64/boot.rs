@@ -1734,6 +1734,88 @@ fn say_kill_returned(what: &[u8]) {
     }
 }
 
+// ---- Who writes the low memory the kernel no longer uses (backlog/134) ----
+//
+// On the Wyse the core table sat at physical 0 and two of its entries (bytes 0x0-0xF) were cleared during
+// chaos by no kernel store. The kernel no longer hands out anything below 1 MiB
+// (`page_tables::FIRST_ALLOCATABLE_PHYS`), so nothing of ours lives there now. This only READS the first 64
+// bytes of the lowest frame the boot memory map called usable (physical 0 on the Wyse), when that frame is
+// below the floor, on core 0's tick, and says when they change and to what, so a writer (firmware, or a
+// device given a null DMA address) shows up with a time to set beside the log. It never writes there.
+
+/// The words last seen, and whether the first look has been taken.
+static LOWMEM_SEEN: [core::sync::atomic::AtomicU64; 8] = [const { core::sync::atomic::AtomicU64::new(0) }; 8];
+static LOWMEM_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Changes said so far; at most `LOWMEM_SAY_MAX`, so a frame firmware rewrites constantly cannot flood the log.
+static LOWMEM_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+const LOWMEM_SAY_MAX: u32 = 8;
+
+/// Compare the first 64 bytes of the lowest usable frame with what was last seen, and say a change. Core
+/// 0's tick only.
+pub fn check_low_memory() {
+    use core::sync::atomic::Ordering;
+    // Only a frame Limine maps into the direct map (a usable one), and only one the kernel keeps out of.
+    let phys = match crate::memory::allocator::lowest_usable_phys() {
+        Some(p) if p < super::page_tables::FIRST_ALLOCATABLE_PHYS => p,
+        _ => return,
+    };
+    if LOWMEM_SAID.load(Ordering::Relaxed) >= LOWMEM_SAY_MAX {
+        return;
+    }
+    let base = (super::page_tables::get_hhdm_offset() + phys) as *const u64;
+    let mut now = [0u64; 8];
+    for (k, w) in now.iter_mut().enumerate() {
+        // SAFETY: the frame at `phys` is usable RAM by the boot memory map, which the direct map covers;
+        // a volatile read of an aligned word through it has no side effect and forms no reference.
+        *w = unsafe { base.add(k).read_volatile() };
+    }
+    if !LOWMEM_TAKEN.swap(true, Ordering::Relaxed) {
+        for k in 0..8 { LOWMEM_SEEN[k].store(now[k], Ordering::Relaxed); }
+        crate::kprintln!("lowmem: watching phys {:#x}..{:#x}, which the kernel no longer uses (backlog/134)", phys, phys + 64);
+        return;
+    }
+    // `lowmem-write-test`: the 300th look writes one word at offset 0x8, the write the Wyse saw, so the
+    // watch is shown to say it. Test builds only; the next look sees it.
+    #[cfg(feature = "lowmem-write-test")]
+    {
+        static LOOKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if LOOKS.fetch_add(1, Ordering::Relaxed) == 300 {
+            // SAFETY: test builds only. The frame is usable RAM the allocator never hands out
+            // (`FIRST_ALLOCATABLE_PHYS`), mapped by the direct map as above; nothing of the kernel's is there.
+            unsafe { (base.add(1) as *mut u64).write_volatile(0x5EED_0000_0000_0134) };
+        }
+    }
+    let mut changed = false;
+    for k in 0..8 {
+        if LOWMEM_SEEN[k].load(Ordering::Relaxed) != now[k] { changed = true; }
+    }
+    if !changed {
+        return;
+    }
+    let n = LOWMEM_SAID.fetch_add(1, Ordering::Relaxed) + 1;
+    // SAFETY: the lock-free serial writer is valid from the tick.
+    unsafe {
+        serial_puts_nolck(b"lowmem: phys ");
+        serial_hex64_nolck(phys);
+        serial_puts_nolck(b" changed (backlog/134; change ");
+        serial_hex64_nolck(n as u64);
+        serial_puts_nolck(b" of at most 8 said):");
+        for k in 0..8 {
+            let was = LOWMEM_SEEN[k].load(Ordering::Relaxed);
+            if was != now[k] {
+                serial_puts_nolck(b" [+");
+                serial_hex64_nolck(8 * k as u64);
+                serial_puts_nolck(b"] ");
+                serial_hex64_nolck(was);
+                serial_puts_nolck(b" -> ");
+                serial_hex64_nolck(now[k]);
+            }
+        }
+        serial_puts_nolck(b"\n");
+    }
+    for k in 0..8 { LOWMEM_SEEN[k].store(now[k], Ordering::Relaxed); }
+}
+
 // ---- The core table's write watch (backlog/134) ----
 //
 // On the Wyse, during chaos, the ready flags of cores 0 and 1 in `smp::core`'s table were cleared while their

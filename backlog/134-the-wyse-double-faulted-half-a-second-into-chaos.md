@@ -1,6 +1,6 @@
 # 134. The Wyse double-faulted half a second into `chaos max-carnage`, beside a core that did not know its own id
 
-**Status: OPEN (2026-12-17). Seen twice in three 100-round runs. The second crash showed the cause's shape: the ready flags of cores 0 and 1 in the core table were cleared, their ids intact, and the kernel never clears one. Who wrote them is not known; step 3 watches the table for the writer.** Found on the Dell Wyse 5070 card for
+**Status: OPEN (2026-12-17). Seen twice in four 100-round runs. The cleared entries were the first 16 bytes of physical memory: on the Wyse the core table was carved at physical 0, where firmware writes. x86 now hands out nothing below 1 MiB (step 4); the Wyse runs chaos on it, and a page-0 watch says whether anything still writes there.** Found on the Dell Wyse 5070 card for
 the `backlog/133` image (`1129ab08`, whose `tcp.rs` is `ef9fd959`'s; the kernel is the same).
 
 ## What was seen
@@ -147,3 +147,46 @@ smp:   core 0x0003 has id 0x00000006, ready 1
 | USB radio, two runs | 458, 496 KiB/s (25 s cap) | 609, 529 KiB/s |
 
 The cable is well under the T630's 6.5 to 7.7 MiB/s on the same chip; why is not looked at here.
+
+## Step 3 on the Wyse (`fccfc741`, 2026-12-17): the table was at physical 0
+
+`chaos max-carnage all-services 100`, seed 229894136514318: 100 rounds, 727 kills, the kernel alive, no write
+watch, no refused free, no id miss. It did not come. But the boot said where the arenas were:
+
+```
+percpu: arena #0 kernel::smp::core::CoreState - 1 page(s) at phys 0x0
+percpu: arena #1 core::sync::atomic::Atomic<u32> - 1 page(s) at phys 0x2000
+...
+percpu: arena #26 kernel::arch::x86_64::boot::Tss - 1 page(s) at phys 0x1e000
+```
+
+So the 16 bytes cleared in the second crash, core 0's and core 1's entries, were physical `0x0` to `0xF`: the
+first four vectors of the real-mode interrupt vector table. Firmware reported that page usable, and the
+allocator, which had no low-memory rule at all, handed it out first. That memory is the PC's legacy low
+memory, which firmware still writes behind the OS (SMM handlers, legacy-USB emulation), and which any device
+given a null DMA address writes too. Linux reserves the first 1 MiB on x86 for that reason. In QEMU the arenas
+sat at `0x6a000` up, also below 1 MiB, but not at 0. Which writer it was is not shown; that both crashes came
+as `xhci` was respawned still points at a controller DMA to address 0, or the firmware's USB handoff.
+
+## Step 4: keep out of the first 1 MiB, and watch what was left (built 2026-12-17)
+
+- **The allocator hands out no frame below `page_tables::FIRST_ALLOCATABLE_PHYS`**, a constant every port
+  answers: x86 1 MiB, every other port 0. Said once at boot, with the lowest frame the map called usable.
+- **x86 watches the first 64 bytes of that lowest usable frame** when it is below the floor (physical 0 on
+  the Wyse), on core 0's tick (`boot::check_low_memory`), reading only. A change is said with the old and
+  new words, up to 8 times: so if a writer is still there, the log names when, to set beside `xhci`'s
+  respawns. The frame must be usable because Limine's direct map covers usable regions, not every kind.
+- **Shown in QEMU**, `-smp 4`: the floor moved arena #0 from `0x6a000` to `0x100000`; QEMU's lowest usable
+  frame is `0x6a000` (page 0 is not usable there, which is why the arenas never sat at 0 in QEMU), and with
+  `lowmem-write-test` (core 0's 300th look writes one word at offset 0x8):
+
+  ```
+  allocator: no frame below phys 0x100000 is handed out - firmware writes there (backlog/134); the lowest usable frame is 0x6a000
+  percpu: arena #0 kernel::smp::core::CoreState - 1 page(s) at phys 0x100000
+  lowmem: watching phys 0x6a000..0x6a040, which the kernel no longer uses (backlog/134)
+  lowmem: phys 0x000000000006a000 changed (backlog/134; change 0x0000000000000001 of at most 8 said): [+0x0000000000000008] 0x0000000000000000 -> 0x5eed000000000134
+  ```
+
+**What closes this entry:** chaos runs on the Wyse with the floor, with no ready flag lost and no double
+fault, over at least the four runs it took to see the crash twice. A `lowmem:` line in those runs names the
+writer's timing; none says only that nothing wrote while watched.
