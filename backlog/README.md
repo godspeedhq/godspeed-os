@@ -61,6 +61,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [112](112-the-package-registry-s-address-cannot-change.md) The package registry's address cannot change, and the default one carries a personal name
 - [125](125-main-does-not-require-the-code-owners-review.md) `main` does not require the code owner's review: `CODEOWNERS` asks, nothing enforces
 - [127](127-a-pci-driver-package-cannot-name-its-device.md) A PCI driver package cannot name its device, only its class: every PCI driver's device is now named by the supervisor (step 3, built); `hw_pci_id` still to build
+- [135](135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 
 ## Fixed

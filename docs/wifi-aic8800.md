@@ -380,10 +380,21 @@ size), start `0x40D`; each answered by its confirm. In order:
 The five files are embedded in the driver's image at build time (`aic_fw.rs`), as the CYW43455's are
 (`docs/wifi.md` 21); bringing the radio up does not depend on `fs`.
 
-**One discrepancy recorded, not resolved**: Radxa's source never changes the bus clock for the D80, but
-the board's log shows StarFive's build dropping it to 4.95 MHz for the upload. Uploading at a
-conservative clock costs a second; uploading too fast costs a chip that half-boots. The first version
-uploads slow.
+**The discrepancy, resolved (2026-12-17): StarFive runs this chip at 4.95 MHz for its whole life.**
+Radxa's source never changes the bus clock for the D80; StarFive's build of the same driver (its kernel's
+`drivers/net/wireless/aic8800D80`, branch `JH7110_VisionFive2_6.12.y_devel`) does, and not only for the
+upload. Its `aic_bsp_driver.h` sets `FEATURE_SDIO_CLOCK_V3` to 5 MHz (Radxa's: 150 MHz), and its
+`aicwf_sdiov3_func_init` adds a block Radxa's lacks: straight after CCCR `0xF2` = `0x7F`, before any
+firmware, the clock is set to that, and nothing raises it again (the runtime driver's own setting is inside
+`#if 0`). Before that, Linux's SDIO core has already put the card in high speed on a 4-bit bus
+(`bus-width = <4>`, `cap-sd-highspeed` in `jh7110-common.dtsi`; the Lite's `max-frequency` is 50 MHz), and
+`dw_mmc-starfive.c` adds nothing below the UHS modes (its sample phase is set only by tuning). So on its own
+image this radio runs on 4 data lines at 4.95 MHz, about 2.5 MB/s of bus, where this driver ran 1 line at
+400 kHz, about 50 KB/s.
+
+That is also why the two 25 MHz cards failed (`backlog/135`): nothing on this board runs the chip that fast.
+The driver now does the vendor's step at the vendor's point (`aic::setup`, `VENDOR_BUS_HZ`), still on one
+data line; the 4-bit bus is the next card, one change at a time.
 
 ## 6. Talking to the firmware
 
@@ -473,8 +484,9 @@ command from a chip nobody has powered before. Everything after it is protocol.
 - ~~How the firmware reports a lost link.~~ **Settled (2026-10-05): `SM_DISCONNECT_IND`**, reason 1 when the
   unread link was dropped and 0 after the host's own `radio off`. An access point switched off has not
   been tried.
-- The clock questions in sections 4 and 5: whether `CIU_HZ` is really 49.5 MHz, and whether the upload
-  needs the vendor's 4.95 MHz or tolerates more.
+- The clock questions in sections 4 and 5: whether `CIU_HZ` is really 49.5 MHz. (Whether the chip tolerates
+  more than the vendor's 4.95 MHz is answered as far as it needs to be: the vendor never runs it faster on
+  this board, section 5.)
 
 ## 10. Also done on this board, and what is left
 

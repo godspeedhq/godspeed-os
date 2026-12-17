@@ -27,6 +27,7 @@ EHCI_MMIO_BASE
 EMMC_DATA
 ETH_P_8021Q
 FB_READBACK_CHEAP
+FEATURE_SDIO_CLOCK_V3              # AICSemi aic8800 bsp (StarFive's linux JH7110_VisionFive2_6.12.y_devel, drivers/net/wireless/aic8800D80): 5 MHz there, 150 MHz in radxa-pkg/aic8800; the bus clock aic.rs takes (backlog/135) - external, 26.14
 GET_BOARD_MAC_ADDRESS
 GMAC0_RMII_RTX
 GMAC_CONFIG_ACS

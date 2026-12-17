@@ -299,6 +299,8 @@ On 2026-10-19 (item 12 has the figures since):
    may not be the whole limit; and how the reference runs this chip faster on this board (the host's sample
    and drive phase, a clock change after the power-on group, a 4-bit bus) has not been read. Read it first.
 
+   **Taken up on its own (2026-12-17): `backlog/135`.**
+
    **Recovery, the same day.** The dongle's first firmware block failed on the bus at boot on four boots and
    every control read after it was NAKed until it was replugged by hand: `wifi-usb` asks for a software
    replug now (`usbfn::OP_REPLUG`, `bab37ad0`; routed wrongly until `ae4805fb`). **Seen at `91e9448e`, and not

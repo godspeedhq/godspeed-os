@@ -42,6 +42,7 @@ pci_cfg_write                      # backlog/25-pci-selector-layout-is-packed-ab
 reacquire_via_registry             # docs/naming-design.md
 recover_or_revive                  # docs/arm32-usb-userspace.md
 registry_lookup                    # docs/naming-design.md
+sdio_enable_4bit_bus               # Linux drivers/mmc/core/sdio.c, how the SDIO core makes the bus 4-bit (CCCR 0x07, then the host); backlog/135 step 2 follows it - external, 26.14
 size_bytes                         # docs/persistence.md
 spawn_pong                         # docs/service-ownership.md
 write_hfnum                        # docs/arm32-usb-userspace.md
