@@ -9,9 +9,8 @@
 # SHRINK ONLY, on the same terms as its companion.
 
    2  kernel/src/task/scheduler.rs
-   6  sdk/rust/src/adversarial.rs
+   7  sdk/rust/src/adversarial.rs
    1  sdk/rust/src/ipc.rs
    4  sdk/rust/src/syscall.rs
    2  services/hw-enumerator/src/main.rs
    1  services/net-stack/src/main.rs
-   3  services/supervisor/src/main.rs

@@ -1599,7 +1599,7 @@ pub(super) unsafe fn init_idt() {
         idt[8] = IdtEntry::new(df_stub as *const () as u64);
         idt[8].ist = 1;
         // IDT[1] = #DB: the debug-register write watch on the core table (`arm_core_state_watch`,
-        // backlog/134). Nothing else in the kernel sets a debug register or the trap flag.
+        // backlog/134) for a ring-0 #DB; a ring-3 one goes on to `exc_stub_noec` and kills only its task.
         idt[1] = IdtEntry::new(db_stub as *const () as u64);
         idt[13]   = IdtEntry::new(gpf_stub  as *const () as u64);
         idt[14]   = IdtEntry::new(pf_stub   as *const () as u64);
@@ -1770,11 +1770,18 @@ pub fn arm_core_state_watch(core: usize) {
     }
 }
 
-/// #DB entry. The CPU pushed five words (RIP, CS, RFLAGS, RSP, SS), so the stack is 8 off the ABI's
-/// alignment; it is put right before the call. The handler is given the frame's address in `rdi`.
+/// #DB entry. A #DB from ring 3 (an `int1`, or a task that set the trap flag) is the task's, and goes to
+/// `exc_stub_noec` exactly as before the watch existed: that task dies, the machine carries on. Ring 3
+/// cannot write the kernel's table, so the watch loses nothing. A ring-0 #DB is the watch: the CPU pushed
+/// five words (RIP, CS, RFLAGS, RSP, SS), so the stack is 8 off the ABI's alignment, put right before the
+/// call, and the handler is given the frame's address in `rdi`.
 #[unsafe(naked)]
 unsafe extern "C" fn db_stub() {
-    core::arch::naked_asm!("mov rdi, rsp", "sub rsp, 8", "call {h}", "ud2", h = sym db_handler)
+    core::arch::naked_asm!(
+        "test byte ptr [rsp + 8], 3",
+        "jnz {user}",
+        "mov rdi, rsp", "sub rsp, 8", "call {h}", "ud2",
+        user = sym exc_stub_noec, h = sym db_handler)
 }
 
 /// A write hit the core table (or some other #DB arrived): say which entry, on which core, and where the

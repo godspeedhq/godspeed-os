@@ -3251,10 +3251,12 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a8-witness");
     let _ = probes::probe(&ctx, "adv-a9");
     let _ = probes::probe(&ctx, "adv-a10");
-    // A14 (kernel-audit C1/C2 regression): two ring-3 faulters (#GP, #DE) that must be KILLED by the
-    // kernel, and a monitor that witnesses the system surviving both. Self-contained, no peers.
+    // A14 (kernel-audit C1/C2 regression): three ring-3 faulters (#GP, #DE, #DB) that must be KILLED by
+    // the kernel, and a monitor that witnesses the system surviving them. Self-contained, no peers. The
+    // #DB one shows the core table's write watch (backlog/134) halts only for a ring-0 hit.
     let _ = probes::probe(&ctx, "adv-fault-gp");
     let _ = probes::probe(&ctx, "adv-fault-de");
+    let _ = probes::probe(&ctx, "adv-fault-db");
     let _ = probes::probe(&ctx, "adv-fault-mon");
     // A15 (kernel-audit V1 regression): a bad user pointer to a syscall must kill the CALLER, not halt
     // the machine. A faulter (bad ptr to `log`) + a monitor that witnesses the system surviving.

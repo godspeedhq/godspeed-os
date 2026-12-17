@@ -188,7 +188,7 @@ is complete when architecture-neutral code no longer knows that the ISA was adde
 
 **Arch-conditional code outside `arch/` is a ratchet, not a hand count.** `scripts/shared_surface_check.py`
 holds it against `SHARED-SURFACE.baseline.txt`: the figure may fall freely and may rise only with a
-recorded reason. It stands at **47 arch-conditional sites outside `arch/`: 2 in the neutral kernel, 45
+recorded reason. It stands at **39 arch-conditional sites outside `arch/`: 2 in the neutral kernel, 37
 above it**. The neutral kernel's two are `target_pointer_width` on one constant in `task/scheduler.rs`
 (a 32-bit address space cannot hold a 4 GiB virtual address, so the width is the real question, not an
 ISA standing in for one). Above the kernel, where the ISA still answers a board question it is asked once
@@ -200,7 +200,7 @@ tree. A device is named by its CLASS (the SDK's `hwclass`: `NIC`,
 `XHCI`, `EHCI`, `DWC2`, `FRAMEBUFFER`, PCI class codes) and the kernel resolves it, so a new board needs no
 new ISA test above the kernel.
 
-History: docs/constitution-history.md (4.1: 2026-09-12, 2026-09-13).
+History: docs/constitution-history.md (4.1: 2026-09-12, 2026-09-13, 2026-12-17).
 
 ### 4.2 SMP View (Per-Core)
 

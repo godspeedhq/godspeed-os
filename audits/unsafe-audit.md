@@ -18,7 +18,7 @@ checks the file matches source". `backlog/fixed/18` recorded the gap; this close
 | `sdk/rust/src/syscall.rs` | 8 | permitted (§18.1 - the syscall ABI) |
 | `sdk/rust/src/mmio.rs` | 9 | permitted (§18.1 - device registers) |
 | `sdk/rust/src/dma.rs` | 10 | permitted (§18.1 - DMA memory) |
-| `sdk/rust/src/adversarial.rs` | 10 | permitted (§18.1 - the red-team module) |
+| `sdk/rust/src/adversarial.rs` | 11 | permitted (§18.1 - the red-team module) |
 | `sdk/rust/src/memory.rs` | 3 | permitted (§18.1 - a task's own memory, 2026-10-17 amendment) |
 | `sdk/rust/src/service_context.rs` | **76** | **grandfathered floor** (§18.5; +1 `soc`, query 30, 2026-12-04 amendment; +1 `soc_nic`, query 29, 2026-10-28 amendment, backlog/fixed/21; -6 2026-10-28, the six uncalled USB-disk wrappers with syscalls 46-49, backlog/fixed/21; +1 `exit`, 2026-10-17 amendment; +2 `power_off_call` and `power_off_pending`, 2026-10-14 amendment - the query 28 site is `power_pending` since 2026-10-15, and the reboot wrappers ride `power_off_call`, so `reboot` on the deadline added none; +1 `device_power` and +1 `cpu_clock`, both by 2026-10-01 amendments; -1 2026-10-04, the dead `cache_send_slot` removed; +1 `boot_record_query`, 2026-10-08 amendment; -4 2026-10-10, the four retired spawn-by-name syscalls, backlog/fixed/80 K14; -3 2026-10-11, the dead NET_DEVICE wrappers, backlog/fixed/21) |
 | `sdk/rust/src/ipc.rs` | **8** | **grandfathered floor** (§18.5) |
@@ -52,7 +52,8 @@ per-core arena frames (`allocator::free`, `percpu::arena_of`) adds no unsafe.
 
 | File | Lines | Why |
 |------|-------|-----|
-| `arch/x86_64/boot.rs` | 107 -> 112 (+5) | `arm_core_state_watch`: one block writing DR0-DR3 and DR7 (ring 0, no memory touched). `db_stub`: the `#[unsafe(naked)]` attribute and the `unsafe extern "C" fn` of a #DB entry that passes the frame and calls the handler, the pattern of `df_stub`. `db_handler`: one block reading the five-word frame `db_stub` passed, DR6 and the LAPIC id, and writing through the lock-free serial writer, before every core is halted. `say_kill_returned`: one block reading the LAPIC id and writing through the lock-free serial writer, so a fault handler whose `kill_current` came back says so before it halts every core. |
+| `arch/x86_64/boot.rs` | 107 -> 112 (+5) | `arm_core_state_watch`: one block writing DR0-DR3 and DR7 (ring 0, no memory touched). `db_stub`: the `#[unsafe(naked)]` attribute and the `unsafe extern "C" fn` of a #DB entry that passes the frame and calls the handler, the pattern of `df_stub`. `db_handler`: one block reading the five-word frame `db_stub` passed, DR6 and the LAPIC id, and writing through the lock-free serial writer, before every core is halted. `say_kill_returned`: one block reading the LAPIC id and writing through the lock-free serial writer, so a fault handler whose `kill_current` came back says so before it halts every core. `db_stub` also sends a ring-3 #DB on to `exc_stub_noec` (no new line), so a task that traps kills only itself. |
+| `sdk/rust/src/adversarial.rs` | 10 -> 11 (+1) | `fault_debug_trap` (x86): one `int1` for A14, so a ring-3 #DB is shown to kill its task rather than reach the watch's halt. Touches no memory and no register. |
 
 ---
 

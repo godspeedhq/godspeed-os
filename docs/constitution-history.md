@@ -92,14 +92,14 @@ rule in the same change, with its date added to that section's History line.
 > (`shared_surface_check.py`); the neutral kernel had none.
 >
 > It does now - the same one, which is the honest shape since it is one property asked of two layers.
-> **The standing figure is 47 arch-conditional sites outside `arch/`: 2 in the neutral kernel, 45
+> **The standing figure is 39 arch-conditional sites outside `arch/`: 2 in the neutral kernel, 37
 > above it** (46 and 44 when this was written; the rise is board facts in `services/supervisor/build.rs` and
 > `services/wifi-driver/build.rs` - the Pi 4's radio (+1), the audio drivers (+4) and, on 2026-10-04,
 > the VisionFive's radio and nic-driver's radio bridge as its own fact (+4) - blessed together that day;
 > and on 2026-10-05 one fewer, when the VisionFive gained the bridge too and the bridge fact became the
 > radio fact by derivation rather than a second test of the instruction set (-1); then 54 until 2026-10-28,
 > when `nic-driver` stopped choosing its MAC by instruction set (-10 in its `main.rs`, +4 in a `build.rs` that
-> names only which backends an image carries) and a supervisor peer list lost one (-1); `docs/porting.md` has the per-file tree). It may fall freely and may not rise without a
+> names only which backends an image carries) and a supervisor peer list lost one (-1); then 47 until 2026-12-17, see the amendment below; `docs/porting.md` has the per-file tree). It may fall freely and may not rise without a
 > recorded reason. What is left is listed
 > rather than implied. **The neutral kernel is down to 2**, and both are `target_pointer_width` on
 > one constant - a 32-bit address space genuinely cannot hold a 4 GiB virtual address, so the width
@@ -108,6 +108,17 @@ rule in the same change, with its date added to that section's History line.
 > query 29, `soc_nic`, a read of a fact the kernel already held - not a responsibility; `backlog/fixed/21`). `hw-enumerator` packs a host-bridge
 > config selector that belongs in `arch/` (`backlog/25`), and the rest are the SDK's syscall seam,
 > which §18.1 designates and which is the one place the ISA is genuinely the question.
+
+> **Amendment 2026-12-17 (backlog/134): the standing figure is 39 - 2 in the neutral kernel, 37 above it.**
+> Eight sites went in the December driver-grant work, when each driver was given its device by its
+> contract rather than by instruction set: the supervisor's peer lists in `services/supervisor/src/main.rs`
+> (-3, `03d61851`), `services/block-driver/build.rs`'s disk table (-4, `a246bf07`) and two arms of
+> `services/supervisor/build.rs` (-2, `0109e784`, `0f703c1c`). The ratchet lets a count fall without a
+> record, so the baseline and this figure kept the old 47 until a rise forced a re-record. The rise is
+> one: `sdk/rust/src/adversarial.rs`, the test-only module §18.1 designates, gains an x86 `int1` for A14,
+> so a ring-3 debug exception is shown to kill its task now that the kernel's #DB entry also carries the
+> write watch on the core table (backlog/134). `int1` has no other ISA's spelling, and `probe`, its only
+> caller, is built for x86 alone. `docs/porting.md` has the per-file tree.
 
 ## 4.4 Kernel Anti-Scope
 

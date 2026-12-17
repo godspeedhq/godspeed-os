@@ -87,7 +87,7 @@ inherits it rather than rediscovering it.
 
 ## The edges: what you will touch anyway
 
-Zero was the goal and zero is not reached: there are **47 arch-conditional sites outside `arch/`**. They
+Zero was the goal and zero is not reached: there are **39 arch-conditional sites outside `arch/`**. They
 are listed here by kind, with what each would take to close, because a number without a reason is
 just a number. The per-file counts are `SHARED-SURFACE.baseline.txt`, which the ratchet owns.
 
@@ -102,15 +102,15 @@ This was 14 sites before 2026-09-13. The other 12 were per-device interrupt vect
 serial flush, the framebuffer memory type and the sub-tick sleep timer - all now seam members, all
 answered by every arch including the scaffolds.
 
-### 11 in the SDK - the designated seam, and mostly correct
+### 12 in the SDK - the designated seam, and mostly correct
 
 | what | why it is here |
 |------|----------------|
 | `sdk/rust/src/syscall.rs` (4) | `raw_syscall`, one body per ISA. A trap instruction and its register convention are properties of the instruction set and of nothing else. §18.1 names this file by hand. **You will write one of these. It is expected.** |
-| `sdk/rust/src/adversarial.rs` (6) | Deliberate ring-3 faults for §22 A14/C2 - a non-canonical read and a trapping divide, which have no portable spelling. **You do not need these to boot**; see `backlog/24` for why none of them currently runs off x86 anyway. |
+| `sdk/rust/src/adversarial.rs` (7) | Deliberate ring-3 faults for §22 A14/C2 - a non-canonical read, a trapping divide and a debug trap (`int1`), which have no portable spelling. **You do not need these to boot**; see `backlog/24` for why none of them currently runs off x86 anyway. |
 | `sdk/rust/src/ipc.rs` (1) | A timeout clamp on `target_pointer_width`, not on your ISA. If you are 64-bit it does not apply; if you are 32-bit it already covers you. |
 
-### 34 in the services - where the real work is left
+### 25 in the services - where the real work is left
 
 **Read this part before you assume a booting kernel means you are done.** CLAUDE.md §4.1: *an ISA
 port is not complete when it boots. It is complete when architecture-neutral code no longer knows
@@ -118,10 +118,8 @@ that the ISA was added.*
 
 | where | what it asks | what you must do |
 |-------|--------------|------------------|
-| `services/supervisor/build.rs` (15) | which USB host, which service images, whether PCI config space is reachable | **Add one arm to each table.** This is the designed place to answer, and it sets `has_xhci` / `has_dwc2` / `has_hw_enumerator` so `main.rs` needs nothing. |
-| `services/block-driver/build.rs` (4) | is the disk on a USB host, and which service owns it | **Add one arm.** Same shape. |
+| `services/supervisor/build.rs` (13) | which USB host, which service images, whether PCI config space is reachable | **Add one arm to each table.** This is the designed place to answer, and it sets `has_xhci` / `has_dwc2` / `has_hw_enumerator` so `main.rs` needs nothing. |
 | `services/shell/build.rs` (2) | what to call your arch in `version` | **Nothing** - it is derived from `CARGO_CFG_TARGET_ARCH`. Only add a line if your ISA needs a project-specific name, as arm32 does. |
-| `services/supervisor/src/main.rs` (3) | which peers `block-driver` and `nic-driver` need | **Add an arm** if your storage or NIC sits behind a USB host. |
 | `services/nic-driver/build.rs` (4) | which MAC backends this image CARRIES | **Add one arm** if your board's ethernet is soldered to the SoC: name the backend your ISA's images carry. Which one RUNS is the board's answer, not yours - `nic-driver` asks the kernel which controller its boot probe found (`soc_nic`, InspectKernel query 29), so a second board of your ISA with a different MAC is not driven as the wrong silicon. Until 2026-10-28 this was 10 sites in `main.rs` choosing the backend by instruction set (`backlog/fixed/21`). Your arch answers `soc_nic` in the seam. |
 | `services/hw-enumerator/src/main.rs` (3) | mechanism #1 or ECAM config-space selector | **Add an arm** if you have PCI. A port that is neither fails to COMPILE, which is deliberate - a wrong default would silently address the wrong registers. `backlog/25` has the clean form. |
 | `services/wifi-driver/build.rs` (2) | which SD host the board's radio sits behind (`dw_mmc` or Arasan) | **Add one arm** if your board has a radio. Same shape as the other build tables. |
@@ -159,17 +157,14 @@ godspeed/
 │   ├── syscall.rs                          [ 4 ]   + YOUR `raw_syscall`. One body per ISA: the trap
 │   │                                                 instruction and its register convention. This
 │   │                                                 one you WILL write, and it is expected.
-│   ├── adversarial.rs                      [ 6 ]   - not needed to boot. §22 fault primitives; see
+│   ├── adversarial.rs                      [ 7 ]   - not needed to boot. §22 fault primitives; see
 │   │                                                 backlog/24 for why none runs off x86 anyway.
 │   └── ipc.rs                              [ 1 ]   - nothing. Keys on register width, not on you.
 │
 └── services/                                       above the kernel, where the real work is left
-    ├── supervisor/build.rs                 [15 ]   + ONE ARM per table. The designed place to
+    ├── supervisor/build.rs                 [13 ]   + ONE ARM per table. The designed place to
     │                                                 answer; it sets has_xhci / has_dwc2 /
     │                                                 has_hw_enumerator so main.rs needs nothing.
-    ├── supervisor/src/main.rs              [ 3 ]   + one arm IF your storage or NIC sits behind a
-    │                                                 USB host (block-driver / nic-driver peers).
-    ├── block-driver/build.rs               [ 4 ]   + one arm: is the disk on USB, and whose host.
     ├── nic-driver/build.rs                 [ 4 ]   + one arm IF your MAC is on the SoC: which
     │                                                 backend your images carry. Which one RUNS
     │                                                 is the kernel's answer (`soc_nic`, query 29).
@@ -189,16 +184,16 @@ godspeed/
 **Legend.** `★` write it. `+` add to it, and the guide above says what. `-` do not, and if you find
 yourself doing so, that is [the rule](#adding-an-isa-the-seam-the-edges-and-the-rule).
 
-**Totals, and they are the honest ones.** 47 arch-conditional sites outside `arch/`: 2 in the neutral
-kernel and 45 above it. Of the 45, **27 are "add one arm to a build table"** - designed, expected,
-and cheap. The other 18 split into the SDK's syscall body you will write anyway (4), the seam the SDK
-is designated for (7), and 7 across THREE service files - `supervisor/src/main.rs` (3),
-`hw-enumerator` (3) and `net-stack` (1). One of those three has an open backlog entry saying what
-would close it for good: `backlog/25` for `hw-enumerator` (`nic-driver`'s, `backlog/fixed/21`, closed on
-2026-10-28 by asking the kernel which MAC is on the board). The
-other two do not, and that is honest rather than an omission - the supervisor's three are peer lists
-whose only alternative is a second copy of a fact `block-driver/build.rs` already owns, and
-`net-stack`'s one needs nothing from a porter at all.
+**Totals, and they are the honest ones.** 39 arch-conditional sites outside `arch/`: 2 in the neutral
+kernel and 37 above it. Of the 37, **21 are "add one arm to a build table"** - designed, expected,
+and cheap. The other 16 split into the SDK's syscall body you will write anyway (4), the seam the SDK
+is designated for (8), and 4 across TWO service files - `hw-enumerator` (3) and `net-stack` (1).
+`hw-enumerator`'s has an open backlog entry saying what would close it for good: `backlog/25`
+(`nic-driver`'s, `backlog/fixed/21`, closed on 2026-10-28 by asking the kernel which MAC is on the
+board). `net-stack`'s one needs nothing from a porter at all. Until 2026-12-06 there were 8 more: the
+supervisor's peer lists in `main.rs` (3) and `block-driver/build.rs`'s disk table (4) went when each
+driver was granted its device by its contract (`03d61851`, `a246bf07`), and two arms of the supervisor's
+board table with them (`0109e784`, `0f703c1c`).
 
 ## How you know where you are
 

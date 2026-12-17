@@ -127,6 +127,21 @@ pub fn fault_divide_by_zero() {
     }
 }
 
+/// A ring-3 debug exception for A14: `int1` raises #DB at CPL3. The kernel's #DB entry is also its write
+/// watch on the core table (backlog/134), which halts every core for a RING-0 hit; a ring-3 #DB must go to
+/// the ordinary exception path and kill only this task. x86 only: `probe`, its one caller, is built for
+/// no other port.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub fn fault_debug_trap() {
+    // SAFETY: an intentional trap for the A14 regression; `int1` raises #DB at CPL3 and a conforming
+    // kernel kills this task. The asm touches no memory (nomem/nostack) and no register.
+    unsafe {
+        // `int1` (ICEBP) by its one-byte opcode; LLVM's assembler has no mnemonic for it.
+        core::arch::asm!(".byte 0xf1", options(nostack, nomem));
+    }
+}
+
 /// A run of FRESH pages this task was just given by `AllocMem`, for the §22 P7 stale-translation test.
 ///
 /// P7 asks whether a dead task's translations can outlive it (CLAUDE.md 10.5): a writer stamps its
