@@ -795,13 +795,6 @@ impl SdioHost for Host<'_> {
     fn set_operating_clock(&self, hz: u32, ctx: &ServiceContext) -> bool {
         Host::set_operating_clock(self, hz, ctx)
     }
-    /// Not on this host yet: it runs 1-bit (see `reset`), and its 4-bit bus is `backlog/136` step 2.
-    fn set_bus_width_4(&self, four: bool, ctx: &ServiceContext) -> bool {
-        if four {
-            ctx.log("wifi-driver: 4-bit bus - not done on the Arasan host yet (backlog/136); staying 1-bit");
-        }
-        !four
-    }
     fn cmd(&self, c: Cmd, arg: u32) -> Option<u32> {
         self.cmd_word(cmdtm(c, None), arg)
     }

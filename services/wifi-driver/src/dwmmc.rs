@@ -30,8 +30,6 @@ const DW_CLKSRC: usize = 0x00c;
 const DW_CLKENA: usize = 0x010;
 const DW_TMOUT: usize = 0x014;
 const DW_CTYPE: usize = 0x018;
-/// `SDMMC_CTYPE_4BIT`: bit 0 for card 0 (the only card on this host), a 4-bit data bus.
-const CTYPE_4BIT: u32 = 1;
 const DW_BLKSIZ: usize = 0x01c;
 const DW_BYTCNT: usize = 0x020;
 const DW_INTMASK: usize = 0x024;
@@ -135,9 +133,6 @@ pub struct Host<'a> {
     /// The FIRST command after the card's power-up carries `INIT` (80 clocks before it), which a card
     /// needs to finish its own power-up. Linux keys it on `DW_MMC_CARD_NEED_INIT`, set at power-on.
     need_init: Cell<bool>,
-    /// The data bus width `CTYPE` is set to on every bus setup: 4-bit once `set_bus_width_4` says so, back
-    /// to 1-bit on a reset (the card's own reset returns it to 1-bit).
-    wide: Cell<bool>,
     last_int: Cell<u32>,
     last_cmd: Cell<u32>,
     /// `(BLKSIZ, BYTCNT)` packed as `BLKSIZ << 16 | BYTCNT` for the last data command, for `last_setup`.
@@ -160,7 +155,6 @@ impl<'a> Host<'a> {
             ctx,
             m,
             need_init: Cell::new(true),
-            wide: Cell::new(false),
             last_int: Cell::new(0),
             last_cmd: Cell::new(0),
             last_blk: Cell::new(0),
@@ -209,8 +203,7 @@ impl<'a> Host<'a> {
         wait::until(self.ctx, CONTROL_WAIT, || self.rd(DW_CMD) & CMD_START == 0).is_ok()
     }
 
-    /// `dw_mci_setup_bus`: clock off, update; divider, update; clock on (never low-power), update; the
-    /// bus width (`wide`).
+    /// `dw_mci_setup_bus`: clock off, update; divider, update; clock on (never low-power), update; 1-bit.
     /// `hz == 0` stops the clock. Returns false if the CIU never took an update.
     fn setup_bus(&self, hz: u32) -> bool {
         let upd = CMD_UPD_CLK | CMD_PRV_DAT_WAIT;
@@ -236,11 +229,10 @@ impl<'a> Host<'a> {
         if !self.send_ciu(upd) {
             return false;
         }
-        self.wr(DW_CTYPE, if self.wide.get() { CTYPE_4BIT } else { 0 });
+        self.wr(DW_CTYPE, 0);
         let actual = if div == 0 { CIU_HZ } else { CIU_HZ / div / 2 };
         self.ctx.log_fmt(format_args!(
-            "wifi-driver: dw_mmc card clock {} Hz (asked {} Hz, ciu {} Hz, div {}), {}-bit bus",
-            actual, hz, CIU_HZ, div, if self.wide.get() { 4 } else { 1 }));
+            "wifi-driver: dw_mmc card clock {} Hz (asked {} Hz, ciu {} Hz, div {})", actual, hz, CIU_HZ, div));
         true
     }
 
@@ -267,7 +259,6 @@ impl<'a> Host<'a> {
             "wifi-driver: dw_mmc reset, FIFO depth {} words (the device tree's; FIFOTH held a watermark implying {})",
             depth, held));
         self.need_init.set(true);
-        self.wide.set(false);
         self.setup_bus(IDENT_HZ)
     }
 
@@ -465,13 +456,6 @@ impl SdioHost for Host<'_> {
     }
     fn set_operating_clock(&self, hz: u32, _ctx: &ServiceContext) -> bool {
         self.setup_bus(hz)
-    }
-    /// `dw_mci_set_ios`'s bus width: `CTYPE` alone, nothing waits on it (Linux writes it in
-    /// `dw_mci_setup_bus` after the clock updates, which is where this writes it too).
-    fn set_bus_width_4(&self, four: bool, _ctx: &ServiceContext) -> bool {
-        self.wide.set(four);
-        self.wr(DW_CTYPE, if four { CTYPE_4BIT } else { 0 });
-        true
     }
     fn cmd(&self, c: Cmd, arg: u32) -> Option<u32> {
         self.cmd_inner(c, arg, 0)

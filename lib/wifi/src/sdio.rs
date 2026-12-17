@@ -122,9 +122,6 @@ pub trait SdioHost {
     fn park(&self, ctx: &ServiceContext) -> bool;
     /// Raise the card clock once the card is identified.
     fn set_operating_clock(&self, hz: u32, ctx: &ServiceContext) -> bool;
-    /// Move the HOST to a 4-bit data bus (`true`) or back to 1-bit. Only the host side: the card is told
-    /// first, by [`enable_4bit_bus`]. `false` when this host does not, said in its log.
-    fn set_bus_width_4(&self, four: bool, ctx: &ServiceContext) -> bool;
     /// Issue a command with no data phase and wait for it. The response's first word, or `None` when it
     /// did not complete (the reason is in the diagnostics).
     fn cmd(&self, c: Cmd, arg: u32) -> Option<u32>;
@@ -1035,39 +1032,6 @@ pub fn report_cccr(h: &dyn SdioHost, ctx: &ServiceContext) {
             h.last_int()
         )),
     }
-}
-
-/// CCCR Card Capability bit 6, `LSC`: a low-speed card, which supports a 4-bit bus only if bit 7 (`4BLS`)
-/// says so. A full-speed card (LSC clear) supports 4-bit by the specification.
-const CAPS_LSC: u8 = 0x40;
-const CAPS_4BLS: u8 = 0x80;
-
-/// Linux's `sdio_enable_4bit_bus`: tell the CARD first (Bus Interface Control bits 1:0 = `0b10`, the other
-/// bits kept), read it back, then move the host. In that order because a card still on 1-bit would not
-/// drive DAT1-3 and a host already on 4-bit would read garbage from them. `false`, logged, when the card
-/// cannot (a low-speed card without `4BLS`), refuses the write, or the host does not follow; the card is
-/// then put back on 1-bit so the two ends agree.
-pub fn enable_4bit_bus(h: &dyn SdioHost, ctx: &ServiceContext) -> bool {
-    let (Some(caps), Some(bus)) = (read_reg(h, 0, cccr::CARD_CAPS), read_reg(h, 0, cccr::BUS_IFACE)) else {
-        ctx.log_fmt(format_args!("wifi-driver: 4-bit bus - the CCCR could not be read (INT={:#010x})", h.last_int()));
-        return false;
-    };
-    if caps & CAPS_LSC != 0 && caps & CAPS_4BLS == 0 {
-        ctx.log_fmt(format_args!("wifi-driver: 4-bit bus - not supported by this card (caps {:#04x}: low speed, no 4BLS)", caps));
-        return false;
-    }
-    let want = (bus & !0x03) | 0x02;
-    if write_reg(h, 0, cccr::BUS_IFACE, want).is_none() || read_reg(h, 0, cccr::BUS_IFACE) != Some(want) {
-        ctx.log_fmt(format_args!(
-            "wifi-driver: 4-bit bus - the card did not take bus iface {:#04x} (INT={:#010x})", want, h.last_int()));
-        return false;
-    }
-    if !h.set_bus_width_4(true, ctx) {
-        let _ = write_reg(h, 0, cccr::BUS_IFACE, bus);
-        return false;
-    }
-    ctx.log_fmt(format_args!("wifi-driver: 4-bit bus - card bus iface {:#04x} -> {:#04x}, host follows", bus, want));
-    true
 }
 
 /// Walk the CIS tuple chain and return the manufacturer identification if it is there.

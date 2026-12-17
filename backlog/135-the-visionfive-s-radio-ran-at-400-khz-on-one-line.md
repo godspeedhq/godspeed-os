@@ -1,7 +1,7 @@
 # 135. The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 
-**Status: OPEN (2026-12-17). Step 1 (the vendor's 4.95 MHz) carded at `18303cd8`: the radio about 8 times faster.
-Step 2 (the 4-bit bus) built, owed a VisionFive card.** Taken up from `backlog/93` on the operator's word, after the
+**Status: OPEN (2026-12-17). Step 1 (the vendor's 4.95 MHz) carded at `18303cd8`: the radio about 8 times faster,
+and kept. Step 2 (the 4-bit bus) carded and taken back: no faster, and upload fell to a quarter, unexplained.** Taken up from `backlog/93` on the operator's word, after the
 card round at `0ba68d1e`: "wifi on the vision5 is dog slow".
 
 ## What was seen
@@ -58,13 +58,25 @@ Not needed for steps 1 and 2, which never run above 4.95 MHz; recorded for whoev
    | upload | 81 KiB/s | 494, 475 KiB/s |
 
    The cable beside it unchanged (3.5 and 3.3 MiB/s down, 1.0 MiB/s and 956 KiB/s up).
-2. **Built: the 4-bit bus**, as Linux's `sdio_enable_4bit_bus` does and where its SDIO core does it, before any
-   function driver: first in `aic::setup`, the card's Bus Interface Control (`0x07`) bits 1:0 to `0b10` and
-   read back, then the host's `CTYPE` (`sd::enable_4bit_bus`, `SdioHost::set_bus_width_4`). The card says it
-   can: CCCR caps `0x1f`, LSC clear, a full-speed card; bus iface read `0x40` before. A card or host that
-   will not is logged and run 1-bit, as before. Prediction: `4-bit bus - card bus iface 0x40 -> 0x42, host
-   follows`, then the clock line ending `4-bit bus`; fmacfw well under its 3.2 s; `net speed` over the radio
-   up again, though by less than four times if the 32 KiB window (`backlog/136`'s first limit, which this
-   board's radio shares) is now what holds it: 815 KiB/s is already near what 32 KiB a round trip allows.
-3. **Only if both hold, and only with a reason:** high speed (CCCR `0x13`) or a clock above the vendor's.
-   The vendor does not, so this would be past the reference and needs its own evidence first.
+2. **Tried and taken back: the 4-bit bus** (`509b2012`, carded 2026-12-17, reverted to step 1's code). Linux's
+   `sdio_enable_4bit_bus` order, card first then host, at the start of `aic::setup`. It took: `4-bit bus - card bus
+   iface 0x40 -> 0x42, host follows`, the clock line `4950000 Hz ... 4-bit bus`, the radio joined, no bus error.
+   It gained nothing and cost upload:
+
+   | radio | step 1, 1-bit | step 2, 4-bit |
+   |---|---|---|
+   | download | 815, 784 KiB/s | 767, 774 KiB/s |
+   | upload | 494, 475 KiB/s | 116, 117 KiB/s |
+   | fmacfw, 327,440 B | 3,206 ms | 3,196 ms |
+
+   **The bus is not the limit.** 327,440 bytes is about 0.53 s of a one-line bus at 4.95 MHz, so most of the
+   3.2 s is the cost per block (320 block writes, about 10 ms each: polled PIO and each write confirmed), which
+   a wider bus does not touch; and the download sits where step 1 left it, near what a 32 KiB window a round
+   trip allows.
+
+   **The upload loss is NOT explained, and the driver could not have said:** it counts no failed or retried
+   send, and logged nothing during either upload. Only the bus width changed between the two cards. Recorded,
+   not reasoned away; it matters to anyone who tries the 4-bit bus again, and to the Pi 4's (`backlog/136` 2).
+3. **What is left, if more is wanted:** the per-block cost (about 10 ms a 512-byte block on the upload), and the
+   32 KiB radio window `backlog/136` names first. A faster clock or high speed (CCCR `0x13`) is past what the
+   vendor does on this board and would not touch either.
