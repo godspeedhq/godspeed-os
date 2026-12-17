@@ -1,6 +1,6 @@
 # 131. The T630's xHCI controller would not reset after a chaos kill, until the WiFi dongle was pulled out
 
-**Status: OPEN (2026-12-17), fix built, T630 card owed.** Found on the T630 card for `backlog/fixed/130`
+**Status: FIXED (2026-12-17), T630-verified: the controller is never left wedged; the dongle still needs an unplug on a controller that cannot switch port power.** Found on the T630 card for `backlog/fixed/130`
 (2026-12-16, image `df08321e`), in a `chaos max-carnage all-services 100` run, and taken up on the operator's word:
 "record it in a new backlog and lets fix it now".
 
@@ -58,11 +58,22 @@ only a power cycle was tried. Here it came at the second restart, and an unplug 
 cannot be restarted by software: its port is disabled, the controller freed for everything else, and the device
 itself needs an unplug. The T630's answer is on its next boot (`xhci: port power control yes|no`).
 
-## Evidence owed
+## Evidence
 
-- QEMU: `xhci`'s own suites still pass (the hang cannot be made there).
-- T630: the same image's `chaos max-carnage all-services 100` with the dongle in. The fix shows as `aborted -
-  the ring stopped` or `releasing ... root port(s)` where the old log had `WILL NOT RESET`, and USB working after
-  the run with no unplug.
-- Wyse: `backlog/13` part B's 105 `Enable Slot - no completion` lines on a healthy controller may be the same
-  missing abort; the Wyse card can say.
+- QEMU, 2026-12-17: `osdev test iommu` 9 of 9, `driver-packages` 38 of 38, `fs-unplug` 8 of 8 (riscv64, its xHCI
+  `port power control no`). The hang cannot be made in QEMU.
+- T630, 2026-12-17, image `0573c6e8` built clean, the dongle on xhci port 6, `chaos max-carnage all-services 100`:
+  100 rounds, 789 kills, the kernel alive, no spawn refused. `xhci: port power control no`. Address Device to the
+  dongle got no completion 88 times and was aborted every time ("completions [25, 24]"); the controller would not
+  halt 6 times, and each time "releasing 1 root port(s) ... disabled" was followed by "reset: halted" and
+  "reset: done". `WILL NOT RESET`, an HCRST timeout and `USB IS DEGRADED`: none, against every restart of the
+  2026-12-16 run. Port 6 was skipped "until it is replugged"; after the run every service was up, and the operator's
+  replug brought the dongle back, joined.
+
+## What is left (recorded)
+
+The T630's controller cannot switch port power, so a dongle whose own firmware has hung stays hung until it is
+pulled out: the controller is freed and its port skipped, said in the log, and nothing else on the controller is
+affected. On a controller that can, the same code cuts the port's power for a second instead. Nothing in software
+reaches the T630's port power. `backlog/13` part B (the Wyse's `Enable Slot - no completion` on a healthy controller)
+may have been this missing abort; the Wyse card will say.

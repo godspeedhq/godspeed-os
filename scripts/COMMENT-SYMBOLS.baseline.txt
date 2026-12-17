@@ -53,12 +53,12 @@ TCR_EL1
 TX_DROPPED
 VIDEO_INPUT_8BITS
 VOUT_AXI
-xhci_abort_cmd_ring                # Linux drivers/usb/host/xhci-ring.c, cited by xhci for how a command that got no completion is aborted (CRCR.CA, the next command's address in the upper half, 5 s) (backlog/131) - external, 26.14
+xhci_abort_cmd_ring                # Linux drivers/usb/host/xhci-ring.c, cited by xhci for how a command that got no completion is aborted (CRCR.CA, the next command's address in the upper half, 5 s) (backlog/fixed/131) - external, 26.14
 XHCI_BDF
 XHCI_FOUND
 XHCI_IRQ
 XHCI_MMIO_BASE
-xhci_reset                         # Linux drivers/usb/host/xhci.c, cited by xhci for refusing to reset a controller that has not halted (backlog/131) - external, 26.14
+xhci_reset                         # Linux drivers/usb/host/xhci.c, cited by xhci for refusing to reset a controller that has not halted (backlog/fixed/131) - external, 26.14
 YT8521_CCR_RXC_DLY_1_900_NS
 YT8521_CCR_RXC_DLY_EN
 YT8521_CHIP_CONFIG_REG

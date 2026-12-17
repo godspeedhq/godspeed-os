@@ -1294,7 +1294,7 @@ fn run_command(
 /// order, so every command queued after it waits behind it. This driver gave up on such a command and
 /// went on issuing others, and they all got no completion too. On the T630 (2026-12-16, a chaos run) a
 /// WiFi dongle killed mid-request stopped answering, Address Device to it never finished, and the Disable
-/// Slot and Enable Slot after it were the "no completion" lines that followed (`backlog/131`).
+/// Slot and Enable Slot after it were the "no completion" lines that followed (`backlog/fixed/131`).
 ///
 /// The upper half of CRCR is written with the next command's address, as Linux does: some controllers act
 /// on the abort only when all 64 bits are written, and one that has already stopped takes the pointer, so it
@@ -1367,7 +1367,7 @@ fn root_port_power(mmio: &Registers, op: usize, port: u32, on: bool) -> bool {
 /// **Why.** A controller stuck on a USB transaction to a device that stopped answering does not halt, and
 /// does not reset (HCRST never clears) - the T630 for fifteen minutes on 2026-10-08 (`docs/wifi-usb.md`)
 /// and again on 2026-12-16, both times with the WiFi dongle on it. Pulling the dongle out ended it at once
-/// on 2026-12-16 (`backlog/131`). Cutting the power also starts the device's own firmware from cold, which a
+/// on 2026-12-16 (`backlog/fixed/131`). Cutting the power also starts the device's own firmware from cold, which a
 /// port reset does not. Returns how many ports it released.
 fn release_root_ports(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u32) -> u32 {
     let ppc = mmio.read32(CAP_HCCPARAMS1) & HCC1_PPC != 0;
@@ -3176,7 +3176,7 @@ fn enumerate_one(
             if !wedged {
                 disable_slot(ctx, dma, mmio, dboff, ir0, slot, ev_idx, ev_cycle, cmd_idx);
                 // A device that does not answer SET_ADDRESS after a port reset has firmware a reset does
-                // not reach (the WiFi dongle killed mid-request, `backlog/131`). Its power, cut for a
+                // not reach (the WiFi dongle killed mid-request, `backlog/fixed/131`). Its power, cut for a
                 // second, starts it from cold before the next attempt, where this controller can switch it.
                 if root_port_power(mmio, op, port, false) {
                     delay::hold(ctx, Budget::ms(HUB_CUT_OFF_MS));
@@ -4304,7 +4304,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // A CONTROLLER THAT WILL NOT HALT IS NEVER RESET. xHCI 5.4.1 leaves HCRST on a running controller
         // undefined, and Linux's `xhci_reset` refuses it ("Host controller not halted, aborting reset"). This wrote
         // HCRST anyway, and on the T630 (2026-12-16) the reset then never cleared, restart after restart,
-        // until the WiFi dongle the controller was stuck on was pulled out (`backlog/131`). So the devices
+        // until the WiFi dongle the controller was stuck on was pulled out (`backlog/fixed/131`). So the devices
         // are released first, as that unplug did, and the halt is asked for again.
         if !halted && release_root_ports(&ctx, &mmio, op, max_ports) > 0 {
             halted = spin(&ctx, "USBSTS.HCH (controller to halt) after releasing the root ports", 250, || {
