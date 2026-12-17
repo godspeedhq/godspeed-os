@@ -1,6 +1,6 @@
 # 133. The TCP windows were the limit again, once the upload was fixed
 
-**Status: OPEN (2026-12-17). The 1 MiB receive window and the 256 KiB send arena made the T630 worse and are both taken back (carded at `d1996a41`); the per-ask time is measured and is not the driver's. Open: whether the send ring costs the cable upload (1.3 against 1.8 MiB/s in one run), then why a same-core ask costs about 230 us.** Asked for by the operator after the `backlog/fixed/132` card:
+**Status: OPEN (2026-12-17). The 1 MiB receive window, the 256 KiB send arena and the send ring each made the T630 worse and are all taken back; the per-ask time is measured and is not the driver's. Open: why a same-core ask costs about 230 us.** Asked for by the operator after the `backlog/fixed/132` card:
 "Are you sure that's the best speed we can get? Can we eek out more for my internet's quite quick." Steps 1 and 3 of
 the plan agreed then; step 2 (the RTL8168's receive batching) is `backlog/93` step 3, next.
 
@@ -15,7 +15,7 @@ The T630 at `d8415da8`, `net speed` against Cloudflare on the cable: download 6.
 
 ## The change
 
-- The send arena `SND_BIG` from 64 KiB to 256 KiB, and a ring: an acknowledgement moves its head (`snd_head`) rather
+- The send arena `SND_BIG` from 64 KiB to 256 KiB, and a ring: an acknowledgement moves its head rather
   than copying what is left down to the front, which at 256 KiB would be up to 256 KiB copied per acknowledgement.
 - The receive arena `RCV_BIG` from 256 KiB to 1 MiB; the window scale follows it (`Conn::our_ws`).
 - Memory: two connections, so 2.5 MiB of regions, inside `net-stack`'s 16 MiB limit.
@@ -77,12 +77,34 @@ the messaging), over windows of 4,096 busy asks, and says what its own counter r
   the `da56d328` card.
 - **The radio is where it was** on both counts.
 - **The cable upload is not.** 1.3 MiB/s against 1.8 at `d8415da8`, with the send arena the same 64 KiB. The
-  code between the two is the send ring (`snd_push`, `snd_drop`, `snd_copy` in place of a `copy_within`) and the
+  code between the two is the send ring (a head that moves, in place of a `copy_within`) and the
   `AskClock` instrument in `nic-driver`. One run cannot tell that from the Internet's own variation; the upload
-  ramped from 45 KiB/s and reached 1.3 MiB/s only at its end. Owed: two more cable runs, and if they stay low, an
-  A/B of the ring.
+  ramped from 45 KiB/s and reached 1.3 MiB/s only at its end. A second run on the same image gave 6.5 MiB/s down
+  and 1.3 up again, so the ring was tested next.
 - `AskClock` on the cable download: 34 and 39 us an ask inside the driver, 229 and 603 us between asks, 1.7 and
   1.9 frames an ask, as on the `da56d328` card.
+
+## The T630 card, 2026-12-17: the send ring, with and without
+
+The image without it was `1129ab08` with `tcp.rs` as it was at `399c7d7d` (the copy, not the ring), nothing else
+changed, the `AskClock` instrument still in; built and run once for this card, not committed.
+
+| `tcp.rs` | cable download | cable upload |
+|----------|----------------|--------------|
+| with the ring (`d1996a41`), two runs | 6.4, 6.5 MiB/s | 1.3, 1.3 MiB/s |
+| without it, three runs | 6.8, 7.7, 7.2 MiB/s | 1.6, 1.9, 1.6 MiB/s |
+
+On the USB radio, the same image without the ring, two runs: 607 and 519 KiB/s down (each stopped at the 25 s
+cap), 714 and 470 KiB/s up, against 439 down and 770 up with it. The radio's window is `RCV_RADIO`, 32 KiB, and
+its figures swung as widely on images that did not change its path (529 and 642 KiB/s up on `da56d328`), so two
+runs do not show the ring's going either helped or hurt it.
+
+- Every upload without the ring beat both with it, by about 30% on average. The download rose too, by about 12%,
+  and the ring does not touch a download, so part of the difference is the Internet in that hour; the upload's is
+  larger than that part.
+- **The ring is taken out** and the copy is back, with why beside `SND_BIG`. It was there to avoid copying up to
+  256 KiB per acknowledgement; at 64 KiB that copy costs less than whatever the ring cost, which is not measured.
+  `net-stack`'s self-test is 77 checks again.
 
 ## Evidence owed
 
