@@ -69,6 +69,10 @@ const PORT_CCS: u32 = 1 << 0;
 const PORT_PED: u32 = 1 << 1;
 const PORT_PR: u32 = 1 << 4;
 const PORT_RW1C: u32 = 0x00FE_0000; // change bits 17..23 (write 0 to preserve)
+const PORT_PP: u32 = 1 << 9; // PORTSC: Port Power, writable only where HCCPARAMS1.PPC says the ports switch
+const HCC1_PPC: u32 = 1 << 3; // HCCPARAMS1: Port Power Control - this controller can switch its ports' power
+const CRCR_CA: u32 = 1 << 2; // CRCR: Command Abort
+const CRCR_CRR: u32 = 1 << 3; // CRCR: Command Ring Running
 
 /// The DMA arena, laid out by name through `gs::driver::arena` (`docs/driver-library.md` step 3): the
 /// controller's own structures up front, then the device slices, the scratchpad and the disk's region,
@@ -768,6 +772,7 @@ const TRB_STOP_ENDPOINT: u32 = 15;
 /// Set TR Dequeue Pointer (xHCI 4.6.10) - tells the controller where to resume on that endpoint.
 const TRB_SET_TR_DEQUEUE: u32 = 16;
 const TRB_ADDRESS_DEVICE: u32 = 11;
+const TRB_NO_OP_COMMAND: u32 = 23;
 const TRB_CONFIGURE_ENDPOINT: u32 = 12;
 pub(crate) const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_CMD_COMPLETION: u32 = 33;
@@ -881,6 +886,9 @@ const PORT_RECOVERY_MS: u64 = 20;
 /// This is the silicon's requirement, not a guess dressed as one (§26.14) - and the cost of being
 /// generous is paid only on a path that is already failing.
 const HCRST_CLEAR_MS: u64 = 1000;
+/// How long a Command Abort may take to stop the command ring. Linux's `xhci_abort_cmd_ring` waits 5 s,
+/// and the abort waits for the USB transaction the command is in to end, so it is not short on any machine.
+const CMD_ABORT_MS: u64 = 5000;
 /// How many times to re-attempt the whole controller re-init when the reset does not complete,
 /// before giving up on resetting it and saying so. Bounded, because an unbounded retry against a
 /// genuinely dead controller is a spin, not a recovery (§26.6).
@@ -1268,6 +1276,7 @@ fn run_command(
                 ctx.log_fmt(format_args!(
                     "xhci: command type {} got no completion within its bound - its completion, if it comes, will be discarded",
                     (d3 >> 10) & 0x3F));
+                abort_command(ctx, dma, mmio, ir0, cmd_trb_off, d3, ev_idx, ev_cycle);
                 return None;
             }
         }
@@ -1275,7 +1284,126 @@ fn run_command(
     ctx.log_fmt(format_args!(
         "xhci: command type {} - eight other events and no completion of its own; giving up on it",
         (d3 >> 10) & 0x3F));
+    abort_command(ctx, dma, mmio, ir0, cmd_trb_off, d3, ev_idx, ev_cycle);
     None
+}
+
+/// Abort the command that got no completion, so the commands after it can run (xHCI 4.6.1.2).
+///
+/// **A command the controller never finished blocks the command ring**: the controller runs commands in
+/// order, so every command queued after it waits behind it. This driver gave up on such a command and
+/// went on issuing others, and they all got no completion too. On the T630 (2026-12-16, a chaos run) a
+/// WiFi dongle killed mid-request stopped answering, Address Device to it never finished, and the Disable
+/// Slot and Enable Slot after it were the "no completion" lines that followed (`backlog/131`).
+///
+/// The upper half of CRCR is written with the next command's address, as Linux does: some controllers act
+/// on the abort only when all 64 bits are written, and one that has already stopped takes the pointer, so it
+/// must name the command this driver writes next. The aborted TRB becomes a No Op, so a controller whose
+/// dequeue pointer stayed on it runs nothing when the ring restarts. Its completion, and the Command Ring
+/// Stopped event, are read here; anything else is left for `run_command`, which discards a completion that
+/// is not its own. Returns whether the ring stopped. One that would not is a controller stuck on the
+/// command's USB transaction; the caller decides what that means.
+#[allow(clippy::too_many_arguments)]
+fn abort_command(
+    ctx: &ServiceContext,
+    dma: &Parts,
+    mmio: &Registers,
+    ir0: usize,
+    cmd_trb_off: usize,
+    d3: u32,
+    ev_idx: &mut usize,
+    ev_cycle: &mut u32,
+) -> bool {
+    let op = (mmio.read32(CAP_CAPLEN_VERSION) & 0xFF) as usize;
+    if mmio.read32(op + OP_CRCR) & CRCR_CRR == 0 {
+        ctx.log("xhci: the command ring is not running - nothing to abort");
+        return true;
+    }
+    let next = dma.cmd_ring.phys_at(cmd_trb_off + TRB_SIZE);
+    wr64(mmio, op + OP_CRCR, (next & !0x3F) | CRCR_CA as u64 | 1);
+    let stopped = spin(ctx, "CRCR.CRR to clear after Command Abort", CMD_ABORT_MS, || {
+        mmio.read32(op + OP_CRCR) & CRCR_CRR == 0
+    });
+    if !stopped {
+        ctx.log_fmt(format_args!(
+            "xhci: command type {} could not be aborted - the controller is stuck on it, most likely on a device that stopped answering",
+            (d3 >> 10) & 0x3F));
+        return false;
+    }
+    dma.cmd_ring.write32(cmd_trb_off, 0);
+    dma.cmd_ring.write32(cmd_trb_off + 4, 0);
+    dma.cmd_ring.write32(cmd_trb_off + 8, 0);
+    dma.cmd_ring.write32(cmd_trb_off + 12, (TRB_NO_OP_COMMAND << 10) | (d3 & 1));
+    // The abort's own events: Command Aborted (25) on the command, Command Ring Stopped (24). Bounded.
+    let mut codes = [0u32; 2];
+    let mut n = 0;
+    while n < codes.len() {
+        match next_event_at(dma, mmio, ir0, ev_idx, ev_cycle, 1_000_000) {
+            Some((TRB_CMD_COMPLETION, completion, _, _, _, _)) => { codes[n] = completion; n += 1; }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    ctx.log_fmt(format_args!(
+        "xhci: command type {} aborted - the ring stopped and will restart at the next command (completions {:?}; 25 aborted, 24 ring stopped)",
+        (d3 >> 10) & 0x3F, &codes[..n]));
+    true
+}
+
+/// Switch one root port's power, where the controller can (`HCC1_PPC`). False where it cannot.
+fn root_port_power(mmio: &Registers, op: usize, port: u32, on: bool) -> bool {
+    if mmio.read32(CAP_HCCPARAMS1) & HCC1_PPC == 0 {
+        return false;
+    }
+    let off = op + OP_PORTSC_BASE + (port as usize - 1) * 0x10;
+    let v = mmio.read32(off) & !PORT_RW1C & !PORT_PR & !PORT_PED;
+    mmio.write32(off, if on { v | PORT_PP } else { v & !PORT_PP });
+    true
+}
+
+/// Let go of every device on the root ports: cut their power for `HUB_CUT_OFF_MS` where the controller
+/// can switch it, and disable the ports where it cannot. Software's form of pulling the plug.
+///
+/// **Why.** A controller stuck on a USB transaction to a device that stopped answering does not halt, and
+/// does not reset (HCRST never clears) - the T630 for fifteen minutes on 2026-10-08 (`docs/wifi-usb.md`)
+/// and again on 2026-12-16, both times with the WiFi dongle on it. Pulling the dongle out ended it at once
+/// on 2026-12-16 (`backlog/131`). Cutting the power also starts the device's own firmware from cold, which a
+/// port reset does not. Returns how many ports it released.
+fn release_root_ports(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u32) -> u32 {
+    let ppc = mmio.read32(CAP_HCCPARAMS1) & HCC1_PPC != 0;
+    let mut released = 0u32;
+    let mut cut = 0u64;
+    for p in 1..=max_ports {
+        let off = op + OP_PORTSC_BASE + (p as usize - 1) * 0x10;
+        let v = mmio.read32(off);
+        if v & PORT_CCS == 0 {
+            continue;
+        }
+        released += 1;
+        if ppc && root_port_power(mmio, op, p, false) {
+            if p < 64 { cut |= 1u64 << p; }
+        } else {
+            mmio.write32(off, (v & !PORT_RW1C & !PORT_PR) | PORT_PED);
+        }
+    }
+    if released == 0 {
+        ctx.log("xhci: no device on any root port to release");
+        return 0;
+    }
+    ctx.log_fmt(format_args!(
+        "xhci: releasing {} root port(s) with a device on them - {}",
+        released,
+        if ppc { "their power cut for a second, as an unplug would" }
+        else { "disabled; this controller cannot switch port power, so only an unplug restarts the device itself" }));
+    if cut != 0 {
+        delay::hold(ctx, Budget::ms(HUB_CUT_OFF_MS));
+        for p in 1..=max_ports.min(63) {
+            if cut & (1u64 << p) != 0 {
+                root_port_power(mmio, op, p, true);
+            }
+        }
+    }
+    released
 }
 
 /// Clear the whole Input Context before building one.
@@ -3038,12 +3166,24 @@ fn enumerate_one(
         None => {
             ctx.log("xhci: Address Device - no completion");
             *enum_failed = true;
-            let wedged = hc_wedged_now(ctx, mmio, op, hint_said);
+            // A command ring still running is one the abort in `run_command` could not stop: the
+            // controller is stuck on this device, and nothing short of a re-init (which releases it) helps.
+            let ring_stuck = mmio.read32(op + OP_CRCR) & CRCR_CRR != 0;
+            let wedged = hc_wedged_now(ctx, mmio, op, hint_said) || ring_stuck;
             sa.free(dev_idx);
             // Only try to disable the slot if the HC is still executing; on a wedged HC the command
             // would just be another doomed "no completion". The re-init reclaims the slot anyway.
             if !wedged {
                 disable_slot(ctx, dma, mmio, dboff, ir0, slot, ev_idx, ev_cycle, cmd_idx);
+                // A device that does not answer SET_ADDRESS after a port reset has firmware a reset does
+                // not reach (the WiFi dongle killed mid-request, `backlog/131`). Its power, cut for a
+                // second, starts it from cold before the next attempt, where this controller can switch it.
+                if root_port_power(mmio, op, port, false) {
+                    delay::hold(ctx, Budget::ms(HUB_CUT_OFF_MS));
+                    root_port_power(mmio, op, port, true);
+                    ctx.log_fmt(format_args!(
+                        "xhci: port {} power cut for a second so the device starts from cold before it is tried again", port));
+                }
             }
             *hc_wedged = wedged;
             return;
@@ -3930,6 +4070,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // ports as before (e.g. an old controller or QEMU without a USB3 protocol range).
     let usb3_ports = usb3_port_mask(&mmio, hcc1, max_ports);
     ctx.log_fmt(format_args!(
+        "xhci: port power control {} (HCCPARAMS1.PPC) - a device that holds the controller is released by {}",
+        if hcc1 & HCC1_PPC != 0 { "yes" } else { "no" },
+        if hcc1 & HCC1_PPC != 0 { "cutting its port's power" } else { "disabling its port" }));
+    ctx.log_fmt(format_args!(
         "xhci: USB3 (SuperSpeed) companion root-port mask={:#x} - USB2 ports enumerated first, then these",
         usb3_ports
     ));
@@ -4154,34 +4298,48 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             cmd, sts0
         ));
         mmio.write32(op + OP_USBCMD, cmd & !CMD_RS);
-        spin(&ctx, "USBSTS.HCH (controller to halt)", 250, || {
+        let mut halted = spin(&ctx, "USBSTS.HCH (controller to halt)", 250, || {
             mmio.read32(op + OP_USBSTS) & STS_HCH != 0
         });
+        // A CONTROLLER THAT WILL NOT HALT IS NEVER RESET. xHCI 5.4.1 leaves HCRST on a running controller
+        // undefined, and Linux's `xhci_reset` refuses it ("Host controller not halted, aborting reset"). This wrote
+        // HCRST anyway, and on the T630 (2026-12-16) the reset then never cleared, restart after restart,
+        // until the WiFi dongle the controller was stuck on was pulled out (`backlog/131`). So the devices
+        // are released first, as that unplug did, and the halt is asked for again.
+        if !halted && release_root_ports(&ctx, &mmio, op, max_ports) > 0 {
+            halted = spin(&ctx, "USBSTS.HCH (controller to halt) after releasing the root ports", 250, || {
+                mmio.read32(op + OP_USBSTS) & STS_HCH != 0
+            });
+        }
         ctx.log_fmt(format_args!(
-            "xhci: reset: halted (USBSTS={:#010x})",
+            "xhci: reset: {} (USBSTS={:#010x})",
+            if halted { "halted" } else { "the controller WILL NOT HALT - not resetting a running controller" },
             mmio.read32(op + OP_USBSTS)
         ));
-        mmio.write32(op + OP_USBCMD, CMD_HCRST);
-        // xHCI 5.4.1/5.4.2: after HCRST the controller asserts CNR (Controller Not Ready) and software
-        // must NOT access any Operational register - INCLUDING USBCMD - until CNR clears; only USBSTS is
-        // safe to read while the HC is not ready. The old poll read USBCMD FIRST each iteration (an
-        // Operational-register access mid-reset), which on the Wyse's Goldmont+ HC intermittently WEDGED
-        // THE PCI BUS - freezing every core (the `chaos max-carnage` all-core hang, pinpointed to exactly
-        // here: the log died between "halted" and "done"). A userspace driver must never be able to lock
-        // the platform; touching a register the HC forbids mid-reset was ours to fix. So: settle briefly
-        // (let CNR assert), wait for CNR to clear reading ONLY USBSTS, THEN read USBCMD to confirm HCRST
-        // cleared - USBCMD is never touched while the controller is not ready.
-        // A REAL duration. This was `< 2_000_000` raw cycles commented "~1-2 ms" - true only on the
-        // machine it was measured on, and the sixth instance of that class found on this port.
-        delay::hold(&ctx, Budget::ms(2));
-        spin(&ctx, "USBSTS.CNR to clear after HCRST", 500, || {
-            mmio.read32(op + OP_USBSTS) & STS_CNR == 0
-        });
-        let reset_cleared = spin(&ctx, "USBCMD.HCRST to clear", HCRST_CLEAR_MS, || {
+        if halted {
+            mmio.write32(op + OP_USBCMD, CMD_HCRST);
+            // xHCI 5.4.1/5.4.2: after HCRST the controller asserts CNR (Controller Not Ready) and software
+            // must NOT access any Operational register - INCLUDING USBCMD - until CNR clears; only USBSTS is
+            // safe to read while the HC is not ready. The old poll read USBCMD FIRST each iteration (an
+            // Operational-register access mid-reset), which on the Wyse's Goldmont+ HC intermittently WEDGED
+            // THE PCI BUS - freezing every core (the `chaos max-carnage` all-core hang, pinpointed to exactly
+            // here: the log died between "halted" and "done"). A userspace driver must never be able to lock
+            // the platform; touching a register the HC forbids mid-reset was ours to fix. So: settle briefly
+            // (let CNR assert), wait for CNR to clear reading ONLY USBSTS, THEN read USBCMD to confirm HCRST
+            // cleared - USBCMD is never touched while the controller is not ready.
+            // A REAL duration. This was `< 2_000_000` raw cycles commented "~1-2 ms" - true only on the
+            // machine it was measured on, and the sixth instance of that class found on this port.
+            delay::hold(&ctx, Budget::ms(2));
+            spin(&ctx, "USBSTS.CNR to clear after HCRST", 500, || {
+                mmio.read32(op + OP_USBSTS) & STS_CNR == 0
+            });
+        }
+        let reset_cleared = halted && spin(&ctx, "USBCMD.HCRST to clear", HCRST_CLEAR_MS, || {
             mmio.read32(op + OP_USBCMD) & CMD_HCRST == 0
         });
         ctx.log_fmt(format_args!(
-            "xhci: reset: done (USBCMD={:#010x} USBSTS={:#010x})",
+            "xhci: reset: {} (USBCMD={:#010x} USBSTS={:#010x})",
+            if halted { "done" } else { "not attempted" },
             mmio.read32(op + OP_USBCMD),
             mmio.read32(op + OP_USBSTS)
         ));

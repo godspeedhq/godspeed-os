@@ -62,6 +62,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [119](119-there-is-no-way-to-measure-the-network-s-speed.md) There is no way to measure the network's speed: `net speed`
 - [125](125-main-does-not-require-the-code-owners-review.md) `main` does not require the code owner's review: `CODEOWNERS` asks, nothing enforces
 - [127](127-a-pci-driver-package-cannot-name-its-device.md) A PCI driver package cannot name its device, only its class: every PCI driver's device is now named by the supervisor (step 3, built); `hw_pci_id` still to build
+- [131](131-the-t630-xhci-would-not-reset-until-the-dongle-was-pulled.md) The T630's xHCI controller would not reset after a chaos kill until the WiFi dongle was pulled out: commands are now aborted and a stuck device released (built, card owed)
 
 ## Fixed
 

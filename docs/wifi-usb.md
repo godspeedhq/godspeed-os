@@ -3124,6 +3124,9 @@ is chaos's flood.
   would not halt or reset (HCRST never cleared), about 300 times over fifteen minutes, so USB on that
   controller - the dongle with it - was dead for the rest of the run; the keyboard, on `ehci`, was not.
   A power cycle cleared it: the next boot joined and resolved 18 of 18. No IOMMU fault was logged.
+  Seen again on 2026-12-16, at the second restart of a chaos run, and ended by pulling the dongle out: the
+  driver never aborted the command the dongle left unfinished and reset a controller that had not halted
+  (`backlog/131`).
 - **The defect found under it, fixed in `kernel/src/arch/x86_64/iommu.rs`:** every confined device carried
   the same IOMMU domain ID, and the T630 has had two confined devices - `xhci` and the audio controller -
   since 2026-10-03. Each now has its own (`domain_of`, its BDF plus one); QEMU with both confined showed
