@@ -18,7 +18,7 @@ checks the file matches source". `backlog/fixed/18` recorded the gap; this close
 | `sdk/rust/src/syscall.rs` | 8 | permitted (§18.1 - the syscall ABI) |
 | `sdk/rust/src/mmio.rs` | 9 | permitted (§18.1 - device registers) |
 | `sdk/rust/src/dma.rs` | 10 | permitted (§18.1 - DMA memory) |
-| `sdk/rust/src/adversarial.rs` | 12 | permitted (§18.1 - the red-team module) |
+| `sdk/rust/src/adversarial.rs` | 13 | permitted (§18.1 - the red-team module) |
 | `sdk/rust/src/memory.rs` | 3 | permitted (§18.1 - a task's own memory, 2026-10-17 amendment) |
 | `sdk/rust/src/service_context.rs` | **76** | **grandfathered floor** (§18.5; +1 `soc`, query 30, 2026-12-04 amendment; +1 `soc_nic`, query 29, 2026-10-28 amendment, backlog/fixed/21; -6 2026-10-28, the six uncalled USB-disk wrappers with syscalls 46-49, backlog/fixed/21; +1 `exit`, 2026-10-17 amendment; +2 `power_off_call` and `power_off_pending`, 2026-10-14 amendment - the query 28 site is `power_pending` since 2026-10-15, and the reboot wrappers ride `power_off_call`, so `reboot` on the deadline added none; +1 `device_power` and +1 `cpu_clock`, both by 2026-10-01 amendments; -1 2026-10-04, the dead `cache_send_slot` removed; +1 `boot_record_query`, 2026-10-08 amendment; -4 2026-10-10, the four retired spawn-by-name syscalls, backlog/fixed/80 K14; -3 2026-10-11, the dead NET_DEVICE wrappers, backlog/fixed/21) |
 | `sdk/rust/src/ipc.rs` | **8** | **grandfathered floor** (§18.5) |
@@ -39,6 +39,20 @@ instead of attempted in the same change that made it visible (§26.7).
 
 Both floors are enforced: a new `unsafe` in any other `sdk/` file FAILS, and either floor growing
 FAILS. They may decrease freely.
+
+---
+
+## 2026-12-17 - every kernel entry clears the direction flag (backlog/134)
+
+Exception and interrupt delivery do not clear RFLAGS.DF, and only SYSCALL's SFMASK did, so a task that set
+DF and trapped in by `ud2` (the SDK's syscall path) or took any interrupt ran the kernel's Rust with DF=1,
+where a compiled `rep movs` copies backwards. Each of the 17 x86 entry stubs that calls Rust now starts with
+`cld` (inside its existing naked asm; no new line). The user's DF comes back with its RFLAGS at `iretq`.
+Found by the commit security review.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `sdk/rust/src/adversarial.rs` | 12 -> 13 (+1) | `x86::log_with_direction_flag`: the SDK's `ud2` `log` trap with `std` before it and `cld` after, for A14, which requires the line to arrive whole. The module holding the x86 probes is renamed `debug_traps` -> `x86`, one arch gate still. |
 
 ---
 

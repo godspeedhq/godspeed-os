@@ -45,6 +45,7 @@ pub unsafe extern "C" fn timer_isr_stub() {
     // CPU-pushed interrupt frame: [rsp]=RIP, [rsp+8]=CS, [rsp+16]=RFLAGS
     // (+RSP, SS if from ring-3).  CS low 2 bits = CPL.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         // If CPL == 0 the interrupt came from ring-0; GS already holds kernel ptr.
         "test byte ptr [rsp + 8], 3",
         "jz 1f",
@@ -103,6 +104,7 @@ pub unsafe extern "C" fn timer_isr_stub() {
 pub unsafe extern "C" fn uart_rx_isr_stub() {
     // SAFETY: raw interrupt entry; all register saves are explicit.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         "test byte ptr [rsp + 8], 3",
         "jz 1f",
         "swapgs",
@@ -202,6 +204,7 @@ macro_rules! msi_pool_vector {
         pub unsafe extern "C" fn $stub() {
             // SAFETY: raw interrupt entry; all register saves are explicit.
             core::arch::naked_asm!(
+                "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
                 "test byte ptr [rsp + 8], 3",
                 "jz 1f",
                 "swapgs",
@@ -297,6 +300,7 @@ pub const SOC_NIC_VECTORS: &[u8] = &[];
 pub unsafe extern "C" fn xhci_msi_isr_stub() {
     // SAFETY: raw interrupt entry; all register saves are explicit.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         "test byte ptr [rsp + 8], 3",
         "jz 1f",
         "swapgs",
@@ -350,6 +354,7 @@ pub const EHCI_MSI_VECTOR: u8 = 0x29;
 pub unsafe extern "C" fn ehci_msi_isr_stub() {
     // SAFETY: raw interrupt entry; all register saves are explicit.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         "test byte ptr [rsp + 8], 3",
         "jz 1f",
         "swapgs",

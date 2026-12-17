@@ -297,6 +297,7 @@ pub fn read_cycle_counter() -> u64 {
 pub unsafe extern "C" fn cstar_entry() {
     // SAFETY: no stack or GS access; just disables interrupts and halts.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         "cli",
         "1: hlt",
         "jmp 1b",
@@ -344,6 +345,7 @@ pub unsafe extern "C" fn syscall_entry() {
     // GS invariant: swapgs before iretq sets GS.base=0 (user) and
     // KERNEL_GS_BASE=kernel_ptr, so the next SYSCALL's swapgs restores it.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         "swapgs",
         "mov gs:[0], rsp",      // save user RSP → PER_CORE_SYSCALL.user_rsp
         "mov rsp, gs:[8]",      // load kernel RSP ← PER_CORE_SYSCALL.kernel_rsp
@@ -395,6 +397,7 @@ pub unsafe extern "C" fn syscall_entry() {
 #[unsafe(naked)]
 pub unsafe extern "C" fn ud2_syscall_entry() {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         // CPL check: saved CS is at [rsp+8] in the CPU exception frame.
         // CS=0x08 → ring-0 kernel ud2 (unexpected crash); CS=0x2b → ring-3 syscall.
         "mov r11, [rsp + 8]",

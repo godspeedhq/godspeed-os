@@ -1673,7 +1673,7 @@ unsafe extern "C" fn spurious_stub() {
 /// is given the address of those six words (error code, RIP, CS, RFLAGS, RSP, SS) in `rdi`.
 #[unsafe(naked)]
 unsafe extern "C" fn df_stub() {
-    core::arch::naked_asm!("mov rdi, rsp", "call {h}", "ud2", h = sym df_handler)
+    core::arch::naked_asm!("cld", "mov rdi, rsp", "call {h}", "ud2", h = sym df_handler)
 }
 
 /// Say the one thing a double fault most likely is, where it was, and stop every core. Still the least it
@@ -1783,6 +1783,7 @@ pub fn arm_core_state_watch(core: usize) {
 #[unsafe(naked)]
 unsafe extern "C" fn db_stub() {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         "test byte ptr [rsp + 8], 3",
         "jnz {user}",
         "mov rdi, rsp", "sub rsp, 8", "call {h}", "ud2",
@@ -1838,6 +1839,7 @@ extern "C" fn db_handler(frame: *const u64) -> ! {
 #[unsafe(naked)]
 unsafe extern "C" fn ipi_wake_stub() {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         // Conditional swapgs: ring-3 interrupts have GS.base = 0 (user);
         // load kernel GS before any gs:[...] access inside timer_tick_from_irq.
         "test byte ptr [rsp + 8], 3",
@@ -1869,6 +1871,7 @@ unsafe extern "C" fn ipi_wake_stub() {
 #[unsafe(naked)]
 unsafe extern "C" fn ipi_tick_stub() {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         "push rax", "push rcx", "push rdx",
         "push rdi", "push rsi", "push r8",
         "push r9",  "push r10", "push r11",
@@ -1901,6 +1904,7 @@ unsafe extern "C" fn gpf_stub() -> ! {
     // GP_REACHED is set early so the fact survives even if gpf_handler stalls
     // (nothing reads it today - see the flag's declaration).
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         // Raw 'G' to COM1 as absolute first instruction.
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
@@ -1952,6 +1956,7 @@ unsafe extern "C" fn pf_stub() -> ! {
     // access per-core data via gs:[...].  A kernel fault (CPL=0) means
     // GS.base is already the kernel pointer - skip swapgs.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         // Raw 'P' to COM1 as absolute first instruction - fires before any
         // flag-set or push.  A fault→iretq→fault loop produces a visible
         // flood independent of all other handler logic.  dx/al are scratch;
@@ -2163,6 +2168,7 @@ unsafe extern "C" fn exception_halt() -> ! {
     // EXCEPTION_HALT_REACHED set BEFORE cli (nothing reads it today - see the
     // flag's declaration).
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         // A halt ASKED FOR (`power_off`): stop here, silently - this core did not fault. Flags are
         // clobbered, which nothing after a halt can observe.
         "cmp byte ptr [{asked}], 0",
@@ -2271,6 +2277,7 @@ unsafe extern "C" fn exception_halt_handler(w0: u64, w1: u64, w2: u64, w3: u64) 
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn exc_stub_noec() -> ! {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         // Raw '?' to COM1, then set the reached-flag BEFORE cli (nothing reads it today).
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
@@ -2310,6 +2317,7 @@ pub(super) unsafe extern "C" fn exc_stub_noec() -> ! {
 #[unsafe(naked)]
 unsafe extern "C" fn exc_stub_ec() -> ! {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
         // clear) must NOT hang a fault handler forever - a ring-3 fault would otherwise spin this core

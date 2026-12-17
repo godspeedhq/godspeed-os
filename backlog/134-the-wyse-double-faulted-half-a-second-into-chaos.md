@@ -129,6 +129,12 @@ smp:   core 0x0003 has id 0x00000006, ready 1
   took its single step on the kernel's first instruction, in ring 0, which halted every core before the
   watch existed too (`SFMASK` now clears TF, DF, NT and AC as well). A14 runs both (`adv-fault-db`,
   `adv-fault-tf`), and `db_handler` reads DR6 so a ring-0 #DB that is not a watch hit is said as that.
+- **Every kernel entry clears the direction flag.** The third finding of that review, and older than this
+  entry: exception and interrupt delivery leave RFLAGS.DF as the task set it, so a task that executed `std`
+  and then trapped in by `ud2` (the SDK's syscall path) ran the kernel's Rust with DF=1, where a compiled
+  `rep movs` copies backwards through kernel memory. Each of the 17 x86 entry stubs that calls Rust starts
+  with `cld`. A14's monitor logs a line with DF set across the trap (`x86::log_with_direction_flag`) and A14
+  expects it word for word. Whether this ever happened in chaos is not known; no service sets DF.
 - **Proved to fire** with `core-state-write-test`: core 1's 300th tick clears its own flag with an ordinary store.
   In QEMU, `-smp 4`: `write watch: DR6 0x00000000ffff0ff2 (bit k: entry k, ...), LAPIC id 0x1, the instruction
   before RIP 0xffffffff8010b500, CS 0x8`: bit 1, core 1's entry, from core 1, in ring 0. Then every core halted.
