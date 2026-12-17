@@ -127,18 +127,43 @@ pub fn fault_divide_by_zero() {
     }
 }
 
-/// A ring-3 debug exception for A14: `int1` raises #DB at CPL3. The kernel's #DB entry is also its write
-/// watch on the core table (backlog/134), which halts every core for a RING-0 hit; a ring-3 #DB must go to
-/// the ordinary exception path and kill only this task. x86 only: `probe`, its one caller, is built for
-/// no other port.
+/// The two ring-3 debug-exception faulters for A14, x86 only: `probe`, their one caller, is built for no
+/// other port. The kernel's #DB entry is also its write watch on the core table (backlog/134), which halts
+/// every core for a RING-0 hit; each of these must end with only this task killed.
 #[cfg(target_arch = "x86_64")]
-#[inline]
-pub fn fault_debug_trap() {
-    // SAFETY: an intentional trap for the A14 regression; `int1` raises #DB at CPL3 and a conforming
-    // kernel kills this task. The asm touches no memory (nomem/nostack) and no register.
-    unsafe {
-        // `int1` (ICEBP) by its one-byte opcode; LLVM's assembler has no mnemonic for it.
-        core::arch::asm!(".byte 0xf1", options(nostack, nomem));
+pub mod debug_traps {
+    /// `int1` raises #DB at CPL3.
+    #[inline]
+    pub fn int1() {
+        // SAFETY: an intentional trap for the A14 regression; `int1` raises #DB at CPL3 and a conforming
+        // kernel kills this task. The asm touches no memory (nomem/nostack) and no register.
+        unsafe {
+            // `int1` (ICEBP) by its one-byte opcode; LLVM's assembler has no mnemonic for it.
+            core::arch::asm!(".byte 0xf1", options(nostack, nomem));
+        }
+    }
+
+    /// The trap flag set, then `syscall`. SYSCALL does not switch stacks or clear TF unless the kernel's
+    /// SFMASK says so; if it did not, the single step would land on the kernel's first instruction, in
+    /// ring 0. With TF in SFMASK the kernel runs the (unknown) syscall untraced, restores TF on return,
+    /// and the step lands in ring 3.
+    #[inline]
+    pub fn trap_flag_syscall() {
+        // SAFETY: an intentional trap for the A14 regression. `eax` names no syscall (0xffff), so the
+        // kernel answers UnknownSyscall; POPFQ sets TF, which traps after the instruction that follows
+        // it, the `syscall`. The task is killed at that #DB. The pushed word is popped before the trap;
+        // the registers SYSCALL and the kernel may change are declared clobbered.
+        unsafe {
+            core::arch::asm!(
+                "mov eax, 0xffff",
+                "pushfq",
+                "or qword ptr [rsp], 0x100",
+                "popfq",
+                "syscall",
+                out("rax") _, out("rcx") _, out("r11") _,
+                clobber_abi("sysv64"),
+            );
+        }
     }
 }
 

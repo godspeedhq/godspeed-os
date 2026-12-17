@@ -1357,7 +1357,7 @@ pub(super) unsafe fn init_gdt(core_id: u32) {
 ///   EFER.SCE   - enables SYSCALL/SYSRETQ instructions.
 ///   STAR        - kernel CS (0x08) and SYSRETQ user-segment base (0x18).
 ///   LSTAR       - address of `syscall_entry` (our SYSCALL handler).
-///   SFMASK      - RFLAGS bits to clear on SYSCALL entry (clears IF = bit 9).
+///   SFMASK      - RFLAGS bits to clear on SYSCALL entry (IF, TF, DF, NT, AC).
 ///
 /// Also writes `IA32_KERNEL_GS_BASE` via `init_per_core_syscall` so the entry
 /// stub can access per-core data via `swapgs`.
@@ -1371,8 +1371,13 @@ pub(super) unsafe fn init_syscall(core_id: u32) {
     //                                             user SS = 0x18+8  = 0x20.
     const STAR: u64 = (0x0018u64 << 48) | (0x0008u64 << 32);
 
-    // SFMASK: clear IF (bit 9) on SYSCALL so the stub always runs with IF=0.
-    const SFMASK: u64 = 1 << 9;
+    // SFMASK: the RFLAGS bits SYSCALL clears on entry, so the stub runs with none of the user's choosing.
+    // IF (bit 9) so it runs with interrupts off. TF (bit 8) because SYSCALL does not switch stacks: a task
+    // that set the trap flag and then executed `syscall` would take a single-step #DB on the stub's first
+    // instruction, in ring 0, on its own stack, and a ring-0 #DB halts every core (backlog/134). DF (10)
+    // so string instructions run forward, NT (14) and AC (18) so neither is the user's. The user's RFLAGS
+    // is restored from R11 on the way out, so a task that set TF takes its #DB in ring 3 and dies alone.
+    const SFMASK: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 14) | (1 << 18);
 
     // SAFETY: all WRMSR/RDMSR in ring-0 are always valid on x86_64.
     unsafe {
@@ -1798,7 +1803,14 @@ extern "C" fn db_handler(frame: *const u64) -> ! {
         let dr6: u64;
         core::arch::asm!("mov {}, dr6", out(reg) dr6, options(nomem, nostack, preserves_flags));
         let id = get_lapic_id();
-        serial_puts_nolck(b"\nKERNEL PANIC: a CPU write to the core table (backlog/134)\nwrite watch: DR6 ");
+        // DR6 bits 0-3 say which watch slot matched. A ring-0 #DB with none set is not the watch (a
+        // single step, say, which SFMASK and exception delivery are meant to make impossible), and is
+        // said as that rather than blamed on the table.
+        if dr6 & 0xf != 0 {
+            serial_puts_nolck(b"\nKERNEL PANIC: a CPU write to the core table (backlog/134)\nwrite watch: DR6 ");
+        } else {
+            serial_puts_nolck(b"\nKERNEL PANIC: a ring-0 #DB that is not the core table's watch (no DR6 slot bit) (backlog/134)\n#DB: DR6 ");
+        }
         serial_hex64_nolck(dr6);
         serial_puts_nolck(b" (bit k: entry k, the entry of core k), LAPIC id ");
         serial_hex64_nolck(id as u64);

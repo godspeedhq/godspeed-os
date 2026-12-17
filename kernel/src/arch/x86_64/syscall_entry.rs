@@ -309,7 +309,7 @@ pub unsafe extern "C" fn cstar_entry() {
 ///   RCX = saved user RIP (return address for ring-3 resume)
 ///   R11 = saved user RFLAGS
 ///   RSP = user RSP (CPU does NOT change it)
-///   RFLAGS masked by SFMASK (IF cleared by our SFMASK = 0x200)
+///   RFLAGS masked by SFMASK (IF, TF, DF, NT and AC cleared; `boot::init_syscall`)
 ///
 /// We return to ring-3 via IRETQ (not SYSRETQ) because on KVM with AMD host
 /// CPUs, SYSRETQ sets SS = STAR+8 = 0x20 (RPL=0) instead of 0x23 (RPL=3).

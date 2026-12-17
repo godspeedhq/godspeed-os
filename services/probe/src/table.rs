@@ -74,6 +74,7 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("adv-fault-de", 211, false, 0, None, &[]),
     ("adv-fault-gp", 210, false, 0, None, &[]),
     ("adv-fault-mon", 212, false, 0, None, &[]),
+    ("adv-fault-tf", 221, false, 0, None, &[]),
     ("adv-fault-usercopy", 213, false, 0, None, &[]),
     ("adv-fault-usercopy-mon", 214, false, 0, None, &[]),
     ("brutal-id-11", 97, true, 0, None, &["brutal-id-11"]),

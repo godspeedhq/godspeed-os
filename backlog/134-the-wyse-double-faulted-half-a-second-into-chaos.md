@@ -123,6 +123,12 @@ smp:   core 0x0003 has id 0x00000006, ready 1
 - **A fault handler whose `kill_current` comes back says so** (`say_kill_returned`, in `pf_handler`,
   `gpf_handler` and `exc_dispatch`) with this core's id and whether a ready core has it, before it halts every
   core, rather than halting in silence.
+- **A #DB from ring 3 is still the task's.** Two holes the commit security review found, both closed: the new
+  #DB stub halted for any #DB, so a task's `int1` stopped the machine (it now goes on to `exc_stub_noec` and
+  kills only that task); and SYSCALL cleared only IF, so a task that set the trap flag and executed `syscall`
+  took its single step on the kernel's first instruction, in ring 0, which halted every core before the
+  watch existed too (`SFMASK` now clears TF, DF, NT and AC as well). A14 runs both (`adv-fault-db`,
+  `adv-fault-tf`), and `db_handler` reads DR6 so a ring-0 #DB that is not a watch hit is said as that.
 - **Proved to fire** with `core-state-write-test`: core 1's 300th tick clears its own flag with an ordinary store.
   In QEMU, `-smp 4`: `write watch: DR6 0x00000000ffff0ff2 (bit k: entry k, ...), LAPIC id 0x1, the instruction
   before RIP 0xffffffff8010b500, CS 0x8`: bit 1, core 1's entry, from core 1, in ring 0. Then every core halted.

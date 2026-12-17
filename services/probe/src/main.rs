@@ -282,6 +282,7 @@ const MODE_ADV_A17:         u32 = 217; // a reply cap carries one message and ca
 const MODE_ADV_A18:         u32 = 218; // the supervisor refuses a restart from a sender without SERVICE_CONTROL
 const MODE_ADV_A18P:        u32 = 219; // ...and PACKAGE_CONTROL reaches a package command, never a restart
 const MODE_ADV_FAULT_DB:    u32 = 220; // ring-3 #DB (int1) → kernel kills service, never the write watch's halt
+const MODE_ADV_FAULT_TF:    u32 = 221; // trap flag set, then `syscall` → the step lands in ring 3, kills service
 
 // Brutal property test modes - Milestone 16.
 const MODE_PROP_BP1:        u32 = 104; // BP1: cap unforgeability - 100k iterations
@@ -505,6 +506,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         MODE_ADV_FAULT_GP    => mode_adv_fault_gp(&ctx),
         MODE_ADV_FAULT_DE    => mode_adv_fault_de(&ctx),
         MODE_ADV_FAULT_DB    => mode_adv_fault_db(&ctx),
+        MODE_ADV_FAULT_TF    => mode_adv_fault_tf(&ctx),
         MODE_ADV_FAULT_MON   => mode_adv_fault_mon(&ctx),
         MODE_ADV_FAULT_UC    => mode_adv_fault_usercopy(&ctx),
         MODE_ADV_FAULT_UC_MON => mode_adv_fault_usercopy_mon(&ctx),
@@ -2615,7 +2617,16 @@ fn mode_adv_fault_db(_ctx: &ServiceContext) -> ! {
     // watch on the core table (backlog/134), which halts every core for a ring-0 hit; a ring-3 #DB must
     // KILL this service instead, as before the watch existed.
     // SAFETY: intentional trap for regression test A14; the kernel kills the task before any further use.
-    adversarial::fault_debug_trap();
+    adversarial::debug_traps::int1();
+    loop { core::hint::spin_loop(); }
+}
+
+fn mode_adv_fault_tf(_ctx: &ServiceContext) -> ! {
+    // A14 - the trap flag across `syscall`: TF set, then `syscall`. The kernel's SFMASK clears TF on entry,
+    // so the single step lands in ring 3 after the return and KILLS this service; without it, it would land
+    // on the kernel's first instruction, a ring-0 #DB, and halt every core (backlog/134).
+    // SAFETY: intentional trap for regression test A14; the kernel kills the task before any further use.
+    adversarial::debug_traps::trap_flag_syscall();
     loop { core::hint::spin_loop(); }
 }
 
@@ -2625,7 +2636,7 @@ fn mode_adv_fault_mon(ctx: &ServiceContext) -> ! {
     // wedging (invariant 12; kernel-audit C1/C2). If the fix were wrong the kernel would halt and this
     // line would never print (the test times out / trips its KERNEL-fault fail_on).
     for _ in 0..1000u32 { gs::task::yield_now(ctx); }
-    ctx.log("adv: A14 pass - ring-3 #GP + #DE + #DB killed the task, kernel alive");
+    ctx.log("adv: A14 pass - ring-3 #GP + #DE + #DB + TF across syscall killed the task, kernel alive");
     idle(ctx)
 }
 
