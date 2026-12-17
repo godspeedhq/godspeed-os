@@ -1374,7 +1374,7 @@ pub(super) unsafe fn init_syscall(core_id: u32) {
     // SFMASK: the RFLAGS bits SYSCALL clears on entry, so the stub runs with none of the user's choosing.
     // IF (bit 9) so it runs with interrupts off. TF (bit 8) because SYSCALL does not switch stacks: a task
     // that set the trap flag and then executed `syscall` would take a single-step #DB on the stub's first
-    // instruction, in ring 0, on its own stack, and a ring-0 #DB halts every core (backlog/134). DF (10)
+    // instruction, in ring 0, on its own stack, and a ring-0 #DB halts every core (backlog/fixed/134). DF (10)
     // so string instructions run forward, NT (14) and AC (18) so neither is the user's. The user's RFLAGS
     // is restored from R11 on the way out, so a task that set TF takes its #DB in ring 3 and dies alone.
     const SFMASK: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 14) | (1 << 18);
@@ -1604,7 +1604,7 @@ pub(super) unsafe fn init_idt() {
         idt[8] = IdtEntry::new(df_stub as *const () as u64);
         idt[8].ist = 1;
         // IDT[1] = #DB: the debug-register write watch on the core table (`arm_core_state_watch`,
-        // backlog/134) for a ring-0 #DB; a ring-3 one goes on to `exc_stub_noec` and kills only its task.
+        // backlog/fixed/134) for a ring-0 #DB; a ring-3 one goes on to `exc_stub_noec` and kills only its task.
         idt[1] = IdtEntry::new(db_stub as *const () as u64);
         idt[13]   = IdtEntry::new(gpf_stub  as *const () as u64);
         idt[14]   = IdtEntry::new(pf_stub   as *const () as u64);
@@ -1682,7 +1682,7 @@ unsafe extern "C" fn df_stub() {
 /// and whether a ready core has it, the RIP and RSP the CPU saved (the SDM leaves them undefined for a #DF;
 /// in practice they are where the first fault was), and CR2, the address of the last page fault, which for
 /// a stack overflow is in the guard page. The Wyse double-faulted in chaos beside a core that did not know
-/// its own id, and the old report could not say which core faulted or where (backlog/134).
+/// its own id, and the old report could not say which core faulted or where (backlog/fixed/134).
 extern "C" fn df_handler(frame: *const u64) -> ! {
     let id: u32;
     // SAFETY: `frame` is the CPU's six-word #DF frame on this core's IST1 stack, which `df_stub` passed
@@ -1716,7 +1716,7 @@ double fault: LAPIC id ");
 
 /// A fault handler's `kill_current` came back, so the faulting task was not the one killed and this core
 /// is about to halt every core. Said, because the halt itself says nothing: on the Wyse a `USER PF` was
-/// followed by every core halting and no reason (backlog/134), on a core that ran as core 0 and so held
+/// followed by every core halting and no reason (backlog/fixed/134), on a core that ran as core 0 and so held
 /// core 0's current task, not its own.
 fn say_kill_returned(what: &[u8]) {
     // SAFETY: the LAPIC id read is the arch's own MMIO read, mapped since boot; the lock-free serial writer
@@ -1725,7 +1725,7 @@ fn say_kill_returned(what: &[u8]) {
         let id = get_lapic_id();
         serial_puts_nolck(b"\nKERNEL PANIC: a ring-3 ");
         serial_puts_nolck(what);
-        serial_puts_nolck(b" killed a task and the handler came back, so the task that faulted is still on this core - halting (backlog/134); LAPIC id ");
+        serial_puts_nolck(b" killed a task and the handler came back, so the task that faulted is still on this core - halting (backlog/fixed/134); LAPIC id ");
         serial_hex64_nolck(id as u64);
         match crate::smp::core::ready_core_of(id) {
             Some(c) => { serial_puts_nolck(b" (core "); serial_hex64_nolck(c as u64); serial_puts_nolck(b")\n"); }
@@ -1734,7 +1734,7 @@ fn say_kill_returned(what: &[u8]) {
     }
 }
 
-// ---- Who writes the low memory the kernel no longer uses (backlog/134) ----
+// ---- Who writes the low memory the kernel no longer uses (backlog/fixed/134) ----
 //
 // On the Wyse the core table sat at physical 0 and two of its entries (bytes 0x0-0xF) were cleared during
 // chaos by no kernel store. The kernel no longer hands out anything below 1 MiB
@@ -1771,7 +1771,7 @@ pub fn check_low_memory() {
     }
     if !LOWMEM_TAKEN.swap(true, Ordering::Relaxed) {
         for k in 0..8 { LOWMEM_SEEN[k].store(now[k], Ordering::Relaxed); }
-        crate::kprintln!("lowmem: watching phys {:#x}..{:#x}, which the kernel no longer uses (backlog/134)", phys, phys + 64);
+        crate::kprintln!("lowmem: watching phys {:#x}..{:#x}, which the kernel no longer uses (backlog/fixed/134)", phys, phys + 64);
         return;
     }
     // `lowmem-write-test`: the 300th look writes one word at offset 0x8, the write the Wyse saw, so the
@@ -1797,7 +1797,7 @@ pub fn check_low_memory() {
     unsafe {
         serial_puts_nolck(b"lowmem: phys ");
         serial_hex64_nolck(phys);
-        serial_puts_nolck(b" changed (backlog/134; change ");
+        serial_puts_nolck(b" changed (backlog/fixed/134; change ");
         serial_hex64_nolck(n as u64);
         serial_puts_nolck(b" of at most 8 said):");
         for k in 0..8 {
@@ -1816,7 +1816,7 @@ pub fn check_low_memory() {
     for k in 0..8 { LOWMEM_SEEN[k].store(now[k], Ordering::Relaxed); }
 }
 
-// ---- The core table's write watch (backlog/134) ----
+// ---- The core table's write watch (backlog/fixed/134) ----
 //
 // On the Wyse, during chaos, the ready flags of cores 0 and 1 in `smp::core`'s table were cleared while their
 // ids stayed intact; the kernel sets a ready flag once and never clears it, and a core whose flag is gone runs
@@ -1865,7 +1865,7 @@ pub fn arm_core_state_watch(core: usize) {
 #[unsafe(naked)]
 unsafe extern "C" fn db_stub() {
     core::arch::naked_asm!(
-        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "test byte ptr [rsp + 8], 3",
         "jnz {user}",
         "mov rdi, rsp", "sub rsp, 8", "call {h}", "ud2",
@@ -1890,9 +1890,9 @@ extern "C" fn db_handler(frame: *const u64) -> ! {
         // single step, say, which SFMASK and exception delivery are meant to make impossible), and is
         // said as that rather than blamed on the table.
         if dr6 & 0xf != 0 {
-            serial_puts_nolck(b"\nKERNEL PANIC: a CPU write to the core table (backlog/134)\nwrite watch: DR6 ");
+            serial_puts_nolck(b"\nKERNEL PANIC: a CPU write to the core table (backlog/fixed/134)\nwrite watch: DR6 ");
         } else {
-            serial_puts_nolck(b"\nKERNEL PANIC: a ring-0 #DB that is not the core table's watch (no DR6 slot bit) (backlog/134)\n#DB: DR6 ");
+            serial_puts_nolck(b"\nKERNEL PANIC: a ring-0 #DB that is not the core table's watch (no DR6 slot bit) (backlog/fixed/134)\n#DB: DR6 ");
         }
         serial_hex64_nolck(dr6);
         serial_puts_nolck(b" (bit k: entry k, the entry of core k), LAPIC id ");
@@ -1921,7 +1921,7 @@ extern "C" fn db_handler(frame: *const u64) -> ! {
 #[unsafe(naked)]
 unsafe extern "C" fn ipi_wake_stub() {
     core::arch::naked_asm!(
-        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // Conditional swapgs: ring-3 interrupts have GS.base = 0 (user);
         // load kernel GS before any gs:[...] access inside timer_tick_from_irq.
         "test byte ptr [rsp + 8], 3",
@@ -1953,7 +1953,7 @@ unsafe extern "C" fn ipi_wake_stub() {
 #[unsafe(naked)]
 unsafe extern "C" fn ipi_tick_stub() {
     core::arch::naked_asm!(
-        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "push rax", "push rcx", "push rdx",
         "push rdi", "push rsi", "push r8",
         "push r9",  "push r10", "push r11",
@@ -1986,7 +1986,7 @@ unsafe extern "C" fn gpf_stub() -> ! {
     // GP_REACHED is set early so the fact survives even if gpf_handler stalls
     // (nothing reads it today - see the flag's declaration).
     core::arch::naked_asm!(
-        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // Raw 'G' to COM1 as absolute first instruction.
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
@@ -2038,7 +2038,7 @@ unsafe extern "C" fn pf_stub() -> ! {
     // access per-core data via gs:[...].  A kernel fault (CPL=0) means
     // GS.base is already the kernel pointer - skip swapgs.
     core::arch::naked_asm!(
-        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // Raw 'P' to COM1 as absolute first instruction - fires before any
         // flag-set or push.  A fault→iretq→fault loop produces a visible
         // flood independent of all other handler logic.  dx/al are scratch;
@@ -2250,7 +2250,7 @@ unsafe extern "C" fn exception_halt() -> ! {
     // EXCEPTION_HALT_REACHED set BEFORE cli (nothing reads it today - see the
     // flag's declaration).
     core::arch::naked_asm!(
-        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // A halt ASKED FOR (`power_off`): stop here, silently - this core did not fault. Flags are
         // clobbered, which nothing after a halt can observe.
         "cmp byte ptr [{asked}], 0",
@@ -2359,7 +2359,7 @@ unsafe extern "C" fn exception_halt_handler(w0: u64, w1: u64, w2: u64, w3: u64) 
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn exc_stub_noec() -> ! {
     core::arch::naked_asm!(
-        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // Raw '?' to COM1, then set the reached-flag BEFORE cli (nothing reads it today).
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
@@ -2399,7 +2399,7 @@ pub(super) unsafe extern "C" fn exc_stub_noec() -> ! {
 #[unsafe(naked)]
 unsafe extern "C" fn exc_stub_ec() -> ! {
     core::arch::naked_asm!(
-        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/134)
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
         // clear) must NOT hang a fault handler forever - a ring-3 fault would otherwise spin this core

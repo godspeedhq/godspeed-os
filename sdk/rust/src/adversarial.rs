@@ -129,7 +129,7 @@ pub fn fault_divide_by_zero() {
 
 /// A14's x86 probes of the RFLAGS a task can hand the kernel, x86 only: `probe`, their one caller, is
 /// built for no other port. Two raise #DB from ring 3, and the kernel's #DB entry is also its write watch
-/// on the core table (backlog/134), which halts every core for a RING-0 hit, so each must end with only
+/// on the core table (backlog/fixed/134), which halts every core for a RING-0 hit, so each must end with only
 /// this task killed. The third enters the kernel with the direction flag set, which every entry stub must
 /// clear before the Rust it calls.
 #[cfg(target_arch = "x86_64")]

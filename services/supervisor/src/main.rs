@@ -3253,7 +3253,7 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a10");
     // A14 (kernel-audit C1/C2 regression): four ring-3 faulters (#GP, #DE, #DB, and the trap flag across
     // `syscall`) that must be KILLED by the kernel, and a monitor that witnesses the system surviving them.
-    // Self-contained, no peers. The last two show a #DB halts only for a ring-0 watch hit (backlog/134).
+    // Self-contained, no peers. The last two show a #DB halts only for a ring-0 watch hit (backlog/fixed/134).
     let _ = probes::probe(&ctx, "adv-fault-gp");
     let _ = probes::probe(&ctx, "adv-fault-de");
     let _ = probes::probe(&ctx, "adv-fault-db");

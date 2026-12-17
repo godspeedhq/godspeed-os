@@ -31,7 +31,7 @@ pub const PHYS_IS_IDENTITY: bool = false;
 /// programmed with a null DMA address all land there. Firmware can report it as usable regardless. On the
 /// Dell Wyse 5070 the per-core table that held the cores' ready flags was carved at physical 0, and in
 /// `chaos` two of those flags were cleared by no kernel store; a core that lost its flag ran as core 0
-/// and the machine double-faulted (backlog/134). Linux reserves the first 1 MiB on x86 for the same
+/// and the machine double-faulted (backlog/fixed/134). Linux reserves the first 1 MiB on x86 for the same
 /// reason (`arch/x86/kernel/setup.c`, "always reserve the first 1M of RAM"); this is that fact about the
 /// platform, not that system's design.
 pub const FIRST_ALLOCATABLE_PHYS: u64 = 0x10_0000;

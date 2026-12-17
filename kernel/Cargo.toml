@@ -146,10 +146,10 @@ stale-claim-test = []
 # be said rather than silently answered as core 0 (backlog/90 D28). Off by default; test builds only.
 lapic-miss-test = []
 # Core 1's 300th tick clears its own ready flag with an ordinary store, so x86's debug-register write watch
-# on the core table is shown to catch the write the Wyse saw (backlog/134). Off by default; test builds only.
+# on the core table is shown to catch the write the Wyse saw (backlog/fixed/134). Off by default; test builds only.
 core-state-write-test = []
 # x86: core 0's 300th tick writes one word in the low-memory watch's frame, so it is shown to say a write
-# there (backlog/134). Off by default; test builds only.
+# there (backlog/fixed/134). Off by default; test builds only.
 lowmem-write-test = []
 # The first blocked send records a routing anomaly that did not happen, so core 0's tick is shown to say
 # what `block_sender` recorded under its locks (backlog/90 D28). Off by default; test builds only.

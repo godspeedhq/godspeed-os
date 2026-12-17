@@ -42,7 +42,7 @@ FAILS. They may decrease freely.
 
 ---
 
-## 2026-12-17 - x86 keeps out of its first 1 MiB, and watches what it left (backlog/134)
+## 2026-12-17 - x86 keeps out of its first 1 MiB, and watches what it left (backlog/fixed/134)
 
 The Wyse's core table was carved at physical 0, where firmware writes. The allocator now hands out
 nothing below `page_tables::FIRST_ALLOCATABLE_PHYS` (x86: 1 MiB; every other port 0; no unsafe).
@@ -53,7 +53,7 @@ nothing below `page_tables::FIRST_ALLOCATABLE_PHYS` (x86: 1 MiB; every other por
 
 ---
 
-## 2026-12-17 - every kernel entry clears the direction flag (backlog/134)
+## 2026-12-17 - every kernel entry clears the direction flag (backlog/fixed/134)
 
 Exception and interrupt delivery do not clear RFLAGS.DF, and only SYSCALL's SFMASK did, so a task that set
 DF and trapped in by `ud2` (the SDK's syscall path) or took any interrupt ran the kernel's Rust with DF=1,
@@ -67,7 +67,7 @@ Found by the commit security review.
 
 ---
 
-## 2026-12-17 - the trap flag cannot reach the kernel through `syscall` (backlog/134)
+## 2026-12-17 - the trap flag cannot reach the kernel through `syscall` (backlog/fixed/134)
 
 `SFMASK` now clears TF, DF, NT and AC on SYSCALL entry as well as IF (`boot::init_syscall`, a constant;
 no new unsafe), so a task that sets the trap flag and executes `syscall` takes its single step in ring 3
@@ -79,7 +79,7 @@ after the return, not on the kernel's first instruction. Found by the commit sec
 
 ---
 
-## 2026-12-17 - a write watch on the core table (backlog/134)
+## 2026-12-17 - a write watch on the core table (backlog/fixed/134)
 
 On the Wyse, in chaos, the ready flags of cores 0 and 1 in `smp::core`'s table were cleared while their ids
 stayed intact, and the kernel never clears one. Each x86 core now points its debug registers at the table's

@@ -260,7 +260,7 @@ pub mod page_tables {
 
     pub const PHYS_IS_IDENTITY: bool = false;
     /// The lowest physical address the frame allocator may hand out. Nothing below it is reserved on this
-    /// port (x86 reserves its first 1 MiB to firmware; backlog/134).
+    /// port (x86 reserves its first 1 MiB to firmware; backlog/fixed/134).
     pub const FIRST_ALLOCATABLE_PHYS: u64 = 0;
 
     /// No bootloader placed page tables for this port - the kernel builds its own, in `.bss` inside the

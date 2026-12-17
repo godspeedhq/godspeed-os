@@ -54,7 +54,7 @@ fn alloc_arena<T>(n: usize) -> *mut T {
     (hhdm + phys) as *mut T
 }
 
-// ---- Every arena's frames, recorded, and a free of one refused (backlog/134) ----
+// ---- Every arena's frames, recorded, and a free of one refused (backlog/fixed/134) ----
 //
 // On the Wyse the ready flags of cores 0 and 1 in `smp::core`'s arena were overwritten during chaos, while
 // the arena is carved once at boot and never freed. These arenas come from `alloc_contiguous`, which, unlike
@@ -139,7 +139,7 @@ impl<T: Sync + 'static> PerCore<T> {
     }
 
     /// The arena's base address (0 before `init_with`), for a diagnostic that watches its bytes (x86's
-    /// debug-register watch on `smp::core`'s table, backlog/134). Forms no reference.
+    /// debug-register watch on `smp::core`'s table, backlog/fixed/134). Forms no reference.
     pub fn base_addr(&self) -> usize {
         self.base.load(Ordering::Acquire) as usize
     }

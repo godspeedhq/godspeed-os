@@ -79,7 +79,7 @@ pub fn lapic_to_core_id(lapic_id: u32) -> u32 {
 
 /// The ready core whose id is `lapic_id`, or `None` if no ready core has it. Unlike `lapic_to_core_id`, a
 /// miss is not answered as core 0: the two fault reports that use this (`check_this_core_known` and x86's
-/// double-fault handler) exist to say that a core is NOT one the kernel knows (backlog/134).
+/// double-fault handler) exist to say that a core is NOT one the kernel knows (backlog/fixed/134).
 pub fn ready_core_of(lapic_id: u32) -> Option<u32> {
     if !CORES.initialised() || !CORE_LAPIC_ID.initialised() {
         return None;
@@ -140,10 +140,10 @@ pub fn check_this_core_known() {
     crate::arch::imp::serial_write_bytes_lockfree(&line);
     // The table it searched, one entry per core: its id and whether it is ready. A miss with every core
     // ready and this id among them would be a torn read; one with a core not ready, or an id changed since
-    // bring-up, is the corruption backlog/134 asks about. Fixed-width, one write per core, no formatting.
+    // bring-up, is the corruption backlog/fixed/134 asks about. Fixed-width, one write per core, no formatting.
     for i in 0..num_cores() {
         // `index` is the entry's own first word, set to the core's number at boot and never written again: if
-        // it changed too, the entry was overwritten whole, not only its flag (backlog/134).
+        // it changed too, the entry was overwritten whole, not only its flag (backlog/fixed/134).
         let mut e = *b"smp:   core 0x0000 has id 0x00000000, ready 0, index 0x00000000\n";
         put_hex(&mut e[14..18], i as u32);
         put_hex(&mut e[28..36], CORE_LAPIC_ID.get(i).load(Ordering::Relaxed));
@@ -153,7 +153,7 @@ pub fn check_this_core_known() {
     }
 }
 
-/// The core table's address and length in bytes, for x86's debug-register write watch (backlog/134), or
+/// The core table's address and length in bytes, for x86's debug-register write watch (backlog/fixed/134), or
 /// `None` before the arena exists. Each core's entry is 8 bytes (`id`, then `ready`).
 pub fn state_watch_range() -> Option<(u64, usize)> {
     let base = CORES.base_addr();
@@ -164,7 +164,7 @@ pub fn state_watch_range() -> Option<(u64, usize)> {
 }
 
 /// `core-state-write-test`: core 1's 300th tick clears its own ready flag with an ordinary store, the
-/// write the Wyse saw happen, so the x86 write watch is shown to catch it (backlog/134). Test builds only.
+/// write the Wyse saw happen, so the x86 write watch is shown to catch it (backlog/fixed/134). Test builds only.
 #[cfg(feature = "core-state-write-test")]
 pub fn test_clobber_own_ready(core: usize) {
     static TICKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);

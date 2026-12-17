@@ -109,7 +109,7 @@ rule in the same change, with its date added to that section's History line.
 > config selector that belongs in `arch/` (`backlog/25`), and the rest are the SDK's syscall seam,
 > which §18.1 designates and which is the one place the ISA is genuinely the question.
 
-> **Amendment 2026-12-17 (backlog/134): the standing figure is 39 - 2 in the neutral kernel, 37 above it.**
+> **Amendment 2026-12-17 (backlog/fixed/134): the standing figure is 39 - 2 in the neutral kernel, 37 above it.**
 > Eight sites went in the December driver-grant work, when each driver was given its device by its
 > contract rather than by instruction set: the supervisor's peer lists in `services/supervisor/src/main.rs`
 > (-3, `03d61851`), `services/block-driver/build.rs`'s disk table (-4, `a246bf07`) and two arms of
@@ -117,7 +117,7 @@ rule in the same change, with its date added to that section's History line.
 > record, so the baseline and this figure kept the old 47 until a rise forced a re-record. The rise is
 > one: `sdk/rust/src/adversarial.rs`, the test-only module §18.1 designates, gains an x86 `int1` for A14,
 > so a ring-3 debug exception is shown to kill its task now that the kernel's #DB entry also carries the
-> write watch on the core table (backlog/134). `int1` has no other ISA's spelling, and `probe`, its only
+> write watch on the core table (backlog/fixed/134). `int1` has no other ISA's spelling, and `probe`, its only
 > caller, is built for x86 alone. `docs/porting.md` has the per-file tree.
 
 ## 4.4 Kernel Anti-Scope

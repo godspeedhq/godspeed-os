@@ -59,11 +59,11 @@ const FRAME_SIZE_USIZE: usize = FRAME_SIZE as usize;
 
 static mut BITMAP_PTR: *mut u8 = core::ptr::null_mut(); // free bitmap, at an HHDM virtual address
 static mut KPT_PTR:    *mut u8 = core::ptr::null_mut(); // kernel-PT-protected bitmap
-/// Frees of a per-core arena's frame refused (backlog/134); counted so the report can be rate-limited.
+/// Frees of a per-core arena's frame refused (backlog/fixed/134); counted so the report can be rate-limited.
 static ARENA_FREES_REFUSED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// The lowest frame the boot memory map called usable RAM (`u64::MAX` for none), set once at init. A
 /// usable region is in every port's direct map, so a diagnostic may read the frame through it (x86's
-/// low-memory watch, backlog/134). On the Dell Wyse 5070 it is physical 0.
+/// low-memory watch, backlog/fixed/134). On the Dell Wyse 5070 it is physical 0.
 static LOWEST_USABLE_PHYS: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(u64::MAX);
 
 /// The lowest physical frame the boot memory map called usable, or `None` (see `LOWEST_USABLE_PHYS`).
@@ -232,7 +232,7 @@ impl BitmapAllocator {
                 if kend > kstart && frame_phys >= kstart && frame_phys < kend { continue; }
                 // Skip the bitmaps' own storage (carved above) so alloc never hands it out.
                 if idx >= carve_first && idx < carve_last { continue; }
-                // Skip what the port reserves to firmware (x86: the first 1 MiB; backlog/134).
+                // Skip what the port reserves to firmware (x86: the first 1 MiB; backlog/fixed/134).
                 if frame_phys < crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS { continue; }
                 // SAFETY: idx < frame_cap == FRAME_CAP → within BITMAP_LEN; single-threaded init.
                 unsafe { bitmap_set_free(idx) };
@@ -242,7 +242,7 @@ impl BitmapAllocator {
         self.total_frames = self.free_frames;
         if crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS > 0 {
             crate::kprintln!(
-                "allocator: no frame below phys {:#x} is handed out - firmware writes there (backlog/134); the lowest usable frame is {:#x}",
+                "allocator: no frame below phys {:#x} is handed out - firmware writes there (backlog/fixed/134); the lowest usable frame is {:#x}",
                 crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS,
                 LOWEST_USABLE_PHYS.load(core::sync::atomic::Ordering::Relaxed)
             );
@@ -387,12 +387,12 @@ impl BitmapAllocator {
         }
         // A per-core boot arena is never freed (`smp::percpu`). A free of one of its frames means something
         // is freeing a frame it does not own - on the Wyse, core 0's and core 1's ready flags were
-        // overwritten in chaos (backlog/134) - so refuse it and say so: the first, then every 512th.
+        // overwritten in chaos (backlog/fixed/134) - so refuse it and say so: the first, then every 512th.
         if let Some(arena) = crate::smp::percpu::arena_of(idx as u64 * FRAME_SIZE) {
             let n = ARENA_FREES_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
             if n == 1 || n % 512 == 0 {
                 crate::kprintln!(
-                    "free_frame: REFUSED to free phys {:#x}, a frame of per-core arena #{} - a boot arena is never freed, so something freed a frame it does not own (backlog/134; refusal #{})",
+                    "free_frame: REFUSED to free phys {:#x}, a frame of per-core arena #{} - a boot arena is never freed, so something freed a frame it does not own (backlog/fixed/134; refusal #{})",
                     idx as u64 * FRAME_SIZE, arena, n
                 );
             }

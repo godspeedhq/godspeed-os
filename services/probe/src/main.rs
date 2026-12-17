@@ -2614,7 +2614,7 @@ fn mode_adv_fault_de(_ctx: &ServiceContext) -> ! {
 
 fn mode_adv_fault_db(_ctx: &ServiceContext) -> ! {
     // A14 - ring-3 #DB: `int1` raises a debug exception at CPL3. The kernel's #DB entry is also its write
-    // watch on the core table (backlog/134), which halts every core for a ring-0 hit; a ring-3 #DB must
+    // watch on the core table (backlog/fixed/134), which halts every core for a ring-0 hit; a ring-3 #DB must
     // KILL this service instead, as before the watch existed.
     // SAFETY: intentional trap for regression test A14; the kernel kills the task before any further use.
     adversarial::x86::int1();
@@ -2624,7 +2624,7 @@ fn mode_adv_fault_db(_ctx: &ServiceContext) -> ! {
 fn mode_adv_fault_tf(_ctx: &ServiceContext) -> ! {
     // A14 - the trap flag across `syscall`: TF set, then `syscall`. The kernel's SFMASK clears TF on entry,
     // so the single step lands in ring 3 after the return and KILLS this service; without it, it would land
-    // on the kernel's first instruction, a ring-0 #DB, and halt every core (backlog/134).
+    // on the kernel's first instruction, a ring-0 #DB, and halt every core (backlog/fixed/134).
     // SAFETY: intentional trap for regression test A14; the kernel kills the task before any further use.
     adversarial::x86::trap_flag_syscall();
     loop { core::hint::spin_loop(); }
@@ -2636,7 +2636,7 @@ fn mode_adv_fault_mon(ctx: &ServiceContext) -> ! {
     // wedging (invariant 12; kernel-audit C1/C2). If the fix were wrong the kernel would halt and this
     // line would never print (the test times out / trips its KERNEL-fault fail_on).
     for _ in 0..1000u32 { gs::task::yield_now(ctx); }
-    // And a syscall entered with the direction flag set: every kernel entry clears it (backlog/134), so this
+    // And a syscall entered with the direction flag set: every kernel entry clears it (backlog/fixed/134), so this
     // line is copied forwards and arrives whole. A14 expects it word for word.
     let _ = adversarial::x86::log_with_direction_flag(b"adv: A14 DF - this line was copied with the direction flag set");
     ctx.log("adv: A14 pass - ring-3 #GP + #DE + #DB + TF across syscall killed the task, kernel alive");

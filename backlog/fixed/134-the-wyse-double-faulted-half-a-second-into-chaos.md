@@ -181,10 +181,10 @@ as `xhci` was respawned still points at a controller DMA to address 0, or the fi
   `lowmem-write-test` (core 0's 300th look writes one word at offset 0x8):
 
   ```
-  allocator: no frame below phys 0x100000 is handed out - firmware writes there (backlog/134); the lowest usable frame is 0x6a000
+  allocator: no frame below phys 0x100000 is handed out - firmware writes there (backlog/fixed/134); the lowest usable frame is 0x6a000
   percpu: arena #0 kernel::smp::core::CoreState - 1 page(s) at phys 0x100000
-  lowmem: watching phys 0x6a000..0x6a040, which the kernel no longer uses (backlog/134)
-  lowmem: phys 0x000000000006a000 changed (backlog/134; change 0x0000000000000001 of at most 8 said): [+0x0000000000000008] 0x0000000000000000 -> 0x5eed000000000134
+  lowmem: watching phys 0x6a000..0x6a040, which the kernel no longer uses (backlog/fixed/134)
+  lowmem: phys 0x000000000006a000 changed (backlog/fixed/134; change 0x0000000000000001 of at most 8 said): [+0x0000000000000008] 0x0000000000000000 -> 0x5eed000000000134
   ```
 
 **What closes this entry:** chaos runs on the Wyse with the floor, with no ready flag lost and no double
@@ -198,9 +198,9 @@ writer's timing; none says only that nothing wrote while watched.
 the kernel alive after each. The boot said the floor and the watch:
 
 ```
-allocator: no frame below phys 0x100000 is handed out - firmware writes there (backlog/134); the lowest usable frame is 0x0
+allocator: no frame below phys 0x100000 is handed out - firmware writes there (backlog/fixed/134); the lowest usable frame is 0x0
 percpu: arena #0 kernel::smp::core::CoreState - 1 page(s) at phys 0x100000
-lowmem: watching phys 0x0..0x40, which the kernel no longer uses (backlog/134)
+lowmem: watching phys 0x0..0x40, which the kernel no longer uses (backlog/fixed/134)
 ```
 
 No `lowmem:` change, no `write watch:`, no refused free, no id miss, no "preferred core is not ready". Before
