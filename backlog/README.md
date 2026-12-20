@@ -64,6 +64,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [135](135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 - [136](136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md) The Pi 4's radio is held by its 32 KiB window, and behind that by a one-line bus
 - [137](137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
+- [138](138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) `godspeed-pm` stays GPL-2.0-only for one dependency pin
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 
 ## Fixed
