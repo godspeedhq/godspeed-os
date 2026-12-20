@@ -32,6 +32,17 @@ SPLICE one log line into another under load (`backlog/04-serial-splice.md`), whi
 and false PASSes in harness assertions that match on serial text. Whether these two assertions are
 matching text that a splice could corrupt has not been checked.
 
+## 2026-12-20: the same pair, every run, and a different cause
+
+Preparing v0.33.0, both assertions failed on two runs in a row, the second on an idle machine. That was not this
+flake: `chaos` answered `'xhci' is not running`. Since `backlog/fixed/129` (2026-12-14) the supervisor starts
+`xhci` only on a device `hw-enumerator` reports, and the suite's QEMU has no xHCI, so the no-controller `xhci` this
+case flooded no longer exists. The case now skips with that reason, as `ehci`'s does (`osdev/src/shell_test.rs`),
+and the suite ran 275 passed, 0 failed, 4 skipped.
+
+So this item cannot be observed in that QEMU any more. The flood-drain path it suspects is still there for a
+running `xhci`; seeing it again needs a QEMU given an xHCI, where the same case floods the driver.
+
 ## Next step
 
 Run the suite in a loop on an idle machine and count. If it never fails idle and fails under load, it

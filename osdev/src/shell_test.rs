@@ -2014,6 +2014,17 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     send(&mut write_half, b"chaos flood-storm xhci 5\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)) {
+        // xhci is started ONLY on a device hw-enumerator reports (backlog/fixed/129, 2026-12-14), and this
+        // QEMU has no xHCI: the supervisor says "xhci not started - ... reports no device of it on this
+        // machine" at boot. Until then it was started unconditionally and flooded here in its no-controller
+        // idle path; that path now has no subject, so the case is SKIPPED with that reason, as ehci's is.
+        // A QEMU given an xHCI floods the running driver below.
+        Some(r) if r.contains("is not running") => {
+            let _ = &r;
+            skip!("chaos: flood-storm xhci",
+                  "no xHCI controller in this QEMU; supervisor correctly did not start it");
+            skip!("chaos: flood-storm xhci - survived all 5", "same: no xhci to flood");
+        }
         Some(r) => {
             check!(r.contains("flood-storm xhci") && r.contains("verdict: PASS"), "chaos: flood-storm xhci - no-controller idle drains, PASS (the gap the sweep missed)");
             check!(r.contains("survived: 5/5"), "chaos: flood-storm xhci - survived all 5 (drained, not clogged)");
@@ -2026,8 +2037,8 @@ pub fn run(image_path: &Path, smp: u32) {
         // the supervisor says so at boot ("no EHCI controller (PCI scan) - not starting ehci"). The
         // case has no subject here, so it is SKIPPED with that reason rather than left red.
         //
-        // The property it pins is not lost: xhci is spawned unconditionally and sits in the very
-        // same no-controller idle path, and its flood-storm case above exercises it for real.
+        // The property it pinned, that a driver with no controller still drains its endpoint, is
+        // exercised for real by block-driver's no-AHCI case below; no USB host runs without one now.
         Some(r) if r.contains("is not running") => {
             let _ = &r;
             skip!("chaos: flood-storm ehci",
