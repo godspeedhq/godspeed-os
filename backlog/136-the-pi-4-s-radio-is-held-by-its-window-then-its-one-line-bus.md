@@ -12,6 +12,26 @@ The Pi 4 at `0ba68d1e` (2026-12-17), `net speed` against Cloudflare, two runs ea
 | CYW43455 radio | 996, 976 KiB/s | 639, 678 KiB/s |
 | cable (GENET) | 3.1, 3.1 MiB/s | 1.5, 1.7 MiB/s |
 
+## Measured: the window is the limit (the VisionFive, 2026-12-20)
+
+`ab3b1c4a` made net-stack say, for each connection it releases, its smoothed round trip, how many data segments
+came while the window offered was under two segments, and the most data left unread. Carded on the VisionFive's
+AIC8800 at `12d1b35a` (the v0.33.0 candidate), cable out, `net speed` twice:
+
+| run | download | round trip | segments with under two segments of window | most unread |
+|---|---|---|---|---|
+| 1 | 844 KiB/s | 34 ms | 3 | 31 KiB |
+| 2 | 906 KiB/s | 35 ms | 3 | 31 KiB |
+
+32 KiB a 34 ms round trip is about 940 KiB/s, and the downloads reached 90 to 96% of it. The window was nearly
+shut for 3 segments of about 15,000, so the client's reads are not the limit: the window's size is. The same run
+lost little (in run 1, 5 segments resent and 122 ahead of a gap, against 38 and 201 on 2026-12-17) and the
+driver turned away no frame. Uploads were 480 and 482 KiB/s, a separate question (the send side).
+
+So step 1 below holds for the AIC8800 as for the CYW43455, with the same precondition: the radio's receive queue
+(`lib/wifi/src/rxq.rs`, 32 slots on the serve loop's stack) and the chip read must take a larger window's
+bursts first, or a larger window turns frames away.
+
 ## Where the limits are, in order
 
 1. **The window.** Over a radio `net-stack` offers at most `RCV_RADIO`, 32 KiB (`services/net-stack/src/tcp.rs`),
