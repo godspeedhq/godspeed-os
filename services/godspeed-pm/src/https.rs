@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! HTTPS: TLS 1.3 (`lib/tls`) over one TCP connection held as a capability (`gs::net::Stream`).
 //!
 //! **One session, many requests.** A package fetch is a dozen small requests (the trust metadata, the index,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The package manager's configuration (`docs/developer-services-design.md` 10.8): the registries it knows and
 //! the one in use, the plain settings, how each is checked, and how the file is read (backlog/fixed/114).
 //!

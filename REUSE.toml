@@ -24,7 +24,7 @@ SPDX-License-Identifier = "GPL-2.0-only"
 
 # Not relicensed until their provenance review clears them (audits/2026-12-12-licensing-audit.md).
 [[annotations]]
-path = ["services/wifi-usb/**", "services/wifi-driver/**", "services/dwc2/**", "services/godspeed-pm/**"]
+path = ["services/wifi-usb/**", "services/wifi-driver/**", "services/dwc2/**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Bankole Ogundero and the GodspeedOS contributors"
 SPDX-License-Identifier = "GPL-2.0-only"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `net speed`: how fast this machine's network is, and where the time goes (backlog/fixed/119, `utilities/40_net.md`).
 //!
 //! **In this program, beside `download`, for the reason `download` is:** it needs exactly what the package manager

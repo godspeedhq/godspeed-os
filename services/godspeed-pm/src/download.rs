@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `download <link> <path>`: one file from a web server, written to this machine's disk (`utilities/65_download.md`).
 //!
 //! **In this program, and not one of its own, on purpose.** It needs exactly what the package manager already has

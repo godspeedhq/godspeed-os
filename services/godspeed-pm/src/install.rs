@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `godspeed install`, `uninstall` and `list installed`: a fetched package made to run, and stopped again.
 //!
 //! **Installing is three steps, and this program does the first two.** It checks the fetched copy from the disk

@@ -64,7 +64,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [135](135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 - [136](136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md) The Pi 4's radio is held by its 32 KiB window, and behind that by a one-line bus
 - [137](137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
-- [138](138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) `godspeed-pm` stays GPL-2.0-only for one dependency pin
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 
 ## Fixed
@@ -140,7 +139,7 @@ Each file's name says what it was.
 [124](fixed/124-the-tools-were-reviewed-as-gently-as-the-library.md)
 [126](fixed/126-there-is-no-guide-to-porting-a-driver-only-the-rule.md)
 [128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md) [130](fixed/130-the-kernel-still-made-five-small-choices.md) [119](fixed/119-there-is-no-way-to-measure-the-network-s-speed.md) [131](fixed/131-the-t630-xhci-would-not-reset-until-the-dongle-was-pulled.md) [132](fixed/132-an-upload-ran-at-9-kib-s-whatever-the-link.md) [134](fixed/134-the-wyse-double-faulted-half-a-second-into-chaos.md)
-[87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md)
+[87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md) [138](fixed/138-godspeed-pm-stays-gpl-for-one-dependency-pin.md)
 
 ## Not required
 

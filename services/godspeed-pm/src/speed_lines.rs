@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `net speed`'s settings lines and its arithmetic (`utilities/40_net.md` 2a, backlog/fixed/119), with nothing outside
 //! `core`, so `scripts/host_test_check.py` runs the tests below on every build.
 //!

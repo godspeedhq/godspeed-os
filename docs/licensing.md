@@ -27,7 +27,6 @@ version of the protected core, keep that core open.
 | **Tools, scripts, examples** (`osdev/`, `scripts/`, `editors/`, `examples/`) | **Apache-2.0** | Build and deployment tooling, and the reference programs people copy to start their own. |
 | **Documentation** (`docs/`, `website/`, `utilities/`, top-level `.md`) | **Apache-2.0** | Original prose and public specifications, permissive so that anyone may implement them. Code a page includes keeps its own licence (section 10). |
 | **Not yet relicensed:** `services/wifi-usb`, `services/wifi-driver`, `services/dwc2` | **GPL-2.0-only** (unchanged) | Each contains material derived from GPL-licensed Linux or vendor drivers. They stay GPL until each item is reimplemented or cleared (audit, provenance). Being separate programs, they impose nothing on anything else. |
-| **Not yet relicensed:** `services/godspeed-pm` | **GPL-2.0-only** (unchanged) | Its pinned `godspeed-package` dependency (from `godspeed-cli`) is GPL-2.0-only at that revision. |
 | **Vendor firmware** (`nonfree/*`) | **each vendor's terms** | See 5a. |
 | **Third-party work** carried or quoted | **its own terms** | `THIRD-PARTY-NOTICES.md`, and each image's licence bundle (section 7). |
 

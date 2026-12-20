@@ -23,8 +23,7 @@ says which licence that file is under; the texts are in LICENSES/.
   scripts, examples, documentation and the website - with the exceptions below.
 
   NOT YET RELICENSED, so still GPL-2.0-only: services/wifi-usb, services/wifi-driver and services/dwc2,
-  whose code includes material derived from GPL-licensed Linux drivers and is under provenance review,
-  and services/godspeed-pm, which links a GPL-2.0-only library from another repository.
+  whose code includes material derived from GPL-licensed Linux drivers and is under provenance review.
   (audits/2026-12-12-licensing-audit.md says what each is waiting for.)
 
 PROGRAMS THAT RUN ON GODSPEEDOS. A service, driver or application is a separate program in its own address

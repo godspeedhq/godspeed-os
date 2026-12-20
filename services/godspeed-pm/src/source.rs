@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Where the registry's documents come from: the registry itself over HTTPS, or a `.gsp` file that holds the same
 //! documents under the same paths (`docs/developer-services-design.md` 15). Everything that reads a document goes
 //! through [`Source`], so a package checked from a file is checked by exactly the code that checks one fetched,

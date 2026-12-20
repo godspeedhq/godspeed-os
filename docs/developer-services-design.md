@@ -864,7 +864,8 @@ is decided when the native package manager is, and that is now.
 git dependency on the CLI repository at tag `cli-v0.2.0` (`services/godspeed-pm/Cargo.toml`). The choice
 between the three is still the operator's; moving to option 2 or 3 changes one line of that file.
 *(2026-10-25: the dependency is now pinned to a commit of the CLI repository (`rev = "6bc893ac..."`),
-not a tag, in `services/godspeed-pm/Cargo.toml` and `services/supervisor/Cargo.toml`.)* Two
+not a tag, in `services/godspeed-pm/Cargo.toml` and `services/supervisor/Cargo.toml`. 2026-12-20: moved to
+`9afe4ed`, where `godspeed-package` is `Apache-2.0 OR MIT`, so `godspeed-pm` is Apache-2.0 (`backlog/fixed/138`).)* Two
 things found doing it:
 
 - **Cargo reads every `Cargo.toml` in a git dependency's repository**, and the CLI's two templates hold

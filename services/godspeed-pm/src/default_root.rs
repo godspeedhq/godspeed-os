@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The one certificate authority written to the roots folder on first start: ISRG Root X2, the root the
 //! registry's chain reaches (`docs/developer-services-design.md` 10.3). A DEFAULT, not a constant the
 //! code trusts: TLS accepts whatever the `tls-roots` folder holds, and this is only what the folder is

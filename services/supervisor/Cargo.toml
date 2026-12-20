@@ -140,4 +140,4 @@ godspeed-usb = { path = "../../lib/usb" }
 godspeed-supcmd = { path = "../../lib/supcmd" }
 # The package format and its verification, for an installed package (`src/installed.rs`): the same crate, at the same tag,
 # `godspeed-pm` checks a fetched copy with (docs/developer-services-design.md 10.6).
-godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "6bc893aca94335f98e908476ab98aabfaac8638b", default-features = false }
+godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "9afe4ed01838eeabc81ef835deb5bb0ca7a101a4", default-features = false }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Packages: search, inspect, fetch, list, verify and remove (`docs/developer-services-design.md` 10.1).
 //!
 //! **Fetched is not installed.** A fetched package is verified and kept under `/system/packages/` (10.5): its

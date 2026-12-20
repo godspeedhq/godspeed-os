@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The registry's trust chain, verified on this machine: root, timestamp, snapshot, namespaces, and then a
 //! package's index (`docs/developer-services-design.md` 10). Every check is the shared crate's own
 //! (`godspeed_package::trust`), so this machine and the developer CLI that published the package cannot

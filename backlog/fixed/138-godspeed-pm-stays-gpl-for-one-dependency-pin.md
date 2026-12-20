@@ -1,7 +1,7 @@
 # 138. `godspeed-pm` stays GPL-2.0-only for one dependency pin
 
-**Status: OPEN (2026-12-20).** Opened at the operator's request for v0.33.0: "Put this in a backlog, do and move
-it to fixed".
+**Status: FIXED (2026-12-20)**, the same day it was opened, at the operator's request for v0.33.0: "Put this in a
+backlog, do and move it to fixed". `godspeed-pm` is Apache-2.0, and both pins are at `9afe4ed`.
 
 ## What it is
 
@@ -32,9 +32,30 @@ So moving the pin changes no behaviour of installing, verifying or upgrading a p
 - The supervisor: it links the same crate and stays GPL-2.0-only by design, which either licence of the crate
   allows. Its pin moves too, so the image carries one copy of the crate, not two.
 
-## Next step
+## The plan it was opened with
 
 Move both pins to `9afe4ed`; relicense `services/godspeed-pm` Apache-2.0 everywhere it is recorded (its
 `Cargo.toml`, its files' SPDX headers, `REUSE.toml`, `POLICY` in `scripts/spdx_check.py`, `NOTICE`,
 `docs/licensing.md`), keeping its three `#[path]` files `MIT OR Apache-2.0` because the supervisor compiles
 them in; build, and run the `godspeed` suite, which installs, upgrades and removes packages through it.
+
+## What was done
+
+- **The pins.** `services/godspeed-pm/Cargo.toml` and `services/supervisor/Cargo.toml` name `9afe4ed01838`;
+  `Cargo.lock` changed in that one source line and nothing else.
+- **The licence.** `godspeed-pm`'s `Cargo.toml` says `Apache-2.0`, and so do the SPDX headers of its fourteen
+  files that said `GPL-2.0-only`. Its three `#[path]` files (`toml_lines.rs`, `meta.rs`, `check.rs`) keep
+  `MIT OR Apache-2.0`, because the GPL supervisor compiles them in.
+- **Where it was recorded.** `REUSE.toml` and `POLICY` in `scripts/spdx_check.py` no longer list it as a GPL
+  tree, so it falls under the default, Apache-2.0. `NOTICE` and `docs/licensing.md` no longer name it as not yet
+  relicensed. `lib/tls/Cargo.toml` no longer gives it as the reason that crate is dual-licensed.
+  `docs/developer-services-design.md` notes the new pin. The licensing audit, which is append-only, gained one
+  dated line under F3.
+- **Checked.** `scripts/spdx_check.py`: every tracked file says its tree's licence, the crates' `license`
+  fields agree, and the GPL crates (the supervisor among them) link only GPL-2.0-compatible code. `osdev build`
+  and the release suites ran after it (v0.33.0's tests).
+
+## What is left
+
+The three drivers under provenance review (`services/dwc2`, `services/wifi-usb`, `services/wifi-driver`) stay
+GPL-2.0-only; that work is `audits/2026-12-12-driver-provenance.md` section 4, not this item.

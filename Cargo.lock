@@ -821,7 +821,7 @@ version = "0.1.0"
 [[package]]
 name = "godspeed-package"
 version = "0.1.0"
-source = "git+https://github.com/godspeedhq/godspeed-cli?rev=6bc893aca94335f98e908476ab98aabfaac8638b#6bc893aca94335f98e908476ab98aabfaac8638b"
+source = "git+https://github.com/godspeedhq/godspeed-cli?rev=9afe4ed01838eeabc81ef835deb5bb0ca7a101a4#9afe4ed01838eeabc81ef835deb5bb0ca7a101a4"
 dependencies = [
  "ed25519-dalek",
  "sha2",

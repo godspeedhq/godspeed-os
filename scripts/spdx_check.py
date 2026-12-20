@@ -81,7 +81,7 @@ POLICY = [
     ("lib/audio/", DUAL),
     # The GPL WiFi drivers link it; its review found nothing GPL-derived.
     ("lib/wifi/", DUAL),
-    # `godspeed-pm`, still GPL while its package-format dependency is, links it.
+    # A library like the rest: dual so a GPL binary could link it (rule 5).
     ("lib/tls/", DUAL),
     ("contracts/", DUAL),
     # Every service's contract is the public contract format, and the supervisor compiles each one in as text.
@@ -93,11 +93,10 @@ POLICY = [
     ("services/godspeed-pm/src/toml_lines.rs", DUAL),
     ("services/godspeed-pm/src/meta.rs", DUAL),
     ("services/godspeed-pm/src/check.rs", DUAL),
-    # Not yet cleared, so not relicensed (`audits/2026-12-12-licensing-audit.md` F3, F5).
+    # Not yet cleared, so not relicensed (`audits/2026-12-12-licensing-audit.md` F5).
     ("services/wifi-usb/", GPL),
     ("services/wifi-driver/", GPL),
     ("services/dwc2/", GPL),
-    ("services/godspeed-pm/", GPL),
     # Compiled from Linux's `GPL-2.0 OR MIT` device tree sources for the board (audit F8).
     ("boot/visionfive/dtbs/", "GPL-2.0-only OR MIT"),
     # Vendor firmware, under each vendor's own terms (`docs/licensing.md` 5a).

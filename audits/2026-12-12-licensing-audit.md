@@ -95,6 +95,8 @@ its binary still links a GPL library, so the binary as distributed is GPL-bound.
 **APPLIED:** `godspeed-pm` stays GPL-2.0-only until then. The supervisor links the same crate, which is
 GPL-compatible either way. `lib/tls`, which `godspeed-pm` links, was made `MIT OR Apache-2.0` so that it
 can be linked by a GPL crate.
+**APPLIED 2026-12-20** (`backlog/fixed/138`, the operator's approval): both pins moved to `9afe4ed`, and
+`godspeed-pm` is Apache-2.0.
 
 ### F4. The supervisor embeds every service's image. VERIFIED. LEGAL REVIEW
 
