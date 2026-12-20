@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI.
 // `unsafe_check.py` greps for it; this makes the COMPILER refuse it, which catches what a
 // grep cannot - unsafe produced by a macro, or spelled across lines. `deny` rather than
@@ -22,7 +22,7 @@
 #![no_main]
 
 use godspeed as gs;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 // Backend by board: x86 talks AHCI (SATA, MMIO+DMA); every USB board (Pi 2, Pi 4, VisionFive 2) stores
 // on a USB stick (`usbdisk`, which reaches it over IPC through `xhciblk` - the `dwc2` or `xhci`
@@ -119,7 +119,7 @@ impl Chaos {
     /// warm-up is MEASURED - a boot consumes ~795 completions - so boot and mount run untouched and
     /// the first fault lands in ordinary filesystem work.
     #[cfg(feature = "completion-chaos")]
-    pub fn fault(&mut self, ctx: &godspeed_sdk::ServiceContext) -> Fault {
+    pub fn fault(&mut self, ctx: &godspeed::ServiceContext) -> Fault {
         const WARMUP: u32 = 800;
         const STRIDE: u32 = 8;
         const LIMIT:  u32 = 3;
@@ -144,16 +144,24 @@ impl Chaos {
 
     #[cfg(not(feature = "completion-chaos"))]
     #[inline(always)]
-    pub fn fault(&mut self, _ctx: &godspeed_sdk::ServiceContext) -> Fault { Fault::None }
+    pub fn fault(&mut self, _ctx: &godspeed::ServiceContext) -> Fault { Fault::None }
 }
 
 impl Reply {
     /// Answer, with the tag in front. `body` is the reply exactly as it was before tagging.
-    pub fn send(&self, ctx: &godspeed_sdk::ServiceContext, body: &[u8]) {
-        // 513 is the largest body (status + one block); one more for the tag. Fixed, on the stack,
-        // no allocation (§26.6.1).
-        let mut out = [0u8; 514];
+    pub fn send(&self, ctx: &godspeed::ServiceContext, body: &[u8]) {
+        // The largest body is a read run (status + `READ_RUN_MAX` blocks), one more for the tag. Fixed, on
+        // the stack, no allocation (§26.6.1). It was 514 - status and ONE block - and a run reply was cut
+        // to that without a word, so `fs` saw every run short, refused it, and read block by block: correct,
+        // and no faster, on every board (2026-10-27, the VisionFive's `drives check` counting 9,394 block
+        // ops where runs would be about 1,800). A body that does not fit is now said, never cut silently.
+        let mut out = [0u8; 2 + READ_RUN_MAX * 512];
         out[0] = self.tag;
+        if body.len() > out.len() - 1 {
+            ctx.log_fmt(format_args!(
+                "block-driver: a {}-byte reply does not fit the {}-byte reply buffer - CUT SHORT (a bug: the caller will refuse it)",
+                body.len(), out.len() - 1));
+        }
         let n = body.len().min(out.len() - 1);
         out[1..1 + n].copy_from_slice(&body[..n]);
         // TRY_SEND, NEVER SEND - §8.9, and a deadlock rather than a style preference.
@@ -190,8 +198,8 @@ impl Reply {
     }
 
     /// One send, with the undelivered report. Split out so a fault can emit zero, one or two.
-    fn emit(&self, ctx: &godspeed_sdk::ServiceContext, msg: &[u8]) {
-        if gs::ipc::try_send_to(ctx, self.cap, &godspeed_sdk::Message::from_bytes(msg)).is_err() {
+    fn emit(&self, ctx: &godspeed::ServiceContext, msg: &[u8]) {
+        if gs::ipc::try_send_to(ctx, self.cap, &godspeed::ipc::Message::from_bytes(msg)).is_err() {
             ctx.log("block-driver: reply undelivered (caller is gone, or its queue is full) - it will time out and retry");
         }
     }
@@ -200,28 +208,24 @@ impl Reply {
 /// Counter ticks in `ms` milliseconds, exactly as the SDK's `duration_cycles` computes them: never 0,
 /// and 1 on a machine whose counter the kernel could not calibrate. For measurements kept in counter
 /// ticks (the slow-op report); a WAIT is written on `gs::driver::wait`, never on this.
-#[cfg(not(storage_is_usb))]
 pub(crate) fn ms_ticks(ctx: &ServiceContext, ms: u64) -> u64 {
     let per_10ms = gs::driver::wait::ticks_per_10ms(ctx);
     if per_10ms == 0 { return 1; }
     (per_10ms.saturating_mul(ms) / 10).max(1)
 }
 
-// WHICH BACKEND, asked as a board fact rather than as an instruction set. `storage_is_usb` and
-// `STORAGE_HOST` are set by `build.rs` from the target cargo is already building for, and the whole
-// mapping lives there in one table; see its comment for why it is derived rather than a feature.
-#[cfg(not(storage_is_usb))]
+// WHICH BACKEND, decided at run time by what this service was GRANTED (2026-12-06; `service_main`). Both are
+// compiled everywhere: it was a board fact set by `build.rs` from the instruction set, and the
+// grant is now the supervisor's, from this service's contract and what the USB hosts report.
 mod ahci;
-#[cfg(storage_is_usb)]
 mod usbdisk;
-// Every USB board reaches its host controller through this one client - arm32 the `dwc2` service,
-// aarch64 and riscv64 the `xhci` service. The wire format is identical, so only the name differs,
-// and the name comes from `STORAGE_HOST`. Compiled everywhere, including x86 where nothing calls it.
+// The client for a USB host's disk - `dwc2` or `xhci`, whichever this service was given. The wire format is
+// identical, so only the name differs.
 mod xhciblk;
 
 // Block IPC protocol (fs <-> block-driver). MUST match `services/fs`.
 //   Request : [tag:u8, op:u8, lba:u64 LE, (WriteBlock: 512 data bytes; WriteBlocks: count:u8, count x 512)]
-//   Reply   : [tag:u8, status:u8, (ReadBlock only: 512 data bytes)]
+//   Reply   : [tag:u8, status:u8, (ReadBlock: 512 data bytes; ReadBlocks: count x 512)]
 // `tag` is the caller's correlation byte, echoed unread (`Reply`); the op lines below omit it.
 // The LBA is u64 (persistence §6.3): GSFS capacity fields are u64, so the block
 // address reaches the device at full width.
@@ -249,22 +253,32 @@ const OP_WRITE_BLOCKS: u8 = 6;
 /// The most blocks one `OP_WRITE_BLOCKS` carries: 1 (the tag) + 10 + 7 x 512 is 3,595 bytes, inside one
 /// 4 KiB message. `fs` sends no more (its own `WRITE_RUN_MAX`).
 const WRITE_RUN_MAX: usize = 7;
+// Read a run: [OP_READ_BLOCKS, lba:u64, count:u8] -> [status, (OK only: count x 512 data)]. The read twin
+// of OP_WRITE_BLOCKS, 1 to `READ_RUN_MAX` consecutive blocks in one request. `fs`'s `drives check` reads
+// the whole free bitmap, 7,634 blocks on a 16 GB stick, and at one block per round trip that was most of
+// a 35-47 s check on the Pi 2 (2026-10-27). AHCI issues it as one READ DMA EXT; the USB backend forwards
+// it to the host service, which issues one READ(10) for it (`xhci`, and `dwc2` as a multi-packet bulk IN). A failure is the whole run's: `fs` then reads
+// the run block by block, so one bad sector is still reported as that sector.
+const OP_READ_BLOCKS: u8 = 7;
+/// The most blocks one `OP_READ_BLOCKS` answers: 1 (the tag) + 1 (status) + 7 x 512 is 3,586 bytes,
+/// inside one 4 KiB message - the same seven as a write run.
+const READ_RUN_MAX: usize = 7;
 const STATUS_OK: u8 = 0;
 const STATUS_ERR: u8 = 1;
 // A flush that reached NO device: the USB host service did not answer, or had no disk bound. `fs`
 // reads `STATUS_ERR` on a flush as the DEVICE refusing the barrier - the evidence CLAUDE.md 6.1 names -
-// so a flush that never got that far must not be reported the same way (`backlog/57`). Only the USB
+// so a flush that never got that far must not be reported the same way (`backlog/fixed/57`). Only the USB
 // backend can be in that position: AHCI and SDHCI drive their device directly.
-#[cfg(storage_is_usb)]
 const STATUS_UNREACHABLE: u8 = 2;
 
 /// Drive the AHCI controller directly, through the BAR the kernel granted this service.
-#[cfg(not(storage_is_usb))]
 fn backend_run(ctx: &ServiceContext, m: &godspeed::driver::Registers) -> ! { ahci::run(ctx, m) }
+/// THE USB DISK, through the host this service was given (`xhciblk::host`).
+///
 /// On a board whose only card slot is its boot medium, storage is the USB stick and ONLY the USB
 /// stick. Never the SD/EMMC card.
 ///
-/// **Every `storage_is_usb` board, for the same reason.** The Pi 4 has the Pi 2's single-slot topology, and
+/// **Every board whose disk is a USB stick, for the same reason.** The Pi 4 has the Pi 2's single-slot topology, and
 /// so does the VisionFive 2: one SD card, which is what the machine boots from. The rule below was
 /// established on the Pi 2 and applies unchanged to both of the others - the JH7110 has an eMMC
 /// controller and an SD slot, and the slot is where U-Boot, the device tree and this kernel live.
@@ -279,12 +293,11 @@ fn backend_run(ctx: &ServiceContext, m: &godspeed::driver::Registers) -> ! { ahc
 /// removed. With no USB stick, there is simply NO storage - exactly what x86 reports with no disk
 /// attached - and `fs` comes up storage-unavailable. `usbdisk::run` with a 0 sector count serves that
 /// no-disk state (capacity 0, every read/write refused) WITHOUT touching the card.
-#[cfg(storage_is_usb)]
-fn backend_run(ctx: &ServiceContext) -> ! {
+fn usb_run(ctx: &ServiceContext) -> ! {
     // The sector count comes from the USB host SERVICE by IPC (`xhciblk`). No probe, no fallback.
     // arm32 now asks the `dwc2` SERVICE over IPC, exactly as aarch64 asks `xhci` - the in-kernel
     // stack's `usb_disk_*` syscalls are no longer the path. Same client, same wire format, different
-    // service name (`xhciblk::XHCI`), which is why this is a cfg flip rather than a port.
+    // service name (`xhciblk::host`), which is why this was never a port.
     // ONE quick question at startup, not a 20 s wait for an answer we no longer use.
     //
     // This called `sectors()`, which blocks up to 20 s for a capacity. That made every boot with no
@@ -333,8 +346,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // ten unnamed services all collide into one row and their counters interleave. Observed as a
     // single `msgs.received 1920` belonging to nobody.
     gs::trace::as_name(&ctx, "block-driver");
-    // A USB board's backend needs NO MMIO: the disk is reached by IPC to the service that owns the
-    // host controller (`STORAGE_HOST`), so this service is granted no window and asks for none. Going
+    // A USB disk needs NO MMIO: the disk is reached by IPC to the service that owns the
+    // host controller (`xhciblk::host`), so this service is granted no window for it. Going
     // through the register gate (`gs::driver::registers`) would refuse a perfectly good USB stick on any board that does not
     // also hand this service a peripheral window it never reads - which is the Pi 4 exactly.
     //
@@ -342,36 +355,21 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // stopped being true on aarch64 in 2026-08 and on arm32 a week later - both stacks are services
     // now, and `xhciblk.rs` is the client. There is no syscall route left: `usbdisk.rs` reaches the
     // device through `xhciblk` too.)
-    #[cfg(storage_is_usb)]
-    backend_run(&ctx);
-    #[cfg(not(storage_is_usb))]
-    match godspeed::driver::registers(&ctx) {
-        Some(m) => backend_run(&ctx, &m),
-        None => {
-            ctx.log("block-driver: no AHCI controller found (no SATA disk?)");
-            // DRAIN our IPC endpoint forever, never just yield: a registered service that idles here without
-            // recv'ing lets a flood (or any stray send) fill its 16-deep queue and sit at 16/16 FOREVER - the
-            // flood-endpoint disease (`events` stub / xhci idle()). recv() parks between messages, so the
-            // core still idles. We POLL (try_recv) rather than block on recv: a cross-core flood that must
-            // WAKE a deeply-blocked recv on an AP is unreliable under QEMU TCG (the drain flaked in the
-            // flood-storm pin); the self-driven poll drains every quantum with no wake needed. Pinned by the
-            // shell-test `chaos flood-storm block-driver` step (QEMU's pc machine has no AHCI, so it sits here).
-            // ANSWER while draining. The loop here used to be
-            //     loop { while ctx.try_recv().is_some() {} ctx.yield_cpu(); }
-            // which retired every request and replied to none - so `fs` blocked forever in its first
-            // `block_capacity()`, never reached its own storage-unavailable degraded path, and never
-            // printed `fs: serving file API`; every file command in the shell hung behind it. On any
-            // machine with no AHCI (an NVMe-only box, QEMU's default `pc`) that is the whole storage
-            // stack silently dead, on a branch whose comment says the two services "come up and idle
-            // gracefully".
-            //
-            // The correct version was already in this crate: `ahci::serve_no_disk` answers CAPACITY
-            // with a truthful zero and everything else with STATUS_ERR. The drain reasoning below it
-            // still holds - what was missing was the reply.
-            //
-            // It keeps polling rather than blocking on `recv` for the reason the original comment
-            // gives (a cross-core flood must not depend on waking a deeply-blocked recv), so the
-            // answer path is inlined here rather than delegating to the blocking version.
+    //
+    // WHICH DISK, BY WHAT THIS SERVICE WAS GIVEN (2026-12-06). Its contract names a SATA controller by PCI class and
+    // a USB disk by interface class, and the supervisor grants one: the controller where this machine has one, and
+    // otherwise a USB host - only while that host reports a disk bound (`docs/driver-library.md`, "`block-driver`'s
+    // USB host from the device report"). So a granted register window is the controller; a host among its peers is
+    // the stick; neither is no disk. This was chosen by the instruction set at build time.
+    if let Some(m) = godspeed::driver::registers(&ctx) {
+        backend_run(&ctx, &m);
+    }
+    if xhciblk::host(&ctx).is_some() {
+        usb_run(&ctx);
+    }
+    {
+        {
+            ctx.log("block-driver: no disk - no SATA controller, and no USB host with a disk was given");
             loop {
                 while let Some(msg) = gs::ipc::try_recv(&ctx) {
                     let reply = match gs::ipc::take_sent_cap(&ctx) {
@@ -396,6 +394,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     };
                     reply.send(&ctx, &out[..n]);
                     gs::cap::remove(&ctx, reply.cap);
+                    // A host given at spawn that was not yet running has no capability installed, so it read as
+                    // absent above; `fs` asks for capacity while it has no mount, and that is when to look again.
+                    if !p.is_empty() && p[0] == OP_CAPACITY && xhciblk::host(&ctx).is_some() {
+                        ctx.log("block-driver: its USB host is reachable now - serving the USB disk");
+                        usb_run(&ctx);
+                    }
                 }
                 gs::task::yield_now(&ctx);
             }

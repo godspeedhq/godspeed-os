@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # The standard library brief
 
 **The requirement as written by the operator, kept as the statement of intent for `feat/stdlib`.**

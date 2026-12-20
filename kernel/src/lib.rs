@@ -62,6 +62,9 @@ pub mod arch {
     pub mod imp {
         #[inline(always)] pub fn local_irq_save() -> bool { false }
         #[inline(always)] pub fn local_irq_restore(_was_enabled: bool) {}
+        // The lock wait's clock (`smp::spinlock::Wait`): with no bound the host build keeps the spin count.
+        #[inline(always)] pub fn read_cycle_counter() -> u64 { 0 }
+        #[inline(always)] pub fn liveness_deadline_cycles() -> u64 { 0 }
     }
 }
 
@@ -70,6 +73,23 @@ pub mod arch {
 pub mod smp {
     pub mod spinlock;
     pub use spinlock::SpinLock;
+    // The task-name table, for its copy-not-borrow and torn-read tests (backlog/90 D24).
+    pub mod names;
+}
+
+// The pure half of SpawnImage (52), and the size limits it checks against. Kani proves it never panics
+// (`tests/kani/src/spawn.rs`); the unit tests in the file compare its peer split with `str::split`.
+pub mod task {
+    mod limits;
+    pub use limits::{MAX_SEND_PEERS, PEER_NAME_BYTES};
+    pub mod budget;
+    // The caller's name on capability/table.rs's mismatch line: no task runs here, as `arch::imp` above.
+    pub mod scheduler {
+        pub fn current_task_name() -> &'static str { "" }
+    }
+}
+pub mod syscall {
+    pub mod spawn_request;
 }
 
 // Bitmap allocator model - compiled only in test mode.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """One escape marker for every checker to share: `conform-ok`.
 
 WHO HONOURS IT TODAY: `line_ref_check.py` (GS0404) and nothing else - `HONOURED` below. A

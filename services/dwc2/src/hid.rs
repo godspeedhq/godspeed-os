@@ -14,7 +14,7 @@
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::Registers;
 use crate::parts::Parts;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 use crate::chan::{self, Target};
 
@@ -458,7 +458,7 @@ pub fn poll(
         state.pid = chan::pid_from_hctsiz(mmio, chan::CH_KBD);
         state.last_data = wait::ticks(ctx); // a release report is proof the path works
         let rel = [0u8; 8];
-        godspeed_sdk::hid::decode_keyboard(
+        godspeed_usb::hid::decode_keyboard(
             &rel, &mut state.last, &mut state.repeat, &mut state.caps,
             wait::ticks(ctx), |ch| godspeed::driver::input::push(&ctx, ch), |_| {});
         // (a release report emits nothing; counted for symmetry only if it ever does)
@@ -481,7 +481,7 @@ pub fn poll(
     }
     let mut state_emitted = 0u32;
     state.last_data = wait::ticks(ctx); // a data report is proof the path works
-    godspeed_sdk::hid::decode_keyboard(
+    godspeed_usb::hid::decode_keyboard(
         &rep,
         &mut state.last,
         &mut state.repeat,
@@ -498,7 +498,7 @@ pub fn poll(
 /// endpoint's data toggle.
 pub struct KeyState {
     pub last: [u8; 6],
-    pub repeat: godspeed_sdk::hid::KeyRepeat,
+    pub repeat: godspeed_usb::hid::KeyRepeat,
     pub caps: bool,
     pub pid: u32,
     /// Characters emitted by AUTO-REPEAT, and characters emitted by decoding a real report. Two
@@ -582,7 +582,7 @@ impl KeyState {
             last: [0u8; 6],
             // Auto-repeat delays calibrated from THIS machine's timer rate, not assumed - the same
             // assumption cost the Wyse a keypress that repeated into `qqqqq`.
-            repeat: godspeed_sdk::hid::KeyRepeat::new_calibrated(wait::ticks_per_10ms(ctx)),
+            repeat: godspeed_usb::hid::KeyRepeat::new_calibrated(wait::ticks_per_10ms(ctx)),
             caps: false,
             // An interrupt endpoint starts at DATA0 after configuration.
             pid: chan::PID_DATA0,

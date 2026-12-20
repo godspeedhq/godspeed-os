@@ -26,7 +26,7 @@ property/perf harness, which calls these from many `probe` instances.
 
 But it is a standing exception to the constitution. Invariant 1 (§3.1) is "no
 ambient authority - every privileged action requires an explicit capability," and
-`kernel/src/syscall/CLAUDE.md` states the rule with "there are no exceptions."
+`kernel/src/syscall/README.md` states the rule with "there are no exceptions."
 Enumerating *every* task's name, memory, and restart count, or probing another
 named service's lifecycle generation, is information-disclosure authority - a
 confidentiality boundary the capability model is supposed to mediate. Today it is
@@ -70,6 +70,7 @@ reading only your own state, or a hardware clock, does not.*
 | `InspectKernel` 25 | the endpoint a given task is blocked in `Call` awaiting |
 | `InspectKernel` 26 | the count of fault diagnostics emitted without the serial lock |
 | `InspectKernel` 27 | the boot record (the first 32 KiB ever logged; CLAUDE.md 11.4) |
+| `InspectKernel` 21 | one byte off the COM2 operator channel, POPPED: a read that deletes what it reads, so it is `control`'s, not anyone's (gated 2026-10-29, `backlog/90` D23) |
 
 ### Ambient (no capability)
 
@@ -79,7 +80,7 @@ reading only your own state, or a hardware clock, does not.*
 | `InspectKernel` 3 | the cycle counter - a hardware clock, not anyone's state |
 | `InspectKernel` 13 | whether the CALLER owns the console foreground - caller-specific, like 0 |
 | `InspectKernel` 10, 11, 12, 16, 17 | board-neutral timing: input-ready, the RTC now/boot reads, TSC-per-quantum, deglitched monotonic seconds |
-| `InspectKernel` 14, 15, 18, 19, 20, 21, 23 | board facts and transport: NIC identity and BAR, driver-presence bits, a hardware random word, the EMMC base clock, one byte off the COM2 operator channel, the board's own MAC |
+| `InspectKernel` 14, 15, 18, 19, 20, 23, 29 | board facts: NIC identity and BAR, driver-presence bits, a hardware random word, the EMMC base clock, the board's own MAC, which ethernet controller is soldered to the SoC |
 | `InspectKernel` 28 | the pending power-off or reboot - system-wide, but ungated deliberately so a pending shutdown can never be hidden (`docs/shutdown.md` 6) |
 
 Queries 9 and 22 were deleted (console geometry moved to the `console` service, clock provenance to
@@ -140,7 +141,7 @@ This is a **holds-resource** check rather than the documented
 `CapTable::get(slot, right)` slot check. The intent of the §3.1 rule - *validate
 a capability before performing the privileged action* - is fully satisfied; only
 the calling convention differs, because read syscalls that consume all argument
-registers have no slot to pass. `kernel/src/syscall/CLAUDE.md` will be updated to
+registers have no slot to pass. `kernel/src/syscall/README.md` will be updated to
 record this as the sanctioned form for argument-saturated read syscalls.
 
 ### SDK is unchanged
@@ -206,7 +207,7 @@ which is why it cannot be "every probe".
   §3.1; it strengthens conformance rather than changing an invariant, so no
   CLAUDE.md invariant change is needed. (A one-line note may be added to the §7
   capability section listing `INTROSPECT_RESOURCE` among the stable resources.)
-- **`kernel/src/syscall/CLAUDE.md`:** add `INTROSPECT_RESOURCE` to the syscall
+- **`kernel/src/syscall/README.md`:** add `INTROSPECT_RESOURCE` to the syscall
   table and document the holds-resource form for argument-saturated read syscalls.
 - **`audits/unsafe-audit.md`:** unaffected - no new `unsafe` (the gate is safe Rust).
 - **`utilities/1_observe.md` §7/§8:** update from "introspection is currently
@@ -240,7 +241,7 @@ which is why it cannot be "every probe".
 4. `task/mod.rs`: carry the grant in the spawn request's privilege word
    (`privbits::INTROSPECT`), refuse any bit the spawner does not hold itself, and mint
    the cap at spawn for the services whose row asks for it.
-5. Docs: update `syscall/CLAUDE.md`, the `§7` capability list, and
+5. Docs: update `syscall/README.md`, the `§7` capability list, and
    `utilities/1_observe.md` §7/§8.
 6. Build (`osdev image`), run the identity/property/perf/adversarial suites; add the
    new "introspection denied without cap" adversarial test.

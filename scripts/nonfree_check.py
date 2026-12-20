@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """Every vendor blob under `nonfree/` carries its LICENCE and a verified PROVENANCE, or the build fails.
 
 WHY THIS EXISTS. `docs/wifi.md` section 8 decides that redistributable device firmware IS committed to

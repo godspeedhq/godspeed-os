@@ -1,5 +1,5 @@
 #![deny(unsafe_code)]
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 #![no_std]
 #![no_main]
 //! The shell - the user's interface to GodspeedOS, and a capability broker (Appendix B.3).
@@ -74,8 +74,8 @@ impl Utf8In {
 #[path = "../../ask/src/know.rs"]
 mod ask_know;
 mod fit;
-use godspeed_sdk::{ServiceContext, CapInfo, CapHandle, Message, IpcError, ReqOutcome, ClockSource, Datetime};
-use godspeed_sdk::record::{Table, Value, RecordSink, parse_predicate, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
+use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
+use gs::record::{Table, Value, RecordSink, parse_predicate, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
 
 /// Per-iteration sleep for the muted loop (a foreground app owns the console), in TSC cycles
 /// (~30 ms at 2 GHz; QEMU's 1-tick fallback makes it ~one quantum). Matches the `observe` q-poll
@@ -509,6 +509,8 @@ pub struct ShellCtx {
     /// look for the answer to the question already asked rather than wait on a new one (`copier_status`).
     copier_owed: core::cell::Cell<bool>,
     copier_owed_at: core::cell::Cell<i64>,
+    /// What the prompt keeps between lines: its `let` bindings and its functions (`backlog/fixed/105`).
+    session: core::cell::RefCell<Session>,
 }
 
 /// The shell's bounded type-ahead (see `ShellCtx::typeahead`): a FIFO of keys, and whether a key has
@@ -693,6 +695,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         copier_started: core::cell::Cell::new(false),
         copier_owed: core::cell::Cell::new(false),
         copier_owed_at: core::cell::Cell::new(0),
+        session: core::cell::RefCell::new(Session::new()),
     };
     let ctx = &ctx;
     // The boot sequence (kernel + every service's logs, the xHCI enumeration) is
@@ -750,6 +753,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     gs::io::print(ctx, "(F1=help or type 'help')\ngsh> ");
 
     let mut line = Line::new();
+    // A block typed over several lines, until its braces balance (`backlog/fixed/105`).
+    let mut pending = Pending::new();
     // A UTF-8 character arriving a byte at a time (see where it is fed).
     let mut utf8 = Utf8In::new();
     // Command history for up/down-arrow recall. `nav == hist.len()` means the live line.
@@ -812,7 +817,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     break;
                 }
             }
-            gs::io::print(ctx, PROMPT);
+            gs::io::print(ctx, line.prompt);
             muted = false;
         }
 
@@ -915,14 +920,52 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // We own echo now, so move to a fresh line ourselves (the kernel used
                 // to echo the Enter as "\r\n").
                 gs::io::print(ctx, "\r\n");
-                if line.len > 0 {
+                // A BLOCK STILL OPEN (`backlog/fixed/105`): Enter runs the input once its braces balance, and until
+                // then keeps each line and reads on under `...> `. There is no terminator to type.
+                let block = pending.len > 0 || brace_depth(line.bytes()).0 > 0;
+                if block {
+                    if !pending.push_line(line.bytes()) {
+                        gs::io::println_fmt(ctx, format_args!(
+                            "gsh: a typed block is limited to {} bytes - this one was abandoned and nothing ran (a longer one belongs in a script: run <path>)",
+                            BLOCK_MAX));
+                        pending.len = 0;
+                        line.len = 0;
+                        line.cur = 0;
+                        line.prompt = PROMPT;
+                        nav = hist.len();
+                        gs::io::print(ctx, PROMPT);
+                        continue;
+                    }
+                    line.len = 0;
+                    line.cur = 0;
+                    let (open, under) = brace_depth(pending.bytes());
+                    if open > 0 && !under {
+                        line.prompt = CONT_PROMPT;
+                        nav = hist.len();
+                        gs::io::print(ctx, CONT_PROMPT);
+                        continue;
+                    }
+                }
+                let entry: &[u8] = if block { pending.bytes() } else { line.bytes() };
+                if !trim_bytes(entry).is_empty() {
                     // Enter, before anything waits: the command clock runs from here (below).
                     let entered = gs::task::epoch_secs_monotonic(&ctx);
                     // A line that READS a secret (`input secret ...`) never enters the recall ring or
                     // /users/default/history (§8 secret taint): a password recovered on up-arrow would defeat the
                     // whole point of invisible entry. It still EXECUTES below; it just isn't remembered.
-                    if !line_reads_secret(line.bytes()) {
-                        hist.push(line.bytes());
+                    // A block is kept as ONE line, so the up arrow brings it back whole (`history_form`).
+                    let mut hb = [0u8; MAX_LINE];
+                    let keep: Option<&[u8]> = if !block {
+                        Some(entry)
+                    } else {
+                        match history_form(entry, &mut hb) { Some(n) => Some(&hb[..n]), None => None }
+                    };
+                    if block && keep.is_none() && !line_reads_secret(entry) {
+                        gs::io::println_fmt(ctx, format_args!(
+                            "(not kept in history: longer than {} characters as one line)", MAX_LINE));
+                    }
+                    if let (false, Some(h)) = (line_reads_secret(entry), keep) {
+                        hist.push(h);
                         // Write-through to the fs (best-effort). Not while a job holds `fs` inside one
                         // request (a check, a scrub, a tree delete): the load and the save would each wait
                         // their 2 s for nothing, before the command had begun. The ring is written whole, so
@@ -943,7 +986,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // request after a `q`. From Enter, so a slow history save above counts.
                     ctx.begin_command_at(entered);
                     ctx.typed.set(true);
-                    last_result = execute(&ctx, line.bytes(), &mut cwd, last_result, 0, &mut Out::Console);
+                    // A command, or the language (`classify_typed`); a block is always the language.
+                    let kind = if block { Typed::Language } else { classify_typed(ctx, entry, &ctx.session.borrow()) };
+                    last_result = match kind {
+                        Typed::Command => execute(&ctx, entry, &mut cwd, last_result, 0, &mut Out::Console),
+                        Typed::Language => run_typed(&ctx, &mut cwd, entry),
+                        Typed::Refuse(why) => { gs::io::println(ctx, why); Err(ShellError::Unknown) }
+                    };
                     ctx.end_command();
                     // A typed command that failed makes a system sound - only here, at the prompt, never
                     // in a script, so fifty errors in a script do not sound fifty times.
@@ -952,11 +1001,17 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         Err(_) => audio_system_sound(&ctx, audio_wire::SOUND_ERROR),
                         Ok(()) => {}
                     }
-                    line.len = 0;
-                    line.cur = 0;
                     // A helper whose work that command finished is ended before the prompt returns.
                     tidy_helpers(&ctx);
+                    // The shell owns echo (see where the loop starts). A program that had the console may
+                    // have turned the kernel's echo back on, which on x86 doubles every key typed after it;
+                    // it is turned off again before the next prompt rather than trusted.
+                    ctx.console_echo(false);
                 }
+                pending.len = 0;
+                line.len = 0;
+                line.cur = 0;
+                line.prompt = PROMPT;
                 nav = hist.len();
                 gs::io::print(ctx, PROMPT);
             }
@@ -968,7 +1023,18 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // remaining bytes are already queued (the keyboard pushes them atomically),
                 // so the rest reads blockingly.
                 match read_escape_byte(&ctx) {
-                    None => { line.clear(&ctx); nav = hist.len(); } // bare ESC → clear line
+                    None => {
+                        if line.len == 0 && pending.len > 0 {
+                            // Esc on an empty `...>` line abandons the block (`backlog/fixed/105`): none of it runs.
+                            pending.len = 0;
+                            line.prompt = PROMPT;
+                            gs::io::print(ctx, "\r\ngsh: block abandoned - nothing ran\r\n");
+                            gs::io::print(ctx, PROMPT);
+                        } else {
+                            line.clear(&ctx); // bare ESC → clear line
+                        }
+                        nav = hist.len();
+                    }
                     Some(b'[') => handle_csi(&ctx, &mut line, &mut hist, &mut nav),
                     Some(b'O') => {
                         // SS3 (F1-F4 = ESC O P/Q/R/S). F1 opens help; F2-F4 have no action.
@@ -991,6 +1057,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 gs::io::println(ctx, "^C");
                 line.len = 0;
                 line.cur = 0;
+                // ... and a block being typed is abandoned with it (`backlog/fixed/105`).
+                pending.len = 0;
+                line.prompt = PROMPT;
                 nav = hist.len();
                 gs::io::print(ctx, PROMPT);
             }
@@ -1013,7 +1082,7 @@ fn run_help_key(
     ctx.begin_command();
     *last_result = execute(ctx, b"help", cwd, *last_result, 0, &mut Out::Console);
     ctx.end_command();
-    gs::io::print(ctx, PROMPT);
+    gs::io::print(ctx, line.prompt);
     line.cur = line.len; // cursor at end after the reprint
     if line.len > 0 {
         gs::io::print(ctx, core::str::from_utf8(line.bytes()).unwrap_or(""));
@@ -1187,6 +1256,8 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
 const NO_PATH_CMDS: &[&str] = &[
     "chaos", "kill", "spawn", "restart", "ping", "net", "drives", "observe", "date", "uptime",
     "wait", "repeat", "whatis", "busiest", "random", "gpio", "events", "trace", "tcp", "serve", "cores", "fcap",
+    // A binding's name is not a path (`backlog/fixed/105`).
+    "session",
     // Take no argument at all, so nothing to complete.
     "pwd", "home",
     // An SSID is not a path. Completing one from the filesystem would be nonsense, and
@@ -1239,6 +1310,7 @@ const SELFCHECK_WORDS: [&str; SELFCHECK_PARTS.len() + 3] = {
 const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("selfcheck", &SELFCHECK_WORDS),
     ("observe", &["now"]),
+    ("session", &["forget", "clear"]),
     ("ask",     &["evidence"]),
     ("godspeed", &["search", "info", "inspect", "fetch", "list", "verify", "remove", "install", "plan", "resolve", "uninstall", "upgrade", "cleanup", "trust", "registry", "config", "check"]),
     // `cores ticks` and `fcap reuse`/`gsreuse` were in no completion table (`backlog/fixed/80` H21).
@@ -1248,7 +1320,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("trace",   &["blocked", "chain", "deps", "endpoint", "endpoints"]),
     ("busiest", &["mem", "restarts", "queue"]),
     ("date",    &["epoch", "sync"]),
-    ("net",     &["dns", "stats", "arp", "scan", "renew", "lease"]),
+    ("net",     &["dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
     ("drives",  &["flash", "label", "reset", "check", "scrub"]),
     ("wifi",    &["scan", "list", "join", "leave", "status", "info", "debug", "forget", "stored", "radio", "hardware"]),
     // Only the verbs that are BUILT: completing one that answers "not built yet" would teach a word
@@ -1269,6 +1341,18 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("match",   &["except"]),
     ("to",      &["json", "yaml"]),
     ("from",    &["json"]),
+    // The words these utilities' help rows name and Tab did not offer, found 2026-10-28 when `shutdown`
+    // was seen not to complete: each was reachable only by typing it out. `subcmd_help_check.py` now
+    // fails a help row whose literal first word Tab does not reach, so the next one cannot drift in.
+    ("shutdown", &["now", "status", "cancel"]),
+    ("reboot",  &["now", "status", "cancel"]),
+    ("assert",  &["ok", "fails", "fails-with"]),
+    ("background", &["copy", "delete", "drives", "churn"]),
+    ("fmt",     &["check"]),
+    ("gpio",    &["input", "output", "high", "low", "read"]),
+    ("input",   &["secret"]),
+    ("jobs",    &["quit"]),
+    ("scrollback", &["save"]),
 ];
 
 /// The COLUMNS each record producer emits, so a pipe stage can complete them.
@@ -1327,6 +1411,8 @@ const SUBCMD_SECOND: &[(&str, &str, &[&str])] = &[
     ("audio",  "debug",        &audio_wire::DEBUG_VIEWS),
     ("audio",  "system",       &["sounds"]),
     ("wifi",   "debug",        &["events", "stats", "firmware", "transport", "trace"]),
+    // What `background drives` can detach (`DETACHABLE`).
+    ("background", "drives",   &["check", "scrub"]),
 ];
 
 /// `wifi join <Tab>` / `wifi forget <Tab>`: the names a key is held for, asked of the driver now, plus `help`.
@@ -1731,7 +1817,7 @@ fn keyword_menu(ctx: &ShellCtx, line: &mut Line, tok_start: usize, cands: &[&str
     }
     if n > shown { gs::io::print(ctx, "(type more to narrow) "); }
     gs::io::print(ctx, "\r\n");
-    gs::io::print(ctx, PROMPT);
+    gs::io::print(ctx, line.prompt);
     gs::io::print(ctx, str_of(line.bytes()));
     let mut idx = usize::MAX;
     loop {
@@ -1868,7 +1954,7 @@ fn path_menu(ctx: &ShellCtx, line: &mut Line, base_len: usize, rbuf: &[u8; 512],
     }
     if n > shown { gs::io::print(ctx, "(type more to narrow) "); }
     gs::io::print(ctx, "\r\n");
-    gs::io::print(ctx, PROMPT);
+    gs::io::print(ctx, line.prompt);
     gs::io::print(ctx, str_of(line.bytes()));
 
     let mut idx = usize::MAX; // MAX = no candidate filled yet (showing the common-prefix)
@@ -2031,9 +2117,11 @@ struct Line {
     buf: [u8; MAX_LINE],
     len: usize,
     cur: usize,
+    /// The prompt this line is typed after: `gsh> `, or `...> ` inside a block (`backlog/fixed/105`).
+    prompt: &'static str,
 }
 impl Line {
-    fn new() -> Self { Line { buf: [0u8; MAX_LINE], len: 0, cur: 0 } }
+    fn new() -> Self { Line { buf: [0u8; MAX_LINE], len: 0, cur: 0, prompt: PROMPT } }
     fn bytes(&self) -> &[u8] { &self.buf[..self.len] }
 
     /// Reprint from the cursor to end-of-line, erase any stale tail (`ESC[K`), then
@@ -2176,7 +2264,7 @@ impl Line {
     /// assumes the prompt is still on the screen. It is not - `scrollback` clears on the way out,
     /// the same as `help` and `edit` - so the prompt has to be printed, not jumped to.
     fn reprint(&self, ctx: &ShellCtx) {
-        gs::io::print(ctx, PROMPT);
+        gs::io::print(ctx, self.prompt);
         if self.len > 0 {
             gs::io::print(ctx, core::str::from_utf8(&self.buf[..self.len]).unwrap_or(""));
         }
@@ -2361,6 +2449,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         // `repeat [count N] [wait S] <command ...>` - run a command again; `s` is the whole line, so the
         // command after the options keeps its quoting.
         "repeat" => return cmd_repeat(ctx, cwd, s["repeat".len()..].trim(), depth, out),
+        "session" => return cmd_session(ctx, s["session".len()..].trim(), out),
         "run" => {
             if depth > 0 {
                 gs::io::println(ctx, "run: a script cannot run another script, and neither can `repeat` or `assert` (no nesting)");
@@ -2411,6 +2500,9 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "events"  => cmd_events(ctx, s["events".len()..].trim()),
         "trace"   => cmd_trace(ctx, s["trace".len()..].trim()),
         "date"    => cmd_date(ctx, if argc >= 2 { args[1] } else { "" }, out),
+        // `net speed` takes the folder this was typed in, for `net speed config edit`'s editor.
+        "net" if split_first(s["net".len()..].trim()).0 == "speed" =>
+            net_speed(ctx, cwd, split_first(s["net".len()..].trim()).1.trim()),
         "net"     => cmd_net(ctx, s["net".len()..].trim(), out),
         "wifi"    => cmd_wifi(ctx, s["wifi".len()..].trim(), out),
         "audio"   => cmd_audio(ctx, cwd, s["audio".len()..].trim(), out),
@@ -3078,6 +3170,364 @@ impl Vars {
     fn reset_to(&mut self, count: usize, alen: usize) {
         if count <= self.count { self.count = count; self.alen = alen; }
     }
+    /// Remove one global binding and ZERO its bytes (`backlog/fixed/105`: `session forget`, and a secret that
+    /// must not outlive its line). The arena is compacted over the freed span, so what is forgotten leaves
+    /// no hole and no copy. Global scope only: a function's locals die with its scope. False if absent.
+    fn forget(&mut self, name: &[u8]) -> bool {
+        if self.sp != 0 { return false; }
+        let Some(i) = (0..self.count).rev().find(|&i| self.name_eq(i, name)) else { return false };
+        if self.mutable[i] {
+            self.mut_slots[i] = [0u8; MUT_SLOT];
+        } else {
+            let off = self.val_off[i] as usize;
+            let len = self.val_len[i] as usize;
+            self.arena.copy_within(off + len..self.alen, off);
+            for b in &mut self.arena[self.alen - len..self.alen] { *b = 0; }
+            self.alen -= len;
+            for j in 0..self.count {
+                if j != i && !self.mutable[j] && self.val_off[j] as usize > off { self.val_off[j] -= len as u16; }
+            }
+        }
+        for j in i..self.count - 1 {
+            self.names[j] = self.names[j + 1];
+            self.name_len[j] = self.name_len[j + 1];
+            self.val_off[j] = self.val_off[j + 1];
+            self.val_len[j] = self.val_len[j + 1];
+            self.mutable[j] = self.mutable[j + 1];
+            self.mut_slots[j] = self.mut_slots[j + 1];
+            self.mut_len[j] = self.mut_len[j + 1];
+            self.secret[j] = self.secret[j + 1];
+        }
+        let last = self.count - 1;
+        self.names[last] = [0u8; VAR_NAME_MAX];
+        self.mut_slots[last] = [0u8; MUT_SLOT];
+        self.name_len[last] = 0;
+        self.mut_len[last] = 0;
+        self.secret[last] = false;
+        self.count -= 1;
+        true
+    }
+    /// Forget every secret-tainted global (`input secret`), saying which: at the prompt a secret lives for
+    /// the line that read it and no longer (`backlog/fixed/105`, item 4).
+    fn wipe_secrets(&mut self, ctx: &ServiceContext) {
+        while let Some(i) = (0..self.count).find(|&i| self.secret[i]) {
+            let mut nb = [0u8; VAR_NAME_MAX];
+            let nl = self.name_len[i] as usize;
+            nb[..nl].copy_from_slice(&self.names[i][..nl]);
+            if !self.forget(&nb[..nl]) { break; }
+            gs::io::println_fmt(ctx, format_args!(
+                "gsh: '{}' held a secret - wiped, it is not kept past the line that read it", str_of(&nb[..nl])));
+        }
+    }
+}
+
+// ── The gsh language at the prompt (`backlog/fixed/105`). ──
+//
+// A line typed at `gsh>` used to reach `execute` alone, which runs one command, so the language lived only
+// in scripts: `loop { ... }` typed answered `unknown: loop`. Now a language line runs as a one-line script
+// through the same interpreter `run` uses, a block typed over several lines is read until its braces
+// balance, and what a line binds stays for the session.
+
+/// How much function source the prompt keeps: every `fn` typed or imported there, rebuilt as one
+/// `fn name params{body}` line each. Full is a loud refusal to keep one more (§26.6).
+const SESSION_FN_MAX: usize = 2048;
+/// A block typed over several lines, held until its braces balance. Longer belongs in a script.
+const BLOCK_MAX: usize = 1024;
+/// The prompt while a block is open. The width of `gsh> `, so line editing keeps its column (`REDRAW`).
+const CONT_PROMPT: &str = "...> ";
+const _: () = assert!(CONT_PROMPT.len() == PROMPT.len());
+
+/// What the prompt keeps between lines: the global bindings (`let`, `let mut`) and the functions typed or
+/// imported there. Owned by the shell's context, never global (§3.9), and lost with the shell, which is what
+/// §6.2 says a restarted shell is. A script starts with a table of its own, so nothing here leaks into one.
+struct Session {
+    vars: Vars,
+    fns: [u8; SESSION_FN_MAX],
+    fns_len: usize,
+}
+impl Session {
+    fn new() -> Self { Session { vars: Vars::new(), fns: [0u8; SESSION_FN_MAX], fns_len: 0 } }
+    fn fns(&self) -> &[u8] { &self.fns[..self.fns_len] }
+}
+
+/// The lines of a block typed so far, newline-joined, until its braces balance.
+struct Pending { buf: [u8; BLOCK_MAX], len: usize }
+impl Pending {
+    fn new() -> Self { Pending { buf: [0u8; BLOCK_MAX], len: 0 } }
+    fn bytes(&self) -> &[u8] { &self.buf[..self.len] }
+    /// Append one typed line and its newline; false, keeping nothing, when that would pass `BLOCK_MAX`.
+    fn push_line(&mut self, line: &[u8]) -> bool {
+        if self.len + line.len() + 1 > BLOCK_MAX { return false; }
+        self.buf[self.len..self.len + line.len()].copy_from_slice(line);
+        self.len += line.len();
+        self.buf[self.len] = b'\n';
+        self.len += 1;
+        true
+    }
+}
+
+/// How many `{` the text leaves open, counted as the interpreter reads braces: not inside quotes, not in
+/// a `#` comment, with quote state ending at a newline (`find_open_brace`). Also whether a `}` ever
+/// closed more than was open, which no further typing can mend.
+fn brace_depth(b: &[u8]) -> (i32, bool) {
+    let mut depth = 0i32;
+    let mut under = false;
+    let mut quote = 0u8;
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\n' { quote = 0; i += 1; continue; }
+        if quote != 0 { if c == quote { quote = 0; } i += 1; continue; }
+        match c {
+            b'\'' | b'"' => quote = c,
+            b'#' if i == 0 || b[i - 1].is_ascii_whitespace() => {
+                while i < b.len() && b[i] != b'\n' { i += 1; }
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => { depth -= 1; if depth < 0 { under = true; } }
+            _ => {}
+        }
+        i += 1;
+    }
+    (depth, under)
+}
+
+/// The words that make a typed line a gsh statement rather than a command (`docs/scripting.md`).
+const LANG_WORDS: &[&str] = &["let", "if", "for", "loop", "switch", "fn", "import", "from", "defer", "fail", "skip"];
+
+/// What the prompt does with a complete typed line.
+enum Typed {
+    /// A command, run by `execute` exactly as before.
+    Command,
+    /// A gsh statement, run as a one-line script over the session (`run_typed`).
+    Language,
+    /// A statement that means nothing at the top of the prompt; the sentence says why.
+    Refuse(&'static str),
+}
+
+/// Is a typed line a command or the language? The language when it starts with a language word, reassigns
+/// (`x = ...`, the second token exactly `=`, the rule `run_stmt` reads), calls a function the session
+/// holds, opens or closes a block, or holds a `$` reference outside single quotes - which a command never
+/// meant: at the prompt a `$name` used to be passed on as the text `$name`. Everything else is a command.
+fn classify_typed(ctx: &ServiceContext, line: &[u8], sess: &Session) -> Typed {
+    let s = str_of(trim_bytes(line));
+    let b = s.as_bytes();
+    if b.first().map_or(false, |&c| c == b'{' || c == b'}') { return Typed::Language; }
+    let mut he = 0usize;
+    while he < b.len() && !b[he].is_ascii_whitespace() && b[he] != b'{' { he += 1; }
+    let head = &s[..he];
+    let rest = s[he..].trim_start();
+    match head {
+        "break" | "continue" => return Typed::Refuse("gsh: 'break' and 'continue' leave a loop, and at the prompt there is none"),
+        "return" => return Typed::Refuse("gsh: 'return' leaves a function, and at the prompt there is none"),
+        _ => {}
+    }
+    // `from` is two things: the statement `from <path> import <name>` and the record command `from` (`from json`,
+    // `from version`). Only the statement has `import` as its third word, so that is the test; the bare word
+    // would hand `from version` to the import parser.
+    if head == "from" {
+        if rest.split_whitespace().nth(1) == Some("import") { return Typed::Language; }
+    } else if LANG_WORDS.contains(&head) { return Typed::Language; }
+    if valid_var_name(head) && (rest == "=" || rest.starts_with("= ")) { return Typed::Language; }
+    if !head.is_empty() && prescan_fns_in(ctx, sess.fns(), false).lookup(sess.fns(), head.as_bytes()).is_some() {
+        return Typed::Language;
+    }
+    // Only single quotes stop expansion (`expand_cmd`); inside double quotes a `$` is a reference.
+    let mut single = false;
+    for (i, &c) in b.iter().enumerate() {
+        if single { if c == b'\'' { single = false; } continue; }
+        if c == b'\'' { single = true; continue; }
+        if c == b'$' && b.get(i + 1).map_or(false, |&n| n == b'_' || n == b'(' || n.is_ascii_alphabetic()) {
+            return Typed::Language;
+        }
+    }
+    Typed::Command
+}
+
+/// Run a typed line or block as a one-line script over the prompt's session (`backlog/fixed/105`).
+///
+/// The session's functions are written in front of the text, except those the text defines again, which
+/// it replaces; the text is minified as a script is when it loads (`compact_step`) and its imports are
+/// resolved; then it runs quiet - no `> stmt` transcript, no summary, as a library command runs - through
+/// `run_lines_in` over the session's own table, so its global bindings outlive the line. A `q` stops it
+/// between statements through the command's watch, as for any command. Afterwards every function the
+/// buffer holds becomes the session's, and a secret it read is wiped.
+///
+/// Statements run one level down (`depth` 1), as in any script, so `run`, `selfcheck` and a library command
+/// are refused inside a typed line for the reason they are inside a script: each is one more interpreter on
+/// the shell's stack. (`repeat` and `assert` run.) `#[inline(never)]` keeps the script buffer off the prompt loop's frame.
+#[inline(never)]
+fn run_typed(ctx: &ShellCtx, cwd: &mut Cwd, text: &[u8]) -> Result<(), ShellError> {
+    let Ok(mut sess) = ctx.session.try_borrow_mut() else {
+        gs::io::println(ctx, "gsh: a typed line is already running");
+        return Err(ShellError::Unknown);
+    };
+    let mut script = [0u8; SCRIPT_MAX];
+    let typed_ft = prescan_fns_in(ctx, text, false);
+    let old_ft = prescan_fns_in(ctx, sess.fns(), false);
+    let mut w = 0usize;
+    for fi in 0..old_ft.count {
+        let no = old_ft.name_off[fi] as usize;
+        let name = &sess.fns()[no..no + old_ft.name_len[fi] as usize];
+        if typed_ft.lookup(text, name).is_some() { continue; }
+        let dl = build_fn_def(&mut script[w..], name, sess.fns(), 0, &old_ft, fi);
+        if dl == 0 || w + dl + 1 > script.len() { break; }
+        w += dl;
+        script[w] = b'\n';
+        w += 1;
+    }
+    let prefix = w;
+    if prefix + text.len() + 1 > script.len() {
+        gs::io::println_fmt(ctx, format_args!(
+            "gsh: this line and the session's functions do not fit the {}-byte script buffer - nothing was run", SCRIPT_MAX));
+        return Err(ShellError::Unknown);
+    }
+    script[prefix..prefix + text.len()].copy_from_slice(text);
+    let (mut code, _) = compact_step(&mut script, prefix, prefix + text.len(), true);
+    let (open, under) = brace_depth(&script[prefix..code]);
+    if under || open != 0 {
+        gs::io::println(ctx, if under { "gsh: a '}' with no '{' to close - nothing was run" }
+                             else { "gsh: unbalanced braces - nothing was run" });
+        return Err(ShellError::Unknown);
+    }
+    resolve_imports(ctx, &mut script, &mut code);
+    let params = Params::empty("gsh");
+    let r = run_lines_in(ctx, cwd, &script[..code], 0, &mut Out::Console, &params, true, None, false, &mut sess.vars);
+    // Keep every function the buffer now holds: the session's own, and any the line defined or imported.
+    let ft = prescan_fns_in(ctx, &script[..code], false);
+    let mut nf = [0u8; SESSION_FN_MAX];
+    let mut n = 0usize;
+    for fi in 0..ft.count {
+        let no = ft.name_off[fi] as usize;
+        let name = &script[no..no + ft.name_len[fi] as usize];
+        let dl = build_fn_def(&mut nf[n..], name, &script, 0, &ft, fi);
+        if dl == 0 || n + dl + 1 > SESSION_FN_MAX {
+            gs::io::println_fmt(ctx, format_args!(
+                "gsh: no room to keep function '{}' for the session ({} bytes of functions at most) - `session forget` one",
+                str_of(name), SESSION_FN_MAX));
+            continue;
+        }
+        n += dl;
+        nf[n] = b'\n';
+        n += 1;
+    }
+    sess.fns = nf;
+    sess.fns_len = n;
+    sess.vars.wipe_secrets(ctx);
+    r
+}
+
+/// A block as ONE history line (`backlog/fixed/105`, item 6), so the up arrow recalls it whole: comments and
+/// indentation gone (the minifier a script loads through), its lines joined as the interpreter reads them -
+/// a space after a `{` and before a `}` or an `else`, `; ` between statements. `None` when the result is
+/// longer than a history line.
+fn history_form(block: &[u8], out: &mut [u8; MAX_LINE]) -> Option<usize> {
+    let mut tmp = [0u8; BLOCK_MAX + 1];
+    let n = block.len().min(BLOCK_MAX);
+    tmp[..n].copy_from_slice(&block[..n]);
+    let (code, _) = compact_step(&mut tmp, 0, n, true);
+    let mut w = 0usize;
+    for l in tmp[..code].split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
+        if w > 0 {
+            let sep: &[u8] = if out[w - 1] == b'{' || l[0] == b'}' || matches_kw(l, 0, b"else") { b" " } else { b"; " };
+            if w + sep.len() > MAX_LINE { return None; }
+            out[w..w + sep.len()].copy_from_slice(sep);
+            w += sep.len();
+        }
+        if w + l.len() > MAX_LINE { return None; }
+        out[w..w + l.len()].copy_from_slice(l);
+        w += l.len();
+    }
+    Some(w)
+}
+
+/// `session` (`utilities/66_session.md`): what the prompt keeps between lines (`backlog/fixed/105`). Bare, it
+/// lists the bindings and functions as gsh lines (a producer: `session | match name`); `forget <name>`
+/// removes one, zeroing its bytes; `clear` removes all.
+fn cmd_session(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
+    let Ok(mut s) = ctx.session.try_borrow_mut() else {
+        gs::io::println(ctx, "session: run it on a line of its own - a typed line that is running holds the session");
+        return Err(ShellError::Unknown);
+    };
+    let (verb, rest) = split_first(arg.trim());
+    match verb {
+        "" => { session_list(ctx, &s, out); Ok(()) }
+        "forget" => {
+            let name = rest.trim();
+            if name.is_empty() || name.contains(char::is_whitespace) {
+                gs::io::println(ctx, "usage: session forget <name>   (one binding or function; `session` lists them)");
+                return Err(ShellError::Unknown);
+            }
+            let var = s.vars.forget(name.as_bytes());
+            let func = session_forget_fn(ctx, &mut s, name.as_bytes());
+            if var || func {
+                gs::io::println_fmt(ctx, format_args!("session: forgot {}{}", if func { "fn " } else { "" }, name));
+                Ok(())
+            } else {
+                gs::io::println_fmt(ctx, format_args!("session: nothing called '{}' is set", name));
+                Err(ShellError::FileNotFound)
+            }
+        }
+        "clear" if rest.is_empty() => {
+            let nv = s.vars.count;
+            let nfn = prescan_fns_in(ctx, s.fns(), false).count;
+            // Assigning a fresh table overwrites the old one's bytes, so nothing of it is left behind.
+            s.vars = Vars::new();
+            s.fns = [0u8; SESSION_FN_MAX];
+            s.fns_len = 0;
+            gs::io::println_fmt(ctx, format_args!("session: cleared {} binding(s) and {} function(s)", nv, nfn));
+            Ok(())
+        }
+        _ => {
+            gs::io::println(ctx, "usage: session | session forget <name> | session clear   (session help)");
+            Err(ShellError::Unknown)
+        }
+    }
+}
+
+/// The session as gsh lines, one per binding then one per function: `let x = 5`, `let mut n = 'a b'`,
+/// `fn greet name`. A value is quoted when it is empty or holds a space, so the line reads back as typed.
+fn session_list(ctx: &ShellCtx, s: &Session, out: &mut Out) {
+    let v = &s.vars;
+    for i in 0..v.count {
+        let name = str_of(&v.names[i][..v.name_len[i] as usize]);
+        let m = if v.mutable[i] { "mut " } else { "" };
+        if v.secret[i] {
+            out.line_fmt(ctx, format_args!("let {}{} = (a secret, not shown)", m, name));
+            continue;
+        }
+        let val = v.value(i);
+        let q = if val.is_empty() || val.iter().any(|c| c.is_ascii_whitespace()) { "'" } else { "" };
+        out.line_fmt(ctx, format_args!("let {}{} = {}{}{}", m, name, q, str_of(val), q));
+    }
+    let b = s.fns();
+    let ft = prescan_fns_in(ctx, b, false);
+    for fi in 0..ft.count {
+        let no = ft.name_off[fi] as usize;
+        let name = str_of(&b[no..no + ft.name_len[fi] as usize]);
+        let params = str_of(trim_bytes(&b[ft.params_off[fi] as usize..ft.params_end[fi] as usize]));
+        out.line_fmt(ctx, format_args!("fn {}{}{}", name, if params.is_empty() { "" } else { " " }, params));
+    }
+    if v.count == 0 && ft.count == 0 {
+        out.line(ctx, "session: nothing set - a let or fn typed at the prompt is kept here until the shell restarts");
+    }
+}
+
+/// Remove one function from the session by name, zeroing its bytes. Each is stored as `fn <name>...{...}`
+/// and a newline (`build_fn_def`), so it spans from three bytes before its name to the newline after its `}`.
+fn session_forget_fn(ctx: &ShellCtx, s: &mut Session, name: &[u8]) -> bool {
+    let ft = prescan_fns_in(ctx, s.fns(), false);
+    let Some(fi) = ft.lookup(s.fns(), name) else { return false };
+    let start = (ft.name_off[fi] as usize).saturating_sub(3);
+    let mut end = ft.body_end[fi] as usize + 1;
+    if end < s.fns_len && s.fns[end] == b'\n' { end += 1; }
+    let len = s.fns_len;
+    s.fns.copy_within(end..len, start);
+    let n = len - (end - start);
+    for b in &mut s.fns[n..len] { *b = 0; }
+    s.fns_len = n;
+    true
 }
 
 /// Print the loud message for a variable error (`name` is the offending binding).
@@ -4289,7 +4739,11 @@ impl FnTable {
 
 /// One pass over the buffer, recording every top-level `fn name params { … }`. Skips over the bodies
 /// of `fn`/`if`/`switch` blocks so a `fn` nested in a block is not indexed (functions are top-level).
-fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable {
+fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable { prescan_fns_in(ctx, b, true) }
+
+/// [`prescan_fns`], silent when `loud` is false: the prompt indexes its session's functions more than
+/// once per line (`backlog/fixed/105`), and only the pass that runs the line may speak.
+fn prescan_fns_in(ctx: &ServiceContext, b: &[u8], loud: bool) -> FnTable {
     let mut t = FnTable::new();
     let mut pos = 0usize;
     while pos < b.len() {
@@ -4300,11 +4754,11 @@ fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable {
             let ns = skip_ws(b, pos + 2);
             let mut ne = ns;
             while ne < b.len() && !b[ne].is_ascii_whitespace() && b[ne] != b'{' { ne += 1; }
-            let open = match find_open_brace(b, ne) { Some(o) => o, None => { gs::io::println(ctx, "gsh: fn: missing '{'"); break; } };
-            let end = match find_matching_brace(b, open) { Some(e) => e, None => { gs::io::println(ctx, "gsh: fn: unbalanced braces"); break; } };
+            let open = match find_open_brace(b, ne) { Some(o) => o, None => { if loud { gs::io::println(ctx, "gsh: fn: missing '{'"); } break; } };
+            let end = match find_matching_brace(b, open) { Some(e) => e, None => { if loud { gs::io::println(ctx, "gsh: fn: unbalanced braces"); } break; } };
             if ne > ns && t.count < FN_MAX {
                 if t.lookup(b, &b[ns..ne]).is_some() {
-                    gs::io::println_fmt(ctx, format_args!("gsh: function '{}' already defined (import it 'as' another name)", str_of(&b[ns..ne])));
+                    if loud { gs::io::println_fmt(ctx, format_args!("gsh: function '{}' already defined (import it 'as' another name)", str_of(&b[ns..ne]))); }
                 } else {
                     let i = t.count;
                     t.name_off[i] = ns as u16; t.name_len[i] = (ne - ns) as u8;
@@ -4312,7 +4766,7 @@ fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable {
                     t.body_start[i] = (open + 1) as u16; t.body_end[i] = end as u16;
                     t.count += 1;
                 }
-            } else if t.count >= FN_MAX {
+            } else if t.count >= FN_MAX && loud {
                 gs::io::println_fmt(ctx, format_args!("gsh: too many functions (max {})", FN_MAX));
             }
             pos = end + 1;
@@ -4447,6 +4901,15 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
     // Per-run interpreter state: a bounded variable table, allocated once HERE (above `execute`) and
     // threaded by &mut into `run_stmt` - it never reaches `execute`/`pipe_run`'s frame. No heap (§26.6).
     let mut vars = Vars::new();
+    run_lines_in(ctx, cwd, src, depth, out, params, quiet, tally, abortable, &mut vars)
+}
+
+/// [`run_lines`] over a variable table the caller owns: a script's own fresh one, or the prompt's session
+/// table (`backlog/fixed/105`), whose global bindings outlive the line. On the way out every scope the run left
+/// open is closed, so the table holds the run's GLOBAL bindings and nothing else.
+#[inline(never)]
+fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out, params: &Params, quiet: bool,
+                tally: Option<&mut Tally>, abortable: bool, vars: &mut Vars) -> Result<(), ShellError> {
     let mut ran = 0u32;
     let mut failed = 0u32;
     let mut aborted = false;
@@ -4512,7 +4975,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); }
                     else {
                         let stmt_ = str_of(&b[co_..co_ + cl_]);
-                        if dispatch_call(ctx, b, stmt_, &ft, fi_, &mut vars, params) {
+                        if dispatch_call(ctx, b, stmt_, &ft, fi_, &mut *vars, params) {
                             frames[sp] = BlockKind::IfCall { body: bd_, body_end: be_, negate: ng_ };
                             sp += 1;
                             pos = ft.body_start[fi_] as usize;
@@ -4535,13 +4998,13 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                 BlockKind::SwitchArm(end) => { sp -= 1; pos = end + 1; }
                 BlockKind::Call(ret) => { // function body done: run its defers, drop scope, resume
                     sp -= 1;
-                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                     vars.exit_scope();
                     pos = ret;
                 }
                 BlockKind::For { var, body, body_end, base, abase, it } => {
                     vars.reset_to(base, abase); // drop this pass's body locals
-                    match for_step(ctx, b, &mut vars, var, it, params) {
+                    match for_step(ctx, b, &mut *vars, var, it, params) {
                         Some(next_it) => { frames[sp - 1] = BlockKind::For { var, body, body_end, base, abase, it: next_it }; pos = body; }
                         None => { sp -= 1; pos = body_end + 1; }
                     }
@@ -4560,7 +5023,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     // The function that was the `if` condition just returned. Drop its scope + defers
                     // like a Call, then BRANCH on its result instead of resuming.
                     sp -= 1;
-                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                     vars.exit_scope();
                     if last.is_ok() ^ negate {
                         // true -> enter the if-body via an If frame (its `}` skips the else-chain, as usual).
@@ -4572,7 +5035,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                         if matches_kw(b, p, b"else") {
                             let ae = skip_ws(b, p + 4);
                             if matches_kw(b, ae, b"if") {
-                                process_step!(handle_if(b, ae + 2, ctx, cwd, &vars, params, last, sdepth, &ft));
+                                process_step!(handle_if(b, ae + 2, ctx, cwd, &*vars, params, last, sdepth, &ft));
                             } else {
                                 match find_open_brace(b, ae) {
                                     Some(eo) => { if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); } else { frames[sp] = BlockKind::If; sp += 1; pos = eo + 1; } }
@@ -4588,7 +5051,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     // The captured function returned: drop its scope + defers like a Call, stop
                     // capturing, and bind its OUTPUT (now in fncap) to the `let` variable.
                     sp -= 1;
-                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                     vars.exit_scope();
                     capturing = false;
                     if fncap.overflow {
@@ -4618,9 +5081,9 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
         // an `if` or `switch` construct.
         if matches_kw(b, pos, b"if") || matches_kw(b, pos, b"switch") {
             let step = if matches_kw(b, pos, b"if") {
-                handle_if(b, pos + 2, ctx, cwd, &vars, params, last, sdepth, &ft)
+                handle_if(b, pos + 2, ctx, cwd, &*vars, params, last, sdepth, &ft)
             } else {
-                handle_switch(b, pos + 6, ctx, &vars, params, last)
+                handle_switch(b, pos + 6, ctx, &*vars, params, last)
             };
             process_step!(step);
             continue;
@@ -4661,7 +5124,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
             } else {
                 parse_for_iter(b, rest_start, open)
             };
-            match for_step(ctx, b, &mut vars, var, it0, params) {
+            match for_step(ctx, b, &mut *vars, var, it0, params) {
                 Some(next_it) => {
                     if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; break; }
                     frames[sp] = BlockKind::For { var, body: open + 1, body_end: end, base, abase, it: next_it };
@@ -4714,7 +5177,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
         if head == "return" {
             if !hrest.is_empty() {
                 let mut eb = ExpBuf::new();
-                last = if expand_cmd(ctx, hrest, &vars, params, &mut eb).is_ok() {
+                last = if expand_cmd(ctx, hrest, &*vars, params, &mut eb).is_ok() {
                     execute(ctx, eb.as_bytes(), cwd, last, sdepth, &mut Out::Console)
                 } else { Err(ShellError::Unknown) };
             }
@@ -4724,7 +5187,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                 sp -= 1;
                 match frames[sp] {
                     BlockKind::Call(ret) => {
-                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                         vars.exit_scope();
                         pos = ret;
                         found = true;
@@ -4735,7 +5198,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     // cannot reproduce here. Refuse it LOUDLY (never leak the scope): exit cleanly, mark
                     // the run failed, and stop.
                     BlockKind::IfCall { body_end, .. } => {
-                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                         vars.exit_scope();
                         gs::io::println(ctx, "gsh: 'return' inside a function used as an 'if' condition is not supported");
                         last = Err(ShellError::Unknown); failed += 1; pos = body_end + 1;
@@ -4743,7 +5206,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                         break;
                     }
                     BlockKind::CaptureCall { resume, .. } => {
-                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut vars, params, out, sdepth);
+                        run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                         vars.exit_scope();
                         capturing = false; fncap.reset();
                         gs::io::println(ctx, "gsh: 'return' inside a captured function is not supported");
@@ -4765,8 +5228,11 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
             while i > 0 {
                 i -= 1;
                 match frames[i] {
-                    BlockKind::For { body_end, it, .. } => {
+                    BlockKind::For { body_end, it, base, abase, .. } => {
                         if is_break {
+                            // The body's locals go with the loop, as they do at its normal end: kept, a
+                            // `let` in the body would be "already declared" the next time the loop ran.
+                            vars.reset_to(base, abase);
                             // exiting a for-line loop for good -> delete its captured temp file.
                             if let ForIter::FileLines { id, .. } = it {
                                 let mut tb = [0u8; FL_TEMP_MAX];
@@ -4778,8 +5244,8 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                         done = true;
                         break;
                     }
-                    BlockKind::Loop { body_end, .. } => {
-                        if is_break { sp = i; pos = body_end + 1; }   // pop loop + inner frames, exit past `}`
+                    BlockKind::Loop { body_end, base, abase, .. } => {
+                        if is_break { vars.reset_to(base, abase); sp = i; pos = body_end + 1; } // pop loop + inner frames, exit past `}`
                         else { sp = i + 1; pos = body_end; }           // keep loop; jump to `}` -> next iteration
                         done = true;
                         break;
@@ -4813,7 +5279,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
         if !s.contains('|') {
             if let Some(fi) = ft.lookup(b, head.as_bytes()) {
                 if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: call/block nesting too deep"); failed += 1; break; }
-                if dispatch_call(ctx, b, s, &ft, fi, &mut vars, params) {
+                if dispatch_call(ctx, b, s, &ft, fi, &mut *vars, params) {
                     frames[sp] = BlockKind::Call(next); // resume after the call when the body returns
                     sp += 1;
                     pos = ft.body_start[fi] as usize;
@@ -4835,7 +5301,7 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
                     last = Err(ShellError::Unknown); failed += 1; pos = next;
                 } else if sp >= IF_DEPTH_MAX {
                     gs::io::println(ctx, "gsh: call/block nesting too deep"); failed += 1; break;
-                } else if dispatch_call(ctx, b, inner, &ft, fi, &mut vars, params) {
+                } else if dispatch_call(ctx, b, inner, &ft, fi, &mut *vars, params) {
                     let name_off = name.as_ptr() as usize - b.as_ptr() as usize;
                     frames[sp] = BlockKind::CaptureCall { name_off, name_len: name.len(), mutable, resume: next };
                     sp += 1;
@@ -4870,10 +5336,10 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
             };
             if capturing {
                 let mut o = Out::FnCap(&mut fncap);
-                outcome(run_stmt(ctx, cwd, s, last, sdepth, &mut vars, params, &mut o))
+                outcome(run_stmt(ctx, cwd, s, last, sdepth, &mut *vars, params, &mut o))
             } else {
                 let mut o = Out::Console;
-                outcome(run_stmt(ctx, cwd, s, last, sdepth, &mut vars, params, &mut o))
+                outcome(run_stmt(ctx, cwd, s, last, sdepth, &mut *vars, params, &mut o))
             }
         };
         last = res;
@@ -4922,7 +5388,19 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
         }
     }
     // Script exit (normal end OR `fail`): run any remaining defers - LIFO, across all scopes (§5).
-    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, 0, &mut vars, params, out, sdepth);
+    run_defers(ctx, cwd, b, &mut defers, &mut ndefer, 0, &mut *vars, params, out, sdepth);
+    // Close what the run left open - a `fail` or a `q` inside a loop or a function - innermost first, so
+    // the table ends holding the run's global bindings only. A fresh table is dropped anyway; the
+    // prompt's session table is kept, and must not keep a loop's or a function's locals (`backlog/fixed/105`).
+    while sp > 0 {
+        sp -= 1;
+        match frames[sp] {
+            BlockKind::Loop { base, abase, .. } | BlockKind::For { base, abase, .. } => vars.reset_to(base, abase),
+            BlockKind::Call(_) | BlockKind::IfCall { .. } | BlockKind::CaptureCall { .. } => vars.exit_scope(),
+            _ => {}
+        }
+    }
+    while vars.sp > 0 { vars.exit_scope(); }
     // End-of-run summary: PASS/FAIL per EXECUTED statement, from the recorded spans.
     // "FAIL  " is deliberately not the word "FAILED" the harness greens on absence of.
     // Quiet (library command): no report - each failing section already printed its own error,
@@ -4978,7 +5456,13 @@ fn run_lines(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut Out
     }
     // A script stopped with `q` says so; a part of `selfcheck` leaves that to the suite's own line.
     if aborted && tally.is_none() {
-        out.line(ctx, "run: STOPPED at your request - the statements after this point did not run");
+        // Quiet is a line typed at the prompt or a library command, neither of which the operator started
+        // with `run`, so it is not named `run` here.
+        out.line(ctx, if quiet {
+            "stopped at your request - the statements after this point did not run"
+        } else {
+            "run: STOPPED at your request - the statements after this point did not run"
+        });
     }
     if let Some(t) = tally {
         t.ran += ran;
@@ -5491,6 +5975,19 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     // Files from the web (utilities/65_download.md).
     ("wget",  "download"),
     ("curl",  "download"),
+    // How fast the network is (utilities/40_net.md 2a). Another company's word for it; this one says what it reads.
+    ("speedtest", "net speed"),
+    // The POSIX shell's own words (`backlog/fixed/105`): the gsh language runs at the prompt, in its own form.
+    ("while", "loop { if !<condition> { break } ... }"),
+    ("until", "loop { if <condition> { break } ... }"),
+    // Not `do` or `done`: `done` is the state `jobs` prints for a finished job, so a hint on it would
+    // misread the machine's own output as a command, and `do` is as common a word.
+    ("then",  "if <condition> { ... }"),
+    ("fi",    "} - a block ends with a brace"),
+    ("elif",  "} else if <condition> {"),
+    ("esac",  "switch <value> { ... }"),
+    ("unset", "session forget <name>"),
+    ("export", "let <name> = <value>"),
 ];
 
 /// The hint for a word we do not have, if there is one worth giving.
@@ -5502,6 +5999,7 @@ fn foreign_hint(cmd: &str) -> Option<&'static str> {
 const UTILS: &[&str] = &[
     "help", "result", "run", "assert", "selfcheck",
     "echo", "input", "clear", "about", "version", "mem", "cores", "date", "net", "ping", "sock", "uptime", "wait", "repeat", "whatis", "status", "observe", "caps", "roster",
+    "session",
     "spawn", "kill", "restart", "reboot", "shutdown", "chaos", "drives", "dir", "cd", "pwd", "home", "read", "write", "edit", "fcap",
     // Seven that answered a command and not `<cmd> version` / `<cmd> help` (`backlog/fixed/80` H8):
     // `fmt help` read "help" as a path, and `whatis` called all seven unknown.
@@ -5717,6 +6215,11 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
         "wait" => help_block(ctx, "wait", "do nothing for N seconds (q aborts)", &[
             ("wait <seconds>", "pause for N wall-clock seconds; q/Esc aborts with Err", "wait 2"),
         ], true),
+        "session" => help_block(ctx, "session", "what the prompt keeps between lines: its let bindings and functions", &[
+            ("session", "list them, as gsh lines (a producer: session | match <name>)", "session"),
+            ("session forget <name>", "remove one binding or function", "session forget x"),
+            ("session clear", "remove them all", "session clear"),
+        ], true),
         "repeat" => help_block(ctx, "repeat", "run a command again and again (q stops it)", &[
             ("repeat <command ...>", "run it, then again, until q", "repeat mem"),
             ("repeat wait <seconds> <command ...>", "the same, with that pause between runs", "repeat wait 2 status"),
@@ -5748,6 +6251,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("net arp <ip>", "resolve one host's MAC by ARP", "net arp 192.168.4.1"),
             ("net scan", "ARP-sweep the local /24 for live hosts", "net scan"),
             ("net renew", "re-run DHCP/ARP after plugging in a cable (recover without a reboot)", "net renew"),
+            ("net speed [<target>]", "how fast: latency, download and upload, and where the time went", "net speed"),
             ("net | write <path>", "snapshot the status to a file", "net | write /netstat.txt"),
         ], true),
         "wifi" => help_block(ctx, "wifi", "join and inspect a wireless network", &[
@@ -5803,14 +6307,11 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("godspeed upgrade <publisher/name>[,...] | all [yes]", "fetch the newest release of what is installed and install it in its place; asks [y/N]", "godspeed upgrade all"),
             ("godspeed uninstall <publisher/name>[,...] [purge] [yes]", "stop it and no longer start it at boot; the fetched copy stays, unless `purge`", "godspeed uninstall godspeed/hello purge"),
             ("godspeed cleanup [yes]", "delete every fetched copy nothing uses; asks [y/N]; package files are not touched", "godspeed cleanup"),
-            ("godspeed registry", "the registries this machine knows; exactly one is in use", "godspeed registry"),
-            ("godspeed registry add <name> <url> <root>", "know another registry; asks [y/N] before trusting its signing root", "godspeed registry add mirror https://mirror.example/ sha256:..."),
-            ("godspeed registry use <name>", "search and install from that one from now on", "godspeed registry use mirror"),
-            ("godspeed registry remove <name>", "forget one; the one in use is refused", "godspeed registry remove mirror"),
+            ("godspeed registry", "the registries this machine searches - every one not turned off with # - and every problem in the file by its line", "godspeed registry"),
             ("godspeed config [<key>]", "the plain settings, or one, and whether each came from the file or the default", "godspeed config timeout-secs"),
-            ("godspeed config set <key> <value>", "change one setting, checked first; the rest of the file is kept", "godspeed config set timeout-secs 45"),
-            ("godspeed check", "reach the registry in use over TLS, verified to the trusted roots, one row per step", "godspeed check"),
-            ("the file", "/system/services/godspeed/config, one `key value` per line; `edit` works on it too", ""),
+            ("godspeed config edit", "the settings file in the editor, then checked by its lines", "godspeed config edit"),
+            ("godspeed check", "reach every registry (over TLS, verified to the trusted roots, unless it is plain http), one row per step", "godspeed check"),
+            ("the file", "/system/services/godspeed/config is yours, changed with `godspeed config edit`; godspeed writes it once, on first start, and then only reads it. # turns a line off", "godspeed config edit"),
             ("the roots", "/system/services/godspeed/roots/: the certificate authorities TLS accepts, one file each", ""),
             ("godspeed search | where item=package", "a report is records: item, value, note", "godspeed config | where note=file"),
         ], false),
@@ -6075,8 +6576,84 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ("events", v) => return trace_sub_help(ctx, v) || events_sub_help(ctx, v),
         ("trace", v) => return trace_sub_help(ctx, v),
         ("chaos", v) => return chaos_sub_help(ctx, v),
+        ("shutdown", "now") => help_block(ctx, "shutdown now", "turn the machine off at once", &[
+            ("shutdown now", "at once, with no countdown", "shutdown now"),
+        ], false),
+        ("shutdown", "status") => help_block(ctx, "shutdown status", "is a shutdown pending, and when", &[
+            ("shutdown status", "whether one is pending, and how long is left", "shutdown status"),
+        ], false),
+        ("shutdown", "cancel") => help_block(ctx, "shutdown cancel", "stop a pending shutdown", &[
+            ("shutdown cancel", "stop a pending shutdown", "shutdown cancel"),
+        ], false),
+        ("reboot", "now") => help_block(ctx, "reboot now", "reset the machine at once", &[
+            ("reboot now", "at once, with no countdown", "reboot now"),
+        ], false),
+        ("reboot", "status") => help_block(ctx, "reboot status", "is a reboot pending, and when", &[
+            ("reboot status", "whether one is pending, and how long is left", "reboot status"),
+        ], false),
+        ("reboot", "cancel") => help_block(ctx, "reboot cancel", "stop a pending reboot", &[
+            ("reboot cancel", "stop a pending reboot", "reboot cancel"),
+        ], false),
+        ("assert", "ok") => help_block(ctx, "assert ok", "the command must succeed", &[
+            ("assert ok <command>", "the command must succeed", "assert ok read /notes.txt"),
+        ], false),
+        ("assert", "fails") => help_block(ctx, "assert fails", "the command must fail", &[
+            ("assert fails <command>", "the command must fail (negative test)", "assert fails read /nope"),
+        ], false),
+        ("assert", "fails-with") => help_block(ctx, "assert fails-with", "the command must fail with a named error", &[
+            ("assert fails-with <V> <command>", "must fail with the named Err variant", "assert fails-with FileNotFound read /nope"),
+        ], false),
+        ("background", "copy") => help_block(ctx, "background copy", "a copy, detached", &[
+            ("background copy <src> <dst>", "start the copy and give the prompt straight back", "background copy /big.bin /backup/big.bin"),
+        ], false),
+        ("background", "delete") => help_block(ctx, "background delete", "a recursive delete, detached", &[
+            ("background delete <path> recursive", "remove a whole subtree detached", "background delete /old recursive"),
+        ], false),
+        ("background", "drives") => help_block(ctx, "background drives", "a check or a scrub of the volume, detached", &[
+            ("background drives check", "check the volume detached; `foreground` replays the verdict", "background drives check"),
+            ("background drives scrub", "read-only CRC sweep, detached", "background drives scrub"),
+        ], false),
+        ("background", "churn") => help_block(ctx, "background churn", "write traffic, detached", &[
+            ("background churn <seconds>", "sustained write traffic, detached - the prompt stays yours", "background churn 300"),
+        ], false),
+        ("fmt", "check") => help_block(ctx, "fmt check", "is a script already canonical", &[
+            ("fmt check <path>", "Ok if already canonical, else loud + Err; never writes", "fmt check /script.gsh"),
+        ], false),
+        ("gpio", "input") => help_block(ctx, "gpio input|output", "set a pin's direction", &[
+            ("gpio input|output <pin>", "set a pin's direction, 0 to 53", "gpio output 18"),
+        ], false),
+        ("gpio", "output") => help_block(ctx, "gpio input|output", "set a pin's direction", &[
+            ("gpio input|output <pin>", "set a pin's direction, 0 to 53", "gpio output 18"),
+        ], false),
+        ("gpio", "high") => help_block(ctx, "gpio high|low", "drive an output pin", &[
+            ("gpio high|low <pin>", "drive an output pin", "gpio high 18"),
+        ], false),
+        ("gpio", "low") => help_block(ctx, "gpio high|low", "drive an output pin", &[
+            ("gpio high|low <pin>", "drive an output pin", "gpio high 18"),
+        ], false),
+        ("gpio", "read") => help_block(ctx, "gpio read", "read a pin's level", &[
+            ("gpio read <pin>", "read a pin's level", "gpio read 18"),
+        ], false),
+        ("input", "secret") => help_block(ctx, "input secret", "read a line nobody sees typed", &[
+            ("input secret \"prompt\"", "invisible entry; the value is tainted (never echoed to console)", "let pw = $(input secret \"Password: \")"),
+        ], false),
+        ("jobs", "quit") => help_block(ctx, "jobs quit", "stop a job without attaching to it", &[
+            ("jobs quit <job>", "stop a job without attaching to it first", "jobs quit 1"),
+        ], false),
+        ("scrollback", "save") => help_block(ctx, "scrollback save", "write the whole history to a file", &[
+            ("scrollback save <path>", "write the whole history to a file, unclipped", "scrollback save /log.txt"),
+        ], false),
         ("net", "stats") => help_block(ctx, "net stats", "the NIC's raw registers", &[
             ("net stats", "dump the NIC's raw registers (chip state: RE/RCR/RX ring)", "net stats"),
+        ], false),
+        ("net", "speed") => help_block(ctx, "net speed", "how fast the network is, and where the time goes", &[
+            ("net speed", "the first target in the settings (the image's: Cloudflare, plain http): latency, download, upload", "net speed"),
+            ("net speed <name>", "a target named in the settings", "net speed mypc"),
+            ("net speed <ip|host>[:port]", "an address there and then, plain http; `py scripts/speed_server.py` on a PC answers it", "net speed 192.168.1.20:8080"),
+            ("net speed config", "the targets, which one runs with no name, and the file's path", "net speed config"),
+            ("net speed config edit", "the settings file in the editor, checked by its lines when the editor closes", "net speed config edit"),
+            ("piped", "one row per test, every figure a number: test bytes ms kib_per_s mbit_per_s link_pct waited_ms target over", "net speed | select test kib_per_s"),
+            ("what it moves", "25 MiB down and 10 MiB up, or 25 s each, whichever ends first; nothing is written to the disk", "net speed"),
         ], false),
         ("net", "lease") => help_block(ctx, "net lease", "one word: is there a DHCP lease", &[
             ("net lease", "prints `ok` (DHCP granted an address, or no link so nothing to lease), `none` (link up, on the fallback address), or nothing if net-stack does not answer - built for `selfcheck`", "net lease"),
@@ -6148,20 +6725,24 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("wifi radio powercycle", "cut and restore the CHIP's power and restart the driver on it - the radio comes back from power-on and rejoins", "wifi radio powercycle"),
         ], false),
         ("godspeed", "config") => help_block(ctx, "godspeed config", "the package manager's plain settings", &[
-            ("godspeed config", "each setting: item (the key), value, note (file or default); the file is written with the defaults on first start", "godspeed config"),
+            ("godspeed config", "each setting: item (the key), value, note (file or default); the file is written once, on first start, then only read", "godspeed config"),
             ("godspeed config <key>", "one setting", "godspeed config timeout-secs"),
-            ("godspeed config set <key> <value>", "tls-roots (a folder ending in /), timeout-secs (1-100), max-package-mib (1-4096)", "godspeed config set timeout-secs 45"),
+            ("godspeed config edit", "the settings file in the editor (written first if missing), and checked by its lines when the editor closes", "godspeed config edit"),
+            ("changing one", "change its line with `godspeed config edit`, or `edit /system/services/godspeed/config`; `godspeed config` then checks the file", "godspeed config edit"),
             ("registries", "not settings: a registry is a name, an address and its signing root - `godspeed registry`", ""),
         ], false),
-        ("godspeed", "registry") => help_block(ctx, "godspeed registry", "the registries this machine knows, and the one in use", &[
-            ("godspeed registry", "one row each: item (its name), value (its address), note (in use, and the root it is signed by)", "godspeed registry"),
-            ("godspeed registry add <name> <url> <root> [yes]", "a name (lower-case, digits, hyphens), an https:// address, and sha256: plus 64 hex digits; asks [y/N] first unless `yes`", "godspeed registry add mirror https://mirror.example/ sha256:..."),
-            ("godspeed registry use <name>", "only the one in use is searched and installed from, so a package is never found in two places", "godspeed registry use mirror"),
-            ("godspeed registry remove <name>", "the one in use is refused; use another first", "godspeed registry remove mirror"),
-            ("what an install remembers", "the registry it came from: an update fetches from there, not from whichever is in use", ""),
+        ("godspeed", "registry") => help_block(ctx, "godspeed registry", "the registries this machine searches", &[
+            ("godspeed registry", "one row each: item (its name), value (its address), note (the root it is signed by); then every problem in the file, by its line", "godspeed registry"),
+            ("the file", "/system/services/godspeed/config is yours: change it with `godspeed config edit`; godspeed only reads it, any number of registries", "godspeed config edit"),
+            ("add one", "a line `registry <name> <address> <sha256:root>`: a name (lower-case, digits, hyphens), and the SHA-256 of its trust/root/1.toml", ""),
+            ("every one is searched", "a package is fetched from the one registry that has it; one two of them offer is refused, naming both, never picked", ""),
+            ("turn one off", "put # in front of its line", ""),
+            ("remove or move one", "delete its line, or change its address: its name and root keep what was fetched from it", ""),
+            ("http://", "a registry may be plain http, by name or IPv4 address (a lab): every command says what is fetched is visible on the network; every signature is still checked", ""),
+            ("what an install remembers", "the registry it came from: an update fetches from there", ""),
         ], false),
-        ("godspeed", "search") => help_block(ctx, "godspeed search", "the packages the registry vouches for", &[
-            ("godspeed search <word> [from <n>]", "those whose name holds the word, from the verified snapshot, 40 a page from the n-th; the chain root -> timestamp -> snapshot is checked first, and said under the list", "godspeed search hello"),
+        ("godspeed", "search") => help_block(ctx, "godspeed search", "the packages the registries vouch for", &[
+            ("godspeed search <word> [from <n>]", "those whose name holds the word, from each registry's verified snapshot, 40 a page from the n-th; each chain root -> timestamp -> snapshot is checked first; with several registries a fourth column says which", "godspeed search hello"),
             ("everything", "`godspeed list available`", "godspeed list available"),
             ("first contact", "root 1 must match the pin on the registry's line; after that, every root and version seen is remembered, so nothing older is accepted", ""),
         ], false),
@@ -6197,12 +6778,14 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ("godspeed", "fetch") => help_block(ctx, "godspeed fetch", "verify a package and fetch it here - fetched, not installed", &[
             ("godspeed fetch <publisher/name>[@version]", "the latest, or the version named", "godspeed fetch godspeed/hello@0.1.0"),
             ("godspeed fetch <publisher/name>[@version] offline", "and write it here as one file too, <name>-<version>.gsp, which `godspeed install` installs on a machine with no network", "godspeed fetch godspeed/hello offline"),
+            ("godspeed fetch <publisher/name>[@version] from <registry>", "from that registry alone, even when another offers it too; refused if it was fetched here from another", "godspeed fetch godspeed/hello from default"),
+            ("which registry", "a package fetched here is fetched again, and upgraded, only from the registry it came from", ""),
             ("what is checked", "the manifest by the index's digest, its signature by a key the signed namespaces vouch for, the contract and this machine's binary by the manifest's digests and sizes", ""),
             ("where it goes", "/system/packages/<publisher>/<name>/<version>/: the binary, manifest, signature, contract and where it came from", ""),
             ("what it does not do", "run it, or grant what its contract requests: `godspeed install` does that, and asks first", ""),
         ], false),
         ("godspeed", "list") => help_block(ctx, "godspeed list", "packages: say which list", &[
-            ("godspeed list available [from <n>]", "every package the registry in use offers, from its verified snapshot kept on disk, 40 a page; the note gives the next page's command", "godspeed list available from 40"),
+            ("godspeed list available [from <n>]", "every package each registry offers, from its verified snapshot kept on disk, 40 a page; the note gives the next page's command", "godspeed list available from 40"),
             ("godspeed list fetched", "the packages fetched here: publisher/name@version, the registry it came from and its size; the total under the list", "godspeed list fetched"),
             ("godspeed list installed", "what is installed, and whether the supervisor has each running", "godspeed list installed"),
             ("godspeed list updates", "each fetched package against the registry it came from: newer there, up to date, or no longer listed", "godspeed list updates"),
@@ -6230,11 +6813,12 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ], false),
         ("godspeed", "plan") => help_block(ctx, "godspeed plan", "what installing a package takes, without installing it", &[
             ("godspeed plan <publisher/name>[@version]", "one row per package, in the order to install them: package, version, kind, asks and state", "godspeed plan godspeed/hello"),
-            ("state", "`install, needed by ...` (fetched and checked), `fetch, needed by ...` (not here yet; version is the range), and `install` for the package asked for, last", ""),
+            ("state", "`install, needed by ...` (fetched and checked), `fetch from <registry>, needed by ...` (not here yet; version is the range; fetched from the registry the package came from), and `install` for the package asked for, last", ""),
             ("a report", "it pipes, as records", "godspeed plan godspeed/hello | where state=install"),
         ], false),
         ("godspeed", "resolve") => help_block(ctx, "godspeed resolve", "the newest release on the registry in a range", &[
             ("godspeed resolve <publisher/name> <range>", "a range is ^, = or >= and a whole version", "godspeed resolve godspeed/hello ^0.3.0"),
+            ("godspeed resolve <publisher/name> <range> from <registry>", "on that registry alone", "godspeed resolve godspeed/hello ^0.3.0 from default"),
             ("a report", "it pipes, as records", "godspeed resolve godspeed/hello ^0.3.0 | where item=version"),
         ], false),
         ("godspeed", "upgrade") => help_block(ctx, "godspeed upgrade", "the newest release of what is installed, in its place", &[
@@ -6357,6 +6941,12 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ], false),
         ("date", "epoch") => help_block(ctx, "date epoch", "seconds since 1970-01-01", &[
             ("date epoch", "print epoch seconds (not POSIX 'unix')", "date epoch"),
+        ], false),
+        ("session", "forget") => help_block(ctx, "session forget", "remove one binding or function from the session", &[
+            ("session forget <name>", "the binding or function called <name>; its bytes are zeroed", "session forget x"),
+        ], false),
+        ("session", "clear") => help_block(ctx, "session clear", "remove every binding and function the prompt keeps", &[
+            ("session clear", "the session is empty afterwards, as after a shell restart", "session clear"),
         ], false),
         ("cores", "ticks") => help_block(ctx, "cores ticks", "each core's scheduler-quantum rate over 5 s", &[
             ("cores ticks", "timer ticks plus yields per second, per core, sampled for 5 s by the RTC; q stops it", "cores ticks"),
@@ -6504,6 +7094,7 @@ static HELP: &[HelpRow] = &[
     Row("echo <text>", "print text"),
     Row("result", "the last command's result (Ok / Err)"),
     Row("run <script> [save <out>]", "run a script (.gsh); `save` writes the report to a file"),
+    Row("session [forget <name> | clear]", "what the prompt keeps: let bindings and fn typed there (the language runs at the prompt)"),
     Row("selfcheck [part] [save <out>]", "run the built-in self-check suite, or one named part of it"),
     Row("fcap", "file-as-capability self-check (diagnostic; fcap help)"),
     Row("fmt <script>", "format a .gsh script to the standard layout, in place (fmt check: report only)"),
@@ -7927,10 +8518,11 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
     match act.set(ctx, secs) {
         0 => {}
         1 => {
-            let sooner = act.pending(ctx).unwrap_or(0);
+            let when = act.pending(ctx).unwrap_or(0);
             gs::io::println_fmt(ctx, format_args!(
-                "{}: one is already due sooner, in {} - it is kept (`{} cancel` stops it)", cmd, Delay(sooner), cmd));
-            return Ok(());
+                "{}: refused - one is already pending, in {}, and is kept (`{} cancel` first, then set the new time)",
+                cmd, Delay(when), cmd));
+            return Err(ShellError::Unknown);
         }
         2 => {
             let other = act.other().cmd();
@@ -8066,7 +8658,7 @@ fn cmd_cores(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         ctx.offer_quit();
         // q quits the 5 s wait (conventions rule 10; `backlog/fixed/80` H21 - it had no way out).
         if let Some(b) = ctx.try_console_read() {
-            if godspeed_sdk::ServiceContext::QUIT_KEYS.contains(&b) {
+            if ServiceContext::QUIT_KEYS.contains(&b) {
                 gs::io::println(ctx, "cores ticks: stopped - no rate measured");
                 return Ok(());
             }
@@ -8291,7 +8883,7 @@ fn hw_usb_name(vid: u16, pid: u16) -> Option<&'static str> {
 /// The PCI class a device KIND is, where the kernel resolves that kind on the PCI bus (x86): a USB host
 /// asked for by kind is the bus's controller of that class, not a separate device.
 fn hw_kind_pci_class(kind: u32) -> Option<u32> {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     match kind {
         hwclass::XHCI => Some(0x0c0330),
         hwclass::EHCI => Some(0x0c0320),
@@ -8301,7 +8893,7 @@ fn hw_kind_pci_class(kind: u32) -> Option<u32> {
 
 /// A device granted by KIND rather than by bus (`hwclass`): its section, its name, and what it is.
 fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     Some(match kind {
         hwclass::NIC         => ("soc", "nic", "ethernet"),
         hwclass::XHCI        => ("soc", "xhci", "USB 3 host (xHCI)"),
@@ -8329,7 +8921,7 @@ fn hw_ask(ctx: &ShellCtx, peer: &str, body: &[u8]) -> Option<Message> {
 /// command's frame.
 #[inline(never)]
 fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
-    use godspeed_sdk::service_context::{hwclass, supcmd};
+    use godspeed_supcmd::{hwclass, supcmd};
     f.n = 0;
     f.cores = ctx.inspect_core_count();
     // 0 frames is impossible on a running machine, so a refusal (no INTROSPECT) is recorded as 0 and
@@ -8774,7 +9366,7 @@ fn hw_device(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
 /// What the driver holds, and what its spawn asked for. Two sources a reader can reach; the third - the
 /// kernel's record of the grant's addresses - the kernel does not report, and this says so once.
 fn hw_authority(ctx: &ServiceContext, out: &mut Out, r: &HwRow, name: &str) {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     if let Some(slot) = slot_of(ctx, name) {
         let mut caps = [CapInfo::default(); 64];
         let n = ctx.task_caps(slot, &mut caps);
@@ -9025,7 +9617,7 @@ fn hw_interrupts(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
 /// to that service, from the same decisions the overview shows, and the reason the supervisor keeps
 /// beside the spawn row (`supcmd::WHY`).
 fn hw_why(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
-    use godspeed_sdk::service_context::{hwclass, supcmd};
+    use godspeed_supcmd::{hwclass, supcmd};
     let dev = r.device.as_str();
     let name = r.driver.as_str();
     if r.section == "cpu" || r.section == "memory" {
@@ -9124,7 +9716,7 @@ fn hw_grid(ctx: &ServiceContext, out: &mut Out, t: &Table, empty: &str) {
 /// view says so rather than reporting a clean machine it did not look at.
 #[inline(never)]
 fn build_hw_problems(ctx: &ShellCtx, f: &HwFacts) -> Table {
-    use godspeed_sdk::service_context::hwclass;
+    use godspeed_supcmd::hwclass;
     let mut t = Table::new(&["severity", "device", "problem", "detail"]);
     fn add(t: &mut Table, sev: &str, dev: &str, problem: &str, detail: core::fmt::Arguments) {
         let d = HwText::<96>::of(detail);
@@ -9466,7 +10058,7 @@ fn hw_compare(ctx: &ShellCtx, cwd: &Cwd, out: &mut Out, f: &HwFacts, path: &str)
 /// because `hardware` makes no kernel change; the view says so, and says from when its record runs.
 #[inline(never)]
 fn build_hw_events(ctx: &ShellCtx, f: &HwFacts) -> Option<(Table, u32, u32)> {
-    use godspeed_sdk::service_context::supcmd;
+    use godspeed_supcmd::supcmd;
     let m = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::EVENTS])?;
     let p = m.payload_bytes();
     if p.len() < 10 || p[0] != supcmd::OK { return None; }
@@ -9884,7 +10476,7 @@ fn cmd_wait(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 
 /// One look at the console for `q`, `Q` or Esc; any other key is KEPT for the prompt rather than dropped,
 /// so a command typed ahead during `wait` or between `repeat`'s runs is still there afterwards
-/// (`backlog/84` S3). It reads the console itself, not the type-ahead buffer: a key it kept would
+/// (`backlog/fixed/84` S3). It reads the console itself, not the type-ahead buffer: a key it kept would
 /// otherwise be the next thing it read, on every look.
 fn quit_key_or_keep(ctx: &ShellCtx) -> bool {
     match ctx.inner.try_console_read() {
@@ -9973,7 +10565,7 @@ fn cmd_repeat(ctx: &ShellCtx, cwd: &mut Cwd, rest: &str, depth: u8, out: &mut Ou
             None => out.line_fmt(ctx, format_args!("repeat {}: {}", ran, cmd)),
         }
         // Into the caller's output, so a function capture, `$(f)`, holds the runs and the verdict as it
-        // would any other command's (`backlog/84` S2). Refusals above still go to the console.
+        // would any other command's (`backlog/fixed/84` S2). Refusals above still go to the console.
         if execute(ctx, cmd.as_bytes(), cwd, Ok(()), depth + 1, out).is_err() {
             failed += 1;
         }
@@ -10236,7 +10828,7 @@ fn cmd_net(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
 
 // ---- audio (utilities/57_audio.md) ----------------------------------------------------------------------
 
-/// The audio drivers, one per kind of device, all speaking `sdk/audio`'s protocol: HD Audio on x86, the
+/// The audio drivers, one per kind of device, all speaking `lib/audio`'s protocol: HD Audio on x86, the
 /// PWM jack on the Pis. A machine runs at most one; `audio` asks whichever it is.
 const AUDIO_DRIVERS: [&str; 2] = ["audio-driver", "pwm-audio"];
 
@@ -10253,7 +10845,7 @@ mod audio_wire {
 
 /// One question to the audio driver, answered at once or not at all.
 ///
-/// Every audio answer is IMMEDIATE by design (`sdk/audio`'s `wire`): a tone is started and answered, then
+/// Every audio answer is IMMEDIATE by design (`lib/audio`'s `wire`): a tone is started and answered, then
 /// followed with status. So the radio's machinery for answers it is owed does not apply - but the TAG does,
 /// for the reason it exists (backlog/fixed/70): a receive takes what is next, and an answer to a request this
 /// shell gave up on must never be read as the answer to the next one. The wait takes only the reply
@@ -11310,7 +11902,7 @@ fn find_radio(ctx: &ServiceContext) -> Option<&'static str> {
 ///
 /// Every verb here is a question put over IPC, by name, to whichever radio service is running (`RADIOS`:
 /// `wifi-driver` for an onboard radio, `wifi-usb` for a USB dongle), and the answers are that service's
-/// (`sdk/wifi/src/wire.rs`); this file formats them and asks for a passphrase where the driver says one
+/// (`lib/wifi/src/wire.rs`); this file formats them and asks for a passphrase where the driver says one
 /// is needed. The vocabulary lives once, in `wifi_wire`.
 ///
 /// **On a machine with neither, the absence line is not a stub, it is the answer.** The T630 and the
@@ -11484,7 +12076,7 @@ fn wifi_ask(ctx: &ShellCtx, req: &[u8], max_ms: u64) -> Option<Message> {
     //
     // THE QUEUE IS DRAINED FIRST: anything queued before a request is stale by construction. History, and
     // why the tag below exists: this used the `Call` form, which takes "the oldest queued message SENT BY"
-    // the driver (the kernel's `dequeue_reply_locked`) - it matches by SENDER - so a late answer to a request
+    // the driver (the kernel then matched a reply by SENDER; since 2026-12-08 it matches the call, docs/reply-design.md) - so a late answer to a request
     // this shell already gave up on was read as the answer to whatever was asked next. Draining only after a deadline, as this
     // did, is too early: the abandoned answer has not arrived yet. Boot 2026-10-01 13:58: the powercycle
     // watch gave up on six status polls while the driver brought a cold chip up, the driver answered all
@@ -12785,7 +13377,7 @@ fn wifi_info(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 fn wifi_debug(ctx: &ShellCtx, out: &mut Out, sub: &str) -> Result<(), ShellError> {
     use wifi_wire::*;
     const REPLY_MS: u64 = 3000;
-    /// Sub-codes the driver answers (`wire::dbg` in `sdk/wifi`; restated here, not imported).
+    /// Sub-codes the driver answers (`wire::dbg` in `lib/wifi`; restated here, not imported).
     const DBG_STATS: u8 = 0;
     const DBG_TRACE: u8 = 1;
     const DBG_FIRMWARE: u8 = 2;
@@ -13807,26 +14399,10 @@ fn net_lease(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 /// `net` (bare) - the network status: IP, gateway (+MAC), and whether the gateway pings. Raw facts,
 /// no verdict (utilities/0_conventions.md rule 7).
 fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
-    // Diagnostic FIRST (independent of net-stack, so it shows even if net-stack is down): the NIC the
-    // KERNEL discovered - vendor:device and which register BAR it mapped. This is which chip nic-driver
-    // should be driving (Phase 4).
-    let vd = gs::driver::device::nic_vendor_device(&ctx);
-    // vendor:device is a PCI fact, so a controller built into the SoC (the VisionFive's dwmac, the Pi 4's
-    // GENET) has none, and this line used to print `(none)` above a driver that was working. Say what
-    // the zero means instead: no PCI card, and where the kernel granted a window, a built-in controller.
-    let mmio = ctx.nic_mmio_base();
-    if vd == 0 {
-        if mmio != 0 {
-            out.line_fmt(ctx, format_args!("nic      built in, not on PCI  mmio {:#x}", mmio));
-        } else {
-            out.line(ctx, "nic      no PCI network card - a built-in or USB one, if driven, answers below");
-        }
-    } else {
-        let chip = if vd == 0x8168_10EC { "RTL8168" } else if vd == 0x100E_8086 { "e1000" } else { "unknown" };
-        out.line_fmt(ctx, format_args!(
-            "nic      {:04x}:{:04x}  mmio {:#x}  ({})", vd & 0xFFFF, vd >> 16, mmio, chip));
-    }
-
+    // (A first line here printed "the NIC the kernel discovered" - InspectKernel 14 and 15, which named the first
+    // ethernet controller on the bus. Those queries answer only for the device their CALLER was granted since
+    // 2026-12-14 (backlog/fixed/129), and the shell is granted none. Which card is on the bus is `hardware pci`; which
+    // one is driven, and whether it answers, is nic-driver's line below.)
     // Query nic-driver directly (the shell holds ACQUIRE_ANY) for its MAC + link/TX/RX - proves whether
     // MMIO reaches the NIC (Phase 4). Abortable: press q if it stalls.
     let mut nic_link_up = true;   // the LIVE link (p[7]); ties net-stack's gateway/ping lines to reality
@@ -14369,7 +14945,7 @@ fn cmd_sock(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 }
 
 // ════════════════════════════════════════════════════════════════════════════════
-// Structured records - the typed `Table` model now lives in the SDK (`godspeed_sdk::record`,
+// Structured records - the typed `Table` model now lives in the SDK (`gs::record`, re-exported from it,
 // docs/records.md) so any service can build/filter/render records, not just the shell. Imported
 // at the top of this file. The shell keeps only the *shell-specific* glue: an `OutSink` that
 // bridges the SDK renderers to the console/capture `Out`, and the producer builders below.
@@ -14671,7 +15247,7 @@ fn cap_resource_name(id: u64, buf: &mut [u8]) -> usize {
     // The names match the vocabulary a contract uses (`pci_cfg = true`), so what a service DECLARES
     // and what it is observed to HOLD read the same and can be compared directly.
     //
-    // Ids 1-18 are the kernel's fixed set (`capability::*_RESOURCE`); anything above is a real
+    // Ids 1-19 are the kernel's fixed set (`capability::*_RESOURCE`); anything above is a real
     // endpoint, and only those reach the fallback. Adding a resource without adding it to
     // `AUTHORITIES` puts it straight back into the lie, so keep the two in step.
     // The names are `gs::task::AUTHORITIES`, the one table `ask "who can reboot?"` reads too.
@@ -14685,9 +15261,10 @@ fn cap_resource_name(id: u64, buf: &mut [u8]) -> usize {
 /// Write the spelled-out rights (space-separated, no trailing space) into `buf` (§7.4).
 fn cap_rights_str(r: u8, buf: &mut [u8]) -> usize {
     let mut p = 0usize;
-    let words: [(u8, &[u8]); 6] = [
+    let words: [(u8, &[u8]); 7] = [
         (0x01, b"read"), (0x02, b"write"), (0x04, b"send"),
         (0x08, b"recv"), (0x10, b"grant"), (0x20, b"revoke"),
+        (0x40, b"once"),
     ];
     for (bit, word) in words {
         if r & bit != 0 {
@@ -14874,6 +15451,8 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
     let (c0, _) = split_first(stages[0]);
     // `wifi list` and `wifi hardware` are the `wifi` verbs that are tables; `status`, `info` and the rest are labelled lines.
     let wifi_records = c0 == "wifi" && matches!(split_first(stages[0]).1.trim(), "list" | "hardware");
+    // `net speed` and `net speed config` are tables; bare `net` is labelled lines.
+    let net_speed_records = c0 == "net" && split_first(split_first(stages[0]).1.trim()).0 == "speed";
     // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
     // device in full are labelled lines.
     let audio_records = c0 == "audio" && matches!(split_first(stages[0]).1.trim(), "outputs" | "hardware");
@@ -14896,10 +15475,10 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         }
         if cap.overflow { gs::io::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
         Stream::Bytes(cap)
-    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records {
+    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || net_speed_records {
         let arg = split_first(stages[0]).1;
-        // An ACTION refuses here too: `godspeed config set ... | count` would otherwise run the set while
-        // looking like a report, which is the one thing a refusal exists to prevent.
+        // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
+        // a report, which is the one thing a refusal exists to prevent.
         if c0 == "godspeed" {
             if let Some(why) = producer_refusal(c0, arg) {
                 gs::io::println(ctx, why);
@@ -14920,9 +15499,10 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
                 let q = match split_first(arg) { ("evidence", rest) if !rest.is_empty() => rest, _ => arg };
                 match build_ask_table(ctx, q) { Some(t) => t, None => return Err(ShellError::Unknown) }
             }
-            // `godspeed config | where note=file`: the reports as records. `config set` is refused before
-            // here (`producer_refusal`): its value is its effect.
+            // `godspeed config | where note=file`: the reports as records. An action is refused before here
+            // (`producer_refusal`): its value is its effect.
             "godspeed" => match build_godspeed_table(ctx, arg, None) { Some(t) => t, None => return Err(ShellError::Unknown) },
+            "net" => match build_net_speed_table(ctx, split_first(arg.trim()).1.trim()) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "wifi" if arg.trim() == "hardware" => build_wifi_hardware_table(ctx),
             "audio" if arg.trim() == "hardware" => build_audio_hardware_table(ctx),
             "audio" => match build_audio_outputs_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
@@ -15412,7 +15992,7 @@ fn build_ask_table(ctx: &ShellCtx, question: &str) -> Option<Table> {
     match Table::decode(cap.bytes()) {
         Ok(t) => Some(t),
         // The decoder's reason ("bad magic") is about the wire format, which is not what the operator
-        // needs. What they need is who ended it, and the drain says (`backlog/84` S5): `ask` itself, the
+        // needs. What they need is who ended it, and the drain says (`backlog/fixed/84` S5): `ask` itself, the
         // shell's wait running out, or an answer bigger than the shell holds.
         Err(_) => {
             let empty = cap.bytes().is_empty();
@@ -15568,7 +16148,7 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     godspeed_show(ctx, fmt_into(&mut q, format_args!("download {} {}", link, path)))
 }
 
-/// `godspeed registry [add | use | remove]`, `godspeed config [set]`, `godspeed check`
+/// `godspeed registry [add | use]`, `godspeed config [set]`, `godspeed check`
 /// (`utilities/61_godspeed.md`). The table without its `status` row, as a grid; the command fails when
 /// the status says so.
 #[inline(never)]
@@ -15577,8 +16157,9 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
         gs::io::println(ctx, "usage: godspeed search | info | fetch | install | upgrade | uninstall | list | verify | remove | trust | registry | config | check - `godspeed help` says what each does");
         return Err(ShellError::Unknown);
     }
-    // TRUSTING A NEW ROOT IS ASKED FIRST, here where the console is: the package manager answers in a
-    // table and cannot read a key. `yes` as a last word answers it, as for `seal`, so a script can.
+    // TRUSTING A KEY IS ASKED FIRST, here where the console is: the package manager answers in a table and
+    // cannot read a key. `yes` as a last word answers it, as for `seal`, so a script can. (A registry is not
+    // asked about: it is a line the operator puts in the file.)
     let mut words: [&str; 8] = [""; 8];
     let mut nw = 0usize;
     for w in arg.split_whitespace() {
@@ -15588,32 +16169,6 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     }
     let mut line_buf = [0u8; 512];
     let mut line = arg.trim();
-    if nw >= 5 && words[0] == "registry" && words[1] == "add" {
-        let yes = nw == 6 && words[5] == "yes";
-        if nw > 6 || (nw == 6 && !yes) {
-            gs::io::println(ctx, "usage: godspeed registry add <name> <url> <root> [yes]");
-            return Err(ShellError::Unknown);
-        }
-        gs::io::println_fmt(ctx, format_args!(
-            "registry {} at {} - anything signed by {} will be trusted as coming from it.", words[2], words[3], words[4]));
-        if !yes {
-            gs::io::print(ctx, " Trust this root? [y/N]: ");
-            if !read_confirm(ctx) {
-                gs::io::println(ctx, "godspeed: cancelled - nothing was added");
-                return Ok(());
-            }
-        }
-        // The request without the `yes`: the package manager is never told a person agreed, only what to add.
-        let mut n = 0usize;
-        for (i, w) in words[..5].iter().enumerate() {
-            let b = w.as_bytes();
-            if n + b.len() + 1 > line_buf.len() { break; }
-            if i > 0 { line_buf[n] = b' '; n += 1; }
-            line_buf[n..n + b.len()].copy_from_slice(b);
-            n += b.len();
-        }
-        line = core::str::from_utf8(&line_buf[..n]).unwrap_or("");
-    }
     // TRUSTING A KEY DIRECTLY is asked first, with what it means: no registry vouches for what it signs, and nothing
     // but this machine's operator can withdraw it.
     if nw >= 4 && words[0] == "trust" && words[1] == "add" {
@@ -15686,6 +16241,15 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     if words[0] == "cleanup" {
         return godspeed_cleanup(ctx, &words[..nw]);
     }
+    // THE SETTINGS FILE, OPENED HERE (backlog/fixed/120): the editor is the shell's, so the package manager never takes
+    // the screen, and the file is checked the moment the editor closes rather than at the next command.
+    if nw >= 2 && words[0] == "config" && words[1] == "edit" {
+        if nw > 2 {
+            gs::io::println(ctx, "usage: godspeed config edit");
+            return Err(ShellError::Unknown);
+        }
+        return godspeed_config_edit(ctx, cwd);
+    }
     // A PACKAGE FILE installs in two steps: checked and unpacked, then installed as any fetched package.
     if nw >= 2 && words[0] == "install" && words[1].ends_with(".gsp") {
         return godspeed_install_file(ctx, cwd, &words[1..nw]);
@@ -15695,6 +16259,127 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
         return godspeed_lifecycle(ctx, &words[..nw]);
     }
     godspeed_show(ctx, line)
+}
+
+/// `net speed`'s targets (`services/godspeed-pm/src/speed.rs`, `PATH`).
+const NET_SPEED_FILE: &str = "/system/services/net/speed";
+
+/// `net speed [config [edit] | <target>]` (`utilities/40_net.md` 2a, backlog/fixed/119). The measuring is the package
+/// manager's, beside `download`, which already holds the network, TLS and the roots (`speed.rs`); the shell reads
+/// which link carries the frames and how fast it is, which only `nic-driver` knows, and passes it along.
+#[inline(never)]
+fn net_speed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
+    let mut w = arg.split_whitespace();
+    match (w.next(), w.next(), w.next()) {
+        (Some("config"), None, _) => godspeed_show(ctx, "speed config"),
+        (Some("config"), Some("edit"), None) => net_speed_config_edit(ctx, cwd),
+        (Some("config"), _, _) | (_, Some(_), _) => {
+            gs::io::println(ctx, "usage: net speed [<target>] | net speed config [edit] - `net speed help` says more");
+            Err(ShellError::Unknown)
+        }
+        (target, None, _) => {
+            let mut q = [0u8; 512];
+            let line = net_speed_line(ctx, "card", target, &mut q);
+            godspeed_show(ctx, line)
+        }
+    }
+}
+
+/// The package manager's command for a run: `speed run <view> <over> <link-mbit> [<target>]`.
+fn net_speed_line<'b>(ctx: &ShellCtx, view: &str, target: Option<&str>, q: &'b mut [u8; 512]) -> &'b str {
+    let (over, mbit) = net_link_facts(ctx);
+    fmt_into(q, format_args!("speed run {} {} {}{}{}", view, over, mbit, if target.is_some() { " " } else { "" }, target.unwrap_or("")))
+}
+
+/// Which link carries the frames (`cable`, `wifi`, `none`, or `unknown` when `nic-driver` did not answer) and its
+/// negotiated speed in Mbit/s, 0 when not known: the same answer `net` reads (`net_status`).
+fn net_link_facts(ctx: &ShellCtx) -> (&'static str, u32) {
+    let NetQ::Reply(r) = net_query(ctx, "nic-driver", &Message::from_bytes(&[3u8]), 3, None) else { return ("unknown", 0) };
+    let p = r.payload_bytes();
+    let speed = if p.len() >= 32 { match p[15] & 0x03 { 3 => 1000, 2 => 100, 1 => 10, _ => 0 } } else { 0 };
+    match p.len() {
+        8 => (if p[7] != 0 { "cable" } else { "none" }, 0),
+        9 => (match p[8] { 1 => "cable", 2 => "wifi", _ => "none" }, 0),
+        n if n >= 15 => (if p[7] != 0 { "cable" } else { "none" }, speed),
+        _ => ("unknown", 0),
+    }
+}
+
+/// `net speed` in a pipe: one row per test, every figure a number. The `status` row is taken off, as the console
+/// takes it off; a failure is shown as the console shows it, and ends the pipe.
+#[inline(never)]
+fn build_net_speed_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
+    let mut w = arg.split_whitespace();
+    let mut q = [0u8; 512];
+    let line = match (w.next(), w.next()) {
+        (Some("config"), None) => "speed config",
+        (target, None) if target != Some("config") && target != Some("help") => net_speed_line(ctx, "table", target, &mut q),
+        _ => {
+            gs::io::println(ctx, "net speed: in a pipe, `net speed [<target>]` or `net speed config`");
+            return None;
+        }
+    };
+    let mut t = build_godspeed_table(ctx, line, None)?;
+    if (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed") {
+        let _ = godspeed_present(ctx, t);
+        return None;
+    }
+    let first = String8L::from(t.col_name(0));
+    t.filter(core::str::from_utf8(first.as_bytes()).unwrap_or("test"), "!=", "status");
+    Some(t)
+}
+
+/// `net speed config edit`: the targets in the editor, then checked, as `godspeed config edit` is
+/// (backlog/fixed/120). A missing file is written first from the image's, so the editor opens on what is in effect.
+#[inline(never)]
+fn net_speed_config_edit(ctx: &ShellCtx, cwd: &Cwd) -> Result<(), ShellError> {
+    match fs_stat_r(ctx, NET_SPEED_FILE.as_bytes()) {
+        Ok(st) if st.is_dir => {
+            gs::io::println_fmt(ctx, format_args!("net speed: {} is a folder, not the settings file", NET_SPEED_FILE));
+            return Err(ShellError::Unknown);
+        }
+        Ok(_) => {}
+        Err(gs::Error::NotFound) => godspeed_show(ctx, "speed config")?,
+        Err(gs::Error::Cancelled) => return Ok(()),
+        Err(gs::Error::NoFilesystem) => {
+            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            return Err(ShellError::Unknown);
+        }
+        Err(_) => { gs::io::println(ctx, "net speed: storage unavailable"); return Err(ShellError::Unknown); }
+    }
+    cmd_edit(ctx, cwd, NET_SPEED_FILE)?;
+    gs::io::println_fmt(ctx, format_args!("net speed: {} as it is now:", NET_SPEED_FILE));
+    godspeed_show(ctx, "speed config")
+}
+
+/// The package manager's settings file (`services/godspeed-pm/src/config.rs`, `PATH`).
+const GODSPEED_CONFIG: &str = "/system/services/godspeed/config";
+
+/// `godspeed config edit`: the settings file in the editor, then checked (backlog/fixed/120).
+///
+/// A missing file is written first, by asking the package manager for `config`, which writes it on first start from the
+/// image's registries and every default: the editor opens on what is in effect, never on a blank page. When the editor
+/// closes, `godspeed registry` reads the file again and names every problem by its line, so a mistake is seen before
+/// the operator walks away from it. Nothing is changed by this but what the operator saves.
+#[inline(never)]
+fn godspeed_config_edit(ctx: &ShellCtx, cwd: &Cwd) -> Result<(), ShellError> {
+    match fs_stat_r(ctx, GODSPEED_CONFIG.as_bytes()) {
+        Ok(st) if st.is_dir => {
+            gs::io::println_fmt(ctx, format_args!("godspeed: {} is a folder, not the settings file", GODSPEED_CONFIG));
+            return Err(ShellError::Unknown);
+        }
+        Ok(_) => {}
+        Err(gs::Error::NotFound) => godspeed_show(ctx, "config")?,
+        Err(gs::Error::Cancelled) => return Ok(()),
+        Err(gs::Error::NoFilesystem) => {
+            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            return Err(ShellError::Unknown);
+        }
+        Err(_) => { gs::io::println(ctx, "godspeed: storage unavailable"); return Err(ShellError::Unknown); }
+    }
+    cmd_edit(ctx, cwd, GODSPEED_CONFIG)?;
+    gs::io::println_fmt(ctx, format_args!("godspeed: {} as it is now:", GODSPEED_CONFIG));
+    godspeed_show(ctx, "registry")
 }
 
 /// `godspeed install|uninstall|upgrade <pkg>[,<pkg>...] [yes]`, and `upgrade all`: each package asked about once,
@@ -16046,15 +16731,18 @@ const PLAN_ROWS: usize = 9;
 
 /// One row of a plan, copied out of the package manager's table.
 #[derive(Clone, Copy)]
-struct PlanRow { pkg: [u8; 128], pl: usize, ver: [u8; 24], vl: usize, kind: [u8; 16], kl: usize, asks: [u8; 192], al: usize, by: [u8; 128], bl: usize, fetch: bool }
+struct PlanRow { pkg: [u8; 128], pl: usize, ver: [u8; 24], vl: usize, kind: [u8; 16], kl: usize, asks: [u8; 192], al: usize, by: [u8; 128], bl: usize,
+                 from: [u8; 32], fl: usize, fetch: bool }
 
 impl PlanRow {
-    const EMPTY: PlanRow = PlanRow { pkg: [0; 128], pl: 0, ver: [0; 24], vl: 0, kind: [0; 16], kl: 0, asks: [0; 192], al: 0, by: [0; 128], bl: 0, fetch: false };
+    const EMPTY: PlanRow = PlanRow { pkg: [0; 128], pl: 0, ver: [0; 24], vl: 0, kind: [0; 16], kl: 0, asks: [0; 192], al: 0, by: [0; 128], bl: 0,
+                                     from: [0; 32], fl: 0, fetch: false };
     fn pkg(&self) -> &str { core::str::from_utf8(&self.pkg[..self.pl]).unwrap_or("") }
     fn ver(&self) -> &str { core::str::from_utf8(&self.ver[..self.vl]).unwrap_or("") }
     fn kind(&self) -> &str { core::str::from_utf8(&self.kind[..self.kl]).unwrap_or("") }
     fn asks(&self) -> &str { core::str::from_utf8(&self.asks[..self.al]).unwrap_or("") }
     fn by(&self) -> &str { core::str::from_utf8(&self.by[..self.bl]).unwrap_or("") }
+    fn from(&self) -> &str { core::str::from_utf8(&self.from[..self.fl]).unwrap_or("") }
 }
 
 fn copy_cell(dst: &mut [u8], src: &[u8]) -> usize {
@@ -16084,16 +16772,28 @@ fn read_plan(ctx: &ShellCtx, spec: &str, rows: &mut [PlanRow; PLAN_ROWS], q: &mu
         row.al = copy_cell(&mut row.asks, t.cell_bytes(r, 3));
         let state = t.cell_bytes(r, 4);
         row.fetch = state.starts_with(b"fetch");
+        // `fetch from <registry>, needed by ...`: the registry the package asked for came from (backlog/fixed/117).
+        if let Some(rest) = state.strip_prefix(b"fetch from ") {
+            let end = rest.iter().position(|&b| b == b',').unwrap_or(rest.len());
+            row.fl = copy_cell(&mut row.from, &rest[..end]);
+        }
         if let Some(at) = state.windows(10).position(|w| w == b"needed by ") { row.bl = copy_cell(&mut row.by, &state[at + 10..]); }
         n += 1;
     }
     Some(n)
 }
 
-/// The newest release of `pkg` in `range` on the registry, fetched: true when it is now here.
+/// The newest release of `pkg` in `range` on registry `from`, fetched: true when it is now here. A requirement is
+/// fetched from the registry the package that needs it came from, and no other (backlog/fixed/117); `from` is empty
+/// for a package file's, which has no registry: the one that publishes it, as for any fetch.
 #[inline(never)]
-fn fetch_in_range(ctx: &ShellCtx, pkg: &str, range: &str, q: &mut [u8; 512]) -> bool {
-    let Some(t) = build_godspeed_table(ctx, fmt_into(q, format_args!("resolve {} {}", pkg, range)), None) else {
+fn fetch_in_range(ctx: &ShellCtx, pkg: &str, range: &str, from: &str, q: &mut [u8; 512]) -> bool {
+    // ` from <registry>`, or nothing: a registry's name is at most 32 bytes.
+    let mut ob = [0u8; 40];
+    let ol = if from.is_empty() { 0 } else { 6 + copy_cell(&mut ob[6..], from.as_bytes()) };
+    ob[..6].copy_from_slice(b" from ");
+    let on = core::str::from_utf8(&ob[..ol]).unwrap_or("");
+    let Some(t) = build_godspeed_table(ctx, fmt_into(q, format_args!("resolve {} {}{}", pkg, range, on)), None) else {
         gs::io::println(ctx, "godspeed: the package manager did not answer");
         return false;
     };
@@ -16104,8 +16804,8 @@ fn fetch_in_range(ctx: &ShellCtx, pkg: &str, range: &str, q: &mut [u8; 512]) -> 
     let mut ver = [0u8; 24];
     let vl = copy_cell(&mut ver, t.cell_bytes(row, 1));
     let v = core::str::from_utf8(&ver[..vl]).unwrap_or("");
-    gs::io::println_fmt(ctx, format_args!("  {} {} is needed - fetching {} {}", pkg, range, pkg, v));
-    godspeed_show(ctx, fmt_into(q, format_args!("fetch {}@{}", pkg, v))).is_ok()
+    gs::io::println_fmt(ctx, format_args!("  {} {} is needed - fetching {} {}{}", pkg, range, pkg, v, on));
+    godspeed_show(ctx, fmt_into(q, format_args!("fetch {}@{}{}", pkg, v, on))).is_ok()
 }
 
 /// What installing `spec` takes, when that is more than `spec` alone: requirements not fetched are fetched (the newest
@@ -16123,7 +16823,7 @@ fn install_plan(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &m
         for i in 0..n {
             if !rows[i].fetch { continue; }
             let row = rows[i];
-            if !fetch_in_range(ctx, row.pkg(), row.ver(), q) { return Some(false); }
+            if !fetch_in_range(ctx, row.pkg(), row.ver(), row.from(), q) { return Some(false); }
             fetched_any = true;
         }
         if !fetched_any { break; }
@@ -16271,15 +16971,18 @@ fn godspeed_present(ctx: &ShellCtx, mut t: Table) -> Result<(), ShellError> {
     let answered = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status");
     // The status row's note is what a list's rows do not say about themselves (the chain it was verified
     // by, a count, why it is empty), so it is printed under the answer rather than dropped with the row.
-    let mut note = String8L::new();
+    // As long as the package manager's longest note (`Long`: two settings lines, a warning that a registry
+    // is plain http before the chain it was verified by), so neither is cut.
+    let mut note = [0u8; 1024];
+    let mut nl = 0usize;
     if let Some(r) = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"status") {
-        note.set(t.cell_bytes(r, 2));
+        nl = copy_cell(&mut note, t.cell_bytes(r, 2));
     }
     let first = String8L::from(t.col_name(0));
     t.filter(core::str::from_utf8(first.as_bytes()).unwrap_or("item"), "!=", "status");
     godspeed_render(ctx, &t, failed);
-    if note.n > 0 && note.as_bytes() != b"-" {
-        gs::io::println_fmt(ctx, format_args!("  {}", core::str::from_utf8(note.as_bytes()).unwrap_or("")));
+    if nl > 0 && &note[..nl] != b"-" {
+        gs::io::println_fmt(ctx, format_args!("  {}", core::str::from_utf8(&note[..nl]).unwrap_or("")));
     }
     if !answered {
         gs::io::println(ctx, "godspeed: the answer had no status - treat it as incomplete");
@@ -16504,7 +17207,7 @@ fn trace_sub_help(ctx: &ServiceContext, view: &str) -> bool {
         ], false),
         "endpoint" => help_block(ctx, "trace endpoint", "who owns an endpoint, and who can reach it", &[
             ("owned by task N", "a live service's endpoint", ""),
-            ("a kernel resource", "ids 1-18 are log_write, spawn, console_read, ...", "trace endpoint 4"),
+            ("a kernel resource", "ids 1-19 are log_write, spawn, console_read, ...", "trace endpoint 4"),
             ("NO LIVE OWNER", "its task died, or it is a reply-only mailbox", ""),
             ("holder / rights", "every live task holding a cap, and its rights", ""),
         ], false),
@@ -16684,7 +17387,7 @@ fn build_trace_table(ctx: &ShellCtx, failures_only: bool) -> Option<Table> {
     // every single run. A bound announced once in `events status` is information; the same bound
     // announced on every command is noise that trains you to ignore it. So the newest 64 are what a
     // dump shows, and `events status` remains the place that says how much history exists.
-    let req = [godspeed_sdk::trace::TRACE_OP_DUMP, REC_MAX_ROWS as u8];
+    let req = [gs::trace::wire::TRACE_OP_DUMP, REC_MAX_ROWS as u8];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -16702,8 +17405,8 @@ fn build_trace_table(ctx: &ShellCtx, failures_only: bool) -> Option<Table> {
         return None;
     }
     let n = b[0] as usize;
-    let ev = godspeed_sdk::trace::EV_LEN;
-    let pl = godspeed_sdk::trace::PEER_LEN;
+    let ev = gs::trace::wire::EV_LEN;
+    let pl = gs::trace::wire::PEER_LEN;
     // COLUMN NAMES SAY WHAT THEY HOLD. They were `eseq / t+s / peer / op / event`, which needed the
     // legend to be readable at all; these need it only for the detail:
     //   caller  - who made the call, as that service DECLARED itself (`ctx.trace_as`). A service
@@ -16744,19 +17447,19 @@ fn build_trace_table(ctx: &ShellCtx, failures_only: bool) -> Option<Table> {
         let op  = b[o+8+2*pl];
         let kind = b[o+9+2*pl];
         let kname = match kind {
-            godspeed_sdk::trace::KIND_REQUEST    => "REQUEST",
-            godspeed_sdk::trace::KIND_REPLY      => "REPLY",
-            godspeed_sdk::trace::KIND_TIMEOUT    => "TIMEOUT",
-            godspeed_sdk::trace::KIND_PEER_LOST  => "PEER_LOST",
-            godspeed_sdk::trace::KIND_QUEUE_FULL => "QUEUE_FULL",
-            godspeed_sdk::trace::KIND_ABORTED    => "ABORTED",
+            gs::trace::wire::KIND_REQUEST    => "REQUEST",
+            gs::trace::wire::KIND_REPLY      => "REPLY",
+            gs::trace::wire::KIND_TIMEOUT    => "TIMEOUT",
+            gs::trace::wire::KIND_PEER_LOST  => "PEER_LOST",
+            gs::trace::wire::KIND_QUEUE_FULL => "QUEUE_FULL",
+            gs::trace::wire::KIND_ABORTED    => "ABORTED",
             _ => "?",
         };
         // `events failures` is the same ring, FILTERED - not a second recording path. QUEUE_FULL is a
         // failure to get there, so it belongs; ABORTED is the user changing their mind, so it does not.
-        if failures_only && !matches!(kind, godspeed_sdk::trace::KIND_TIMEOUT
-                                          | godspeed_sdk::trace::KIND_PEER_LOST
-                                          | godspeed_sdk::trace::KIND_QUEUE_FULL) {
+        if failures_only && !matches!(kind, gs::trace::wire::KIND_TIMEOUT
+                                          | gs::trace::wire::KIND_PEER_LOST
+                                          | gs::trace::wire::KIND_QUEUE_FULL) {
             continue;
         }
         // The peer NAME came from the emitter, which knew it: it called `request_with_reply("fs", ..)`.
@@ -17108,7 +17811,7 @@ fn build_deps_table(ctx: &ShellCtx, name: &str) -> Option<Table> {
     let mut grantable = [false; 16];
     let mut np     = 0usize;
     for cap in caps.iter().take(n) {
-        // Rights bitfield (sdk CapInfo): READ=1 WRITE=2 SEND=4 RECV=8 GRANT=16 REVOKE=32.
+        // Rights bitfield (sdk CapInfo): READ=1 WRITE=2 SEND=4 RECV=8 GRANT=16 REVOKE=32 ONCE=64.
         //
         // EVERY send capability, and the GRANT bit REPORTED rather than used as a filter.
         //
@@ -17118,8 +17821,9 @@ fn build_deps_table(ctx: &ShellCtx, name: &str) -> Option<Table> {
         // re-delegate it - so the filter also deleted real wiring: `net-stack` showed no `nic-driver`
         // dependency at all, right after a ping that demonstrably used it.
         //
-        // The two are indistinguishable from here: same right, same shape, and the kernel does not
-        // record which is which. Dropping them hides real dependencies; including them silently shows
+        // The two are not reliably told apart here: a reply cap made properly carries `ONCE` (64), but a
+        // package may make one with `gs::cap::duplicate`, the same right and shape as a peer, and this code
+        // does not look at `ONCE`. Dropping them hides real dependencies; including them silently shows
         // return addresses as dependencies. So they are included and MARKED, and the legend says a
         // grantable edge may be either. An honest ambiguity beats a confident wrong answer in either
         // direction (26.7).
@@ -17455,7 +18159,7 @@ fn deps_draw(ctx: &ServiceContext, t: &Table, parent: &[u8], prefix: &mut [u8; 4
         let conn = if last { "\u{2514}\u{2500}\u{2500} " } else { "\u{251c}\u{2500}\u{2500} " };
         let pname = core::str::from_utf8(peer).unwrap_or("?");
         let oname = core::str::from_utf8(ops).unwrap_or("-");
-        if calls == 0 && peer == godspeed_sdk::trace::SINK_NAME.as_bytes() {
+        if calls == 0 && peer == gs::trace::wire::SINK_NAME.as_bytes() {
             // THE SINK ALWAYS READS 0, and that is not idle authority - it is the most-used capability
             // on this row. Emissions to the ring are deliberately never recorded (an observer that
             // records itself fills the ring with its own questions), so without this the line would
@@ -17564,7 +18268,7 @@ fn trace_endpoint(ctx: &ServiceContext, arg: &str) -> Result<(), ShellError> {
             return Err(ShellError::Unknown);
         }
     };
-    // A STABLE KERNEL RESOURCE IS NOT AN ENDPOINT. Ids 1-18 are the kernel's fixed set (`log_write`,
+    // A STABLE KERNEL RESOURCE IS NOT AN ENDPOINT. Ids 1-19 are the kernel's fixed set (`log_write`,
     // `spawn`, `console_read`, `console_push`, ... - `cap_resource_name` names them all); calling id 4 "an endpoint with no live owner" was true of the
     // lookup and false about the thing - it has no owner because nothing owns it, by design.
     let mut rb = [0u8; 32];
@@ -17693,8 +18397,8 @@ fn trace_deps(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
 /// that cannot tell those apart is worse than none.
 #[inline(never)]
 fn build_trace_metrics_table(ctx: &ShellCtx) -> Option<Table> {
-    use godspeed_sdk::trace::{MET_LEN, MET_NAME_LEN, PEER_LEN};
-    let req = [godspeed_sdk::trace::TRACE_OP_METRICS];
+    use gs::trace::wire::{MET_LEN, MET_NAME_LEN, PEER_LEN};
+    let req = [gs::trace::wire::TRACE_OP_METRICS];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -17863,7 +18567,7 @@ fn build_persist_status_table(ctx: &ShellCtx) -> Option<Table> {
 fn persist_begin(ctx: &ShellCtx, path: &str, filter: &str, budget: u64) -> Result<(), ShellError> {
     // SPAWN ON DEMAND. Not at boot, so the recorder costs nothing until a capture is wanted - and
     // staying out of the boot set and the supervisor's `MANAGED` roster is what keeps this feature free
-    // of a kernel change (the kernel keeps no list of service names; `services/CLAUDE.md`).
+    // of a kernel change (the kernel keeps no list of service names; `services/README.md`).
     let spawned_here = slot_of(ctx, "recorder").is_none();
     if spawned_here && ctx.spawn("recorder").is_err() {
         gs::io::println(ctx, "events persist: could not spawn `recorder`");
@@ -18205,7 +18909,7 @@ fn events_persist(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 /// also removes the guesswork of deciding where a name ends - `dwc2` logs its lines as `dwc2-svc:`.
 #[inline(never)]
 fn build_events_log_table(ctx: &ShellCtx) -> Option<Table> {
-    let req = [godspeed_sdk::trace::TRACE_OP_LOGS];
+    let req = [gs::trace::wire::TRACE_OP_LOGS];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -18335,7 +19039,7 @@ fn events_log_boot(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError
             return Err(ShellError::Unknown);
         }
     };
-    let mut buf = [0u8; godspeed_sdk::service_context::BOOT_READ_CHUNK];
+    let mut buf = [0u8; gs::task::BOOT_READ_CHUNK];
     let mut off = 0usize;
     while off < held {
         match ctx.boot_record_read(off, &mut buf) {
@@ -18403,7 +19107,7 @@ fn trace_metrics(ctx: &ShellCtx) -> Result<(), ShellError> {
 /// in the x86 keyboard path; one that reports what it lost is an instrument you can trust the rest of
 /// (invariant 12).
 fn trace_status(ctx: &ShellCtx) -> Result<(), ShellError> {
-    let req = [godspeed_sdk::trace::TRACE_OP_STATUS];
+    let req = [gs::trace::wire::TRACE_OP_STATUS];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -18653,9 +19357,9 @@ fn slot_of(ctx: &ServiceContext, name: &str) -> Option<u32> {
 /// any other refusal is said, because a helper this shell believes it ended and did not would be the
 /// silent kind of leak this exists to stop.
 fn end_helper(ctx: &ServiceContext, name: &str, why: &str) {
-    match ctx.kill(name) {
+    match gs::task::kill(ctx, name) {
         Ok(()) => ctx.log_fmt(format_args!("shell: ended `{}` - {}", name, why)),
-        Err(godspeed_sdk::Error::NotFound) => {}
+        Err(gs::Error::NotFound) => {}
         Err(e) => ctx.log_fmt(format_args!(
             "shell: could not end `{}` ({:?}) - it stays running, holding nothing", name, e)),
     }
@@ -18854,7 +19558,7 @@ fn cmd_observe_live(ctx: &ShellCtx) -> Result<(), ShellError> {
             let mut quit = false;
             while let Some(b) = ctx.try_console_read() {
                 // Esc as well as q, as every other wait in this shell takes (`backlog/fixed/80` H21).
-                if godspeed_sdk::ServiceContext::QUIT_KEYS.contains(&b) { quit = true; }
+                if ServiceContext::QUIT_KEYS.contains(&b) { quit = true; }
             }
             if quit { break; }
             // Break if the painter died OR its slot was reused by another spawn (name mismatch),
@@ -18955,7 +19659,7 @@ fn report(ctx: &ServiceContext, prefix: &str, name: &str) {
 const LIST_MAX: usize = 16;
 /// The most names `kill all-services` holds: room for the supervisor's `MANAGED` set (18 today) with
 /// headroom, plus the supervisor and the shell. A set that outgrows it is REFUSED before anything is killed,
-/// rather than reset in part (`backlog/84` S4).
+/// rather than reset in part (`backlog/fixed/84` S4).
 const ALL_SERVICES_MAX: usize = 34;
 
 /// Run `one` for every item of a comma list, in order, and say how it went.
@@ -19099,7 +19803,7 @@ fn drain_service(ctx: &ShellCtx, svc: &str, input: Option<&[u8]>, out: &mut Cap)
 
 /// How a [`drain_service_with`] ended. Each way but `Eot` has already been said on the console; the
 /// caller needs it to say the rest truthfully - `ask` used to report "stopped" for a `q` and for the
-/// shell's own timeout alike (`backlog/84` S5).
+/// shell's own timeout alike (`backlog/fixed/84` S5).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Drained {
     /// The stage sent its end of output.
@@ -19265,7 +19969,7 @@ const UTILITY_START_SECS: i64 = 30;
 /// Ask the supervisor to start `svc` wired to `peers`, waiting up to `secs` with `[q]` watched. True when it said
 /// it started; the capability it hands back is released, since the stage is reached by name.
 fn spawn_watched(ctx: &ShellCtx, svc: &str, peers: &[&str], secs: i64) -> bool {
-    use godspeed_sdk::service_context::supcmd;
+    use godspeed_supcmd::supcmd;
     let mut buf = [0u8; supcmd::MAX];
     let Some(n) = supcmd::encode(&mut buf, supcmd::SPAWN, 0xFFFF, svc, peers) else { return false };
     let reply = gs::call::request_watched(ctx, "supervisor", &Message::from_bytes(&buf[..n]), secs, ctx);
@@ -19295,7 +19999,7 @@ fn task_running(ctx: &ShellCtx, name: &str) -> bool {
 /// that name, or when two publishers' do, which is said, since guessing between them would run code the operator
 /// did not choose.
 fn installed_utility(ctx: &ShellCtx, cmd: &str) -> Option<(String8L, bool)> {
-    use godspeed_sdk::service_context::supcmd;
+    use godspeed_supcmd::supcmd;
     if cmd.is_empty() || cmd.contains('/') && cmd.split('/').count() != 2 { return None; }
     let reply = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::INSTALLED])?;
     let b = reply.payload_bytes();
@@ -19336,7 +20040,7 @@ mod installed_state {
 /// command lasts as long as the app does: returned any sooner, the shell drew its prompt under the app's screen and
 /// the app's keys and the next command fought over one ring.
 fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
-    use godspeed_sdk::service_context::{death, supcmd};
+    use godspeed_supcmd::{death, supcmd};
     if !spawn_watched(ctx, task, &["shell"], UTILITY_START_SECS) {
         gs::io::println_fmt(ctx, format_args!("{}: could not be started", task));
         return Err(ShellError::Unknown);
@@ -19408,7 +20112,7 @@ fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
 /// shell, handed its arguments, its output read until its end byte and written to `out` - the console, or the
 /// next stage of a pipe - and its status said when it is not 0.
 fn run_utility(ctx: &ShellCtx, task: &str, args: &str, out: &mut Out) -> Result<(), ShellError> {
-    use godspeed_sdk::service_context::{death, supcmd};
+    use godspeed_supcmd::{death, supcmd};
     let mut cap = Cap::new();
     let how = drain_stage(ctx, task, &["shell"], Some(args.as_bytes()), &mut cap, FILTER_WAIT_SECS, None, None, 1000);
     out.put_bytes(ctx, &cap.buf[..cap.len]);
@@ -19457,7 +20161,7 @@ fn is_producer_builtin(name: &str) -> bool {
     // a few times: `help | write /big.txt; help | write append /big.txt; …`.
     matches!(name, "read" | "echo" | "tree" | "input"
                  | "about" | "version" | "whatis" | "mem" | "cores" | "date" | "net" | "ping" | "sock" | "help" | "pwd"
-                 | "wifi" | "audio" | "hardware" | "random" | "tcp" | "churn")
+                 | "wifi" | "audio" | "hardware" | "random" | "tcp" | "churn" | "session")
 }
 
 /// Which `wifi` verbs may start a pipe: the REPORTS, whose value is their output (`utilities/56_wifi.md`
@@ -19486,10 +20190,8 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
         "wifi" => wifi_pipe_refusal(arg),
         "audio" => audio_pipe_refusal(arg),
         "godspeed" => match (arg.split_whitespace().next(), arg.split_whitespace().nth(1)) {
-            (Some("config"), Some("set")) => Some("pipe: 'godspeed config set' is an action, not a report, so it cannot start a pipe - the reports are: godspeed search, info, list, plan, resolve, registry, config and check"),
-            (Some("registry"), Some("add" | "use" | "remove")) => Some("pipe: that 'godspeed registry' verb is an action, not a report, so it cannot start a pipe - the reports are: godspeed search, info, list, plan, resolve, registry, config and check"),
             (Some("fetch" | "remove" | "install" | "uninstall" | "upgrade"), _) | (Some("trust"), Some("reset" | "add" | "remove")) => Some("pipe: 'godspeed fetch', 'remove', 'install', 'uninstall', 'upgrade', 'trust reset', 'trust add' and 'trust remove' are actions, not reports, so they cannot start a pipe - the reports are: godspeed search, info, inspect, list, plan, resolve, verify, trust, registry, config and check"),
-            (Some("config"), _) | (Some("check"), None) | (Some("registry"), None) | (Some("search"), _) | (Some("info"), _) | (Some("list"), _)
+            (Some("config"), _) | (Some("check"), None) | (Some("registry"), _) | (Some("search"), _) | (Some("info"), _) | (Some("list"), _)
                 | (Some("verify"), _) | (Some("trust"), None) | (Some("plan" | "resolve"), Some(_)) => None,
             // A report; a file named by a full path, because a pipe stage is not given the folder it was typed in.
             (Some("inspect"), Some(x)) if !x.ends_with(".gsp") || x.starts_with('/') => None,
@@ -19499,6 +20201,8 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
             _ => Some("pipe: pipe a report: godspeed search, info, inspect, list, plan, resolve, registry, config or check"),
         },
         "churn" if arg.split_whitespace().next() == Some("verify") => None,
+        "session" if arg.trim().is_empty() => None,
+        "session" => Some("pipe: 'session forget' and 'session clear' are actions - the listing is the report: session | match <name>"),
         "churn" => Some("pipe: only 'churn verify' is a report - 'churn <seconds>', 'tear' and 'reset' are actions and cannot start a pipe"),
         _ => None,
     }
@@ -19527,7 +20231,10 @@ fn is_record_producer_service(name: &str) -> bool {
 fn run_producer(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool {
     let (cmd, arg) = split_first(cmdline);
     match cmd {
-        "echo"         => { let _ = cmd_echo(ctx, arg, out); }
+        // One surrounding pair of quotes is stripped here as at the prompt (`utilities/8_echo.md` 2), so
+        // `echo "# a line" | write f` writes the line, not its quotes.
+        "echo"         => { let _ = cmd_echo(ctx, strip_quotes(arg.trim()), out); }
+        "session"      => { let _ = cmd_session(ctx, arg, out); }
         "read"         => { let _ = cmd_read(ctx, cwd, arg, out); }
         // "dir" and "find" are record producers (handled on the record path), not text here.
         "tree"         => { let _ = cmd_tree(ctx, cwd, arg, out); }
@@ -19904,7 +20611,7 @@ fn cmd_kill(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
 /// reconciles AFTER the nuke and respawns the fresh prompt, not mid-storm), then the shell LAST via its
 /// self-kill (it never returns), so every per-service report has printed before the session re-inits.
 fn kill_list(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
-    use godspeed_sdk::service_context::supcmd;
+    use godspeed_supcmd::supcmd;
     // Asked first so the names it carries outlive `segs`, which borrows them.
     let managed = if name == "all-services" { hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::MANAGED]) } else { None };
     let mut segs: [&str; ALL_SERVICES_MAX] = [""; ALL_SERVICES_MAX];
@@ -21426,7 +22133,7 @@ fn fs_take_tagged(ctx: &ShellCtx, tag: u8, first: ReqOutcome, max_secs: i64) -> 
                     gs::io::println(ctx, "fs: no reply for this request - the storage protocol is out of step");
                     return ReqOutcome::Timeout;
                 }
-                // Says `[q] quit` if it lingers, as the first wait did (`backlog/84` S6).
+                // Says `[q] quit` if it lingers, as the first wait did (`backlog/fixed/84` S6).
                 outcome = recv_quittable(ctx, left, &core::cell::Cell::new(false), &|b| ctx.keep_key(b));
             }
             other => return other,
@@ -21459,7 +22166,15 @@ const FS_TREE_SECS:   i64 = 120;  // recursive delete - bounded by how much ther
 /// This was 600, on my assumption that they swept the whole disk. I did not check, and the cost was
 /// the user sitting in front of a `drives scrub` that would not answer for ten minutes - a bound so
 /// loose it is indistinguishable from the hang it replaced.
-const FS_FSCK_SECS:   i64 = 60;
+///
+/// 60 -> 180 (2026-10-27), on MEASUREMENT this time: the Pi 2's `drives check` took 76 s twice running
+/// (`fs: op 27 took 75953945 us, 176 block ops, 0% of it inside them`) and 46 s on a quieter run, so 60
+/// failed a healthy check. That "0%" was the meter, not the walk: `check` and `scrub` read through
+/// functions the block-op count did not see, and most of the time was block I/O - the whole free bitmap
+/// read and then zeroed, one block per round trip (`fs`'s `data_read_m` and `check`, since reading in
+/// runs and zeroing only what is set). This bound is for the walk as it is today, with room for a
+/// slower stick, and the command stays q-abortable, so the operator is never held for the whole of it.
+const FS_FSCK_SECS:   i64 = 180;
 /// Format and reset DO rewrite the volume, and are the one thing here that legitimately takes
 /// minutes on a 15 GiB stick.
 const FS_FORMAT_SECS: i64 = 600;
@@ -21488,7 +22203,7 @@ fn fs_raw(ctx: &ShellCtx, body: &[u8], max_secs: i64) -> Option<Message> {
     // Every one of those is a command the operator runs precisely when storage is misbehaving, which
     // is exactly when `fs` is most likely to be slow or restarting. The `q` half is fixed here; recovery
     // from a restart still waits for the next `fs_request`.
-    // With the `[q] quit` notice, as every wait that takes time has (`backlog/84` S6).
+    // With the `[q] quit` notice, as every wait that takes time has (`backlog/fixed/84` S6).
     let first = ask_with_quit_notice(ctx, "fs", &msg, max_secs);
     match fs_take_tagged(ctx, tag, first, max_secs) {
         ReqOutcome::Reply(r) => Some(r),
@@ -21566,7 +22281,7 @@ fn fs_request(ctx: &ShellCtx, op: u8, path: &[u8], data: &[u8]) -> Option<Messag
     // exit" budget the interactive path used, and it bounds the wait for a REPLACEMENT reply after
     // discarding an overtaken one. Still ABORTABLE, so `q` remains an EARLY exit while `fs` is merely
     // slow - it is no longer the only exit.
-    // With the `[q] quit` notice (`backlog/84` S6); `q` before it is typing ahead, kept for the prompt.
+    // With the `[q] quit` notice (`backlog/fixed/84` S6); `q` before it is typing ahead, kept for the prompt.
     let first = ask_with_quit_notice(ctx, "fs", &msg, secs);
     if matches!(first, ReqOutcome::Aborted) {
         return None; // the user pressed q - that is an answer, not a failure to retry
@@ -21714,7 +22429,7 @@ fn ns_take_tagged(ctx: &ShellCtx, tag: u8, first: ReqOutcome, max_secs: i64) -> 
                 let spent = gs::task::epoch_secs_monotonic(ctx).saturating_sub(t0);
                 let left = max_secs.saturating_sub(spent);
                 if left <= 0 { return ReqOutcome::Timeout; }
-                // Says `[q] quit` if it lingers, as the first wait did (`backlog/84` S6).
+                // Says `[q] quit` if it lingers, as the first wait did (`backlog/fixed/84` S6).
                 outcome = recv_quittable(ctx, left, &core::cell::Cell::new(false), &|b| ctx.keep_key(b));
             }
             other => return other,
@@ -21730,7 +22445,7 @@ fn ns_take_tagged(ctx: &ShellCtx, tag: u8, first: ReqOutcome, max_secs: i64) -> 
 fn ns_abortable(ctx: &ShellCtx, body: &[u8], max_secs: i64) -> ReqOutcome {
     let mut buf = [0u8; 4096];
     let (n, tag) = ns_build(ctx, body, &mut buf, max_secs);
-    // With the `[q] quit` notice (`backlog/84` S6).
+    // With the `[q] quit` notice (`backlog/fixed/84` S6).
     let first = ask_with_quit_notice(ctx, "net-stack", &Message::from_bytes(&buf[..n]), max_secs);
     match ns_take_tagged(ctx, tag, first, max_secs) {
         ReqOutcome::Timeout if gs::cap::reacquire(ctx, "net-stack") => {
@@ -21870,7 +22585,7 @@ fn ask_with_quit_notice(ctx: &ShellCtx, peer: &str, msg: &Message, max_secs: i64
 fn fs_op_q(ctx: &ShellCtx, op: u8) -> ReqOutcome {
     const HINT_SECS: i64 = 2;    // must equal gs::call::NOTICE_AFTER_SECS, which decides when `[q] quit` prints (asserted below)
     const _: () = assert!(HINT_SECS == gs::call::NOTICE_AFTER_SECS); // the notice `gs` gives
-    const MAX_SECS:  i64 = FS_FSCK_SECS; // check/scrub walk the TREE, not the volume - a real bound
+    const MAX_SECS:  i64 = FS_FSCK_SECS; // check/scrub walk the TREE (check also the free bitmap), not every block - a real bound
     let tag = next_fs_tag(ctx);
     let msg = Message::from_bytes(&[tag, op]);
     drain_stale_fs_replies(ctx);
@@ -22311,6 +23026,8 @@ fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
     let mut buf = [0u8; 3000];
     let mut path = [0u8; 32];
     let (mut writes, mut renames, mut deletes, mut bytes, mut failures) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    // `.ren` files an interrupted rename-then-delete left behind, removed so the rename can run.
+    let mut cleared = 0u64;
     let start = gs::task::epoch_secs_monotonic(ctx);
     let mut last_beat = start;
     let mut i = 0u64;
@@ -22334,11 +23051,11 @@ fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         let slot = (i % SLOTS as u64) as usize;
         let n = SIZES[(i as usize / SLOTS) % SIZES.len()];
         // SELF-DESCRIBING CONTENT, so a torn file can be DETECTED rather than merely suspected.
-        // The pattern, and the argument for it, live in `sdk::churn` - ONE definition shared by
+        // The pattern, and the argument for it, live in `godspeed_churn` (`lib/churn`) - ONE definition shared by
         // this writer and by `churn verify`, because if the two ever disagree the verifier reports
         // "NONE torn" while no longer able to recognise a tear.
-        let gen = godspeed_sdk::churn::generation(i);
-        godspeed_sdk::churn::fill(&mut buf[..n], gen);
+        let gen = godspeed_churn::generation(i);
+        godspeed_churn::fill(&mut buf[..n], gen);
         let mut pl = 0usize;
         for &b in DIR { path[pl] = b; pl += 1; }
         path[pl] = b'/'; pl += 1;
@@ -22370,7 +23087,16 @@ fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
             // writes" would have hidden this indefinitely, which is the argument for a tool
             // reporting what it DID rather than that it ran.
             let name_at = DIR.len() + 1;
-            if gfs.rename(&path[..pl], &np[name_at..pl]).is_ok() {
+            let mut renamed = gfs.rename(&path[..pl], &np[name_at..pl]).is_ok();
+            // A rename that landed and a delete that did not leaves `fN.ren` behind, and every later
+            // rename onto it is refused, so the run goes on as writes only (backlog/fixed/57, the
+            // background churn's twin). When the rename fails and deleting `fN.ren` succeeds, there
+            // WAS a leftover: count it and rename again.
+            if !renamed && gfs.delete(&np[..pl]).is_ok() {
+                cleared += 1;
+                renamed = gfs.rename(&path[..pl], &np[name_at..pl]).is_ok();
+            }
+            if renamed {
                 renames += 1;
                 if gfs.delete(&np[..pl]).is_ok() {
                     deletes += 1;
@@ -22383,6 +23109,9 @@ fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
     out.line_fmt(ctx, format_args!(
         "churn: done - {} writes, {} renames, {} deletes, {} bytes, {} refused",
         writes, renames, deletes, bytes, failures));
+    if cleared > 0 {
+        out.line_fmt(ctx, format_args!("churn: {} .ren left over by an interrupted rename removed, and renamed again", cleared));
+    }
     out.line(ctx, "churn: after a cut run `churn verify` (content) and `drives check` (structure) - both, they answer different questions");
     out.line(ctx, "churn: /system/scratch/churn is left in place (it is the evidence); `churn reset` removes it");
     ctx.fs_tag.set(gfs.tag());
@@ -22582,9 +23311,9 @@ fn cmd_churn_verify(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
         let n = match fs_read_file(ctx, &path[..pl], &mut data, 20) { Some(n) => n, None => continue };
         checked += 1;
         if n == 0 { empty += 1; continue; }
-        // Same source as the writer (`sdk::churn`), which is the whole point of it being there. The
+        // Same source as the writer (`godspeed_churn`), which is the whole point of it being there. The
         // generation is byte 0 by construction; every later byte is then predicted.
-        if let Some(bad) = godspeed_sdk::churn::first_divergence(&data[..n]) {
+        if let Some(bad) = godspeed_churn::first_divergence(&data[..n]) {
             torn += 1;
             out.line_fmt(ctx, format_args!(
                 "churn verify: TORN - {} diverges at byte {} of {} (block {}, offset {} within it)",
@@ -22696,7 +23425,7 @@ fn fc_invoke(ctx: &ShellCtx, file: gs::cap::Cap, right: u8, payload: &[u8]) -> O
     req[1..1 + payload.len()].copy_from_slice(payload);
     let payload = &req[..1 + payload.len()];
     let self_grant = gs::cap::self_grant(ctx).ok()?;
-    let reply = gs::cap::duplicate(ctx, self_grant).ok()?;
+    let reply = gs::cap::duplicate_once(ctx, self_grant).ok()?;
     if ctx.resource_invoke(file.handle(), right, reply.handle(), &Message::from_bytes(payload)).is_err() {
         gs::cap::remove(ctx, reply); // kernel didn't consume it (validation failed) - don't leak the slot
         return None;
@@ -22707,7 +23436,7 @@ fn fc_invoke(ctx: &ShellCtx, file: gs::cap::Cap, right: u8, payload: &[u8]) -> O
     // it, and §8.5 removes an embedded cap from the sender's table), so removing it here removes
     // whatever the kernel has since placed in that slot - which is how the file cap was being deleted.
     // That holds on EVERY outcome below, an abort or a timeout included: they are waits after a
-    // delivered invoke, not sends that failed. Only the failed invoke above reclaims (backlog/67).
+    // delivered invoke, not sends that failed. Only the failed invoke above reclaims (backlog/fixed/67).
     let outcome = recv_quittable(ctx, FILTER_WAIT_SECS, &core::cell::Cell::new(false), &|_| {});
     match outcome {
         ReqOutcome::Reply(m) => {
@@ -24406,7 +25135,7 @@ const CP_OK: u8 = 0;
 /// written as "is the command's value its EFFECT rather than its OUTPUT", and `KIND_CHECK` broke that
 /// rule for the better: a report survives in the job's transcript until `foreground` replays it. The
 /// test that holds is whether the work is a bounded sequence of `fs` requests `copier` can describe
-/// in a fixed row and a 4 KiB transcript (`services/copier/CLAUDE.md`).
+/// in a fixed row and a 4 KiB transcript (`services/copier/README.md`).
 const KIND_COPY: u8 = 0;
 const KIND_DELETE_TREE: u8 = 1;
 const KIND_CHECK: u8 = 2;

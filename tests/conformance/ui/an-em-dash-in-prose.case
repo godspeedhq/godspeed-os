@@ -1,4 +1,4 @@
-# target: examples/00-hello/CLAUDE.md
+# target: examples/00-hello/README.md
 # mode: append
 # checker: scripts/dash_check.py
 # why: The DECIDABLE class, and what it must look like: one line, not a frame. A fixable violation

@@ -1,5 +1,6 @@
 [package]
 name = "events"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "Holds traces and metrics; logs never pass through it"
 edition = "2021"
@@ -9,5 +10,4 @@ name = "events"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
 godspeed = { path = "../../stdlib/rust" }

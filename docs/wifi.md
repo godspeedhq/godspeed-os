@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 
 > **Note 2026-10-13: the keys moved.** This record names `/wifi.keys` and `/wifi.radio`, which is where they
 > were when each section was written. Since the filesystem layout (`docs/filesystem-layout.md`) they are
@@ -12,10 +12,10 @@ handshake run on the host (hardware 2026-09-29, sections 40-41), and carries `ne
 `nic-driver` with the cable winning (41); it answers a group-key rekey and has pairwise rekey code (42,
 neither yet seen on hardware, `backlog/64`), keeps derived keys in `/wifi.keys` (43), adopts a running
 firmware on respawn (46), cuts and restores the chip's power through its own grant (47-52), holds a lease
-on the Arm clock for the upload (57), and shares its station half with other radios through `sdk/wifi`
+on the Arm clock for the upload (57), and shares its station half with other radios through `lib/wifi`
 (59). The VisionFive 2 Lite's AIC8800 scans, joins and carries frames behind `nic-driver` (V0-V6,
 `docs/wifi-aic8800.md`, 44). The USB dongle is its own service, `wifi-usb` (`docs/wifi-usb.md`). All three
-share `sdk/wifi`, the serve loop included since 2026-10-06. `utilities/56_wifi.md`
+share `lib/wifi`, the serve loop included since 2026-10-06. `utilities/56_wifi.md`
 is the command surface and its status section is the current truth. Where a design section below and a
 later dated section disagree, the later one is what was built.
 
@@ -39,7 +39,7 @@ one is still open.
 | **HP T630** | None | - | - | - |
 
 **The Pi 2's dongle was already identified, by this project, on this hardware.**
-`bugs/3_DWC2_SPLIT_XACTERR_LOWSPEED_KBD.md` records the hub enumeration: port 1 is the `smsc95xx`
+`backlog/fixed/98-dwc2-split-transactions-fail-for-a-low-speed-keyboard-behind-the-hub.md` records the hub enumeration: port 1 is the `smsc95xx`
 ethernet at `0424:ec00`, and **port 5 is a Realtek WiFi dongle at `0bda:8176`**. It enumerated all
 along, as a high-speed device needing no SPLIT transaction. So there is no unknown here and nothing to
 plug in and look up: the chip is an RTL8188CUS (the RTL8192CU family).
@@ -248,7 +248,7 @@ else needs it.
 **Superseded (sections 37, 40, 59):** crypto now exists, and the host runs the handshake. The Broadcom
 firmware has no supplicant (37), so the driver performs the WPA2 four-way handshake itself
 (`join::Handshake` in `services/wifi-driver/src/join.rs`, section 40) and the passphrase never reaches the
-firmware - only the derived temporal key does. The crypto (`sdk/wifi/src/crypto.rs`: SHA-1, HMAC, PBKDF2,
+firmware - only the derived temporal key does. The crypto (`lib/wifi/src/crypto.rs`: SHA-1, HMAC, PBKDF2,
 the 802.11 PRF, AES-128, the RFC 3394 unwrap) moved into the SDK when a second radio became its second
 consumer (59), exactly as the paragraph above said it would.
 
@@ -364,7 +364,7 @@ ends at a thing you can see on a screen, because this is bench-only work with no
 | **5** | The frame interface: ops `0x10`/`0x11`/`0x12`. **`ping` over WiFi, `net-stack` unmodified** | Nothing above the driver |
 | | *Done 2026-09-30 - except "unmodified": `net-stack` needed one rule, for a link whose address changes (41).* | |
 | **6** | The Pi 2 dongle, soft-MAC | A real 802.11 MAC and real crypto. **Deferred, with section 3 as the reason** |
-| | *Taken up 2026-10-05 as its own service, `wifi-usb`, behind any USB host - `docs/wifi-usb.md`. The crypto exists by now (`sdk/wifi`).* | |
+| | *Taken up 2026-10-05 as its own service, `wifi-usb`, behind any USB host - `docs/wifi-usb.md`. The crypto exists by now (`lib/wifi`).* | |
 
 Phase 3 is deliberately placed before any credential handling. A scan is the cheapest proof that the
 transport, the firmware and the event channel all work, and it is worth having that proof standing
@@ -531,7 +531,7 @@ findable, held to them by the same gates a stranger would meet. Predicted, so it
   refuses raw MMIO and raw vectors (§14.1, step C), and that is the rule, not an inconvenience.
 - `arch_seam_check.py` will require every arch to answer any new `arch::imp` member - all seven, not
   just the one with the radio.
-- This document must be listed in `docs/CLAUDE.md` or `docs_index_check.py` fails; every path it cites
+- This document must be listed in `docs/README.md` or `docs_index_check.py` fails; every path it cites
   must exist (`doc_refs.py`); every line citation must still point at what it claims
   (`line_ref_check.py`); and no em-dash anywhere.
 - The service must be `unsafe`-free. All MMIO goes through the SDK's audited `Mmio` wrapper (§18.1), and
@@ -1097,7 +1097,7 @@ covered just the bits we happen to use would forgive a real failure in the ones 
 
 Found while checking the above rather than from a failure, which is the only reason it is here: the CIS
 walk is bounded twice - a tuple count and a byte span - and **only the count reported**. The span
-condition failing dropped out of the loop with nothing printed. That is the thing `arch/CLAUDE.md` rule 2
+condition failing dropped out of the loop with nothing printed. That is the thing `arch/README.md` rule 2
 names outright: every bound must return a result the caller reads.
 
 All four exits are named now - an END tuple, the count, the span, and a failed read - and it earns its
@@ -1322,8 +1322,8 @@ GodspeedOS is a live system, and this is how a live system supplies firmware: a 
 `/lib/firmware/brcm/brcmfmac43455-sdio.bin` inside the squashfs or initramfs that was loaded into RAM at
 boot, and `request_firmware()` reads it from there. The blob travels with the kernel image.
 
-Reading it through `fs` would have been worse on this board in three separate ways: `block-driver` is built
-`storage_is_usb`, so the disk sits behind the **`xhci` service** and the radio would depend on the USB stack
+Reading it through `fs` would have been worse on this board in three separate ways: `block-driver`'s disk
+is a USB stick, so it sits behind the **`xhci` service** and the radio would depend on the USB stack
 plus a stick being present; it would need an `fs` send peer, which is new authority for a driver that has
 none; and it would fail on any boot without storage, which is every first boot.
 
@@ -3027,9 +3027,9 @@ nothing above the join existed yet - phase 5 in section 7's table. This section 
   bounded request, one reacquire-and-retry, every reply checked against the op it answers (the radio's
   endpoint also serves `wifi`, so a late reply must not be read as the next answer). Which backend is
   `Carrier`: the cable, re-read at most every 500 ms on whatever request arrives, or the radio.
-- **The supervisor** wires `nic-driver` to `wifi-driver` where the image is embedded (`NIC_PEERS` on the
-  `has_wifi_driver` board fact, not the ISA), and spawns the radio BEFORE `nic-driver` so the peer is in
-  the name-cap map when it wires. (Now keyed on the `nic_radio_bridge` board fact. It was split off
+- **The supervisor** wires `nic-driver` to `wifi-driver` where the image is embedded (a board constant on the
+  `has_wifi_driver` board fact, not the ISA; since 2026-12-05 the contract's peers, granted where the image holds them), and spawns the radio BEFORE `nic-driver` so the peer is in
+  the name-cap map when it wires. (Then keyed on a radio-bridge board fact, deleted 2026-12-05. It was split off
 `has_wifi_driver` while the VisionFive had no bridge to the radio, and since V6 it is derived from the radio
 fact again, `services/supervisor/build.rs`.) The contract, the authority pin and the send-peer list all say the
   same thing, and `contract_check` and Commandment VII hold them to it.
@@ -3049,7 +3049,7 @@ fresh cable gets, for the same reason. Fifteen lines, one new helper, and it is 
 rather than left as a silent amendment to "unmodified".
 
 The alternative was to give the radio the cable's address (`cur_etheraddr` is settable) so the stack saw
-one link. It was not taken: the cable's address on this board is a made-up one (`backlog/21`), the radio's
+one link. It was not taken: the cable's address on this board is a made-up one (`backlog/fixed/21`), the radio's
 is burned in, and a station that borrows another interface's address to avoid telling its stack the truth
 is the silent substitution 26.4 names.
 
@@ -3213,7 +3213,7 @@ nothing. Names are in plain text. Nothing is encrypted at rest, because there is
 to encrypt with; a file that looked encrypted and was not would be the silent substitution 26.4 names.
 
 **The shape section 6's superseding note fixed in advance, built as fixed.** The in-memory table stays
-the working set. `keyfile.rs` (now `sdk/wifi/src/keyfile.rs`, section 59) loads `/wifi.keys` once the radio is up - through `fs`, one of the driver's two
+the working set. `keyfile.rs` (now `lib/wifi/src/keyfile.rs`, section 59) loads `/wifi.keys` once the radio is up - through `fs`, one of the driver's two
 send peers (the other is `power`, section 57), each request bounded and matched to its reply, reacquired by name if `fs` restarts - and
 writes it after every change: a join that added or re-ordered a key, a `forget`. While `fs` is still
 mounting the load is retried between requests, fifteen times two seconds apart, and then given up with
@@ -3274,7 +3274,7 @@ full-MAC radio whose firmware the host uploads - with none of the Pi 4's PARTS:
   licence. (Answered 2026-10-04: in the repository, `nonfree/aic8800d80/`, on the operator's decision and
   as a recorded exception - AICSemi publishes no licence, `docs/licensing.md` 5a says what that means, and
   the copies are the exact bytes the board's own vendor image loaded.)
-- (2026-10-02: this is what `sdk/wifi` became - section 59 - and the SDIO protocol, CMD52/CMD53 and
+- (2026-10-02: this is what `lib/wifi` became - section 59 - and the SDIO protocol, CMD52/CMD53 and
   identification included, is shared there behind an `SdioHost` trait; the host itself is not
   `arch/aarch64/sdio.rs`, which only census-checks the controller, but `services/wifi-driver/src/host.rs`.)
 - **What DOES carry over is everything above the firmware:** `crypto.rs`, `eapol.rs`, the join state
@@ -4033,7 +4033,7 @@ wait (`request_with_reply_keyhint_sifted`), for the join and the power verbs.
 **QEMU** (`raspi4b`, a test-only driver answering `wifi status` 8 s late): the first request timed out and
 was owed, the second was held back with the `not sent` line, the third cleared the late answer by its tag
 (`1 of them late radio answers`) and was sent. **On the card** (boot 2026-10-02): every wifi verb as before,
-`chaos max-carnage` 50 rounds recovered, and none of the `reply cap is dead` lines `backlog/67` left.
+`chaos max-carnage` 50 rounds recovered, and none of the `reply cap is dead` lines `backlog/fixed/67` left.
 
 **The reports pipe.** `utilities/56_wifi.md` section 3 said `wifi list | count` worked; the shell refused
 it, because `wifi` was never on its list of pipe producers. It is now, for the REPORT verbs - `list`,
@@ -4051,7 +4051,7 @@ negative number, so it gained one (`Value::Signed`, `docs/records.md`). `match` 
 at `where`, as it does for `dir`. QEMU, three canned networks at -41, -80 and -9: `sort reverse dbm`
 ordered -9, -41, -80; `where dbm>-60` kept two; `max` -9, `min` -80, `avg` -43.
 
-## 59. One station, three radios: the shared half moves to `sdk/wifi` (2026-10-02)
+## 59. One station, three radios: the shared half moves to `lib/wifi` (2026-10-02)
 
 **Why now.** A second radio is on the bench - the VisionFive 2 Lite's AIC8800D80 (section 44) - and a third
 is identified, the Pi 2's RTL8188CUS. Read against each other (`build/vf2wifi/`, the AIC8800 vendor driver
@@ -4062,12 +4062,12 @@ associates) against soft-MAC (Realtek: the host builds the 802.11 frames). The A
 soft-MAC than expected - its scan results and received data are raw 802.11 frames - so beacon parsing and
 the 802.11-to-Ethernet conversion are shared work too.
 
-**The shape.** `sdk/wifi` (`godspeed-wifi`), a `no_std` library with no `unsafe`, holds what every radio
+**The shape.** `lib/wifi` (`godspeed-wifi`), a `no_std` library with no `unsafe`, holds what every radio
 shares. Below it, a `Station` trait - planned as scan, connect, add a key, open the control port, disconnect, link,
 frames, power, recover - that each full-MAC chip implements and that a shared host-side MLME will
 implement over a soft-MAC `RawRadio`; and an `SdioHost` trait under the two SDIO chips, so the Broadcom
 code runs on any SDIO host and the AIC gets a DesignWare one. Not in the SDK: that is the operating
-system's interface and its audited `unsafe`, and 802.11 is neither (`sdk/wifi/CLAUDE.md`).
+system's interface and its audited `unsafe`, and 802.11 is neither (`lib/wifi/README.md`).
 
 (As built in step 2b-i the trait has no add-key, control-port or recover methods: keys and the port are
 inside `join`, and recovery stays in the serve loop with the SDIO host and the power pin. The 2b-i paragraph
@@ -4086,7 +4086,7 @@ licence from AICSemi itself was found, only a packager's blanket claim (Radxa's 
 distribution's `freedist` label. And only one of Radxa's five copies matches what the board loads, so the
 files will come from the board's own vendor image when that phase arrives, with their provenance beside them.
 
-**Step 2a (the same day): the SDIO protocol is shared, and the host is a trait.** `sdk/wifi/src/sdio.rs`
+**Step 2a (the same day): the SDIO protocol is shared, and the host is a trait.** `lib/wifi/src/sdio.rs`
 holds CMD52, CMD53, identification and the CIS walk, and an `SdioHost` trait the protocol speaks to in SDIO
 terms - a command index, a response type, whether to check CRC and index, a transfer's block size, count
 and direction. The Pi 4's Arasan implements it by encoding those into its own `CMDTM` and `BLKSIZECNT`,
@@ -4097,7 +4097,7 @@ One failure line in the shared code had compared the controller's words against 
 the host's own words now. QEMU raspi4b: the driver's 27 log lines through identification and the power
 commands are identical to the run before.
 
-**Step 2b-i (the same day): the serve loop talks to a `Station`.** `sdk/wifi/src/station.rs` holds the trait
+**Step 2b-i (the same day): the serve loop talks to a `Station`.** `lib/wifi/src/station.rs` holds the trait
 - start, step and abort a sweep; join; forget the keys; disassociate; the radio switch and its state; the
 link; the station's address; frames in and out; the event names and the debug account - and the types it
 speaks in, with `bss.rs` (the network list, its security classification and the `wifi list` records) and

@@ -27,7 +27,7 @@ use core::cell::RefCell;
 
 use godspeed as gs;
 use gs::driver::wait::{Budget, Since};
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 use godspeed_wifi::bss::Scan;
 use godspeed_wifi::rxq::RxQueue;
 use godspeed_wifi::station::{Link, Outcome, Pulled, ScanStep, Secret, Station};
@@ -220,6 +220,8 @@ impl<'l> Dongle<'l> {
             UsbError::BadRequest => "the host has no such bulk OUT, or refused the transfer as malformed",
             UsbError::Failed => "the device or the bus did not take it",
             UsbError::Host(e) => e.as_str(),
+            // `UsbError` is `#[non_exhaustive]` (docs/compatibility.md): a reason added later says itself.
+            other => other.as_str(),
         })
     }
 

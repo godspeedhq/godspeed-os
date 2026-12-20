@@ -17,7 +17,7 @@ limit   = "64MiB"
 [capabilities]
 # Explicit grants only - holder can do ONLY what is listed (Commandment VII, no ambient authority).
 # The FULL set of declarable capabilities is in `contracts/schema/service.schema.json` (validated by
-# `osdev validate`) and `contracts/CLAUDE.md`: ipc_send, ipc_receive, log_write, the
+# `osdev validate`) and `contracts/README.md`: ipc_send, ipc_receive, log_write, the
 # authority keys (console_push, resource_mint, service_control, cpu_clock, pci_cfg) and the hw_* keys.
 ipc_receive = ["holder"]   # OWNS its endpoint. resource-server GRANTs the resource cap here (an
                            # embedded cap on a message), and resource-server's REPLIES to holder's

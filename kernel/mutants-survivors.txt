@@ -1,0 +1,7 @@
+# cargo-mutants survivors of `cargo test -p kernel --lib`, by scripts/mutants_check.py.
+# May only shrink: a new survivor fails mutation.yml, and so does an entry that is now caught.
+# Each is a mutation of the kernel no host test notices - backlog/90 E5's work list.
+kernel/src/capability/delegated.rs: replace % with + in Band::claim
+kernel/src/capability/rights.rs: replace << with >>
+kernel/src/capability/table.rs: replace >= with < in CapTable::get
+kernel/src/clock.rs: replace < with <= in deglitch_epoch

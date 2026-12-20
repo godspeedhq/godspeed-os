@@ -310,8 +310,13 @@ pub extern "C" fn kernel_main(boot_info_ptr: *const arch::imp::BootInfo) -> ! {
     // pre-smp::init). An MSI is re-aimed at the driver's own core when the driver is spawned
     // (`task::spawn_from_image`, backlog/fixed/80 K27); here it can only reach the BSP. Interrupters stay
     // off until each userspace driver enables them, so nothing fires yet.
-    if !arch::imp::pci::program_ehci_msi(0) {
-        arch::imp::pci::route_ehci_intx();
+    //
+    // EVERY EHCI on the bus, alike: which one a driver drives is the supervisor's to name at its spawn, and
+    // that spawn re-aims the named one (backlog/fixed/129). Setting up only the first was a choice made here.
+    for d in (0..arch::imp::pci::MAX_DEVICES).filter_map(arch::imp::pci::device_at).filter(|d| d.class_code == 0x0C_03_20) {
+        if !arch::imp::pci::program_ehci_msi(0, d.bdf) {
+            arch::imp::pci::route_ehci_intx(d.bdf);
+        }
     }
 
     // Take a USB controller from the firmware (BIOS→OS handoff) before the IOMMU
@@ -452,6 +457,9 @@ fn panic(info: &PanicInfo) -> ! {
     // and then simply never called here - the guarantee was in the constitution and absent from the
     // code, and the first real panic on hardware showed a black screen and said nothing.
     bootcon::reclaim_for_panic();
+    // And never wait for the log ring: a panic on a core whose interrupted code held it, or with another
+    // core halted holding it, would spin here and say nothing (backlog/90 D28).
+    log::enter_panic();
     // STOP QUEUEING SERIAL OUTPUT. Runtime log lines are handed to a ring and put on the wire by
     // whichever core finds it free - which is what keeps four cores from shredding each other's lines
     // without any of them waiting. A panic halts every core, so a queued line may never be drained by

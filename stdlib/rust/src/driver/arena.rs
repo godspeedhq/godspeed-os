@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A driver's ARENA: the memory its device reads and writes, granted at spawn, and laid out by name.
 //!
 //! # Why this exists

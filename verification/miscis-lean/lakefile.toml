@@ -1,0 +1,11 @@
+name = "miscis"
+version = "0.1.0"
+defaultTargets = ["MISCIS", "Tests"]
+
+# No dependencies: Lean core only (docs/discovery.md section 14, "On Mathlib").
+
+[[lean_lib]]
+name = "MISCIS"
+
+[[lean_lib]]
+name = "Tests"

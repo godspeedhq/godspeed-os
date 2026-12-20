@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A fetched package, checked from the disk alone.
 //!
 //! The signature over its manifest, the signing key's standing in this machine's trust record, the contract
@@ -95,10 +95,55 @@ pub struct Contract {
     pub pci_irq: bool,
     /// `hw_dma`: the DMA arena it asks for, in bytes - memory its device reads and writes itself; 0 for none.
     pub dma_bytes: u64,
+    /// `hw_device`: a FIXED device a driver drives, by KIND - a block on the board that no bus enumerates (the Pis'
+    /// audio jack, the SDIO radio, a SoC's USB host or ethernet, the framebuffer). The kernel's own number for the
+    /// kind and its name. The kernel resolves the window from what it knows of the board, exactly as it resolves a
+    /// PCI class from its bus scan; a contract never names an address (operator, 2026-12-04: open to contributors).
+    pub device_kind: Option<(u32, &'static str)>,
+    /// `hw_clock_hz`: the clock rate the kernel starts with a fixed kind's grant (the audio PWM); 0 for none.
+    pub clock_hz: u32,
     /// `hw_usb`: the USB device a driver drives, as (vendor, product); `None` for anything else.
     pub usb: Option<(u16, u16)>,
     /// `handover`: it can hand its state to a newer version of itself and end (`gs::handover`).
     pub handover: bool,
+    /// `pci_cfg`: it asks to read ANY PCI device's configuration space. SYSTEM-ONLY (operator, 2026-12-04): that is
+    /// bus discovery, the system's job, and a driver is told where its own device is. A fetched package that asks for
+    /// it is refused (`package`); a built-in is given it only where the supervisor's `SYSTEM_ONLY` names it.
+    pub pci_cfg: bool,
+    /// `console_push`: it asks to push bytes into the console INPUT ring the shell reads as typed commands - a
+    /// keyboard's authority, and so the authority to type commands (CLAUDE.md 6.4, SEC-2). SYSTEM-ONLY (operator,
+    /// 2026-12-06): a contributor's USB device is served THROUGH its host, and a keyboard is decoded by the host, so
+    /// no package needs it. Refused for a fetched package (`package`); a built-in is given it only where the
+    /// supervisor's `SYSTEM_ONLY` names it.
+    pub console_push: bool,
+    /// `hw_usb_class`: a USB DISK, by its interface class - `08`, mass storage, the one class the USB hosts report
+    /// (`usbdev::STORAGE`). The supervisor grants a USB host named in `ipc_send` while that host reports a disk bound,
+    /// and none where this machine has the PCI device the contract also names. SYSTEM-ONLY (operator, 2026-12-06):
+    /// it is the system's one disk, the stick `fs` keeps its files on, and no package is given it.
+    pub usb_class: Option<u8>,
+    /// `hw_confine`: whether its PCI device is to be confined by the IOMMU where one can (CLAUDE.md 6.4). True unless
+    /// the contract says `false`, which is SYSTEM-ONLY (operator, 2026-12-04): honoured only for a built-in the
+    /// supervisor's `UNCONFINED` names with its reason, and refused for a package.
+    pub confine: bool,
+    /// `[placement]`: the core it runs on, and whether that is a requirement or a preference (CLAUDE.md 9.2). `None`
+    /// when the contract names neither, and the supervisor places it round-robin.
+    pub placement: Option<Placement>,
+}
+
+/// Where a contract asks to run, in the contract's own words: no reading of intent (invariant 7).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Placement {
+    /// `core = N`: REQUIRED. Started on core N or not at all - `PlacementInvalid` when that core is not up.
+    Core(u32),
+    /// `prefer_core = N`: a PREFERENCE. Core N when it is up, otherwise round-robin, and the kernel says so.
+    Prefer(u32),
+}
+
+impl Placement {
+    /// The core named.
+    pub fn core(self) -> u32 { match self { Placement::Core(c) | Placement::Prefer(c) => c } }
+    /// Is it a requirement?
+    pub fn strict(self) -> bool { matches!(self, Placement::Core(_)) }
 }
 
 impl Contract {
@@ -130,6 +175,24 @@ impl Checked {
     }
 }
 
+/// The device kinds a contract may name, as the schema spells them (`hw_device`), each the kernel's number for it
+/// (`hwclass::`). `ahci` and `test-irq` stay in the schema and are no device a driver is given: nothing grants the
+/// first any more, and the second is a test's software vector.
+fn device_kind(name: &str) -> Option<(u32, &'static str)> {
+    use godspeed_supcmd::hwclass;
+    const KINDS: &[(&str, u32)] = &[
+        ("nic", hwclass::NIC), ("xhci", hwclass::XHCI), ("ehci", hwclass::EHCI), ("dwc2", hwclass::DWC2),
+        ("framebuffer", hwclass::FRAMEBUFFER), ("audio_pwm", hwclass::AUDIO_PWM), ("wifi_sdio", hwclass::WIFI_SDIO),
+    ];
+    KINDS.iter().find(|(n, _)| *n == name).map(|&(n, k)| (k, n))
+}
+
+/// The schema's name for the kernel's device kind `k` ([`device_kind`] backwards), for a line a person reads.
+pub fn device_kind_name(k: u32) -> Option<&'static str> {
+    ["nic", "xhci", "ehci", "dwc2", "framebuffer", "audio_pwm", "wifi_sdio"].into_iter()
+        .find(|n| device_kind(n).is_some_and(|(kk, _)| kk == k))
+}
+
 /// `32MiB`, `512KiB`, `1GiB` or a plain number of bytes.
 fn size_of(s: &str) -> Option<u64> {
     let (num, mul) = if let Some(n) = s.strip_suffix("GiB") { (n, 1u64 << 30) }
@@ -139,10 +202,27 @@ fn size_of(s: &str) -> Option<u64> {
     num.trim().parse::<u64>().ok()?.checked_mul(mul)
 }
 
-/// The contract's name, version, send peers, receive endpoint and memory limit.
-fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
+/// `[placement] core` (`strict`) or `prefer_core`, on line `n`. One or the other: a core is required or preferred,
+/// and a contract that said both would leave the supervisor to decide which it meant.
+fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text> {
+    let key = if strict { "core" } else { "prefer_core" };
+    let c = u32::try_from(c).map_err(|_| text(format_args!("contract.toml line {}: placement.{} is a core number", n, key)))?;
+    if out.placement.is_some() {
+        return Err(text(format_args!("contract.toml line {}: placement names a core twice - `core` (required) or `prefer_core` (preferred), not both", n)));
+    }
+    out.placement = Some(if strict { Placement::Core(c) } else { Placement::Prefer(c) });
+    Ok(())
+}
+
+/// The contract's name, version, and what it requests (`Contract`).
+///
+/// ONE reader for every contract the supervisor acts on: a fetched package's, and since 2026-12-04 a built-in
+/// driver's, embedded in the supervisor beside its image (`docs/driver-library.md`, "The contributor's door").
+/// A key this does not read grants nothing, whoever wrote the contract.
+pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false };
+                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
+                             placement: None, device_kind: None, clock_hz: 0 };
     let (mut name, mut version) = (None, None);
     let mut table = "";
     for (n, l) in lines(c) {
@@ -169,6 +249,14 @@ fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             Line::Pair("hw_pci_bar", Val::Int(b)) if table == "capabilities" && b <= 5 => out.pci_bar = b as u32,
             Line::Pair("hw_pci_bar", Val::Str("auto")) if table == "capabilities" => out.pci_bar = 7,
             Line::Pair("hw_pci_irq", Val::Bool(b)) if table == "capabilities" => out.pci_irq = b,
+            Line::Pair("hw_clock_hz", Val::Int(hz)) if table == "capabilities" => {
+                out.clock_hz = u32::try_from(hz).ok().filter(|&h| h > 0).ok_or_else(|| text(format_args!(
+                    "contract.toml line {}: hw_clock_hz is a rate in Hz, 1 to {}", n, u32::MAX)))?;
+            }
+            Line::Pair("hw_device", Val::Str(s)) if table == "capabilities" => {
+                out.device_kind = Some(device_kind(s).ok_or_else(|| text(format_args!(
+                    "contract.toml line {}: hw_device `{}` is not a device kind a driver is given", n, s)))?);
+            }
             Line::Pair("hw_usb", Val::Str(s)) if table == "capabilities" => {
                 let bad = || text(format_args!("contract.toml line {}: hw_usb is the vendor and product, four hex digits each: \"0403:6001\"", n));
                 let (v, p) = s.split_once(':').ok_or_else(bad)?;
@@ -179,6 +267,19 @@ fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
                 out.dma_bytes = size_of(s).ok_or_else(|| text(format_args!("contract.toml line {}: `{}` is not a size", n, s)))?;
             }
             Line::Pair("handover", Val::Bool(b)) if table == "capabilities" => out.handover = b,
+            Line::Pair("pci_cfg", Val::Bool(b)) if table == "capabilities" => out.pci_cfg = b,
+            Line::Pair("console_push", Val::Bool(b)) if table == "capabilities" => out.console_push = b,
+            Line::Pair("hw_usb_class", Val::Str(s)) if table == "capabilities" => {
+                // `08` only: no host reports any other class, so another would be granted nothing, silently (26.7).
+                if s != "08" {
+                    return Err(text(format_args!(
+                        "contract.toml line {}: hw_usb_class `{}` is not reported by any USB host - `08` (mass storage) is", n, s)));
+                }
+                out.usb_class = Some(0x08);
+            }
+            Line::Pair("hw_confine", Val::Bool(b)) if table == "capabilities" => out.confine = b,
+            Line::Pair("core", Val::Int(c)) if table == "placement" => place(&mut out, n, c, true)?,
+            Line::Pair("prefer_core", Val::Int(c)) if table == "placement" => place(&mut out, n, c, false)?,
             Line::Pair("limit", Val::Str(s)) if table == "resources.memory" => {
                 out.memory_limit = size_of(s).ok_or_else(|| text(format_args!("contract.toml line {}: `{}` is not a size", n, s)))?;
             }
@@ -296,7 +397,7 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     // BUILT FOR A LAYOUT THIS MACHINE RUNS. A program reads the page the kernel writes for it at start, and
     // that page's layout changed at `LAYOUT_RELEASE` (names grew to 128 bytes). One built for an earlier
     // release would misread its own peers, so it is refused here, before anything of it runs.
-    let layout: godspeed_package::Version = godspeed_sdk::service_context::LAYOUT_RELEASE.parse()
+    let layout: godspeed_package::Version = gs::program::LAYOUT_RELEASE.parse()
         .map_err(|_| text(format_args!("this machine's layout release is not a version")))?;
     if man.os_release < layout {
         return Err(text(format_args!("it was built for GodspeedOS {}, before {} changed what a program reads at start - its publisher must rebuild it for {} or later",
@@ -311,6 +412,20 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     let (cname, cver, requested) = contract(ctext)?;
     if cname != name || cver != version {
         return Err(text(format_args!("the contract names another service or version than the package")));
+    }
+    // SYSTEM-ONLY AUTHORITY IS NEVER A PACKAGE'S (`docs/driver-library.md`, "The contributor's door"). Refused here,
+    // where `godspeed verify` and the supervisor both check a package, so the operator hears it before anything runs.
+    if requested.pci_cfg {
+        return Err(text(format_args!("its contract asks for pci_cfg, reading every PCI device's configuration - that is the system's alone, and no package is given it")));
+    }
+    if requested.console_push {
+        return Err(text(format_args!("its contract asks for console_push, typing into the shell's input as a keyboard does - that is the system's USB hosts' alone, and no package is given it")));
+    }
+    if requested.usb_class.is_some() {
+        return Err(text(format_args!("its contract asks for hw_usb_class, the USB disk the system keeps its files on - that is the system's storage driver's alone, and no package is given it")));
+    }
+    if !requested.confine {
+        return Err(text(format_args!("its contract asks not to be confined by the IOMMU (hw_confine = false) - only a built-in driver with a recorded reason may be, and no package is")));
     }
     // A PEER THAT IS A PACKAGE MUST BE REQUIRED (`docs/developer-services-design.md` 16.2). A built-in comes with the
     // OS; a package someone installs might not be there, and one that sends to it without requiring it would start

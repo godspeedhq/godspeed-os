@@ -55,8 +55,8 @@
 
 use godspeed::driver::Registers;
 use crate::parts::Parts;
-use godspeed_sdk::{Message, ServiceContext};
-use godspeed_sdk::service_context::usbdev;
+use godspeed::{ipc::Message, ServiceContext};
+use godspeed_usb::usbdev;
 use godspeed as gs;
 use gs::cap::Cap;
 use gs::driver::{delay, wait::{self, Budget}};
@@ -569,7 +569,7 @@ fn tell_bulk(ctx: &ServiceContext, gone: &mut bool) -> bool {
     false
 }
 
-/// The dongle on the Pi 2's hub, confirmed on hardware twice - `bugs/3` recorded it via this driver and
+/// The dongle on the Pi 2's hub, confirmed on hardware twice - `backlog/fixed/98` recorded it via this driver and
 /// the T630's `xhci` read the same pair on 2026-09-27.
 pub const VID: u16 = 0x0bda;
 pub const PID: u16 = 0x8176;
@@ -637,6 +637,22 @@ pub fn report_device(ctx: &ServiceContext, radio: Option<&Radio>) {
         || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
     if !sent {
         ctx.log("dwc2-svc: could not report the WiFi dongle to the supervisor - its driver will not be started or stopped until the next report");
+    }
+}
+
+/// This host's report on the USB DISK, to the supervisor (`usbdev::STORAGE`): whether one is bound, its whole state.
+/// The supervisor grants `block-driver` this host as a peer while it is (`docs/driver-library.md`, "`block-driver`'s
+/// USB host from the device report"). Sent when the boot enumeration ends, on a plug and an unplug, and when the
+/// supervisor asks. `try_send`, reacquired by name once, never waited on (8.9); loud when it cannot be delivered,
+/// because `block-driver` is then not given the disk (or keeps a host with none) until the next report.
+pub fn report_storage(ctx: &ServiceContext, present: bool) {
+    let msg = Message::from_bytes(&usbdev::encode_storage(present, usbdev::HOST_DWC2));
+    let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()
+        || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
+    if !sent {
+        ctx.log_fmt(format_args!(
+            "dwc2-svc: could not report the USB disk ({}) to the supervisor - block-driver is not rewired until the next report",
+            if present { "bound" } else { "gone" }));
     }
 }
 

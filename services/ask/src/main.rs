@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI. `deny` rather
 // than `forbid` for exactly one reason: the exported `service_main` symbol needs `#[allow(unsafe_code)]`.
 #![deny(unsafe_code)]
@@ -29,7 +29,7 @@ include!(concat!(env!("OUT_DIR"), "/glossary.rs"));
 include!(concat!(env!("OUT_DIR"), "/services.rs"));
 
 use godspeed::{self as gs, ipc::Message, record::{RecordSink, Table, Value}, ServiceContext};
-use godspeed_sdk::service_context::supcmd;
+use godspeed_supcmd::supcmd;
 use godspeed_wifi::wire;
 use know::{Answer, Caps, Chain, Death, Drive, Ev, Events, Facts, Got, Holders, Kind, NetStatus, Radio, RadioFact, Reading, Task};
 
@@ -38,7 +38,7 @@ const _: () = assert!(know::EV_RESTARTED == supcmd::EV_RESTARTED && know::EV_RES
     && know::EV_ATTACHED == supcmd::EV_ATTACHED && know::EV_DETACHED == supcmd::EV_DETACHED
     && know::EV_SWEPT == supcmd::EV_SWEPT && know::EV_START_FAILED == supcmd::EV_START_FAILED);
 const _: () = {
-    use godspeed_sdk::service_context::death as d;
+    use godspeed_supcmd::death as d;
     assert!(know::D_KILLED == d::KILLED && know::D_FAULT == d::FAULT && know::F_OTHER == d::F_OTHER
         && know::F_MEMORY == d::F_MEMORY && know::F_INSTRUCTION == d::F_INSTRUCTION
         && know::F_ILLEGAL == d::F_ILLEGAL && know::F_PROTECTION == d::F_PROTECTION
@@ -57,8 +57,8 @@ const ASK_FS_SECS: i64 = 8;
 /// The radio drivers, by service name. A running one is asked; none running is a fact in itself.
 const RADIOS: [&str; 2] = ["wifi-driver", "wifi-usb"];
 /// The USB hosts a disk can be behind. Which one `block-driver` is behind is read from its capabilities,
-/// never assumed from the board. Only the hosts some board's `block-driver` peers with (`board::STORAGE_PEERS`)
-/// and `ask` is given (`board::ASK_PEERS`): `ehci` is neither, so it is not asked (`backlog/fixed/82` A6).
+/// never assumed from the board. Only the hosts `block-driver` can be given (its contract's, granted while one reports
+/// a disk) and `ask` is given (`board::ASK_PEERS`): `ehci` is neither, so it is not asked (`backlog/fixed/82` A6).
 const STORAGE_HOSTS: [&str; 2] = ["xhci", "dwc2"];
 /// The block protocol's capacity request, the same op number on every link (`OP_CAPACITY`).
 const OP_CAPACITY: u8 = 3;
@@ -127,7 +127,7 @@ fn first_word(q: &[u8]) -> &str {
 /// The live tasks, as the task table holds them.
 struct TaskTable {
     slots: [u32; TASKS_MAX],
-    names: [[u8; godspeed_sdk::service_context::NAME_MAX]; TASKS_MAX],
+    names: [[u8; gs::cap::NAME_MAX]; TASKS_MAX],
     lens: [usize; TASKS_MAX],
     restarts: [u64; TASKS_MAX],
     up: [u64; TASKS_MAX],
@@ -136,7 +136,7 @@ struct TaskTable {
 
 impl TaskTable {
     fn read(ctx: &ServiceContext) -> TaskTable {
-        let mut t = TaskTable { slots: [0; TASKS_MAX], names: [[0; godspeed_sdk::service_context::NAME_MAX]; TASKS_MAX], lens: [0; TASKS_MAX],
+        let mut t = TaskTable { slots: [0; TASKS_MAX], names: [[0; gs::cap::NAME_MAX]; TASKS_MAX], lens: [0; TASKS_MAX],
                                 restarts: [0; TASKS_MAX], up: [0; TASKS_MAX], n: 0 };
         for slot in 0..SLOTS {
             let st = ctx.task_stat(slot);
@@ -144,7 +144,7 @@ impl TaskTable {
             if !st.valid || st.state == 4 || t.n == TASKS_MAX { continue; }
             // This program is not part of the system it describes, under either of its row names.
             if st.name_str() == "ask" || st.name_str() == "ask-net" { continue; }
-            let len = st.name_len.min(godspeed_sdk::service_context::NAME_MAX);
+            let len = st.name_len.min(gs::cap::NAME_MAX);
             t.slots[t.n] = slot;
             t.names[t.n][..len].copy_from_slice(&st.name[..len]);
             t.lens[t.n] = len;
@@ -189,7 +189,7 @@ fn describe(task: &str) -> Option<&'static str> {
 /// read rather than an empty table.
 fn capabilities<'t>(ctx: &ServiceContext, tt: &'t TaskTable, slot: u32, auth: &mut [u64; 64], peers: &mut [&'t str; 64])
     -> Option<(usize, usize, usize, usize)> {
-    let mut c = [godspeed_sdk::CapInfo::default(); 64];
+    let mut c = [gs::cap::CapInfo::default(); 64];
     let k = ctx.task_caps(slot, &mut c);
     if k == 0 { return None; }
     let own = ctx.task_own_endpoint(slot);
@@ -327,7 +327,7 @@ fn host_capacity(ctx: &ServiceContext, host: &str) -> Got<u64> {
 /// could not be read; `(true, None)` when it holds none, as on a PC whose disk is AHCI.
 fn host_of_block(ctx: &ServiceContext, tt: &TaskTable) -> (bool, Option<&'static str>) {
     let bd = match tt.slot("block-driver") { Some(s) => s, None => return (false, None) };
-    let mut caps = [godspeed_sdk::CapInfo::default(); 64];
+    let mut caps = [gs::cap::CapInfo::default(); 64];
     let n = ctx.task_caps(bd, &mut caps);
     if n == 0 { return (false, None); }
     for host in STORAGE_HOSTS.iter() {
@@ -491,7 +491,7 @@ fn answer(ctx: &ServiceContext, kind: Kind, event: know::Event, known: &[&str], 
     let holders = match kind {
         Kind::WhoCan(rid) if rid != 0 => {
             for i in 0..tt.n {
-                let mut c = [godspeed_sdk::CapInfo::default(); 64];
+                let mut c = [gs::cap::CapInfo::default(); 64];
                 let k = ctx.task_caps(tt.slots[i], &mut c);
                 if k == 0 {
                     if nu < unread.len() { unread[nu] = tt.name(i); nu += 1; }

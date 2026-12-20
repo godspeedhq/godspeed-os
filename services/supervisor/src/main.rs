@@ -16,7 +16,7 @@
 //!   2. In non-bare-metal builds, `pong` on core 1 then `ping` on core 0 (§23.2), then the probes.
 //!   3. Spawns the service set: time, control, power, hw-enumerator, the USB hosts, block-driver, fs,
 //!      shell, the radio and audio drivers, nic-driver, net-stack - in dependency order
-//!      (`services/CLAUDE.md`).
+//!      (`services/README.md`).
 //!   4. Asks each reporting USB host for its device report, converges, and logs "supervisor: ready". A
 //!      USB device's driver - `wifi-usb` - is started on that report and on every later one (`usb_report`),
 //!      never in step 3.
@@ -36,8 +36,8 @@
 use godspeed as gs;
 use godspeed_sdk::{ServiceContext, CapHandle, ipc::Message};
 use godspeed_sdk::service_context::DeadlineOutcomeInto;
-use godspeed_sdk::service_context::{death, supcmd};
-use godspeed_sdk::service_context::usbdev;
+use godspeed_sdk::service_context::{death, supcmd, LastRecv};
+use godspeed_usb::usbdev;
 
 // The probe parameter table is ONE file, shared by source with the other principal that spawns probes
 // (a probe respawns its own victim): `mod probes`, included from `probe/src/table.rs` below. A second
@@ -73,8 +73,26 @@ use godspeed_sdk::service_context::usbdev;
 /// must never block the supervisor, which is the one service everything else depends on, and a
 /// retained return address burns a cap-table slot per request (the `events` leak, §26.6).
 fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, events: &DevEvents,
-                  inst: &mut installed::Installed, payload: &[u8]) -> bool {
+                  inst: &mut installed::Installed, payload: &[u8], sender: LastRecv) -> bool {
     if payload.first() != Some(&supcmd::MARKER) { return false; }
+    // WHO MAY CHANGE WHAT RUNS (backlog/fixed/118). Every holder of a send capability to this endpoint can send a
+    // command, and the questions and USB reports come from tasks with no authority over services at all (`ask`,
+    // the USB hosts). So a command that starts, stops or replaces something is done only for a sender the kernel
+    // says held SERVICE_CONTROL with WRITE when it sent it (`last_recv`, read in the receive loop): the authority
+    // the kernel's own `Kill` asks for (14.4). The questions stay open to every sender.
+    //
+    // A PACKAGE is narrower: its install, uninstall and handover are also done for a sender that held
+    // PACKAGE_CONTROL, which no syscall checks and so cannot `Kill` anything. `godspeed-pm` holds that one, not
+    // SERVICE_CONTROL (narrowed 2026-12-13). Restarting or starting a built-in service still needs SERVICE_CONTROL.
+    let services = payload.len() > 1 && matches!(payload[1], supcmd::RESTART | supcmd::SPAWN);
+    let packages = payload.len() > 1 && matches!(payload[1], supcmd::INSTALL | supcmd::UNINSTALL | supcmd::HANDOVER);
+    let refused: Option<&[u8]> = if services && !sender.sender_controls {
+        Some(b"refused: the sender does not hold service_control (CLAUDE.md 14.4)")
+    } else if packages && !(sender.sender_controls || sender.sender_packages) {
+        Some(b"refused: the sender holds neither service_control nor package_control (CLAUDE.md 14.4)")
+    } else {
+        None
+    };
 
     // `supcmd::DEVICES`, `EVENTS` and `WHY` answer with a body rather than a status byte; everything else
     // leaves it empty.
@@ -90,8 +108,15 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
     // reads the package from `fs`) receives replies that replace it. Taken after, an install's answer had nowhere
     // to go and `godspeed install` waited out its deadline on a package that had started.
     let reply = gs::ipc::take_sent_cap(ctx);
-    let status = if payload.len() == 2 && payload[1] == supcmd::DEVICES {
-        body_len = devices_answer(usb, &mut body);
+    let status = if let Some(why) = refused {
+        ctx.log_fmt(format_args!("supervisor: command '{}' {}", payload[1] as char,
+            core::str::from_utf8(why).unwrap_or("refused")));
+        body[0] = supcmd::FAILED;
+        body[1..1 + why.len()].copy_from_slice(why);
+        body_len = 1 + why.len();
+        supcmd::FAILED
+    } else if payload.len() == 2 && payload[1] == supcmd::DEVICES {
+        body_len = devices_answer(usb, ctx.soc() != godspeed_sdk::service_context::soc::NONE, &mut body);
         supcmd::OK
     } else if payload.len() == 2 && payload[1] == supcmd::EVENTS {
         body_len = events.answer(&mut body);
@@ -223,6 +248,11 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
                     // respawns its own victim sends that row's core, so nothing else moves.
                     let r = if core == u32::MAX { r } else { (r.0, r.1, r.2, r.3, Some(core), r.5) };
                     spawn_probe_row(ctx, r).is_ok()
+                } else if peers[..np].contains(&"supervisor") {
+                    // A caller does not give a new task a way to command this supervisor (backlog/fixed/118, F2): only
+                    // a row's own peers do, as for a package (`installed.rs`).
+                    ctx.log_fmt(format_args!("supervisor: {} not started - `supervisor` is never a caller's peer", name));
+                    false
                 } else if np > 0 {
                     // Peers supplied. INSTALL them from the name-cap map where we have caps, rather
                     // than name-wiring: a provided cap is what makes the child use a CAPABILITY
@@ -238,7 +268,7 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
                         if ok { spawned_cap = map.get(name).map(CapHandle); }
                         ok
                     } else {
-                        match spawn_by_image(ctx, name, core, &peers[..np], &[]) {
+                        match spawn_by_image(ctx, &map.next_core, name, core, &peers[..np], &[]) {
                             Some(Ok(c))  => { spawned_cap = c; true }
                             Some(Err(_)) => false,
                             // No image here means no way to start it: the kernel's by-name pipe spawn
@@ -253,7 +283,9 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
                     // (the wired/mapped paths record the cap in the name map; read it back below)
                     // No core given: the WIRED respawn, so a service with peers (fs -> block-driver)
                     // gets them provided rather than only name-wired.
-                    respawn_retry(ctx, map, name)
+                    respawn_retry(ctx, map, usb, name)
+                } else if usb_class_contract(name).is_some() {
+                    spawn_usb_class(ctx, map, usb, name, core)
                 } else {
                     spawn_mapped(ctx, map, name, core)
                 };
@@ -352,6 +384,9 @@ static CAP_GRANT_ELF: &[u8] = include_bytes!(env!("SVC_CAP_GRANT_ELF"));
 static E1000_ELF: &[u8] = include_bytes!(env!("SVC_E1000_ELF"));
 #[cfg(feature = "examples-test")]
 static DRIVER_SKELETON_ELF: &[u8] = include_bytes!(env!("SVC_DRIVER_SKELETON_ELF"));
+// The deliberate-fault service, present only in the `fault-test` build, for the reason the examples' cfg is.
+#[cfg(feature = "fault-test")]
+static FAULT_TEST_ELF: &[u8] = include_bytes!(env!("SVC_FAULT_TEST_ELF"));
 static SHELL_ELF: &[u8] = include_bytes!(env!("SVC_SHELL_ELF"));
 static FS_ELF: &[u8] = include_bytes!(env!("SVC_FS_ELF"));
 static BLOCK_DRIVER_ELF: &[u8] = include_bytes!(env!("SVC_BLOCK_DRIVER_ELF"));
@@ -386,7 +421,7 @@ static NIC_DRIVER_ELF: &[u8] = include_bytes!(env!("SVC_NIC_DRIVER_ELF"));
 // The USB host drivers exist only where their controller does: xhci+ehci on a PC, dwc2 on the Pi 2,
 // xhci on the Pi 4 and on the VisionFive 2. `build.rs` decides that and sets one cfg per image it
 // embedded, so these gates are the same fact rather than a second copy of it - which is what the
-// per-arch spelling was, in this file and in the five `USB_IMAGES` tables below.
+// per-arch spelling was, in this file and in the five USB host tables it once had.
 #[cfg(has_xhci)]
 static XHCI_ELF: &[u8] = include_bytes!(env!("SVC_XHCI_ELF"));
 #[cfg(has_ehci)]
@@ -405,11 +440,6 @@ static WIFI_USB_ELF: &[u8] = include_bytes!(env!("SVC_WIFI_USB_ELF"));
 static AUDIO_DRIVER_ELF: &[u8] = include_bytes!(env!("SVC_AUDIO_DRIVER_ELF"));
 #[cfg(has_pwm_audio)]
 static PWM_AUDIO_ELF: &[u8] = include_bytes!(env!("SVC_PWM_AUDIO_ELF"));
-/// Which Pi `pwm-audio` runs on, as its `mode` (2 = Pi 2, 4 = Pi 4): a board fact from `build.rs`.
-#[cfg(all(has_pwm_audio, pwm_audio_pi4))]
-const PWM_AUDIO_BOARD: u32 = 4;
-#[cfg(all(has_pwm_audio, not(pwm_audio_pi4)))]
-const PWM_AUDIO_BOARD: u32 = 2;
 
 /// `(name, image, flags, memory limit, preferred core, send peers, privileges, mode, hw class)` for
 /// every service whose image the supervisor holds.
@@ -447,21 +477,9 @@ const PWM_AUDIO_BOARD: u32 = 2;
 /// controller exists rather than having it compiled in, which would also let ONE binary serve two
 /// boards of the same ISA. That is a design change, recorded rather than half-started (26.7).
 mod board {
-    /// The USB host this board's STORAGE sits behind, as a peer list - or just `events` where the
-    /// disk is not on USB at all.
-    /// One `cfg!` per branch, deliberately: `scripts/contract_check.py` reads this table as TEXT and
-    /// its chain matcher takes `[^)]*` inside `cfg!(..)`, so `cfg!(a) || cfg!(b)` truncates the chain
-    /// and the union it reconciles against silently loses a peer. Written in the shape the checker
-    /// already parses.
-    pub const STORAGE_PEERS: &[&str] = if cfg!(target_arch = "arm") {
-        &["dwc2", "events"]            // Pi 2: the stick hangs off DWC2
-    } else if cfg!(target_arch = "aarch64") {
-        &["xhci", "events"]            // Pi 4: VL805 over PCIe
-    } else if cfg!(target_arch = "riscv64") {
-        &["xhci", "events"]            // VisionFive 2: the SoC Cadence USB3's host half
-    } else {
-        &["events"]                    // x86: AHCI over PCI, no USB in the path
-    };
+    // (`block-driver`'s peers were a board constant here until 2026-12-06: the USB host its disk sat
+    // behind on each board. Its contract lists every host that can serve the disk, and the supervisor grants the one
+    // that REPORTS a disk bound, while it does - `usb_class_hosts`.)
 
     /// WHERE THE THREE DISPLACED SERVICES SIT, and the one reason all three move together.
     ///
@@ -477,25 +495,17 @@ mod board {
     /// controller was. An arm32 board with no DWC2 would have paid this shift for nothing, and an
     /// aarch64 board with one would not have paid it at all.
     pub const SHELL_CORE:   u32 = if cfg!(has_dwc2) { 1 } else { 0 };
+    /// `block-driver`'s, given over its contract's preference by `BOARD_PLACED`.
     pub const BLOCK_CORE:   u32 = if cfg!(has_dwc2) { 2 } else { 1 };
+    /// `console`'s, given over its contract's preference by `BOARD_PLACED`.
     pub const CONSOLE_CORE: u32 = if cfg!(has_dwc2) { 3 } else { 0 };
 
-    /// `dwc2`'s send peers: `events`, and the dongle's driver wherever it is embedded (see the IMAGES row).
-    /// `supervisor` where it reports the dongle to it, so the dongle's driver is started when the dongle is
-    /// there and stopped when it leaves (`usbdev`, `docs/usb-device-drivers.md`).
-    pub const DWC2_PEERS: &[&str] =
-        if cfg!(has_wifi_usb) { &["events", "wifi-usb", "supervisor"] } else { &["events"] };
-    /// `xhci`'s send peers: `events`, and the dongle's driver where it is embedded (U2a) - the same notice
-    /// `dwc2` sends, `NOTE_RADIO`.
-    /// And `supervisor`, for the dongle's report (`usbdev`), as `dwc2` has.
-    pub const XHCI_PEERS: &[&str] =
-        if cfg!(has_wifi_usb) { &["events", "wifi-usb", "supervisor"] } else { &["events"] };
-    /// `ehci`'s send peers: `events`, and `supervisor` for the report of the device it binds for a driver of its own
-    /// (`usbdev`), where the supervisor starts drivers for USB devices at all - the same condition as `xhci`'s.
-    pub const EHCI_PEERS: &[&str] = if cfg!(has_wifi_usb) { &["events", "supervisor"] } else { &["events"] };
-    /// The dongle driver's peers: the USB host that serves its dongle, and `fs` for `/system/shared/wifi/keys`. `dwc2` on
-    /// the board that has it, `xhci` on the others (U2a).
-    pub const WIFI_USB_PEERS: &[&str] = if cfg!(has_dwc2) { &["dwc2", "fs"] } else { &["xhci", "fs"] };
+    // (`dwc2`'s peers were a board constant here until 2026-12-06: its contract names them, granted where this
+    // image holds them - `image_holds`.)
+    // (`xhci`'s peers were a board constant here until 2026-12-06: its contract names them.)
+    // (`ehci`'s peers were a board constant here until 2026-12-06: its contract names them.)
+    // (`wifi-usb`'s peers were a board constant here until 2026-12-05. Its contract lists every host it can be
+    // served by, and the supervisor grants the ones this image holds - `image_holds`.)
 
     /// `ask`'s send peers (`docs/ask-design.md`): the shell for its answer, the supervisor for its
     /// read-only questions, `fs` and `block-driver` for storage, then the ONE USB host this board's disk
@@ -534,8 +544,8 @@ mod board {
 
     /// `copier`'s send peers: `fs` for the files it copies, and the board's audio driver for the "done"
     /// sound a finished job makes (`docs/audio.md`, "System sounds") - `audio-driver` on the PCs,
-    /// `pwm-audio` on the Pis, none on the VisionFive, which has no audio output. Flat, for the reason
-    /// `NIC_PEERS` gives.
+    /// `pwm-audio` on the Pis, none on the VisionFive, which has no audio output. Flat, because
+    /// `contract_check.py` reads this chain as text and takes one `cfg!` per branch.
     pub const COPIER_PEERS: &[&str] = if cfg!(has_audio_driver) {
         &["fs", "audio-driver"]
     } else if cfg!(has_pwm_audio) {
@@ -544,33 +554,8 @@ mod board {
         &["fs"]
     };
 
-    /// `nic-driver`'s send peers: the USB host its NIC sits behind where it has one (only the Pi 2 puts
-    /// ethernet on USB, the LAN9514), the radio service or services its bridge reaches, and `events`.
-    pub const NIC_PEERS: &[&str] = if cfg!(has_dwc2) {
-        // The Pi 2: its ethernet is behind `dwc2`, and the USB WiFi dongle's driver - always embedded with
-        // `dwc2` - is the link's other backend (`docs/wifi-usb.md`, R6), the same rule as the radio below:
-        // the cable always wins. Keyed on `dwc2`, not on `wifi-usb`, since `wifi-usb` is embedded on the
-        // PCs too (U2a) and their NIC has no USB host for a peer. Flat, because `contract_check.py` reads
-        // this chain as text and does not follow a nested `if`.
-        &["dwc2", "events", "wifi-usb"]
-    } else if cfg!(nic_radio_bridge) {
-        // The radio is the link's other backend where there is one (docs/wifi.md 2): the cable always
-        // wins, and when it is out nic-driver carries the frames to wifi-driver over the frame ops. A
-        // board fact of its own (build.rs), held by the Pi 4's GENET and, since phase V6, the VisionFive's
-        // dwmac - both through `services/nic-driver/src/radio.rs`. And the USB dongle's driver, embedded on
-        // both: the bridge follows whichever radio says it is the one in use (`wifi hardware use`,
-        // `utilities/56_wifi.md` 11). One branch, not a second keyed on `has_wifi_usb` as well, because
-        // `contract_check.py` reads this chain as text and takes one `cfg!` per branch. A declared peer
-        // whose service is not running is only reacquired later, so a bridge board without the dongle's
-        // driver would lose nothing by it.
-        &["wifi-driver", "wifi-usb", "events"]
-    } else if cfg!(has_wifi_usb) {
-        // The PCs: no onboard radio, and the USB dongle's driver is the link's other backend, carried by
-        // the RTL8168's serve loop through the same `radio.rs` (`docs/wifi-usb.md` 39). The cable wins.
-        &["events", "wifi-usb"]
-    } else {
-        &["events"]
-    };
+    // (`nic-driver`'s peers were a board constant here until 2026-12-05. Its contract lists every peer it can
+    // have, and the supervisor grants the ones this image holds - `image_holds`.)
 }
 
 /// WHY each driver's device is handled as it is, for `hardware why` (`supcmd::WHY`). Kept here, beside
@@ -582,7 +567,7 @@ const DEVICE_WHY: &[(&str, &str)] = &[
     ("ehci", "IOMMU passthrough, not confined: the controller legitimately reaches firmware and hub regions outside any arena that could be granted (the 0xffffffc0 accesses), so a tight confinement does not fit it (docs/iommu.md 4a)"),
     ("block-driver", "IOMMU passthrough, not confined: the AHCI controller keeps a stale firmware DMA pointer that confinement would fault (CLAUDE.md 6.4)"),
     ("audio-driver", "confined by the IOMMU where the machine has one: the command rings, the buffer list and the ring of sound are all inside its arena (CLAUDE.md 6.4)"),
-    ("nic-driver", "not confined: its spawn row asks for no confinement and no reason is recorded beside it; on a machine with no IOMMU it is trust-critical either way (CLAUDE.md 6.4)"),
+    ("nic-driver", "confined by the IOMMU where the machine has one, as every driver granted by its contract asks to be: shown in QEMU (docs/driver-library.md) and on the T630's RTL8168 (CLAUDE.md 6.4, note 2026-12-08); on a machine with no IOMMU it is trust-critical (CLAUDE.md 6.4)"),
     ("console", "granted the framebuffer by kind; the kernel takes the screen back if it dies, so the machine is never mute (CLAUDE.md 11.4)"),
     ("wifi-usb", "holds no hardware: the USB host that bound the dongle serves every request it makes, and the supervisor starts it when that host reports the dongle attached (docs/wifi-usb.md)"),
 ];
@@ -599,20 +584,8 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      // INTROSPECT (2026-10-21): the per-core busy ticks the governor reads (docs/power.md 15.7); the
      // counters `observe` shows, and nothing it can act on.
      godspeed_sdk::service_context::privbits::CPU_CLOCK | godspeed_sdk::service_context::privbits::INTROSPECT, 0, 0),
-    // Hardware discovery, in USERSPACE (step D2). Carries PCI_CFG, which grants exactly one
-    // operation: READ one configuration register, select-and-fetch indivisibly. It cannot write
-    // config space at all - that would be write access to every BAR and command register of every
-    // device on the bus, and there is no narrower form of it to grant, because the target is chosen
-    // by data rather than by the interface.
-    //
-    // (An earlier version of this comment described a WRITE to 0xCF8 plus a READ of 0xCFC as two
-    // separate operations. That was the first design, and it was replaced: the pair is stateful, so
-    // split across two syscalls two callers read each other's device - and the KERNEL drives the same
-    // registers on its spawn and kill paths, so a split interface raced the kernel too.)
-    #[cfg(has_hw_enumerator)]
-    ("hw-enumerator", HW_ENUMERATOR_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     8 * 1024 * 1024, u32::MAX, &["events"],
-     godspeed_sdk::service_context::privbits::PCI_CFG, 0, 0),
+    // `hw-enumerator` is not here: it comes in through the contributor's door, `BUILTIN` below, with the one
+    // system-only privilege `SYSTEM_ONLY` records.
     ("events", EVENTS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, 2, &[], 0, 0, 0),
     // NOT in the boot set - the shell spawns it on `events persist start` and it idles until told
     // what to capture. Absent from `MANAGED` too, so nothing restarts it: a recorder that came back
@@ -638,9 +611,12 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     // (`docs/developer-services-design.md` 10.2). Its peers are exactly what that command uses: the shell
     // for the answer, `fs` for its settings and roots (`/system/services/godspeed/`), `net-stack` for the
     // registry's connection, `time` for the date a certificate is checked against, and this supervisor, which
-    // starts and stops an installed package for it (`supcmd::INSTALL`, `UNINSTALL`, `INSTALLED`). No privilege.
+    // starts and stops an installed package for it (`supcmd::INSTALL`, `UNINSTALL`, `INSTALLED`). PACKAGE_CONTROL,
+    // because those commands change what runs and this supervisor does them only for a holder; not SERVICE_CONTROL,
+    // which would also let it `Kill` any task (backlog/fixed/118, narrowed 2026-12-13).
     ("godspeed-pm", GODSPEED_PM_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 16 * 1024 * 1024, u32::MAX,
-     &["shell", "fs", "net-stack", "time", "supervisor"], 0, 0, 0),
+     &["shell", "fs", "net-stack", "time", "supervisor"],
+     godspeed_sdk::service_context::privbits::PACKAGE_CONTROL, 0, 0),
     ("asker", ASKER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &["reply-server"], 0, 0, 0),
     // FIRST service to move carrying a PRIVILEGE. RESOURCE_MINT arrives in the spawn request and the
     // kernel refuses it unless the SUPERVISOR holds it too - so this passes authority on, never mints.
@@ -704,10 +680,14 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     ("e1000", E1000_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     #[cfg(feature = "examples-test")]
     ("driver-skeleton", DRIVER_SKELETON_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
-    // The user's interface. GPIO and SET_CLOCK_FLOOR are ARM-only in effect but the bits are
-    // arch-neutral: the kernel refuses any the supervisor cannot delegate, and on x86 the underlying
-    // grant is simply never used. SET_CLOCK_FLOOR is the NARROW right (raise the clock floor), not
-    // SET_CLOCK (step the clock) - the split exists precisely to withhold the latter. POWER_OFF, beside
+    // `fault-test` takes one null read and is killed for it: no endpoint, no peers, no privileges, because
+    // the only thing it does that matters is the kernel's. Not in `MANAGED`, so not watched or restarted.
+    #[cfg(feature = "fault-test")]
+    ("fault-test", FAULT_TEST_ELF, 0, 8 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
+    // The user's interface. GPIO is ARM-only in effect but the bit is arch-neutral: the kernel refuses
+    // any the supervisor cannot delegate, and on x86 the underlying grant is simply never used. (It held
+    // SET_CLOCK_FLOOR as well, until that authority was found to be checked by nothing and removed,
+    // backlog/fixed/59: the clock floor is the `time` service's, kept in its own file.) POWER_OFF, beside
     // REBOOT and for the same reason: ending the session is the operator's, and the shell is how the
     // operator speaks (docs/shutdown.md). The only holder; a gate pins that.
     ("shell", SHELL_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV
@@ -719,151 +699,27 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      | godspeed_sdk::service_context::privbits::ACQUIRE_ANY
      | godspeed_sdk::service_context::privbits::REBOOT
      | godspeed_sdk::service_context::privbits::POWER_OFF
-     | godspeed_sdk::service_context::privbits::GPIO
-     | godspeed_sdk::service_context::privbits::SET_CLOCK_FLOOR, 0, 0),
+     | godspeed_sdk::service_context::privbits::GPIO, 0, 0),
     ("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, &["block-driver", "events"],
      godspeed_sdk::service_context::privbits::RESOURCE_MINT, 0, 0),
-    // No `time` peer and no SET_CLOCK: the clock left net-stack on 2026-10-01 (`time` asks for its own NTP
+    // No `time` peer and no clock authority: the clock left net-stack on 2026-10-01 (`time` asks for its own NTP
     // datagram through net-stack's op 12, and net-stack never calls `time`).
     ("net-stack", NET_STACK_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 16 * 1024 * 1024, 1, &["nic-driver", "events"],
      godspeed_sdk::service_context::privbits::RESOURCE_MINT, 0, 0),
-    // FIRST DRIVER to move. AHCI: an MMIO BAR, a DMA arena and a PCI BDF for the bus-master enable -
-    // and no IRQ line, which is why it is the right one to prove the path on.
-    // block-driver reaches the disk THROUGH A USB HOST-CONTROLLER SERVICE on both ARM targets:
-    // `xhci` on aarch64, `dwc2` on arm32. On x86 it drives AHCI directly and needs NO such peer.
-    //
-    // THE VISIONFIVE 2 JOINS THE aarch64 ARM: no SATA, no PCI, and a working `xhci` service whose
-    // controller is on the SoC bus rather than a card. Left in the bare `&["events"]` arm it would
-    // reproduce the Pi 2 failure below exactly - a send cap to nothing, `request_with_reply`
-    // returning None instantly, 0 sectors, `ls` broken - with the disk enumerated and bound the
-    // whole time.
-    //
-    // ALL FOUR ARMS MATTER, and this row is why. Moving it out of the kernel flattened a
-    // three-way `#[cfg]` into a bare `&["xhci"]`, which is right only on aarch64. The Pi 2 then had
-    // a send cap to a service that does not exist there and none to `dwc2`, so
-    // `request_with_reply("dwc2", ..)` found no send slot and returned None INSTANTLY: 0 sectors, no
-    // disk, `ls` broken - while dwc2 had the stick enumerated and BOUND the whole time. The comment
-    // deleted along with the cfg had predicted precisely that ("every layer healthy in isolation,
-    // and the missing piece the edge between them"), which is the argument for carrying a warning
-    // WITH the thing it warns about.
-    ("block-driver", BLOCK_DRIVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 16 * 1024 * 1024,
-     board::BLOCK_CORE,
-     board::STORAGE_PEERS,
-     0, 0,
-     // NAMED BY THE BUS, not by the kernel (step D1). 0x010601 is the industry-standard PCI class
-     // code for an AHCI SATA controller - class 0x01 mass storage, subclass 0x06 SATA, prog-if 0x01
-     // AHCI - and BAR 5 is where the AHCI spec puts its registers (`ABAR`). The kernel holds no
-     // name for either fact: it looks the code up in the table its boot scan filled, and takes the
-     // BAR at the index this row gives.
-     //
-     // FIRST driver on the generic path, chosen because it is the strictest test available: it
-     // needs a NON-ZERO BAR INDEX (the bug the boot cross-check caught), a DMA arena, a PCI BDF for
-     // bus-master enable, and it already takes no interrupt - so nothing is lost while generic
-     // vector allocation is still outstanding. `files` (222 tests) exercises the whole path.
-     godspeed_sdk::service_context::hwclass::pci(0x01_06_01, 5, false)),
-    // The terminal (docs/console-service.md 9). Its "hardware" is the DISPLAY: the kernel maps the
-    // framebuffer into it and describes the PIXEL geometry only - character geometry belongs to the
-    // terminal, which is this service. Same class mechanism as a driver's BAR, and for the same
-    // reason: the supervisor may not name a physical address.
-    //
-    // Off core 0 where the board has a DWC2, and it is hardware-earned: a full-screen repaint is
-    // millions of non-cacheable pixel stores in one un-preemptible stretch, and sharing a core with
-    // dwc2's 125 us split-transaction windows produced NYET storms and a six-second keyboard stall.
-    // That reasoning, and the two services that move with this one, are at `board::CONSOLE_CORE`.
-    ("console", CONSOLE_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     8 * 1024 * 1024, board::CONSOLE_CORE, &["events"], 0, 0,
-     godspeed_sdk::service_context::hwclass::FRAMEBUFFER),
-    // NO NET_DEVICE, AND THAT IS THE CHANGE. This row granted it on aarch64, described as "set where
-    // it is used" - and it had not been used for a month. The Pi 4's GENET moved into `nic-driver`
-    // itself in 2026-08 (CLAUDE.md 6.4), so the service drives the MAC through its own register
-    // window and calls no NetFrame syscall; arm32 reaches frames by IPC to `dwc2`; x86 and riscv64
-    // never had it. The kernel's own aarch64 file says so in as many words: "`nic-driver` still holds
-    // the NET_DEVICE capability and simply does not use it on this port."
-    //
-    // A capability granted to nobody's benefit is not free. It is standing authority to move ethernet
-    // frames through the kernel, held by a service that a compromise would then inherit - the exact
-    // thing 3.1 and 26.9 ask to be granted deliberately or not at all. The comment above was the
-    // giveaway: "the grant is simply never exercised" is a sentence about a grant that should not
-    // exist, not a justification for one.
-    //
-    // This is step 1 of the three `backlog/21` records, in the order it prescribes: the grant first
-    // (one line, provable by a boot), the SDK wrappers second, syscalls 42-44 last. Steps 2 and 3 are
-    // kernel and SDK surface and are NOT taken here.
-    ("nic-driver", NIC_DRIVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     16 * 1024 * 1024, 1, board::NIC_PEERS, 0, 0,
-     // x86: named by the bus. 0x020000 is class 0x02 network, subclass 0x00 ethernet - the class
-     // EVERY PCI ethernet controller reports, whoever made it.
-     //
-     // This is the case that shows what class-code addressing is FOR. `HwClass::Nic` granted MMIO
-     // only to two hard-coded vendor/device IDs (Intel 8086:100E and Realtek 10EC:8168), so a third
-     // NIC needed a KERNEL REBUILD to be driven at all - the exact thing step D exists to end. By
-     // the class, any ethernet controller is addressable and the kernel needs to know none of them.
-     //
-     // `BAR_AUTO` rather than an index, because the two supported NICs already disagree: the e1000
-     // puts its registers in BAR0 while the RTL8168 puts I/O ports there and its registers in BAR2.
-     // "The first mapped memory BAR" is what the old scan did and what both need.
-     //
-     // Everywhere else keeps the kind: the MAC is not on a PCI bus (LAN9514 over USB on the Pi 2,
-     // GENET on the Pi 4, dwmac on the VisionFive), so there is no class code to name and no table to
-     // find it in. Asked as `nic_on_pci`, a board fact set in `build.rs`, rather than as x86_64 -
-     // an aarch64 board with a PCIe NIC would want the class form and should get it by saying so.
-     if cfg!(nic_on_pci) {
-         godspeed_sdk::service_context::hwclass::pci(
-             0x02_00_00, godspeed_sdk::service_context::hwclass::BAR_AUTO, false)
-     } else { godspeed_sdk::service_context::hwclass::NIC }),
-    // The Pi 4's onboard CYW43455 radio, over SDIO (docs/wifi.md). Named by its device KIND,
-    // `hwclass::WIFI_SDIO`: the Arasan SD host controller it drives is at a FIXED SoC address on no
-    // enumerable bus, so the kernel grants the window - and the radio's power control - by that kind,
-    // and only where its boot census saw the controller answer. This row said `NONE` and the kernel
-    // granted both BY NAME, which is the name-keyed authority table step D removes: any service the
-    // supervisor spawned as `wifi-driver` got the radio (`docs/audio.md`, "No service names in the
-    // kernel").
-    //
-    // No DMA arena and no interrupt, deliberately: the firmware upload and every frame move by PIO
-    // (the contract says the same, and that it stays true), so neither was ever needed. This said both
-    // would arrive with the upload; it came without them (corrected 2026-10-08).
-    // Its send peers are `fs` (for `/system/shared/wifi/keys`) and `power` (the Arm clock lease), in the row below.
-    // NOT `events`, though every other driver here has it - the reasoning as written when it had none:
-    // it buys exactly one thing, automatic IPC tracing, and this service makes almost no IPC calls in
-    // this phase. Everything it reports goes through `ctx.log()`, which is the kernel ring and the
-    // serial line and needs no capability at all (§11.4). A grant that buys nothing is standing
-    // authority a compromise inherits (§3.1, §26.9), and it would also be a cap with no reacquisition
-    // path - Commandment IX - for a peer chaos restarts. It comes back with the phase that has traffic
-    // worth tracing, and with the reacquire-and-retry that then means something.
-    //
-    // Its device class is `WIFI_SDIO`, the kind the kernel grants the radio's window and power by (see
-    // the paragraph above).
-    #[cfg(has_wifi_driver)]
-    ("wifi-driver", WIFI_DRIVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     16 * 1024 * 1024, 3, &["fs", "power"], 0, 0,
-     godspeed_sdk::service_context::hwclass::WIFI_SDIO),
-    // The HD Audio controller (docs/audio.md). Named by the bus, like every PCI driver since step D:
-    // 0x040300 is class 0x04 multimedia, subclass 0x03 HD Audio, and the registers are in BAR0.
-    //
-    // A2 ADDS A DMA ARENA (`dma_pages` below): the command rings and a ring of sound. On this driver's
-    // death the kernel clears its device's bus mastering, keyed on the device it was given
-    // (`kernel/src/task/scheduler.rs`). WITH an interrupt (`pci_irq`): the stream interrupts as each
-    // period is played and the driver refills then; the kernel picks the vector from its MSI pool.
-    // One peer, `fs`, for `/system/services/<driver>/settings` - the volume and the mute kept across a restart (A4).
-    //
-    // CONFINED behind the IOMMU (§6.4), where there is one: every DMA the controller makes - the command
-    // rings, the buffer descriptor list, the ring of sound - is inside the arena, so nothing it does
-    // legitimately is refused, and a driver that pointed it elsewhere would fault instead of writing.
-    // The second confined driver after `xhci`; the kernel releases the confinement on its death by the
-    // device it was given, not its name (`kernel/src/task/scheduler.rs`).
-    #[cfg(has_audio_driver)]
-    ("audio-driver", AUDIO_DRIVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     16 * 1024 * 1024, 2, &["fs"], 0, 0,
-     godspeed_sdk::service_context::hwclass::pci_irq(0x04_03_00, 0, true)),
-    // The Pis' 3.5 mm jack (docs/audio.md, "The Pis"): PWM fed by the SoC's DMA engine. Named by its
-    // device kind - the kernel routes the jack's pins and starts the PWM clock as part of the grant,
-    // then maps the PWM and DMA pages and grants a DMA arena. `mode` says which Pi. One peer, `fs`, for
-    // `/system/services/<driver>/settings`.
-    #[cfg(has_pwm_audio)]
-    ("pwm-audio", PWM_AUDIO_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     16 * 1024 * 1024, 2, &["fs"], 0, PWM_AUDIO_BOARD,
-     godspeed_sdk::service_context::hwclass::AUDIO_PWM),
-    ("ping", PING_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, 0, &["pong"], 0, 0, 0),
+    // `block-driver` is not here: `BUILTIN`, by its contract - the SATA controller by PCI class where the machine has
+    // one, unconfined for the reason `UNCONFINED` records; otherwise the USB host that reports a disk bound
+    // (`usb_class_hosts`), given only while it does.
+    // `console` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "framebuffer"`), and on a board
+    // with a `dwc2` on the core `BOARD_PLACED` names, which is why.
+    // `nic-driver` is not here: `BUILTIN`, by its contract - a PCI class on a PC and the `nic` kind on a
+    // system-on-chip (`installed::DeviceGrant::on`), its peers where this image holds them.
+    // `wifi-driver` is not here: `BUILTIN`, by its contract's device kind (`hw_device = "wifi_sdio"`).
+    // `audio-driver` is not here: it comes in through the contributor's door, `BUILTIN` below.
+    // `pwm-audio` is not here either: `BUILTIN`, by its contract's device kind (`hw_device = "audio_pwm"`).
+    // `ping` REQUIRES core 0 (its contract's `core = 0`, the cross-core demo of 23.1), so its row is STRICT: on core 0
+    // or refused. Every other row's core is a preference, as its contract's `prefer_core` says.
+    ("ping", PING_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV | godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT,
+     64 * 1024 * 1024, 0, &["pong"], 0, 0, 0),
     ("upper", UPPER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     ("mem-pressure", MEM_PRESSURE_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     ("roster", ROSTER_ELF, 0, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
@@ -871,171 +727,356 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     ("holder", HOLDER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
 ];
 
-// The USB hosts below are INTERRUPT-DRIVEN where the kernel can route a vector (the xhci row says
-// where it cannot, and that driver polls). None of them names a vector: the
-// kernel derives it from the device class (`hw_irqs_for`), because routing a vector IS authority -
-// on ARM, granting the USB vector is exactly what takes the controller away from whoever held it.
-//
-// CONSOLE_PUSH is what makes a USB keyboard a keyboard. Its absence was once the whole of "the
-// keyboard does not work": correct transfers, valid HID reports, every push rejected. It also puts
-// these drivers inside the SHELL'S trust perimeter, because keystrokes are commands (SEC-2) - so
-// it is granted deliberately, and REBOOT is deliberately NOT.
-//
-// Cores 2 and 3 for xhci and ehci: when both busy-polled their controllers at ~100% CPU, co-locating
-// them on core 1 saturated it - starving networking and garbling the keyboard itself on the T630.
-//
-/// The USB host drivers, one row per controller, each present exactly where its image is.
+// THE USB HOST TABLE IS GONE (2026-12-06). It was five tables once - one per arch and an empty catch-all, which
+// is how `spawn xhci FAILED` survived three fixes - then one, each row present exactly where its image was. Now
+// each host is a `BUILTIN` row under the same `#[cfg(has_*)]` as its image, so the row and the embedding are still
+// one decision, and what a host is given is its contract: its device (`xhci` by PCI class with an interrupt on a
+// PC and by kind on a system-on-chip, `ehci` and `dwc2` by kind), its arena, its peers where this image holds them,
+// and CONSOLE_PUSH from `SYSTEM_ONLY` - what makes a USB keyboard a keyboard, and so inside the shell's trust
+// perimeter (SEC-2); REBOOT is deliberately not granted. None names a vector: the kernel derives it from the
+// device, because routing a vector is authority. Cores 2 and 3 for `xhci` and `ehci`: when both busy-polled at
+// ~100% CPU, co-locating them on core 1 saturated it on the T630, starving networking and garbling the keyboard.
+
+/// BUILT-IN DRIVERS THROUGH THE CONTRIBUTOR'S DOOR (`docs/driver-library.md`, "The contributor's door").
 ///
-/// THIS WAS FIVE TABLES - one per arch, plus an empty catch-all - and the comment on that last one
-/// is the reason this is now one: "an EMPTY list is why `spawn xhci FAILED` survived three separate
-/// fixes: the kernel found the controller, the build list named the service, the embed list named
-/// the arch, and this table still said there was nothing to spawn. Four places had to agree, and
-/// each one was silent about the others."
+/// Each is its image and its CONTRACT, the `.toml` in its crate, embedded as text and read at spawn by the
+/// same reader and the same rules as an installed package's (`check::contract`, `installed::device_grant`,
+/// `installed::memory_limit`). Nothing about it is written here: no privilege word, no peer list, no device
+/// word, no arena size. So a built-in driver can be given nothing a contributor's driver could not ask for,
+/// and its contract is what it is given rather than a copy of it that `contract_check.py` compares.
 ///
-/// A row's `#[cfg(has_*)]` is set by `build.rs` from the list that embeds the image, so the table
-/// and the embedding are now the SAME decision rather than two that must agree. A board with no USB
-/// host at all gets an empty table for the honest reason - no row's image was embedded - instead of
-/// by falling off the end of an arch list.
-const USB_IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
-    #[cfg(has_xhci)]
-    ("xhci", XHCI_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     64 * 1024 * 1024, 2, board::XHCI_PEERS,
-     godspeed_sdk::service_context::privbits::CONSOLE_PUSH, 0,
-     // Named by the bus, and WITH an interrupt where the kernel can route one (step D1b). 0x0C0330
-     // is the industry-standard class code for an xHCI controller - class 0x0C serial bus, subclass
-     // 0x03 USB, prog-if 0x30 xHCI - and its registers are in BAR0. `pci_irq` asks the kernel for a
-     // vector from its MSI pool; the caller never names one, because routing a vector is authority.
-     //
-     // `xhci_msi` is NOT "is it on PCI". The Pi 4's VL805 is a PCIe device and still takes the plain
-     // class: its MSI IS routed (`arch/aarch64/pcie.rs`, `enable_msi`), but to the fixed vector the
-     // plain class carries (`XHCI_MSI_VECTOR`), not one drawn from the pool `pci_irq` asks; the
-     // VisionFive's Cadence core has no interrupt controller wired up at all and the driver polls,
-     // which it is built to do. (2026-10-09: this said the VL805 lacked a routable vector.)
-     // Asking for an interrupt that can never arrive is the failure invariant 12 exists to prevent.
-     //
-     // On x86 this is the strictest driver to move: the only IOMMU-CONFINED one, needing the largest
-     // DMA arena (292 pages for the 256-buffer scratchpad), with §22 Test 12 checking the whole chain
-     // end to end - confined to its arena, out-of-arena unmapped, and a keyboard actually enumerated
-     // THROUGH the confined domain.
-     if cfg!(xhci_msi) {
-         godspeed_sdk::service_context::hwclass::pci_irq(0x0C_03_30, 0, true)
-     } else {
-         godspeed_sdk::service_context::hwclass::XHCI
-     }),
-    #[cfg(has_ehci)]
-    ("ehci", EHCI_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     64 * 1024 * 1024, 3, board::EHCI_PEERS,
-     godspeed_sdk::service_context::privbits::CONSOLE_PUSH, 0,
-     godspeed_sdk::service_context::hwclass::EHCI),
-    // arm32's USB host: keyboard, mass storage and USB-net all sit behind it, which is why
-    // `nic-driver` and `block-driver` both name it as a peer on that port.
-    //
-    // `wifi-usb` is its second peer where that service exists: the host TELLS the dongle's driver when it
-    // binds or loses the dongle (`godspeed_wifi::usbfn::NOTE_RADIO`), so the driver blocks instead of
-    // asking on a timer. One message kind, no reply expected, sent with `try_send` (docs/wifi-usb.md, U1b).
-    #[cfg(has_dwc2)]
-    ("dwc2", DWC2_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     64 * 1024 * 1024, 0, board::DWC2_PEERS,
-     godspeed_sdk::service_context::privbits::CONSOLE_PUSH, 0,
-     godspeed_sdk::service_context::hwclass::DWC2),
-    // The USB WiFi dongle's driver (docs/wifi-usb.md). NO hardware grant - no window, no arena, no
-    // interrupt, no device class: everything it does to the chip is a request to the USB host that bound
-    // the dongle, which answers for that one device only (`godspeed_wifi::usbfn`). Its peers are that host
-    // and `fs`, which holds `/system/shared/wifi/keys` for the serve loop every radio shares (`godspeed_wifi::serve`, R4)
-    // - the same reason `wifi-driver` has it. Unplaced: it is idle until a dongle is there, and a radio's
-    // work is milliseconds at a time.
+/// What still differs, by design, and the whole of it: the image is in the supervisor rather than on the disk,
+/// so it is approved by whoever built the image rather than by an answer at install; and it is in `MANAGED`,
+/// so it is restarted for ever rather than [`installed::RESTARTS_MAX`] times.
+///
+/// The table may only GROW as rows leave `IMAGES`; a driver moves here when its contract can
+/// say everything its row said.
+const BUILTIN: &[(&str, &[u8], &str)] = &[
+    #[cfg(has_audio_driver)]
+    ("audio-driver", AUDIO_DRIVER_ELF, include_str!("../../audio-driver/contracts/audio-driver.toml")),
+    #[cfg(has_hw_enumerator)]
+    ("hw-enumerator", HW_ENUMERATOR_ELF, include_str!("../../hw-enumerator/contracts/hw-enumerator.toml")),
+    #[cfg(has_pwm_audio)]
+    ("pwm-audio", PWM_AUDIO_ELF, include_str!("../../pwm-audio/contracts/pwm-audio.toml")),
+    #[cfg(has_wifi_driver)]
+    ("wifi-driver", WIFI_DRIVER_ELF, include_str!("../../wifi-driver/contracts/wifi-driver.toml")),
     #[cfg(has_wifi_usb)]
-    ("wifi-usb", WIFI_USB_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
-     8 * 1024 * 1024, u32::MAX, board::WIFI_USB_PEERS, 0, 0, 0),
+    ("wifi-usb", WIFI_USB_ELF, include_str!("../../wifi-usb/contracts/wifi-usb.toml")),
+    #[cfg(has_dwc2)]
+    ("dwc2", DWC2_ELF, include_str!("../../dwc2/contracts/dwc2.toml")),
+    #[cfg(has_xhci)]
+    ("xhci", XHCI_ELF, include_str!("../../xhci/contracts/xhci.toml")),
+    #[cfg(has_ehci)]
+    ("ehci", EHCI_ELF, include_str!("../../ehci/contracts/ehci.toml")),
+    ("nic-driver", NIC_DRIVER_ELF, include_str!("../../nic-driver/contracts/nic-driver.toml")),
+    ("console", CONSOLE_ELF, include_str!("../../console/contracts/console.toml")),
+    ("block-driver", BLOCK_DRIVER_ELF, include_str!("../../block-driver/contracts/block-driver.toml")),
 ];
 
-/// A build that EMBEDDED a USB host image must have a row to spawn it with.
+/// SYSTEM-ONLY AUTHORITY, and who holds it: the ONLY thing a built-in driver can be given that a contributor's
+/// cannot ask for. Its contract still declares it, so the declaration and the grant stay one; this says which
+/// built-in the declaration is honoured for. A contract that declares it and is not named here is not started.
 ///
-/// This is the failure the five-table version kept producing, stated as a compile error: the kernel
-/// found the controller, the build list named the service, the embed list named the arch - and the
-/// table still said there was nothing to spawn, silently, because an absent arch arm fell through to
-/// an empty list. Now the row and the embedding come from the same `build.rs` list, and this refuses
-/// the build if they ever come apart again. A board with no USB host at all sets no `has_*` cfg, so
-/// it is not asked the question.
-#[cfg(any(has_xhci, has_dwc2))]
-const _: () = assert!(!USB_IMAGES.is_empty(),
-    "a USB host image was embedded but USB_IMAGES has no row for it");
+/// `PCI_CFG` (operator, 2026-12-04): READ one configuration register of ANY PCI device, select-and-fetch
+/// indivisibly, never a write. That is bus discovery - the system's job - and `hw-enumerator` is its one holder: a
+/// driver for one device is told where its own device is and needs no more. Write access to config space is not
+/// granted to anyone, because it would be every BAR and command register on the bus. (It was once a WRITE to 0xCF8
+/// and a READ of 0xCFC as two syscalls; the pair is stateful, so two callers read each other's device, and the
+/// kernel drives the same registers on its spawn and kill paths - so it is one indivisible read.)
+///
+/// `CONSOLE_PUSH` (operator, 2026-12-06): push bytes into the console input ring the shell reads as typed commands -
+/// what makes a USB keyboard a keyboard, and so the authority to type commands (CLAUDE.md 6.4, SEC-2). Its holders
+/// are the USB hosts, which decode the keyboard themselves; a contributor's USB device is served through its host and
+/// needs none. A host holds it here when it comes through the door.
+const SYSTEM_ONLY: &[(&str, u32)] = &[
+    ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
+    ("dwc2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
+    ("ehci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
+    ("xhci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
+];
+
+/// THE SUPERVISOR'S PLACEMENT, OVER A BUILT-IN CONTRACT'S PREFERENCE, and the one reason it may: a board whose USB host
+/// is a single-channel DWC2 gives that driver core 0 to itself (`board::CONSOLE_CORE` says why: a full-screen repaint
+/// sharing dwc2's core produced NYET storms and a six-second keyboard stall). That is a fact about the BOARD, and a
+/// contract is one file for every board, so the contract states its preference and this states where the board
+/// moves it (operator, 2026-12-06: "the supervisor's dwc2 placement wins over a contract's preference, recorded
+/// beside it"). On every other board each core here is the contract's own. Built-in drivers only: an installed
+/// package's core is its contract's. A PREFERENCE only (`prefer_core`): a contract that REQUIRES a core (`core`) is
+/// never moved, and a built-in that requires one and is named here is not started (`Row::from_contract`).
+const BOARD_PLACED: &[(&str, u32)] = &[
+    ("console", board::CONSOLE_CORE),
+    ("block-driver", board::BLOCK_CORE),
+];
+
+/// The PCI class of the EHCI kind's device (USB 2, EHCI): the device a spawn of that kind names (backlog/fixed/129).
+pub const EHCI_CLASS: u32 = 0x0C_03_20;
+/// The PCI classes of the two kinds that are on a bus on some boards and soldered to the SoC on others: xHCI, ethernet.
+pub const XHCI_CLASS: u32 = 0x0C_03_30;
+pub const NIC_CLASS: u32 = 0x02_00_00;
+
+/// The PCI class behind a device kind that may be on a bus (`XHCI`, `NIC`), `None` for any other.
+pub fn kind_bus_class(hw: u32) -> Option<u32> {
+    use godspeed_sdk::service_context::hwclass;
+    match hw & !hwclass::PCI_CONFINE {
+        hwclass::XHCI => Some(XHCI_CLASS),
+        hwclass::NIC => Some(NIC_CLASS),
+        _ => None,
+    }
+}
+
+/// A BUILT-IN DRIVER WHOSE DEVICE THE IOMMU MUST NOT CONFINE, and why: the only drivers a contract's
+/// `hw_confine = false` is honoured for (operator, 2026-12-04, option 1 of `docs/driver-library.md`, "a driver the
+/// IOMMU must not confine"). A package that asks is refused; a built-in not named here is not started. Without an
+/// IOMMU nothing is confined anyway, so this decides one thing: kernel-equivalent reach where a machine could have
+/// bounded it (CLAUDE.md 6.4).
+const UNCONFINED: &[(&str, &str)] = &[
+    ("block-driver", "the AHCI controller keeps a stale DMA pointer from the firmware, and confinement faults it - measured on the T630 (CLAUDE.md 6.4)"),
+    ("ehci", "the controller legitimately reaches firmware and hub regions outside any arena that could be granted, and confinement faults the keyboard - the T630 (docs/iommu.md 4a)"),
+];
+
+/// Who a spawn row's peers are: written in the row, or requested by its contract.
+enum RowPeers {
+    Table(&'static [&'static str]),
+    Contract(check::Contract),
+}
+
+/// One program the supervisor can start from an image it holds, whichever table it came from. Every reader of
+/// "what can this supervisor start, and with what" goes through [`rows`], so a driver moving to `BUILTIN` is
+/// seen the same by all of them.
+struct Row {
+    name: &'static str,
+    image: &'static [u8],
+    flags: u32,
+    mem: u64,
+    core: u32,
+    peers: RowPeers,
+    privs: u32,
+    mode: u32,
+    hw: u32,
+    /// A device kind given instead of `hw` on a system-on-chip, when a contract names both ([`Row::hw_on`]).
+    kind: Option<u32>,
+    dma_pages: u32,
+}
+
+impl Row {
+    /// The device this row is given on this machine: `hw`, or its kind on a system-on-chip (`installed::DeviceGrant::on`).
+    fn hw_on(&self, on_soc: bool) -> u32 {
+        match self.kind {
+            Some(k) if on_soc => k,
+            _ => self.hw,
+        }
+    }
+
+    fn has_peer(&self, p: &str) -> bool {
+        match &self.peers {
+            RowPeers::Table(t) => t.contains(&p),
+            RowPeers::Contract(c) => c.peers().any(|q| q == p),
+        }
+    }
+
+    fn from_table(r: &(&'static str, &'static [u8], u32, u64, u32, &'static [&'static str], u32, u32, u32)) -> Row {
+        let &(name, image, flags, mem, core, peers, privs, mode, hw) = r;
+        // No hand-written row holds a DMA device any more: every driver is `BUILTIN` (2026-12-06).
+        Row { name, image, flags, mem, core, peers: RowPeers::Table(peers), privs, mode, hw, kind: None, dma_pages: 0 }
+    }
+
+    /// A built-in driver's row, read from its contract. Refused, with the reason, when the contract does not
+    /// read or asks for what no driver is given; [`check_builtin`] says so at boot.
+    fn from_contract(&(name, image, text): &(&'static str, &'static [u8], &'static str)) -> Result<Row, check::Text> {
+        let (cname, _, c) = check::contract(text)?;
+        if cname != name {
+            let mut t = check::Text::new();
+            let _ = core::fmt::Write::write_fmt(&mut t, format_args!("its contract names `{}`", cname));
+            return Err(t);
+        }
+        let grant = installed::device_grant(&c)?;
+        let flags = if c.receives || grant.needs_endpoint { godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV } else { 0 };
+        let mut privs = 0;
+        use godspeed_sdk::service_context::privbits;
+        for (asked, bit, key) in [(c.pci_cfg, privbits::PCI_CFG, "pci_cfg"), (c.console_push, privbits::CONSOLE_PUSH, "console_push")] {
+            if !asked { continue; }
+            if !SYSTEM_ONLY.iter().any(|&(n, p)| n == name && p & bit != 0) {
+                let mut t = check::Text::new();
+                let _ = core::fmt::Write::write_fmt(&mut t,
+                    format_args!("it asks for {}, which is system-only and not recorded for it (SYSTEM_ONLY)", key));
+                return Err(t);
+            }
+            privs |= bit;
+        }
+        if !c.confine && !UNCONFINED.iter().any(|&(n, _)| n == name) {
+            let mut t = check::Text::new();
+            let _ = core::fmt::Write::write_fmt(&mut t,
+                format_args!("it asks not to be confined (hw_confine = false), and no reason is recorded for it (UNCONFINED)"));
+            return Err(t);
+        }
+        let board = BOARD_PLACED.iter().find(|&&(n, _)| n == name).map(|&(_, k)| k);
+        if let (Some(_), Some(p)) = (board, c.placement) {
+            if p.strict() {
+                let mut t = check::Text::new();
+                let _ = core::fmt::Write::write_fmt(&mut t, format_args!(
+                    "it REQUIRES core {} (`core`), and BOARD_PLACED moves it - a board may move a preference (`prefer_core`), never a requirement", p.core()));
+                return Err(t);
+            }
+        }
+        let core = board.or(c.placement.map(|p| p.core())).unwrap_or(u32::MAX);
+        // A required core travels as STRICT (9.2): started there or refused with `PlacementInvalid`, never moved.
+        let flags = flags | if c.placement.is_some_and(|p| p.strict()) { godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT } else { 0 };
+        Ok(Row { name, image, flags, mem: installed::memory_limit(&c), core,
+                 privs, mode: 0, hw: grant.hw_flags, kind: grant.kind, dma_pages: grant.dma_pages, peers: RowPeers::Contract(c) })
+    }
+}
+
+/// Does this image hold a program called `name` - one it can start, or the supervisor itself? A built-in driver's
+/// contract lists every peer it can have on any board, and is granted the ones this image holds
+/// (`docs/driver-library.md`, "What differs by board", option A, decided 2026-12-04): a peer with no program here
+/// would otherwise be a declared name the driver could acquire if anything ever took it, which is standing authority
+/// for nothing (3.1, 26.9).
+fn image_holds(name: &str) -> bool {
+    name == "supervisor" || rows().any(|r| r.name == name)
+}
+
+/// Every program this supervisor holds an image for. A built-in driver whose contract does not read is left
+/// out, so nothing treats it as running or startable; [`check_builtin`] names it at boot, and a spawn of it says why.
+fn rows() -> impl Iterator<Item = Row> {
+    IMAGES.iter().map(Row::from_table)
+        .chain(BUILTIN.iter().filter_map(|b| Row::from_contract(b).ok()))
+}
+
+/// Say at boot, loudly, any built-in driver whose contract the supervisor cannot act on: it is not started.
+fn check_builtin(ctx: &ServiceContext) {
+    for m in usb_matches().skip(USB_MATCH_MAX) {
+        ctx.log_fmt(format_args!("supervisor: built-in {} NOT STARTED for its USB device {:04x}:{:04x} - room for {} (USB_MATCH_MAX)",
+            m.driver, m.vid, m.pid, USB_MATCH_MAX));
+    }
+    for b in BUILTIN {
+        if let Err(why) = Row::from_contract(b) {
+            ctx.log_fmt(format_args!("supervisor: built-in {} NOT STARTED - its contract: {}", b.0, why.as_str()));
+        }
+    }
+}
+
+
+/// The core a spawn is placed on (CLAUDE.md 9.2), the supervisor's choice: the kernel places a spawn on the core it
+/// is given, or refuses, and ran the round-robin below itself until 2026-12-14 (26.10, backlog/fixed/130).
+///
+/// A REQUIRED core (`strict`) is named as it is, up or not, so the kernel refuses it with `PlacementInvalid` when it
+/// is not: never moved. A PREFERRED core is named while it is up. Otherwise, or with no core asked for, the next ready
+/// core in turn, by position among the ready ids (which need not be `0..count`), and a preference that moved is said.
+pub fn place(ctx: &ServiceContext, next: &core::cell::Cell<u32>, name: &str, core: u32, strict: bool) -> u32 {
+    let asked = core != u32::MAX && core != 0xFFFF;
+    let ready = |c: u32| (0..).map_while(|k| ctx.inspect_ready_core(k)).any(|r| r == c);
+    if asked && (strict || ready(core)) {
+        return core;
+    }
+    let k = next.get();
+    next.set(k.wrapping_add(1));
+    let chosen = ctx.inspect_ready_core(k % ctx.inspect_core_count().max(1)).unwrap_or(0);
+    if asked {
+        ctx.log_fmt(format_args!(
+            "supervisor: {}'s preferred core {} is not ready - placing it on core {} instead (9.2 preference)", name, core, chosen));
+    }
+    chosen
+}
 
 /// Spawn `name` from a supervisor-held image, if we hold one. `None` means no image by that name is
 /// held here; the caller then asks the kernel, whose catalogue holds only the supervisor (step C).
-fn spawn_by_image(ctx: &ServiceContext, name: &str, core: u32, peers: &[&str],
+fn spawn_by_image(ctx: &ServiceContext, next: &core::cell::Cell<u32>, name: &str, core: u32, peers: &[&str],
                   installs: &[(&str, CapHandle)])
     -> Option<Result<Option<CapHandle>, godspeed_sdk::Error>>
 {
-    let &(_, image, flags, mem, table_core, table_peers, privs, mode, hw) =
-        IMAGES.iter().chain(USB_IMAGES.iter()).find(|(n, ..)| *n == name)?;
+    let row = match BUILTIN.iter().find(|b| b.0 == name) {
+        Some(b) => match Row::from_contract(b) {
+            Ok(r) => r,
+            Err(why) => {
+                ctx.log_fmt(format_args!("supervisor: built-in {} not started - its contract: {}", name, why.as_str()));
+                return Some(Err(godspeed_sdk::Error::InvalidArgument));
+            }
+        },
+        None => Row::from_table(IMAGES.iter().find(|(n, ..)| *n == name)?),
+    };
+    let hw = row.hw_on(ctx.soc() != godspeed_sdk::service_context::soc::NONE);
+    let (image, flags, mem, table_core, privs, mode) = (row.image, row.flags, row.mem, row.core, row.privs, row.mode);
+    let mut contract_peers: [&str; check::MAX_PEERS] = [""; check::MAX_PEERS];
+    let table_peers: &[&str] = match &row.peers {
+        RowPeers::Table(t) => t,
+        RowPeers::Contract(c) => {
+            let mut n = 0;
+            // A USB host of a contract that names `hw_usb_class` is given only by `spawn_usb_class`, which knows what the
+            // hosts report: by default it is NOT given, never given unasked.
+            let by_report = c.usb_class.is_some();
+            for p in c.peers().filter(|p| image_holds(p) && !(by_report && STORAGE_HOSTS.contains(p))) {
+                if n < contract_peers.len() { contract_peers[n] = p; n += 1; }
+            }
+            &contract_peers[..n]
+        }
+    };
     let mut req = godspeed_sdk::service_context::SpawnRequest::new(image, name);
-    // An explicit core from the caller wins (a RESTART override, 14.4); otherwise the table's
-    // preference, which is what the contract declares. The DIFFERENCE between those two is carried
-    // explicitly: an override is STRICT (reject if that core is not ready), a preference FALLS BACK
-    // to round-robin. Sending the preference as an override is what made `events` and `xhci` fail to
-    // spawn at all on a 2-core machine instead of landing on another core.
+    // An explicit core from the caller wins (a RESTART override, 14.4), and is STRICT. Otherwise the row's, which
+    // is what the contract says: STRICT when the contract REQUIRES it (`core`, carried in the row's flags), a
+    // preference that falls back to round-robin when it only PREFERS it (`prefer_core`). The two are told apart
+    // by the contract's own key, never guessed: sending every preference as strict is what once made `events`
+    // and `xhci` fail to spawn at all on a 2-core machine (CLAUDE.md 9.2).
+    // The supervisor chooses the core it names ([`place`]); the strict mark is its own and is not sent.
     let caller_chose = !(core == 0xFFFF || core == u32::MAX);
-    req.core         = if caller_chose { core } else { table_core };
-    req.flags        = flags | if caller_chose { godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT } else { 0 }
+    let strict       = caller_chose || flags & godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT != 0;
+    req.core         = place(ctx, next, name, if caller_chose { core } else { table_core }, strict);
+    req.flags        = (flags & !godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT)
                      | if is_watched(name) { godspeed_sdk::service_context::SPAWN_FLAG_WATCHED } else { 0 };
     req.memory_limit = mem;
     // Privileges the supervisor asks the child be given. The kernel refuses any bit the SUPERVISOR
     // does not itself hold, so this passes authority on rather than minting it.
     req.privileges   = privs;
     req.probe_mode   = mode;
-    req.hw_flags     = hw;
-    // WHICH device this class means, when the reporter told us (step D3). An identifier, not an
-    // address: the kernel reads that device's registers to learn its BAR and IRQ, so this grants
-    // nothing naming the class would not - it only removes the kernel's need to GUESS which device a
-    // class refers to. Zero when unknown, which is the pre-D3 behaviour exactly.
-    #[cfg(has_hw_enumerator)]
-    {
-        req.bdf = if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
-            ask_bdf_for_class(ctx, hw & 0x00FF_FFFF)
-        } else { 0 };
-    }
-    // The DMA arena a driver needs, in 4 KiB pages - for EVERY class, PCI or fixed: the kernel holds no
-    // size of its own (2026-10-21), and refuses a DMA device whose request names none. A SIZE, not an
-    // address - the kernel still decides WHERE the arena lives; this says only how big. Zero for a
-    // register-only driver.
+    // A device KIND is put behind the IOMMU on the contract's word, as a PCI class is (`hw_confine`, true unless
+    // `UNCONFINED` records why not, 6.4): the kernel reads the bit and no longer decides it for a kind (backlog/fixed/129).
+    // Added here, at the spawn, and not to `row.hw`, which the device questions compare kinds against.
+    let kind_confined = hw != 0 && hw & godspeed_sdk::service_context::hwclass::PCI == 0
+        && matches!(&row.peers, RowPeers::Contract(c) if c.confine);
+    req.hw_flags     = hw | if kind_confined { godspeed_sdk::service_context::hwclass::PCI_CONFINE } else { 0 };
+    // The clock a kind's grant starts (the audio PWM), at the rate its contract names (backlog/fixed/130).
+    req.hw_clock_hz  = match &row.peers { RowPeers::Contract(c) => c.clock_hz, _ => 0 };
+    // WHICH device this class means (step D3), named by the system's reporter and by nothing else. An identifier,
+    // not an address: the kernel reads that device's registers to learn its BAR and IRQ and refuses a device that
+    // is not there or not of the class, so this grants nothing naming the class would not. A built-in driver is
+    // not special here: like an installed package it is started on the device `hw-enumerator` names, or not at
+    // all, loudly. The kernel no longer guesses (it took the first of the class when given none, which is a
+    // choice and so policy, 26.10; removed 2026-12-14).
     //
-    // Kept beside the table rather than as a tenth column: it applies to the seven rows whose device
-    // DMAs, and widening every row to carry a field that is 0 for twenty of them would be noise. Folds into the row if that stops being true.
-    req.dma_pages    = match name {
-        // 64 KiB - the size `HwClass::Ahci` implied before the class had a name in the kernel.
-        "block-driver" => 16,
-        // 48 pages of control structures (command and event rings, DCBAA, ERST, ten per-device slices so a
-        // hub and what is behind it can be addressed at once - six until 2026-10-25, which the Wyse's two
-        // USB3 hubs, a keyboard, the WiFi dongle and the boot stick outnumbered), 256 scratchpad buffers (the T630's AMD xHCI
-        // asks for 256 and malfunctions without them), and the disk's 32 pages (its rings, its command
-        // page, its data page and two 56 KiB gather buffers, `services/xhci/src/msc.rs`), kept apart ON
-        // PURPOSE: the Pi 4 lost days to one page shared by a keyboard report, a hub's port status and the
-        // disk's CBW. The kernel held these sizes as a constant of its own until 2026-10-21.
-        "xhci" => 48 + 256 + 32,
-        // 64 KiB: the control transfer and the poll slots (`services/ehci`), as main had it. Not more: the
-        // driver zeroes both parts on every control transfer, and the xHCI-sized 1 MiB it once shared a
-        // constant with regressed back-port enumeration.
-        "ehci" => 16,
-        // 128 KiB: the Pi 2's channels, descriptors, the disk's 32 KiB write gather and the radio's receive
-        // ring of eight transfers (`services/dwc2`, `GATHER_BYTES`, `rtl::RX_SLOTS`); 64 KiB until 2026-10-22.
-        "dwc2" => 32,
-        // A page of DMA control blocks and a 128 KiB ring of PWM words (`services/pwm-audio`, 33 pages
-        // laid out), and three spare.
-        "pwm-audio" => 36,
-        // The rings and a receive ring of 256 x 2 KiB, to hold a whole 256 KiB receive window as it arrives
-        // (`RX_RING_COUNT` for the e1000 and the RTL8168, `RX_RING_DESCS` for GENET: 256 + 8 buffers of 2 KiB,
-        // 528 KiB exactly; `backlog/93`). It was 16, the EHCI default the NIC fell to.
-        "nic-driver" => 132,
-        // 68 KiB used, rounded up: the command rings (CORB 1 KiB, RIRB 2 KiB), the buffer descriptor
-        // list, and a 64 KiB ring of sound - about a third of a second at 48 kHz stereo (docs/audio.md).
-        "audio-driver" => 24,
-        _ => 0,
-    };
+    // A driver whose contract names ANOTHER disk as well (`hw_usb_class`: `block-driver`, whose disk is the AHCI
+    // controller on a PC and a USB stick everywhere else) is started without a PCI device where none is named, and
+    // given none: no window, no arena, no interrupt. Its contract says it has a second way to its work.
+    if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
+        let other_way = usb_class_contract(name).is_some();
+        match pci_device_for(ctx, name, hw & 0x00FF_FFFF, other_way) {
+            Some(0) => { req.hw_flags = 0; req.dma_pages = 0; }
+            Some(bdf) => req.bdf = bdf,
+            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+        }
+    }
+    // The EHCI kind is on PCI, and names its device the same way: the one `hw-enumerator` names for the EHCI class
+    // (backlog/fixed/129). The kernel took the first EHCI on the bus until 2026-12-14.
+    if hw & !godspeed_sdk::service_context::hwclass::PCI_CONFINE == godspeed_sdk::service_context::hwclass::EHCI {
+        match pci_device_for(ctx, name, EHCI_CLASS, false) {
+            Some(bdf) => req.bdf = bdf,
+            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+        }
+    }
+    // The xHCI and NIC kinds name a card on the bus where there is one, and otherwise the SoC's controller (0).
+    if let Some(class) = kind_bus_class(hw) {
+        match kind_device_for(ctx, name, class) {
+            Some(bdf) => req.bdf = bdf,
+            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+        }
+    }
+    // The DMA arena, in 4 KiB pages: a SIZE, never an address - the kernel decides WHERE it lives, and refuses a
+    // DMA device whose request names none. A `BUILTIN` driver's comes from its contract (`hw_dma`).
+    req.dma_pages    = if req.hw_flags == 0 && hw != 0 { 0 } else { row.dma_pages };
     // Peers likewise: a caller that has caps to provide passes them, otherwise the declared list.
     let use_peers = if peers.is_empty() { table_peers } else { peers };
     // Caller-provided peer caps, when there are any. The kernel checks each holds GRANT, so passing
-    // them is non-escalating (7.3) - the supervisor could transfer them outright.
+    // them is non-escalating (7.3) - the supervisor could transfer them outright - and installs each
+    // WITHOUT GRANT unless the spawn is PEERS_GRANT (`narrow_installed`, backlog/fixed/122): a wired peer
+    // can send to its peer, not hand it on.
     let mut ibuf = [0u8; 256];
     if !installs.is_empty() && !req.set_installs(&mut ibuf, installs) { return Some(Err(godspeed_sdk::Error::InvalidArgument)); }
     let mut buf = [0u8; 128];
@@ -1058,13 +1099,13 @@ mod meta;
 mod check;
 mod installed;
 
-/// The built-in driver of a USB device, by its vendor and product (`USB_MATCH`), if this image has one - and, given
+/// The built-in driver of a USB device, by its vendor and product (`usb_matches`), if this image has one - and, given
 /// the host the device is on, only one wired to that host: the dongle bound by `ehci` is not `wifi-usb`'s, whose peer
 /// is `xhci`. `None` for the host when none has said, which matches on any.
 fn in_tree_usb_driver_of(vid: u16, pid: u16, host: Option<u8>) -> Option<&'static str> {
-    USB_MATCH.iter()
+    usb_matches()
         .find(|m| m.vid == vid && m.pid == pid
-            && host.is_none_or(|h| usbdev::host_name(h).is_some_and(|n| m.peers.contains(&n))))
+            && host.is_none_or(|h| usbdev::host_name(h).is_some_and(|n| m.peers().contains(&n))))
         .map(|m| m.driver)
 }
 
@@ -1078,19 +1119,27 @@ fn usb_host() -> Option<&'static str> {
 /// The in-tree driver whose spawn row names PCI class `class`, if one does: the driver a package that names that class
 /// takes the device over from (`installed.rs`, `Installed::holds`).
 ///
-/// `nic_on_bus`: the kernel's `NIC` kind is a PCI ethernet controller on this machine. On riscv64 the kind resolves
-/// to the bus's controller when the scan finds one (QEMU `virt`'s e1000) and to the SoC MAC otherwise, so there a
-/// `NIC`-kind row drives class 0x020000 too, and a package that takes that class over must stand it down. Without
-/// this the two would share the device. Asked of the kernel once (`Installed::new`), never assumed from the ISA.
+/// `nic_on_bus`: a PCI ethernet controller is on this machine's bus. A `NIC`-kind row is started on a card on the bus
+/// where there is one (`kind_device_for`), so it drives class 0x020000 too, and a package that takes that class over
+/// must stand it down. Without this the two would share the device. Asked of `hw-enumerator` once (`Installed::new`), never assumed from the ISA.
 fn in_tree_driver_of(class: u32, nic_on_bus: bool) -> Option<&'static str> {
     use godspeed_sdk::service_context::hwclass;
-    IMAGES.iter().chain(USB_IMAGES.iter())
-        .find(|row| (row.8 & hwclass::PCI != 0 && row.8 & 0x00FF_FFFF == class)
-            || (nic_on_bus && class == 0x02_00_00 && row.8 == hwclass::NIC))
-        .map(|row| row.0)
+    rows()
+        .find(|row| (row.hw & hwclass::PCI != 0 && row.hw & 0x00FF_FFFF == class)
+            || (nic_on_bus && class == 0x02_00_00 && row.hw == hwclass::NIC))
+        .map(|row| row.name)
 }
 
-/// The test-probe image - 193 test modes in one binary (docs/probe-params-design.md).
+/// The built-in driver of the FIXED device kind `kind` on this machine: the row that names the kind. A package that
+/// names it takes the device over from that driver, as it does for a PCI class (`installed::device_key`).
+fn in_tree_driver_of_kind(kind: u32) -> Option<&'static str> {
+    use godspeed_sdk::service_context::hwclass;
+    rows().find(|row| ((row.hw & hwclass::PCI == 0 && row.hw == kind) || row.kind == Some(kind))
+        && kind != hwclass::NONE && kind != hwclass::TEST_IRQ)
+        .map(|row| row.name)
+}
+
+/// The test-probe image - 195 test modes in one binary (docs/probe-params-design.md).
 ///
 /// NOT PRESENT IN A BARE-METAL BUILD, and that is the point of it living here rather than in the
 /// kernel. It used to be `include_bytes!` in `kernel/src/task/mod.rs` with no cfg at all, so every
@@ -1113,15 +1162,23 @@ pub fn spawn_probe_row(ctx: &ServiceContext, r: probes::Row) -> Result<(), godsp
     let mut req = godspeed_sdk::service_context::SpawnRequest::new(PROBE_ELF, name);
     req.flags = if recv { godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV } else { 0 };
     if probes::peers_grant_of(name) { req.flags |= godspeed_sdk::service_context::SPAWN_FLAG_PEERS_GRANT; }
-    // A probe's core is a PREFERENCE, as a catalogue row's was: a machine with fewer cores must still
-    // run the suite rather than lose the probes that name a core it lacks.
-    req.core         = core.unwrap_or(u32::MAX);
+    // A probe's core is a PREFERENCE: a machine with fewer cores must still run the suite rather than lose the
+    // probes that name a core it lacks. Except where requiring it is the test (`core_strict_of`, §22 Test 10C).
+    // A probe is a test row, outside the spawn state, so a probe with no core starts its turn from its own name:
+    // the probes with no core spread over the ready cores, and the same suite places them the same way each run.
+    let next = core::cell::Cell::new(name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)));
+    req.core         = place(ctx, &next, name, core.unwrap_or(u32::MAX), probes::core_strict_of(name));
     req.memory_limit = if mem_mib == 0 { 64 * 1024 * 1024 } else { (mem_mib as u64) * 1024 * 1024 };
     req.privileges   = probes::privileges_of(name);
     req.probe_mode   = mode;
     req.hw_flags     = probes::hw_class_of(name);
     let mut buf = [0u8; 128];
-    ctx.spawn_image(&mut req, &mut buf, peers).map(|_| ())
+    // Nothing wires to a probe through the supervisor, so the endpoint cap the spawn hands back is let go
+    // at once. `.map(|_| ())` dropped the HANDLE and kept the slot: one leaked cap per probe with an
+    // endpoint, and a full `osdev run` filled the 64-slot table part-way through its probes, after which
+    // every spawn the supervisor made with an endpoint - a restart of `shell` or `fs` included - came back
+    // as a failure, though the kernel had started the child (backlog/90 D27).
+    ctx.spawn_image(&mut req, &mut buf, peers).map(|cap| let_go(ctx, cap))
 }
 
 /// Bare-metal carries no probe image, so there is nothing to start. Loud rather than silent: a probe
@@ -1137,9 +1194,10 @@ pub fn spawn_probe_row(ctx: &ServiceContext, r: probes::Row) -> Result<(), godsp
 //
 // As the supervisor spawns the real services it records, in a bounded no-heap map, the SEND|GRANT
 // endpoint cap each spawn hands back. It is what wires dependents: `spawn_wired` installs a peer's
-// cap from here, and a restart refreshes the entry in place. Only what `map_keeps` names is kept -
+// cap from here (the kernel takes GRANT off the child's copy, backlog/fixed/122), and a restart refreshes
+// the entry in place. Only what `map_keeps` names is kept -
 // watched services, USB device drivers, and peers some row names - so on-demand programs never fill
-// it. The 193 test probes are test infra (out of scope) and are spawned with their parameters from
+// it. The 195 test probes are test infra (out of scope) and are spawned with their parameters from
 // `probe/src/table.rs` - the table that used to be 193 rows of the kernel service catalogue
 // (docs/probe-params-design.md).
 // ───────────────────────────────────────────────────────────────────────────────
@@ -1160,6 +1218,9 @@ struct NameCapMap {
     /// (`release_handoff`, once per message). One slot - a new one frees the old - so the supervisor
     /// never holds more than one cap to an on-demand program, and none between messages.
     handoff: u32,
+    /// The round-robin cursor for a spawn whose core is the supervisor's to choose ([`place`]): kept with the
+    /// spawn state, never a static (Commandment VI), and lost with a supervisor restart like the map itself.
+    next_core: core::cell::Cell<u32>,
 }
 impl NameCapMap {
     const fn new() -> Self {
@@ -1169,6 +1230,7 @@ impl NameCapMap {
             caps:  [u32::MAX; NAME_MAP_MAX],
             count: 0,
             handoff: u32::MAX,
+            next_core: core::cell::Cell::new(0),
         }
     }
     /// Hold `cap` for the caller of the spawn that produced it, freeing any cap held before.
@@ -1225,7 +1287,7 @@ impl NameCapMap {
 fn spawn_wired(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, peers: &[&str]) -> bool {
     let mut installs: [(&str, CapHandle); 4] = [("", CapHandle(0)); 4];
     let mut n = 0usize;
-    for &p in peers {
+    for &p in peers.iter().filter(|p| image_holds(p)) {
         if n >= installs.len() { break; }
         match map.get(p) {
             Some(slot) => { installs[n] = (p, CapHandle(slot)); n += 1; }
@@ -1239,7 +1301,7 @@ fn spawn_wired(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, peers: &[
     // A supervisor-held image goes down SpawnImage, carrying the same provided caps. Without this
     // a wired service could not move at all: `fs` is spawned with `block-driver`'s cap PROVIDED
     // rather than name-resolved, and the kernel has no row to spawn it from once its image is here.
-    if let Some(r) = spawn_by_image(ctx, name, 0xFFFF, &[], &installs[..n]) {
+    if let Some(r) = spawn_by_image(ctx, &map.next_core, name, 0xFFFF, &[], &installs[..n]) {
         return match r {
             Ok(Some(cap)) => {
                 record_name(ctx, map, name, cap);
@@ -1311,8 +1373,13 @@ fn record_name_quiet(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, cap
 /// The spawn itself is identical to `ctx.spawn` - the new syscall just also hands back a cap.
 /// Returns true if the service spawned with an endpoint cap (used by the restart loop).
 fn spawn_mapped(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u32) -> bool {
+    spawn_mapped_with(ctx, map, name, core, &[])
+}
+
+/// [`spawn_mapped`] with its peers given (none: the row's own).
+fn spawn_mapped_with(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u32, peers: &[&str]) -> bool {
     // A supervisor-held image goes down the SpawnImage path; the kernel has no row for it.
-    if let Some(r) = spawn_by_image(ctx, name, core, &[], &[]) {
+    if let Some(r) = spawn_by_image(ctx, &map.next_core, name, core, peers, &[]) {
         return match r {
             Ok(Some(cap)) => { record_name(ctx, map, name, cap); true }
             Ok(None) => true,            // spawned; no endpoint to record
@@ -1328,8 +1395,159 @@ fn spawn_mapped(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u3
     false
 }
 
-/// Ask `hw-enumerator` which device carries this class code. Zero means "no answer" - the kernel
-/// then resolves the class against its own scan, exactly as before D3.
+/// The contract of a built-in that names `hw_usb_class` (`block-driver`), `None` for every other name.
+fn usb_class_contract(name: &str) -> Option<check::Contract> {
+    let b = BUILTIN.iter().find(|b| b.0 == name)?;
+    let (_, _, c) = check::contract(b.2).ok()?;
+    c.usb_class.is_some().then_some(c)
+}
+
+/// THE USB HOSTS A STORAGE DRIVER IS GIVEN NOW (operator, 2026-12-06, option B of `docs/driver-library.md`,
+/// "`block-driver`'s USB host from the device report"): each host its contract names that this image holds and that
+/// last reported a disk bound (`usbdev::STORAGE`) - and none at all where this machine has the PCI device its
+/// contract also names, because that device is its disk there and a USB host would be standing authority it never
+/// uses (3.1, 26.9). So the PCs' `block-driver` is never given `xhci`, and a board's is given its host only while the
+/// stick is in it. `pci_absent` is asked by the caller, once ([`pci_class_absent`]).
+fn usb_class_hosts(c: &check::Contract, usb: &UsbState, pci_absent: bool) -> ([&'static str; 2], usize) {
+    let mut out = [""; 2];
+    let mut n = 0;
+    if !pci_absent { return (out, 0); }
+    for &h in STORAGE_HOSTS {
+        let reported = (0..usbdev::HOSTS).any(|i| usbdev::host_name(i as u8) == Some(h) && usb.storage[i]);
+        if reported && image_holds(h) && c.peers().any(|p| p == h) && n < out.len() {
+            out[n] = h;
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
+/// Is there NO device of the contract's PCI class on this machine? `Some(true)` for a contract naming none, and where
+/// there is no configuration space to scan (no `hw-enumerator`: the Pi 2). Asked of `hw-enumerator`, as a driver's BDF
+/// is. `None` when it does not answer (killed, or still starting): NOT taken as absent, so a USB host is never granted
+/// on a guess, and NOT taken as present either, because a driver started on that answer would keep it for its whole
+/// life. A caller given `None` sets `UsbState::storage_unsure`, and [`storage_recheck`] asks again until it can say.
+fn pci_class_absent(ctx: &ServiceContext, c: &check::Contract) -> Option<bool> {
+    let Some(class) = c.pci_class else { return Some(true) };
+    #[cfg(has_hw_enumerator)]
+    {
+        ask_bdf_answer(ctx, class).map(|bdf| bdf == 0)
+    }
+    #[cfg(not(has_hw_enumerator))]
+    {
+        let _ = (ctx, class);
+        Some(true)
+    }
+}
+
+/// Spawn a built-in that names `hw_usb_class` with the USB hosts it is given now ([`usb_class_hosts`]) beside its
+/// other peers, and record it in the map. `core` as [`spawn_mapped`] takes it.
+fn spawn_usb_class(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, name: &str, core: u32) -> bool {
+    let Some(c) = usb_class_contract(name) else { return spawn_mapped(ctx, map, name, core) };
+    let absent = pci_class_absent(ctx, &c);
+    if absent.is_none() {
+        ctx.log_fmt(format_args!(
+            "supervisor: {} started with no USB host - hw-enumerator could not say whether this machine has its PCI disk controller; asked again until it can", name));
+        usb.storage_unsure.set(true);
+    }
+    let (hosts, nh) = usb_class_hosts(&c, usb, absent == Some(true));
+    let mut peers: [&str; check::MAX_PEERS] = [""; check::MAX_PEERS];
+    let mut n = 0;
+    for p in c.peers().filter(|p| image_holds(p) && !STORAGE_HOSTS.contains(p)) {
+        if n < peers.len() { peers[n] = p; n += 1; }
+    }
+    for &h in &hosts[..nh] {
+        if n < peers.len() { peers[n] = h; n += 1; }
+    }
+    if nh > 0 {
+        ctx.log_fmt(format_args!("supervisor: {} given {} - it reports a USB disk bound", name, hosts[0]));
+    }
+    // An empty list would mean "the row's own", which for this contract is the same minus the hosts.
+    let ok = spawn_mapped_with(ctx, map, name, core, &peers[..n]);
+    // What this instance holds, so [`storage_recheck`] can tell whether it holds what it should.
+    if let Some(i) = BUILTIN.iter().position(|b| b.0 == name) {
+        if i < usb.given.len() { usb.given[i].set(if ok { Some((hosts, nh)) } else { None }); }
+    }
+    ok
+}
+
+/// A STORAGE DRIVER STARTED ON AN UNANSWERED QUESTION IS STARTED AGAIN ONCE IT IS ANSWERED. Whether `block-driver`
+/// is given a USB host depends on `hw-enumerator` saying the machine has no PCI disk controller
+/// ([`pci_class_absent`]). Under a storm both die together; asked while `hw-enumerator` was restarting, the answer
+/// was `None`, the driver was started with no host, and nothing looked again: the host's disk report had not CHANGED,
+/// so [`storage_report`] never acted, and the driver's own self-heal needs a host it was never given. Storage stayed
+/// down after `chaos max-carnage` on the VisionFive (2026-12-11). So: while `UsbState::storage_unsure` is set, the
+/// main loop wakes on a bound and asks here; once the answer comes, a driver this supervisor started (`given`) whose
+/// hosts differ from what it should hold is restarted, by a kill the ordinary restart path answers. One adopted from
+/// a previous supervisor (`given` is `None`) is left as it is, as [`storage_report`] leaves it.
+fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
+    if !usb.storage_unsure.get() { return; }
+    for (i, b) in BUILTIN.iter().enumerate() {
+        let Some(c) = usb_class_contract(b.0) else { continue };
+        let Some(absent) = pci_class_absent(ctx, &c) else { return };   // still cannot say; the next pass asks
+        let Some(had) = usb.given.get(i).and_then(|g| g.get()) else { continue };
+        let want = usb_class_hosts(&c, usb, absent);
+        if want == had || !name_alive(ctx, b.0) { continue; }
+        ctx.log_fmt(format_args!(
+            "supervisor: {} is restarted to hold the USB host(s) it should ({} now, {} given) - hw-enumerator answers again",
+            b.0, want.1, had.1));
+        if let Err(e) = ctx.kill(b.0) {
+            ctx.log_fmt(format_args!("supervisor: {} could not be restarted ({:?}) - it keeps the hosts it has", b.0, e));
+        }
+    }
+    usb.storage_unsure.set(false);
+}
+
+/// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`. `None` when it names none, or
+/// cannot be asked - and then the driver is not started, and this says which and why (invariant 12). Where there is
+/// no reporter (no PCI on this board) no PCI device can be named.
+///
+/// `other_way`: its contract names a second device it can do its work through (`hw_usb_class`). Then no device named
+/// is `Some(0)`, start it with no PCI device, said - never a guess at one.
+fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool) -> Option<u32> {
+    #[cfg(has_hw_enumerator)]
+    let why = match ask_bdf_answer(ctx, class) {
+        Some(0) => "hw-enumerator reports no device of it on this machine",
+        Some(bdf) => return Some(bdf),
+        None => "hw-enumerator did not say which device carries it",
+    };
+    #[cfg(not(has_hw_enumerator))]
+    let why = "this board has no hw-enumerator to name a PCI device";
+    if other_way {
+        ctx.log_fmt(format_args!(
+            "supervisor: {} started with no PCI device of class {:#08x} - {}; its contract's other device (hw_usb_class) is its way to its work", name, class, why));
+        Some(0)
+    } else {
+        ctx.log_fmt(format_args!(
+            "supervisor: {} not started - it drives PCI class {:#08x} and {}, and a driver is started only on a device the system named", name, class, why));
+        None
+    }
+}
+
+/// The device a spawn of the `XHCI` or `NIC` kind names: the one `hw-enumerator` names for the kind's class on the
+/// bus, or 0 for the controller soldered to this board's SoC when the bus has none. A card on the bus is preferred
+/// to the SoC's controller, and that preference is the supervisor's: the kernel searched the bus first itself until
+/// 2026-12-14, a choice between two devices (backlog/fixed/130). `None`: no answer, and the driver is not started.
+pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u32> {
+    #[cfg(has_hw_enumerator)]
+    {
+        let answer = ask_bdf_answer(ctx, class);
+        if answer.is_none() {
+            ctx.log_fmt(format_args!(
+                "supervisor: {} not started - hw-enumerator did not say whether a device of class {:#08x} is on the bus, so the device it drives cannot be named", name, class));
+        }
+        answer
+    }
+    #[cfg(not(has_hw_enumerator))]
+    {
+        // No bus to report on this board: the kind means the SoC's controller.
+        let _ = (ctx, name, class);
+        Some(0)
+    }
+}
+
+/// Ask `hw-enumerator` which device carries this class code: `Some(bdf)`, `Some(0)` when it has none, `None` when
+/// it gave no answer - and then the driver asking is not started ([`pci_device_for`]).
 ///
 /// **ASKED AT SPAWN TIME, NOT CACHED, and that is deliberate.** A cached table would be a SNAPSHOT,
 /// and the thing it describes changes: `hw-enumerator` restarts like any service, and a driver
@@ -1342,7 +1560,7 @@ fn spawn_mapped(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u3
 /// forbidden) and unowned global mutable state (§3.9, Commandment VI). Both, in one helper, to avoid
 /// one IPC round trip per driver spawn. The checker refused it, correctly.
 ///
-/// Best effort: any failure returns 0 and the machine boots exactly as it did before.
+/// Any failure is `None`, said, and the driver is not started: a driver is never handed a device by guess.
 ///
 /// **AN ANSWER IS TAKEN ONLY FOR THE QUESTION IT NAMES.** The reply comes back on this service's
 /// mailbox, where an answer that missed its deadline is still waiting - and the next question takes it.
@@ -1352,9 +1570,9 @@ fn spawn_mapped(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u3
 /// address, and confined the SATA controller to `xhci`'s arena and `xhci` to the audio driver's. So
 /// `hw-enumerator` echoes the class it was asked about, and an answer for another class is said and
 /// discarded: the question is asked again, which takes the answer that is now waiting, up to
-/// `TRIES` times. Still no matching answer is 0 - the kernel's own scan - never a wrong device.
+/// `TRIES` times. Still no matching answer is `None` - the driver is not started - never a wrong device.
 #[cfg(has_hw_enumerator)]
-fn ask_bdf_for_class(ctx: &ServiceContext, class_code: u32) -> u32 {
+fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     use godspeed_sdk::service_context::hwclass::{BY_CLASS as OP_BY_CLASS, PREFER_OWN};
     // A driver drives a device that stands for itself, not a display's companion function: the T630
     // has two HD Audio controllers, the HDMI one at 00:01.1 beside its GPU and the analog one at
@@ -1362,10 +1580,16 @@ fn ask_bdf_for_class(ctx: &ServiceContext, class_code: u32) -> u32 {
     // The reporter says which device is a companion; preferring the other is this decision.
     const ANSWER_SECS: i64 = 2;
     // One stale answer costs one more ask; more than that in a row is a reporter that is not answering
-    // this question, and the kernel's scan is the better answer.
+    // this question, and the driver waits for a reporter that does rather than take a guess.
     const TRIES: u32 = 3;
     let c = class_code.to_le_bytes();
     let mut buf = [0u8; 16];
+    // A RESTARTED `hw-enumerator` is reached by looking its name up again, once. The request resolves the peer
+    // through the SDK's send-cap cache, which still holds the dead instance's cap: every ask after a restart
+    // answered `SendFailed`, for ever (298 times in one QEMU storm, 2026-12-11), and the storage driver spawned
+    // on those asks never got its USB host. `SendFailed` says the send never left, and `PeerDied` that it left
+    // for an instance that died: a class question is safe to ask again either way.
+    let mut reacquired = false;
     for _ in 0..TRIES {
         match ctx.request_with_reply_deadline_outcome_into(
             "hw-enumerator", &[OP_BY_CLASS, c[0], c[1], c[2], PREFER_OWN], &mut buf, ANSWER_SECS)
@@ -1374,7 +1598,7 @@ fn ask_bdf_for_class(ctx: &ServiceContext, class_code: u32) -> u32 {
                 let bdf = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
                 let answered = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
                 if answered == class_code {
-                    return bdf;
+                    return Some(bdf);
                 }
                 ctx.log_fmt(format_args!(
                     "supervisor: hw-enumerator's answer was for class {:#08x}, not {:#08x} (a late answer to an earlier question) - discarded, asking again",
@@ -1384,18 +1608,32 @@ fn ask_bdf_for_class(ctx: &ServiceContext, class_code: u32) -> u32 {
                 // Too short to name its question: the device count (4 bytes) or an unknown-op `?` (1).
                 // Not this question's, so not used. (A late 17-byte device record never gets here: the
                 // reply buffer is 16 bytes, the kernel refuses a reply larger than the buffer it was
-                // told of, and that refusal ends the asking below - the kernel's own scan answers.)
+                // told of, and that refusal ends the asking below - no answer, and no driver.)
                 ctx.log_fmt(format_args!(
                     "supervisor: hw-enumerator answered {} byte(s) where a class answer is 8 (an answer to another question) - discarded, asking again",
                     n));
             }
-            _ => return 0,
+            DeadlineOutcomeInto::SendFailed | DeadlineOutcomeInto::PeerDied if !reacquired => {
+                reacquired = true;
+                if !gs::cap::reacquire(ctx, "hw-enumerator") {
+                    ctx.log_fmt(format_args!(
+                        "supervisor: hw-enumerator could not be reacquired by name to ask class {:#08x} - not running", class_code));
+                    return None;
+                }
+            }
+            other => {
+                // SAID, not swallowed: a caller that reads this `None` as "no answer" decides something on it
+                // (`pci_class_absent` leaves a storage driver without its USB host until it can ask again).
+                ctx.log_fmt(format_args!(
+                    "supervisor: hw-enumerator did not answer class {:#08x} ({:?})", class_code, other));
+                return None;
+            }
         }
     }
     ctx.log_fmt(format_args!(
-        "supervisor: no answer from hw-enumerator named class {:#08x} in {} asks - the kernel resolves it from its own scan",
+        "supervisor: no answer from hw-enumerator named class {:#08x} in {} asks",
         class_code, TRIES));
-    0
+    None
 }
 
 /// Ask `hw-enumerator` for its device list and log what came back.
@@ -1754,37 +1992,63 @@ fn managed_answer(map: &NameCapMap, usb: &UsbState, inst: &installed::Installed,
 /// Does `name` drive a device - a spawn row that names one, or a USB device's driver?
 fn drives_device(name: &str) -> bool {
     use godspeed_sdk::service_context::hwclass;
-    IMAGES.iter().chain(USB_IMAGES.iter())
-        .any(|row| row.0 == name && row.8 != hwclass::NONE && row.8 != hwclass::TEST_IRQ)
-        || USB_MATCH.iter().any(|m| m.driver == name)
+    rows()
+        .any(|row| row.name == name && row.hw != hwclass::NONE && row.hw != hwclass::TEST_IRQ)
+        || usb_matches().any(|m| m.driver == name)
 }
 
 /// A USB device whose driver this supervisor starts when a USB host reports it attached, and stops when
 /// the host reports it gone (`docs/usb-device-drivers.md`). The policy half of "a device that appears gets
 /// its driver": the host reports facts (`usbdev`) and never names a driver, so which image runs for a
 /// device is decided here, by the service that decides what runs.
+///
+/// BY CONTRACT (2026-12-06): a row is a built-in driver whose contract names its USB device (`hw_usb`), exactly as an
+/// installed package names one - its device by vendor and product, its peers (the hosts that can serve it, and the
+/// rest) as its contract lists them, granted where this image holds a program. Until then the row was written here,
+/// the one driver decision left in the supervisor's own text (`wifi-usb`'s dongle, `0bda:8176`).
+#[derive(Clone, Copy)]
 struct UsbMatch {
     vid: u16,
     pid: u16,
     driver: &'static str,
-    peers: &'static [&'static str],
+    peers: [&'static str; check::MAX_PEERS],
+    np: usize,
 }
 
-/// The table, wherever the dongle's driver is embedded: both of its hosts, `dwc2` and `xhci`, report it; `ehci`
-/// reports too, and no row is wired to it (`UsbState::recompute`).
-const USB_MATCH: &[UsbMatch] = if cfg!(has_wifi_usb) {
-    &[UsbMatch { vid: 0x0bda, pid: 0x8176, driver: "wifi-usb", peers: board::WIFI_USB_PEERS }]
-} else {
-    &[]
-};
+impl UsbMatch {
+    fn peers(&self) -> &[&'static str] {
+        &self.peers[..self.np]
+    }
+}
+
+/// The rows: every built-in whose contract names a USB device, in `BUILTIN`'s order, its peers those this image holds
+/// (`image_holds`, by the name its row has). Read from the contracts each time, as `rows` reads them.
+fn usb_matches() -> impl Iterator<Item = UsbMatch> {
+    BUILTIN.iter().filter_map(|b| {
+        let (_, _, c) = check::contract(b.2).ok()?;
+        let (vid, pid) = c.usb?;
+        let mut peers = [""; check::MAX_PEERS];
+        let mut np = 0;
+        for p in c.peers() {
+            let held = if p == "supervisor" { Some("supervisor") } else { rows().find(|r| r.name == p).map(|r| r.name) };
+            if let Some(h) = held {
+                if np < peers.len() { peers[np] = h; np += 1; }
+            }
+        }
+        Some(UsbMatch { vid, pid, driver: b.0, peers, np })
+    })
+}
+
+/// The row of the driver called `name`, with its index.
+fn usb_match_of(name: &str) -> Option<(usize, UsbMatch)> {
+    usb_matches().enumerate().find(|(_, m)| m.driver == name)
+}
+
+/// What `UsbState` has room for. A built-in past it is said at boot and not started for its device (`check_builtin`).
 const USB_MATCH_MAX: usize = 1;
-const _: () = assert!(USB_MATCH.len() <= USB_MATCH_MAX);
-const USB_ON_DEMAND: bool = !USB_MATCH.is_empty();
 /// The USB hosts that report, asked for their report when this supervisor starts (`usbdev::ASK`).
 /// A PC has two: `xhci`, and `ehci` for the sockets wired to the USB 2.0 controller (the T630's back ones).
-const USB_HOSTS: &[&str] = if !USB_ON_DEMAND {
-    &[]
-} else if cfg!(has_dwc2) {
+const USB_HOSTS: &[&str] = if cfg!(has_dwc2) {
     &["dwc2"]
 } else if cfg!(has_ehci) {
     &["xhci", "ehci"]
@@ -1792,7 +2056,10 @@ const USB_HOSTS: &[&str] = if !USB_ON_DEMAND {
     &["xhci"]
 };
 
-/// Whether each `USB_MATCH` row's device is attached, worked out from what each host last reported (`by_host`,
+/// The hosts that serve a USB disk and report it (`usbdev::STORAGE`): `dwc2` and `xhci`. `ehci` binds no disk.
+const STORAGE_HOSTS: &[&str] = &["dwc2", "xhci"];
+
+/// Whether each `usb_matches` row's device is attached, worked out from what each host last reported (`by_host`,
 /// `recompute`). A new supervisor knows
 /// nothing - false until a host says otherwise, which it is asked to do at once. Owned by the main loop.
 struct UsbState {
@@ -1800,32 +2067,67 @@ struct UsbState {
     /// What each host last reported bound (`usbdev::HOST_*`): `present` is worked out from these, so one host
     /// saying it has nothing never marks absent a device the other has.
     by_host: [Option<(u16, u16)>; usbdev::HOSTS],
+    /// Which hosts have reported to this supervisor: until a host has, `by_host` says nothing about it (`gone`).
+    reported: [bool; usbdev::HOSTS],
     /// A host has reported at least once. Until then `present` is only this supervisor's starting value,
     /// and "absent" must not be told to anyone (`tell_radio_of_dongle`).
     heard: bool,
     /// Boot is over ("supervisor: ready"). A device a host reports before then was already plugged in,
     /// not arriving, so it makes no plug sound.
     ready: bool,
+    /// Whether each host (`usbdev::HOST_*`) last reported a USB DISK bound (`usbdev::STORAGE`). False until a host
+    /// says otherwise, as `by_host` is.
+    storage: [bool; usbdev::HOSTS],
+    /// A host's FIRST storage report to this supervisor is only recorded, never acted on, when this supervisor ADOPTED
+    /// a running storage driver: that driver was wired by the supervisor before this one, from the same reports, and
+    /// restarting it to re-learn what it already holds would take `fs`'s disk away on every supervisor respawn.
+    storage_quiet: [bool; usbdev::HOSTS],
+    /// A storage driver was started, or a disk report weighed, while `hw-enumerator` could not say whether this
+    /// machine has the driver's PCI disk controller ([`pci_class_absent`] gave `None`). While set, the main loop
+    /// wakes on a bound and [`storage_recheck`] asks again. A `Cell` because the spawn paths hold `&UsbState`.
+    storage_unsure: core::cell::Cell<bool>,
+    /// The USB hosts each built-in storage driver (by `BUILTIN` index) was given when THIS supervisor last started
+    /// it; `None` for one it did not start (adopted) or whose start failed.
+    given: [core::cell::Cell<Option<([&'static str; 2], usize)>>; BUILTIN_MAX],
 }
+
+/// At least `BUILTIN.len()`: the size of `UsbState::given`, checked below.
+const BUILTIN_MAX: usize = 64;
+const _: () = assert!(BUILTIN.len() <= BUILTIN_MAX, "UsbState::given must have a place for every built-in");
 
 impl UsbState {
     const fn new() -> Self {
-        UsbState { present: [false; USB_MATCH_MAX], by_host: [None; usbdev::HOSTS], heard: false, ready: false }
+        UsbState { present: [false; USB_MATCH_MAX], by_host: [None; usbdev::HOSTS], reported: [false; usbdev::HOSTS],
+                   heard: false, ready: false, storage: [false; usbdev::HOSTS],
+                   storage_quiet: [false; usbdev::HOSTS],
+                   storage_unsure: core::cell::Cell::new(false),
+                   given: [const { core::cell::Cell::new(None) }; BUILTIN_MAX] }
     }
 
     /// Each row's device is present when a host its driver is wired to has it bound.
     fn recompute(&mut self) {
-        for i in 0..USB_MATCH.len() {
+        for i in 0..usb_matches().count().min(USB_MATCH_MAX) {
             self.present[i] = self.host_of(i).is_some();
         }
     }
 
     /// The host that has row `i`'s device bound, among those its driver is wired to; `None` when none has.
     fn host_of(&self, i: usize) -> Option<&'static str> {
-        let m = USB_MATCH.get(i)?;
+        let m = usb_matches().nth(i)?;
         self.by_host.iter().enumerate().find_map(|(h, d)| {
             let name = usbdev::host_name(h as u8)?;
-            (*d == Some((m.vid, m.pid)) && m.peers.contains(&name)).then_some(name)
+            (*d == Some((m.vid, m.pid)) && m.peers().contains(&name) && USB_HOSTS.contains(&name)).then_some(name)
+        })
+    }
+
+    /// Is row `i`'s device known to have gone? Absent from `present`, and every host its driver is wired to has
+    /// reported. A respawned supervisor knows nothing and the hosts answer in no fixed order, so without the second
+    /// half `ehci`'s empty report, arriving before `xhci`'s, stopped a running `wifi-usb` whose dongle had not moved:
+    /// 10 of 63 supervisor respawns on the T630, 2026-11-02.
+    fn gone(&self, i: usize) -> bool {
+        let Some(m) = usb_matches().nth(i) else { return false };
+        !self.present.get(i).copied().unwrap_or(false) && self.reported.iter().enumerate().all(|(h, said)| {
+            *said || !usbdev::host_name(h as u8).is_some_and(|name| m.peers().contains(&name) && USB_HOSTS.contains(&name))
         })
     }
 
@@ -1833,8 +2135,8 @@ impl UsbState {
     /// always. What keeps the restart paths (the death arm, `reconcile`, `converge`) from bringing back a
     /// driver that was stopped because its device left.
     fn wanted(&self, name: &str) -> bool {
-        match USB_MATCH.iter().position(|m| m.driver == name) {
-            Some(i) => self.present[i],
+        match usb_match_of(name) {
+            Some((i, _)) => self.present.get(i).copied().unwrap_or(false),
             None => true,
         }
     }
@@ -1849,7 +2151,7 @@ const DEVICES_REPLY_MAX: usize = 1024;
 /// each named service is running is the asker's to read (`task_stat`); whether a PCI device is
 /// present is `hw-enumerator`'s. Bounded: an entry that does not fit is left out and the count says
 /// what was sent.
-fn devices_answer(usb: &UsbState, out: &mut [u8; DEVICES_REPLY_MAX]) -> usize {
+fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX]) -> usize {
     use godspeed_sdk::service_context::hwclass;
     out[0] = supcmd::OK;
     let mut n = 2usize;
@@ -1860,20 +2162,20 @@ fn devices_answer(usb: &UsbState, out: &mut [u8; DEVICES_REPLY_MAX]) -> usize {
         for b in bytes { out[*n..*n + b.len()].copy_from_slice(b); *n += b.len(); }
         true
     };
-    // BOTH tables: the USB hosts (`xhci`, `ehci`) are spawned from `USB_IMAGES`, and reading `IMAGES`
-    // alone left every host controller reported as having no driver while it ran (the Wyse, 2026-10-08).
-    for row in IMAGES.iter().chain(USB_IMAGES.iter()) {
-        let hw = row.8;
+    // EVERY row (`rows`): the USB hosts were once in a table of their own, and reading only the main one left every
+    // host controller reported as having no driver while it ran (the Wyse, 2026-10-08).
+    for row in rows() {
+        let hw = row.hw_on(on_soc);
         // No device, or the test vector that is not a device at all.
         if hw == hwclass::NONE || hw == hwclass::TEST_IRQ { continue; }
-        let name = row.0.as_bytes();
+        let name = row.name.as_bytes();
         if put(&[b"H", &hw.to_le_bytes(), &[name.len() as u8], name], out, &mut n) { count += 1; }
     }
     // The host named on each row is the one that has the device bound, among those its driver is wired to; one not
     // attached is named by this board's first host. Today every row is wired to one host, so the two agree; a driver
     // wired to two (a PC has `xhci` and `ehci`) would otherwise be shown on the first whichever had it.
     let first = USB_HOSTS.first().copied().unwrap_or("");
-    for (i, m) in USB_MATCH.iter().enumerate() {
+    for (i, m) in usb_matches().enumerate().take(USB_MATCH_MAX) {
         let attached = usb.present.get(i).copied().unwrap_or(false) as u8;
         let host = usb.host_of(i).unwrap_or(first);
         if put(&[b"U", &m.vid.to_le_bytes(), &m.pid.to_le_bytes(), &[attached],
@@ -1895,6 +2197,9 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
     if let Some(slot) = usb.by_host.get_mut(r.host as usize) {
         *slot = r.present.then_some((r.vid, r.pid));
     }
+    if let Some(said) = usb.reported.get_mut(r.host as usize) {
+        *said = true;
+    }
     usb.recompute();
     // An installed driver package of this device comes first: it is started, and no built-in driver is (`holds`).
     if inst.usb_report(ctx, r.host, r.present, r.vid, r.pid) {
@@ -1903,9 +2208,9 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
         return;
     }
     // A row whose device no host it is wired to has bound any more: its driver stopped. On one host's report only that
-    // host's device can have gone - the other's is still counted in `present`.
-    for (i, m) in USB_MATCH.iter().enumerate() {
-        if !usb.present[i] && name_alive(ctx, m.driver) && !inst.holds(m.driver) {
+    // host's device can have gone - the other's is still counted in `present`, or not yet heard from (`gone`).
+    for (i, m) in usb_matches().enumerate().take(USB_MATCH_MAX) {
+        if usb.gone(i) && name_alive(ctx, m.driver) && !inst.holds(m.driver) {
             match ctx.kill(m.driver) {
                 Ok(()) => {
                     events.note(ctx, supcmd::EV_DETACHED, m.driver, m.vid, m.pid);
@@ -1924,30 +2229,29 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
         ctx.log_fmt(format_args!("supervisor: USB host reports no device with a driver here attached ({})", host));
         return;
     }
-    let Some(i) = USB_MATCH.iter().position(|m| m.vid == r.vid && m.pid == r.pid) else {
+    let Some((i, m)) = usb_matches().enumerate().take(USB_MATCH_MAX).find(|(_, m)| m.vid == r.vid && m.pid == r.pid) else {
         ctx.log_fmt(format_args!("supervisor: USB device {:04x}:{:04x} attached on {} - no driver for it here", r.vid, r.pid, host));
         return;
     };
-    let m = &USB_MATCH[i];
     if !usb.present[i] {
         // Bound by a host its driver is not wired to: `wifi-usb` reaches the dongle through `xhci` on a PC, so a dongle
         // on `ehci`'s sockets has no driver here. Said, never started on the wrong host.
         ctx.log_fmt(format_args!(
             "supervisor: USB {:04x}:{:04x} attached on {}, which {} is not wired to - not started; plug it into a socket {} serves",
-            r.vid, r.pid, host, m.driver, m.peers.first().copied().unwrap_or("?")));
+            r.vid, r.pid, host, m.driver, m.peers().iter().find(|p| USB_HOSTS.contains(p)).copied().unwrap_or("?")));
         return;
     }
     if name_alive(ctx, m.driver) {
         // Already running - a repeated report, or a supervisor respawn finding it. Adopted into the map if
         // this supervisor does not hold it yet, so its restarts are wired like any other.
-        if map.get(m.driver).is_none() { ensure_wired(ctx, map, m.driver, m.peers); }
+        if map.get(m.driver).is_none() { ensure_wired(ctx, map, m.driver, m.peers()); }
         ctx.log_fmt(format_args!("supervisor: USB {:04x}:{:04x} attached (binding {}) - {} running",
             r.vid, r.pid, r.gen, m.driver));
         return;
     }
     ctx.log_fmt(format_args!("supervisor: USB {:04x}:{:04x} attached (binding {}) - starting {}",
         r.vid, r.pid, r.gen, m.driver));
-    if spawn_wired(ctx, map, m.driver, m.peers) {
+    if spawn_wired(ctx, map, m.driver, m.peers()) {
         events.note(ctx, supcmd::EV_ATTACHED, m.driver, m.vid, m.pid);
         if usb.ready { usb_sound(ctx, map, godspeed_audio::wire::SOUND_PLUGGED); }
     } else {
@@ -1956,12 +2260,56 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
     }
 }
 
+/// A host's report on the USB disk it serves: recorded, said when it changes, and acted on. Nothing is started for a
+/// disk - the host binds it and serves its blocks - but the system's storage driver is given that host only while it
+/// has one ([`usb_class_hosts`]). When what it should be given changes, it is RESTARTED, by a kill whose death the
+/// ordinary restart path answers with the hosts as they are now: a capability is given at spawn, so a new peer is a
+/// new instance. `fs` reacquires it by name and mounts the disk on its next request (14.3).
+fn storage_report(ctx: &ServiceContext, usb: &mut UsbState, present: bool, host: u8) {
+    let h = host as usize;
+    if h >= usbdev::HOSTS { return; }
+    let quiet = core::mem::replace(&mut usb.storage_quiet[h], false);
+    if usb.storage[h] == present { return; }
+    let befores: [Option<([&'static str; 2], usize)>; BUILTIN.len()] =
+        core::array::from_fn(|i| usb_class_contract(BUILTIN[i].0).map(|c| usb_class_hosts(&c, usb, true)));
+    usb.storage[h] = present;
+    let hname = usbdev::host_name(host).unwrap_or("?");
+    ctx.log_fmt(format_args!("supervisor: {} reports {}", hname, if present { "a USB disk bound" } else { "no USB disk" }));
+    for (i, b) in BUILTIN.iter().enumerate() {
+        let (Some(c), Some(before)) = (usb_class_contract(b.0), befores[i]) else { continue };
+        if usb_class_hosts(&c, usb, true) == before { continue; }
+        // The host set changed - unless this machine has the PCI device, where no host is ever given. Not known
+        // (`hw-enumerator` did not answer): asked again by `storage_recheck`, not decided on a guess.
+        match pci_class_absent(ctx, &c) {
+            Some(true) => {}
+            Some(false) => continue,
+            None => {
+                ctx.log_fmt(format_args!(
+                    "supervisor: {} - hw-enumerator could not say whether it has a PCI disk controller; asked again until it can", b.0));
+                usb.storage_unsure.set(true);
+                continue;
+            }
+        }
+        if quiet {
+            ctx.log_fmt(format_args!("supervisor: {} adopted with its USB host as {} last reported it - left as it is", b.0, hname));
+            continue;
+        }
+        if !name_alive(ctx, b.0) { continue; }   // its next spawn reads the hosts as they are
+        ctx.log_fmt(format_args!("supervisor: {} is restarted to be {} {} - {}", b.0,
+            if present { "given" } else { "relieved of" }, hname,
+            if present { "it reports a USB disk bound" } else { "its USB disk has gone" }));
+        if let Err(e) = ctx.kill(b.0) {
+            ctx.log_fmt(format_args!("supervisor: {} could not be restarted ({:?}) - it keeps the hosts it has", b.0, e));
+        }
+    }
+}
+
 /// A USB device arrived or left: the system sound for it (`docs/audio.md`, "System sounds"), to this
 /// board's audio driver through the cap the name map holds for it. Sent with no reply capability, by
 /// `try_send`, and never waited for - the supervisor is the last thing that may block on a sound. No
 /// audio driver, a full queue, or sounds switched off all mean no sound. Only the USB devices this
-/// supervisor starts a driver for reach here: a keyboard or a disk is bound inside its host and is not
-/// reported, so it makes no sound.
+/// supervisor starts a driver for reach here: a keyboard is bound inside its host and is not reported, and a disk's
+/// report (`usbdev::STORAGE`) restarts `block-driver` rather than starting a driver, so neither makes a sound.
 fn usb_sound(ctx: &ServiceContext, map: &NameCapMap, kind: u8) {
     use godspeed_audio::wire;
     let msg = Message::from_bytes(&[wire::TAGGED, 0, wire::OP_SOUND, kind]);
@@ -1974,7 +2322,7 @@ fn usb_sound(ctx: &ServiceContext, map: &NameCapMap, kind: u8) {
 }
 
 /// TELL THE ONBOARD RADIO WHETHER THE DONGLE IS ATTACHED (`godspeed_wifi::wire::NOTE_USB_RADIO`, 0x2D -
-/// a literal here, as `nic-driver` writes the wire's ops, since this crate does not link `sdk/wifi`).
+/// a literal here, as `nic-driver` writes the wire's ops, since this crate does not link `lib/wifi`).
 /// The fact a radio that `/system/shared/wifi/radio` does not choose stands in on, for a chosen dongle that is not
 /// there, and stands down on when it arrives (`docs/wifi-usb.md` 49).
 ///
@@ -1989,10 +2337,10 @@ fn tell_radio_of_dongle(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, 
     if !cfg!(has_wifi_driver) || !usb.heard {
         return;
     }
-    let Some(row) = USB_MATCH.iter().position(|m| m.driver == "wifi-usb") else { return };
+    let Some((row, _)) = usb_match_of("wifi-usb") else { return };
     let Some(slot) = map.get("wifi-driver") else { return };
     // A dongle an installed package drives is not `wifi-usb`'s radio: the onboard one is told it is absent.
-    let now = (slot, usb.present[row] && !inst.holds("wifi-usb"));
+    let now = (slot, usb.present.get(row).copied().unwrap_or(false) && !inst.holds("wifi-usb"));
     if *told == Some(now) {
         return;
     }
@@ -2004,12 +2352,12 @@ fn tell_radio_of_dongle(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, 
 }
 
 /// Whether the name map keeps `name`: a service this supervisor RESTARTS (`is_watched`), starts for a USB
-/// device (`USB_MATCH`), or wires other services to (a peer in some image row - `pong`, which `ping` and
+/// device (`usb_matches`), or wires other services to (a peer in some image row - `pong`, which `ping` and
 /// `greet` name). Every other spawn is on demand, and is not kept (`record_name_quiet`).
 fn map_keeps(name: &str) -> bool {
     is_watched(name)
-        || USB_MATCH.iter().any(|m| m.driver == name)
-        || IMAGES.iter().chain(USB_IMAGES.iter()).any(|row| row.5.contains(&name))
+        || usb_matches().any(|m| m.driver == name)
+        || rows().any(|row| row.has_peer(name))
 }
 
 /// The supervisor letting go of a cap it held in the name map, or held for a caller: one site.
@@ -2030,7 +2378,10 @@ fn try_send_slot(ctx: &ServiceContext, cap: CapHandle, msg: &Message) -> bool {
 /// its own when its boot enumeration ends.
 fn ask_usb_hosts(ctx: &ServiceContext, map: &NameCapMap) {
     let msg = Message::from_bytes(&[usbdev::ASK]);
-    for h in USB_HOSTS {
+    // The hosts that report a disk (`usbdev::STORAGE`) are asked too, where this image holds them and they do not
+    // also report a device for a driver: one ASK is answered with both reports.
+    let storage_only = STORAGE_HOSTS.iter().filter(|h| image_holds(h) && !USB_HOSTS.contains(h));
+    for h in USB_HOSTS.iter().chain(storage_only) {
         if let Some(slot) = map.get(h) {
             if !try_send_slot(ctx, CapHandle(slot), &msg) {
                 ctx.log_fmt(format_args!("supervisor: could not ask {} for its USB devices", h));
@@ -2067,12 +2418,14 @@ fn name_alive(ctx: &ServiceContext, name: &str) -> bool {
 }
 
 /// Respawn one managed service WIRED to its peers (block-driver before fs before shell; nic before net).
-fn respawn_managed(ctx: &ServiceContext, map: &mut NameCapMap, name: &str) -> bool {
+fn respawn_managed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, name: &str) -> bool {
     match name {
         "fs"        => spawn_wired(ctx, map, "fs", &["block-driver"]),
         "shell"     => spawn_wired(ctx, map, "shell", &["fs"]),
         "net-stack" => spawn_wired(ctx, map, "net-stack", &["nic-driver"]),
         "counter"   => spawn_wired(ctx, map, "counter", &["fs"]),
+        // The system's disk driver: given the USB host that reports a disk, if any (`usb_class_hosts`).
+        other if usb_class_contract(other).is_some() => spawn_usb_class(ctx, map, usb, other, 0xFFFF),
         other       => spawn_mapped(ctx, map, other, 0xFFFF),
     }
 }
@@ -2085,10 +2438,10 @@ fn respawn_managed(ctx: &ServiceContext, map: &mut NameCapMap, name: &str) -> bo
 /// can never hang; a persistently-failing service still returns false and is reported by the caller. In
 /// the common case the first attempt succeeds, so this costs exactly one try. (A STORM is separately
 /// covered by the `reconcile` backstop riding the next notification; this closes the isolated case.)
-fn respawn_retry(ctx: &ServiceContext, map: &mut NameCapMap, name: &str) -> bool {
+fn respawn_retry(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, name: &str) -> bool {
     const TRIES: u32 = 5;
     for _ in 0..TRIES {
-        if respawn_managed(ctx, map, name) { return true; }
+        if respawn_managed(ctx, map, usb, name) { return true; }
         gs::task::yield_now(ctx);   // let a transient resource shortage (mid-reclaim) clear before retrying
     }
     false
@@ -2113,7 +2466,7 @@ fn reconcile(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &
         // death NOTIFICATION was dropped (endpoint overflow under a storm), so a transient respawn
         // failure here has no later death to ride - it must retry to satisfaction like the death arms
         // do (§IX, audit U3; the M5 fix reached the arms but not this backstop).
-        if respawn_retry(ctx, map, MANAGED[i]) {
+        if respawn_retry(ctx, map, usb, MANAGED[i]) {
             n += 1;
             if inst.returned(MANAGED[i]) {
                 ctx.log_fmt(format_args!("supervisor: {} started again - an installed package gave its device back", MANAGED[i]));
@@ -2158,7 +2511,7 @@ fn converge(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState) {
                 given_up[i] = true;
                 continue;
             }
-            respawn_managed(ctx, map, MANAGED[i]);
+            respawn_managed(ctx, map, usb, MANAGED[i]);
         }
         if all_settled { break; }
         gs::task::yield_now(ctx); // let respawns/reclaims settle before the next truth check
@@ -2173,6 +2526,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // kernel name-directory (Path C, §3.7).
     #[allow(unused_mut)]
     let mut name_map = NameCapMap::new();
+
+    // A built-in driver whose contract this cannot act on is named now, before anything is started, rather than
+    // discovered as a driver that never came up (`BUILTIN`).
+    check_builtin(&ctx);
 
     // Path C / Phase 5: the kernel boots the supervisor directly (init is removed), so the
     // supervisor now spawns `events` - moved here from init. events is not TCB (§11.3): retry
@@ -2256,6 +2613,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         let _ = probes::probe(&ctx, "probe-yielder"); // Test 8A
         let _ = probes::probe(&ctx, "probe-hog");     // Test 8B (tight loop; preemption via ping)
         let _ = probes::probe(&ctx, "probe-9b");      // Test 9B
+        // Test 10C: a REQUIRED core that is not up is refused (PlacementInvalid), never moved. Said here as well as
+        // by the kernel, so a probe that started anyway is a visible failure.
+        match probes::probe(&ctx, "probe-10c") {
+            Err(_) => ctx.log_fmt(format_args!("supervisor: probe-10c not started - it requires core 15")),
+            Ok(()) => ctx.log_fmt(format_args!("supervisor: probe-10c STARTED though it requires core 15 - 10C FAIL")),
+        }
         // Memory-limit probes - Tests 7A and 7B.
         let _ = probes::probe(&ctx, "probe-7a");
         let _ = probes::probe(&ctx, "probe-7b");
@@ -2288,8 +2651,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Persistence (v2; docs/persistence.md) - block-driver + fs, spawned further down. block-driver
     // MUST precede fs (fs's send-peer cap to it is installed from the name-cap map at fs's spawn), and
     // BOTH must precede the shell (whose `fs` cap is installed the same way). On a machine with no disk
-    // both come up and idle gracefully (block-driver: "no controller"; fs: raw-tolerant). block-driver's
-    // peers are its row's (`board::STORAGE_PEERS`: the USB host its disk sits behind, and `events`);
+    // both come up and idle gracefully (block-driver: "no disk"; fs: raw-tolerant). block-driver's
+    // peers are its contract's: `events`, and the USB host that reports a disk, once one does (`storage_report`);
     // fs's `block-driver` cap is provided from the map. Clients reacquire names via the kernel directory.
     // `ensure_*` (Phase 6): spawn on a fresh boot, ADOPT the running instance on a supervisor respawn.
     //
@@ -2298,7 +2661,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // `time` instead: the full QEMU build and the perf, stress, adversarial, chaos and fuzz builds never
     // started the clock. It was removed rather than moved, because every build has started block-driver
     // all along and its suites run with it (`backlog/fixed/77`, `backlog/fixed/80` V5). block-driver's placement is
-    // its IMAGES row's `board::BLOCK_CORE`, read by both the boot and the restart paths.
+    // its contract's core, moved by `BOARD_PLACED` on a `dwc2` board, read by both the boot and the restart paths.
     //
     // time + control: started BEFORE the shell, because the shell asks `time` for the clock source on
     // its first prompt. Neither holds hardware, so neither can delay the prompt the way a driver
@@ -2356,50 +2719,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     #[cfg(has_dwc2)]
     ensure_mapped(&ctx, &mut name_map, "dwc2", 0xFFFF);
 
-    // THE USB HOST COMES UP BEFORE THE DISK THAT LIVES ON IT - on aarch64 too, not just arm32.
+    // (The USB host was started here, ahead of `block-driver`, until 2026-12-06, so the disk's first probe found it.
+    // `block-driver` is no longer given a host at boot: it is given the one that REPORTS a disk, when it does
+    // (`storage_report`), and starts with none. So there is nothing to order.)
     //
-    // `block-driver` reaches the Pi 4's disk THROUGH the `xhci` service, exactly as it reaches the
-    // Pi 2's through `dwc2` above. But `xhci` was spawned ninety lines further down, so at boot
-    // block-driver asked a service that did not exist yet and its first capacity probe could not
-    // even resolve the name. The instrument said so on the first Pi 4 boot that carried it:
-    //
-    //   block-driver: 'xhci' did not answer, and the retry after reacquire COULD NOT REACQUIRE
-    //                 - the name does not resolve: no live instance
-    //   task: 'xhci' spawned OK on core 2        <- two lines LATER
-    //
-    // Not fatal - `fs` re-probes on every request and recovers - but it makes every boot start
-    // storage-less and recover, rather than simply working, and it is the same "did not ANSWER"
-    // state that a post-chaos Pi 2 got stuck in for 23 s. A dependency spawned after its dependent
-    // guarantees a failed first probe; ordering it correctly costs nothing.
-    //
-    // The later host site stays, and ADOPTS this instance rather than starting a second - which is
-    // what `ensure_mapped` is for, and why this is safe to say twice.
-    //
-    // ASKED ON THE RIGHT AXIS, and that is the whole of this block. It used to read
-    // `#[cfg(target_arch = "aarch64")]`, which is a question about an INSTRUCTION SET standing in for
-    // a question about a BOARD - so when the VisionFive arrived with the same disk topology and a
-    // different ISA, it sat outside the cfg and every boot began with the failed first probe this
-    // comment exists to prevent. Widening the cfg to name riscv64 too would have fixed that board and
-    // left the identical trap for the next one; `shared_surface_check.py` refused it, correctly.
-    //
-    // The real question is "does this board's `block-driver` reach its disk through a USB host", and
-    // the IMAGES row above ALREADY ANSWERS IT: block-driver's PEER list names that host - `dwc2` on
-    // the Pi 2, `xhci` on the Pi 4 and the VisionFive, neither on x86 where the disk is AHCI and the
-    // USB drivers are keyboards. Reading the peers means a new board is covered by its own row, with
-    // no condition here to extend and no ISA named above the kernel at all.
-    //
-    // Why it was worth ordering: a dependency spawned after its dependent guarantees a failed first
-    // probe. Not fatal - `fs` re-probes and 14.3 has the client reacquire by name, which is why a
-    // 22,872-round soak never flagged it on riscv64 - but "starts storage-less and recovers" is not
-    // the same as "works", and on the Pi 4 it showed as `block-driver: 'xhci' did not answer ... COULD
-    // NOT REACQUIRE` two lines before `task: 'xhci' spawned OK`.
-    const USB_HOSTS: [&str; 2] = ["dwc2", "xhci"];
-    if let Some(row) = IMAGES.iter().find(|r| r.0 == "block-driver") {
-        for host in row.5.iter().filter(|p| USB_HOSTS.contains(p)) {
-            ensure_mapped(&ctx, &mut name_map, host, 0xFFFF);
-        }
-    }
-
+    // Started with no USB host - none has reported yet - and restarted with one when it does. A running instance is
+    // ADOPTED, and then a host's first report is only recorded (`UsbState::storage_quiet`).
+    let storage_adopted = name_alive(&ctx, "block-driver");
     ensure_mapped(&ctx, &mut name_map, "block-driver", 0xFFFF);
     // fs needs a disk → bare-metal / blockdev only.
     #[cfg(any(feature = "bare-metal", feature = "blockdev"))]
@@ -2449,6 +2775,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         ensure_mapped(&ctx, &mut name_map, "driver-skeleton", 0xFFFF);
     }
 
+    // The deliberate fault (`pi4_build.py --el0-fault-test`). Last, so every service this boot needs is
+    // already up when the kernel shows it kills a faulting task and carries on.
+    #[cfg(feature = "fault-test")]
+    ensure_mapped(&ctx, &mut name_map, "fault-test", 0xFFFF);
+
     // reply-server + asker (examples/): the request/reply (RPC) pair. Spawned ONLY in the
     // `reply-test` build (`osdev test reply-server`); idle/absent everywhere else. reply-server owns
     // its endpoint and has no send peer (it replies over each request's embedded reply cap), so it is
@@ -2493,8 +2824,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // DELETED (CLAUDE.md 6.4, 2026-08-09) and the feature flags that once chose between the two are
     // gone, so this service is the only thing that can drive the controller - same binary, same
     // CONSOLE_PUSH, same MMIO/DMA grant path. A second xHCI implementation would be the duplication
-    // Commandment III forbids. On those boards the host was usually started earlier, ahead of
-    // block-driver (it is in `board::STORAGE_PEERS`), and this line ADOPTS it.
+    // Commandment III forbids. (Until 2026-12-06 it was started earlier on those boards, ahead of `block-driver`,
+    // and this line adopted it; `block-driver` is now given its host when the host reports a disk.)
     #[cfg(has_xhci)]
     // Adopt if already running - the same omission `nic-driver` and `net-stack` had. Both USB
     // drivers are in MANAGED, so the supervisor watches them for death; on its own respawn a bare
@@ -2523,7 +2854,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     }
 
     // nic-driver: the userspace NIC driver (§12, docs/networking.md). The kernel grants its device by
-    // the class its IMAGES row names - PCI class 0x020000 where `nic_on_pci`, the `NIC` kind elsewhere
+    // what its contract names - PCI class 0x020000 on a PC, the `NIC` kind on a system-on-chip (`Row::hw_on`)
     // - and it drives e1000 / RTL8168 / GENET / smsc95xx / dwmac by port. It is in `MANAGED`, so a
     // death is restarted like any other.
     //
@@ -2562,7 +2893,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     //
     // BEFORE nic-driver, because nic-driver declares this service as a peer (the radio is the link's
     // fifth backend, docs/wifi.md 2) and a peer already in the name-cap map wires at spawn; one that is
-    // not costs a round of failure and reacquire (services/CLAUDE.md, the spawn order is a dependency
+    // not costs a round of failure and reacquire (services/README.md, the spawn order is a dependency
     // order). The radio's own bring-up runs in its task and holds nobody up.
     // Wired to `fs` for `/system/shared/wifi/keys` (the storage chain is up by here, so the cap wires at spawn).
     #[cfg(has_wifi_driver)]
@@ -2605,6 +2936,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Which USB devices are attached is the hosts' to say. Asked before the convergence, which leaves a
     // device's driver alone until its host has answered (`UsbState::wanted`).
     let mut usb = UsbState::new();
+    if storage_adopted { usb.storage_quiet = [true; usbdev::HOSTS]; }
     // What happens to the devices from here on (`hardware events`). Started before the hosts are asked,
     // so the attaches their answers cause are in it.
     let mut events = DevEvents::new(&ctx);
@@ -2636,9 +2968,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     loop {
         // While the installed list is still owed (`fs` had not answered at boot), the wait is BOUNDED so the
         // list is asked for again; once read, this blocks as it always did.
-        let msg = if inst.boot_pending() { gs::ipc::recv_within(&ctx, 2) } else { Some(gs::ipc::recv(&ctx)) };
+        // So is it while a storage driver waits on an answer `hw-enumerator` could not give (`storage_recheck`).
+        let msg = if inst.boot_pending() || usb.storage_unsure.get() { gs::ipc::recv_within(&ctx, 2) }
+                  else { Some(gs::ipc::recv(&ctx)) };
         if let Some(msg) = msg {
-            handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &msg);
+            // Read at once, before anything else is received: the next message replaces it.
+            let sender = ctx.last_recv();
+            handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &msg, sender);
             name_map.release_handoff(&ctx);
         }
         inst.try_boot(&ctx);
@@ -2655,7 +2991,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         let mut drained = 0;
         while drained < DRAIN_MAX {
             let Some(next) = gs::ipc::try_recv(&ctx) else { break };
-            handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &next);
+            let sender = ctx.last_recv();
+            handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &next, sender);
             name_map.release_handoff(&ctx);
             drained += 1;
         }
@@ -2664,6 +3001,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // sent (the kernel says which, `UNHEARD` / dropped). It would otherwise stay dead forever (the "fs
         // gone from observe after a storm" bug). Cheap when nothing is dead.
         reconcile(&ctx, &mut name_map, &usb, &mut inst, &mut events);
+        storage_recheck(&ctx, &usb);
         tell_radio_of_dongle(&ctx, &name_map, &usb, &inst, &mut told_radio);
         name_map.release_handoff(&ctx);
     }
@@ -2695,15 +3033,20 @@ impl core::fmt::Display for How<'_> {
 /// One message on the supervisor's endpoint: an operator command, or a death notification. Taken out of
 /// the main loop so the loop can drain its queue before the reconcile sweep (see there).
 fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut UsbState, events: &mut DevEvents,
-                  inst: &mut installed::Installed, msg: &Message) {
+                  inst: &mut installed::Installed, msg: &Message, sender: LastRecv) {
     // A USB host's device report, before the commands it shares `supcmd::MARKER` with: it carries no reply
     // capability and is never answered.
     if let Some(r) = usbdev::decode(msg.payload_bytes()) {
         usb_report(ctx, name_map, usb, events, inst, r);
         return;
     }
+    // ...and its report on the disk it serves (`usbdev::STORAGE`), the same way.
+    if let Some((present, host)) = usbdev::decode_storage(msg.payload_bytes()) {
+        storage_report(ctx, usb, present, host);
+        return;
+    }
     // A command, or a death notification? The first byte decides (see supcmd::MARKER).
-    if handle_command(ctx, name_map, usb, events, inst, msg.payload_bytes()) { return; }
+    if handle_command(ctx, name_map, usb, events, inst, msg.payload_bytes(), sender) { return; }
     // The notice is the name, a NUL, and how the task ended (`death`): the kernel says how; this keeps the
     // newest per name for `supcmd::DEATH`, whatever happens to the restart below.
     let p = msg.payload_bytes();
@@ -2758,7 +3101,7 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
     }
     if !name.is_empty() && is_watched(name) {
         ctx.log_fmt(format_args!("supervisor: {} died, restarting{}", name, How(how)));
-        if respawn_retry(ctx, name_map, name) {
+        if respawn_retry(ctx, name_map, usb, name) {
             ctx.log_fmt(format_args!("supervisor: {} restarted", name));
             events.note(ctx, supcmd::EV_RESTARTED, name, 0, 0);
         } else {
@@ -2795,7 +3138,7 @@ fn spawn_extended_probes(_ctx: &ServiceContext) {}
 fn spawn_extended_probes(_ctx: &ServiceContext) {}
 
 // perf-only: spawn only the regular performance benchmark probe services.
-// Cuts spawn wait from ~18-120 s (183 probes) to ~2-5 s (~30 services) on TCG.
+// Cuts spawn wait from ~18-120 s (184 probes) to ~2-5 s (~30 services) on TCG.
 #[cfg(all(not(feature = "bare-metal"), not(feature = "identity-only"), feature = "perf-only"))]
 fn spawn_extended_probes(ctx: &ServiceContext) {
     // Sender/controller before echo/recv so the sender's endpoint is registered
@@ -2878,7 +3221,7 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "chaos-c7");          // TLB shootdown controller on core 1
 }
 
-// adv-only: spawn only the A1-A15 adversarial probe services (A14/A15 are the adv-fault-* probes).
+// adv-only: spawn only the A1-A18 adversarial probe services (A14/A15 are the adv-fault-* probes).
 // All adversarial probes are self-contained - no QEMU control port required.
 #[cfg(all(not(feature = "bare-metal"), not(feature = "identity-only"), not(feature = "perf-only"), not(feature = "perf-brutal-only"), not(feature = "stress-only"), feature = "adv-only"))]
 fn spawn_extended_probes(ctx: &ServiceContext) {
@@ -2889,6 +3232,10 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a11"); // introspection gated - denied without INTROSPECT cap
     let _ = probes::probe(&ctx, "adv-a12"); // reboot gated - denied without REBOOT cap (self-contained)
     let _ = probes::probe(&ctx, "adv-a13"); // AcquireSendCap gated - denied without ACQUIRE_ANY (self-contained)
+    let _ = probes::probe(&ctx, "adv-a16"); // CallDeadline bounded on the send leg (self-contained)
+    let _ = probes::probe(&ctx, "adv-a17"); // a reply cap carries one message
+    let _ = probes::probe(&ctx, "adv-a18"); // no restart for a sender without SERVICE_CONTROL
+    let _ = probes::probe(&ctx, "adv-a18p"); // PACKAGE_CONTROL: a package command, never a restart
     // Passive/victim services before their attackers so endpoints exist when
     // attacker SEND caps are wired at spawn time.
     let _ = probes::probe(&ctx, "adv-a1");
@@ -2904,10 +3251,13 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a8-witness");
     let _ = probes::probe(&ctx, "adv-a9");
     let _ = probes::probe(&ctx, "adv-a10");
-    // A14 (kernel-audit C1/C2 regression): two ring-3 faulters (#GP, #DE) that must be KILLED by the
-    // kernel, and a monitor that witnesses the system surviving both. Self-contained, no peers.
+    // A14 (kernel-audit C1/C2 regression): four ring-3 faulters (#GP, #DE, #DB, and the trap flag across
+    // `syscall`) that must be KILLED by the kernel, and a monitor that witnesses the system surviving them.
+    // Self-contained, no peers. The last two show a #DB halts only for a ring-0 watch hit (backlog/fixed/134).
     let _ = probes::probe(&ctx, "adv-fault-gp");
     let _ = probes::probe(&ctx, "adv-fault-de");
+    let _ = probes::probe(&ctx, "adv-fault-db");
+    let _ = probes::probe(&ctx, "adv-fault-tf");
     let _ = probes::probe(&ctx, "adv-fault-mon");
     // A15 (kernel-audit V1 regression): a bad user pointer to a syscall must kill the CALLER, not halt
     // the machine. A faulter (bad ptr to `log`) + a monitor that witnesses the system surviving.
@@ -3189,6 +3539,10 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a11"); // introspection gated - denied without INTROSPECT cap
     let _ = probes::probe(&ctx, "adv-a12"); // reboot gated - denied without REBOOT cap
     let _ = probes::probe(&ctx, "adv-a13"); // AcquireSendCap gated - denied without ACQUIRE_ANY
+    let _ = probes::probe(&ctx, "adv-a16"); // CallDeadline bounded on the send leg (self-contained)
+    let _ = probes::probe(&ctx, "adv-a17"); // a reply cap carries one message
+    let _ = probes::probe(&ctx, "adv-a18"); // no restart for a sender without SERVICE_CONTROL
+    let _ = probes::probe(&ctx, "adv-a18p"); // PACKAGE_CONTROL: a package command, never a restart
 
     // --- Brutal performance-benchmark probes - Milestone 19 ---
     // Sender/controller BEFORE echo/recv so endpoints register first.

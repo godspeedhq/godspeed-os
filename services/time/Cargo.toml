@@ -1,5 +1,6 @@
 [package]
 name = "time"
+license = "Apache-2.0"
 description = "The wall clock: the hardware clock, the network time and the saved floor"
 version = "0.1.0"
 edition = "2021"
@@ -9,7 +10,6 @@ name = "time"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
 godspeed = { path = "../../stdlib/rust" }
 
 [features]

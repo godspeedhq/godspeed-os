@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `bus` - a device a driver reaches through the host of the bus it is on, not through registers of its own.
 //!
 //! A USB device has no register window and no DMA arena a driver could be granted: its host controller owns both,
@@ -31,6 +31,7 @@ const SYNC_MAX: u32 = 8;
 
 /// Why a transfer did not happen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UsbError {
     /// The host has no device bound for this driver: unplugged, or not enumerated yet.
     NoDevice,

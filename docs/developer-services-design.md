@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Developer services: building a service from outside the tree into an image
 
 **Status: PROPOSAL, 2026-10-15, for sections 1-8: nothing in them is built and nothing in them is approved. The
@@ -69,7 +69,8 @@ is exactly the "CLI needs a private interface" signal the CLI's contract says to
 
 Section 4 has the table. The short form: of the nine columns of an `IMAGES` row, the contract covers
 four (memory limit, core, send peers, device class) and part of a fifth (privileges). The receive
-endpoint, eight of the fifteen privilege bits, `probe_mode`, `dma_pages`, and whether the supervisor
+endpoint, six of the twelve privilege bits (eight of fifteen until 2026-10-28, when the two clock bits and
+`NET_DEVICE`'s were retired, `backlog/fixed/59` and `backlog/fixed/21`), `probe_mode`, `dma_pages`, and whether the supervisor
 restarts the service exist only in supervisor source. So a row cannot be generated from a contract
 today even if we wanted to.
 
@@ -125,6 +126,10 @@ supervisor does not itself hold (`syscall/dispatch.rs:1150-1160`, `task/mod.rs:1
 So for those two flags, and for the send peers themselves, **the generator's ceiling is the only check**:
 a generator that set them wrongly would grant, and the kernel would not stop it. That is why 3.3 refuses
 both flags by name, and why the generator's refusals are an authority boundary, not a convenience.
+
+*(2026-10-29: the CONSOLE_READ half is closed - `SpawnImage` refuses `SPAWN_FLAG_REQ_CONSOLE` from a caller
+that does not hold CONSOLE_READ itself, which the supervisor now does, GRANT-only (`backlog/90` D22).
+`SPAWN_FLAG_PEERS_GRANT` and the send peers are still checked by the generator alone.)*
 
 ---
 
@@ -270,14 +275,14 @@ again**, because a developer service with a send cap to `fs` on a real board tou
 
 **What the floor does not bound (added 2026-10-16).** The floor limits a developer service's AUTHORITY.
 It does not limit what every task can already do, and the kernel verification found two things there
-(`audits/2026-10-16-kernel-verification.md`), both open in `backlog/90`:
+(`audits/2026-10-16-kernel-verification.md`), both recorded in `backlog/90`:
 
-- **Ungated queries.** Any task may call the ungated `InspectKernel` queries. On x86, query 21 pops a byte
-  of the COM2 operator channel, so a floor service can read and delete the commands meant for `control`
-  (D23); queries 11 and 17 race on the unlocked CMOS index port and can return a date years ahead.
-- **Kernel defects reachable by any task.** A service that faults exercises the self-kill path, which has
-  a double-free window (D8), a page-table-root leak (D9, an L1 arena slot on the Pi 2) and a slot-reuse
-  race (D10). The restart loop in 3.4 repeats that path for a service that crashes on start, which is why
+- **Ungated queries.** Any task may call the ungated `InspectKernel` queries. Two of them did harm until
+  they were fixed (D23): query 21, which pops a byte of the COM2 operator channel, is INTROSPECT-gated since
+  2026-10-29, and queries 11 and 17 take the CMOS lock across the index and data ports.
+- **Kernel defects reachable by any task.** A service that faults exercises the self-kill path, which had
+  a double-free window (D8), a page-table-root leak (D9, an L1 arena slot on the Pi 2) and a
+  slot-reuse race (D10), all fixed by 2026-10-31. The restart loop in 3.4 repeats that path for a service that crashes on start, which is why
   its backoff and "given up" state matter: they bound how often a broken developer service drives it.
 
 Neither changes the answer above: an in-tree service has the same exposure, and none of it reaches a
@@ -326,7 +331,7 @@ identity suite, made available to one crate.
 | memory limit | `resources.memory.limit` | covered, reconciled |
 | core | `placement.core` | covered, reconciled |
 | send peers | `ipc_send` | covered, reconciled |
-| privileges | `service_control`, `resource_mint`, `pci_cfg`, `cpu_clock`, `power_off`, `console_push` | **partial**: `ACQUIRE_ANY`, `INTROSPECT`, `FIRE_IRQ`, `REBOOT`, `GPIO`, `SET_CLOCK_FLOOR`, `SET_CLOCK` and `NET_DEVICE` have no key |
+| privileges | `service_control`, `resource_mint`, `pci_cfg`, `cpu_clock`, `power_off`, `console_push` | **partial**: `ACQUIRE_ANY`, `INTROSPECT`, `FIRE_IRQ`, `REBOOT` and `GPIO` have no key |
 | mode | - | **missing** (`probe_mode`) |
 | hw class | `hw_device`, `hw_pci_class`, `hw_pci_bar`, `hw_pci_irq` | covered, reconciled |
 | DMA pages | - | **missing**: a `match` on the service's name inside `spawn_by_image` |
@@ -759,7 +764,14 @@ is fine because the client pins roots, never leaves. Writing the handshake here 
 that nobody has audited, so it is tested against RFC 8448's traces, fuzzed as a parser, and kept to the one
 peer it serves.
 
-**Built, 2026-10-16: `sdk/tls` (`godspeed-tls`), a library, no service uses it yet.** The three parts
+**RSA: built and withdrawn, 2026-12-12 (backlog/112).** RSA verification was written without a heap (PKCS#1
+v1.5 and PSS on a fixed 4096-bit integer), tested, and passed the live suite, then taken out by the
+operator's decision: the registry works end to end with ECDSA, a registry of one's own can use an ECDSA
+certificate at no cost, and unaudited signature code that nothing needs is surface without a use (CLAUDE.md
+26.2). It is commit `789f6156` on `feat/registry-address`, to bring back if a real need appears. ECDSA-only
+limits which servers can be reached; it does not weaken a connection that is made.
+
+**Built, 2026-10-16: `lib/tls` (`godspeed-tls`), a library, no service uses it yet.** The three parts
 above, as proposed. `no_std`, no heap, no `unsafe`; the caller owns the socket and every buffer, and hands
 the client one record at a time. What it was checked against:
 
@@ -799,8 +811,9 @@ wall clock to be right. Three facts from this tree bear on that:
   `OP_FLOOR_SET` is retired, the floor is set by `time` alone from its own file and its own readings, and
   `date sync` has `time` re-read that file when it never loaded. Merged since (`OP_FLOOR_SET` now
   answers `[0]`, `services/time/src/main.rs`);
-- on x86 the RTC read behind `time` races across cores and can return a date years ahead
-  (`audits/2026-10-16-kernel-verification.md`, D23), which a lock around the CMOS pair would fix.
+- on x86 the RTC read behind `time` raced across cores and could return a date years ahead
+  (`audits/2026-10-16-kernel-verification.md`, D23), fixed since 2026-10-18 by a lock around the CMOS pair
+  (`80f2bb49`).
 
 A clock that is wrong in the other direction cannot replay an old index, because versions only increase.
 
@@ -851,7 +864,8 @@ is decided when the native package manager is, and that is now.
 git dependency on the CLI repository at tag `cli-v0.2.0` (`services/godspeed-pm/Cargo.toml`). The choice
 between the three is still the operator's; moving to option 2 or 3 changes one line of that file.
 *(2026-10-25: the dependency is now pinned to a commit of the CLI repository (`rev = "6bc893ac..."`),
-not a tag, in `services/godspeed-pm/Cargo.toml` and `services/supervisor/Cargo.toml`.)* Two
+not a tag, in `services/godspeed-pm/Cargo.toml` and `services/supervisor/Cargo.toml`. 2026-12-20: moved to
+`9afe4ed`, where `godspeed-package` is `Apache-2.0 OR MIT`, so `godspeed-pm` is Apache-2.0 (`backlog/fixed/138`).)* Two
 things found doing it:
 
 - **Cargo reads every `Cargo.toml` in a git dependency's repository**, and the CLI's two templates hold
@@ -898,12 +912,38 @@ signing root, so switching never trusts one registry with another's key; and an 
 remember the registry it came from, so switching does not change where it updates from
 (`utilities/61_godspeed.md` 2). A file in the form above still reads, as one registry called `default`,
 and is rewritten in the new form by the first registry change. `trust-root` as a key survives only in
-that old form.
+that old form. (`use` and its commands went in backlog/fixed/115, below.)
 
-**Edited through the utility**, not only by hand: `godspeed config set <key> <value>` checks the value first
-(a URL that parses, a fingerprint of the right form, a folder that exists) and refuses with the reason, so a
-typo is caught when it is made rather than at the next install. The file stays plain text, and `edit` works
-on it too.
+**Changed 2026-12-12 by the operator (backlog/fixed/114): the file is the operator's, and the program only reads
+it.** It is written once, on first start, from the registries the image ships
+(`services/godspeed-pm/default-config`, a file, so the default registry's address is not Rust either) and
+every default. After that nothing rewrites it: `godspeed registry add` and `use`, and `godspeed config set`,
+check what they are given (a URL that parses, a fingerprint of the right form, a number in range) and print
+the line to put in the file with `edit`, so a typo is still caught when it is made, and a power cut can never
+leave a half-written file, because no command writes one. `remove` and `move` are gone: deleting a line and
+changing an address are edits. `#` turns a registry off. The file is read a line at a time, so it may name
+any number of registries; `godspeed registry` names every problem in it by its line. A registry may be plain
+`http://`, by name or IPv4 address, with a warning on every command, because the signatures and not TLS are
+what it is trusted for (`utilities/61_godspeed.md` 2). A file in the old form above still reads, as before,
+and is no longer rewritten.
+
+**Changed 2026-12-12 by the operator (backlog/fixed/115): every registry is searched.** Installing from a second
+registry no longer means switching first. Every registry the file names, unless a `#` turns it off, is
+searched; a package is fetched from the one registry that publishes it, and one two registries offer is
+refused, naming both, never picked, which is where this differs from dnf, whose priorities and versions pick
+silently and whose imported keys sign any package. Each registry keeps its own root, and a fetched package
+still updates from its origin. A package file is checked against the registry whose pin its own root 1 has.
+`godspeed registry add` and `use`, and `godspeed config set`, are gone: they printed what the file says, and
+`godspeed registry` and `godspeed config` check the file by line. Before v1 nothing in the field needs the
+old forms, so they are gone too, not kept readable: a `use` or `trust-root` line is an unknown key, and the
+one-word `registry <url>` is not a registry line. The paragraphs above that say an older file still reads
+describe what was true until this change.
+
+**Changed 2026-12-13 by the operator: a registry's move is the operator's edit.** The image's `retired` lines,
+which moved a machine still at an address the default registry had left, are gone with the
+`registry-domain` suite that rehearsed them: no machine is in use yet, so none needs following (CLAUDE.md
+26.2). When the default registry gets its own domain, its line in `services/godspeed-pm/default-config`
+changes and a machine set up before that changes its own line.
 
 **What a hostile edit could do, recorded rather than hidden.** Until folder capabilities exist
 (`docs/filesystem-layout.md` phase 2), any service with a send cap to `fs` can write this file. Changing
@@ -935,7 +975,7 @@ current time are arguments, never constants, so the library has no address in it
 **Added 2026-10-17 as a proposal; approved the same day (11.5), and the OS side is built:**
 `scripts/platform_file.py` writes the file in the release workflow and checks it on every `osdev build`
 (11.4). The first release to carry it is the next one; the CLI's side is its own repository's to release
-after that (its `backlog/01`). The
+after that (item 01 of that repository's backlog). The
 `godspeed` CLI no longer needs a clone of this repository (`godspeed-cli` 0.2.0, the CLI repository's
 docs/no-checkout.md). The first time it needs a release, it fetches six files from the release's tag,
 resolved first to one commit, and caches them with their digests. That works today with nothing changed
@@ -1253,7 +1293,10 @@ service for output, and the right to claim the foreground. Asked at install like
 "it will read the keyboard while it runs". A keyboard is a command channel (6.4, SEC-2), so this is the grant
 that matters, and it is never given silently. *(2026-10-25, as built: there is no contract key. An app is
 asked for `console` at install by its kind (`services/godspeed-pm/src/install.rs`), and the supervisor
-starts it with `SPAWN_FLAG_REQ_CONSOLE` when its grant names it (CLAUDE.md 14.1 amendment).)*
+starts it with `SPAWN_FLAG_REQ_CONSOLE` when its grant names it (CLAUDE.md 14.1 amendment).)* *(2026-11-07:
+the foreground is a port's, and riscv64 had none: there the claim answered -1 (`backlog/90` D27), the shell kept
+reading while an app ran, and `gs::app` carried on without the keyboard to itself. 2026-12-11: riscv64 has it
+now, ported from the Pi 2; what it still does not do is keep other output off the screen while an app runs.)*
 
 **Lifecycle.** Started by typing its name, as a utility, and in the foreground until it ends. The shell's
 `[q]` cannot reach a program that owns the keyboard, so the way out is the app's own (its quit key) or from
@@ -1574,7 +1617,8 @@ version = "^1.2.0"
 Before it asks anything, `godspeed install <pkg>` works out every package the install needs, from the verified
 snapshot:
 
-- for each requirement, the newest release that satisfies its range;
+- for each requirement, the newest release that satisfies its range, on the registry the package that needs it
+  came from and no other; one here from another registry is refused, naming both (backlog/fixed/117);
 - an INSTALLED version that satisfies it is kept, and not fetched again;
 - an installed version that does not satisfy it is refused, naming both. A plan never upgrades something the
   operator did not ask to upgrade;

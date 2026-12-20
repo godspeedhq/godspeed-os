@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-2.0-only
-//! The test-probe parameter table - 193 probes, ONE program.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The test-probe parameter table - 195 probes, ONE program.
 //!
 //! This table used to live in `kernel/src/task/mod.rs`, as 193 `service_config` rows: the same
 //! `probe` ELF, differing by a test-mode number. A parameter is policy, and policy belongs to a
@@ -19,7 +19,7 @@
 //! word). The kernel no longer infers authority from a name.
 //!
 //! Bounded and flat (§26.6): a `const` slice in rodata, no heap, no lookup structure. A linear scan
-//! of 193 rows happens once per spawn, which is already the most expensive thing in the system.
+//! of 195 rows happens once per spawn, which is already the most expensive thing in the system.
 //!
 //! ## Why it lives here, and is shared by source
 //!
@@ -42,6 +42,10 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("adv-a11", 161, false, 0, None, &[]),
     ("adv-a12", 162, false, 0, None, &[]),
     ("adv-a13", 163, false, 0, None, &[]),
+    ("adv-a16", 216, true, 0, None, &[]),
+    ("adv-a17", 217, true, 0, None, &[]),
+    ("adv-a18", 218, true, 0, None, &[]),
+    ("adv-a18p", 219, true, 0, None, &[]),
     ("adv-a2", 81, false, 0, None, &[]),
     ("adv-a3", 82, false, 4, None, &[]),
     ("adv-a4", 83, true, 0, None, &[]),
@@ -66,9 +70,11 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("adv-ba8", 151, false, 0, Some(3), &[]),
     ("adv-ba8-witness", 152, false, 0, Some(3), &[]),
     ("adv-ba9", 153, false, 0, None, &[]),
+    ("adv-fault-db", 220, false, 0, None, &[]),
     ("adv-fault-de", 211, false, 0, None, &[]),
     ("adv-fault-gp", 210, false, 0, None, &[]),
     ("adv-fault-mon", 212, false, 0, None, &[]),
+    ("adv-fault-tf", 221, false, 0, None, &[]),
     ("adv-fault-usercopy", 213, false, 0, None, &[]),
     ("adv-fault-usercopy-mon", 214, false, 0, None, &[]),
     ("brutal-id-11", 97, true, 0, None, &["brutal-id-11"]),
@@ -159,6 +165,9 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("probe-sender", 2, false, 0, Some(0), &["probe-recv"]),
     ("probe-victim", 0, true, 0, Some(0), &[]),
     ("probe-yielder", 6, false, 0, Some(0), &[]),
+    // §22 Test 10C: REQUIRES core 15 (`core_strict_of`), which no identity boot has, so the kernel must refuse it
+    // with `PlacementInvalid`. Its mode is the harmless yielder's, should it ever wrongly start.
+    ("probe-10c", 6, false, 0, Some(15), &[]),
     ("prop-bp1", 104, false, 0, None, &[]),
     ("prop-bp10", 113, false, 0, None, &[]),
     ("prop-bp2", 105, false, 0, None, &[]),
@@ -253,12 +262,20 @@ pub fn row(name: &str) -> Option<Row> {
 pub fn privileges_of(name: &str) -> u32 {
     // Every probe kills victims to exercise kill/revocation, and spawns them to begin with.
     let mut p = privbits::SPAWN | privbits::SERVICE_CONTROL;
+    // adv-a18 is the NEGATIVE pin of the supervisor's command gate (backlog/fixed/118): it must hold no
+    // SERVICE_CONTROL, so a restart it asks for can be shown refused.
+    if name == "adv-a18" { p &= !privbits::SERVICE_CONTROL; }
+    // adv-a18p holds what godspeed-pm holds instead: PACKAGE_CONTROL, and no SERVICE_CONTROL.
+    if name == "adv-a18p" { p &= !privbits::SERVICE_CONTROL; }
+    if name == "adv-a18p" { p |= privbits::PACKAGE_CONTROL; }
     // adv-a13 is the §22 Test A13 NEGATIVE pin: it must hold NO ACQUIRE_ANY, so that
     // AcquireSendCap can be shown to deny a non-holder. Excluding it here is the test's subject.
     if name != "adv-a13" { p |= privbits::ACQUIRE_ANY; }
     // The property/stress drivers read their victims' generations. adv-a11 must NOT have this - it
     // asserts that a probe WITHOUT INTROSPECT is denied - which is why this cannot be "every probe".
     if name.starts_with("prop-") || name.starts_with("stress-") { p |= privbits::INTROSPECT; }
+    // A17 mints a resource of its own, because no holder can make a one-shot copy of one it was handed.
+    if name == "adv-a17" { p |= privbits::RESOURCE_MINT; }
     p
 }
 
@@ -277,6 +294,10 @@ pub fn hw_class_of(name: &str) -> u32 {
 /// Handing out a re-delegatable capability is itself a grant, so this is authority too - carried as
 /// a spawn FLAG now rather than a name the kernel keeps.
 pub fn peers_grant_of(name: &str) -> bool { name == "probe-5a-send" }
+
+/// Does this probe REQUIRE its core, rather than prefer it (CLAUDE.md 9.2)? Every probe's core is a preference, so
+/// a machine with fewer cores still runs the suite, except `probe-10c`, whose requirement is the test (§22 Test 10C).
+pub fn core_strict_of(name: &str) -> bool { name == "probe-10c" }
 
 /// Spawn a probe by name, supplying its parameters from the table above.
 ///

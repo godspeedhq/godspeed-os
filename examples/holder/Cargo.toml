@@ -1,5 +1,6 @@
 [package]
 name = "holder"
+license = "Apache-2.0"
 description = "Example: receives a read-only resource capability and proves it cannot be forged, widened or kept after revoke"
 version = "0.1.0"
 edition = "2021"
@@ -10,5 +11,3 @@ path = "src/main.rs"
 
 [dependencies]
 godspeed = { path = "../../stdlib/rust" }
-# The hand-rolled `invoke` still names the SDK - deliberately, see its doc comment.
-godspeed-sdk = { path = "../../sdk/rust" }

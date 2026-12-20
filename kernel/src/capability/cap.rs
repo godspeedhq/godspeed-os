@@ -7,6 +7,7 @@ use super::rights::Rights;
 /// Unique identifier for a kernel-managed resource
 /// (endpoint, memory region, MMIO range, service handle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(creusot, derive(creusot_std::model::DeepModel))]
 pub struct ResourceId(pub u64);
 
 /// An unforgeable capability token: `ResourceId + Rights + Generation` (§7.2).
@@ -15,10 +16,19 @@ pub struct ResourceId(pub u64);
 /// User-mode cannot fabricate a `Capability`; it only receives opaque handles
 /// that the kernel resolves against the per-task cap table on each syscall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(creusot, derive(creusot_std::model::DeepModel))]
 pub struct Capability {
     pub resource_id: ResourceId,
     pub rights: Rights,
     pub generation: Generation,
+    /// The call this cap is the reply cap of, or 0 for every other cap. Set by the kernel alone, when
+    /// `Call` embeds the caller's one-shot reply cap (`syscall/dispatch.rs`, `do_call`), from the caller's
+    /// endpoint's own counter (`ipc::routing::begin_call`). A send on the cap carries the number, and the
+    /// caller takes as its reply only the message carrying the number it awaits - so a late reply, or any
+    /// other message from the server, is never taken as the answer, and a reply sent by a worker the cap
+    /// was moved to is (CLAUDE.md 8.2; `docs/reply-design.md`). Kept by every copy and move; a `ONCE` cap
+    /// cannot be copied, so one holder carries it.
+    pub call: u32,
 }
 
 impl Capability {
@@ -38,18 +48,29 @@ impl Capability {
         Ok(())
     }
 
-    /// Produce a narrowed copy of this cap for a GRANT transfer (§7.4).
-    /// Panics in debug builds if `mask` would widen rights.
+    /// Produce a narrowed copy of this cap for a GRANT transfer (§7.4): the mask, plus this cap's `ONCE`,
+    /// which `Rights::narrow` keeps (backlog/90 D5). Panics in debug builds if `mask` would widen rights.
+    ///
+    /// Proved by Creusot (`tests/creusot`): the copy names the same resource at the same generation, keeps the
+    /// call number a reply cap carries (MISCIS-Lean `ReplyTag.move`: a moved reply cap still answers its call),
+    /// and holds no right the original lacks.
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::requires(mask.0 & !self.rights.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.call == self.call))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.resource_id.0 == self.resource_id.0))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.generation.0 == self.generation.0))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.rights.0 & !self.rights.0 == 0u8))]
     pub fn narrow_for_grant(&self, mask: Rights) -> Self {
         // Every bit in mask must already be in self.rights - no widening.
         debug_assert!(
-            self.rights.narrow(mask) == mask,
+            self.rights.contains(mask),
             "narrow_for_grant must not widen rights"
         );
         Capability {
             resource_id: self.resource_id,
             rights: self.rights.narrow(mask),
             generation: self.generation,
+            call: self.call,
         }
     }
 
@@ -58,18 +79,68 @@ impl Capability {
     /// mints it with GRANT only so it can transfer it (§8.5 rule 1 - an embedded cap must be
     /// grantable), but the recipient only *uses* it (invokes); it must not re-delegate it - the owner
     /// controls delegation by minting fresh caps.
+    ///
+    /// Proved by Creusot (`tests/creusot`): the same resource, generation and call number, no right the original
+    /// lacks, and no GRANT.
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.call == self.call))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.resource_id.0 == self.resource_id.0))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.generation.0 == self.generation.0))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.rights.0 & !self.rights.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.rights.0 & 16u8 == 0u8))]
     pub fn without_grant(&self) -> Self {
         Capability {
             resource_id: self.resource_id,
             rights: self.rights.without(Rights::GRANT),
             generation: self.generation,
+            call: self.call,
         }
+    }
+
+    /// The copy `DeriveCap` (13) installs, with `ONCE` added when `once` asks for it; `None` for a cap that is
+    /// itself `ONCE`, since a copy of a one-shot cap would be a second shot (CLAUDE.md 8.2). The syscall's gate,
+    /// that the original holds GRANT, is the caller's (`dispatch::handle_derive_cap`).
+    ///
+    /// Proved by Creusot (`tests/creusot`), and it is MISCIS-Lean's `Step.derive`: refused exactly when the
+    /// original is `ONCE`; otherwise the same resource, generation and call number, the same rights but for `ONCE`,
+    /// which is set exactly when asked for. Adding `ONCE` only removes authority, so this never widens (7.3).
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(match result {
+        None => self.rights.0 & 64u8 != 0u8,
+        Some(d) => self.rights.0 & 64u8 == 0u8
+            && d.resource_id.0 == self.resource_id.0
+            && d.generation.0 == self.generation.0
+            && d.call == self.call
+            && d.rights.0 & 191u8 == self.rights.0 & 191u8
+            && (d.rights.0 & 64u8 != 0u8) == once,
+    }))]
+    pub fn derived(&self, once: bool) -> Option<Self> {
+        if self.rights.contains(Rights::ONCE) {
+            return None;
+        }
+        let mut d = *self;
+        if once {
+            d.rights = self.rights.union(Rights::ONCE);
+        }
+        Some(d)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn derived_refuses_a_once_cap_and_adds_once_only_when_asked() {
+        let base = Capability { resource_id: ResourceId(7), rights: Rights::SEND | Rights::GRANT,
+                                generation: Generation(3), call: 9 };
+        assert_eq!(base.derived(false), Some(base));
+        let once = base.derived(true).unwrap();
+        assert_eq!(once.rights, base.rights | Rights::ONCE);
+        assert_eq!((once.resource_id, once.generation, once.call), (base.resource_id, base.generation, base.call));
+        assert_eq!(once.derived(false), None);
+        assert_eq!(once.derived(true), None);
+    }
     use proptest::prelude::*;
 
     fn make_cap(rights: Rights, gen: u32) -> Capability {
@@ -77,6 +148,7 @@ mod tests {
             resource_id: ResourceId(1),
             rights,
             generation: Generation(gen),
+            call: 0,
         }
     }
 
@@ -114,6 +186,15 @@ mod tests {
         let narrowed = cap.narrow_for_grant(Rights::READ);
         assert!(narrowed.rights.contains(Rights::READ));
         assert!(!narrowed.rights.contains(Rights::WRITE));
+        assert!(!narrowed.rights.contains(Rights::GRANT));
+    }
+
+    #[test]
+    fn narrow_for_grant_keeps_once() {
+        let cap = make_cap(Rights::SEND | Rights::GRANT | Rights::ONCE, 0);
+        let narrowed = cap.narrow_for_grant(Rights::SEND);
+        assert!(narrowed.rights.contains(Rights::SEND));
+        assert!(narrowed.rights.contains(Rights::ONCE));
         assert!(!narrowed.rights.contains(Rights::GRANT));
     }
 
@@ -178,6 +259,7 @@ mod tests {
 
 /// Errors returned by capability validation (§7.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(creusot, derive(creusot_std::model::DeepModel))]
 pub enum CapError {
     /// Cap not in the calling task's table.
     CapNotHeld,

@@ -56,6 +56,10 @@
 - **Console input** (§8) - `input "prompt"` and `input secret "prompt"`: invisible entry plus an
   echo-taint guard rail (`sealed` reserved).
 
+- **At the prompt** (§14) - the language runs where commands are typed: a statement line runs as a
+  one-line script, a block is read under `...> ` until its braces balance, and what a line binds stays for
+  the session (`session`). 2026-12-12, `backlog/fixed/105`.
+
 The output-capture cluster (`for line in (producer)`, `if myfn`, `$(fn)`) closed the set, so **Tier 2
 is complete**. Capture behaviour is pinned by `osdev test files` plus the baked `osdev test script`.
 
@@ -77,6 +81,7 @@ is complete**. Capture behaviour is pinned by `osdev test files` plus the baked 
 11. [Tiers and effort](#11-tiers-and-effort)
 12. [Worked example](#12-worked-example)
 13. [Example programs](#13-example-programs) - [setup.gsh](#131-setupgsh) · [greet.gsh](#132-greetgsh) · [report.gsh](#133-reportgsh) · [check.gsh](#134-checkgsh) · [retry.gsh](#135-retrygsh)
+14. [At the prompt](#14-at-the-prompt)
 
 ---
 
@@ -826,3 +831,66 @@ loop {
     tries = $tries + 1
 }
 ```
+
+## 14. At the prompt
+
+The language runs where commands are typed, not only in a script (`backlog/fixed/105`). A line typed at `gsh>`
+is a **statement** when it starts with a language word (`let`, `if`, `for`, `loop`, `switch`, `fn`,
+`import`, `from`, `defer`, `fail`, `skip`), reassigns (`x = ...`), calls a function defined at the prompt,
+or holds a `$` reference outside single quotes; anything else is a command, run as it always was. A
+statement runs as a one-line script through the same interpreter `run` uses, quietly: no `> stmt`
+transcript and no PASS/FAIL summary.
+
+```text
+gsh> let gw = 192.168.11.1
+gsh> loop { ping count 1 $gw; if !wait 60 { break } }
+```
+
+**Enter runs the input once it is complete.** There is no terminator. A line that leaves a `{` open is
+answered with `...> `, and the lines that follow are kept until the braces balance; then the whole block
+runs. Esc on an empty `...>` line, or Ctrl-C, abandons the block and nothing of it runs. Only braces carry
+a statement onto the next line: a quote or a `$( )` never spans lines in gsh (§2). Because a balanced `if`
+runs on Enter, `else` goes on the line of the `}` before it: `} else {`.
+
+```text
+gsh> for f in range 3 {
+...>   echo pass-$f
+...> }
+pass-0
+pass-1
+pass-2
+```
+
+**What a line binds stays for the session.** A `let` or `let mut`, and a `fn` typed or imported at the
+prompt, are kept for the lines after it, until the shell restarts (CLAUDE.md 6.2). `session` lists them,
+`session forget <name>` removes one and `session clear` removes all (`utilities/66_session.md`). A script
+still starts with an empty table of its own, so nothing typed at the prompt reaches one. A value read with
+`input secret` is the exception: it lives for the line that read it and is then wiped.
+
+**History keeps a block as one line.** The up arrow brings back a block typed over several lines as one
+editable line, its comments gone and its lines joined the way the interpreter reads them. A block longer
+than a history line (256 characters) runs, and is said not to be kept.
+
+`break`, `continue` and `return` typed on their own are refused with the reason, since at the prompt there
+is no loop or function to leave. `q` stops a running line between statements, as it stops any command.
+
+**Limits, on purpose.** The prompt is for a line or a short block typed by a person. A script is for
+anything longer, and `run` is how it runs. Each limit below is a fixed ceiling, refused loudly when it is
+reached, and each is also the point at which the work belongs in a script.
+
+| Limit | What happens at it |
+|---|---|
+| A typed block holds 1024 bytes | The block is abandoned and nothing of it runs; the message says to put it in a script |
+| A block in history is one 256-character line | A longer block runs, and is said not to be kept |
+| The session holds 32 bindings, 4 KiB of values (48 bytes for a `let mut`), 2 KiB of function source | A binding or function past it is refused, by name |
+| `run`, `selfcheck` and the library commands (`health`, `online`, `size`, `busiest`) are refused inside a typed line | As inside a script: each is one more interpreter on the shell's 256 KiB stack. Type them on a line of their own. `repeat` and `assert` do run; `help` and `docs` print whole rather than open their browser |
+| `session` is refused inside a typed line | The running line holds the session; type `session` on its own |
+| A string, a quote or a `$( )` does not continue onto the next line | Only an open `{` does (§2) |
+| `else` goes on the `}` line | A balanced `if` runs on Enter, before a separate `else` line could arrive |
+| A `{` or `}` is structural at the prompt, as in a script | `echo {` opens a block; quote it (`echo '{'`) to print a brace |
+| A `$` is a reference at the prompt now | `echo $5` still prints `$5` (a digit is not a name), but `echo $x` expands `x` or fails loudly; quote it (`echo '$x'`) for the text |
+| Nothing from the prompt reaches a script | A `run` starts with an empty table of its own |
+| A line that uses `$` runs as a statement, so it cannot hand a session value to `run` or `selfcheck` | `run /s.gsh $gw` is refused; type the value itself. `repeat wait 60 ping count 1 $gw` works |
+| A `for` loop's variable stays after the loop, as in a script | `for f in range 3 { ... }` leaves `let mut f = 2` in the session; `session forget f` removes it |
+| The session is lost when the shell restarts | As every other part of a restarted shell is (CLAUDE.md 6.2) |
+| A secret is not kept past its line | `input secret` values are wiped after the line that read them, so a secret cannot be reused on the next line |

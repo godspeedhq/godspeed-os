@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Bootable disk image creation - BIOS (MBR) and UEFI (GPT) paths.
 //!
 //! BIOS path (`create` / `create_at`):

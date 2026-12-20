@@ -1,5 +1,6 @@
 [package]
 name = "supervisor"
+license = "GPL-2.0-only"
 description = "Starts, watches and restarts every service, and holds their names"
 version = "0.1.0"
 edition = "2021"
@@ -28,6 +29,10 @@ counter-test = []
 # They are gathered under ONE feature rather than five because they share a single question - does
 # this example run at all - and five flags would be five ways to build a half-populated image.
 examples-test = []
+# Additionally embed and spawn `fault-test` (services/fault-test), which takes ONE deliberate user-mode fault
+# as it starts, to prove the kernel kills it and every core keeps running. TEST BUILDS ONLY
+# (`pi4_build.py --el0-fault-test`). Spawned once and not watched: restarting it would only fault again.
+fault-test = []
 # Additionally spawn `reply-server` + its client `asker` (examples/) on top of the bare-metal set.
 # `asker` sends `reply-server` a request carrying an embedded reply cap; reply-server replies over it;
 # the round-trip is asserted by `osdev test reply-server`. Kept OUT of the daily-driver image and
@@ -56,7 +61,7 @@ perf-brutal-only = []
 # Spawn only the S1-S10 stress probe services (and pong/ping).
 # Used by `osdev image --mode stress` for a self-contained hardware stress run.
 stress-only = []
-# Spawn only the A1-A15 adversarial probe services (and pong/ping; A14/A15 are the adv-fault-* probes).
+# Spawn only the A1-A17 adversarial probe services (and pong/ping; A14/A15 are the adv-fault-* probes).
 # Used by `osdev image --mode adv` for a self-contained hardware adversarial run.
 adv-only = []
 # Spawn only the C2-C7 chaos probe services (and pong/ping).
@@ -127,7 +132,12 @@ godspeed-sdk = { path = "../../sdk/rust" }
 # way to ask the time (backlog/71, scripts/one_way_check.py).
 godspeed = { path = "../../stdlib/rust" }
 # The audio protocol, for the plug and unplug system sounds (`usb_sound`).
-godspeed-audio = { path = "../../sdk/audio" }
+godspeed-audio = { path = "../../lib/audio" }
+# The USB hosts' report format (`usbdev`), the USB domain library's (docs/driver-library.md).
+godspeed-usb = { path = "../../lib/usb" }
+# Its own message format (`supcmd`, `death`, `hwclass`): the SDK re-exports it for this crate's code, and
+# `godspeed-pm`'s `check.rs`, compiled in by `#[path]`, names it directly.
+godspeed-supcmd = { path = "../../lib/supcmd" }
 # The package format and its verification, for an installed package (`src/installed.rs`): the same crate, at the same tag,
 # `godspeed-pm` checks a fetched copy with (docs/developer-services-design.md 10.6).
-godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "6bc893aca94335f98e908476ab98aabfaac8638b", default-features = false }
+godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "9afe4ed01838eeabc81ef835deb5bb0ca7a101a4", default-features = false }

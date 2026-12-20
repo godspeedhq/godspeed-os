@@ -1,4 +1,4 @@
-# target: examples/00-hello/CLAUDE.md
+# target: examples/00-hello/README.md
 # mode: append
 # checker: scripts/dash_check.py
 # why: The DECIDABLE class. One right answer, no reader needed - so `conform` fixes it and reports one

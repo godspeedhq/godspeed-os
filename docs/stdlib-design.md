@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # A native standard library for GodspeedOS - Phase 1 design report
 
 **Status: Phase 1 report, REVIEWED AND APPROVED 2026-09-23. The first slice is implemented** on
@@ -1669,7 +1669,7 @@ is untouched by any of this and is a violation of an absolute bar (CLAUDE.md 22:
 never panic on user-controllable input). It is not caused or worsened by this branch, whose kernel
 diff is comments only, and the operator has already scheduled it for after this work.
 
-`backlog/52` - the shell suite flaking on `sock` and `serve` in QEMU - is also untouched. Five boards
+`backlog/not_required/52` - the shell suite flaking on `sock` and `serve` in QEMU - is also untouched. Five boards
 passing does not make a flaky harness deterministic.
 
 ---

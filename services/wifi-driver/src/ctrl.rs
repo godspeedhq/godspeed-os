@@ -99,7 +99,7 @@
 //!
 //! Bounded and stack-only (§26.6.1): one `FRAME`-sized (4 KiB) buffer per reader, no heap, no allocation.
 
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 use crate::backplane::{Window, ACCESS_WIDE, CHIPCOMMON_BASE, OFFSET_MASK};
 use godspeed_wifi::sdio::{blk_block_mode, blk_byte_mode, Geometry, SdioHost};
@@ -902,8 +902,11 @@ fn query_raw(
                 // The first frames used to be described here in full (`describe_frame`), which found the
                 // dataoff and header-only bugs of sections 31-33. The trace now records every frame's
                 // channel, id, command and status; the full dump is kept for a bring-up that needs it.
-                const DUMP_FRAMES: u32 = 0;
-                if frames <= DUMP_FRAMES {
+                // `None` = off; `Some(n)` dumps the first n frames. An Option rather than a count of 0, which
+                // made `frames <= DUMP_FRAMES` a comparison that is always false (clippy's deny-by-default
+                // absurd_extreme_comparisons).
+                const DUMP_FRAMES: Option<u32> = None;
+                if DUMP_FRAMES.is_some_and(|n| frames <= n) {
                     describe_frame(frames, &f, &rbuf, ctx);
                 }
                 let len = f.len;
@@ -1724,7 +1727,7 @@ pub fn download_blob(
     /// interpret the rest of the header, which is why `clmload` came back with a generic `BCME_ERROR`
     /// rather than a specific complaint.
     ///
-    /// This is `arch/CLAUDE.md`'s rule being broken by the person who wrote it: *never assemble a register
+    /// This is `arch/README.md`'s rule being broken by the person who wrote it: *never assemble a register
     /// value out of bit names; copy the one the reference writes.* brcmfmac's
     /// `dload_buf->flag = cpu_to_le16(flag)` takes `flag` as a PARAMETER, and rather than trace where that
     /// parameter was built I assembled a value from the two constants a `#define` list happened to name. A

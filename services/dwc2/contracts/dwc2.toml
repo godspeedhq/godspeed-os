@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # ARM32 (Raspberry Pi 2) ONLY. The DWC2 USB host, moved out of the kernel into a service. It drives the
 # hub, the keyboard, mass storage and USB-Ethernet, so `block-driver` and `nic-driver` both name it as a
 # peer and it is watched for restart (C5-1) - its permanent death would take storage, input and the
@@ -7,8 +7,8 @@
 # Its real authority is wider than this file can express: a fixed MMIO window and DMA arena granted at
 # spawn by device kind (`hwclass::DWC2`), and CONSOLE_PUSH to deliver keystrokes - both carried in the
 # supervisor's spawn request (CLAUDE.md 13.6), not contract capabilities. (Note 2026-10-09: this said
-# USB_DISK too, and called these kernel by-name grants (C4-1); nothing holds USB_DISK now, and the
-# kernel grants no service anything by name.)
+# USB_DISK too, and called these kernel by-name grants (C4-1); USB_DISK was removed on 2026-10-28
+# (`backlog/fixed/21`), and the kernel grants no service anything by name.)
 name    = "dwc2"
 version = "0.1.0"
 
@@ -25,9 +25,17 @@ ipc_receive = ["dwc2"]
 # `supervisor` - the USB device report (`usbdev`): the WiFi dongle attached or not, so its driver is
 # started and stopped with it (docs/usb-device-drivers.md).
 ipc_send    = ["events", "wifi-usb", "supervisor"]
+# The controller by KIND: the kernel maps the block it knows for the Pi 2 and routes its interrupt (the BCM2836
+# USB line) as part of the kind, so no vector is written here - naming one would be naming authority.
 hw_device   = "dwc2"
-hw_interrupt = [41]   # 0x29, the BCM2836 USB line
+# 128 KiB: the channels, descriptors, the disk's 32 KiB write gather and the radio's receive ring of eight
+# transfers (`GATHER_BYTES`, `rtl::RX_SLOTS`); 64 KiB until 2026-10-22. A size; the kernel chooses where.
+hw_dma      = "128KiB"
+# The keyboard's authority: push bytes into the console input ring the shell reads as typed commands
+# (CLAUDE.md 6.4, SEC-2) - so this driver is inside the shell's trust perimeter. SYSTEM-ONLY: honoured for
+# the USB hosts the supervisor's `SYSTEM_ONLY` names, and a package that asks is refused.
+console_push = true
 log_write   = true
 
 [placement]
-core = 0
+prefer_core = 0

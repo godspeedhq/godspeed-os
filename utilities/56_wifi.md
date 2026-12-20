@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `wifi` - join and inspect a wireless network
 
 Version reported by `wifi version`. Implementation shape: **shell built-in, every verb** (`cmd_wifi` in
@@ -337,7 +337,7 @@ point answered, and where they differ the firmware is the truth.
 
 An `open` network skips the passphrase prompt. A `WEP` network is refused at the pick with `WEP is
 not supported` (section 9) rather than asked for a key it will not use. A `(hidden)` row **cannot be
-joined from the picker**: the join request carries the SSID and no BSSID (`sdk/wifi/src/wire.rs`), a
+joined from the picker**: the join request carries the SSID and no BSSID (`lib/wifi/src/wire.rs`), a
 hidden row's SSID is empty, and the shell refuses an empty one with `wifi: the name or passphrase is out
 of range - nothing was sent`. `wifi join` cannot reach it either, since it needs the name.
 

@@ -45,6 +45,7 @@ pub unsafe extern "C" fn timer_isr_stub() {
     // CPU-pushed interrupt frame: [rsp]=RIP, [rsp+8]=CS, [rsp+16]=RFLAGS
     // (+RSP, SS if from ring-3).  CS low 2 bits = CPL.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // If CPL == 0 the interrupt came from ring-0; GS already holds kernel ptr.
         "test byte ptr [rsp + 8], 3",
         "jz 1f",
@@ -103,6 +104,7 @@ pub unsafe extern "C" fn timer_isr_stub() {
 pub unsafe extern "C" fn uart_rx_isr_stub() {
     // SAFETY: raw interrupt entry; all register saves are explicit.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "test byte ptr [rsp + 8], 3",
         "jz 1f",
         "swapgs",
@@ -202,6 +204,7 @@ macro_rules! msi_pool_vector {
         pub unsafe extern "C" fn $stub() {
             // SAFETY: raw interrupt entry; all register saves are explicit.
             core::arch::naked_asm!(
+                "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
                 "test byte ptr [rsp + 8], 3",
                 "jz 1f",
                 "swapgs",
@@ -265,6 +268,8 @@ pub use crate::task::scheduler::Armed;
 /// `Full` is the ANSWER, not a stub: it says "no capacity", which is a state arm32 also reports.
 pub fn hires_arm(_slot: u32, _us: u32) -> Armed { Armed::Full }
 pub fn hires_release(_slot: u32) {}
+/// Nothing is ever armed here, so nothing is pending.
+pub fn hires_pending(_slot: u32) -> bool { false }
 
 /// IDT vector AND `IRQ_TABLE` index for the xHCI controller's MSI. MSI lets us pick the
 /// vector freely (it is written into the device's message-data register), so vector and
@@ -295,6 +300,7 @@ pub const SOC_NIC_VECTORS: &[u8] = &[];
 pub unsafe extern "C" fn xhci_msi_isr_stub() {
     // SAFETY: raw interrupt entry; all register saves are explicit.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "test byte ptr [rsp + 8], 3",
         "jz 1f",
         "swapgs",
@@ -348,6 +354,7 @@ pub const EHCI_MSI_VECTOR: u8 = 0x29;
 pub unsafe extern "C" fn ehci_msi_isr_stub() {
     // SAFETY: raw interrupt entry; all register saves are explicit.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "test byte ptr [rsp + 8], 3",
         "jz 1f",
         "swapgs",
@@ -392,14 +399,17 @@ pub unsafe fn dispatch_irq(irq: u8) {
 #[inline]
 pub fn enable_interrupts() {
     // SAFETY: STI is always safe to execute in ring-0; caller controls timing.
-    unsafe { core::arch::asm!("sti", options(nostack, nomem)) }
+    unsafe { core::arch::asm!("sti", options(nostack)) }
 }
 
 /// Disable hardware interrupts on the current core.
 #[inline]
 pub fn disable_interrupts() {
+    // NOT `nomem`, on purpose: masking interrupts is what protects the memory a critical section touches,
+    // so the compiler must not move those accesses across it (backlog/90 D28). It has no memory effect
+    // of its own; the option would have told the compiler more than that.
     // SAFETY: CLI is always safe to execute in ring-0.
-    unsafe { core::arch::asm!("cli", options(nostack, nomem)) }
+    unsafe { core::arch::asm!("cli", options(nostack)) }
 }
 
 /// Disable interrupts on the local core and return whether they were previously enabled - the portable
@@ -408,10 +418,11 @@ pub fn disable_interrupts() {
 #[inline(always)]
 pub fn local_irq_save() -> bool {
     let rflags: u64;
-    // SAFETY: reading RFLAGS + CLI are local-core operations with no memory effects.
+    // SAFETY: reading RFLAGS + CLI are local-core operations with no memory effects. The CLI is still a
+    // compiler barrier (no `nomem`): see `disable_interrupts`.
     unsafe {
         core::arch::asm!("pushfq; pop {}", out(reg) rflags, options(nostack));
-        core::arch::asm!("cli", options(nomem, nostack));
+        core::arch::asm!("cli", options(nostack));
     }
     (rflags & (1 << 9)) != 0
 }
@@ -485,13 +496,13 @@ pub fn wait_for_interrupt() {
         // interrupt delivery (an interrupt cannot fire in the 1-instruction
         // window after STI), so there is no lost-wakeup race.
         // SAFETY: STI then HLT in ring-0; HLT wakes on any interrupt.
-        unsafe { core::arch::asm!("sti; hlt", options(nostack, nomem)) }
+        unsafe { core::arch::asm!("sti; hlt", options(nostack)) }
     } else {
         // No ARAT: HLT/PAUSE let firmware power-gate the LAPIC, dropping timer
         // ticks and IPIs (observed on Goldmont+). Spin with STI only - keeps the
         // core hot but the scheduler correct.
         // SAFETY: STI is always safe in ring-0; no other instructions follow.
-        unsafe { core::arch::asm!("sti", options(nostack, nomem)) }
+        unsafe { core::arch::asm!("sti", options(nostack)) }
     }
 }
 
@@ -515,7 +526,7 @@ pub fn send_eoi() {
 /// service issues for its `FIRE_IRQ` COM2 command (§22 Tests IR1A/IR1B). EOI inside `deliver` is idempotent when no real
 /// hardware interrupt is pending.
 #[inline]
-pub fn fire_test_irq(irq: u8) {
+pub fn fire_test_irq(irq: u8) -> bool {
     // SEC-15: preserve the caller's IF. An unconditional enable_interrupts() here would set IF=1
     // inside any IF=0 caller and open re-entrancy on the ISR stack; local_irq_save/restore keep the
     // caller's state (re-enabling only if they were on), so an idle-loop caller is unaffected and an
@@ -531,5 +542,6 @@ pub fn fire_test_irq(irq: u8) {
     // safe outside a real IRQ - the write is idempotent and the APIC ignores spurious EOIs.
     unsafe { crate::interrupt::route::deliver(irq); }
     local_irq_restore(was);
+    true
 }
 

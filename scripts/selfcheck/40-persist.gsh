@@ -106,7 +106,7 @@ read /sc/tiny.log | assert contains recorder: capture ended
 
 # The footer is what makes a capture readable as COMPLETE. A file with a header and no footer died.
 # And `stop` ENDS the recorder (since 2026-10-11 the shell ends a helper once its work is over,
-# `services/CLAUDE.md`): status says `not running`, where it said `idle` while the recorder stayed up.
+# `services/README.md`): status says `not running`, where it said `idle` while the recorder stayed up.
 events persist status | assert contains not running
 
 # NOT asserted here: filtering for a SPECIFIC owner. Which services have logged inside the 8 KiB

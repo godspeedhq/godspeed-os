@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """No document may show a POSIX/DOS word being USED as a Godspeed command.
 
 WHY THIS EXISTS. `ls` became `dir` on the `feat/gsfs` branch. The rename reached the shell, the
@@ -50,7 +50,7 @@ REFUSAL (typing `ls` to demonstrate the machine rejecting it is worth documentin
 
 A sentence ABOUT the foreign word is fine and must stay fine - "`ls` is now `dir`", "the Unix
 reflex is `ls`", "typing `ls` over serial" - which is why the check looks for the word in COMMAND
-POSITION rather than anywhere. `audits/`, `milestones/` and `bugs/` are exempt: they are dated
+POSITION rather than anywhere. `audits/` and `milestones/` are exempt: they are dated
 records of what was typed on a day, and rewriting them would destroy the evidence.
 """
 import io
@@ -60,7 +60,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHELL = os.path.join(ROOT, "services", "shell", "src", "main.rs")
-SKIP_DIRS = ("target", ".git", "build", "node_modules", "book", "audits", "milestones", "bugs", ".claude")  # .claude/ holds the parallel workers' git worktrees: other checkouts, not this tree
+SKIP_DIRS = ("target", ".git", "build", "node_modules", "book", "audits", "milestones", ".claude")  # .claude/ holds the parallel workers' git worktrees: other checkouts, not this tree
 # `tests/conformance/` is the UI-fixture corpus and the GENERATED gallery, which quote
 # violations VERBATIM - a rotted citation and a POSIX word used as a command are in there on
 # purpose, because that is what they catalogue. Same genre as the `audits/` exemption above:
@@ -101,7 +101,9 @@ def foreign_words():
             "        This check derives its list from that table rather than keeping its own.\n"
             "        If the table moved or was renamed, point this script at it - do not paste a copy.")
     body = re.sub(r"//[^\n]*", "", m.group(1))
-    return dict(re.findall(r'\(\s*"([a-z0-9_-]+)"\s*,\s*"([a-z0-9_ -]+)"\s*\)', body))
+    # The answer may be a whole gsh form (`while` -> `loop { if !<condition> { break } ... }`), so it is read as
+    # any quoted text: a narrower pattern skipped such an entry, and its word went unchecked (2026-12-12).
+    return dict(re.findall(r'\(\s*"([a-z0-9_-]+)"\s*,\s*"([^"]+)"\s*\)', body))
 
 
 def main():

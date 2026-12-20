@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # THE RASPBERRY PIS (Pi 2 and Pi 4) ONLY. The 3.5 mm jack, driven by PWM and fed by the SoC's DMA engine
 # (docs/audio.md, "The Pis").
 #
@@ -16,10 +16,17 @@ request = "8MiB"
 limit   = "16MiB"
 
 [placement]
-core = 2
+prefer_core = 2
 
 [capabilities]
 hw_device   = "audio_pwm"
+# The PWM clock the kernel starts with the grant: 125 MHz on both boards (PLLD / 4 on the Pi 2, PLLD / 6 on the
+# Pi 4). The rate is this driver's, which divides it into its sample rate; the kernel derives the divider and
+# refuses a rate it cannot make exactly. It chose the divider itself until 2026-12-14 (backlog/fixed/130).
+hw_clock_hz = 125000000
+# The arena: a SIZE, never an address. A page of DMA control blocks and a 128 KiB ring of PWM words
+# (33 pages laid out by the driver), and three spare: 36 pages.
+hw_dma      = "144KiB"
 ipc_receive = ["pwm-audio"]
 log_write   = true
 # `fs` - one peer, for one file: `/system/services/pwm-audio/settings`, the volume and the mute kept across a restart.

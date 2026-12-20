@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI.
 // `unsafe_check.py` greps for it; this makes the COMPILER refuse it, which catches what a
 // grep cannot - unsafe produced by a macro, or spelled across lines. `deny` rather than
@@ -26,7 +26,8 @@
 #![no_std]
 #![no_main]
 
-use godspeed_sdk::{ServiceContext, Message, DeadlineOutcome};
+use gs::{Error, ServiceContext};
+use gs::ipc::Message;
 use godspeed::cap::Cap;
 use godspeed::driver::wait::{Deadline, Budget};
 
@@ -213,7 +214,7 @@ fn nic_status_req(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, 
 ///
 /// (Note 2026-10-09: a comment here once said this pacing was GONE because `nic_req` went through the
 /// kernel's `CallDeadline`. `nic_req` does not - see `nic_req_inner` - and a full queue still comes back
-/// as `DeadlineOutcome::QueueFull`, which is what these two bound.)
+/// as `Error::Busy` (the SDK's `DeadlineOutcome::QueueFull`), which is what these two bound.)
 const NIC_BUSY_MS: u64 = 2;
 const NIC_BUSY_TRIES: u32 = 8;
 
@@ -247,7 +248,7 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
     if pending.nic_absent(ctx) {
         return None;
     }
-    // A plain bounded request (`request_with_reply_deadline_sifted`, in `sifted_req`), NOT the `Call`
+    // A plain bounded request (`gs::call::request_once_sifted`, in `sifted_req`), NOT the `Call`
     // primitive. Switching this to `Call`
     // during the x86 work is what stopped Pi 2 networking, and it was isolated by elimination on
     // hardware: with `Call`, nic-driver answers with an EMPTY status - no MAC, no link - so
@@ -266,14 +267,14 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
     // rather than closed (§26.7).
     for _ in 0..NIC_BUSY_TRIES {
         match sifted_req(ctx, pending, msg, secs) {
-            DeadlineOutcome::Reply(r) => return Some(r),
-            DeadlineOutcome::QueueFull => {
+            Ok(r) => return Some(r),
+            Err(Error::Busy) => {
                 gs::task::sleep_ms(ctx, NIC_BUSY_MS);
                 continue;
             }
-            DeadlineOutcome::SendFailed if gs::cap::reacquire(ctx, "nic-driver") =>
+            Err(Error::Unreachable) if gs::cap::reacquire(ctx, "nic-driver") =>
                 return match sifted_req(ctx, pending, msg, secs) {
-                    DeadlineOutcome::Reply(r) => Some(r),
+                    Ok(r) => Some(r),
                     _ => None,
                 },
             // A TIMEOUT ALSO DESERVES A REACQUIRE, and this is where nine net-stack restarts went
@@ -291,14 +292,14 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
                 // only the total - so an exchange whose FIRST attempt timed out and whose RETRY
                 // answered looked like one slow answer. Name both halves.
                 let what = match first {
-                    DeadlineOutcome::Timeout => "timed out",
-                    DeadlineOutcome::SendFailed => "could not be sent",
+                    Err(Error::OutcomeUnknown) => "timed out",
+                    Err(Error::Unreachable) => "could not be sent",
                     _ => "was refused",
                 };
                 let op = msg.payload_bytes().first().copied().unwrap_or(0);
                 if gs::cap::reacquire(ctx, "nic-driver") {
                     return match sifted_req(ctx, pending, msg, secs) {
-                        DeadlineOutcome::Reply(r) => {
+                        Ok(r) => {
                             ctx.log_fmt(format_args!(
                                 "net-stack: op {} to nic-driver {} on the first attempt - reacquired, and the retry was answered", op, what));
                             Some(r)
@@ -333,8 +334,8 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
 /// `docs/net-tags-design.md` sizes the tag at forty edit points whose failure mode is "a
 /// plausible-looking wrong value, not a crash". The tag is still owed for the case this cannot see
 /// (two outstanding driver requests, which nothing currently makes); it is not owed for this one.
-fn sifted_req(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, secs: i64) -> DeadlineOutcome {
-    ctx.request_with_reply_deadline_sifted("nic-driver", msg, secs, |m| {
+fn sifted_req(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, secs: i64) -> Result<Message, Error> {
+    gs::call::request_once_sifted(ctx, "nic-driver", msg, secs, |m| {
         // Read and CLEAR the badge for every message, so a socket invocation's badge cannot survive
         // to be attributed to whatever arrives next.
         let badge = gs::resource::last_badge(ctx);
@@ -543,10 +544,15 @@ pub struct Held {
 /// frame and covers the realistic case, which is one client re-sending into one busy moment.
 const STASH_N: usize = 4;
 
-/// The largest request body that can be held. A status query is two bytes, a DNS lookup a hostname, a
-/// TCP transact a shell command line. A socket send may legitimately be larger, and one that does not
+/// The largest request body that can be held: the largest a `gs::net` client sends, so no request it makes is
+/// too big to keep. That is a UDP `send_to` - the tag and the patience byte, the address (6) and 1024 bytes of
+/// data; a TCP send is three bytes and the same 1024 (`stdlib/rust/src/net.rs`). A request that still does not
 /// fit is dropped rather than truncated - a request half-kept would be served as a DIFFERENT request.
-const HELD_BYTES: usize = 1024;
+///
+/// It was 1024, which no full-size send fits: every 1 KiB TCP send that arrived while this service was asking
+/// `nic-driver` for frames was dropped, and its client timed out. Nothing sent that much at once until
+/// `net speed`'s upload (backlog/fixed/119), which broke on its first send in QEMU (2026-12-13).
+const HELD_BYTES: usize = 2 + 6 + 1024;
 
 /// The DEFAULT hold for a request that does not say how long its client will wait.
 ///
@@ -1420,6 +1426,12 @@ const COP_SEND: u8 = 1;
 const COP_CLOSE: u8 = 2;
 /// Connection: report state, bytes readable, and bytes unacknowledged - without moving any of it.
 const COP_STAT: u8 = 3;
+/// Connection: where this service's time has gone since its count began (`tcp::Spent`), and this connection's
+/// unacknowledged bytes, without moving any data: what `net speed` reports as the split between `nic-driver`,
+/// this service and waiting to be asked (backlog/fixed/119). The count is the service's, not this connection's: it
+/// starts at a connection's first read and starts again when a read connection is released, so a caller
+/// compares two answers and takes a smaller one as a restart, never as a measure.
+const COP_SPENT: u8 = 4;
 
 /// Build one UDP datagram from `src_port` to `dest_ip:dest_port`, addressed through `gw_mac`, into `frame`.
 /// Returns the frame's length. The UDP checksum is left zero, which IPv4 permits.
@@ -1866,6 +1878,11 @@ fn poll_step(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState,
         t.spent.drain_ticks += td.wrapping_sub(t0);
     }
     let any = poll_frames(ctx, pending, st, t, net, asks, batch.as_ref(), t0, budget);
+    // WHAT THE WINDOWS NOW ALLOW GOES OUT IN THIS STEP: an acknowledgement just read may have opened them, and
+    // `poll_frames` sent at most one segment per connection (backlog/fixed/132).
+    for i in 0..tcp::MAX_CONNS {
+        if t.conns[i].can_send() { push_out(ctx, pending, t, net, i, t0, budget); }
+    }
     if counting && t.spent.since != 0 {
         t.spent.poll_ticks += gs::driver::wait::ticks(ctx).wrapping_sub(t0);
     }
@@ -1954,6 +1971,7 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
         // Unread bytes keep a slot only while its client may still read them (`Conn::reapable`).
         if c.reapable() {
             let rid = c.rid;
+            t.spent.srtt_ms = c.srtt_ms();
             t.forget(rid);
             let _ = gs::resource::revoke(ctx, rid);
             ctx.log("net-stack: a finished connection was reaped and its slot released");
@@ -1991,6 +2009,30 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
         }
     }
     any
+}
+
+/// Send what connection `i`'s windows allow now, segment after segment, without asking the driver for frames
+/// in between (backlog/fixed/132). `poll_one` gives one frame a call, so a poll alone sent one segment per connection
+/// per poll. Bounded by the caller's budget, counted from `t0`.
+fn push_out(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net: &tcp::Net, i: usize, t0: u64, budget: u64) {
+    let mut out = [0u8; 1600];
+    while t.conns[i].can_send() && gs::driver::wait::ticks(ctx).wrapping_sub(t0) < budget {
+        let n = t.poll_one(ctx, net, i, &mut out);
+        if n == 0 { break; }
+        let ts = gs::driver::wait::ticks(ctx);
+        let taken = nic_req_ms(ctx, pending, &Message::from_bytes(&out[..n]), POLL_TX_MS);
+        if t.spent.since != 0 {
+            t.spent.sends += 1;
+            t.spent.send_ticks += gs::driver::wait::ticks(ctx).wrapping_sub(ts);
+        }
+        if taken.is_none() {
+            t.poll_tx_slow = t.poll_tx_slow.saturating_add(1);
+            if t.poll_tx_slow == 1 || t.poll_tx_slow % 64 == 0 {
+                ctx.log_fmt(format_args!(
+                    "net-stack: a pushed frame was not taken by the driver within {} ms ({} so far) - the peer will retransmit", POLL_TX_MS, t.poll_tx_slow));
+            }
+        }
+    }
 }
 
 /// Feed a DRAIN BATCH (op 9) into the state machine.
@@ -2852,6 +2894,9 @@ fn report_spent(ctx: &ServiceContext, sp: &mut tcp::Spent) {
         ctx.log_fmt(format_args!(
             "net-stack: the connection's gaps - {} opened and filled, the data waited {} ms behind them, the longest {} ms",
             sp.gaps, sp.gap_ms, sp.gap_max_ms));
+        ctx.log_fmt(format_args!(
+            "net-stack: the connection's window - round trip {} ms (smoothed), {} data segments came with under two segments of window left, at most {} KiB unread",
+            sp.srtt_ms, sp.win_low, sp.unread_max / 1024));
     }
     *sp = tcp::Spent::default();
 }
@@ -2971,15 +3016,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // ten unnamed services all collide into one row and their counters interleave. Observed as a
     // single `msgs.received 1920` belonging to nobody.
     gs::trace::as_name(&ctx, "net-stack");
-    // Force the EL0 fault the kernel's recovery path must survive (this crate's `el0-fault-test`
-    // feature). The kernel must KILL this task and keep running, and the supervisor must restart it.
-    // If the machine stops here instead, the recovery is broken and the last log line names the task.
-    #[cfg(feature = "el0-fault-test")]
-    {
-        ctx.log("net-stack: el0-fault-test - deliberate null read; the kernel must kill ME, not the machine");
-        godspeed_sdk::adversarial::fault_null_read();
-        ctx.log("net-stack: STILL ALIVE after a null read - the kernel did NOT fault-kill this task");
-    }
     ctx.log("net-stack: starting");
     // Announce the API BEFORE the configuration dance. The dance can take seconds (DHCP and ARP each
     // wait out their budget when there is no link), and logging after it meant this line landed on the
@@ -3044,7 +3080,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut tcpst = tcp::Tcp::new(boot_tsc_hz, gs::driver::wait::ticks(&ctx));
     tcpst.warn_if_no_clock(&ctx);
     // The large receive arenas, asked for once. A slot without one still works, at the small window - said.
-    let given = tcpst.give_buffers(&ctx, spare);
+    let (given, snd_given) = tcpst.give_buffers(&ctx, spare);
+    if snd_given == tcp::MAX_CONNS {
+        ctx.log_fmt(format_args!("net-stack: tcp send arena {} KiB per connection", tcp::SND_BIG / 1024));
+    } else {
+        ctx.log_fmt(format_args!("net-stack: tcp - only {} of {} connections have the {} KiB send arena; the rest keep {} KiB, so an upload on them is slower",
+            snd_given, tcp::MAX_CONNS, tcp::SND_BIG / 1024, tcp::SND_SMALL / 1024));
+    }
     if given == tcp::MAX_CONNS {
         ctx.log_fmt(format_args!("net-stack: tcp receive window {} KiB per connection, scaled (RFC 7323)", tcp::RCV_BIG / 1024));
     } else {
@@ -3291,7 +3333,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // Any work owed on a schedule has to be driven by the schedule. Gating it on the
                     // service being idle means the busier it gets, the less it keeps its promises -
                     // which is exactly backwards.
-                    let interval = if streaming { 0 } else { ticks_ms(&ctx, POLL_MS) };
+                    // THREE PACES (backlog/fixed/132). Frames arriving, or data the windows let go: no wait. Data
+                    // on the wire awaiting its acknowledgement: every tick, so the acknowledgement is read
+                    // when it comes - left to POLL_MS, an upload on the T630 moved 2 KiB every 220 ms whatever
+                    // the link (9 KiB/s), while QEMU, whose every poll found frames, never waited at all.
+                    // Otherwise POLL_MS, so an idle machine costs what it did.
+                    let in_flight = tcpst.in_flight();
+                    let interval = if streaming { 0 } else if in_flight { ticks_ms(&ctx, 1) } else { ticks_ms(&ctx, POLL_MS) };
                     if gs::driver::wait::ticks(&ctx).wrapping_sub(last_poll) >= interval {
                         last_poll = gs::driver::wait::ticks(&ctx);
                         let st = NetState { our_ip, our_mac, gw_mac, gw_known, leased,
@@ -3300,8 +3348,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         // every established connection carries its own peer MAC on the `Conn`,
                         // so `poll_one` addresses its frames correctly whatever is passed here.
                         let net = tcp::Net { our_mac, peer_mac: gw_mac, our_ip };
-                        streaming = poll_step(&ctx, pending, &st, &mut tcpst, &net, &mut asks)
-                            && tcpst.conns.iter().any(|c| c.state == tcp::State::Established);
+                        streaming = (poll_step(&ctx, pending, &st, &mut tcpst, &net, &mut asks)
+                            && tcpst.conns.iter().any(|c| c.state == tcp::State::Established))
+                            || tcpst.can_send_any();
                         // WHILE FRAMES ARE ARRIVING, KEEP TAKING THEM, for up to STREAM_BURST_MS: one poll is one
                         // batch, two full frames at most, and a wait between batches is a scheduler tick on a
                         // board however short it is asked to be. Paced by the tick, the VisionFive took 465
@@ -3312,7 +3361,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             && gs::driver::wait::ticks(&ctx).wrapping_sub(burst) < ticks_ms(&ctx, STREAM_BURST_MS)
                         {
                             last_poll = gs::driver::wait::ticks(&ctx);
-                            streaming = poll_step(&ctx, pending, &st, &mut tcpst, &net, &mut asks);
+                            streaming = poll_step(&ctx, pending, &st, &mut tcpst, &net, &mut asks) || tcpst.can_send_any();
                         }
                     }
                     // AND THE ASK DEADLINES, HERE AS WELL AS AT THE TOP. This wait goes round without
@@ -3328,7 +3377,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         if pending.has_work() { continue 'serve; }
                         continue;
                     }
-                    if let Some(m) = gs::ipc::recv_within_ms(&ctx, POLL_MS) { break m; }
+                    if let Some(m) = gs::ipc::recv_within_ms(&ctx, if tcpst.in_flight() { 1 } else { POLL_MS }) { break m; }
                     // ---- DO NOT SLEEP ON WORK WE ALREADY HAVE ----
                     //
                     // The poll step just ran, and `nic_req`'s sifting displaces any client request
@@ -3715,9 +3764,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                     COP_SEND if right & RIGHT_WRITE != 0 => {
                         let took = tcpst.write(rid, body);
-                        // SHORT WRITES ARE REPORTED, not silently truncated. The send arena is
-                        // fixed, and a client that offered more than fits has to know how much was
-                        // taken or it will lose the tail without being told (§26.7).
                         resp[0] = (took & 0xff) as u8;
                         resp[1] = (took >> 8) as u8;
                         2
@@ -3741,6 +3787,26 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         resp[3..5].copy_from_slice(&un.to_le_bytes());
                         resp[5] = c.fault as u8;
                         6
+                    }
+                    // Sixteen little-endian u32s, in the order `gs::net::Spent` reads them: milliseconds and
+                    // counts, never ticks, so the client needs no clock of this service's. A first byte of 1
+                    // says it is this answer and not a refusal's `[0]`.
+                    COP_SPENT if right & RIGHT_READ != 0 => {
+                        let sp = &tcpst.spent;
+                        let per_ms = ticks_ms(&ctx, 1).max(1);
+                        let ms = |t: u64| (t / per_ms).min(u32::MAX as u64) as u32;
+                        let wall = if sp.since == 0 { 0 } else { gs::driver::wait::ticks(&ctx).wrapping_sub(sp.since) };
+                        let vals: [u32; 16] = [
+                            ms(wall), sp.reads, ms(sp.read_ticks), sp.polls, ms(sp.poll_ticks), sp.drains,
+                            ms(sp.drain_ticks), sp.frames, sp.empty, sp.sends, ms(sp.send_ticks), sp.gaps,
+                            sp.gap_ms.min(u32::MAX as u64) as u32, sp.seg_ahead, sp.seg_old,
+                            tcpst.conns[i].unacked().min(u32::MAX as usize) as u32,
+                        ];
+                        resp[0] = 1;
+                        for (k, v) in vals.iter().enumerate() {
+                            resp[1 + 4 * k..5 + 4 * k].copy_from_slice(&v.to_le_bytes());
+                        }
+                        1 + 4 * vals.len()
                     }
                     // A refused operation answers `[0]` rather than nothing, for the same
                     // reason: the caller learns what happened rather than inferring it.

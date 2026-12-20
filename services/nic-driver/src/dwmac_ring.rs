@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The DesignWare MAC's frame path: one TX ring, one RX ring, and the bring-up that arms them.
 //!
 //! Split from `dwmac.rs` because identification and driving are different jobs with different risk.
@@ -29,7 +29,7 @@
 
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::{Arena, Part, Registers};
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 // ---- DMA block. `dwmac4_dma.h`. -----------------------------------------------------------------
 const DMA_BUS_MODE: usize = 0x1000;

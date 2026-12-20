@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Conformance: `osdev conform`, and the Python question
 
 **Status:** BUILT as `scripts/conform.py`, with the `osdev conform` shim in front of it
@@ -79,10 +79,11 @@ A run that fixed everything and reported nothing prints `fixed 3, 0 need a decis
 `ok` - because "I changed your files and said nothing" is the surprise that makes people distrust a
 formatter.
 
-**Never run `commandments_redteam.py` from this verb.** It plants `static mut SNEAK`, a `sneaky-mode`
-feature and `ctx.spawn("probe-recv")` into source and restores with `git checkout`, which would
-destroy a contributor's uncommitted work. It proves a checker CAN fail and is a maintainer tool,
-reachable only by explicit opt-in.
+**`commandments_redteam.py` runs from this verb, and from every build, since 2026-12-04.** This said
+never: it planted `static mut SNEAK`, a `sneaky-mode` feature and `ctx.spawn("probe-recv")` into the
+source and restored them afterwards, so a contributor's tree could be left holding a planted violation,
+or have uncommitted work overwritten. It now plants only in temporary copies of the tree and reads the
+contributor's own (`backlog/90` E7), so it costs about 40 s and touches nothing.
 
 ### What the fixing half may and may not touch
 
@@ -201,8 +202,9 @@ Every one of these was found by running the tool on the real tree, and none of t
 code. That is the argument for UI fixtures arriving a day early.
 
 **1. The fixer invented its own scope.** First run offered to "fix" 562 files. This is a Windows
-checkout and `.gitattributes` says `* text=auto`, so CRLF in the working tree is NORMAL; only `*.sh`,
-`*.gsh`, `*.gs` and `boot/**` are declared `eol=lf`. It also stripped trailing whitespace, which NO
+checkout and `.gitattributes` then said `* text=auto`, so CRLF in the working tree was NORMAL; only `*.sh`,
+`*.gsh`, `*.gs` and `boot/**` were declared `eol=lf`. (Since 2026-12-13 the catch-all is `* text=auto eol=lf`,
+which is git's to apply; the gate still checks the working tree only under the named rules.) It also stripped trailing whitespace, which NO
 gate polices - a rule invented by the tool, which is §26.2 backwards. Fixed by DERIVING scope from the
 checkers: it imports `dash_check` for its file set and `line_ending_check` for its `.gitattributes`
 rules. **That is now the rule: `conform` may only fix what a gate would fail you for, and it takes the

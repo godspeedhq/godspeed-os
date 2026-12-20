@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The NTP server this service asks, as a setting: `/system/services/time/ntp`
 //! (`docs/developer-services-design.md`, "the same rule for the parameters other services compile in").
 //!

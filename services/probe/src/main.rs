@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI.
 // `unsafe_check.py` greps for it; this makes the COMPILER refuse it, which catches what a
 // grep cannot - unsafe produced by a macro, or spelled across lines. `deny` rather than
@@ -8,7 +8,7 @@
 #![deny(unsafe_code)]
 //! `probe` - single-binary identity test probe service (§22 Group A).
 //!
-//! One binary, 193 rows in `table.rs` with different `probe_mode` values. The spawner's request
+//! One binary, 195 rows in `table.rs` with different `probe_mode` values. The spawner's request
 //! carries the mode, the kernel writes it into ServiceContextData at spawn time, and the SDK
 //! exposes it, read through `gs::program::mode`.
 //!
@@ -277,6 +277,12 @@ const MODE_IRQ_RECV:        u32 = 160; // IR1A: recv interrupt event; log pass
 const MODE_ADV_A11:         u32 = 161; // gated query denied without INTROSPECT cap
 const MODE_ADV_A12:         u32 = 162; // reboot denied without REBOOT cap
 const MODE_ADV_A13:         u32 = 163; // AcquireSendCap denied without ACQUIRE_ANY / declared peer
+const MODE_ADV_A16:         u32 = 216; // CallDeadline bounded on the SEND leg too (a full, undrained target)
+const MODE_ADV_A17:         u32 = 217; // a reply cap carries one message and cannot be copied
+const MODE_ADV_A18:         u32 = 218; // the supervisor refuses a restart from a sender without SERVICE_CONTROL
+const MODE_ADV_A18P:        u32 = 219; // ...and PACKAGE_CONTROL reaches a package command, never a restart
+const MODE_ADV_FAULT_DB:    u32 = 220; // ring-3 #DB (int1) → kernel kills service, never the write watch's halt
+const MODE_ADV_FAULT_TF:    u32 = 221; // trap flag set, then `syscall` → the step lands in ring 3, kills service
 
 // Brutal property test modes - Milestone 16.
 const MODE_PROP_BP1:        u32 = 104; // BP1: cap unforgeability - 100k iterations
@@ -420,6 +426,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         MODE_ADV_A11         => mode_adv_a11(&ctx),
         MODE_ADV_A12         => mode_adv_a12(&ctx),
         MODE_ADV_A13         => mode_adv_a13(&ctx),
+        MODE_ADV_A16         => mode_adv_a16(&ctx),
+        MODE_ADV_A17         => mode_adv_a17(&ctx),
+        MODE_ADV_A18         => mode_adv_a18(&ctx),
+        MODE_ADV_A18P        => mode_adv_a18p(&ctx),
         MODE_CHAOS_C2        => mode_chaos_c2(&ctx),
         MODE_CHAOS_C2_MON    => mode_chaos_c2_monitor(&ctx),
         MODE_CHAOS_C3        => mode_chaos_c3(&ctx),
@@ -495,6 +505,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         MODE_XLIFE_VICTIM    => idle(&ctx),
         MODE_ADV_FAULT_GP    => mode_adv_fault_gp(&ctx),
         MODE_ADV_FAULT_DE    => mode_adv_fault_de(&ctx),
+        MODE_ADV_FAULT_DB    => mode_adv_fault_db(&ctx),
+        MODE_ADV_FAULT_TF    => mode_adv_fault_tf(&ctx),
         MODE_ADV_FAULT_MON   => mode_adv_fault_mon(&ctx),
         MODE_ADV_FAULT_UC    => mode_adv_fault_usercopy(&ctx),
         MODE_ADV_FAULT_UC_MON => mode_adv_fault_usercopy_mon(&ctx),
@@ -678,20 +690,45 @@ fn xorshift64(state: &mut u64) -> u64 {
     *state
 }
 
+/// The return codes a send or try_send may give (dispatch.rs `ipc_err_to_i64`/`cap_err_to_i64`): Ok,
+/// the five capability refusals, EndpointDead, QueueFull, MessageTooLarge, ReplyDead. Read RAW,
+/// because the SDK's decoder maps every code it does not know - and CapRevoked and CapWrongScope - to
+/// EndpointDead, so an oracle written on `IpcError` could not see an undefined return.
+const SEND_CODES: [i64; 10] = [0, -2, -3, -4, -5, -6, -7, -8, -10, -12];
+/// A refusal BEFORE anything is queued: the cap is not held, lacks SEND, or is the wrong kind.
+const CAP_REFUSALS: [i64; 3] = [-2, -3, -5];
+
+/// A raw send (`nr` 1) or try_send (`nr` 3) on `slot`, returning the kernel's code unchanged.
+fn raw_send(nr: u64, slot: u64, payload: &[u8]) -> i64 {
+    adversarial::fuzz_syscall(nr, slot, payload.as_ptr() as u64, payload.len() as u64)
+}
+
 fn mode_prop_p1(ctx: &ServiceContext) -> ! {
     // P1 - Cap unforgeability (§7.3, §3.1).
-    // 10,000 random u32 values used as cap slots. prop-p1 holds no SEND caps,
-    // so every try_send must return Err. Any Ok is a constitutional violation.
+    // prop-p1 holds no SEND cap (no send peers), so no slot number can send. 10,000 tries, HALF of
+    // them inside the 64-slot table where its real caps sit - random u32s alone almost only reach the
+    // out-of-range path (backlog/90 E5). In range the answer must be a capability refusal; anywhere,
+    // never Ok, and never a code the kernel does not define.
     let mut rng: u64 = 0xDEAD_BEEF_u64 ^ 20;
-    let msg = Message::from_bytes(b"p1");
-    for _ in 0..10_000u32 {
-        let slot = gs::cap::Cap::from(CapHandle(xorshift64(&mut rng) as u32));
-        if gs::ipc::try_send_to(ctx, slot, &msg).is_ok() {
-            ctx.log("prop: P1 FAIL - random cap slot accepted as valid SEND");
+    let payload = *b"p1";
+    for i in 0..10_000u32 {
+        let r = xorshift64(&mut rng);
+        let slot = if i % 2 == 0 { r % 64 } else { r as u32 as u64 };
+        let code = raw_send(3, slot, &payload);
+        if code == 0 {
+            ctx.log("prop: P1 FAIL - a cap slot was accepted as a valid SEND");
+            idle(ctx);
+        }
+        if slot < 64 && !CAP_REFUSALS.contains(&code) {
+            ctx.log_fmt(format_args!("prop: P1 FAIL - in-table slot {} gave {}, not a cap refusal", slot, code));
+            idle(ctx);
+        }
+        if !SEND_CODES.contains(&code) {
+            ctx.log_fmt(format_args!("prop: P1 FAIL - slot {} gave undefined code {}", slot, code));
             idle(ctx);
         }
     }
-    ctx.log("prop: P1 pass (10000/10000)");
+    ctx.log("prop: P1 pass (10000/10000) - 5000 of them inside the table");
     idle(ctx)
 }
 
@@ -722,18 +759,28 @@ fn mode_prop_p9(ctx: &ServiceContext) -> ! {
 }
 
 fn mode_prop_p10(ctx: &ServiceContext) -> ! {
-    // P10 - Every try_send returns without hanging (§8.6, §8.2).
-    // 10,000 random (slot, payload) pairs. try_send is non-blocking by spec;
-    // completing all iterations within the harness timeout proves the property.
-    // Any return value (Ok or Err) is accepted - correctness is timing, not value.
+    // P10 - Every send returns exactly one DEFINED outcome (§8.6, §8.2).
+    // 10,000 random (syscall, slot, payload length) triples, both the blocking `send` and `try_send`,
+    // half the slots inside the 64-slot table. Each return is checked against the kernel's defined
+    // codes, read raw (the SDK would fold an undefined one into EndpointDead). prop-p10 holds no SEND
+    // cap, so a blocking `send` must be REFUSED, not block: finishing at all is the no-hang half.
+    // Lengths run past 4 KiB, so MessageTooLarge is reached too.
+    // What this does NOT reach: a send on a valid cap to a full queue, the path backlog/90 D1 and D2
+    // are about (tests/host-ipc reproduces those on the host).
     let mut rng: u64 = 0xDEAD_BEEF_u64 ^ 22;
-    for _ in 0..10_000u32 {
-        let slot    = gs::cap::Cap::from(CapHandle(xorshift64(&mut rng) as u32));
-        let raw     = xorshift64(&mut rng);
-        let msg     = Message::from_bytes(&raw.to_le_bytes());
-        let _       = gs::ipc::try_send_to(ctx, slot, &msg);
+    let payload = [0x5Au8; 4200];
+    for i in 0..10_000u32 {
+        let r = xorshift64(&mut rng);
+        let nr = if i % 2 == 0 { 1 } else { 3 };
+        let slot = if (i / 2) % 2 == 0 { r % 64 } else { r as u32 as u64 };
+        let len = (xorshift64(&mut rng) % 4200) as usize;
+        let code = raw_send(nr, slot, &payload[..len]);
+        if !SEND_CODES.contains(&code) || code == 0 {
+            ctx.log_fmt(format_args!("prop: P10 FAIL - syscall {} slot {} len {} gave {}", nr, slot, len, code));
+            idle(ctx);
+        }
     }
-    ctx.log("prop: P10 pass (10000/10000)");
+    ctx.log("prop: P10 pass (10000/10000) - every outcome a defined code");
     idle(ctx)
 }
 
@@ -1997,7 +2044,7 @@ fn mode_adv_a5(ctx: &ServiceContext) -> ! {
     match gs::ipc::exact::try_send(ctx, "adv-a5-victim", &msg) {
         Err(IpcError::EndpointDead) => ctx.log("adv: A5 pass - EndpointDead after kill"),
         Ok(())  => ctx.log("adv: A5 FAIL - send succeeded after victim killed"),
-        Err(_)  => ctx.log("adv: A5 FAIL - unexpected error after kill"),
+        Err(e)  => ctx.log_fmt(format_args!("adv: A5 FAIL - unexpected error after kill: {:?}", e)),
     }
     idle(ctx)
 }
@@ -2187,6 +2234,182 @@ fn mode_adv_a13(ctx: &ServiceContext) -> ! {
         idle(ctx);
     }
     ctx.log("adv: A13 pass - AcquireSendCap denied for a non-holder, non-declared service");
+    idle(ctx)
+}
+
+fn mode_adv_a16(ctx: &ServiceContext) -> ! {
+    // A16 - CallDeadline's bound covers the SEND leg (CLAUDE.md 8.2, backlog/90 D4). The target is this
+    // probe's OWN endpoint, filled to the brim first, so the request can only wait on a queue that will
+    // never drain: the one task that could drain it is the caller. Before the fix the deadline was armed
+    // after the send, so this call blocked as a sender for ever; now it must come back timed out, in
+    // about the second it was given.
+    let (sg, recv) = match (gs::cap::self_grant(ctx), ctx.recv_handle()) {
+        (Ok(s), Some(r)) => (s, r),
+        _ => { ctx.log("adv: A16 FAIL - no endpoint of its own to call"); idle(ctx); }
+    };
+    let fill = Message::from_bytes(b"a16");
+    let mut queued = 0u32;
+    while queued < 64 && gs::ipc::try_send_to(ctx, sg, &fill).is_ok() {
+        queued += 1;
+    }
+    let reply = match gs::cap::duplicate_once(ctx, sg) {
+        Ok(r) => r,
+        Err(_) => { ctx.log("adv: A16 FAIL - could not derive a reply cap"); idle(ctx); }
+    };
+    let t0 = gs::task::epoch_secs_monotonic(ctx);
+    let mut buf = [0u8; 64];
+    let out = godspeed_sdk::ipc::call_deadline_into(sg.handle(), reply.handle(), recv, b"a16-request", &mut buf, 1);
+    let took = gs::task::epoch_secs_monotonic(ctx).saturating_sub(t0);
+    match out {
+        Ok(None) if took <= 3 => ctx.log_fmt(format_args!(
+            "adv: A16 pass - a 1 s CallDeadline to a full, undrained endpoint ({} queued) timed out in about {} s", queued, took)),
+        Ok(None) => ctx.log_fmt(format_args!("adv: A16 FAIL - timed out, but after {} s for a 1 s bound", took)),
+        Ok(Some(_)) => ctx.log("adv: A16 FAIL - a reply came from an endpoint nobody drains"),
+        Err(e) => ctx.log_fmt(format_args!("adv: A16 FAIL - {:?} instead of a timeout", e)),
+    }
+    idle(ctx)
+}
+
+fn mode_adv_a17(ctx: &ServiceContext) -> ! {
+    // A17 - a reply cap is one-shot, and the kernel is what makes it so (CLAUDE.md 8.2, backlog/90 D5). The
+    // cap names this probe's own endpoint, so nothing else is involved: it must take one message, refuse a
+    // copy and refuse a second message, while an ordinary cap to the same endpoint goes on working.
+    let sg = match gs::cap::self_grant(ctx) {
+        Ok(s) => s,
+        Err(_) => { ctx.log("adv: A17 FAIL - no endpoint of its own"); idle(ctx); }
+    };
+    let once = match gs::cap::duplicate_once(ctx, sg) {
+        Ok(c) => c,
+        Err(_) => { ctx.log("adv: A17 FAIL - could not derive a reply cap"); idle(ctx); }
+    };
+    let msg = Message::from_bytes(b"a17");
+    if gs::cap::duplicate(ctx, once).is_ok() {
+        ctx.log("adv: A17 FAIL - a reply cap was copied");
+        idle(ctx);
+    }
+    if gs::ipc::try_send_to(ctx, once, &msg).is_err() {
+        ctx.log("adv: A17 FAIL - a reply cap refused its one message");
+        idle(ctx);
+    }
+    if gs::ipc::try_send_to(ctx, once, &msg).is_ok() {
+        ctx.log("adv: A17 FAIL - a reply cap carried a second message");
+        idle(ctx);
+    }
+    if gs::ipc::try_send_to(ctx, sg, &msg).is_err() || gs::ipc::try_send_to(ctx, sg, &msg).is_err() {
+        ctx.log("adv: A17 FAIL - an ordinary cap to the same endpoint stopped working");
+        idle(ctx);
+    }
+    // A one-shot cap to a resource: an invocation is its one message. `ONCE` is not a right to ask for,
+    // on a live cap or on a spent one, which holds that bit and nothing else.
+    const RIGHT_READ: u8 = 1;
+    const RIGHT_GRANT: u8 = 16;
+    const LIMIT_ONCE: u8 = 64;
+    let Ok((_, file)) = gs::resource::mint(ctx, RIGHT_READ | RIGHT_GRANT) else {
+        ctx.log("adv: A17 FAIL - could not mint a resource");
+        idle(ctx);
+    };
+    let Ok(one) = gs::cap::duplicate_once(ctx, file) else {
+        ctx.log("adv: A17 FAIL - could not make a one-shot resource cap");
+        idle(ctx);
+    };
+    let invoke = |cap: gs::cap::Cap, right: u8| {
+        let Ok(reply) = gs::cap::duplicate_once(ctx, sg) else { return Err(IpcError::Unknown(-1)); };
+        let r = ctx.resource_invoke(cap.handle(), right, reply.handle(), &msg);
+        if r.is_err() { gs::cap::remove(ctx, reply); }
+        r
+    };
+    let refused = |r: Result<(), IpcError>, want: CapError| matches!(r, Err(IpcError::CapError(e)) if e == want);
+    // Not spent, only without SEND, so it says that and not `CapRevoked`.
+    if !refused(gs::ipc::exact::try_send_to(ctx, one, &msg), CapError::CapInsufficientRights) {
+        ctx.log("adv: A17 FAIL - a live one-shot cap with no SEND was reported as spent");
+        idle(ctx);
+    }
+    if !refused(invoke(file, LIMIT_ONCE), CapError::CapInsufficientRights) {
+        ctx.log("adv: A17 FAIL - an invocation named ONCE as a right");
+        idle(ctx);
+    }
+    if invoke(one, RIGHT_READ).is_err() {
+        ctx.log("adv: A17 FAIL - a one-shot resource cap refused its one invocation");
+        idle(ctx);
+    }
+    if !refused(invoke(one, RIGHT_READ), CapError::CapRevoked) {
+        ctx.log("adv: A17 FAIL - a one-shot resource cap carried a second invocation");
+        idle(ctx);
+    }
+    if !refused(invoke(one, LIMIT_ONCE), CapError::CapInsufficientRights) {
+        ctx.log("adv: A17 FAIL - a spent resource cap passed by naming ONCE");
+        idle(ctx);
+    }
+    if !refused(invoke(one, 0), CapError::CapInsufficientRights) {
+        ctx.log("adv: A17 FAIL - a spent resource cap passed by naming no right");
+        idle(ctx);
+    }
+    if invoke(file, RIGHT_READ).is_err() {
+        ctx.log("adv: A17 FAIL - an ordinary cap to the same resource stopped working");
+        idle(ctx);
+    }
+    ctx.log("adv: A17 pass - a reply cap took one message, refused a second, and could not be copied");
+    idle(ctx)
+}
+
+fn mode_adv_a18(ctx: &ServiceContext) -> ! {
+    // A18 - the supervisor is not a confused deputy (backlog/fixed/118). This probe holds a send capability to it
+    // and NO SERVICE_CONTROL (`privileges_of`), so a command that changes what runs must be refused, saying why,
+    // while a question is still answered. The target is this probe's own row: were the refusal missing, it would
+    // be killed and started again, and the pass line would never be printed.
+    use godspeed_sdk::service_context::supcmd;
+    let mut buf = [0u8; supcmd::MAX];
+    let Some(n) = supcmd::encode(&mut buf, supcmd::RESTART, u32::MAX, "adv-a18", &[]) else {
+        ctx.log("adv: A18 FAIL - the command could not be encoded");
+        idle(ctx);
+    };
+    match gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&buf[..n]), 10) {
+        Ok(r) if r.payload_bytes().first() == Some(&supcmd::FAILED)
+              && r.payload_bytes().windows(15).any(|w| w == b"service_control") => {}
+        Ok(r) => {
+            ctx.log_fmt(format_args!("adv: A18 FAIL - a restart from a non-holder was answered {:?}",
+                r.payload_bytes().first()));
+            idle(ctx);
+        }
+        Err(e) => { ctx.log_fmt(format_args!("adv: A18 FAIL - the supervisor did not answer: {:?}", e)); idle(ctx); }
+    }
+    match gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&[supcmd::MARKER, supcmd::MANAGED]), 10) {
+        Ok(r) if r.payload_bytes().first() == Some(&supcmd::OK) => {}
+        _ => { ctx.log("adv: A18 FAIL - a question from a non-holder was not answered"); idle(ctx); }
+    }
+    ctx.log("adv: A18 pass - the supervisor refused a restart from a sender without service_control, and answered its question");
+    idle(ctx)
+}
+
+fn mode_adv_a18p(ctx: &ServiceContext) -> ! {
+    // A18, the narrow half (backlog/fixed/118, narrowed 2026-12-13). This probe holds PACKAGE_CONTROL and NO
+    // SERVICE_CONTROL, as `godspeed-pm` does: a restart must still be refused, while a package command must get past
+    // the gate (whatever the supervisor then says about a package that is not installed).
+    use godspeed_sdk::service_context::supcmd;
+    let mut buf = [0u8; supcmd::MAX];
+    let Some(n) = supcmd::encode(&mut buf, supcmd::RESTART, u32::MAX, "adv-a18p", &[]) else {
+        ctx.log("adv: A18P FAIL - the command could not be encoded");
+        idle(ctx);
+    };
+    match gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&buf[..n]), 10) {
+        Ok(r) if r.payload_bytes().first() == Some(&supcmd::FAILED)
+              && r.payload_bytes().windows(15).any(|w| w == b"service_control") => {}
+        Ok(_) => { ctx.log("adv: A18P FAIL - a restart from a PACKAGE_CONTROL holder was not refused"); idle(ctx); }
+        Err(e) => { ctx.log_fmt(format_args!("adv: A18P FAIL - the supervisor did not answer: {:?}", e)); idle(ctx); }
+    }
+    let mut cmd = [0u8; 2 + 16];
+    cmd[0] = supcmd::MARKER;
+    cmd[1] = supcmd::UNINSTALL;
+    cmd[2..2 + 16].copy_from_slice(b"adv/not-a-thing!");
+    match gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&cmd), 10) {
+        Ok(r) if r.payload_bytes().windows(7).any(|w| w == b"refused") => {
+            ctx.log("adv: A18P FAIL - a package command from a PACKAGE_CONTROL holder was refused at the gate");
+            idle(ctx);
+        }
+        Ok(_) => {}
+        Err(e) => { ctx.log_fmt(format_args!("adv: A18P FAIL - the supervisor did not answer: {:?}", e)); idle(ctx); }
+    }
+    ctx.log("adv: A18P pass - PACKAGE_CONTROL reached a package command, and a restart was still refused");
     idle(ctx)
 }
 
@@ -2389,13 +2612,34 @@ fn mode_adv_fault_de(_ctx: &ServiceContext) -> ! {
     loop { core::hint::spin_loop(); }
 }
 
+fn mode_adv_fault_db(_ctx: &ServiceContext) -> ! {
+    // A14 - ring-3 #DB: `int1` raises a debug exception at CPL3. The kernel's #DB entry is also its write
+    // watch on the core table (backlog/fixed/134), which halts every core for a ring-0 hit; a ring-3 #DB must
+    // KILL this service instead, as before the watch existed.
+    // SAFETY: intentional trap for regression test A14; the kernel kills the task before any further use.
+    adversarial::x86::int1();
+    loop { core::hint::spin_loop(); }
+}
+
+fn mode_adv_fault_tf(_ctx: &ServiceContext) -> ! {
+    // A14 - the trap flag across `syscall`: TF set, then `syscall`. The kernel's SFMASK clears TF on entry,
+    // so the single step lands in ring 3 after the return and KILLS this service; without it, it would land
+    // on the kernel's first instruction, a ring-0 #DB, and halt every core (backlog/fixed/134).
+    // SAFETY: intentional trap for regression test A14; the kernel kills the task before any further use.
+    adversarial::x86::trap_flag_syscall();
+    loop { core::hint::spin_loop(); }
+}
+
 fn mode_adv_fault_mon(ctx: &ServiceContext) -> ! {
     // A14 witness: the two faulters run on other cores; yield long enough for both to fault and be killed,
     // then log pass - proving the kernel KILLED the ring-3 faulters and the system continued rather than
     // wedging (invariant 12; kernel-audit C1/C2). If the fix were wrong the kernel would halt and this
     // line would never print (the test times out / trips its KERNEL-fault fail_on).
     for _ in 0..1000u32 { gs::task::yield_now(ctx); }
-    ctx.log("adv: A14 pass - ring-3 #GP + #DE killed the task, kernel alive");
+    // And a syscall entered with the direction flag set: every kernel entry clears it (backlog/fixed/134), so this
+    // line is copied forwards and arrives whole. A14 expects it word for word.
+    let _ = adversarial::x86::log_with_direction_flag(b"adv: A14 DF - this line was copied with the direction flag set");
+    ctx.log("adv: A14 pass - ring-3 #GP + #DE + #DB + TF across syscall killed the task, kernel alive");
     idle(ctx)
 }
 

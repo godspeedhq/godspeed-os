@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # Chaos's ammunition: it allocates until the allocator says no, so that memory pressure can be applied
 # to the rest of the system on demand. Spawned BY chaos, which is why the Commandment II check derives
 # it as apparatus rather than treating it as a service escaping the storm.

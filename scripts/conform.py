@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """`conform` - one front door to the enforcement layer, rendering like `rustc`.
 
 WHY THIS EXISTS. The rules of this project are mechanised and good: some fifty scripts, and `osdev`'s
@@ -41,11 +41,11 @@ enforces, so reading it is the only way `conform` cannot drift into passing whil
 checker added there is picked up here with no edit. `doc_command_check.py` reads osdev the same way,
 for the same reason.
 
-NEVER RUNS `commandments_redteam.py`. It plants `static mut SNEAK`, a `sneaky-mode` feature and
-`ctx.spawn("probe-recv")` into source and restores them afterwards. It once restored with
-`git checkout`, which destroyed uncommitted work; it restores from a snapshot now, but a run that is
-interrupted, or one alongside another process reading the tree, still leaves or reads planted code. It proves a checker CAN fail; that is a maintainer tool, run
-deliberately, never from a verb a newcomer types.
+`commandments_redteam.py` IS RUN, as one of `EXTRA_CHECKS`, since 2026-12-04. This said never, and the
+reason was true then: it planted `static mut SNEAK`, a `sneaky-mode` feature and `ctx.spawn("probe-recv")`
+into the source and restored them afterwards, so an interrupted run, or one beside another process reading
+the tree, left or read planted code. It now plants only in temporary copies of the tree and reads the tree
+it is run from (backlog/90 E7), so a verb a newcomer types can run it.
 """
 import io
 import os
@@ -183,7 +183,7 @@ RULES = {
             "it. Audit 7 found 7 of 11 live citations wrong, with four documents citing ONE dead line "
             "because the citation had been copied rather than checked.",
         help="Re-point it, or cite the FUNCTION or the distinctive comment instead - those survive "
-             "editing and a reader can grep for them. `audits/`, `milestones/` and `bugs/` are exempt: "
+             "editing and a reader can grep for them. `audits/` and `milestones/` are exempt: "
              "a line number correct on the day an audit ran is a true record of what was seen."),
 
     "facts_check.py": dict(
@@ -227,7 +227,7 @@ RULES = {
         title="a file in docs/ is not reachable from the docs index",
         why="An index that calls itself the index while files are invisible to it is worse than no "
             "index. Two documents sat unlisted, and six backlog entries before that.",
-        help="Add a row to `docs/CLAUDE.md` saying what the file is FOR. A reader picks from the index; "
+        help="Add a row to `docs/README.md` saying what the file is FOR. A reader picks from the index; "
              "a one-word entry does not help them choose."),
 
     "site_check.py": dict(
@@ -738,7 +738,7 @@ def _parse_case(path):
     That distinction was learned the hard way twice. This loader used to read with `newline=""` and
     let whatever endings the file happened to carry become part of the plant, on the argument that
     "some fixtures are ABOUT bytes" - and one is: the CRLF case plants a boot config with carriage
-    returns. But `* text=auto` gives a Windows checkout CRLF and everyone else LF, so that fixture
+    returns. But `* text=auto` gave a Windows checkout CRLF and everyone else LF, so that fixture
     measured the CHECKOUT rather than the checker: it fired here and would have found nothing in CI.
     And a CRLF case file breaks `--- with ---`, so two `mode: replace` cases reported a malformed
     case on a machine where nothing was malformed.
@@ -856,8 +856,8 @@ def _run_case(meta, plant):
 
     RESTORE IS IN A `finally` AND COMES FROM MEMORY, never from git. `mode: create` deletes the file it
     made, for the same reason: a crash mid-case must not leave a planted violation or a stray file
-    behind. `commandments_redteam.py` restores with `git checkout`, and that has eaten uncommitted work
-    in this repository once already.
+    behind. `commandments_redteam.py` once restored with `git checkout`, and that ate uncommitted work
+    in this repository; it plants only in copies of the tree now.
     """
     checker = meta.get("checker", "")
     if not checker:

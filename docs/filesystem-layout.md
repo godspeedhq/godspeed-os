@@ -143,9 +143,9 @@ injection. The journal covers it by construction; the test makes it a fact.
 | `/.gsh_history` | `/users/default/history` | the shell |
 | `/.write.tmp`, `/.edit.tmp`, `/.fcap-*` | `/system/scratch/shell/` | not moved; scratch is recreated |
 
-**Where the paths live.** The WiFi paths are constants in `sdk/wifi/src/keyfile.rs` (`PATH`, `RADIO_PATH`),
+**Where the paths live.** The WiFi paths are constants in `lib/wifi/src/keyfile.rs` (`PATH`, `RADIO_PATH`),
 which both radio drivers use - and the shell keeps its own copy of the radio path (`RADIO_FILE`), which phase 1
-makes the shared constant. The audio path is one constant in `sdk/audio/src/settings.rs`, for both audio
+makes the shared constant. The audio path is one constant in `lib/audio/src/settings.rs`, for both audio
 drivers. So each move is one change in one place, plus the move-at-start in each reader.
 
 **Two movers at once** (the WiFi files, which a radio driver and the shell may both reach first): `Move` is atomic and the
@@ -358,7 +358,7 @@ Named L1-L10 so they are not confused with the constitution's invariants 1-12 (C
   format, because several suites count what is on the disk they built.
 - **Each owner makes its own folder before it writes**: the WiFi keys and the radio choice
   (`godspeed_wifi::keyfile::make_dir`, used by both radio drivers and the shell), the clock floor (`time`,
-  a `MkdirP` sent ahead of each write), the audio settings (`sdk/audio`'s `Place`, per driver), and the
+  a `MkdirP` sent ahead of each write), the audio settings (`lib/audio`'s `Place`, per driver), and the
   sticky capture record (the shell).
 - **The paths:**
 

@@ -6,7 +6,7 @@
 //! extended IRQ controller, stable timer) come later.
 //!
 //! **BEFORE YOU WRITE THE TRAP HANDLER, read "How an arch implementation HALTS THE MACHINE" in
-//! `kernel/src/arch/CLAUDE.md`.** The single most expensive bug on the RISC-V port was a fault
+//! `kernel/src/arch/README.md`.** The single most expensive bug on the RISC-V port was a fault
 //! report that could itself fault: the handler re-entered, reported, faulted, forever - no output,
 //! no panic, one hart dark. The re-entrancy guard belongs in the handler from the first line of it,
 //! not after the first mystery halt, and the second report must say the least it possibly can
@@ -96,10 +96,8 @@ pub fn ap_init(core_id: u32) { unimplemented!("loongarch64::ap_init") }
 pub use interrupts::{disable_interrupts, enable_interrupts, wait_for_interrupt, local_irq_save, local_irq_restore};
 pub use page_tables::{read_page_table_base, write_page_table_base, invalidate_tlb_page};
 /// Non-PCI fixed-physical peripheral MMIO grant (ARM Pi path); no fixed windows on this arch stub.
-pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32) -> Option<(u64, u64)> { None }
+pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32, _param: u32) -> Option<(u64, u64)> { None }
 
-// USB-net bridge stubs: on this arch the NIC is a userspace PCIe driver, not an in-kernel USB device.
-pub fn net_frame_tx(_frame: &[u8]) -> bool { false }
 // No hardware-RNG backend exposed on this arch yet (x86 RDRAND is a trivial follow-up).
 pub fn hw_random() -> Option<u32> { None }
 
@@ -121,30 +119,15 @@ pub fn emmc_base_clock_hz() -> u32 { 0 }
 /// No board mailbox on this architecture: the driver uses whatever the chip holds. See query 23.
 pub fn board_mac_packed() -> Option<u64> { None }
 
-/// USB mass-storage block device. NO port has an in-kernel USB stack any more - `arch/arm/dwc2.rs`
-/// and `arch/aarch64/xhci.rs` were both deleted (§6.4, 2026-08-09 and 2026-08-17) - so disks are
-/// userspace drivers everywhere and this always answers "no device". The USB_DISK syscalls (46-49)
-/// are a dead ABI; nothing holds the capability (`task/mod.rs`: `usb_disk: false`).
-pub fn usb_disk_sectors() -> u64 { 0 }
-pub fn usb_disk_read(_lba: u64, _dst: &mut [u8]) -> bool { false }
-pub fn usb_disk_write(_lba: u64, _src: &[u8]) -> bool { false }
-pub fn usb_disk_flush() -> bool { false }
 /// Counter ticks a core may make NO forward progress before the liveness watchdog panics. `0` = this
 /// arch cannot say (no calibrated counter rate yet), so the check stays off - see the x86 and arm
 /// implementations for what a real answer looks like.
 pub fn liveness_deadline_cycles() -> u64 { 0 }
 
-pub fn usb_disk_busy() -> bool { false }
-/// Is there no USB disk attached at all? Distinct from busy - see `USB_DISK_ABSENT` in the syscall
-/// dispatch. This arch has no USB-disk backend, so a request never reaches one and the question is
-/// moot; the read/write primitives already answer false.
-pub fn usb_disk_absent() -> bool { true }
 
 
 // No GPIO on this arch (the ARM `gpio` shell command is Pi-only).
 pub fn gpio_op(_op: u32, _pin: u32) -> i64 { -1 }
-pub fn net_frame_rx(_dst: &mut [u8]) -> usize { 0 }
-pub fn net_info() -> Option<([u8; 6], bool)> { None }
 pub use syscall_entry::{read_cycle_counter, read_user_bytes, validate_user_ptr, write_user_bytes};
 
 /// Switch to a new stack top - `$sp` (r3) on this ISA. `#[inline(always)]` for the same reason as x86.
@@ -163,7 +146,7 @@ pub const ELF_CLASS: u8 = 2; // 1 = ELFCLASS32, 2 = ELFCLASS64
 /// panicking core. See the aarch64 implementation for the shape (a published flag, checked here).
 ///
 /// **STUB: a no-op here means the panic on another core never reaches this one.** Pairs with
-/// `halt_all_cores` below and is useless until that signals anybody. `arch/CLAUDE.md`, item 5.
+/// `halt_all_cores` below and is useless until that signals anybody. `arch/README.md`, item 5.
 pub fn panic_halt_check() {}
 
 /// Stop EVERY core, not just this one. Called from the panic path (§6.2, §19).
@@ -174,7 +157,7 @@ pub fn panic_halt_check() {}
 ///
 /// A real body must reach the other cores (IPI, SBI HSM, SGI - whatever this ISA has), and it must
 /// do so BEFORE SMP is enabled, not after. See "How an arch implementation HALTS THE MACHINE" in
-/// `kernel/src/arch/CLAUDE.md`, item 5.
+/// `kernel/src/arch/README.md`, item 5.
 pub fn halt_all_cores() -> ! { loop { core::hint::spin_loop(); } }
 pub fn hardware_reset() -> ! { loop { core::hint::spin_loop(); } }
 /// `PowerOff` (syscall 56): this port has no route, and says so; the caller halts every core.
@@ -184,12 +167,12 @@ pub fn power_off() -> &'static str { "this port has no way to turn the machine o
 pub fn serial_write_byte(b: u8) { unsafe { UART_THR.write_volatile(b); } }
 pub fn serial_write_bytes_lockfree(s: &[u8]) { for &b in s { unsafe { UART_THR.write_volatile(b); } } }
 pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {}
-pub fn set_console_echo(on: bool) {}
-pub fn claim_console_foreground(task_slot: u32) {}
-pub fn release_console_foreground() {}
+pub fn set_console_echo(on: bool) -> bool { false }
+pub fn claim_console_foreground(task_slot: u32) -> bool { false }
+pub fn release_console_foreground() -> bool { false }
 pub fn release_console_foreground_if_owner(task_slot: u32) {}
 pub fn console_foreground_allows(task_slot: u32) -> bool { true }
-pub fn console_boot_complete() {}
+pub fn console_boot_complete() -> bool { false }
 pub fn console_push_byte(b: u8) {}
 pub fn set_input_ready() {}
 pub fn input_ready() -> bool { false }
@@ -254,7 +237,7 @@ pub mod page_tables {
     /// the PC disassembles mid-instruction.
     ///
     /// x86-64 is a legitimate no-op here (coherent with respect to instruction fetch). **Copying that
-    /// no-op onto a weak arch is the mistake.** See `arch/CLAUDE.md`, item 3, and
+    /// no-op onto a weak arch is the mistake.** See `arch/README.md`, item 3, and
     /// `arch/aarch64/mod.rs` / `arch/arm/page_tables.rs` for real bodies.
     ///
     /// # Safety
@@ -304,6 +287,9 @@ pub mod page_tables {
     }
 
     pub const PHYS_IS_IDENTITY: bool = false;
+    /// The lowest physical address the frame allocator may hand out. Nothing below it is reserved on this
+    /// port (x86 reserves its first 1 MiB to firmware; backlog/fixed/134).
+    pub const FIRST_ALLOCATABLE_PHYS: u64 = 0;
 
     /// No bootloader placed page tables for this port - the kernel builds its own, in `.bss` inside the
     /// kernel image, which the memory map already excludes from usable RAM. So there is nothing for
@@ -377,6 +363,8 @@ pub mod interrupts {
     /// `Full` is the ANSWER, not a stub: it says "no capacity", which is a state arm32 also reports.
     pub fn hires_arm(_slot: u32, _us: u32) -> Armed { Armed::Full }
     pub fn hires_release(_slot: u32) {}
+    /// Nothing is ever armed here, so nothing is pending.
+    pub fn hires_pending(_slot: u32) -> bool { false }
 
     pub const XHCI_MSI_VECTOR: u8 = 0x28;
 
@@ -426,7 +414,7 @@ pub mod interrupts {
 
     pub fn idle_can_halt() -> bool { false }
     pub fn send_eoi() {}                                     // GIC EOIR
-    pub fn fire_test_irq(irq: u8) {}
+    pub fn fire_test_irq(irq: u8) -> bool { false }
 
     /// The pool of MSI vectors the kernel may hand to a driver, as (base, length).
     ///
@@ -467,14 +455,15 @@ pub mod rtc {
     pub fn capture_boot_time() {}
     pub fn boot_datetime() -> u64 { 0 }
     pub fn read_datetime() -> u64 { 0 }
-    pub fn set_wall_clock(_epoch: i64) -> bool { false } // no RTC on this stub; SNTP wall clock unused (arm is the live RTC-less port)
     pub fn now_epoch_monotonic() -> i64 { 0 }
 }
 
 // ---------------------------------------------------------------------------
 /// Is there an ethernet controller SOLDERED TO THE SOC - one on no bus the kernel can walk?
 /// See the x86 original for why this is not a second source for `pci::nic()`.
-pub fn soc_nic_present() -> bool { false }
+pub fn soc_nic() -> u32 { crate::task::soc_nic::NONE }
+/// Which system-on-chip this is (`task::soc`): none this stub knows.
+pub fn soc() -> u32 { crate::task::soc::NONE }
 /// Is a device of this fixed kind (`task::kind`) on this board? None here: the arch answers by KIND,
 /// never by the name of a service (`docs/audio.md`, "No service names in the kernel").
 pub fn fixed_device_present(_kind: u32) -> bool { false }
@@ -545,10 +534,15 @@ pub mod pci {
     ///
     /// A no-op where there is no BIOS to hand off from. `task/mod.rs` called it under
     /// `#[cfg(target_arch = "x86_64")]`, which is a fact about firmware written into a neutral file.
-    pub fn ehci_bios_handoff() {}
+    pub fn ehci_bios_handoff(_bdf: u32) {}
 
     pub fn xhci() -> Option<PciDevice> { None }
     pub fn nic() -> Option<PciDevice> { None }
+    /// The xHCI soldered to this board's SoC, offered as a window; `None`: none here (backlog/fixed/130).
+    pub fn xhci_on_soc() -> Option<PciDevice> { None }
+    /// The ethernet MAC soldered to this board's SoC, offered as a window; `None`: none here, or a fixed block the
+    /// arch maps by kind instead (backlog/fixed/130).
+    pub fn nic_on_soc() -> Option<PciDevice> { None }
     /// The length of memory BAR `ix`, or 0 when it is not measured - the case on this port: the spawn
     /// then maps the fixed 64 KiB window it always has, and says so (x86's `pci::bar_len` sizes it;
     /// backlog/fixed/80 K1).
@@ -560,8 +554,8 @@ pub mod pci {
     pub fn set_power_d0(bdf: u32) {}
     pub fn xhci_bios_handoff() {}
     pub fn ehci_flr_probe() {}
-    pub fn program_ehci_msi(_core_id: u32) -> bool { false }
-    pub fn route_ehci_intx() {}
+    pub fn program_ehci_msi(_core_id: u32, _bdf: u32) -> bool { false }
+    pub fn route_ehci_intx(_bdf: u32) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -645,6 +639,9 @@ pub fn serial_unlocked_emit_count() -> u64 { 0 }
 /// on real silicon, not a per-arch one - the VisionFive's display is non-coherent while its USB is
 /// coherent - so a real port must not assume one answer covers the board.
 pub const DMA_ARENA_UNCACHED: bool = false;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). Nothing to do here: nothing here grants a DMA arena.
+pub fn publish_dma_arena(_phys: u64, _len: usize) {}
 
 /// The virtual address a driver's DMA arena is mapped at. Matches the other ports' choice so the
 /// neutral layout code is unchanged; unused until something here grants an arena.

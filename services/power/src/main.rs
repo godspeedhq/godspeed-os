@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI.
 // `unsafe_check.py` greps for it; this makes the COMPILER refuse it, which catches what a
 // grep cannot - unsafe produced by a macro, or spelled across lines. `deny` rather than
@@ -53,7 +53,7 @@
 // SDK only for what the stdlib does not wrap: `cpu_clock` (a privileged syscall, this service's alone) and
 // `power_pending` (query 28).
 use godspeed as gs;
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 
 /// The protocol, one opcode byte. Replies to `OP_HOLD` and `OP_RELEASE` lead with a status byte; the two cues are
 /// not answered.

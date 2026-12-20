@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Conformance: one front door, and the output held to a standard
 
 **Status:** built, `feat/osdev-conformance`, merged 2026-09-27. No release: nothing shipping changed.

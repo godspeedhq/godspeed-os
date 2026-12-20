@@ -52,6 +52,9 @@ is **machine-dependent** and printed loudly at boot (invariant 12).
   `arena_end` is unmapped - the structural form of "out-of-arena DMA would fault"
   (`iommu: selftest PASS … (outside) unmapped`). QEMU's `amd-iommu` can't raise the fault
   itself, so the selftest pins the property QEMU *can* prove; the live fault is the T630's.
+  *(2026-12-04: it can. Its `dma-remap` property was off; with it on, Test 12 asserts the live
+  fault in QEMU too - an `xhci` confined to an empty domain refused and reported, its keyboard
+  never coming up. CLAUDE.md 22, Test 12 amendment; `backlog/90` E8.)*
 
 Full treatment: `docs/iommu.md`, CLAUDE.md §6.4.
 

@@ -40,7 +40,8 @@ reboot in 3s   [q] quit   [b] background
 - **One deadline, one action.** While a shutdown is pending, `reboot <delay>` is refused and names it, and the
   other way round: neither can quietly replace the other. `shutdown status` and `shutdown cancel` name a pending
   reboot rather than pretending there is nothing.
-- **Earliest wins.** A second `reboot` for LATER than the pending one is refused; one for sooner moves it forward.
+- **One at a time.** A second `reboot` while one is pending, sooner or later, is refused and names it; to change the
+  time, `reboot cancel` and set it again.
 - **Under a minute**, the countdown runs in the foreground on one line with `[q] quit` and `[b] background`. `q`
   cancels the reboot (rule 11); `b` gives the prompt back and the reboot goes on. **A minute or more** gives the
   prompt back at once.
@@ -54,7 +55,7 @@ reboot in 3s   [q] quit   [b] background
 
 **Ctrl+Alt+Del** is routed through the shell (CLAUDE.md §6.4, SEC-2 follow-up). The
 USB keyboard drivers (`xhci`, `ehci`) recognise the chord (either Ctrl + either Alt +
-Delete) in the HID report with `godspeed_sdk::hid::is_ctrl_alt_del`, checked for
+Delete) in the HID report with `godspeed_usb::hid::is_ctrl_alt_del` (the USB domain library), checked for
 keyboard devices only (a mouse button byte can alias the modifier bits), and only
 **signal** it: they push `hid::CTRL_ALT_DEL_SIGNAL` (`0x80`, a byte no typed key
 produces on its own) onto the console stream. The shell, which holds `REBOOT`, sees that byte at

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI.
 // `unsafe_check.py` greps for it; this makes the COMPILER refuse it, which catches what a
 // grep cannot - unsafe produced by a macro, or spelled across lines. `deny` rather than
@@ -37,22 +37,23 @@
 
 use godspeed::driver::delay;
 use godspeed::driver::wait::{self, Budget};
-use godspeed_sdk::{ServiceContext, Message};
+use godspeed::{ipc::Message, ServiceContext};
 use godspeed::driver::{Arena, Part, Registers};
+use godspeed::driver::device::soc_nic;
 
 /// The Pi 4's on-board GENET MAC, driven from HERE instead of from the kernel (Commandment I).
 ///
-/// Compiled on every aarch64 build so it is type-checked by the same command that builds the shipping
-/// image - a backend that only compiles under its own feature is a backend that quietly rots. Which
-/// one actually runs is decided in `service_main` by the target architecture: on aarch64 this backend
-/// is the ONLY path - the kernel drives no ethernet at all (Commandment I).
-#[cfg(target_arch = "aarch64")]
+/// Compiled into every aarch64 image (`build.rs`, `nic_genet`) so it is type-checked by the same command
+/// that builds the shipping image - a backend that only compiles under its own feature is a backend that
+/// quietly rots. Whether it RUNS is the board's answer: `service_main` takes it where the kernel's boot
+/// probe found a GENET (`soc_nic`, `backlog/fixed/21`). The kernel drives no ethernet at all (Commandment I).
+#[cfg(nic_genet)]
 mod genet;
 /// The VisionFive 2's Synopsys DesignWare MAC: identification (`dwmac.rs`) and the rings that carry
 /// frames (`dwmac_ring.rs`).
-#[cfg(target_arch = "riscv64")]
+#[cfg(nic_dwmac)]
 mod dwmac;
-#[cfg(target_arch = "riscv64")]
+#[cfg(nic_dwmac)]
 mod dwmac_ring;
 
 // Intel 82540EM register offsets (byte offsets into the BAR0 MMIO window).
@@ -468,6 +469,54 @@ fn note_unsound(ctx: &ServiceContext, n: u32, o1: u32, idx: usize, restarts: u32
 /// Answer a request on `reply_cap` and give the capability back - both halves, every time, so a reply
 /// slot cannot leak (CLAUDE.md 8.5); `gs::ipc::reply` is the two as one call. The outcome is counted,
 /// never discarded (`note_reply`).
+/// WHERE A BATCH ASK'S TIME GOES (backlog/133). On the T630 a download asked this driver for frames 9,130
+/// times in 3.6 s, about 300 us an ask for 1.9 frames, and a 4 KiB message holds two full frames, so a
+/// larger batch is not the answer. This splits each `[9]` ask's cost in two: INSIDE this driver, from the
+/// request's arrival to its answer sent (the ring walk, the copy out of DMA memory, the reply), and BETWEEN
+/// asks, from an answer to the next request (net-stack's own work and the messaging both ways).
+///
+/// Only a busy stretch is counted: a gap over [`AskClock::IDLE_US`] is an idle poll, not a download, and is
+/// left out of both. A line every [`AskClock::WINDOW`] busy asks, then the counts start again, so each line
+/// is one window, never a total since boot. Each timestamp is a syscall (`read_tsc`); what one costs is
+/// measured at start and said in the line, so the instrument's own share can be taken off.
+struct AskClock { epoch: wait::Since, last_end: u64, asks: u32, frames: u32, inside_us: u64, between_us: u64, tsc_us: u64 }
+
+impl AskClock {
+    const WINDOW: u32 = 4096;
+    const IDLE_US: u64 = 10_000;
+
+    fn new(ctx: &ServiceContext) -> AskClock {
+        let epoch = wait::Since::now(ctx);
+        // What one counter read costs: 64 back to back, timed by the reads around them.
+        let a = epoch.elapsed_us(ctx);
+        for _ in 0..64 { let _ = wait::ticks(ctx); }
+        let tsc_us = (epoch.elapsed_us(ctx) - a) / 64;
+        AskClock { epoch, last_end: 0, asks: 0, frames: 0, inside_us: 0, between_us: 0, tsc_us }
+    }
+
+    /// Now, in microseconds since the clock started.
+    fn now(&self, ctx: &ServiceContext) -> u64 { self.epoch.elapsed_us(ctx) }
+
+    /// One `[9]` ask answered: it arrived at `got`, and brought `frames`.
+    fn answered(&mut self, ctx: &ServiceContext, got: u64, frames: u8, nic: &str) {
+        let end = self.now(ctx);
+        let gap = got.saturating_sub(self.last_end);
+        self.last_end = end;
+        if gap > Self::IDLE_US { return; }
+        self.asks += 1;
+        self.frames += frames as u32;
+        self.inside_us += end.saturating_sub(got);
+        self.between_us += gap;
+        if self.asks < Self::WINDOW { return; }
+        let n = self.asks as u64;
+        ctx.log_fmt(format_args!(
+            "nic-driver: {} batch asks in a busy stretch ({}): {} frames, {}.{} an ask; {} us an ask inside this driver (ring, copy, reply), {} us between asks (net-stack and the messaging); a counter read costs {} us, two an ask",
+            n, nic, self.frames, self.frames as u64 / n, (self.frames as u64 * 10 / n) % 10,
+            self.inside_us / n, self.between_us / n, self.tsc_us));
+        self.asks = 0; self.frames = 0; self.inside_us = 0; self.between_us = 0;
+    }
+}
+
 fn answer(ctx: &ServiceContext, reply_cap: godspeed::cap::Cap, body: &[u8], fails: &mut u32) {
     note_reply(godspeed::ipc::reply(ctx, reply_cap, &Message::from_bytes(body)), ctx, fails);
 }
@@ -574,6 +623,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
     let mut radio = Radio::new("wifi-usb");
     let mut carrier = Carrier::None;
     let mut radio_tx_fail: u32 = 0;
+    let mut clock = AskClock::new(ctx);
     loop {
         // A REQUEST THE RADIO WAIT KEPT IS SERVED FIRST - it arrived before anything the recv below could
         // return (`Radio::held`).
@@ -584,6 +634,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                 match godspeed::ipc::take_sent_cap(ctx) { Some(c) => (req, c), None => continue }
             }
         };
+        let got = clock.now(ctx);
         // THE CABLE, read live on every request: PHYSTATUS is one register read, not the MDIO
         // transactions GENET pays, so nothing is gained by remembering it. A `chaos link-flap` override
         // counts as the cable, so a forced DOWN hands the frames to the radio as an unplug would.
@@ -760,6 +811,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             }
             out[0] = nfr;
             answer(ctx, reply_cap, &out[..opos], &mut reply_fails);
+            clock.answered(ctx, got, nfr, "the radio");
             continue;
         }
         if { let p = req.payload_bytes(); p.len() == 1 && p[0] == 9 } {
@@ -837,6 +889,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                 }
             }
             answer(ctx, reply_cap, &out[..opos], &mut reply_fails);
+            clock.answered(ctx, got, out[0], "RTL8168");
             continue;
         }
 
@@ -991,7 +1044,7 @@ const E1000_82540EM: u32 = 0x100E_8086;
 
 /// The granted register window, if the controller behind it is the e1000 this driver knows - and,
 /// when it is not, a line naming what it is instead (backlog/fixed/80 D2). It asks the DEVICE, so it needs
-/// no ISA test: only x86 reaches the e1000 path, every other port's backend having diverged first.
+/// no ISA test: a board with a SoC MAC, an RTL8168 or the Pi 2's USB ethernet has diverged before it.
 fn known_e1000(ctx: &ServiceContext, mmio: Option<Registers>) -> Option<Registers> {
     let vd = godspeed::driver::device::nic_vendor_device(&ctx);
     if mmio.is_some() && vd != E1000_82540EM {
@@ -1031,19 +1084,19 @@ fn serve_status(ctx: &ServiceContext, sreply: &[u8]) -> ! {
 /// **Pi 2 (arm32) only.** The device is the board's SMSC LAN9514 (smsc95xx) USB ethernet, driven by the
 /// `dwc2` SERVICE, so this reaches it by IPC (ops 0x10 INFO / 0x11 TX / 0x12 RX) rather than by syscall.
 ///
-/// It used to compile on aarch64 too, and carried a SECOND body - `ctx.net_info` / `net_frame_tx` /
-/// `net_frame_rx`, the NET_DEVICE syscalls - selected by `#[cfg(not(target_arch = "arm"))]` for the
+/// It used to compile on aarch64 too, and carried a SECOND body - `ctx.net_info` / net_frame_tx /
+/// net_frame_rx, the NET_DEVICE syscalls - selected by `#[cfg(not(target_arch = "arm"))]` for the
 /// Pi 4's in-kernel GENET. **That body has had no caller since GENET moved into this service**
-/// (CLAUDE.md 6.4, amendment 2026-08-09): `service_main` sends aarch64 to `genet::genet_main`, so the
+/// (CLAUDE.md 6.4, amendment 2026-08-09): `service_main` sends the Pi 4 to `genet::genet_main`, so the
 /// syscall body was compiled into every Pi 4 image and never once executed. Thirteen `#[cfg]` sites
 /// in this function existed to choose between a live path and a dead one.
 ///
 /// It is deleted rather than kept for symmetry, for the reason this driver's own contract gives about
 /// the kernel's leftover GENET code: a second path that is not exercised does not stay working, and
 /// keeping it makes the file read as "one backend, two ARM ports" when it is one backend, one board.
-/// The NET_DEVICE syscalls (42-44) now have no caller anywhere in userspace - recorded in
-/// `backlog/21`, not quietly acted on here.
-#[cfg(target_arch = "arm")]
+/// That left the NET_DEVICE syscalls (42-44) with no caller anywhere in userspace, and on 2026-10-28
+/// the capability and its syscalls were removed (`backlog/fixed/21`).
+#[cfg(nic_usb_bridge)]
 fn kernel_net_main(ctx: ServiceContext) -> ! {
     // How many bulk-IN polls to try when a request wants a received frame (net-stack also re-polls
     // via ops 4/9 under its own deadline, so this is a bounded best-effort, not a spin). ONE.
@@ -1473,64 +1526,46 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     godspeed::trace::as_name(&ctx, "nic-driver");
     ctx.log("nic-driver: starting");
 
-    // ---- WHICH MAC IS ON THIS BOARD. The one decision in this service that is still asked of the
-    // instruction set, kept in one place and labelled, rather than spread through the file.
+    // ---- WHICH MAC IS ON THIS BOARD, asked of the board and never of the instruction set.
     //
     // Every backend below takes `ServiceContext` and diverges, so this is a dispatch and nothing more;
-    // no backend is reachable from another and none of them returns. Each one is a whole MAC, so the
-    // module is gated too (the `mod` lines at the top of this file) - compiling GENET's ~1,450 lines into a RISC-V image would be dead
-    // weight in a service with a 16 MiB limit, not just dead code.
+    // no backend is reachable from another and none of them returns.
     //
-    // THE TWO HALVES OF THIS ARE NOT THE SAME KIND OF QUESTION, and the difference is the whole point:
-    //
-    //   * The x86 arm asks the DEVICE (`nic_vendor_device()`, a PCI identity the kernel discovered at
-    //     runtime). Put a third NIC in that machine and the kernel hands it to this service without a
-    //     rebuild - the shape `hw_pci_class = "020000"` in the contract exists to enable (step D). This
-    //     service then drives it only if it is one of the two it knows, and says so for anything
-    //     else (see the e1000 path below).
-    //   * The other three ask the ISA, because their MAC is on the SoC and there is nothing to ask.
-    //     A SoC MAC has no enumerable identity: no bus to scan, no vendor/device pair, and probing a
-    //     version register means reading an address that may not be a register at all on the next
-    //     board. So the ISA stands in for the board, which is the wrong axis - a second aarch64 board
-    //     with a different MAC would take the GENET arm and drive the wrong silicon.
-    //
-    // WHAT WOULD ACTUALLY CLOSE IT, recorded rather than half-started (26.7): the kernel already knows
-    // which controller its boot probe found - it is what decides whether to grant this service an MMIO
-    // window at all - and does not publish it. One InspectKernel query ("which network controller did
-    // you find") turns all three ISA arms into one runtime match, the same shape the x86 arm already
-    // has. That is a new kernel query, so it is a decision to take deliberately and not a tidy-up.
-    // `backlog/21` carries it.
-
-    // Pi 4: the GENET MAC is ours, reached through the register window and DMA arena the kernel
-    // granted this service by device kind (`hwclass::NIC` in its spawn request). No NET_DEVICE syscall is involved and the kernel drives no
-    // ethernet at all - which is the whole point (Commandment I, §4.4).
-    #[cfg(target_arch = "aarch64")]
-    genet::genet_main(ctx);
-
-    // Pi 2: the SMSC LAN9514 USB ethernet, driven by the `dwc2` SERVICE. This backend bridges the frame
-    // IPC net-stack speaks to dwc2's own IPC ops. Same request/reply contract, different transport.
-    #[cfg(target_arch = "arm")]
-    kernel_net_main(ctx);
-
-    // VisionFive 2: the on-SoC DesignWare MAC, same posture as GENET on the Pi 4 - the kernel grants
-    // the controller's window and a DMA arena by device kind and drives no ethernet itself.
-    //
-    // QEMU `virt` has PCIe, and there the kernel's NIC grant is the PCI ethernet controller it found
-    // (`arch/riscv64` prefers PCI class 0x020000 to the SoC MAC). So this arm asks the device first,
-    // exactly as the x86 arm does: an 82540EM takes the e1000 path below, anything else is the SoC
-    // MAC. Without this the dwmac backend was driven on the e1000's BAR and read zeros.
-    #[cfg(target_arch = "riscv64")]
-    if godspeed::driver::device::nic_vendor_device(&ctx) != E1000_82540EM {
-        dwmac::dwmac_main(ctx);
+    // A MAC SOLDERED TO THE SOC has no enumerable identity - no bus, no vendor/device pair - so the
+    // kernel says which one its boot probe found (`soc_nic`, InspectKernel query 29). That probe is what
+    // decided to grant this service a window at all, so the answer and the grant cannot disagree. Until
+    // 2026-10-28 this asked `target_arch` instead, which names the CPU and not the board: a second
+    // aarch64 board with a different MAC would have taken the GENET arm and driven the wrong silicon
+    // (`backlog/fixed/21`). Which backends an image CARRIES is still decided per instruction set, once, in
+    // `build.rs`, for size alone; a board whose MAC this image does not carry says so and is not driven.
+    match godspeed::driver::device::soc_nic(&ctx) {
+        // Pi 4: the GENET MAC is ours, reached through the register window and DMA arena the kernel
+        // granted by device kind (`hwclass::NIC`). The kernel drives no ethernet at all (Commandment I).
+        #[cfg(nic_genet)]
+        soc_nic::GENET => genet::genet_main(ctx),
+        // VisionFive 2: the on-SoC DesignWare MAC, the same posture as GENET. QEMU `virt` has an e1000
+        // on PCI, and there the kernel answers NONE and the PCI identity below decides.
+        #[cfg(nic_dwmac)]
+        soc_nic::DWMAC => dwmac::dwmac_main(ctx),
+        soc_nic::NONE => {}
+        other => ctx.log_fmt(format_args!(
+            "nic-driver: the kernel found SoC ethernet controller {} and this image carries no backend for it - not driven",
+            other)),
     }
 
-    // x86: ask the device. An Intel e1000 (the QEMU dev NIC) or a Realtek RTL8168 (the T630) - the
-    // kernel maps whichever one's BAR and this sorts by the PCI identity. The three SoC ports are
-    // excluded because each has already taken the call above; left in, this arm would compile as
-    // unreachable code, which is a warning today and a misleading read of the dispatch forever.
-    #[cfg(not(any(target_arch = "arm", target_arch = "aarch64", target_arch = "riscv64")))]
-    if godspeed::driver::device::nic_vendor_device(&ctx) == 0x8168_10EC {
+    // A NIC ON A BUS: ask the device. A Realtek RTL8168 (the T630, the Wyse) takes its own path; an
+    // Intel e1000 (QEMU) the one below, which drives only the part it was written against.
+    let vendor_device = godspeed::driver::device::nic_vendor_device(&ctx);
+    if vendor_device == 0x8168_10EC {
         realtek_main(ctx); // RTL8168 - a separate path that never returns
+    }
+
+    // No controller on the SoC or on a bus: the Pi 2's ethernet is the SMSC LAN9514 on its USB hub,
+    // driven by the `dwc2` SERVICE. This backend bridges the frame IPC net-stack speaks to dwc2's own
+    // ops - same request/reply contract, different transport.
+    #[cfg(nic_usb_bridge)]
+    if vendor_device == 0 {
+        kernel_net_main(ctx);
     }
 
     // --- Intel e1000 path. The kernel maps the BAR + DMA arena of whatever ethernet controller
@@ -1632,9 +1667,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         m.write32(REG_RCTL, RCTL_VALUE);
         ctx.log("nic-driver: serving the frame interface");
     } else {
-        // No riscv64 arm here. `dwmac::dwmac_main` diverges, so nothing below the backend selector
-        // is reachable on that port: the riscv64 message this used to carry could never print, while
-        // reading as a description of the state of a port. A message nobody can observe is worse than
+        // No dwmac arm here. `dwmac::dwmac_main` diverges, so nothing below the backend selector
+        // is reachable on a board whose MAC is the DWMAC: the riscv64 message this used to carry could
+        // never print there, while reading as a description of the state of a port. A message nobody can observe is worse than
         // no message, because it is evidence of a path that is not taken.
         ctx.log("nic-driver: no Intel e1000 mapped (absent, or a different NIC) - serving empty replies");
     }
@@ -1648,8 +1683,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut rx_idx = 0usize;
     // Counts replies that could not be delivered; see `note_reply`.
     let mut reply_fails = 0u32;
+    let mut clock = AskClock::new(&ctx);
     loop {
         let req = godspeed::ipc::recv(&ctx);
+        let got = clock.now(&ctx);
         // The reply cap is the ONLY authority to answer net-stack (Commandment VII, §8.5).
         let reply_cap = match godspeed::ipc::take_sent_cap(&ctx) {
             Some(c) => c,
@@ -1740,6 +1777,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             out[0] = nfr;
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out[..opos])), &ctx, &mut reply_fails);
             godspeed::cap::remove(&ctx, reply_cap);
+            clock.answered(&ctx, got, nfr, "e1000");
             continue;
         }
 

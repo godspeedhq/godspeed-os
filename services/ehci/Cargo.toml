@@ -1,5 +1,6 @@
 [package]
 name = "ehci"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "USB 2.0 host driver for the PCs"
 edition = "2021"
@@ -9,7 +10,8 @@ name = "ehci"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
+# The USB domain library (docs/driver-library.md): HID decoding and the report format.
+godspeed-usb = { path = "../../lib/usb" }
 # `gs::driver` (docs/driver-library.md): the bounded waits and the parked hold.
 godspeed = { path = "../../stdlib/rust" }
 

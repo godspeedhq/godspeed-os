@@ -13,7 +13,7 @@ use crate::capability::cap::CapError;
 use crate::capability::rights::Rights;
 use crate::ipc::endpoint::EndpointId;
 use crate::ipc::message::{IpcError, Message, MAX_MESSAGE_SIZE};
-use crate::memory::allocator::{alloc_frame, zero_frame};
+use crate::memory::allocator::alloc_zeroed_placed;
 use crate::task::scheduler;
 use crate::task::state::TaskState;
 
@@ -75,15 +75,13 @@ pub enum SyscallNumber {
     /// that flaw because it dequeues the reply specifically (`call_dequeue`); it simply could not be
     /// bounded. This is `Call` with the bound, so the correct primitive is also the usable one.
     CallDeadline           = 50,
-    NetFrameTx             = 42,
-    NetFrameRx             = 43,
-    NetInfo                = 44,
+    // 42-44 were NetFrameTx, NetFrameRx and NetInfo (an in-kernel network device), and 46-49
+    // UsbDiskInfo, UsbDiskRead, UsbDiskWrite and UsbDiskFlush (an in-kernel USB disk). No port has had
+    // either device since the USB stacks and GENET became services, nothing held their capabilities,
+    // and the SDK had no caller; removed with their resources (backlog/fixed/21). The numbers are not
+    // reused, so a stale caller gets an unknown syscall, never a different one.
     FireIrq                = 51,
     Gpio                   = 45,
-    UsbDiskInfo            = 46,
-    UsbDiskRead            = 47,
-    UsbDiskWrite           = 48,
-    UsbDiskFlush           = 49,
     /// Spawn a task from an image the CALLER supplies, described by a `SpawnRequest` in its own
     /// memory (step C, `docs/service-ownership.md`). The kernel stops holding a catalogue of what
     /// each service IS; it loads what it is handed, and enforces what the request may ask for.
@@ -143,15 +141,8 @@ pub unsafe extern "C" fn syscall_handler(
         n if n == SyscallNumber::TrySend        as u64 => handle_try_send(arg0, arg1, arg2),
         n if n == SyscallNumber::Call           as u64 => handle_call(arg0, arg1, arg2),
         n if n == SyscallNumber::CallDeadline   as u64 => handle_call_deadline(arg0, arg1, arg2),
-        n if n == SyscallNumber::NetFrameTx     as u64 => handle_net_frame_tx(arg0, arg1),
-        n if n == SyscallNumber::NetFrameRx     as u64 => handle_net_frame_rx(arg0, arg1),
-        n if n == SyscallNumber::NetInfo        as u64 => handle_net_info(arg0),
         n if n == SyscallNumber::FireIrq        as u64 => handle_fire_irq(arg0),
         n if n == SyscallNumber::Gpio           as u64 => handle_gpio(arg0, arg1),
-        n if n == SyscallNumber::UsbDiskInfo    as u64 => handle_usb_disk_info(),
-        n if n == SyscallNumber::UsbDiskRead    as u64 => handle_usb_disk_read(arg0, arg1),
-        n if n == SyscallNumber::UsbDiskWrite   as u64 => handle_usb_disk_write(arg0, arg1),
-        n if n == SyscallNumber::UsbDiskFlush   as u64 => handle_usb_disk_flush(),
         n if n == SyscallNumber::Yield          as u64 => {
             crate::task::scheduler::yield_current();
             0
@@ -352,17 +343,44 @@ fn deliver_to_console_service(bytes: &[u8]) -> i64 {
 // Syscall: Send / Recv / TrySend (1, 2, 3) - Milestone 5/6.
 // ---------------------------------------------------------------------------
 
+/// `DeriveCap`'s flag: the copy carries one message (`Rights::ONCE`). The SDK's reply caps are made this way.
+const DERIVE_ONCE: u64 = 1;
+
+/// Why a SEND lookup failed, as the caller is told. A cap of one use that has been used is refused as
+/// revoked, and said out loud: nothing correct sends twice on a reply cap, so the task that did has a bug
+/// or is trying it on (8.2). Logged on powers of two, because a task can repeat it as fast as it likes.
+fn send_refusal(slot: usize, e: CapError) -> CapError {
+    static SPENT_SENDS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if e != CapError::CapInsufficientRights {
+        return e;
+    }
+    // Spent is `ONCE` and nothing else (`spend_once`). A one-shot cap that still holds rights was refused
+    // for lacking this one, and it says so as any cap does.
+    match scheduler::current_task_lookup_cap(slot, Rights::ONCE) {
+        Ok(c) if c.rights == Rights::ONCE => {}
+        _ => return e,
+    }
+    let n = SPENT_SENDS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    if n.is_power_of_two() {
+        crate::kprintln!("cap: {} used a one-shot cap it had already spent ({} so far)",
+            scheduler::task_name(scheduler::current_task_slot()), n);
+    }
+    CapError::CapRevoked
+}
+
 fn handle_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     let cap = match scheduler::current_task_lookup_cap(cap_slot as usize, Rights::SEND) {
         Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(e),
+        Err(e) => return cap_err_to_i64(send_refusal(cap_slot as usize, e)),
     };
     let endpoint_id = EndpointId(cap.resource_id.0);
 
-    let msg = match build_message(msg_ptr, msg_len) {
+    let mut msg = match build_message(msg_ptr, msg_len) {
         Ok(m)  => m,
         Err(e) => return e,
     };
+    // A send on a reply cap is that call's reply (`Capability::call`, CLAUDE.md 8.2).
+    msg.call = cap.call;
 
     // §3.1 (no ambient authority): the send below requires a validated SEND cap,
     // which the lookup above enforced.
@@ -373,32 +391,23 @@ fn handle_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     // no separate record_blocked_sender call needed.
     match crate::ipc::routing::enqueue(endpoint_id, msg, cap.generation, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
+            scheduler::current_task_spend_once(cap_slot as usize);
             scheduler::wake_by_slot(receiver_slot, 0);
             0
         }
-        Ok(None) => 0,
+        Ok(None) => {
+            scheduler::current_task_spend_once(cap_slot as usize);
+            0
+        }
         Err(IpcError::QueueFull) => {
+            // The message is the routing table's now, so a one-shot cap has carried it.
+            scheduler::current_task_spend_once(cap_slot as usize);
             // We are now recorded in the routing table as a blocked sender.
             // block_and_reschedule checks for "already woken" and returns
             // TASK_WAKEUP_ERR[slot] (0 on success, negative on EndpointDead).
             scheduler::block_and_reschedule(TaskState::BlockedOnSend)
         }
         Err(e) => ipc_err_to_i64(e),
-    }
-}
-
-/// SEC-7: narrow an embedded cap for its RECEIVER before installing it. A DELEGATED-resource cap
-/// (a file/socket, §7.10) is installed WITHOUT GRANT - the owning service (e.g. fs) mints it with
-/// GRANT only so it can transfer it (§8.5 rule 1: an embedded cap must be grantable), but the
-/// recipient only USES it (invokes); it must not re-delegate it - the owner controls delegation by
-/// minting fresh caps. Endpoint caps are returned unchanged: re-delegating an endpoint (e.g. the
-/// shell wiring a pipe stage, or a reply cap) is a legitimate part of the IPC model, so GRANT is
-/// preserved for those. This is the default "narrow to need" §8.5 wants, enforced at the boundary.
-fn narrow_embedded_for_receiver(cap: crate::capability::cap::Capability) -> crate::capability::cap::Capability {
-    if crate::capability::delegated::is_delegated(cap.resource_id) {
-        cap.without_grant()
-    } else {
-        cap
     }
 }
 
@@ -411,25 +420,27 @@ fn narrow_embedded_for_receiver(cap: crate::capability::cap::Capability) -> crat
 /// unclaimed - is taken back out of the table and logged, rather than left in a slot the service will
 /// never be told about. Both used to happen with no word said.
 fn install_received_caps(msg: &Message) {
-    let n_caps = msg.cap_count.min(msg.caps.len());
-    for i in 0..n_caps {
-        if let Some(embedded_cap) = msg.caps[i] {
-            let who = scheduler::task_name(scheduler::current_task_slot());
-            match scheduler::current_task_insert_cap(narrow_embedded_for_receiver(embedded_cap)) {
-                Ok(new_slot) => {
-                    if !scheduler::push_pending_recv_cap(new_slot as u32) {
-                        scheduler::current_task_remove_cap(new_slot);
-                        crate::kprintln!(
-                            "recv: '{}' already holds the most unclaimed received capabilities - one it was sent is DROPPED, not left in its table unclaimed",
-                            who);
-                    }
-                }
-                Err(_) => crate::kprintln!(
-                    "recv: '{}' was sent a capability and its table is full - the capability is DROPPED (the sender no longer holds it)",
-                    who),
-            }
+    // The drop logic is `ipc::receive::install`, which `tests/host-ipc` runs as it ships (t16); this is the
+    // calling task's tables behind it, and the narrowing a delegated cap gets on its way in.
+    struct Current;
+    impl crate::ipc::receive::Receiver for Current {
+        fn insert(&mut self, cap: crate::capability::cap::Capability) -> Option<usize> {
+            scheduler::current_task_insert_cap(crate::capability::delegated::narrow_embedded_for_receiver(cap)).ok()
         }
+        fn note_unclaimed(&mut self, slot: usize) -> bool { scheduler::push_pending_recv_cap(slot as u32) }
+        fn remove(&mut self, slot: usize) { scheduler::current_task_remove_cap(slot); }
     }
+    crate::ipc::receive::install(msg, &mut Current, |why| {
+        let who = scheduler::task_name(scheduler::current_task_slot());
+        match why {
+            crate::ipc::receive::Dropped::TooManyUnclaimed => crate::kprintln!(
+                "recv: '{}' already holds the most unclaimed received capabilities - one it was sent is DROPPED, not left in its table unclaimed",
+                who),
+            crate::ipc::receive::Dropped::TableFull => crate::kprintln!(
+                "recv: '{}' was sent a capability and its table is full - the capability is DROPPED (the sender no longer holds it)",
+                who),
+        }
+    });
 }
 
 /// `Some(MessageTooLarge)` when a received payload does not fit the caller's buffer, said once on the
@@ -442,6 +453,33 @@ fn refuse_oversized(path: &str, len: usize, buf_len: usize) -> Option<i64> {
         "{}: a {}-byte message does not fit the caller's {}-byte buffer - refused (not truncated)",
         path, len, buf_len);
     Some(ipc_err_to_i64(IpcError::MessageTooLarge))
+}
+
+/// Hand a dequeued message to its receiver, in the one order every receive path uses: refuse it WHOLE if it does
+/// not fit (backlog/90 D27), copy it out, and only then record its badge and install its capabilities.
+///
+/// The order is the point. A `Call`'s reply path installed the capabilities before refusing an oversized reply - the
+/// D27 defect, fixed on the receive paths and missed there - and every path installed them before the copy, so a
+/// copy that failed lost the message with its capabilities already in the receiver's table and its badge already
+/// recorded (MISCIS-Lean discovery report, section 12, items 3 and 6). Now a refusal or a failed copy leaves the
+/// receiver exactly as it was. The message is gone either way - it left the queue - and a failed copy says so
+/// rather than vanishing; its capabilities are dropped with it, as a dying endpoint's queue drops them. -1 is the
+/// bad-user-pointer code every syscall returns.
+fn deliver(path: &str, msg: &Message, out_buf: u64, buf_len: usize) -> i64 {
+    let payload = msg.payload_bytes();
+    if let Some(e) = refuse_oversized(path, payload.len(), buf_len) { return e; }
+    if !copy_out(out_buf, payload) {
+        crate::kprintln!(
+            "{}: the caller's buffer could not be written - the {}-byte message{} is dropped",
+            path, payload.len(), if msg.cap_count > 0 { " and its capabilities" } else { "" });
+        return -1;
+    }
+    // The delegated-resource badge (7.10), for `LastRecvBadge`; an unbadged message clears it, so a stale badge
+    // from an earlier receive is never read as this one's.
+    scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right, msg.sender_controls, msg.sender_packages);
+    // Its capabilities, into the receiver's table and the pending list `TakePendingCap` (12) reads.
+    install_received_caps(msg);
+    payload.len() as i64
 }
 
 /// arg0 = cap_slot, arg1 = out_buf_ptr (user VA), arg2 = out_buf_len.
@@ -473,21 +511,8 @@ fn handle_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
-                // Record the delegated-resource badge (§7.10), if any, for retrieval via
-                // LastRecvBadge. Unbadged messages (every ordinary send) clear it to 0, so a
-                // stale badge from a prior recv can never be read as this message's.
-                scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);
-                // Install any embedded capabilities into the receiver's cap table
-                // and push their slot indices into the pending-recv-cap buffer so
-                // the receiver can retrieve them via syscall 12 (TakePendingCap).
-                install_received_caps(&msg);
-                // Copy payload to the caller's user-space buffer.
-                let payload  = msg.payload_bytes();
-                if let Some(e) = refuse_oversized("recv", payload.len(), buf_len) { return e; }
-                if !copy_out(out_buf, payload) {
-                    return -1;
-                }
-                return payload.len() as i64;
+                // Refused, copied, then badge and capabilities: `deliver` (D27; discovery items 3, 6).
+                return deliver("recv", &msg, out_buf, buf_len);
             }
             Err(IpcError::QueueEmpty) => {
                 let err = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
@@ -518,20 +543,16 @@ fn handle_try_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
     if buf_len == 0 || buf_len > MAX_MESSAGE_SIZE { return -1; }
     if !validate_user_ptr(out_buf, buf_len) { return -1; }
 
-    let my_slot = scheduler::current_task_slot();
-    match crate::ipc::routing::dequeue(endpoint_id, cap.generation, Some(my_slot)) {
+    // `None`: a try_recv never blocks, so it must never be RECORDED as a blocked receiver. It was
+    // (`Some(my_slot)`), and the next message for this endpoint then woke the task out of whatever it
+    // was waiting in by then - a blocking send told 0, "delivered", with its message still waiting
+    // (backlog/90 D2).
+    match crate::ipc::routing::dequeue(endpoint_id, cap.generation, None) {
         Ok((msg, sender_to_wake)) => {
             if let Some(slot) = sender_to_wake {
                 scheduler::wake_by_slot(slot, 0);
             }
-            scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);
-            install_received_caps(&msg);
-            let payload  = msg.payload_bytes();
-            if let Some(e) = refuse_oversized("try_recv", payload.len(), buf_len) { return e; }
-            if !copy_out(out_buf, payload) {
-                return -1;
-            }
-            payload.len() as i64
+            deliver("try_recv", &msg, out_buf, buf_len)
         }
         Err(IpcError::QueueEmpty) => TRY_RECV_EMPTY,
         Err(e) => ipc_err_to_i64(e),
@@ -576,12 +597,7 @@ fn handle_recv_timeout(packed: u64, out_buf: u64, timeout: u64) -> i64 {
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
-                scheduler::set_last_recv_badge(msg.badge_id, msg.badge_right);
-                install_received_caps(&msg);
-                let payload  = msg.payload_bytes();
-                if let Some(e) = refuse_oversized("recv_timeout", payload.len(), buf_len) { break e; }
-                if !copy_out(out_buf, payload) { break -1; }
-                break payload.len() as i64;
+                break deliver("recv_timeout", &msg, out_buf, buf_len);
             }
             Err(IpcError::QueueEmpty) => {
                 if deadline != 0 && scheduler::monotonic_ticks() >= deadline {
@@ -598,6 +614,8 @@ fn handle_recv_timeout(packed: u64, out_buf: u64, timeout: u64) -> i64 {
         }
     };
     scheduler::clear_wake_deadline(my_slot);
+    // A timed-out or failed wait leaves the registration its last dequeue made (backlog/90 D2).
+    crate::ipc::routing::withdraw_receiver(endpoint_id, my_slot);
     result
 }
 
@@ -657,11 +675,30 @@ fn handle_sleep(cycles: u64) -> i64 {
                     // Tick backstop, always: if the compare interrupt never arrives the task must
                     // still wake. A timing optimisation that can hang `sleep` would hang every service
                     // that paces itself.
+                    // ONE TICK MORE than the sleep rounds to: the next tick may be a microsecond away, so
+                    // `now + n` ticks can come before the sleep's own deadline, and the loop below ends at
+                    // the backstop. A 2000 us sleep measured 982 us that way in QEMU. The backstop is for a
+                    // compare that never fires, so it must never be the earlier of the two.
                     let deadline = scheduler::monotonic_ticks()
-                        .wrapping_add(scheduler::cycles_to_ticks(cycles).max(1));
-                    scheduler::set_wake_deadline(my_slot, deadline);
-                    let _ = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
-                    scheduler::clear_wake_deadline(my_slot);
+                        .wrapping_add(scheduler::cycles_to_ticks(cycles).saturating_add(1));
+                    // LOOP UNTIL THE COMPARE HAS FIRED, as the tick path below loops until its deadline.
+                    // This blocked once and returned, and a wake is not the timer: `wake_by_slot` leaves
+                    // `TASK_WAKE_PENDING` set behind any wake, so the next receive-type block returns at
+                    // once. Two 500 us sleeps in a row gave one of 500 us and one of none, and a driver
+                    // timing a settle delay got no delay (MISCIS-Lean discovery, its wake model;
+                    // with this loop the model proves no short sleep ends early, 2026-12-08). The entry leaves the table only when the
+                    // compare finds its deadline reached, so `hires_pending` false means the time came.
+                    loop {
+                        scheduler::set_wake_deadline(my_slot, deadline);
+                        let err = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
+                        scheduler::clear_wake_deadline(my_slot);
+                        if err != 0
+                            || !crate::arch::imp::interrupts::hires_pending(my_slot as u32)
+                            || scheduler::monotonic_ticks() >= deadline
+                        {
+                            break;
+                        }
+                    }
                     crate::arch::imp::interrupts::hires_release(my_slot as u32);
                     return 0;
                 }
@@ -683,14 +720,16 @@ fn handle_sleep(cycles: u64) -> i64 {
 fn handle_try_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     let cap = match scheduler::current_task_lookup_cap(cap_slot as usize, Rights::SEND) {
         Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(e),
+        Err(e) => return cap_err_to_i64(send_refusal(cap_slot as usize, e)),
     };
     let endpoint_id = EndpointId(cap.resource_id.0);
 
-    let msg = match build_message(msg_ptr, msg_len) {
+    let mut msg = match build_message(msg_ptr, msg_len) {
         Ok(m)  => m,
         Err(e) => return e,
     };
+    // A send on a reply cap is that call's reply (`Capability::call`, CLAUDE.md 8.2).
+    msg.call = cap.call;
 
     // §3.1 (no ambient authority): the send below requires a validated SEND cap,
     // which the lookup above enforced.
@@ -698,10 +737,12 @@ fn handle_try_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     // Pass None for blocked_sender_slot - QueueFull is returned directly.
     match crate::ipc::routing::enqueue(endpoint_id, msg, cap.generation, None) {
         Ok(Some(receiver_slot)) => {
+            scheduler::current_task_spend_once(cap_slot as usize);
             scheduler::wake_by_slot(receiver_slot, 0);
             0
         }
         Ok(None) => {
+            scheduler::current_task_spend_once(cap_slot as usize);
             0
         }
         Err(e)   => ipc_err_to_i64(e),
@@ -745,6 +786,17 @@ fn build_message(msg_ptr: u64, msg_len: u64) -> Result<Message, i64> {
     // caller whatever message reached its queue first and desynced fs's reply stream on hardware.
     // A task with no endpoint stamps 0, which matches no target.
     msg.sender_ep = scheduler::current_task_endpoint().map(|e| e.0).unwrap_or(0);
+    // ...and WHICH incarnation of it (backlog/90 D5): ids are reused, so the id alone matched a dead
+    // predecessor's late reply. Recorded per task at spawn, so this is one atomic load, not a lookup.
+    msg.sender_gen = if msg.sender_ep == 0 { 0 } else { scheduler::current_task_endpoint_gen() };
+    // ...and whether it holds SERVICE_CONTROL with WRITE (backlog/fixed/118): read from its table now, the same check
+    // `Kill` gates on, so a capability removed is a capability no longer vouched for. The receiver reads it with
+    // the badge; the supervisor refuses a restart or a spawn without it.
+    msg.sender_controls = scheduler::current_task_holds_resource(
+        crate::capability::SERVICE_CONTROL_RESOURCE, Rights::WRITE);
+    // ...and PACKAGE_CONTROL, the narrower one: a package's install, uninstall or handover, and nothing else.
+    msg.sender_packages = scheduler::current_task_holds_resource(
+        crate::capability::PACKAGE_CONTROL_RESOURCE, Rights::WRITE);
     Ok(msg)
 }
 
@@ -772,148 +824,21 @@ const ACQUIRE_CAP_TABLE_FULL:      i64 = -21;
 // Syscall: Kill (8) / AcquireSendCap (10). (Spawn, 7, was retired 2026-10-10, backlog/fixed/80 K14.)
 // ---------------------------------------------------------------------------
 
-/// Upper bound on the name payload (`name` + NUL-separated peer names). It was 64, which held a
-/// name alone; a peer list needs more. Bounded and small (26.6) - the longest real payload is
-/// well under half of this.
-/// A spawn request's peer list, NUL-joined: every peer at the longest a name may be.
-const SPAWN_PAYLOAD_MAX: usize = crate::task::MAX_SEND_PEERS * (crate::task::PEER_NAME_BYTES + 1);
 
 
 // ---------------------------------------------------------------------------------------------
 // SpawnImage (52) - the caller supplies the image
 // ---------------------------------------------------------------------------------------------
 
-/// What a spawner tells the kernel about the task it wants started.
-///
-/// Fixed layout, fetched ONCE (see `handle_spawn_image`), and VERSIONED so a mismatch is a loud
-/// refusal rather than a misparse. Every field is here because step C or step D needs it, even where
-/// the kernel does not honour it yet: the ABI is the expensive thing to change, so it is shaped for
-/// the end state now and the interim is a REFUSAL, never a silent ignore
-/// (`docs/service-ownership.md`, "design C's spawn ABI for the end state").
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SpawnRequest {
-    /// Must equal `SPAWN_REQUEST_VERSION`. A spawner built against a different kernel is refused.
-    version:      u32,
-    /// bit0 has_recv_endpoint, bit1 has_console_read, bit2 strict core, bit3 peers with GRANT,
-    /// bit4 watched (the `SPAWN_FLAG_*` constants below).
-    flags:        u32,
-    image_ptr:    u64,
-    image_len:    u64,
-    name_ptr:     u64,
-    name_len:     u32,
-    /// `u32::MAX` = let the kernel round-robin (9.2).
-    core:         u32,
-    memory_limit: u64,
-    /// Privilege bitmask (SPAWN, CONSOLE_PUSH, INTROSPECT, SERVICE_CONTROL, RESOURCE_MINT, REBOOT,
-    /// ACQUIRE_ANY, ...; `task::privbits`). Honoured: each bit must be one the CALLER may delegate
-    /// (`privileges_caller_lacks`), or the request is refused.
-    privileges:   u32,
-    /// The DEVICE CLASS this service drives (`task::hw_class_of`), or 0 for none.
-    ///
-    /// A CLASS rather than raw MMIO/DMA addresses, and that is not a shortcut: the kernel keeps a
-    /// PERMANENT PHYSICAL DMA RESERVATION PER DEVICE, reused across restarts so a respawned driver
-    /// gets the same arena its controller may still be pointing at. That is per-device kernel state,
-    /// so the request has to identify the DEVICE - an address cannot express it. The kernel resolves
-    /// the class to what its own bus scan found; moving the SCAN is step D.
-    hw_flags:     u32,
-    /// Device MMIO window. REFUSED unless 0: the kernel resolves the window from the class.
-    mmio_base:    u64,
-    mmio_len:     u64,
-    /// DMA arena size in pages (honoured for every class and required for a device that DMAs, at most
-    /// `MAX_DMA_PAGES`), PCI BDF (honoured for a PCI
-    /// class), and IRQ lines (REFUSED unless `irq_count` is 0: vectors come from the class).
-    dma_pages:    u32,
-    bdf:          u32,
-    irq_count:    u32,
-    irqs:         [u8; 4],
-    /// NUL-separated peer names, resolved through the kernel name directory exactly as a contract's
-    /// `send_peers` are: the caller supplies the LIST, never the authority.
-    peers_ptr:    u64,
-    peers_len:    u32,
-    /// Caller-provided caps to install into the child, as `[label_len][label][slot_lo][slot_hi]`
-    /// repeated - the SAME encoding `SpawnWithCaps` already uses, deliberately, so there is one wire
-    /// format for this and not two.
-    installs_ptr:   u64,
-    installs_count: u32,
-    /// The service's MODE. Named `probe_mode` in `ServiceConfig` because probes were its first user,
-    /// but it is a general mode selector: `observe` reads it to choose one-shot / live / foreground,
-    /// and picks the LIVE LOOP when it is 0. Omitting it made `observe-now` spin at 100% CPU flooding
-    /// the console until the shell blocked on a send - a service that moved, spawned, ran, and did
-    /// the WRONG THING.
-    probe_mode:     u32,
-}
 
-/// Wire size of a `SpawnRequest`, in bytes. Every field at a fixed little-endian offset:
-///
-/// ```text
-///   0 version u32     36 core         u32     72 dma_pages u32
-///   4 flags   u32     40 memory_limit u64     76 bdf       u32
-///   8 image_ptr u64   48 privileges   u32     80 irq_count u32
-///  16 image_len u64   52 hw_flags     u32     84 irqs      [u8;4]
-///  24 name_ptr  u64   56 mmio_base    u64     88 peers_ptr u64
-///  32 name_len  u32   64 mmio_len     u64     96 peers_len u32
-///                                            100 reserved  u32
-///                                            104 installs_ptr   u64
-///                                            112 installs_count u32
-///                                            116 reserved       u32
-///                                            120 probe_mode     u32
-///                                            124 reserved       u32
-/// ```
-///
-/// These are exactly the offsets a `repr(C)` layout of the SDK's matching struct produces on both
-/// 32- and 64-bit targets (every `u64` lands 8-aligned), so the two agree by construction - but the
-/// KERNEL's copy is the definition, and it reads each field at a stated offset rather than trusting
-/// that agreement.
-const SPAWN_REQUEST_BYTES: usize = 128;
-
-impl SpawnRequest {
-    /// Decode the request from its wire bytes.
-    ///
-    /// EXPLICIT rather than a `repr(C)` reinterpret, deliberately. Casting the buffer to a struct
-    /// would make the ABI depend on two separate crates agreeing about padding and alignment, and it
-    /// would need `unsafe` in `syscall/`, which is one of 18.5's grandfathered floors - growable only
-    /// by amendment. Reading each field at a stated offset costs a few lines, needs no `unsafe`, and
-    /// makes the wire format something you can read off the source instead of infer from a layout.
-    fn decode(b: &[u8]) -> Self {
-        let u32_at = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-        let u64_at = |o: usize| u64::from_le_bytes([
-            b[o], b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5], b[o + 6], b[o + 7]]);
-        Self {
-            version:      u32_at(0),
-            flags:        u32_at(4),
-            image_ptr:    u64_at(8),
-            image_len:    u64_at(16),
-            name_ptr:     u64_at(24),
-            name_len:     u32_at(32),
-            core:         u32_at(36),
-            memory_limit: u64_at(40),
-            privileges:   u32_at(48),
-            hw_flags:     u32_at(52),
-            mmio_base:    u64_at(56),
-            mmio_len:     u64_at(64),
-            dma_pages:    u32_at(72),
-            bdf:          u32_at(76),
-            irq_count:    u32_at(80),
-            irqs:         [b[84], b[85], b[86], b[87]],
-            peers_ptr:    u64_at(88),
-            peers_len:    u32_at(96),
-            installs_ptr:   u64_at(104),
-            installs_count: u32_at(112),
-            probe_mode:     u32_at(120),
-        }
-    }
-}
-
-/// Bumped to 2 when `installs` was added, and to 3 when `probe_mode` was. The version field exists for
-/// exactly this: a spawner built against a different kernel is REFUSED loudly rather than misparsing a
+/// Bumped to 2 when `installs` was added, to 3 when `probe_mode` was, and to 4 when `hw_clock_hz` was. The version
+/// field exists for exactly this: a spawner built against a different kernel is REFUSED loudly rather than misparsing a
 /// shorter struct.
-const SPAWN_REQUEST_VERSION:  u32 = 3;
+const SPAWN_REQUEST_VERSION:  u32 = 4;
 const SPAWN_FLAG_REQ_RECV:    u32 = 1 << 0;
 const SPAWN_FLAG_REQ_CONSOLE: u32 = 1 << 1;
-/// `core` is a STRICT placement (a restart's `--core N`), not a table's PREFERRED core. See §9.2 and
-/// the SDK constant of the same name for why conflating the two stops a machine booting.
-const SPAWN_FLAG_CORE_STRICT: u32 = 1 << 2;
+// Bit 2 was `SPAWN_FLAG_CORE_STRICT`: the kernel no longer reads it, because every core is the spawner's to name
+// and every named core is required (backlog/fixed/130).
 /// Report this task's death to the supervisor and count it as a restart. The SPAWNER says so; the kernel
 /// keeps no list of which services matter (`docs/audio.md`, "No service names in the kernel").
 const SPAWN_FLAG_WATCHED: u32 = 1 << 4;
@@ -934,6 +859,8 @@ const MAX_DMA_PAGES: u32 = 2048;
 /// said `InvalidArgument` for each, true of none of them. Clear of the cap range (-2..-7), as the
 /// acquire codes are. Every other refusal stays -1 and the kernel's own line says which it was.
 const SPAWN_ALREADY_RUNNING: i64 = -22;
+
+use super::spawn_request::{self, SpawnRequest, SPAWN_PAYLOAD_MAX, SPAWN_REQUEST_BYTES};
 
 fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
     // The SPAWN capability gates this exactly as it gates `Spawn` (3.1): supplying an image does not
@@ -983,6 +910,8 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
             return -1;
         }
     };
+    // `read_user_bytes` returned exactly `req_len` bytes, checked equal to `SPAWN_REQUEST_BYTES` above.
+    let raw: &[u8; SPAWN_REQUEST_BYTES] = match raw.try_into() { Ok(r) => r, Err(_) => return -1 };
     let req = SpawnRequest::decode(raw);
 
     if req.version != SPAWN_REQUEST_VERSION {
@@ -1069,16 +998,28 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
             return -1;
         }
     }
-
-    let name_len = req.name_len as usize;
-    if name_len == 0 || name_len > crate::task::PEER_NAME_BYTES {
-        crate::kprintln!("task: SpawnImage refused - name length {} (must be 1..={})", name_len, crate::task::PEER_NAME_BYTES);
+    // The same rule for the console read, which is asked for by a flag: the kernel minted it to the child
+    // for any caller that set the bit (backlog/90 D22).
+    if req.flags & SPAWN_FLAG_REQ_CONSOLE != 0
+        && !scheduler::current_task_holds_resource(crate::capability::CONSOLE_READ_RESOURCE, Rights::GRANT)
+    {
+        crate::kprintln!("task: SpawnImage refused - caller asked to grant 'CONSOLE_READ' which it does not hold itself");
         return -1;
     }
+
+    let name_len = match spawn_request::name_len_ok(req.name_len) {
+        Some(n) => n,
+        None => {
+            crate::kprintln!("task: SpawnImage refused - name length {} (must be 1..={})", req.name_len, crate::task::PEER_NAME_BYTES);
+            return -1;
+        }
+    };
     let name_bytes = match read_user_bytes(req.name_ptr, name_len) { Some(b) => b, None => return -1 };
-    let mut name_buf = [0u8; 64];
-    name_buf[..name_len].copy_from_slice(name_bytes);
-    let name = match core::str::from_utf8(&name_buf[..name_len]) { Ok(s) => s, Err(_) => return -1 };
+    // The buffer is sized by the bound `name_len_ok` checks. It was 64 while the bound was 128, so a 65-to-128-byte
+    // name passed the check and panicked the kernel on the copy (MISCIS-Lean discovery report, section 12, item 1);
+    // Kani now proves the decode total (`spawn_name_len_matches_the_buffer`).
+    let mut name_buf = [0u8; crate::task::PEER_NAME_BYTES];
+    let name = match spawn_request::decode_name(name_bytes, &mut name_buf) { Some(s) => s, None => return -1 };
 
     // Peers: the same NUL-separated form and the same bound as the probe path.
     let mut peer_buf = [0u8; SPAWN_PAYLOAD_MAX];
@@ -1092,30 +1033,38 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
             return -1;
         }
         let pb = match read_user_bytes(req.peers_ptr, plen) { Some(b) => b, None => return -1 };
-        peer_buf[..plen].copy_from_slice(pb);
-        let ps = match core::str::from_utf8(&peer_buf[..plen]) { Ok(s) => s, Err(_) => return -1 };
-        for part in ps.split('\0') {
-            if part.is_empty() { continue; }
-            if np >= crate::task::MAX_SEND_PEERS {
+        np = match spawn_request::split_peers(pb, &mut peer_buf, &mut peers) {
+            Ok(n) => n,
+            Err(spawn_request::PeerRefusal::TooMany) => {
                 crate::kprintln!("task: SpawnImage refused - more than {} peers",
                     crate::task::MAX_SEND_PEERS);
                 return -1;
             }
-            peers[np] = part;
-            np += 1;
-        }
+            Err(_) => return -1,
+        };
     }
 
     if req.image_len == 0 || req.image_len > u32::MAX as u64 {
         crate::kprintln!("task: SpawnImage refused - image length {}", req.image_len);
         return -1;
     }
-    // STRICT placement vs a PREFERENCE (9.2) - see `SPAWN_FLAG_CORE_STRICT`. A caller's explicit
-    // `--core N` must be honoured or rejected; a table's preferred core must fall back to
-    // round-robin so a machine with fewer ready cores still comes up (11.3).
-    let strict = req.flags & SPAWN_FLAG_CORE_STRICT != 0;
-    let core_override  = if req.core == u32::MAX || !strict { None } else { Some(req.core) };
-    let core_preferred = if req.core == u32::MAX || strict  { u32::MAX } else { req.core };
+    // A memory limit is the spawner's to name. 0 used to be read as 64 MiB, a size the kernel chose for the
+    // caller (26.10, backlog/fixed/130); it is refused, and said.
+    if req.memory_limit == 0 {
+        crate::kprintln!("task: SpawnImage of {} refused - memory limit 0: the spawner names a size", name);
+        return -1;
+    }
+    // A clock rate belongs to the one kind whose grant starts a clock, and that kind needs one: the rate is the
+    // spawner's (the kernel chose the audio PWM's divider until 2026-12-14, backlog/fixed/130). Anything else is refused.
+    let audio_pwm = req.hw_flags & !crate::task::HW_PCI_CONFINE == crate::task::kind::AUDIO_PWM;
+    if audio_pwm != (req.hw_clock_hz != 0) {
+        crate::kprintln!("task: SpawnImage of {} refused - a clock rate ({} Hz) is named for the audio PWM kind, and only for it",
+            name, req.hw_clock_hz);
+        return -1;
+    }
+    // The spawner names the core, every time, and the kernel places the task there or refuses (9.2). Whether the
+    // contract required it or preferred it, and where to go when a preferred core is down, are the spawner's: the
+    // kernel read `SPAWN_FLAG_CORE_STRICT` and ran its own round-robin until 2026-12-14 (backlog/fixed/130).
 
     // Caller-provided caps for the child's peers. Same encoding and the SAME AUTHORITY RULE as
     // `SpawnWithCaps`: the caller must already hold each cap WITH GRANT, so copying it into the child
@@ -1131,40 +1080,71 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         return -1;
     }
     if ni > 0 {
-        // Each entry is at least 1 + 1 + 2 bytes; the buffer is read once, like every other input.
-        let ilen = ni * (2 + PEER_NAME_BYTES + 2);
-        let ibuf = match read_user_bytes(req.installs_ptr, ilen.min(crate::task::MAX_SEND_PEERS * (2 + PEER_NAME_BYTES + 2))) {
+        // Each entry is at least 1 + 1 + 2 bytes; the buffer is read once, like every other input. Each entry is
+        // parsed and then looked up before the next is parsed, so a refusal comes at the same entry as it always has.
+        let ibuf = match read_user_bytes(req.installs_ptr, spawn_request::installs_read_len(ni)) {
             Some(b) => b,
             None    => return -1,
         };
         let mut p = 0usize;
         for entry in installs.iter_mut().take(ni) {
-            if p >= ibuf.len() { return -1; }
-            let label_len = ibuf[p] as usize;
-            p += 1;
-            if label_len == 0 || label_len > PEER_NAME_BYTES || p + label_len + 2 > ibuf.len() {
-                return -1;
-            }
-            let mut nm = [0u8; PEER_NAME_BYTES];
-            nm[..label_len].copy_from_slice(&ibuf[p..p + label_len]);
-            p += label_len;
-            let slot = (ibuf[p] as usize) | ((ibuf[p + 1] as usize) << 8);
-            p += 2;
+            let parsed = match spawn_request::next_install(ibuf, &mut p) { Some(e) => e, None => return -1 };
+            let (nm, label_len, slot) = (parsed.name, parsed.name_len as usize, parsed.slot);
             let held = match scheduler::current_task_lookup_cap(slot, Rights::GRANT) {
                 Ok(c)  => c,
                 Err(e) => return cap_err_to_i64(e),
             };
+            // An install is a copy, and a copy of a one-shot cap would be a second shot (`handle_derive_cap`).
+            if held.rights.contains(Rights::ONCE) {
+                crate::kprintln!("task: SpawnImage refused - install {} is a one-shot cap", slot);
+                return cap_err_to_i64(CapError::CapInsufficientRights);
+            }
             entry.name     = nm;
             entry.name_len = label_len as u8;
             entry.cap      = held;
         }
     }
 
-    match crate::task::spawn_from_image(
+    // Reserve the slot the endpoint cap will go in BEFORE the child exists (backlog/90 D27). Inserting it
+    // only after the spawn meant a caller whose table was full got an error for a child that was already
+    // running: the supervisor recorded a failure, and a service ran that nothing held a name -> cap for.
+    // The placeholder grants nothing - no rights, on resource 0, which is never registered - and it holds
+    // the slot for the length of the spawn. An error from here on means nothing was started.
+    let placeholder = crate::capability::mint_cap_at(
+        crate::capability::cap::ResourceId(0), Rights::empty(),
+        crate::capability::generation::Generation::INITIAL);
+    // `spawn-full-table-test`: the fifth call finds the table full (backlog/90 D27). Test builds only.
+    #[cfg(feature = "spawn-full-table-test")]
+    let mut fillers = ([0usize; 64], 0usize);
+    #[cfg(feature = "spawn-full-table-test")]
+    {
+        static CALLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 4 {
+            crate::kprintln!("spawn-full-table-test: filling the caller's capability table before spawning {}", name);
+            while fillers.1 < fillers.0.len() {
+                match scheduler::current_task_insert_cap(placeholder) {
+                    Ok(slot) => { fillers.0[fillers.1] = slot; fillers.1 += 1; }
+                    Err(_)   => break,
+                }
+            }
+        }
+    }
+    let reservation = scheduler::current_task_insert_cap(placeholder);
+    #[cfg(feature = "spawn-full-table-test")]
+    for &slot in &fillers.0[..fillers.1] { scheduler::current_task_remove_cap(slot); }
+    let reserved = match reservation {
+        Ok(slot) => slot,
+        Err(e)   => {
+            crate::kprintln!("task: SpawnImage of {} refused - {}'s capability table is full, so the new service's endpoint cap would have nowhere to go",
+                name, scheduler::task_name(scheduler::current_task_slot()));
+            return cap_err_to_i64(e);
+        }
+    };
+
+    let spawned = crate::task::spawn_from_image(
         name,
         crate::loader::ImageSource::User { base: req.image_ptr, len: req.image_len as usize },
-        core_override,
-        core_preferred,
+        req.core,
         req.memory_limit,
         req.flags & SPAWN_FLAG_REQ_RECV    != 0,
         req.flags & SPAWN_FLAG_REQ_CONSOLE != 0,
@@ -1178,7 +1158,11 @@ fn handle_spawn_image(req_ptr: u64, req_len: u64, spawn_cap_slot: u64) -> i64 {
         req.flags & SPAWN_FLAG_PEERS_GRANT != 0,
         req.flags & SPAWN_FLAG_WATCHED     != 0,
         req.flags & SPAWN_FLAG_HANDOVER    != 0,
-    ) {
+        req.hw_clock_hz,
+    );
+    // The placeholder goes whatever happened; on success the real cap takes the slot it leaves free.
+    scheduler::current_task_remove_cap(reserved);
+    match spawned {
         // Hand back a SEND|GRANT cap to the new endpoint, as `SpawnReturningEndpoint` does: the
         // spawner has to be able to record `name -> cap` for the service it just started, or it
         // cannot wire dependents to it and cannot re-wire them after a restart.
@@ -1243,7 +1227,7 @@ fn handle_kill(name_ptr: u64, name_len: u64) -> i64 {
         // generation beyond its resource's current generation). The generation bump only ever moves
         // resources forward, so all surviving caps stay stale-or-current. This is an O(active-caps)
         // walk; the kill path is not a per-syscall hot path, so it is an acceptable home for the
-        // §7.8 check (see invariants/CLAUDE.md). (A §6.2 TCB-alive assertion sat beside it, over an
+        // §7.8 check (see invariants/README.md). (A §6.2 TCB-alive assertion sat beside it, over an
         // EMPTY set since Phase 6 made the supervisor restartable - it checked nothing, and was
         // deleted 2026-10-10, `backlog/fixed/80` K20.)
         crate::invariants::assertions::assert_cap_table_consistent();
@@ -1345,8 +1329,13 @@ fn handle_acquire_send_cap(name_ptr: u64, name_len: u64, include_grant: u64) -> 
         return cap_err_to_i64(CapError::CapNotHeld);
     }
 
-    let ep_id = match crate::ipc::names::lookup(name) {
-        Some(id) => id,
+    // Resolved WITH the generation of the life the name points at, read under the directory's lock, and
+    // minted at it below - not at whatever holds the id by then (backlog/90 D5, `names::lookup_then`).
+    let (ep_id, ep_gen) = match crate::ipc::names::lookup_then(name, |ep| {
+        (ep, crate::capability::get_resource_generation(crate::capability::cap::ResourceId::from(ep)))
+    }) {
+        Some((id, Some(g))) => (id, g),
+        Some((_, None)) => return ACQUIRE_NAME_NOT_REGISTERED, // named but not registered: mid-spawn
         None     => {
             // SAID, not swallowed - but ONCE PER NAME, because saying it every time was worse than
             // not saying it.
@@ -1383,7 +1372,7 @@ fn handle_acquire_send_cap(name_ptr: u64, name_len: u64, include_grant: u64) -> 
     } else {
         crate::capability::Rights::SEND
     };
-    let cap = crate::capability::mint_cap(resource_id, rights);
+    let cap = crate::capability::mint_cap_at(resource_id, rights, ep_gen);
 
     match scheduler::current_task_insert_cap(cap) {
         Ok(slot) => slot as i64,
@@ -1400,23 +1389,30 @@ fn handle_acquire_send_cap(name_ptr: u64, name_len: u64, include_grant: u64) -> 
 }
 
 /// Syscall: DeriveCap (29) - duplicate a capability the caller holds **with GRANT**
-/// into a fresh slot. arg0 = held cap slot. Returns the new slot, or a negative
-/// cap-error code.
+/// into a fresh slot. arg0 = held cap slot, arg1 = flags (`DERIVE_ONCE`). Returns the
+/// new slot, or a negative cap-error code; a cap with `ONCE` cannot be copied and is
+/// refused with `CapInsufficientRights`.
 ///
 /// This is the primitive that lets a service hand out many copies of one held endpoint
 /// cap: it derives a copy per recipient and grants that copy away (via `SendWithCap`)
 /// while retaining the original. Sound and
 /// non-escalating (§7.3): the copy carries the *same* resource, generation, and
-/// rights - never wider - and the GRANT gate means the caller could already transfer
+/// rights - never wider; `DERIVE_ONCE` adds only `ONCE`, which takes authority away -
+/// and the GRANT gate means the caller could already transfer
 /// the whole cap wholesale, so duplicating it grants no authority it lacked. Endpoint
 /// caps already permit many concurrent senders, so duplication matches the IPC model.
 /// The generation check inside `current_task_lookup_cap` also forbids deriving from a stale cap.
-fn handle_derive_cap(held_slot: u64, _a1: u64, _a2: u64) -> i64 {
+fn handle_derive_cap(held_slot: u64, flags: u64, _a2: u64) -> i64 {
     let held = match scheduler::current_task_lookup_cap(held_slot as usize, Rights::GRANT) {
         Ok(c)  => c,
         Err(e) => return cap_err_to_i64(e),
     };
-    match scheduler::current_task_insert_cap(held) {
+    // The rule is `Capability::derived`, proved by Creusot: a copy of a one-shot cap would be a second shot.
+    let copy = match held.derived(flags & DERIVE_ONCE != 0) {
+        Some(c) => c,
+        None    => return cap_err_to_i64(CapError::CapInsufficientRights),
+    };
+    match scheduler::current_task_insert_cap(copy) {
         Ok(slot) => slot as i64,
         Err(_)   => -1, // cap table full
     }
@@ -1443,7 +1439,7 @@ fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     // 1. Validate endpoint cap (SEND right required).
     let endpoint_cap = match scheduler::current_task_lookup_cap(endpoint_slot, Rights::SEND) {
         Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(e),
+        Err(e) => return cap_err_to_i64(send_refusal(endpoint_slot, e)),
     };
     let endpoint_id = EndpointId(endpoint_cap.resource_id.0);
 
@@ -1464,6 +1460,7 @@ fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     };
     msg.caps[0]   = Some(cap_to_grant);
     msg.cap_count = 1;
+    msg.call      = endpoint_cap.call;   // a reply may carry a capability (`Capability::call`)
 
     let my_slot = scheduler::current_task_slot();
 
@@ -1474,16 +1471,19 @@ fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     match crate::ipc::routing::enqueue(endpoint_id, msg, endpoint_cap.generation, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_remove_cap(grant_slot);
+            scheduler::current_task_spend_once(endpoint_slot);
             scheduler::wake_by_slot(receiver_slot, 0);
             0
         }
         Ok(None) => {
             scheduler::current_task_remove_cap(grant_slot);
+            scheduler::current_task_spend_once(endpoint_slot);
             0
         }
         Err(IpcError::QueueFull) => {
             // Cap is now embedded in the message held by the routing table.
             scheduler::current_task_remove_cap(grant_slot);
+            scheduler::current_task_spend_once(endpoint_slot);
             scheduler::block_and_reschedule(TaskState::BlockedOnSend)
         }
         Err(e) => ipc_err_to_i64(e), // failure before delivery - cap stays
@@ -1550,7 +1550,7 @@ fn do_call(
     // 1. Validate the three caps: SEND to the peer, GRANT on the reply cap, RECV on our own endpoint.
     let target_cap = match scheduler::current_task_lookup_cap(target_slot, Rights::SEND) {
         Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(e),
+        Err(e) => return cap_err_to_i64(send_refusal(target_slot, e)),
     };
     let target_ep = EndpointId(target_cap.resource_id.0);
 
@@ -1567,6 +1567,22 @@ fn do_call(
     };
     let recv_ep = EndpointId(recv_cap.resource_id.0);
 
+    // The reply cap must name the endpoint this call waits on (8.2): it carries the call's number to
+    // whoever answers, and the answer is looked for only here, so a cap to anywhere else would put a reply
+    // where nothing waits for it. Every reply cap the SDK, `gs` and every package built against them
+    // makes is to the caller's own mailbox. It need NOT be one-shot: a package built before reply caps
+    // were (2026-11-01) passes an ordinary one, and the kernel makes the copy it sends one-shot below.
+    if reply_cap.resource_id.0 != recv_ep.0 {
+        // Loud, at each power of two, as the kernel says of every misused cap here (invariant 12).
+        static WRONG_REPLY_CAPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = WRONG_REPLY_CAPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            crate::kprintln!("call: {} refused - its reply cap names endpoint {}, but the call awaits on {} ({} so far)",
+                scheduler::task_name(scheduler::current_task_slot()), reply_cap.resource_id.0, recv_ep.0, n);
+        }
+        return cap_err_to_i64(CapError::CapWrongScope);
+    }
+
     // §3.1 (no ambient authority): every leg below required a validated cap (SEND/GRANT/RECV).
 
     // 2. The buffer is in/out: read the request from it now (`req_len` bytes), write the reply back
@@ -1582,10 +1598,35 @@ fn do_call(
         Ok(m)  => m,
         Err(e) => return e,
     };
-    msg.caps[0]   = Some(reply_cap);
+    // The call's number, taken before the request leaves so that a reply, however fast, finds its call
+    // waiting. From here on EVERY exit ends the call (`end_call`), so nothing is awaited after it.
+    let call_no = match crate::ipc::routing::begin_call(recv_ep, recv_cap.generation) {
+        Ok(n)  => n,
+        Err(e) => return ipc_err_to_i64(e),
+    };
+    // The copy that travels is numbered and one-shot. `ONCE` only takes authority away, the one bit a
+    // derive may add (8.2, amendment 2026-11-01), and the caller's own cap leaves its table with the request.
+    let mut numbered = reply_cap;
+    numbered.call = call_no;
+    numbered.rights = numbered.rights | Rights::ONCE;
+    msg.caps[0]   = Some(numbered);
     msg.cap_count = 1;
+    msg.call      = target_cap.call;
 
     let my_slot = scheduler::current_task_slot();
+
+    // The deadline bounds the WHOLE call, so it is fixed before the send. It was computed after the
+    // send, so a request to a live peer whose queue was full and not draining blocked as a sender with
+    // no deadline armed, and a "1 s" CallDeadline returned only when the peer drained or died - the
+    // unbounded wait this syscall exists to replace (8.2, 26.6; backlog/90 D4).
+    //
+    // A tick IS a scheduler quantum and the quantum is 10 ms (§9.1), so a second is 100 of them.
+    const TICKS_PER_SEC: u64 = 100;
+    let deadline = if deadline_secs == 0 {
+        0
+    } else {
+        scheduler::monotonic_ticks().wrapping_add(deadline_secs.saturating_mul(TICKS_PER_SEC))
+    };
 
     // 4. Send the request to the peer, removing the reply cap once it is delivered/enqueued (exactly
     //    as SendWithCap). On a full queue we block as a sender; the peer dying there wakes us with
@@ -1593,21 +1634,52 @@ fn do_call(
     match crate::ipc::routing::enqueue(target_ep, msg, target_cap.generation, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_remove_cap(reply_slot);
+            scheduler::current_task_spend_once(target_slot);
             scheduler::wake_by_slot(receiver_slot, 0);
         }
         Ok(None) => {
             scheduler::current_task_remove_cap(reply_slot);
+            scheduler::current_task_spend_once(target_slot);
         }
         Err(IpcError::QueueFull) => {
             // The request (with reply cap) is now the routing table's pending-send; remove our copy.
             scheduler::current_task_remove_cap(reply_slot);
-            let err = scheduler::block_and_reschedule(TaskState::BlockedOnSend);
-            if err != 0 { return err; }   // peer died before the request was delivered
-            // else: queue drained, request delivered - fall through to await the reply.
+            scheduler::current_task_spend_once(target_slot);
+            if deadline == 0 {
+                let err = scheduler::block_and_reschedule(TaskState::BlockedOnSend);
+                if err != 0 { crate::ipc::routing::end_call(recv_ep); return err; }   // peer died before the request was delivered
+                // else: queue drained, request delivered - fall through to await the reply.
+            } else {
+                // Bounded: the timed-wake scan wakes a BlockedOnSend task at its deadline. A wake with 0
+                // is either the delivery (`promote_waiter`) or the deadline, so ask which: the request
+                // is either still recorded as waiting or it is not, and one lock decides that against a
+                // racing delivery. On a timeout it is WITHDRAWN - never sent, so the peer never sees a
+                // request whose caller has gone - and its embedded reply cap goes with it, as the SDK
+                // already assumes for a timeout (the cap is the kernel's once the call is made).
+                loop {
+                    if scheduler::monotonic_ticks() >= deadline {
+                        if crate::ipc::routing::withdraw_blocked_send(my_slot) {
+                            scheduler::clear_wake_deadline(my_slot);
+                            crate::ipc::routing::end_call(recv_ep);
+                            return RECV_TIMED_OUT;
+                        }
+                        break; // delivered just in time
+                    }
+                    if !crate::ipc::routing::is_blocked_sending(my_slot) { break; } // delivered
+                    scheduler::set_wake_deadline(my_slot, deadline);
+                    let err = scheduler::block_and_reschedule(TaskState::BlockedOnSend);
+                    scheduler::clear_wake_deadline(my_slot);
+                    if err != 0 { crate::ipc::routing::end_call(recv_ep); return err; } // peer died before the request was delivered
+                }
+            }
         }
         // Failure before delivery (peer already dead): the reply cap was NOT transferred and stays in
-        // the caller's table; the SDK reclaims it.
-        Err(e) => return ipc_err_to_i64(e),
+        // the caller's table; the SDK reclaims it. (The copy stamped with the call's number went with the
+        // refused message; the caller's own copy never carried one.)
+        Err(e) => {
+            crate::ipc::routing::end_call(recv_ep);
+            return ipc_err_to_i64(e);
+        }
     }
 
     // 5. Await the reply on our own endpoint, waking on the reply OR on the peer's death (ReplyDead).
@@ -1617,13 +1689,7 @@ fn do_call(
     // ticks, checked before each block, armed with `set_wake_deadline` so the timer wakes us, and
     // cleared on every exit. Reusing the proven pattern rather than inventing a second one.
     //
-    // A tick IS a scheduler quantum and the quantum is 10 ms (§9.1), so a second is 100 of them.
-    const TICKS_PER_SEC: u64 = 100;
-    let deadline = if deadline_secs == 0 {
-        0
-    } else {
-        scheduler::monotonic_ticks().wrapping_add(deadline_secs.saturating_mul(TICKS_PER_SEC))
-    };
+    // (The deadline was fixed before the send, above.)
 
     // WHERE A SLOW CALL ACTUALLY SPENDS ITS TIME - blocked, or going round this loop.
     //
@@ -1638,27 +1704,14 @@ fn do_call(
     let call_h0 = scheduler::core_idle_halts(scheduler::current_core_id());
     let mut call_blocks: u32 = 0;
     let result = loop {
-        match crate::ipc::routing::call_dequeue(recv_ep, recv_cap.generation, target_ep, my_slot) {
+        match crate::ipc::routing::call_dequeue(recv_ep, recv_cap.generation, target_ep, target_cap.generation, my_slot) {
             Ok((reply, sender_to_wake)) => {
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
-                scheduler::set_last_recv_badge(reply.badge_id, reply.badge_right);
-                install_received_caps(&reply);
-                let payload  = reply.payload_bytes();
-                // REFUSE, do not truncate. The caller told us how much room it has; a reply that does
-                // not fit is a protocol error the caller must see, and writing what fits would smash
-                // whatever sits past the end of its buffer. Silent truncation on a message path is
-                // the one thing §26.7 forbids outright.
-                if payload.len() > reply_buf_cap {
-                    crate::kprintln!(
-                        "call: reply of {} bytes exceeds the caller's {}-byte buffer - refused (not truncated)",
-                        payload.len(), reply_buf_cap);
-                    break ipc_err_to_i64(IpcError::MessageTooLarge);
-                }
-                let copy_len = payload.len().min(reply_buf_cap);
-                if !copy_out(buf_ptr, &payload[..copy_len]) { break -1; }
-                break copy_len as i64;
+                // Refused, copied, then badge and capabilities, as every receive path: `deliver`. This path
+                // installed the reply's capabilities BEFORE refusing an oversized reply - D27, missed here.
+                break deliver("call", &reply, buf_ptr, reply_buf_cap);
             }
             Err(IpcError::QueueEmpty) => {
                 call_blocks = call_blocks.saturating_add(1);
@@ -1671,13 +1724,26 @@ fn do_call(
                 if deadline != 0 {
                     scheduler::set_wake_deadline(my_slot, deadline);
                 }
-                let err = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
-                if err != 0 { break err; }
+                // The wake result is NOT returned, as the comment above has always said and the code did
+                // not do: a replier that queued its reply, woke us with 0 and then died before we ran had
+                // its death overwrite the wake with ReplyDead, and we returned that with the reply sitting
+                // in the mailbox - where, if the replier respawned on the same id, the next Call to it would
+                // have taken that orphan as its answer (backlog/90 D6). call_dequeue reads the truth: the
+                // reply if it is there, ReplyDead only when the target is dead AND nothing is queued.
+                let _ = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
             }
             Err(e) => break ipc_err_to_i64(e),   // ReplyDead (-12) or EndpointDead (-7)
         }
     };
     scheduler::clear_wake_deadline(my_slot);
+    // A Call that ends without its reply - a CallDeadline past its deadline, or a wait that failed -
+    // leaves what call_dequeue step 3 recorded: the caller as its mailbox's blocked receiver, and the
+    // call as awaiting `target_ep`. Both must go before returning: the first made a late reply wake a
+    // task no longer waiting for it, the second made `target_ep`'s later death wake it with ReplyDead
+    // in whatever it was doing by then (backlog/90 D2). No-ops when a reply consumed them.
+    crate::ipc::routing::withdraw_receiver(recv_ep, my_slot);
+    crate::ipc::routing::clear_call_await(my_slot);
+    crate::ipc::routing::end_call(recv_ep);
 
     // Bounded and quiet: 100 ms is far past any healthy call, so a healthy machine prints nothing,
     // and past it only every 256th, so a slow system cannot drown itself in reports about being
@@ -1725,10 +1791,34 @@ fn handle_resource_mint(rights_bits: u64, out_id_ptr: u64, _a2: u64) -> i64 {
     // Only file-meaningful rights may ride a delegated cap (READ/WRITE), plus GRANT to transfer.
     let allowed = Rights::READ | Rights::WRITE | Rights::GRANT;
     let rights = Rights((rights_bits as u8) & allowed.0);
-    let id = match delegated::allocate(owner) {
+    // With the owner endpoint's generation - this caller's own, it being alive - so the resource's
+    // invocations reach this life of the owner and no successor on a reused id (backlog/90 D5).
+    let owner_gen = crate::ipc::routing::get_generation(EndpointId(owner)).0;
+    let id = match delegated::allocate_for(owner, owner_gen) {
         Some(i) => i,
-        None    => return -1, // band full (loud, §26.6)
+        None    => {
+            // Band full. The comment here said "loud", and nothing said anything: the caller got the
+            // same -1 as for a cap table that is full or an id it could not be told, so a band leak
+            // (D26's unrevoked remount, say) read as an ordinary refusal. Said here, the first time
+            // and every 64th, naming the owner, since it is the owner's leak or the owner's load.
+            static BAND_FULL: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
+            let n = BAND_FULL.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+            if n == 1 || n % 64 == 0 {
+                crate::kprintln!(
+                    "kernel: resource mint REFUSED - the delegated band is full ({} slots), owner endpoint {} ({} refusal(s) so far)",
+                    delegated::DELEGATED_CAP, owner, n);
+            }
+            return -1;
+        }
     };
+    // A minter killed from another core while it was in this syscall may have had its band already
+    // released (`release_owner`, on the kill path). A slot claimed after that would outlive its owner:
+    // nothing would free it, and the next holder of this endpoint id would receive its invocations
+    // (backlog/90 D14). Asked AFTER the claim, so a kill either released it or sees it here.
+    if scheduler::current_task_is_dead() {
+        delegated::release(id);
+        return -1;
+    }
     let cap = mint_cap(id, rights);
     let slot = match scheduler::current_task_insert_cap(cap) {
         Ok(s)  => s,
@@ -1768,16 +1858,23 @@ fn handle_resource_invoke(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     let right_bits = ((packed >> 24) & 0xFF) as u8;
     let required   = Rights(right_bits);
 
+    // `ONCE` is a limit and not a right, and the owner reads this byte as the right the kernel checked. A
+    // spent cap holds `ONCE` alone, so asking for that bit would pass the check below, and so would asking
+    // for nothing, which any cap passes.
+    if right_bits == 0 || required.contains(Rights::ONCE) {
+        return cap_err_to_i64(CapError::CapInsufficientRights);
+    }
+
     // 1. Validate the file cap holds the requested right (generation + rights, global table).
     let file_cap = match scheduler::current_task_lookup_cap(file_slot, required) {
         Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(e),
+        Err(e) => return cap_err_to_i64(send_refusal(file_slot, e)),
     };
     if !delegated::is_delegated(file_cap.resource_id) {
         return cap_err_to_i64(CapError::CapWrongScope); // not a delegated/file cap
     }
-    let owner = match delegated::owner_of(file_cap.resource_id) {
-        Some(o) => EndpointId(o), // u64 → the owner endpoint to route to
+    let (owner, owner_gen_at_mint) = match delegated::owner_route(file_cap.resource_id) {
+        Some((o, g)) => (EndpointId(o), g), // the owner endpoint to route to, and the life that minted it
         None    => return ipc_err_to_i64(IpcError::EndpointDead), // resource freed
     };
 
@@ -1802,23 +1899,28 @@ fn handle_resource_invoke(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     msg.caps[0]   = Some(reply_cap);
     msg.cap_count = 1;
 
-    // 4. Route to the owner endpoint. The file cap's generation was validated against the
-    //    global table above; the routing table tracks the OWNER endpoint's generation, so pass
-    //    that (a live owner matches; a dead owner returns EndpointDead via check_live).
-    let owner_gen = crate::ipc::routing::get_generation(owner);
+    // 4. Route to the owner endpoint, at the generation the OWNER had when it minted this resource. This
+    //    passed the owner's CURRENT generation, which a successor on a reused owner id has too, so the 8.7
+    //    check could never refuse it and a file op reached a service that never minted the file (SEC-40,
+    //    backlog/90 D5). A live owner matches; a dead or reused one gets EndpointDead via check_live.
+    let owner_gen = crate::capability::generation::Generation(owner_gen_at_mint);
     let my_slot   = scheduler::current_task_slot();
     match crate::ipc::routing::enqueue(owner, msg, owner_gen, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_remove_cap(reply_slot);
+            scheduler::current_task_spend_once(file_slot);
             scheduler::wake_by_slot(receiver_slot, 0);
             0
         }
         Ok(None) => {
             scheduler::current_task_remove_cap(reply_slot);
+            scheduler::current_task_spend_once(file_slot);
             0
         }
         Err(IpcError::QueueFull) => {
             scheduler::current_task_remove_cap(reply_slot);
+            // The message is the routing table's now, as in `handle_send`.
+            scheduler::current_task_spend_once(file_slot);
             scheduler::block_and_reschedule(TaskState::BlockedOnSend)
         }
         Err(e) => ipc_err_to_i64(e),
@@ -1886,19 +1988,20 @@ fn handle_alloc_mem(size: u64) -> i64 {
 
     for i in 0..pages {
         let va = base_va + i * 4096;
-        let frame = match alloc_frame() {
-            Some(f) => f,
-            None    => return -1, // physical memory exhausted; budget already updated
+        // SEC-21: the frame is ZEROED before it becomes user-readable - `alloc_frame` may return one still
+        // holding a dead task's contents, and AllocMem needs no capability. And a frame that cannot be
+        // mapped goes back to the allocator: it was leaked here (backlog/90 D27, A10-15).
+        // `alloc_zeroed_placed` keeps both in the permitted memory/ layer (§18.5); this stays safe.
+        let placed = alloc_zeroed_placed(|phys| {
+            // SAFETY: va is in the task heap range (`TASK_HEAP_VA_START`+); phys is from the
+            // allocator; the task's page table is the active CR3 during this syscall.
+            unsafe { map_in_active_tables(va, phys, flags) }
+        });
+        let mapped = match placed {
+            None => return -1, // physical memory exhausted; budget already updated
+            Some(r) => r,
         };
-        let phys = frame.phys_addr().0;
-        // SEC-21: zero the frame before it becomes user-readable. `alloc_frame` may return a frame
-        // still holding a dead task's contents (the allocator zeroes neither on alloc nor on free),
-        // and AllocMem needs no capability, so an un-zeroed page would leak stale cross-task memory.
-        // `zero_frame` keeps the `unsafe` in the permitted memory/ layer (§18.5); this stays safe.
-        zero_frame(phys);
-        // SAFETY: va is in the task heap range (`TASK_HEAP_VA_START`+); phys is from the
-        // allocator; the task's page table is the active CR3 during this syscall.
-        if let Err(e) = unsafe { map_in_active_tables(va, phys, flags) } {
+        if let Err(e) = mapped {
             // SAID, not just refused: a bare -1 told the caller "no memory" while 8 GiB sat free - the
             // fault was the mapping, and only this line can say which page and why.
             crate::kprintln!("alloc_mem: '{}' page {} of {} at {:#x} could not be mapped ({:?})",
@@ -1928,8 +2031,8 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
     // self-state (0 = own alloc bytes, 13 = do I own the console foreground), the cycle counter (3),
     // and task-neutral board/transport facts that disclose nobody's state: the input-ready flag (10),
     // the RTC and timing reads (11, 12, 16, 17), NIC identity and BAR, driver-presence bits, a hardware random word, the
-    // EMMC base clock, one byte off the COM2 operator channel and the board MAC (14, 15, 18, 19, 20,
-    // 21, 23). And one that IS system-wide, deliberately: 28, the seconds left on a pending power-off,
+    // EMMC base clock, the board MAC and which ethernet controller is on the SoC (14, 15, 18, 19, 20, 23, 29). And one that IS system-wide, deliberately: 28, the
+    // seconds left on a pending power-off or reboot and which it is,
     // ungated so a pending shutdown can never be hidden (`docs/shutdown.md` 6). Every other query discloses another task's or system-wide state and requires the
     // INTROSPECT capability with READ (docs/introspection-capability.md).
     //
@@ -1937,7 +2040,11 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
     // were listed until 2026-10-10 as dead entries (`backlog/fixed/80` K18), which made an AUTHORITY list
     // name two things that do not exist; an unknown query now falls on the gated side like any other,
     // and answers -1 to a holder.
-    if !matches!(query_id, 0 | 3 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 23 | 28)
+    //
+    // 21 is GATED (backlog/90 D23). It POPS a byte off the COM2 operator channel, so ungated it let any
+    // task read and delete the commands meant for `control`, which holds INTROSPECT. A destructive read
+    // of the operator's input is not a fact that "discloses nobody's state".
+    if !matches!(query_id, 0 | 3 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 23 | 28 | 29 | 30)
         && !scheduler::current_task_holds_resource(
             crate::capability::INTROSPECT_RESOURCE, Rights::READ)
     {
@@ -1966,13 +2073,23 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         // Caller-specific, so ungated (like query 0). The muted shell polls this to stay quiet + redraw
         // its prompt only when it regains the keyboard.
         13 => crate::arch::imp::console_foreground_allows(scheduler::current_task_slot() as u32) as i64,
-        // NIC vendor | device<<16 from the PCI scan (0 if no NIC). Task-neutral hardware info, ungated:
-        // nic-driver reads it to know which chip it drives (e1000 vs RTL8168). Networking Phase 4.
-        14 => crate::arch::imp::pci::nic()
+        // vendor | device<<16 of the PCI device THE CALLER WAS GRANTED at spawn (0 if it holds none):
+        // nic-driver reads it to know which chip it drives (e1000 vs RTL8168). Caller-specific, so ungated
+        // (like query 0): it tells a task about its own grant and nothing else. It answered for the FIRST
+        // ethernet controller on the bus until 2026-12-14, which on a machine with two told a driver granted
+        // one card the identity of the other - an answer that chose a device (backlog/fixed/129, 26.10).
+        14 => caller_pci_device()
             .map_or(0, |d| d.vendor as u32 | ((d.device as u32) << 16)) as i64,
-        // NIC MMIO base (the register-space BAR the PCI scan chose), 0 if none. Ungated hardware fact;
-        // a diagnostic for the driver (which BAR did the memory-BAR scan pick). Networking Phase 4.
-        15 => crate::arch::imp::pci::nic()
+        // 29 = which ethernet controller is SOLDERED TO THE SOC (`task::soc_nic`: 0 none, 1 GENET, 2 DWMAC).
+        // Query 14's twin for a controller on no bus, which has no vendor/device pair to report, so
+        // nic-driver chooses its backend from what the boot probe FOUND rather than from the instruction
+        // set (`backlog/fixed/21`). Task-neutral hardware info like 14, so ungated.
+        29 => crate::arch::imp::soc_nic() as i64,
+        // Which system-on-chip this is (`task::soc`). Ungated, as 29: task-neutral hardware info, and no authority.
+        30 => crate::arch::imp::soc() as i64,
+        // The first memory BAR of the PCI device the CALLER was granted, 0 if none: a diagnostic for the
+        // driver (which BAR did the memory-BAR scan pick). Caller-specific like 14, and for the same reason.
+        15 => caller_pci_device()
             .map_or(0, |d| crate::arch::imp::pci::first_memory_bar(&d)) as i64,
         // TSC ticks per 10 ms quantum, from the boot-time CPUID calibration (boot.rs). Ungated,
         // task-neutral timing (like the raw TSC, query 3): userspace turns a TSC delta into milliseconds
@@ -1991,13 +2108,14 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         18 => {
             use core::sync::atomic::Ordering::Relaxed;
             use crate::arch::imp::pci;
-            let x = pci::xhci().is_some() as i64;
+            let x = (pci::xhci().is_some() || pci::xhci_on_soc().is_some()) as i64;
             let e = pci::ehci().is_some() as i64;
             // A NIC of the class counts, whatever chip it is. This used to require the vendor to be
             // one of two the kernel had been taught, so a third card reported "no NIC" on a machine
             // that plainly had one - the kernel answering a question about the BUS with an opinion
             // about DRIVERS. Whether it can be driven is the driver's business.
-            let nic = (pci::nic().is_some() || crate::arch::imp::soc_nic_present()) as i64;
+            let nic = (pci::nic().is_some() || pci::nic_on_soc().is_some()
+                       || crate::arch::imp::soc_nic() != crate::task::soc_nic::NONE) as i64;
             x | (e << 1) | (nic << 2)
         }
         // A hardware-random u32 (the SoC RNG on the Pis, the TRNG on the VisionFive), or -1 where there is
@@ -2041,6 +2159,10 @@ fn handle_inspect_kernel(query_id: u64, arg1: u64, arg2: u64) -> i64 {
         6 => scheduler::core_active_ticks(arg1 as usize) as i64,
         7 => scheduler::core_total_ticks(arg1 as usize) as i64,
         8 => crate::smp::core::ready_count() as i64,
+        // 31: the `arg1`-th ready core's id, counting from 0 in id order, or -1 past the last. The spawner places
+        // every service (9.2) and needs the ready ids, which need not be 0..count (backlog/90 D17); a count alone
+        // cannot name a core that exists. Gated like 8 (backlog/fixed/130).
+        31 => crate::smp::core::nth_ready(arg1 as u32).map_or(-1, |c| c as i64),
         // 24/25: the two facts the blocked-chain walk needs (`utilities/46_trace.md`). Both EXPOSE
         // state the kernel already keeps for correctness - 24 is the endpoint a task owns (already
         // read to compute its queue depth), 25 is the endpoint it is blocked-in-CALL awaiting, which
@@ -2311,8 +2433,11 @@ fn handle_console_foreground(cap_slot: u64, op: u64) -> i64 {
     if cap.resource_id != CONSOLE_READ_RESOURCE {
         return cap_err_to_i64(CapError::CapWrongScope);
     }
+    // A port with no foreground answers -1 rather than 0 for a claim it did not make (backlog/90 D27).
     if op == 0 {
-        crate::arch::imp::release_console_foreground();
+        if !crate::arch::imp::release_console_foreground() {
+            return -1;
+        }
         // WAKE whoever is blocked reading the console, so the prompt comes back on its own.
         //
         // The shell checks the foreground at the TOP of its loop and then BLOCKS in `console_read`. If a
@@ -2327,10 +2452,12 @@ fn handle_console_foreground(cap_slot: u64, op: u64) -> i64 {
         // path uses for the same reason - a working machine that presents as a dead one is what
         // invariant 12 is about, and it is measured in what the OPERATOR can see.
         crate::arch::imp::console_push_byte(b'\n');
+        0
+    } else if crate::arch::imp::claim_console_foreground(scheduler::current_task_slot() as u32) {
+        0
     } else {
-        crate::arch::imp::claim_console_foreground(scheduler::current_task_slot() as u32);
+        -1
     }
-    0
 }
 
 // ---------------------------------------------------------------------------
@@ -2351,8 +2478,8 @@ fn handle_console_echo(cap_slot: u64, on: u64) -> i64 {
     if cap.resource_id != CONSOLE_READ_RESOURCE {
         return cap_err_to_i64(CapError::CapWrongScope);
     }
-    crate::arch::imp::set_console_echo(on != 0);
-    0
+    // -1 where the kernel echoes nothing to turn on or off (backlog/90 D27).
+    if crate::arch::imp::set_console_echo(on != 0) { 0 } else { -1 }
 }
 
 // ---------------------------------------------------------------------------
@@ -2373,8 +2500,8 @@ fn handle_console_boot_complete(cap_slot: u64) -> i64 {
     if cap.resource_id != CONSOLE_READ_RESOURCE {
         return cap_err_to_i64(CapError::CapWrongScope);
     }
-    crate::arch::imp::console_boot_complete();
-    0
+    // -1 where there is no boot screen for the kernel to dismiss (backlog/90 D27).
+    if crate::arch::imp::console_boot_complete() { 0 } else { -1 }
 }
 
 // ---------------------------------------------------------------------------
@@ -2411,7 +2538,7 @@ fn handle_signal_input_ready(cap_slot: u64) -> i64 {
 /// u8, [9..16] pad. Requires INTROSPECT (READ) - discloses a task's authority
 /// (the in-OS form of `osdev caps`, §17; makes authority visible per §26.9).
 ///
-/// Best-effort snapshot (see `scheduler::for_each_cap_of`). Returns -1 on bad args.
+/// Best-effort snapshot (see `scheduler::for_each_cap_of`). Returns -1 on bad args, or when no task is in `slot`.
 fn handle_task_caps(slot: u64, buf_ptr: u64, buf_len: u64) -> i64 {
     const ENTRY: usize = 16;
     const MAX_ENTRIES: usize = 64; // CapTable holds at most 64 slots
@@ -2421,6 +2548,10 @@ fn handle_task_caps(slot: u64, buf_ptr: u64, buf_len: u64) -> i64 {
     {
         return cap_err_to_i64(CapError::CapNotHeld);
     }
+    // No task in that slot is -1 on every port. It used to fall through to a zero-length write, which
+    // arm32's range check accepts and the other three refuse, so the same question answered 0 on the
+    // Pi 2 and -1 elsewhere (backlog/90 D27).
+    if !scheduler::task_valid(slot as usize) { return -1; }
     let cap = (buf_len as usize / ENTRY).min(MAX_ENTRIES);
     if cap == 0 { return 0; }
 
@@ -2438,6 +2569,8 @@ fn handle_task_caps(slot: u64, buf_ptr: u64, buf_len: u64) -> i64 {
     });
 
     let bytes = n * ENTRY;
+    // A live task that holds nothing: nothing to copy, and no zero-length range to ask a port about.
+    if bytes == 0 { return 0; }
     if !validate_user_ptr(buf_ptr, bytes) { return -1; }
     if write_user_bytes(buf_ptr, &tmp[..bytes]) { n as i64 } else { -1 }
 }
@@ -2478,8 +2611,9 @@ fn handle_fire_irq(irq: u64) -> i64 {
     if irq > u8::MAX as u64 {
         return -1;
     }
-    crate::arch::imp::interrupts::fire_test_irq(irq as u8);
-    0
+    // A port with no software-injected interrupt says so, where it answered 0 having fired nothing
+    // (backlog/90 D27).
+    if crate::arch::imp::interrupts::fire_test_irq(irq as u8) { 0 } else { -1 }
 }
 
 /// No arguments. Does not return (on success).
@@ -2498,9 +2632,6 @@ fn handle_reboot() -> i64 {
     crate::arch::imp::hardware_reset();
 }
 
-
-/// Largest ethernet frame the USB-net bridge moves (matches nic-driver's FRAME_MAX).
-const NET_FRAME_MAX: usize = 1600;
 
 // ---------------------------------------------------------------------------
 // DevicePower (54), CpuClock (55), and PciCfgRead (53) - the last is step D2's configuration
@@ -2575,9 +2706,9 @@ fn handle_cpu_clock(max: u64) -> i64 {
 /// - `arg0 = 0`: power off NOW. Does not return: the machine is off, or every core is halted
 ///   (`scheduler::power_off_now`).
 /// - `arg0 = 1` / `3`, `arg1 = secs` (1 ..= 24 h): set the machine's one pending action - a power-off (1) or a
-///   reboot (3) - `secs` from now. 0 when this is now the pending one; 1 when one of the same kind already due at
-///   the same time or SOONER was kept (earliest wins, so nobody can postpone what somebody else asked for); 2 when
-///   the other kind is pending, which is kept; -1 for a time out of range.
+///   reboot (3) - `secs` from now. 0 when this is now the pending one; 1 when one of the same kind is pending, which
+///   is kept (one slot: to change its time, cancel and set again; the kernel does not choose between two times,
+///   backlog/fixed/130); 2 when the other kind is pending, which is kept; -1 for a time out of range.
 /// - `arg0 = 2` / `4`: cancel the pending power-off (2) or reboot (4). 0 when there was one, 1 when none is
 ///   pending, 2 when the pending one is the other kind, which is kept.
 ///
@@ -2618,7 +2749,7 @@ fn handle_power_off(op: u64, secs: u64) -> i64 {
                     0
                 }
                 scheduler::PowerChange::Unchanged => {
-                    crate::kprintln!("{}: '{}' asked for {} s; one is already due sooner ({} s) and is kept",
+                    crate::kprintln!("{}: '{}' asked for {} s; one is already pending (in {} s) and is kept",
                                      noun, name, secs, scheduler::power_pending().map_or(0, |p| p.0));
                     1
                 }
@@ -2671,54 +2802,6 @@ fn handle_pci_cfg_read(sel: u64, offset: u64) -> i64 {
     }
 }
 
-/// NetFrameTx (42): transmit a raw ethernet frame via an in-kernel network device. `arg0` = frame ptr,
-/// `arg1` = length. Gated by NET_DEVICE (validated by holdings - the args fill the ABI, no slot to pass).
-/// Returns 0 on success, -1 on error. No port has an in-kernel network device any more: every arch's
-/// `net_frame_tx` is a stub returning false, and nothing is granted NET_DEVICE (`task::service_privileges`).
-fn handle_net_frame_tx(ptr: u64, len: u64) -> i64 {
-    if !scheduler::current_task_holds_resource(crate::capability::NET_DEVICE_RESOURCE, Rights::WRITE) {
-        return cap_err_to_i64(CapError::CapNotHeld);
-    }
-    let len = len as usize;
-    if len == 0 || len > NET_FRAME_MAX { return -1; }
-    let frame = match read_user_bytes(ptr, len) { Some(b) => b, None => return -1 };
-    if crate::arch::imp::net_frame_tx(frame) { 0 } else { -1 }
-}
-
-/// NetFrameRx (43): receive one raw ethernet frame into the user buffer. `arg0` = dst ptr, `arg1` = max
-/// length. Gated by NET_DEVICE. Returns the frame length (0 if none is available), -1 on error.
-fn handle_net_frame_rx(ptr: u64, max: u64) -> i64 {
-    if !scheduler::current_task_holds_resource(crate::capability::NET_DEVICE_RESOURCE, Rights::WRITE) {
-        return cap_err_to_i64(CapError::CapNotHeld);
-    }
-    let max = (max as usize).min(NET_FRAME_MAX);
-    if max == 0 { return -1; }
-    let mut buf = [0u8; NET_FRAME_MAX];
-    // `net_frame_rx` returns bytes written into the `[..max]` slice; clamp defensively so a future buggy
-    // arch impl returning n > max can never index-panic `buf[..n]` (kernel-audit Audit 6, INFO-1).
-    let n = crate::arch::imp::net_frame_rx(&mut buf[..max]).min(max);
-    if n == 0 { return 0; }
-    if !write_user_bytes(ptr, &buf[..n]) { return -1; }
-    n as i64
-}
-
-/// NetInfo (44): write `[mac(6), link(1)]` (7 bytes) of the in-kernel net device to `arg0`. Gated by
-/// NET_DEVICE. Returns 1 if a net device is up, 0 if none (every port today), -1 on error.
-fn handle_net_info(ptr: u64) -> i64 {
-    if !scheduler::current_task_holds_resource(crate::capability::NET_DEVICE_RESOURCE, Rights::WRITE) {
-        return cap_err_to_i64(CapError::CapNotHeld);
-    }
-    match crate::arch::imp::net_info() {
-        Some((mac, link)) => {
-            let mut out = [0u8; 7];
-            out[..6].copy_from_slice(&mac);
-            out[6] = if link { 1 } else { 0 };
-            if write_user_bytes(ptr, &out) { 1 } else { -1 }
-        }
-        None => 0,
-    }
-}
-
 /// Gpio (45): drive a SoC GPIO pin. `op` = 0 input / 1 output / 2 set-high / 3 set-low / 4 read; `pin` =
 /// 0..53. Gated by GPIO_DEVICE (validated by holdings - the args fill the ABI). Returns the level (0/1) for
 /// a read, 0 on success, -1 on a bad pin / unsupported arch. Only arm32 implements `gpio_op`; every
@@ -2729,97 +2812,6 @@ fn handle_gpio(op: u64, pin: u64) -> i64 {
     }
     if op > 4 || pin > 53 { return -1; } // BCM2835 has 54 GPIO lines (0..53)
     crate::arch::imp::gpio_op(op as u32, pin as u32)
-}
-
-/// One block of the USB mass-storage device. The whole storage stack is 512-byte blocks, and the
-/// `dwc2` SERVICE is what reads and writes at that size (`services/dwc2/src/msc.rs`), so this is
-/// fixed. It said the KERNEL "only claims a device whose sectors are that size" via
-/// `dwc2::probe_mass_storage`; the kernel claims no USB device on any port now - every arch's
-/// `usb_disk_sectors()` returns 0 - and that helper went with `arch/arm/dwc2.rs` in slice 5.
-const USB_DISK_BLOCK: usize = 512;
-
-/// UsbDiskInfo (46): capacity of the attached USB mass-storage device in 512-byte sectors, 0 if none.
-/// Gated by USB_DISK (validated by holdings - no slot to pass). Always 0 on every port now (see
-/// `USB_DISK_BLOCK`).
-fn handle_usb_disk_info() -> i64 {
-    if !scheduler::current_task_holds_resource(crate::capability::USB_DISK_RESOURCE, Rights::WRITE) {
-        return cap_err_to_i64(CapError::CapNotHeld);
-    }
-    crate::arch::imp::usb_disk_sectors() as i64
-}
-
-/// A USB-disk syscall's "the device NAKed, re-ask" answer.
-///
-/// Deliberately OUTSIDE the capability-error range (-2..-7, `cap_err_to_i64`). BUSY was first given
-/// `-2`, which is `CapNotHeld` - so a task calling these syscalls WITHOUT the `USB_DISK_RESOURCE` capability got
-/// the same answer as one whose device was merely occupied. `block-driver` believes the second reading
-/// and re-asks 6000 times before reporting "the device stayed busy, it did not fail", which is a false
-/// diagnosis of an authority failure, and `fs` then degrades storage on the strength of it (Invariant
-/// 12: a failure must name its own cause). Reachable whenever a respawned driver comes back without its
-/// cap wired - exactly the case a kill-storm produces.
-const USB_DISK_BUSY: i64 = -20;
-
-/// No device is attached at all - as opposed to one that is present and asking us to wait.
-///
-/// These are opposite instructions to the caller and were being answered with the same word. BUSY means
-/// "come back, I am working"; ABSENT means "there is nothing here, and re-asking cannot change that -
-/// only a hot-plug can". Conflated, `block-driver` did the right thing with the wrong fact: it waited out
-/// its full 6000-attempt, ~30-second budget against a socket the operator had emptied, for every block of
-/// every request, and then reported "the device stayed busy, it did not fail" - a statement that was not
-/// true of a stick sitting on the desk.
-///
-/// The conflation was structural, not a missing branch. `usb_disk_busy()` answered from the last
-/// TRANSFER's outcome - and a refusal short-circuits before any transfer, so it left whatever the
-/// previous one wrote. A stick pulled mid-command leaves a NAK there, so "absent" inherited
-/// "busy" from the transfer that was in flight when it was pulled. The state was stale rather than wrong,
-/// which is why it read as plausible (§26.4 - a derived value must reduce to a current truth).
-const USB_DISK_ABSENT: i64 = -21;
-
-/// UsbDiskRead (47): read the 512-byte block at `arg0` (LBA) into the user buffer at `arg1`.
-/// Gated by USB_DISK. Returns 0 on success, `USB_DISK_ABSENT` if no device is attached,
-/// `USB_DISK_BUSY` if the device NAKed (re-ask), -1 on a real failure (LBA past the end, I/O error).
-fn handle_usb_disk_read(lba: u64, ptr: u64) -> i64 {
-    if !scheduler::current_task_holds_resource(crate::capability::USB_DISK_RESOURCE, Rights::WRITE) {
-        return cap_err_to_i64(CapError::CapNotHeld);
-    }
-    let mut buf = [0u8; USB_DISK_BLOCK];
-    // USB_DISK_BUSY (-20) = BUSY (the device NAKed; nothing is wrong, re-ask). Distinct from -1 =
-    // failed, because the two need opposite responses and collapsing them is what turned a busy stick
-    // into a "broken" one. NOT -2: that is `CapNotHeld`, and giving BUSY a cap-error code was the
-    // original bug - see the `USB_DISK_BUSY` constant, which records it.
-    if !crate::arch::imp::usb_disk_read(lba, &mut buf) {
-        // ABSENT first: it is the stronger fact. `usb_disk_busy` reads the last TRANSFER's outcome, which
-        // a refusal never updates, so asking it about a device that is not there answers from stale state.
-        if crate::arch::imp::usb_disk_absent() { return USB_DISK_ABSENT; }
-        return if crate::arch::imp::usb_disk_busy() { USB_DISK_BUSY } else { -1 };
-    }
-    if !write_user_bytes(ptr, &buf) { return -1; }
-    0
-}
-
-/// UsbDiskWrite (48): write the 512-byte block at the user buffer `arg1` to LBA `arg0`.
-/// Gated by USB_DISK. Returns 0 on success, `USB_DISK_ABSENT` if no device is attached, `USB_DISK_BUSY`
-/// if the device NAKed, -1 on a real failure.
-fn handle_usb_disk_write(lba: u64, ptr: u64) -> i64 {
-    if !scheduler::current_task_holds_resource(crate::capability::USB_DISK_RESOURCE, Rights::WRITE) {
-        return cap_err_to_i64(CapError::CapNotHeld);
-    }
-    let src = match read_user_bytes(ptr, USB_DISK_BLOCK) { Some(b) => b, None => return -1 };
-    if crate::arch::imp::usb_disk_write(lba, src) { 0 }
-    else if crate::arch::imp::usb_disk_absent() { USB_DISK_ABSENT }  // nothing there; re-asking cannot help
-    else if crate::arch::imp::usb_disk_busy() { USB_DISK_BUSY }   // re-ask, do not treat as a failure
-    else { -1 }
-}
-
-/// UsbDiskFlush (49): flush the device's write cache to the medium (SCSI SYNCHRONIZE CACHE).
-/// Gated by the same USB_DISK WRITE right as a write - making data durable is part of writing it,
-/// and a caller that cannot write has nothing to flush. Returns 0 on success, -1 on failure; a
-/// failure is reported, never swallowed, because the caller is about to rely on durability (§26.7).
-fn handle_usb_disk_flush() -> i64 {
-    if !scheduler::current_task_holds_resource(crate::capability::USB_DISK_RESOURCE, Rights::WRITE) {
-        return cap_err_to_i64(CapError::CapNotHeld);
-    }
-    if crate::arch::imp::usb_disk_flush() { 0 } else { -1 }
 }
 
 fn ipc_err_to_i64(e: IpcError) -> i64 {
@@ -2843,4 +2835,13 @@ fn cap_err_to_i64(e: CapError) -> i64 {
         CapError::EndpointDead          => -7,
         CapError::GenerationMismatch    => -6, // maps to CapRevoked
     }
+}
+
+/// The PCI device the calling task was granted at spawn (`scheduler::task_device`), or `None` when it holds none.
+/// InspectKernel 14 and 15 answer for this device and no other (backlog/fixed/129).
+fn caller_pci_device() -> Option<crate::arch::imp::pci::PciDevice> {
+    use crate::arch::imp::pci;
+    let bdf = scheduler::task_device(scheduler::current_task_slot());
+    if bdf == 0xFFFF { return None; }
+    (0..pci::MAX_DEVICES).filter_map(pci::device_at).find(|d| d.bdf == bdf)
 }

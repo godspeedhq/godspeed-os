@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A bounded block of this program's own memory, for a working set too large for its stack.
 //!
 //! [`Region`] is the SDK's, re-exported so an ordinary program never names `godspeed_sdk`: the same type,
@@ -9,3 +9,9 @@
 //! image while it checks and starts it.
 
 pub use godspeed_sdk::memory::Region;
+
+/// Why [`Region::alloc`] refused: `Denied` when the region would pass this program's memory limit
+/// (CLAUDE.md 10.3), which is recoverable and stays so - the limit does not move - and `Failed` when the
+/// machine had no frames left or the size could not be rounded. Re-exported for the same reason as
+/// [`Region`]: `Region::alloc` already returned it, and a program on `gs` alone could not name it.
+pub use godspeed_sdk::service_context::AllocError;

@@ -61,7 +61,7 @@ struct Tss {
     rsp1:        u64,        // offset  12  (unused)
     rsp2:        u64,        // offset  20  (unused)
     _res1:       u64,        // offset  28
-    ist:         [u64; 7],   // offset  36..92  (IST stacks, unused in v1)
+    ist:         [u64; 7],   // offset  36..92  (IST stacks: IST1 is the double-fault stack, the rest unused)
     _res2:       u64,        // offset  92
     _res3:       u16,        // offset 100
     io_map_base: u16,        // offset 102  (104 = past limit → no IOPB → ring-3 I/O faults)
@@ -82,11 +82,34 @@ static mut BSP_TSS: Tss = TSS_INIT;
 /// Per-AP TSS arena, boot-allocated, sized to N (slot 0 unused).
 static TSS_ARENA: PerCoreMut<Tss> = PerCoreMut::new();
 
+/// Bytes of each core's DOUBLE-FAULT stack (IST1). A #DF is taken on it whatever the faulting stack was.
+const DF_STACK_BYTES: usize = 16 * 1024;
+
+/// A stack a double fault can always be delivered on. Without one, an overflow of a kernel stack into
+/// its guard page raised a #PF the CPU could not push (the stack was gone), then a #DF it could not push
+/// either, and the third fault RESET the machine: a silent reboot with nothing on serial (backlog/90 D20).
+#[repr(C, align(16))]
+struct DfStack([u8; DF_STACK_BYTES]);
+/// Core 0's: its TSS is set up before the frame allocator exists. The APs' come from the allocator.
+static mut BSP_DF_STACK: DfStack = DfStack([0; DF_STACK_BYTES]);
+
 /// Allocate the per-AP GDT/TSS arenas for `n` cores. Call ONCE at boot after the frame allocator is up
 /// and before any AP starts (the BSP already runs on `BSP_GDT`/`BSP_TSS`). Slot 0 is unused.
 pub fn init_gdt_arenas(n: usize) {
     GDT_ARENA.init_with(n, |_| GDT_TEMPLATE);
-    TSS_ARENA.init_with(n, |_| TSS_INIT);
+    // Each AP's TSS carries its own double-fault stack in IST1 (D20): four contiguous frames, reached
+    // through the direct map. A core that cannot have one says so and keeps the old behaviour.
+    let hhdm = super::hhdm_offset_from_limine();
+    TSS_ARENA.init_with(n, |c| {
+        let mut t = TSS_INIT;
+        if c != 0 {
+            match crate::memory::allocator::alloc_contiguous(DF_STACK_BYTES / 4096) {
+                Some(phys) => t.ist[0] = hhdm + phys + DF_STACK_BYTES as u64,
+                None => crate::kprintln!("boot: core {} has no double-fault stack - a kernel stack overflow there resets the machine silently", c),
+            }
+        }
+        t
+    });
 }
 
 /// `*mut` to core `cid`'s GDT - the BSP's static bootstrap for core 0, the arena for an AP.
@@ -736,7 +759,6 @@ fn periodic_timer_count() -> u32 {
     if t > 0 { t as u32 } else { PERIODIC_TIMER_COUNT }
 }
 
-const TIMER_CORES: usize = 64;
 const TIMER_UNSET: u8 = 0;
 const TIMER_QUANTUM: u8 = 1;
 const TIMER_IDLE: u8 = 2;
@@ -760,41 +782,58 @@ const TIMER_STARVE_QUANTA: u64 = 50;
 /// - a timer that has not fired for `TIMER_STARVE_QUANTA` quanta is not rewritten until it does, so
 ///   a core switching between idle and work faster than either period still ticks - at worst every
 ///   ~1.5 s, inside the watchdog's 3 s.
-static TIMER_MODE: [core::sync::atomic::AtomicU8; TIMER_CORES] =
-    [const { core::sync::atomic::AtomicU8::new(TIMER_UNSET) }; TIMER_CORES];
-static TIMER_LAST_FIRED: [core::sync::atomic::AtomicU64; TIMER_CORES] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; TIMER_CORES];
+///
+/// ONE SLOT PER CORE THE MACHINE HAS, a boot arena sized from the core count like every other per-core table
+/// (`smp::percpu`). It was a fixed 64-entry array until 2026-12-14, so a core numbered 64 or more was never
+/// checked for a starved timer, and nothing said so (backlog/fixed/128). Before the arena exists only the boot core
+/// runs, and it reads as `TIMER_UNSET`, as a core past the array did.
+struct TimerSlot {
+    mode: core::sync::atomic::AtomicU8,
+    last_fired: core::sync::atomic::AtomicU64,
+}
+static TIMER: crate::smp::percpu::PerCore<TimerSlot> = crate::smp::percpu::PerCore::new();
+
+/// Allocate the timer arena for `n` cores. Once, at boot, from `syscall_entry::init_percore_arenas`.
+pub fn init_timer_arena(n: usize) {
+    TIMER.init_with(n, |_| TimerSlot {
+        mode: core::sync::atomic::AtomicU8::new(TIMER_UNSET),
+        last_fired: core::sync::atomic::AtomicU64::new(0),
+    });
+}
+
+/// Core `c`'s slot, once the arena exists.
+fn timer_slot(c: usize) -> Option<&'static TimerSlot> {
+    (TIMER.initialised() && c < crate::smp::percpu::num_cores()).then(|| TIMER.get(c))
+}
 
 fn timer_core() -> usize {
     crate::task::scheduler::current_core_id()
 }
 
 fn timer_mode() -> u8 {
-    let c = timer_core();
-    if c < TIMER_CORES { TIMER_MODE[c].load(Ordering::Relaxed) } else { TIMER_UNSET }
+    timer_slot(timer_core()).map_or(TIMER_UNSET, |t| t.mode.load(Ordering::Relaxed))
 }
 
 fn set_timer_mode(m: u8) {
-    let c = timer_core();
-    if c < TIMER_CORES { TIMER_MODE[c].store(m, Ordering::Relaxed); }
+    if let Some(t) = timer_slot(timer_core()) { t.mode.store(m, Ordering::Relaxed); }
 }
 
 /// This core's timer interrupt arrived (called from the timer path's arrival stamp, `note_irq`).
 pub fn note_timer_fired(core: usize) {
-    if core < TIMER_CORES {
-        TIMER_LAST_FIRED[core].store(super::syscall_entry::read_cycle_counter(), Ordering::Relaxed);
+    if let Some(t) = timer_slot(core) {
+        t.last_fired.store(super::syscall_entry::read_cycle_counter(), Ordering::Relaxed);
     }
 }
 
 /// Has this core's timer gone `TIMER_STARVE_QUANTA` without firing? False when the TSC rate is not
 /// calibrated (no quantum to count in) or the timer has not fired yet since boot.
 fn timer_starved() -> bool {
-    let c = timer_core();
     let q = TSC_TICKS_PER_QUANTUM.load(Ordering::Relaxed);
-    if c >= TIMER_CORES || q == 0 {
+    let Some(t) = timer_slot(timer_core()) else { return false };
+    if q == 0 {
         return false;
     }
-    let last = TIMER_LAST_FIRED[c].load(Ordering::Relaxed);
+    let last = t.last_fired.load(Ordering::Relaxed);
     last != 0
         && super::syscall_entry::read_cycle_counter().wrapping_sub(last) > q.saturating_mul(TIMER_STARVE_QUANTA)
 }
@@ -813,7 +852,7 @@ fn timer_starved() -> bool {
 /// Safe per §18.5: writing a timer register is not memory-unsafe, and the only precondition is
 /// ordering (call from the steady-state scheduler loop) - a documented contract, not an unsafe one.
 pub fn rearm_idle_timer() {
-    // Already counting the idle period, or starved: leave the countdown to finish (see `TIMER_MODE`).
+    // Already counting the idle period, or starved: leave the countdown to finish (see `TIMER`).
     if timer_mode() == TIMER_IDLE || timer_starved() {
         return;
     }
@@ -854,7 +893,7 @@ pub fn rearm_idle_timer() {
 ///   was missing is **never halt without a freshly armed wake**.
 pub fn rearm_quantum_timer() {
     // Already counting the quantum - in TSC-Deadline mode a deadline is always in flight then, since
-    // the timer path re-arms one on every tick - or starved: leave it (see `TIMER_MODE`). "Never halt
+    // the timer path re-arms one on every tick - or starved: leave it (see `TIMER`). "Never halt
     // without a freshly armed wake" is kept by the first: an armed quantum IS a wake in flight.
     if timer_mode() == TIMER_QUANTUM || timer_starved() {
         return;
@@ -890,6 +929,17 @@ fn is_intel_cpu() -> bool {
     r.ebx == 0x756e_6547 && r.edx == 0x4965_6e69 && r.ecx == 0x6c65_746e
 }
 
+/// Returns true when a hypervisor says it is present (CPUID.1:ECX bit 31).
+///
+/// A guest's package C-states belong to the host, and a hypervisor need not emulate the MSRs that
+/// set them: KVM on an Intel host reports `GenuineIntel` and raises #GP(0) on a read of MSR 0xE2,
+/// which panicked this kernel in boot on every Intel KVM guest.
+fn under_hypervisor() -> bool {
+    // SAFETY: __cpuid(1) is universally safe on x86_64.
+    let r = core::arch::x86_64::__cpuid(1);
+    r.ecx & (1 << 31) != 0
+}
+
 /// Limit package C-states to PC1 to prevent APIC power-gate on Goldmont+.
 ///
 /// On Intel Atom / Goldmont+ (Gemini Lake, Wyse 5070 J5005), the firmware
@@ -917,6 +967,13 @@ unsafe fn limit_package_cstates(core_id: u32) -> bool {
     // On AMD processors this MSR does not exist; RDMSR/WRMSR cause #GP(0). AMD has no Goldmont+ APIC
     // power-gate, so halting there is governed by ARAT elsewhere - report "no gate concern".
     if !is_intel_cpu() {
+        return true;
+    }
+    // A guest has no Goldmont+ APIC power gate to defend against - its halts are the host's - and
+    // the MSR may not exist there at all (see `under_hypervisor`). Said once per core, so a reader
+    // of the log knows the limit was skipped rather than applied.
+    if under_hypervisor() {
+        crate::kprintln!("cstate: core {} under a hypervisor - package C-states are the host's, MSR 0xE2 not touched", core_id);
         return true;
     }
 
@@ -1231,6 +1288,16 @@ pub(super) unsafe fn init_gdt(core_id: u32) {
     let gdt = gdt_for(cid); // *mut [u64; 8]
     let tss = tss_for(cid); // *mut Tss
 
+    // Core 0's double-fault stack (IST1). The APs' were placed in their TSS by `init_gdt_arenas`.
+    if cid == 0 {
+        // SAFETY: single writer during the BSP's init; `BSP_DF_STACK` is used only as this stack, and its
+        // top is 16-aligned (the struct is).
+        unsafe {
+            let top = core::ptr::addr_of!(BSP_DF_STACK) as u64 + DF_STACK_BYTES as u64;
+            (*tss).ist[0] = top;
+        }
+    }
+
     // Fill the TSS descriptor into slots 6 and 7 of this core's GDT.
     // SAFETY: single writer per core during init; gdt/tss point to this core's own GDT/TSS.
     unsafe {
@@ -1290,7 +1357,7 @@ pub(super) unsafe fn init_gdt(core_id: u32) {
 ///   EFER.SCE   - enables SYSCALL/SYSRETQ instructions.
 ///   STAR        - kernel CS (0x08) and SYSRETQ user-segment base (0x18).
 ///   LSTAR       - address of `syscall_entry` (our SYSCALL handler).
-///   SFMASK      - RFLAGS bits to clear on SYSCALL entry (clears IF = bit 9).
+///   SFMASK      - RFLAGS bits to clear on SYSCALL entry (IF, TF, DF, NT, AC).
 ///
 /// Also writes `IA32_KERNEL_GS_BASE` via `init_per_core_syscall` so the entry
 /// stub can access per-core data via `swapgs`.
@@ -1304,8 +1371,13 @@ pub(super) unsafe fn init_syscall(core_id: u32) {
     //                                             user SS = 0x18+8  = 0x20.
     const STAR: u64 = (0x0018u64 << 48) | (0x0008u64 << 32);
 
-    // SFMASK: clear IF (bit 9) on SYSCALL so the stub always runs with IF=0.
-    const SFMASK: u64 = 1 << 9;
+    // SFMASK: the RFLAGS bits SYSCALL clears on entry, so the stub runs with none of the user's choosing.
+    // IF (bit 9) so it runs with interrupts off. TF (bit 8) because SYSCALL does not switch stacks: a task
+    // that set the trap flag and then executed `syscall` would take a single-step #DB on the stub's first
+    // instruction, in ring 0, on its own stack, and a ring-0 #DB halts every core (backlog/fixed/134). DF (10)
+    // so string instructions run forward, NT (14) and AC (18) so neither is the user's. The user's RFLAGS
+    // is restored from R11 on the way out, so a task that set TF takes its #DB in ring 3 and dies alone.
+    const SFMASK: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 14) | (1 << 18);
 
     // SAFETY: all WRMSR/RDMSR in ring-0 are always valid on x86_64.
     unsafe {
@@ -1525,6 +1597,15 @@ pub(super) unsafe fn init_idt() {
         // correct - CPU exceptions bypass the DPL check, so ud2 from ring-3
         // always dispatches here; int 6 from ring-3 would #GP (intended).
         idt[6]    = IdtEntry::new(super::syscall_entry::ud2_syscall_entry as *const () as u64);
+        // IDT[8] = #DF, on IST1 - its own stack, so it can be delivered when the faulting one is gone
+        // (backlog/90 D20). Kernel-stack overflow is the case: the #PF on the guard page cannot be pushed,
+        // which IS a double fault, and without IST the #DF could not be pushed either - a triple fault, a
+        // silent reset.
+        idt[8] = IdtEntry::new(df_stub as *const () as u64);
+        idt[8].ist = 1;
+        // IDT[1] = #DB: the debug-register write watch on the core table (`arm_core_state_watch`,
+        // backlog/fixed/134) for a ring-0 #DB; a ring-3 one goes on to `exc_stub_noec` and kills only its task.
+        idt[1] = IdtEntry::new(db_stub as *const () as u64);
         idt[13]   = IdtEntry::new(gpf_stub  as *const () as u64);
         idt[14]   = IdtEntry::new(pf_stub   as *const () as u64);
         idt[32]   = IdtEntry::new(timer);
@@ -1587,6 +1668,246 @@ unsafe extern "C" fn spurious_stub() {
     core::arch::naked_asm!("iretq")
 }
 
+/// #DF entry, on IST1. A double fault is not recoverable, so nothing is saved and nothing returns: the
+/// stack is 16-aligned and the CPU pushed six words, so the `call` leaves the ABI's alignment. The handler
+/// is given the address of those six words (error code, RIP, CS, RFLAGS, RSP, SS) in `rdi`.
+#[unsafe(naked)]
+unsafe extern "C" fn df_stub() {
+    core::arch::naked_asm!("cld", "mov rdi, rsp", "call {h}", "ud2", h = sym df_handler)
+}
+
+/// Say the one thing a double fault most likely is, where it was, and stop every core. Still the least it
+/// can do (`arch/README.md`, "a fault report needs a re-entrancy guard ... say the LEAST"): fixed strings and
+/// hex through the lock-free writer, then the halt. What it adds is what places a fault: this core's LAPIC id
+/// and whether a ready core has it, the RIP and RSP the CPU saved (the SDM leaves them undefined for a #DF;
+/// in practice they are where the first fault was), and CR2, the address of the last page fault, which for
+/// a stack overflow is in the guard page. The Wyse double-faulted in chaos beside a core that did not know
+/// its own id, and the old report could not say which core faulted or where (backlog/fixed/134).
+extern "C" fn df_handler(frame: *const u64) -> ! {
+    let id: u32;
+    // SAFETY: `frame` is the CPU's six-word #DF frame on this core's IST1 stack, which `df_stub` passed
+    // and which nothing else writes while this core runs here; the LAPIC id read is the arch's own MMIO
+    // read, mapped since boot; reading CR2 has no side effects; the lock-free serial writer is valid from
+    // any context. This core is not coming back.
+    unsafe {
+        let rip = frame.add(1).read_volatile();
+        let rsp = frame.add(4).read_volatile();
+        let cr2: u64;
+        core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags));
+        id = get_lapic_id();
+        serial_puts_nolck(b"
+KERNEL PANIC: double fault - most likely a kernel stack overflow into its guard page (backlog/90 D20)
+double fault: LAPIC id ");
+        serial_hex64_nolck(id as u64);
+        match crate::smp::core::ready_core_of(id) {
+            Some(c) => { serial_puts_nolck(b" (core "); serial_hex64_nolck(c as u64); serial_puts_nolck(b")"); }
+            None => serial_puts_nolck(b" (NO ready core has this id)"),
+        }
+        serial_puts_nolck(b", RIP ");
+        serial_hex64_nolck(rip);
+        serial_puts_nolck(b", RSP ");
+        serial_hex64_nolck(rsp);
+        serial_puts_nolck(b", CR2 ");
+        serial_hex64_nolck(cr2);
+        serial_puts_nolck(b"\n");
+    }
+    super::halt_all_cores()
+}
+
+/// A fault handler's `kill_current` came back, so the faulting task was not the one killed and this core
+/// is about to halt every core. Said, because the halt itself says nothing: on the Wyse a `USER PF` was
+/// followed by every core halting and no reason (backlog/fixed/134), on a core that ran as core 0 and so held
+/// core 0's current task, not its own.
+fn say_kill_returned(what: &[u8]) {
+    // SAFETY: the LAPIC id read is the arch's own MMIO read, mapped since boot; the lock-free serial writer
+    // is valid from any context, which a fault handler is.
+    unsafe {
+        let id = get_lapic_id();
+        serial_puts_nolck(b"\nKERNEL PANIC: a ring-3 ");
+        serial_puts_nolck(what);
+        serial_puts_nolck(b" killed a task and the handler came back, so the task that faulted is still on this core - halting (backlog/fixed/134); LAPIC id ");
+        serial_hex64_nolck(id as u64);
+        match crate::smp::core::ready_core_of(id) {
+            Some(c) => { serial_puts_nolck(b" (core "); serial_hex64_nolck(c as u64); serial_puts_nolck(b")\n"); }
+            None => serial_puts_nolck(b" (NO ready core has this id, so it ran as core 0)\n"),
+        }
+    }
+}
+
+// ---- Who writes the low memory the kernel no longer uses (backlog/fixed/134) ----
+//
+// On the Wyse the core table sat at physical 0 and two of its entries (bytes 0x0-0xF) were cleared during
+// chaos by no kernel store. The kernel no longer hands out anything below 1 MiB
+// (`page_tables::FIRST_ALLOCATABLE_PHYS`), so nothing of ours lives there now. This only READS the first 64
+// bytes of the lowest frame the boot memory map called usable (physical 0 on the Wyse), when that frame is
+// below the floor, on core 0's tick, and says when they change and to what, so a writer (firmware, or a
+// device given a null DMA address) shows up with a time to set beside the log. It never writes there.
+
+/// The words last seen, and whether the first look has been taken.
+static LOWMEM_SEEN: [core::sync::atomic::AtomicU64; 8] = [const { core::sync::atomic::AtomicU64::new(0) }; 8];
+static LOWMEM_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Changes said so far; at most `LOWMEM_SAY_MAX`, so a frame firmware rewrites constantly cannot flood the log.
+static LOWMEM_SAID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+const LOWMEM_SAY_MAX: u32 = 8;
+
+/// Compare the first 64 bytes of the lowest usable frame with what was last seen, and say a change. Core
+/// 0's tick only.
+pub fn check_low_memory() {
+    use core::sync::atomic::Ordering;
+    // Only a frame Limine maps into the direct map (a usable one), and only one the kernel keeps out of.
+    let phys = match crate::memory::allocator::lowest_usable_phys() {
+        Some(p) if p < super::page_tables::FIRST_ALLOCATABLE_PHYS => p,
+        _ => return,
+    };
+    if LOWMEM_SAID.load(Ordering::Relaxed) >= LOWMEM_SAY_MAX {
+        return;
+    }
+    let base = (super::page_tables::get_hhdm_offset() + phys) as *const u64;
+    let mut now = [0u64; 8];
+    for (k, w) in now.iter_mut().enumerate() {
+        // SAFETY: the frame at `phys` is usable RAM by the boot memory map, which the direct map covers;
+        // a volatile read of an aligned word through it has no side effect and forms no reference.
+        *w = unsafe { base.add(k).read_volatile() };
+    }
+    if !LOWMEM_TAKEN.swap(true, Ordering::Relaxed) {
+        for k in 0..8 { LOWMEM_SEEN[k].store(now[k], Ordering::Relaxed); }
+        crate::kprintln!("lowmem: watching phys {:#x}..{:#x}, which the kernel no longer uses (backlog/fixed/134)", phys, phys + 64);
+        return;
+    }
+    // `lowmem-write-test`: the 300th look writes one word at offset 0x8, the write the Wyse saw, so the
+    // watch is shown to say it. Test builds only; the next look sees it.
+    #[cfg(feature = "lowmem-write-test")]
+    {
+        static LOOKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if LOOKS.fetch_add(1, Ordering::Relaxed) == 300 {
+            // SAFETY: test builds only. The frame is usable RAM the allocator never hands out
+            // (`FIRST_ALLOCATABLE_PHYS`), mapped by the direct map as above; nothing of the kernel's is there.
+            unsafe { (base.add(1) as *mut u64).write_volatile(0x5EED_0000_0000_0134) };
+        }
+    }
+    let mut changed = false;
+    for k in 0..8 {
+        if LOWMEM_SEEN[k].load(Ordering::Relaxed) != now[k] { changed = true; }
+    }
+    if !changed {
+        return;
+    }
+    let n = LOWMEM_SAID.fetch_add(1, Ordering::Relaxed) + 1;
+    // SAFETY: the lock-free serial writer is valid from the tick.
+    unsafe {
+        serial_puts_nolck(b"lowmem: phys ");
+        serial_hex64_nolck(phys);
+        serial_puts_nolck(b" changed (backlog/fixed/134; change ");
+        serial_hex64_nolck(n as u64);
+        serial_puts_nolck(b" of at most 8 said):");
+        for k in 0..8 {
+            let was = LOWMEM_SEEN[k].load(Ordering::Relaxed);
+            if was != now[k] {
+                serial_puts_nolck(b" [+");
+                serial_hex64_nolck(8 * k as u64);
+                serial_puts_nolck(b"] ");
+                serial_hex64_nolck(was);
+                serial_puts_nolck(b" -> ");
+                serial_hex64_nolck(now[k]);
+            }
+        }
+        serial_puts_nolck(b"\n");
+    }
+    for k in 0..8 { LOWMEM_SEEN[k].store(now[k], Ordering::Relaxed); }
+}
+
+// ---- The core table's write watch (backlog/fixed/134) ----
+//
+// On the Wyse, during chaos, the ready flags of cores 0 and 1 in `smp::core`'s table were cleared while their
+// ids stayed intact; the kernel sets a ready flag once and never clears it, and a core whose flag is gone runs
+// as core 0, on core 0's kernel stack, which is how the machine double-faulted. Each core points its four
+// debug registers at the table's first four 8-byte entries, write-only, once it is ready, so the next CPU
+// write there traps here and names the instruction. A write that does not trap is not a CPU store through
+// the kernel's own address for the table: a device's DMA, or a second mapping of the frame.
+
+/// Bit `c`: core `c` has armed its watch.
+static WATCH_ARMED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Point this core's debug registers at the core table, once, after the core is ready (its own
+/// `mark_ready` is the last legitimate write). Called from the timer path (`note_irq`).
+pub fn arm_core_state_watch(core: usize) {
+    use core::sync::atomic::Ordering;
+    if core >= 64 || WATCH_ARMED.load(Ordering::Relaxed) & (1 << core) != 0 {
+        return;
+    }
+    if !crate::smp::core::is_ready(core as u32) {
+        return;
+    }
+    let Some((base, bytes)) = crate::smp::core::state_watch_range() else { return };
+    WATCH_ARMED.fetch_or(1 << core, Ordering::Relaxed);
+    let n = ((bytes + 7) / 8).min(4);
+    // Each slot k: local enable (bit 2k), R/W = 01 (data writes only, bits 16+4k), LEN = 10 (8 bytes,
+    // bits 18+4k). The table is page-aligned and each entry is 8 bytes, so every slot is 8-aligned.
+    let mut dr7: u64 = 0;
+    for k in 0..n {
+        dr7 |= (1 << (2 * k)) | (0b01 << (16 + 4 * k)) | (0b10 << (18 + 4 * k));
+    }
+    let a = |k: usize| if k < n { base + 8 * k as u64 } else { 0 };
+    // SAFETY: writing DR0-DR3 and DR7 is valid in ring 0 and touches no memory; the addresses are the
+    // core table's own entries, and a hit raises #DB, which `db_stub` handles.
+    unsafe {
+        core::arch::asm!("mov dr0, {0}", "mov dr1, {1}", "mov dr2, {2}", "mov dr3, {3}", "mov dr7, {4}",
+            in(reg) a(0), in(reg) a(1), in(reg) a(2), in(reg) a(3), in(reg) dr7,
+            options(nomem, nostack, preserves_flags));
+    }
+}
+
+/// #DB entry. A #DB from ring 3 (an `int1`, or a task that set the trap flag) is the task's, and goes to
+/// `exc_stub_noec` exactly as before the watch existed: that task dies, the machine carries on. Ring 3
+/// cannot write the kernel's table, so the watch loses nothing. A ring-0 #DB is the watch: the CPU pushed
+/// five words (RIP, CS, RFLAGS, RSP, SS), so the stack is 8 off the ABI's alignment, put right before the
+/// call, and the handler is given the frame's address in `rdi`.
+#[unsafe(naked)]
+unsafe extern "C" fn db_stub() {
+    core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
+        "test byte ptr [rsp + 8], 3",
+        "jnz {user}",
+        "mov rdi, rsp", "sub rsp, 8", "call {h}", "ud2",
+        user = sym exc_stub_noec, h = sym db_handler)
+}
+
+/// A write hit the core table (or some other #DB arrived): say which entry, on which core, and where the
+/// writing instruction was, then stop the machine. A data breakpoint is a trap, so RIP is the instruction
+/// AFTER the write.
+extern "C" fn db_handler(frame: *const u64) -> ! {
+    // SAFETY: `frame` is the CPU's five-word #DB frame, which `db_stub` passed; reading DR6 and the
+    // LAPIC id has no side effects; the lock-free serial writer is valid from any context. This core is
+    // not coming back.
+    unsafe {
+        let rip = frame.read_volatile();
+        let cs = frame.add(1).read_volatile();
+        let rsp = frame.add(3).read_volatile();
+        let dr6: u64;
+        core::arch::asm!("mov {}, dr6", out(reg) dr6, options(nomem, nostack, preserves_flags));
+        let id = get_lapic_id();
+        // DR6 bits 0-3 say which watch slot matched. A ring-0 #DB with none set is not the watch (a
+        // single step, say, which SFMASK and exception delivery are meant to make impossible), and is
+        // said as that rather than blamed on the table.
+        if dr6 & 0xf != 0 {
+            serial_puts_nolck(b"\nKERNEL PANIC: a CPU write to the core table (backlog/fixed/134)\nwrite watch: DR6 ");
+        } else {
+            serial_puts_nolck(b"\nKERNEL PANIC: a ring-0 #DB that is not the core table's watch (no DR6 slot bit) (backlog/fixed/134)\n#DB: DR6 ");
+        }
+        serial_hex64_nolck(dr6);
+        serial_puts_nolck(b" (bit k: entry k, the entry of core k), LAPIC id ");
+        serial_hex64_nolck(id as u64);
+        serial_puts_nolck(b", the instruction before RIP ");
+        serial_hex64_nolck(rip);
+        serial_puts_nolck(b", CS ");
+        serial_hex64_nolck(cs);
+        serial_puts_nolck(b", RSP ");
+        serial_hex64_nolck(rsp);
+        serial_puts_nolck(b"\n");
+    }
+    super::halt_all_cores()
+}
+
 /// WAKE_RECEIVER ISR stub (vector 0xF0) - cross-core task wakeup (§9.4).
 ///
 /// Mirrors `timer_isr_stub` exactly: conditional swapgs, save caller-saved
@@ -1600,6 +1921,7 @@ unsafe extern "C" fn spurious_stub() {
 #[unsafe(naked)]
 unsafe extern "C" fn ipi_wake_stub() {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // Conditional swapgs: ring-3 interrupts have GS.base = 0 (user);
         // load kernel GS before any gs:[...] access inside timer_tick_from_irq.
         "test byte ptr [rsp + 8], 3",
@@ -1631,6 +1953,7 @@ unsafe extern "C" fn ipi_wake_stub() {
 #[unsafe(naked)]
 unsafe extern "C" fn ipi_tick_stub() {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "push rax", "push rcx", "push rdx",
         "push rdi", "push rsi", "push r8",
         "push r9",  "push r10", "push r11",
@@ -1663,6 +1986,7 @@ unsafe extern "C" fn gpf_stub() -> ! {
     // GP_REACHED is set early so the fact survives even if gpf_handler stalls
     // (nothing reads it today - see the flag's declaration).
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // Raw 'G' to COM1 as absolute first instruction.
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
@@ -1714,6 +2038,7 @@ unsafe extern "C" fn pf_stub() -> ! {
     // access per-core data via gs:[...].  A kernel fault (CPL=0) means
     // GS.base is already the kernel pointer - skip swapgs.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // Raw 'P' to COM1 as absolute first instruction - fires before any
         // flag-set or push.  A fault→iretq→fault loop produces a visible
         // flood independent of all other handler logic.  dx/al are scratch;
@@ -1796,6 +2121,7 @@ unsafe extern "C" fn gpf_handler(error_code: u64, fault_rip: u64, saved_cs: u64)
     // not return for a ring-3 fault). Only a ring-0 #GP (or a defensive fall-through) halts all cores.
     if saved_cs & 3 != 0 {
         crate::task::kill_current(crate::task::death::F_PROTECTION, fault_rip);
+        say_kill_returned(b"#GP");
     }
     crate::arch::x86_64::halt_all_cores()
 }
@@ -1898,6 +2224,7 @@ unsafe extern "C" fn pf_handler(error_code: u64, fault_rip: u64, hw_user_rsp: u6
         // An instruction fetch sets error-code bit 4 (I/D); the address is CR2 either way.
         let kind = if error_code & (1 << 4) != 0 { crate::task::death::F_INSTRUCTION } else { crate::task::death::F_MEMORY };
         crate::task::kill_current(kind, cr2);
+        say_kill_returned(b"#PF");
     }
     crate::arch::x86_64::halt_all_cores()
 }
@@ -1923,6 +2250,7 @@ unsafe extern "C" fn exception_halt() -> ! {
     // EXCEPTION_HALT_REACHED set BEFORE cli (nothing reads it today - see the
     // flag's declaration).
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // A halt ASKED FOR (`power_off`): stop here, silently - this core did not fault. Flags are
         // clobbered, which nothing after a halt can observe.
         "cmp byte ptr [{asked}], 0",
@@ -2031,6 +2359,7 @@ unsafe extern "C" fn exception_halt_handler(w0: u64, w1: u64, w2: u64, w3: u64) 
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn exc_stub_noec() -> ! {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // Raw '?' to COM1, then set the reached-flag BEFORE cli (nothing reads it today).
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
@@ -2070,6 +2399,7 @@ pub(super) unsafe extern "C" fn exc_stub_noec() -> ! {
 #[unsafe(naked)]
 unsafe extern "C" fn exc_stub_ec() -> ! {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "mov dx, 0x3fd",
         // Bounded THRE poll (mirrors SERIAL_THRE_NOLCK_CAP): a present-but-wedged COM1 (THRE stuck
         // clear) must NOT hang a fault handler forever - a ring-3 fault would otherwise spin this core
@@ -2140,6 +2470,7 @@ unsafe extern "C" fn exc_dispatch(w0: u64, w1: u64, w2: u64, w3: u64, cs: u64) -
         // w0 for a frame without an error code (where w1 is CS), w1 for one with.
         let rip = if w1 == cs { w0 } else { w1 };
         crate::task::kill_current(crate::task::death::F_OTHER, rip); // ring-3: task dies, reschedule (does not return for a ring-3 fault)
+        say_kill_returned(b"exception");
     }
     crate::arch::x86_64::halt_all_cores() // ring-0, or a defensive fall-through
 }

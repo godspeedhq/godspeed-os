@@ -355,7 +355,7 @@ impl PageTable {
             // x86's `unmap` does no invalidate at all - only selftests call it, and the kill path frees
             // whole dead address spaces after every core has switched away - and that is exactly why
             // the omission survives review here: the primitive looks complete against the arch
-            // whose semantics were in mind when it was written. `arch/CLAUDE.md` (SEC-26/27) says a
+            // whose semantics were in mind when it was written. `arch/README.md` (SEC-26/27) says a
             // primitive owes its SEMANTIC and not just its signature; this is that debt.
             //
             // Inner-shareable and by VA across all ASIDs: the entry may sit in any core's TLB, and the

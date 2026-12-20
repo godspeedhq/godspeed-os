@@ -45,10 +45,21 @@ struct RoutingEntry {
     queue: MessageQueue,
     /// Task-slot of the task blocked on `recv` (waiting for a message).
     blocked_receiver: Option<usize>,
-    /// Task-slot of the task blocked on `send` (queue was full).
-    blocked_sender: Option<usize>,
-    /// Message the blocked sender wants to deliver.
-    pending_send: Option<Message>,
+    /// How many tasks are blocked SENDING here (the queue was full). Their messages are in `PENDING`,
+    /// one record per task; this count lets a dequeue skip the scan when nobody waits.
+    waiting: u16,
+    /// The call this endpoint's owner is waiting on, or 0 (CLAUDE.md 8.2, `docs/reply-design.md`). Set by
+    /// `begin_call` before the request is sent and cleared by `end_call` on every exit from `Call`, so a
+    /// reply is accepted only while the call it answers is still waited for.
+    awaited_call: u32,
+    /// The number the next `Call` awaiting on this endpoint takes. Never 0, which means "no call". Not
+    /// reset on re-registration: a reply cap carries its endpoint's generation, so a reply to a dead
+    /// incarnation is refused by the generation check before its number is ever compared.
+    next_call: u32,
+    /// The REPLY PLACE: room for exactly the one reply the owner's `Call` awaits, outside the queue's 16
+    /// (8.5). A task has one call in flight, so one place is enough, and a reply can never be refused
+    /// for a mailbox full of other traffic - the loss `docs/reply-design.md` decision 2 closes.
+    reply: Option<Message>,
 }
 
 impl RoutingEntry {
@@ -61,14 +72,283 @@ impl RoutingEntry {
             liveness: EndpointLiveness::Alive,
             queue: MessageQueue::new(),
             blocked_receiver: None,
-            blocked_sender: None,
-            pending_send: None,
+            waiting: 0,
+            awaited_call: 0,
+            next_call: 0,
+            reply: None,
         }
     }
 }
 
+// ---------------------------------------------------------------------------
+// Blocked senders (§8.4, §8.6; backlog/90 D1 and D3).
+// ---------------------------------------------------------------------------
+
+/// One task's blocked send: the endpoint it waits on, when it started waiting, and its message.
+///
+/// **Why per TASK, not per endpoint.** Each endpoint used to hold ONE blocked sender and ONE pending
+/// message, so a second sender to a full queue overwrote the first: the first's message, and any cap
+/// it carried, were destroyed and the first was never woken - a task in `BlockedOnSend` for ever
+/// (backlog/90 D1). Any number of tasks may wait on one endpoint, but a task waits in at most ONE send,
+/// so one record per task is the exact bound: `MAX_TASKS` records hold every possible waiter.
+///
+/// **The contract is unchanged.** A sender whose queue was full is woken with 0 when its message has
+/// been moved INTO the queue - delivered, not "try again" - and with `EndpointDead` if the endpoint
+/// dies first. Waiters are served oldest first (`seq`), so order among blocked senders is exact FIFO.
+#[derive(Copy, Clone)]
+struct PendingSend {
+    /// The endpoint id this task is blocked sending to; 0 means it is not blocked (no endpoint is 0).
+    ep: u64,
+    /// When it began waiting, from `PendingSends::next_seq`; the smallest is served first.
+    seq: u64,
+    msg: Option<Message>,
+}
+
+struct PendingSends {
+    by_task: [PendingSend; crate::task::scheduler::MAX_TASKS],
+    next_seq: u64,
+    /// Senders whose record `clear_waiters_for` removed when their endpoint id was registered again: their
+    /// wake is owed, with `EndpointDead`, and handed to the spawn path by `take_stale_waiters` (this file never
+    /// wakes a task itself). Zero is "none owed".
+    stale: [bool; crate::task::scheduler::MAX_TASKS],
+}
+
+// Taken ONLY while `TABLE` is held, so the two can never be taken in the other order. Zero is a valid
+// value (`ep` 0 = not blocked, `msg` None, as `TABLE`'s own zeroed `Option<Message>` slots rely on).
+#[link_section = ".bss"]
+static PENDING: SpinLock<PendingSends> = SpinLock::ZEROED;
+
+/// Blocked sends dropped because their sender died while waiting (D3). Never accepted - the send had
+/// not returned - so not a delivery lost, but counted and said, never silent.
+static SENDS_ABANDONED: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
+
+/// Record `slot` as blocked sending `msg` to `table[idx]` (TABLE held).
+///
+/// The two cannot-happen cases below are RECORDED here and said later by `say_deferred`, on core 0's
+/// tick: this runs under `TABLE` and `PENDING`, on the full-queue path of every send, and a serial line
+/// printed here holds both for as long as the line takes (backlog/90 D28; the rule is stated in
+/// `try_register_optional`: never print while holding the routing table).
+fn block_sender(entry: &mut RoutingEntry, slot: usize, msg: Message) {
+    let mut p = PENDING.lock();
+    if slot >= p.by_task.len() {
+        DEFERRED_PAST_MAX.store(slot as u64 + 1, Ordering::Relaxed);
+        DEFERRED_COUNT.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if p.by_task[slot].ep != 0 {
+        // A task waits in one send at a time, and its death clears its record (`forget_blocked_sender`),
+        // so this means a record outlived its task. Said (later); the stale record is replaced, and the
+        // endpoint it named copes with a count that finds no record (`take_oldest`).
+        DEFERRED_REPLACED.store(((slot as u64) << 32) | p.by_task[slot].ep as u64, Ordering::Relaxed);
+        DEFERRED_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+    // `routing-anomaly-test`: the first blocked send records a replaced record that did not happen, so
+    // the tick is shown to say it - outside the locks this runs under (backlog/90 D28).
+    #[cfg(feature = "routing-anomaly-test")]
+    {
+        static ONCE: portable_atomic::AtomicBool = portable_atomic::AtomicBool::new(false);
+        if !ONCE.swap(true, Ordering::Relaxed) {
+            DEFERRED_REPLACED.store(((slot as u64) << 32) | entry.id.0 as u64, Ordering::Relaxed);
+            DEFERRED_COUNT.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let seq = p.next_seq;
+    p.next_seq += 1;
+    p.by_task[slot] = PendingSend { ep: entry.id.0, seq, msg: Some(msg) };
+    entry.waiting = entry.waiting.saturating_add(1);
+}
+
+/// `block_sender`'s cannot-happen cases, recorded under its locks and said by `say_deferred`: the last
+/// slot past `MAX_TASKS` (plus one; 0 = none), the last replaced record (`slot << 32 | endpoint`; 0 =
+/// none), and how many of either have happened since boot.
+static DEFERRED_PAST_MAX: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
+static DEFERRED_REPLACED: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
+static DEFERRED_COUNT: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
+
+/// Say what `block_sender` recorded, holding no lock. Called from core 0's tick, so a case is said
+/// within one tick of happening; two between ticks are said as the last of them and the running count.
+pub fn say_deferred() {
+    let past = DEFERRED_PAST_MAX.swap(0, Ordering::Relaxed);
+    if past != 0 {
+        crate::kprintln!("routing: task slot {} is past MAX_TASKS - its send could not be held ({} such case(s) since boot)",
+            past - 1, DEFERRED_COUNT.load(Ordering::Relaxed));
+    }
+    let rep = DEFERRED_REPLACED.swap(0, Ordering::Relaxed);
+    if rep != 0 {
+        crate::kprintln!("routing: task slot {} was still recorded as sending to endpoint {} - replaced ({} such case(s) since boot)",
+            rep >> 32, rep & 0xffff_ffff, DEFERRED_COUNT.load(Ordering::Relaxed));
+    }
+}
+
+/// Take the OLDEST blocked sender on `entry`, clearing its record: `(slot, its message)`. TABLE held.
+/// A count with no record behind it (a record replaced above) is corrected to zero, never trusted.
+fn take_oldest(entry: &mut RoutingEntry) -> Option<(usize, Option<Message>)> {
+    if entry.waiting == 0 {
+        return None;
+    }
+    let mut p = PENDING.lock();
+    let mut best: Option<usize> = None;
+    for s in 0..p.by_task.len() {
+        if p.by_task[s].ep == entry.id.0 && best.map_or(true, |b| p.by_task[s].seq < p.by_task[b].seq) {
+            best = Some(s);
+        }
+    }
+    let Some(s) = best else {
+        entry.waiting = 0;
+        return None;
+    };
+    let msg = p.by_task[s].msg.take();
+    p.by_task[s].ep = 0;
+    entry.waiting -= 1;
+    Some((s, msg))
+}
+
+/// A slot was just freed in `entry`'s queue: move the oldest blocked sender's message into it and
+/// return that sender's slot to wake (with 0 - delivered). TABLE held.
+fn promote_waiter(entry: &mut RoutingEntry) -> Option<usize> {
+    let (slot, msg) = take_oldest(entry)?;
+    if let Some(m) = msg {
+        if let Err(m) = entry.queue.enqueue(m) {
+            // Cannot happen - the caller freed a slot under this lock - but if it did, the sender keeps
+            // waiting with its message rather than being woken to a delivery that did not happen.
+            block_sender(entry, slot, m);
+            return None;
+        }
+    }
+    Some(slot)
+}
+
+/// Pop one task blocked SENDING to `ep`, oldest first, clearing its record; `None` when none remain.
+/// The kill path calls this repeatedly after `kill_endpoint` and wakes each with `EndpointDead`
+/// (§8.6): the endpoint is dead, so their messages are never delivered, and their senders are told.
+///
+/// It searches the records, not the entry: `register` may reuse a DEAD entry for another id between
+/// `kill_endpoint` and this drain, and the waiters it left must still be found and woken.
+pub fn take_blocked_sender(ep: EndpointId) -> Option<usize> {
+    let mut table = TABLE.lock_irq();
+    let mut p = PENDING.lock();
+    let mut best: Option<usize> = None;
+    for s in 0..p.by_task.len() {
+        if p.by_task[s].ep == ep.0 && best.map_or(true, |b| p.by_task[s].seq < p.by_task[b].seq) {
+            best = Some(s);
+        }
+    }
+    let s = best?;
+    p.by_task[s].ep = 0;
+    p.by_task[s].msg = None;
+    drop(p);
+    if let Some(idx) = find_index(&*table, ep) {
+        table[idx].waiting = table[idx].waiting.saturating_sub(1);
+    }
+    Some(s)
+}
+
+/// The task in `slot` is dying, or its slot is being reserved for a new life: if a blocked send is recorded
+/// for it, withdraw it, so a later dequeue on that endpoint cannot wake the slot's NEXT occupant (backlog/90
+/// D3; at reservation too, D37, because a task killed mid-syscall can record one after its death cleared it). Its message was never accepted (the
+/// send had not returned), so it is dropped - counted and said - and any cap it carried goes with it,
+/// as it does for a send to an endpoint that died.
+pub fn forget_blocked_sender(slot: usize) {
+    let mut table = TABLE.lock_irq();
+    let mut p = PENDING.lock();
+    if slot >= p.by_task.len() || p.by_task[slot].ep == 0 {
+        return;
+    }
+    let ep = EndpointId(p.by_task[slot].ep);
+    p.by_task[slot].ep = 0;
+    p.by_task[slot].msg = None;
+    drop(p);
+    if let Some(idx) = find_index(&*table, ep) {
+        table[idx].waiting = table[idx].waiting.saturating_sub(1);
+    }
+    // Said after the table is released: a serial line is ~9 ms on the ARM ports (backlog/90 D28).
+    drop(table);
+    let n = SENDS_ABANDONED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    if n == 1 || n % 64 == 0 {
+        crate::kprintln!(
+            "routing: task slot {} died blocked sending to endpoint {} - its message was never delivered ({} total)",
+            slot, ep.0, n);
+    }
+}
+
+/// Withdraw the send `slot` is blocked in, if it is still waiting: its message is dropped and its
+/// endpoint's count of waiters falls. `true` if there was one to withdraw; `false` if it had already been
+/// delivered (`promote_waiter` took it) or the endpoint died. One lock decides it, so a delivery and a
+/// withdrawal racing for the same message cannot both happen. Used by `CallDeadline` when its deadline
+/// passes with the request still unsent (backlog/90 D4) - a withdrawal by a LIVE task, so unlike
+/// `forget_blocked_sender` it is not counted or reported as an abandoned send.
+pub fn withdraw_blocked_send(slot: usize) -> bool {
+    let mut table = TABLE.lock_irq();
+    let mut p = PENDING.lock();
+    if slot >= p.by_task.len() || p.by_task[slot].ep == 0 {
+        return false;
+    }
+    let ep = EndpointId(p.by_task[slot].ep);
+    p.by_task[slot].ep = 0;
+    p.by_task[slot].msg = None;
+    drop(p);
+    if let Some(idx) = find_index(&*table, ep) {
+        table[idx].waiting = table[idx].waiting.saturating_sub(1);
+    }
+    true
+}
+
+/// Whether `slot` is still blocked with an undelivered send (a read; see `withdraw_blocked_send`).
+pub fn is_blocked_sending(slot: usize) -> bool {
+    let _table = TABLE.lock_irq();
+    let p = PENDING.lock();
+    slot < p.by_task.len() && p.by_task[slot].ep != 0
+}
+
+/// Clear every record naming `ep` (TABLE held). Used when an id is (re)registered: its earlier life's
+/// waiters were drained by its kill path, so finding one here means a drain was missed - said loudly,
+/// by the caller once it has released the table (`say_stale_waiters`, backlog/90 D28). Returns how many.
+///
+/// Each one's WAKE is owed, not only its record: the sender is in `BlockedOnSend` with nothing left to wake it,
+/// so dropping the record left it blocked for ever (MISCIS-Lean discovery report, section 12, item 7). It is
+/// marked `stale`, and the spawn path wakes it with `EndpointDead` once the table is released
+/// (`take_stale_waiters`) - the outcome the kill path would have given it.
+fn clear_waiters_for(ep: EndpointId) -> u32 {
+    let mut p = PENDING.lock();
+    let mut stale = 0u32;
+    for i in 0..p.by_task.len() {
+        if p.by_task[i].ep == ep.0 {
+            p.by_task[i].ep = 0;
+            p.by_task[i].msg = None;
+            p.stale[i] = true;
+            stale += 1;
+        }
+    }
+    stale
+}
+
+/// Hand every sender whose record a re-registration removed (`clear_waiters_for`) to `wake`, once, outside both
+/// locks. The spawn path calls it right after registering, with a wake of `EndpointDead`. Returns how many.
+pub fn take_stale_waiters(mut wake: impl FnMut(usize)) -> u32 {
+    let mut owed = [false; crate::task::scheduler::MAX_TASKS];
+    {
+        let _table = TABLE.lock_irq();
+        let mut p = PENDING.lock();
+        for i in 0..owed.len() {
+            owed[i] = core::mem::replace(&mut p.stale[i], false);
+        }
+    }
+    let mut n = 0u32;
+    for (slot, &o) in owed.iter().enumerate() {
+        if o { wake(slot); n += 1; }
+    }
+    n
+}
+
+/// Say what `clear_waiters_for` found, outside the table lock.
+fn say_stale_waiters(ep: EndpointId, stale: u32) {
+    if stale > 0 {
+        crate::kprintln!("routing: endpoint {} registered with {} stale blocked sender(s) - each woken with EndpointDead", ep.0, stale);
+    }
+}
+
 // `SpinLock::ZEROED` keeps the `unsafe` zeroing in smp/spinlock.rs (a permitted
-// layer, §18.1); ipc/ stays unsafe-free (see ipc/CLAUDE.md). The all-zeroes value
+// layer, §18.1); ipc/ stays unsafe-free (see ipc/README.md). The all-zeroes value
 // is valid here: every RoutingEntry has valid=false, liveness=Alive(discriminant
 // 0), generation=0, queue slots=None, blocked fields=None; lock=AtomicBool(false).
 // This avoids the undef padding bytes that LLD rejects for a `.bss` symbol; Limine
@@ -84,17 +364,17 @@ static TABLE: SpinLock<[RoutingEntry; MAX_ENDPOINTS]> = SpinLock::ZEROED;
 /// indexed by the caller's task slot. **Bounded**: exactly one entry per task - a blocked task has at
 /// most one in-flight call - so it never grows (no allocation, no list).
 ///
-/// This is the reply-side twin of `RoutingEntry::blocked_sender`. When a task makes a synchronous
+/// This is the reply-side twin of the blocked-sender records (`PENDING`). When a task makes a synchronous
 /// CALL (send request + block awaiting the reply), it records the **target** endpoint here. If that
 /// endpoint later dies, `take_call_waiter` finds the caller and the kill path wakes it with
 /// `ReplyDead` - exactly as `kill_endpoint` returns a blocked *sender* to wake with `EndpointDead`.
 ///
-/// Race-freedom mirrors `blocked_sender` (no new lock): every read and write below happens while the
+/// Race-freedom needs no lock of its own: every read and write below happens while the
 /// `TABLE` lock is held, so registration (`call_dequeue`) and the death scan (`take_call_waiter`) are
 /// mutually exclusive and ordered with `kill_endpoint`'s liveness bump. A registration only happens
 /// after observing the target **alive** under the lock; once `kill_endpoint` has marked it dead, a
 /// later registration refuses (returns `ReplyDead`) - so no caller can register-then-miss the wake.
-/// `AtomicU64` (not `static mut`) keeps `ipc/` unsafe-free (see ipc/CLAUDE.md).
+/// `AtomicU64` (not `static mut`) keeps `ipc/` unsafe-free (see ipc/README.md).
 static CALL_AWAIT_EP: [AtomicU64; crate::task::scheduler::MAX_TASKS] =
     [const { AtomicU64::new(0) }; crate::task::scheduler::MAX_TASKS];
 
@@ -133,11 +413,12 @@ fn clear_call_await_inner(caller_slot: usize) {
     }
 }
 
-/// Clear a task's outstanding-call record. Called from the task-kill path so a dying caller's stale
-/// entry cannot, after its slot is reused, cause a future `take_call_waiter` to spuriously wake the
-/// slot's new occupant. A lone relaxed store is sufficient: the slot is not reused until `TASK_VALID`
-/// is set false later in the kill path (with its own release fence), and a stale entry is otherwise
-/// harmless (`wake_by_slot` guards on `TASK_VALID`).
+/// Clear a task's outstanding-call record, so a stale entry cannot, after the slot is reused, make a
+/// future `take_call_waiter` wake the slot's new occupant. Called from the task-kill path, and again when
+/// the slot is reserved for its next life (`reserve_task_slot`, backlog/90 D37): the kill path's clear
+/// alone was not enough, because a task killed in the middle of a `Call` on another core finishes that
+/// system call first and can register the call again after it. A lone relaxed store, ordered before the
+/// new life by the slot's `commit_task` (its Release store of the state).
 pub fn clear_call_await(caller_slot: usize) {
     clear_call_await_inner(caller_slot);
 }
@@ -172,8 +453,12 @@ pub fn register(id: EndpointId, core_id: u32, generation: Generation) {
             entry.liveness         = EndpointLiveness::Alive;
             entry.queue.reset();
             entry.blocked_receiver = None;
-            entry.blocked_sender   = None;
-            entry.pending_send     = None;
+            entry.waiting          = 0;
+            entry.awaited_call     = 0;
+            entry.reply            = None;
+            let stale = clear_waiters_for(id);
+            drop(table);
+            say_stale_waiters(id, stale);
         }
         // BOOT-TIME CALLERS ONLY. Spawning a task goes through `try_register` and REFUSES the spawn
         // when the table is full, because a chaos kill storm reaching this panic took the whole
@@ -348,8 +633,12 @@ pub fn try_register(id: EndpointId, core_id: u32, generation: Generation) -> boo
             entry.liveness         = EndpointLiveness::Alive;
             entry.queue.reset();
             entry.blocked_receiver = None;
-            entry.blocked_sender   = None;
-            entry.pending_send     = None;
+            entry.waiting          = 0;
+            entry.awaited_call     = 0;
+            entry.reply            = None;
+            let stale = clear_waiters_for(id);
+            drop(table);
+            say_stale_waiters(id, stale);
             true
         }
         None => false,
@@ -392,6 +681,10 @@ pub fn get_generation(id: EndpointId) -> Generation {
 /// - `Err(QueueFull)` - queue full; if `blocked_sender_slot` was `Some`, the
 ///   sender is now recorded as blocked and must call `block_and_reschedule`.
 /// - `Err(EndpointDead)` - dead endpoint or generation mismatch.
+/// - `Err(ReplyDead)` - `msg` is a reply (`msg.call != 0`) to a call that is no longer awaited: it was
+///   answered, gave up, or ended with its caller. Refused, never queued, and said (`say_stale_reply`).
+///
+/// A reply never queues and never blocks its sender: it goes to the reply place (`place_reply_locked`).
 pub fn enqueue(
     endpoint: EndpointId,
     msg: Message,
@@ -399,7 +692,89 @@ pub fn enqueue(
     blocked_sender_slot: Option<usize>,
 ) -> Result<Option<usize>, IpcError> {
     let mut table = TABLE.lock_irq();
+    if msg.call != 0 {
+        let placed = place_reply_locked(&mut *table, endpoint, msg, cap_gen);
+        drop(table);
+        if matches!(placed, Err(IpcError::ReplyDead)) {
+            say_stale_reply(endpoint);
+        }
+        return placed;
+    }
     enqueue_locked(&mut *table, endpoint, msg, cap_gen, blocked_sender_slot)
+}
+
+/// Put the reply to the awaited call in its place and hand back the waiting caller's slot to wake.
+/// Anything else carrying a number - a reply to a call that is over, or a second reply to this one,
+/// which a `ONCE` cap cannot send - is refused with `ReplyDead`: the call it answers is gone.
+fn place_reply_locked(
+    table: &mut [RoutingEntry; MAX_ENDPOINTS],
+    endpoint: EndpointId,
+    msg: Message,
+    cap_gen: Generation,
+) -> Result<Option<usize>, IpcError> {
+    let idx = find_index(table, endpoint).ok_or(IpcError::EndpointDead)?;
+    check_live(&table[idx], cap_gen)?;
+    let entry = &mut table[idx];
+    if msg.call != entry.awaited_call || entry.reply.is_some() {
+        return Err(IpcError::ReplyDead);
+    }
+    entry.reply = Some(msg);
+    Ok(entry.blocked_receiver.take())
+}
+
+/// Replies refused because the call they answer was over, since boot.
+static STALE_REPLIES: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
+
+/// Say that a reply arrived after its call was over - the first, then every 64th. Outside the table
+/// lock, as every print here (backlog/90 D28). A timed-out `CallDeadline` whose server answers late is
+/// the ordinary cause; a stream of these is a server slower than its callers' deadlines.
+fn say_stale_reply(endpoint: EndpointId) {
+    let n = STALE_REPLIES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    if n == 1 || n % 64 == 0 {
+        crate::kprintln!(
+            "ipc: a reply to endpoint {} came after the call it answers was over - refused, its sender told ReplyDead ({} since boot)",
+            endpoint.0, n);
+    }
+}
+
+/// Start a `Call` awaiting on `recv`: take the endpoint's next call number and record it as the one
+/// awaited. Called by `do_call` before the request is sent, so the reply, however fast, finds its call
+/// waiting. A reply left in the place by an earlier call is discarded and said.
+pub fn begin_call(recv: EndpointId, recv_gen: Generation) -> Result<u32, IpcError> {
+    let mut table = TABLE.lock_irq();
+    let idx = find_index(&*table, recv).ok_or(IpcError::EndpointDead)?;
+    check_live(&table[idx], recv_gen)?;
+    let entry = &mut table[idx];
+    let mut n = entry.next_call.wrapping_add(1);
+    if n == 0 {
+        n = 1;
+    }
+    entry.next_call = n;
+    entry.awaited_call = n;
+    let stale = entry.reply.take().is_some();
+    drop(table);
+    if stale {
+        say_stale_reply(recv);
+    }
+    Ok(n)
+}
+
+/// End the `Call` awaiting on `recv`, on EVERY exit from `do_call`: nothing is awaited any more, so a
+/// reply arriving from now on is refused. A reply that landed after the caller stopped looking - its
+/// deadline passed in the same instant - is discarded and said, never left for the next call.
+pub fn end_call(recv: EndpointId) {
+    let mut table = TABLE.lock_irq();
+    let stale = match find_index(&*table, recv) {
+        Some(i) => {
+            table[i].awaited_call = 0;
+            table[i].reply.take().is_some()
+        }
+        None => false,
+    };
+    drop(table);
+    if stale {
+        say_stale_reply(recv);
+    }
 }
 
 fn enqueue_locked(
@@ -430,8 +805,7 @@ fn enqueue_locked(
                 // as blocked if it asked to be.
                 table[idx].blocked_receiver = Some(slot);
                 if let Some(s) = blocked_sender_slot {
-                    table[idx].blocked_sender = Some(s);
-                    table[idx].pending_send   = Some(msg);
+                    block_sender(&mut table[idx], s, msg);
                 }
                 return Err(IpcError::QueueFull);
             }
@@ -440,13 +814,13 @@ fn enqueue_locked(
 
     match table[idx].queue.enqueue(msg) {
         Ok(()) => Ok(None),
-        Err(_) => {
+        Err(msg) => {
             // Queue full.
             if let Some(slot) = blocked_sender_slot {
                 // Atomically record the sender as blocked under the same lock,
-                // preventing a concurrent dequeue from missing the wakeup.
-                table[idx].blocked_sender = Some(slot);
-                table[idx].pending_send   = Some(msg);
+                // preventing a concurrent dequeue from missing the wakeup. Behind every sender
+                // already waiting, never over one (backlog/90 D1).
+                block_sender(&mut table[idx], slot, msg);
             }
             Err(IpcError::QueueFull)
         }
@@ -496,46 +870,9 @@ fn dequeue_locked(
         }
     };
 
-    // If a sender was blocked, move its pending message into the freed slot.
-    let sender_slot = if let Some(slot) = table[idx].blocked_sender.take() {
-        if let Some(pending) = table[idx].pending_send.take() {
-            table[idx].queue.enqueue(pending).ok();
-        }
-        Some(slot)
-    } else {
-        None
-    };
+    // If a sender was blocked, move the OLDEST one's message into the freed slot.
+    let sender_slot = promote_waiter(&mut table[idx]);
 
-    Ok((msg, sender_slot))
-}
-
-/// Dequeue the oldest queued message on `endpoint` that was SENT BY the task owning `target` - the
-/// only message a blocked `Call` may take as its reply. Everything else (an unrelated client's
-/// request, a kernel notification, a stale reply from a dead incarnation whose endpoint id differs)
-/// stays queued, in order, for the ordinary `recv` loop. Same liveness check and blocked-sender
-/// promotion as `dequeue_locked`; never registers a blocked receiver (the caller does that itself,
-/// under the same lock, in `call_dequeue` step 3).
-fn dequeue_reply_locked(
-    table: &mut [RoutingEntry; MAX_ENDPOINTS],
-    endpoint: EndpointId,
-    cap_gen: Generation,
-    target: EndpointId,
-) -> Result<(Message, Option<usize>), IpcError> {
-    let idx = find_index(table, endpoint).ok_or(IpcError::EndpointDead)?;
-    check_live(&table[idx], cap_gen)?;
-    let msg = match table[idx].queue.dequeue_matching(target.0) {
-        Some(m) => m,
-        None => return Err(IpcError::QueueEmpty),
-    };
-    // A slot was freed: promote a blocked sender's pending message, exactly as dequeue_locked does.
-    let sender_slot = if let Some(slot) = table[idx].blocked_sender.take() {
-        if let Some(pending) = table[idx].pending_send.take() {
-            table[idx].queue.enqueue(pending).ok();
-        }
-        Some(slot)
-    } else {
-        None
-    };
     Ok((msg, sender_slot))
 }
 
@@ -543,11 +880,13 @@ fn dequeue_reply_locked(
 /// reply-side death-wake). Like `dequeue` on the caller's own endpoint `recv_ep`, but with the
 /// reply-side liveness guarantee that closes the hang:
 ///
-/// 1. If the REPLY is already queued on `recv_ep`, return it (`Ok`) - a delivered reply always wins,
-///    even if `target` has since died. Only a message stamped as sent by `target`'s owner counts
-///    (`dequeue_reply_locked`): the caller's endpoint also receives unrelated requests, and taking
-///    the bare queue head handed a blocked Call whichever message arrived first - the protocol
-///    desync behind the "MALFORMED reply" line and the false root-block CRC failures.
+/// 1. If the REPLY is already in `recv_ep`'s reply place, return it (`Ok`) - a delivered reply always
+///    wins, even if `target` has since died. Only the reply to THIS call is ever there: it carries the
+///    number `begin_call` gave the call, and `place_reply_locked` admits nothing else (CLAUDE.md 8.2,
+///    `docs/reply-design.md`). Taking the bare queue head handed a blocked Call whichever message
+///    arrived first - the protocol desync behind the "MALFORMED reply" line and the false root-block
+///    CRC failures - and matching by sender, which replaced that, still took a late reply or a notice
+///    from the server as the answer and never took a worker's.
 /// 2. Else, if `target` (the would-be replier) is already dead, return `Err(ReplyDead)` at once -
 ///    the reply can never come, so the caller must not block.
 /// 3. Else, record the caller as `blocked_receiver` of `recv_ep` AND register the outstanding call
@@ -557,31 +896,43 @@ fn dequeue_reply_locked(
 /// All three steps run under the one `TABLE` lock, so they are atomic with respect to
 /// `kill_endpoint(target)` - the registration-vs-death race is closed exactly as it is for a blocked
 /// sender. `Err(EndpointDead)` here means the caller's *own* endpoint died (it is being killed).
+///
+/// `target_gen` is the generation the request was sent at (the caller's cap to `target`). Step 2 asks
+/// about THAT incarnation: an entry for `target` at any other generation is a successor that never saw
+/// the request - the replier is dead (backlog/90 D5; ids are reused LIFO, so a respawn usually has the
+/// same id).
 pub fn call_dequeue(
     recv_ep: EndpointId,
     recv_gen: Generation,
     target: EndpointId,
+    target_gen: Generation,
     caller_slot: usize,
 ) -> Result<(Message, Option<usize>), IpcError> {
     let mut table = TABLE.lock_irq();
 
-    // 1. Take an already-delivered REPLY - and only a reply - without registering as blocked.
-    match dequeue_reply_locked(&mut *table, recv_ep, recv_gen, target) {
-        Ok(got) => {
+    // 1. Take an already-delivered REPLY - and only the reply to THIS call - without registering as
+    //    blocked. It is in the reply place, put there only if it carried the awaited call's number
+    //    (`place_reply_locked`), so nothing else the target or anyone sent can be taken for it.
+    let mine = match find_index(&*table, recv_ep) {
+        Some(i) => i,
+        None => {
             clear_call_await_inner(caller_slot);
-            return Ok(got);
+            return Err(IpcError::EndpointDead);
         }
-        Err(IpcError::QueueEmpty) => {}                 // fall through to block-or-die
-        Err(e) => {                                     // our own endpoint died, etc.
-            clear_call_await_inner(caller_slot);
-            return Err(e);
-        }
+    };
+    if let Err(e) = check_live(&table[mine], recv_gen) {   // our own endpoint died, etc.
+        clear_call_await_inner(caller_slot);
+        return Err(e);
+    }
+    if let Some(reply) = table[mine].reply.take() {
+        clear_call_await_inner(caller_slot);
+        return Ok((reply, None));
     }
 
     // 2. Queue empty: if the would-be replier is already dead, the reply can never arrive.
     let target_alive = matches!(
         find_index(&*table, target),
-        Some(i) if table[i].liveness == EndpointLiveness::Alive
+        Some(i) if table[i].liveness == EndpointLiveness::Alive && target_gen.matches(table[i].generation)
     );
     if !target_alive {
         clear_call_await_inner(caller_slot);
@@ -595,6 +946,20 @@ pub fn call_dequeue(
     }
     set_call_await(caller_slot, target);
     Err(IpcError::QueueEmpty)
+}
+
+/// Withdraw `slot` as the blocked receiver of `ep`, if it is still the one recorded. A wait that ends
+/// WITHOUT a message taking the registration - a `RecvTimeout` or `CallDeadline` whose deadline passed,
+/// or one that failed - must call this before returning to user space: otherwise the next message for
+/// `ep` asks to wake a task that is no longer waiting on it, which then returns early from whatever it
+/// IS waiting in (backlog/90 D2). A no-op when the registration was consumed or is someone else's.
+pub fn withdraw_receiver(ep: EndpointId, slot: usize) {
+    let mut table = TABLE.lock_irq();
+    if let Some(idx) = find_index(&*table, ep) {
+        if table[idx].blocked_receiver == Some(slot) {
+            table[idx].blocked_receiver = None;
+        }
+    }
 }
 
 /// Pop one task slot blocked-in-CALL awaiting a reply from `dead_ep`, clearing its record; `None`
@@ -713,17 +1078,15 @@ pub fn enqueue_from_kernel_blocking(
                 // `enqueue_locked`, `backlog/fixed/65`). The receiver keeps waiting; the writer is blocked
                 // exactly as it is on the plain full path below.
                 table[idx].blocked_receiver = Some(slot);
-                table[idx].blocked_sender = Some(sender_slot);
-                table[idx].pending_send = Some(msg);
+                block_sender(&mut table[idx], sender_slot, msg);
                 return Err(IpcError::QueueFull);
             }
         }
     }
     match table[idx].queue.enqueue(msg) {
         Ok(()) => Ok(None),
-        Err(_) => {
-            table[idx].blocked_sender = Some(sender_slot);
-            table[idx].pending_send = Some(msg);
+        Err(msg) => {
+            block_sender(&mut table[idx], sender_slot, msg);
             Err(IpcError::QueueFull)
         }
     }
@@ -743,8 +1106,9 @@ static QUEUED_LOST: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new
 
 /// Mark the endpoint dead: bump generation, drain queue, return blocked slots.
 ///
-/// Returns `(blocked_receiver_slot, blocked_sender_slot)` - the caller must
-/// wake both (if `Some`) with `EndpointDead` via `scheduler::wake_by_slot`. Callers
+/// Returns `(blocked_receiver_slot, oldest_blocked_sender_slot)` - the caller must
+/// wake both (if `Some`) with `EndpointDead` via `scheduler::wake_by_slot`, then
+/// drain every other blocked sender with `take_blocked_sender` the same way. Callers
 /// blocked in a `Call` awaiting this endpoint are NOT returned here: the kill path
 /// drains them separately with `take_call_waiter` and wakes them with `ReplyDead`.
 pub fn kill_endpoint(endpoint: EndpointId) -> (Option<usize>, Option<usize>) {
@@ -768,7 +1132,17 @@ pub fn kill_endpoint(endpoint: EndpointId) -> (Option<usize>, Option<usize>) {
     //
     // Bounded and rate-limited: an endpoint dying with a full queue is 16 messages, and a storm kills
     // many endpoints, so say the first and then every 64th.
-    let discarded = table[idx].queue.len();
+    let discarded = table[idx].queue.len() + usize::from(table[idx].reply.is_some());
+    table[idx].queue.drain();
+    table[idx].reply = None;
+    table[idx].awaited_call = 0;
+    let rx = table[idx].blocked_receiver.take();
+    // The oldest blocked sender. Any others are drained by the caller with `take_blocked_sender`,
+    // which every kill path runs right after this (there can be many since backlog/90 D1).
+    let tx = take_oldest(&mut table[idx]).map(|(slot, _)| slot);
+    // Said after the table is released: a serial line is ~9 ms on the ARM ports, and every send on
+    // every core waits on this lock (backlog/90 D28).
+    drop(table);
     if discarded > 0 {
         let n = QUEUED_LOST.fetch_add(discarded as u64, core::sync::atomic::Ordering::Relaxed)
             + discarded as u64;
@@ -778,10 +1152,6 @@ pub fn kill_endpoint(endpoint: EndpointId) -> (Option<usize>, Option<usize>) {
                 endpoint.0, discarded, n);
         }
     }
-    table[idx].queue.drain();
-    let rx = table[idx].blocked_receiver.take();
-    let tx = table[idx].blocked_sender.take();
-    table[idx].pending_send = None;
     (rx, tx)
 }
 

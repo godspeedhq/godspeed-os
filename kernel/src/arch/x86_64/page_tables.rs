@@ -25,6 +25,17 @@ static mut HHDM_OFFSET: u64 = 0;
 /// rather than "unset". x86 reaches frames through Limine's higher-half direct map, so this is false.
 pub const PHYS_IS_IDENTITY: bool = false;
 
+/// The lowest physical address the frame allocator may hand out: 1 MiB. Below it is the PC's legacy
+/// low memory (the real-mode vector table at 0, the BIOS data area, the EBDA, option ROM scratch), which
+/// firmware still writes behind the OS's back: SMM handlers, legacy-USB emulation, and any device
+/// programmed with a null DMA address all land there. Firmware can report it as usable regardless. On the
+/// Dell Wyse 5070 the per-core table that held the cores' ready flags was carved at physical 0, and in
+/// `chaos` two of those flags were cleared by no kernel store; a core that lost its flag ran as core 0
+/// and the machine double-faulted (backlog/fixed/134). Linux reserves the first 1 MiB on x86 for the same
+/// reason (`arch/x86/kernel/setup.c`, "always reserve the first 1M of RAM"); this is that fact about the
+/// platform, not that system's design.
+pub const FIRST_ALLOCATABLE_PHYS: u64 = 0x10_0000;
+
 /// The BOOTLOADER placed this kernel's page tables in RAM the allocator would otherwise hand out, so
 /// `protect_kernel_page_table_frames` must walk them and mark those frames used. True here: Limine
 /// builds the initial tables and leaves them in bootloader-reclaimable memory.

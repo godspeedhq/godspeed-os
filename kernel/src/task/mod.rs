@@ -11,7 +11,7 @@ use crate::arch::imp::context_switch::TaskContext;
 use crate::arch::imp::page_tables::{
     get_hhdm_offset, PageFlags, VirtAddr, PAGE_SIZE,
 };
-use crate::capability::{mint_cap, Rights, LOG_WRITE_RESOURCE, SPAWN_RESOURCE, CONSOLE_READ_RESOURCE, CONSOLE_PUSH_RESOURCE, INTROSPECT_RESOURCE, SERVICE_CONTROL_RESOURCE, RESOURCE_MINT_RESOURCE, REBOOT_RESOURCE, ACQUIRE_ANY_RESOURCE, NET_DEVICE_RESOURCE, GPIO_DEVICE_RESOURCE, USB_DISK_RESOURCE, SET_CLOCK_RESOURCE, FIRE_IRQ_RESOURCE, IMAGE_SPAWN_RESOURCE, PCI_CFG_RESOURCE, DEVICE_POWER_RESOURCE, CPU_CLOCK_RESOURCE, POWER_OFF_RESOURCE};
+use crate::capability::{mint_cap, Rights, LOG_WRITE_RESOURCE, SPAWN_RESOURCE, CONSOLE_READ_RESOURCE, CONSOLE_PUSH_RESOURCE, INTROSPECT_RESOURCE, SERVICE_CONTROL_RESOURCE, RESOURCE_MINT_RESOURCE, REBOOT_RESOURCE, ACQUIRE_ANY_RESOURCE, GPIO_DEVICE_RESOURCE, FIRE_IRQ_RESOURCE, IMAGE_SPAWN_RESOURCE, PCI_CFG_RESOURCE, DEVICE_POWER_RESOURCE, CPU_CLOCK_RESOURCE, POWER_OFF_RESOURCE, PACKAGE_CONTROL_RESOURCE};
 use crate::capability::cap::ResourceId;
 use crate::capability::generation::Generation;
 use crate::ipc::endpoint::EndpointId;
@@ -216,19 +216,11 @@ pub static NIC_DMA_PHYS:  portable_atomic::AtomicU64 = portable_atomic::AtomicU6
 /// lives, bounds its size (`MAX_DMA_PAGES`, the syscall) and keeps it across a driver's restarts; it no
 /// longer knows what any driver keeps in one.
 
-/// Maximum named send peers per service.
-/// Send peers a service may be wired with.
-///
-/// RAISED 4 -> 6 (2026-08-29). The shell legitimately needs five (`fs`, `block-driver`, `time`,
-/// `console`, `events`), and at four the fifth was dropped SILENTLY - the contract declared it, the
-/// service never got the cap, and the only symptom was a peer that behaved as though it did not exist.
-/// The cap itself is right (a fixed array, §26.6); the silence was the bug, and the loud reject below
-/// is the other half of this fix.
-pub const MAX_SEND_PEERS:  usize = 6;
-/// Maximum bytes per name the kernel holds: a task's, a send-peer's in ServiceContextData, a directory entry's.
-/// 128 since 2026-10-18 (was 24 for a peer, 32 for a task): an installed package runs under its
-/// `publisher/name`, which may be 128 bytes, and a name the kernel cuts short is one nobody can reach.
-pub const PEER_NAME_BYTES: usize = 128;
+// The size limits, in their own file so tests/kani compiles the kernel's real values (spawn_request.rs).
+mod limits;
+pub use limits::{MAX_SEND_PEERS, PEER_NAME_BYTES};
+// The memory budget's arithmetic, in its own file for the same reason (tests/kani/src/budget.rs).
+mod budget;
 
 /// One caller-supplied send-peer to install in a new task (Phase 0b, `docs/naming-design.md`):
 /// a `(label, Capability)` pair the supervisor hands the kernel at spawn, instead of the kernel
@@ -295,7 +287,7 @@ struct ServiceContextData {
     /// did. `docs/net-tags-design.md` rejected a second endpoint for lacking a `CreateEndpoint`
     /// syscall - true, and not needed: the first endpoint is minted at spawn and so is this one.
     reply_recv_slot:    u32,
-    /// SEND|GRANT cap to `reply_recv_slot`'s endpoint, for handing out as a reply cap. `u32::MAX` = none.
+    /// SEND|GRANT cap to `reply_recv_slot`'s endpoint, the source a reply cap is derived from. `u32::MAX` = none.
     reply_grant_slot:   u32,
     /// The interrupt VECTOR(s) this service was granted, so a driver can learn which one it got.
     ///
@@ -314,6 +306,12 @@ struct ServiceContextData {
     /// told which one it was given.
     irq_count:          u32,      // 0 = no interrupt granted
     irqs:               [u8; 4],  // the granted vectors; only the first `irq_count` are meaningful
+    /// Which life of this service this is: the kernel's restart count for its name at this spawn - 0
+    /// the first time, one more after each death (the number `TaskStat` reports to an INTROSPECT holder).
+    /// It only rises within a boot and survives the supervisor's restarts, so a service can make a
+    /// number no earlier instance of itself made (a USB host's binding gen, backlog/fixed/84 C2). The task
+    /// learns its own count and nothing about any other. Last, so no earlier field moves.
+    instance:           u32,
 }
 
 // The kernel writes this struct and the SDK reads it, from two crates, with no shared definition -
@@ -323,7 +321,7 @@ struct ServiceContextData {
 // Pinned by SIZE in both crates. It does not prove field ORDER, but it catches the mistake that
 // actually happens - an append on one side only - and it fails at compile time in the crate that
 // drifted rather than at boot in a service that reads garbage.
-const SERVICE_CONTEXT_DATA_SIZE: usize = 952;   // 320 + irq_count(4) + irqs[4] (D1b); then each of the 6 send-peer names 24 -> 128 bytes (2026-10-18), +624
+const SERVICE_CONTEXT_DATA_SIZE: usize = 952;   // 320 + irq_count(4) + irqs[4] (D1b); then each of the 6 send-peer names 24 -> 128 bytes (2026-10-18), +624; then instance(4), which took the 4 bytes of tail padding, so the size held (2026-10-28)
 const _: () = assert!(
     core::mem::size_of::<ServiceContextData>() == SERVICE_CONTEXT_DATA_SIZE,
     "ServiceContextData changed size: update BOTH kernel/src/task/mod.rs and      sdk/rust/src/service_context.rs, then update SERVICE_CONTEXT_DATA_SIZE in both"
@@ -416,7 +414,7 @@ enum HwClass {
     Dwc2,
     // An audio jack driven by PWM and fed by the SoC's DMA engine (the Pis, `docs/audio.md`): soldered
     // to the SoC, so named, like the DWC2.
-    AudioPwm,
+    AudioPwm { clock_hz: u32 },
     // A WiFi radio on an SDIO host at a fixed SoC address (the Pi 4's CYW43455 behind the Arasan, the
     // VisionFive 2 Lite's AIC8800 behind a DesignWare `dw_mmc`). A
     // kind, so the kernel grants the window and the power control to what the spawn request ASKED FOR,
@@ -442,9 +440,15 @@ enum HwClass {
     ///               IDENTIFIER, not an address: the kernel reads that device's registers to learn
     ///               what it is worth, so naming it grants nothing a class name would not.
     Pci { class_code: u32, bar_ix: u8, dma_pages: u32, confine: bool, bdf: u32 },
-    // ---- The legacy per-class names, still populated by the scan and still the default path until
-    // every caller names a class code. They go away with their last reader.
-    Nic, Xhci, Ehci,
+    // ---- Kinds that are on a bus on some boards and soldered to the SoC on others. `bdf` is the bus device the
+    // SPAWNER named (checked to be of the class), or 0 for the controller soldered to this board's SoC. Until
+    // 2026-12-14 the kernel resolved the kind itself: the first of the class on the bus, else the SoC's (riscv64),
+    // a choice between two devices it had no basis for (26.10, backlog/fixed/130).
+    Nic { bdf: u32 }, Xhci { bdf: u32 },
+    /// The EHCI the SPAWNER named, by BDF (0 = none named): a kind, because its interrupt is the kernel's
+    /// fixed EHCI vector, on MSI or legacy INTx, which the generic PCI path does not route. It took the first
+    /// EHCI on the bus until 2026-12-14, a choice the kernel had no basis for (26.10, backlog/fixed/129).
+    Ehci { bdf: u32 },
 }
 
 /// PERMANENT per-device DMA reservations for PCI devices found by the scan (§12 DMA
@@ -462,8 +466,8 @@ impl HwClass {
     fn fixed_kind(self) -> Option<u32> {
         match self {
             HwClass::Dwc2 => Some(kind::DWC2),
-            HwClass::Nic => Some(kind::NIC),
-            HwClass::AudioPwm => Some(kind::AUDIO_PWM),
+            HwClass::Nic { bdf: 0 } => Some(kind::NIC),
+            HwClass::AudioPwm { .. } => Some(kind::AUDIO_PWM),
             HwClass::WifiSdio => Some(kind::WIFI_SDIO),
             _ => None,
         }
@@ -471,16 +475,21 @@ impl HwClass {
     /// The kind code recorded per task (`scheduler::set_task_hw_kind`); 0 for none or a PCI device.
     fn kind_code(self) -> u32 {
         match self {
-            HwClass::Nic => kind::NIC,
-            HwClass::Xhci => kind::XHCI,
-            HwClass::Ehci => kind::EHCI,
+            HwClass::Nic { .. } => kind::NIC,
+            HwClass::Xhci { .. } => kind::XHCI,
+            HwClass::Ehci { .. } => kind::EHCI,
             HwClass::Dwc2 => kind::DWC2,
             HwClass::Framebuffer => kind::FRAMEBUFFER,
             HwClass::TestIrq => kind::TEST_IRQ,
-            HwClass::AudioPwm => kind::AUDIO_PWM,
+            HwClass::AudioPwm { .. } => kind::AUDIO_PWM,
             HwClass::WifiSdio => kind::WIFI_SDIO,
             HwClass::Pci { .. } | HwClass::None => 0,
         }
+    }
+    /// What the arch's setup of a fixed kind is given: the audio PWM clock's rate in Hz, the spawner's choice
+    /// (backlog/fixed/130); 0 for every other kind.
+    fn fixed_param(self) -> u32 {
+        match self { HwClass::AudioPwm { clock_hz } => clock_hz, _ => 0 }
     }
     /// Did the PCI scan find this class of controller?
     fn found(self) -> bool {
@@ -494,17 +503,17 @@ impl HwClass {
             // a `pci::` scan like the three below it.
             HwClass::Dwc2 => pci::dwc2_present(),
             // Soldered to the SoC like the DWC2, so the ARCH answers, by kind.
-            HwClass::AudioPwm => crate::arch::imp::fixed_device_present(kind::AUDIO_PWM),
+            HwClass::AudioPwm { .. } => crate::arch::imp::fixed_device_present(kind::AUDIO_PWM),
             HwClass::WifiSdio => crate::arch::imp::fixed_device_present(kind::WIFI_SDIO),
             // Not a bus device at all: the display is found at boot (a Limine descriptor on x86, a GPU
             // mailbox call on the Pi) and the floor that brought it up is the one that knows.
             HwClass::Framebuffer => crate::bootcon::grant().is_some(),
-            HwClass::Xhci => crate::arch::imp::pci::xhci().is_some(),
-            HwClass::Ehci => crate::arch::imp::pci::ehci().is_some(),
-            // Present if the bus reports one. On a port with no PCI the arch stub answers None,
-            // which is the same "no NIC here" this used to get from a static nothing ever set.
-            HwClass::Nic  => crate::arch::imp::pci::nic().is_some()
-                             || crate::arch::imp::soc_nic_present(),
+            HwClass::Xhci { bdf } => xhci_named(bdf).is_some(),
+            HwClass::Ehci { bdf } => ehci_named(bdf).is_some(),
+            // The named bus device, or with none named the SoC's MAC: a window the arch offers (riscv64) or a
+            // fixed block it maps by kind (the Pi 4's GENET).
+            HwClass::Nic { bdf } => nic_named(bdf).is_some()
+                             || (bdf == 0 && crate::arch::imp::soc_nic() != soc_nic::NONE),
             // Not a device: the software-generated test interrupt (`FireIrq`) that IR1 delivers.
             // Always "present" because the kernel raises it itself - there is nothing to scan for.
             HwClass::TestIrq => true,
@@ -530,9 +539,9 @@ impl HwClass {
         use crate::arch::imp::pci;
         match self {
             HwClass::Pci { .. } => self.pci_dev(),
-            HwClass::Xhci => pci::xhci(),
-            HwClass::Ehci => pci::ehci(),
-            HwClass::Nic => pci::nic(),
+            HwClass::Xhci { bdf } => xhci_named(bdf),
+            HwClass::Ehci { bdf } => ehci_named(bdf),
+            HwClass::Nic { bdf } => nic_named(bdf),
             _ => None,
         }
     }
@@ -540,8 +549,14 @@ impl HwClass {
     fn pci_dev(self) -> Option<crate::arch::imp::pci::PciDevice> {
         use crate::arch::imp::pci;
         let HwClass::Pci { class_code, bdf, .. } = self else { return None };
+        // NO DEVICE NAMED, NO DEVICE GRANTED. The kernel took the first device of the class here until
+        // 2026-12-14; which device a driver drives is a choice, and the kernel has no basis to make it (26.10).
+        // The spawner names it (the supervisor, from `hw-enumerator`), and the kernel checks what it was told.
         if bdf == 0 {
-            return pci::find_by_class(class_code);
+            crate::kprintln!(
+                "task: no device named for class {:#08x} - REFUSED, no device granted (the spawner names the device; the kernel does not choose one)",
+                class_code);
+            return None;
         }
         let d = (0..pci::MAX_DEVICES).filter_map(pci::device_at).find(|d| d.bdf == bdf)?;
         if d.class_code != class_code {
@@ -593,8 +608,8 @@ impl HwClass {
             // needs geometry as well as a window, and because its size is whatever the display turned
             // out to be.
             HwClass::Framebuffer => 0,
-            HwClass::Xhci => crate::arch::imp::pci::xhci().map_or(0, |d| d.bar[0]),
-            HwClass::Ehci => crate::arch::imp::pci::ehci().map_or(0, |d| d.bar[0]),
+            HwClass::Xhci { bdf } => xhci_named(bdf).map_or(0, |d| d.bar[0]),
+            HwClass::Ehci { bdf } => ehci_named(bdf).map_or(0, |d| d.bar[0]),
             // A DEVICE OF THE CLASS IS A DEVICE, whatever chip it turns out to be. This arm used to
             // read a per-class static AND require the vendor to be one of two the kernel had been
             // taught (`0x100E_8086` e1000, `0x8168_10EC` RTL8168). That whitelist is precisely what
@@ -602,7 +617,7 @@ impl HwClass {
             // by its own class code - and been handed no MMIO, because the kernel had not heard of
             // it. Whether a driver can drive the chip it finds is the DRIVER's judgement, and it can
             // read the vendor id for itself (InspectKernel query 14).
-            HwClass::Nic => crate::arch::imp::pci::nic()
+            HwClass::Nic { bdf } => nic_named(bdf)
                 .map_or(0, |d| crate::arch::imp::pci::first_memory_bar(&d)),
             _ => 0,
         }
@@ -635,10 +650,10 @@ impl HwClass {
     fn dma_phys_slot(self) -> &'static portable_atomic::AtomicU64 {
         match self {
             HwClass::Dwc2 => &DWC2_DMA_PHYS,
-            HwClass::AudioPwm => &AUDIO_PWM_DMA_PHYS,
-            HwClass::Xhci => &XHCI_DMA_PHYS,
-            HwClass::Ehci => &EHCI_DMA_PHYS,
-            HwClass::Nic  => &NIC_DMA_PHYS,
+            HwClass::AudioPwm { .. } => &AUDIO_PWM_DMA_PHYS,
+            HwClass::Xhci { .. } => &XHCI_DMA_PHYS,
+            HwClass::Ehci { .. } => &EHCI_DMA_PHYS,
+            HwClass::Nic { .. } => &NIC_DMA_PHYS,
             // None of these DMA, so none ever reaches here - `needs_dma()` gates every caller. They
             // return a real slot rather than panicking because an unreachable arm that aborts is a
             // crash waiting for a refactor, and a wrong-but-unused reservation is not. It must STAY
@@ -656,39 +671,27 @@ impl HwClass {
             HwClass::None | HwClass::Framebuffer | HwClass::TestIrq | HwClass::WifiSdio => &XHCI_DMA_PHYS,
         }
     }
-    /// Confine this DMA-capable driver via the IOMMU? xHCI, plus any PCI spawn whose request asks for it
-    /// (`audio-driver` does; CLAUDE.md 6.4, the 2026-10-03 amendment). Not ehci + block-driver, which
-    /// keep a stale firmware DMA pointer that confinement would fault, so they stay in passthrough.
-    fn iommu_confine(self) -> bool {
-        match self {
-            // Policy, so the caller states it (§6.4). `ehci` and `block-driver` keep a stale
-            // firmware DMA pointer that confinement would fault, which is why this was never
-            // "confine every driver" in the first place.
-            HwClass::Pci { confine, .. } => confine,
-            _ => self == HwClass::Xhci,
-        }
-    }
     /// The device's PCI BDF (bus/device/function) for the bus-master + D0 enable, or 0xFFFF if none.
     fn bdf(self) -> u32 {
         use crate::arch::imp::pci;
         use core::sync::atomic::Ordering::Relaxed;
         match self {
             HwClass::Dwc2 => 0xFFFF, // no PCI on this board, so no bus-master enable to perform
-            HwClass::AudioPwm => 0xFFFF, // the same: an SoC block, not a PCI device
+            HwClass::AudioPwm { .. } => 0xFFFF, // the same: an SoC block, not a PCI device
             HwClass::WifiSdio => 0xFFFF,
             HwClass::Framebuffer => 0xFFFF, // not a PCI device
             HwClass::TestIrq     => 0xFFFF, // not a device at all - a software-raised vector
-            // A SUPPLIED BDF WINS, because it is the caller saying WHICH device rather than the
-            // kernel guessing from a class. `find_by_class` returns the FIRST match, so on a machine
-            // with two devices of one class it picks by scan order - which is not a decision the
-            // kernel has any basis to make. Zero means "not supplied": fall back to the class.
+            // THE SUPPLIED BDF, because it is the caller saying WHICH device. `find_by_class` returns the
+            // FIRST match, so on a machine with two devices of one class it picks by scan order - which is
+            // not a decision the kernel has any basis to make. Zero means "not supplied": no device.
             HwClass::Pci { class_code, bdf, .. } if bdf != 0 => {
                 // The device `pci_dev` resolved, so the bus mastering and the confinement are the same
                 // device the window, arena and vector came from. One it refused gets none of them.
                 if self.pci_dev().is_none() {
                     return 0xFFFF;
                 }
-                // Cross-check while both paths exist (step D3 is additive until the scan goes).
+                // Said beside the first of the class, so a log shows when the device granted is NOT simply the first
+                // (the audio test's decoy, `osdev test audio`). A remark, never a decision.
                 let by_class = crate::arch::imp::pci::find_by_class(class_code).map_or(0xFFFF, |d| d.bdf);
                 if by_class != 0xFFFF && by_class != bdf {
                     crate::kprintln!(
@@ -705,24 +708,11 @@ impl HwClass {
                 }
                 bdf
             }
-            // NO BDF SUPPLIED - the kernel falls back to its own scan, and SAYS SO.
-            //
-            // This is the last thing standing between here and D3's actual goal, and until now it was
-            // silent. Every driver spawn on all four machines logged "chosen by SUPPLIED BDF", but a
-            // spawn that took THIS path logged nothing at all, so "the reporter always answers" was an
-            // inference from an absence rather than a fact - which is the exact shape of mistake this
-            // work keeps uncovering. One line converts it into evidence: if no hardware run ever
-            // prints it, the fallback is dead code and the scan can go with it.
-            HwClass::Pci { class_code, .. } => {
-                let by_class = crate::arch::imp::pci::find_by_class(class_code).map_or(0xFFFF, |d| d.bdf);
-                crate::kprintln!(
-                    "task: NO BDF supplied for class {:#08x} - fell back to the kernel's own scan, which says {:#06x}",
-                    class_code, by_class);
-                by_class
-            }
-            HwClass::Xhci => crate::arch::imp::pci::xhci().map_or(0xFFFF, |d| d.bdf),
-            HwClass::Ehci => crate::arch::imp::pci::ehci().map_or(0xFFFF, |d| d.bdf),
-            HwClass::Nic  => crate::arch::imp::pci::nic().map_or(0xFFFF, |d| d.bdf),
+            // NO BDF SUPPLIED: no device, so no bus mastering to enable (`pci_dev` said why).
+            HwClass::Pci { .. } => 0xFFFF,
+            HwClass::Xhci { bdf } => xhci_named(bdf).map_or(0xFFFF, |d| d.bdf),
+            HwClass::Ehci { bdf } => ehci_named(bdf).map_or(0xFFFF, |d| d.bdf),
+            HwClass::Nic { bdf } => nic_named(bdf).map_or(0xFFFF, |d| d.bdf),
             HwClass::None => 0xFFFF,
         }
     }
@@ -871,7 +861,51 @@ fn hw_pci_of(class: u32, dma_pages: u32, bdf: u32) -> HwClass {
 /// Does this `hw_flags` describe a PCI device? A BDF means nothing for the named non-bus kinds
 /// (`Dwc2` is soldered on, the framebuffer is a boot handoff, the test IRQ is software), so supplying
 /// one for those is a caller error worth refusing rather than ignoring.
-pub fn hw_class_is_pci(class: u32) -> bool { class & HW_PCI_FLAG != 0 }
+pub fn hw_class_is_pci(class: u32) -> bool {
+    // The EHCI kind is on PCI too, and names its device as a class does (backlog/fixed/129); the NIC and xHCI kinds
+    // name one where theirs is on a bus (backlog/fixed/130).
+    class & HW_PCI_FLAG != 0 || matches!(class & !HW_PCI_CONFINE, kind::EHCI | kind::NIC | kind::XHCI)
+}
+
+/// The bus device the spawner named for a kind at `bdf`, checked to be of `class`: `None`, said, when no device
+/// is there or it is another class. Never a search: the kernel does not choose a device (26.10).
+fn kind_on_bus(bdf: u32, class: u32, what: &str) -> Option<crate::arch::imp::pci::PciDevice> {
+    use crate::arch::imp::pci;
+    match (0..pci::MAX_DEVICES).filter_map(pci::device_at).find(|d| d.bdf == bdf) {
+        Some(d) if d.class_code == class => Some(d),
+        Some(d) => {
+            crate::kprintln!("task: BDF {:#06x} was named as {} but is class {:#08x} - REFUSED, no device granted", bdf, what, d.class_code);
+            None
+        }
+        None => {
+            crate::kprintln!("task: BDF {:#06x} was named as {} and no device is there - REFUSED, no device granted", bdf, what);
+            None
+        }
+    }
+}
+
+/// The xHCI a spawn of the kind names: the bus device at `bdf`, or with 0 the controller soldered to this board's
+/// SoC (`pci::xhci_on_soc`, the VisionFive's). Never the first of the class (backlog/fixed/130).
+fn xhci_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
+    if bdf == 0 { crate::arch::imp::pci::xhci_on_soc() } else { kind_on_bus(bdf, 0x0C_03_30, "an xHCI") }
+}
+
+/// The ethernet controller a spawn of the kind names: the bus device at `bdf`, or with 0 the SoC's MAC where the
+/// arch offers it as a window (`pci::nic_on_soc`, the VisionFive's); the Pi 4's GENET is a fixed block instead.
+fn nic_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
+    if bdf == 0 { crate::arch::imp::pci::nic_on_soc() } else { kind_on_bus(bdf, 0x02_00_00, "an ethernet controller") }
+}
+
+/// The EHCI the spawner named at `bdf`, checked: `None`, said, when none was named or the device there is not
+/// an EHCI. The kernel never picks one (26.10, backlog/fixed/129).
+fn ehci_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
+    use crate::arch::imp::pci;
+    if bdf == 0 {
+        crate::kprintln!("task: no EHCI named - REFUSED, no device granted (the spawner names the device; the kernel does not choose one)");
+        return None;
+    }
+    kind_on_bus(bdf, 0x0C_03_20, "an EHCI")
+}
 
 /// The named device kinds a spawn request may carry (the SDK's `hwclass` constants), shared with the
 /// arch layer: it answers by KIND - is this kind present, map its window, can its power be cut - and
@@ -887,17 +921,47 @@ pub mod kind {
     pub const WIFI_SDIO: u32 = 9;
 }
 
+/// Which ethernet controller is SOLDERED TO THE SOC, as the arch's boot probe found it - the answer to
+/// `arch::imp::soc_nic` and InspectKernel query 29. A SoC MAC is on no bus, so it has no vendor/device
+/// pair for query 14 to report; without this a driver could only infer it from the instruction set,
+/// which names the CPU and not the board (`backlog/fixed/21`). These name DEVICES, never an ISA.
+/// Which system-on-chip this board is built on (InspectKernel query 30). A fact the kernel already holds - each
+/// port is built for, or reads from its device tree, the SoC it runs on - so a driver for a FIXED device can tell
+/// the boards that carry that device apart without a word passed from its spawner and without inferring the board
+/// from its instruction set (`docs/driver-library.md`, "The contributor's door"). It names a CHIP, never an ISA:
+/// a second board on the same chip gives the same answer, and that is right, because the device is the chip's.
+pub mod soc {
+    /// No system-on-chip this kernel knows by name: a PC, QEMU's `virt`, or a stub port.
+    pub const NONE: u32 = 0;
+    /// Broadcom BCM2836 (the Raspberry Pi 2, and QEMU's `raspi2b`).
+    pub const BCM2836: u32 = 1;
+    /// Broadcom BCM2711 (the Raspberry Pi 4, and QEMU's `raspi4b`).
+    pub const BCM2711: u32 = 2;
+    /// StarFive JH7110 (the VisionFive 2 Lite).
+    pub const JH7110: u32 = 3;
+}
+
+pub mod soc_nic {
+    /// None found - the machine's NIC, if any, is on a bus (query 14) or behind a USB host.
+    pub const NONE: u32 = 0;
+    /// Broadcom GENET (the Raspberry Pi 4).
+    pub const GENET: u32 = 1;
+    /// Synopsys DesignWare MAC (the StarFive JH7110 on the VisionFive 2).
+    pub const DWMAC: u32 = 2;
+}
+
 /// Resolve a spawn request's device class to the kernel's own scan results.
 fn hw_class_of(class: u32) -> HwClass {
     if class & HW_PCI_FLAG != 0 { return hw_pci_of(class, 0, 0); }
-    match class {
-        kind::NIC => HwClass::Nic,
-        kind::XHCI => HwClass::Xhci,
-        kind::EHCI => HwClass::Ehci,
+    // A kind may carry the confinement bit, as a PCI class does (backlog/fixed/129); it is not part of the kind.
+    match class & !HW_PCI_CONFINE {
+        kind::NIC => HwClass::Nic { bdf: 0 },
+        kind::XHCI => HwClass::Xhci { bdf: 0 },
+        kind::EHCI => HwClass::Ehci { bdf: 0 },
         kind::DWC2 => HwClass::Dwc2,
         kind::FRAMEBUFFER => HwClass::Framebuffer,
         kind::TEST_IRQ => HwClass::TestIrq,
-        kind::AUDIO_PWM => HwClass::AudioPwm,
+        kind::AUDIO_PWM => HwClass::AudioPwm { clock_hz: 0 },
         kind::WIFI_SDIO => HwClass::WifiSdio,
         _ => HwClass::None,
     }
@@ -917,8 +981,8 @@ fn hw_class_of(class: u32) -> HwClass {
 /// caller's design.
 fn hw_irqs_for(class: HwClass) -> &'static [u8] {
     match class {
-        HwClass::Xhci => &[crate::arch::imp::interrupts::XHCI_MSI_VECTOR],
-        HwClass::Ehci => &[crate::arch::imp::interrupts::EHCI_MSI_VECTOR],
+        HwClass::Xhci { .. } => &[crate::arch::imp::interrupts::XHCI_MSI_VECTOR],
+        HwClass::Ehci { .. } => &[crate::arch::imp::interrupts::EHCI_MSI_VECTOR],
         // THROUGH THE SEAM, like the two above it. These read
         //
         //     #[cfg(target_arch = "arm")]      HwClass::Dwc2 => &[arch::imp::irq::USB_VECTOR],
@@ -933,7 +997,9 @@ fn hw_irqs_for(class: HwClass) -> &'static [u8] {
         // defined `GENET_VECTOR = 0x2A` - a second copy of a constant, inside the leak (Commandment
         // III). The seam answer names the constant.
         HwClass::Dwc2 => crate::arch::imp::interrupts::DWC2_VECTORS,
-        HwClass::Nic  => crate::arch::imp::interrupts::SOC_NIC_VECTORS,
+        HwClass::Nic { bdf: 0 } => crate::arch::imp::interrupts::SOC_NIC_VECTORS,
+        // A card on a bus named by kind is served as the kind always served one: no vector, the driver polls.
+        HwClass::Nic { .. } => &[],
         // The SOFTWARE test interrupt (§22 IR1): `control` raises vector 33 with FireIrq and the
         // kernel must route it to the registered driver's endpoint. It is a vector like any other -
         // the caller names the class and the kernel states the number - which is what lets the probe
@@ -942,7 +1008,7 @@ fn hw_irqs_for(class: HwClass) -> &'static [u8] {
         HwClass::Framebuffer | HwClass::None => &[],
         // No vector: the DMA engine's interrupt lines are shared between channels, and routing one
         // would hand over the others'. The driver polls its ring, which `gs::driver::irq` supports.
-        HwClass::AudioPwm | HwClass::WifiSdio => &[],
+        HwClass::AudioPwm { .. } | HwClass::WifiSdio => &[],
         // NO VECTOR YET, and this is the honest edge of step D1 rather than an oversight.
         //
         // The named classes above return a vector the KERNEL assigned and programmed into the
@@ -999,27 +1065,12 @@ pub mod privbits {
     /// still refuses it unless the caller may delegate it, and the supervisor's table simply does not
     /// set it elsewhere.
     pub const GPIO:            u32 = 1 << 8;
-    /// SET_CLOCK with READ, not WRITE. The narrow right: raise the persisted clock FLOOR, which only
-    /// constrains which clock values are acceptable - where WRITE would let the holder step every
-    /// task's view of the time of day. Granting plain SET_CLOCK instead would hand over exactly the
-    /// authority that split was built to withhold, and would fail anyway (a WRITE cap does not satisfy
-    /// a READ check).
-    pub const SET_CLOCK_FLOOR: u32 = 1 << 9;
-    /// SET_CLOCK with WRITE: SET the wall clock (net-stack held it for SNTP on RTC-less ARM; nothing does
-    /// since the clock moved to `time`, and no syscall spends it - `SET_CLOCK_RESOURCE`). Distinct
-    /// from SET_CLOCK_FLOOR above, which is the same resource with READ - see the note there for why
-    /// the split exists and must not be collapsed.
-    pub const SET_CLOCK:       u32 = 1 << 10;
-    /// NET_DEVICE: move ethernet frames through the in-kernel network device (`NetFrame*`/`NetInfo`,
-    /// syscalls 42-44). HELD BY NOTHING NOW: on arm32 the USB-net device moved into the `dwc2`
-    /// SERVICE, and on aarch64 GENET moved into `nic-driver` itself, which drives the MAC through its
-    /// own register window. The syscalls are stubs, the supervisor does not hold the bit (so cannot
-    /// delegate it), and no spawn row asks for it - see `service_privileges` and `backlog/21`.
-    ///
-    /// It got a bit when `nic-driver`'s image moved to the supervisor, so that a moved service could
-    /// still receive an authority it then used. The bit stays so that a request naming it is
-    /// understood and refused by `privileges_caller_lacks`, rather than silently ignored.
-    pub const NET_DEVICE:      u32 = 1 << 11;
+    // Bits 9 and 10 were SET_CLOCK_FLOOR and SET_CLOCK, the two strengths of a wall-clock authority
+    // that nothing checked once the clock moved to the `time` service (clock slice 3). Removed with
+    // their resource (backlog/fixed/59). The bits stay unassigned rather than reused, and `KNOWN` leaves them
+    // out, so a spawner that still asks for one is refused as asking for an unknown privilege.
+    // Bit 11 was NET_DEVICE, the in-kernel network device's authority, removed with its syscalls and
+    // resource (backlog/fixed/21). Unassigned, so a request naming it is refused as an unknown privilege.
     /// PCI_CFG: read PCI configuration space through the legacy CF8/CFC ports (step D2).
     ///
     /// READ-ONLY, permanently, and the kernel enforces WHICH PORTS rather than what they mean. CF8
@@ -1036,21 +1087,22 @@ pub mod privbits {
     /// POWER_OFF: turn the machine off, now or at the kernel's one deadline, or halt every core where it cannot
     /// (`PowerOff`, syscall 56). Held by the shell for the operator, beside REBOOT (`docs/shutdown.md`).
     pub const POWER_OFF:       u32 = 1 << 14;
+    /// PACKAGE_CONTROL: ask the supervisor to start, stop or replace an installed package, and nothing else. No
+    /// syscall checks it; the kernel stamps it on what its holder sends (`Message::sender_packages`). Held by
+    /// `godspeed-pm` (backlog/fixed/118).
+    pub const PACKAGE_CONTROL: u32 = 1 << 15;
     /// Every bit this kernel understands. Anything outside it is refused, so a newer spawner cannot
     /// quietly ask for a privilege this kernel would ignore.
     pub const KNOWN: u32 = SPAWN | CONSOLE_PUSH | INTROSPECT | SERVICE_CONTROL
                          | FIRE_IRQ | REBOOT | ACQUIRE_ANY | RESOURCE_MINT
-                         | GPIO | SET_CLOCK_FLOOR | SET_CLOCK | NET_DEVICE | PCI_CFG | CPU_CLOCK | POWER_OFF;
+                         | GPIO | PCI_CFG | CPU_CLOCK | POWER_OFF | PACKAGE_CONTROL;
 }
 
-/// Which requested privilege the CALLING task does not itself hold, if any.
-///
-/// `None` means every requested bit is one the caller could already exercise, so passing it to a
-/// child grants nothing new - the same non-escalation argument as an installed cap (7.3).
-pub fn privileges_caller_lacks(requested: u32) -> Option<&'static str> {
+/// Each privilege bit, the resource whose GRANT cap a spawner must hold to pass it on, and its name.
+/// `privileges_caller_lacks` walks it; the assertion below holds it to `KNOWN` at compile time.
+const PRIVILEGE_CHECKS: [(u32, crate::capability::cap::ResourceId, &str); 13] = {
     use crate::capability::*;
-    if requested & !privbits::KNOWN != 0 { return Some("an unknown privilege bit"); }
-    let checks: [(u32, ResourceId, &'static str); 15] = [
+    [
         (privbits::SPAWN,           SPAWN_RESOURCE,           "SPAWN"),
         (privbits::CONSOLE_PUSH,    CONSOLE_PUSH_RESOURCE,    "CONSOLE_PUSH"),
         (privbits::INTROSPECT,      INTROSPECT_RESOURCE,      "INTROSPECT"),
@@ -1060,20 +1112,62 @@ pub fn privileges_caller_lacks(requested: u32) -> Option<&'static str> {
         (privbits::ACQUIRE_ANY,     ACQUIRE_ANY_RESOURCE,     "ACQUIRE_ANY"),
         (privbits::RESOURCE_MINT,   RESOURCE_MINT_RESOURCE,   "RESOURCE_MINT"),
         (privbits::GPIO,            GPIO_DEVICE_RESOURCE,     "GPIO"),
-        (privbits::SET_CLOCK_FLOOR, SET_CLOCK_RESOURCE,       "SET_CLOCK_FLOOR"),
-        (privbits::SET_CLOCK,       SET_CLOCK_RESOURCE,       "SET_CLOCK"),
-        (privbits::NET_DEVICE,      NET_DEVICE_RESOURCE,      "NET_DEVICE"),
         (privbits::PCI_CFG,         PCI_CFG_RESOURCE,         "PCI_CFG"),
         (privbits::CPU_CLOCK,       CPU_CLOCK_RESOURCE,       "CPU_CLOCK"),
         (privbits::POWER_OFF,       POWER_OFF_RESOURCE,       "POWER_OFF"),
-    ];
-    for (bit, res, label) in checks {
+        (privbits::PACKAGE_CONTROL, PACKAGE_CONTROL_RESOURCE, "PACKAGE_CONTROL"),
+    ]
+};
+
+/// Checked by every build: a privilege added to `KNOWN` without a row here would pass a spawn
+/// request's check unexamined (it is inside `KNOWN`, so not refused as unknown, and no row asks the
+/// caller to hold it), which is ambient authority (3.1). So each row is one bit, no two rows share a
+/// bit or a resource, the rows together are exactly `KNOWN`, and every pair the supervisor may
+/// delegate (`SUPERVISOR_DELEGATABLE`) is the row for its bit - a privilege is checked against the
+/// resource it is minted as (MISCIS-Lean `PrivsOK`).
+const _: () = {
+    let mut all = 0u32;
+    let mut i = 0;
+    while i < PRIVILEGE_CHECKS.len() {
+        let (bit, res, _) = PRIVILEGE_CHECKS[i];
+        assert!(bit.count_ones() == 1, "a privilege row is not one bit");
+        assert!(all & bit == 0, "two privilege rows share a bit");
+        all |= bit;
+        let mut j = 0;
+        while j < i {
+            assert!(PRIVILEGE_CHECKS[j].1 .0 != res.0, "two privilege rows share a resource");
+            j += 1;
+        }
+        i += 1;
+    }
+    assert!(all == privbits::KNOWN, "PRIVILEGE_CHECKS does not cover exactly privbits::KNOWN");
+    let mut d = 0;
+    while d < SUPERVISOR_DELEGATABLE.len() {
+        let (bit, res) = SUPERVISOR_DELEGATABLE[d];
+        let mut found = false;
+        let mut k = 0;
+        while k < PRIVILEGE_CHECKS.len() {
+            if PRIVILEGE_CHECKS[k].0 == bit && PRIVILEGE_CHECKS[k].1 .0 == res.0 { found = true; }
+            k += 1;
+        }
+        assert!(found, "a SUPERVISOR_DELEGATABLE pair is not the PRIVILEGE_CHECKS row for its bit");
+        d += 1;
+    }
+};
+
+/// Which requested privilege the CALLING task does not itself hold, if any.
+///
+/// `None` means every requested bit is one the caller could already exercise, so passing it to a
+/// child grants nothing new - the same non-escalation argument as an installed cap (7.3).
+pub fn privileges_caller_lacks(requested: u32) -> Option<&'static str> {
+    if requested & !privbits::KNOWN != 0 { return Some("an unknown privilege bit"); }
+    for (bit, res, label) in PRIVILEGE_CHECKS {
         // GRANT, not WRITE. Delegating an authority and EXERCISING it are different rights (7.4), and
         // conflating them would force the supervisor to hold every privilege it might ever pass on -
         // a maximally-privileged supervisor that could mint resources, reboot the machine and inject
         // keystrokes, purely so it could delegate those things. With GRANT-only caps it can pass them
         // on and never use them, which is strictly less authority than the alternative.
-        if requested & bit != 0 && !scheduler::current_task_holds_resource(res, Rights::GRANT) {
+        if requested & bit != 0 && !scheduler::current_task_holds_resource(res, crate::capability::Rights::GRANT) {
             return Some(label);
         }
     }
@@ -1099,12 +1193,10 @@ const SUPERVISOR_DELEGATABLE: &[(u32, crate::capability::cap::ResourceId)] = &[
     (privbits::FIRE_IRQ,        FIRE_IRQ_RESOURCE),
     (privbits::REBOOT,          REBOOT_RESOURCE),
     (privbits::GPIO,            GPIO_DEVICE_RESOURCE),
-    (privbits::SET_CLOCK_FLOOR, SET_CLOCK_RESOURCE),
-    (privbits::SET_CLOCK,       SET_CLOCK_RESOURCE),
-    (privbits::NET_DEVICE,      NET_DEVICE_RESOURCE),
     (privbits::PCI_CFG,         PCI_CFG_RESOURCE),
     (privbits::CPU_CLOCK,       CPU_CLOCK_RESOURCE),
     (privbits::POWER_OFF,       POWER_OFF_RESOURCE),
+    (privbits::PACKAGE_CONTROL, PACKAGE_CONTROL_RESOURCE),
 ];
 
 /// The privileges a CATALOGUE spawn is granted (`service_privileges`). The catalogue is `supervisor`
@@ -1119,14 +1211,11 @@ struct Privileges {
     fire_irq:        bool, // FIRE_IRQ: inject a test interrupt (`control` only - C1-6)
     reboot:          bool, // REBOOT: hardware-reset the machine (shell `reboot` only - SEC-2)
     acquire_any:     bool, // ACQUIRE_ANY: reach ARBITRARY services by name via AcquireSendCap (§3.1)
-    net_device:      bool, // NET_DEVICE: move ethernet frames via an in-kernel net device (held by nothing now)
     pci_cfg:         bool, // PCI_CFG: read PCI config space via CF8/CFC (hw-enumerator, step D2)
     cpu_clock:       bool, // CPU_CLOCK: set the Arm cores to their minimum or maximum rate (power)
     power_off:       bool, // POWER_OFF: turn the machine off, or halt it (the shell)
-    usb_disk:        bool, // USB_DISK: read/write blocks on an in-kernel USB mass-storage device (held by nothing now)
+    package_control: bool, // PACKAGE_CONTROL: ask the supervisor to start or stop a package (godspeed-pm)
     gpio:            bool, // GPIO_DEVICE: drive the SoC GPIO pins (ARM `gpio` shell command)
-    set_clock:       bool, // SET_CLOCK (WRITE): set the wall clock (no syscall spends it now; SET_CLOCK_RESOURCE)
-    set_clock_floor: bool, // SET_CLOCK (READ): raise the persisted clock floor only (the shell)
     /// IMAGE_SPAWN: start a task from a CALLER-SUPPLIED image (`SpawnImage`). The supervisor alone -
     /// see `IMAGE_SPAWN_RESOURCE` for why this is not the same authority as `spawn`, and why it is
     /// deliberately absent from `SUPERVISOR_DELEGATABLE`.
@@ -1183,25 +1272,9 @@ fn service_privileges(name: &str) -> Privileges {
         // NEGATIVE pin - deliberately excluded so it holds no ACQUIRE_ANY (proves AcquireSendCap denies
         // a non-holder). Ordinary services get none; their AcquireSendCap is limited to declared peers.
         acquire_any: matches!(name, "supervisor"),
-        // NET_DEVICE, GPIO_DEVICE, USB_DISK and SET_CLOCK were once kernel-only BY-NAME grants here (the
-        // U15 / userspace-audit A5-U1 doctrine). None is granted by name any more: GPIO and the clock
-        // bits travel in the spawn request like every other privilege, and NET_DEVICE and USB_DISK are
-        // held by nothing (below).
-        // NOTHING HOLDS NET_DEVICE ANY MORE, for the same two reasons `usb_disk` below reads
-        // `false`, and this arm is now dead in exactly the same way that one is.
-        //
-        // (a) It named `nic-driver` alone, and `nic-driver`'s image moved to the SUPERVISOR - this
-        //     table is only the fallback for a catalogue spawn (`None => service_privileges(name)`)
-        //     and the kernel catalogue is `supervisor` alone, so the arm could not fire even if the
-        //     authority were still wanted.
-        // (b) It is not wanted. arm32 left this set when its USB-net device moved into the `dwc2`
-        //     service; aarch64 left it when GENET moved into `nic-driver` itself (CLAUDE.md §6.4,
-        //     2026-08-09) and the service began driving the MAC through its own register window. The
-        //     NetFrame syscalls 42-44 have had no caller in any service since - `backlog/21` - and
-        //     the supervisor stopped requesting the privilege in `10d3b43e`, which booted on the Pi 4
-        //     with DHCP, ARP, ping and SNTP all working. So the capability has already been absent on
-        //     hardware for a boot; this removes the dead arm rather than changing anything.
-        net_device: false,
+        // GPIO_DEVICE was once a kernel-only BY-NAME grant here (the U15 / userspace-audit A5-U1 doctrine),
+        // with NET_DEVICE, USB_DISK and SET_CLOCK; GPIO travels in the spawn request now, and the other
+        // three were removed with the in-kernel devices they gated (backlog/fixed/21, backlog/fixed/59).
         // No service in the KERNEL's catalogue holds PCI_CFG. `hw-enumerator` is a moved service -
         // the supervisor owns its image and requests this privilege in the spawn request, which the
         // kernel grants only because the supervisor itself holds a GRANT cap for it. That is step C's
@@ -1212,21 +1285,10 @@ fn service_privileges(name: &str) -> Privileges {
         cpu_clock: false,
         // POWER_OFF: the same shape - the shell's spawn request asks for it.
         power_off: false,
-        // Nothing holds USB_DISK any more. It named `block-driver` alone, and `block-driver`'s image
-        // moved to the supervisor - so this arm could not fire even if the authority were still
-        // wanted, and it is not: the driver reaches its stick through the `dwc2` / `xhci` service over
-        // IPC on both ARM ports. Left as `false` rather than deleted along with the resource and its
-        // three syscalls, which is a separate change (audit SEC-37).
-        usb_disk: false,
+        // PACKAGE_CONTROL: the same shape - godspeed-pm's spawn request asks for it.
+        package_control: false,
         //   the shell's `gpio` command drives the SoC pins (the gated `Gpio` syscall, 45).
         gpio: false, // delegated in the spawn request (step C)
-        //   SET_CLOCK, in two strengths (rights narrow, §7.4): WRITE = set the wall clock, READ = raise
-        //   the persisted clock FLOOR only. NO SYSCALL CHECKS EITHER any more: the wall clock moved to the
-        //   `time` SERVICE in clock slice 3, so `SET_CLOCK_RESOURCE` is minted and never spent (see its
-        //   note in `capability/mod.rs`, `backlog/59`). The supervisor still delegates SET_CLOCK_FLOOR to
-        //   the shell and no longer requests SET_CLOCK for net-stack.
-        set_clock:       false, // never by name; see above
-        set_clock_floor: false, // delegated in the spawn request (step C)
     }
 }
 
@@ -1265,44 +1327,21 @@ fn service_config(name: &str) -> Option<(&'static str, ServiceConfig)> {
 // Public spawn API.
 // ---------------------------------------------------------------------------
 
-/// Resolve which core a spawn lands on: an explicit (strict) override, else the
-/// preferred core (falling back, loudly, to round-robin if it isn't ready), else
-/// round-robin across ready cores (`preferred_core == u32::MAX`).
-fn resolve_spawn_core(core_override: Option<u32>, preferred_core: u32) -> Result<u32, SpawnError> {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static RR: AtomicU32 = AtomicU32::new(0);
-    match core_override {
-        // A core requested with SPAWN_FLAG_CORE_STRICT - an operator's `--core N`, or a restart's
-        // placement_override - is STRICT (§9.2): if it is not ready, REJECT with PlacementInvalid
-        // rather than placing the service on a core no scheduler runs (which would strand it).
-        //
-        // NOT this arm: a CONTRACT's `placement.core`. That arrives as `preferred_core` (see
-        // `SPAWN_FLAG_CORE_STRICT` in syscall/dispatch.rs) and is rerouted, not rejected - which is
-        // what §9.2 and §13.2 forbid in the strictest language the constitution uses. That gap is
-        // backlog/01 and is a CLAUDE.md decision, not an implementation one. What the arm below
-        // does guarantee is that the reroute is LOUD.
-        Some(n) if crate::smp::core::is_ready(n) => Ok(n),
-        Some(_) => Err(SpawnError::PlacementInvalid),
-        None if preferred_core == u32::MAX => {
-            let count = crate::smp::core::ready_count() as u32;
-            Ok(if count == 0 { 0 } else { RR.fetch_add(1, Ordering::Relaxed) % count })
-        }
-        None => {
-            if crate::smp::core::is_ready(preferred_core) {
-                Ok(preferred_core)
-            } else {
-                // A PREFERENCE that could not be honoured is reported (invariant 12). It stays a
-                // reroute - §11.3 needs a machine with fewer ready cores to come up - but a silent
-                // reroute is the exact failure backlog/01 opened on, and saying so costs nothing.
-                let count = crate::smp::core::ready_count() as u32;
-                let chosen = RR.fetch_add(1, Ordering::Relaxed) % count.max(1);
-                crate::kprintln!(
-                    "task: preferred core {} is not ready - placing on core {} instead (§9.2 preference)",
-                    preferred_core, chosen);
-                Ok(chosen)
-            }
-        }
+/// The core a spawn named, if it is ready; otherwise `PlacementInvalid`, said. The SPAWNER chooses every core (9.2):
+/// a required one, a preferred one while it is up, or one of its own choosing. The kernel placed a spawn that named
+/// none, or whose preferred core was down, by its own round-robin until 2026-12-14, a choice made for the service
+/// (26.10, backlog/fixed/130).
+fn resolve_spawn_core(core_id: u32) -> Result<u32, SpawnError> {
+    if crate::smp::core::is_ready(core_id) {
+        return Ok(core_id);
     }
+    // SAID, because the syscall's answer is a bare -1 and the refusal is the whole point (invariant 12).
+    if core_id == u32::MAX {
+        crate::kprintln!("task: no core named - spawn REFUSED (PlacementInvalid, §9.2: the spawner names the core)");
+    } else {
+        crate::kprintln!("task: required core {} is not ready - spawn REFUSED (PlacementInvalid, §9.2)", core_id);
+    }
+    Err(SpawnError::PlacementInvalid)
 }
 
 /// Spawn a task from an image the CALLER supplied (step C, `SpawnImage`).
@@ -1321,11 +1360,8 @@ fn resolve_spawn_core(core_override: Option<u32>, preferred_core: u32) -> Result
 pub fn spawn_from_image(
     name:              &str,
     image:             crate::loader::ImageSource,
-    // A STRICT placement: reject with `PlacementInvalid` if that core is not ready (§9.2).
-    core_override:     Option<u32>,
-    // The service's PREFERRED core (`u32::MAX` = none): used only when there is no override, and
-    // falls back to round-robin if that core is not ready, so a machine with fewer cores still boots.
-    core_preferred:    u32,
+    // The core the spawner chose: placed there, or refused with `PlacementInvalid` if it is not ready (§9.2).
+    core:              u32,
     memory_limit:      u64,
     has_recv_endpoint: bool,
     has_console_read:  bool,
@@ -1356,6 +1392,8 @@ pub fn spawn_from_image(
     watched:           bool,
     // A live handover (`SPAWN_FLAG_HANDOVER`): start beside the ONE task already running under this name.
     handover:          bool,
+    // The clock rate to start for the audio PWM kind, the spawner's choice; 0 for every other spawn (backlog/fixed/130).
+    hw_clock_hz:       u32,
 ) -> Result<Option<EndpointId>, SpawnError> {
     if service_config(name).is_some() {
         crate::kprintln!("task: SpawnImage '{}' rejected: that name belongs to the kernel catalogue", name);
@@ -1374,11 +1412,23 @@ pub fn spawn_from_image(
         }
     }
 
-    let core_id = resolve_spawn_core(core_override, core_preferred)?;
-    let mem = if memory_limit == 0 { 64 * 1024 * 1024 } else { memory_limit };
+    let core_id = resolve_spawn_core(core)?;
+    let mem = memory_limit;
 
-    let hw = if hw_class & HW_PCI_FLAG != 0 { hw_pci_of(hw_class, dma_pages, bdf) }
-             else { hw_class_of(hw_class) };
+    let hw = match if hw_class & HW_PCI_FLAG != 0 { hw_pci_of(hw_class, dma_pages, bdf) } else { hw_class_of(hw_class) } {
+        // The EHCI kind is on PCI, so it carries the device the spawner named, as a class does; the NIC and xHCI kinds
+        // carry it where their device is on a bus, and 0 for the SoC's (backlog/fixed/130).
+        HwClass::Ehci { .. } => HwClass::Ehci { bdf },
+        HwClass::Nic { .. } => HwClass::Nic { bdf },
+        HwClass::Xhci { .. } => HwClass::Xhci { bdf },
+        // The audio PWM's clock is started at the rate the spawner named (backlog/fixed/130).
+        HwClass::AudioPwm { .. } => HwClass::AudioPwm { clock_hz: hw_clock_hz },
+        h => h,
+    };
+    // Whether to put the device behind the IOMMU (6.4) is the SPAWNER's to say, for a kind as for a PCI class:
+    // the request's `HW_PCI_CONFINE` bit. The kernel decided it for kinds until 2026-12-14 (an xHCI by kind was
+    // confined, anything else not), which is a choice made for a driver (26.10, backlog/fixed/129).
+    let confine = match hw { HwClass::Pci { confine, .. } => confine, _ => hw_class & HW_PCI_CONFINE != 0 };
 
     // A PCI driver that asked for an interrupt gets a pool vector, allocated once per DEVICE and
     // programmed into its MSI. Held in a local so it can be passed as a slice - `hw_irqs_for`
@@ -1395,12 +1445,12 @@ pub fn spawn_from_image(
     // nothing linking the two (backlog/fixed/80 K27); the supervisor's row is now the one statement. An
     // MSI is reprogrammed; an INTx controller (the T630) has its IOAPIC entries re-aimed instead
     // (K17). The result is not an error either way: false only says the controller is on INTx.
-    if hw == HwClass::Ehci {
-        crate::arch::imp::pci::program_ehci_msi(core_id);
+    if let HwClass::Ehci { bdf } = hw {
+        crate::arch::imp::pci::program_ehci_msi(core_id, bdf);
     }
     let result = spawn_service_with_image(name, image, core_id, has_recv_endpoint, peers, mode,
                                           peers_grant, mem, irqs, has_console_read,
-                                          Some(privileges), Some(hw), dma_pages, installs, watched);
+                                          Some(privileges), Some(hw), confine, dma_pages, installs, watched);
     if let Err(ref e) = result {
         crate::kprintln!("task: SpawnImage '{}' failed: {:?}", name, e);
     }
@@ -1418,6 +1468,11 @@ pub fn spawn_from_image(
 /// line are kept (legitimate lifecycle output, one line each).
 const SPAWN_TRACE: bool = false;
 
+/// The slot of a spawn granted the framebuffer that has not yet committed, or `usize::MAX`. One
+/// display, so one word: set at the grant, cleared at commit, and read by `cleanup_partial_spawn` to
+/// give the screen back when a spawn fails between the two (backlog/90 D15).
+static FB_GRANTED_TO: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(usize::MAX);
+
 /// Undo a partially-built spawn on any error path (V2, kernel-audit-2).
 ///
 /// A spawn that fails AFTER the recv-endpoint block (a later driver MMIO/DMA map, or the
@@ -1428,14 +1483,32 @@ const SPAWN_TRACE: bool = false;
 /// Under a `chaos max-carnage` + `mem-pressure` storm those failures accumulate into a kernel
 /// panic. This unwinds the endpoint registrations (mirroring the endpoint-teardown half of
 /// `kill_task_by_slot` for a task that never ran - so no blocked waiters / delegated resources
-/// to handle) and releases the reserved task slot.
+/// to handle), quiesces a device the spawn enabled, gives back a display it was granted, and
+/// releases the reserved task slot. The address space is not this function's: the spawn's
+/// `UnstartedSpace` gives it back when the error return drops it (backlog/90 D15).
 ///
 /// `own_endpoint` is `None` for a service with no recv endpoint (and at the pre-endpoint cap
-/// inserts), in which case only the task slot is released - identical to the prior behaviour.
+/// inserts), in which case no recv endpoint is unwound; the device, the display, the reply
+/// endpoint and the task slot are still given back.
 fn cleanup_partial_spawn(task_slot: usize, name: &str, own_endpoint: Option<EndpointId>) {
-    // The device record too: a spawn can fail after recording it, and the kill path quiesces whatever
-    // device a slot's record names, so a stale one would be inherited by the next task in this slot.
-    let _ = crate::task::scheduler::take_task_hw_bdf(task_slot);
+    // The device too: a spawn can fail after it turned on the device's bus mastering, and this threw the
+    // record away, so the controller was left mastering with no driver and no record of it (backlog/90
+    // D15). It is quiesced as the kill path quiesces it - and not while a live handover's predecessor
+    // still drives it. Taken, so the next task in this slot cannot inherit it.
+    let bdf = crate::task::scheduler::take_task_hw_bdf(task_slot);
+    if bdf != 0xFFFF {
+        crate::kprintln!("spawn[dma]: '{}' failed after its device {:#x} was enabled - quiescing it", name, bdf);
+        crate::task::scheduler::quiesce_device_of(task_slot, bdf);
+    }
+    // And the display: a spawn granted the framebuffer has already stopped the kernel drawing
+    // (`bootcon::release`), so failing after that left the screen with no owner at all. The kind is
+    // recorded only at commit, which a failed spawn never reaches, so the grant is marked on its own.
+    if FB_GRANTED_TO.compare_exchange(task_slot, usize::MAX, core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Relaxed).is_ok()
+        && scheduler::other_live_holder_of_kind(kind::FRAMEBUFFER, task_slot).is_none()
+    {
+        crate::kprintln!("spawn[fb]: '{}' failed after the framebuffer was granted - the kernel takes the screen back", name);
+        crate::bootcon::reclaim_on_death();
+    }
     // A spawn that fails half-way must give back BOTH endpoints, for the same reason death must:
     // a leaked endpoint is permanent, and enough of them fill the routing table and take the kernel
     // down. Read-and-clear, so a later kill of this slot cannot reclaim the same one twice.
@@ -1443,6 +1516,12 @@ fn cleanup_partial_spawn(task_slot: usize, name: &str, own_endpoint: Option<Endp
         let _ = crate::ipc::routing::kill_endpoint(rep);
         crate::capability::table::mark_dead_resource(
             crate::capability::cap::ResourceId::from(rep));
+        // And the ID, as the kill path frees it (`scheduler.rs`, after the same two steps). Killed and
+        // marked dead but never freed, every spawn that failed past this point kept one id for good,
+        // and nothing sweeps a dead entry back to the free list (backlog/90 D15). Its IRQ routes first,
+        // as on the kill path: LIFO reuse would otherwise hand the next endpoint this one's lines.
+        let _ = crate::interrupt::route::unregister_endpoint(rep);
+        crate::ipc::free_endpoint_id(rep);
     }
     if let Some(ep_id) = own_endpoint {
         // Mark the routing entry Dead (recyclable) + drain its queue + bump generation.
@@ -1464,6 +1543,8 @@ fn cleanup_partial_spawn(task_slot: usize, name: &str, own_endpoint: Option<Endp
                     name, ep_id, other);
             }
         }
+        // The routes a spawn wired to this endpoint go with it, before the id can be reused (D15).
+        let _ = crate::interrupt::route::unregister_endpoint(ep_id);
         crate::ipc::free_endpoint_id(ep_id);
     }
     scheduler::release_task_slot(task_slot);
@@ -1495,6 +1576,8 @@ fn spawn_service_with_image(
     // `Some(class)` = the SPAWNER named the device this service drives. `None` = resolve it by name
     // from `service_hw`, the catalogue path, which goes away with the catalogue.
     hw_override:       Option<HwClass>,
+    // Put that device behind the IOMMU where one can confine it: the spawner's word (`HW_PCI_CONFINE`, 6.4).
+    hw_confine:        bool,
     // The DMA arena's size in pages, from the spawn request: the driver's fact, never the kernel's. 0 for
     // a spawn with no device (the supervisor's own).
     dma_asked:         u32,
@@ -1528,6 +1611,10 @@ fn spawn_service_with_image(
     // 1. Parse ELF.
     let crate::loader::LoadedElf { mut page_table, entry_va, mapped_bytes: elf_mapped_bytes } =
         crate::loader::load_from(&image)?;
+    // From here every early return gives the address space back (backlog/90 D15): the guard owns it
+    // until the task is committed, and an error drops it. A failed spawn used to keep every frame it had
+    // mapped, and the supervisor's retry leaked another set each time.
+    let mut unstarted = crate::memory::UnstartedSpace::new(page_table.cr3_value(), name);
 
     if SPAWN_TRACE { crate::kprintln!("spawn[stack]: '{}'", name); }
 
@@ -1537,20 +1624,15 @@ fn spawn_service_with_image(
     {
         let mut va = USER_STACK_BASE;
         while va < USER_STACK_TOP {
-            let frame = alloc_frame().ok_or(SpawnError::NoMemory)?;
-            let phys  = frame.phys_addr().0;
-            // SAFETY: phys from allocator; HHDM covers all usable memory.
-            unsafe {
-                core::ptr::write_bytes(
-                    (get_hhdm_offset() + phys) as *mut u8,
-                    0,
-                    PAGE_SIZE,
-                );
+            // Zeroed, and given back to the allocator if the map fails rather than held by nobody (MISCIS-Lean
+            // discovery report, section 12, item 5). The frames already mapped go with the unstarted space.
+            match crate::memory::allocator::alloc_zeroed_placed(|phys| {
+                page_table.map(VirtAddr(va), PhysAddr(phys), stack_flags).map_err(|_| SpawnError::MapFailed)
+            }) {
+                None => return Err(SpawnError::NoMemory),
+                Some(Err(e)) => return Err(e),
+                Some(Ok(())) => {} // owned by the page table now
             }
-            page_table
-                .map(VirtAddr(va), PhysAddr(phys), stack_flags)
-                .map_err(|_| SpawnError::MapFailed)?;
-            // Frame owned by the page table now; Frame is Copy/no-Drop (no release).
             va += PAGE_SIZE as u64;
         }
     }
@@ -1602,26 +1684,14 @@ fn spawn_service_with_image(
             reboot:          bits & privbits::REBOOT          != 0,
             acquire_any:     bits & privbits::ACQUIRE_ANY     != 0,
             gpio:            bits & privbits::GPIO            != 0,
-            set_clock_floor: bits & privbits::SET_CLOCK_FLOOR != 0,
-            set_clock:       bits & privbits::SET_CLOCK       != 0,
-            net_device:      bits & privbits::NET_DEVICE      != 0,
             pci_cfg:         bits & privbits::PCI_CFG         != 0,
             cpu_clock:       bits & privbits::CPU_CLOCK       != 0,
             power_off:       bits & privbits::POWER_OFF       != 0,
+            package_control: bits & privbits::PACKAGE_CONTROL != 0,
             // NO BIT, and none is coming. A spawner cannot pass on the authority to spawn arbitrary
             // images: that is exactly the widening this capability exists to close, and a wire bit
             // for it would re-open the hole one grant later.
             image_spawn:     false,
-            // USB_DISK has NO bit, and that is the finding rather than an omission. It gated
-            // `block-driver`'s reach to a USB stick through the in-kernel Bulk-Only stack - and on
-            // BOTH ARM ports that stack is gone: the driver now asks the `dwc2` / `xhci` SERVICE over
-            // IPC (`xhciblk`), which calls no `usb_disk_*` syscall at all. So the authority is
-            // vestigial, and moving `block-driver` to the supervisor dropped it rather than
-            // preserving it. That is the narrowing audit SEC-37 asked for, reached as a consequence
-            // of the move: whole-device read/write reach is no longer handed to a service that
-            // stopped using it. Deleting the syscalls themselves is a separate change with its own
-            // test, so the resource still exists and simply has no holder.
-            usb_disk:        false,
         },
         None => service_privileges(name),
     };
@@ -1670,12 +1740,34 @@ fn spawn_service_with_image(
             crate::kprintln!(
                 "task: '{}' spawn REFUSED - IPC routing table full, no mailbox available",
                 name);
+            // The id was allocated and its resource registered above, and nothing else has it yet:
+            // no routing entry, no name, no cap. Give both back, or every refusal - which runs when
+            // the table is under pressure - keeps an id for good (backlog/90 D15).
+            crate::capability::table::mark_dead_resource(resource_id);
+            crate::ipc::free_endpoint_id(ep_id);
             cleanup_partial_spawn(task_slot, name, None);
             return Err(SpawnError::NoMemory);
         }
 
+        // A sender still blocked on this id's earlier life, whose record the registration removed, is woken with
+        // EndpointDead (-7) - the outcome its endpoint's death would have given it. Only one that is still
+        // blocked sending with no record left: anything else is not the orphan this is for.
+        wake_stale_senders();
+
         // Publish name → endpoint mapping for peer cap resolution.
-        crate::ipc::names::register(name, ep_id);
+        //
+        // A FULL NAME DIRECTORY FAILS THE SPAWN, as a full routing table does above. It used to log
+        // "table full" and carry on: the service ran but could not be found by name, and the spawner
+        // was never told - a running service nobody can reach, which is degradation without a refusal
+        // (MISCIS-Lean discovery, BND-L1; `verification/miscis-lean/docs/bounds.md`). Refused, the
+        // supervisor sees an ordinary spawn failure and says so.
+        if !crate::ipc::names::register(name, ep_id) {
+            crate::kprintln!(
+                "task: '{}' spawn REFUSED - the name directory is full, so nothing could find it by name",
+                name);
+            cleanup_partial_spawn(task_slot, name, Some(ep_id));
+            return Err(SpawnError::NoMemory);
+        }
 
         // Record the endpoint NOW (before the cap inserts below), so any error from here on
         // unwinds these three registrations via cleanup_partial_spawn (V2, kernel-audit-2).
@@ -1747,6 +1839,7 @@ fn spawn_service_with_image(
                     false
                 }
             };
+        wake_stale_senders();
         if reply_routed {
         // Recorded HERE, not at commit: every fallible step after this point runs
         // `cleanup_partial_spawn`, which can only give the endpoint back if it knows about it.
@@ -1817,13 +1910,10 @@ fn spawn_service_with_image(
     // The resource-mint authority (§7.10, P2 file-as-capability): held only by services that
     // issue delegated resources whose meaning they define. `fs` mints a file cap per open file.
     // Least-privilege (§3.1) - no other service can create delegated resources.
-    // `resource-server` (examples/) is also granted it BY NAME (the same e1000-BAR-style by-name
-    // kernel grant, never a contract field): this turns the example from a compile-only template
-    // into the real, QEMU-proven `osdev test resource-server`. It only takes effect in the
-    // resource-test build, the only build that spawns `resource-server` - in every other build it
-    // is never spawned, so the grant never fires.
-    // `net-stack` mints SOCKET capabilities (a socket is a delegated resource cap, §7.10, the same
-    // mechanism `fs` uses for files) - so it needs the same minting authority.
+    // Granted from the spawn request's privilege word (`privbits::RESOURCE_MINT`, `resource_mint`
+    // above), never by name: `service_hw` answers none for every name now. `net-stack` (whose SOCKET
+    // capabilities are delegated resource caps, §7.10, the same mechanism `fs` uses for files) and
+    // the `resource-server` example ask for it the same way.
     // The supervisor gets a GRANT-ONLY cap for every delegatable privilege, so it can pass authority
     // to a service it spawns without being able to exercise any of it (see SUPERVISOR_DELEGATABLE).
     if name == "supervisor" {
@@ -1832,6 +1922,12 @@ fn spawn_service_with_image(
             caps.insert(d)
                 .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
         }
+        // And the console read, which rides a spawn FLAG rather than a privilege bit
+        // (`SPAWN_FLAG_REQ_CONSOLE`), GRANT-only like the rest: SpawnImage passes it on only to a caller
+        // that holds it, so a spawner hands on what it has and never mints (14.1 step 4, backlog/90 D22).
+        let cr = mint_cap(CONSOLE_READ_RESOURCE, Rights::GRANT);
+        caps.insert(cr)
+            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
     }
 
     if resource_mint {
@@ -1862,14 +1958,6 @@ fn spawn_service_with_image(
     if privs.acquire_any {
         let aa_cap = mint_cap(ACQUIRE_ANY_RESOURCE, Rights::WRITE);
         caps.insert(aa_cap)
-            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
-    }
-
-    // NET_DEVICE: move ethernet frames via an in-kernel net device (NetFrame*/NetInfo, syscalls 42-44;
-    // stubs on every port now, and nothing requests it). WHO holds it is `privs`; here we only mint it.
-    if privs.net_device {
-        let nd_cap = mint_cap(NET_DEVICE_RESOURCE, Rights::WRITE);
-        caps.insert(nd_cap)
             .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
     }
 
@@ -1914,6 +2002,14 @@ fn spawn_service_with_image(
         crate::kprintln!("spawn[power]: '{}' may turn the machine off (POWER_OFF)", name);
     }
 
+    // PACKAGE_CONTROL: godspeed-pm asks the supervisor to start or stop an installed package. No syscall checks it;
+    // the send path stamps it (`Message::sender_packages`, in `syscall/dispatch.rs`). WRITE alone, the right that stamp asks for, as SERVICE_CONTROL's.
+    if privs.package_control {
+        let pk_cap = mint_cap(PACKAGE_CONTROL_RESOURCE, Rights::WRITE);
+        caps.insert(pk_cap)
+            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
+    }
+
     // DEVICE_POWER: derived from the DEVICE GRANT, not from a privilege bit the spawner passes. A service
     // this spawn hands a fixed peripheral window - and whose device the arch layer can power - also
     // receives the authority to cut and restore that device's power (`DevicePower`, syscall 54). The
@@ -1927,14 +2023,6 @@ fn spawn_service_with_image(
         caps.insert(dp_cap)
             .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
         crate::kprintln!("spawn[power]: '{}' may cut and restore its device's power (DEVICE_POWER)", name);
-    }
-
-    // USB_DISK: read/write an in-kernel USB stick (UsbDisk*, syscalls 46-49). There is no in-kernel USB
-    // stack on any port now and `service_privileges` grants it to nobody, so this never mints.
-    if privs.usb_disk {
-        let ud_cap = mint_cap(USB_DISK_RESOURCE, Rights::WRITE);
-        caps.insert(ud_cap)
-            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
     }
 
     // GPIO_DEVICE: the shell's `gpio` command drives the SoC pins (ARM `Gpio` syscall). Minted here; WHO
@@ -1954,25 +2042,6 @@ fn spawn_service_with_image(
             .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
     }
 
-    // SET_CLOCK: once net-stack's, to set the wall clock from SNTP. Minted here if `privs` asks for it;
-    // the supervisor no longer requests it for anyone.
-    //
-    // MINTED AND CHECKED BY NOBODY, on every arch. This said the authority is spent through a
-    // `SetClock` syscall, "inert (no-op syscall) off ARM" - implying it is live ON arm. There is no
-    // such syscall on any arch: clock slice 3 moved the wall clock to the `time` SERVICE, which
-    // `net-stack` asks over IPC. The grant is real and nothing consumes it (`backlog/59`).
-    if privs.set_clock {
-        let sc_cap = mint_cap(SET_CLOCK_RESOURCE, Rights::WRITE);
-        caps.insert(sc_cap)
-            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
-    }
-    // The floor-only strength: READ raises the bound, it cannot set the clock (§7.4 - rights narrow).
-    if privs.set_clock_floor {
-        let cf_cap = mint_cap(SET_CLOCK_RESOURCE, Rights::READ);
-        caps.insert(cf_cap)
-            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;
-    }
-
     // 5. Send-peer SEND caps (wired at spawn from the name directory).
     let mut peer_data: [(u32, u32, [u8; PEER_NAME_BYTES]); MAX_SEND_PEERS] =
         [(u32::MAX, 0, [0u8; PEER_NAME_BYTES]); MAX_SEND_PEERS];
@@ -1988,11 +2057,12 @@ fn spawn_service_with_image(
     // 1. Install caller-supplied caps (a copy the caller already held, GRANT-validated in the
     //    syscall handler - non-escalating §7.3). Each becomes a send-peer under its label, so the
     //    child resolves `ctx.capability(label)` identically. A delegated peer not in the contract
-    //    (e.g. `greet`'s sink at index 0) arrives this way too.
+    //    (e.g. `greet`'s sink at index 0) arrives this way too. It arrives WITHOUT GRANT unless the
+    //    spawn asks for grantable peers, exactly as a name-wired peer does (backlog/fixed/122).
     if let Some(installs) = installs {
         for entry in installs {
             if peer_count >= MAX_SEND_PEERS { break; }
-            match caps.insert(entry.cap) {
+            match caps.insert(crate::capability::delegated::narrow_installed(entry.cap, send_peers_grant)) {
                 Ok(cap_slot) => {
                     let len = (entry.name_len as usize).min(PEER_NAME_BYTES);
                     peer_data[peer_count].0 = cap_slot as u32;
@@ -2028,14 +2098,17 @@ fn spawn_service_with_image(
         };
         if provided { continue; }
 
-        if let Some(peer_ep_id) = crate::ipc::names::lookup(peer_name) {
+        // With the generation read under the directory's lock, and minted at it (backlog/90 D5).
+        if let Some((peer_ep_id, Some(peer_gen))) = crate::ipc::names::lookup_then(peer_name, |ep| {
+            (ep, crate::capability::get_resource_generation(ResourceId::from(ep)))
+        }) {
             let peer_resource_id = ResourceId::from(peer_ep_id);
             let peer_rights = if send_peers_grant {
                 Rights::SEND | Rights::GRANT
             } else {
                 Rights::SEND
             };
-            let send_cap = mint_cap(peer_resource_id, peer_rights);
+            let send_cap = crate::capability::mint_cap_at(peer_resource_id, peer_rights, peer_gen);
             match caps.insert(send_cap) {
                 Ok(cap_slot) => {
                     let nb  = peer_name.as_bytes();
@@ -2106,8 +2179,8 @@ fn spawn_service_with_image(
         // gets a controller nobody else is running.
         // No cfg: whether there is firmware to take the controller FROM is a fact about this
         // machine's firmware, and the arch states it (an empty body where there is no BIOS).
-        if hw == HwClass::Ehci && bar != 0 {
-            crate::arch::imp::pci::ehci_bios_handoff();
+        if matches!(hw, HwClass::Ehci { .. }) && bar != 0 {
+            crate::arch::imp::pci::ehci_bios_handoff(hw.bdf());
         }
         if bar != 0 {
             let mmio_flags = PageFlags::PRESENT
@@ -2229,6 +2302,18 @@ fn spawn_service_with_image(
                     // moments are seconds apart on a quiet boot, and drawing in the gap put the floor's
                     // text on top of the terminal's.
                     crate::bootcon::release();
+                    FB_GRANTED_TO.store(task_slot, core::sync::atomic::Ordering::Release);
+                    // `spawn-unwind-test`: the first spawn granted the display fails here, so the unwind is
+                    // shown to give the screen back (backlog/90 D15). Test builds only.
+                    #[cfg(feature = "spawn-unwind-test")]
+                    {
+                        static FAILED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+                        if !FAILED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                            crate::kprintln!("spawn-unwind-test: failing '{}' after the framebuffer was granted", name);
+                            cleanup_partial_spawn(task_slot, name, own_endpoint);
+                            return Err(SpawnError::MapFailed);
+                        }
+                    }
                     crate::kprintln!(
                         "spawn[fb]: '{}' {}x{} at phys {:#x} -> VA {:#x} ({} KiB)",
                         name, g.width, g.height, g.phys, FB_VA, g.len / 1024
@@ -2241,13 +2326,18 @@ fn spawn_service_with_image(
                 None => (0, 0),
             }
         } else if let Some((va, len)) = hw.fixed_kind()
-            .and_then(|k| crate::arch::imp::map_fixed_device(&mut page_table, k))
+            .and_then(|k| crate::arch::imp::map_fixed_device(&mut page_table, k, hw.fixed_param()))
         {
             // Non-PCI fixed-physical peripheral MMIO grant (§12.3 for a bus with no PCI scan - the Pi's
             // peripherals are at fixed addresses). The arch layer maps the window Device+USER and returns
             // its (VA, len); on x86 this is always None (PCI BARs handle it above).
             crate::kprintln!("spawn[mmio]: '{}' fixed peripheral -> VA {:#x} ({} B)", name, va, len);
             (va, len)
+        } else if matches!(hw, HwClass::AudioPwm { .. }) && hw.found() {
+            // The jack is here and its grant could not be made (a rate the clock cannot make, said by the arch):
+            // the spawn fails rather than start a driver with no window.
+            cleanup_partial_spawn(task_slot, name, own_endpoint);
+            return Err(SpawnError::MapFailed);
         } else {
             (0, 0)
         }
@@ -2303,6 +2393,20 @@ fn spawn_service_with_image(
         };
         match arena {
             Some(phys) => {
+                // ZEROED before the driver sees it (MISCIS-Lean discovery report, section 12, item 2). A new
+                // arena comes out of the general pool holding whatever the frames held last, and a reused one
+                // holds the previous instance's rings and buffers - which, for a driver an installed package
+                // took over, was a different program's data. Not beside a live handover: the predecessor,
+                // under the same name, is still driving the device through these frames, and clearing its
+                // rings would stop it mid-transfer. The successor inherits its arena with its state, which is
+                // what a handover is.
+                if scheduler::find_task_by_name_excluding(name, task_slot).is_none() {
+                    for i in 0..dma_pages {
+                        crate::memory::allocator::zero_frame(phys + i * PAGE_SIZE as u64);
+                    }
+                    // Where the driver maps it uncached, the zeroes must reach memory before it looks.
+                    crate::arch::imp::publish_dma_arena(phys, (dma_pages * PAGE_SIZE as u64) as usize);
+                }
                 // Cacheable or not is the ARCH's call, not this function's.
                 //
                 // The SDK's `Dma` wrapper does no cache maintenance, and says so: it assumes x86 DMA
@@ -2348,7 +2452,7 @@ fn spawn_service_with_image(
                 {
                     use core::sync::atomic::Ordering::Relaxed;
                     use crate::arch::imp::pci;
-                    if CONFINE_USB_DRIVERS && hw.iommu_confine() {
+                    if CONFINE_USB_DRIVERS && hw_confine {
                         // THIS driver's device, not "the xHCI". This read `pci::XHCI_BDF`, so it
                         // confined the xHCI controller whenever ANY driver asked to be confined -
                         // harmless only while `xhci` was the sole one that did (`audio-driver` asks
@@ -2379,6 +2483,17 @@ fn spawn_service_with_image(
                     scheduler::set_task_hw_bdf(task_slot, bdf);
                     pci::set_power_d0(bdf);  // bring the device to D0 first - firmware may park a non-boot NIC in D3
                     pci::set_bus_master(bdf);
+                    // `spawn-unwind-test`: the first spawn given a device fails here, after its bus mastering
+                    // is on, so the unwind is shown to quiesce it (backlog/90 D15). Test builds only.
+                    #[cfg(feature = "spawn-unwind-test")]
+                    {
+                        static FAILED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+                        if !FAILED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                            crate::kprintln!("spawn-unwind-test: failing '{}' after its device was enabled", name);
+                            cleanup_partial_spawn(task_slot, name, own_endpoint);
+                            return Err(SpawnError::MapFailed);
+                        }
+                    }
                 }
                 (crate::arch::imp::DRIVER_DMA_VA, phys, len)
             }
@@ -2393,9 +2508,9 @@ fn spawn_service_with_image(
 
     // 6. Allocate and map the ServiceContextData page.
     {
-        let ctx_frame = alloc_frame()
-            .ok_or_else(|| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::NoMemory })?;
-        let ctx_phys  = ctx_frame.phys_addr().0;
+        // Filled and mapped inside `alloc_zeroed_placed`, so a map that fails gives the frame back instead of
+        // leaking it (MISCIS-Lean discovery report, section 12, item 5).
+        let placed = crate::memory::allocator::alloc_zeroed_placed(|ctx_phys| -> Result<(), SpawnError> {
         // SAFETY: phys from allocator; task hasn't started yet; HHDM covers it.
         unsafe {
             let virt = (get_hhdm_offset() + ctx_phys) as *mut u8;
@@ -2412,6 +2527,7 @@ fn spawn_service_with_image(
             data.send_peer_count    = peer_count as u32;
             data.core_id            = core_id;
             data.probe_mode         = probe_mode;
+            data.instance           = scheduler::restart_count_of(name).min(u32::MAX as u64) as u32;
             data.console_read_slot  = console_read_slot_u32;
             data.console_push_slot  = console_push_slot_u32;
             data.self_grant_slot    = self_grant_slot_u32;
@@ -2490,8 +2606,13 @@ fn spawn_service_with_image(
         let ctx_flags = PageFlags::PRESENT | PageFlags::USER | PageFlags::NO_EXEC;
         page_table
             .map(VirtAddr(SERVICE_CTX_VA), PhysAddr(ctx_phys), ctx_flags)
-            .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::MapFailed })?;
-        // ctx_frame owned by the page table now; Frame is Copy/no-Drop (no release).
+            .map_err(|_| SpawnError::MapFailed)
+        });
+        match placed {
+            None => { cleanup_partial_spawn(task_slot, name, own_endpoint); return Err(SpawnError::NoMemory); }
+            Some(Err(e)) => { cleanup_partial_spawn(task_slot, name, own_endpoint); return Err(e); }
+            Some(Ok(())) => {} // owned by the page table now
+        }
     }
 
     if SPAWN_TRACE { crate::kprintln!("spawn[kstack]: '{}'", name); }
@@ -2501,7 +2622,8 @@ fn spawn_service_with_image(
         .ok_or_else(|| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::NoMemory })?;
     if SPAWN_TRACE { crate::kprintln!("spawn[commit]: '{}' kstack ok", name); }
 
-    // 8. Initial ring-3 context.
+    // 8. Initial ring-3 context. Nothing below fails, so the address space is the task's from here.
+    unstarted.disarm();
     let cr3 = page_table.into_cr3();
     // SAFETY: `finalize_service_address_space` - arch hook: on ARM it clones the kernel identity into
     // the service page table and cleans the D-cache for the non-cacheable walker (the kernel is not
@@ -2534,6 +2656,9 @@ fn spawn_service_with_image(
     // They replace two lists of service names and four name checks (`docs/audio.md`).
     scheduler::set_task_watched(task_slot, watched);
     scheduler::set_task_hw_kind(task_slot, hw.kind_code());
+    scheduler::set_task_device(task_slot, hw.bdf());
+    // The display's grant is the kind's record from here on; the unwind's marker is done with.
+    let _ = FB_GRANTED_TO.compare_exchange(task_slot, usize::MAX, core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Relaxed);
     unsafe {
         scheduler::commit_task(task_slot, name, ctx, true, kstack_top as u64, own_endpoint);
     }
@@ -2558,8 +2683,18 @@ fn spawn_service_with_image(
 // The kernel spawns the supervisor and NOTHING ELSE. Bringing up a new ISA now means getting the
 // supervisor up, which is the thing that has to work anyway. If that ever proves too large a first
 // step, the answer is a smaller supervisor - not a second spawn path in the kernel.
+/// Wake, with EndpointDead, each sender a routing registration found still blocked on an endpoint id's earlier
+/// life (`ipc::routing::take_stale_waiters`): blocked sending, with its record gone, so nothing else ever would.
+fn wake_stale_senders() {
+    crate::ipc::routing::take_stale_waiters(|slot| {
+        if scheduler::is_blocked_on_send(slot) && !crate::ipc::routing::is_blocked_sending(slot) {
+            scheduler::wake_by_slot(slot, -7);
+        }
+    });
+}
+
 pub fn spawn_supervisor() {
-    match spawn_service_with_image("supervisor", crate::loader::ImageSource::Kernel(SUPERVISOR_ELF), 0, true, &[], 0, false, 64 * 1024 * 1024, &[], false, None, None, 0, None, false) {
+    match spawn_service_with_image("supervisor", crate::loader::ImageSource::Kernel(SUPERVISOR_ELF), 0, true, &[], 0, false, 64 * 1024 * 1024, &[], false, None, None, false, 0, None, false) {
         Ok(_) => crate::kprintln!("task: supervisor spawned on core 0"),
         Err(e) => panic!("supervisor spawn failed: {:?}", e),
     }
@@ -2605,7 +2740,9 @@ static SUPERVISOR_RESPAWN_COUNT: portable_atomic::AtomicU64 =
 /// the normal switch PREEMPTS it and runs a ready task. So the spawn is preemptible (lock-holders run
 /// and release) and resumable (it gets quanta) - replacing the old IF=1 pin, which suppressed the
 /// switch to keep the spawn running but STARVED any Core-0 lock-holder and deadlocked under load
-/// (§22 Test 15). The spawn's locks are IRQ-safe, so it is only ever preempted between holds.
+/// (§22 Test 15). The spawn's locks are IRQ-safe, so it is only ever preempted between holds - which
+/// stopped being true when the x86 clock read took a plain lock, and wedged core 0 at about one respawn in
+/// six until it masked interrupts too (backlog/49, `rtc::read_datetime_raw`).
 static SUPERVISOR_RESPAWN_IN_PROGRESS: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
@@ -2660,10 +2797,24 @@ pub fn poll_supervisor_respawn() {
     // directly; on a transient failure, log LOUD (§26.7) and RE-ARM PENDING so the next Core-0 tick
     // retries. The supervisor's footprint is constant and just-reclaimed, so a retry succeeds the moment
     // the pressure eases. (Only the BOOT-time spawn_supervisor keeps its fatal panic - §22 Test 1B.)
-    match spawn_service_with_image(
+    // How long the respawn took, and whether this core took its tick while it ran (backlog/49): the
+    // liveness watchdog has stopped the machine during a respawn several times in QEMU, with core 0
+    // reporting 0 timer interrupts for the whole allowance. Measured on every respawn rather than
+    // reasoned about, in the watchdog's own units, so the margin is in the log when it matters.
+    let t0 = crate::arch::imp::read_cycle_counter();
+    let (irqs0, _) = crate::arch::imp::core_irq_debug(0);
+    let spawned = spawn_service_with_image(
         "supervisor", crate::loader::ImageSource::Kernel(SUPERVISOR_ELF), 0, true, &[], 0, false,
-        64 * 1024 * 1024, &[], false, None, None, 0, None, false,
-    ) {
+        64 * 1024 * 1024, &[], false, None, None, false, 0, None, false,
+    );
+    let took = crate::arch::imp::read_cycle_counter().wrapping_sub(t0);
+    let (irqs1, _) = crate::arch::imp::core_irq_debug(0);
+    let allowed = crate::arch::imp::liveness_deadline_cycles();
+    crate::kprintln!(
+        "kernel: supervisor respawn #{} took {} counter ticks ({}/1000 of the watchdog's {}), core 0 took {} interrupt(s) meanwhile",
+        n, took, if allowed > 0 { took.saturating_mul(1000) / allowed } else { 0 }, allowed,
+        irqs1.wrapping_sub(irqs0));
+    match spawned {
         Ok(_) => crate::kprintln!("task: supervisor spawned on core 0"),
         Err(e) => {
             crate::kprintln!(

@@ -87,7 +87,7 @@ forever, like the other stable resources). Gate `handle_kill` on it.
 - `restart` then requires **both** `service_control` (kill) and `spawn` (spawn) -
   both held by the same privileged callers.
 - Shell `cmd_caps`: map id 6 → `service_control`.
-- Docs: `syscall/CLAUDE.md` syscall table (Kill requires service_control),
+- Docs: `syscall/README.md` syscall table (Kill requires service_control),
   `capability/` docs, and the §7.4/§13 resource list.
 
 **Not affected:** the COM2 control channel (`control.rs`) and the page-fault path

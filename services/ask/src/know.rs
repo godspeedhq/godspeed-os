@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! What `ask` knows, with no system attached: how a question is read, and how the answers its sources
 //! gave become an answer whose every line is a FACT, an INFERENCE or an UNKNOWN (`docs/ask-design.md`).
 //!
@@ -227,10 +227,10 @@ fn find_service(buf: &[u8], ws: &[(usize, usize)], n: usize, known: &[&str]) -> 
 }
 
 /// The words that name a kernel authority, for "who can ...?" - a verb a person would use, and the
-/// authority's own name. Resource ids are the kernel's fixed set (`godspeed_sdk::service_context::AUTHORITIES`,
+/// authority's own name. Resource ids are the kernel's fixed set (`gs::task::AUTHORITIES`,
 /// re-exported as `gs::task::AUTHORITIES`, which `main.rs` hands in as `Facts::authorities`); a word missing here is answered "which authority?",
-/// never guessed. No clock words: `set_clock` is granted to nothing, and the clock is the `time`
-/// service's, so "who can set the clock?" would be answered wrongly by the kernel's table.
+/// never guessed. No clock words: the kernel has no clock authority (its last one was removed,
+/// backlog/fixed/59), and the clock is the `time` service's, so "who can set the clock?" is not the kernel's to answer.
 const CAN_WORDS: &[(&str, u64)] = &[
     ("log", 1), ("logs", 1),
     ("spawn", 2), ("start", 2), ("launch", 2),
@@ -247,6 +247,7 @@ const CAN_WORDS: &[(&str, u64)] = &[
     ("pci", 16),
     ("power", 17),
     ("cpu", 18),
+    ("shutdown", 19),
 ];
 
 /// Read a question about this machine. `known` is the names of its services - the task table's and the
@@ -675,7 +676,7 @@ pub struct Facts<'a> {
     pub caps: Got<Caps<'a>>,
     /// The tasks that hold the authority asked about, for "who can?", and those whose table could not be read.
     pub holders: Got<Holders<'a>>,
-    /// The kernel's fixed authorities: (resource id, name, what it allows) - `godspeed_sdk::service_context::AUTHORITIES`.
+    /// The kernel's fixed authorities: (resource id, name, what it allows) - `gs::task::AUTHORITIES`.
     pub authorities: &'a [(u64, &'a str, &'a str)],
 }
 
@@ -2430,6 +2431,7 @@ mod tests {
     #[test]
     fn who_can_what_is_and_what_can_are_read() {
         assert_eq!(rk("who can reboot?"), Reading::One(Kind::WhoCan(8), Event::Unnamed));
+        assert_eq!(rk("who can shutdown?"), Reading::One(Kind::WhoCan(19), Event::Unnamed));
         assert_eq!(rk("which services can kill?"), Reading::One(Kind::WhoCan(6), Event::Unnamed));
         assert_eq!(rk("who can juggle?"), Reading::One(Kind::WhoCan(0), Event::Unnamed));
         assert_eq!(rk("what is fs?"), Reading::One(Kind::About(2), Event::Unnamed));

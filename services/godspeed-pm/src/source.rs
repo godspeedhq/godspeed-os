@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Where the registry's documents come from: the registry itself over HTTPS, or a `.gsp` file that holds the same
 //! documents under the same paths (`docs/developer-services-design.md` 15). Everything that reads a document goes
 //! through [`Source`], so a package checked from a file is checked by exactly the code that checks one fetched,
@@ -35,6 +35,24 @@ impl Source for Session<'_, '_, '_, '_> {
     fn get_sized(&mut self, path: &str, on_head: &mut dyn FnMut(&Head) -> bool, sink: &mut dyn FnMut(&[u8]) -> bool)
         -> Result<Head, Fail> {
         Session::get_sized(self, path, on_head, sink)
+    }
+}
+
+/// A plain `http://` registry (backlog/fixed/114): one connection per file, nothing encrypted and nothing about the
+/// server checked. What is fetched is believed exactly as from an https registry: only when the chain from the
+/// pinned root signs it, so the transport decides what is visible on the network, not what is trusted.
+pub struct Plain<'c> {
+    pub ctx: &'c ServiceContext,
+    pub host: &'c str,
+    pub port: u16,
+    pub timeout: u32,
+}
+
+impl Source for Plain<'_> {
+    fn get_sized(&mut self, path: &str, on_head: &mut dyn FnMut(&Head) -> bool, sink: &mut dyn FnMut(&[u8]) -> bool)
+        -> Result<Head, Fail> {
+        let u = crate::config::Url { host: self.host, port: self.port, base: path };
+        crate::download::plain_get(self.ctx, &u, self.timeout, on_head, sink)
     }
 }
 

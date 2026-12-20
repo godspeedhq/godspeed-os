@@ -1,5 +1,6 @@
 [package]
 name = "driver-skeleton"
+license = "Apache-2.0"
 description = "Example: the shape of a device driver on the standard library"
 version = "0.1.0"
 edition = "2021"
@@ -16,5 +17,4 @@ name = "driver-skeleton"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
 godspeed = { path = "../../stdlib/rust" }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI.
 // `unsafe_check.py` greps for it; this makes the COMPILER refuse it, which catches what a
 // grep cannot - unsafe produced by a macro, or spelled across lines. `deny` rather than
@@ -34,7 +34,7 @@
 //! means ROTATE to the next of `PIECES` files (see there and `CLAUDE.md`), never grow.
 
 use godspeed as gs;
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 
 /// Control opcodes on this service's endpoint.
 pub const REC_OP_START: u8 = 1; // [1][capacity:u64][plen][path][flen][filter]

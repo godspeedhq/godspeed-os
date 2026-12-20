@@ -110,7 +110,8 @@ if not CFG_SITE.search('x = cfg!(target_arch = "x86_64");'):
 # Where shared code lives. `sdk/` is the seam and is EXPECTED to carry arch cfgs - counted so a reader
 # can see the shape, but it is the one place they are the right answer rather than a smell.
 # The neutral kernel is `kernel/src` MINUS `arch/`, which is the one directory allowed to know.
-SHARED_ROOTS = ("services", "sdk", "kernel/src")
+# `lib/` holds the libraries that left `sdk/` on 2026-12-10, so it is shared code exactly as it was there.
+SHARED_ROOTS = ("services", "sdk", "lib", "kernel/src")
 EXCLUDED_DIRS = ("target", ".git", "arch")
 # Two spellings of the SAME question, because a build script asks it differently and the answer is
 # just as arch-conditional. `CARGO_CFG_TARGET_ARCH` is the environment variable cargo sets for a

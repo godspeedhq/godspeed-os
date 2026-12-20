@@ -79,6 +79,7 @@
   - [`version`](utilities/version.md)
   - [`wait`](utilities/wait.md)
   - [`repeat`](utilities/repeat.md)
+  - [`session`](utilities/session.md)
   - [`whatis`](utilities/whatis.md)
   - [`trace`](utilities/trace.md)
   - [`events`](utilities/events.md)
@@ -95,6 +96,7 @@
 # Design Notes
 
 - [Persistence and the filesystem](design/persistence.md)
+- [Porting a driver](design/driver-porting.md)
 - [AHCI block driver](design/ahci.md)
 - [IOMMU and DMA confinement](design/iommu.md)
 - [Power and idle efficiency](design/power.md)

@@ -541,8 +541,10 @@ The Pi 4 does have PCIe - the VL805 xHCI is on it - it just has nothing of that 
 `record_device` on the Pi 4; the VisionFive answers `find_by_class` and falls back to its soldered
 SoC controller when the scan finds nothing). arm32 never will - it has no PCI at all, the DWC2 is
 soldered, and every driver there names a non-PCI kind. What still differs is what a driver NAMES, and
-it is asked as a BOARD fact rather than as an ISA (`nic_on_pci`, `xhci_msi`, set in `build.rs`): a
-board whose NIC is not on PCI, or which has no routable MSI pool, keeps the kind.
+it was asked as a BOARD fact rather than as an ISA (whether the board's xHCI takes a vector from the MSI pool,
+set in `build.rs`): a board with no routable MSI pool kept the kind. Both such facts are gone: whether the NIC is
+on PCI went 2026-12-05 and the xHCI's 2026-12-06. Each driver's contract names the class and the kind, and the
+supervisor gives the kind on a system-on-chip and the class elsewhere (`docs/driver-library.md`).
 
 ### The blocker D2 has to answer: who may name an ADDRESS
 
@@ -796,7 +798,7 @@ all" - a rule PCI does not have and Intel chipsets routinely break.
 So the gate D3 was waiting on is OPEN: the two walks agree on every machine available, which is what
 "record, cross-check, and only then switch over" asked for. What remains for D3 is design, not data -
 see the assignment/re-enumeration split below, and cost 2, which is still unresolved.
-Tracked as open work in [`backlog/08-d3-assignment-vs-reenumeration.md`](../backlog/08-d3-assignment-vs-reenumeration.md);
+Tracked as open work in [`backlog/fixed/08-d3-assignment-vs-reenumeration.md`](../backlog/fixed/08-d3-assignment-vs-reenumeration.md);
 the reasoning stays here, the status lives there.
 
 The Wyse also produced a false `NIC ... DISAGREES` on a machine whose networking was perfect: the
@@ -865,12 +867,15 @@ responsibility: config reads, MSI programming and interrupt routing are all alre
 (§4.3). What leaves is the SCAN, which is semantics.
 
 **Slice 3 (HALF BUILT): the supervisor passes the BDF in the spawn request.** It does - `req.bdf`,
-from `ask_bdf_for_class` - and a supplied BDF WINS over the class when the kernel picks the device.
+from `ask_bdf_answer` - and a supplied BDF WINS over the class when the kernel picks the device.
 What is not built is the other half: MMIO and IRQ still come from `find_by_class`, not from that BDF.
 *(2026-10-25: built since 2026-10-09, `39746569`. `HwClass::pci_dev` in `kernel/src/task/mod.rs` is the
 one place that picks the device, and a supplied BDF selects the window, the arena, the vector, the
 confinement and the bus mastering together; a BDF whose device is not of the requested class is
-refused. `find_by_class` remains the fallback when no BDF is supplied, and says so.)*
+refused. `find_by_class` remained the fallback when no BDF is supplied, and said so.)*
+*(2026-12-14: the fallback is gone. A PCI grant with no BDF is refused, and the supervisor starts a
+PCI driver, built-in or installed, only on the device `hw-enumerator` names (`pci_device_for`), so the kernel
+no longer chooses a device for anyone (26.10).)*
 
 **Slice 4 (BUILT): the assignment / re-enumeration split - and half of it needed no code.**
 
@@ -998,7 +1003,7 @@ Each responsibility that leaves the kernel turns a syscall into an IPC round tri
 trip costs roughly 5-10x a syscall - not from inefficiency, but because it is two privilege
 transitions and two context switches rather than one transition and a return.
 
-That is affordable for what D moves, and the reason is FREQUENCY rather than cost: `ask_bdf_for_class`
+That is affordable for what D moves, and the reason is FREQUENCY rather than cost: `ask_bdf_answer`
 runs about six times a boot. The test to apply before moving anything else is "does this become an IPC
 in a loop, or an IPC once at setup?" - and the measured numbers, the ranked efficiency backlog, and
 what is permanently off the table (zero-copy, per §2.5) are in `docs/ipc-efficiency.md`.
@@ -1653,6 +1658,10 @@ dropped the authority instead of carrying it - the narrowing audit SEC-37 asked 
 consequence rather than as a task. `NET_DEVICE` went the other way and did get a bit, because
 `nic-driver` genuinely uses it for the Pi 4's GENET. The test for the two was the same question:
 does the service still call the syscall?
+
+*(Note 2026-10-28: both are gone now. `nic-driver` stopped calling the `NET_DEVICE` syscalls, and
+the resource, its privilege bit and syscalls 42-44 were removed from the kernel with `USB_DISK`'s 46-49
+(`backlog/fixed/21`).)*
 
 ---
 

@@ -31,14 +31,14 @@ reports it the same way since section 27, so no board starts it at boot.
 
 The chip itself is soft-MAC (`docs/wifi.md` 59): the host builds and parses every 802.11 frame. So above
 the register file this needs a host-side MLME - scan, authenticate, associate - over a raw radio, and the
-serve loop the Broadcom and AIC8800 run moves into `sdk/wifi` so both WiFi services share it. That move
+serve loop the Broadcom and AIC8800 run moves into `lib/wifi` so both WiFi services share it. That move
 is due when a scan exists, not before.
 
-## 2. The protocol (`sdk/wifi/src/usbfn.rs`; its numbers are `sdk/rust/src/usbfn.rs` since 2026-10-23, re-exported)
+## 2. The protocol (`lib/wifi/src/usbfn.rs`; its numbers are `sdk/rust/src/usbfn.rs` since 2026-10-23, re-exported)
 
 | Op | Request | Reply |
 |---|---|---|
-| `OP_INFO` 0x20 | `[op]` | `[op, status, vid(2), pid(2), gen(4)]`, then where it is, from `INFO_WHERE_AT` - `xhci` and `ehci`, not `dwc2` (`wifi hardware <radio>`). `gen` names the binding: it differs from the previous bind, and from a restarted host's where the counter is calibrated and running (`usbfn::next_gen` says where it is not); the driver compares it, not only the IDs |
+| `OP_INFO` 0x20 | `[op]` | `[op, status, vid(2), pid(2), gen(4)]`, then where it is, from `INFO_WHERE_AT` - `xhci` and `ehci`, not `dwc2` (`wifi hardware <radio>`). `gen` names the binding: it differs from the previous bind, and from a restarted host's, because its high 16 bits are the host's instance (`usbfn::next_gen`, since 2026-10-28); the driver compares it, not only the IDs |
 | `OP_CONTROL` 0x21 | `[op, setup(8), data out...]` | `[op, status, data in...]` |
 | `OP_CONTROL_ONCE` 0x22 | as `OP_CONTROL`, attempted exactly once | as `OP_CONTROL` |
 | `OP_BULK_IN` 0x23 | `[op]` | `[op, status, transfer...]` - the held bulk IN transfer, or none; the host's IN armed again (`ehci` holds none: it runs one IN of up to 20 ms when asked) |
@@ -256,6 +256,27 @@ after 3 transaction errors`), and every read after it timed out - all six downlo
 RUNNING, joined WPA2, `ping` answered. So the re-run does not rescue a stage that fails three times running,
 and a chip left that way answers nothing until it loses power, as R2b found. A boot case, not the replug
 case the card was built for. One sighting, not entered in the backlog.
+
+**Seen again, five times, after a storm, 2026-12-11 (the Pi 2 card at `46da6ce2`).** `chaos max-carnage
+all-services 100` ended with the kernel alive and storage back, and the dongle then failed exactly as above:
+the firmware verified, one block's STATUS stage errored three times, every read after it timed out, and
+`wifi-usb`'s port reset did not bring the chip back. It lost the same way on a replug with fresh power, and
+again after `kill dwc2`. After `kill all-services` the first download try failed and the second ran: RUNNING,
+joined WPA2. That read as a race the chip sometimes loses. **The re-card at `d5721c94` the same day says
+otherwise:** under the `dwc2` instance the storm restarted, all three downloads failed this way (ports 4, 2 and
+4, each with fresh power), as all four had on the first card; under a `dwc2` restarted calmly (`kill dwc2` or
+`kill all-services`) one failed, one ran on its second try and one on its first. So the wedge follows the
+`dwc2` instance a storm restarted, not the chip, and the recovery is a calm `kill dwc2` with the dongle
+unplugged, then plugging it in. Still not entered in the backlog.
+
+**A second fault showed in the same run, in `dwc2` and not the chip.** The `dwc2` instance chaos restarted a
+second before the storm ended could not bring up any new HIGH-speed device: every replug, on ports 2, 4 and 5,
+failed on the first descriptor read at address 0 (`DATA-IN stage gave up after 3 transaction errors`), while
+the low-speed keyboard enumerated through its split on the same instance. `kill dwc2` cleared it: the next
+instance enumerated the dongle at once. A killed `dwc2` leaves the controller's DMA running inside its arena
+(the kernel says so at the kill), and the register dumps showed channels still enabled, so state a restart
+does not clear is the first place to look. Not understood yet; recorded rather than guessed at. The recovery
+is `kill dwc2`, then a replug.
 One more thing the R2 run settled: on the U1b run the third replug came up at full speed through the hub's
 transaction translator, and every vendor read failed. In the R2 run both replugs came up at high speed and
 read the chip at once, so that was the insertion; it is recorded here in case it returns.
@@ -362,10 +383,10 @@ signal is `rtl8723au_rx_parse_phystats`: for a CCK rate, `rtl8723a_cck_rssi` (th
 name it; it lives in `8723a.c`), the LNA index picking one of four offsets; for OFDM, `pwdb / 2 - 110`. A
 frame the transfer cut short is passed up marked, not dropped silently. Five tests, on every build.
 
-**`sdk/wifi/src/mgmt.rs`** reads the frame: a beacon or probe response (frame control 0x80 or 0x50), its
+**`lib/wifi/src/mgmt.rs`** reads the frame: a beacon or probe response (frame control 0x80 or 0x50), its
 BSSID, capability, SSID (at most 32 bytes) and the channel from its DS Parameter Set - the network's own
 channel, which is not the tuned one when a neighbour's beacon leaks across. Every length is from the air,
-and an element walk that would run past the end stops. Four tests, on every build. It is in `sdk/wifi`
+and an element walk that would run past the end stops. Four tests, on every build. It is in `lib/wifi`
 because it is true of every radio that forwards raw frames.
 
 **One-way debt, recorded:** the AIC8800 forwards raw beacons too, and its scan reads them with
@@ -463,7 +484,7 @@ with nothing to show. It is the shared vector. Relabelled `USB IRQ` in the chang
 the shell's `wifi` - the sweep as a state, the scan cache, the credential table and `/wifi.keys`,
 auto-join, every reply layout, and `nic-driver`'s frame ops - was about 1,100 lines inside
 `wifi-driver`'s `main.rs`, run by the Pi 4's Broadcom and the VisionFive's AIC8800. A second service
-needed it, so it is `sdk/wifi/src/serve.rs` now (`godspeed_wifi::serve::serve`), run by both services,
+needed it, so it is `lib/wifi/src/serve.rs` now (`godspeed_wifi::serve::serve`), run by both services,
 and `wifi-driver` keeps a short `serve_radio` that calls it with its power host. The alternatives were a shared sweep piece
 with the rest left behind, which keeps two scan policies until `wifi-driver` moved, or a scan logged and
 not served; both were declined.
@@ -488,7 +509,7 @@ mechanical renames undone) shows only these differences:
   re-enters the loop on every replug.
 
 `wifi-driver`'s one-way count fell 55 -> 25. Some of that fall is calls that became `gs`, and the rest is
-code that moved into `sdk/wifi`, which the ratchet does not count. So the library's own remaining raw
+code that moved into `lib/wifi`, which the ratchet does not count. So the library's own remaining raw
 calls were converted too: what is left in `serve.rs` is two `log_fmt` calls, which have no `gs`
 replacement.
 
@@ -820,7 +841,7 @@ this card. `Handshake::new`, `group_rekey` and `eapol::describe` now take the se
 `wifi-driver`'s callers pass `"wifi-driver"`, so its lines read as before.
 
 **One-way, kept.** The 802.11-to-ethernet conversion was the AIC8800's (`aic_wire.rs`). It is 802.11, so it
-moved to `sdk/wifi/src/data.rs` with its test rather than being written a second time, and the AIC8800
+moved to `lib/wifi/src/data.rs` with its test rather than being written a second time, and the AIC8800
 imports it from there. The new direction, `to_80211`, is beside it, host-tested.
 
 **Prediction for the card** (the Pi 2, the dongle in, the key stored):
@@ -852,7 +873,7 @@ resent message 1 in the gap, and the handshake completed on the resend. The seco
 answered in 31 ms. The cause is in the kernel, not the radio: the Pi 2's `hw_random` turns the RNG on at
 its first call and then waits an iteration count shorter than the RNG's warm-up, so the first read after
 boot always comes back empty. Its comment also says its output is "not fed to crypto", which the shared
-supplicant now does. That is `backlog/76`, a kernel change left for the operator's go-ahead.
+supplicant now does. That is `backlog/fixed/76`, a kernel change left for the operator's go-ahead.
 
 ## 14. R6 (2026-10-06): data both ways - DHCP and ping over the dongle - hardware-verified on the Pi 2
 
@@ -1184,7 +1205,7 @@ gateway back to back.
 A respawn gets none: `spawn[ipc]: 'wifi-usb' gets no reply mailbox - 71 of 96 routing slots free, reserve
 72`, logged at both restarts. `nic-driver` and `net-stack` have none from boot. Without one, `wifi-usb`
 awaits its replies on the endpoint where `dwc2` also sends its notices (`NOTE_BULK_IN`, `NOTE_RADIO`).
-The kernel matches a call's reply by SENDER (`dequeue_reply_locked`), not by request. So a notice from
+The kernel matched a call's reply by SENDER, not by request (until 2026-12-08, when it began matching the call itself: `docs/reply-design.md`). So a notice from
 `dwc2` can be taken as the reply, and the real reply then answers the next request: every answer one
 behind. That is exactly the log: `answered something other than CONTROL`, then `malformed` on every
 request after it.
@@ -1470,9 +1491,10 @@ Section 7's design, first card, on the T630 (no onboard radio, so nothing to cho
 **The supervisor:**
 - `wifi-usb` is embedded where `xhci` serves it on a board with no onboard radio (`build.rs`, derived from
   the `usb` and `radio` lists, no ISA named).
-- Its host peer is a board fact (`WIFI_USB_PEERS`: `dwc2` on the Pi 2, `xhci` elsewhere), and `xhci` gains
-  `wifi-usb` as a peer (`XHCI_PEERS`). Both grants are pinned with their reasons.
-- `NIC_PEERS` now keys the Pi 2 on `dwc2` rather than on `wifi-usb`, which the PCs embed too.
+- Its host peer was a board fact (a board constant, deleted since: `dwc2` on the Pi 2, `xhci` elsewhere; since 2026-12-05
+  its contract lists both and the supervisor grants the one the image holds, `docs/driver-library.md`), and `xhci` gains
+  `wifi-usb` as a peer (a board constant then; its contract since 2026-12-06). Both grants are pinned with their reasons.
+- `nic-driver`'s peers (a board constant until 2026-12-05) now key the Pi 2 on `dwc2` rather than on `wifi-usb`, which the PCs embed too.
 
 **Checked before the card:** the x86, Pi 4, VisionFive and Pi 2 images build. `osdev test iommu`
 (q35, a confined `xhci`, a USB keyboard) passes, so a keyboard still enumerates and works through the
@@ -1554,8 +1576,10 @@ device to be recognised and the appropriate driver/service loaded"*.
   counts from 1 in each `dwc2` instance, so a host respawn starts it again - recorded, not yet a problem,
   since nothing compares it across a host restart.
 
-**The supervisor decides** (`USB_MATCH`, `UsbState`, `usb_report`):
-- The match table: `0bda:8176 -> wifi-usb`, wired to `board::WIFI_USB_PEERS`.
+**The supervisor decides** (`usb_matches`, `UsbState`, `usb_report`):
+- The match: `0bda:8176 -> wifi-usb` - since 2026-12-06 from `wifi-usb`'s contract (`hw_usb`), as an installed
+  package names its device, and before that a table in the supervisor's text - wired to the hosts its contract names that this image holds
+  (`USB_HOSTS`; a board constant until 2026-12-05).
 - Attached: `wifi-usb` started if it is not running, adopted into the name map if it is.
 - Not attached: `wifi-usb` stopped (`kill`), and its death is NOT restarted - not by the death arm, the
   reconcile sweep or the startup convergence (`UsbState::wanted`). A crash while the dongle is attached
@@ -2390,8 +2414,8 @@ single-descriptor transmit fix was found on). The rule is unchanged: the cable a
   *(2026-10-09: no longer so. `gs` gained `impl From<CapHandle> for Cap`, and `answer` now takes a `gs`
   capability and replies with `gs::ipc::reply`; `nic-driver`'s count, like every crate's, is zero.)*
 
-**The supervisor** gives `nic-driver` `wifi-usb` as a peer on the PCs (`NIC_PEERS`, its own branch keyed
-on `has_wifi_usb`). The contract already declared it.
+**The supervisor** gives `nic-driver` `wifi-usb` as a peer on the PCs (a board constant then, its own branch keyed
+on `has_wifi_usb`; since 2026-12-05 every peer the image holds, from the contract). The contract already declared it.
 
 **One fix in the shared bridge:** "`wifi-usb` is not running" was logged on every failed probe, though
 the comment above it said once and every sixteenth. With no dongle and the cable out that is a line a
@@ -2917,7 +2941,7 @@ that only the chosen radio rejoins. The fact is the supervisor's: a USB host's r
   host has reported (`UsbState::heard`), again on every attach and detach, and to a respawned driver - the
   supervisor tells whenever the pair (the driver's endpoint, attached) differs from the last it told
   (`tell_radio_of_dongle`), so no spawn or report path can miss it.
-- **The serve loop** (`sdk/wifi`): a radio `/wifi.radio` does not choose holds its rejoin until it is told.
+- **The serve loop** (`lib/wifi`): a radio `/wifi.radio` does not choose holds its rejoin until it is told.
   Not attached: it rejoins in the chosen radio's place - `the radio /wifi.radio chooses is not attached -
   this one rejoins in its place`. Attached: it does not rejoin, as before. Told attached while standing
   in: it leaves the network - `this one leaves the network it held in its place` - and the dongle joins as
@@ -2973,7 +2997,7 @@ logged per probe at all: the selftest's PASS line counts them, `backlog/fixed/56
   spawn it made was recorded in it, on-demand programs included: after `selfcheck`, `upper` and `recorder`
   held two slots for the life of the machine, and the dongle's driver arriving after was dropped (it still
   started, wired from its peers). **Fixed:** the map keeps only what the supervisor restarts (`is_watched`),
-  starts for a USB device (`USB_MATCH`), or wires others to (a peer in an image row - `pong`); an on-demand
+  starts for a USB device (`usb_matches`), or wires others to (a peer in an image row - `pong`); an on-demand
   program's capability is let go (`map_keeps`, `record_name_quiet`) - since `0a179048` after the caller
   that asked for the spawn is answered, because letting it go at once left `spawncap` with no cap.
 
@@ -3100,6 +3124,9 @@ is chaos's flood.
   would not halt or reset (HCRST never cleared), about 300 times over fifteen minutes, so USB on that
   controller - the dongle with it - was dead for the rest of the run; the keyboard, on `ehci`, was not.
   A power cycle cleared it: the next boot joined and resolved 18 of 18. No IOMMU fault was logged.
+  Seen again on 2026-12-16, at the second restart of a chaos run, and ended by pulling the dongle out: the
+  driver never aborted the command the dongle left unfinished and reset a controller that had not halted
+  (`backlog/fixed/131`).
 - **The defect found under it, fixed in `kernel/src/arch/x86_64/iommu.rs`:** every confined device carried
   the same IOMMU domain ID, and the T630 has had two confined devices - `xhci` and the audio controller -
   since 2026-10-03. Each now has its own (`domain_of`, its BDF plus one); QEMU with both confined showed

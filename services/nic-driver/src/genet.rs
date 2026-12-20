@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The BCM2711's built-in Ethernet MAC (Broadcom GENET v5), driven from USERSPACE.
 //!
 //! ## Why this file exists
@@ -38,13 +38,13 @@
 //!   a machine that reports no calibration - which bring-up says out loud.
 //!
 //! Written against Linux's `drivers/net/ethernet/broadcom/genet/` as an executable datasheet, per the
-//! doctrine in `kernel/src/arch/CLAUDE.md`: the C driver says what the silicon wants, and we implement
+//! doctrine in `kernel/src/arch/README.md`: the C driver says what the silicon wants, and we implement
 //! that want as a capability service.
 
 use godspeed::driver::delay;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::{Part, Registers};
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 
 // The radio as the link's second backend (`radio.rs`), shared with the VisionFive's `dwmac`. Included by
 // path from each backend that uses it rather than declared once behind a new `cfg`: only one backend is

@@ -5,8 +5,8 @@
 //!
 //! 1. `CapTable` - one per task; maps a slot index to a `Capability`.
 //!    Populated at spawn time from the spawn request (§13.6 - the kernel cannot
-//!    read a contract); modified by cap transfer, `DeriveCap`, `RemoveCap`, the
-//!    caps a syscall mints into the caller (`AcquireSendCap`, `ResourceMint`, the
+//!    read a contract); modified by cap transfer, `DeriveCap`, `RemoveCap`, a send
+//!    on a one-shot cap (`spend_once`), the caps a syscall mints into the caller (`AcquireSendCap`, `ResourceMint`, the
 //!    spawn syscalls' returned endpoint cap), and task death.
 //!
 //! 2. `GlobalResourceTable` - one per kernel; maps `ResourceId` to its
@@ -35,6 +35,18 @@ impl CapTable {
         Self { slots: [None; MAX_CAPS_PER_TASK] }
     }
 
+    /// Use up a one-shot cap: every right goes and `ONCE` stays, so the next use is refused. The slot stays
+    /// occupied until its holder removes it, exactly as for a reply cap that was answered and still held:
+    /// emptying it here would let the next received cap land there, and the holder's own removal would
+    /// then destroy that one (`backlog/fixed/67`). Does nothing to any other cap.
+    pub fn spend_once(&mut self, slot: usize) {
+        if let Some(Some(cap)) = self.slots.get_mut(slot) {
+            if cap.rights.contains(Rights::ONCE) {
+                cap.rights = Rights::ONCE;
+            }
+        }
+    }
+
     /// Look up and validate a capability by slot index.
     ///
     /// Returns `Err(CapNotHeld)` if the slot is empty, `Err(EndpointDead)` or
@@ -45,7 +57,11 @@ impl CapTable {
             .and_then(|s| s.as_ref())
             .ok_or(CapError::CapNotHeld)?;
 
-        let record = match GLOBAL_RESOURCES.lock_irq().get_record(cap.resource_id) {
+        // Bound first, so the guard drops at the end of THIS statement. As the match's scrutinee it lived
+        // for the whole match, and the not-found line below was printed holding the global capability
+        // lock that every syscall's lookup takes (backlog/90 D28).
+        let found = GLOBAL_RESOURCES.lock_irq().get_record(cap.resource_id);
+        let record = match found {
             Some(r) => r,
             None => {
                 if cap.resource_id.0 >= 100 {
@@ -59,14 +75,40 @@ impl CapTable {
         if !cap.generation.matches(record.generation) {
             // Only log for endpoint resources (id>=100) to avoid startup test noise.
             if cap.resource_id.0 >= 100 {
-                crate::kprintln!("cap::get: ResourceId({}) gen mismatch cap={} rec={} liveness={:?}",
-                    cap.resource_id.0, cap.generation.0, record.generation.0, record.liveness);
+                // `by=` names the task whose system call held the stale cap, so a client that keeps a
+                // capability past its peer's restart names itself (backlog/86).
+                crate::kprintln!("cap::get: ResourceId({}) gen mismatch cap={} rec={} liveness={:?} by={}",
+                    cap.resource_id.0, cap.generation.0, record.generation.0, record.liveness,
+                    crate::task::scheduler::current_task_name());
             }
             return Err(match record.liveness {
                 Liveness::Dead    => CapError::EndpointDead,
                 Liveness::Revoked => CapError::CapRevoked,
-                Liveness::Alive   => CapError::CapRevoked, // gen mismatch with live resource
+                // A LIVE record at another generation: the id was reused after the cap's resource
+                // ended. For an ENDPOINT that is a death (ids are reused LIFO, so a respawn or any new
+                // spawn usually takes the id straight back), and saying CapRevoked told a sender its
+                // capability was taken away when the service it named had died - 7.7 keeps the two
+                // apart. Found when the SDK stopped folding -6 into EndpointDead: adversarial A5 sent
+                // after a kill and, when another probe's spawn took the id first, got CapRevoked
+                // (2026-10-27). A delegated id (a file) that is live again was revoked or released and
+                // reissued, so it stays CapRevoked: the capability is finished, not its owner.
+                Liveness::Alive => if super::delegated::is_delegated(cap.resource_id) {
+                    CapError::CapRevoked
+                } else {
+                    CapError::EndpointDead
+                },
             });
+        }
+
+        // A record that has ended refuses EVERY capability, including one carrying its current
+        // generation. Such a cap can exist: `mint_cap` reads whatever the record holds, so a mint that
+        // races a death (AcquireSendCap after its name lookup, a spawn handing back an endpoint whose
+        // service already died) is issued at the dead generation. It used to validate here, and only the
+        // routing table refused the send (backlog/90 D25).
+        match record.liveness {
+            Liveness::Alive   => {}
+            Liveness::Dead    => return Err(CapError::EndpointDead),
+            Liveness::Revoked => return Err(CapError::CapRevoked),
         }
 
         if !cap.rights.contains(required_right) {
@@ -192,18 +234,21 @@ impl GlobalResourceTable {
         // the introspection reads, the device syscalls, SpawnImage's IMAGE_SPAWN) validates those WITHOUT a
         // generation check, which is sound only while they stay un-revocable. Revocable ids are always >= 100 (endpoints) or in the delegated band. This
         // pins the invariant, so a future change that makes a gated resource revocable fails loudly
-        // in test/debug rather than silently letting a revoked holder keep passing the gate.
-        debug_assert!(id.0 >= 100,
+        // rather than silently letting a revoked holder keep passing the gate. An `assert!`, in RELEASE
+        // too (backlog/90 E6): it was a `debug_assert!`, so the images that run on hardware carried no
+        // guard at all, and a bump here would be corrupted capability state, which 6.2 says halts every
+        // core. One integer compare, on a path that runs only at a resource's death or revocation.
+        assert!(id.0 >= 100,
             "SEC-11: bump_generation on stable gate resource {} would break holds_resource gen-safety", id.0);
         let i = id.0 as usize;
         if i < DIRECT_CAP {
             if self.present[i] {
-                self.records[i].generation = self.records[i].generation.bump();
+                self.records[i].generation = ended_generation(self.records[i].generation);
                 self.records[i].liveness   = liveness;
             }
         } else if let Some((_, r)) = self.overflow[..self.overflow_len]
                 .iter_mut().find(|(rid, _)| *rid == id) {
-            r.generation = r.generation.bump();
+            r.generation = ended_generation(r.generation);
             r.liveness   = liveness;
         }
     }
@@ -225,6 +270,18 @@ impl GlobalResourceTable {
             self.overflow_len += 1;
         }
     }
+}
+
+/// The generation a record takes when it ends: above its own, and a value the global counter will
+/// never issue again. An endpoint id is reused at `next_generation()`, and `bump()` alone gave the
+/// ended record `gen + 1`, which the counter could hand straight back to the id's next life: a cap
+/// minted on the dead record would then have validated against the new service, and no-resurrection
+/// rested on which spawn took the counter's next value (backlog/90 D25). Taking a counter value makes
+/// the dead generation unique. A delegated id is reused at the record's own `bump()`, above it either way.
+fn ended_generation(g: Generation) -> Generation {
+    let bumped = g.bump();
+    let issued = super::generation::next_generation();
+    if issued.0 > bumped.0 { issued } else { bumped }
 }
 
 static GLOBAL_RESOURCES: SpinLock<GlobalResourceTable> =
@@ -261,7 +318,16 @@ pub fn cap_read_rights(slots: &CapTable, slot: usize) -> Option<super::rights::R
 pub fn mint_cap(id: ResourceId, rights: Rights) -> Capability {
     let record = GLOBAL_RESOURCES.lock_irq().get_record(id)
         .expect("mint_cap: resource not registered");
-    Capability { resource_id: id, rights, generation: record.generation }
+    Capability { resource_id: id, rights, generation: record.generation, call: 0 }
+}
+
+/// Mint a capability for `id` at a generation the caller READ, not the one the record holds now.
+///
+/// For a mint whose target was resolved earlier (`names::lookup_then`): if the id has since been freed and
+/// reused, this cap carries the old life's generation and fails its check on first use, where `mint_cap`
+/// would have handed out a live cap to whoever holds the id now (backlog/90 D5).
+pub fn mint_cap_at(id: ResourceId, rights: Rights, generation: Generation) -> Capability {
+    Capability { resource_id: id, rights, generation, call: 0 }
 }
 
 /// Bump generation and mark as Dead (endpoint/service terminated → `EndpointDead`).
@@ -287,11 +353,36 @@ mod tests {
     use crate::capability::rights::Rights;
     use proptest::prelude::*;
 
+    #[test]
+    fn a_spent_cap_is_refused_and_keeps_its_slot() {
+        let once = Rights::SEND | Rights::GRANT | Rights::ONCE;
+        let mut ct = CapTable::empty();
+        let id = ResourceId(5100);
+        register_resource(id);
+        let slot = ct.insert(mint_cap(id, once)).unwrap();
+        assert!(ct.get(slot, Rights::SEND).is_ok());
+        ct.spend_once(slot);
+        assert_eq!(ct.get(slot, Rights::SEND).unwrap_err(), CapError::CapInsufficientRights);
+        assert_eq!(ct.get(slot, Rights::GRANT).unwrap_err(), CapError::CapInsufficientRights);
+        assert!(ct.get(slot, Rights::ONCE).is_ok(), "a spent cap can still be told from an ordinary one");
+        assert_ne!(ct.insert(mint_cap(id, Rights::SEND)).unwrap(), slot, "the slot stays occupied");
+    }
+
+    #[test]
+    fn spending_leaves_an_ordinary_cap_alone() {
+        let mut ct = CapTable::empty();
+        register_resource(ResourceId(5101));
+        let slot = ct.insert(mint_cap(ResourceId(5101), Rights::SEND)).unwrap();
+        ct.spend_once(slot);
+        assert!(ct.get(slot, Rights::SEND).is_ok());
+    }
+
     fn make_cap(id: u64, rights_bits: u8, gen: u32) -> Capability {
         Capability {
             resource_id: ResourceId(id),
             rights: Rights(rights_bits & 0b0011_1111),
             generation: Generation(gen),
+            call: 0,
         }
     }
 
@@ -413,5 +504,143 @@ mod tests {
                 prop_assert!(slot < MAX_CAPS_PER_TASK);
             }
         }
+    }
+
+    // --- The GLOBAL path: what a syscall really calls (backlog/90 E5) --------------------------
+    //
+    // Everything above builds a LOCAL GlobalResourceTable, so `CapTable::get`, `holds_resource`,
+    // `mint_cap` and the revoke and death paths - the ones every syscall goes through - were run by no
+    // host test, and the 2026-10-27 mutation run showed it: deleting get's rights check, making
+    // holds_resource return true, and turning revoke_resource into a no-op all survived. These use the
+    // real GLOBAL_RESOURCES. Tests run on parallel threads in one process, so each owns its ids.
+
+    use super::{cap_read_rights, get_resource_generation, mark_dead_resource, mint_cap,
+                register_resource, register_resource_at_gen, revoke_resource, bump_resource_generation};
+    use crate::capability::cap::CapError;
+
+    #[test]
+    fn get_refuses_a_right_the_cap_does_not_hold() {
+        register_resource(ResourceId(5001));
+        let mut ct = CapTable::empty();
+        let slot = ct.insert(mint_cap(ResourceId(5001), Rights::READ)).unwrap();
+        assert_eq!(ct.get(slot, Rights::READ).map(|c| c.resource_id), Ok(ResourceId(5001)));
+        assert_eq!(ct.get(slot, Rights::WRITE).unwrap_err(), CapError::CapInsufficientRights);
+        assert_eq!(ct.get(slot + 1, Rights::READ).unwrap_err(), CapError::CapNotHeld);
+    }
+
+    #[test]
+    fn get_after_a_revoke_is_cap_revoked() {
+        register_resource(ResourceId(5002));
+        let mut ct = CapTable::empty();
+        let slot = ct.insert(mint_cap(ResourceId(5002), Rights::SEND)).unwrap();
+        revoke_resource(ResourceId(5002));
+        assert_eq!(ct.get(slot, Rights::SEND).unwrap_err(), CapError::CapRevoked);
+    }
+
+    #[test]
+    fn get_after_a_death_is_endpoint_dead() {
+        for id in [5003u64, 5004] {
+            register_resource(ResourceId(id));
+            let mut ct = CapTable::empty();
+            let slot = ct.insert(mint_cap(ResourceId(id), Rights::SEND)).unwrap();
+            if id == 5003 { mark_dead_resource(ResourceId(id)) } else { bump_resource_generation(ResourceId(id)) }
+            assert_eq!(ct.get(slot, Rights::SEND).unwrap_err(), CapError::EndpointDead);
+            // A cap minted AFTER the death carries the dead record's generation, and is refused too: an
+            // ended record validates nothing (backlog/90 D25). This asserted the opposite until then.
+            let late = ct.insert(mint_cap(ResourceId(id), Rights::SEND)).unwrap();
+            assert_eq!(ct.get(late, Rights::SEND).unwrap_err(), CapError::EndpointDead);
+        }
+    }
+
+    /// backlog/90 D25: a cap minted on a dead record does not come back to life when the id is reused.
+    /// An endpoint id is reused at `next_generation()`; the dead record's generation came from the same
+    /// counter, so the next life is strictly above it whichever spawn took the counter's next value.
+    #[test]
+    fn a_cap_minted_on_a_dead_record_stays_dead_when_the_id_is_reused() {
+        let id = ResourceId(3020);
+        register_resource_at_gen(id, crate::capability::generation::next_generation());
+        mark_dead_resource(id);
+        let mut ct = CapTable::empty();
+        let late = ct.insert(mint_cap(id, Rights::SEND)).unwrap();
+        // The very next counter value goes to the id's next life, the case `bump()` alone collided with.
+        register_resource_at_gen(id, crate::capability::generation::next_generation());
+        assert_eq!(ct.get(late, Rights::SEND).unwrap_err(), CapError::EndpointDead,
+            "a cap minted on the dead record validated against the id's next life");
+        let fresh = ct.insert(mint_cap(id, Rights::SEND)).unwrap();
+        assert!(ct.get(fresh, Rights::SEND).is_ok());
+    }
+
+    /// An id REUSED after its resource ended - registered again, alive, at a higher generation, as a
+    /// respawn or any new spawn does with an endpoint id (LIFO). A stale cap to an ENDPOINT id is told
+    /// its endpoint died; a stale cap to a DELEGATED id (a file) is told it was revoked. The endpoint case
+    /// said CapRevoked until adversarial A5 caught it (2026-10-27).
+    #[test]
+    fn a_stale_cap_to_a_reused_id_is_dead_for_an_endpoint_and_revoked_for_a_file() {
+        for (id, want) in [(3001u64, CapError::EndpointDead), (5010, CapError::CapRevoked)] {
+            register_resource_at_gen(ResourceId(id), Generation(4));
+            let mut ct = CapTable::empty();
+            let slot = ct.insert(mint_cap(ResourceId(id), Rights::SEND)).unwrap();
+            register_resource_at_gen(ResourceId(id), Generation(9)); // reused: alive, a later generation
+            assert_eq!(ct.get(slot, Rights::SEND).unwrap_err(), want, "id {id}");
+        }
+    }
+
+    #[test]
+    fn get_of_an_unregistered_resource_is_not_held() {
+        let mut ct = CapTable::empty();
+        let slot = ct.insert(make_cap(5005, Rights::READ.0, 0)).unwrap();
+        assert_eq!(ct.get(slot, Rights::READ).unwrap_err(), CapError::CapNotHeld);
+    }
+
+    #[test]
+    fn a_resource_registered_at_a_generation_mints_at_it() {
+        register_resource_at_gen(ResourceId(5006), Generation(9));
+        assert_eq!(get_resource_generation(ResourceId(5006)).map(|g| g.0), Some(9));
+        assert_eq!(mint_cap(ResourceId(5006), Rights::READ).generation.0, 9);
+        assert!(get_resource_generation(ResourceId(5007)).is_none());
+    }
+
+    // The by-holdings gate of Kill, Reboot, PowerOff and the introspection reads.
+    #[test]
+    fn holds_resource_needs_the_resource_and_the_right() {
+        let mut ct = CapTable::empty();
+        ct.insert(make_cap(7, Rights::READ.0, 0)).unwrap();
+        assert!(ct.holds_resource(ResourceId(7), Rights::READ));
+        assert!(!ct.holds_resource(ResourceId(7), Rights::WRITE), "the right is part of the gate");
+        assert!(!ct.holds_resource(ResourceId(8), Rights::READ), "so is the resource");
+        assert!(!CapTable::empty().holds_resource(ResourceId(7), Rights::READ));
+    }
+
+    #[test]
+    fn cap_read_rights_and_for_each_slot_see_what_is_held() {
+        let mut ct = CapTable::empty();
+        let a = ct.insert(make_cap(11, Rights::SEND.0, 0)).unwrap();
+        ct.insert(make_cap(12, Rights::RECV.0, 0)).unwrap();
+        assert_eq!(cap_read_rights(&ct, a), Some(Rights::SEND));
+        assert_eq!(cap_read_rights(&ct, MAX_CAPS_PER_TASK - 1), None);
+        let mut seen = Vec::new();
+        ct.for_each_slot(|c| seen.push(c.resource_id.0));
+        assert_eq!(seen, vec![11, 12]);
+    }
+
+    // Ids at and past DIRECT_CAP live in the overflow list: the boundary, two of them, and a bump.
+    #[test]
+    fn the_overflow_list_holds_ids_past_the_direct_array() {
+        let mut t = Box::new(GlobalResourceTable::new());
+        let (a, b) = (DIRECT_CAP as u64, DIRECT_CAP as u64 + 7);
+        t.register(ResourceId(a));
+        t.register(ResourceId(b));
+        assert!(t.get_record(ResourceId(a)).is_some());
+        assert!(t.get_record(ResourceId(b)).is_some());
+        assert!(t.get_record(ResourceId(a + 1)).is_none());
+        t.bump_generation(ResourceId(b), Liveness::Revoked);
+        assert!(t.get_record(ResourceId(b)).unwrap().generation.0 >= 1, "an end moves the generation up");
+        assert_eq!(t.get_record(ResourceId(b)).unwrap().liveness, Liveness::Revoked);
+        assert_eq!(t.get_record(ResourceId(a)).unwrap().generation.0, 0, "a bump touches one record");
+        // The FIRST overflow id is in the list, not past the end of the direct array.
+        t.bump_generation(ResourceId(a), Liveness::Dead);
+        assert!(t.get_record(ResourceId(a)).unwrap().generation.0 >= 1);
+        t.bump_generation(ResourceId(DIRECT_CAP as u64 - 1), Liveness::Dead);
+        assert!(t.get_record(ResourceId(DIRECT_CAP as u64 - 1)).is_none(), "an unregistered id is not created");
     }
 }

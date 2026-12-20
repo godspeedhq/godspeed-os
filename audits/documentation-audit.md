@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Documentation Clarity Audit
 
 > **Living document.** Records every audit of the *documentation* - `CLAUDE.md`, `COMMANDMENTS.md`,
@@ -2073,3 +2073,312 @@ own, the code checked by `osdev test driver-packages`.
   the host that has the device anyway (`UsbState::host_of`), which only matters for a driver wired to two hosts. The
   audit's check against the code read the host name and missed what `present` already required.
 - Open still: 4, 6, 8, 9, 10 and 11.
+
+## Audit 26 - documents and code comments, `feat/v1-groundwork` since it left `main` (2026-10-29)
+
+Scope: everything `feat/v1-groundwork` changed since `7c0c9499` (69 commits, 206 files: the gates of backlog/90 and
+71, the host tests and Kani, the IPC defects D1-D19, the retired syscalls of backlog/21 and 59, `soc_nic`, read runs,
+the time-bounded lock wait, the KVM fix), then every document and comment elsewhere those changes made false. Read in
+three parts - comments in `kernel/`, `sdk/`, `tests/` and `stdlib/`; comments everywhere else; documents - by three
+independent readers, each finding checked against the code before it was taken. Comments and documents only: every
+changed line in a source file was checked to be comment or docstring text.
+
+**Result.** 44 files corrected, and 11 code findings recorded, not fixed.
+
+**In the constitution:**
+- `CLAUDE.md` 5: `syscall_gate_check.py`, `host_test_check.py` and `mutants_check.py` were missing from the list of
+  checkers.
+- `CLAUDE.md` 18.5: "Four amendments to the grandfathered floors stand" - seven do.
+
+**In documents:**
+- `kernel/src/syscall/CLAUDE.md`: the removed syscalls lacked 42-44 and 46-49; `inspect_kernel` lacked query 29.
+- `docs/CLAUDE.md`: `porting.md` 54 arch-conditional sites (47); `observability.md` 27 queries, 16 ungated (28, 17);
+  `ENGINEERING_ASSURANCE.md` "no formal verification".
+- `docs/observability.md`, `docs/introspection-capability.md`: the query counts and the ungated table lacked 29.
+- `docs/ENGINEERING_ASSURANCE.md`, `docs/verification-road-map.md`: no formal verification, item 9 deferred - the
+  bounded Kani proofs of `capability/` exist.
+- `docs/arm32-usb-userspace.md`, `docs/service-ownership.md` 9.3: the USB-disk and NET_DEVICE syscalls as inert
+  stubs or live bits; they are removed.
+- `docs/developer-services-design.md` 1.3: eight of fifteen privilege bits - six of twelve.
+- `docs/usb-device-drivers.md`, `docs/wifi-usb.md`: a binding's gen from the clock counter - its high half is the
+  host's instance since `3fb9f2c7`.
+- `kernel/src/arch/x86_64/CLAUDE.md`: MSR 0xE2 is not touched under a hypervisor (`b0a67fc6`).
+- `utilities/0_conventions.md`: `subcmd_help_check.py` also fails when Tab does not offer a word a help row names.
+- `audits/unsafe-audit.md`: the SDK call-site prose was 87 (79 + 8) and 84; it is 83 (75 + 8) and 80.
+- `backlog/49`, `27`, `53`, `90` and `backlog/README.md`: status lines and index rows that predated the fixes made on
+  this branch (the lock wait bounded by time, `duration_cycles`' notice, the revived workflow, D1-D19 and E1-E6).
+
+**In code comments:**
+- `kernel/src/syscall/dispatch.rs`: the ungated queries lacked 29 and called 28 a power-off only; query 15's comment
+  sat above the `29` arm; `NET_FRAME_MAX` described a bridge whose syscalls are gone.
+- `kernel/src/task/scheduler.rs`: two new functions had taken their neighbours' doc comments.
+- `kernel/src/ipc/routing.rs`: the call-await race-freedom note predated `PENDING`; `kill_endpoint` returned
+  "blocked_sender_slot".
+- `kernel/src/arch/aarch64/mod.rs`, `riscv64/mod.rs`, `x86_64/syscall_entry.rs`, `kernel/src/clock.rs`: `soc_nic` "set
+  here" (it is a function of `GENET_PRESENT`), the wall clock from a kernel SNTP anchor that is gone, `bar_len`'s
+  answers, an IF=0 syscall, `packed_from_epoch`'s removed caller.
+- `sdk/rust/src/service_context.rs`: the NetFrame note and `AUTHORITIES`' "anything above 18 is an endpoint".
+- `tests/host-ipc`: `Cargo.toml`'s file and stub lists; a stale `dispatch.rs` line citation, and a note that the
+  scenarios cite `537e6861`; t2b, t4 and t6 described the bug as present where they assert the fix.
+- `services/nic-driver`, `services/supervisor`, `services/xhci/src/msc.rs`, the `nic-driver` and `dwc2` contracts:
+  the NET_DEVICE and USB-disk syscalls as dead ABI or steps not taken; `genet_main` chosen by instruction set; no
+  riscv64 arm (QEMU virt runs the e1000); the Pi 4 window via `ctx.mmio()`.
+- `services/shell/src/main.rs`: `FS_FSCK_SECS` blamed CPU in `fs` under investigation - it was block I/O, since
+  fixed by read runs; `check` also walks the free bitmap.
+- `services/fs/src/main.rs`: `BLK_XFER_MAX` and `BLK_CALL_MAX` predated read runs.
+- `COMMANDMENTS.baseline.toml` IV: "only these four" (five), and the U15 kernel-only grants, which ride the spawn
+  request now.
+- `scripts/host_test_check.py`, `scripts/surface_check.py`, `osdev/src/main.rs`: what each runs and reads.
+- `.github/workflows/build.yml`: the Miri step's "this workflow does not run" (the build job does); "backlog/fixed/53"
+  for an entry still open.
+
+**Code findings, recorded and not fixed (an audit changes no code):**
+1. FIXED 2026-10-29, in the commit after this audit. `tests/kani` did not compile since `99095070`: `spinlock.rs`'s `Wait::look` calls
+   `arch::imp::liveness_deadline_cycles` and `read_cycle_counter`, and the Kani crate's arch seam stubs only the
+   interrupt mask. `verify.yml` runs on any change to `spinlock.rs`.
+2. FIXED 2026-10-29, in the second commit after this audit. The open entry is `backlog/95` now, and `backlog_check.py` keys a number across both
+   folders. Backlog number 94 is used twice (`backlog/94`, `backlog/fixed/94`), and `backlog_check.py` keys duplicates by
+   folder, so it cannot see it.
+3. FIXED 2026-10-29, in the second commit after this audit. `scripts/commandments.py`, IV-contract-authority's `does_not_prove` string: the same U15 claim corrected in the
+   baseline's comment above.
+4. FIXED 2026-10-29, in the second commit after this audit. `kernel/src/syscall/dispatch.rs`: `NET_FRAME_MAX` is dead code.
+5. FIXED 2026-10-29, in the second commit after this audit. Moved into the tests it serves. `kernel/src/clock.rs`: `packed_from_epoch` has no caller
+   but its tests.
+6. FIXED 2026-10-29, in the second commit after this audit. Row 19 added, and `ask` reads "shutdown" as it. `sdk/rust/src/service_context.rs` `AUTHORITIES`: no row for 19 (`power_off`), so `caps` shows the shell's
+   POWER_OFF as an endpoint; the `pci_cfg` row says read and write of a read-only privilege. Predates the branch.
+7. FIXED 2026-10-29, in the second commit after this audit. Renamed for what they assert, t5c with them. `tests/host-ipc`: several test names (t3, t4a, t4b, t5a, t5b) name the bug where the test asserts the fix.
+8. FIXED 2026-10-29, in the second commit after this audit. `packed_from_epoch`'s entry went with the function, and a full run the same day left
+   the other four and no new survivor.
+   `kernel/mutants-survivors.txt` may list survivors this branch's new tests kill (for example `packed_from_epoch`'s
+   `|` to `^`); only a mutants run settles it.
+9. FIXED 2026-10-29, in the second commit after this audit. Both runs and the reply tag, which it also predated; compiled once by hand to check.
+   `services/block-driver/src/sdhci.rs` has no `OP_READ_BLOCKS` arm. Latent: the backend is not compiled in.
+10. FIXED 2026-10-29, in the second commit after this audit. Reworded to name the exceptions and the list that holds them. `kernel/src/syscall/CLAUDE.md`'s "the first thing validates the capability, no exceptions" - Yield, Park and Exit
+    take none, by design (14.5). Predates the branch; a wording question for the operator.
+11. FIXED 2026-10-29, in the second commit after this audit. C.2 gains a dated update; "paused" is the word `build.yml`'s own trigger uses, and
+    stays. Left alone as ratified text: Appendix C.2's note says `InspectKernel` has 25 queries (28 now), and section 5's
+    "WHERE THESE RUN" calls `build.yml` paused (it is still `workflow_dispatch`-only, and builds green).
+
+**Gates:** every documentation checker green (dash, refs, symbols, index, facts, line refs, commands, comment
+symbols, foreign words, site, backlog, line endings, unsafe), `commandments.py` 22/22.
+
+## Audit 27 - documents and code comments, `feat/v1-groundwork` since Audit 26 (2026-10-31)
+
+Scope: everything `feat/v1-groundwork` changed since `b34899c2` (56 commits, 129 files: the backlog/90 kernel fixes
+D3, D4, D5, D9, D14-D18, D20, D21, D24-D28 and their cards on all five boards; kernel W^X on arm, aarch64 and riscv64;
+riscv64's kstack guards; the x86 double-fault stack; the x86 clock lock masked (backlog/49); the backlog reorganised,
+`bugs/` into `backlog/fixed/96-98` and `not_required/`), then every document and comment elsewhere those changes made
+false. Read in three parts - comments in `kernel/`, `sdk/` and `tests/`; comments everywhere else; documents - by three
+independent readers, each finding checked against the code. Comments and documents only: every changed line in a
+source file was checked to be comment text (one `static` in `task/mod.rs` is unchanged; its doc block moved off it).
+
+**Result.** 32 files corrected, and 6 code findings recorded, not fixed. The constitution needed no change.
+
+**In documents:**
+- `audits/unsafe-audit.md`: the totals block (1183 lines in 78 files) had not been re-summed since before Audit 26; the
+  inventory sums to 1250 in 81, which is what `unsafe_check.py` prints.
+- `backlog/README.md`: row 90's fixed list stopped at D1, D2, D3, D5, D12, D19; row 49 lacked the clock-lock deadlock;
+  item 8 is `fixed/08` and its decision was made; the numbering rule counted two folders of three.
+- `backlog/49`: the T630 section asked for an IST stack for the double fault, which it has had since 2026-10-30 (D20);
+  the `Reboot` serial flush it also asks for is still missing.
+- `docs/aarch64.md`: twice, nothing printed about DMA confinement on the Pi 4 (SEC-34) - it is, since `b2831417`.
+- `docs/developer-services-design.md`: D9 and D23 "open"; the CMOS race "a lock would fix" (fixed by `80f2bb49`);
+  D22's CONSOLE_READ half is closed in `dispatch.rs`.
+- `docs/CLAUDE.md`: `ipc-efficiency.md` "open by decision" - closed as not required, one idea built.
+- `kernel/CLAUDE.md`: query 21 is INTROSPECT-gated (D23).
+- `kernel/src/arch/riscv64/CLAUDE.md`: no word of the kernel's W^X; `kernel/src/smp/CLAUDE.md`: `nth_ready`,
+  `check_this_core_known`, and `names.rs`'s atomic, `unsafe`-free name rows.
+- `tests/CLAUDE.md`, `tests/qemu/CLAUDE.md`: A11-A15 where A16 exists.
+
+**In code comments:**
+- `kernel/src/task/scheduler.rs`, `ipc/names.rs`, `task/mod.rs`: three doc comments stranded on a new neighbour
+  (`task_valid`, `lookup_then`, `FB_GRANTED_TO`) put back; `cleanup_partial_spawn` says what it gives back since D15;
+  `for_each_active_cap` has no caller; `TASK_PEERS` is an `AtomicNameSet`; RESOURCE_MINT comes from the spawn request,
+  not by name; `pml4-pending-test` fires on every self-kill after the first (also in `kernel/Cargo.toml`).
+- `kernel/src/arch/riscv64/trap.rs`, `mod.rs`: `sscratch` holds the kernel latch, not zero, and the entry tests it with
+  `bltz` and `bnez`.
+- `kernel/src/arch/aarch64/mmu.rs`: "W^X is a later refinement"; `arm/page_tables.rs`: riscv64's guard is not a stub,
+  and a RAM section is never-executable now; `x86_64/boot.rs`: IST1 is used; `capability/delegated.rs`: `owner_of`
+  routes nothing since D5; `routing.rs`: the rule cited from `TABLE` is written at `try_register_optional`.
+- `services/probe`, `services/supervisor`, `osdev/src/main.rs`: 193 probes and A1-A15 (or A1-A10) where there are 194
+  and A16.
+- `scripts/backlog_check.py`, `doc_refs.py`, `COMMENT-SYMBOLS.baseline.txt`, `.github/workflows/build.yml`: three
+  folders, not two; a history line rewritten by the 2026-10-13 move; `backlog/59` and `fixed/53` cited from the wrong
+  folder; `kernel/kernel-riscv32.ld`: `backlog/fixed/60`.
+
+**Code findings, recorded and not fixed (an audit changes no code):**
+1. `kernel/src/arch/arm/page_tables.rs`, `unmap_4k_strided`: the guard split re-maps the kstack pool as executable
+   pages, undoing D21 for about 15 MiB of kernel stacks on the Pi 2. Folded into `backlog/90` D21 with the fix.
+2. `kernel/src/syscall/dispatch.rs`, `handle_reboot`: no serial flush before `hardware_reset`, unlike `reboot_now`;
+   already in `backlog/49`.
+3. `kernel/src/task/scheduler.rs`, `for_each_active_cap`, and `capability/delegated.rs`, `owner_of`: no production
+   caller left (the second is used by unit tests).
+4. Test builds only: `panic-ring-test` (`log.rs`, `== 200`) and `kstack-overflow-test` (`scheduler.rs`, `== 2000`) fire
+   on the 201st and 2001st, where their comments say the 200th and 2000th.
+5. `services/fs/src/main.rs`: a log string carries a run of 18 spaces from a string continuation, so serial prints it.
+6. Not settled: `tests/host-ipc` t0-t5 cite line numbers as of `537e6861`, which `line_ref_check.py` cannot see; and
+   `services/supervisor/src/main.rs`'s "(183 probes)" against the CLAUDE.md files' 182 for the full build, which needs
+   the spawn list counted.
+
+**Gates:** `build_gates.py` 33/33, with every documentation checker green.
+
+## Audit 28 - documents and code comments, `feat/v1-groundwork` since Audit 27 (2026-11-02)
+
+Scope: everything changed since `455a04a9`, up to `f4dde791` (16 commits, 32 files: backlog/90 D5's one-message reply
+cap, D7, D8, D10, D11, the arm kstack guards' W^X and fault-report flush, the riscv64 halt dump, and the five-board
+cards), then every document and comment elsewhere those changes made false. Read in two parts, comments and documents,
+by two independent readers, each finding checked against the code before it was changed. Comments and documents only:
+the code in all 18 source files was compared line for line with `f4dde791`, comments removed, and is unchanged.
+
+**Result.** 35 files corrected, and 9 code findings recorded, not fixed. Two proposed corrections were rejected on
+checking: `h3=1/17418/s35` does not mean core 2 stopped inside syscall 35, since that field is left over across a switch
+to idle; and `milestones/README.md`'s "A1-A10" names what its linked page covers.
+
+**In the constitution (dated notes; the ratified text stands):**
+- `CLAUDE.md` 8.2, the 2026-11-01 amendment: "every reply cap", "cannot be copied" and "logs the task that tried" each
+  claim more than the code does. The first two are the code falling short (findings 1 and 2); the third is the text being
+  loose, since the log is rate-limited on purpose.
+- `CLAUDE.md` 7.7: a spent `ONCE` cap answers `CapRevoked` with no generation change.
+
+**In documents:**
+- `backlog/README.md` row 90 and `backlog/90`: D7, D8, D10 and D11 still waiting on `backlog/49`; the status line called
+  D5 fixed without its open cards; the D5 row said both "pending" and "1 of 2" for the VisionFive, and cited a log from
+  before the dump it was cited for; Next step named finished fixes; "A/B-tested" where each was shown by its own feature.
+- `docs/developer-services-design.md`: D8 and D10 as present defects.
+- `kernel/src/capability/CLAUDE.md`, `sdk/rust/CLAUDE.md`, `examples/asker/CLAUDE.md`, `examples/reply-server/CLAUDE.md`,
+  `utilities/46_trace.md`: no word of `ONCE` or `derive_reply_cap`.
+- Counts and ranges: the full build spawns 184 probes, against 182 in `services/CLAUDE.md` and
+  `services/supervisor/CLAUDE.md` and 193 in `examples/ping` and `examples/pong`, which settles Audit 27 finding 6 for the
+  number; A11-A16, A1-A15 and A1-A10 in `tests/CLAUDE.md`, `tests/qemu/CLAUDE.md`, `docs/gsfs-next.md` and `GLOSSARY.md`.
+
+**In code comments:**
+- `kernel/src/task/scheduler.rs`: a run of comments still said a self-kill releases its slot at once, which D10 ended, and
+  `core_release_current` claimed every release after D7 added a second; five doc comments stranded on a neighbour put back
+  (`pick_next`, `CORE_PENDING_KSTACK`, `WAKE_RESEND_SPINS`, `current_task_slot`, `block_and_reschedule`), only the comment
+  moved; `drain_pending_pml4`, which does not exist; `TASK_KSTACK_MAX` as a size; `init` as a live service; three "kill won
+  the race" that D11's given-back claim widened; two line numbers.
+- `kernel/src/arch/arm/exceptions.rs`: `user_fault_kill`'s doc was stranded and described the old save; `arch/arm/mod.rs`:
+  the blocking flush is not panic-only, and the fault report no longer uses the ring.
+- `kernel/src/arch/riscv64/mod.rs`: the halt dump's path is bounded, not free of the lock, which the new holder line shows.
+- `kernel/src/syscall/dispatch.rs`, `capability/rights.rs`, `capability/table.rs`, `task/mod.rs`,
+  `sdk/rust/src/service_context.rs`, `stdlib/rust/src/cap.rs`, `examples/asker`, `examples/counter`,
+  `services/shell/src/main.rs`: `DeriveCap`'s flag and refusal, `ONCE` in the rights lists, `spend_once`, and the shell's
+  "indistinguishable", which an SDK reply cap no longer is.
+- `services/probe`, `services/supervisor/src/main.rs`: 195 rows, 184 spawned. `COMMANDMENTS.baseline.toml`: the CMOS
+  comment had been left above `claim-abort-test`. `osdev/src/main.rs`: the `drives scrub` doc back on its function.
+
+**Code findings, recorded and not fixed (an audit changes no code). 1 to 6 are folded into `backlog/90` D5:**
+1. Reply caps made with `gs::cap::duplicate` are ordinary caps: `services/time/src/main.rs` (twice), `services/shell/src/main.rs`
+   (`fc_invoke`), `examples/holder`, probe A16. `gs` has no one-shot form, so the fix grows the covered surface.
+2. `handle_spawn_image` (`dispatch.rs`) copies a `ONCE` cap into a child through `installs`. Only the supervisor reaches it.
+3. `handle_resource_invoke` neither spends nor refuses a `ONCE` target cap, and `Rights(right_bits)` accepts bit 0x40, so a
+   spent cap passes its lookup. No caller marks a file cap; low.
+4. `send_refusal` reports any `ONCE` cap lacking SEND as already used, including one that never had SEND. Low.
+5. `narrow_for_grant`'s debug assert fires on a `ONCE` cap, since `narrow` keeps the bit. Unit tests are its only callers.
+6. `cap_rights_str` (`services/shell/src/main.rs`) has no word for `ONCE`: `caps` shows a live reply cap as `send grant` and
+   a spent one as empty. `utilities/6_caps.md` matches the code as it stands.
+7. The riscv64 halt dump, with no capped writer, prints `first <time since boot> ago`; `last publish` has the same zero
+   case; and the "ago" figures carry no unit. Worth fixing before the dump is relied on, as a separate change.
+8. Not settled: the `!TASK_VALID[prev]` branches in `task/scheduler.rs` look unreachable since D10. Nothing was found that
+   reaches them, and nothing proves it. Harmless if so.
+9. Not settled: `SECURITY.md` still names SEC-36 as open, and `backlog/fixed/67` may have closed it. Not re-verified at every
+   site, so left as it is.
+
+**Audit 27's findings:** 1 is fixed (`9ee9e9a6`). 2, 3 and 4 are open. 5 is open and larger: a second string, in the
+`protocol desync` line, has the same run of spaces. 6's probe count is settled; its `tests/host-ipc` line citations were not
+rechecked, as no file there changed.
+
+**Gates:** `build_gates.py` 33/33, with every documentation checker green.
+
+## Audit 29 - documents and code comments, `feat/v1-groundwork` since Audit 28 (2026-11-03)
+
+Scope: everything changed since `b460710b`, up to `9cba7052` (21 commits, 24 files: Audit 28's six D5 gaps closed and
+carded on five boards, `gs::cap::duplicate_once`, the supervisor's USB reconcile race and its T630 card, the
+`driver-packages` harness waits, and backlog/90's finish line), then the documents and comments those changes touch.
+Small enough to read in one pass, by one reader; each finding was checked against the code. The code in the changed
+source files was not altered.
+
+**Result.** 4 files corrected, and 2 code findings recorded.
+
+**In documents:**
+- `utilities/6_caps.md`: the kernel's fixed resources were "ids 1-18", and the page said 19 (`power_off`) is not named
+  and prints as `endpoint#19`. `AUTHORITIES` has named it since `e15d063b` (2026-10-29), which Audit 28 missed.
+- `utilities/46_trace.md`: the same "ids 1-18".
+- `backlog/README.md` row 90: its next step was still "D5's remaining cards", which the finish line marks done; it now
+  names the finish line.
+
+**In code comments:**
+- `services/shell/src/main.rs`: "Ids 1-18" twice, at `cap_resource_name` and `trace endpoint`.
+
+**Code findings, recorded:**
+1. The shell's `trace endpoint` help says "ids 1-18 are log_write, spawn, ...". A user-visible string, so a code change.
+2. Probe A17's pass line says only that a reply cap took one message; since the gap fixes it also covers a one-shot
+   resource cap and the refused right bytes. The harness matches only `adv: A17 pass`. Cosmetic.
+
+**Audit 28's findings:** 1 to 6 are fixed and carded on all five boards (backlog/90 D5). 7, 8 and 9 are open.
+
+**Gates:** below, in the commit that records this.
+
+## Audit 30 - documents and code comments, `feat/v1-groundwork` since Audit 29 (2026-11-07)
+
+Scope: everything changed since `a1ef37a7`, up to `40dc7a64` (15 commits, 37 files: D14's abandoned-kill retry, the
+rest of D27, the deferred kernel-stack queue as atomics, Creusot on nine kernel functions, the invariant registry,
+Kani on every kernel pull request, the three stale Kani harnesses, and `verification/Containerfile`), then the
+documents and comments those changes touch. One reader, one pass; each finding was checked against the code. Kani
+(15 of 15) and Creusot (9 of 9) were rerun at `40dc7a64` in WSL first. The code in the changed source files was
+not altered.
+
+**Result.** 9 files corrected (one of them `CLAUDE.md`, in its own commit), and 5 code findings recorded.
+
+**In documents:**
+- `backlog/README.md` row 90: its next step still listed D20, E3-E5, the registry, Kani on pull requests, the
+  container and Creusot, all done. It now names what is left: the D14 and D27 hardware card, and item 5.
+- `backlog/90`, the defects table: **Where** gives the line at the audit's commit, and most have moved (D14's
+  `task/scheduler.rs:2560-2903` is now around 2993-3740). The citations have no `kernel/` prefix, so
+  `line_ref_check` does not see them. A sentence above the table says so, rather than re-pointing 29 rows of
+  evidence.
+- `docs/developer-services-design.md` 13.2 said `ConsoleForeground` gives an app the keyboard. On riscv64 there is
+  no foreground: the claim answers -1 since D27, and the shell keeps reading. Noted, dated.
+- `tests/creusot/README.md`: a run in the container leaves `verif/` and `.why3find/` owned by root, and a later WSL
+  run stops with `Permission denied`. Found by rerunning the proofs for this audit; the README now says what to
+  clear.
+- `CLAUDE.md` 5, the repository map: `tests/` listed only `qemu/`, and `verification/` was missing. It now lists
+  `host-ipc/`, `kani/`, `creusot/` and `verification/`. `tests/conformance` and `tests/hardware` are still not
+  listed; they predate this scope.
+
+**In code comments:**
+- `kernel/src/syscall/dispatch.rs`, `handle_recv`: D27 moved the size check above the badge, and left the badge's
+  comment above the size check's. Each comment now sits on its own line of code.
+- `kernel/src/capability/generation.rs`: said `next_generation`'s counter "is Kani's and the unit tests'". No Kani
+  harness calls it; the two generation harnesses are about `bump`.
+- `kernel/src/capability/cap.rs`, `narrow_for_grant`: did not say the copy keeps `ONCE`.
+- `sdk/rust/src/service_context.rs`: `console_boot_complete`, `claim_console_foreground` and
+  `release_console_foreground` return `bool` since D27 and did not say what `false` means. `console_echo` already did.
+
+**Code findings, recorded:**
+1. **PLAUSIBLE: on riscv64 a released foreground no longer wakes the shell.** `handle_console_foreground` now
+   returns -1 before its newline wake when the port has no foreground (`09dfbb21`). That wake is what brings `gsh>`
+   back after `chaos` or an app ends, if the shell was asleep in `console_read`. riscv64 has no foreground, so the
+   wake is skipped there. A QEMU riscv64 run of `chaos max-carnage all-services 3 yes` printed "chaos: done -
+   foreground returned to the shell" and no prompt after it, but the run was disturbed (finding 5) and the shell
+   had printed `gsh>` just before, so it does not settle it. To settle it: on the VisionFive, run
+   `chaos max-carnage all-services 3` and see whether `gsh>` returns without a key.
+2. Every caller ignores the `bool` D27 added: `gs::app` (`stdlib/rust/src/app.rs`, `open` and `close`), `chaos`,
+   `observe` and the shell. On riscv64 an app goes on as if it held the keyboard while the shell also reads. That
+   was true before D27; the answer now exists and nothing reads it.
+3. `tests/creusot/prove.sh` says "was the function renamed?" whenever a `.coma` file is missing. It is also
+   missing when `verif/` was deleted and Cargo finds the build current, which is how this audit met it.
+4. The container writes its Creusot output into the mounted repository as root. Documented (above); the fix belongs
+   in the Containerfile or `prove.sh`.
+5. Under QEMU riscv64 (`riscv_run.py --release --smp 4`, no disk), `chaos max-carnage all-services 3 yes` printed
+   "chaos: failed to spawn the chaos service", then the supervisor spawned it and it ran 0 rounds. Not
+   investigated.
+
+**Also seen, not changed:** records since 2026-07-09 write `chaos max-carnage 100` as shorthand. That has not been
+a command since `0cb8985b` (it prints the usage); the form is `chaos max-carnage all-services 100`. They are
+records of runs, so they stand; the hardware card this session gave the operator used the shorthand and is
+corrected in conversation.
+
+**Audit 29's findings:** 1 is fixed (`cce07062`); 2 is open. Audit 28's 7, 8 and 9 were not re-examined.
+
+**Gates:** below, in the commit that records this.

@@ -19,10 +19,13 @@ Structural fields (elf, probe_mode, has_recv_endpoint) are kernel-only and not r
 fixtures have no `.toml` (single source, the kernel) and are not checked.
 
 IT DOES NOT RECONCILE AUTHORITY, and that is worth saying here so nobody reads this file and concludes
-the contract is fully checked. `service_control`, `spawn`, `resource_mint` and `pci_cfg` are reconciled
-by `IV-contract-authority` in `scripts/commandments.py`, against the grant set that `VII-service-grants`
-reads (the supervisor's spawn rows plus the kernel's by-name table) rather than against `service_config`.
-Until 2026-09-14 nothing reconciled them at all, and a contract could claim an authority nothing granted.
+the contract is fully checked. The privilege keys mapped in `[kernel.contract_privileges]` of
+`COMMANDMENTS.baseline.toml` (`service_control`, `resource_mint`, `pci_cfg`, `cpu_clock`, `power_off`) are
+reconciled by `IV-contract-authority` in `scripts/commandments.py`, against the grant set that
+`VII-service-grants` reads (the supervisor's spawn rows plus the kernel's by-name table) rather than against
+`service_config`. Every other schema key is listed in `[kernel.contract_not_reconciled]` with the reason.
+`spawn` is NOT reconciled: it is a dead key and SPAWN cannot be declared (backlog/90 E2). Until 2026-09-14
+nothing reconciled any of them, and a contract could claim an authority nothing granted.
 
 A second check, `check_print_authority`, runs only when the reconcile passes: a crate that prints
 through `godspeed::io` must declare `log_write`, and a `console_push` declaration must be used.
@@ -65,9 +68,6 @@ def example_contracts():
 # A field an example's contract cannot state truly, by name and with the reason - the same shape as
 # `service_embed_check.ARCH_EXEMPT`. An exemption is a sentence somebody wrote, never a silence.
 EXAMPLE_EXEMPT = {
-    ("pong", "core"): "its spawn row PREFERS core 1 and falls back to core 0 when 1 is not up (what puts "
-                      "ping and pong on different cores); a contract's `placement.core` is a STRICT pin "
-                      "that rejects the spawn instead (13.2), so neither spelling is true of the other",
     ("greet", "send"): "two spawn modes, one contract: as a PIPE STAGE (the example's whole lesson) the "
                        "shell delegates its one peer at spawn and the contract rightly names none; its "
                        "supervisor row wires `pong` only so the shell's `spawnwired` self-check can prove "
@@ -86,10 +86,12 @@ def parse_toml(path: Path) -> dict:
     if m:
         limit = int(m.group(1)) * 1024 * 1024
 
-    core = None
-    m = re.search(r'\bcore\s*=\s*(\d+)', text)
+    # `core = N` REQUIRES the core, `prefer_core = N` prefers it (CLAUDE.md 9.2). Both are read, and which one:
+    # a spawn row must carry SPAWN_FLAG_CORE_STRICT exactly when its contract requires its core.
+    core, strict = None, False
+    m = re.search(r'(?m)^\s*(prefer_core|core)\s*=\s*(\d+)', text)
     if m:
-        core = int(m.group(1))
+        core, strict = int(m.group(2)), m.group(1) == "core"
 
     send = []
     m = re.search(r'ipc_send\s*=\s*\[([^\]]*)\]', text)
@@ -118,7 +120,7 @@ def parse_toml(path: Path) -> dict:
 
     resource_mint = bool(re.search(r'resource_mint\s*=\s*true', text))
 
-    return {"limit": limit, "core": core, "send": send,
+    return {"limit": limit, "core": core, "strict": strict, "send": send,
             "hw_device": return_pci or hw_device, "resource_mint": resource_mint}
 
 
@@ -326,7 +328,7 @@ def parse_supervisor_images(name: str):
     # `["reply-server"]` and failed a check it should pass. Match the expression shape instead:
     # either a plain `&[...]`, or a complete `if cfg!(..) { &[..] } [else if ..] [else { &[..] }]`.
     tail = m.group(4).lstrip()
-    # A NAMED BOARD FACT rather than an inline expression: `board::STORAGE_PEERS`.
+    # A NAMED BOARD FACT rather than an inline expression (`block-driver`'s storage peers were one until 2026-12-06).
     #
     # The table's peer column is read here as TEXT, so the moment a row stopped spelling its peers
     # inline and referred to a constant instead, this parser stopped finding the row at all - both
@@ -365,6 +367,8 @@ def parse_supervisor_images(name: str):
         # the x86-intended core. Without it the shell's row raised a ValueError rather than reporting a
         # mismatch - a checker that CRASHES is worse than one that fails, since it reports nothing at all.
         "core":  _core_of(core_expr, src),
+        # STRICT when the row's flags carry SPAWN_FLAG_CORE_STRICT: the row requires its core (CLAUDE.md 9.2).
+        "strict": "SPAWN_FLAG_CORE_STRICT" in m.group(1),
         # DEDUPED, because the comment above says UNION and a union is a set. Concatenating the
         # branches was indistinguishable from a union until a peer appeared in MORE THAN ONE branch -
         # `events` is the first, since every port traces - and then `block-driver` read as
@@ -421,21 +425,97 @@ def check_print_authority() -> list:
                 problems.append(
                     "%s prints through `godspeed::io` but its contract does not declare "
                     "`log_write = true` - the capability the kernel checks before it prints" % crate.name)
-            if re.search(r"^\s*console_push\s*=\s*true", live, re.M) and not re.search(r"\bconsole_push\s*\(", text):
+            # A push is the SDK's `console_push(` or the standard library's `input::push(` over it - the one way a
+            # driver is written (`gs::driver::input`). Until 2026-12-06 only the first counted, so the three USB
+            # hosts, which push through `gs`, could not declare the authority they hold (backlog/90 E2).
+            if re.search(r"^\s*console_push\s*=\s*true", live, re.M) and not re.search(r"\b(console_push|input::push)\s*\(", text):
                 problems.append(
                     "%s declares `console_push = true` and never pushes console input - that is the "
                     "authority to TYPE COMMANDS (SEC-2), not to print; printing needs `log_write`" % crate.name)
     return problems
 
+# BUILT-IN DRIVERS THROUGH THE CONTRIBUTOR'S DOOR (2026-12-04, `docs/driver-library.md`). A driver in the
+# supervisor's `BUILTIN` table has NO row: the supervisor embeds its contract and reads it at spawn with the same
+# reader as an installed package's (`services/godspeed-pm/src/check.rs`, `contract`). There is nothing to
+# reconcile, because there is one declaration. What CAN go wrong is a key that reader does not know: it is
+# ignored at spawn, so the contract would claim something the driver is never given. That is the drift this file
+# exists to stop, so it is refused here instead.
+CHECK_RS = SERVICES / "godspeed-pm" / "src" / "check.rs"
+
+# Keys a built-in's contract may carry that the reader does not act on, each with why that is not a claim of
+# authority. Anything else it does not read fails.
+BUILTIN_UNREAD = {
+    ("capabilities", "log_write"): "every task holds it: the kernel mints it in slot 0 of every capability table",
+    ("resources.memory", "request"): "a sizing note, not a grant: the limit is what is enforced",
+}
+
+
+def builtin_table() -> dict:
+    """{name: contract path the supervisor embeds} for every row of the supervisor's `BUILTIN` table."""
+    src = SUPERVISOR_MAIN.read_text(encoding="utf-8")
+    t = re.search(r"const BUILTIN:[^=]*=\s*&\[(.*?)\n\];", src, re.S)
+    if not t:
+        return {}
+    out = {}
+    for name, rel in re.findall(r'\(\s*"([a-z0-9-]+)"\s*,\s*[A-Z0-9_]+_ELF\s*,\s*include_str!\(\s*"([^"]+)"\s*\)', t.group(1)):
+        out[name] = (SUPERVISOR_MAIN.parent / rel).resolve()
+    return out
+
+
+def read_keys() -> set:
+    """The (table, key) pairs `check.rs`'s `contract` acts on, read from its match arms."""
+    src = CHECK_RS.read_text(encoding="utf-8")
+    keys = set()
+    for key, table in re.findall(r'Line::Pair\("([a-z_]+)",[^\n]*?if table\s*(?:== "([a-z._]+)"|\.is_empty\(\))', src):
+        keys.add((table or "", key))
+    return keys
+
+
+def check_builtin_contract(name: str, path: Path, known: set) -> list:
+    """Every key in a built-in's contract is one the supervisor acts on, or one listed in BUILTIN_UNREAD."""
+    problems = []
+    table = ""
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        m = re.match(r"\[\[?([A-Za-z0-9_.-]+)\]?\]$", line)
+        if m:
+            table = m.group(1)
+            continue
+        m = re.match(r"([A-Za-z0-9_]+)\s*=", line)
+        if not m:
+            continue
+        key = (table, m.group(1))
+        if key in known or key in BUILTIN_UNREAD:
+            continue
+        where = "%s.%s" % key if table else key[1]
+        problems.append(f"  FAIL  {name}: `{where}` (line {n}) - the supervisor reads this driver's contract "
+                        f"at spawn and does not read that key, so it grants nothing; remove it, or teach "
+                        f"`check.rs` to read it so a contributor's driver can ask for it too")
+    return problems
+
+
 def main() -> int:
     source = KERNEL_CFG.read_text(encoding="utf-8")
     kernel_hw = parse_service_hw(source)
     failures: list[str] = []
+    builtin = builtin_table()
+    known = read_keys()
+    if builtin and not known:
+        failures.append(f"  FAIL  cannot read which keys {CHECK_RS.relative_to(REPO_ROOT).as_posix()} acts on - "
+                        f"refusing to pass the built-in contracts on a check that read nothing")
 
     for name in CONTRACTED:
         toml_path = SERVICES / name / "contracts" / f"{name}.toml"
         if not toml_path.exists():
             failures.append(f"  FAIL  {name}: contract not found at {toml_path.relative_to(REPO_ROOT).as_posix()}")
+            continue
+        if name in builtin:
+            if builtin[name] != toml_path.resolve():
+                failures.append(f"  FAIL  {name}: the supervisor embeds {builtin[name]} as its contract, "
+                                f"not {toml_path.relative_to(REPO_ROOT).as_posix()}")
+            failures += check_builtin_contract(name, toml_path, known)
             continue
 
         t = parse_toml(toml_path)
@@ -451,6 +531,10 @@ def main() -> int:
         if t["limit"] != k["limit"]:
             failures.append(
                 f"  FAIL  {name}: memory limit {t['limit']} (.toml) != {k['limit']} (kernel memory_limit)")
+        if t["core"] is not None and t["strict"] != k.get("strict", False):
+            failures.append(
+                f"  FAIL  {name}: the contract {'REQUIRES' if t['strict'] else 'only PREFERS'} core {t['core']} "
+                f"but its spawn row {'carries' if k.get('strict') else 'lacks'} SPAWN_FLAG_CORE_STRICT (CLAUDE.md 9.2)")
         if t["core"] != k["core"]:
             failures.append(
                 f"  FAIL  {name}: placement.core {t['core']} (.toml) != preferred_core {k['core']} (kernel)")
@@ -490,9 +574,20 @@ def main() -> int:
             continue
         for field, tv, kv, what in (("limit", t["limit"], k["limit"], "memory limit"),
                                     ("core", t["core"], k["core"], "placement.core vs the row's core"),
+                                    ("strict", t["strict"], k.get("strict", False),
+                                     "a required core (`core`) vs SPAWN_FLAG_CORE_STRICT on the row"),
                                     ("send", sorted(t["send"]), sorted(k["send"]), "ipc_send vs the row's peers")):
             if tv != kv and (name, field) not in EXAMPLE_EXEMPT:
                 failures.append(f"  FAIL  {name} ({rel}): {what}: {tv} (.toml) != {kv} (spawn row)")
+
+    # ONE CORE OR MANY, THE SAME SYSTEM (backlog/fixed/128, CLAUDE.md 11.3). A contract in this tree that REQUIRES a core
+    # other than 0 would leave its service off every machine without that core; core 0 is on every machine. A
+    # service that wants a core says `prefer_core`. (An installed package may require one: that is its own choice.)
+    for path in sorted(list(SERVICES.glob("*/contracts/*.toml")) + list(EXAMPLES.glob("*/contracts/*.toml"))):
+        t = parse_toml(path)
+        if t["strict"] and t["core"] not in (None, 0):
+            failures.append(f"  FAIL  {path.relative_to(REPO_ROOT).as_posix()}: REQUIRES core {t['core']} - the system "
+                            f"must start whole on one core (CLAUDE.md 11.3); say `prefer_core = {t['core']}`")
 
     if failures:
         print("Contract reconcile - FAILURES (a .toml disagrees with the kernel service_config):")
@@ -517,8 +612,9 @@ def main() -> int:
         print("is keystroke injection (SEC-2) and is never the capability for output.")
         return 1
 
-    print(f"Contract reconcile passed - {len(CONTRACTED)} contracts match their kernel service_config "
-          f"(memory limit, placement core, ipc_send), and {len(examples)} example contracts their spawn "
+    print(f"Contract reconcile passed - {len(CONTRACTED) - len(builtin)} contracts match their kernel service_config "
+          f"(memory limit, placement core, ipc_send), {len(builtin)} built-in driver contract(s) are their own "
+          f"grant and use only keys the supervisor reads, and {len(examples)} example contracts their spawn "
           f"rows ({len(EXAMPLE_EXEMPT)} field(s) exempt, each with its reason).")
     print("Contract vs code: every crate that prints through `godspeed::io` declares `log_write`, "
           "and every `console_push` declaration is used.")

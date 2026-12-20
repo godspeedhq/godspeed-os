@@ -1,0 +1,32 @@
+# 137. The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
+
+**Status: OPEN (2026-12-17). Not started; queued behind `backlog/135` and `backlog/136`, on the operator's word:
+"do you think the pi2 and pi4 need network bandwidth update like we're doing for the visionfive?" - yes.**
+
+## What was seen
+
+The Pi 2 at `0ba68d1e` (2026-12-17), `net speed` against Cloudflare, two runs each:
+
+| link | download | upload |
+|---|---|---|
+| cable (LAN9514 on USB 2.0) | 1.2, 1.2 MiB/s | 347, 349 KiB/s |
+| RTL8188CUS radio | 161, 147 KiB/s | 183, 175 KiB/s |
+
+The Pi 2's Ethernet is 100 Mbit, about 11 MB/s; the cable takes about a tenth of it. Every byte of it crosses
+USB 2.0 through `dwc2`, so this is USB host and LAN9514 work, not a clock setting.
+
+## The lever already recorded
+
+`services/dwc2/src/net.rs` says it of itself: the LAN9514's turbo receive is set to a burst cap of 8 packets and a
+4,096-byte transfer (`SMSC_BURST_PKTS`, `RX_BURST`) with a bulk-in delay of `0x800`, where Linux's `smsc95xx` uses
+37, 18,944 bytes and `0x2000` (`DEFAULT_BULK_IN_DELAY`, in v4.19, v5.10 and v6.6 alike). The `0x800` was chosen
+on reasoning that was never checked against the reference (corrected in the comment 2026-10-21). `backlog/93`
+named this next once the receive wedge was fixed (`4cd3a01d`).
+
+## The plan, one change per card
+
+1. Linux's receive shape: 37 packets, 18,944-byte transfers, the bulk-in delay `0x2000`, with `RXQ_BYTES` and the
+   receive queue sized to hold it. The receive queue is fixed memory (26.6.1), so the larger transfer is a larger
+   fixed buffer, said in the change.
+2. Measure upload separately: 348 KiB/s is under a third of the download, and nothing above says why.
+3. The radio (RTL8188CUS, `wifi-usb`): `backlog/93`'s receive aggregation, after the cable.

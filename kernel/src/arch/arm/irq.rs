@@ -227,6 +227,14 @@ pub fn hires_release(slot: u32) {
     hires_rearm(&q);
 }
 
+/// Whether `slot` is still waiting for its compare: true until `hires_fire` finds its deadline
+/// reached and takes it out of the table, or `hires_release` drops it. A sleeper woken while this is
+/// still true was woken by something else, and its time has not come.
+pub fn hires_pending(slot: u32) -> bool {
+    let q = HIRES.lock_irq();
+    (0..HIRES_MAX).any(|i| q.slot[i] == slot)
+}
+
 /// Wake everything now due, then re-arm for the next. Called from the IRQ handler.
 fn hires_fire() -> bool {
     HR_IRQ.fetch_add(1, Ordering::Relaxed);
@@ -277,6 +285,14 @@ pub fn ring_doorbell(core: u32) {
     if core >= 4 {
         return; // four cores on this SoC; a bad index would write into another block's registers
     }
+    // Whatever the woken core is about to read - the task marked Ready, the message queued for it -
+    // must be visible before the doorbell is. A Release store orders what came BEFORE it, not the Device
+    // write after it, so on this weak-ordered core the mailbox could be rung first and the woken core find
+    // the task not Ready yet; only an unrelated barrier elsewhere happened to cover it (backlog/90 D28).
+    // `dmb ishst` is what Linux's driver for this controller issues here (`smp_wmb()` in
+    // `bcm2836_arm_irqchip_ipi_send_mask`).
+    // SAFETY: a store barrier; no memory operand, no register or flag effect.
+    unsafe { core::arch::asm!("dmb ishst", options(nostack, preserves_flags)) };
     // SAFETY: volatile write of one bit to a Device-mapped mailbox WRITE-SET register. Write-set
     // semantics ignore 0s, so this cannot disturb a bit another sender has set.
     local_write(CORE_MBOX_WRITE_SET + 16 * core as usize, MBOX_WAKE_BIT);
@@ -413,13 +429,13 @@ pub fn enable_interrupts() {
     // SAFETY: `cpsie i` clears the CPSR I bit. Safe here because the vector table is installed, the
     // IRQ mode has its own stack (`exceptions::install`), and a handler exists for the only source
     // that can fire - so an interrupt now has somewhere well-defined to go.
-    unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)) }
+    unsafe { core::arch::asm!("cpsie i", options(nostack)) }
 }
 
 /// Mask IRQs on this core (`CPSR.I = 1`).
 pub fn disable_interrupts() {
     // SAFETY: `cpsid i` sets the CPSR I bit; masking interrupts is always architecturally valid.
-    unsafe { core::arch::asm!("cpsid i", options(nomem, nostack)) }
+    unsafe { core::arch::asm!("cpsid i", options(nostack)) }
 }
 
 /// The Rust side of the IRQ vector. Called from `stub_irq` with caller-saved registers already
@@ -620,6 +636,11 @@ pub(super) extern "C" fn arm_irq_dispatch(frame_sp: u32) -> u32 {
                 // so we return `frame_sp` unchanged and `stub_irq`'s `mov sp, r0` is a no-op. The SAME
                 // stub serves both paths (below): the demo scheduler returns a DIFFERENT frame to adopt;
                 // the neutral one swaps in place. Runs with IRQs masked (IRQ-mode entry set CPSR.I).
+                // A sub-tick wake shares this path but is not 10 ms of time: say so, so the neutral tick
+                // clock does not advance for it (backlog/90 D12).
+                if source & IRQ_PHYS_TIMER == 0 {
+                    crate::task::scheduler::next_entry_is_not_a_tick();
+                }
                 // SAFETY: `timer_tick_from_irq` is the neutral preemption entry; on ARM it is reached
                 // only from this masked IRQ handler running on the interrupted task's kernel stack.
                 unsafe { crate::task::scheduler::timer_tick_from_irq(0, 0, 0); }

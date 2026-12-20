@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! ServiceContext - entry-point type handed to every service's `service_main`.
 //!
 //! Provides safe, named access to the capabilities the service declared in its
@@ -347,24 +347,24 @@ pub struct SpawnRequest {
     /// Mode selector. Named for probes, its first user, but general: `observe` reads it to choose
     /// one-shot / live / foreground, and takes the LIVE LOOP at 0.
     pub probe_mode:     u32,
-    pub _pad3:          u32,
+    /// The clock rate, in Hz, the kernel starts for a device kind whose grant includes starting a clock: the Pis'
+    /// audio PWM (`hw_clock_hz` in the driver's contract). 0 for every other spawn. The kernel derives the
+    /// divider from the source it knows and refuses a rate it cannot make exactly (backlog/fixed/130).
+    pub hw_clock_hz:    u32,
 }
 
-/// 2 since `installs` was added, 3 since `probe_mode` was. A spawner built against a different kernel
-/// is refused loudly.
-pub const SPAWN_REQUEST_VERSION:  u32 = 3;
+/// 2 since `installs` was added, 3 since `probe_mode` was, 4 since `hw_clock_hz` was. A spawner built against a
+/// different kernel is refused loudly.
+pub const SPAWN_REQUEST_VERSION:  u32 = 4;
 pub const SPAWN_FLAG_REQ_RECV:    u32 = 1 << 0;
 pub const SPAWN_FLAG_REQ_CONSOLE: u32 = 1 << 1;
-/// `core` is a STRICT placement, not a preference.
+/// The SPAWNER's mark that a row's core is REQUIRED (a contract's `core = N`, a restart's `--core N`), not
+/// PREFERRED (`prefer_core = N`). The supervisor reads it when it chooses the core it names (CLAUDE.md 9.2) and clears
+/// it from the request it sends: the kernel places every spawn on the core named, or refuses, and has not read this bit
+/// since 2026-12-14, when the choice of a core for a preference that is down left it (backlog/fixed/130).
 ///
-/// The two are different rules (9.2) and the kernel has always had both: an explicitly-requested core
-/// (a restart's `--core N`) is REJECTED with `PlacementInvalid` when that core is not ready, because
-/// silently placing the service elsewhere would defeat the point of asking. A catalogue row's
-/// PREFERRED core falls back to round-robin instead, so a machine with fewer cores still boots.
-///
-/// Without this bit a moved service's table preference read as an override, and every service naming
-/// a core the machine does not have failed to spawn rather than degrading - `events` and `xhci` (both
-/// core 2) simply vanished under `-smp 2`, which 11.3 requires to keep working.
+/// Never guessed from anything but the contract's own key: sending every preference as strict is what once made
+/// `events` and `xhci` (both core 2) vanish under `-smp 2`, which 11.3 requires to keep working.
 pub const SPAWN_FLAG_CORE_STRICT: u32 = 1 << 2;
 /// Mint the child's name-wired peer caps WITH `GRANT`, so it can re-delegate them.
 ///
@@ -394,14 +394,10 @@ pub mod privbits {
     pub const RESOURCE_MINT:   u32 = 1 << 7;
     /// ARM-only in practice; the bit is arch-neutral.
     pub const GPIO:            u32 = 1 << 8;
-    /// SET_CLOCK with READ (raise the clock FLOOR), not WRITE (step the clock).
-    pub const SET_CLOCK_FLOOR: u32 = 1 << 9;
-    /// SET_CLOCK with WRITE (set the wall clock). Distinct from SET_CLOCK_FLOOR, the READ right.
-    pub const SET_CLOCK:       u32 = 1 << 10;
-    /// NET_DEVICE: move ethernet frames through an in-kernel network device (`NetFrame*`/`NetInfo`,
-    /// syscalls 42-44). No port has one any more - every arch answers with a stub - and no spawn
-    /// request in the tree sets this bit; the kernel still understands it.
-    pub const NET_DEVICE:      u32 = 1 << 11;
+    // Bits 9 and 10 (SET_CLOCK_FLOOR, SET_CLOCK) are retired with the authority nothing checked, and
+    // the kernel refuses them as unknown (backlog/fixed/59). Not reused.
+    // Bit 11 (NET_DEVICE) is retired with its syscalls and resource, and the kernel refuses it as
+    // unknown (backlog/fixed/21). Not reused.
     /// Read PCI configuration space through the legacy CF8/CFC ports (step D2). READ-ONLY and held
     /// by ONE service - see `docs/service-ownership.md` D2 for why the write side is not on offer.
     pub const PCI_CFG:         u32 = 1 << 12;
@@ -411,70 +407,38 @@ pub mod privbits {
     /// Turn the machine off, now or at a deadline the kernel holds, or halt it where it cannot cut its own
     /// power (`PowerOff`, syscall 56). Held by the shell, for the operator (`docs/shutdown.md`).
     pub const POWER_OFF:       u32 = 1 << 14;
+    /// Ask the supervisor to start, stop or replace an installed package (`supcmd` `INSTALL`, `UNINSTALL`,
+    /// `HANDOVER`), and nothing else: no syscall checks it. Held by `godspeed-pm` (backlog/fixed/118).
+    pub const PACKAGE_CONTROL: u32 = 1 << 15;
 }
 
-/// Device classes a spawner can name in `SpawnRequest::hw_flags`. The kernel resolves the class to
-/// what its own bus scan found - a CLASS rather than an address, because the kernel keeps a permanent
-/// physical DMA reservation per device that a respawned driver must get back.
-pub mod hwclass {
-    /// `hw-enumerator`'s which-device question: `[BY_CLASS, class (3 bytes LE), PREFER_OWN]`, answered
-    /// `[bdf u32, class u32]`. The supervisor asks it to choose a PCI driver's device, which the kernel
-    /// then grants by that BDF; `hardware` asks it again to say which device that driver holds. One
-    /// definition, so the two cannot disagree. `PREFER_OWN`: the first device of the class that is not
-    /// a display's companion function, if there is one (the T630's HDMI audio, `docs/audio.md`).
-    pub const BY_CLASS:    u8 = 3;
-    pub const PREFER_OWN:  u8 = 1;
-    pub const NONE:        u32 = 0;
-    pub const NIC:         u32 = 2;
-    pub const XHCI:        u32 = 3;
-    pub const EHCI:        u32 = 4;
-    pub const DWC2:        u32 = 5;
-    pub const FRAMEBUFFER: u32 = 6;
-    /// Not a device: the software-raised test interrupt (§22 IR1). A class, so that the probe which
-    /// receives it names a CLASS like any driver and the kernel states the vector.
-    pub const TEST_IRQ:    u32 = 7;
-    /// An audio jack driven by PWM and fed by the SoC's DMA engine (the Pis, `docs/audio.md`). The kernel
-    /// routes the jack's pins and starts the PWM clock as part of the grant, then maps the PWM block and
-    /// the DMA engine side by side and grants a DMA arena.
-    pub const AUDIO_PWM:   u32 = 8;
-    /// A WiFi radio on an SDIO host at a fixed SoC address (the Pi 4's CYW43455 behind the Arasan, the
-    /// VisionFive 2 Lite's AIC8800 behind a DesignWare `dw_mmc`). The
-    /// kernel grants the host's window - and, where it can, the radio's power control - to the service
-    /// whose request names this kind, never to a service because of its name.
-    pub const WIFI_SDIO:   u32 = 9;
-
-    /// Bit 31: the value is a PCI CLASS CODE, not one of the named kinds above.
-    pub const PCI:         u32 = 1 << 31;
-    /// Bit 28: place this device behind the IOMMU (§6.4).
-    pub const PCI_CONFINE: u32 = 1 << 28;
-    /// Bit 29: this driver wants an INTERRUPT. The kernel allocates a vector from its MSI pool and
-    /// programs the device with it - the caller never names a vector, because routing one is
-    /// authority (`task::hw_irqs_for`).
-    pub const PCI_IRQ:     u32 = 1 << 29;
-
-    /// Describe a PCI device by what the BUS says it is: the industry-standard 24-bit
-    /// (class, subclass, prog-if) triple, plus which BAR holds its registers.
-    ///
-    /// This is what lets a driver be added with NO KERNEL CHANGE. `0x0C0330` is xHCI on every
-    /// machine ever built, so the kernel needs no name for it - it looks the code up in the table
-    /// its boot scan already filled. The BAR index is the one extra fact, because devices differ
-    /// (xHCI 0, AHCI 5), and an INDEX is not an address, so it is safe to accept from a caller.
-    pub const fn pci(class_code: u32, bar_ix: u32, confine: bool) -> u32 {
-        PCI | (if confine { PCI_CONFINE } else { 0 }) | ((bar_ix & 0x7) << 24) | (class_code & 0x00FF_FFFF)
-    }
-
-    /// BAR index meaning "the first mapped MEMORY BAR" rather than a numbered one.
-    ///
-    /// Use this when one driver covers devices that put their registers in different BARs - the
-    /// e1000 uses BAR0 where the RTL8168 puts I/O ports there and its registers in BAR2. Both are
-    /// "the first memory BAR", and neither driver should have to know which it got.
-    pub const BAR_AUTO: u32 = 7;
-
-    /// `pci`, for a driver that needs an INTERRUPT as well.
-    pub const fn pci_irq(class_code: u32, bar_ix: u32, confine: bool) -> u32 {
-        pci(class_code, bar_ix, confine) | PCI_IRQ
-    }
+/// Which system-on-chip this board is built on (`ServiceContext::soc`, InspectKernel query 30). The kernel's
+/// `task::soc`, kept in step by hand like `soc_nic`. They name CHIPS, never an ISA.
+pub mod soc {
+    /// None this kernel names: a PC, QEMU's `virt`, or a stub port.
+    pub const NONE: u32 = 0;
+    /// Broadcom BCM2836 (the Raspberry Pi 2).
+    pub const BCM2836: u32 = 1;
+    /// Broadcom BCM2711 (the Raspberry Pi 4).
+    pub const BCM2711: u32 = 2;
+    /// StarFive JH7110 (the VisionFive 2 Lite).
+    pub const JH7110: u32 = 3;
 }
+
+/// Which ethernet controller is soldered to the SoC (`ServiceContext::soc_nic`, InspectKernel query 29).
+/// The kernel's `task::soc_nic`, kept in step by hand like `hwclass`. They name DEVICES, never an ISA.
+pub mod soc_nic {
+    /// None found: the machine's NIC, if any, is on a bus (query 14) or behind a USB host.
+    pub const NONE: u32 = 0;
+    /// Broadcom GENET (the Raspberry Pi 4).
+    pub const GENET: u32 = 1;
+    /// Synopsys DesignWare MAC (the StarFive JH7110 on the VisionFive 2).
+    pub const DWMAC: u32 = 2;
+}
+
+/// Device classes a spawner can name in `SpawnRequest::hw_flags` - defined in `godspeed-supcmd` since
+/// 2026-12-09, because the supervisor's `DEVICES` answer and `hw-enumerator`'s question carry the same word.
+pub use godspeed_supcmd::hwclass;
 
 impl SpawnRequest {
     /// A request with everything the kernel does not yet honour left at zero.
@@ -488,7 +452,7 @@ impl SpawnRequest {
             dma_pages: 0, bdf: 0, irq_count: 0, irqs: [0; 4],
             peers_ptr: 0, peers_len: 0, _pad: 0,
             installs_ptr: 0, installs_count: 0, _pad2: 0,
-            probe_mode: 0, _pad3: 0,
+            probe_mode: 0, hw_clock_hz: 0,
         }
     }
 
@@ -514,215 +478,33 @@ impl SpawnRequest {
     }
 }
 
-/// How a task ended, as the kernel says it in the death notice (`name`, NUL, then one of these). The
+/// Bit 40 of what `LastRecvBadge` returns: the sender held `SERVICE_CONTROL` with WRITE (the kernel's
+/// `ipc::message::SENDER_CONTROLS`, the same bit).
+pub const SENDER_CONTROLS: u64 = 1 << 40;
+/// Bit 41: the sender held `PACKAGE_CONTROL` with WRITE (the kernel's `ipc::message::SENDER_PACKAGES`).
+pub const SENDER_PACKAGES: u64 = 1 << 41;
+
+/// What the kernel says about the message just received (`ServiceContext::last_recv`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastRecv {
+    /// The delegated-resource badge, `(resource_id, right)`, when the message was an invocation of one (7.10).
+    pub badge: Option<(u64, u8)>,
+    /// The sender held `SERVICE_CONTROL` with WRITE when it sent the message (backlog/fixed/118).
+    pub sender_controls: bool,
+    /// The sender held `PACKAGE_CONTROL` with WRITE: a package's install, uninstall or handover, nothing else.
+    pub sender_packages: bool,
+}
+
+/// How a task ended, as the kernel says it in the death notice - defined in `godspeed-supcmd`. The
 /// kernel's `task::death` holds the same values; `ask` asserts its copy against these.
-pub mod death {
-    /// Ended by the `kill` syscall; the name of the task that called it follows.
-    pub const KILLED: u8 = b'K';
-    /// Ended by a user-mode CPU fault; the kind below and the address (u64 LE) follow.
-    pub const FAULT: u8 = b'F';
-    /// Ended itself with `exit`; the status it gave (u32 LE) follows.
-    pub const EXITED: u8 = b'E';
-    /// A fault the port does not classify.
-    pub const F_OTHER: u8 = 0;
-    /// A load or store its page tables do not allow; the address is the data address.
-    pub const F_MEMORY: u8 = 1;
-    /// An instruction fetch its page tables do not allow; the address is the fetch address.
-    pub const F_INSTRUCTION: u8 = 2;
-    /// An instruction the CPU will not run; the address is the instruction's.
-    pub const F_ILLEGAL: u8 = 3;
-    /// x86's general protection fault; the address is the instruction's.
-    pub const F_PROTECTION: u8 = 4;
-    /// A misaligned access the CPU refuses.
-    pub const F_ALIGNMENT: u8 = 5;
-}
+pub use godspeed_supcmd::death;
 
-/// The supervisor's command channel wire format.
-///
-/// ONE definition. This lived in three services at once (`supervisor`, `control`, `shell`) - three
-/// copies of a protocol, which is the second-truth problem this project rejects everywhere else
-/// (26.4, Commandment III). A drifted copy would not fail loudly; it would send a byte the supervisor
-/// reads as a different opcode.
-///
-/// The supervisor's endpoint receives two kinds of message, told apart by the first byte:
-///
-/// ```text
-///   death notice   "pong" 0 how...               <- kernel-generated; a name, [a-z0-9-], then how it
-///                                                   ended (`death`, CLAUDE.md 6.2 amendment 2026-10-11)
-///   command        0x01 op <core u32 LE> name    <- 0x01 cannot begin a name
-///                                    name may be followed by NUL-separated PEER names
-/// ```
-///
-/// Choosing an impossible first byte means a death notice needs nothing to set it apart: it still
-/// begins with the name, as it always has (what follows the NUL is `death`'s, added 2026-10-11), so
-/// the two are unambiguous without the kernel learning anything about commands.
-pub mod supcmd {
-    /// First byte of a command. Not a legal first byte of a service name.
-    pub const MARKER:  u8 = 0x01;
-    /// Kill if alive, then spawn.
-    pub const RESTART: u8 = b'R';
-    /// Spawn a service that is not running.
-    pub const SPAWN:   u8 = b'S';
-    /// Which devices does the supervisor drive? Read only: `[MARKER, DEVICES]`, answered with
-    /// `[OK, count, entries...]` - per entry `b'H'`, the spawn row's device word (u32 LE, `hwclass`),
-    /// the service's name (length byte, bytes); or `b'U'`, a USB device it starts a driver for (vid
-    /// u16 LE, pid u16 LE, attached 0/1, the reporting host's name, the driver's name, each a length
-    /// byte and bytes). The `hardware` utility's DRIVER column (`docs/hardware-design.md`).
-    pub const DEVICES: u8 = b'D';
-    /// Why is this driver's device handled as it is? Read only: `[MARKER, WHY, name...]`, answered
-    /// with `[OK, text...]` - the reason the supervisor keeps beside the spawn rows - or `[UNKNOWN]`
-    /// for a service with none recorded. `hardware why` (`docs/hardware-design.md` 11).
-    pub const WHY:     u8 = b'W';
-    /// What has happened to the devices this supervisor drives since it started. Read only:
-    /// `[MARKER, EVENTS]`, answered with `[OK, since u32 LE, recorded u32 LE, count, entries...]` - since:
-    /// when this supervisor began its record (after its boot spawns), in seconds of uptime; recorded: every
-    /// event noted, so `recorded - count`
-    /// were overwritten; per entry the uptime second (u32 LE), an `EV_*` code, the USB vid and pid (u16
-    /// LE each, 0 for a driver event), and the driver's name (length byte, bytes). `hardware events`.
-    pub const EVENTS:  u8 = b'E';
-    /// Which services does this supervisor keep running right now? Read only: `[MARKER, MANAGED]`,
-    /// answered with `[OK, count, (len, name)*]` - the `MANAGED` services this build carries and wants
-    /// now (a USB device's driver only while its device is attached). The question `ask`'s health
-    /// answer turns on: a service on this list that is not running is down when it should be up.
-    pub const MANAGED: u8 = b'M';
-    /// How did this service last end? Read only: `[MARKER, DEATH, name...]`, answered with `[OK, since
-    /// u32 LE, deaths u32 LE, secs u32 LE, how, kind, addr u64 LE, by_len, by...]` - since: when this
-    /// supervisor began its record; deaths: the notices it has read for this name since then (0 = none,
-    /// and the rest is zero); then the newest one: its uptime second, how it ended (`death::KILLED`,
-    /// `death::FAULT`), the fault kind and address, and the name of the task that called `kill`. The
-    /// kernel says how, in the death notice; the supervisor only keeps the newest per name. `ask`.
-    pub const DEATH:   u8 = b'X';
-    /// Start an installed package: `[MARKER, INSTALL, "publisher/name version"]`. The supervisor checks the fetched
-    /// copy from the disk, grants the send peers its `grant` file names and its contract requests, and starts it
-    /// under the task name `publisher/name` (`services/supervisor/src/installed.rs`). Answered `[OK]`, or
-    /// `[FAILED, reason...]` - the reason is a sentence.
-    pub const INSTALL: u8 = b'I';
-    /// Stop an installed package and forget it: `[MARKER, UNINSTALL, "publisher/name"]`. `[OK]`, or `[UNKNOWN]` when
-    /// it was not installed.
-    pub const UNINSTALL: u8 = b'O';
-    /// Which packages has this supervisor started from the disk? Read only: `[MARKER, INSTALLED]`, answered with
-    /// `[OK, count, (len, name, running 0/1)*]`. `godspeed list installed`.
-    pub const INSTALLED: u8 = b'L';
-    /// Replace a running installed package with another version WITHOUT STOPPING IT: `[MARKER, HANDOVER, "publisher/name
-    /// version"]`. The supervisor checks the new version, starts it beside the running one, and tells the running one to
-    /// hand over (`gs::handover`). Where either version cannot - it is not running, or a contract does not declare
-    /// `handover` - it stops the old and starts the new, as INSTALL after UNINSTALL would. Answered `[OK, how]`, `how`
-    /// `b'H'` handed over live or `b'R'` restarted, or `[FAILED, reason...]`.
-    pub const HANDOVER: u8 = b'H';
-    /// A device's driver died and was restarted.
-    pub const EV_RESTARTED: u8 = 1;
-    /// A device's driver died and its restart failed.
-    pub const EV_RESTART_FAILED: u8 = 2;
-    /// A USB device was reported attached and its driver started.
-    pub const EV_ATTACHED: u8 = 3;
-    /// A USB device was reported gone and its driver stopped.
-    pub const EV_DETACHED: u8 = 4;
-    /// A device's driver was found dead by the sweep - its death notice never arrived - and restarted.
-    pub const EV_SWEPT: u8 = 5;
-    /// A USB device was reported attached and its driver could not be started.
-    pub const EV_START_FAILED: u8 = 6;
+/// The supervisor's command channel wire format - defined in `godspeed-supcmd` since 2026-12-09: a message
+/// format with no syscall in it, so not the SDK's. Its bound is built from the kernel's limits, asserted here.
+pub use godspeed_supcmd::supcmd;
+const _: () = assert!(supcmd::NAME_MAX == NAME_MAX && supcmd::MAX_SEND_PEERS == MAX_SEND_PEERS,
+    "godspeed-supcmd's copy of the kernel limits has drifted from the SDK's");
 
-    /// Reply status, one byte, so a caller can log the truth rather than assume success.
-    pub const OK:      u8 = 0;
-    pub const FAILED:  u8 = 1;
-    pub const UNKNOWN: u8 = 2;
-
-    /// Longest command payload: opcode + core + a name and its peers, each at most `NAME_MAX` bytes.
-    pub const MAX: usize = 6 + (super::MAX_SEND_PEERS + 1) * (super::NAME_MAX + 1);
-
-    /// Build `MARKER op <core> name[\0peer]*` into `buf`, returning its length.
-    pub fn encode(buf: &mut [u8; MAX], op: u8, core: u32, name: &str, peers: &[&str]) -> Option<usize> {
-        if name.is_empty() { return None; }
-        buf[0] = MARKER;
-        buf[1] = op;
-        buf[2..6].copy_from_slice(&core.to_le_bytes());
-        let mut n = 6usize;
-        let mut put = |b: &[u8], buf: &mut [u8; MAX], n: &mut usize| -> bool {
-            if *n + b.len() > MAX { return false; }
-            buf[*n..*n + b.len()].copy_from_slice(b);
-            *n += b.len();
-            true
-        };
-        if !put(name.as_bytes(), buf, &mut n) { return None; }
-        for p in peers {
-            if !put(&[0u8], buf, &mut n) || !put(p.as_bytes(), buf, &mut n) { return None; }
-        }
-        Some(n)
-    }
-}
-
-/// A USB host's report to the supervisor about a device it does not drive itself, so the supervisor can
-/// start that device's driver when it arrives and stop it when it leaves (`docs/usb-device-drivers.md`).
-///
-/// The host reports FACTS - present or not, VID:PID, how many times it has bound one - and never names a
-/// driver: which driver a device gets is the supervisor's table. Sent with `try_send` and never answered,
-/// so a host never waits on the supervisor (8.9). Each report is the host's whole state for that device,
-/// not a change, so a duplicate is harmless and a lost one is corrected by the next.
-pub mod usbdev {
-    /// The report's opcode, after `supcmd::MARKER`: `[MARKER, REPORT, present, gen(4 LE), vid(2 LE), pid(2 LE), host]`.
-    pub const REPORT: u8 = b'U';
-    /// Supervisor to host, one byte and no reply capability: send your report again. How a respawned
-    /// supervisor learns what is attached (6.2). In the host's request space beside `usbfn`'s ops (0x20 up),
-    /// clear of them and of every block and net op.
-    pub const ASK: u8 = 0x26;
-    pub const LEN: usize = 12;
-
-    /// Which host a report is from: a PC has two that bind a device for a driver of its own, `xhci` and `ehci`, and
-    /// each reports only what IT has bound - so "nothing attached" from one says nothing of the other's.
-    pub const HOST_DWC2: u8 = 0;
-    pub const HOST_XHCI: u8 = 1;
-    pub const HOST_EHCI: u8 = 2;
-    /// How many host numbers there are: a table indexed by one is this long.
-    pub const HOSTS: usize = 3;
-
-    /// The service a host number names, or `None` for a number that is not one.
-    pub fn host_name(host: u8) -> Option<&'static str> {
-        match host {
-            HOST_DWC2 => Some("dwc2"),
-            HOST_XHCI => Some("xhci"),
-            HOST_EHCI => Some("ehci"),
-            _ => None,
-        }
-    }
-
-    /// One report. `gen` counts every bind on that host, so the same dongle bound again - a replug, or the
-    /// host re-enumerating it - reads differently from the same dongle still bound.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub struct Report {
-        pub present: bool,
-        pub gen: u32,
-        pub vid: u16,
-        pub pid: u16,
-        /// The host it is from (`HOST_*`).
-        pub host: u8,
-    }
-
-    pub fn encode(r: &Report) -> [u8; LEN] {
-        let mut b = [0u8; LEN];
-        b[0] = super::supcmd::MARKER;
-        b[1] = REPORT;
-        b[2] = r.present as u8;
-        b[3..7].copy_from_slice(&r.gen.to_le_bytes());
-        b[7..9].copy_from_slice(&r.vid.to_le_bytes());
-        b[9..11].copy_from_slice(&r.pid.to_le_bytes());
-        b[11] = r.host;
-        b
-    }
-
-    /// `None` for anything that is not exactly a report.
-    pub fn decode(p: &[u8]) -> Option<Report> {
-        if p.len() != LEN || p[0] != super::supcmd::MARKER || p[1] != REPORT || p[2] > 1 || host_name(p[11]).is_none() {
-            return None;
-        }
-        Some(Report {
-            present: p[2] == 1,
-            gen: u32::from_le_bytes([p[3], p[4], p[5], p[6]]),
-            vid: u16::from_le_bytes([p[7], p[8]]),
-            pid: u16::from_le_bytes([p[9], p[10]]),
-            host: p[11],
-        })
-    }
-}
 
 
 // (Three probe-parameter flags that once rode in the upper bits of `Spawn`'s `arg0` sat here. Nothing
@@ -804,7 +586,7 @@ struct ServiceContextData {
     /// did. `docs/net-tags-design.md` rejected a second endpoint for lacking a `CreateEndpoint`
     /// syscall - true, and not needed: the first endpoint is minted at spawn and so is this one.
     reply_recv_slot:    u32,
-    /// SEND|GRANT cap to `reply_recv_slot`'s endpoint, for handing out as a reply cap. `u32::MAX` = none.
+    /// SEND|GRANT cap to `reply_recv_slot`'s endpoint, the source a reply cap is derived from. `u32::MAX` = none.
     reply_grant_slot:   u32,
     /// The interrupt VECTOR(s) this service was granted, so a driver can learn which one it got.
     ///
@@ -823,6 +605,12 @@ struct ServiceContextData {
     /// told which one it was given.
     irq_count:          u32,      // 0 = no interrupt granted
     irqs:               [u8; 4],  // the granted vectors; only the first `irq_count` are meaningful
+    /// Which life of this service this is: the kernel's restart count for its name at this spawn - 0
+    /// the first time, one more after each death (the kernel's `ServiceContextData::instance`).
+    /// It only rises within a boot and survives the supervisor's restarts, so a service can make a
+    /// number no earlier instance of itself made (a USB host's binding gen, backlog/fixed/84 C2). The task
+    /// learns its own count and nothing about any other. Last, so no earlier field moves.
+    instance:           u32,
 }
 
 // The kernel writes this struct and the SDK reads it, from two crates, with no shared definition -
@@ -832,7 +620,7 @@ struct ServiceContextData {
 // Pinned by SIZE in both crates. It does not prove field ORDER, but it catches the mistake that
 // actually happens - an append on one side only - and it fails at compile time in the crate that
 // drifted rather than at boot in a service that reads garbage.
-const SERVICE_CONTEXT_DATA_SIZE: usize = 952;   // 320 + irq_count(4) + irqs[4] (D1b); then each of the 6 send-peer names 24 -> 128 bytes (2026-10-18), +624
+const SERVICE_CONTEXT_DATA_SIZE: usize = 952;   // 320 + irq_count(4) + irqs[4] (D1b); then each of the 6 send-peer names 24 -> 128 bytes (2026-10-18), +624; then instance(4), which took the 4 bytes of tail padding, so the size held (2026-10-28)
 const _: () = assert!(
     core::mem::size_of::<ServiceContextData>() == SERVICE_CONTEXT_DATA_SIZE,
     "ServiceContextData changed size: update BOTH kernel/src/task/mod.rs and      sdk/rust/src/service_context.rs, then update SERVICE_CONTEXT_DATA_SIZE in both"
@@ -944,7 +732,7 @@ pub struct CapInfo {
     /// 8=reboot, 15=image_spawn); larger ids are IPC endpoints, and [4096, 6144)
     /// is the delegated-resource band (§7.10).
     pub resource_id: u64,
-    /// Rights bitfield: READ=1, WRITE=2, SEND=4, RECV=8, GRANT=16, REVOKE=32.
+    /// Rights bitfield: READ=1, WRITE=2, SEND=4, RECV=8, GRANT=16, REVOKE=32, ONCE=64 (a limit, not a right).
     pub rights: u8,
 }
 
@@ -952,8 +740,8 @@ pub struct CapInfo {
 ///
 /// One table for everything that names them - the shell's `caps` and `ask "who can reboot?"` - so what a
 /// service is observed to HOLD reads the same everywhere, and in the words its contract DECLARES
-/// (`pci_cfg = true`). The ids are `kernel/src/capability/mod.rs`'s `*_RESOURCE`; anything above 18 is an
-/// IPC endpoint. A resource added there and not here would be shown as an endpoint, which names the
+/// (`pci_cfg = true`). The ids are `kernel/src/capability/mod.rs`'s `*_RESOURCE` (10, 12 and 13 are
+/// retired and never reused); IPC endpoints start at 100. A resource added there and not here would be shown as an endpoint, which names the
 /// wrong kind of thing (26.9), so the two move together.
 pub const AUTHORITIES: &[(u64, &str, &str)] = &[
     (1, "log_write", "write to the kernel log and serial"),
@@ -965,15 +753,13 @@ pub const AUTHORITIES: &[(u64, &str, &str)] = &[
     (7, "resource_mint", "mint capabilities for resources it owns, as fs does for files"),
     (8, "reboot", "reboot the machine"),
     (9, "acquire_any", "reach any service by name, not only its declared peers"),
-    (10, "net_device", "move raw ethernet frames on an in-kernel network device (none exists; granted to nothing now)"),
     (11, "gpio_device", "drive the GPIO pins"),
-    (12, "usb_disk", "read and write any sector of an in-kernel USB disk (none exists; granted to nothing now)"),
-    (13, "set_clock", "set the wall clock (granted to nothing now)"),
     (14, "fire_irq", "inject a test interrupt"),
     (15, "image_spawn", "start a program from an image it supplies"),
-    (16, "pci_cfg", "read and write PCI configuration space"),
+    (16, "pci_cfg", "read PCI configuration space"),
     (17, "device_power", "cut and restore the power of the device it was granted"),
     (18, "cpu_clock", "set the Arm clock"),
+    (19, "power_off", "turn the machine off, now or at a deadline"),
 ];
 
 // ---------------------------------------------------------------------------
@@ -1021,48 +807,18 @@ pub enum AllocError {
 // test suite (identity and fs-restart are all cross-core), so a change here cannot be validated by
 // those suites. If blocking is attempted again, it needs a same-core request/reply test first.
 
+/// Whether this service has said that its clock is uncalibrated (`duration_cycles`, backlog/27). One flag in
+/// each service's own address space, set once; it decides only whether a line is printed.
+static UNCALIBRATED_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Passed by the kernel to `service_main`. Non-Copy; one per service instance.
 pub struct ServiceContext {
     _private: (),
 }
 
-/// The USB-disk syscalls' "device NAKed, re-ask" status.
-///
-/// The kernel claims no USB disk on any port any more (every arch's `usb_disk_sectors()` is 0, and the
-/// USB stacks are services), so the four `usb_disk_*` syscalls have no caller in the tree; kept as the
-/// record of their ABI.
-///
-/// Outside the capability-error range (-2..-7) ON PURPOSE, and this must stay in step with the kernel's
-/// `USB_DISK_BUSY` (`kernel/src/syscall/dispatch.rs`). It was originally `-2`, which is `CapNotHeld`, so
-/// a driver missing its `USB_DISK_RESOURCE` capability was indistinguishable from a busy device and got retried
-/// thousands of times before being reported as a device that "stayed busy" - a cap failure wearing an
-/// I/O failure's name.
-pub const USB_DISK_BUSY: i64 = -20;
+// USB_DISK_BUSY (-20) and USB_DISK_ABSENT (-21) were the in-kernel USB disk's statuses, removed with
+// its syscalls (46-49, backlog/fixed/21). The two codes are not reused.
 
-/// No USB disk is attached - the opposite instruction to [`USB_DISK_BUSY`], and it must stay in step with
-/// the kernel's `USB_DISK_ABSENT`. BUSY means "come back, I am working"; ABSENT means "there is nothing
-/// here, and asking again cannot change that - only a hot-plug can". A caller that retries on this waits
-/// out its entire budget against an empty socket and then reports the device as busy, which is a false
-/// statement about hardware sitting on the operator's desk.
-pub const USB_DISK_ABSENT: i64 = -21;
-
-/// Can this LBA survive the syscall ABI intact?
-///
-/// The ARM ABI gives each syscall argument exactly ONE 32-bit register (`arch/arm/CLAUDE.md`, hazard
-/// A-U1), so a wider value is silently narrowed on the way in. That matters here more than anywhere:
-/// the kernel guards `lba >= MSC_SECTORS` and then builds a READ(10)/WRITE(10) CDB, but it guards the
-/// value it RECEIVED. An LBA of 0x1_0000_0000 arrives as 0, passes the range check, and overwrites the
-/// GSFS superblock while the device, `block-driver` and `fs` all report success - a range check
-/// defeated one level above itself, and silent corruption of exactly the block the check exists to
-/// protect. On x86 the same request is rejected loudly, so the two ports would disagree about what is
-/// a valid write.
-///
-/// Rejecting it in the wrapper is the fix the ABI hazard prescribes (clamp before the syscall, or split
-/// into a register pair). Nothing legitimate is refused: capacity comes from SCSI READ CAPACITY(10),
-/// whose last-LBA field is 32 bits wide, so an LBA above `u32::MAX` is a caller bug - and it is
-/// reported as a failure rather than aliased onto a real block (Invariant 12, failures are loud).
-#[inline]
-fn lba_fits_syscall_abi(lba: u64) -> bool { lba <= u32::MAX as u64 }
 
 impl ServiceContext {
     /// A handle for the PANIC HANDLER, which has no `ctx` to borrow.
@@ -1260,9 +1016,10 @@ impl ServiceContext {
         let _ = unsafe { raw_syscall(37, cycles, 0, 0) };
     }
 
-    // `net_frame_tx`, `net_frame_rx` and `net_info` (syscalls 42-44, NET_DEVICE) were here until
+    // net_frame_tx, net_frame_rx and net_info (syscalls 42-44, NET_DEVICE) were here until
     // 2026-10-11: no port has an in-kernel network device, nothing is granted NET_DEVICE, and nothing
-    // called them (`backlog/21` step 2). The syscalls themselves are the last step, a kernel change.
+    // called them (`backlog/fixed/21` step 2). The syscalls themselves went later, in the kernel
+    // (`backlog/fixed/21`'s last step).
 
     /// Block until a message arrives; returns the error instead of looping silently.
     pub fn recv_result(&self) -> Result<Message, crate::ipc::IpcError> {
@@ -1376,17 +1133,33 @@ impl ServiceContext {
     ///
     /// Used to hand out many copies of a held endpoint cap: derive a copy per
     /// recipient and grant that copy away (via `send_with_cap_by_handle`) while
-    /// keeping the original. Returns `None` if the cap lacks GRANT, is stale, or the
-    /// cap table is full.
+    /// keeping the original. Returns `None` if the cap lacks GRANT, is stale, carries
+    /// `ONCE` (a reply cap, which cannot be copied), or the cap table is full.
     pub fn derive_cap(&self, held: CapHandle) -> Option<CapHandle> {
+        self.derive(held, 0)
+    }
+
+    /// [`Self::derive_cap`] for a reply cap: the copy carries ONE message and cannot be copied, so the
+    /// one-shot the protocol promises (CLAUDE.md 8.2) is the kernel's to keep. After that message it is
+    /// spent but still occupies its slot, so the holder removes it exactly as it always has.
+    pub fn derive_reply_cap(&self, held: CapHandle) -> Option<CapHandle> {
+        self.derive(held, 1)
+    }
+
+    fn derive(&self, held: CapHandle, flags: u64) -> Option<CapHandle> {
         // SAFETY: syscall(29) = DeriveCap; `held.0` is a slot index into this task's
         // own cap table. The kernel validates GRANT + generation before duplicating.
-        let ret = unsafe { raw_syscall(29, held.0 as u64, 0, 0) };
+        let ret = unsafe { raw_syscall(29, held.0 as u64, flags, 0) };
         if ret < 0 { None } else { Some(CapHandle(ret as u32)) }
     }
 
     /// Return the probe mode written by the kernel at spawn (0 for all production services).
     pub fn probe_mode(&self) -> u32 { Self::ctx().probe_mode }
+
+    /// Which life of this service this is: 0 the first time it started this boot, one more after each
+    /// death (the kernel's restart count for its name, written at spawn). It only rises within a boot,
+    /// including across the supervisor's own restarts, so it names an instance no earlier one shared.
+    pub fn instance(&self) -> u32 { Self::ctx().instance }
 
     /// The REPLY mailbox: `(recv, grant)` for the endpoint that exists only to receive replies, or
     /// `None` on a task that has none (then the caller uses the shared endpoint, as before).
@@ -1519,8 +1292,8 @@ impl ServiceContext {
     // (A stray doc block for `request_with_reply` sat here, attached by rustdoc to `trace_as` below. It
     // is a plain comment now; the function's own doc is at `request_with_reply`.)
     //
-    // `request_with_reply` embeds a per-request reply cap - a `SEND|GRANT` copy of this service's own
-    // endpoint cap - so the server can reply via `take_pending_cap()` + `send_by_handle()` (§8). Its
+    // `request_with_reply` embeds a per-request reply cap - a one-message copy (`SEND|GRANT|ONCE`,
+    // `derive_reply_cap`) of this service's own endpoint cap - so the server can reply via `take_pending_cap()` + `send_by_handle()` (§8). Its
     // wait is a synchronous kernel CALL (syscall 41): if `peer` dies after receiving the request but
     // before replying, the kernel wakes the caller with `ReplyDead` (§8.6) instead of hanging it. It
     // returns `None` for that and for a failed send alike, which is exactly the distinction a caller
@@ -1962,7 +1735,7 @@ impl ServiceContext {
     /// - a client request carries a reply cap, a driver reply does not.
     ///
     /// Everything else matches [`Self::request_with_reply_deadline_outcome`] exactly, including the
-    /// reply-cap reclaim on a failed send (a delivered request's cap is the peer's - backlog/67) and the warning attached to `Timeout`: the request was
+    /// reply-cap reclaim on a failed send (a delivered request's cap is the peer's - backlog/fixed/67) and the warning attached to `Timeout`: the request was
     /// SENT, so a late reply is still coming and re-sending desyncs the protocol.
     #[inline]
     pub fn request_with_reply_deadline_sifted(
@@ -1994,7 +1767,7 @@ impl ServiceContext {
         let op = self.trace_in(peer, msg);
         let target = CapHandle(self.find_send_slot(peer)?);
         let self_grant = self.self_grant_handle()?;
-        let reply_cap = self.derive_cap(self_grant)?;
+        let reply_cap = self.derive_reply_cap(self_grant)?;
         if self.offer_request(target, reply_cap, msg).is_err() {
             self.remove_cap(reply_cap);
             self.trace_out(peer, op, crate::trace::KIND_PEER_LOST);
@@ -2015,7 +1788,7 @@ impl ServiceContext {
                 // NOT RECLAIMED: the send succeeded, so the kernel moved the reply cap to the peer and emptied
                 // this slot - and the first cap this task RECEIVED since went into it. Removing "the reply
                 // cap" here destroyed that one: a client's reply cap stashed mid-wait, so its answer went
-                // into a dead cap (backlog/67). The peer removes the cap after answering.
+                // into a dead cap (backlog/fixed/67). The peer removes the cap after answering.
                 self.trace_out(peer, op, crate::trace::KIND_TIMEOUT);
                 return None;
             }
@@ -2143,7 +1916,7 @@ impl ServiceContext {
     ) -> Option<crate::ipc::Message> {
         let target = CapHandle(self.find_send_slot(peer)?);
         let self_grant = self.self_grant_handle()?;
-        let reply_cap = self.derive_cap(self_grant)?;
+        let reply_cap = self.derive_reply_cap(self_grant)?;
         let recv = self.recv_handle()?;
         match crate::ipc::call(target, reply_cap, recv, msg) {
             Ok(reply) => Some(reply),
@@ -2152,7 +1925,7 @@ impl ServiceContext {
                 // embedded reply cap may not have been transferred, so reclaim it. Safe when the kernel
                 // DID move it out: a Call receives nothing but its own reply, so no other cap can have
                 // been inserted into the emptied slot, and removing an empty slot does nothing. (The
-                // send-then-recv paths cannot say that, and do not reclaim - backlog/67.) Without this, a
+                // send-then-recv paths cannot say that, and do not reclaim - backlog/fixed/67.) Without this, a
                 // storm of failed calls would leak reply caps until the table fills and every request
                 // returns None.
                 self.remove_cap(reply_cap);
@@ -2241,7 +2014,7 @@ impl ServiceContext {
                 _ => return Err(crate::ipc::IpcError::CapError(crate::capability::CapError::CapNotHeld)),
             },
         };
-        let reply_cap = match self.derive_cap(grant) {
+        let reply_cap = match self.derive_reply_cap(grant) {
             Some(c) => c,
             None    => return Err(crate::ipc::IpcError::CapError(crate::capability::CapError::CapNotHeld)),
         };
@@ -2252,7 +2025,7 @@ impl ServiceContext {
         match crate::ipc::call_deadline_into(target, reply_cap, recv, &msg.payload_bytes()[..n],
                                              &mut buf, secs) {
             Ok(Some(len)) => Ok(Some(crate::ipc::Message::from_bytes(&buf[..len]))),
-            // Delivered, deadline passed: the reply cap is the peer's now (backlog/67).
+            // Delivered, deadline passed: the reply cap is the peer's now (backlog/fixed/67).
             Ok(None)      => Ok(None),
             Err(e)        => { self.remove_cap(reply_cap); Err(e) }
         }
@@ -2300,14 +2073,14 @@ impl ServiceContext {
                 _ => return DeadlineOutcomeInto::SendFailed,
             },
         };
-        let reply_cap = match self.derive_cap(grant) {
+        let reply_cap = match self.derive_reply_cap(grant) {
             Some(c) => c,
             None => return DeadlineOutcomeInto::SendFailed,
         };
         let secs = deadline_secs(max_secs);
         let out = crate::ipc::call_deadline_into(target, reply_cap, recv, req, buf, secs);
         // The kernel consumes the reply cap on a delivered call - and `Ok(None)` is a delivered call
-        // whose deadline passed, so it is the peer's then too (backlog/67). On a failed send it is ours
+        // whose deadline passed, so it is the peer's then too (backlog/fixed/67). On a failed send it is ours
         // to reclaim, or the slot leaks one per failed request (§8.5, the three checks).
         match out {
             Ok(Some(n)) => DeadlineOutcomeInto::Reply(n),
@@ -2329,7 +2102,7 @@ impl ServiceContext {
     /// The by-value path costs 4 KiB for the request `Message`, 4 KiB for the reply `Message`, and
     /// 4 KiB again at every wrapper that forwards it. This costs none of that: the caller owns both
     /// buffers, and only a length is returned. Drains abandoned replies from the reply mailbox first
-    /// (`drain_stale_replies`), and reclaims the reply cap only when the send failed (§8.5, backlog/67).
+    /// (`drain_stale_replies`), and reclaims the reply cap only when the send failed (§8.5, backlog/fixed/67).
     ///
     /// **This used to be send + `recv_timeout_into`, and that was wrong in a way that cost days.**
     /// `recv_timeout_into` takes whatever is next on the endpoint, and a service that SERVES clients on
@@ -2371,11 +2144,11 @@ impl ServiceContext {
             Some((r, g)) => (r, g),
             None => (self.recv_handle()?, self.self_grant_handle()?),
         };
-        let reply_cap = self.derive_cap(grant)?;
+        let reply_cap = self.derive_reply_cap(grant)?;
         let secs = deadline_secs(max_secs);
         let out = crate::ipc::call_deadline_into(target, reply_cap, recv, req, buf, secs);
         // The kernel consumes the reply cap on a delivered call - and `Ok(None)` is a delivered call
-        // whose deadline passed, so it is the peer's then too (backlog/67). On a failed send it is ours
+        // whose deadline passed, so it is the peer's then too (backlog/fixed/67). On a failed send it is ours
         // to reclaim, or the slot leaks one per failed request (§8.5, the three checks).
         match out {
             Ok(Some(n)) => Some(n),
@@ -2505,7 +2278,7 @@ impl ServiceContext {
     ) -> Option<crate::ipc::Message> {
         let target = CapHandle(self.find_send_slot(peer)?);
         let self_grant = self.self_grant_handle()?;
-        let reply_cap = self.derive_cap(self_grant)?;
+        let reply_cap = self.derive_reply_cap(self_grant)?;
         let recv = self.recv_handle()?;
         if self.offer_request(target, reply_cap, msg).is_err() {
             // The send never left, so the embedded cap was not transferred - reclaim it or a storm of
@@ -2528,7 +2301,7 @@ impl ServiceContext {
                 // NOT RECLAIMED: the send succeeded, so the kernel moved the reply cap to the peer and emptied
                 // this slot - and the first cap this task RECEIVED since went into it. Removing "the reply
                 // cap" here destroyed that one: a client's reply cap stashed mid-wait, so its answer went
-                // into a dead cap (backlog/67). The peer removes the cap after answering.
+                // into a dead cap (backlog/fixed/67). The peer removes the cap after answering.
                 let _ = recv;
                 return None;
             }
@@ -2562,7 +2335,7 @@ impl ServiceContext {
     ) -> Option<crate::ipc::Message> {
         let target = CapHandle(self.find_send_slot(peer)?);
         let self_grant = self.self_grant_handle()?;
-        let reply_cap = self.derive_cap(self_grant)?;
+        let reply_cap = self.derive_reply_cap(self_grant)?;
         let recv = self.recv_handle()?;
         if self.offer_request(target, reply_cap, msg).is_err() {
             self.remove_cap(reply_cap);
@@ -2580,7 +2353,7 @@ impl ServiceContext {
                 // NOT RECLAIMED: the send succeeded, so the kernel moved the reply cap to the peer and emptied
                 // this slot - and the first cap this task RECEIVED since went into it. Removing "the reply
                 // cap" here destroyed that one: a client's reply cap stashed mid-wait, so its answer went
-                // into a dead cap (backlog/67). The peer removes the cap after answering.
+                // into a dead cap (backlog/fixed/67). The peer removes the cap after answering.
                 let _ = recv;
                 return None;
             }
@@ -2600,7 +2373,7 @@ impl ServiceContext {
     ) -> DeadlineOutcome {
         let target = match self.find_send_slot(peer) { Some(s) => CapHandle(s), None => return DeadlineOutcome::SendFailed };
         let self_grant = match self.self_grant_handle() { Some(g) => g, None => return DeadlineOutcome::SendFailed };
-        let reply_cap = match self.derive_cap(self_grant) { Some(c) => c, None => return DeadlineOutcome::SendFailed };
+        let reply_cap = match self.derive_reply_cap(self_grant) { Some(c) => c, None => return DeadlineOutcome::SendFailed };
         if let Err(e) = self.send_with_cap_by_handle(target, reply_cap, msg) {
             self.remove_cap(reply_cap);   // send failed: reclaim the untransferred reply cap (no leak)
             return match e {
@@ -2619,7 +2392,7 @@ impl ServiceContext {
                 // NOT RECLAIMED: the send succeeded, so the kernel moved the reply cap to the peer and emptied
                 // this slot - and the first cap this task RECEIVED since went into it. Removing "the reply
                 // cap" here destroyed that one: a client's reply cap stashed mid-wait, so its answer went
-                // into a dead cap (backlog/67). The peer removes the cap after answering.
+                // into a dead cap (backlog/fixed/67). The peer removes the cap after answering.
                 // CALLER BEWARE: the request was already SENT, so the peer will reply into our endpoint
                 // whether we are listening or not. Leaving the reply cap alone does not remove that message
                 // from the queue - the NEXT `try_recv` on this endpoint may return the ABANDONED reply
@@ -2655,7 +2428,7 @@ impl ServiceContext {
     ) -> DeadlineOutcome {
         let target = match self.find_send_slot(peer) { Some(s) => CapHandle(s), None => return DeadlineOutcome::SendFailed };
         let self_grant = match self.self_grant_handle() { Some(g) => g, None => return DeadlineOutcome::SendFailed };
-        let reply_cap = match self.derive_cap(self_grant) { Some(c) => c, None => return DeadlineOutcome::SendFailed };
+        let reply_cap = match self.derive_reply_cap(self_grant) { Some(c) => c, None => return DeadlineOutcome::SendFailed };
         if let Err(e) = self.send_with_cap_by_handle(target, reply_cap, msg) {
             self.remove_cap(reply_cap);   // send failed: reclaim the untransferred reply cap (no leak)
             return match e {
@@ -2676,7 +2449,7 @@ impl ServiceContext {
                 // NOT RECLAIMED: the send succeeded, so the kernel moved the reply cap to the peer and emptied
                 // this slot - and the first cap this task RECEIVED since went into it. Removing "the reply
                 // cap" here destroyed that one: a client's reply cap stashed mid-wait, so its answer went
-                // into a dead cap (backlog/67). The peer removes the cap after answering.
+                // into a dead cap (backlog/fixed/67). The peer removes the cap after answering.
                 // Same caveat as the unsifted twin: the request WAS sent, so the peer answers whether
                 // or not anyone is still listening, and that answer will arrive later. A caller that
                 // times out must expect to meet it - here, `mine` will simply be asked about it and
@@ -2707,7 +2480,7 @@ impl ServiceContext {
         while self.try_recv().is_some() {}
         let target = match self.find_send_slot(peer) { Some(s) => CapHandle(s), None => return ReqOutcome::Timeout };
         let self_grant = match self.self_grant_handle() { Some(g) => g, None => return ReqOutcome::Timeout };
-        let reply_cap = match self.derive_cap(self_grant) { Some(c) => c, None => return ReqOutcome::Timeout };
+        let reply_cap = match self.derive_reply_cap(self_grant) { Some(c) => c, None => return ReqOutcome::Timeout };
         if self.offer_request(target, reply_cap, msg).is_err() {
             self.remove_cap(reply_cap);
             return ReqOutcome::Timeout;
@@ -2737,7 +2510,7 @@ impl ServiceContext {
                 //
                 // A remove-by-stale-index can bite ANY request whose reply carries a cap, not just
                 // fcap - and the abort and timeout paths below are no different: the send DID deliver
-                // there too, so the slot is not ours either, and they leave it alone (backlog/67).
+                // there too, so the slot is not ours either, and they leave it alone (backlog/fixed/67).
                 return ReqOutcome::Reply(r);
             }
             while let Some(b) = self.try_console_read() {
@@ -2777,7 +2550,7 @@ impl ServiceContext {
         while self.try_recv().is_some() {}
         let target = match self.find_send_slot(peer) { Some(s) => CapHandle(s), None => return ReqOutcome::Timeout };
         let self_grant = match self.self_grant_handle() { Some(g) => g, None => return ReqOutcome::Timeout };
-        let reply_cap = match self.derive_cap(self_grant) { Some(c) => c, None => return ReqOutcome::Timeout };
+        let reply_cap = match self.derive_reply_cap(self_grant) { Some(c) => c, None => return ReqOutcome::Timeout };
         if self.offer_request(target, reply_cap, msg).is_err() {
             self.remove_cap(reply_cap);
             return ReqOutcome::Timeout;
@@ -2814,7 +2587,7 @@ impl ServiceContext {
                 //
                 // A remove-by-stale-index can bite ANY request whose reply carries a cap, not just
                 // fcap - and the abort and timeout paths below are no different: the send DID deliver
-                // there too, so the slot is not ours either, and they leave it alone (backlog/67).
+                // there too, so the slot is not ours either, and they leave it alone (backlog/fixed/67).
                 //
                 // Asked at the moment of arrival, so a cap the message carries is still pending for
                 // `mine` to take; `false` hands the message to the caller and the wait goes on.
@@ -2849,7 +2622,7 @@ impl ServiceContext {
     /// [`Self::request_with_reply_abortable`] (which does its own send) does not fit. This is the wait
     /// half of the abortable request, factored out: a peer that received our invocation but died before
     /// replying, or a filter that wedges mid-stream, can no longer hang us (Commandment VIII - wait on
-    /// truth *including failure*). The caller owns any reply cap it derived and reclaims it only when the send failed (backlog/67), not on every
+    /// truth *including failure*). The caller owns any reply cap it derived and reclaims it only when the send failed (backlog/fixed/67), not on every
     /// outcome. A service with no console foreground never sees input, so this degrades to a plain
     /// deadline wait. Does NOT drain a stale reply first - a caller that can be re-entered after an
     /// abort should `while self.try_recv().is_some() {}` before it sends (as the request variants do).
@@ -3025,7 +2798,8 @@ impl ServiceContext {
     ///
     /// The kernel owns the UART - hardware, and §11.4 already sanctions it owning a serial console -
     /// and hands bytes out; the `control` service owns what they MEAN. Transport in the kernel,
-    /// interpretation in a service (C1-6).
+    /// interpretation in a service (C1-6). INTROSPECT-gated: the read deletes the byte, so an ungated one
+    /// let any task eat the operator's commands (backlog/90 D23). `None` for a caller without it too.
     pub fn com2_byte(&self) -> Option<u8> {
         // SAFETY: syscall(13) = InspectKernel; query 21 = pop one COM2 byte, -1 when empty.
         let v = unsafe { raw_syscall(13, 21, 0, 0) };
@@ -3074,67 +2848,9 @@ impl ServiceContext {
         if ret < 0 { None } else { Some(ret as u32) }
     }
 
-    /// Capacity of the in-kernel USB mass-storage device in 512-byte sectors, 0 if none is attached.
-    /// Requires the `USB_DISK_RESOURCE` capability. Syscall 46. The kernel drives no USB disk on any
-    /// port now (see [`USB_DISK_BUSY`]), so this is always 0 and the block calls below always fail.
-    pub fn usb_disk_sectors(&self) -> u64 {
-        // SAFETY: syscall(46) = UsbDiskInfo; no arguments, gated by the USB_DISK capability.
-        let ret = unsafe { raw_syscall(46, 0, 0, 0) };
-        if ret < 0 { 0 } else { ret as u64 }
-    }
-
-    /// Read the 512-byte block at `lba` from the USB mass-storage device into `dst`. Returns false if
-    /// there is no device, the LBA is past the end, or the transfer failed. Requires `USB_DISK_RESOURCE`.
-    /// Syscall 47.
-    #[must_use = "the destination buffer is NOT valid data if this is false"]
-    pub fn usb_disk_read(&self, lba: u64, dst: &mut [u8; 512]) -> bool {
-        // SAFETY: syscall(47) = UsbDiskRead; the kernel writes exactly 512 bytes to `dst` on success,
-        // through its checked user-pointer path.
-        if !lba_fits_syscall_abi(lba) { return false; }
-        let ret = unsafe { raw_syscall(47, lba, dst.as_mut_ptr() as u64, 0) };
-        ret == 0
-    }
-
-    /// Write `src` as the 512-byte block at `lba` on the USB mass-storage device. Requires `USB_DISK_RESOURCE`.
-    /// Syscall 48.
-    #[must_use = "the block did NOT reach the medium if this is false"]
-    pub fn usb_disk_write(&self, lba: u64, src: &[u8; 512]) -> bool {
-        // SAFETY: syscall(48) = UsbDiskWrite; the kernel reads exactly 512 bytes from `src` through its
-        // checked user-pointer path.
-        if !lba_fits_syscall_abi(lba) { return false; }
-        let ret = unsafe { raw_syscall(48, lba, src.as_ptr() as u64, 0) };
-        ret == 0
-    }
-
-    /// Read a block, returning the raw status so BUSY is distinguishable from FAILED: `0` ok, the
-    /// device is busy (`USB_DISK_BUSY` - re-ask, nothing is wrong), anything else a real error. The `bool` variants
-    /// above collapse those two, which is exactly the conflation that made a busy stick look broken.
-    pub fn usb_disk_read_status(&self, lba: u64, dst: &mut [u8; 512]) -> i64 {
-        // SAFETY: syscall(47) = UsbDiskRead; the kernel writes exactly 512 bytes through its checked
-        // user-pointer path.
-        if !lba_fits_syscall_abi(lba) { return -1; }
-        unsafe { raw_syscall(47, lba, dst.as_mut_ptr() as u64, 0) }
-    }
-
-    /// Write a block, returning the raw status (see `usb_disk_read_status`).
-    pub fn usb_disk_write_status(&self, lba: u64, src: &[u8; 512]) -> i64 {
-        // SAFETY: syscall(48) = UsbDiskWrite; the kernel reads exactly 512 bytes from `src`.
-        if !lba_fits_syscall_abi(lba) { return -1; }
-        unsafe { raw_syscall(48, lba, src.as_ptr() as u64, 0) }
-    }
-
-    /// Make previously written blocks durable on the USB mass-storage device (SCSI SYNCHRONIZE CACHE).
-    /// Requires `USB_DISK_RESOURCE` WRITE. Syscall 49.
-    ///
-    /// A write is only ACKNOWLEDGED when `usb_disk_write` returns - the device may still be holding the
-    /// bytes in a volatile buffer. Anything that promises durability (a format, a journal commit) has to
-    /// ask for it, and check the answer: `false` means the data is NOT known to be on the medium.
-    #[must_use = "prior writes are NOT durable if this is false"]
-    pub fn usb_disk_flush(&self) -> bool {
-        // SAFETY: syscall(49) = UsbDiskFlush; takes no arguments and touches no user memory.
-        let ret = unsafe { raw_syscall(49, 0, 0, 0) };
-        ret == 0
-    }
+    // usb_disk_sectors, usb_disk_read, usb_disk_write, their `_status` forms and usb_disk_flush
+    // (syscalls 46-49) were here: the kernel claimed no USB disk on any port, and nothing called them.
+    // Removed with the syscalls (backlog/fixed/21); a USB disk is the `dwc2` or `xhci` service's, over IPC.
 
     /// The SD/EMMC controller's base clock in Hz (0 if the platform does not report one), via
     /// InspectKernel query 20. The block driver needs it to compute its clock divider: on the BCM283x
@@ -3149,13 +2865,35 @@ impl ServiceContext {
         if ret < 0 { 0 } else { ret as u32 }
     }
 
-    /// The discovered NIC's PCI identity as `vendor | device<<16` (0 if no NIC), via InspectKernel
-    /// query 14. A NIC driver reads it to know which chip it is driving (e.g. Intel e1000 =
-    /// 0x100E_8086 vs Realtek RTL8168 = 0x8168_10EC). Ungated - task-neutral hardware info.
+    /// The PCI identity, as `vendor | device<<16`, of the device THIS TASK was granted at spawn (0 if it
+    /// holds none), via InspectKernel query 14. A NIC driver reads it to know which chip it is driving
+    /// (e.g. Intel e1000 = 0x100E_8086 vs Realtek RTL8168 = 0x8168_10EC). Ungated: it says nothing about
+    /// any device but the caller's own (backlog/fixed/129).
     pub fn nic_vendor_device(&self) -> u32 {
         // SAFETY: syscall(13) = InspectKernel; query_id=14 = NIC vendor|device.
         let ret = unsafe { raw_syscall(13, 14, 0, 0) };
         if ret < 0 { 0 } else { ret as u32 }
+    }
+
+    /// Which ethernet controller is soldered to the SoC, as the kernel's boot probe found it
+    /// (InspectKernel query 29): one of [`soc_nic`]'s constants, `NONE` where there is none or the
+    /// kernel cannot say. Query 14's twin for a MAC on no bus, which has no vendor/device pair - so a
+    /// driver chooses its backend from the board rather than from the instruction set (`backlog/fixed/21`).
+    /// Ungated - task-neutral hardware info.
+    pub fn soc_nic(&self) -> u32 {
+        // SAFETY: syscall(13) = InspectKernel; query_id=29 = the SoC ethernet controller. No pointer.
+        let ret = unsafe { raw_syscall(13, 29, 0, 0) };
+        if ret < 0 { soc_nic::NONE } else { ret as u32 }
+    }
+
+    /// Which system-on-chip this board is built on (InspectKernel query 30): one of [`soc`]'s constants, `NONE`
+    /// where the kernel names none. So a driver for a fixed device tells the boards that carry it apart from the
+    /// board itself, never from its instruction set or a word its spawner passes. Ungated - task-neutral
+    /// hardware info.
+    pub fn soc(&self) -> u32 {
+        // SAFETY: syscall(13) = InspectKernel; query_id=30 = the system-on-chip. No pointer.
+        let ret = unsafe { raw_syscall(13, 30, 0, 0) };
+        if ret < 0 { soc::NONE } else { ret as u32 }
     }
 
     /// Whether the PCI scan found an xHCI USB host controller (InspectKernel query 18, ungated
@@ -3191,8 +2929,8 @@ impl ServiceContext {
         (ret & 0b100) != 0
     }
 
-    /// The NIC's register-space MMIO base (the BAR the PCI scan chose), 0 if none. InspectKernel query
-    /// 15, ungated. A diagnostic - a driver reads it to confirm which BAR it was handed.
+    /// The first memory BAR of the PCI device THIS TASK was granted, 0 if none. InspectKernel query 15,
+    /// ungated. A diagnostic - a driver reads it to confirm which BAR it was handed.
     pub fn nic_mmio_base(&self) -> u64 {
         // SAFETY: syscall(13) = InspectKernel; query_id=15 = NIC MMIO base.
         let ret = unsafe { raw_syscall(13, 15, 0, 0) };
@@ -3323,12 +3061,26 @@ impl ServiceContext {
     ///
     /// Wraps InspectKernel query 8.
     pub fn inspect_core_count(&self) -> u32 {
-        // SAFETY: syscall(13) = InspectKernel; query_id=8.
-        let ret = unsafe { raw_syscall(13, 8, 0, 0) };
+        let ret = Self::inspect_cores(8, 0);
         // A refusal or an error is NOT "one core": it said 1 until 2026-10-10, so a caller without
         // INTROSPECT reported a one-core machine (`backlog/fixed/80` H20). 0 is "the kernel did not say", and
         // a caller must not present it as a count.
         if ret <= 0 { 0 } else { ret as u32 }
+    }
+
+    /// The `k`-th ready core's id, counting from 0 in id order; `None` past the last, or when refused.
+    ///
+    /// Wraps InspectKernel query 31. Ready ids need not be `0..count` (a core that failed to start leaves a gap),
+    /// so a spawner choosing a core asks by position, never by assuming the count is a range (backlog/fixed/130).
+    pub fn inspect_ready_core(&self, k: u32) -> Option<u32> {
+        let ret = Self::inspect_cores(31, k as u64);
+        if ret < 0 { None } else { Some(ret as u32) }
+    }
+
+    /// The one call site the two core queries (8 and 31) share, so the second added no `unsafe` (18.5's floor).
+    fn inspect_cores(query: u64, arg1: u64) -> i64 {
+        // SAFETY: syscall(13) = InspectKernel with integers only, no pointer: query 8 or 31.
+        unsafe { raw_syscall(13, query, arg1, 0) }
     }
 
     /// Terminal geometry as `(rows, cols)` text cells, or `(0, 0)` if it cannot be determined.
@@ -3516,9 +3268,20 @@ impl ServiceContext {
     /// zero here would convert a bounded wait into an unbounded one - a hang produced by a unit
     /// conversion. An uncalibrated machine (query 16 reads 0) also lands on the floor, which is exactly
     /// the one-quantum behaviour those platforms had before any of this existed.
+    ///
+    /// **And the floor is said, once per service** (backlog/27). Every timed wait in a service is built on
+    /// this, so a 0 from query 16 turns every one of them - a 3 s deadline, a 1 s pace - into a single
+    /// tick, and what fails afterwards reports some other cause. The value returned is unchanged; the
+    /// line is what makes a degraded clock visible where it happens (invariant 12). No shipping board
+    /// answers 0: a scaffold port does, and an aarch64 build without its board feature.
     pub fn duration_cycles(&self, ms: u64) -> u64 {
         let per_10ms = self.tsc_ticks_per_10ms();
-        if per_10ms == 0 { return 1; }              // uncalibrated: floor to one quantum
+        if per_10ms == 0 {                          // uncalibrated: floor to one quantum
+            if !UNCALIBRATED_SAID.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                self.log("sdk: the kernel reports no calibrated clock (query 16 is 0) - every timed wait in this service is ONE tick, not the time it asks for");
+            }
+            return 1;
+        }
         let c = per_10ms.saturating_mul(ms) / 10;
         if c == 0 { 1 } else { c }
     }
@@ -3542,7 +3305,7 @@ impl ServiceContext {
         unsafe { raw_syscall(13, 17, 0, 0) }
     }
 
-    // `set_wall_clock`, `set_clock_floor` and `clock_synced_secs_ago` were REMOVED with the kernel's
+    // The wall-clock setters (set_wall_clock, set_clock_floor, clock_synced_secs_ago) were REMOVED with the kernel's
     // wall clock (clock slice 3). They called syscall 50 and query 21, which no longer mean what they
     // meant: 50 is deleted, and 21 was REUSED for `com2_byte`, so the stale reader did not merely fail -
     // it popped a byte off the operator channel. Ask the `time` service; it owns the clock now.
@@ -3727,7 +3490,7 @@ impl ServiceContext {
         //
         // 12 bits per slot is 4095 against a MAX_CAPS_PER_TASK of 64 - room to grow by 60x - and
         // `right` is a u8, so the whole thing lands in 24 bits with 8 to spare. This is the A-U1
-        // rule from arch/arm/CLAUDE.md: on a 32-bit ABI, a syscall argument that does not fit in one
+        // rule from arch/arm/README.md: on a 32-bit ABI, a syscall argument that does not fit in one
         // register must be narrowed at the wrapper, never assumed to survive.
         // REJECT a handle that does not fit its field instead of letting it corrupt the next one.
         //
@@ -3762,12 +3525,21 @@ impl ServiceContext {
     /// means an ordinary message (no badge - handle it on the name-addressed path). The badge
     /// cannot be forged over a plain `send`, so its presence is trustworthy. Syscall 33.
     pub fn last_recv_badge(&self) -> Option<(u64, u8)> {
+        self.last_recv().badge
+    }
+
+    /// What the kernel says about the message just `recv`'d, read (and cleared) at once: its delegated-resource
+    /// badge, as [`Self::last_recv_badge`] gives it, and whether its SENDER held `SERVICE_CONTROL` with WRITE when it
+    /// sent it (backlog/fixed/118). Both are set by the kernel alone, never by a payload. Call it right after the
+    /// receive: the next message received, a call's reply included, replaces both. Syscall 33.
+    pub fn last_recv(&self) -> LastRecv {
         // SAFETY: syscall(33) = LastRecvBadge; reads+clears this task's stored badge.
         let packed = unsafe { raw_syscall(33, 0, 0, 0) } as u64;
-        if packed == 0 {
-            None
-        } else {
-            Some((packed & 0xFFFF_FFFF, ((packed >> 32) & 0xFF) as u8))
+        let id = packed & 0xFFFF_FFFF;
+        LastRecv {
+            badge: if id == 0 { None } else { Some((id, ((packed >> 32) & 0xFF) as u8)) },
+            sender_controls: packed & SENDER_CONTROLS != 0,
+            sender_packages: packed & SENDER_PACKAGES != 0,
         }
     }
 
@@ -3834,27 +3606,29 @@ impl ServiceContext {
     /// Enable (`true`) or disable (`false`) console keystroke echo (syscall 25).
     /// A foreground full-screen app disables echo while it owns the screen - so
     /// its raw key polls do not smear its frame - and re-enables it on exit.
-    /// Requires the CONSOLE_READ cap.
-    pub fn console_echo(&self, on: bool) {
+    /// Requires the CONSOLE_READ cap. False where the kernel echoes nothing to switch, or without the cap
+    /// (backlog/90 D27).
+    pub fn console_echo(&self, on: bool) -> bool {
         let data = Self::ctx();
-        if data.magic != SERVICE_CTX_MAGIC { return; }
+        if data.magic != SERVICE_CTX_MAGIC { return false; }
         let slot = data.console_read_slot;
-        if slot == u32::MAX { return; }
+        if slot == u32::MAX { return false; }
         // SAFETY: syscall(25) = ConsoleEcho; slot is kernel-written cap index.
-        let _ = unsafe { raw_syscall(25, slot as u64, on as u64, 0) };
+        unsafe { raw_syscall(25, slot as u64, on as u64, 0) == 0 }
     }
 
     /// End boot-log mirroring to the framebuffer and clear the TV (syscall 26).
     /// The shell calls this once, on the first keystroke, so the user sees the
     /// boot sequence on the display and then gets a clean interactive console.
-    /// Requires the CONSOLE_READ cap.
-    pub fn console_boot_complete(&self) {
+    /// Requires the CONSOLE_READ cap. False where the kernel has no boot screen to dismiss, or without the
+    /// cap (backlog/90 D27).
+    pub fn console_boot_complete(&self) -> bool {
         let data = Self::ctx();
-        if data.magic != SERVICE_CTX_MAGIC { return; }
+        if data.magic != SERVICE_CTX_MAGIC { return false; }
         let slot = data.console_read_slot;
-        if slot == u32::MAX { return; }
+        if slot == u32::MAX { return false; }
         // SAFETY: syscall(26) = ConsoleBootComplete; slot is kernel-written cap index.
-        let _ = unsafe { raw_syscall(26, slot as u64, 0, 0) };
+        unsafe { raw_syscall(26, slot as u64, 0, 0) == 0 }
     }
 
     /// Whether THIS task currently owns (or shares, when unclaimed) console input - i.e. its console
@@ -3870,25 +3644,28 @@ impl ServiceContext {
     /// `try_console_read` returns bytes; every other task reads empty. The `chaos` service
     /// claims it for the duration of a run so a resurrected shell cannot swallow its
     /// `q`-to-quit. Pair with `release_console_foreground` on exit, after ensuring a live
-    /// shell exists to hand the keyboard back to. Requires the CONSOLE_READ cap.
-    pub fn claim_console_foreground(&self) {
+    /// shell exists to hand the keyboard back to. Requires the CONSOLE_READ cap. False where the port has
+    /// no foreground to claim (riscv64 has none), or without the cap: the claim did not happen and
+    /// other readers still read (backlog/90 D27).
+    pub fn claim_console_foreground(&self) -> bool {
         let data = Self::ctx();
-        if data.magic != SERVICE_CTX_MAGIC { return; }
+        if data.magic != SERVICE_CTX_MAGIC { return false; }
         let slot = data.console_read_slot;
-        if slot == u32::MAX { return; }
+        if slot == u32::MAX { return false; }
         // SAFETY: syscall(40) = ConsoleForeground; op 1 = claim; slot is kernel-written cap index.
-        let _ = unsafe { raw_syscall(40, slot as u64, 1, 0) };
+        unsafe { raw_syscall(40, slot as u64, 1, 0) == 0 }
     }
 
     /// Release exclusive console input (syscall 40, op = 0) back to the unclaimed state, so
-    /// any CONSOLE_READ holder (the shell) reads normally again. Idempotent.
-    pub fn release_console_foreground(&self) {
+    /// any CONSOLE_READ holder (the shell) reads normally again. Idempotent. False where the port has no
+    /// foreground, or without the cap (backlog/90 D27).
+    pub fn release_console_foreground(&self) -> bool {
         let data = Self::ctx();
-        if data.magic != SERVICE_CTX_MAGIC { return; }
+        if data.magic != SERVICE_CTX_MAGIC { return false; }
         let slot = data.console_read_slot;
-        if slot == u32::MAX { return; }
+        if slot == u32::MAX { return false; }
         // SAFETY: syscall(40) = ConsoleForeground; op 0 = release; slot is kernel-written cap index.
-        let _ = unsafe { raw_syscall(40, slot as u64, 0, 0) };
+        unsafe { raw_syscall(40, slot as u64, 0, 0) == 0 }
     }
 
     /// Return the core this service was spawned on.
@@ -4059,8 +3836,8 @@ impl ServiceContext {
     }
 
     /// Set the machine's one pending power-off `secs` from now (1 ..= 24 h), held by the KERNEL so it survives
-    /// every service (`docs/shutdown.md` 6). `0`: this is now the pending one. `1`: one due sooner was kept
-    /// (earliest wins). `2`: a reboot is pending, and is kept. `-1`: out of range. `-2`: refused (no `POWER_OFF`).
+    /// every service (`docs/shutdown.md` 6). `0`: this is now the pending one. `1`: one is already pending,
+    /// and is kept (cancel it first to change its time). `2`: a reboot is pending, and is kept. `-1`: out of range. `-2`: refused (no `POWER_OFF`).
     pub fn power_off_in(&self, secs: u64) -> i64 {
         self.power_off_call(1, secs)
     }
@@ -4366,12 +4143,12 @@ impl ServiceContext {
         self.console_write(if clear_eol { "\x1b[K\n" } else { "\n" });
     }
 
-    /// Spawn a service by name on the kernel-selected core.
+    /// Spawn a service by name on the core the supervisor chooses.
     pub fn spawn(&self, name: &str) -> Result<(), crate::Error> {
         self.spawn_on(name, 0xFFFF)
     }
 
-    /// Spawn a service by name on `core` (0xFFFF = kernel round-robin).
+    /// Spawn a service by name on `core` (0xFFFF = the supervisor's round-robin, 9.2).
     ///
     /// **Asks the SUPERVISOR when this service can reach it**, and the kernel otherwise.
     ///

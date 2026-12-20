@@ -11,16 +11,18 @@ WHAT IS DELIBERATELY EXEMPT, and why it is not a loophole:
 
   audits/      Append-only EVIDENCE, not documentation. An audit that found something in
                `arch/arm/dwc2.rs` must keep saying so after that file is deleted - rewriting it would
-               falsify the record. `docs/CLAUDE.md` states this split: docs are what you read, audits
+               falsify the record. `docs/README.md` states this split: docs are what you read, audits
                are evidence, CLAUDE.md is law.
 
-  CLAUDE.md    Its amendment blocks are ratified history and name files that were REMOVED by the very
-               amendment recording the removal - so they are skipped, and the BODY is checked.
-               (Until 2026-10-10 the root CLAUDE.md was not scanned at all, body included.)
+  docs/constitution-history.md
+               The constitution's amendments, word for word. They are ratified history and name files
+               that were REMOVED by the very amendment recording the removal, so the file is skipped.
+               Until 2026-12-10 they sat inside CLAUDE.md as blockquotes and those lines were skipped
+               there; CLAUDE.md is now current law only and is checked whole.
 
 SCOPE, stated so a pass is not read as wider than it is. Paths are checked only in the PATTERNS files
 below - which include CLAUDE.md's body, COMMANDMENTS.md, CONTRIBUTING.md, SECURITY.md, examples/**,
-tests/** (not tests/conformance/, the fixture corpus), osdev/CLAUDE.md and kernel/CLAUDE.md since
+tests/** (not tests/conformance/, the fixture corpus), osdev/README.md and kernel/README.md since
 2026-10-10 (backlog/fixed/80 T8), but not backlog/*.md, whose entries are dated records - only when
 BACKTICKED, and only with a .rs/.md/.toml/.py/.json/.gsh extension: a directory or a `.sh`/`.ps1`/
 `.txt` path is never checked. `backlog/NN` citations
@@ -41,25 +43,26 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATTERNS = [
     "docs/*.md",
     "utilities/*.md",
-    "services/*/CLAUDE.md",
-    "kernel/src/CLAUDE.md",
-    "kernel/src/*/CLAUDE.md",
-    "kernel/src/*/*/CLAUDE.md",
-    "sdk/rust/CLAUDE.md",
+    # Each directory's README, and the few directories that also keep a CLAUDE.md of edit-time traps
+    # (2026-12-10: every directory CLAUDE.md became a README, and five keep a short trap file).
+    "*/README.md",
+    "*/*/README.md",
+    "*/*/*/README.md",
+    "*/*/*/*/README.md",
+    "*/CLAUDE.md",
+    "*/*/CLAUDE.md",
+    "*/*/*/CLAUDE.md",
     "website/src/*.md",
     "README.md",
     "GETTING_STARTED.md",
     # Added 2026-10-10 (backlog/fixed/80 T8): the constitution, the other top-level documents, the two
     # CLAUDE.md files this list had missed, and every example and test document. A dead path in any of
-    # them passed, though each is read as current. CLAUDE.md's dated amendments are ratified history
-    # that names files they removed, so its blockquoted lines are skipped (`current_text`) and only
-    # its body is checked.
+    # them passed, though each is read as current. CLAUDE.md is checked whole: its amendments moved to
+    # docs/constitution-history.md on 2026-12-10, which `current_text` skips.
     "CLAUDE.md",
     "COMMANDMENTS.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
-    "osdev/CLAUDE.md",
-    "kernel/CLAUDE.md",
     "examples/**/*.md",
     "tests/**/*.md",
 ]
@@ -70,10 +73,10 @@ EXEMPT_PREFIXES = ("audits/", "website/book/", "build/", "target/", "tests/confo
 
 
 def current_text(rel, text):
-    """The part of a document that claims to be current. For CLAUDE.md that is its body: the dated
-    amendments are blockquotes (`> **Amendment ...`), ratified history that may name what they removed."""
-    if rel == "CLAUDE.md":
-        return "\n".join(ln for ln in text.split("\n") if not ln.lstrip().startswith(">"))
+    """The part of a document that claims to be current: all of it, except the constitution's history,
+    whose amendments are ratified records that may name what they removed."""
+    if rel == "docs/constitution-history.md":
+        return ""
     return text
 
 PATHISH = re.compile(r"`([A-Za-z0-9_./-]+/[A-Za-z0-9_./-]+\.(?:rs|md|toml|py|json|gsh))`")
@@ -84,14 +87,16 @@ PATHISH = re.compile(r"`([A-Za-z0-9_./-]+/[A-Za-z0-9_./-]+\.(?:rs|md|toml|py|jso
 # see it - that regex requires one. And it is cited from CODE COMMENTS at least as often as from
 # documents, which nothing scanned at all.
 #
-# Both halves mattered: `services/fs/src/main.rs` cited `backlog/fixed/33` for a filesystem limitation, the
-# file did not exist, and the citation read as though the limitation had been recorded. That is the
+# Both halves mattered: `services/fs/src/main.rs` cited backlog entry 33 for a filesystem limitation, the
+# entry did not exist yet, and the citation read as though the limitation had been recorded. That is the
 # exact failure 26.7 names - a recorded limitation is one the next person can plan around, an
 # unrecorded one is discovered by whoever trusted the document - and it was invisible to every gate
 # this project has.
 BACKLOG_REF = re.compile(r"`?backlog/(\d+)`?")
 # ...and a FIXED entry, moved to `backlog/fixed/` with its number kept (2026-10-13).
 FIXED_REF = re.compile(r"`?backlog/fixed/(\d+)`?")
+# ...and one no longer required, moved to `backlog/not_required/` with its number kept (2026-10-29).
+NOTREQ_REF = re.compile(r"`?backlog/not_required/(\d+)`?")
 
 # Source trees whose COMMENTS cite backlog entries. Only the backlog check runs over these: scanning
 # source for `PATHISH` would match path-shaped string literals and produce noise, and a wrong finding
@@ -125,6 +130,7 @@ def check_backlog_refs():
     """Every `backlog/NN` cited anywhere must name an entry that exists. Returns a list of misses."""
     have = backlog_entries()
     have_fixed = backlog_entries("fixed")
+    have_notreq = backlog_entries("not_required")
     misses = []
     files = []
     for pat in PATTERNS + SOURCE_PATTERNS:
@@ -144,6 +150,9 @@ def check_backlog_refs():
         for n in set(FIXED_REF.findall(text)):
             if n not in have_fixed:
                 misses.append((rel, "fixed/" + n))
+        for n in set(NOTREQ_REF.findall(text)):
+            if n not in have_notreq:
+                misses.append((rel, "not_required/" + n))
     return misses
 
 # Paths named by prose that is ABOUT their removal. Listed one by one rather than matched by a
@@ -151,13 +160,8 @@ def check_backlog_refs():
 # the same reason PLANNED is a list. Each entry is a file that was deleted and whose absence is the
 # POINT of the sentence naming it.
 HISTORICAL = {
-    # Named in order to say they do NOT exist: CLAUDE.md A.7 ("was listed here and in §5 but was never
-    # written") and kernel/CLAUDE.md ("`kernel/src/control.rs` **does not exist**"). Both files came into
-    # this scan on 2026-10-10 (backlog/fixed/80 T8), and each sentence is the correction, not the drift.
-    "docs/bootstrap.md",
-    "kernel/src/control.rs",
-    # The ARM USB stack moved to `services/dwc2`; these three docs are the record of that move, and
-    # `kernel/src/arch/arm/CLAUDE.md` says outright "That file no longer exists".
+    # The ARM USB stack moved to `services/dwc2`; the docs that name the old file are the record of
+    # that move.
     "arch/arm/dwc2.rs",
     "kernel/src/arch/arm/dwc2.rs",
     # The PIO storage path, superseded by AHCI + DMA. `docs/persistence.md` and `docs/ahci.md` record

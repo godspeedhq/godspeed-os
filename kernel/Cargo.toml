@@ -1,5 +1,6 @@
 [package]
 name = "kernel"
+license = "GPL-2.0-only"
 version.workspace = true
 edition = "2021"
 
@@ -88,6 +89,78 @@ fault-dump-wide = []
 # Commandment IX: "If recovery cannot be tested, it does not exist." Off by default; test builds only.
 # See `arch/x86_64/pci.rs::msi_ordering` and `audits/kernel-audit.md` Audit 9.
 mmio-map-fault-test = []
+# x86 only. Leave the AP that would be core 2 un-started while core 3 still starts, so the ready core
+# ids have a GAP (0, 1, 3) - what 11.3 asks the kernel to carry on through when one AP fails. Placement
+# and the liveness watchdog must ask by ready id, not by `0..ready_count()` (backlog/90 D17). Off by
+# default; a QEMU run with `-smp 4` or more shows it.
+ap-gap-test = []
+# Skip the FIRST notification of every interrupt vector, as queue pressure would, so the owed-notification
+# retry on core 0's tick is EXERCISED: without it a level line `deliver` masked would stay masked forever,
+# with nothing said (backlog/90 D18). Off by default; a QEMU boot shows each skipped vector paid a tick later.
+irq-miss-test = []
+# Panic on the 200th log line, while this core holds the log ring, so the panic path is shown to report
+# rather than spin on its own lock (backlog/90 D28). Off by default; a QEMU boot must print KERNEL PANIC.
+panic-ring-test = []
+# Shrink the delegated band to one slot, so a file-cap run (two caps held at once) exhausts it and
+# the kernel's "delegated band is full" line is shown to fire (backlog/90 D26). Off by default; test
+# builds only.
+band-full-test = []
+# Fail the first spawn given a PCI device right after its bus mastering is enabled, and the first given
+# the framebuffer right after the grant, so the failed-spawn unwind is shown to quiesce the device and
+# give the screen back (backlog/90 D15). Off by default; test builds only.
+spawn-unwind-test = []
+# The fifth SpawnImage finds its caller's capability table full, so the refusal is shown to come BEFORE
+# the child starts: no service runs that the spawner was told failed (backlog/90 D27). Off by default;
+# test builds only.
+spawn-full-table-test = []
+# Pi 4: core 2 checks in two seconds late, past the boot core's one-second wait, while core 3 is on time,
+# so the per-core arenas are shown to cover a released-but-late core and the one numbered past it
+# (backlog/90 D17). Off by default; test builds only.
+late-ap-test = []
+# The drain leaves a self-killed task's pending page-table root alone, so every self-kill on a core after the
+# first finds one still pending and the kill path is shown to free it rather than overwrite it (backlog/90 D9).
+# Off by default; test builds only.
+pml4-pending-test = []
+# The 2000th yield recurses on its task's kernel stack until it overflows into the guard page, so the
+# fault that follows is shown to be reported - an x86 double fault rather than a reset, a riscv64 trap
+# on the emergency stack rather than silence (backlog/90 D20). Off by default; test builds only.
+kstack-overflow-test = []
+# x86: while the supervisor is being respawned, the CMOS clock read holds its lock for a twentieth of the
+# liveness watchdog's allowance, so a tick lands inside the hold (backlog/49). Off by default; test builds only.
+cmos-hold-test = []
+# The first time the scheduler loop drains a pending kernel stack, the drain is held across several ticks
+# and a drain that starts inside another says so, so the drain is shown not to be re-entered by the tick
+# (backlog/90 D8). Off by default; test builds only.
+drain-reentry-test = []
+# Each of the three switch-in sites that can abort a claim while on a task (the tick, yield, block) aborts
+# once after boot, as a kill that won the race would, and says whether the core still claims the task it
+# is on (backlog/90 D7). Off by default; test builds only.
+claim-abort-test = []
+# The first self-kill says whether its slot is free for a spawn while its core is still on it, so the
+# slot is shown to stay reserved until the core has left (backlog/90 D10). Off by default; test builds only.
+selfkill-release-test = []
+# The first claim after boot reads as pinned to another core, so the scheduler's give-back is shown to
+# leave the task runnable (backlog/90 D11). Off by default; test builds only.
+stale-claim-test = []
+# The first tick's core check after bring-up asks for a LAPIC id no core has, so the miss is shown to
+# be said rather than silently answered as core 0 (backlog/90 D28). Off by default; test builds only.
+lapic-miss-test = []
+# Core 1's 300th tick clears its own ready flag with an ordinary store, so x86's debug-register write watch
+# on the core table is shown to catch the write the Wyse saw (backlog/fixed/134). Off by default; test builds only.
+core-state-write-test = []
+# x86: core 0's 300th tick writes one word in the low-memory watch's frame, so it is shown to say a write
+# there (backlog/fixed/134). Off by default; test builds only.
+lowmem-write-test = []
+# The first blocked send records a routing anomaly that did not happen, so core 0's tick is shown to say
+# what `block_sender` recorded under its locks (backlog/90 D28). Off by default; test builds only.
+routing-anomaly-test = []
+# riscv64 and the Pis: write a byte of the kernel's own text back to itself once faults report, so the
+# kernel's W^X map is shown to refuse it rather than take it in silence (backlog/90 D21). Off by
+# default; test builds only.
+kernel-wx-test = []
+# The Pi 2: call an instruction written to a kernel stack once the guards are in, so the guard split is
+# shown to keep the stacks never-executable (backlog/90 D21). Off by default; test builds only.
+kstack-exec-test = []
 # Inject synthetic memory banks that extend past the identity-map limit, so `memmap`'s clamp is
 # EXERCISED rather than merely reasoned about. The clamp matters on an 8 GiB Pi 4, whose firmware
 # reports banks above 4 GiB that the low-4-GiB identity map does not reach - recording those as usable
@@ -133,7 +206,7 @@ pi4-smp = []
 # same reason, and it is a different thing from the `single-core` flag that was deleted: that one
 # forced a state the same binary could already reach, where two SoCs with different RAM bases cannot
 # share one non-relocatable image. The honest fix that would remove it is a position-independent
-# kernel, which is real work and is recorded in backlog/14 rather than pretended at.
+# kernel, which is real work and is recorded in backlog/fixed/14 rather than pretended at.
 visionfive = []
 # (The GENET feature that stood here was DELETED with the in-kernel driver it selected: the Pi 4's
 # ethernet is the `nic-driver` SERVICE in every build. `arch/aarch64/genet.rs` is now discovery only -
@@ -188,3 +261,8 @@ iommu-fault-test = []
 
 [profile.release]
 panic = "abort"
+
+# `cfg(creusot)` is set by Creusot alone (`tests/creusot`), which reads the contracts written beside a few
+# functions as `cfg_attr(creusot, ...)`. Declared so the kernel's own build knows the name and stays quiet.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(creusot)'] }

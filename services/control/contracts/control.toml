@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # The COM2 operator/test channel, as a service rather than kernel code (finding C1-6).
 #
 # §4.4 forbids "developer tooling" in the kernel by name, and a 123-line command interpreter sat there

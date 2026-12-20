@@ -9,7 +9,7 @@
 //! SMP-safe: ALLOC_LOCKED spinlock serialises alloc_frame / free_frame across
 //! all cores. Lock is never held across a blocking operation.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::arch::imp::{BootInfo, MemoryKind};
 use crate::memory::frame::{Frame, PhysAddr, FRAME_SIZE};
@@ -59,6 +59,20 @@ const FRAME_SIZE_USIZE: usize = FRAME_SIZE as usize;
 
 static mut BITMAP_PTR: *mut u8 = core::ptr::null_mut(); // free bitmap, at an HHDM virtual address
 static mut KPT_PTR:    *mut u8 = core::ptr::null_mut(); // kernel-PT-protected bitmap
+/// Frees of a per-core arena's frame refused (backlog/fixed/134); counted so the report can be rate-limited.
+static ARENA_FREES_REFUSED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The lowest frame the boot memory map called usable RAM (`u64::MAX` for none), set once at init. A
+/// usable region is in every port's direct map, so a diagnostic may read the frame through it (x86's
+/// low-memory watch, backlog/fixed/134). On the Dell Wyse 5070 it is physical 0.
+static LOWEST_USABLE_PHYS: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(u64::MAX);
+
+/// The lowest physical frame the boot memory map called usable, or `None` (see `LOWEST_USABLE_PHYS`).
+pub fn lowest_usable_phys() -> Option<u64> {
+    match LOWEST_USABLE_PHYS.load(core::sync::atomic::Ordering::Relaxed) {
+        u64::MAX => None,
+        p => Some(p),
+    }
+}
 static mut BITMAP_LEN: usize = 0; // bytes per bitmap = ceil(max_ram_frame / 8); the frame cap is ALLOCATOR.max_ram_frame
 
 /// The free bitmap as a slice (HHDM-backed).
@@ -164,6 +178,7 @@ impl BitmapAllocator {
             let start = frame_align_up(region.base);
             let end   = frame_align_down(region.base + region.len);
             if end <= start { continue; }
+            LOWEST_USABLE_PHYS.fetch_min(start, core::sync::atomic::Ordering::Relaxed);
             let last = (end / FRAME_SIZE) as usize;
             if last > self.max_valid_frame { self.max_valid_frame = last; }
             if end - start > largest_len { largest_len = end - start; largest_start = start; }
@@ -217,12 +232,21 @@ impl BitmapAllocator {
                 if kend > kstart && frame_phys >= kstart && frame_phys < kend { continue; }
                 // Skip the bitmaps' own storage (carved above) so alloc never hands it out.
                 if idx >= carve_first && idx < carve_last { continue; }
+                // Skip what the port reserves to firmware (x86: the first 1 MiB; backlog/fixed/134).
+                if frame_phys < crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS { continue; }
                 // SAFETY: idx < frame_cap == FRAME_CAP → within BITMAP_LEN; single-threaded init.
                 unsafe { bitmap_set_free(idx) };
                 self.free_frames += 1;
             }
         }
         self.total_frames = self.free_frames;
+        if crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS > 0 {
+            crate::kprintln!(
+                "allocator: no frame below phys {:#x} is handed out - firmware writes there (backlog/fixed/134); the lowest usable frame is {:#x}",
+                crate::arch::imp::page_tables::FIRST_ALLOCATABLE_PHYS,
+                LOWEST_USABLE_PHYS.load(core::sync::atomic::Ordering::Relaxed)
+            );
+        }
     }
 
     // SAFETY: caller must hold ALLOC_LOCKED; BITMAP and ALLOCATOR are exclusively accessible under the lock.
@@ -361,6 +385,19 @@ impl BitmapAllocator {
             );
             return;
         }
+        // A per-core boot arena is never freed (`smp::percpu`). A free of one of its frames means something
+        // is freeing a frame it does not own - on the Wyse, core 0's and core 1's ready flags were
+        // overwritten in chaos (backlog/fixed/134) - so refuse it and say so: the first, then every 512th.
+        if let Some(arena) = crate::smp::percpu::arena_of(idx as u64 * FRAME_SIZE) {
+            let n = ARENA_FREES_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+            if n == 1 || n % 512 == 0 {
+                crate::kprintln!(
+                    "free_frame: REFUSED to free phys {:#x}, a frame of per-core arena #{} - a boot arena is never freed, so something freed a frame it does not own (backlog/fixed/134; refusal #{})",
+                    idx as u64 * FRAME_SIZE, arena, n
+                );
+            }
+            return;
+        }
         // DMA permanent-reserve (§12): frames backing a driver's DMA arena are never returned to the
         // general pool, so they can never be recycled into a page table. A stray device DMA (if the
         // kill-path bus-master quiesce ever fails) then lands in a reserved DMA frame - corrupting only
@@ -439,42 +476,29 @@ fn frame_align_down(addr: u64) -> u64 {
 // ---------------------------------------------------------------------------
 
 static ALLOC_LOCKED: AtomicBool = AtomicBool::new(false);
-
-/// Watchdog bound for the ALLOC_LOCKED spin. The frame allocator's critical sections are microseconds
-/// (a bitmap scan/flip); spinning past ~10^9 iterations (a few seconds at GHz) means the holder is never
-/// releasing - a task preempted mid-alloc that can't be rescheduled, or a lock-ordering deadlock. This
-/// is the single most-contended lock in the spawn/kill path, and it is HAND-ROLLED (not `SpinLock<T>`),
-/// so the SpinLock watchdog does not cover it. Panic loudly instead of freezing the machine silently
-/// (invariant 12 / §26.7). Huge margin over any real hold, so it cannot false-fire.
-const ALLOC_WATCHDOG_SPINS: u64 = 1_000_000_000;
+/// How many times `ALLOC_LOCKED` has been released, for the bounded wait (`smp::spinlock::Wait`).
+static ALLOC_RELEASES: AtomicU32 = AtomicU32::new(0);
 
 #[inline]
 fn alloc_lock() {
-    let mut spins: u64 = 0;
+    // The SpinLock's wait (`smp::spinlock::Wait`): bounded by the liveness watchdog's allowance and told
+    // apart from contention by the release count (`backlog/49`). Until 2026-10-28 this panicked after a
+    // billion SPINS, and its own message named "preempted holder" as a cause - the lateness case.
+    let mut wait = crate::smp::spinlock::Wait::new();
     while ALLOC_LOCKED
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
-        spins += 1;
-        if spins >= ALLOC_WATCHDOG_SPINS {
-            alloc_lock_wedge(spins);
-        }
+        wait.spun("frame-allocator (ALLOC_LOCKED)", &ALLOC_LOCKED as *const _ as usize, &ALLOC_RELEASES);
         core::hint::spin_loop();
     }
 }
 
-/// Out-of-line loud panic for the frame-allocator lock watchdog (keeps `alloc_lock` lean).
-#[cold]
-#[inline(never)]
-fn alloc_lock_wedge(spins: u64) -> ! {
-    panic!(
-        "frame-allocator (ALLOC_LOCKED) WEDGE: spun {} iters - holder never released (preempted holder / deadlock)",
-        spins
-    );
-}
-
 #[inline]
 fn alloc_unlock() {
+    // Only the holder writes the count; the Release below publishes it.
+    let n = ALLOC_RELEASES.load(Ordering::Relaxed);
+    ALLOC_RELEASES.store(n.wrapping_add(1), Ordering::Relaxed);
     ALLOC_LOCKED.store(false, Ordering::Release);
 }
 
@@ -562,6 +586,28 @@ pub fn alloc_dma_arena(n: usize) -> Option<u64> {
         alloc_unlock();
         phys
     })
+}
+
+/// Allocate a zeroed frame and hand its physical address to `place` - mapping it, in practice. If
+/// `place` fails, the frame goes straight back to the allocator: nothing else has seen it.
+///
+/// `None` when no frame is free. The leak this closes: `AllocMem` took a frame, failed to map it, and
+/// returned -1 with the frame held by nobody (backlog/90 D27, KNOWN A10-15). Safe, unlike `free_frame`,
+/// because the frame never escapes on the failure path - `place` gets an address to map, and a mapping
+/// that failed holds no reference to it.
+pub fn alloc_zeroed_placed<E>(place: impl FnOnce(u64) -> Result<(), E>) -> Option<Result<(), E>> {
+    let frame = alloc_frame()?;
+    let phys = frame.phys_addr().0;
+    zero_frame(phys);
+    match place(phys) {
+        Ok(()) => Some(Ok(())),
+        Err(e) => {
+            // SAFETY: `frame` came from `alloc_frame` just above and `place` failed, so it was never
+            // mapped or shared; returning it is its only remaining use.
+            unsafe { free_frame(frame) };
+            Some(Err(e))
+        }
+    }
 }
 
 /// Return a frame to the allocator.

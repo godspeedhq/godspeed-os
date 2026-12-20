@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! USB mass storage (Bulk-Only Transport + SCSI transparent) for the `xhci` service.
 //!
 //! This was the piece missing from the userspace USB driver, and its absence was the whole reason
@@ -46,7 +46,7 @@
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::{Part, Registers};
 use crate::Parts;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 use crate::{EvMail, TRB_NORMAL, TRB_SIZE, TRB_TRANSFER_EVENT};
 
@@ -1015,8 +1015,9 @@ pub fn parse_msc(dma: &Part, buf_off: usize, buf_len: usize) -> Option<MscInfo> 
 // This is what makes the userspace disk REACHABLE. Reading sectors is useless if nothing can ask
 // for one, and until this the only way to reach a USB disk was the four `usb_disk_*` syscalls -
 // which existed solely to expose the IN-KERNEL stack. Serving the block protocol here is what let
-// that stack be deleted. (Note 2026-10-09: the syscalls remain as a dead ABI whose arch side answers
-// "no disk", and nothing holds their capability - `arch/aarch64/mod.rs`, `usb_disk_sectors`.)
+// that stack be deleted. (Note 2026-10-09: the syscalls stayed as a dead ABI whose arch side answered
+// "no disk", with nothing holding their capability, until 2026-10-28, when the capability and the
+// syscalls were removed - `backlog/fixed/21`.)
 //
 // The wire protocol is EXACTLY the one `block-driver` already speaks to `fs`, deliberately: `fs`
 // does not learn that its disk moved out of the kernel, and `block-driver` translates nothing. The
@@ -1035,19 +1036,33 @@ pub const OP_FLUSH: u8 = 5;
 pub const OP_WRITE_BLOCKS: u8 = 6;
 /// The most blocks one run carries - `block-driver`'s `WRITE_RUN_MAX`.
 pub const WRITE_RUN_MAX: usize = 7;
+/// A run of consecutive blocks READ, `[op, lba:u64, count:u8]` -> `[status, count x 512]`: one READ(10)
+/// for up to `READ_RUN_MAX` blocks instead of one each (`block-driver`'s `OP_READ_BLOCKS`).
+pub const OP_READ_BLOCKS: u8 = 7;
+/// The most blocks one read run answers - `block-driver`'s `READ_RUN_MAX`.
+pub const READ_RUN_MAX: usize = 7;
+/// The reply buffer `serve_block` fills: a status byte and, at most, a read run.
+pub const REPLY_MAX: usize = 1 + READ_RUN_MAX * SECTOR as usize;
+// A read run is ONE transfer, so it must fit the data buffer `read10` fills.
+const _: () = assert!(READ_RUN_MAX as u32 * SECTOR <= MAX_XFER);
 // A run must fit a gather buffer, with room for the next before the buffer is written.
 const _: () = assert!(WRITE_RUN_MAX * SECTOR as usize <= GATHER_BYTES);
 pub const STATUS_OK: u8 = 0;
 pub const STATUS_ERR: u8 = 1;
 /// No mass-storage device is bound, so the request reached no device. Distinct from `STATUS_ERR`, which
 /// is a DEVICE that answered and failed: a flush refused by a stick is evidence about the stick
-/// (CLAUDE.md 6.1), and a flush with no stick bound is evidence about nothing (`backlog/57`).
+/// (CLAUDE.md 6.1), and a flush with no stick bound is evidence about nothing (`backlog/fixed/57`).
 pub const STATUS_NO_DISK: u8 = 2;
+
+/// Is `op` a block-protocol request (`block-driver`'s)? By NAME, so a new op is a decision to add it here.
+pub fn is_block_op(op: u8) -> bool {
+    matches!(op, OP_READ_BLOCK | OP_WRITE_BLOCK | OP_CAPACITY | OP_WRITE_ZEROS | OP_FLUSH | OP_WRITE_BLOCKS | OP_READ_BLOCKS)
+}
 
 /// Build the reply for one block-IPC request, into `out`, returning how many bytes of it are valid.
 ///
 /// Returns an error status rather than nothing whenever the request cannot be honoured: `STATUS_ERR`
-/// for a malformed request or a device that failed, `STATUS_NO_DISK` when no disk is bound (`backlog/57`
+/// for a malformed request or a device that failed, `STATUS_NO_DISK` when no disk is bound (`backlog/fixed/57`
 /// - a refusal by a device and the absence of one are different facts). A caller blocked awaiting a reply must always
 /// get one; silently dropping the request would hang `fs` on a disk that merely returned an error
 /// (§26.7 - a failure has to be visible, and an answer that never comes is the least visible kind).
@@ -1060,7 +1075,7 @@ pub fn serve_block(
     ir0: usize,
     disk: &mut Option<Disk>,
     req: &[u8],
-    out: &mut [u8; 520],
+    out: &mut [u8; REPLY_MAX],
     ev_idx: &mut usize,
     ev_cycle: &mut u32,
     eaten: &mut EvMail,
@@ -1185,6 +1200,28 @@ pub fn serve_block(
             } else {
                 1
             }
+        }
+        OP_READ_BLOCKS => {
+            // [op, lba:u64, count:u8] - one READ(10) of `count` sectors, copied out whole or not at all.
+            let count = req.get(9).copied().unwrap_or(0) as usize;
+            if req.len() < 10 || count == 0 || count > READ_RUN_MAX {
+                return 1;
+            }
+            let lba = lba_of(req);
+            let ok = read10(ctx, dma, mmio, dboff, ir0, d, lba, count as u32, ev_idx, ev_cycle, eaten);
+            if !ok {
+                if !core::mem::replace(&mut d.read_fail_said, true) {
+                    ctx.log_fmt(format_args!(
+                        "xhci: READ(10) of {} sectors at lba {} FAILED on a bound disk (further failures silenced)",
+                        count, lba));
+                }
+                return 1;
+            }
+            out[0] = STATUS_OK;
+            for i in 0..count * SECTOR as usize {
+                out[1 + i] = data_read8(dma, i);
+            }
+            1 + count * SECTOR as usize
         }
         OP_WRITE_BLOCK => {
             if req.len() < 9 + SECTOR as usize {

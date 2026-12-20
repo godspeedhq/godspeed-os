@@ -127,6 +127,7 @@ fails.
 | [`result`](utilities/result.md) | the previous command's result (Ok / Err) |
 | [`wait`](utilities/wait.md) | wait |
 | [`repeat`](utilities/repeat.md) | run a command again and again |
+| [`session`](utilities/session.md) | what the prompt keeps between lines: let bindings and functions |
 | [`fmt`](utilities/fmt.md) | format a script to the GodspeedOS standard |
 
 ### The shared contract

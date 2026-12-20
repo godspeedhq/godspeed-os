@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # `recorder` - drains the `events` log to a file so a capture outlives the screen.
 #
 # NOT SPAWNED AT BOOT. The shell starts it on `events persist start` and it idles until told what to

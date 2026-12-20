@@ -10,7 +10,7 @@
 //!
 //! Reading it through `fs` would have been strictly worse on this board, and not by a little:
 //!
-//!   * `block-driver` on the Pi 4 is built `storage_is_usb`, so the disk is behind the **`xhci` service**.
+//!   * `block-driver` on the Pi 4 serves a USB stick, so the disk is behind the **`xhci` service**.
 //!     The radio's firmware would then depend on the USB stack coming up AND a stick being plugged in -
 //!     a dependency chain three services long for a file that is already in this repository.
 //!   * it would put the firmware behind the `fs` peer the driver holds only for `/system/shared/wifi/keys` (it had none

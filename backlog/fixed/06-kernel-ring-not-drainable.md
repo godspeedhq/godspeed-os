@@ -26,7 +26,7 @@ syscall drains the ring.)*
 ## What it costs today
 
 `ctx.drain_kernel_ring_buffer()` is a **no-op stub**. The consequence is stated in
-`services/events/CLAUDE.md`: **`events log` begins when `events` does.** Anything logged before that
+`services/events/README.md`: **`events log` begins when `events` does.** Anything logged before that
 service exists - the whole of boot, and every line from a service that started earlier - is on
 serial only.
 

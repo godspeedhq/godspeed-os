@@ -13,7 +13,7 @@ The filesystem should not care, and "should not" is the phrase this programme ex
 WHY IT COULD NOT BE RUN UNTIL NOW. It was recorded as NOT REACHABLE rather than merely not done:
 no non-x86 port could attach a usable disk in QEMU (`backlog/34`). riscv64 had no drive option at
 all, and it turned out the option it needed was a USB stick behind `qemu-xhci` rather than the AHCI
-controller tried first - `build.rs` maps riscv64 to `storage_is_usb`, so `mod ahci` is not compiled
+controller tried first - `build.rs` then mapped riscv64 to a USB disk, so `mod ahci` was not compiled
 on that port and an AHCI controller is a device nothing there looks at.
 
 THE SAME RAW FILE IS THE POINT. x86 sees it as an AHCI disk, riscv64 sees it as a USB mass-storage
@@ -121,7 +121,7 @@ def x86(cmds, settle=6, boot_wait=40, log="build/cross_isa_x86.log"):
 
 
 def riscv(cmds, settle=10, boot_wait=55, log="build/cross_isa_riscv.log"):
-    """riscv64 sees the SAME FILE as a USB stick behind xHCI - `storage_is_usb` on this port."""
+    """riscv64 sees the SAME FILE as a USB stick behind xHCI - this port's disk topology."""
     vol = VOLUME.replace("\\", "/")
     args = [QEMU_RV, "-M", "virt", "-m", "256M", "-smp", "4", "-nographic",
             "-bios", "default", "-kernel", RV_KERNEL,

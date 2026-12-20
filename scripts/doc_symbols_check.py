@@ -20,7 +20,7 @@ having to re-take. A baseline ratchets instead: whatever is accepted today is re
 fails, and the file may shrink freely. Same shape as `SHARED-SURFACE.baseline.txt`.
 
 WHAT IS SCANNED, so a pass is not read as wider: the docs in DOC_DIRS and DOC_FILES below only - not
-`services/*/CLAUDE.md`, `examples/**`, `kernel/CLAUDE.md`, `website/src/`, `GETTING_STARTED.md` or
+`services/*/README.md`, `examples/**`, `kernel/README.md`, `website/src/`, `GETTING_STARTED.md` or
 `CONTRIBUTING.md`. A name RESOLVES if it occurs as a WHOLE IDENTIFIER anywhere in the source text,
 comments and Python included. (Until 2026-10-10 a SUBSTRING was enough, so a dead name contained in a
 longer live one passed; the 22 names that passed only that way are recorded in the baseline as
@@ -55,12 +55,21 @@ BASELINE = os.path.join(ROOT, "scripts", "DOC-SYMBOLS.baseline.txt")
 # library at all: every symbol `docs/stdlib-design.md` named was checked against a source set
 # that excluded the crate the document is about. A checker that silently covers nothing is
 # worse than no checker, because its silence reads as a pass.
-# `sdk/wifi/src` (2026-10-02): the radios' shared crate. When its modules moved out of `services/`,
+# `lib/wifi/src` (2026-10-02): the radios' shared crate. When its modules moved out of `services/`,
 # four names `docs/wifi.md` cites stopped resolving - which is this list doing its job, late.
-SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "sdk/wifi/src", "stdlib/rust/src", "osdev/src",
-            "examples", "scripts"]
-DOC_DIRS = ["docs", "utilities", "backlog"]
-DOC_FILES = ["CLAUDE.md", "COMMANDMENTS.md", "README.md", "osdev/CLAUDE.md"]
+# `lib` as a whole (2026-12-12, backlog/112): only `lib/wifi/src` was listed, so a constant of the TLS client
+# (`lib/tls/src/client.rs`) that `utilities/61_godspeed.md` names read as stale. Every crate beside `gs` is
+# code a doc may name; `target` inside each is skipped below.
+# `tests/kani/src` and `tests/host-ipc/tests` hold the harnesses and scenarios the invariant registry cites by
+# name, so they are code a doc may name (backlog/90).
+# `verification/miscis-lean` (2026-12-06): the Lean model's theorems, which the registry and its own docs cite by
+# name (`stale_never_valid`); its `.lean` files are source like the rest. Its build output (`.lake`) is skipped.
+SRC_DIRS = ["kernel/src", "services", "sdk/rust/src", "lib", "stdlib/rust/src", "osdev/src",
+            "examples", "scripts", "tests/kani/src", "tests/host-ipc/tests", "verification/miscis-lean"]
+# `verification` holds the invariant registry, the authoritative list of what is checked: a name in it that
+# stops resolving is a row that has stopped being true.
+DOC_DIRS = ["docs", "utilities", "backlog", "verification"]
+DOC_FILES = ["CLAUDE.md", "COMMANDMENTS.md", "README.md", "osdev/README.md"]
 
 # Anything that looks like a Rust item: snake_case or SCREAMING_CASE, with at least one underscore.
 # One word alone is far too often prose ("`dir`", "`sealed`") to be worth the noise.
@@ -75,14 +84,14 @@ def read(p):
 
 
 def source_text():
-    """(the raw text of every .rs and .py file under SRC_DIRS, comments included; the file count)."""
+    """(the raw text of every .rs, .py and .lean file under SRC_DIRS, comments included; the file count)."""
     files = []
     for d in SRC_DIRS:
         for dirpath, _, names in os.walk(os.path.join(ROOT, d)):
-            if "target" in dirpath.split(os.sep):
+            if "target" in dirpath.split(os.sep) or ".lake" in dirpath.split(os.sep):
                 continue
             files.extend(os.path.join(dirpath, n) for n in names
-                         if n.endswith(".rs") or n.endswith(".py"))
+                         if n.endswith(".rs") or n.endswith(".py") or n.endswith(".lean"))
     return "\n".join(read(f) for f in files), len(files)
 
 

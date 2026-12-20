@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! HTTP/1.1 answer framing: the status line, the headers that frame the body, and the body itself
 //! (`Content-Length`, chunked, or to the end of the connection), fed in pieces of any size.
 //!

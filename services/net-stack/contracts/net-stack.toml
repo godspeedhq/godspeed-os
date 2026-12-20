@@ -26,16 +26,16 @@ ipc_receive = ["net-stack"]
 # asks for RESOURCE_MINT (CLAUDE.md 13.6) - this line declares it, the request is what grants it.
 resource_mint = true
 # NO CLOCK AUTHORITY (2026-10-01). This service used to be spawned with SET_CLOCK, for an SNTP exchange it
-# no longer runs and a syscall that never existed (`backlog/59`). The supervisor no longer asks for it.
+# no longer runs and a syscall that never existed (`backlog/fixed/59`). The supervisor no longer asks for it.
 
 [placement]
 # Core 1 on every port, as a PREFERENCE: the supervisor's spawn row for this service asks for core 1, and
-# a preference falls back to round-robin when that core is not ready (only a caller's explicit core, a
-# RESTART override, is strict). That row is the source; this line restates it so
+# a preference (`prefer_core`) falls back to round-robin when that core is not ready, and the kernel says so;
+# `core` would REQUIRE it (CLAUDE.md 9.2). That row is the source; this line restates it so
 # `scripts/contract_check.py` can reconcile the two.
 #
 # Note 2026-10-09: the paragraphs that stood here said the decision is arch-conditional, that arm32 leaves
 # this service unpinned (or puts it on core 1 beside nic-driver), and that the single source is
 # `ServiceConfig.preferred_core` in kernel/src/task/mod.rs. The kernel's table now holds the supervisor
 # alone, and the supervisor's row carries one core for every port.
-core = 1
+prefer_core = 1

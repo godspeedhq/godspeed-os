@@ -130,7 +130,7 @@ name = "ask"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-supcmd",
  "godspeed-wifi",
 ]
 
@@ -153,7 +153,6 @@ version = "0.1.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -230,7 +229,6 @@ name = "block-driver"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -285,7 +283,6 @@ name = "chaos"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -362,7 +359,6 @@ name = "console"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
  "noto-sans-mono-bitmap",
 ]
 
@@ -377,7 +373,7 @@ name = "control"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-supcmd",
 ]
 
 [[package]]
@@ -386,7 +382,7 @@ version = "0.1.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
- "godspeed-sdk",
+ "godspeed-churn",
 ]
 
 [[package]]
@@ -516,7 +512,6 @@ name = "driver-skeleton"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -524,7 +519,7 @@ name = "dwc2"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
  "godspeed-wifi",
 ]
 
@@ -575,7 +570,7 @@ name = "ehci"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
 ]
 
 [[package]]
@@ -617,7 +612,6 @@ name = "events"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -647,6 +641,14 @@ dependencies = [
  "byteorder",
  "chrono",
  "log",
+]
+
+[[package]]
+name = "fault-test"
+version = "0.1.0"
+dependencies = [
+ "godspeed",
+ "godspeed-sdk",
 ]
 
 [[package]]
@@ -701,7 +703,6 @@ name = "fs"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -801,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "godspeed"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "godspeed-sdk",
 ]
@@ -811,13 +812,16 @@ name = "godspeed-audio"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
+
+[[package]]
+name = "godspeed-churn"
+version = "0.1.0"
 
 [[package]]
 name = "godspeed-package"
 version = "0.1.0"
-source = "git+https://github.com/godspeedhq/godspeed-cli?rev=6bc893aca94335f98e908476ab98aabfaac8638b#6bc893aca94335f98e908476ab98aabfaac8638b"
+source = "git+https://github.com/godspeedhq/godspeed-cli?rev=9afe4ed01838eeabc81ef835deb5bb0ca7a101a4#9afe4ed01838eeabc81ef835deb5bb0ca7a101a4"
 dependencies = [
  "ed25519-dalek",
  "sha2",
@@ -829,13 +833,20 @@ version = "0.1.0"
 dependencies = [
  "godspeed",
  "godspeed-package",
- "godspeed-sdk",
+ "godspeed-supcmd",
  "godspeed-tls",
 ]
 
 [[package]]
 name = "godspeed-sdk"
-version = "0.32.0"
+version = "0.33.0"
+dependencies = [
+ "godspeed-supcmd",
+]
+
+[[package]]
+name = "godspeed-supcmd"
+version = "0.1.0"
 
 [[package]]
 name = "godspeed-tls"
@@ -854,11 +865,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "godspeed-usb"
+version = "0.1.0"
+dependencies = [
+ "godspeed",
+ "godspeed-supcmd",
+]
+
+[[package]]
 name = "godspeed-wifi"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -921,7 +939,6 @@ name = "holder"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -968,7 +985,6 @@ name = "hw-enumerator"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1231,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "bitflags 2.11.1",
  "limine",
@@ -1290,7 +1306,6 @@ name = "mem-pressure"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1315,7 +1330,6 @@ name = "net-stack"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1323,7 +1337,6 @@ name = "nic-driver"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1431,7 +1444,6 @@ name = "observe"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1454,7 +1466,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "osdev"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "clap",
  "fatfs",
@@ -1569,7 +1581,6 @@ name = "power"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1638,7 +1649,6 @@ version = "0.1.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1711,7 +1721,6 @@ name = "recorder"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -1981,11 +1990,12 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
- "godspeed-sdk",
+ "godspeed-churn",
+ "godspeed-supcmd",
  "godspeed-wifi",
 ]
 
@@ -2060,6 +2070,8 @@ dependencies = [
  "godspeed-audio",
  "godspeed-package",
  "godspeed-sdk",
+ "godspeed-supcmd",
+ "godspeed-usb",
 ]
 
 [[package]]
@@ -2111,7 +2123,6 @@ name = "time"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
 ]
 
 [[package]]
@@ -2462,7 +2473,6 @@ name = "wifi-driver"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
  "godspeed-wifi",
 ]
 
@@ -2471,7 +2481,6 @@ name = "wifi-usb"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
  "godspeed-wifi",
 ]
 
@@ -2579,7 +2588,7 @@ name = "xhci"
 version = "0.1.0"
 dependencies = [
  "godspeed",
- "godspeed-sdk",
+ "godspeed-usb",
  "godspeed-wifi",
 ]
 

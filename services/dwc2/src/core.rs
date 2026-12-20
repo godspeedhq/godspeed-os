@@ -14,7 +14,7 @@
 use godspeed as gs;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::Registers;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 use crate::regs::*;
 

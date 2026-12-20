@@ -1,10 +1,13 @@
-# Line-ending policy: store ALL text files as LF in the repository.
+# Line-ending policy: ALL text files are LF, in the repository AND in every working tree.
 #
-# `text=auto` lets Git detect text vs binary and normalize text to LF on commit
-# (a Windows working tree still checks out CRLF when core.autocrlf=true, but the
-# repo always holds LF). Putting it here makes the policy repo-enforced and
-# portable, rather than depending on each contributor's `core.autocrlf` setting.
-* text=auto
+# `text=auto` lets Git detect text vs binary and normalize text to LF on commit; `eol=lf` checks
+# text out as LF on every OS, whatever a contributor's `core.autocrlf` says. It used to be
+# `text=auto` alone, so a Windows tree held CRLF while the repository held LF, and every tool that
+# read or patched the working tree had to allow for both (agreed 2026-12-13, after backlog/118).
+# This catch-all is git's to apply: a file an editor saves with CRLF is normalized when it is
+# committed, so it cannot reach the repository. `scripts/line_ending_check.py` checks the working
+# tree only under the rules BELOW, for bytes that leave this machine without passing through git.
+* text=auto eol=lf
 
 # ─── Explicit text types (stored as LF) ──────────────────────────────────────
 *.rs     text

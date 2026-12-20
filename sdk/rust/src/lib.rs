@@ -1,8 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! GodspeedOS service SDK.
 //!
-//! All userspace services link against this crate. It provides the typed wrappers around kernel
-//! syscalls so service code never issues raw syscalls.
+//! The layer under `gs`: the typed wrappers around kernel syscalls, and every `unsafe` line outside the
+//! kernel. A program is written on `gs` (`stdlib/rust`), which is built on this crate; only the
+//! supervisor, `probe` and `fault-test` depend on it directly (`scripts/SDK-DEPENDENCY.baseline.txt`).
+//! The libraries beside it, which are not the SDK, live in `lib/`.
 //!
 //! # A service, whole
 //!
@@ -64,9 +66,8 @@
 
 pub mod adversarial;
 pub mod capability;
-pub mod churn;
 pub mod dma;
-pub mod hid;
+pub mod console_signal;
 pub mod ipc;
 pub mod memory;
 pub mod mmio;
@@ -82,8 +83,7 @@ pub use dma::Dma;
 pub use ipc::{Message, IpcError};
 pub use mmio::{Framebuffer, Mmio};
 pub use record::{Table, Value, RecordSink, parse_predicate};
-pub use service_context::{ServiceContext, TaskStat, CapInfo, Datetime, ClockSource, ReqOutcome, DeadlineOutcome,
-                          USB_DISK_BUSY, USB_DISK_ABSENT};
+pub use service_context::{ServiceContext, TaskStat, CapInfo, Datetime, ClockSource, ReqOutcome, DeadlineOutcome};
 
 pub type Result<T> = core::result::Result<T, Error>;
 

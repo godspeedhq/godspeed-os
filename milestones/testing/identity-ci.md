@@ -190,6 +190,6 @@ Previous best was 197/200 (1-2% failure rate under extreme load). Now fully dete
 
 **Documentation updates:**
 
-- **`tests/qemu/identity/CLAUDE.md`** - updated timeout rationale section to reference `identity-only` build, corrected timeout table, added 10-run consecutive pass record.
+- **`tests/qemu/identity/README.md`** - updated timeout rationale section to reference `identity-only` build, corrected timeout table, added 10-run consecutive pass record.
 - **`CLAUDE.md` (root)** - replaced all 14 mermaid diagram blocks with ASCII art `text` blocks (renders in any viewer); removed ping/pong from §4.1 architectural layered view (they are demo services in `examples/`, not architectural components); clarified §15 note on stateless services.
 - **`README.md`** - full refactor: ASCII architecture diagram (no ping/pong), concise principle and test-suite tables, trimmed philosophy prose.

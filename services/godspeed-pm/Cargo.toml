@@ -1,5 +1,6 @@
 [package]
 name = "godspeed-pm"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "The native package manager: its settings, and the registry reached over verified TLS"
 edition = "2021"
@@ -9,10 +10,10 @@ name = "godspeed-pm"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
+godspeed-supcmd = { path = "../../lib/supcmd" }
 godspeed = { path = "../../stdlib/rust" }
-godspeed-tls = { path = "../../sdk/tls" }
+godspeed-tls = { path = "../../lib/tls" }
 # The package contract the developer CLI publishes against: its trust metadata, signatures, digests and
 # artifact checks, no_std and heapless (`docs/developer-services-design.md` 10.6, option 1: a git dependency
 # on a tagged release of the CLI repository, the smallest of the three; the choice is recorded there).
-godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "6bc893aca94335f98e908476ab98aabfaac8638b", default-features = false }
+godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "9afe4ed01838eeabc81ef835deb5bb0ca7a101a4", default-features = false }

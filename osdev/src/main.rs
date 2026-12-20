@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI.
 // `unsafe_check.py` greps for it; this makes the COMPILER refuse it, which catches what a
 // grep cannot - unsafe produced by a macro, or spelled across lines. `deny` rather than
@@ -69,7 +69,7 @@ enum Commands {
     /// Restart a running service (sends command to OS via control serial port).
     Restart {
         service: String,
-        /// Core to restart the service on (§9.2).  Omit for kernel round-robin.
+        /// Core to restart the service on (§9.2).  Omit for the supervisor's round-robin.
         #[arg(long)]
         core: Option<u32>,
     },
@@ -92,15 +92,22 @@ enum Commands {
         /// perf-brutal - brutal perf probes BP1-BP10
         /// identity    - identity-only probes (WatchSerial tests; WithRestart needs COM2)
         /// stress      - S1-S10 stress probes; self-contained, no harness required
-        /// adv         - A1-A10 adversarial probes; self-contained, no harness required
+        /// adv         - A1-A18 adversarial probes; self-contained, no harness required
         /// chaos       - C2-C7 chaos probes; self-contained, no harness required (C1/C4 use bare-metal + HW reconfiguration)
         #[arg(long, default_value = "bare-metal")]
         mode: String,
     },
-    /// Boot the OS in QEMU with an interactive shell on stdin/stdout.
+    /// Boot the OS in QEMU with an interactive shell on stdin/stdout. With `--cmd`, boot, type each
+    /// line at the prompt in turn with nobody present, print what came back, and stop (`backlog/61`).
     Shell {
         #[arg(long, default_value = "4")]
         smp: u32,
+        /// A line to type at the gsh> prompt; repeat for more. Each waits for a fresh prompt.
+        #[arg(long)]
+        cmd: Vec<String>,
+        /// The bound on the whole scripted run, boot included, in seconds.
+        #[arg(long, default_value = "120")]
+        secs: u64,
     },
     /// Validate all service contracts against the JSON schema.
     Validate,
@@ -143,7 +150,7 @@ fn main() {
         Commands::Caps { service }   => cmd_caps(&service),
         Commands::Test { suite }     => cmd_test(&suite),
         Commands::Image { mode }     => cmd_image(&mode),
-        Commands::Shell { smp }      => cmd_shell(smp),
+        Commands::Shell { smp, cmd, secs } => cmd_shell(smp, &cmd, secs),
         Commands::Validate           => cmd_validate(),
         Commands::Conform { check, selftest, list, explain } =>
             cmd_conform(check, selftest, list, explain.as_deref()),
@@ -485,6 +492,24 @@ const EXTRA_CHECKS: &[&str] = &[
     "scripts/arch_boundary_check.py",
     "scripts/arch_seam_check.py",
     "scripts/contract_check.py",
+    // EVERY SYSCALL IS GATED, or ungated by record with its reason (backlog/90 C4). The pins in
+    // `commandments.py` read the syscall NAMES and NUMBERS; nothing looked inside a handler, so 15 gate
+    // mutations of dispatch.rs were caught by 0 checks. This one reads each arm's gates, pins their
+    // signatures, and runs its own 18 mutants every time (about 6 s).
+    "scripts/syscall_gate_check.py",
+    // The ORDERS MISCIS-Lean's handshake and lifecycle proofs rest on (`Handshake.lean`'s `Code.kernel`, D37,
+    // the kill path). No tool interleaves threads, so a swapped pair of SeqCst stores compiled and passed every
+    // test. Reads `scheduler.rs` and runs its own mutants every time.
+    "scripts/source_order_check.py",
+    // WHO CAN EVER HOLD A PRIVILEGE (MISCIS-Lean CAP-L11). The Lean model's grant table is generated from the
+    // privileges Commandment VII pins per spawn row; this fails if the two differ, or if the supervisor sets a
+    // spawn's privileges anywhere VII does not read. Runs its own mutants every time.
+    "scripts/grant_table_check.py",
+    // WHICH SECTION 22 TESTS A PROOF STANDS BEHIND (backlog/fixed/123). Each test has one row in
+    // `verification/miscis-lean/docs/test-map.md`: proved, partly, or outside the model, with the theorems; this
+    // fails on a test with no row, a row for no test, or a theorem the axiom audit does not print. Runs its own
+    // mutants every time.
+    "scripts/test_map_check.py",
     // A doc that names a FUNCTION must name one that exists. `doc_refs.py` checks the other half
     // (paths), and a RENAME breaks this half silently because the prose still reads correctly -
     // four had rotted when this was written, including one in CLAUDE.md pointing at a file an
@@ -528,7 +553,9 @@ const EXTRA_CHECKS: &[&str] = &[
     "scripts/subcmd_help_check.py",
     // A driver's WIRE FORMAT tested on the host. A service builds only for its target, so a
     // `#[cfg(test)]` module in one never runs; this compiles each listed dependency-free file with
-    // `rustc --test` and runs it, so a wrong byte offset fails a build instead of costing a flash.
+    // `rustc --test` and runs it, so a wrong byte offset fails a build instead of costing a flash. It
+    // also runs the kernel's own host tests (`cargo test -p kernel --lib`) and `tests/host-ipc`
+    // (backlog/90 E3, E4), which ran on no automatic path before.
     "scripts/host_test_check.py",
     // The ratchet on arch-conditional code above the kernel (CLAUDE.md 4.1, the standing figure in SHARED-SURFACE.baseline.txt). It ran
     // only in `release.yml`, on a tag, so a rise was caught at release or never: `804f317c` asked
@@ -539,6 +566,15 @@ const EXTRA_CHECKS: &[&str] = &[
     // and may not rise, per crate, and a new crate starts at zero. On the build path from its first day, so
     // it is never a release-time surprise the way the shared-surface ratchet was.
     "scripts/one_way_check.py",
+    // ...and the question underneath it (backlog/71 step 2): may this crate depend on the SDK at all? Only the
+    // named exceptions in scripts/SDK-DEPENDENCY.baseline.txt may, each with its reason; a new crate is on `gs`
+    // alone, and the list only shrinks.
+    "scripts/sdk_dependency_check.py",
+    // ...and the promise itself (backlog/71 step 3, docs/compatibility.md): the covered surface - the public `gs`
+    // and `gs::driver` items, the utility names, subcommands and record columns, and the contract schema - is
+    // held against `scripts/SURFACE.baseline.txt`. Growth is recorded with `--bless`; a removal or change fails
+    // until it is recorded, with its reason, by `--accept-break`. Runs its own mutants every time (~2 s).
+    "scripts/surface_check.py",
     // ...and the other direction: an ordinary service that needs an SDK item `gs` has no route for. It
     // was on NO build path and had been failing on `main` (10 against a baseline of 8) since the audio
     // and radio drivers arrived, because its driver list is hand-kept. Found by the 2026-10-09 audit;
@@ -595,6 +631,12 @@ const EXTRA_CHECKS: &[&str] = &[
     // Every tracked `.rs` file carries an SPDX licence tag, and it is its tree's licence
     // (docs/licensing.md). Thirteen carried none and nothing noticed (backlog/fixed/80 R1).
     "scripts/spdx_check.py",
+    // THE CHECKS ARE ALIVE: a real violation planted for each Commandment check that passes, and the check must
+    // fire on it. `commandments.py --selftest` proves the check functions fire on synthetic input; this proves
+    // they fire on the real tree through the real file reads. It ran on no build path - it planted into the
+    // working tree - and so went five weeks reporting two probes dead since query 29 that nobody saw
+    // (backlog/90 E7). It plants only in temporary copies of the tree now, in parallel: about 40 s, measured.
+    "scripts/commandments_redteam.py",
 ];
 
 /// `osdev conform` - forward to `scripts/conform.py` and pass its exit code through.
@@ -1420,7 +1462,7 @@ pub fn cmd_build_bp2_only() {
 }
 
 /// Like `cmd_build_stress` but uses `--features adv-only` for a self-contained
-/// hardware adversarial run (A1-A10). All adversarial probes are self-contained -
+/// hardware adversarial run (A1-A18). All adversarial probes are self-contained -
 /// no QEMU control port required.
 pub fn cmd_build_adv() {
     clean_supervisor();
@@ -1750,8 +1792,11 @@ fn cmd_test(suite: &str) {
         "gsp"            => run_gsp_test(),
         "deps"           => run_deps_test(),
         "kinds"          => run_kinds_test(),
+        "cores"          => run_cores_test(),
         "driver-packages" => run_driver_packages_test(),
         "download"       => run_download_test(),
+        "net-speed"      => run_net_speed_test(),
+        "self-hosted-registry" => run_self_hosted_registry_test(),
         "fs-metafull"    => run_fs_metafull_test(),
         "fs-unplug"      => run_python_suite("fs: pull the DISK out mid-write (§3.7)", "fs_unplug.py"),
         "cross-isa"      => run_cross_isa_test(),
@@ -1787,7 +1832,7 @@ fn cmd_test(suite: &str) {
 /// Uses `-serial stdio` (bidirectional) so the shell's console_read syscall
 /// receives bytes typed in the terminal, and shell output (via ctx.log) appears
 /// on stdout. The control port (COM2) is still on TCP:5555 for `osdev restart`.
-fn cmd_shell(smp: u32) {
+fn cmd_shell(smp: u32, cmds: &[String], secs: u64) {
     // Gated for the reason `cmd_test` is: this builds through `cmd_build_bare_metal`, which runs none.
     commandment_check();
     cmd_build_bare_metal();
@@ -1801,7 +1846,11 @@ fn cmd_shell(smp: u32) {
     let limine_dir = std::path::Path::new("tools/limine");
     let image_path = disk_image::create(kernel_elf, limine_dir);
     disk_image::install_bootloader(limine_dir, &image_path);
-    qemu::run_shell(&image_path, smp);
+    if cmds.is_empty() {
+        qemu::run_shell(&image_path, smp);
+    } else if !qemu::run_shell_scripted(&image_path, smp, cmds, secs) {
+        std::process::exit(1);
+    }
 }
 
 /// Build like bare-metal, but compile the kernel with `--features
@@ -1834,40 +1883,81 @@ fn cmd_build_iommu_fault() {
     println!("build: kernel (iommu-fault-test) OK");
 }
 
-/// §22 Test 12 (H1 §6.4): boot with an emulated AMD-Vi IOMMU and a USB device on
-/// qemu-xhci, and verify the confinement guarantee structurally on a live, enabled
-/// IOMMU - the confined driver's I/O page table maps **exactly** its arena and the
-/// page just outside it is **unmapped** (so an out-of-arena DMA has no translation
-/// and would fault), AND the driver still operates *through* the confined domain
-/// (its keyboard enumerates), AND the kernel does not panic.
+/// §22 Test 12 (H1 §6.4): a confined driver's device reaches its arena and nothing else - shown LIVE, by the
+/// IOMMU refusing a DMA, not only by reading the page table. Two boots on q35 with an emulated AMD-Vi IOMMU and a
+/// USB keyboard behind `qemu-xhci`:
 ///
-/// QEMU's `amd-iommu` does not actually *enforce* translation faults (it is lenient
-/// where real AMD-Vi is strict), so the live `IO_PAGE_FAULT` cannot be reproduced in
-/// emulation - it is hardware-verified on the T630 (and reproducible there with the
-/// kernel `iommu-fault-test` feature, which confines xhci to an empty domain). The
-/// `selftest` line is a CPU-side page-table walk QEMU cannot fake, so it is the
-/// portable executable form of the guarantee. Requires q35 + `-device amd-iommu`,
-/// which the BIOS/i440fx test path can't provide, so this launches QEMU itself.
+/// 1. **The normal build.** `xhci` is confined to its arena: the kernel's selftest walks the I/O page table (the
+///    arena maps, the page past it does not), the keyboard enumerates THROUGH the confined domain, the IOMMU
+///    reports NO fault, and the kernel does not panic.
+/// 2. **The `iommu-fault-test` build**, which confines the device to an EMPTY domain. Its first DMA is out of its
+///    arena: the IOMMU must refuse it and the kernel must report it (`iommu faults: xhci=N`, N > 0), the keyboard
+///    must NOT come up - the DMA was stopped, not merely logged - and the kernel must not panic.
+///
+/// BOTH BOOTS RUN WITH `dma-remap=on`, and that is the whole of the change of 2026-12-04 (backlog/90 E8). QEMU's
+/// `amd-iommu` leaves DMA remapping OFF by default, and with it off no device's DMA reaches the IOMMU at all - which
+/// this test, and CLAUDE.md 22, read as QEMU being "lenient": a fault that could not be reproduced in emulation,
+/// verified on the T630 alone. With it on, QEMU translates every DMA and refuses one outside the domain, and the
+/// kernel's event-log drain reports it exactly as on the T630. Requires q35 + `-device amd-iommu`, which the
+/// BIOS/i440fx test path can't provide, so this launches QEMU itself.
 fn run_iommu_test() {
-    println!("\n=== §22 Test 12: confined driver - out-of-arena is unmapped (H1 §6.4) ===");
-    cmd_build_bare_metal();
-
-    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
-    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    println!("\n=== §22 Test 12: confined driver - its DMA reaches its arena and nothing else (H1 §6.4) ===");
+    let _ = std::fs::create_dir_all("build/tests");
     let limine_dir = std::path::Path::new("tools/limine");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    let mut pass = 0usize; let mut fail = 0usize;
+    let mut check = |ok: bool, label: &str| {
+        println!("iommu:   {} ... {}", label, if ok { "yes" } else { "NO" });
+        if ok { pass += 1 } else { fail += 1 }
+    };
+
+    // 1. The normal build: confined, working, and no fault.
+    cmd_build_bare_metal();
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
     let image_path = disk_image::create(kernel_elf, limine_dir);
     disk_image::install_bootloader(limine_dir, &image_path);
+    let log = iommu_boot(&image_path, "build/tests/iommu_test_serial.log", "the normal build");
+    let sel = log.lines().find(|l| l.contains("selftest PASS")).unwrap_or("(none)").trim().to_string();
+    check(log.contains("confined BDF"), "the driver is confined to its arena");
+    check(log.contains("selftest PASS") && log.contains("(outside) unmapped"), "its I/O page table maps the arena and not the page past it");
+    check(log.contains("keyboard found"), "the driver works through the confined domain (its keyboard enumerates)");
+    check(!log.contains("iommu faults:"), "and the IOMMU refused none of its DMA");
+    check(!log.contains("KERNEL PANIC"), "the kernel did not panic");
+    println!("iommu:   selftest: {}", sel);
 
-    let _ = std::fs::create_dir_all("build/tests");
-    let serial = "build/tests/iommu_test_serial.log";
+    // 2. The empty domain: the IOMMU must refuse the device's DMA, and say so.
+    cmd_build_iommu_fault();
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let log = iommu_boot(&image_path, "build/tests/iommu_fault_serial.log", "the iommu-fault-test build (an EMPTY domain)");
+    let xhci_faults = log.lines().filter_map(|l| l.split("iommu faults: xhci=").nth(1))
+        .filter_map(|r| r.split_whitespace().next()?.parse::<u64>().ok()).max().unwrap_or(0);
+    let report = log.lines().find(|l| l.contains("iommu faults:")).unwrap_or("(none)").trim().to_string();
+    check(log.contains("FAULT-TEST - confining BDF"), "the driver is confined to an EMPTY domain");
+    check(xhci_faults > 0, "the IOMMU refused its DMA and the kernel reported it");
+    check(!log.contains("keyboard found"), "the refused DMA was STOPPED: the keyboard never came up");
+    check(!log.contains("KERNEL PANIC"), "the kernel did not panic");
+    println!("iommu:   fault report: {}", report);
+
+    // The images this test made are QEMU's (`build/os.img`); `build/os-usb.img`, the hardware image, is untouched.
+    if fail == 0 {
+        println!("\n  [12]  confined_driver_dma_faults  (§22 Test 12)  … PASS ({pass} checks)\n\n  1 passed  0 failed");
+    } else {
+        println!("\n  [12]  confined_driver_dma_faults  (§22 Test 12)  … FAIL ({fail} of {} checks)\n\n  0 passed  1 failed", pass + fail);
+        std::process::exit(1);
+    }
+}
+
+/// One boot for Test 12: q35, the AMD-Vi IOMMU translating every DMA (`dma-remap=on`), a USB keyboard behind
+/// `qemu-xhci`, serial to `serial`. Returns the serial log with carriage returns removed.
+fn iommu_boot(image_path: &std::path::Path, serial: &str, what: &str) -> String {
     let _ = std::fs::remove_file(serial);
-    let img = std::fs::canonicalize(&image_path).unwrap_or_else(|_| image_path.to_path_buf());
+    let img = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
     let img_str = img.to_string_lossy().replace('\\', "/");
-
     let mut cmd = std::process::Command::new(qemu::qemu_binary());
     cmd.args([
         "-machine", "q35", "-m", "512M", "-smp", "2",
-        "-device", "amd-iommu",
+        "-device", "amd-iommu,dma-remap=on",
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", &format!("format=raw,file={img_str},if=ide"),
@@ -1876,34 +1966,11 @@ fn run_iommu_test() {
         "-display", "none", "-no-reboot", "-no-shutdown",
     ]);
     let mut child = cmd.spawn().unwrap_or_else(|e| { eprintln!("iommu: failed to launch QEMU: {e}"); std::process::exit(1); });
-    println!("iommu: booting (q35 + amd-iommu + qemu-xhci + usb-kbd), ~28s …");
+    println!("iommu: booting {what} (q35 + amd-iommu,dma-remap=on + qemu-xhci + usb-kbd), ~28s …");
     std::thread::sleep(std::time::Duration::from_secs(28));
     let _ = child.kill();
     let _ = child.wait();
-
-    let log = std::fs::read_to_string(serial).unwrap_or_default();
-    let log = log.replace('\r', "");
-    let confined      = log.contains("confined BDF");
-    // The selftest proves the confined page table maps exactly the arena and the
-    // page just outside it is unmapped - the structural form of "out-of-arena DMA
-    // would fault".
-    let outside_unmapped = log.contains("selftest PASS") && log.contains("(outside) unmapped");
-    let works_confined   = log.contains("keyboard found");          // driver operates through the domain
-    let no_panic         = !log.contains("KERNEL PANIC");
-
-    let sel = log.lines().find(|l| l.contains("selftest PASS")).unwrap_or("(none)");
-    println!("iommu:   driver confined to its arena ... {}", if confined { "yes" } else { "NO" });
-    println!("iommu:   out-of-arena UNMAPPED (would fault) ... {}", if outside_unmapped { "yes" } else { "NO" });
-    println!("iommu:   driver operates through the confined domain ... {}", if works_confined { "yes" } else { "NO" });
-    println!("iommu:   kernel did not panic ... {}", if no_panic { "yes" } else { "NO" });
-    println!("iommu:   selftest: {}", sel.trim());
-
-    if confined && outside_unmapped && works_confined && no_panic {
-        println!("\n  [12]  confined_driver_dma_faults  (§22 Test 12)  … PASS\n\n  1 passed  0 failed");
-    } else {
-        println!("\n  [12]  confined_driver_dma_faults  (§22 Test 12)  … FAIL\n\n  0 passed  1 failed");
-        std::process::exit(1);
-    }
+    std::fs::read_to_string(serial).unwrap_or_default().replace('\r', "")
 }
 
 /// Build the AHCI block-driver variant: block-driver with its `ahci` feature,
@@ -3213,13 +3280,8 @@ fn run_fs_check_test() {
     crate::shell_test::run_fs_check(&image_path, persist, correct_free, 4);
 }
 
-/// Phase K: `drives scrub` (read-only integrity sweep). Bake a clean file and a file with a
-/// CORRUPTED data block (a flipped payload byte), boot, and `drives scrub`: it must report the
-/// bad block (`1 bad`) without panicking, leave the disk UNCHANGED (a second scrub still reports
-/// `1 bad` - read-only, no repair), and the clean file must still read back. Proves a routine,
-/// non-destructive integrity sweep that detects bit-rot.
 /// Phase M - the adversarial suite. `fs` takes client-supplied paths, offsets, sizes and names over
-/// IPC and had no red-team coverage, while every other subsystem has some (§22 F1-F8, A1-A15).
+/// IPC and had no red-team coverage, while every other subsystem has some (§22 F1-F8, A1-A18).
 ///
 /// **The bar is not that a hostile request succeeds or fails in some particular way. It is that
 /// `fs` NEVER panics, NEVER hangs, and never serves a wrong answer as a right one** - and that
@@ -3803,6 +3865,11 @@ fn run_fs_fuzz_test() {
     crate::shell_test::run_fs_fuzz(&image_path, persist, 4);
 }
 
+/// Phase K: `drives scrub` (read-only integrity sweep). Bake a clean file and a file with a
+/// CORRUPTED data block (a flipped payload byte), boot, and `drives scrub`: it must report the
+/// bad block (`1 bad`) without panicking, leave the disk UNCHANGED (a second scrub still reports
+/// `1 bad` - read-only, no repair), and the clean file must still read back. Proves a routine,
+/// non-destructive integrity sweep that detects bit-rot.
 fn run_fs_scrub_test() {
     println!("\n=== fs: drives scrub (read-only integrity sweep) - detect bit-rot, change nothing (Phase K) ===");
     cmd_build_bare_metal();
@@ -3977,8 +4044,8 @@ fn run_godspeed_test() {
     disk_image::install_bootloader(limine_dir, &image_path);
     let _ = std::fs::create_dir_all("build/tests");
     let persist = "build/tests/persist_godspeed.img";
+    // BLANK: no filesystem until the suite's `drives flash`, so it sees what a machine never flashed says first.
     std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("create disk");
-    format_superblock(persist);
     crate::shell_test::run_godspeed(&image_path, persist, 2);
 }
 
@@ -4031,9 +4098,73 @@ fn run_kinds_test() {
     crate::shell_test::run_kinds(&image_path, persist, 2);
 }
 
+/// `osdev test cores`: ONE CORE OR MANY, THE SAME SYSTEM (backlog/fixed/128, CLAUDE.md 11.3). The daily image boots at
+/// `-smp 1`, `4` and `16`, `status` is typed at each prompt, and the test fails unless every boot reached its prompt,
+/// every boot runs the same set of services, and no boot refused a spawn for its core (`PlacementInvalid`). Sixteen is
+/// more cores than any board this runs on and more than any contract can name (0-15).
+fn run_cores_test() {
+    println!("
+=== cores: one core or many, the same system ===");
+    commandment_check();
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+
+    // The service names a `status` table lists: its second column, from the header to the next prompt.
+    fn services(log: &str) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let Some(at) = log.rfind("slot  name") else { return out };
+        for line in log[at..].lines().skip(1) {
+            if line.contains("gsh>") { break; }
+            let mut cols = line.split_whitespace();
+            if let (Some(slot), Some(name)) = (cols.next(), cols.next()) {
+                if slot.parse::<u32>().is_ok() { out.insert(name.to_string()); }
+            }
+        }
+        out
+    }
+
+    let mut failures = Vec::new();
+    let mut shapes: Vec<(u32, std::collections::BTreeSet<String>)> = Vec::new();
+    for smp in [1u32, 4, 16] {
+        let typed = qemu::run_shell_scripted(&image_path, smp, &["status".to_string()], 240);
+        let log = String::from_utf8_lossy(&std::fs::read("build/shell_serial.log").unwrap_or_default()).into_owned();
+        let _ = std::fs::write(format!("build/tests/cores_smp{smp}.log"), &log);
+        if !typed { failures.push(format!("-smp {smp}: no prompt, or no answer to `status`")); continue; }
+        let want = format!("smp: {} core{} ready", smp, if smp == 1 { "" } else { "s" });
+        if !log.contains(&want) { failures.push(format!("-smp {smp}: the kernel did not say `{want}`")); }
+        if log.contains("PlacementInvalid") { failures.push(format!("-smp {smp}: a spawn was refused for its core")); }
+        let set = services(&log);
+        if set.is_empty() { failures.push(format!("-smp {smp}: `status` listed no services")); }
+        println!("cores: -smp {smp}: {} service(s): {}", set.len(), set.iter().cloned().collect::<Vec<_>>().join(" "));
+        shapes.push((smp, set));
+    }
+    if let Some((base_smp, base)) = shapes.first().cloned() {
+        for (smp, set) in &shapes[1..] {
+            let missing: Vec<_> = base.difference(set).cloned().collect();
+            let extra: Vec<_> = set.difference(&base).cloned().collect();
+            if !missing.is_empty() || !extra.is_empty() {
+                failures.push(format!("-smp {smp} runs a different system from -smp {base_smp}: missing {:?}, extra {:?}", missing, extra));
+            }
+        }
+    }
+    if failures.is_empty() {
+        println!("cores: PASS - the same {} service(s) on 1, 4 and 16 cores, none refused for its core",
+            shapes.first().map_or(0, |s| s.1.len()));
+    } else {
+        for f in &failures { eprintln!("cores: FAIL - {f}"); }
+        std::process::exit(1);
+    }
+}
+
 /// `osdev test driver-packages`: a driver package that takes a device over from a GodspeedOS driver (`kind-nic`), one
 /// that drives a USB device through `xhci` (`kind-usb`), one through `ehci` (`kind-stick`), and the RTL8168 card's
-/// package refusing QEMU's e1000 (`kind-rtl`) (`shell_test::run_driver_packages`). Four fixtures, on a disk of their own.
+/// package refusing QEMU's e1000 (`kind-rtl`), and a package that asks for the system-only `pci_cfg` refused at install
+/// (`kind-cfg`) (`shell_test::run_driver_packages`). Five fixtures, on a disk of their own.
 fn run_driver_packages_test() {
     println!("
 === driver-packages: a device taken over, and a USB device through its host ===");
@@ -4049,7 +4180,7 @@ fn run_driver_packages_test() {
     let persist = "build/tests/persist_driver_packages.img";
     std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("create disk");
     format_superblock(persist);
-    for f in ["kind-nic-0.1.0.gsp", "kind-usb-0.1.0.gsp", "kind-stick-0.1.0.gsp", "kind-rtl-0.1.0.gsp"] {
+    for f in ["kind-nic-0.1.0.gsp", "kind-usb-0.1.0.gsp", "kind-stick-0.1.0.gsp", "kind-rtl-0.1.0.gsp", "kind-cfg-0.1.0.gsp"] {
         let path = format!("osdev/fixtures/{f}");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         gsfs_add_file(persist, f, &bytes);
@@ -4102,6 +4233,111 @@ fn run_download_test() {
     gsfs_add_file(persist, "big.bin", &big);
     gsfs_layout(persist);
     crate::shell_test::run_download(&image_path, persist, 2);
+}
+
+/// `osdev test net-speed` (backlog/fixed/119): `net speed` against `scripts/speed_server.py` on this host. Offline.
+fn run_net_speed_test() {
+    println!("\n=== net-speed: `net speed` against a server on this host ===");
+    build_blockdev_fs("selftest", "");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_net_speed.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    gsfs_layout(persist);
+    crate::shell_test::run_net_speed(&image_path, persist, 2);
+}
+
+/// `osdev test self-hosted-registry` (backlog/fixed/113): a registry that is only a folder of files. godspeed-registry's
+/// `godspeed-trust` (checked out beside this repository) makes one from nothing - its own keys, root and namespaces -
+/// and publishes a CLI-built package file into it; `scripts/simulated_registry.py` serves the folder as a plain file
+/// server; a machine pinned to that folder's root searches, fetches, installs and runs from it. Nothing of the official
+/// registry is involved. Needs the network only to resolve the sslip.io name (the files are local).
+fn run_self_hosted_registry_test() {
+    println!("\n=== self-hosted-registry: a registry that is only a folder ===");
+    let registry_repo = std::path::Path::new("../godspeed-registry");
+    if !registry_repo.join("tools/trust/Cargo.toml").exists() {
+        eprintln!("self-hosted-registry: needs godspeed-registry checked out beside this repository ({}): its \
+                   tools/trust makes the registry folder", registry_repo.display());
+        std::process::exit(1);
+    }
+    let status = std::process::Command::new("cargo")
+        .args(["build", "--release", "-q", "-p", "godspeed-trust", "--manifest-path"])
+        .arg(registry_repo.join("Cargo.toml"))
+        .status().unwrap_or_else(|e| panic!("failed to run cargo build for godspeed-trust: {e}"));
+    if !status.success() { eprintln!("build: godspeed-trust FAILED"); std::process::exit(1); }
+    let tool = registry_repo.join("target/release/godspeed-trust");
+
+    // ---- THE FOLDER, from nothing: three keys, root 1, namespaces naming the fixtures' publisher key, one release.
+    let base = std::path::PathBuf::from("build/tests/selfreg");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("keys")).expect("create build/tests/selfreg");
+    let run = |args: &[&str], input: Option<&str>| -> String {
+        let mut cmd = std::process::Command::new(&tool);
+        cmd.args(args).current_dir(&base).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap_or_else(|e| panic!("godspeed-trust: {e}"));
+        if let Some(text) = input {
+            use std::io::Write;
+            child.stdin.take().expect("stdin").write_all(text.as_bytes()).expect("write stdin");
+        }
+        let out = child.wait_with_output().expect("godspeed-trust");
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            eprintln!("self-hosted-registry: godspeed-trust {} FAILED:\n{said}", args.join(" "));
+            std::process::exit(1);
+        }
+        said
+    };
+    let mut public = Vec::new();
+    for k in ["root", "namespaces", "online"] {
+        let file = format!("keys/{k}.key");
+        run(&["keygen", &file], None);
+        public.push(run(&["pubkey", &file], None).lines().next().unwrap_or_default().trim().to_string());
+    }
+    // The fixtures' publisher key: its secret is printed in osdev/fixtures/README.md, on purpose.
+    let publisher = run(&["pubkey", "--stdin"], Some("7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57"))
+        .lines().find(|l| l.starts_with("ed25519:")).unwrap_or_default().trim().to_string();
+    let (root_key, ns_key, online_key) = (&public[0], &public[1], &public[2]);
+    run(&["root", "--dir", "reg/trust", "--expires", "2030-01-01T00:00:00Z",
+          "--role", &format!("root=1:{root_key}"), "--role", &format!("namespaces=1:{ns_key}"),
+          "--role", &format!("snapshot=1:{online_key}"), "--role", &format!("timestamp=1:{online_key}")], None);
+    run(&["sign", "reg/trust/root/1.toml", "--key", "keys/root.key"], None);
+    run(&["namespaces", "--dir", "reg/trust", "add", "godspeed", &publisher], None);
+    run(&["sign", "reg/trust/namespaces.toml", "--key", "keys/namespaces.key"], None);
+    let gsp = std::fs::canonicalize("osdev/fixtures/hello-utility-0.9.0.gsp").expect("osdev/fixtures/hello-utility-0.9.0.gsp");
+    let published = run(&["publish", "--registry", "reg", "--key", "keys/online.key", &gsp.to_string_lossy()], None);
+    print!("{published}");
+    // A package that needs another (backlog/fixed/117): what it needs comes from the registry it came from.
+    for f in ["dep-store-0.1.0.gsp", "dep-user-0.1.0.gsp"] {
+        let gsp = std::fs::canonicalize(format!("osdev/fixtures/{f}")).unwrap_or_else(|e| panic!("osdev/fixtures/{f}: {e}"));
+        print!("{}", run(&["publish", "--registry", "reg", "--key", "keys/online.key", &gsp.to_string_lossy()], None));
+    }
+
+    // The pin: the SHA-256 of root 1, exactly as it will be served.
+    let pin = std::process::Command::new("python")
+        .args(["-c", "import hashlib,sys;print('sha256:'+hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())"])
+        .arg(base.join("reg/trust/root/1.toml"))
+        .output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if !pin.starts_with("sha256:") { eprintln!("self-hosted-registry: could not hash root 1"); std::process::exit(1); }
+
+    build_blockdev_fs("selftest", "");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let persist = "build/tests/persist_self_hosted.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    let root = std::fs::read("osdev/fixtures/sim-registry-root.der").expect("osdev/fixtures/sim-registry-root.der");
+    gsfs_add_file(persist, "sim-registry-root.der", &root);
+    gsfs_layout(persist);
+    let folder = std::fs::canonicalize(base.join("reg")).expect("the registry folder");
+    crate::shell_test::run_self_hosted_registry(&image_path, persist, 2, &folder, &pin);
 }
 
 fn run_jobs_test() {

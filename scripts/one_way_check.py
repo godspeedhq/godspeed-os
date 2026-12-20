@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """ONE WAY TO WRITE A SERVICE: a ratchet on raw-SDK calls that the standard library already covers.
 
 The operator, 2026-10-05, preparing v1: "I want there to be a consistent way of writing services and
 drivers ... I can't have different ways." The one way is `gs` (`backlog/71`): a service or a driver is
 written on the standard library, and where it needs a mechanism `gs` does not have yet, `gs` gains it.
 
-This counts, per service crate (`services/*`, `examples/*`), the calls to SDK methods that HAVE a `gs`
+This counts, per service crate (`services/*`, `examples/*`) and per library under `lib/` (since
+2026-12-09), the calls to SDK methods that HAVE a `gs`
 equivalent - `ctx.recv()` where `gs::ipc::recv` exists, `ctx.sleep_ms()` where `gs::task::sleep_ms`
 does - and holds each count to a baseline that may FALL freely and may not RISE. It matches the
 spelling `ctx.<method>(` (or `.ctx.<method>(`), the NAME every service gives its `ServiceContext`; a
@@ -60,6 +61,7 @@ REPLACEMENT = {
     "acquire_send_grant_cap": "gs::cap::acquire_grantable",
     "remove_cap": "gs::cap::remove",
     "derive_cap": "gs::cap::duplicate",
+    "derive_reply_cap": "gs::cap::duplicate_once",
     "self_grant_handle": "gs::cap::self_grant",
     "yield_cpu": "gs::task::yield_now",
     "sleep_ms": "gs::task::sleep_ms, or gs::driver::delay for a hardware hold",
@@ -100,6 +102,8 @@ REPLACEMENT = {
     "xhci_mmio": "gs::driver::registers",
     "ehci_mmio": "gs::driver::registers",
     "dma_region": "gs::driver::arena",
+    # Added 2026-12-09, when `console` moved its display grant onto `gs::driver` and off the SDK.
+    "framebuffer": "gs::driver::framebuffer",
     # Added 2026-10-22 (`docs/driver-library.md` step 5): the rest of what a driver asked the SDK for, so that
     # a driver is written on `gs::driver` and nothing beside it. Each is the SDK's own call, wrapped.
     "console_push": "gs::driver::input::push",
@@ -124,6 +128,13 @@ def crates():
             src = os.path.join(base, name, "src")
             if os.path.isdir(src):
                 yield f"{top}/{name}", src
+    # The libraries under `lib/` (2026-12-09): a driver's code there is held to `gs` exactly as the
+    # driver's own is.
+    base = os.path.join(ROOT, "lib")
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        src = os.path.join(base, name, "src")
+        if os.path.isdir(src):
+            yield f"lib/{name}", src
 
 
 def count(src):

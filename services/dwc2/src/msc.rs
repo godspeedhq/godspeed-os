@@ -13,7 +13,7 @@ use godspeed as gs;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::Registers;
 use crate::parts::Parts;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 use crate::chan::{self, Target};
 
@@ -513,6 +513,24 @@ pub fn read_block(
     bot(ctx, mmio, dma, t, disk, &cdb, true, block as usize).is_some()
 }
 
+/// READ(10): `count` consecutive blocks into the arena's data buffer, in ONE command - a multi-packet bulk IN
+/// (`OP_READ_BLOCKS`, 2026-10-27). The write side's multi-packet bulk OUT stalls the Pi 2's stick
+/// (`write_blocks`); this is the IN side, tried on its own and measured on the card. `true` only when the
+/// whole run arrived: `bot` refuses a short data stage by the device's RESIDUE, not by `moved`, which this
+/// controller's buffer-DMA mode does not keep as a byte count (see `bot`) - comparing `moved` would refuse
+/// every good run.
+pub fn read_blocks(
+    ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, disk: &mut Disk, lba: u32, count: u16, block: u32,
+) -> bool {
+    let cdb = [
+        0x28u8, 0,
+        (lba >> 24) as u8, (lba >> 16) as u8, (lba >> 8) as u8, lba as u8,
+        0, (count >> 8) as u8, count as u8, 0,
+    ];
+    let want = count as usize * block as usize;
+    want <= DATA_MAX && bot(ctx, mmio, dma, t, disk, &cdb, true, want).is_some()
+}
+
 
 // --- The block IPC protocol (what `block-driver` already speaks on the Pi 4) -------------------
 //
@@ -529,12 +547,20 @@ pub const OP_FLUSH: u8 = 5;
 pub const OP_WRITE_BLOCKS: u8 = 6;
 /// The most blocks one run carries - `block-driver`'s `WRITE_RUN_MAX`.
 pub const WRITE_RUN_MAX: usize = 7;
+/// A run of consecutive blocks READ, `[op, lba:u64, count:u8]` -> `[status, count x 512]`
+/// (`block-driver`'s `OP_READ_BLOCKS`), as ONE READ(10) - a multi-packet bulk IN (`read_blocks`). It was a
+/// READ(10) per block behind the one request until the operator asked for this to be tried (2026-10-27): a
+/// multi-block bulk OUT through this core stalls the Pi 2's stick (`write_blocks`), and the IN side had not
+/// been tried at all.
+pub const OP_READ_BLOCKS: u8 = 7;
+/// The most blocks one read run answers - `block-driver`'s `READ_RUN_MAX`.
+pub const READ_RUN_MAX: usize = 7;
 // A run must fit the gather buffer, with room for the next before it is written.
 const _: () = assert!(WRITE_RUN_MAX * 512 <= GATHER_BYTES);
 pub const STATUS_OK: u8 = 0;
 pub const STATUS_ERR: u8 = 1;
 /// No mass-storage device is bound, so the request reached no device - the same value and meaning as
-/// `xhci`'s (`backlog/57`): a refusal by a device and the absence of one are different facts.
+/// `xhci`'s (`backlog/fixed/57`): a refusal by a device and the absence of one are different facts.
 pub const STATUS_NO_DISK: u8 = 2;
 
 /// WRITE(10): `count` consecutive blocks from the start of the arena's data buffer, ONE BLOCK PER COMMAND.
@@ -661,7 +687,7 @@ fn with_busy_retry(
 /// once (`capless_logged` doubles as that latch) rather than dropped silently.
 pub fn serve(
     ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, disk: &mut Disk,
-    msg: &godspeed_sdk::Message, sectors: u64, reply: gs::cap::Cap,
+    msg: &godspeed::ipc::Message, sectors: u64, reply: gs::cap::Cap,
     capless_logged: &mut bool,
 ) -> bool {
     let p = msg.payload_bytes();
@@ -669,7 +695,7 @@ pub fn serve(
         return false;
     }
 
-    let mut out = [0u8; 520];
+    let mut out = [0u8; 1 + READ_RUN_MAX * 512];
     // Anything but a run, or a capacity (no I/O), writes what is held first: a read then sees it, and a
     // single write or a flush is ordered after it - `fs`'s barriers order everything before them.
     if p[0] != OP_WRITE_BLOCKS && p[0] != OP_CAPACITY {
@@ -697,6 +723,27 @@ pub fn serve(
                 // client copy whatever its message buffer held into a sector `fs` then trusts -
                 // which is the corruption the client's own length check exists to catch, and it
                 // should never have to.
+                out[0] = STATUS_ERR;
+                1
+            }
+        }
+        OP_READ_BLOCKS if p.len() >= 10 => {
+            let count = p[9] as usize;
+            let lba = u64::from_le_bytes([p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]]) as u32;
+            // Whole or not at all: a block that fails fails the run, and the client reads the run block by
+            // block, so the bad one is reported as itself.
+            let ok = (1..=READ_RUN_MAX).contains(&count)
+                && (lba as u64).saturating_add(count as u64) <= sectors
+                && with_busy_retry(ctx, 30_000, || read_blocks(ctx, mmio, dma, t, disk, lba, count as u16, 512));
+            if ok {
+                for i in 0..count * 512 {
+                    out[1 + i] = dma.disk.read8(i);
+                }
+            }
+            if ok {
+                out[0] = STATUS_OK;
+                1 + count * 512
+            } else {
                 out[0] = STATUS_ERR;
                 1
             }
@@ -775,7 +822,7 @@ pub fn serve(
 
     // The outcome is CHECKED, not discarded. A failed reply means the client waits out its deadline
     // and calls this driver unresponsive while our log shows a clean run (userspace audit A8-3).
-    if gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&out[..n])).is_err()
+    if gs::ipc::reply(ctx, reply, &godspeed::ipc::Message::from_bytes(&out[..n])).is_err()
         && !*capless_logged
     {
         *capless_logged = true;

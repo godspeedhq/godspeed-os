@@ -9,7 +9,7 @@
 # why: Why this shape matters: a utility spec is a reference a reader TYPES from. The `ls` to `dir`
 # why: rename reached the shell, the specs and the help text and still missed ten worked examples.
 --- plant ---
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `probequux`
 
 ## 1. What it is

@@ -17,7 +17,7 @@
 
 use godspeed::driver::delay;
 use godspeed::driver::wait::{self, Budget};
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 use godspeed_wifi::sdio::{self as sd, SdioHost};
 
 use crate::aic_wire::{
@@ -82,16 +82,33 @@ fn wr(h: &dyn SdioHost, func: u8, reg: u32, v: u8) -> bool {
     sd::write_reg(h, func, reg, v).is_some()
 }
 
+/// The bus clock StarFive's build of the vendor driver runs this chip at on this board, from function setup
+/// to the end: `FEATURE_SDIO_CLOCK_V3` is 5 MHz in StarFive's `aic8800D80_bsp/aic_bsp_driver.h` (Radxa's
+/// says 150 MHz), and its `aicwf_sdiov3_func_init` sets it straight after CCCR `0xF2`, before any firmware;
+/// nothing raises it after (the runtime driver's own setting is compiled out). The board's Debian boot logged
+/// it as 4.95 MHz, which is `dw_mci_setup_bus`'s divider 5 of 49.5 MHz, and so is ours. Two cards at
+/// 25 MHz left the radio down (`backlog/135`), consistent with the vendor never running it faster here.
+pub const VENDOR_BUS_HZ: u32 = 5_000_000;
+
 /// Function 1 as the vendor driver leaves it before its first message: block size 512, enabled and ready,
-/// CCCR `0xF2` = `0x7F`, block mode only, and the chip's interrupt sources enabled at both ends - which
-/// this host never takes, but the chip may gate the status register's reporting on them, so they are
-/// set exactly as the reference sets them.
+/// CCCR `0xF2` = `0x7F`, the bus clock raised to `VENDOR_BUS_HZ` at the vendor's point, block mode only,
+/// and the chip's interrupt sources enabled at both ends - which this host never takes, but the chip may
+/// gate the status register's reporting on them, so they are set exactly as the reference sets them.
 fn setup(h: &dyn SdioHost, ctx: &ServiceContext) -> bool {
     if !sd::set_block_size(h, F1, BLOCK_U32 as u16, ctx) || !sd::enable_function(h, F1, ctx) {
         return false;
     }
-    let steps: [(u8, u32, u8, &str); 4] = [
-        (0, 0xF2, 0x7F, "CCCR 0xF2 = 0x7f"),
+    if !wr(h, 0, 0xF2, 0x7F) {
+        ctx.log_fmt(format_args!(
+            "wifi-driver: AIC setup - the write 'CCCR 0xF2 = 0x7f' was refused (INT={:#010x})", h.last_int()));
+        return false;
+    }
+    if !h.set_operating_clock(VENDOR_BUS_HZ, ctx) {
+        ctx.log_fmt(format_args!(
+            "wifi-driver: AIC setup - the bus clock did not take {} Hz (INT={:#010x})", VENDOR_BUS_HZ, h.last_int()));
+        return false;
+    }
+    let steps: [(u8, u32, u8, &str); 3] = [
         (F1, REG_BYTEMODE_ENABLE, 0x01, "byte mode off (F1 0x07 = 1)"),
         (0, 0x04, 0x07, "CCCR interrupt enable = 0x07"),
         (F1, REG_INTR_ENABLE, 0x07, "F1 interrupt enable = 0x07"),
@@ -103,7 +120,7 @@ fn setup(h: &dyn SdioHost, ctx: &ServiceContext) -> bool {
             return false;
         }
     }
-    ctx.log("wifi-driver: AIC function 1 set up as the vendor driver leaves it (block 512, 0xF2, block mode, interrupt enables)");
+    ctx.log("wifi-driver: AIC function 1 set up as the vendor driver leaves it (block 512, 0xF2, the vendor's bus clock, block mode, interrupt enables)");
     true
 }
 
@@ -840,7 +857,7 @@ pub struct SweepEnd {
 
 /// One wildcard scan of every channel, start to end, outside the serve loop: the request, its confirm,
 /// every result into `scan` (deduplicated by BSSID, the strongest kept, security classified from the
-/// beacon's own elements by `sdk/wifi`), until the end message or `budget`. Polled, like everything here.
+/// beacon's own elements by `lib/wifi`), until the end message or `budget`. Polled, like everything here.
 pub fn scan_once(h: &dyn SdioHost, vif: u8, five_ghz: bool, scan: &mut godspeed_wifi::bss::Scan, budget: Budget, ctx: &ServiceContext) -> SweepEnd {
     let mut end = SweepEnd { ended: None, results: 0, unreadable: 0, ms: 0 };
     if !send_msg(h, SCANU_START_REQ, TASK_SCANU, &scanu_start(vif, five_ghz), false, ctx) {

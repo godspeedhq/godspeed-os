@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """Fetch the vendor radio firmware a board needs, and VERIFY it.
 
 **Corrected 2026-10-08:** the CYW43455's files are in this repository now, under `nonfree/brcm43455/`

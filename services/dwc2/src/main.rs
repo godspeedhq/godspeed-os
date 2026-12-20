@@ -37,7 +37,7 @@ mod rtl;
 use godspeed as gs;
 use godspeed::driver::irq::{Irq, Woke};
 use godspeed::driver::wait::{self, Budget};
-use godspeed_sdk::ServiceContext;
+use gs::ServiceContext;
 
 /// How often to report, in ms. Long enough not to be noise, short enough that a boot answers the
 /// question without waiting around.
@@ -153,7 +153,7 @@ fn notify(ctx: &ServiceContext, args: ::core::fmt::Arguments) {
 
 /// Answer a request `dispatch` could not route (an empty payload) with `STATUS_ERR`, instead of consuming
 /// the message and going quiet. A BLOCK request with no disk no longer comes here: `dispatch` answers it
-/// `STATUS_NO_DISK` (`backlog/57`). The history below is why this exists at all.
+/// `STATUS_NO_DISK` (`backlog/fixed/57`). The history below is why this exists at all.
 ///
 /// `recv_timeout` CONSUMES. The two call sites below used to take a message and then drop it whenever
 /// `disk` was None, so a client blocked in request/reply waited forever for an answer that was never
@@ -170,7 +170,7 @@ fn answer_no_disk(ctx: &ServiceContext, capless: &mut bool) {
             // STATUS_ERR, and one byte only: shorter than any real reply, so a reader that checks
             // the status and a reader that checks the length both take their error path.
             let _ = gs::ipc::reply(
-                ctx, reply, &godspeed_sdk::Message::from_bytes(&[crate::msc::STATUS_ERR]));
+                ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_ERR]));
         }
         None => {
             if !*capless {
@@ -189,12 +189,13 @@ fn answer_no_disk(ctx: &ServiceContext, capless: &mut bool) {
 /// with an absent device, a radio op `ST_NO_DEVICE` (an `OP_SYNC` only gives its capability back, as
 /// `rtl::serve` does), a net op the empty `[0]`, and a block op `STATUS_NO_DISK` - no disk can be bound to
 /// a host with no hardware, and a flush answered `STATUS_ERR` would read as the drive refusing it
-/// (`backlog/57`).
-fn answer_ungranted(ctx: &ServiceContext, msg: &godspeed_sdk::Message, capless: &mut bool) {
+/// (`backlog/fixed/57`).
+fn answer_ungranted(ctx: &ServiceContext, msg: &gs::ipc::Message, capless: &mut bool) {
     let p = msg.payload_bytes();
     let Some(&op) = p.first() else { return };
-    if p == [godspeed_sdk::service_context::usbdev::ASK] {
+    if p == [godspeed_usb::usbdev::ASK] {
         rtl::report_device(ctx, None);
+        rtl::report_storage(ctx, false);
         return;
     }
     let Some(reply) = gs::ipc::take_sent_cap(ctx) else {
@@ -208,11 +209,11 @@ fn answer_ungranted(ctx: &ServiceContext, msg: &godspeed_sdk::Message, capless: 
         gs::cap::remove(ctx, reply);
     } else if godspeed_wifi::usbfn::is_request(op) {
         let _ = gs::ipc::reply(ctx, reply,
-            &godspeed_sdk::Message::from_bytes(&[op, godspeed_wifi::usbfn::ST_NO_DEVICE]));
+            &gs::ipc::Message::from_bytes(&[op, godspeed_wifi::usbfn::ST_NO_DEVICE]));
     } else if op >= net::OP_NET_INFO {
-        let _ = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&[0u8]));
+        let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[0u8]));
     } else {
-        let _ = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
+        let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
     }
 }
 
@@ -226,7 +227,7 @@ fn dispatch(
     ctx: &ServiceContext, m: &godspeed::driver::Registers, d: &Parts,
     disk: Option<&mut (msc::Disk, chan::Target, u64)>, nic: Option<&mut (net::Nic, chan::Target)>,
     radio: Option<&mut rtl::Radio>,
-    msg: &godspeed_sdk::Message, capless: &mut bool,
+    msg: &gs::ipc::Message, capless: &mut bool,
 ) -> bool {
     let p = msg.payload_bytes();
     if p.is_empty() {
@@ -234,8 +235,9 @@ fn dispatch(
     }
     // The supervisor asking for this host's device report again (`usbdev::ASK`): no reply capability, by
     // design - the answer is the report itself, sent the way every report is (rtl.rs).
-    if p == [godspeed_sdk::service_context::usbdev::ASK] {
+    if p == [godspeed_usb::usbdev::ASK] {
         rtl::report_device(ctx, radio.as_deref());
+        rtl::report_storage(ctx, disk.is_some());
         return true;
     }
     // Taken through `gs`, and answered through it: every server below replies with `gs::ipc::reply`,
@@ -262,18 +264,18 @@ fn dispatch(
         }
         // A net request with no NIC bound is answered, not ignored: the client is blocked waiting,
         // and an empty reply degrades it where silence would hang it.
-        let _ = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&[0u8]));
+        let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[0u8]));
         return true;
     }
     match disk {
         Some((dk, dt, sectors)) => msc::serve(ctx, m, d, dt, dk, msg, *sectors, reply, capless),
-        // A BLOCK request with no disk bound: one byte, `STATUS_NO_DISK` (`backlog/57`), on the cap this
+        // A BLOCK request with no disk bound: one byte, `STATUS_NO_DISK` (`backlog/fixed/57`), on the cap this
         // function already took - not `answer_no_disk`'s `STATUS_ERR`, so a flush here reads as "no
         // device reached" rather than as a stick refusing it. Only block requests reach here now - before, a diskless dwc2 answered
         // EVERY request this way, net and radio included, because the no-disk paths never routed by
         // op: `wifi-usb`'s first QEMU boot got a disk error back to its INFO (2026-10-05).
         None => {
-            let _ = gs::ipc::reply(ctx, reply, &godspeed_sdk::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
+            let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
             true
         }
     }
@@ -293,7 +295,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Chosen while the IN-KERNEL driver still owned the `dwc2:` prefix and printed heavily - hub
     // ports, MSC capacity, FUA - so the two could be told apart on one serial console. That driver is
     // deleted (CLAUDE.md 6.4, 2026-08-17); the prefix stays because logs and tests match on it.
-    ctx.log("dwc2-svc: starting - USB host (hub, keyboard, storage, ethernet)");
+    // Which life of this host this is: the high half of every binding gen it gives (backlog/fixed/84 C2).
+    ctx.log_fmt(format_args!("dwc2-svc: starting - USB host (hub, keyboard, storage, ethernet), instance {}", ctx.instance()));
 
     // The two hardware grants, reported rather than assumed. A driver that cannot reach its
     // registers is not a degraded driver, it is not a driver at all, and the boot log should say
@@ -354,8 +357,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut radio: Option<rtl::Radio> = None;
     let mut radio_port: u8 = 0;
     // The gen of the dongle's last bind on this host (`usbfn::next_gen`): the report's generation
-    // (`usbdev`) and `OP_INFO`'s: different from the last bind, and from a restarted host's where the
-    // counter is calibrated and running (`usbfn::next_gen` says where it is not).
+    // (`usbdev`) and `OP_INFO`'s: different from the last bind, and from any earlier instance's, because
+    // it carries this instance's number (`ctx.instance()`).
     let mut radio_binds: u32 = 0;
     // The replugs its driver asked for, and when the last was (`REPLUG_MAX`).
     let mut radio_replugs: u32 = 0;
@@ -508,13 +511,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                                 // Bound whether or not the reads answered - the
                                                 // driver asks again and says what it got.
                                                 radio_port = p;
-                                                radio_binds = godspeed_wifi::usbfn::next_gen(gs::driver::wait::counter_ms(&ctx), radio_binds);
+                                                radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
                                                 radio = Some(rtl::bind(&ctx, &m, &d, &dt, dvid, dpid, radio_binds));
                                             } else if radio.is_none() && rtl::vendor_specific(&ctx, &m, &d, &dt) {
                                                 // Any other vendor-specific device, for a driver package that names it:
                                                 // bound as the dongle is, and reported; the supervisor decides its driver.
                                                 radio_port = p;
-                                                radio_binds = godspeed_wifi::usbfn::next_gen(gs::driver::wait::counter_ms(&ctx), radio_binds);
+                                                radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
                                                 radio = Some(rtl::bind(&ctx, &m, &d, &dt, dvid, dpid, radio_binds));
                                             } else if let Some(mut dk) = msc::bind(&ctx, &m, &d, &dt, dsplt) {
                                                 // Prove the bulk path the way the kernel driver did:
@@ -567,6 +570,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // The boot enumeration is over: the supervisor and the radio's driver are told what it found, the
     // dongle or nothing (rtl.rs). Once, here, rather than at the bind as well: the bind is part of this.
     rtl::announce(&ctx, radio.as_ref());
+    // ...and whether it found a disk, which the supervisor grants `block-driver` this host for (`usbdev::STORAGE`).
+    rtl::report_storage(&ctx, disk.is_some());
 
     // Interrupts arrive as ordinary IPC on this service's receive endpoint: the kernel's neutral
     // router enqueues a one-byte message carrying the vector. That is the same delivery the `xhci`
@@ -685,7 +690,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 let mut drained = 0u32;
                 loop {
                     // Bounded BEFORE taking, as the two drains below are: what is not taken stays
-                    // queued for the next pass (`backlog/84` C3).
+                    // queued for the next pass (`backlog/fixed/84` C3).
                     if drained >= MSG_DRAIN_MAX {
                         ctx.log("dwc2-svc: no-disk drain hit its bound - a sender is enqueuing as fast as we retire");
                         break;
@@ -736,7 +741,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // after `take` meant answering a request it had already CONSUMED - first by
                     // dropping it (its owner waited forever), then with `answer_no_disk`'s
                     // `STATUS_ERR`, which on a flush reads to `fs` as the DRIVE refusing the barrier
-                    // while a disk was bound and no device had been asked (`backlog/57`). Declining to
+                    // while a disk was bound and no device had been asked (`backlog/fixed/57`). Declining to
                     // take leaves the request queued for the next pass, which is true.
                     if drained >= MSG_DRAIN_MAX {
                         ctx.log("dwc2-svc: block drain hit its bound - a sender is enqueuing as fast as we retire");
@@ -828,14 +833,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             {
                                 if hvid == rtl::VID && hpid == rtl::PID {
                                     // The radio, plugged in after boot: bound as at boot, and said.
-                                    radio_binds = godspeed_wifi::usbfn::next_gen(gs::driver::wait::counter_ms(&ctx), radio_binds);
+                                    radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
                                     radio = Some(rtl::bind(&ctx, &m, &d, &dt, hvid, hpid, radio_binds));
                                     notify(&ctx, format_args!("usb: WiFi dongle connected (port {})", port));
                                     radio_port = port;
                                     rtl::announce(&ctx, radio.as_ref());
                                 } else if radio.is_none() && rtl::vendor_specific(&ctx, &m, &d, &dt) {
                                     // Another vendor-specific device, plugged in after boot: bound for a driver of its own.
-                                    radio_binds = godspeed_wifi::usbfn::next_gen(gs::driver::wait::counter_ms(&ctx), radio_binds);
+                                    radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
                                     radio = Some(rtl::bind(&ctx, &m, &d, &dt, hvid, hpid, radio_binds));
                                     notify(&ctx, format_args!("usb: USB device {:04x}:{:04x} connected (port {})", hvid, hpid, port));
                                     radio_port = port;
@@ -857,6 +862,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                         port, sectors.saturating_mul(512) / (1024 * 1024)));
                                     disk_port = port;
                                     disk = Some((dk, dt, sectors));
+                                    rtl::report_storage(&ctx, true);
                                 } else if let Some(n) = net::bind(&ctx, &m, &d, &dt) {
                                     notify(&ctx, format_args!("usb: network adapter connected (port {})", port));
                                     nic_port = port;
@@ -884,6 +890,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                     msc::note_drop(&ctx, dk);
                                 }
                                 disk = None;
+                                rtl::report_storage(&ctx, false);
                                 notify(&ctx, format_args!(
                                     "usb: storage removed (port {}) - drives will report no disk", port));
                             }
@@ -926,7 +933,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     port, radio_replugs, REPLUG_MAX));
                 match hub_target.and_then(|ht| hub::enumerate_downstream(&ctx, &m, &d, &ht, port, &mut addr)) {
                     Some((v, p, _, dt, _)) if v == rtl::VID && p == rtl::PID => {
-                        radio_binds = godspeed_wifi::usbfn::next_gen(gs::driver::wait::counter_ms(&ctx), radio_binds);
+                        radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
                         let mut r = rtl::bind(&ctx, &m, &d, &dt, v, p, radio_binds);
                         r.replug_allowed = radio_replugs < REPLUG_MAX;
                         radio = Some(r);

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `godspeed install`, `uninstall` and `list installed`: a fetched package made to run, and stopped again.
 //!
 //! **Installing is three steps, and this program does the first two.** It checks the fetched copy from the disk
@@ -13,7 +13,7 @@
 //! and the operator approved; `supervisor` is never one of them.
 
 use godspeed::{self as gs, ipc::Message, ServiceContext};
-use godspeed_sdk::service_context::supcmd;
+use godspeed_supcmd::supcmd;
 
 use godspeed_package::{Kind, Requirement, Version, VersionReq, MAX_REQUIRES};
 
@@ -173,6 +173,8 @@ struct Plan {
     path: [Cell; PLAN_DEPTH + 1],
     depth: usize,
     kept: u32,
+    /// The registry the package asked for came from. Every requirement comes from it too (backlog/fixed/117).
+    origin: Cell,
 }
 
 /// What a checked release asks for, as the question shows it: `console` for an app, `device` for a driver (and
@@ -211,6 +213,18 @@ impl Plan {
         if self.path[..self.depth].iter().any(|p| p.as_str() == name.as_str()) {
             return Err(cell(format_args!("{} and {} require each other, which cannot be installed in any order", by, name.as_str())));
         }
+        // FROM THE REGISTRY THE PACKAGE CAME FROM, and no other (backlog/fixed/117): a package of the same name on
+        // another registry, signed by another key, is never what a requirement is met with. A package file the
+        // operator trusts has no registry behind it: what it needs comes from the one registry that publishes it,
+        // a name two offer being refused, as for any package not yet here.
+        match packages::origin(ctx, name.as_str())? {
+            packages::CameFrom::Nowhere => {}
+            packages::CameFrom::One(_) if self.origin.as_str() == check::OPERATOR => {}
+            packages::CameFrom::One(o) if o.as_str() == self.origin.as_str() => {}
+            packages::CameFrom::One(o) => return Err(cell(format_args!("{} needs {} from {}, and the {} here came from {}",
+                by, name.as_str(), self.origin.as_str(), name.as_str(), o.as_str()))),
+            packages::CameFrom::Two(a, b) => return Err(cell(format_args!("{} is fetched here from both {} and {}", name.as_str(), a.as_str(), b.as_str()))),
+        }
         if let Some(v) = installed(ctx, name.as_str()) {
             if req.range.matches(&v) {
                 // Kept, but only what runs to be needed: the same kind check a fetched one gets below.
@@ -232,7 +246,7 @@ impl Plan {
             return Err(cell(format_args!("this needs more than {} packages besides the one asked for", PLAN_MAX)));
         }
         let Some(v) = fetched_in(ctx, name.as_str(), req.range) else {
-            // Fetched first, then planned again: the shell fetches the newest release in range.
+            // Fetched first, then planned again: the shell fetches the newest release in range, from the origin.
             self.steps[self.n] = Some(Step { pkg: name, version: None, range: Some(req.range), kind: Kind::Service,
                                              asks: Cell::new(), by: cell(format_args!("{}", by)) });
             self.n += 1;
@@ -262,7 +276,9 @@ impl Plan {
 
 /// `godspeed plan <pkg>[@ver]`: what installing it takes, for the shell's one question. One row per package, in the
 /// order to install them - its requirements first and itself last; columns `package version kind asks state`, state
-/// `install` (fetched, checked) or `fetch` (to be fetched first: version is the range). Installed packages that
+/// `install` (fetched, checked) or `fetch from <registry>` (to be fetched first, from the registry the package asked
+/// for came from: version is the range; plain `fetch` for a package file's, from whichever registry publishes it).
+/// Installed packages that
 /// already satisfy a range are kept, and counted in the note. A plan that cannot be made fails, saying why.
 #[inline(never)]
 pub fn plan(ctx: &ServiceContext, r: &mut Rows, which: &str) {
@@ -272,7 +288,8 @@ pub fn plan(ctx: &ServiceContext, r: &mut Rows, which: &str) {
         Ok(c) => c,
         Err(why) => return r.fail("check", cell(format_args!("{} {}", pkg.as_str(), f.version())).as_str(), why.as_str()),
     };
-    let mut p = Plan { steps: [None; PLAN_MAX], n: 0, path: [Cell::new(); PLAN_DEPTH + 1], depth: 1, kept: 0 };
+    let mut p = Plan { steps: [None; PLAN_MAX], n: 0, path: [Cell::new(); PLAN_DEPTH + 1], depth: 1, kept: 0,
+                       origin: cell(format_args!("{}", f.registry())) };
     p.path[0] = pkg;
     for req in root.requires() {
         if let Err(why) = p.resolve(ctx, req, pkg.as_str()) { return r.fail("requires", pkg.as_str(), why.as_str()); }
@@ -288,7 +305,11 @@ pub fn plan(ctx: &ServiceContext, r: &mut Rows, which: &str) {
                 fetch += 1;
                 let range = s.range.map(|r| cell(format_args!("{}", r))).unwrap_or_else(Cell::new);
                 r.entry(&[C::S(s.pkg.as_str()), C::S(range.as_str()), C::S("-"), C::S("-"),
-                          C::S(cell(format_args!("fetch, needed by {}", s.by.as_str())).as_str())])
+                          C::S(if p.origin.as_str() == check::OPERATOR {
+                              cell(format_args!("fetch, needed by {}", s.by.as_str()))
+                          } else {
+                              cell(format_args!("fetch from {}, needed by {}", p.origin.as_str(), s.by.as_str()))
+                          }.as_str())])
             }
         }
     }
@@ -313,9 +334,10 @@ pub fn requests(ctx: &ServiceContext, r: &mut Rows, which: &str) {
     }
     if checked.kind == godspeed_package::Kind::Driver {
         let class = checked.contract.pci_class.map_or(cell(format_args!("none named")), |c| cell(format_args!("{:06x}", c)));
-        let gives = match checked.contract.usb {
-            Some((v, p)) => cell(format_args!("the USB device {:04x}:{:04x}, through its USB host: started while it is attached", v, p)),
-            None => cell(format_args!("the PCI device of class {}: its registers{}", class.as_str(),
+        let gives = match (checked.contract.usb, checked.contract.device_kind) {
+            (Some((v, p)), _) => cell(format_args!("the USB device {:04x}:{:04x}, through its USB host: started while it is attached", v, p)),
+            (None, Some((_, kind))) => cell(format_args!("the board's {} device: its registers, as the kernel knows them for this board", kind)),
+            (None, None) => cell(format_args!("the PCI device of class {}: its registers{}", class.as_str(),
                 if checked.contract.pci_irq { " and its interrupt" } else { "" })),
         };
         r.entry(&[C::S("device"), C::S(gives.as_str()),

@@ -28,18 +28,37 @@ pub struct Message {
     /// is the cap right the kernel validated for this invocation (the owner enforces op ≤ right).
     pub badge_id: u64,
     pub badge_right: u8,
+    /// Whether the task that SENT this held `SERVICE_CONTROL` with WRITE when it sent it (backlog/fixed/118),
+    /// stamped by the kernel's one user send funnel and never by a payload; `false` for a message the kernel made.
+    /// It reaches the receiver beside the badge (`LastRecvBadge`, bit 40), so a service that acts for others, the
+    /// supervisor, can refuse a command its sender could not have given itself. It says what the sender HELD,
+    /// never who it is (invariant 3).
+    pub sender_controls: bool,
+    /// Whether the sender held `PACKAGE_CONTROL` with WRITE when it sent it, stamped the same way (bit 41): the
+    /// narrower authority the supervisor takes for a package's install, uninstall or handover, and for nothing else.
+    pub sender_packages: bool,
     /// The PRIMARY endpoint id of the task that SENT this message, stamped by the kernel's syscall
-    /// send paths (`0` = kernel-generated or unstamped). This is what lets a blocked `Call` take only
-    /// its actual REPLY from the caller's queue: the reply's sender is the task that owns the endpoint
-    /// the request was sent to, so `call_dequeue` matches `sender_ep == target` and leaves every other
-    /// message (an unrelated client's request, a stale reply from a dead incarnation - whose endpoint
-    /// id differs) queued for the ordinary recv loop. Before this existed, `call` returned whatever
+    /// send paths (`0` = kernel-generated or unstamped). It was how a blocked `Call` found its REPLY:
+    /// `call_dequeue` matched `sender_ep == target`. Since 2026-12-08 a reply is found by its `call`
+    /// number instead (below; `docs/reply-design.md`), because the sender cannot tell a late reply, or
+    /// a notice from the server, from the answer, and is the wrong task when a worker answers. The id alone cannot tell incarnations apart - endpoint ids are reused, LIFO,
+    /// so a respawn usually takes its predecessor's id back - which is why `sender_gen` exists. Before this existed, `call` returned whatever
     /// message reached the queue head first: observed on hardware as `fs` receiving a shell REQUEST as
     /// block-driver's read "reply" ("MALFORMED reply (3 bytes, first 14) - protocol desync"), and -
     /// the undetectable case - a stale 513-byte read-reply accepted as a DIFFERENT block's data, which
     /// is how a healthy root record repeatedly "failed its CRC". Kernel-internal: never crosses to
     /// userspace (the SDK sees payload + badge only), so no ABI change.
     pub sender_ep: u64,
+    /// The GENERATION of `sender_ep` when this was sent (`0` with `sender_ep` 0). A reply matches a
+    /// Call only if its id AND generation are the target's NOW, so a late reply from a dead
+    /// incarnation, or a request from a dead client whose id a new task took, is never taken as the
+    /// reply (backlog/90 D5).
+    pub sender_gen: u32,
+    /// The call this message answers, or 0: the `call` number of the capability it was sent on, stamped
+    /// by the kernel's send paths (`Capability::call`). A message carrying a number goes to its
+    /// endpoint's reply place, never the queue, and only while the owner awaits exactly that call
+    /// (`ipc::routing::begin_call`). Kernel-internal, like `sender_ep`: never crosses to user space.
+    pub call: u32,
 }
 
 impl core::fmt::Debug for Message {
@@ -60,7 +79,11 @@ impl Message {
             cap_count: 0,
             badge_id: 0,
             badge_right: 0,
+            sender_controls: false,
+            sender_packages: false,
             sender_ep: 0,
+            sender_gen: 0,
+            call: 0,
         };
         msg.payload[..payload.len()].copy_from_slice(payload);
         Ok(msg)
@@ -82,7 +105,11 @@ impl Message {
             cap_count:   0,
             badge_id:    0,
             badge_right: 0,
+            sender_controls: false,
+            sender_packages: false,
             sender_ep:   0,   // kernel-generated: no sending task, never matches a Call's replier
+            sender_gen:  0,
+            call:        0,
         };
         msg.payload[0] = irq;
         msg
@@ -91,6 +118,7 @@ impl Message {
 
 /// Errors returned by IPC syscalls - §8.6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(creusot, derive(creusot_std::model::DeepModel))]
 pub enum IpcError {
     /// The endpoint no longer exists (service died or was restarted).
     EndpointDead,
@@ -117,10 +145,36 @@ impl From<CapError> for IpcError {
     }
 }
 
+/// Bit 40 of what `LastRecvBadge` returns: the sender of the message just received held `SERVICE_CONTROL` with
+/// WRITE when it sent it (`Message::sender_controls`, backlog/fixed/118). The SDK's `SENDER_CONTROLS` is the same bit.
+pub const SENDER_CONTROLS: u64 = 1 << 40;
+/// Bit 41: the sender held `PACKAGE_CONTROL` with WRITE (`Message::sender_packages`). The SDK's `SENDER_PACKAGES`.
+pub const SENDER_PACKAGES: u64 = 1 << 41;
+
+/// What `LastRecvBadge` returns for a message: the delegated-resource badge in bits 0-39 (`badge_id` in 0-31, its
+/// right in 32-39; all zero for an unbadged message), [`SENDER_CONTROLS`] and [`SENDER_PACKAGES`]. Pure, so the
+/// host tests below pin it; `deliver` stores it through `scheduler::set_last_recv_badge`.
+pub const fn pack_last_recv(badge_id: u64, badge_right: u8, sender_controls: bool, sender_packages: bool) -> u64 {
+    let badge = if badge_id == 0 { 0 } else { ((badge_right as u64) << 32) | badge_id };
+    let c = if sender_controls { SENDER_CONTROLS } else { 0 };
+    let p = if sender_packages { SENDER_PACKAGES } else { 0 };
+    badge | c | p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// A message prints as its lengths, never its payload: a panic or a log line showing one must not
+    /// spill up to 4 KiB of another task's data.
+    #[test]
+    fn debug_shows_the_lengths_not_the_payload() {
+        let m = Message::new(b"SECRET-PAYLOAD").unwrap();
+        let s = format!("{:?}", m);
+        assert_eq!(s, "Message { payload_len: 14, cap_count: 0 }");
+        assert!(!s.contains("SECRET"));
+    }
 
     // --- property tests (§8.5 size enforcement) -----------------------------
 
@@ -147,5 +201,24 @@ mod tests {
             let msg = Message::new(&data).unwrap();
             prop_assert_eq!(msg.payload_bytes(), data.as_slice());
         }
+    }
+
+    #[test]
+    fn last_recv_packs_the_badge_and_both_sender_bits_apart() {
+        // Nothing to say: zero, so nothing from an earlier receive is read as this one's.
+        assert_eq!(pack_last_recv(0, 0, false, false), 0);
+        // An unbadged message keeps the right out too: the badge is all or nothing.
+        assert_eq!(pack_last_recv(0, 0x3, false, false), 0);
+        // The badge in 0-39: the id in 0-31, its right in 32-39.
+        assert_eq!(pack_last_recv(7, 0x3, false, false), (0x3u64 << 32) | 7);
+        // Each sender bit is its own, and neither reaches the badge's bits or the other's.
+        assert_eq!(pack_last_recv(0, 0, true, false), SENDER_CONTROLS);
+        assert_eq!(pack_last_recv(0, 0, false, true), SENDER_PACKAGES);
+        assert_eq!(pack_last_recv(7, 0xFF, true, true), (0xFFu64 << 32) | 7 | SENDER_CONTROLS | SENDER_PACKAGES);
+        assert_eq!(SENDER_CONTROLS & SENDER_PACKAGES, 0);
+        assert_eq!((SENDER_CONTROLS | SENDER_PACKAGES) & 0xFF_FFFF_FFFF, 0, "both sit above the badge's 40 bits");
+        // The SDK reads them at these places (`service_context::SENDER_CONTROLS`, `SENDER_PACKAGES`).
+        assert_eq!(SENDER_CONTROLS, 1 << 40);
+        assert_eq!(SENDER_PACKAGES, 1 << 41);
     }
 }

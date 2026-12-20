@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Adversarial test primitives for the §22 red-team / fuzz / chaos harness (the `probe` service).
 //!
 //! These are the one thing a test service legitimately needs that a safe wrapper cannot otherwise
@@ -124,6 +124,74 @@ pub fn fault_divide_by_zero() {
     // permanently-undefined encoding; a conforming kernel kills this task and never resumes it.
     unsafe {
         core::arch::asm!("udf #0", options(nostack, nomem));
+    }
+}
+
+/// A14's x86 probes of the RFLAGS a task can hand the kernel, x86 only: `probe`, their one caller, is
+/// built for no other port. Two raise #DB from ring 3, and the kernel's #DB entry is also its write watch
+/// on the core table (backlog/fixed/134), which halts every core for a RING-0 hit, so each must end with only
+/// this task killed. The third enters the kernel with the direction flag set, which every entry stub must
+/// clear before the Rust it calls.
+#[cfg(target_arch = "x86_64")]
+pub mod x86 {
+    /// `int1` raises #DB at CPL3.
+    #[inline]
+    pub fn int1() {
+        // SAFETY: an intentional trap for the A14 regression; `int1` raises #DB at CPL3 and a conforming
+        // kernel kills this task. The asm touches no memory (nomem/nostack) and no register.
+        unsafe {
+            // `int1` (ICEBP) by its one-byte opcode; LLVM's assembler has no mnemonic for it.
+            core::arch::asm!(".byte 0xf1", options(nostack, nomem));
+        }
+    }
+
+    /// The trap flag set, then `syscall`. SYSCALL does not switch stacks or clear TF unless the kernel's
+    /// SFMASK says so; if it did not, the single step would land on the kernel's first instruction, in
+    /// ring 0. With TF in SFMASK the kernel runs the (unknown) syscall untraced, restores TF on return,
+    /// and the step lands in ring 3.
+    #[inline]
+    pub fn trap_flag_syscall() {
+        // SAFETY: an intentional trap for the A14 regression. `eax` names no syscall (0xffff), so the
+        // kernel answers UnknownSyscall; POPFQ sets TF, which traps after the instruction that follows
+        // it, the `syscall`. The task is killed at that #DB. The pushed word is popped before the trap;
+        // the registers SYSCALL and the kernel may change are declared clobbered.
+        unsafe {
+            core::arch::asm!(
+                "mov eax, 0xffff",
+                "pushfq",
+                "or qword ptr [rsp], 0x100",
+                "popfq",
+                "syscall",
+                out("rax") _, out("rcx") _, out("r11") _,
+                clobber_abi("sysv64"),
+            );
+        }
+    }
+
+    /// `log` (syscall 5, the log capability in slot 0) with the direction flag SET across the trap. The
+    /// SysV ABI promises Rust DF=0, and exception delivery does not clear it, so a kernel entry that did
+    /// not `cld` would copy this line backwards through kernel memory. The line must arrive intact.
+    /// Returns the syscall's answer.
+    #[inline]
+    pub fn log_with_direction_flag(msg: &[u8]) -> i64 {
+        let ret: i64;
+        // SAFETY: the SDK's own `ud2` syscall convention (`syscall::raw_syscall`), with `std` before the
+        // trap and `cld` straight after it, so no Rust code runs here with DF set. `msg` is a live slice
+        // the kernel only reads; the registers the trap may change are declared, as `raw_syscall` does.
+        unsafe {
+            core::arch::asm!(
+                "std",
+                "ud2",
+                "cld",
+                inout("rax") 5u64 => ret,
+                inout("rdi") 0u64 => _,
+                inout("rsi") msg.as_ptr() as u64 => _,
+                inout("rdx") msg.len() as u64 => _,
+                lateout("rcx") _, lateout("r10") _, lateout("r11") _, lateout("r8") _, lateout("r9") _,
+                options(nostack, readonly),
+            );
+        }
+        ret
     }
 }
 

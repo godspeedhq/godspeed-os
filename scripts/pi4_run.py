@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """Boot the AArch64 (Pi 4) GodspeedOS kernel in QEMU raspi4b and capture serial output.
 
 Usage:
@@ -107,10 +107,10 @@ def main():
     prompts_before = 0
     for i, c in enumerate(args.cmd):
         if args.await_prompt and i > 0:
-            while time.time() - t < args.secs and bytes(buf).count(b"gsh>") <= prompts_before:
+            while time.time() - t < args.secs and (bytes(buf).count(b"gsh>") + bytes(buf).count(b"...>")) <= prompts_before:
                 time.sleep(0.5)
             time.sleep(2.0)
-        prompts_before = bytes(buf).count(b"gsh>")
+        prompts_before = (bytes(buf).count(b"gsh>") + bytes(buf).count(b"...>"))
         for ch in (c + "\n").encode():
             p.stdin.write(bytes([ch])); p.stdin.flush(); time.sleep(args.chardelay)
         time.sleep(4.0)

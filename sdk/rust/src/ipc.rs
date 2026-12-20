@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! IPC syscall wrappers - §8.2.
 //!
 //! Typed wrappers so service code cannot accidentally call the wrong syscall
@@ -47,6 +47,11 @@ pub enum IpcError {
     /// for a failed send.
     ReplyDead,
     CapError(crate::capability::CapError),
+    /// A code the kernel returned that this SDK does not define. It means the two disagree - a bug -
+    /// and it is carried as itself, never folded into a code it is not: this decoder used to answer
+    /// `EndpointDead` for anything it did not know, so a mismatch arrived as "the peer died" and was
+    /// retried by reacquiring the name (backlog/90, found by the P10 probe 2026-10-27).
+    Unknown(i64),
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +290,10 @@ pub fn call_deadline_into(
     // the one thing a message path must never do (§26.7).
     if request.len() > MAX_PAYLOAD { return Err(IpcError::MessageTooLarge); }
     if request.len() > buf.len() { return Err(IpcError::MessageTooLarge); }
+    // A buffer under two bytes has no class: class 0 is what an SDK from before the class existed sends,
+    // and the kernel reads it as a full 4 KiB buffer, so a one-byte buffer would let a reply run 4095
+    // bytes past it (backlog/90 D27). Refused, as a reply that cannot fit is.
+    if buf.len() < 2 { return Err(IpcError::MessageTooLarge); }
     let n = request.len();
     buf[..n].copy_from_slice(&request[..n]);
     // TELL THE KERNEL HOW BIG THE REPLY BUFFER IS. It writes the reply back into `buf`, and until
@@ -325,16 +334,23 @@ pub fn call_deadline_into(
 // Error conversion.
 // ---------------------------------------------------------------------------
 
+/// Every code the kernel's `ipc_err_to_i64` / `cap_err_to_i64` (`syscall/dispatch.rs`) can return, as
+/// ITSELF. -5 and -6 had no arm and, with every unknown code, came out as `EndpointDead`: a revoked file
+/// capability and a capability of the wrong kind both read as "the endpoint died", which CLAUDE.md 7.7
+/// keeps apart on purpose and 2.4 forbids as a silent fallback.
 pub(crate) fn i64_to_ipc_error(code: i64) -> IpcError {
+    use crate::capability::CapError;
     match code {
-        -2  => IpcError::CapError(crate::capability::CapError::CapNotHeld),
-        -3  => IpcError::CapError(crate::capability::CapError::CapInsufficientRights),
-        -4  => IpcError::CapError(crate::capability::CapError::CapNotGrantable),
+        -2  => IpcError::CapError(CapError::CapNotHeld),
+        -3  => IpcError::CapError(CapError::CapInsufficientRights),
+        -4  => IpcError::CapError(CapError::CapNotGrantable),
+        -5  => IpcError::CapError(CapError::CapWrongScope),
+        -6  => IpcError::CapError(CapError::CapRevoked),
         -7  => IpcError::EndpointDead,
         -8  => IpcError::QueueFull,
         -9  => IpcError::QueueFull, // QueueEmpty on caller side == retry
         -10 => IpcError::MessageTooLarge,
         -12 => IpcError::ReplyDead,
-        _   => IpcError::EndpointDead,
+        other => IpcError::Unknown(other),
     }
 }

@@ -1,0 +1,82 @@
+# 135. The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
+
+**Status: OPEN (2026-12-17). Step 1 (the vendor's 4.95 MHz) carded at `18303cd8`: the radio about 8 times faster,
+and kept. Step 2 (the 4-bit bus) carded and taken back: no faster, and upload fell to a quarter, unexplained.** Taken up from `backlog/93` on the operator's word, after the
+card round at `0ba68d1e`: "wifi on the vision5 is dog slow".
+
+## What was seen
+
+The VisionFive 2 Lite at `0ba68d1e`, `net speed` against Cloudflare:
+
+| link | download | upload |
+|---|---|---|
+| AIC8800 radio | 103 KiB/s | 81 KiB/s |
+| cable (DWMAC) | 3.5 MiB/s | 1.0 MiB/s |
+
+The radio is about 35 times slower than the cable beside it. `backlog/93` had it at 37-60 KiB/s in October and
+set it aside there; two cards that raised the bus to 25 MHz each left the radio down (`ae94e8a5`, `0e9aec68`,
+reverted in `860fe372`), and the revert asked for the reference to be read before a third try.
+
+## What the reference does on this board (read 2026-12-17)
+
+- **Linux's SDIO core makes the bus 4-bit and high speed at card setup**, before any vendor code:
+  `jh7110-common.dtsi` gives `mmc1` `bus-width = <4>` and `cap-sd-highspeed`, the Lite's own tree caps it at
+  `max-frequency = <50000000>`, and the board's Debian boot logged `new high speed SDIO card` at 49.5 MHz
+  (`docs/wifi.md` 44).
+- **`dw_mmc-starfive.c` adds nothing below the UHS modes**: the internal divider, and a sample phase set only
+  by tuning (SDR50/SDR104). So 4-bit at 25-50 MHz on this host is plain `dw_mmc`.
+- **StarFive's build of the vendor driver then drops the bus to 5 MHz and leaves it there.** Its
+  `aic8800D80_bsp/aic_bsp_driver.h` sets `FEATURE_SDIO_CLOCK_V3` to 5 MHz (Radxa's `09c65d61`: 150 MHz), and
+  its `aicwf_sdiov3_func_init` adds a block Radxa's lacks: straight after CCCR `0xF2` = `0x7F`, before any
+  firmware, the clock is set to that. Nothing raises it after; the runtime driver's own setting is inside
+  `#if 0`. `dw_mci_setup_bus` makes 5 MHz divider 5 of 49.5 MHz, the 4.95 MHz the Debian boot logged.
+- **Our pins already match** `mmc1_pins` on all six (CLK, CMD, D0-D3: pull-up, 12 mA, Schmitt on the inputs),
+  so a 4-bit bus is wired and muxed (`kernel/src/arch/riscv64/sdio.rs`).
+
+So on its own image the radio runs 4 lines at 4.95 MHz, about 2.5 MB/s of bus; this driver ran 1 line at
+400 kHz, about 50 KB/s. Nothing on this board runs the chip at 25 MHz, which fits both failed cards. Whether
+the bus is the whole limit, or the polled PIO host and the 32 KiB radio window take over first, the cards
+will say.
+
+One thing in the old cards is not explained by this: the second (25 MHz after the firmware started) saw its
+first CMD53 end with `INT 0`, no response timeout at all, which points at the host rather than the chip.
+Not needed for steps 1 and 2, which never run above 4.95 MHz; recorded for whoever goes past the vendor.
+
+## The plan, one change per card
+
+1. **Built: the vendor's 4.95 MHz, at the vendor's point, on one line.** `aic::setup` sets the bus to
+   `VENDOR_BUS_HZ` between CCCR `0xF2` and byte mode, as `aicwf_sdiov3_func_init` does, so the whole upload
+   and the runtime run at it. Prediction: the clock line reads `4950000 Hz (asked 5000000 Hz, ciu 49500000 Hz,
+   div 5)`; the upload, about 9 s at 400 kHz, takes well under half that; the radio joins; `net speed` over it
+   rises several-fold from 103 KiB/s.
+   **Carded 2026-12-17 at `18303cd8`, the cable out:** `dw_mmc card clock 4950000 Hz (asked 5000000 Hz, ciu
+   49500000 Hz, div 5)` straight after function setup; fmacfw's 327,440 bytes in 3,206 ms; joined; no bus error.
+
+   | radio | before (`0ba68d1e`) | step 1 (`18303cd8`) |
+   |---|---|---|
+   | download | 103 KiB/s | 815, 784 KiB/s |
+   | upload | 81 KiB/s | 494, 475 KiB/s |
+
+   The cable beside it unchanged (3.5 and 3.3 MiB/s down, 1.0 MiB/s and 956 KiB/s up).
+2. **Tried and taken back: the 4-bit bus** (`509b2012`, carded 2026-12-17, reverted to step 1's code). Linux's
+   `sdio_enable_4bit_bus` order, card first then host, at the start of `aic::setup`. It took: `4-bit bus - card bus
+   iface 0x40 -> 0x42, host follows`, the clock line `4950000 Hz ... 4-bit bus`, the radio joined, no bus error.
+   It gained nothing and cost upload:
+
+   | radio | step 1, 1-bit | step 2, 4-bit |
+   |---|---|---|
+   | download | 815, 784 KiB/s | 767, 774 KiB/s |
+   | upload | 494, 475 KiB/s | 116, 117 KiB/s |
+   | fmacfw, 327,440 B | 3,206 ms | 3,196 ms |
+
+   **The bus is not the limit.** 327,440 bytes is about 0.53 s of a one-line bus at 4.95 MHz, so most of the
+   3.2 s is the cost per block (320 block writes, about 10 ms each: polled PIO and each write confirmed), which
+   a wider bus does not touch; and the download sits where step 1 left it, near what a 32 KiB window a round
+   trip allows.
+
+   **The upload loss is NOT explained, and the driver could not have said:** it counts no failed or retried
+   send, and logged nothing during either upload. Only the bus width changed between the two cards. Recorded,
+   not reasoned away; it matters to anyone who tries the 4-bit bus again, and to the Pi 4's (`backlog/136` 2).
+3. **What is left, if more is wanted:** the per-block cost (about 10 ms a 512-byte block on the upload), and the
+   32 KiB radio window `backlog/136` names first. A faster clock or high speed (CCCR `0x13`) is past what the
+   vendor does on this board and would not touch either.

@@ -327,10 +327,8 @@ pub use syscall_entry::{read_cycle_counter, read_user_bytes, validate_user_ptr, 
 /// Non-PCI fixed-physical peripheral MMIO grant (the ARM Pi path). x86 discovers driver MMIO from the
 /// PCI scan (handled in the spawn path via `HwClass::mmio_bar`), so there is never a fixed-physical
 /// window to grant here - always `None`.
-pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32) -> Option<(u64, u64)> { None }
+pub fn map_fixed_device(_pt: &mut page_tables::PageTable, _kind: u32, _param: u32) -> Option<(u64, u64)> { None }
 
-// USB-net bridge stubs: on this arch the NIC is a userspace PCIe driver, not an in-kernel USB device.
-pub fn net_frame_tx(_frame: &[u8]) -> bool { false }
 /// One 32-bit word from the CPU's RDRAND, or `None` where there is none (CPUID.01H:ECX[30] clear) or it
 /// did not deliver in ten tries, the bound Intel documents for a transient underflow (Digital Random
 /// Number Generator guide, 5.2.1). Both PCs here have it, the T630's AMD GX-420GI and the Wyse 5070's
@@ -376,14 +374,6 @@ pub fn emmc_base_clock_hz() -> u32 { 0 }
 /// No board mailbox on this architecture: the driver uses whatever the chip holds. See query 23.
 pub fn board_mac_packed() -> Option<u64> { None }
 
-/// USB mass-storage block device. NO port has an in-kernel USB stack any more - `arch/arm/dwc2.rs`
-/// and `arch/aarch64/xhci.rs` were both deleted (§6.4, 2026-08-17 and 2026-08-09 respectively) - so disks are
-/// userspace drivers everywhere and this always answers "no device". The USB_DISK syscalls (46-49)
-/// are a dead ABI; nothing holds the capability (`task/mod.rs`: `usb_disk: false`).
-pub fn usb_disk_sectors() -> u64 { 0 }
-pub fn usb_disk_read(_lba: u64, _dst: &mut [u8]) -> bool { false }
-pub fn usb_disk_write(_lba: u64, _src: &[u8]) -> bool { false }
-pub fn usb_disk_flush() -> bool { false }
 /// Per-core interrupt evidence for the liveness watchdog: how many timer interrupts a core has
 /// TAKEN, and the vector of the last one.
 ///
@@ -404,16 +394,28 @@ pub fn usb_disk_flush() -> bool { false }
 /// watchdog hunts (a core whose timer stopped IS the wedge), but it is not "all interrupts", and a
 /// reader comparing this with ARM's number should know the difference.
 ///
-/// A FIXED ARRAY, not a `PerCore` arena, and deliberately: this is stamped from an interrupt that
-/// fires long before any per-core arena is allocated, so an arena here would be a null dereference
-/// inside an ISR. 64 slots is 512 bytes of .bss and covers every machine this runs on; a core id past
-/// it is simply not counted rather than wrapped onto another core's tally, because a diagnostic that
-/// quietly attributes one core's interrupts to another is worse than one that says nothing.
-const IRQ_DEBUG_CORES: usize = 64;
-static IRQ_COUNT: [core::sync::atomic::AtomicU32; IRQ_DEBUG_CORES] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; IRQ_DEBUG_CORES];
-static IRQ_LAST_VEC: [core::sync::atomic::AtomicU32; IRQ_DEBUG_CORES] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; IRQ_DEBUG_CORES];
+/// A `PerCore` arena, one slot per core the machine has (backlog/fixed/128; a fixed 64-slot array until
+/// 2026-12-14, which did not count a core numbered 64 or more). It is stamped from an interrupt that can
+/// fire before the arena is allocated, so it is read only once `initialised()`: the boot core's first
+/// ticks, before `percpu_init`, are not counted. That costs nothing the liveness panic reads, which
+/// fires seconds later; touching an unallocated arena inside an ISR would cost the machine.
+struct IrqDebug {
+    count: core::sync::atomic::AtomicU32,
+    last_vec: core::sync::atomic::AtomicU32,
+}
+static IRQ_DEBUG: crate::smp::percpu::PerCore<IrqDebug> = crate::smp::percpu::PerCore::new();
+
+/// Allocate the IRQ diagnostic arena for `n` cores. Once, at boot, from `syscall_entry::init_percore_arenas`.
+pub fn init_irq_debug_arena(n: usize) {
+    IRQ_DEBUG.init_with(n, |_| IrqDebug {
+        count: core::sync::atomic::AtomicU32::new(0),
+        last_vec: core::sync::atomic::AtomicU32::new(0),
+    });
+}
+
+fn irq_debug_slot(core: usize) -> Option<&'static IrqDebug> {
+    (IRQ_DEBUG.initialised() && core < crate::smp::percpu::num_cores()).then(|| IRQ_DEBUG.get(core))
+}
 
 /// Record that this core TOOK an interrupt. Stamped BEFORE any handling, so the count proves the
 /// interrupt arrived rather than that its handler finished - a handler that hangs is precisely the
@@ -422,14 +424,20 @@ static IRQ_LAST_VEC: [core::sync::atomic::AtomicU32; IRQ_DEBUG_CORES] =
 pub fn note_irq(vector: u32) {
     use core::sync::atomic::Ordering;
     let cid = crate::task::scheduler::current_core_id();
-    if cid < IRQ_DEBUG_CORES {
-        IRQ_COUNT[cid].fetch_add(1, Ordering::Relaxed);
-        IRQ_LAST_VEC[cid].store(vector, Ordering::Relaxed);
+    if let Some(d) = irq_debug_slot(cid) {
+        d.count.fetch_add(1, Ordering::Relaxed);
+        d.last_vec.store(vector, Ordering::Relaxed);
     }
     // The timer path is the only caller; it says when this core's timer last fired, which the idle
-    // path's re-arm reads so it never restarts a countdown that is starving (`boot::TIMER_MODE`).
+    // path's re-arm reads so it never restarts a countdown that is starving (`boot::TIMER`).
     if vector == 32 {
         boot::note_timer_fired(cid);
+        // The core table's write watch, armed on this core's first tick once it is ready (backlog/fixed/134).
+        boot::arm_core_state_watch(cid);
+        // And who writes physical page 0, where the Wyse carved that table (backlog/fixed/134).
+        if cid == 0 {
+            boot::check_low_memory();
+        }
     }
 }
 
@@ -442,13 +450,11 @@ pub fn publish_bsp_lapic_id() {
     ap_boot::publish_bsp_lapic_id();
 }
 
-/// `(timer interrupts taken, last vector)` for `core`, for the liveness panic. See `IRQ_DEBUG_CORES`
+/// `(timer interrupts taken, last vector)` for `core`, for the liveness panic. See `IRQ_DEBUG`
 /// above for what is counted and why.
 pub fn core_irq_debug(core: u32) -> (u32, u32) {
     use core::sync::atomic::Ordering;
-    let i = core as usize;
-    if i >= IRQ_DEBUG_CORES { return (0, 0); }
-    (IRQ_COUNT[i].load(Ordering::Relaxed), IRQ_LAST_VEC[i].load(Ordering::Relaxed))
+    irq_debug_slot(core as usize).map_or((0, 0), |d| (d.count.load(Ordering::Relaxed), d.last_vec.load(Ordering::Relaxed)))
 }
 
 /// Counter ticks (in `read_cycle_counter` units) a core may make NO forward progress before the
@@ -462,17 +468,10 @@ pub fn liveness_deadline_cycles() -> u64 {
     boot::tsc_ticks_per_quantum().saturating_mul(300)
 }
 
-pub fn usb_disk_busy() -> bool { false }
-/// Is there no USB disk attached at all? Distinct from busy - see `USB_DISK_ABSENT` in the syscall
-/// dispatch. This arch has no USB-disk backend, so a request never reaches one and the question is
-/// moot; the read/write primitives already answer false.
-pub fn usb_disk_absent() -> bool { true }
 
 
 // No GPIO on this arch (the ARM `gpio` shell command is Pi-only).
 pub fn gpio_op(_op: u32, _pin: u32) -> i64 { -1 }
-pub fn net_frame_rx(_dst: &mut [u8]) -> usize { 0 }
-pub fn net_info() -> Option<([u8; 6], bool)> { None }
 
 /// Switch the local core to a new stack top (boot only). Used once at kernel entry to move off the
 /// bootloader's tiny stack onto the kernel's own before any locals are allocated. `#[inline(always)]`
@@ -512,7 +511,7 @@ pub fn halt_all_cores() -> ! {
     // core still halts below.
     unsafe { boot::broadcast_nmi_all_but_self() };
     // SAFETY: panic path - we want to stop all execution permanently.
-    unsafe { core::arch::asm!("cli", options(nostack, nomem)) };
+    unsafe { core::arch::asm!("cli", options(nostack)) };
     loop {
         // SAFETY: hlt with IF=0 is safe; we never exit this loop.
         unsafe { core::arch::asm!("hlt", options(nostack, nomem)) };
@@ -555,7 +554,7 @@ pub fn hardware_reset() -> ! {
     }
 
     // SAFETY: CLI so no ISR interferes with the reset port writes on this core.
-    unsafe { core::arch::asm!("cli", options(nostack, nomem)) };
+    unsafe { core::arch::asm!("cli", options(nostack)) };
 
     // SAFETY: all of these are architectural reset mechanisms; each either resets the
     // platform (ending execution) or is harmless if the platform ignores it.
@@ -641,7 +640,7 @@ pub fn note_user_task(_slot: usize) {}
 pub fn serial_write_byte(b: u8) {
     use core::sync::atomic::Ordering;
     // Bounded best-effort lock acquire: a wedged SERIAL_LOCK must never spin a
-    // core forever with IF=0 (see bugs/1_CROSS_CORE_IPC_REPLY_TO_BSP_STALLS.md).
+    // core forever with IF=0 (see backlog/fixed/96-a-cross-core-reply-to-the-bsp-never-reaches-its-receiver.md).
     let mut got = false;
     let mut t = 0u32;
     while t < SERIAL_LOCK_SPIN_CAP {
@@ -986,8 +985,9 @@ pub static CONSOLE_ECHO_ENABLED: core::sync::atomic::AtomicBool =
 
 /// Set keystroke echo on/off. Called from the `ConsoleEcho` syscall by a service
 /// holding the CONSOLE_READ cap (the shell, or a foreground app).
-pub fn set_console_echo(on: bool) {
+pub fn set_console_echo(on: bool) -> bool {
     CONSOLE_ECHO_ENABLED.store(on, core::sync::atomic::Ordering::Release);
+    true
 }
 
 /// The task slot that currently owns console input (keyboard) **exclusively**, or
@@ -1006,17 +1006,19 @@ pub static CONSOLE_FOREGROUND: core::sync::atomic::AtomicU32 =
 /// Claim exclusive console input for `task_slot`. After this, only that task's
 /// console reads return bytes; every other task reads empty. Gated upstream by the
 /// CONSOLE_READ cap (the `ConsoleForeground` syscall).
-pub fn claim_console_foreground(task_slot: u32) {
+pub fn claim_console_foreground(task_slot: u32) -> bool {
     CONSOLE_FOREGROUND.store(task_slot, core::sync::atomic::Ordering::Release);
+    true
 }
 
 /// Release exclusive console input back to the unclaimed state (any CONSOLE_READ
 /// holder may read again). Idempotent; the runner calls it on finish or `q`,
 /// after it has ensured a live shell exists to hand control back to. Wakes any task
 /// parked in a muted blocking read so it resumes at once.
-pub fn release_console_foreground() {
+pub fn release_console_foreground() -> bool {
     CONSOLE_FOREGROUND.store(u32::MAX, core::sync::atomic::Ordering::Release);
     wake_console_waiter();
+    true
 }
 
 /// Release the console foreground IF `task_slot` is the current owner. A dying owner must release so a
@@ -1075,10 +1077,11 @@ static BOOT_DISMISSED: core::sync::atomic::AtomicBool = core::sync::atomic::Atom
 /// a `chaos max-carnage` sweep that kills the shell every round - calls this again on startup, but there is
 /// no boot screen to dismiss then, and re-clearing would wipe whatever is on screen (the operator's chaos
 /// panel). So every later call is a no-op: the screen is left exactly as it is.
-pub fn console_boot_complete() {
-    if BOOT_DISMISSED.swap(true, core::sync::atomic::Ordering::AcqRel) { return; }
+pub fn console_boot_complete() -> bool {
+    if BOOT_DISMISSED.swap(true, core::sync::atomic::Ordering::AcqRel) { return true; }
     BOOT_LOG_TO_FB.store(false, core::sync::atomic::Ordering::Release);
     crate::bootcon::clear_and_home();
+    true
 }
 
 /// Set true by the USB keyboard driver (xHCI) once it has finished its setup -
@@ -1274,7 +1277,13 @@ pub fn pci_cfg_read32(sel: u32, off: u16) -> Option<u32> {
 /// the same fact: `pci::nic()` answers "is there a PCI ethernet controller", this answers "is there an
 /// SoC one", and a machine has whichever it has. Merging them into one static was what put a
 /// non-PCI device's presence into a variable called `pci::NIC_FOUND`.
-pub fn soc_nic_present() -> bool { false }
+///
+/// It answers WHICH one (`task::soc_nic`), not only whether, because a driver for an SoC MAC has no
+/// other way to know which silicon it was granted: there is no vendor/device pair to read
+/// (`backlog/fixed/21`). None on this port.
+pub fn soc_nic() -> u32 { crate::task::soc_nic::NONE }
+/// Which system-on-chip this is (`task::soc`): a PC has none this kernel names.
+pub fn soc() -> u32 { crate::task::soc::NONE }
 /// Is a device of this fixed kind (`task::kind`) on this board? None here: the arch answers by KIND,
 /// never by the name of a service (`docs/audio.md`, "No service names in the kernel").
 pub fn fixed_device_present(_kind: u32) -> bool { false }
@@ -1360,6 +1369,9 @@ unsafe fn inb(port: u16) -> u8 {
 ///
 /// x86 DMA is cache-coherent: the arena stays cacheable and needs no maintenance.
 pub const DMA_ARENA_UNCACHED: bool = false;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). Nothing to do here: x86 DMA is cache-coherent and the arena is cacheable.
+pub fn publish_dma_arena(_phys: u64, _len: usize) {}
 
 /// Where a driver's DMA arena is mapped in ITS address space.
 ///

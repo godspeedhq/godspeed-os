@@ -33,6 +33,11 @@ host, policy in a service).
 4. **The supervisor's own restart reconciles.** A respawned supervisor (CLAUDE.md 6.2) asks each USB
    host what is attached, adopts the drivers already running for those devices, starts the missing
    ones and stops any whose device is gone - the reconcile it already does for every other service.
+   Gone means every host the driver is wired to has answered: the hosts answer in no fixed order, and on
+   the T630 `ehci`'s empty report arriving first stopped a running `wifi-usb` on 10 of 63 respawns
+   (`UsbState::gone`, 2026-11-02). On the T630 card at `790b6c90` (2026-11-03) the one respawn of
+   30 that lived long enough to hear the hosts heard `ehci` first and kept `wifi-usb` running, joined;
+   pulling the dongle still stopped it, once, and plugging it in started it and it rejoined.
 
 What stays as it is: the keyboard, mouse and disk paths inside the hosts. This is for devices a host
 does not drive itself.
@@ -47,8 +52,10 @@ supervisor (8.9):
 The **binding generation** names one bind on that host. `usbfn::OP_INFO` returns it as well (built
 2026-10-12, `2e3c4052`), so the started driver - and a driver comparing after any re-enumeration - can tell
 "the same dongle, still bound" from "the same kind of dongle, bound again" (a replug, or a host re-scan that
-reset it). It is taken from the machine's counter (`usbfn::next_gen`), so a restarted host does not repeat
-its previous instance's, where that counter is calibrated and running. Before it, on `xhci` a
+reset it). Since 2026-10-28 its high 16 bits are the host's instance - the kernel's restart count for its name,
+`ServiceContext::instance` - and its low 16 that instance's bind count (`usbfn::next_gen`), so a restarted
+host never repeats its previous instance's, whatever its clock does (it was taken from the machine's counter
+until then, which could not promise that where the counter was uncalibrated; `backlog/fixed/84` C2). Before it, on `xhci` a
 re-enumeration of the same dongle read as unchanged (`docs/wifi-usb.md` 25).
 
 Supervisor to host, for the reconcile: `ASK` (`usbdev::ASK`, one byte, no reply capability). The host
@@ -109,7 +116,8 @@ notices - so `wifi` still reports no radio there, and the front sockets are stil
 The design above names "an interface class later" for the match table. What was built instead is narrower and
 needs no class: `xhci` and `dwc2` bind, beside the dongle, any device whose first interface is vendor-specific
 (class 0xFF) - the classes a host has no driver of its own for - and report it with the same `usbdev` report.
-The supervisor matches the report against `USB_MATCH` AND against the installed driver packages that name a
+The supervisor matches the report against the built-in drivers whose contract names that device by `hw_usb`
+(`usb_matches`; until 2026-12-06 a table in its own text) AND against the installed driver packages that name a
 device by `hw_usb`, and a package wins: it is started with the reporting host as its peer, and the built-in
 driver of that device (`wifi-usb`, for the dongle) is kept down while it is installed. The package speaks the
 function protocol through `gs::driver::bus`. One bound device per host still holds. Shown in QEMU with the FTDI

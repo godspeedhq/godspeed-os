@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The TOML a registry serves for a package, read line by line without a heap.
 //!
 //! The package index and the manifest are TOML that the developer CLI writes, and the shared crate reads

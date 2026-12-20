@@ -30,7 +30,7 @@ amendment 2026-09-23: five of five). So a shutdown is not a rescue. It does thre
 1. **It loses nothing you believe is saved.** File DATA written by `write_at` may still be in the device's cache
    (CLAUDE.md 6.1, 2026-07-25: "unflushed FILE DATA can be lost on a power cut"). One flush closes that.
 2. **It leaves nothing half-made.** A copy in flight has its whole extent allocated up front, so cutting it leaves
-   a full-size file with an undefined tail (`services/copier/CLAUDE.md`). Cancelling it first removes the file.
+   a full-size file with an undefined tail (`services/copier/README.md`). Cancelling it first removes the file.
 3. **It says what happened.** The machine is off, or the kernel says every core is halting and it is safe to
    switch off - never one claimed for the other.
 
@@ -151,10 +151,10 @@ One syscall, `PowerOff` (56). The power-off ops are gated by `POWER_OFF` (resour
 
 - **op 0, now**: does not return. The machine is off, or every core is halted. (A reboot now is `Reboot`, 18.)
 - **op 1 / op 3, at `secs`** (1 ..= 24 h): set the machine's one pending action, a power-off (1) or a reboot (3).
-  **Earliest wins**: a request for LATER than a pending one of the same kind is refused (code 1) and names it, so
-  no holder can postpone what another asked for; one for sooner moves it forward. **One action**: while one kind
-  is pending, a request for the other is refused (code 2), so a reboot can never quietly swallow a shutdown or the
-  other way round.
+  **One slot**: while one is pending, a request of the same kind is refused (code 1) and the pending one kept,
+  sooner or later; to change the time, cancel and set again. The kernel does not choose between two holders' times
+  (it kept the earlier until 2026-12-14, `backlog/fixed/130`). **One action**: while one kind is pending, a request for
+  the other is refused (code 2), so a reboot can never quietly swallow a shutdown or the other way round.
 - **op 2 / op 4, cancel**: any holder of the right clears a pending power-off (2) or reboot (4); code 2 when the
   pending one is the other kind, which is kept.
 - **Every set and cancel is logged** with the caller's name, from the task that called - nothing is looked up by
@@ -187,7 +187,7 @@ No, and MISCIS stays at six. Turning the machine off is reboot's sibling: the sa
 firmware call on RISC-V, the ACPI tables the kernel already reads on x86 - mechanism on channels the kernel already
 owns, the argument the `DevicePower` and `CpuClock` amendments made (CLAUDE.md 12.3). The deadline is one more
 timed action on the scheduler's existing tick. The kernel holds no policy: when, and whether, are the holder's, and
-the bounds (one deadline, earliest wins, 24 h) are limits on a value, as a queue depth is. What grows is
+the bounds (one deadline, one slot, 24 h) are limits on a value, as a queue depth is. What grows is
 **surface** - the syscall, its ops, the query, the resource and the seam member - which Commandment I pins and the
 CLAUDE.md 12.3 amendment of 2026-10-14 records.
 
@@ -208,7 +208,7 @@ deadline readable by all and announced by `power` whenever it starts, monotonic 
 2. **A second holder, when one is wanted** (the PCs' power button, a battery or thermal limit): it holds
    `POWER_OFF` itself, acts only on its own inputs, and never offers "shut down on request" to other services - a
    holder that did would reopen the anonymous door one level up. With more than one holder the single deadline is
-   still exact (earliest wins, any holder cancels). A per-holder request list, where each cancels only its own, is
+   still exact (one slot, any holder cancels). A per-holder request list, where each cancels only its own, is
    the refinement; it needs an identity that survives a restart, which is a name, and the kernel keeps no
    name-keyed tables, so that is decided when the second holder arrives.
 3. **`reboot`** (S6, built 2026-10-15): the same kernel deadline holds "turn off or reboot at T", with the shell

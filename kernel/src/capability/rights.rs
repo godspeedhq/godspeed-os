@@ -8,7 +8,11 @@
 /// at insertion (`CapTable::insert` checks nothing): every transfer path installs a
 /// copy of a cap the sender already holds, or one narrowed by `without`/`narrow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rights(pub(crate) u8);
+// Creusot models a derived `PartialEq` through this; the kernel's build never sees it (`tests/creusot`).
+#[cfg_attr(creusot, derive(creusot_std::model::DeepModel))]
+// `pub`, not `pub(crate)`: the kernel is one crate, so the two grant the same access, and Creusot refuses a
+// `pub` constant built from a less visible field.
+pub struct Rights(pub u8);
 
 impl Rights {
     pub const READ:   Rights = Rights(1 << 0);
@@ -17,24 +21,48 @@ impl Rights {
     pub const RECV:   Rights = Rights(1 << 3);
     pub const GRANT:  Rights = Rights(1 << 4);
     pub const REVOKE: Rights = Rights(1 << 5);
+    /// Not a right but a limit on the others: this cap carries ONE message (7.4). It is what makes a
+    /// reply cap one-shot. Adding it only ever takes authority away, so it is the one bit a derive may
+    /// set (`DeriveCap`), `narrow` keeps it, and `all` leaves it out.
+    pub const ONCE:   Rights = Rights(1 << 6);
 
     pub const fn empty() -> Self { Rights(0) }
     pub const fn all()   -> Self { Rights(0b0011_1111) }
 
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result == (other.0 & !self.0 == 0u8)))]
     pub fn contains(self, other: Rights) -> bool {
         (self.0 & other.0) == other.0
     }
 
-    /// Narrow `self` to the intersection with `mask`. Never widens.
+    /// Narrow `self` to the intersection with `mask`. Never widens, and never drops `ONCE`, which a
+    /// mask that did not name it would otherwise turn back into a cap of many uses.
+    ///
+    /// The contract is proved by Creusot over this function as it ships (`tests/creusot`), for every
+    /// rights byte; the kernel's own build never sees the attributes.
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.0 & !self.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.0 & !(mask.0 | 64u8) == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.0 & 64u8 == self.0 & 64u8))]
     pub fn narrow(self, mask: Rights) -> Rights {
-        Rights(self.0 & mask.0)
+        Rights(self.0 & (mask.0 | Self::ONCE.0))
     }
 
-    /// Remove `mask`'s bits from `self` - only ever clears bits, never widens (SEC-7).
+    /// Remove `mask`'s bits from `self` - only ever clears bits, never widens (SEC-7). Proved by Creusot,
+    /// as `narrow` is.
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.0 & mask.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.0 & !self.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(self.0 & !mask.0 & !result.0 == 0u8))]
     pub fn without(self, mask: Rights) -> Rights {
         Rights(self.0 & !mask.0)
     }
 
+    /// Every right of either, and nothing else. Proved by Creusot, as `narrow` is.
+    #[cfg_attr(creusot, creusot_std::macros::bitwise_proof)]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(self.0 & !result.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(other.0 & !result.0 == 0u8))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result.0 & !(self.0 | other.0) == 0u8))]
     pub fn union(self, other: Rights) -> Rights {
         Rights(self.0 | other.0)
     }
@@ -110,6 +138,41 @@ mod tests {
         assert_eq!((a | b).0, a.union(b).0);
     }
 
+    /// Overlapping operands: a right held on both sides stays held (an exclusive-or would drop it).
+    #[test]
+    fn bitor_keeps_a_right_both_sides_hold() {
+        let a = Rights::READ | Rights::GRANT;
+        let b = Rights::GRANT | Rights::SEND;
+        assert_eq!((a | b).0, (Rights::READ | Rights::GRANT | Rights::SEND).0);
+        assert_eq!((a | a).0, a.0);
+    }
+
+    /// A cap of one use stays one through any narrowing.
+    #[test]
+    fn narrow_never_drops_once() {
+        let r = Rights::SEND | Rights::GRANT | Rights::ONCE;
+        assert!(r.narrow(Rights::SEND).contains(Rights::ONCE));
+        assert!(!r.narrow(Rights::READ).contains(Rights::SEND));
+        assert!(!(Rights::SEND).narrow(Rights::SEND).contains(Rights::ONCE), "narrow adds nothing");
+    }
+
+    /// `without` clears exactly the mask and keeps everything else (SEC-7 strips GRANT this way).
+    #[test]
+    fn without_clears_exactly_the_mask() {
+        let r = Rights::READ | Rights::SEND | Rights::GRANT;
+        assert_eq!(r.without(Rights::GRANT).0, (Rights::READ | Rights::SEND).0);
+        assert_eq!(r.without(Rights::WRITE).0, r.0, "a right not held is not added");
+        assert_eq!(r.without(Rights::empty()).0, r.0);
+        assert_eq!(r.without(Rights::all()).0, 0);
+    }
+
+    /// Each named right is its own bit.
+    #[test]
+    fn the_named_rights_are_the_six_low_bits() {
+        let named = [Rights::READ, Rights::WRITE, Rights::SEND, Rights::RECV, Rights::GRANT, Rights::REVOKE];
+        for (i, r) in named.iter().enumerate() { assert_eq!(r.0, 1 << i); }
+    }
+
     #[test]
     fn empty_contains_nothing() {
         let e = Rights::empty();
@@ -123,7 +186,8 @@ mod tests {
     // Only the lower 6 bits are used; generate values in that range.
 
     proptest! {
-        /// narrow(a, b) == a & b: never sets bits absent from either operand (§7.3 non-escalating).
+        /// Over the six rights, narrow(a, b) == a & b: never sets a bit absent from either operand
+        /// (§7.3 non-escalating). `ONCE`, which narrow keeps, is `narrow_never_drops_once`.
         #[test]
         fn narrow_result_equals_bitwise_and(
             a in 0u8..=0b0011_1111u8,

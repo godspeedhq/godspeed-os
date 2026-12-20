@@ -1,8 +1,13 @@
 [package]
 name = "godspeed-sdk"
+license = "MIT OR Apache-2.0"
 version.workspace = true
 edition = "2021"
 
 [lib]
 name = "godspeed_sdk"
 path = "src/lib.rs"
+
+# The supervisor's message format, re-exported as `service_context::{supcmd, death, hwclass}`.
+[dependencies]
+godspeed-supcmd = { path = "../../lib/supcmd" }

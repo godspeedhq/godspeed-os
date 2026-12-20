@@ -146,6 +146,38 @@ static SERIAL_LOCK: AtomicBool = AtomicBool::new(false);
 /// where the alternative is no line at all. Same trade x86 makes, for the same reason.
 const SERIAL_LOCK_SPIN_CAP: u32 = 2_000_000;
 
+/// Who holds `SERIAL_LOCK`, for the halt dump: the hart plus one, or 0 when nobody does.
+///
+/// **A lock that is never released costs every later writer the whole bound, and until this nothing
+/// could say who took it.** A VisionFive run went from clean lines to one write every 120 ms, short or
+/// long, for fifteen seconds until the panic. So the holder records itself and what it was printing.
+static SERIAL_HOLDER: AtomicU32 = AtomicU32::new(0);
+/// The first bytes of the text being printed under the lock, and how far through it the holder got.
+const SERIAL_HELD_BYTES: usize = 48;
+static SERIAL_HELD_TEXT: [core::sync::atomic::AtomicU8; SERIAL_HELD_BYTES] =
+    [const { core::sync::atomic::AtomicU8::new(0) }; SERIAL_HELD_BYTES];
+static SERIAL_HELD_LEN: AtomicUsize = AtomicUsize::new(0);
+static SERIAL_HELD_POS: AtomicUsize = AtomicUsize::new(0);
+/// Writers that gave up on the lock, and when the first of them did.
+static SERIAL_CAPPED: AtomicU32 = AtomicU32::new(0);
+static SERIAL_FIRST_CAP: portable_atomic::AtomicU64 = portable_atomic::AtomicU64::new(0);
+
+/// Record this hart as the holder of what it just took.
+fn serial_note_hold(s: &[u8]) {
+    SERIAL_HOLDER.store(hart_id() as u32 + 1, Ordering::Relaxed);
+    SERIAL_HELD_LEN.store(s.len(), Ordering::Relaxed);
+    SERIAL_HELD_POS.store(0, Ordering::Relaxed);
+    for (i, slot) in SERIAL_HELD_TEXT.iter().enumerate() {
+        slot.store(s.get(i).copied().unwrap_or(0), Ordering::Relaxed);
+    }
+}
+
+/// Give the lock back. Only a writer that took it may call this.
+fn serial_lock_release() {
+    SERIAL_HOLDER.store(0, Ordering::Relaxed);
+    SERIAL_LOCK.store(false, Ordering::Release);
+}
+
 /// Take the lock if it can be had within the bound. Returns whether it was.
 fn serial_lock_acquire() -> bool {
     let mut t = 0u32;
@@ -158,6 +190,9 @@ fn serial_lock_acquire() -> bool {
         }
         core::hint::spin_loop();
         t += 1;
+    }
+    if SERIAL_CAPPED.fetch_add(1, Ordering::Relaxed) == 0 {
+        SERIAL_FIRST_CAP.store(sbi::time(), Ordering::Relaxed);
     }
     false
 }
@@ -611,6 +646,18 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
         print_str("riscv64: TRAP VECTOR REFUSED - handler address is not 4-byte aligned\n");
     }
 
+    // `kernel-wx-test`: write one byte of `.text` back to itself, so W^X is shown to refuse it - a store
+    // page fault and every hart halted - where the old map took it in silence (backlog/90 D21).
+    #[cfg(feature = "kernel-wx-test")]
+    {
+        print_str("kernel-wx-test: writing to the kernel's own text\n");
+        let at = (&raw const __kernel_start) as *mut u8;
+        // SAFETY: test builds only. The byte written is the byte read, so the image is unchanged if the
+        // store is allowed; with W^X it faults, which is the point.
+        unsafe { at.write_volatile(at.read_volatile()) };
+        print_str("kernel-wx-test: the write to text was ALLOWED\n");
+    }
+
     probe_rdcycle();
     calibrate_cycle_counter();
 
@@ -618,6 +665,10 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
     // own node: its first range is the registers and its second is a memory window that reads zeros
     // and exists solely to be written through. Wanted before the display, because the display is
     // what needs it.
+    // Which SoC this is (`soc`, InspectKernel query 30), from the same tree every JH7110 block below is read from.
+    if tree.find_compatible_prop("starfive,jh7110-syscrg", "reg").is_some() {
+        SOC.store(crate::task::soc::JH7110, core::sync::atomic::Ordering::Release);
+    }
     if let Some(reg) = tree.find_compatible_prop("starfive,jh7110-ccache", "reg") {
         // THREE ranges of four cells each, big-endian, and the one that matters is the THIRD.
         //
@@ -702,6 +753,7 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
                 v
             };
             let mut xhci = 0u64;
+            let mut xhci_len = 0u64;
             if let Some(ranges) = tree.find_compatible_prop("starfive,jh7110-usb", "ranges") {
                 if let Some(reg) = tree.find_compatible_prop("cdns,usb3", "reg") {
                     if ranges.len() >= 16 && reg.len() >= 12 {
@@ -709,6 +761,10 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
                         let parent = (be32(ranges, 1) << 32) | be32(ranges, 2);
                         // The controller's ranges are otg, xhci, dev - the second is the host half.
                         xhci = parent + be32(reg, 2);
+                        // ...and its size, the cell after it: what the `xhci` grant is (backlog/fixed/85).
+                        if reg.len() >= 16 {
+                            xhci_len = be32(reg, 3);
+                        }
                     }
                 }
             }
@@ -717,7 +773,7 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
                 .find_compatible("starfive,jh7110-usb-phy", &[], &mut w10)
                 .map(|r| r.base)
                 .unwrap_or(0);
-            usb::set_bases(crg, stg_syscon, xhci, sys.unwrap_or(0), syscon.unwrap_or(0), phy);
+            usb::set_bases(crg, stg_syscon, xhci, xhci_len, sys.unwrap_or(0), syscon.unwrap_or(0), phy);
             let mut w11: [Option<u32>; 0] = [];
             if let Some(reg) = tree.find_compatible("starfive,jh7110-sys-pinctrl", &[], &mut w11) {
                 usb::set_pinctrl_base(reg.base);
@@ -754,10 +810,10 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
                 .map(|r| r.base)
                 .unwrap_or(0);
             let mut w13: [Option<u32>; 0] = [];
-            let mac = tree
+            let (mac, mac_len) = tree
                 .find_compatible("starfive,jh7110-dwmac", &[], &mut w13)
-                .map(|r| r.base)
-                .unwrap_or(0);
+                .map(|r| (r.base, r.size))
+                .unwrap_or((0, 0));
             // The system controller again, looked up here rather than carried down from the display
             // block that found it first: this stage runs whether or not that one did, and a base
             // borrowed across an `if` it does not control is a base that is zero on the day the
@@ -767,7 +823,7 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
                 .find_compatible("starfive,jh7110-sys-syscon", &[], &mut w14)
                 .map(|r| r.base)
                 .unwrap_or(0);
-            net::set_bases(aon, sys.unwrap_or(0), mac, net_syscon);
+            net::set_bases(aon, sys.unwrap_or(0), mac, mac_len, net_syscon);
             net::init();
         }
 
@@ -877,6 +933,12 @@ extern "C" fn riscv_boot_main(hartid: usize, fdt: *const u8) -> ! {
     // Per-core scheduler arenas, then this core's identity, then READY - in that order, because
     // `lapic_to_core_id` matches only a core that has been marked ready, and `spawn_supervisor`
     // places its task on core 0 through that mapping.
+    // A guard page below every kernel stack, before the first is handed out and before any other hart
+    // or task root exists - the contract `install_kstack_guards` states. It was never called on this
+    // port, and the arch half was an empty stub, so an overflow ran silently into the next task's stack
+    // (backlog/90 D20). After the selftests, which build and free a root of their own.
+    crate::task::install_kstack_guards();
+
     crate::task::scheduler::init_arenas(crate::smp::percpu::num_cores());
     crate::smp::core::mark_ready(0);
 
@@ -1110,7 +1172,8 @@ pub const DRIVER_MMIO_VA: u64 = 0x6000_0000;
 /// "No service names in the kernel"). One on this port: the VisionFive's WiFi radio's SD host, `mmc1`,
 /// and only where the boot census saw it answer (`sdio::present`) - QEMU's `virt` has none, so it gets
 /// nothing. One page: the `dw_mmc` registers and its FIFO window (at +0x100 or +0x200) both fit in it.
-pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u64, u64)> {
+/// `_param` is the setup value a kind is given (the audio PWM clock rate); no kind here takes one.
+pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32, _param: u32) -> Option<(u64, u64)> {
     use crate::memory::frame::PhysAddr;
     use page_tables::{PageFlags, VirtAddr};
     if kind != crate::task::kind::WIFI_SDIO {
@@ -1126,9 +1189,6 @@ pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u
     Some((DRIVER_MMIO_VA, 0x1000))
 }
 
-// USB-net bridge stubs: on this arch the NIC is a userspace driver (the e1000 on PCI under QEMU, the
-// SoC's `dwmac` on the VisionFive), not an in-kernel USB device.
-pub fn net_frame_tx(_frame: &[u8]) -> bool { false }
 // ---- THE JH7110's TRUE RANDOM NUMBER GENERATOR (`hw_random`, InspectKernel query 19) ----------------
 //
 // The seam every port answers (`aarch64` with the Pi 4's RNG200). Until this, riscv64 answered `None`,
@@ -1319,14 +1379,6 @@ pub fn emmc_base_clock_hz() -> u32 { 0 }
 /// No board mailbox on this architecture: the driver uses whatever the chip holds. See query 23.
 pub fn board_mac_packed() -> Option<u64> { None }
 
-/// USB mass-storage block device. NO port has an in-kernel USB stack any more - `arch/arm/dwc2.rs`
-/// and `arch/aarch64/xhci.rs` were both deleted (§6.4, 2026-08-09 and 2026-08-17) - so disks are
-/// userspace drivers everywhere and this always answers "no device". The USB_DISK syscalls (46-49)
-/// are a dead ABI; nothing holds the capability (`task/mod.rs`: `usb_disk: false`).
-pub fn usb_disk_sectors() -> u64 { 0 }
-pub fn usb_disk_read(_lba: u64, _dst: &mut [u8]) -> bool { false }
-pub fn usb_disk_write(_lba: u64, _src: &[u8]) -> bool { false }
-pub fn usb_disk_flush() -> bool { false }
 /// How long a core may go dark before the machine says so, in ticks of the counter the scheduler
 /// stamps with.
 ///
@@ -1353,17 +1405,10 @@ pub fn liveness_deadline_cycles() -> u64 {
     boot::tsc_ticks_per_quantum().saturating_mul(QUANTA_PER_SEC * LIVENESS_SECS)
 }
 
-pub fn usb_disk_busy() -> bool { false }
-/// Is there no USB disk attached at all? Distinct from busy - see `USB_DISK_ABSENT` in the syscall
-/// dispatch. This arch has no USB-disk backend, so a request never reaches one and the question is
-/// moot; the read/write primitives already answer false.
-pub fn usb_disk_absent() -> bool { true }
 
 
 // No GPIO on this arch (the ARM `gpio` shell command is Pi-only).
 pub fn gpio_op(_op: u32, _pin: u32) -> i64 { -1 }
-pub fn net_frame_rx(_dst: &mut [u8]) -> usize { 0 }
-pub fn net_info() -> Option<([u8; 6], bool)> { None }
 pub use syscall_entry::{
     copy_user_to_kernel, read_cycle_counter, read_user_bytes, validate_user_ptr, write_user_bytes,
 };
@@ -1408,10 +1453,11 @@ pub fn panic_halt_check() {
 /// hart's last stage and interrupt count are exactly the two facts that turn "core 0 wedged" into a
 /// phase of the trap handler.
 ///
-/// Written through the LOCK-FREE serial path on purpose. A wedged hart may be holding the console
-/// lock - that is one of the shapes being hunted - and a diagnostic that waits for a lock held by
-/// the thing it is diagnosing prints nothing at all, which is how the machine came to go silent in
-/// the first place.
+/// Written through the bounded serial path on purpose. A wedged hart may be holding the console
+/// lock - that is one of the shapes being hunted - so each write waits at most
+/// `SERIAL_LOCK_SPIN_CAP` and then writes regardless: the dump is slow under a stuck lock, and a
+/// diagnostic that waited for good would print nothing at all, which is how the machine came to go
+/// silent in the first place.
 pub fn halt_all_cores() -> ! {
     // ONE WRITER. Every hart that panics arrives here, and the liveness watchdog panics on EVERY
     // core that notices a dark one - so the last wedge printed this dump three times, concurrently,
@@ -1428,6 +1474,14 @@ pub fn halt_all_cores() -> ! {
         loop {
             core::hint::spin_loop();
         }
+    }
+    // Read before the first line below, which takes the lock itself if it is free.
+    let holder = SERIAL_HOLDER.load(Ordering::Relaxed);
+    let (held_len, held_pos) = (SERIAL_HELD_LEN.load(Ordering::Relaxed), SERIAL_HELD_POS.load(Ordering::Relaxed));
+    let mut held = [0u8; SERIAL_HELD_BYTES];
+    for (out, slot) in held.iter_mut().zip(SERIAL_HELD_TEXT.iter()) {
+        let b = slot.load(Ordering::Relaxed);
+        *out = if (0x20..0x7f).contains(&b) { b } else { b'.' };
     }
     serial_write_bytes_lockfree(b"kernel: hart stages at halt (stage/irqs) -");
     for hart in 0..MAX_HART_ID {
@@ -1459,10 +1513,52 @@ pub fn halt_all_cores() -> ! {
         }
     }
     serial_write_bytes_lockfree(b"\n  stages: 1 trap-entry 2 timer-rearmed 3 usermode-hook 4 fb-publish 5 neutral-sched 6 tick-done 7 trap-exit 8 syscall 9 ipi-drain 10 idle-wfi 11 timer-enter(pre-SBI) 12 fault-report 13 kill 14 in-drain 15 past-drain(pick_next) 16 halted-by-another-hart 17 pre-switch 18 switch-enter 19 switch-armed 20 HALTED-AFTER-KERNEL-FAULT(read the TRAP line above, not this) (syscall NR shown as sN)\n");
+    let now = sbi::time();
+    // WHO HELD THE SERIAL LOCK, and what each hart last trapped on. A stage says which phase a hart
+    // reached; these say what it was printing and which instruction it stopped at.
+    serial_write_bytes_lockfree(b"  serial lock: ");
+    if holder == 0 {
+        serial_write_bytes_lockfree(b"free");
+    } else {
+        serial_write_bytes_lockfree(b"held by h");
+        emit_dec_lockfree(holder as u64 - 1);
+        serial_write_bytes_lockfree(b" at byte ");
+        emit_dec_lockfree(held_pos as u64);
+        serial_write_bytes_lockfree(b" of ");
+        emit_dec_lockfree(held_len as u64);
+        serial_write_bytes_lockfree(b": ");
+        serial_write_bytes_lockfree(&held[..held_len.min(SERIAL_HELD_BYTES)]);
+    }
+    serial_write_bytes_lockfree(b"; writers gave up ");
+    emit_dec_lockfree(SERIAL_CAPPED.load(Ordering::Relaxed) as u64);
+    serial_write_bytes_lockfree(b" times, first ");
+    emit_dec_lockfree(now.saturating_sub(SERIAL_FIRST_CAP.load(Ordering::Relaxed)));
+    serial_write_bytes_lockfree(b" ago\n  last trap (traps/sepc/scause):");
+    for hart in 0..MAX_HART_ID {
+        let traps = CORE_TRAP_COUNT[hart].load(Ordering::Relaxed);
+        if traps == 0 {
+            continue;
+        }
+        serial_write_bytes_lockfree(b" h");
+        emit_dec_lockfree(hart as u64);
+        serial_write_bytes_lockfree(b"=");
+        emit_dec_lockfree(traps);
+        serial_write_bytes_lockfree(b"/");
+        serial_write_hex_lockfree(CORE_TRAP_SEPC[hart].load(Ordering::Relaxed));
+        serial_write_bytes_lockfree(b"/");
+        serial_write_hex_lockfree(CORE_TRAP_CAUSE[hart].load(Ordering::Relaxed));
+    }
+    // Whether the screen was still being published: the display reads memory, not this cache.
+    serial_write_bytes_lockfree(b"\n  cache flush: busy=");
+    emit_dec_lockfree(CCACHE_BUSY.load(Ordering::Relaxed) as u64);
+    serial_write_bytes_lockfree(b" skipped=");
+    emit_dec_lockfree(CCACHE_SKIPPED.load(Ordering::Relaxed) as u64);
+    serial_write_bytes_lockfree(b" last publish ");
+    emit_dec_lockfree(now.saturating_sub(FB_LAST_PUBLISH.load(Ordering::Relaxed)));
+    serial_write_bytes_lockfree(b" ago\n");
     // The idle sample, for any hart that ever halted. `now` is the wall clock as that hart last saw
     // it, so comparing it against `deadline` says whether the wake it was waiting for was already
     // due - and STIE (bit 5 of sie) says whether it could have been delivered at all.
-    let now = sbi::time();
     serial_write_bytes_lockfree(b"  idle sample (hart: armed-in/last-seen-ago/stie/stip) now=");
     emit_dec_lockfree(now);
     for hart in 0..MAX_HART_ID {
@@ -1605,9 +1701,12 @@ pub fn power_off() -> &'static str {
 /// below so it cannot be split.
 pub fn serial_write_byte(b: u8) {
     let got = serial_lock_acquire();
+    if got {
+        serial_note_hold(&[b]);
+    }
     putc(b);
     if got {
-        SERIAL_LOCK.store(false, Ordering::Release);
+        serial_lock_release();
     }
 }
 
@@ -1619,11 +1718,17 @@ pub fn serial_write_byte(b: u8) {
 /// and doing it per byte would leave exactly the gaps two harts interleave through.
 pub fn serial_write_bytes_lockfree(s: &[u8]) {
     let got = serial_lock_acquire();
-    for &b in s {
+    if got {
+        serial_note_hold(s);
+    }
+    for (i, &b) in s.iter().enumerate() {
+        if got {
+            SERIAL_HELD_POS.store(i, Ordering::Relaxed);
+        }
         putc(b);
     }
     if got {
-        SERIAL_LOCK.store(false, Ordering::Release);
+        serial_lock_release();
     }
     mirror_to_screen(s);
 }
@@ -1716,15 +1821,90 @@ pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {
     // mirrors the serial write to the screen rather than writing the screen separately, so the flag
     // selects nothing here. What it did select was whether the early-boot log captured the bytes,
     // which is not what any caller is asking about.
-    let _ = to_fb;
+    //
+    // It does one thing now: output from the foreground owner RENEWS its claim. `to_fb` is true exactly when
+    // the writer owns the console or nobody does - the predicate the gate uses - and drawing is the evidence
+    // that a full-screen app is still doing the job it took the console for. Same as the Pi 2 (`arch/arm`).
+    if to_fb && CONSOLE_FOREGROUND.load(Ordering::Acquire) != u32::MAX {
+        CONSOLE_FG_RENEWED.store(read_cycle_counter(), Ordering::Relaxed);
+    }
     serial_write_bytes_lockfree(s);
 }
-pub fn set_console_echo(on: bool) { let _ = on; }
-pub fn claim_console_foreground(task_slot: u32) {}
-pub fn release_console_foreground() {}
-pub fn release_console_foreground_if_owner(task_slot: u32) {}
-pub fn console_foreground_allows(task_slot: u32) -> bool { true }
-pub fn console_boot_complete() {}
+// No console echo on this port: it says so, and its syscall answers -1 (backlog/90 D27).
+pub fn set_console_echo(on: bool) -> bool { let _ = on; false }
+
+// Console FOREGROUND. `u32::MAX` = unclaimed (anyone may read); otherwise the task slot of the full-screen app
+// that owns the console. Same semantics as the Pi 2 (`arch/arm/mod.rs`) and x86.
+//
+// These were stubs, with the claim refused and `console_foreground_allows` hardwired to `true`. So the shell never
+// stepped aside for `chaos`: it sat blocked in `console_read` through the whole storm, and when `chaos` ended
+// nothing woke it - `gsh>` came back only when someone pressed Enter (the VisionFive card, 2026-12-11). The Pi 4
+// had the same symptom until its port got this half.
+//
+// What this port still does NOT do: keep a non-owner's output off the screen. The display mirrors the serial
+// write (`console_write_bytes_gated` above), so log lines from services a storm restarts still paint over a
+// full-screen app here. Input and the prompt are what this fixes.
+static CONSOLE_FOREGROUND: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// How long a console claim survives without the owner producing output, in seconds. A full-screen app renews
+/// by DRAWING, every frame, so a working one never notices this; one that has stopped drawing has stopped being
+/// a full-screen app, whatever its task state says. The bound is what keeps the claim from being authority a task
+/// holds for ever after it stopped using it (26.6). The Pi 2's figure, which covers its slowest `chaos` round.
+const CONSOLE_FG_LEASE_SECS: u64 = 45;
+/// When the claim was taken or last renewed, in `read_cycle_counter` ticks (the timebase).
+static CONSOLE_FG_RENEWED: AtomicU64 = AtomicU64::new(0);
+
+/// Claim exclusive console input, for a BOUNDED term.
+pub fn claim_console_foreground(task_slot: u32) -> bool {
+    CONSOLE_FG_RENEWED.store(read_cycle_counter(), Ordering::Relaxed);
+    CONSOLE_FOREGROUND.store(task_slot, Ordering::Release);
+    true
+}
+
+/// Has the current claim lapsed? Released and reported once, at the moment it happens (invariant 12).
+fn console_fg_lapsed() -> bool {
+    if CONSOLE_FOREGROUND.load(Ordering::Acquire) == u32::MAX { return false; }
+    let hz = (timebase_hz() as u64).max(1);
+    let since = read_cycle_counter().wrapping_sub(CONSOLE_FG_RENEWED.load(Ordering::Relaxed));
+    if since / hz < CONSOLE_FG_LEASE_SECS { return false; }
+    CONSOLE_FOREGROUND.store(u32::MAX, Ordering::Release);
+    wake_console_waiter();
+    serial_write_bytes_lockfree(b"console: the foreground app stopped drawing - its claim lapsed, console returned
+");
+    true
+}
+
+pub fn release_console_foreground() -> bool {
+    CONSOLE_FOREGROUND.store(u32::MAX, Ordering::Release);
+    wake_console_waiter();
+    true
+}
+
+pub fn release_console_foreground_if_owner(task_slot: u32) {
+    if CONSOLE_FOREGROUND
+        .compare_exchange(task_slot, u32::MAX, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        wake_console_waiter();
+    }
+}
+
+/// May `task_slot` read console input? True when the foreground is unclaimed or this task holds it.
+pub fn console_foreground_allows(task_slot: u32) -> bool {
+    let owner = CONSOLE_FOREGROUND.load(Ordering::Acquire);
+    if owner == u32::MAX || owner == task_slot { return true; }
+    console_fg_lapsed() // a claim nobody is renewing does not keep the console
+}
+
+/// Wake a task parked in a muted blocking console read, so a released foreground resumes it at once instead of
+/// leaving it asleep until the next keystroke.
+fn wake_console_waiter() {
+    let w = CONSOLE_READ_WAITER.load(Ordering::Acquire);
+    if w != u32::MAX {
+        crate::task::scheduler::wake_by_slot(w as usize, 0);
+    }
+}
+pub fn console_boot_complete() -> bool { false }
 /// Inject a byte as though it had been typed. The kernel uses this to deliver a newline that
 /// re-prompts a shell, and a keyboard SERVICE would use it to deliver real keys.
 pub fn console_push_byte(b: u8) {
@@ -1887,8 +2067,9 @@ pub mod boot {
     /// x86 tells the HARDWARE where a ring-3 interrupt lands by writing `TSS.rsp0`. The RISC-V
     /// equivalent is `sscratch` - and writing it here would be WRONG.
     ///
-    /// `sscratch` must read zero for as long as kernel code is running (`trap.rs`), because that is
-    /// how the trap entry knows it is already on a kernel stack. The scheduler calls this while the
+    /// `sscratch` must hold the kernel latch - this hart's `TrapArea` with bit 63 set, or zero - for as
+    /// long as kernel code is running (`trap.rs`), because that is how the trap entry knows it is
+    /// already on a kernel stack. The scheduler calls this while the
     /// kernel is running, so writing the task's stack pointer now would mean a trap taken between
     /// here and the return to user mode swaps in a stack it is ALREADY standing on, and builds its
     /// frame over the one it is using.
@@ -2298,6 +2479,9 @@ pub mod page_tables {
     ///
     /// This becomes `false`, with a real `hhdm_offset`, the moment Sv39 maps the kernel high.
     pub const PHYS_IS_IDENTITY: bool = true;
+    /// The lowest physical address the frame allocator may hand out. Nothing below it is reserved on this
+    /// port (x86 reserves its first 1 MiB to firmware; backlog/fixed/134).
+    pub const FIRST_ALLOCATABLE_PHYS: u64 = 0;
 
     /// No bootloader placed page tables for this port - the kernel builds its own, in `.bss` inside the
     /// kernel image, which the memory map already excludes from usable RAM. So there is nothing for
@@ -2373,7 +2557,41 @@ pub mod page_tables {
         }
         super::sv39::translate(root, virt)
     }
-    pub fn unmap_4k_strided(base: u64, stride: u64, count: usize) {}
+    /// Unmap one 4 KiB page every `stride` bytes from `base`, `count` times, in the KERNEL's map: the
+    /// kernel stacks' guard pages (`task::install_kstack_guards`, backlog/90 D20).
+    ///
+    /// This was an empty stub, so on this port a kernel stack overflow wrote straight into the stack
+    /// below it - the neighbouring task's - and nothing said so. The kernel is mapped with 1 GiB leaves,
+    /// so each guard is first cut out of its gigapage (`sv39::split_kernel_to_4k`); the tables that makes
+    /// are shared into every task by `clone_kernel_map` and never freed by `reclaim_user`. The trap
+    /// entry is told where the guards are (`trap::set_stack_guards`), so a fault on one is taken on an
+    /// emergency stack and reported, rather than re-faulting on the stack that ran out.
+    ///
+    /// Boot hart only, before any other hart starts and before any task root is built - the contract
+    /// `install_kstack_guards` states - so the one fence below is the only invalidation owed.
+    pub fn unmap_4k_strided(base: u64, stride: u64, count: usize) {
+        let root = super::KERNEL_ROOT.load(core::sync::atomic::Ordering::Relaxed);
+        if root == 0 {
+            super::print_str("riscv64: kstack guards NOT installed - paging is not on\n");
+            return;
+        }
+        let mut done = 0usize;
+        for i in 0..count {
+            let va = base + i as u64 * stride;
+            if super::sv39::split_kernel_to_4k(root, va).is_err()
+                || super::sv39::unmap_page(root, va).is_err()
+            {
+                crate::kprintln!("riscv64: kstack guard {} of {} at {:#x} could NOT be cut - the stacks above it are unguarded", i, count, va);
+                break;
+            }
+            done += 1;
+        }
+        // SAFETY: a full `sfence.vma` on this hart, the only one running, after its own table changed.
+        unsafe { core::arch::asm!("sfence.vma zero, zero", options(nostack)) };
+        if done == count {
+            super::trap::set_stack_guards(base, stride * count as u64, stride);
+        }
+    }
     pub fn harden_hhdm_nx() {}
     /// Give a dead task's pages and page tables back to the allocator, and report how many frames
     /// that was.
@@ -2390,8 +2608,9 @@ pub mod page_tables {
         if cr3 == 0 {
             return 0;
         }
-        // SAFETY: contract delegated to the caller above.
-        unsafe { super::sv39::reclaim_user(cr3) }
+        let kernel_root = super::KERNEL_ROOT.load(core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: contract delegated to the caller above; `kernel_root` is the kernel's own.
+        unsafe { super::sv39::reclaim_user(cr3, kernel_root) }
     }
 }
 
@@ -2456,6 +2675,8 @@ pub mod interrupts {
     /// `Full` is the ANSWER, not a stub: it says "no capacity", which is a state arm32 also reports.
     pub fn hires_arm(_slot: u32, _us: u32) -> Armed { Armed::Full }
     pub fn hires_release(_slot: u32) {}
+    /// Nothing is ever armed here, so nothing is pending.
+    pub fn hires_pending(_slot: u32) -> bool { false }
 
     pub const XHCI_MSI_VECTOR: u8 = 0x28;
 
@@ -2604,7 +2825,8 @@ pub mod interrupts {
     /// architecturally a HINT and an implementation may return from it at any time.
     pub fn idle_can_halt() -> bool { true }
     pub fn send_eoi() {}                                     // GIC EOIR
-    pub fn fire_test_irq(irq: u8) {}
+    /// No software-injected interrupt here; `FireIrq` answers -1 (backlog/90 D27).
+    pub fn fire_test_irq(irq: u8) -> bool { false }
 }
 
 // ---------------------------------------------------------------------------
@@ -2623,7 +2845,6 @@ pub mod rtc {
     }
     pub fn boot_datetime() -> u64 { 0 }
     pub fn read_datetime() -> u64 { 0 }
-    pub fn set_wall_clock(_epoch: i64) -> bool { false } // no RTC on this port; the wall clock is the `time` service's (this seam has no callers on any arch)
     /// Seconds since boot, from the machine's own counter.
     ///
     /// **Returning 0 from the stub this replaces was not harmless.** The shell's `wait` paces on this
@@ -2647,7 +2868,24 @@ pub mod rtc {
 // ---------------------------------------------------------------------------
 /// Is there an ethernet controller SOLDERED TO THE SOC - one on no bus the kernel can walk?
 /// See the x86 original for why this is not a second source for `pci::nic()`.
-pub fn soc_nic_present() -> bool { false }
+///
+/// The VisionFive's DesignWare MAC, whenever the device tree gave its window, whatever is on the bus
+/// (until 2026-12-14 only when no PCI ethernet controller was found first, backlog/fixed/130). Until 2026-10-28 this said `false` and `pci::nic()`'s fallback alone carried
+/// the SoC MAC, which left a driver no way to know WHICH silicon it was granted but the ISA
+/// (`backlog/fixed/21`).
+/// Which system-on-chip this is (`task::soc`), from the device tree at boot: a JH7110 where the tree has its
+/// system clock controller, the first JH7110 node this port reads; QEMU's `virt` has none.
+pub fn soc() -> u32 { SOC.load(core::sync::atomic::Ordering::Acquire) }
+/// Set once, at boot, from the device tree (`soc`).
+static SOC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(crate::task::soc::NONE);
+
+pub fn soc_nic() -> u32 {
+    if net::window() != 0 {
+        crate::task::soc_nic::DWMAC
+    } else {
+        crate::task::soc_nic::NONE
+    }
+}
 /// Is a device of this fixed kind (`task::kind`) on this board? The arch answers by KIND, never by the
 /// name of a service (`docs/audio.md`, "No service names in the kernel"). One on this port: the
 /// VisionFive's WiFi radio's SD host, where the boot census saw it answer.
@@ -2706,6 +2944,11 @@ static CORE_IRQ_LAST: [AtomicU32; MAX_HART_ID] = [const { AtomicU32::new(0) }; M
 /// and an instrument heavy enough to change the timing of the thing it is watching is how a
 /// heisenbug gets manufactured.
 static CORE_STAGE: [AtomicU32; MAX_HART_ID] = [const { AtomicU32::new(0) }; MAX_HART_ID];
+/// Each hart's trap count, and the `sepc` and `scause` of its last trap. An exception loop shows as a
+/// trap count far past the interrupt count, which `note_irq` cannot show.
+static CORE_TRAP_COUNT: [AtomicU64; MAX_HART_ID] = [const { AtomicU64::new(0) }; MAX_HART_ID];
+static CORE_TRAP_SEPC: [AtomicU64; MAX_HART_ID] = [const { AtomicU64::new(0) }; MAX_HART_ID];
+static CORE_TRAP_CAUSE: [AtomicU64; MAX_HART_ID] = [const { AtomicU64::new(0) }; MAX_HART_ID];
 /// WHERE the last stage stamp was made from - the caller's return address.
 ///
 /// **Because a stage names a FUNCTION, and a function has callers.** Three times in this wedge hunt a
@@ -2943,11 +3186,26 @@ pub(super) fn note_syscall(nr: u32) {
 /// id needs a table lookup, and this runs on every interrupt on every hart. The translation happens
 /// in `core_irq_debug`, which runs once, inside a panic.
 pub fn note_irq(vector: u32) {
-    // SAFETY: reads `tp`, which each hart sets to its own id at entry. No side effects.
-    let hart = unsafe { boot::get_lapic_id() } as usize;
+    let hart = hart_id();
     if hart < MAX_HART_ID {
         CORE_IRQ_COUNT[hart].fetch_add(1, Ordering::Relaxed);
         CORE_IRQ_LAST[hart].store(vector, Ordering::Relaxed);
+    }
+}
+
+/// This hart's id, which `tp` carries in the kernel.
+fn hart_id() -> usize {
+    // SAFETY: reads `tp`, which each hart sets to its own id at entry. No side effects.
+    (unsafe { boot::get_lapic_id() }) as usize
+}
+
+/// Record a trap, every kind of it, for the halt dump.
+pub(super) fn note_trap(sepc: u64, scause: u64) {
+    let hart = hart_id();
+    if hart < MAX_HART_ID {
+        CORE_TRAP_COUNT[hart].fetch_add(1, Ordering::Relaxed);
+        CORE_TRAP_SEPC[hart].store(sepc, Ordering::Relaxed);
+        CORE_TRAP_CAUSE[hart].store(scause, Ordering::Relaxed);
     }
 }
 
@@ -3043,6 +3301,9 @@ pub fn serial_unlocked_emit_count() -> u64 { 0 }
 /// kernel already owns that case explicitly in `publish_framebuffer_on_tick`, at a stated rate with a
 /// measured cost. A driver arena needs no such treatment, and now says so for the true reason.
 pub const DMA_ARENA_UNCACHED: bool = false;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). Nothing to do here: the arena stays cacheable and a driver arena is coherent on this SoC (above).
+pub fn publish_dma_arena(_phys: u64, _len: usize) {}
 /// Virtual base at which a driver's DMA arena is mapped.
 pub const DRIVER_DMA_VA: u64 = 0x7000_0000;
 
@@ -3129,6 +3390,8 @@ pub mod pci {
         let bus = (sel >> 20) & 0xff;
         let dev = (sel >> 15) & 0x1f;
         let func = (sel >> 12) & 0x7;
+        // Never in the middle of a BAR probe, which would read its size mask as the BAR.
+        let _g = BAR_PROBE_LOCK.lock();
         cfg_read32((bus << 8) | (dev << 3) | func, off & 0xfff)
     }
 
@@ -3218,14 +3481,9 @@ pub mod pci {
     }
 
     pub fn ehci() -> Option<PciDevice> { find_by_class(0x0c_03_20) }
-    /// The machine's xHCI controller, whether or not it arrived on a bus.
-    ///
-    /// **On this board the controller is soldered to the SoC, and the neutral kernel asks for it
-    /// here.** That is not a mismatch to route around. The question the class resolution asks is "is
-    /// there an xHCI controller, and where does it start", and this port can answer it; the answer
-    /// simply does not come from a configuration space. So the bus scan is tried first, as it must be
-    /// on a machine that has a card, and the SoC controller is offered when the scan finds nothing -
-    /// carrying the no-bus sentinel for its address, because it genuinely has none.
+    /// The VisionFive's xHCI is soldered to the SoC, and `xhci_on_soc` below offers it, carrying the
+    /// no-bus sentinel for its address because it genuinely has none. `xhci` is the bus's alone, as on
+    /// every port; which of the two a spawn of the kind gets is the spawner's to name (backlog/fixed/130).
     ///
     /// It follows that this driver is a TCB member on this board, for exactly the reason CLAUDE.md
     /// 6.4 gives for the Pi 4: there is no IOMMU here to confine it, so a compromised driver can aim
@@ -3241,12 +3499,13 @@ pub mod pci {
     ///
     /// A no-op where there is no BIOS to hand off from. `task/mod.rs` called it under
     /// `#[cfg(target_arch = "x86_64")]`, which is a fact about firmware written into a neutral file.
-    pub fn ehci_bios_handoff() {}
+    pub fn ehci_bios_handoff(_bdf: u32) {}
 
-    pub fn xhci() -> Option<PciDevice> {
-        if let Some(d) = find_by_class(0x0c_03_30) {
-            return Some(d);
-        }
+    pub fn xhci() -> Option<PciDevice> { find_by_class(0x0c_03_30) }
+    /// The VisionFive's xHCI, soldered to the SoC: offered as a window with the no-bus sentinel for its address,
+    /// because it has none. Asked for by a spawn of the kind that names no bus device; it is never a fallback
+    /// from the bus, which the kernel searched first until 2026-12-14 (a choice between two devices, backlog/fixed/130).
+    pub fn xhci_on_soc() -> Option<PciDevice> {
         let base = super::usb::window();
         if base == 0 {
             return None;
@@ -3263,17 +3522,11 @@ pub mod pci {
             device: 0,
         })
     }
-    /// The machine's ethernet controller, whether or not it arrived on a bus.
-    ///
-    /// Same shape and same reasoning as `xhci()` above: the class resolution asks "is there an
-    /// ethernet controller, and where does it start", and on this board the answer is a Synopsys
-    /// DesignWare MAC soldered to the SoC rather than a card. The bus scan is tried first, because a
-    /// machine with a card should use it, and the SoC controller is offered only when the scan finds
-    /// nothing - with the no-bus sentinel for its address, because it genuinely has none.
-    pub fn nic() -> Option<PciDevice> {
-        if let Some(d) = find_by_class(0x02_00_00) {
-            return Some(d);
-        }
+    /// The bus's ethernet controller. The VisionFive's Synopsys DesignWare MAC is soldered to the SoC and
+    /// offered by `nic_on_soc` instead, as `xhci_on_soc` offers its xHCI (backlog/fixed/130).
+    pub fn nic() -> Option<PciDevice> { find_by_class(0x02_00_00) }
+    /// The VisionFive's DesignWare MAC, soldered to the SoC, as `xhci_on_soc` offers its xHCI (backlog/fixed/130).
+    pub fn nic_on_soc() -> Option<PciDevice> {
         let base = super::net::window();
         if base == 0 {
             return None;
@@ -3291,15 +3544,72 @@ pub mod pci {
         })
     }
 
+    /// Sized BAR lengths, [device][bar] by table index; 0 = not sized yet. A BAR's size is fixed by the
+    /// device, so it is measured once, on the first grant, and reused by every respawn.
+    static DEV_BAR_LEN: [AtomicU64; MAX_DEVICES * 6] = [const { AtomicU64::new(0) }; MAX_DEVICES * 6];
+
+    /// Held across a BAR probe, and by `cfg_read_gated`. ECAM needs no lock for an ordinary access - the
+    /// address IS the selector - but a probe leaves the BAR holding a size mask for a moment, and a
+    /// capability holder's read in that moment would report the mask as the BAR. x86 and the Pi 4 get
+    /// this exclusion from their config-pair locks; here it is this one.
+    static BAR_PROBE_LOCK: crate::smp::SpinLock<()> = crate::smp::SpinLock::new(());
+
+    /// The length of memory BAR `ix` of `d`, in bytes, or 0 when it cannot be told (no ECAM window, an
+    /// I/O BAR, or one the device does not implement) - then the spawn maps the fixed 64 KiB window and
+    /// says so. A device not on a bus has no BAR; the SoC `xhci` and MAC answer the size their tree nodes give. The standard probe, x86's `pci::bar_len` on ECAM (backlog/fixed/85): with memory decode off,
+    /// write all ones to the BAR, read back the mask of the address bits it implements, then put the BAR
+    /// and the decode back, all under `BAR_PROBE_LOCK`. Only the command half of the command/status dword
+    /// is written back, because the status half is write-1-to-clear. Called at grant time, for the device
+    /// being granted, which nothing else is driving.
+    pub fn bar_len(d: &PciDevice, ix: usize) -> u64 {
+        if ix >= 6 || d.index >= MAX_DEVICES || d.bar[ix] == 0 { return 0; }
+        // Not on a bus (`xhci()`'s and `nic()`'s SoC fallbacks, `bdf` 0xFFFF): there is no BAR to probe.
+        // Each has the size its device-tree node gave it; anything else keeps the fixed window.
+        if d.bdf == 0xFFFF {
+            let (usb, mac) = (super::usb::window(), super::net::window());
+            return if usb != 0 && d.bar[ix] == usb { super::usb::window_len() }
+                   else if mac != 0 && d.bar[ix] == mac { super::net::window_len() }
+                   else { 0 };
+        }
+        let slot = &DEV_BAR_LEN[d.index * 6 + ix];
+        let known = slot.load(Ordering::Relaxed);
+        if known != 0 { return known; }
+        let off = 0x10 + ix as u16 * 4;
+        let probe = {
+            let _g = BAR_PROBE_LOCK.lock();
+            (|| {
+                let cmd = cfg_read32(d.bdf, 0x04)? & 0xFFFF;
+                cfg_write32(d.bdf, 0x04, cmd & !0x2); // memory decode off while the BAR holds a mask
+                let lo = cfg_read32(d.bdf, off)?;
+                cfg_write32(d.bdf, off, 0xFFFF_FFFF);
+                let lo_mask = cfg_read32(d.bdf, off)?;
+                cfg_write32(d.bdf, off, lo);
+                let is64 = lo & 0x6 == 0x4 && ix < 5;
+                let mut hi_mask = 0xFFFF_FFFF;
+                if is64 {
+                    let hi = cfg_read32(d.bdf, off + 4)?;
+                    cfg_write32(d.bdf, off + 4, 0xFFFF_FFFF);
+                    hi_mask = cfg_read32(d.bdf, off + 4)?;
+                    cfg_write32(d.bdf, off + 4, hi);
+                }
+                cfg_write32(d.bdf, 0x04, cmd);
+                Some((lo_mask, hi_mask, is64))
+            })()
+        };
+        let Some((lo_mask, hi_mask, is64)) = probe else { return 0 };
+        if lo_mask & 0x1 != 0 { return 0; } // an I/O BAR: not a memory window
+        if lo_mask & 0xFFFF_FFF0 == 0 && (!is64 || hi_mask == 0) { return 0; }
+        let mask = ((hi_mask as u64) << 32) | (lo_mask & 0xFFFF_FFF0) as u64;
+        let len = (!mask).wrapping_add(1);
+        slot.store(len, Ordering::Relaxed);
+        len
+    }
+
     /// The first MEMORY BAR, with its flag bits removed and a 64-bit BAR joined to its upper half.
     ///
     /// A BAR's low bits are type flags, not address: bit 0 selects I/O versus memory, bits 2:1 give
     /// the width. Returning the raw register would hand a driver an address a few bytes off, which
     /// maps and then fails in a way that looks like a broken device.
-    /// The length of memory BAR `ix`, or 0 when it is not measured - the case on this port: the spawn
-    /// then maps the fixed 64 KiB window it always has, and says so (x86's `pci::bar_len` sizes it;
-    /// backlog/fixed/80 K1).
-    pub fn bar_len(_d: &PciDevice, _ix: usize) -> u64 { 0 }
     pub fn first_memory_bar(d: &PciDevice) -> u64 {
         let mut i = 0;
         while i < 6 {
@@ -3535,8 +3845,8 @@ pub mod pci {
         cfg_write32(bdf, 0x04, cmd);
         Some(pin)
     }
-    pub fn program_ehci_msi(_core_id: u32) -> bool { false }
-    pub fn route_ehci_intx() {}
+    pub fn program_ehci_msi(_core_id: u32, _bdf: u32) -> bool { false }
+    pub fn route_ehci_intx(_bdf: u32) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -3762,6 +4072,39 @@ fn enable_paging(bi: &BootInfo) {
     if sv39::identity_map_gigapages(root, top, bits).is_err() {
         print_str("riscv64: paging FAILED - could not fill the root table\n");
         return;
+    }
+
+    // W^X FOR THE KERNEL (backlog/90 D21). The leaves above are read, write AND execute, so a kernel bug
+    // that wrote attacker-chosen bytes anywhere in RAM could then run them. `.text` becomes read+execute
+    // and `.rodata` read-only, at 4 KiB, and then every other leaf - RAM, the page tables, the device
+    // windows - loses execute. In that order, and the strip only if every text page was cut out: a
+    // failure part-way leaves the old map, which is weaker but runs, rather than a kernel that cannot
+    // execute its own next instruction once `satp` is written.
+    let text_lo = (&raw const __kernel_start) as u64 & !0xfff;
+    let rodata_lo = (&raw const __rodata_start) as u64;
+    let data_lo = (&raw const __data_start) as u64;
+    let mut wx = true;
+    let mut va = text_lo;
+    while wx && va < data_lo {
+        let rwx = if va < rodata_lo { sv39::PTE_R | sv39::PTE_X } else { sv39::PTE_R };
+        wx = sv39::protect_kernel_page(root, va, rwx).is_ok();
+        va += 4096;
+    }
+    if wx {
+        let n = sv39::strip_kernel_exec(root, text_lo, rodata_lo);
+        print_str("riscv64: kernel W^X - text ");
+        print_hex(text_lo);
+        print_str("..");
+        print_hex(rodata_lo);
+        print_str(" read+execute, rodata to ");
+        print_hex(data_lo);
+        print_str(" read-only, execute cleared on ");
+        print_dec(n as u64);
+        print_str(" other leaves\n");
+    } else {
+        print_str("riscv64: kernel W^X NOT applied - could not map ");
+        print_hex(va);
+        print_str(" at 4 KiB; the kernel's memory stays writable AND executable\n");
     }
 
     print_str("riscv64: enabling paging, satp root ");
@@ -4066,6 +4409,9 @@ fn start_timer(hz: u32) -> bool {
 unsafe extern "C" {
     static __kernel_start: u8;
     static __kernel_end: u8;
+    // Page-aligned section starts from the linker script, for the kernel's W^X map (`enable_paging`).
+    static __rodata_start: u8;
+    static __data_start: u8;
 }
 
 /// Regions handed to the frame allocator. FIXED, no heap (§26.6.1): a machine that describes more

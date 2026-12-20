@@ -24,4 +24,6 @@ log_write       = true
 ipc_receive     = ["supervisor"]
 
 [placement]
-core = 0
+# The kernel spawns the supervisor on core 0, the boot core, which every machine has (`task::spawn_supervisor`);
+# the supervisor names the core of every other spawn (9.2).
+prefer_core = 0

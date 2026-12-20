@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! CRC32 (IEEE 802.3, reflected, poly `0xEDB88320`) - integrity checksums for GSFS0004
 //! (the superblock and every directory block). Pure const table, `no_std`, no alloc, no
 //! float. The host formatter (`osdev`) carries a byte-identical copy so a host-baked image

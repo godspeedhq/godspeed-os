@@ -109,6 +109,18 @@
           "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$",
           "description": "An INSTALLED driver package's USB device, by its vendor and product IDs (`0403:6001`). A USB device has no register window of its own: its host (`xhci`, `dwc2`, `ehci`) binds it and the supervisor starts this driver when the host reports it attached, with that host as its peer; the driver asks the host for its transfers through `gs::driver::bus`. Stopped when the device leaves, started again when it returns. A device a GodspeedOS driver drives (the RTL8188CUS dongle, `wifi-usb`) is taken over while this package is installed (docs/developer-services-design.md 13.1). Mutually exclusive with `hw_pci_class`."
         },
+        "hw_usb_class": {
+          "type": "string",
+          "description": "SYSTEM-ONLY: the system's storage driver's USB disk, by interface class - `08`, mass storage, the one class the USB hosts report (the supervisor's contract reader refuses any other, naming it). The supervisor grants a USB host named in `ipc_send` only while that host reports a disk bound, and none where the machine has the PCI device the contract also names (docs/driver-library.md, \"`block-driver`'s USB host from the device report\", 2026-12-06). A package that asks for it is refused."
+        },
+        "hw_clock_hz": {
+          "type": "integer",
+          "description": "The clock rate, in Hz, the kernel starts as part of a device kind's grant, for the one kind whose grant starts a clock: `audio_pwm`, the Pis' audio jack. The driver chooses the rate; the kernel derives the divider from the source it knows and refuses a rate it cannot make exactly, and refuses a rate named for any other kind (backlog/fixed/130)."
+        },
+        "hw_confine": {
+          "type": "boolean",
+          "description": "SYSTEM-ONLY when false: whether the driver's PCI device is confined by the IOMMU where one can (CLAUDE.md 6.4). Every driver is, unless its contract says false and the supervisor records the reason (`UNCONFINED`: block-driver, whose AHCI controller keeps a stale firmware DMA pointer). A package that says false is refused."
+        },
         "hw_dma": {
           "type": "string",
           "pattern": "^[0-9]+(KiB|MiB)$",
@@ -135,12 +147,19 @@
     "placement": {
       "type": "object",
       "additionalProperties": false,
+      "not": { "required": ["core", "prefer_core"] },
       "properties": {
         "core": {
           "type": "integer",
           "minimum": 0,
           "maximum": 15,
-          "description": "Required core ID (§9.2). Omit for round-robin."
+          "description": "REQUIRED core (§9.2): started on this core or not at all - PlacementInvalid when it is not up. Omit placement for round-robin."
+        },
+        "prefer_core": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15,
+          "description": "PREFERRED core (§9.2): this core when it is up, otherwise round-robin, and the kernel says so. Not with `core`."
         }
       }
     }

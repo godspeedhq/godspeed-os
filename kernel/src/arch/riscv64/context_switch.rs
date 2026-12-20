@@ -18,7 +18,7 @@
 //! calling convention says a function must preserve. On this arch the address-space handle is the
 //! ROOT PHYSICAL ADDRESS of an Sv39 table, matching what `page_tables::read_page_table_base` returns
 //! and what `PageTable::cr3_value` hands out, so no caller has to know that `satp` wants it shifted
-//! and mode-tagged. Keeping the x86 field NAME is the documented leak (`arch/CLAUDE.md`).
+//! and mode-tagged. Keeping the x86 field NAME is the documented leak (`arch/README.md`).
 //!
 //! **Why only the callee-saved set, when the trap entry saves all 31.** A trap interrupts code that
 //! agreed to nothing; a context switch is a CALL, and the compiler has already spilled everything it
@@ -30,7 +30,7 @@
 //! keep satisfying accesses that no longer exist. The switch issues `sfence.vma` after the write, on
 //! EVERY switch into an address space and with no same-root shortcut, so the neutral kill path's
 //! x86-shaped assumption ("a page-table reload flushes non-global entries") holds here too.
-//! `arch/CLAUDE.md` names this as an obligation a port must meet by construction; it is met here
+//! `arch/README.md` names this as an obligation a port must meet by construction; it is met here
 //! rather than deferred. A same-root shortcut used to sit here and was removed: comparing root
 //! ADDRESSES is not comparing address SPACES once frames are recycled, because a freed root can come
 //! back as a different task's.

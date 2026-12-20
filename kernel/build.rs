@@ -196,14 +196,14 @@ fn main() {
         // supervisor's decision.
         "dwc2",
         // The wall clock (C1-6). REQUIRED on the Pi 2 rather than optional: the board has no
-        // battery-backed RTC, so SNTP is the only way it learns the time, and the `SetClock` syscall
+        // battery-backed RTC, so the network is the only way it learns the time, and the `SetClock` syscall
         // net-stack used to call is deleted. Without this embedded, `date sync` fails silently.
         "time",
         // The COM2 operator channel (C1-6). Inert on the Pi, which is driven from its own console, but
         // embedded so the service set does not differ per arch without a reason.
         "control",
         // Persistence on the Pi 2: block-driver's ARM backend reaches a USB stick behind dwc2
-        // (storage_is_usb); fs is arch-neutral and rides on it. The kernel grants block-driver no
+        // (a USB disk, which `block-driver` chooses by what it is granted); fs is arch-neutral and rides on it. The kernel grants block-driver no
         // EMMC window: the EMMC is the boot card (docs/audio.md, "No service names in the kernel").
         "block-driver", "fs",
         // Networking on the Pi 2: nic-driver reaches the USB-net device through the `dwc2` SERVICE over
@@ -236,7 +236,7 @@ fn main() {
     // so they are opt-in via `pi4-demo-services` rather than always present.
     let aarch64_demo = std::env::var("CARGO_FEATURE_PI4_DEMO_SERVICES").is_ok();
     // Networking on the Pi 4: nic-driver drives the GENET MAC itself through its own register window
-    // (the NET_DEVICE syscalls it once used here are stubs now, `task::service_privileges`); net-stack
+    // (the NET_DEVICE syscalls it once used here are removed, `backlog/fixed/21`); net-stack
     // is arch-neutral and rides on nic-driver without touching hardware at all.
     // Neither needed porting - they needed BUILDING and then listing HERE. Being built is not enough:
     // a service missing from this list embeds the empty placeholder however well it compiled, and the

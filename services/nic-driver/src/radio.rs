@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! THE RADIO AS THE LINK'S SECOND BACKEND (`docs/wifi.md` 2): the radio's service reached over the frame
 //! ops, and which of the cable and the radio carries `net-stack`'s frames. Moved out of `genet.rs` whole
 //! when the VisionFive's `dwmac` gained the same bridge (`docs/wifi-aic8800.md`, phase V6), so the rule -
@@ -11,7 +11,7 @@
 //! through the same serve loop. GENET and `dwmac` also follow `wifi-usb` as the OTHER radio
 //! (`Radio::with_other`), for a dongle plugged into a board with its own.
 
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 use godspeed::driver::wait::{self, Budget};
 
 /// Which link carries `net-stack`'s frames.
@@ -114,7 +114,7 @@ pub(crate) struct Radio {
 /// How often the other radio is asked whether it is the one in use, while the current one says it is
 /// not, or does not answer. Bounded, because asking a radio that is not there costs a timeout.
 const OTHER_EVERY_MS: u64 = 5_000;
-/// `wire::USE_*` (`sdk/wifi`), as literals for the reason the op numbers are: this crate does not link it.
+/// `wire::USE_*` (`lib/wifi`), as literals for the reason the op numbers are: this crate does not link it.
 const USE_NOT: u8 = 0;
 const USE_THIS: u8 = 1;
 const USE_DEFAULT: u8 = 2;

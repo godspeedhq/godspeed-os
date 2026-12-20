@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `spawncap` - spawn a service and prove the capability to it routes
 
 Implementation shape: **shell built-in**, asking the supervisor. A **diagnostic**, from the naming work

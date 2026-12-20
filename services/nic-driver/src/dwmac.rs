@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `dwmac` - the Synopsys DesignWare MAC on the StarFive JH7110 (VisionFive 2).
 //!
 //! **This file began by IDENTIFYING the part, before it moved a frame** - it carries frames now, through
@@ -17,7 +17,7 @@
 //! # Provenance
 //!
 //! Every offset and bit position below was read from Linux's `stmmac` as an executable datasheet
-//! (`arch/CLAUDE.md`, "Porting a driver"), not from memory and not invented: `dwmac4.h` for the
+//! (`arch/README.md`, "Porting a driver"), not from memory and not invented: `dwmac4.h` for the
 //! register map, `dwmac4_core.c` (`dwmac4_setup`) for the MDIO address register's field masks, and
 //! `stmmac_mdio.c` (`stmmac_mdio_format_addr` / `stmmac_mdio_access`) for the access sequence. What
 //! is borrowed is the SILICON's requirement; the shape of this file - a capability service driving a
@@ -32,7 +32,7 @@
 use crate::dwmac_ring::{Dwmac, Parts};
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::Registers;
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 
 // The radio as the link's second backend (`radio.rs`), shared with the Pi 4's GENET - see the note where
 // `genet.rs` includes it. The VisionFive gained it in phase V6 (`docs/wifi-aic8800.md`): its AIC8800

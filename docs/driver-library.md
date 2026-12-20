@@ -89,7 +89,7 @@ and why; read them for the reasoning, not to find out what the library contains.
   `hold_parked` sleeps first and spins the rest, for holds of tens of milliseconds. On an uncalibrated
   clock both sleep whole scheduler quanta, erring long, because a hold is a minimum.
   **`hold_parked` came in with one caller (`ehci`)**, on probation - step 1l says why. It has three
-  now (checked 2026-10-09): `ehci`, `wifi-usb` (`rtl8188.rs`) and `sdk/audio`'s settings retry, so
+  now (checked 2026-10-09): `ehci`, `wifi-usb` (`rtl8188.rs`) and `lib/audio`'s settings retry, so
   the second driver step 1l waited for has arrived, though not the `xhci` hold it named.
 - **`irq`** - waiting for a device's interrupt on the endpoint its clients also send to. `Irq::granted`,
   `routed`, `seen`; `wait(budget)` returns `Interrupt`, `Request(message)` or `Timeout`, so a request is
@@ -123,7 +123,7 @@ and why; read them for the reasoning, not to find out what the library contains.
   of its own: `UsbDevice::granted` finds the USB host a driver was given as its peer (`xhci`, `dwc2` or `ehci`) (or, for a host spawned after
   it, one it may reacquire by name - a package may not, so that widens nothing), and `info`, `place`,
   `control_in`, `control_out`, `control_out_once`, `bulk_out`, `bulk_in` and `replug` ask it for the bound
-  device's transfers over the function protocol (`godspeed_sdk::usbfn`), each bounded, with a host's notice named
+  device's transfers over the function protocol (`gs::driver::bus::wire`), each bounded, with a host's notice named
   back by `OP_SYNC`. A BUS, not a class: it moves transfers and knows nothing of what the device is, so the rule
   against a `driver::usb` class API stands. Its first user was a driver package (`hw_usb`,
   `docs/developer-services-design.md` 13.1); `wifi-usb` was converted to it the same day (2026-10-23) and is the
@@ -132,20 +132,26 @@ and why; read them for the reasoning, not to find out what the library contains.
   that a package had not: `place` (for `wifi hardware usb`), `control_out_once` (a firmware block must reach the
   chip once, section 6 of `docs/wifi-usb.md`) and `replug` (a chip that took no firmware).
 
-**Converted** (step in brackets): `wifi-driver` (1), `genet` (1b, 1f), `xhci` (1c, 1e, 1f, 4), `sdk/wifi`
+**Converted** (step in brackets): `wifi-driver` (1), `genet` (1b, 1f), `xhci` (1c, 1e, 1f, 4), `lib/wifi`
 (1d), `dwc2` (1g, 1h, 4), `dwmac` (1i), the x86 `nic-driver` (1j), `ahci` (1k), `ehci` (1l, 4 - **1l's own card was never run**;
 `ehci` ran on it in step 4's T630 card), `wifi-usb` (`bus`, 2026-10-23; on hardware 2026-10-24: joined on the VisionFive and the Pi 2, and on the
 Pi 4 stood down for a package and took the dongle back, `docs/developer-services-design.md` 13.1). `audio-driver` and
 `pwm-audio` were written on the library from the start (`wait`, `delay`, `irq`).
 
-**What a driver still takes from the SDK, and why it is not here.** Two things, neither a hardware call:
+**What a driver took from the SDK, and where it went (2026-12-08).** No driver but `console` depends on the
+SDK now; `xhci`, `ehci` and `dwc2` were the last, and left it as follows:
 
-- **`godspeed_sdk::hid`** - the USB boot-protocol keyboard and mouse decoding, key repeat and the
-  Ctrl+Alt+Del signal that `xhci`, `ehci` and `dwc2` share. It describes a device CLASS, so it is a domain
-  library (like `sdk/wifi`) and never `gs::driver`. Its home is the SDK today.
-- **`ServiceContext` and `Message`** - every service imports them from the SDK, drivers or not. `gs`
-  re-exports `ServiceContext` already; moving every crate's imports is the whole-tree end state of
-  `backlog/71`, not a driver's.
+- **The USB boot-protocol keyboard and mouse** - decoding, key repeat, the chords a keyboard signals - and the
+  report a USB host sends the supervisor (`usbdev`) are the USB DOMAIN LIBRARY, `lib/usb` (`godspeed_usb::hid`,
+  `godspeed_usb::usbdev`). They describe a device class and a protocol between USB hosts and the supervisor, so
+  they are a domain library like `lib/wifi` and never `gs::driver`. The HID tests run on every build now
+  (`scripts/host_test_check.py`), which they did not in the SDK.
+- **The console signals** a keyboard pushes (Ctrl+Alt+Del, the audio chords, a device notice) are the console's
+  protocol, not HID's: they stay in the SDK as `godspeed_sdk::console_signal`, because `gs::io::keys` re-exports
+  them and the standard library must not depend on a domain library.
+- **The function protocol** a host serves an installed driver is reached as `gs::driver::bus::wire`, where a
+  contributor's driver already reaches it.
+- **`ServiceContext` and `Message`** come from `gs`, which re-exports both.
 
 **Left by hand, each with its reason in its step.**
 
@@ -185,7 +191,7 @@ The question for every part of a driver is the one that decides membership:
 **No device-class APIs, ever.** There is no `gs::driver::wifi`, `::audio`, `::ethernet` or `::usb`. A
 class API is a guess about what every device of a kind needs, made before most of them exist, and it
 freezes the first device's shape into every later one. A family of devices that genuinely shares a
-protocol gets a DOMAIN library outside the standard library, built on `gs::driver`: `sdk/wifi` is the
+protocol gets a DOMAIN library outside the standard library, built on `gs::driver`: `lib/wifi` is the
 first (the SDIO protocol, 802.11 frames, WPA2, the `Station` seam), and it is not part of `gs`.
 
 ## How a mechanism gets in: discovered, then tested
@@ -294,7 +300,7 @@ for each other, and `chaos max-carnage all-services` (50 rounds) bringing `genet
 | `block-driver` (`sdhci.rs`) | none | ten count-bounded loops | **not a candidate: the file is not compiled.** `block-driver`'s `main.rs` deliberately has no `mod sdhci`, because on the Pi 2 the SD card is the boot medium and using it as storage destroyed two boot cards. Code that is never built cannot be converted and verified, so it stays as it is; this row said otherwise until 2026-10-03 |
 | ~~`dwc2`~~ | Pi 2 | `wait_until` and ten more | done in steps 1g and 1h |
 | ~~`nic-driver` `dwmac`~~ | VisionFive | `wait_clear`, `mdio_idle`, transmit | done in step 1i |
-| ~~`sdk/wifi` (`sdio.rs`)~~ | Pi 4 | function-ready | done in step 1d |
+| ~~`lib/wifi` (`sdio.rs`)~~ | Pi 4 | function-ready | done in step 1d |
 
 ## Step 1c: `xhci` on `wait` (2026-10-02)
 
@@ -330,17 +336,17 @@ rounds, 344 kills) brought the keyboard and the disk back. One `dir /` just afte
 `block-driver`'s 10 s while `xhci` was re-enumerating a replugged stick - none of its own waits
 expired, and the next `dir /` answered; that is the driver being busy, not a wait giving up.
 
-## Step 1d: a PACED wait, and `sdk/wifi` on it (2026-10-03)
+## Step 1d: a PACED wait, and `lib/wifi` on it (2026-10-03)
 
 Step 1c left a question open: a wait that sleeps between looks. `xhci` has three such loops and
-`sdk/wifi` a fourth (the SDIO function-ready wait, a look a millisecond for up to three seconds), so the
+`lib/wifi` a fourth (the SDIO function-ready wait, a look a millisecond for up to three seconds), so the
 shape is repeated, and it is not a new mechanism - it is `wait` with a pace. `Deadline::paced(budget,
 pace)` and `until_paced` sleep the pace between looks themselves, through `Deadline::pause`, and that
 is what answers the question: when the wait owns the pace, its uncalibrated bound can be the number of
 paces that fit the budget rather than 200,000 looks that are each a sleep apart. On such a machine the
 kernel's sleep is itself only approximate, so that is a count of pauses, not a duration; it still ends.
 
-`sdk/wifi`'s two waits are on it:
+`lib/wifi`'s two waits are on it:
 
 - **Function ready**: three seconds, a look a millisecond, unchanged. It built its deadline by hand from
   `duration_cycles`, which on an uncalibrated clock floored to one tick: one read, then give up, and a
@@ -350,8 +356,8 @@ kernel's sleep is itself only approximate, so that is a count of pauses, not a d
   apart, a second - paced the same way. A card that is ready at once, as this one has been, sees no
   difference.
 
-`sdk/wifi` now depends on the stdlib, which is the layering above: a radio is a driver and reaches for
-`gs::driver` like any other. Nothing in the stdlib depends on `sdk/wifi`, so there is no cycle.
+`lib/wifi` now depends on the stdlib, which is the layering above: a radio is a driver and reaches for
+`gs::driver` like any other. Nothing in the stdlib depends on `lib/wifi`, so there is no cycle.
 
 `xhci`'s sleeping loops can now move, and are the next step rather than part of this one. (Step 1e
 moved them.)
@@ -888,3 +894,243 @@ a new crate held there. No kernel change, no new authority, no `unsafe`.
 `ctx.mmio()` with a wait counted in sleeps; it is on `gs::driver::registers` and `wait::until` now
 (`godspeed-cli`). `osdev test kinds` installs one package of each kind the CLI makes - service, utility, app, driver,
 built from the templates untouched - and sees each do its job, the driver driving QEMU's `edu`: 19/0.
+
+## The contributor's door: every driver granted by its contract (2026-12-04)
+
+**The operator's rule:** MISCIS stays exactly as it is, and everything else is bolted on, our own drivers
+included, through the same door a contributor's driver uses. The code half of that was already true: every
+driver is on `gs::driver`, and the one-way ratchet holds them there. The half that was not true is how a driver
+gets its AUTHORITY.
+
+**The door.** A contributor's driver states what it needs in its contract. The supervisor reads that contract
+with one reader (`check::contract`, `services/godspeed-pm/src/check.rs`) and turns it into a spawn request by
+one set of rules (`installed::device_grant` and `installed::memory_limit`, `services/supervisor/src/installed.rs`):
+a PCI device by class, its interrupt, a DMA arena of at most 2 MiB, peers, memory, a preferred core. No privilege
+bit, no address, no vector.
+
+**The side entrance, which is closing.** Our own drivers were started from rows written by hand in the
+supervisor (`IMAGES`, and a USB host table retired 2026-12-06), each its own privilege word, peer list, device word and arena size. Their
+contracts existed, but as copies `contract_check.py` compared against the rows. So a built-in driver could be
+given things no contract can ask for, and nothing measured how many did.
+
+**What moves.** A driver whose contract can say everything its row said moves to the supervisor's `BUILTIN`
+table: its name, its image and its contract, embedded as text and read at spawn by the same reader and rules as
+an installed package's. Its row is deleted. Three gates hold the move:
+
+- `contract_check.py` stops reconciling it (there is one declaration now) and instead refuses any key in its
+  contract that the reader does not act on. The list of keys is read from `check.rs` itself, so the gate and the
+  reader cannot disagree. A key the reader ignores would be a claim of authority the driver is never given.
+- `commandments.py` (`VII-service-grants`) reads the grant from the contract and names the contract as the
+  grantor. The pin does not change when a driver moves, which is how the move proves it gave the driver exactly
+  what its row did.
+- `site_check.py` counts `BUILTIN` among the programs the supervisor starts.
+
+**What still differs, by design, and the whole of it:** a built-in driver's image is in the supervisor rather
+than on the disk, so it is approved by whoever built the image rather than by an answer at install; it is in
+`MANAGED`, so it is restarted for ever rather than five times; and system-only authority (item 3 below), which a
+built-in's contract declares and the supervisor honours only where its `SYSTEM_ONLY` table names that driver.
+The first two are said in the `BUILTIN` comment, the third beside `SYSTEM_ONLY`.
+
+One change reached contributors in the same step: `[placement] core` is read now, for an installed package as
+for a built-in driver, as a PREFERENCE that falls back to round-robin.
+
+### The checklist a driver moves by
+
+1. Its contract is its grant: a `BUILTIN` row, and no row in `IMAGES` (or in the USB host table, while there was one).
+2. Every key in its contract is one the supervisor reads (`contract_check.py`).
+3. No privilege bit. A driver that needs one waits for a decision on that bit: a contract key a contributor can
+   ask for too, behind an operator question at install, or system-only with its reason recorded here. Decided so
+   far: `PCI_CFG` is system-only (operator, 2026-12-04). It reads ANY device's configuration space, which is bus
+   discovery, the system's job; a driver for one device is told where its own device is and needs no more.
+   `hw-enumerator` is its one holder, and the only exception this checklist has.
+4. No device a contract cannot name. Decided (operator, 2026-12-04): a FIXED device - a block on the board no bus
+   enumerates - is named by KIND, `hw_device`, and that is open to contributors, approved at install like a PCI
+   class. The schema already had the key and every such driver's contract already used it; the supervisor's
+   reader now acts on it (`audio_pwm`, `wifi_sdio`, `framebuffer`, `dwc2`, `nic`, `xhci`, `ehci`), the kernel
+   resolves the window from what it knows of the board as it always did, and a package that names a kind takes
+   that device over from its in-tree driver exactly as for a PCI class.
+5. No board word (`mode`) and no `build.rs` fact deciding its grant. A driver that must tell boards apart asks
+   the board: InspectKernel query 30, `gs::driver::device::soc` (operator, 2026-12-04), which names the
+   system-on-chip - BCM2836, BCM2711, JH7110 or none - from what each port is built for or reads from its device
+   tree. It names a chip, never an instruction set, and a contributor's driver gets the same answer.
+6. Its pin in `COMMANDMENTS.baseline.toml` is unchanged by the move, or the difference is recorded.
+7. QEMU first, then a card on all five boards: every move changes the supervisor, which runs on all of them.
+
+### Where each driver stands
+
+| Driver | Lines | What keeps it out | State |
+|---|---|---|---|
+| `audio-driver` | 2,217 | nothing: a PCI class, its interrupt, a 96 KiB arena, `fs` | **moved**; QEMU: `osdev test audio` 69/0 (a first run missed one check by one block of silence, 8 of the 9 needed, and passed on the re-run); cards: not yet |
+| `hw-enumerator` | 392 | nothing, once `PCI_CFG` was decided system-only (item 3): its contract declares it and the supervisor's `SYSTEM_ONLY` honours it for this driver alone; a package that asks is refused at install | **moved**; QEMU: the x86 suites, and the RISC-V `virt` boot finds its 1 device; cards: not yet |
+| `pwm-audio` | 989 | nothing, once a device kind was opened (item 4) and the board came from query 30 (item 5) | **moved**; its board word and `build.rs` fact deleted; QEMU: `raspi2b` picks the Pi 2's settings by query 30 (QEMU has no PWM, so no jack comes up), `raspi4b` boots; cards: not yet |
+| `wifi-usb` | 4,878 | nothing, once its peers were decided (option A below): its contract lists every host that can serve the dongle and `fs`, and the supervisor grants the ones the image holds a program for (`image_holds`), for every built-in driver | **moved** (2026-12-05, branch `feat/drivers-door`); `board::WIFI_USB_PEERS` deleted; started when a host it is wired to reports the dongle, and since 2026-12-06 that dongle is its contract's (`hw_usb = "0bda:8176"`, `usb_matches`), not a row in the supervisor's text - branch `feat/wifi-usb-door`; GDCS `S1.device` passes it; QEMU: see the commit; cards: not yet |
+| `nic-driver` | 5,729 | nothing, once both notes below were decided: its contract names the PCI class AND the `nic` kind, given the kind on a system-on-chip (query 30) and the class elsewhere (`DeviceGrant::on`, open to contributors too); its peers where the image holds them; `hw_dma = "528KiB"`; and it asks for confinement, as every contract does | **moved** (2026-12-05, branch `feat/drivers-door`); its peer constant and its two board facts (is the NIC on PCI, is there a radio bridge) deleted; the Commandment VII pin lost `hw:BAR_AUTO`, which named which window of the device, not an authority; **merged into `feat/v1-groundwork` 2026-12-06 ahead of the T630 card, on the operator's word; CLAUDE.md 6.4 amended the same day to say it asks for confinement and the RTL8168 card is owed**; QEMU: see the commit; cards: not yet |
+| `block-driver` | 2,626 | nothing, once both notes below were settled for it (operator, 2026-12-06, option B): the SATA controller by PCI class with `hw_confine = false`, honoured because the supervisor's `UNCONFINED` records why; and its USB host by REPORT (`hw_usb_class = "08"`), given only while that host has a disk bound and never where the machine has the SATA controller; core 1, moved to 2 on a `dwc2` board (`BOARD_PLACED`) | **moved** (2026-12-06, branch `feat/block-door`); its row, the board's peer constant and its `build.rs` board table deleted - it chooses AHCI or the USB disk at run time by what it was given; both keys system-only, refused for a package; the Commandment VII pin unchanged; QEMU: see the section below; cards: not yet, on all five boards |
+| `wifi-driver` | 11,444 | nothing, once a device kind was opened (item 4): `wifi_sdio`, its peers `fs` and `power`, core 3; its contract dropped the raw address it carried (`hw_mmio`), which no contract is granted by | **moved** (2026-12-05, branch `feat/drivers-door`); QEMU: `raspi4b` boots, the radio's window and power control granted by kind as before, no radio in QEMU; cards: not yet |
+| `console` | 1,785 | nothing, once a device kind was opened (item 4) and its core decided (operator, 2026-12-06): the supervisor's placement on a `dwc2` board wins over the contract's preference, recorded beside `SYSTEM_ONLY` as `BOARD_PLACED` | **moved** (2026-12-06, branch `feat/drivers-door`); its contract says core 0 and the Pi 2 places it on 3, as before; QEMU: `raspi2b` spawns it on core 3 with its framebuffer; cards: not yet |
+| `ehci` | 2,027 | nothing, once CONSOLE_PUSH was decided system-only (see `dwc2`): the `ehci` kind, `hw_dma = "64KiB"`, its peers `events` and `supervisor`, core 3 | **moved** (2026-12-06, branch `feat/drivers-door`); its peer constant deleted; the vector its contract wrote removed; still in `SDK-DEPENDENCY.baseline.txt`; QEMU: `osdev test driver-packages` 38/0, `ehci` spawned with its 64 KiB arena, binding and reporting the suite's stick; cards: not yet |
+| `xhci` | 8,623 | nothing, once CONSOLE_PUSH was decided system-only (see `dwc2`) and a contract may name a PCI class with its interrupt AND a kind: the class with `hw_pci_irq` on a PC, the `xhci` kind on a system-on-chip, whose interrupt is the kernel's for that board (`DeviceGrant::on`; the combination was refused until 2026-12-06); `hw_dma = "1344KiB"`; its peers where the image holds them | **moved** (2026-12-06, branch `feat/drivers-door`); the last host, so the USB host table is gone; its peer constant and the board fact choosing its interrupt deleted; still in `SDK-DEPENDENCY.baseline.txt`; QEMU: see the commit; cards: not yet |
+| `dwc2` | 7,978 | nothing, once a device kind was opened (item 4) and CONSOLE_PUSH decided (operator, 2026-12-06): system-only, declared `console_push = true`, honoured for the USB hosts `SYSTEM_ONLY` names and refused for a package; its arena `hw_dma = "128KiB"`; the vector its contract wrote (`hw_interrupt`) removed, since the kind carries it | **moved** (2026-12-06, branch `feat/drivers-door`); its peer constant deleted; still in `SDK-DEPENDENCY.baseline.txt`; QEMU: `raspi2b` spawns it on core 0 with its 128 KiB arena, the USB keyboard enumerates, and `caps dwc2` shows `console_push`; cards: not yet |
+
+### Open for the operator: what differs by board (written 2026-12-04)
+
+A contract is one file for every board. Three drivers are given different things on different boards today, each
+by a `board::` constant in the supervisor that `build.rs` decides:
+
+| Driver | What differs | Today, per board |
+|---|---|---|
+| `wifi-usb` | its USB host | `dwc2` on the Pi 2, `xhci` everywhere else; `fs` always |
+| `block-driver` | the host its disk is behind, and its core | `dwc2` (Pi 2), `xhci` (Pi 4, VisionFive), none (PCs, AHCI); `events` always; core 2 where there is a `dwc2`, else 1 |
+| `nic-driver` | its peers, and its device | peers `dwc2`, `wifi-driver`, `wifi-usb`, `events` in the combinations each board has; device a PCI class on the PCs, the SoC NIC by kind elsewhere |
+
+Every one of those contracts already lists the UNION of its peers (`wifi-usb`: `dwc2`, `xhci`, `fs`), because
+`contract_check.py` reconciled them against the union.
+
+**Option A - the union, granted where it exists.** The contract lists every peer the driver can have, and the
+supervisor grants the ones this image holds a program for, as a declared peer that is not running is already
+handled. No new key. Measured against today's tables, it gives:
+
+- `wifi-usb`: exactly today's grant on every board. No board holds both `dwc2` and `xhci`.
+- `nic-driver`: exactly today's peers on every board.
+- `block-driver`: today's grant on four boards, and ONE MORE on the PCs - a send capability to `xhci`, which it
+  never uses, because their disk is AHCI. A grant that buys nothing is standing authority a compromise inherits
+  (3.1, 26.9), and the `VII-service-grants` pin would NOT show it: it reads the union, as it does today.
+
+**Option B - a peer named by role.** The contract says `ipc_send = ["@storage-host"]` and the supervisor resolves
+the role to the board's host. Exact on every board, but it is a new contract concept, open to contributors or not,
+and it puts a board-shaped word back in a contract under another name.
+
+**Option C - per-board sections in the contract** (`[board.pi2]`). Rejected here, not offered: it is the board
+word item 5 removed, moved into the contract.
+
+**The device and the core, separately.** `nic-driver` names a PCI class on the PCs and the `nic` kind elsewhere,
+and `device_grant` refuses a contract that names both. And `block-driver`'s core differs by board for a hardware
+reason (`board::BLOCK_CORE`, the Pi 2's `dwc2` timing), while a contract's `[placement] core` is one number. Two
+ways to settle each: let a contract name a class AND a kind, meaning "whichever this board has", and let the
+supervisor's own placement rule for a `dwc2` board stand over a contract's preference (it is a preference since
+2026-12-04); or leave both drivers out of the door until there is a third case.
+
+**Recommendation.** A for `wifi-usb` and `nic-driver` now - both are exact. For `block-driver`, A plus one
+recorded line: the PCs' unused `xhci` capability is accepted and named beside `SYSTEM_ONLY`, or `block-driver`
+waits. `nic-driver`'s device: class-or-kind, which is a reader change only. `block-driver`'s core: the
+supervisor's `dwc2` placement wins over a contract's preference, recorded beside it.
+
+### Open for the operator: a driver the IOMMU must not confine (written 2026-12-04)
+
+A contributor's driver with a PCI device is always spawned asking for confinement; whether it happens is the
+kernel's, per device (6.4). Two in-tree drivers are spawned NOT asking, and no contract key can say that:
+
+- `block-driver`: the AHCI controller keeps a stale DMA pointer from the firmware, and confinement faults it
+  (CLAUDE.md 6.4, `DEVICE_WHY`). Measured, on the T630.
+- `nic-driver`: its row asks for no confinement and NO REASON IS RECORDED - `DEVICE_WHY` says so in as many words.
+
+On every board but the two x86 ones nothing is confined anyway, so this decides one thing: whether a driver may
+turn DOWN confinement on a machine that could give it - kernel-equivalent reach where it need not have it (6.4).
+
+**Option 1 - system-only, like `PCI_CFG`.** A contract key (`hw_confine = false`), honoured only for drivers
+`SYSTEM_ONLY` names with their reason; a package asking for it is refused at install. Recommended for
+`block-driver`: the reason is real, measured, and about firmware no contributor's driver should need to mirror.
+
+**Option 2 - open, behind an install question.** A contributor's driver may ask, and the operator is told that
+this driver will reach all of memory even on a machine that can confine it. Honest, but it is a question nobody
+can answer well, and the DMA question already asked is the weaker form of it.
+
+**Option 3 - confine it.** For `nic-driver` first: no reason is recorded, so try it. QEMU (`osdev test iommu`
+runs q35 with `amd-iommu`; the e1000), then the T630 (RTL8168). The Wyse has no AMD-Vi, so nothing is confined
+there whatever the row asks. If it works, `nic-driver` needs no key and its row's `false` was never a decision.
+If it faults, the fault is the reason, and it joins `block-driver` under option 1.
+
+**Recommendation.** Option 3 for `nic-driver`, then option 1 for whatever is left. Option 2 is not recommended.
+**Decided (operator, 2026-12-04): as recommended**, here and in the note above - the union where the image holds
+the peer for `wifi-usb` and `nic-driver`, `block-driver` held rather than given an unused capability, no
+per-board sections and no peers by role, no install question that lets a package refuse confinement.
+
+#### `nic-driver` confined, in QEMU (2026-12-04)
+
+The change is one word: `hwclass::pci(0x02_00_00, BAR_AUTO, false)` to `true` in the supervisor's row. Not in
+the tree: CLAUDE.md 6.4 says `nic-driver` is spawned `confine=false`, and that amendment is made with the
+hardware result, not ahead of it.
+
+**The instrument, and a finding about QEMU.** CLAUDE.md 22 (Test 12) said QEMU's `amd-iommu` does not enforce
+translation faults. It does, once asked: its `dma-remap` property is OFF by default, and with it off a device's
+DMA never reaches the IOMMU at all. With `-device amd-iommu,dma-remap=on` every DMA is translated, and QEMU's
+trace events `amdvi_translation_result` and `amdvi_page_fault` show each one. (Test 12 now runs that way and
+asserts the live fault: its amendment of the same day, `backlog/90` E8.)
+
+**The negative control.** The kernel's `iommu-fault-test` build confines a device to an EMPTY domain. With it, the
+e1000's first DMA faulted: 144 `amdvi_page_fault` events, the kernel's own fault report (`iommu faults: ...
+other=128 (dev=0x10 ...)`), and ping 0 of 4. So the instrument sees a DMA outside the arena.
+
+**The result.** On q35 with `amd-iommu,dma-remap=on` and an e1000, `nic-driver` confined to its 132-page arena:
+a DHCP lease, `ping count 300` 300 of 300, `kill nic-driver` (the kernel releases the domain, the supervisor
+restarts it, the kernel confines it again), and ping 4 of 4 after. 2,167 translations, every one inside the arena,
+131 of its 132 pages touched (the last is slack), and 0 page faults. The confinement selftest and Test 12 pass
+with it (`osdev test iommu`).
+
+**What it does not show.** The e1000 is not the RTL8168, and that chip is the open question: confined, the
+`kind-rtl` package's RTL8168 on the T630 made one read the IOMMU refused, at `0x99300`, on two cards, placed and
+not explained (`osdev/fixtures/README.md`). That address is below the kernel and outside any arena, which is the
+shape of `block-driver`'s stale firmware pointer. So the T630 card decides it, and it is owed after the five
+cards already owed for the moves above, as its own flash. Predicted, falsifiably: the network comes up and
+`ping` answers, with no `iommu faults: ... other=` count rising; a refused read at a fixed low address instead
+would be the reason this note asks for, and `nic-driver` would take option 1 with it.
+
+### `block-driver`'s USB host from the device report (2026-12-06)
+
+The last driver to move, and the one the two notes above held back. **Decided (operator, 2026-12-06): option B** -
+"its USB host should come from the device report", rather than an unused `xhci` capability on the PCs (option A)
+or `block-driver` left as the one hand-written row (option C).
+
+**How it works.** A USB host reports the disk it serves to the supervisor, as it already reported the dongle: a
+second `usbdev` report, `STORAGE` (`[MARKER, 'B', present, host]`), sent by `xhci` at the end of each enumeration pass
+whose disk state changed and by `dwc2` on its boot enumeration, a plug and an unplug, and by both when asked
+(`usbdev::ASK`). `ehci` binds no disk and sends none. The supervisor keeps each host's last report, and grants
+`block-driver` a host its contract names (`hw_usb_class = "08"`, `ipc_send`) only while that host reports a disk
+bound - and none at all where the machine has the SATA controller the same contract names, asked of `hw-enumerator`
+(no answer is not taken as absent). A capability is given at spawn, so a change is a restart: the supervisor kills
+`block-driver` and the ordinary restart path starts it with the hosts as they are now; `fs` reacquires it and mounts
+on its next request. A supervisor that adopts a running `block-driver` only records each host's first report, so its
+own respawn does not take the disk away.
+
+**What the driver does with it.** It chooses at run time by what it was given (`service_main`): a register window is
+the SATA controller, a USB host among its peers is the stick, neither is no disk. Its `build.rs` board table, which
+chose by instruction set, is gone, and both backends are compiled everywhere.
+
+**The other half, confinement (option 1 above).** `hw_confine = false` is a contract key now, honoured only for a
+built-in the supervisor's `UNCONFINED` names with its reason, and refused for a package. `block-driver` is the one.
+
+**Both keys are system-only.** `godspeed-pm`'s check refuses a package that asks for either, so it is refused at
+`godspeed verify`, at install and at every start.
+
+**What it costs, recorded rather than hidden (26.7).**
+
+- On a board whose disk is a stick, every boot starts `block-driver` with no disk and restarts it a moment later, when
+  the host's first report arrives: one "block-driver died, restarting - killed by supervisor" line per boot, and a
+  plug or an unplug is another. `fs` mounts on its next request, so nothing waits on it.
+- A supervisor that dies and is respawned while the stick is being plugged or pulled adopts a `block-driver` wired
+  for the state before; it is right again at the next plug or unplug.
+- `dwc2` reports at the moment of a change, with no retry of a report the supervisor's queue refused (it says so);
+  `xhci` repeats it at the next pass.
+
+**Found on the way.** `xhci`'s idle drains dropped a block request without taking its reply capability, so a few
+such requests filled the kernel's queue of unclaimed capabilities with dead callers' and later answers went to the
+wrong caller (`services/xhci/src/radio.rs`, `answer_absent`). They answer `STATUS_NO_DISK` now, as `dwc2` does.
+
+**QEMU.** x86: `osdev test identity` 24/0, `fs-restart` 11/0 (AHCI, passthrough, the 64 KiB arena), `driver-packages`
+38/0, `kinds` 20/0, `iommu` (Test 12) 9/9. RISC-V `virt` with a stick behind `qemu-xhci`: no disk at boot, then given
+`xhci` on its report; format, write, read; the stick removed through the monitor, `block-driver` relieved of `xhci`,
+storage unavailable; put back, given `xhci` again, the file reads back. Pi 2 (`raspi2b`) with a stick: core 2, given
+`dwc2`, format, write, read. Pi 4: no USB controller in QEMU, no disk, boots. VisionFive: builds. **Cards: owed on all
+five boards** - storage on every one, since the disk path changed everywhere, and a plug and an unplug on the boards
+whose disk is a stick.
+
+### The audio test's silence, measured (2026-12-04)
+
+`osdev test audio` judged the muted tone by counting whole 100 ms blocks of silence in QEMU's recording, at
+least 9. Moving `audio-driver` showed it failing one run in two, and the commit before the move failed the same
+check one run in six. Measured to the sample, the mute was identical every time - 956 to 997 ms of exact zeros -
+and what varied was where that silence started against the fixed 100 ms grid: starting 92 to 96 ms into a block
+it covered 9 whole blocks, starting 1.5 or 5.6 ms in it covered 8. The tones before it drift by a few
+milliseconds from run to run, so the check passed or failed by alignment. It now measures the longest run of
+exact digital zero and asks for 900 ms (`wav_longest_silence_ms` in `osdev/src/shell_test.rs`), which the mute
+meets on every recording kept and a mute that let sound through would not.

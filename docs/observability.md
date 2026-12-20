@@ -38,7 +38,7 @@ arrangement the NAME implies - which is the same reason section 9 wants the name
 What actually happens: `ctx.log()` is **syscall 5**, gated by the `log_write` capability slot, and it
 writes the kernel's 16 KiB ring buffer **and serial, directly**. The service's contract has no
 `log_write` at all; it declares only `ipc_receive`. Its endpoint is drained and unrecognised messages
-are dropped (`services/events/CLAUDE.md`).
+are dropped (`services/events/README.md`).
 
 ```
    TODAY - and the arrow that does NOT exist
@@ -99,7 +99,7 @@ service counts, and sends. This is the `events` shape again.
 data only the kernel has - and it **already exposes them, by PULL**:
 
 ```
-   InspectKernel (syscall 13)     27 queries
+   InspectKernel (syscall 13)     28 queries
    TaskStat                       per-task state
         |
         +-- gated by the INTROSPECT capability (3.1, docs/introspection-capability.md)
@@ -591,7 +591,7 @@ borrowing one meant for service names, and REPORT the truncation once, because a
 a different name would merge two metrics into one row with the values interleaving.
 
 ```
-   InspectKernel (27 queries) --pull--+
+   InspectKernel (28 queries) --pull--+
    TaskStat                   --pull--+--> events --> exposition
    kernel text ring           --drain-+      |   (planned; nothing drains it today)
    its own 192-event trace ring ------+      +-- holds INTROSPECT + a log cap

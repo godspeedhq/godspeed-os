@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The network, without the packing.
 //!
 //! # What this wraps, and what it deliberately does not
@@ -66,6 +66,7 @@ const LOP_CLOSE: u8 = 1;
 const COP_RECV: u8 = 0;
 const COP_SEND: u8 = 1;
 const COP_CLOSE: u8 = 2;
+const COP_SPENT: u8 = 4;
 
 /// Everything after the echoed tag.
 fn body(m: &Message) -> &[u8] {
@@ -127,6 +128,7 @@ pub const TCP_SECS: i64 = 20;
 /// A snapshot, not a subscription: `net-stack` re-reads the link when asked, so a cable pulled since
 /// the last call shows up on the next one rather than being cached into a comfortable lie.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Status {
     /// Our address. All zeroes means unconfigured.
     pub ip: Ipv4,
@@ -737,6 +739,43 @@ impl<'c, 'n: 'c, 'a: 'n> Drop for Conn<'c, 'n, 'a> {
 
 /// One outbound TCP connection, held as a capability. See [`Net::connect`].
 ///
+/// Where `net-stack`'s time went, from [`Stream::spent`]: milliseconds and counts.
+///
+/// **The count is the service's, not one connection's.** It starts at the first read of a connection and
+/// starts again when a connection that was read is released (about 2 s after its close), so two answers are
+/// compared by the caller: a later one with fewer `reads` means the count started again in between, and the
+/// difference measures nothing. The parts do not overlap. What `ms` holds beside `read_ms` and `poll_ms` is
+/// `net-stack` waiting to be asked.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub struct Spent {
+    /// Since the count began.
+    pub ms: u32,
+    /// Reads answered, and the time answering them with the polls they ran left out.
+    pub reads: u32,
+    pub read_ms: u32,
+    /// Poll steps, and all the time in them: what is below is part of it.
+    pub polls: u32,
+    pub poll_ms: u32,
+    /// Asks of the network driver for frames, the time they took, the frames they brought, and the asks that
+    /// brought none.
+    pub drains: u32,
+    pub drain_ms: u32,
+    pub frames: u32,
+    pub drains_empty: u32,
+    /// Frames handed to the driver to send, and the time.
+    pub sends: u32,
+    pub send_ms: u32,
+    /// Gaps in what arrived (something lost or late), and the time the data waited behind them.
+    pub gaps: u32,
+    pub gap_ms: u32,
+    /// Data segments that came ahead of a gap, and ones already had (a retransmission).
+    pub segs_ahead: u32,
+    pub segs_again: u32,
+    /// This connection's bytes sent and not yet acknowledged by the peer.
+    pub unacked: u32,
+}
+
 /// Borrows its [`Net`], so the tag counter has one owner while the connection is open.
 pub struct Stream<'n, 'a: 'n> {
     net: &'n mut Net<'a>,
@@ -789,6 +828,24 @@ impl<'n, 'a: 'n> Stream<'n, 'a> {
             return Err(Error::Malformed);
         }
         Ok(((b[1] as usize) << 8 | b[0] as usize).min(n))
+    }
+
+    /// Where `net-stack`'s time has gone since its count began, and this connection's bytes not yet
+    /// acknowledged: no data moves. See [`Spent`] for what is counted and when the count starts again.
+    ///
+    /// **Authority:** this connection's `READ` right.
+    pub fn spent(&mut self) -> Result<Spent, Error> {
+        let r = self.call(RIGHT_READ, &[COP_SPENT])?;
+        let b = body(&r);
+        if b.len() < 1 + 4 * 16 || b[0] != 1 {
+            return Err(Error::Malformed);
+        }
+        let v = |k: usize| u32::from_le_bytes([b[1 + 4 * k], b[2 + 4 * k], b[3 + 4 * k], b[4 + 4 * k]]);
+        Ok(Spent {
+            ms: v(0), reads: v(1), read_ms: v(2), polls: v(3), poll_ms: v(4), drains: v(5), drain_ms: v(6),
+            frames: v(7), drains_empty: v(8), sends: v(9), send_ms: v(10), gaps: v(11), gap_ms: v(12),
+            segs_ahead: v(13), segs_again: v(14), unacked: v(15),
+        })
     }
 
     /// Close the connection: `net-stack` sends what is still queued, then its FIN.

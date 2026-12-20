@@ -70,14 +70,12 @@ WIRING = {
     "rust-toolchain.toml": "your triple, if a shipping build will need it",
 }
 
-# The seven files ABOVE the kernel that the guide's tree marks `+`. Every one of these is a place the
+# The five files ABOVE the kernel that the guide's tree marks `+`. Every one of these is a place the
 # guide says to add ONE ARM; none is an invitation to restructure.
 SEAM_ABOVE = {
     "sdk/rust/src/syscall.rs": "your `raw_syscall` body: the trap instruction and its register convention",
     "services/supervisor/build.rs": "one arm per table (it sets has_xhci / has_dwc2 / has_hw_enumerator)",
-    "services/supervisor/src/main.rs": "one arm IF your storage or NIC sits behind a USB host",
-    "services/block-driver/build.rs": "one arm: is the disk on USB, and which service owns the host",
-    "services/nic-driver/src/main.rs": "one arm, and the guide says this is the worst one (backlog/21)",
+    "services/nic-driver/build.rs": "one arm IF the MAC is on the SoC: which backend the image carries; which RUNS is the kernel's answer (backlog/fixed/21)",
     "services/hw-enumerator/src/main.rs": "one arm IF you have PCI (backlog/25)",
     # The guide gained this row when the VisionFive's radio did (2026-10-04) and this set did not, so
     # the guide cross-check below failed on every branch - unseen, because only the paused `build.yml`
@@ -93,7 +91,7 @@ LINKER_SCRIPT = re.compile(r"^kernel/kernel-[a-z0-9_]+\.ld$")
 # the opposite of the failure this checks for, so none of it is a finding. `SHARED-SURFACE.baseline.txt`
 # is here because it is the ratchet's own file: raising it is governed by `shared_surface_check.py`,
 # which is a stricter gate than this one and already refuses a rise without a reason.
-FREE_PREFIXES = ("docs/", "backlog/", "milestones/", "boot/", "bugs/", "website/")
+FREE_PREFIXES = ("docs/", "backlog/", "milestones/", "boot/", "website/")
 FREE_FILES = ("README.md", "SHARED-SURFACE.baseline.txt", "CLAUDE.md")
 
 # Files the guide marks `-` with a REASON. Repeating the reason at the moment of the violation is the

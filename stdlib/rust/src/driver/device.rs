@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! What the kernel knows about a driver's DEVICE that the driver cannot read for itself.
 //!
 //! # Why this exists
@@ -26,11 +26,40 @@ pub fn board_mac(ctx: &ServiceContext) -> Option<[u8; 6]> {
     ctx.board_mac()
 }
 
-/// The discovered NIC's PCI identity as `vendor | device << 16`, or 0 when there is none.
+/// The PCI identity, as `vendor | device << 16`, of the device this driver was granted, or 0 when it holds
+/// none. It answers for the caller's own device and no other, so it says which chip a driver drives.
 #[cfg(not(test))]
 #[inline(always)]
 pub fn nic_vendor_device(ctx: &ServiceContext) -> u32 {
     ctx.nic_vendor_device()
+}
+
+/// Which ethernet controller is soldered to the SoC, as the kernel's boot probe found it: one of
+/// [`soc_nic`]'s constants, `soc_nic::NONE` where there is none. The answer for a MAC on no bus, which
+/// [`nic_vendor_device`] cannot give because such a MAC has no PCI identity.
+#[cfg(not(test))]
+#[inline(always)]
+pub fn soc_nic(ctx: &ServiceContext) -> u32 {
+    ctx.soc_nic()
+}
+
+/// The SoC ethernet controllers [`soc_nic`] can name.
+pub mod soc_nic {
+    pub use godspeed_sdk::service_context::soc_nic::{DWMAC, GENET, NONE};
+}
+
+/// Which system-on-chip this board is built on: one of [`soc`]'s constants, `soc::NONE` where the kernel names
+/// none. How a driver for a fixed device - one named by `hw_device` in its contract - tells apart the boards that
+/// carry it, from the board itself rather than its instruction set.
+#[cfg(not(test))]
+#[inline(always)]
+pub fn soc(ctx: &ServiceContext) -> u32 {
+    ctx.soc()
+}
+
+/// The systems-on-chip [`soc`] can name.
+pub mod soc {
+    pub use godspeed_sdk::service_context::soc::{BCM2711, BCM2836, JH7110, NONE};
 }
 
 /// The SD/EMMC controller's base clock in Hz, or 0 when the platform does not report one. A driver that

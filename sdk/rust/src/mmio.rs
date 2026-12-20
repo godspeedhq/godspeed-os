@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Memory-mapped I/O access for userspace driver services (§12, §18).
 //!
 //! This is the SDK's audited hardware-access layer - one of the places outside

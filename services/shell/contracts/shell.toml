@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # The user's interface, and a capability broker (Appendix B.3) - not a Unix shell: no fork, no exec, no
 # inherited descriptors. It reads the console, and either answers itself or asks a service.
 #
 # Restartable like everything else: a crash gives a fresh prompt and loses the in-flight command, not
-# the session (§6.2). Its SPAWN, INTROSPECT, SERVICE_CONTROL, ACQUIRE_ANY, REBOOT, GPIO and
-# SET_CLOCK_FLOOR privileges and its console-read authority arrive in the supervisor's spawn request
+# the session (§6.2). Its SPAWN, INTROSPECT, SERVICE_CONTROL, ACQUIRE_ANY, REBOOT, POWER_OFF and GPIO
+# privileges and its console-read authority arrive in the supervisor's spawn request
 # (its IMAGES row; CLAUDE.md 13.6), so this file understates what it can do.
 name    = "shell"
 version = "0.1.0"
@@ -38,4 +38,4 @@ power_off = true
 log_write   = true
 
 [placement]
-core = 0
+prefer_core = 0

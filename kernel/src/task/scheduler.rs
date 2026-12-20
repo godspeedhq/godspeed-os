@@ -53,13 +53,19 @@ const TASK_NAME_MAX: usize = crate::task::PEER_NAME_BYTES;
 /// service (it now holds one, `supervisor`): a caller-supplied name had nowhere to live. Owning the bytes is what lets a SPAWNER name
 /// the task it is spawning (`docs/probe-params-design.md`).
 ///
-/// The interior mutability that needs lives in `smp::names::NameTable`, a permitted layer (18.1),
-/// so this file grows no `unsafe` (18.5). 32 bytes is what `TaskStatRaw` already exposes to
-/// userspace, so the two representations agree instead of one being converted into the other.
+/// The table is `smp::names::NameTable`: atomic bytes, read by COPY. A slot is reused, so a name
+/// borrowed out of it could change in the hand of the code printing it (backlog/90 D24); `task_name`
+/// returns a `TaskName` instead, which reads as a `&str` and cannot.
 static TASK_NAMES: NameTable<MAX_TASKS, TASK_NAME_MAX> = NameTable::new();
 
+/// A task's name, copied out of its slot (`smp::names::Name`).
+pub type TaskName = crate::smp::names::Name<TASK_NAME_MAX>;
+
 /// This slot's name, or `""` for a slot that has none.
-pub fn task_name(slot: usize) -> &'static str { TASK_NAMES.get(slot) }
+pub fn task_name(slot: usize) -> TaskName { TASK_NAMES.get(slot) }
+
+/// The name of the task this core is running, or `""` when it runs none.
+pub fn current_task_name() -> TaskName { TASK_NAMES.get(current_task_slot()) }
 
 /// Is core `cid` still using `slot` - either running it, or not yet finished leaving it?
 ///
@@ -73,13 +79,15 @@ fn core_still_using(cid: usize, slot: usize) -> bool {
 
 /// Stop claiming the task this core is running, and start claiming that it is still LEAVING it.
 ///
-/// **Every release goes through here so that no site can forget the second half.** The first attempt
+/// **Every release but one goes through here so that no site can forget the second half; the abort of a
+/// claim is `core_abort_claim`.** The first attempt
 /// at this fix hand-placed the claim at the two `CORE_CURRENT = next` sites I had found by reading -
 /// and there are FOUR, plus a dozen more that release to `IDLE`, several of them `Relaxed` against a
 /// killer that reads `SeqCst`. Finding call sites by eye is exactly the method that produced the bug.
 ///
 /// So this reads what it is about to release rather than being told, which makes it correct at a site
-/// nobody remembered to think about. `IDLE` released as `IDLE` is harmless: it matches no slot, so the
+/// nobody remembered to think about, so long as `CORE_CURRENT` names the task being left. After an aborted
+/// claim it names `next`, which is why those sites use `core_abort_claim` (backlog/90 D7). `IDLE` released as `IDLE` is harmless: it matches no slot, so the
 /// killer's wait ignores it.
 #[inline]
 fn core_release_current(cid: usize, to: usize) {
@@ -90,6 +98,46 @@ fn core_release_current(cid: usize, to: usize) {
     // also observing the claim, or it concludes nobody is using a task this core is still standing on.
     CORE_LEAVING.get(cid).0.store(leaving as u64, Ordering::SeqCst);
     CORE_CURRENT.get(cid).store(to, Ordering::SeqCst);
+}
+
+/// Give up a claim on `next` while still standing on `prev`: the abort of the switch-in handshake.
+///
+/// Claim leaving `prev`, then release `CORE_CURRENT` to `IDLE`. A second `core_release_current` here read
+/// `next` - published a moment earlier - as the task being left, so it claimed leaving `next` and dropped
+/// `prev`, while the core was still on `prev`'s stack and translating through its root: a concurrent kill
+/// of `prev` then found no core using it and freed both (backlog/90 D7). Correct whether or not `next` was
+/// published, since `prev` is the task this core is on either way.
+#[inline]
+fn core_abort_claim(cid: usize, prev: usize) {
+    #[cfg(feature = "wake-trace")]
+    wake_trace::note_run(IDLE);
+    CORE_LEAVING.get(cid).0.store(prev as u64, Ordering::SeqCst);
+    CORE_CURRENT.get(cid).store(IDLE, Ordering::SeqCst);
+}
+
+/// `claim-abort-test`: abort site `site`'s claim of `next` once, as a kill that won the race would, and
+/// put `next` back to Ready so it still runs (backlog/90 D7). Test builds only.
+#[cfg(feature = "claim-abort-test")]
+fn claim_abort_force(site: u8, next: usize) -> bool {
+    static FORCED: AtomicU8 = AtomicU8::new(0);
+    let bit = 1u8 << site;
+    if FORCED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        let _ = TASK_STATE[next].compare_exchange(
+            TaskState::Running as u8, TaskState::Ready as u8, Ordering::SeqCst, Ordering::SeqCst);
+        return true;
+    }
+    false
+}
+
+/// `claim-abort-test`: after a forced abort, say whether this core still claims the task it is on.
+#[cfg(feature = "claim-abort-test")]
+fn claim_abort_report(site: &str, cid: usize, prev: usize) {
+    let leaving = CORE_LEAVING.get(cid).0.load(Ordering::SeqCst);
+    if leaving == prev as u64 {
+        crate::kprintln!("claim-abort-test: {} abort on core {} still claims leaving slot {}", site, cid, prev);
+    } else {
+        crate::kprintln!("claim-abort-test: {} abort on core {} claims leaving {} - slot {} it is ON is UNCLAIMED", site, cid, leaving, prev);
+    }
 }
 
 /// This core has re-entered the scheduler, so whatever it was leaving, it has left.
@@ -114,7 +162,7 @@ fn core_finished_leaving(cid: usize) {
 ///
 /// So the kernel records what it was ACTUALLY wired with, which is the honest source anyway - the
 /// wiring, not a declaration it has to look up somewhere. Bounded and flat (26.6): one row per
-/// (task, peer) slot, reusing the audited `NameTable` primitive so this adds no `unsafe`.
+/// (task, peer) slot, in `smp::names::AtomicNameSet`, whose atomic bytes need no `unsafe`.
 static TASK_PEERS: crate::smp::names::AtomicNameSet<
     { MAX_TASKS * crate::task::MAX_SEND_PEERS },
     { crate::task::PEER_NAME_BYTES }> = crate::smp::names::AtomicNameSet::new();
@@ -140,9 +188,17 @@ pub fn task_declares_peer(slot: usize, peer: &str) -> bool {
 
 static TASK_VALID: [AtomicBool; MAX_TASKS] = [const { AtomicBool::new(false) }; MAX_TASKS];
 /// Which core each task is pinned to (set at enqueue time; immutable after).
-static mut TASK_CORE:  [u32; MAX_TASKS]        = [0u32; MAX_TASKS];
-/// Wakeup result written by `wake_by_slot`; returned by `block_and_reschedule`.
-static mut TASK_WAKEUP_ERR: [i64; MAX_TASKS]  = [0i64; MAX_TASKS];
+///
+/// Atomic, Relaxed: written by the spawning core and read by every core's scheduler, so as a `static mut`
+/// it was a data race in the language's terms however the hardware behaved (backlog/90 D24). The ORDER is
+/// still `TASK_VALID`'s and `TASK_STATE`'s Release/Acquire; a Relaxed load or store is the same instruction
+/// the plain access was, on every port.
+static TASK_CORE: [core::sync::atomic::AtomicU32; MAX_TASKS] = [const { core::sync::atomic::AtomicU32::new(0) }; MAX_TASKS];
+/// Wakeup result written by `wake_by_slot`; returned by `block_and_reschedule`. Written by the WAKING core
+/// and read by the woken task's, so atomic for the same reason (D24); published by the `TASK_STATE`
+/// Release store that follows it and read after the Acquire that sees it.
+static TASK_WAKEUP_ERR: [portable_atomic::AtomicI64; MAX_TASKS] =
+    [const { portable_atomic::AtomicI64::new(0) }; MAX_TASKS];
 /// Last message received by each task (filled by `store_recv_message`).
 static mut TASK_RECV_BUF: [Option<Message>; MAX_TASKS] =
     [const { None }; MAX_TASKS];
@@ -182,6 +238,12 @@ impl NameRestartTable {
 }
 
 static NAME_RESTART: SpinLock<NameRestartTable> = SpinLock::new(NameRestartTable::new());
+
+/// `next_restart_count` for the spawn path, which writes it into the new task's context
+/// (`ServiceContextData::instance`): which life of `name` the task about to start is.
+pub(crate) fn restart_count_of(name: &str) -> u64 {
+    next_restart_count(name)
+}
 
 /// Restart count to stamp on a (re)spawn of `name`: the value accrued by `bump_name_restart` at this
 /// service's prior DEATHS. A name that never died - including every transient utility, which is never
@@ -261,6 +323,12 @@ pub fn set_task_reply_endpoint(slot: usize, endpoint: Option<crate::ipc::Endpoin
 static TASK_ENDPOINT: [AtomicU64; MAX_TASKS] =
     [const { AtomicU64::new(0) }; MAX_TASKS];
 
+/// The generation `TASK_ENDPOINT[slot]` was registered at, read once at `commit_task` (the endpoint
+/// is registered before it). The send path stamps it into every message so a Call can tell a reply
+/// from this incarnation from one sent by an earlier owner of the same id (backlog/90 D5).
+static TASK_ENDPOINT_GEN: [core::sync::atomic::AtomicU32; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; MAX_TASKS];
+
 /// Encode/decode `Option<EndpointId>` as the `u64` held in a `TASK_ENDPOINT` slot.
 #[inline] fn ep_to_u64(e: Option<EndpointId>) -> u64 { match e { Some(EndpointId(id)) => id, None => 0 } }
 #[inline] fn ep_from_u64(v: u64) -> Option<EndpointId> { if v == 0 { None } else { Some(EndpointId(v)) } }
@@ -305,10 +373,31 @@ pub fn cycles_to_us(cycles: u64) -> u64 {
     cycles.saturating_mul(10_000) / q
 }
 
-/// Called by x86's wake IPI stub before `timer_tick_from_irq`; empty unless `wake-trace` is built.
+/// Called by x86's wake IPI stub before `timer_tick_from_irq`. A wake is not a tick (backlog/90 D12), so it
+/// marks the entry as one; it also counts the wake when `wake-trace` is built.
 pub extern "C" fn wake_ipi_taken() {
+    next_entry_is_not_a_tick();
     #[cfg(feature = "wake-trace")]
     wake_trace::note_taken(current_core_id());
+}
+
+/// Per core: is the entry about to run `timer_tick_from_irq` something OTHER than this core's periodic
+/// timer? Set by the arch just before such an entry and taken (cleared) at the top of the handler.
+///
+/// backlog/90 D12: the tick clock (`MONOTONIC_TICKS`) advanced on EVERY core-0 entry to the handler,
+/// whatever caused it, so a wake IPI on x86 or a sub-tick wake on arm32 counted as 10 ms that had not
+/// passed - at a thousand cross-core wakes a second a `shutdown 10m` fell due in under a minute, and every
+/// sleep, `recv_timeout` and CallDeadline ran short with it. Such an entry still reschedules (that is why it
+/// enters here); it does not advance the clock, scan the deadlines, or re-arm a one-shot timer, which on
+/// x86's TSC-deadline mode would push the core's next real tick back.
+static ENTRY_NOT_A_TICK: PerCore<AtomicBool> = PerCore::new();
+
+/// Mark this core's next `timer_tick_from_irq` entry as not a timer tick (see `ENTRY_NOT_A_TICK`).
+/// For an arch's non-timer entries; a no-op before the per-core state exists.
+pub extern "C" fn next_entry_is_not_a_tick() {
+    if ENTRY_NOT_A_TICK.initialised() {
+        ENTRY_NOT_A_TICK.get(current_core_id()).store(true, Ordering::Relaxed);
+    }
 }
 
 /// WAKE TRACE - feature `wake-trace`, OFF by default, a diagnostic for `backlog/93`.
@@ -403,7 +492,7 @@ pub mod wake_trace {
     /// Core 0's tick. Reports every 500 of them, and only after a send since the last report.
     pub fn maybe_report(ticks: u64) {
         if ticks % 500 != 0 { return; }
-        let ncores = (crate::smp::core::ready_count() as usize).min(CORES);
+        let ncores = crate::smp::percpu::num_cores().min(CORES); // ids, not a count of ready cores (D17)
         let total: u32 = (0..ncores).map(|c| SENT[c].load(Ordering::Relaxed)).sum();
         if total == LAST_SENT_TOTAL.swap(total, Ordering::Relaxed) { return; }
         let now = crate::arch::imp::read_cycle_counter();
@@ -443,11 +532,10 @@ pub fn clear_wake_deadline(slot: usize) {
 // `time` sets that from the network, and a spoofed clock must not move a shutdown), and what falls due at it:
 // turn the machine off, or reboot it. 0 = none pending. It is the kernel's own scheduled action, not a
 // service's state: the kernel holds it so that it survives the death of every service that asked for it or
-// counts it down - and it is gone at reboot, as all kernel memory is. EARLIEST WINS: a holder may bring it
-// forward and never push it back, so no holder can postpone what another asked for. Any holder of the right
-// for its kind may cancel it. A request of the OTHER kind while one is pending is refused rather than
-// replacing it, so a reboot can never quietly swallow a shutdown or the other way round. Every change is
-// logged by the syscall with who.
+// counts it down - and it is gone at reboot, as all kernel memory is. It is ONE SLOT: a request while one is
+// pending, of either kind, is refused and the pending one kept, so the kernel never chooses between two holders'
+// times (it kept the earlier until 2026-12-14, a choice made for them: 26.10, backlog/fixed/130). Any holder of the
+// right for its kind may cancel it, and set again. Every change is logged by the syscall with who.
 
 /// The pending action, as `(the BSP tick it falls due at) << 1 | (1 for a reboot, 0 for a power-off)`; 0 =
 /// none. One word, so a set, a cancel and the tick that fires it each see the time and the kind together.
@@ -462,15 +550,13 @@ const POWER_OFF_TICKS_PER_SEC: u64 = 100;
 pub enum PowerChange {
     /// Done: this request is now the pending one, or the pending one is cancelled.
     Done,
-    /// Nothing changed: one of the same kind already falls due at the same time or sooner (arm), or none is
-    /// pending (disarm).
+    /// Nothing changed: one of the same kind is already pending (arm), or none is pending (disarm).
     Unchanged,
     /// Refused: the action pending is the other kind.
     OtherKind,
 }
 
-/// Set the power action `secs` from now - a reboot when `reboot` - unless one of the same kind is already due
-/// at the same time or sooner, or one of the other kind is pending.
+/// Set the power action `secs` from now - a reboot when `reboot` - unless one is already pending, of either kind.
 pub fn power_arm(secs: u64, reboot: bool) -> PowerChange {
     let at = MONOTONIC_TICKS.load(Ordering::Relaxed)
         .saturating_add(secs.saturating_mul(POWER_OFF_TICKS_PER_SEC)).max(1);
@@ -478,12 +564,7 @@ pub fn power_arm(secs: u64, reboot: bool) -> PowerChange {
     let mut cur = POWER_PENDING.load(Ordering::Acquire);
     loop {
         if cur != 0 {
-            if (cur & 1 == 1) != reboot {
-                return PowerChange::OtherKind;
-            }
-            if cur >> 1 <= at {
-                return PowerChange::Unchanged;
-            }
+            return if (cur & 1 == 1) != reboot { PowerChange::OtherKind } else { PowerChange::Unchanged };
         }
         match POWER_PENDING.compare_exchange(cur, word, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return PowerChange::Done,
@@ -583,9 +664,13 @@ pub fn scan_timed_wakes() {
     }
     for slot in 0..MAX_TASKS {
         let deadline = TASK_WAKE_DEADLINE[slot].load(Ordering::Relaxed);
+        // BlockedOnSend too: `CallDeadline` arms its deadline before the request is sent, so a call
+        // blocked SENDING to a full queue is woken at its deadline as one blocked awaiting the reply is
+        // (backlog/90 D4). Only a deadline-armed wait sets one, and each clears it on return.
+        let st = TASK_STATE[slot].load(Ordering::Relaxed);
         if deadline != 0
             && now >= deadline
-            && TASK_STATE[slot].load(Ordering::Relaxed) == TaskState::BlockedOnRecv as u8
+            && (st == TaskState::BlockedOnRecv as u8 || st == TaskState::BlockedOnSend as u8)
         {
             TASK_WAKE_DEADLINE[slot].store(0, Ordering::Relaxed);
             wake_by_slot(slot, 0);
@@ -633,6 +718,55 @@ pub fn task_hw_bdf(slot: usize) -> u32 {
     if slot < MAX_TASKS { TASK_HW_BDF[slot].load(Ordering::Relaxed) } else { 0xFFFF }
 }
 
+/// Another live task, not `excluding`, that was given device `bdf` - the one case being a live handover
+/// (`SPAWN_FLAG_HANDOVER`), whose successor is granted the same device while its predecessor still runs.
+/// Asked before a device is quiesced, so ending one of the two never stops the device under the other.
+pub fn other_live_holder_of_bdf(bdf: u32, excluding: usize) -> Option<usize> {
+    (0..MAX_TASKS).find(|&i| i != excluding
+        && TASK_VALID[i].load(Ordering::Acquire)
+        && TASK_HW_BDF[i].load(Ordering::Relaxed) == bdf
+        && TaskState::from(TASK_STATE[i].load(Ordering::Acquire)) != TaskState::Dead)
+}
+
+/// Another live task, not `excluding`, granted device `kind` - as `other_live_holder_of_bdf`, for the
+/// fixed devices a kind names (the display, above all).
+pub fn other_live_holder_of_kind(kind: u32, excluding: usize) -> Option<usize> {
+    (0..MAX_TASKS).find(|&i| i != excluding
+        && TASK_VALID[i].load(Ordering::Acquire)
+        && TASK_HW_KIND[i].load(Ordering::Acquire) == kind
+        && TaskState::from(TASK_STATE[i].load(Ordering::Acquire)) != TaskState::Dead)
+}
+
+/// Quiesce the device a task was given, as its death or its failed spawn gives it up: stop its bus
+/// mastering and release its IOMMU confinement. Not while another live task holds it (a live handover):
+/// that one is driving it now, and clearing its bus master would stop its DMA mid-flight. Said, since
+/// it is the one time a device outlives the task it was given to.
+pub fn quiesce_device_of(slot: usize, bdf: u32) {
+    if bdf == 0xFFFF {
+        // A device soldered to the SoC has no bus-master bit and no IOMMU here to revert, so nothing generic
+        // stops its DMA: that takes the device's own registers, which are its driver's, not the kernel's
+        // (4.4). What bounds it is the permanent reserve - the arena is never freed, so a DMA still running
+        // can reach only memory its next driver is given and resets - and that next driver's reset. Said,
+        // never silent (MISCIS-Lean discovery report, section 12, item 4; recorded, 26.7).
+        if slot < MAX_TASKS {
+            let k = TASK_HW_KIND[slot].load(Ordering::Acquire);
+            if k == crate::task::kind::DWC2 || k == crate::task::kind::NIC || k == crate::task::kind::AUDIO_PWM {
+                crate::kprintln!(
+                    "kill: device kind {} is on the SoC, with no bus master to clear - its DMA is left running, inside its reserved arena, until its next driver resets it",
+                    k);
+            }
+        }
+        return;
+    }
+    if let Some(other) = other_live_holder_of_bdf(bdf, slot) {
+        crate::kprintln!(
+            "kill: device {:#x} left running - slot {} still drives it (a live handover)", bdf, other);
+        return;
+    }
+    crate::arch::imp::pci::clear_bus_master(bdf);
+    let _ = crate::arch::imp::iommu::release_device(bdf);
+}
+
 /// Whether this task's death is reported to the supervisor and counted as a restart - the SPAWNER's
 /// request (`SPAWN_FLAG_WATCHED`), recorded at every spawn. This replaced two lists of service names: the
 /// kernel no longer knows which services matter, only which tasks it was asked to watch.
@@ -655,6 +789,18 @@ pub fn set_task_hw_kind(slot: usize, kind: u32) {
 }
 pub fn task_hw_kind(slot: usize) -> u32 {
     if slot < MAX_TASKS { TASK_HW_KIND[slot].load(Ordering::Acquire) } else { 0 }
+}
+
+/// The bus device (BDF) each task was GRANTED, DMA or not; `0xFFFF` for none. Written on every spawn, so a reused
+/// slot never inherits it. InspectKernel 14 and 15 answer for it (backlog/fixed/129). Not `TASK_HW_BDF`, which holds only
+/// a device whose bus mastering was turned on, for the kill path to quiesce: a registers-only device has none.
+static TASK_DEVICE: [core::sync::atomic::AtomicU32; MAX_TASKS] =
+    [const { core::sync::atomic::AtomicU32::new(0xFFFF) }; MAX_TASKS];
+pub fn set_task_device(slot: usize, bdf: u32) {
+    if slot < MAX_TASKS { TASK_DEVICE[slot].store(bdf, Ordering::Release); }
+}
+pub fn task_device(slot: usize) -> u32 {
+    if slot < MAX_TASKS { TASK_DEVICE[slot].load(Ordering::Acquire) } else { 0xFFFF }
 }
 
 /// The receive endpoint of the live task granted device `kind`, if there is one. A device kind has at
@@ -912,28 +1058,6 @@ static CORE_RR_SLOT: PerCore<AtomicUsize> = PerCore::new();
 /// `pick_next`'s subsequent Acquire load of TASK_STATE.
 static CORE_WAKE_HINT: PerCore<AtomicUsize> = PerCore::new();
 
-/// Per-core queue of kernel stack tops awaiting deferred free after a self-kill.
-///
-/// When a task kills itself (CORE_CURRENT[core] == slot), RSP is still on that
-/// task's kernel stack K_a.  Freeing K_a immediately risks a concurrent alloc +
-/// crash on K_a while this core is still executing - KERNEL PF from stack
-/// corruption.  Instead, only the kstack free is deferred; the slot itself is
-/// released immediately (TASK_VALID=false) so reserve_task_slot can reuse it
-/// without the up-to-10ms slot-starvation window the zombie approach caused.
-///
-/// The queue is drained by `drain_pending_kstack`, called from:
-/// - `timer_tick_from_irq` (every ~10 ms, RSP is on the CURRENT live task's kstack)
-/// - the scheduler `run()` loop (RSP is on the per-core BSS scheduler stack)
-///
-/// Safety: draining only happens when RSP is NOT on any pending kstack.
-/// The self-kill path runs with IF=0 (interrupt gate / syscall context) from
-/// kill_task_by_slot through yield_current's switch_context.  After switch_context
-/// RSP is on a different stack; IF=1 is restored in the incoming task.  The timer
-/// ISR can only fire after that point, by which time RSP is not on K_a.
-/// How often, in spin iterations, the kill-path wait re-sends its WAKE_RECEIVER IPI.
-///
-/// It used to be sent once before the loop and never again, so a core that missed it was never
-/// poked a second time (`backlog/fixed/48`). Re-poking a core that is merely slow costs one IPI.
 /// Test-only: fire the kill-path ABANDON exactly once, so that path is observed rather than assumed.
 ///
 /// The abandon path replaced a `panic!` (`backlog/fixed/48`). The race that reaches it needs a core wedged
@@ -947,6 +1071,10 @@ static CORE_WAKE_HINT: PerCore<AtomicUsize> = PerCore::new();
 static ABANDON_PROBE_FIRED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
+/// How often, in spin iterations, the kill-path wait re-sends its WAKE_RECEIVER IPI.
+///
+/// It used to be sent once before the loop and never again, so a core that missed it was never
+/// poked a second time (`backlog/fixed/48`). Re-poking a core that is merely slow costs one IPI.
 const WAKE_RESEND_SPINS: u32 = 4096;
 
 /// How many extra budget windows the kill-path wait will grant a core that is PROVING PROGRESS.
@@ -957,8 +1085,36 @@ const WAKE_RESEND_SPINS: u32 = 4096;
 /// `(1 + MAX_WAIT_EXTENSIONS)` windows.
 const MAX_WAIT_EXTENSIONS: u32 = 4;
 
+/// Slots whose kill gave up waiting for another core to let go of them (the ABANDONED path in
+/// `kill_task_by_slot`). Each is Dead with its endpoints, ids, routes and name already gone, and still
+/// holds its frames, page-table root, kernel stack and slot. `retry_abandoned_kills` gives those back once
+/// no core uses it: until 2026-11-03 nothing did, and every abandon was lost until reboot (backlog/90 D14).
+static ABANDONED: [AtomicBool; MAX_TASKS] = [const { AtomicBool::new(false) }; MAX_TASKS];
+/// How many slots `ABANDONED` marks, so the retry costs one load when there are none.
+static ABANDONED_COUNT: AtomicUsize = AtomicUsize::new(0);
+
 const PENDING_KSTACK_CAP: usize = 8;
-static CORE_PENDING_KSTACK: PerCoreMut<[u64; PENDING_KSTACK_CAP]> = PerCoreMut::new();
+/// Per-core queue of kernel stack tops awaiting deferred free after a self-kill.
+///
+/// When a task kills itself (CORE_CURRENT[core] == slot), RSP is still on that
+/// task's kernel stack K_a.  Freeing K_a immediately risks a concurrent alloc +
+/// crash on K_a while this core is still executing - KERNEL PF from stack
+/// corruption.  Instead, the kstack free is deferred, and so is the slot's release
+/// (`CORE_PENDING_SLOT`): the slot stays Dead and valid until this core has left it.
+///
+/// The queue is drained by `drain_pending_kstack`, called from:
+/// - `timer_tick_from_irq` (every ~10 ms, RSP is on the CURRENT live task's kstack)
+/// - the scheduler `run()` loop (RSP is on the per-core BSS scheduler stack)
+///
+/// Safety: draining only happens when RSP is NOT on any pending kstack.
+/// The self-kill path runs with IF=0 (interrupt gate / syscall context) from
+/// kill_task_by_slot through yield_current's switch_context.  After switch_context
+/// RSP is on a different stack; IF=1 is restored in the incoming task.  The timer
+/// ISR can only fire after that point, by which time RSP is not on K_a.
+///
+/// Atomics, read and written by the owning core only, so a drain or a kill reaches an entry with no
+/// raw pointer (and no `unsafe`); the single-owner rule is what keeps the count and the entries in step.
+static CORE_PENDING_KSTACK: PerCore<[AtomicU64; PENDING_KSTACK_CAP]> = PerCore::new();
 static CORE_PENDING_KSTACK_LEN: PerCore<AtomicUsize> = PerCore::new();
 
 /// Per-core PML4 frame (physical address) awaiting deferred free after a self-kill.
@@ -972,7 +1128,7 @@ static CORE_PENDING_KSTACK_LEN: PerCore<AtomicUsize> = PerCore::new();
 /// the now-zeroed PML4 → PML4[511] = 0 → "not present" → KERNEL PF.
 ///
 /// Fix: skip freeing the PML4 frame during the reclaim loop for self-kills;
-/// store it here and release it in drain_pending_pml4, which is called from
+/// store it here and release it in drain_pending_kstack, which is called from
 /// the scheduler loop and timer tick - both run with a different CR3.
 ///
 /// AtomicU64 (not static mut) so reads and writes at call sites are safe.
@@ -980,13 +1136,25 @@ static CORE_PENDING_KSTACK_LEN: PerCore<AtomicUsize> = PerCore::new();
 /// Relaxed/Release/Acquire ordering is sufficient.
 static CORE_PENDING_PML4: PerCore<AtomicU64> = PerCore::new();
 
-/// Per-core save area for dead task context during self-kill.
+/// Per-core task slot a self-kill left RESERVED, released by `drain_pending_kstack` once the core is off it
+/// (backlog/90 D10). `IDLE` = none.
 ///
-/// When a task kills itself and immediately releases TASK_VALID=false, a
-/// concurrent spawn on another core can claim TASK_CTX[slot] before
-/// yield_current's switch_context runs.  Saving the dead task's registers into
-/// CORE_DEAD_CTX instead avoids the write-after-claim race.  CORE_DEAD_CTX is
-/// never used as a load source; dead tasks are never resumed.
+/// A self-kill used to release its slot (`TASK_VALID = false`) at once, while the core was still running
+/// in that slot - `CORE_CURRENT` still named it, and the switch away had not happened. A spawn on another
+/// core could take the slot in that window and fill it, and the dying core's switch-out then read the slot
+/// as a live task: it saved the dead task's registers into the new task's `TASK_CTX`, so the new task's
+/// first run was the dead one resumed, holding the new task's capabilities. Held here, the slot stays Dead
+/// and valid until the core has left it - `wake_by_slot` will not revive a Dead slot and a second kill
+/// bails on one - and only then can a spawn take it.
+static CORE_PENDING_SLOT: PerCore<AtomicUsize> = PerCore::new();
+
+/// Per-core place to discard a context that will never be resumed.
+///
+/// A Dead task with nothing else runnable is switched away from into this rather than
+/// `TASK_CTX[slot]`, because its registers will never be read. Also the target of the
+/// `!TASK_VALID[prev]` branches, which a self-kill no longer reaches: its slot stays
+/// valid until the core has left it (`CORE_PENDING_SLOT`, backlog/90 D10). Never used
+/// as a load source.
 static CORE_DEAD_CTX: PerCoreMut<TaskContext> = PerCoreMut::new();
 
 /// Saved context for each core's idle scheduler loop.
@@ -996,12 +1164,13 @@ static CORE_SCHED_CTX: PerCoreMut<TaskContext> = PerCoreMut::new();
 /// (`main`, right after `smp::percpu_init` sets the width) - before any core enters `run()`. The
 /// contexts start zeroed (`run()` seeds CR3); the pending-kstack lists start empty.
 pub fn init_arenas(n: usize) {
-    // Zeroed via the arch primitive so no register name leaks into neutral code (arch/CLAUDE.md).
+    // Zeroed via the arch primitive so no register name leaks into neutral code (arch/README.md).
     const ZERO_CTX: TaskContext = TaskContext::ZERO;
-    CORE_PENDING_KSTACK.init_with(n, |_| [0u64; PENDING_KSTACK_CAP]);
+    CORE_PENDING_KSTACK.init_with(n, |_| core::array::from_fn(|_| AtomicU64::new(0)));
     CORE_DEAD_CTX.init_with(n, |_| ZERO_CTX);
     CORE_SCHED_CTX.init_with(n, |_| ZERO_CTX);
     CORE_CURRENT.init_with(n, |_| AtomicUsize::new(IDLE));
+    ENTRY_NOT_A_TICK.init_with(n, |_| AtomicBool::new(false));
     CORE_ACTIVE_TICKS.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
     CORE_TOTAL_TICKS.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
     CORE_LAST_TICK_TSC.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
@@ -1014,6 +1183,7 @@ pub fn init_arenas(n: usize) {
     CORE_WAKE_HINT.init_with(n, |_| AtomicUsize::new(MAX_TASKS));
     CORE_PENDING_KSTACK_LEN.init_with(n, |_| AtomicUsize::new(0));
     CORE_PENDING_PML4.init_with(n, |_| AtomicU64::new(0));
+    CORE_PENDING_SLOT.init_with(n, |_| AtomicUsize::new(IDLE));
 }
 
 
@@ -1025,9 +1195,7 @@ pub fn init_arenas(n: usize) {
 ///
 /// Must only be called after `init_local_apic` on this core.
 pub fn current_core_id() -> usize {
-    // SAFETY: APIC is mapped before the scheduler ever runs on any core.
-    let lapic_id = unsafe { crate::arch::imp::boot::get_lapic_id() };
-    crate::smp::core::lapic_to_core_id(lapic_id) as usize
+    crate::smp::core::lapic_to_core_id(crate::smp::core::current_lapic_id()) as usize
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,20 +1257,20 @@ pub fn reserve_task_slot(core_id: u32) -> Option<usize> {
     // IRQ-safe: TASK_SLOT_LOCKED is also taken from the kill path (which runs in the timer ISR), so the
     // hold must mask interrupts - else a task preempted mid-reserve holds it and the pinned supervisor
     // respawn deadlocks reserving its own slot. without_interrupts is a safe smp/ call (no task/ unsafe).
-    crate::smp::without_interrupts(|| {
+    let slot = crate::smp::without_interrupts(|| {
         task_slot_lock();
         // SAFETY: lock held; exclusive access to TASK_VALID/TASK_CORE across all cores.
         let result = unsafe {
             let mut found = None;
             for i in 0..MAX_TASKS {
                 if !TASK_VALID[i].load(Ordering::Acquire) {
-                    // SEC-25 (SMP-port contract, kernel/src/arch/CLAUDE.md), fixed by the ARM port: write
+                    // SEC-25 (SMP-port contract, kernel/src/arch/README.md), fixed by the ARM port: write
                     // TASK_CORE (the data) BEFORE TASK_VALID (the Release flag that publishes it), and the
                     // TASK_VALID readers load with Acquire. This establishes happens-before so a weak-
                     // ordered core (Cortex-A7) that observes VALID==true also sees the data it guards; on
                     // x86 (TSO) an Acquire load / Release store is identical codegen to Relaxed (a plain
                     // mov), so this is behaviour-neutral there.
-                    TASK_CORE[i]  = core_id;
+                    TASK_CORE[i].store(core_id, Ordering::Relaxed);
                     // SEC-35: a task slot must not inherit the previous occupant's pending caps.
                     //
                     // `TASK_PENDING_RECV_CAP_COUNT` was never reset across task lives, so a respawned
@@ -1116,6 +1284,13 @@ pub fn reserve_task_slot(core_id: u32) -> Option<usize> {
                     // life begins at - a reset on the death path would be missed by any death that
                     // does not run it (a kill from another core, a panic-adjacent teardown).
                     TASK_PENDING_RECV_CAP_COUNT[i] = 0;
+                    // And the rest of the previous life's wait state, for the same reason (backlog/90 D3):
+                    // a deadline it armed and never cleared - a kill does not run the wait's tidy-up - would
+                    // wake this task early from a wait it never timed, and a badge from its last receive would
+                    // make this task's first ordinary message read as a file-capability invocation.
+                    TASK_WAKE_DEADLINE[i].store(0, Ordering::Relaxed);
+                    TASK_LAST_BADGE[i].store(0, Ordering::Relaxed);
+                    TASK_WAKE_PENDING[i].store(false, Ordering::Relaxed); // one spurious re-check at most, but not its own
                     TASK_VALID[i].store(true, Ordering::Release);
                     found = Some(i);
                     break;
@@ -1125,7 +1300,21 @@ pub fn reserve_task_slot(core_id: u32) -> Option<usize> {
         };
         task_slot_unlock();
         result
-    })
+    })?;
+    // And the previous life's two IPC records, which the kill path clears but cannot clear for good
+    // (backlog/90 D37, MISCIS-Lean discovery item 28). The kill clears the call it awaited and its blocked
+    // send early, then waits for its core to let it go - and a task killed in the middle of a system call
+    // on another core finishes that call first, with interrupts masked, and can register either again.
+    // Nothing cleared them afterwards, so the slot's next task began awaiting the dead one's reply (a
+    // `ReplyDead` wake it never asked for, when that endpoint died) or holding its blocked send (the dead
+    // task's message promoted into a queue, and this task woken for it). Cleared HERE, where every life
+    // begins, for the reason SEC-35 gives above. After the slot lock, not under it: `forget_blocked_sender`
+    // takes the routing table and says what it dropped, and nothing may print under a lock the tick takes
+    // (D28). The slot is Dead until `commit_task`, and every waker skips a Dead slot, so nothing between
+    // the claim and these two lines can act on the records.
+    crate::ipc::routing::clear_call_await(slot);
+    crate::ipc::routing::forget_blocked_sender(slot);
+    Some(slot)
 }
 
 /// Initialise the CapTable for a reserved slot **in-place in BSS** and return
@@ -1188,6 +1377,8 @@ pub unsafe fn commit_task(
         if is_user { crate::arch::imp::note_user_task(slot); }
         TASK_KERNEL_STACK_TOP[slot].store(kernel_stack_top, Ordering::Relaxed);
         TASK_ENDPOINT[slot].store(ep_to_u64(endpoint_id), Ordering::Relaxed);
+        TASK_ENDPOINT_GEN[slot].store(
+            endpoint_id.map(|e| crate::ipc::routing::get_generation(e).0).unwrap_or(0), Ordering::Relaxed);
         // TASK_STATE must be last: once Ready is visible to other cores, every
         // other field in this slot must already be correctly set.  A concurrent
         // kill_task_by_slot that observes Ready will immediately read
@@ -1223,7 +1414,7 @@ pub fn enqueue(
                 TASK_NAMES.set(i, name);
                 TASK_SPAWN_DT[i].store(crate::arch::imp::rtc::now_epoch_monotonic().max(1).max(0) as u64, Ordering::Relaxed);
                 TASK_VALID[i].store(true, Ordering::Release);
-                TASK_CORE[i]             = core_id;
+                TASK_CORE[i].store(core_id, Ordering::Relaxed);
                 TASK_IS_USER[i]          = is_user;
                 TASK_KERNEL_STACK_TOP[i].store(kernel_stack_top, Ordering::Relaxed);
                 TASK_ENDPOINT[i].store(ep_to_u64(endpoint_id), Ordering::Relaxed);
@@ -1268,7 +1459,7 @@ pub fn current_task_lookup_cap(slot: usize, right: Rights) -> Result<Capability,
 /// Return true if the current task holds a capability on `rid` carrying `right` - WITHOUT a
 /// generation check (`CapTable::holds_resource`), so it is for the stable gate resources only.
 /// Used to gate the syscalls that cannot pass a cap-slot (the introspection reads, `Kill`, `Reboot`,
-/// the device syscalls and more - `syscall/CLAUDE.md`). See `docs/introspection-capability.md`.
+/// the device syscalls and more - `syscall/README.md`). See `docs/introspection-capability.md`.
 pub fn current_task_holds_resource(
     rid: crate::capability::ResourceId,
     right: Rights,
@@ -1285,8 +1476,20 @@ pub fn current_task_holds_resource(
     }
 }
 
+/// The generation of the current task's endpoint (0 if it has none), as recorded at spawn.
+pub fn current_task_endpoint_gen() -> u32 {
+    let cid = current_core_id();
+    let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
+    if cur < MAX_TASKS && TASK_VALID[cur].load(Ordering::Acquire) {
+        TASK_ENDPOINT_GEN[cur].load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
 /// Return the current task's own recv endpoint id, if it has one. Used by `ResourceMint`/
-/// `ResourceRevoke` (§7.10) to record/check the owner of a delegated resource.
+/// `ResourceRevoke` (§7.10) to record/check the owner of a delegated resource, and by the send path
+/// to stamp `sender_ep` (`build_message`).
 pub fn current_task_endpoint() -> Option<EndpointId> {
     let cid = current_core_id();
     let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
@@ -1299,11 +1502,24 @@ pub fn current_task_endpoint() -> Option<EndpointId> {
 
 /// Remove the capability at `slot` from the current task's table (GRANT).
 pub fn current_task_remove_cap(slot: usize) -> Option<Capability> {
+    with_current_table(|t| t.remove(slot)).flatten()
+}
+
+/// Use up the current task's one-shot cap in `slot`, if that is what it is (`CapTable::spend_once`).
+pub fn current_task_spend_once(slot: usize) {
+    with_current_table(|t| t.spend_once(slot));
+}
+
+/// The current task's own capability table, or `None` if no task is current.
+fn with_current_table<R>(f: impl FnOnce(&mut CapTable) -> R) -> Option<R> {
     let cid = current_core_id();
+    // SAFETY: the CURRENT task's own table - it is running, so `commit_task` has written and published
+    // it, and only this core touches it, inside this task's own syscall (IF=0, CORE_CURRENT stable for
+    // this core). The SAFETY text these three accessors lacked (backlog/90 D24).
     unsafe {
         let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
         if cur < MAX_TASKS && TASK_VALID[cur].load(Ordering::Acquire) {
-            TASK_CAP[cur].assume_init_mut().remove(slot)
+            Some(f(TASK_CAP[cur].assume_init_mut()))
         } else {
             None
         }
@@ -1315,6 +1531,9 @@ pub fn current_task_remove_cap(slot: usize) -> Option<Capability> {
 /// Used by `QueryCapRights` (syscall 14) - read-only, no side effects.
 pub fn current_task_read_cap_rights(slot: usize) -> Option<Rights> {
     let cid = current_core_id();
+    // SAFETY: the CURRENT task's own table - it is running, so `commit_task` has written and published
+    // it, and only this core touches it, inside this task's own syscall (IF=0, CORE_CURRENT stable for
+    // this core). The SAFETY text these three accessors lacked (backlog/90 D24).
     unsafe {
         let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
         if cur < MAX_TASKS && TASK_VALID[cur].load(Ordering::Acquire) {
@@ -1327,8 +1546,9 @@ pub fn current_task_read_cap_rights(slot: usize) -> Option<Rights> {
 
 /// Call `f` for every capability held by every currently-valid task.
 ///
-/// Used by `invariants::assertions::assert_cap_table_consistent` (§7.8) to
-/// verify generation consistency across all task cap tables. Must not be called
+/// It has no caller: `invariants::assertions::assert_cap_table_consistent` (§7.8), which it was
+/// written for, now walks the slots itself through `for_each_cap_of`, because it must tell the
+/// caller's own table from everyone else's (backlog/90 D24). Must not be called
 /// from a spawn or kill path while TASK_SLOT_LOCKED is held by this core.
 pub fn for_each_active_cap<F: FnMut(&Capability)>(mut f: F) {
     // Delegates to `for_each_cap_of` (which holds the single SAFETY block) so the
@@ -1340,28 +1560,47 @@ pub fn for_each_active_cap<F: FnMut(&Capability)>(mut f: F) {
     }
 }
 
+/// Is there a task in `slot` whose capability table may be read (the `for_each_cap_of` test)?
+///
+/// VALID and COMMITTED. `TASK_VALID` is set when a slot is RESERVED, before `task_cap_init_empty` zeroes
+/// the table and the spawn fills it; it publishes the slot's claim, not its contents. What publishes the
+/// table is `commit_task`'s Release store of `Ready`, after every field is written - and until then the
+/// state reads `Dead`, as it does at boot and after a death. So a reader that tested `TASK_VALID` alone
+/// could walk a table being zeroed or filled, or a dead tenant's (backlog/90 D24).
+pub fn task_valid(slot: usize) -> bool {
+    slot < MAX_TASKS
+        && TASK_VALID[slot].load(Ordering::Acquire)
+        && TaskState::from(TASK_STATE[slot].load(Ordering::Acquire)) != TaskState::Dead
+}
+
 /// Iterate the held capabilities of the task in `slot` (any task, not just the
 /// current one). Best-effort read-only snapshot for introspection (the `caps`
 /// command via `TaskCaps`): a concurrent spawn/kill may be seen inconsistently,
 /// which is acceptable for display. Same posture as `for_each_active_cap` and
-/// `task_stat`. No-op for an empty/invalid slot.
+/// `task_stat`. No-op for a slot `task_valid` refuses (empty, reserved but not yet committed, or Dead).
 pub fn for_each_cap_of<F: FnMut(&Capability)>(slot: usize, mut f: F) {
-    if slot >= MAX_TASKS { return; }
-    if !TASK_VALID[slot].load(Ordering::Acquire) { return; }
-    // SAFETY: TASK_VALID[slot] observed true (Acquire) guarantees the CapTable was
-    // fully initialised before the Release store that set valid=true.
+    if !task_valid(slot) { return; }
+    // SAFETY: `task_valid` observed the slot committed - a non-Dead state, read Acquire, which pairs with
+    // `commit_task`'s Release store of `Ready` made after the table was written. (This said `TASK_VALID`
+    // published the table; it is set at RESERVATION, before the table is zeroed, so it did not - D24.)
+    // The table is a static, so its bytes are always initialised; what this read can still see is the
+    // owner inserting or removing a cap on its own core, which is why it is a best-effort snapshot.
     unsafe { TASK_CAP[slot].assume_init_ref() }.for_each_slot(&mut f);
 }
 
-/// Record the delegated-resource badge of a just-delivered message for the current (receiving)
-/// task (§7.10). `badge_id == 0` clears it (an ordinary, unbadged message). Packed so the
-/// `LastRecvBadge` syscall returns it in one register.
-pub fn set_last_recv_badge(badge_id: u64, badge_right: u8) {
+// What `LastRecvBadge` returns, and its two sender bits, are `ipc::message`'s: pure, so `cargo test -p kernel --lib`
+// pins them there.
+use crate::ipc::message::pack_last_recv;
+
+/// Record the delegated-resource badge of a just-delivered message, and whether its sender held `SERVICE_CONTROL`,
+/// for the current (receiving) task (§7.10). An unbadged message from a sender without it stores 0, so nothing
+/// from an earlier receive is ever read as this one's. Packed so the `LastRecvBadge` syscall returns it in one
+/// register.
+pub fn set_last_recv_badge(badge_id: u64, badge_right: u8, sender_controls: bool, sender_packages: bool) {
     let cid = current_core_id();
     let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
     if cur < MAX_TASKS {
-        let v = if badge_id == 0 { 0 } else { ((badge_right as u64) << 32) | badge_id };
-        TASK_LAST_BADGE[cur].store(v, Ordering::Relaxed);
+        TASK_LAST_BADGE[cur].store(pack_last_recv(badge_id, badge_right, sender_controls, sender_packages), Ordering::Relaxed);
     }
 }
 
@@ -1456,12 +1695,11 @@ pub fn current_task_claim_alloc(size: u64) -> Option<u64> {
         let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
         if cur >= MAX_TASKS || !TASK_VALID[cur].load(Ordering::Acquire) { return None; }
 
-        // Overflow guard: (size + 4095) wraps for very large values (e.g. u64::MAX).
-        // saturating to u64::MAX guarantees the budget check rejects the request.
-        let aligned = size.checked_add(4095).map(|v| v & !4095).unwrap_or(u64::MAX);
+        // The arithmetic is `budget::claim`, in a file of its own so Kani checks it (whole pages, never past
+        // the limit, no overflow for any size).
         let already = TASK_ALLOC_BYTES[cur];
         let limit   = TASK_LIMIT_BYTES[cur];
-        if already.saturating_add(aligned) > limit { return None; }
+        let aligned = super::budget::claim(already, limit, size)?;
 
         let va = TASK_NEXT_ALLOC_VA[cur];
         TASK_ALLOC_BYTES[cur]   = already.saturating_add(aligned);
@@ -1490,7 +1728,7 @@ pub struct TaskStatRaw {
     pub core:        u32,
     pub mem_used:    u64,
     pub mem_limit:   u64,
-    pub name:        &'static str,
+    pub name:        TaskName,
     pub restart_count: u64,
     pub queue_depth: u8,
     pub run_ticks:   u64,
@@ -1508,7 +1746,7 @@ pub struct TaskStatRaw {
 pub fn task_stat(slot: usize) -> TaskStatRaw {
     if slot >= MAX_TASKS {
         return TaskStatRaw { valid: false, state: 0, core: 0, mem_used: 0, mem_limit: 0,
-                             name: "", restart_count: 0, queue_depth: 0, run_ticks: 0, uptime_secs: 0,
+                             name: TaskName::empty(), restart_count: 0, queue_depth: 0, run_ticks: 0, uptime_secs: 0,
                              endpoint: 0 };
     }
     // SAFETY: read-only snapshot of static arrays; all reads are individually
@@ -1523,14 +1761,14 @@ pub fn task_stat(slot: usize) -> TaskStatRaw {
         TaskStatRaw {
             valid:       TASK_VALID[slot].load(Ordering::Acquire),
             state:       TASK_STATE[slot].load(Ordering::Acquire),
-            core:        TASK_CORE[slot],
+            core:        TASK_CORE[slot].load(Ordering::Relaxed),
             mem_used:    TASK_ALLOC_BYTES[slot],
             mem_limit:   TASK_LIMIT_BYTES[slot],
             name:        task_name(slot),
             // DERIVED, not stored (Commandment III): the restart lineage's one truth is NAME_RESTART
             // (the per-name counter). A live instance's count IS its name's count - so we recompute it
             // here rather than cache a per-slot copy that could drift from the source.
-            restart_count: next_restart_count(task_name(slot)),
+            restart_count: next_restart_count(&task_name(slot)),
             queue_depth,
             run_ticks:   TASK_RUN_TICKS[slot].load(Ordering::Relaxed),
             uptime_secs: {
@@ -1576,6 +1814,9 @@ pub fn core_total_ticks(core: usize) -> u64 {
 /// Insert a capability into the current task's table (incoming GRANT).
 pub fn current_task_insert_cap(cap: Capability) -> Result<usize, CapError> {
     let cid = current_core_id();
+    // SAFETY: the CURRENT task's own table - it is running, so `commit_task` has written and published
+    // it, and only this core touches it, inside this task's own syscall (IF=0, CORE_CURRENT stable for
+    // this core). The SAFETY text these three accessors lacked (backlog/90 D24).
     unsafe {
         let cur = CORE_CURRENT.get(cid).load(Ordering::Relaxed);
         if cur < MAX_TASKS && TASK_VALID[cur].load(Ordering::Acquire) {
@@ -1607,7 +1848,7 @@ unsafe fn prepare_ring3_switch(core_id: usize, slot: usize) {
     // mismatch here means the scheduler attempted a forbidden mid-execution
     // migration (§3.11), which is a kernel logic bug, not a recoverable state.
     crate::invariants::assertions::assert_no_mid_execution_migration(
-        TASK_CORE[slot], core_id as u32,
+        TASK_CORE[slot].load(Ordering::Relaxed), core_id as u32,
     );
 
     let ksp = TASK_KERNEL_STACK_TOP[slot].load(Ordering::Relaxed);
@@ -1672,6 +1913,8 @@ pub fn run(core_id: u32) -> ! {
         // Free any deferred kstack from a prior self-kill on this core.
         // RSP is on CORE_SCHED_CTX's stack (per-core BSS), not any kstack.
         drain_pending_kstack(cid);
+        // And any kill another core gave up on, once its core has let go (backlog/90 D14).
+        retry_abandoned_kills();
 
         // Path C / Phase 6: respawn the supervisor here if it died - an IF=1 scheduling point, NOT the
         // timer ISR. `spawn_supervisor` is a full ~22 ms service spawn, which when this was written also
@@ -1724,7 +1967,8 @@ pub fn run(core_id: u32) -> ! {
                         core_release_current(cid, next);
                         core::sync::atomic::fence(Ordering::SeqCst);
                         abort = TASK_STATE[next].load(Ordering::SeqCst)
-                            != TaskState::Running as u8;
+                            != TaskState::Running as u8
+                            || !claimed_is_ours(next, cid);
                     }
                     if !abort {
                         if TASK_IS_USER[next] {
@@ -1844,6 +2088,9 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
     // own dispatcher; on x86 there is no such funnel, so the timer path stamps it here (vector 32).
     crate::arch::imp::note_irq(32);
     let cid = current_core_id();
+    // Is this the core's periodic timer, or another entry that only reschedules (backlog/90 D12)? Taken
+    // here, once, so a mark never outlives the entry it was set for.
+    let a_tick = !(ENTRY_NOT_A_TICK.initialised() && ENTRY_NOT_A_TICK.get(cid).swap(false, Ordering::Relaxed));
     // Re-entry proves the previous switch completed: this core is off whatever it was
     // leaving, so release that claim. See `CORE_LEAVING`.
     core_finished_leaving(cid);
@@ -1860,6 +2107,8 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
     //
     // Cheap: one relaxed load per core per tick, on a path that already runs.
     crate::arch::imp::panic_halt_check();
+    // A core whose id matches no ready core is running as core 0; say so, once (backlog/90 D28).
+    crate::smp::core::check_this_core_known();
     // Free any deferred kstack from a prior self-kill on this core.
     // RSP is now on the current task's kstack, not the dead task's, so
     // freeing the pending kstack is safe.  IF=0 (interrupt gate).
@@ -1872,7 +2121,8 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
         // In periodic mode this is a no-op (TSC_DEADLINE_MODE stays false).
         // SAFETY: IF=0; ring-0; TSC_DEADLINE_MODE=true implies TSC-Deadline
         // was verified at init_local_apic time and TSC_TICKS_PER_QUANTUM > 0.
-        if crate::arch::imp::boot::TSC_DEADLINE_MODE.load(Ordering::Relaxed) {
+        // Only on a real tick: re-arming on a wake would push this core's next tick back (D12).
+        if a_tick && crate::arch::imp::boot::TSC_DEADLINE_MODE.load(Ordering::Relaxed) {
             crate::arch::imp::boot::rearm_tsc_deadline();
         }
 
@@ -1890,8 +2140,16 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
             crate::arch::imp::uart_rx_poll();
             // Advance the BSP tick clock + wake any task whose recv_timeout deadline elapsed
             // (§12 timed-wait). BSP-driven because the BSP ticks reliably while APs idle; the
-            // wake is tick-clocked so it's valid cross-core. See scan_timed_wakes.
-            scan_timed_wakes();
+            // wake is tick-clocked so it's valid cross-core. See scan_timed_wakes. Only on a real tick: a
+            // wake or sub-tick entry is not 10 ms of time (backlog/90 D12).
+            if a_tick {
+                scan_timed_wakes();
+                // An interrupt notification skipped or dropped under queue pressure is owed, not lost:
+                // send it now if its queue has room (backlog/90 D18).
+                crate::interrupt::route::retry_missed();
+                // What the send path recorded rather than printed under its locks (backlog/90 D28).
+                crate::ipc::routing::say_deferred();
+            }
             #[cfg(feature = "wake-trace")]
             wake_trace::maybe_report(monotonic_ticks());
         }
@@ -1927,7 +2185,9 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
         // undiagnosable. `0` still means "this arch cannot say" and still disables the check - but that
         // is now a deliberate per-arch answer rather than a side effect of an unrelated constant.
         let deadline = crate::arch::imp::liveness_deadline_cycles();
-        let ncores = crate::smp::core::ready_count() as usize;
+        // Every core that IS ready, by id: a count is not an id range, so `0..ready_count()` skipped a
+        // ready core above a gap and looked at a dead one inside it (backlog/90 D17).
+        let ncores = crate::smp::percpu::num_cores();
         // SAY whether the watchdog is on, once, the first time it arms. A safety net that is silently
         // absent is worse than one that is absent loudly: arm32 ran without this check for the whole
         // port and nothing ever said so, which is exactly how a wedge came to be undiagnosable. One line
@@ -1938,7 +2198,7 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
         }
         if deadline > 0 {
             for other in 0..ncores {
-                if other == cid { continue; }
+                if other == cid || !crate::smp::core::is_ready(other as u32) { continue; }
                 let last = CORE_LAST_TICK_TSC.get(other).0.load(Ordering::Relaxed);
                 // saturating_sub: if now < last (small cross-core TSC skew, or it stamped a hair ago)
                 // this reads 0, never a spurious huge delta - so skew cannot false-fire the panic.
@@ -1971,7 +2231,7 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
                     let slot_num = if stuck_task == IDLE { 0 } else { stuck_task };
                     // NAME THE TASK. "task slot 2" sends a reader to cross-reference a number
                     // against a boot log they may not still have; the name is the fact they need.
-                    let stuck_name = if stuck_task == IDLE { "" } else { task_name(stuck_task) };
+                    let stuck_name = if stuck_task == IDLE { TaskName::empty() } else { task_name(stuck_task) };
                     // ONE REPORTER. A dark core is visible to EVERY neighbour at once and each
                     // independently decides to announce it, so the last two captures printed the
                     // panic twice and the second began mid-line of the first:
@@ -2047,7 +2307,7 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
                     (*crate::arch::imp::syscall_entry::syscall_slot(cid)).user_rsp;
             }
             let current_ctx: *mut TaskContext = if !TASK_VALID[prev].load(Ordering::Acquire) {
-                // prev self-killed - discard into CORE_DEAD_CTX (never resumed).
+                // prev's slot was released - discard into CORE_DEAD_CTX (never resumed).
                 CORE_DEAD_CTX.as_mut_ptr(cid)
             } else {
                 TASK_CTX[prev].assume_init_mut() as *mut TaskContext
@@ -2067,17 +2327,15 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
                 // kill_task_by_slot's spin-wait on CORE_CURRENT sees us leave.
                 // Without this, the ISR returns to the dead task, CORE_CURRENT
                 // never changes, and the spin-wait deadlocks.
-                // Check STATE alone (not TASK_VALID): with the deferred-kstack
-                // approach TASK_VALID is false immediately after self-kill, but
-                // STATE=Dead is still the signal we need.
+                // Check STATE alone (not TASK_VALID): STATE=Dead is the signal, whether
+                // or not the slot has been released yet.
                 let is_dead = prev < MAX_TASKS
                     && TASK_STATE[prev].load(Ordering::Relaxed) == TaskState::Dead as u8;
                 if is_dead {
                     core_release_current(cid, IDLE);
-                    // Save into CORE_DEAD_CTX - not TASK_CTX[prev] - to avoid a
-                    // write-after-claim race if a concurrent spawn has already
-                    // reserved TASK_CTX[prev] (possible now that TASK_VALID=false
-                    // immediately).  CORE_DEAD_CTX is never used as a load source.
+                    // Save into CORE_DEAD_CTX: a Dead task is never resumed, so its
+                    // registers need not be kept. CORE_DEAD_CTX is never used as a
+                    // load source.
                     let dead_ctx = CORE_DEAD_CTX.as_mut_ptr(cid);
                     let sched_ctx = CORE_SCHED_CTX.as_ptr(cid);
                     switch_context(dead_ctx, sched_ctx);
@@ -2119,7 +2377,7 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
                     (*crate::arch::imp::syscall_entry::syscall_slot(cid)).user_rsp;
             }
             let current_ctx: *mut TaskContext = if !TASK_VALID[prev].load(Ordering::Acquire) {
-                // prev self-killed (e.g. the supervisor itself) - discard into CORE_DEAD_CTX.
+                // prev's slot was released - discard into CORE_DEAD_CTX (never resumed).
                 CORE_DEAD_CTX.as_mut_ptr(cid)
             } else {
                 TASK_CTX[prev].assume_init_mut() as *mut TaskContext
@@ -2164,11 +2422,16 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
             core_release_current(cid, next);
             core::sync::atomic::fence(Ordering::SeqCst);
             abort_to_sched =
-                TASK_STATE[next].load(Ordering::SeqCst) != TaskState::Running as u8;
+                TASK_STATE[next].load(Ordering::SeqCst) != TaskState::Running as u8
+                || !claimed_is_ours(next, cid);
+            #[cfg(feature = "claim-abort-test")]
+            if prev < MAX_TASKS && claim_abort_force(0, next) { abort_to_sched = true; }
         }
         if abort_to_sched {
-            // Leave CORE_CURRENT off `next` so the racing kill's spin-wait proceeds.
-            core_release_current(cid, IDLE);
+            // Leave CORE_CURRENT off `next` so the racing kill's spin-wait proceeds, still claiming `prev`.
+            core_abort_claim(cid, prev);
+            #[cfg(feature = "claim-abort-test")]
+            if prev < MAX_TASKS { claim_abort_report("timer", cid, prev); }
             if prev >= MAX_TASKS {
                 // Core was idle (in run()'s loop) - nothing to switch out; return to it.
                 return;
@@ -2193,15 +2456,16 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
         let current_ctx: *mut TaskContext = if prev >= MAX_TASKS {
             CORE_SCHED_CTX.as_mut_ptr(cid)
         } else if !TASK_VALID[prev].load(Ordering::Acquire) {
-            // Slot was immediately released by a self-kill (deferred-kstack
-            // approach).  Save into CORE_DEAD_CTX to avoid a write-after-claim
-            // race with a concurrent spawn.  CORE_DEAD_CTX is never resumed.
+            // The slot is no longer valid, which a self-kill no longer causes: it
+            // keeps the slot until this core has left it (D10). Saved into
+            // CORE_DEAD_CTX so TASK_CTX[prev] is not written. CORE_DEAD_CTX is
+            // never resumed.
             CORE_DEAD_CTX.as_mut_ptr(cid)
         } else {
             TASK_CTX[prev].assume_init_mut() as *mut TaskContext
         };
 
-        // Normal path: switch into `next`. Abort path (kill won the race): switch
+        // Normal path: switch into `next`. Abort path (a kill won the race, or the claim was given back): switch
         // `prev` to the scheduler context instead, where it is rescheduled - never
         // loading `next`'s possibly-freed page table. (prev >= MAX_TASKS already
         // returned above, so current_ctx here is a real task ctx, distinct from the
@@ -2220,6 +2484,21 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
 /// Advisory yield: mark the current task Ready and reschedule.
 /// Also called from the IPI handler for cross-core WAKE_RECEIVER (§9.4).
 pub fn yield_current() {
+    // `kstack-overflow-test`: the 2000th yield recurses on its task's kernel stack until it runs into the
+    // guard page, so the double fault that follows is shown to be REPORTED rather than to reset the
+    // machine (backlog/90 D20). Test builds only.
+    #[cfg(feature = "kstack-overflow-test")]
+    {
+        static YIELDS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if YIELDS.fetch_add(1, Ordering::Relaxed) == 2000 {
+            crate::kprintln!("kstack-overflow-test: recursing on this task's kernel stack until it overflows");
+            fn deeper(n: u64) -> u64 {
+                let pad = core::hint::black_box([n; 64]);
+                if n == 0 { pad[1] } else { deeper(n - 1).wrapping_add(pad[2]) }
+            }
+            let _ = core::hint::black_box(deeper(core::hint::black_box(1_000_000)));
+        }
+    }
     crate::arch::imp::disable_interrupts();
 
     let cid = current_core_id();
@@ -2261,16 +2540,14 @@ pub fn yield_current() {
                 // Same Dead-detection as timer_tick_from_irq: if the current task
                 // was killed with no other runnable task, switch to the scheduler
                 // so kill_task_by_slot's spin-wait can exit.
-                // Check STATE alone (not TASK_VALID): TASK_VALID is immediately
-                // false after a self-kill (deferred-kstack approach), but
-                // STATE=Dead is still the signal we need.
+                // Check STATE alone (not TASK_VALID): STATE=Dead is the signal, whether
+                // or not the slot has been released yet.
                 let is_dead = prev < MAX_TASKS
                     && TASK_STATE[prev].load(Ordering::Relaxed) == TaskState::Dead as u8;
                 if is_dead {
                     core_release_current(cid, IDLE);
-                    // Save into CORE_DEAD_CTX, not TASK_CTX[prev], to avoid a
-                    // write-after-claim race with a concurrent spawn that may
-                    // have already reserved the now-available slot.
+                    // Save into CORE_DEAD_CTX: a Dead task is never resumed, so its
+                    // registers need not be kept.
                     let dead_ctx = CORE_DEAD_CTX.as_mut_ptr(cid);
                     let sched_ctx = CORE_SCHED_CTX.as_ptr(cid);
                     switch_context(dead_ctx, sched_ctx);
@@ -2310,7 +2587,7 @@ pub fn yield_current() {
                     (*crate::arch::imp::syscall_entry::syscall_slot(cid)).user_rsp;
             }
             let current_ctx: *mut TaskContext = if !TASK_VALID[prev].load(Ordering::Acquire) {
-                CORE_DEAD_CTX.as_mut_ptr(cid)   // prev self-killed - discard (never resumed)
+                CORE_DEAD_CTX.as_mut_ptr(cid)   // prev's slot was released - discard (never resumed)
             } else {
                 TASK_CTX[prev].assume_init_mut() as *mut TaskContext
             };
@@ -2351,11 +2628,16 @@ pub fn yield_current() {
             core_release_current(cid, next);
             core::sync::atomic::fence(Ordering::SeqCst);
             abort_to_sched =
-                TASK_STATE[next].load(Ordering::SeqCst) != TaskState::Running as u8;
+                TASK_STATE[next].load(Ordering::SeqCst) != TaskState::Running as u8
+                || !claimed_is_ours(next, cid);
+            #[cfg(feature = "claim-abort-test")]
+            if prev < MAX_TASKS && claim_abort_force(1, next) { abort_to_sched = true; }
         }
         if abort_to_sched {
-            // Leave CORE_CURRENT off `next` so the racing kill's spin-wait proceeds.
-            core_release_current(cid, IDLE);
+            // Leave CORE_CURRENT off `next` so the racing kill's spin-wait proceeds, still claiming `prev`.
+            core_abort_claim(cid, prev);
+            #[cfg(feature = "claim-abort-test")]
+            if prev < MAX_TASKS { claim_abort_report("yield", cid, prev); }
             if prev >= MAX_TASKS {
                 // Core was idle - nothing to switch out; return to it.
                 crate::arch::imp::enable_interrupts();
@@ -2381,10 +2663,11 @@ pub fn yield_current() {
         // Save the current execution state.
         // Three cases:
         //   prev >= MAX_TASKS  → scheduler idle context (save to CORE_SCHED_CTX)
-        //   TASK_VALID=false   → self-killed task (save to CORE_DEAD_CTX; slot
-        //                        already reclaimed, TASK_CTX[prev] may be reused
-        //                        by a concurrent spawn - must not write there)
-        //   live task          → normal case (save to TASK_CTX[prev])
+        //   TASK_VALID=false   → a released slot (save to CORE_DEAD_CTX, must not
+        //                        write TASK_CTX[prev]); a self-kill does not land
+        //                        here, since its slot stays valid until this core
+        //                        has left it (D10)
+        //   live or self-killed task → save to TASK_CTX[prev]
         // Saving a kstack RSP into CORE_SCHED_CTX would corrupt the scheduler's
         // BSP stack pointer, causing a KERNEL PF on the next scheduler resume.
         // CORE_DEAD_CTX is never used as a load source (dead tasks not resumed).
@@ -2395,7 +2678,7 @@ pub fn yield_current() {
         } else {
             TASK_CTX[prev].assume_init_mut() as *mut TaskContext
         };
-        // Normal: switch into `next`. Abort (kill won the race): switch `prev` to the
+        // Normal: switch into `next`. Abort (a kill won the race, or the claim was given back): switch `prev` to the
         // scheduler context instead, never loading `next`'s possibly-freed page table.
         let next_ctx: *const TaskContext = if abort_to_sched {
             CORE_SCHED_CTX.as_ptr(cid)
@@ -2409,9 +2692,6 @@ pub fn yield_current() {
     }
 }
 
-/// Return the slot index of the currently-running task on this core.
-///
-/// Returns `IDLE` (== MAX_TASKS) if the scheduler loop is active.
 /// Restore this core's preemption timer when it stops being idle.
 ///
 /// THE IDLE TIMER LEAKED, and it made the whole machine run at 1 Hz. An idle core slows its tick to
@@ -2438,7 +2718,15 @@ fn leaving_idle_restore_quantum(prev: usize) {
     }
 }
 
+/// Return the slot index of the currently-running task on this core.
+///
+/// Returns `IDLE` (== MAX_TASKS) if the scheduler loop is active.
 pub fn current_task_slot() -> usize {
+    // Before the per-core arenas exist no task has run: `IDLE`, so an early kernel fault's report names
+    // no task rather than faulting on the unallocated arena.
+    if !CORE_CURRENT.initialised() {
+        return IDLE;
+    }
     let cid = current_core_id();
     CORE_CURRENT.get(cid).load(Ordering::Relaxed)
 }
@@ -2464,6 +2752,12 @@ pub fn current_task_is_running() -> bool {
 ///
 /// If the task lives on a different core, sends a WAKE_RECEIVER IPI to that
 /// core so it exits `hlt` and can reschedule (§8.4, §9.4).
+/// Is `slot` blocked in a send right now? For the one waker that must not wake anything else: a sender whose
+/// blocked-send record a re-registration removed (`ipc::routing::take_stale_waiters`).
+pub fn is_blocked_on_send(slot: usize) -> bool {
+    slot < MAX_TASKS && TASK_STATE[slot].load(Ordering::Acquire) == TaskState::BlockedOnSend as u8
+}
+
 pub fn wake_by_slot(slot: usize, result: i64) {
     // SAFETY: IF=0 from IPC/syscall path.
     unsafe {
@@ -2471,7 +2765,7 @@ pub fn wake_by_slot(slot: usize, result: i64) {
             // Do not revive a task that kill_task_by_slot has already marked Dead.
             let first = TASK_STATE[slot].load(Ordering::Acquire);
             if first == TaskState::Dead as u8 { return; }
-            TASK_WAKEUP_ERR[slot] = result;
+            TASK_WAKEUP_ERR[slot].store(result, Ordering::Relaxed);
             // Record the wake BEFORE the state CAS below, and unconditionally - including when the
             // target is already Ready, which is exactly the case the CAS cannot represent. See
             // `TASK_WAKE_PENDING`.
@@ -2515,7 +2809,7 @@ pub fn wake_by_slot(slot: usize, result: i64) {
                 }
             }
 
-            let task_core = TASK_CORE[slot] as usize;
+            let task_core = TASK_CORE[slot].load(Ordering::Relaxed) as usize;
             let my_core   = current_core_id();
 
             if task_core != my_core {
@@ -2585,7 +2879,8 @@ pub fn find_task_by_name_excluding(name: &str, exclude: usize) -> Option<usize> 
     None
 }
 
-/// Free all deferred kernel stacks from a prior self-kill on this core.
+/// Finish every self-kill this core has left: free its deferred kernel stacks and page-table root, then
+/// release its slot.
 ///
 /// Safe to call from timer_tick_from_irq (IF=0, RSP on the current live task's
 /// kstack or TSS.rsp0 of the incoming timer frame - either way, NOT on any
@@ -2596,15 +2891,24 @@ pub fn find_task_by_name_excluding(name: &str, exclude: usize) -> Option<usize> 
 /// guaranteed by the self-kill invariant: the window from kill_task_by_slot to
 /// yield_current's switch_context runs with IF=0, so the timer cannot fire
 /// during that window; after switch_context RSP is on a different stack.
+///
+/// The whole drain runs with interrupts masked (backlog/90 D8). `run()` calls it with interrupts on, and
+/// the timer calls it too, on the same core: a tick between the load of a count or root and its clear
+/// drained the same entries a second time, so a stack or root freed by the tick - and perhaps handed out
+/// again - was freed once more by `run()`. Masked, the two can never interleave; the mask is a no-op from
+/// the timer, which runs with interrupts off, and the drain is bounded by `PENDING_KSTACK_CAP`, one root and one slot.
 fn drain_pending_kstack(cid: usize) {
+    let was_enabled = crate::arch::imp::local_irq_save();
+    #[cfg(feature = "drain-reentry-test")]
+    drain_reentry_probe(cid, was_enabled);
     let n = CORE_PENDING_KSTACK_LEN.get(cid).load(Ordering::Relaxed);
     if n != 0 {
-        // Clear before processing so re-entrant callers see an empty queue.
+        // Clear before processing so a later drain sees an empty queue.
         CORE_PENDING_KSTACK_LEN.get(cid).store(0, Ordering::Relaxed);
         for i in 0..n {
-            let kstack = unsafe { (*CORE_PENDING_KSTACK.as_mut_ptr(cid))[i] };
+            let kstack = CORE_PENDING_KSTACK.get(cid)[i].load(Ordering::Relaxed);
             // SAFETY: RSP is NOT on this kstack (see above).  kstack is the top
-            // of a TASK_KSTACK_MAX-sized block allocated from the kstack pool.
+            // of a `KSTACK_SIZE` stack allocated from the kstack pool.
             if kstack != 0 { super::free_kstack(kstack); }
         }
     }
@@ -2613,6 +2917,11 @@ fn drain_pending_kstack(cid: usize) {
     // runs the core has switched to a different CR3, so freeing the old PML4
     // frame no longer risks a concurrent zeroing race (see CORE_PENDING_PML4).
     // AtomicU64 load/store: no unsafe needed here.
+    // `pml4-pending-test`: the drain leaves a pending root alone, so every self-kill on a core after
+    // the first finds one still there and the kill path's own free of it is exercised (backlog/90 D9). Test only.
+    #[cfg(feature = "pml4-pending-test")]
+    let pml4_phys = 0u64;
+    #[cfg(not(feature = "pml4-pending-test"))]
     let pml4_phys = CORE_PENDING_PML4.get(cid).load(Ordering::Acquire);
     if pml4_phys != 0 {
         CORE_PENDING_PML4.get(cid).store(0, Ordering::Relaxed);
@@ -2622,6 +2931,66 @@ fn drain_pending_kstack(cid: usize) {
         unsafe {
             crate::arch::imp::page_tables::free_page_table_root(pml4_phys);
         }
+    }
+    // The slot last, once its stack and root are back: from here a spawn may take it (D10).
+    let pending_slot = CORE_PENDING_SLOT.get(cid).swap(IDLE, Ordering::AcqRel);
+    if pending_slot < MAX_TASKS {
+        release_dead_slot(pending_slot);
+    }
+    #[cfg(feature = "drain-reentry-test")]
+    DRAIN_BUSY.fetch_and(!(1u64 << (cid % 64)), Ordering::Relaxed);
+    crate::arch::imp::local_irq_restore(was_enabled);
+}
+
+/// Release a dead task's slot to `reserve_task_slot`. Interrupts masked (both callers), so the slot lock
+/// cannot be re-entered by the tick.
+fn release_dead_slot(slot: usize) {
+    task_slot_lock();
+    TASK_VALID[slot].store(false, Ordering::Release);
+    task_slot_unlock();
+}
+
+/// `selfkill-release-test`: say, once, whether a self-killed slot is free for a spawn while this core is
+/// still on it (backlog/90 D10). Test builds only.
+#[cfg(feature = "selfkill-release-test")]
+fn selfkill_release_report(cid: usize, slot: usize) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if CORE_CURRENT.get(cid).load(Ordering::SeqCst) == slot && !SAID.swap(true, Ordering::Relaxed) {
+        if TASK_VALID[slot].load(Ordering::Acquire) {
+            crate::kprintln!("selfkill-release-test: slot {} stays reserved while core {} is still on it", slot, cid);
+        } else {
+            crate::kprintln!("selfkill-release-test: slot {} is FREE for a spawn while core {} is still on it", slot, cid);
+        }
+    }
+}
+
+/// `drain-reentry-test`: cores inside `drain_pending_kstack`, one bit each.
+#[cfg(feature = "drain-reentry-test")]
+static DRAIN_BUSY: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "drain-reentry-test")]
+static DRAIN_PROBED: AtomicBool = AtomicBool::new(false);
+
+/// `drain-reentry-test`: say if this drain began inside another on the same core, and once, the first time
+/// `run()` drains a pending stack, hold the drain for a hundredth of the watchdog's allowance - several
+/// ticks - so a tick that could enter it would (backlog/90 D8). Test builds only.
+#[cfg(feature = "drain-reentry-test")]
+fn drain_reentry_probe(cid: usize, was_enabled: bool) {
+    let bit = 1u64 << (cid % 64);
+    if DRAIN_BUSY.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+        crate::kprintln!("drain-reentry-test: the drain was RE-ENTERED on core {} - a stack could be freed twice", cid);
+        return;
+    }
+    if was_enabled
+        && CORE_PENDING_KSTACK_LEN.get(cid).load(Ordering::Relaxed) != 0
+        && !DRAIN_PROBED.swap(true, Ordering::Relaxed)
+    {
+        crate::kprintln!("drain-reentry-test: holding a drain on core {} across several ticks", cid);
+        let t0 = crate::arch::imp::read_cycle_counter();
+        let hold = crate::arch::imp::liveness_deadline_cycles() / 100;
+        while crate::arch::imp::read_cycle_counter().wrapping_sub(t0) < hold {
+            core::hint::spin_loop();
+        }
+        crate::kprintln!("drain-reentry-test: the held drain on core {} finished", cid);
     }
 }
 
@@ -2642,7 +3011,8 @@ fn death_note(name: &str, cause: crate::task::Cause, note: &mut [u8; DEATH_NOTE_
         crate::task::Cause::Killed { by } => {
             note[n] = crate::task::death::KILLED;
             n += 1;
-            let kb = task_name(by).as_bytes();
+            let killer = task_name(by);
+            let kb = killer.as_bytes();
             let k = kb.len().min(TASK_NAME_MAX);
             note[n..n + k].copy_from_slice(&kb[..k]);
             n + k
@@ -2664,50 +3034,78 @@ fn death_note(name: &str, cause: crate::task::Cause, note: &mut [u8; DEATH_NOTE_
 /// Kill a task by slot: mark Dead, kill its endpoint (if any), notify blocked tasks. `cause` is how it
 /// ended, said in the death notice when the supervisor watches it (`task::death`).
 pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
+    retry_abandoned_kills();
     // Serialize the TASK_VALID check against concurrent kills and spawns.
     // Two cores calling kill_task_by_slot(slot) simultaneously would otherwise
     // both pass the !TASK_VALID guard, both reach free_kstack, and double-free
     // the kernel stack.  The slot can also be claimed by reserve_task_slot between
-    // free_kstack (line ~807) and TASK_VALID=false (line ~817), causing the second
+    // free_kstack and TASK_VALID=false, causing the second
     // killer to free a live kernel stack → KERNEL PF.
     //
     // Fix: hold task_slot_lock while checking TASK_VALID and while atomically
     // claiming the kill (TASK_STATE=Dead).  Release the lock before the long
     // cleanup so spawn on other cores can proceed concurrently.
-    task_slot_lock();
-    // Lock held; exclusive access to TASK_VALID/TASK_STATE across all cores.
-    // All accesses below are atomic loads/stores - no unsafe required.
-    let already_dead = {
-        if slot >= MAX_TASKS || !TASK_VALID[slot].load(Ordering::Acquire) {
-            task_slot_unlock();
-            return;
+    //
+    // IRQ-safe, as `reserve_task_slot` and `release_task_slot` are: the tick takes this lock too
+    // (`release_dead_slot`, from `drain_pending_kstack`), so a tick landing while this core held it would
+    // spin on it for ever. Every caller today already runs with interrupts masked - the `Kill` and `Exit`
+    // system calls and the user-fault handlers - so the mask is a no-op for them; it makes the lock's
+    // safety the lock's own, rather than every future caller's to remember (MISCIS-Lean discovery,
+    // 2026-12-07).
+    let claimed = crate::smp::without_interrupts(|| {
+        task_slot_lock();
+        // Lock held; exclusive access to TASK_VALID/TASK_STATE across all cores.
+        // All accesses below are atomic loads/stores - no unsafe required.
+        {
+            if slot >= MAX_TASKS || !TASK_VALID[slot].load(Ordering::Acquire) {
+                task_slot_unlock();
+                return false;
+            }
+            let s = TASK_STATE[slot].load(Ordering::Acquire);
+            if s == TaskState::Dead as u8 {
+                // Another core is already killing this slot - bail.
+                task_slot_unlock();
+                return false;
+            }
+            // Atomically claim this kill: set Dead under the lock so no concurrent
+            // call can also proceed past this point for the same slot.
+            // SeqCst (not Release): this store is one half of the Dekker handshake with
+            // the scheduler's pick-then-commit (V3, kernel-audit-2). The scheduler does
+            // store(CORE_CURRENT=next, SeqCst); fence; load(STATE, SeqCst); this side
+            // does store(STATE=Dead, SeqCst); load(CORE_CURRENT, SeqCst) in the spin
+            // below. With all four accesses in the single SeqCst total order, the two
+            // sides cannot both miss each other, so a kill can never free a task's page
+            // tables while a core is committing a switch into it.
+            TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst);
         }
-        let s = TASK_STATE[slot].load(Ordering::Acquire);
-        if s == TaskState::Dead as u8 {
-            // Another core is already killing this slot - bail.
-            task_slot_unlock();
-            return;
-        }
-        // Atomically claim this kill: set Dead under the lock so no concurrent
-        // call can also proceed past this point for the same slot.
-        // SeqCst (not Release): this store is one half of the Dekker handshake with
-        // the scheduler's pick-then-commit (V3, kernel-audit-2). The scheduler does
-        // store(CORE_CURRENT=next, SeqCst); fence; load(STATE, SeqCst); this side
-        // does store(STATE=Dead, SeqCst); load(CORE_CURRENT, SeqCst) in the spin
-        // below. With all four accesses in the single SeqCst total order, the two
-        // sides cannot both miss each other, so a kill can never free a task's page
-        // tables while a core is committing a switch into it.
-        TASK_STATE[slot].store(TaskState::Dead as u8, Ordering::SeqCst);
-        false
-    };
-    task_slot_unlock();
-    let _ = already_dead; // always false here; kept for clarity
+        task_slot_unlock();
+        true
+    });
+    if !claimed {
+        return;
+    }
 
     // SAFETY: IF=0 or lock-free path; TASK_VALID[slot] and Dead state claimed above.
     unsafe {
 
+        // STOP IT FIRST (backlog/90 D14, the zombie window). A task killed while running on another core
+        // went on running user code and making syscalls, with every capability it held, until the stop
+        // IPI sent after the whole teardown below - or, where none was sent, its core's next tick. Sent
+        // here, straight after the Dead claim, the core leaves it within an IPI's latency, while the
+        // teardown is still starting. The later send stays: the wait for the core to let go re-sends.
+        {
+            let my_core = current_core_id();
+            for cid in 0..num_cores() {
+                if cid != my_core && core_still_using(cid, slot) {
+                    crate::smp::ipi::send_ipi(cid as u32, crate::smp::ipi::vectors::WAKE_RECEIVER);
+                }
+            }
+        }
+
         // Capture identity before any slot state changes.
-        let task_name = crate::task::scheduler::task_name(slot);
+        // A copy, held for the whole death path: the slot is freed below and may be reused (D24).
+        let task_name_copy = crate::task::scheduler::task_name(slot);
+        let task_name: &str = &task_name_copy;
         let task_ep   = ep_from_u64(TASK_ENDPOINT[slot].load(Ordering::Relaxed));
 
         // If this task was itself blocked in a synchronous CALL, drop its outstanding-call record so
@@ -2715,20 +3113,70 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
         // spuriously wake the slot's new occupant with ReplyDead (§8.6 reply-side death-wake).
         crate::ipc::routing::clear_call_await(slot);
 
+        // ...and likewise if it was blocked SENDING (backlog/90 D3): withdraw it, so a dequeue on that
+        // endpoint cannot later wake the slot's next occupant.
+        crate::ipc::routing::forget_blocked_sender(slot);
+
         // If this task owned the console foreground (a TUI app like `chaos`), release it so a dead owner
         // cannot leave the system muted forever, and wake any shell parked in a muted blocking read.
         // Unconditional (before the endpoint cleanup) since the owner need not have an endpoint; the
         // if-owner guard is a cheap no-op for the common case of a non-owner death.
         crate::arch::imp::release_console_foreground_if_owner(slot as u32);
 
+        // DEVICE-KEYED STATE FIRST, before anything announces the death or frees an id (backlog/90 D14).
+        // The death is published below - the name cleared, the supervisor told - and a fast respawn then
+        // installs its OWN confinement and bus mastering. Released after that, as it was, the old
+        // instance's teardown cleared the new one's bus master and reverted its DTE to passthrough: a
+        // driver that logged "confined" and ran unconfined with its DMA stopped. And an IRQ route is keyed
+        // on an endpoint id, so it must go before the id can be handed to someone else.
+        let reply_ep = ep_from_u64(TASK_REPLY_ENDPOINT[slot].load(Ordering::Relaxed));
+        {
+            // DMA quiesce is the cure for the chaos `max-carnage` page-table corruption (the round-4286
+            // KERNEL PF): under kill/respawn churn a driver's DMA frames are freed and REUSED (as a page
+            // table, say), and the controller's still-live engine - EHCI's periodic schedule, an in-flight
+            // AHCI command - scribbles into them. Clearing Bus-Master-Enable before the frame reclaim below
+            // stops new DMA, and in-flight transactions drain during the rest of the kill. KEYED ON THE
+            // DEVICE THIS TASK WAS GIVEN (`TASK_HW_BDF`, TAKEN so a reused slot cannot inherit it), not on
+            // a list of names - a fifth DMA driver died mastering until somebody remembered to add it.
+            // `quiesce_device_of` also (H1) reverts the IOMMU DTE and frees the I/O page table for ANY
+            // confined device, and skips one another live task still holds (a live handover).
+            quiesce_device_of(slot, take_task_hw_bdf(slot));
+
+            // The display likewise. The terminal died, so nothing renders it: hand the screen back to the
+            // kernel's floor until the respawned instance takes it (invariant 12) - the task granted the
+            // DISPLAY, not whatever is called `console`. Here and not after the death is announced: a fast
+            // respawn takes the screen at its own spawn, and a later reclaim took it back from under it.
+            // Not while another live task holds it (a live handover's successor).
+            if task_hw_kind(slot) == crate::task::kind::FRAMEBUFFER
+                && other_live_holder_of_kind(crate::task::kind::FRAMEBUFFER, slot).is_none()
+            {
+                crate::bootcon::reclaim_on_death();
+            }
+
+            // Interrupt routes BY ENDPOINT, not by name: a hardcoded name list missed `dwc2` and every
+            // ARM USB restart left its old claim ("IRQ 41 already routed - overwriting"). The routing
+            // table maps line -> owning endpoint, so ask it; `unregister_endpoint` also MASKS each line, so
+            // a reused id cannot inherit the dead driver's interrupts.
+            let mut released = 0;
+            if let Some(ep) = task_ep { released += crate::interrupt::route::unregister_endpoint(ep); }
+            if let Some(rep) = reply_ep { released += crate::interrupt::route::unregister_endpoint(rep); }
+            if released > 0 {
+                crate::kprintln!(
+                    "kill_task: slot={} '{}' released {} IRQ route(s)", slot, task_name, released);
+            }
+        }
+
         // Kill the task's endpoint if it has one.
         // The reply mailbox dies with its task. Reclaiming only the primary is what filled the
         // routing table and panicked the kernel - see `TASK_REPLY_ENDPOINT`.
-        let reply_ep = ep_from_u64(TASK_REPLY_ENDPOINT[slot].load(Ordering::Relaxed));
         if let Some(rep_id) = reply_ep {
             let (rx, tx) = crate::ipc::routing::kill_endpoint(rep_id);
             if let Some(s) = rx { if s != slot { wake_by_slot(s, -7); } }
             if let Some(s) = tx { if s != slot { wake_by_slot(s, -7); } }
+            // Every other sender blocked on it (backlog/90 D1: there can be many). Before the id is freed.
+            while let Some(s) = crate::ipc::routing::take_blocked_sender(rep_id) {
+                if s != slot { wake_by_slot(s, -7); }
+            }
             crate::capability::table::mark_dead_resource(
                 crate::capability::cap::ResourceId::from(rep_id));
             TASK_REPLY_ENDPOINT[slot].store(0, Ordering::Relaxed);
@@ -2765,6 +3213,10 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
             // freed page tables - the root cause of the use-after-free cascade.
             if let Some(s) = rx_slot { if s != slot { wake_by_slot(s, -7); } }
             if let Some(s) = tx_slot { if s != slot { wake_by_slot(s, -7); } }
+            // Every other blocked sender, oldest first (backlog/90 D1: there can be many now).
+            while let Some(s) = crate::ipc::routing::take_blocked_sender(ep_id) {
+                if s != slot { wake_by_slot(s, -7); }
+            }
 
             // Reply-side death-wake (§8.6, Commandment VIII): wake every caller blocked in a
             // synchronous CALL awaiting a reply from this now-dead endpoint, with ReplyDead (-12) -
@@ -2854,31 +3306,8 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
                 }
             }
 
-            // Driver-death IRQ-route teardown (Item 2, driver-death quiesce), BEFORE freeing the id.
-            // A driver that registered a hw_interrupt line left a route in IRQ_TABLE; the id is about to
-            // be freed and REUSED, and IRQ_TABLE keys on a bare endpoint id, so a reused id could inherit
-            // the dead driver's interrupts. Clear the route and mask the line now (while the id is still
-            // ours); the respawned driver re-registers and re-opens its gate.
-            // RELEASE BY ENDPOINT, not by service NAME. This was a hardcoded list - "xhci" =>
-            // 0x28, "ehci" => 0x29, anything else => release nothing - and `dwc2` was not on it, so
-            // the ARM USB driver kept its IRQ route across every restart. The kernel said so every
-            // time ("IRQ 41 already routed - overwriting (second claim or a missed unregister?)"),
-            // and the answer was: a missed unregister, here. Interrupt delivery to that service was
-            // erratic across restarts because of it.
-            //
-            // The routing table already maps line -> owning endpoint, so ask it. A list of names
-            // cannot help but go stale as services are added, renamed, or ported to an arch with a
-            // different vector; this cannot. Masking still happens - `unregister_endpoint` masks
-            // each line it releases, which is what stops a reused endpoint id inheriting the dead
-            // driver's interrupts.
-            let mut released = crate::interrupt::route::unregister_endpoint(ep_id);
-            if let Some(rep) = reply_ep {
-                released += crate::interrupt::route::unregister_endpoint(rep);
-            }
-            if released > 0 {
-                crate::kprintln!(
-                    "kill_task: slot={} '{}' released {} IRQ route(s)", slot, task_name, released);
-            }
+            // (The IRQ routes of both endpoints were released at the top of the kill, before any id
+            // could be freed - backlog/90 D14.)
 
             // Reclaim the endpoint id itself for reuse (§14.2). Its routing entry is Dead and its
             // resource generation is bumped, so handing the id out again is safe: the next endpoint to
@@ -2886,6 +3315,10 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
             // dead endpoint still fails. Without this the id counter only climbs and a sustained
             // restart storm (`chaos max-carnage`) exhausts the [100, DELEGATED_BASE) band and panics.
             crate::ipc::free_endpoint_id(ep_id);
+            // And the slot stops naming it. The slot stays valid until the reclaim below - for ever, before
+            // an abandoned kill was retried - and `TaskStat` read this as the dead task's endpoint, with the
+            // queue depth of whoever took the id next (backlog/90 D14).
+            TASK_ENDPOINT[slot].store(0, Ordering::Relaxed);
         }
 
         // How many death notifications the supervisor never received. A COUNT, not a resource: it
@@ -2940,14 +3373,6 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
         // The rule is now one fact in one place: the supervisor marks what it manages WATCHED, and
         // `V-managed-watched` checks that chain. Two lists describing one fact is the shape that caused
         // this, and it was the third time (ARM_SERVICES vs arm_built was the second).
-        // The terminal died, so nothing is rendering the display any more. Hand the screen back to the
-        // kernel's boot floor until the respawned instance takes it, or the machine goes dark with no
-        // way to say why (invariant 12).
-        // The task granted the DISPLAY, not whatever is called `console`: the kernel gave it the framebuffer
-        // and takes it back from the same record.
-        if task_hw_kind(slot) == crate::task::kind::FRAMEBUFFER {
-            crate::bootcon::reclaim_on_death();
-        }
         // Reported to the supervisor because the supervisor ASKED, at spawn, to hear of this task's death -
         // not because its name is on a list here. See the restart counter above.
         //
@@ -3010,38 +3435,8 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
             crate::task::flag_supervisor_respawn();
         }
 
-        // A dying DMA-capable driver: QUIESCE its DMA, then (H1) reclaim its IOMMU resources.
-        //
-        // DMA quiesce is the cure for the chaos `max-carnage` page-table corruption (the round-4286 KERNEL
-        // PF, then caught + skipped by page_tables::walk's guard): under the kill/respawn churn a driver's
-        // DMA frames get freed and REUSED (e.g. as a page table), and the controller's still-live engine -
-        // EHCI's continuous periodic schedule, or an in-flight AHCI command - scribbles foreign data into
-        // them, landing a non-PTE value in a PTE slot. On the T630 ehci + block-driver are IOMMU-PASSTHROUGH,
-        // so nothing else stops the stray write. We clear PCI Bus-Master-Enable BEFORE the frame reclaim
-        // below (the controller cannot start new DMA; any in-flight transaction drains during the kill's
-        // remaining work + the spin-wait); the respawned driver re-enables bus-mastering during init.
-        // xhci is confined (its stray DMA would fault, not corrupt) but quiescing it too is harmless +
-        // correct on a no-IOMMU machine where it is passthrough as well.
-        //
-        // KEYED ON THE DEVICE THIS TASK WAS GIVEN, not on its name. This was a list of four names (xhci,
-        // ehci, block-driver, nic-driver), so a fifth DMA driver - audio-driver - died with its
-        // controller still mastering until somebody remembered to add it. The record is written only by
-        // a DMA driver's spawn, so it IS the question, and the kernel learns nothing it did not hold.
-        let bdf = take_task_hw_bdf(slot);
-        if bdf != 0xFFFF {
-            use crate::arch::imp::pci;
-            // THE DEVICE THIS TASK WAS GIVEN, remembered from its own spawn - not a table of which
-            // service drives which controller. See `TASK_HW_BDF`. TAKEN, not read: see
-            // `take_task_hw_bdf` for what a stale record in a reused slot would otherwise stop.
-            pci::clear_bus_master(bdf);
-            // H1: revert the IOMMU DTE to passthrough + free the I/O page table so a restart re-confines
-            // cleanly. For ANY device, not by name: this was `xhci`/`ehci` only, so a third confined
-            // driver (audio-driver) would have leaked its I/O page table on every restart, the respawn
-            // overwriting the record that pointed at it. `release_device` looks the device up in its
-            // own table of confined devices and does nothing for one that was never confined (AHCI and
-            // nic-driver run in passthrough), so asking for every device is exact, not approximate.
-            let _ = crate::arch::imp::iommu::release_device(bdf);
-        }
+        // (The dying task's device was quiesced at the top of the kill, before its death was published -
+        // backlog/90 D14. The frame reclaim below still runs after it, which is the order max-carnage needs.)
 
         // SMP safety: spin until no other core has CORE_CURRENT[c] == slot.
         //
@@ -3164,18 +3559,20 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
                         // kernel may panic the kernel. Reproduced on a Raspberry Pi 4 at chaos round
                         // 943 of 1000 with no host load (backlog/fixed/48).
                         //
-                        // So: abandon the reclaim and leave the slot un-freed. The task is already
+                        // So: put the reclaim off and leave the slot un-freed. The task is already
                         // Dead and its endpoints are already torn down, so it cannot run and cannot be
-                        // messaged; what is given up is only the MEMORY, and only for this one task.
-                        // The slot stays VALID, which is what makes the leak VISIBLE in `status`
-                        // rather than silent (26.7 - degrade and record), and the supervisor is free
-                        // to try again.
+                        // messaged; what waits is only the MEMORY, and only for this one task. The slot
+                        // stays VALID, so it shows in `status` until it is given back, and it is marked
+                        // in `ABANDONED`: the next kill, or the next pass of any core's scheduler loop,
+                        // finishes it once that core has let go (`retry_abandoned_kills`, backlog/90
+                        // D14). A kill of it again could not have: it is Dead, and a kill of a Dead slot
+                        // returns at once.
                         //
                         // The report says which core, which slot, and - the part the old panic could
                         // not say - whether that core was taking interrupts at all, so a reader can
                         // tell a wedged core from a slow one without re-deriving it.
                         crate::kprintln!(
-                            "kill: ABANDONED slot {} - core {} still using it after {} ticks x{} window(s) (CORE_CURRENT={}, CORE_LEAVING={}, its irqs {}->{} last_src={}, output {}->{}). {}. The task is Dead and unreachable; its frames are LEAKED and the slot stays visible in `status`. The machine continues - a kill that cannot finish fails the kill, not the kernel.",
+                            "kill: ABANDONED slot {} - core {} still using it after {} ticks x{} window(s) (CORE_CURRENT={}, CORE_LEAVING={}, its irqs {}->{} last_src={}, output {}->{}). {}. The task is Dead and unreachable; its frames are held and the slot stays visible in `status` until that core lets go, when a later kill or scheduler pass gives them back. The machine continues - a kill that cannot finish fails the kill, not the kernel.",
                             slot, cid, budget, extensions + 1,
                             CORE_CURRENT.get(cid).load(Ordering::SeqCst),
                             CORE_LEAVING.get(cid).0.load(Ordering::SeqCst),
@@ -3186,6 +3583,9 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
                                 "That core is still taking interrupts or writing output, so it is alive but never reached a scheduling point"
                             },
                         );
+                        if !ABANDONED[slot].swap(true, Ordering::AcqRel) {
+                            ABANDONED_COUNT.fetch_add(1, Ordering::AcqRel);
+                        }
                         return;
                     }
                     core::hint::spin_loop();
@@ -3193,6 +3593,18 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
             }
         }
 
+        reclaim_dead_slot(slot, task_name);
+    }
+}
+
+/// The second half of a kill: give back a dead task's frames, page-table root, kernel stack and slot.
+/// `kill_task_by_slot` calls it once no other core is running or leaving the task; `retry_abandoned_kills`
+/// calls it for a kill whose wait gave up, once that core has let go (backlog/90 D14). Either way the
+/// caller owns the slot: it is Dead, its endpoints and ids are gone, and no one else will reclaim it.
+fn reclaim_dead_slot(slot: usize, task_name: &str) {
+    // SAFETY: the slot is Dead and owned by this caller (above), and no other core is running it or
+    // leaving it, so its context, page tables and kernel stack are no one's but this core's to free.
+    unsafe {
         // Detect self-kill before reclaim so we can defer the PML4 frame.
         //
         // Self-kill PML4 race (root cause of 6B/8A KERNEL PF):
@@ -3243,8 +3655,22 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
                     // Defer the PML4 frame: our CR3 still points to it, and freeing it now lets
                     // another core zero it (PageTable::new) while we hold that CR3, causing a
                     // TLB-miss → zeroed PML4 → KERNEL PF (see CORE_PENDING_PML4).
+                    //
+                    // ONE slot per core, so a second self-kill here before the drain OVERWROTE the first
+                    // root, which then was never freed: a frame on x86, one of 32 static L1 slots on arm32,
+                    // lost until reboot (backlog/90 D9). A second self-kill on this core is proof the core
+                    // already switched off the first task - it is running, and dying, on another root - so
+                    // the root the swap hands back is no longer loaded here, and no other core loads a dead
+                    // task's root after the wait above. Free it now.
                     if pml4_phys != 0 {
-                        CORE_PENDING_PML4.get(my_core).store(pml4_phys, Ordering::Release);
+                        let prev = CORE_PENDING_PML4.get(my_core).swap(pml4_phys, Ordering::AcqRel);
+                        if prev != 0 && prev != pml4_phys {
+                            crate::arch::imp::page_tables::free_page_table_root(prev);
+                            static SAID: AtomicBool = AtomicBool::new(false);
+                            if !SAID.swap(true, Ordering::Relaxed) {
+                                crate::kprintln!("kill_task: a second self-kill on core {} before the drain - the first's page-table root freed here, not lost (further ones are not logged)", my_core);
+                            }
+                        }
                     }
                 } else if pml4_phys != 0 {
                     // Not a self-kill: no core is running or leaving this task, so free the page-table
@@ -3271,39 +3697,51 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
         // that crashes, pushing its ISR frame to K_a while this core is still
         // executing there - corrupting both stacks (KERNEL PF).
         //
-        // Fix - deferred kstack only: release the slot immediately (TASK_VALID=false)
-        // so reserve_task_slot can reuse it without the zombie 10ms starvation
-        // window, but enqueue the kstack pointer for free at the next timer tick
-        // or scheduler idle loop, where RSP is on a different stack.
+        // Fix: enqueue the kstack pointer, and the slot itself (`CORE_PENDING_SLOT`,
+        // backlog/90 D10), for release at the next timer tick or scheduler idle loop,
+        // where RSP is on a different stack. The slot was released here until
+        // 2026-10-31, and a spawn that took it before this core switched away had
+        // the dead task's registers saved over its own context.
         //
-        // Context save safety: yield_current (called immediately after this return)
-        // detects TASK_VALID=false and saves the dead task's registers into
-        // CORE_DEAD_CTX[cid] rather than TASK_CTX[slot], preventing a
-        // write-after-claim race if a concurrent spawn has already reserved
-        // TASK_CTX[slot] via reserve_task_slot.
+        // Context save: the slot stays valid until then, so yield_current saves the
+        // dead task's registers into TASK_CTX[slot], which no one else can hold yet,
+        // or into CORE_DEAD_CTX when nothing else is runnable.
         //
         // Cross-kill: this core's RSP is on the supervisor's kstack, not K_a.
         // Free immediately and release the slot now.
         if is_self_kill {
-            // Self-kill: defer only the kstack free; release slot immediately.
+            // Self-kill: defer the kstack free and the slot's release.
             if TASK_IS_USER[slot] {
                 let kstack = TASK_KERNEL_STACK_TOP[slot].load(Ordering::Relaxed);
                 if kstack != 0 {
                     let len = CORE_PENDING_KSTACK_LEN.get(my_core).load(Ordering::Relaxed);
                     if len < PENDING_KSTACK_CAP {
-                        (*CORE_PENDING_KSTACK.as_mut_ptr(my_core))[len] = kstack;
+                        CORE_PENDING_KSTACK.get(my_core)[len].store(kstack, Ordering::Relaxed);
                         CORE_PENDING_KSTACK_LEN.get(my_core).store(len + 1, Ordering::Relaxed);
                     } else {
-                        // Queue overflow (>8 sequential self-kills): free immediately.
-                        // Bounded risk - less likely than permanently leaking the stack.
-                        super::free_kstack(kstack);
+                        // Queue full. This freed `kstack` - the stack this core is STANDING ON, since a
+                        // self-kill runs on the dying task's own kernel stack (backlog/90 D9). Every
+                        // queued stack, on the other hand, belongs to an EARLIER self-kill on this core,
+                        // and the core has switched off each of them to reach this one. So those are
+                        // freed, and this one queued in their place.
+                        for i in 0..len {
+                            let old = CORE_PENDING_KSTACK.get(my_core)[i].load(Ordering::Relaxed);
+                            if old != 0 { super::free_kstack(old); }
+                        }
+                        CORE_PENDING_KSTACK.get(my_core)[0].store(kstack, Ordering::Relaxed);
+                        CORE_PENDING_KSTACK_LEN.get(my_core).store(1, Ordering::Relaxed);
                     }
                 }
             }
-            // Release slot now - no zombie period, no starvation.
-            task_slot_lock();
-            TASK_VALID[slot].store(false, Ordering::Release);
-            task_slot_unlock();
+            // Keep the slot until this core is off it (D10): `drain_pending_kstack` releases it, at the next
+            // scheduler entry or tick on this core. A slot an EARLIER self-kill here left is released now -
+            // the core switched off it to reach this one, as with the stacks above.
+            let earlier = CORE_PENDING_SLOT.get(my_core).swap(slot, Ordering::AcqRel);
+            if earlier < MAX_TASKS {
+                release_dead_slot(earlier);
+            }
+            #[cfg(feature = "selfkill-release-test")]
+            selfkill_release_report(my_core, slot);
             return;
         }
 
@@ -3323,16 +3761,35 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
     }
 }
 
-/// Block the currently-running task and switch to the next ready task.
-///
-/// Returns the wakeup result code (0 = success, negative = IpcError).
-/// Re-enables interrupts before returning.
-///
-/// The caller must have already recorded the blocking reason in the routing
-/// table (under its spinlock) *before* calling this function. The routing
-/// spinlock must be released *before* this call.
+/// Finish each abandoned kill whose core has let go of its slot (`ABANDONED`, backlog/90 D14). Called at
+/// the top of every kill and from every core's scheduler loop, where the kill's own reclaim may run - not
+/// from the tick, which interrupts whatever is running. One load when nothing is abandoned.
+fn retry_abandoned_kills() {
+    if ABANDONED_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let was_enabled = crate::arch::imp::local_irq_save();
+    for slot in 0..MAX_TASKS {
+        if !ABANDONED[slot].load(Ordering::Acquire) {
+            continue;
+        }
+        // Every core, this one too: a Dead slot is never picked again, so once none holds it none will.
+        if (0..num_cores()).any(|cid| core_still_using(cid, slot)) {
+            continue;
+        }
+        if !ABANDONED[slot].swap(false, Ordering::AcqRel) {
+            continue; // another core is finishing it
+        }
+        ABANDONED_COUNT.fetch_sub(1, Ordering::AcqRel);
+        let name = task_name(slot);
+        crate::kprintln!("kill: slot {} '{}' released by its core - finishing its abandoned kill", slot, &*name);
+        reclaim_dead_slot(slot, &name);
+    }
+    crate::arch::imp::local_irq_restore(was_enabled);
+}
+
 /// Park the current task: block it indefinitely with no waker. Used by idle
-/// trusted-root services (init, supervisor) once their work is done - they must
+/// services once their work is done - they must
 /// not busy-`yield`, which keeps their core off the idle (halt) path and pegs it
 /// at 100%. Parking lets the core reach the scheduler idle loop and halt (cool)
 /// where ARAT/TSC-Deadline allow it. Reuses block_and_reschedule; nothing wakes a
@@ -3341,6 +3798,14 @@ pub fn park_current() -> i64 {
     block_and_reschedule(TaskState::BlockedOnRecv)
 }
 
+/// Block the currently-running task and switch to the next ready task.
+///
+/// Returns the wakeup result code (0 = success, negative = IpcError).
+/// Re-enables interrupts before returning.
+///
+/// The caller must have already recorded the blocking reason in the routing
+/// table (under its spinlock) *before* calling this function. The routing
+/// spinlock must be released *before* this call.
 pub fn block_and_reschedule(state: TaskState) -> i64 {
     // SAFETY: IF=0 (caller ensures this; double-cli is a no-op).
     unsafe {
@@ -3359,7 +3824,7 @@ pub fn block_and_reschedule(state: TaskState) -> i64 {
         // consumes the registration and leaves the CAS below nothing to trip over).
         //
         // RECV ONLY, deliberately. A blocked SENDER is woken because the kernel DELIVERED its
-        // `pending_send` from the routing entry; declining to block would skip that delivery and
+        // message from its blocked-send record (`routing::PENDING`); declining to block would skip that delivery and
         // silently drop the request, turning a latency bug into a lost message. A blocked receiver
         // has no such side effect - its caller loops and re-checks the queue, which is precisely what
         // it should do.
@@ -3391,7 +3856,7 @@ pub fn block_and_reschedule(state: TaskState) -> i64 {
         ).is_err() {
             // CAS failed: wake_by_slot already set state to Ready (lost-wakeup prevention).
             crate::arch::imp::enable_interrupts();
-            return TASK_WAKEUP_ERR[slot];
+            return TASK_WAKEUP_ERR[slot].load(Ordering::Relaxed);
         }
 
         let current_ctx = TASK_CTX[slot].assume_init_mut() as *mut TaskContext;
@@ -3420,13 +3885,18 @@ pub fn block_and_reschedule(state: TaskState) -> i64 {
                     core_release_current(cid, next);
                     core::sync::atomic::fence(Ordering::SeqCst);
                     abort_to_sched =
-                        TASK_STATE[next].load(Ordering::SeqCst) != TaskState::Running as u8;
+                        TASK_STATE[next].load(Ordering::SeqCst) != TaskState::Running as u8
+                        || !claimed_is_ours(next, cid);
+                    #[cfg(feature = "claim-abort-test")]
+                    if claim_abort_force(2, next) { abort_to_sched = true; }
                 }
                 if abort_to_sched {
-                    // Kill won the race: release its spin-wait (CORE_CURRENT off `next`)
-                    // and switch the now-Blocked `slot` to the scheduler context, exactly
-                    // as the None branch does - `slot` resumes here when later woken.
-                    core_release_current(cid, IDLE);
+                    // A kill won the race or the claim was given back: release its spin-wait (CORE_CURRENT off `next`), still
+                    // claiming `slot`, and switch the now-Blocked `slot` to the scheduler context,
+                    // exactly as the None branch does - `slot` resumes here when later woken.
+                    core_abort_claim(cid, slot);
+                    #[cfg(feature = "claim-abort-test")]
+                    claim_abort_report("block", cid, slot);
                     let sched = CORE_SCHED_CTX.as_mut_ptr(cid);
                     switch_context(current_ctx, sched);
                 } else {
@@ -3445,7 +3915,7 @@ pub fn block_and_reschedule(state: TaskState) -> i64 {
         }
 
         crate::arch::imp::enable_interrupts();
-        TASK_WAKEUP_ERR[slot]
+        TASK_WAKEUP_ERR[slot].load(Ordering::Relaxed)
     }
 }
 
@@ -3479,6 +3949,45 @@ pub fn take_recv_message() -> Option<Message> {
 // Private helpers.
 // ---------------------------------------------------------------------------
 
+/// Is the task this core has just claimed pinned to THIS core? `false` - and the claim given back - when it is
+/// not, which is always a bug: a task runs only on the core it was spawned on (9.1), and switching into one
+/// pinned elsewhere would run it on two cores at once (backlog/90 D11, `backlog/fixed/95`).
+///
+/// A slot can be killed, freed and reused between `pick_next` and the claim: the pick is three separate loads,
+/// the claim is a CAS on the state alone, and a kill does not wait for a core until that core publishes the
+/// slot. Checked AFTER the claim is published and fenced, because only from then on must a kill wait for this
+/// core, so the task read here is the task claimed. A claim of a reused slot pinned to this core is a claim of
+/// a Ready task this core may run, and passes. A mismatch gives the claim back through `wake_by_slot` (Ready
+/// again, or Dead if killed meanwhile, and its own core woken) and the caller aborts the switch as when a kill
+/// wins. Said on the first occurrence and every power of two after.
+///
+/// This guard was in the tree on 2026-10-26 and reverted, because `osdev test shell` then wedged at supervisor
+/// respawns 5 times in 7; those wedges were `backlog/49`'s clock-lock deadlock, fixed 2026-10-31.
+fn claimed_is_ours(next: usize, cid: usize) -> bool {
+    let pinned = TASK_CORE[next].load(Ordering::SeqCst);
+    // `stale-claim-test`: the first claim after boot reads as pinned to another core, so the give-back is
+    // shown to leave the task runnable (backlog/90 D11). Test builds only.
+    #[cfg(feature = "stale-claim-test")]
+    let pinned = {
+        static FAKED: AtomicBool = AtomicBool::new(false);
+        if crate::smp::percpu::num_cores() > 1 && !FAKED.swap(true, Ordering::Relaxed) {
+            ((cid + 1) % crate::smp::percpu::num_cores()) as u32
+        } else { pinned }
+    };
+    if pinned == cid as u32 {
+        return true;
+    }
+    wake_by_slot(next, 0);
+    static SEEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    let n = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
+    if n.is_power_of_two() {
+        crate::kprintln!(
+            "sched: core {} claimed slot {}, which is pinned to core {} - claim given back, switch skipped ({} so far)",
+            cid, next, pinned, n);
+    }
+    false
+}
+
 /// Round-robin scan for the next Ready task pinned to `core_id`.
 ///
 /// Uses `CORE_RR_SLOT` as a sticky scan pointer that advances *past* the
@@ -3497,12 +4006,10 @@ fn pick_next(core_id: usize) -> Option<usize> {
         // Clear the hint regardless - if the slot turns out not to be
         // schedulable the RR scan below will find something else.
         CORE_WAKE_HINT.get(core_id).store(MAX_TASKS, Ordering::Relaxed);
-        // SAFETY: hint < MAX_TASKS; TASK_VALID/TASK_STATE are AtomicBool/AtomicU8
-        // arrays (no unsafe needed); TASK_CORE is static mut but read-only here
-        // after task spawn (immutable once set - see scheduler.rs §9.1 invariant).
+        // hint < MAX_TASKS; all three are atomic arrays, so no unsafe is needed (TASK_CORE since D24).
         let v = TASK_VALID[hint].load(Ordering::Acquire);
         let s = TASK_STATE[hint].load(Ordering::Acquire);
-        let c = unsafe { TASK_CORE[hint] };
+        let c = TASK_CORE[hint].load(Ordering::Relaxed);
         let ready = v
             && TaskState::from(s) == TaskState::Ready
             && c == core_id as u32;
@@ -3527,12 +4034,12 @@ fn pick_next(core_id: usize) -> Option<usize> {
     for i in 0..MAX_TASKS {
         let idx = (start + i) % MAX_TASKS;
         // Acquire: sees the Ready write from wake_by_slot's Release store.
-        // SAFETY: TASK_STATE and TASK_CORE are static mut arrays; idx < MAX_TASKS.
-        let (v2, s2, c2) = unsafe {(
+        // idx < MAX_TASKS; all three are atomic arrays, so no unsafe is needed (TASK_CORE since D24).
+        let (v2, s2, c2) = (
             TASK_VALID[idx].load(Ordering::Acquire),
             TASK_STATE[idx].load(Ordering::Acquire),
-            TASK_CORE[idx],
-        )};
+            TASK_CORE[idx].load(Ordering::Relaxed),
+        );
         let ready = v2
             && TaskState::from(s2) == TaskState::Ready
             && c2 == core_id as u32;

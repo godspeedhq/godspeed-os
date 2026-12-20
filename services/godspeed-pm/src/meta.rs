@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A package's index and manifest, read without a heap into the shared crate's own types
 //! (`godspeed_package::PackageIndex`, `Manifest`), so every rule that crate checks is checked here by the
 //! same code: the reading is ours (`toml_lines.rs`), the meaning is the crate's.

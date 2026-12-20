@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // 18.2: `unsafe` is FORBIDDEN outside the four kernel layers and the SDK`s audited ABI.
 // `unsafe_check.py` greps for it; this makes the COMPILER refuse it, which catches what a
 // grep cannot - unsafe produced by a macro, or spelled across lines. `deny` rather than
@@ -30,8 +30,9 @@
 #![no_main]
 
 use godspeed as gs;
-use godspeed_sdk::{CapHandle, Message, ServiceContext};
-use godspeed_sdk::service_context::{AcquireFailure, DeadlineOutcomeInto};
+use gs::{Error, ServiceContext};
+use gs::cap::AcquireFailure;
+use gs::ipc::Message;
 
 mod crc32;
 use crc32::crc32;
@@ -236,10 +237,16 @@ const OP_WRITE_BLOCKS: u8 = 6; // [op, lba:u64, count:u8, count x 512] - a run o
 /// The most blocks one `OP_WRITE_BLOCKS` carries - a streamed chunk's seven (`IO_CHUNK`, 7 x 508) - which
 /// keeps the request, 3,595 bytes with its tag, inside one message. `block-driver` refuses more.
 const WRITE_RUN_MAX: usize = 7;
+/// Read a run: `[op, lba:u64, count:u8]` -> `[status, count x 512]`, 1 to `READ_RUN_MAX` consecutive
+/// blocks in one request (`block-driver`'s `OP_READ_BLOCKS`). For the walks that read long stretches:
+/// `check`'s pass over the whole free bitmap was 7,634 single-block round trips on a 16 GB stick.
+const OP_READ_BLOCKS: u8 = 7;
+/// The most blocks one read run answers: tag + status + 7 x 512 is 3,586 bytes, inside one message.
+const READ_RUN_MAX: usize = 7;
 const BLK_OK: u8 = 0;
 const BLK_ERR: u8 = 1;        // the driver's STATUS_ERR - it answered, and said the operation failed
 const BLK_UNREACHABLE: u8 = 2; // on a flush: the driver answered, but reached no device (its USB host was
-                               // silent or had no disk bound) - `backlog/57`
+                               // silent or had no disk bound) - `backlog/fixed/57`
 
 // fs file API (client <-> fs). `[op, path_len, path, (WriteFile: data | Rename/Move: tail)]`.
 const OP_WRITE_FILE: u8 = 10;
@@ -262,6 +269,12 @@ const LAYOUT: [&[u8]; 5] = [
 ];
 const OP_LABEL: u8 = 22;
 const OP_RESET: u8 = 23;
+
+/// Who is calling `serve_once`: a client's request through the serve loop, or `protocol_selftest`'s
+/// walk of every opcode, which must never reach an arm that writes the disk (`backlog/34`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Caller { Client, Probe }
+
 // Large-file streaming (offset-addressed; stateless - each request is self-contained, §8).
 // A big file = WRITE_NEW (allocate the whole extent, size it) then a sequence of WRITE_AT
 // chunks; read it back with STAT (for the size) + a sequence of READ_AT chunks.
@@ -1001,10 +1014,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // AND IT IS DONE HERE, AT THE CALLER, NOT INSIDE THE ARMS THAT NEED IT - which is the whole
         // reason this comment is long. `protocol_selftest` walks EVERY opcode 0..=255 through
         // `serve_once`, and 21 is `OP_FLASH`, 149 is `OP_FLASH | 0x80` (forced) and 23 is `OP_RESET`.
-        // The only thing that stops that selftest formatting the live disk on every boot is the
-        // `capacity = 0` it passes in. Re-deriving inside those arms overrides the injected zero and
-        // the selftest wipes the machine's storage before the prompt appears - measured, twice per
-        // boot, and it took `fs-all` from 25 of 25 to 2 of 25 with no suite ever typing `flash`.
+        // What stopped that selftest formatting the live disk on every boot was only the `capacity = 0`
+        // it passes in. Re-deriving inside those arms overrode the injected zero and the selftest wiped
+        // the machine's storage before the prompt appeared - measured, twice per boot, and it took
+        // `fs-all` from 25 of 25 to 2 of 25 with no suite ever typing `flash`. Since 2026-12-11
+        // `serve_once` refuses those ops outright when `Caller::Probe` calls it (`backlog/34`), so the
+        // zero is no longer the only guard; re-deriving inside an arm is still wrong for that reason.
         if capacity == 0 {
             if let Some(n) = block_capacity(&ctx) {
                 if n > 0 {
@@ -1464,7 +1479,7 @@ fn serve(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: 
         f.blk_cycles.set(0);
     }
     let c_start = gs::driver::wait::ticks(ctx);
-    serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, false);
+    serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, Caller::Client);
     #[cfg(feature = "slow-replies")]
     slow_reply(ctx, p.first().copied().unwrap_or(0));
 
@@ -1485,10 +1500,15 @@ fn serve(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: 
     }
     if errored && len != REPLY_SENT_DIRECTLY && p.first().map_or(false, |&op| op_is_read_only(op)) {
         ctx.log("fs: device I/O error while serving - re-mounting and retrying this request once");
+        // The re-mount builds a fresh state with an empty open-file table, so the caps the old one
+        // handed out are revoked first, as at the top of the serve loop (A9-3): otherwise each such
+        // event left up to 64 band slots live, and a holder's next use answered "no such file" for a
+        // file that exists (backlog/90 D26).
+        if let Some(old) = vol.as_mut() { old.revoke_all_open(ctx); }
         match Fs::mount_into(ctx, vol) {
             Ok(()) => {
                 len = 0;
-                serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, false);
+                serve_once(ctx, vol, capacity, unreadable, p, tag, reply, &mut out[1..], &mut len, Caller::Client);
             }
             // The retry is best-effort: a re-mount that fails leaves the FIRST attempt's reply in the
             // buffer, so the caller still gets the honest error rather than silence. Said out loud,
@@ -1564,16 +1584,17 @@ fn slow_reply(ctx: &ServiceContext, op: u8) {
 /// `capacity` IS AN INJECTION POINT, NOT JUST A NUMBER - do not re-derive it inside an arm.
 ///
 /// `protocol_selftest` drives this function with every opcode from 0 to 255, and three of those are
-/// destructive: 21 `OP_FLASH`, 149 `OP_FLASH | 0x80` (forced) and 23 `OP_RESET`. What makes that
-/// safe is the `capacity = 0` the selftest passes, which every destructive arm refuses on. An arm
-/// that asks `block_capacity()` for itself ignores that zero, and the selftest then formats the
-/// machine's real disk during boot, before any prompt exists to object.
-///
-/// That is not hypothetical: it was done on 2026-09-20 and took `fs-all` from 25 of 25 to 2 of 25,
-/// with no suite typing `flash` at all. If an arm needs a fresher capacity, refresh it at the CALLER
-/// (see the serve loop), where the selftest is not involved.
+/// destructive: 21 `OP_FLASH`, 149 `OP_FLASH | 0x80` (forced) and 23 `OP_RESET`. Two guards keep that
+/// walk off the disk. The structural one: a `Caller::Probe` call never reaches those arms (it is
+/// refused just below, `backlog/34`). The older one: the `capacity = 0` the selftest passes, which every
+/// destructive arm refuses on. An arm that asks `block_capacity()` for itself ignores that zero, and
+/// on 2026-09-20 that alone made the selftest format the machine's real disk during boot, taking
+/// `fs-all` from 25 of 25 to 2 of 25 with no suite typing `flash`. If an arm needs a fresher capacity,
+/// refresh it at the CALLER (see the serve loop), where the selftest is not involved.
 fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreadable: bool, p: &[u8],
-              tag: u8, reply: gs::cap::Cap, out: &mut [u8], out_len: &mut usize, quiet: bool) {
+              tag: u8, reply: gs::cap::Cap, out: &mut [u8], out_len: &mut usize, caller: Caller) {
+    // The probe's requests are not an operator's: say nothing per request.
+    let quiet = caller == Caller::Probe;
     let mut send = |bytes: &[u8]| {
         let n = bytes.len().min(out.len());
         // TRUNCATION MUST NOT BE SILENT. The clamp is a bounds guard, not a policy: every reply this
@@ -1604,6 +1625,14 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
     // reported "flash FAILED (no disk, or disk too small)" on a perfectly good 15 GB disk. Every opcode
     // is <= 32, so bit 7 is free for this.
     let forced = p[0] & 0x80 != 0;
+    // THE PROBE NEVER REACHES A DESTRUCTIVE ARM. Both refuse on the zero capacity the probe passes before
+    // they parse anything, so refusing them here loses none of the walk's coverage, and it means no
+    // future edit to an arm (a capacity re-derived inside it, as on 2026-09-20) can make the boot-time
+    // selftest format or erase the disk. `protocol_selftest` counts these refusals and says so once.
+    if caller == Caller::Probe && matches!(p[0] & 0x7F, OP_FLASH | OP_RESET) {
+        send(&[FS_ERR]);
+        return;
+    }
     // QUIESCED FOR A SHUTDOWN: every write is refused, loudly and with the reason, until the deadline. The
     // flash, label, reset and check arms below write the volume too, so they are refused with the file ops.
     if let Some(f) = vol.as_ref() {
@@ -1734,6 +1763,9 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             }
             let ll = if p.len() >= 2 { (p[1] as usize).min(LABEL_MAX) } else { 0 };
             let label = if p.len() >= 2 + ll { &p[2..2 + ll] } else { &[][..] };
+            // Formatting replaces the volume, so what the old one handed out goes first (A10-5's
+            // OP_FLASH site, which the revokes at the other three missed; backlog/90 D26).
+            if let Some(old) = vol.as_mut() { old.revoke_all_open(ctx); }
             match Fs::format_into(ctx, capacity, label, vol) {
                 Ok(()) => {
                     // A fresh disk carries the standard tree (`docs/filesystem-layout.md`, L1): the
@@ -2406,7 +2438,7 @@ impl Fs {
         }
         if u32_at(&blk, DIR_CRC_OFF) != crc32(&blk[..DIR_REC_REGION]) {
             // Report a given bad block once per mount, and say what it COSTS and what to do. Without
-            // redundancy a directory block cannot be repaired (fs/CLAUDE.md, Phase K): scrub detects
+            // redundancy a directory block cannot be repaired (fs/README.md, Phase K): scrub detects
             // bit-rot, it cannot undo it. The root block is the worst case - every path resolves
             // through it, so losing it takes the whole tree with it and the only remedy is a reformat.
             if self.last_bad_dir_lba.get() != lba {
@@ -2455,6 +2487,33 @@ impl Fs {
             .saturating_add(gs::driver::wait::ticks(ctx).saturating_sub(t0)));
     }
 
+    /// `data_read` / `block_read`, METERED. Those two are free functions, so the volume's walks (`check`,
+    /// `scrub`) called them outside `blk_begin`/`blk_end`: every data block they verified went uncounted,
+    /// and the Pi 2's `drives check` reported "176 block ops, 0% of it inside them" for a 76 s walk whose
+    /// 176 were only the bitmap and directory blocks (2026-10-27). That reads as 76 s of `fs` compute,
+    /// which it is not. The walks read through these now, so the line counts what they actually do.
+    fn data_read_m(&self, ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+        let t = self.blk_begin(ctx);
+        let got = data_read(ctx, lba);
+        self.blk_end(ctx, t);
+        got
+    }
+    fn block_read_m(&self, ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+        let t = self.blk_begin(ctx);
+        let got = block_read(ctx, lba);
+        self.blk_end(ctx, t);
+        got
+    }
+    /// Zero one run of bitmap blocks for `check` (`(first, len)` relative to `bitmap_start`), metered.
+    /// `None` is nothing to do. A refused write fails the check, as the whole-bitmap zero did.
+    fn zero_bitmap_run(&self, ctx: &ServiceContext, run: Option<(u64, u64)>) -> Result<(), &'static str> {
+        let Some((first, len)) = run else { return Ok(()) };
+        let t = self.blk_begin(ctx);
+        let ok = block_write_zeros(ctx, self.bitmap_start + first, len);
+        self.blk_end(ctx, t);
+        if ok { Ok(()) } else { Err("bitmap zero failed") }
+    }
+
     fn durable_or_warn(&self, ctx: &ServiceContext) -> bool {
         let t_blk = self.blk_begin(ctx);
         let outcome = block_flush_outcome(ctx);
@@ -2467,7 +2526,7 @@ impl Fs {
                 // only one that is evidence about the drive.
                 FlushOutcome::Refused => ctx.log("fs: durability NOT attested - this drive ANSWERED and refused the cache flush, so journal write ordering is unenforced and a power loss may leave metadata torn. Metadata stays CRC-checked, so damage is detected on read; what is missing is automatic repair. See CLAUDE.md 6.1 (2026-07-25)."),
                 // THE DRIVER ANSWERED AND REACHED NO DEVICE. Six chaos sightings of the line above were
-                // this, every one with an unreachable `xhci` just before it (`backlog/57`).
+                // this, every one with an unreachable `xhci` just before it (`backlog/fixed/57`).
                 FlushOutcome::Unreachable => ctx.log("fs: durability NOT attested - the block driver could not reach the drive (its USB host was restarting, or had no disk bound). The barrier did not happen for this transaction; this says NOTHING about whether the drive supports a cache flush."),
                 // NOBODY ANSWERED. The barrier did not happen, so the same risk applies to THIS
                 // transaction - but it says nothing about the device, and must not be read as though
@@ -4201,14 +4260,60 @@ fn replay_window(_ctx: &ServiceContext) {}
         // that is 9 blocks; on a 30 GB disk it is 15,332, which roughly doubles the walk. That is a
         // real cost, paid by an occasional operator-invoked command, to detect the failure whose
         // signature is otherwise a file quietly becoming someone else's data.
+        //
+        // ZERO ONLY WHAT IS NOT ALREADY ZERO, in the same pass (2026-10-27). This used to read the whole
+        // bitmap and then zero the whole bitmap - on the Pi 2's 16 GB stick that is 7,634 blocks each way,
+        // and on a mostly empty disk nearly every one of them is already zero, so most of a 72 s `drives
+        // check` was writing zeros over zeros (`fs: op 27 took 71674332 us, 8380 block ops` against
+        // `scrub`'s 602 blocks of the same tree in 2.9 s). The read pass already sees each block, so a
+        // block that had a bit set - or that could not be read, whose contents are unknown - is zeroed,
+        // in runs of consecutive such blocks, and the rest are left. The postcondition is unchanged: every
+        // bitmap block is zero before the rebuild below.
         let bitmap_blocks = self.journal_start - self.bitmap_start;
         let mut old_set: u64 = 0;
-        for b in 0..bitmap_blocks {
-            if let Some(blk) = block_read(ctx, self.bitmap_start + b) {
-                for byte in blk.iter() { old_set += byte.count_ones() as u64; }
+        let mut run: Option<(u64, u64)> = None;   // (first, len) of the dirty blocks not yet zeroed
+        // READ IN RUNS of up to `READ_RUN_MAX`, one request each (2026-10-27): the 7,634 single-block round
+        // trips were most of what was left of a Pi 2 check once the zeroing went. A run that does not arrive
+        // whole is read block by block, so an unreadable block is still found, and zeroed, as itself.
+        let mut b = 0u64;
+        let mut runs_refused = 0u64;               // read runs that did not arrive whole - said below
+        while b < bitmap_blocks {
+            let n = ((bitmap_blocks - b) as usize).min(READ_RUN_MAX);
+            let t = self.blk_begin(ctx);
+            let got = block_read_run(ctx, self.bitmap_start + b, n);
+            self.blk_end(ctx, t);
+            if got.is_none() { runs_refused += 1; }
+            for i in 0..n {
+                let at = b + i as u64;
+                let blk = match &got {
+                    Some(blks) => Some(blks[i]),
+                    None => self.block_read_m(ctx, self.bitmap_start + at),
+                };
+                let dirty = match blk {
+                    Some(blk) => {
+                        let set: u64 = blk.iter().map(|byte| byte.count_ones() as u64).sum();
+                        old_set += set;
+                        set != 0
+                    }
+                    None => true,
+                };
+                run = match (run, dirty) {
+                    (Some((s, l)), true) if s + l == at => Some((s, l + 1)),
+                    (prev, true) => { self.zero_bitmap_run(ctx, prev)?; Some((at, 1)) }
+                    (prev, false) => { self.zero_bitmap_run(ctx, prev)?; None }
+                };
             }
+            b += n as u64;
         }
-        if !block_write_zeros(ctx, self.bitmap_start, bitmap_blocks) { return Err("bitmap zero failed"); }
+        self.zero_bitmap_run(ctx, run)?;
+        // SAID. A refused run falls back to single reads, which is correct and slow - and was SILENT: it hid
+        // two bugs in one day (`xhci` dropping the op, `block-driver` cutting the reply to one block), each
+        // found only by counting block ops. One line per check, owned by this walk.
+        if runs_refused > 0 {
+            ctx.log_fmt(format_args!(
+                "fs: check - {} of the bitmap's read runs did not arrive whole and were read block by block (correct, slower; the block path is refusing OP_READ_BLOCKS)",
+                runs_refused));
+        }
         // System blocks [0, data_start): superblock + bitmap + journal. Plus the backup block.
         self.bm_set_range(ctx, 0, self.data_start, true)?;
         self.bm_set_range(ctx, self.total_blocks - 1, 1, true)?;
@@ -4314,7 +4419,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                             self.bm_set_range(ctx, s, l, true)?; // data runs are referenced → used
                             st.3 += l;
                             for j in 0..l {
-                                let got = data_read(ctx, s + j);
+                                let got = self.data_read_m(ctx, s + j);
                                 self.note_walk_read(got.is_some())?;
                                 if got.is_none() {
                                     ctx.log_fmt(format_args!(
@@ -4333,7 +4438,7 @@ fn replay_window(_ctx: &ServiceContext) {}
             } else {
                 let mut ok = true;
                 for bi in 0..count {
-                    let got = data_read(ctx, first + bi);
+                    let got = self.data_read_m(ctx, first + bi);
                     self.note_walk_read(got.is_some())?;
                     if got.is_none() {
                         // WHICH block of the extent, not just which LBA. `data_read` already names the
@@ -4437,7 +4542,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                             let (s, l) = exts[i];
                             st.3 += l;
                             for j in 0..l {
-                                let got = data_read(ctx, s + j);
+                                let got = self.data_read_m(ctx, s + j);
                                 self.note_walk_read(got.is_some())?;
                                 if got.is_none() { ok = false; }
                             }
@@ -4450,7 +4555,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                 st.3 += count;
                 let mut ok = true;
                 for bi in 0..count {
-                    let got = data_read(ctx, first + bi);
+                    let got = self.data_read_m(ctx, first + bi);
                     self.note_walk_read(got.is_some())?;
                     if got.is_none() { ok = false; }
                 }
@@ -4541,19 +4646,22 @@ fn protocol_selftest(ctx: &ServiceContext) {
     let mut checked = 0u32;
     let mut empty = 0u32;
     let mut worst = 0u8;
-    // The flash requests among the probes (21, and 149 forced). Each is refused on the zero capacity
-    // this test injects, and that refusal is what stops it formatting the real disk - so it is counted
-    // and said ONCE below, not logged per probe (`backlog/fixed/56`).
+    // The destructive requests among the probes (21 flash, 149 forced flash, 23 reset). `serve_once`
+    // refuses each before its arm because `Caller::Probe` sent it, so no disk is touched whatever the
+    // arms do - counted and said ONCE below, not logged per probe (`backlog/fixed/56`).
     let flashes = core::cell::Cell::new(0u32);
 
     let mut run = |vol: &mut Option<Fs>, p: &[u8], out: &mut [u8; 4096], checked: &mut u32,
                    empty: &mut u32, worst: &mut u8| {
         let mut len = 0usize;
-        if matches!(p.first(), Some(&o) if o & 0x7F == OP_FLASH) { flashes.set(flashes.get() + 1); }
-        // A capability handle that names nothing. Safe because no arm can reach a mint or a send
-        // without a mounted volume, and every one of those is behind the `None => no filesystem`
-        // guard this runs under.
-        serve_once(ctx, vol, 0, false, p, 0, gs::cap::Cap::from(CapHandle(0)), &mut out[..], &mut len, true);
+        if matches!(p.first(), Some(&o) if matches!(o & 0x7F, OP_FLASH | OP_RESET)) {
+            flashes.set(flashes.get() + 1);
+        }
+        // A capability that names nothing (`Cap::NONE`: no table has that slot, so any use is refused).
+        // No arm should reach a mint or a send without a mounted volume - every one of those is behind
+        // the `None => no filesystem` guard this runs under - and if one ever did, it is refused rather
+        // than sent through whatever sits in slot 0, which is what `CapHandle(0)` here used to risk.
+        serve_once(ctx, vol, 0, false, p, 0, gs::cap::Cap::NONE, &mut out[..], &mut len, Caller::Probe);
         *checked += 1;
         if len == 0 {
             *empty += 1;
@@ -4601,8 +4709,8 @@ fn protocol_selftest(ctx: &ServiceContext) {
 
     if empty == 0 {
         ctx.log_fmt(format_args!(
-            "fs: protocol selftest PASS - {} malformed requests, every one answered ({} of them flash \
-             requests, each refused on the zero capacity the test injects - no disk was touched)",
+            "fs: protocol selftest PASS - {} malformed requests, every one answered ({} of them flash or \
+             reset requests, each refused before its arm because the probe sent it - no disk was touched)",
             checked, flashes.get()));
     } else {
         // LOUD, because the failure is invisible from the other end: the caller does not see a bad
@@ -4824,8 +4932,8 @@ fn u64_at(b: &[u8], off: usize) -> u64 {
 }
 
 /// One single-block transfer: big enough for a one-block write REQUEST (tag + op + lba + block) as well as
-/// the largest reply (tag + status + block). A run (`OP_WRITE_BLOCKS`) is larger, and the bounded call
-/// carries it in `BLK_CALL_MAX`.
+/// the largest single-block reply (tag + status + block). A run (`OP_WRITE_BLOCKS` out, `OP_READ_BLOCKS`
+/// back) is larger, and the bounded call carries it in `BLK_CALL_MAX`.
 ///
 /// One constant, used by both the buffer and this struct. They were two separate expressions - 514
 /// here and 514 at the call site, against a 522-byte write request - and sizing them independently is
@@ -4847,8 +4955,10 @@ pub const BLK_XFER_MAX: usize = 1 + 9 + BLOCK;
 const BLK_REPLY_MAX: usize = 1024;
 /// The buffer the bounded call carries a REQUEST out in, as well as the reply back: it must hold the largest
 /// request, a run of `WRITE_RUN_MAX` blocks (`block_write_run`, 1 + 10 + 7 x 512 = 3,595 bytes), and is a power
-/// of two for the reason above. Lives only in `block_rpc`'s frame; the reply is copied out into a
-/// `BlockReply` of `BLK_REPLY_MAX`, so the larger buffer is not carried back through every caller. Without it
+/// of two for the reason above, and the largest reply, a read run (`block_read_run`, 2 + 7 x 512 = 3,586 bytes).
+/// Lives in the frame of `block_rpc` or `block_read_run`, which hand it to `block_rpc_into`; `block_rpc`
+/// copies the reply out into a `BlockReply` of `BLK_REPLY_MAX`, so the larger buffer is not carried back
+/// through every caller, and `block_read_run` reads its run from it directly. Without it
 /// the SDK refused every run as too large before it left (`MessageTooLarge`), seen first as "NO usable reply".
 const BLK_CALL_MAX: usize = 4096;
 const _: () = assert!(BLK_CALL_MAX >= 1 + 10 + WRITE_RUN_MAX * BLOCK && BLK_CALL_MAX.is_power_of_two(),
@@ -4942,6 +5052,19 @@ fn report_peer_recovered(ctx: &ServiceContext) {
 /// more, and a full queue yields and sends once more. A request that was delivered and not answered
 /// within `BLOCK_RPC_SECS` is NOT re-sent (see the gate below).
 fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
+    let mut rbuf = [0u8; BLK_CALL_MAX];
+    let n = block_rpc_into(ctx, req, &mut rbuf)?;
+    if n > BLK_REPLY_MAX { return None; }
+    let mut buf = [0u8; BLK_REPLY_MAX];
+    buf[..n].copy_from_slice(&rbuf[..n]);
+    Some(BlockReply { buf, len: n - 1 })
+}
+
+/// `block_rpc`'s exchange, into a buffer the CALLER owns: the reply's length, tag included at `rbuf[0]`,
+/// or `None`. `block_rpc` copies into a `BlockReply` of `BLK_REPLY_MAX` so a 4 KiB buffer is not carried
+/// back through every caller; a read RUN (`block_read_run`, up to 3,586 bytes) is the one reply larger than
+/// that, and reads it from here directly.
+fn block_rpc_into(ctx: &ServiceContext, req: &[u8], rbuf: &mut [u8; BLK_CALL_MAX]) -> Option<usize> {
     // BOUNDED, on the LEAN await. The undeadlined form wakes only on the peer's DEATH, so a
     // block-driver that is alive but silent hung `fs` permanently and every shell command behind it.
     //
@@ -4963,8 +5086,6 @@ fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
     // saw a 512-byte body where 513 belongs and rejected it as a desync - "block read at lba 0 got a
     // MALFORMED reply (512 bytes)". The shape check did its job; the buffer was simply a byte short.
     // A reply is at most `BLK_XFER_MAX`; the buffer is larger because it carries a run out too.
-    let mut rbuf = [0u8; BLK_CALL_MAX];
-
     // CORRELATION TAG at byte 0, echoed by `block-driver` and interpreted no further.
     //
     // Without it a reply is matched to a request by ARRIVAL ORDER, and after a chaos storm that order
@@ -5050,7 +5171,7 @@ fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
             // The DETAIL form, because the two failures want different readings and this is the line
             // an operator acts on. Rate-limited to once per outage (see `PEER_UNREACHABLE`), after a
             // flood of these shredded a hardware log.
-            match ctx.reacquire_cap_detail("block-driver") {
+            match gs::cap::reacquire_detail(ctx, "block-driver") {
                 Err(why) => {
                     report_peer_unreachable(ctx, why);
                     return None;
@@ -5058,10 +5179,8 @@ fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
                 Ok(_) => report_peer_recovered(ctx),
             }
         }
-        match ctx.request_with_reply_deadline_outcome_into(
-            "block-driver", treq, &mut rbuf, BLOCK_RPC_SECS)
-        {
-            DeadlineOutcomeInto::Reply(n) => {
+        match gs::call::request_once_into(ctx, "block-driver", treq, rbuf, BLOCK_RPC_SECS) {
+            Ok(n) => {
                 if n == 0 {
                     return None;
                 }
@@ -5078,14 +5197,11 @@ fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
                     return None;
                 }
                 // A reply is at most a tag, a status and one block; more is the peer out of step.
-                if n > BLK_REPLY_MAX { return None; }
-                let mut buf = [0u8; BLK_REPLY_MAX];
-                buf[..n].copy_from_slice(&rbuf[..n]);
-                return Some(BlockReply { buf, len: n - 1 });
+                return Some(n);
             }
             // Delivered, unanswered. The peer is alive and holding the request; re-sending would ask
             // for the work twice and desync the tags.
-            DeadlineOutcomeInto::Timeout => {
+            Err(Error::OutcomeUnknown) => {
                 ctx.log_fmt(format_args!(
                     "fs: block-driver received the request but did not reply within {} s - failing (NOT re-sent: a late reply would desync the protocol)",
                     BLOCK_RPC_SECS));
@@ -5102,7 +5218,7 @@ fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
             // hanging while CREATING a file (a burst of writes fills the driver's queue) while editing
             // an existing one, which writes at the same rate but starts from a warm queue, kept
             // working: 10 passed, 5 failed, and every failure a timeout rather than a wrong answer.
-            DeadlineOutcomeInto::QueueFull => {
+            Err(Error::Busy) => {
                 if attempt == 1 {
                     ctx.log("fs: block-driver queue still full after a yield - failing");
                     return None;
@@ -5112,11 +5228,17 @@ fn block_rpc(ctx: &ServiceContext, req: &[u8]) -> Option<BlockReply> {
                 continue;
             }
             // The one worth retrying.
-            DeadlineOutcomeInto::SendFailed => { last = "send failed"; }
+            Err(Error::Unreachable) => { last = "send failed"; }
             // Delivered, and block-driver died holding it. Its respawn is a fresh instance with no
             // reply to send late, and a block read, or a rewrite of the same sector, is safe to ask
             // for twice - so this is retried exactly as `SendFailed` always retried it.
-            DeadlineOutcomeInto::PeerDied => { last = "block-driver died holding the request"; }
+            Err(Error::PeerDied) => { last = "block-driver died holding the request"; }
+            // `request_once_into` answers with the four above and nothing else; anything more is a
+            // change to it that this exchange has not been taught, so it fails here, loudly.
+            Err(_) => {
+                ctx.log("fs: block-driver exchange answered with an error this path does not expect - failing");
+                return None;
+            }
         }
     }
     ctx.log_fmt(format_args!(
@@ -5331,6 +5453,28 @@ fn data_block(blk: &mut [u8; BLOCK], payload: &[u8]) {
 
 /// Write `blocks` to consecutive LBAs from `lba` in ONE request (`OP_WRITE_BLOCKS`), at most
 /// `WRITE_RUN_MAX`. Direct, as `data_write` is. The answers are `block_write_kind`'s, said for the run.
+/// Read `count` (1 to `READ_RUN_MAX`) consecutive blocks from `lba` in ONE request. `None` unless the run
+/// arrived WHOLE - the caller then reads the stretch block by block, so a bad block is still reported as
+/// that block and a driver without the op costs one refused request, not a wrong answer.
+fn block_read_run(ctx: &ServiceContext, lba: u64, count: usize) -> Option<[[u8; BLOCK]; READ_RUN_MAX]> {
+    if count == 0 || count > READ_RUN_MAX { return None; }
+    let mut req = [0u8; 10];
+    req[0] = OP_READ_BLOCKS;
+    req[1..9].copy_from_slice(&lba.to_le_bytes());
+    req[9] = count as u8;
+    let mut rbuf = [0u8; BLK_CALL_MAX];
+    let n = block_rpc_into(ctx, &req, &mut rbuf)?;
+    // [tag, status, count x 512]: the length is checked, not trusted, for the reason `block_read` gives.
+    // A failure is the CALLER's to say (its walk counts them and says so once, see `check`): this function
+    // holds no state of its own, and a latch here would be unowned global state (Commandment VI).
+    if n != 2 + count * BLOCK || rbuf[1] != BLK_OK { return None; }
+    let mut out = [[0u8; BLOCK]; READ_RUN_MAX];
+    for (i, blk) in out.iter_mut().enumerate().take(count) {
+        blk.copy_from_slice(&rbuf[2 + i * BLOCK..2 + (i + 1) * BLOCK]);
+    }
+    Some(out)
+}
+
 fn block_write_run(ctx: &ServiceContext, lba: u64, blocks: &[[u8; BLOCK]]) -> bool {
     // A run the protocol cannot carry is refused and said, never shortened: shortened, the blocks past
     // `WRITE_RUN_MAX` would be reported written and never reach the disk (Audit 19). The one caller sends

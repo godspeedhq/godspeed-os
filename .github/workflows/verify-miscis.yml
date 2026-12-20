@@ -1,0 +1,46 @@
+name: verify-miscis
+
+# MISCIS-Lean (verification/miscis-lean): the Lean model of the kernel's six responsibilities and its proofs.
+# Independent of every GodspeedOS build: nothing here is built into an image, and no build reads this folder.
+#
+# Builds every model file, proof and test; refuses a `sorry`, an `admit` or a declared `axiom`; refuses any
+# theorem resting on an axiom beyond Lean's three standard ones (verification/miscis-lean/scripts/check.sh,
+# the same script a local run uses).
+#
+# Triggered by a change to the kernel, to the model, or to the constitution: a kernel change can make the model
+# stale, and a passing run does NOT say the model still matches the code - only that the proofs still hold for
+# the model (verification/miscis-lean/docs/limitations.md, item 1). The review of the correspondence is the
+# pull request's.
+on:
+  pull_request:
+    paths:
+      - 'kernel/**'
+      - 'verification/miscis-lean/**'
+      - 'CLAUDE.md'
+      - '.github/workflows/verify-miscis.yml'
+  workflow_dispatch:
+
+jobs:
+  lean:
+    name: Lean (verification/miscis-lean)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('verification/miscis-lean/lean-toolchain') }}
+
+      - name: Install elan (the toolchain is pinned by lean-toolchain)
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+            sh elan-init.sh -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build, check for placeholders, audit axioms
+        run: bash verification/miscis-lean/scripts/check.sh

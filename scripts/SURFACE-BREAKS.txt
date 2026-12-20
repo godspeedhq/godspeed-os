@@ -1,0 +1,79 @@
+# Every removal or change to the covered surface, with its reason. Appended by
+# `scripts/surface_check.py --accept-break`; never edited (docs/compatibility.md).
+
+## 2026-10-28: test and debug tools taken out of the promise (operator, 2026-10-28, docs/compatibility.md Q2): chaos, churn, fcap, spawncap, spawnwired, and every utility's debug subcommand
+- util name chaos
+- util name churn
+- util name fcap
+- util name spawncap
+- util name spawnwired
+- util sub audio debug
+- util sub chaos flood-storm
+- util sub chaos kill-storm
+- util sub chaos link-flap
+- util sub chaos max-carnage
+- util sub chaos mem-pressure
+- util sub chaos spawn-storm
+- util sub churn reset
+- util sub churn tear
+- util sub churn verify
+- util sub fcap gsreuse
+- util sub fcap reuse
+- util sub wifi debug
+
+## 2026-10-28: #[non_exhaustive] on the enums gs means to grow and the structs it hands back (operator, 2026-10-28, docs/compatibility.md Q1), so a new variant or field is growth for a caller outside gs
+- gs driver::bus enum UsbError derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs error enum Error derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs fs struct Check derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs fs struct DirEntry<'n> derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs fs struct Drive derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs fs struct Listing derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs fs struct Scrub derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs fs struct Stat derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs net struct Status derive(Clone,Copy,Debug,Eq,PartialEq)
+- gs trace enum Outcome derive(Clone,Copy,Debug,Eq,PartialEq)
++ gs driver::bus enum UsbError derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs error enum Error derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs fs struct Check derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs fs struct DirEntry<'n> derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs fs struct Drive derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs fs struct Listing derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs fs struct Scrub derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs fs struct Stat derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs net struct Status derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
++ gs trace enum Outcome derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+
+## 2026-12-08: the five console signals gs::io::keys re-exports now come from godspeed_sdk::console_signal, not godspeed_sdk::hid, because HID decoding moved to the USB domain library (sdk/usb, docs/driver-library.md); the gs paths, names and values are unchanged, so no user of gs sees a difference
+- gs io::keys use godspeed_sdk::hid::CTRL_ALT_DEL_SIGNAL
+- gs io::keys use godspeed_sdk::hid::MUTE_TOGGLE_SIGNAL
+- gs io::keys use godspeed_sdk::hid::NOTICE_SIGNAL
+- gs io::keys use godspeed_sdk::hid::VOLUME_DOWN_SIGNAL
+- gs io::keys use godspeed_sdk::hid::VOLUME_UP_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::CTRL_ALT_DEL_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::MUTE_TOGGLE_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::NOTICE_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::VOLUME_DOWN_SIGNAL
++ gs io::keys use godspeed_sdk::console_signal::VOLUME_UP_SIGNAL
+
+## 2026-12-12: godspeed trust: the card's columns (key value note) are unchanged; they are set once by trust_show, which calls chain::show per registry, since the settings file is now streamed (backlog/114)
+- record services/godspeed-pm/src/chain.rs:show key
+- record services/godspeed-pm/src/chain.rs:show note
+- record services/godspeed-pm/src/chain.rs:show value
++ record services/godspeed-pm/src/main.rs:trust_show key
++ record services/godspeed-pm/src/main.rs:trust_show note
++ record services/godspeed-pm/src/main.rs:trust_show value
+
+## 2026-12-12: backlog/115: search and list available keep package latest description, set by Page::columns now, and gain a registry column when several registries are searched
+- record services/godspeed-pm/src/packages.rs:search description
+- record services/godspeed-pm/src/packages.rs:search latest
+- record services/godspeed-pm/src/packages.rs:search package
++ record services/godspeed-pm/src/packages.rs:columns description
++ record services/godspeed-pm/src/packages.rs:columns latest
++ record services/godspeed-pm/src/packages.rs:columns package
++ record services/godspeed-pm/src/packages.rs:columns registry
+
+## 2026-12-14: placement.prefer_core is a new key (CLAUDE.md 9.2, backlog/fixed/01): its 0-15 range narrows nothing a contract could say before, since the key was refused outright
+- contract constraint $.placement.prefer_core maximum=15
+- contract constraint $.placement.prefer_core minimum=0
++ contract key $.placement.prefer_core
++ contract type $.placement.prefer_core integer

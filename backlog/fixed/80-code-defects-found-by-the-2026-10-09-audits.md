@@ -169,7 +169,7 @@ the readers' findings, each with its evidence, and none has been reproduced by r
   destination from the spawned task's core.
   **FIXED on `fix/backlog-80`, 2026-10-10:** the EHCI MSI is aimed at the core the driver was spawned on, at every spawn; `EHCI_CORE` deleted.
 - **K28. arm32 `hw_random` is an unlocked FIFO pop**: two cores can both pass the "word available" check and
-  read the same or a stale word - and it now feeds the WPA2 SNonce (`sdk/wifi` `supplicant.rs`). Fix: a
+  read the same or a stale word - and it now feeds the WPA2 SNonce (`lib/wifi` `supplicant.rs`). Fix: a
   spinlock around the check and the read.
   **FIXED on `fix/backlog-80`, 2026-10-10:** a lock around the enable, the check and the read. **Pi 2 card 2026-10-11, passed:** `random 8` gave eight different non-zero words, and the dongle joined a WPA2 network twice (`JOINED - handshake complete, pairwise key installed`), the SNonce coming from this read, then `ping` answered over the radio.
 - **K26. The stubs' `unimplemented!("aarch64::switch_to_boot_stack")` names the wrong arch** (riscv32,
@@ -227,7 +227,7 @@ the readers' findings, each with its evidence, and none has been reproduced by r
 - **S7. `record::add_row` drops extra values without setting `overflow`.** **`drain_kernel_ring_buffer` is a
   dead stub** whose doc says `events` calls it.
   **FIXED on `fix/backlog-80`, 2026-10-10:** `add_row` sets `overflow` for extra values; `drain_kernel_ring_buffer` and `recv_log_message` deleted.
-- **S8. `sdk/wifi`**: `sdio.rs` `read_extended`/`write_extended` truncate the CMD53 count (`& 0x1FF`)
+- **S8. `lib/wifi`**: `sdio.rs` `read_extended`/`write_extended` truncate the CMD53 count (`& 0x1FF`)
   silently; `prf_sha1` zero-fills on oversize input; `pbkdf2_sha1` cuts a salt over 60 bytes; `rxq::pop`
   returns 0 forever if the head frame does not fit; `serve.rs` and `keyfile.rs` treat names over 16 bytes
   differently; an `sdio.rs` log says "network adapter"; a Pi 4 hint prints on every board.

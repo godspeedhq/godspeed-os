@@ -1,40 +1,55 @@
-// SPDX-License-Identifier: GPL-2.0-only
-//! The package manager's configuration (`docs/developer-services-design.md` 10.8): the registries it knows
-//! and the one in use, the plain settings, how each value is checked, and how the file is read and
-//! rewritten.
+// SPDX-License-Identifier: Apache-2.0
+//! The package manager's configuration (`docs/developer-services-design.md` 10.8): the registries it knows and
+//! the one in use, the plain settings, how each is checked, and how the file is read (backlog/fixed/114).
 //!
-//! Names nothing outside `core`, so `scripts/host_test_check.py` compiles this file on its own and runs
-//! its tests on the host. Everything that touches the machine is in `main.rs`.
+//! Names nothing outside `core`, so `scripts/host_test_check.py` compiles this file on its own and runs its tests
+//! on the host. Everything that touches the machine is in `main.rs`, which gives the file to [`read`] as a [`Text`].
 //!
 //! # The file
 //!
 //! ```text
-//! registry <name> <https url> <sha256:pin>     one line per registry this machine knows
-//! use <name>                                   the one in use: searched, installed from
+//! registry <name> <url> <sha256:pin>     one line per registry this machine knows, as many as wanted
+//! use <name>                             the one in use: searched, installed from
 //! tls-roots /system/services/godspeed/roots/   plain settings, `key value`
+//! # registry old https://... sha256:...  `#` starts a comment, so a `#` in front turns a line off
 //! ```
 //!
-//! Exactly one registry is in use, so no package is ever found in two places at once and there is no
-//! priority to decide. A file written before registries had names - `registry <url>` and `trust-root
-//! <pin>` on separate lines - reads as one registry called `default`, and is rewritten in the new form the
-//! first time a registry command changes it.
+//! THE FILE IS THE OPERATOR'S. The program writes it once, on first start, when it does not exist, and never
+//! again: a registry or a setting is changed by changing its line with `edit`, and `godspeed registry` and
+//! `godspeed config` check the file by line. A file a program rewrites can be cut half-written by a power
+//! cut (`fs` keeps metadata crash-consistent, not contents, CLAUDE.md 6.1), and is not plainly its owner's.
+//!
+//! THE FILE IS READ THROUGH A WINDOW, one line at a time ([`Lines`]), so nothing bounds how many registries it
+//! holds: only one line's length is bounded ([`LINE_MAX`]). Every command reads the whole file and refuses one
+//! with a problem, naming its line; `godspeed registry` names every problem, not only the first.
+//!
+//! Every registry not turned off with `#` is searched (backlog/fixed/115). A package two of them offer is refused by
+//! the caller, never picked, so there is no priority to decide.
+//!
+//! WHAT A NEW MACHINE STARTS WITH is not Rust: it is `services/godspeed-pm/default-config` ([`SHIPPED`]), in this
+//! file's own form. Changing the official registry's address is changing that file and building a new image.
 
 /// The file, in the service's own folder (`docs/filesystem-layout.md`, L2).
 pub const DIR: &str = "/system/services/godspeed";
 pub const PATH: &str = "/system/services/godspeed/config";
-/// The largest config file read. Eight registries and every setting fit with room to spare.
-pub const FILE_MAX: usize = 2048;
-/// The most registries one machine knows.
-pub const MAX_REGISTRIES: usize = 8;
+/// The longest line read. A registry line is under 200 characters; a longer line is named by number, not cut.
+pub const LINE_MAX: usize = 512;
+/// How much of the file is held at a time: one line and the start of the next.
+const WINDOW: usize = 1024;
 /// The longest registry name.
 pub const NAME_MAX: usize = 32;
+/// The longest registry address.
+pub const URL_MAX: usize = 400;
+/// A signing root: `sha256:` and 64 hex digits.
+pub const PIN_LEN: usize = 71;
+/// The longest plain setting's value.
+pub const VALUE_MAX: usize = 200;
+/// The largest first-start file: the shipped registries and every setting. A host test keeps it inside.
+pub const FIRST_MAX: usize = 4096;
 
-/// The registry a new machine knows, and is using.
-pub const DEFAULT_REGISTRY: Registry<'static> = Registry {
-    name: "default",
-    url: "https://godspeed-registry.bankole-422.workers.dev",
-    pin: "sha256:d769d1a64c3105c8da0ffcc2f54aba1c3a16ce4ae707a6d206556f08824a146d",
-};
+/// What a new machine starts with (backlog/fixed/114): its registries. Changing the official registry's address is
+/// changing this file.
+pub const SHIPPED: &[u8] = include_bytes!("../default-config");
 
 /// One plain setting: its name, its default, and what it is (shown by `godspeed config`).
 pub struct Key {
@@ -87,195 +102,604 @@ impl Source {
     }
 }
 
-/// The configuration as read. A file with a problem is never half used: `problem` makes every command
-/// refuse until it is fixed.
-pub struct Config<'f> {
-    pub values: [(&'f str, Source); KEYS.len()],
-    regs: [Registry<'f>; MAX_REGISTRIES],
-    nregs: usize,
-    /// Which of `regs` is in use, and whether a `use` line said so.
-    using: usize,
-    pub using_source: Source,
-    /// The file is in the form written before registries had names.
-    pub legacy: bool,
-    pub problem: Option<Problem<'f>>,
+// ---- READING THROUGH A WINDOW -------------------------------------------------------------------------------
+
+/// Where the file's bytes come from: the disk on the machine, a byte string in a test and for [`SHIPPED`].
+pub trait Text {
+    /// Up to `buf.len()` bytes from `at`; 0 at the end. `Err` when the file cannot be read.
+    fn read_at(&mut self, at: u64, buf: &mut [u8]) -> Result<usize, ()>;
 }
 
-/// What is wrong with the file, and on which line (0 for the file as a whole).
+/// Bytes already in memory, read as a [`Text`].
+pub struct Bytes<'b>(pub &'b [u8]);
+
+impl Text for Bytes<'_> {
+    fn read_at(&mut self, at: u64, buf: &mut [u8]) -> Result<usize, ()> {
+        let at = (at as usize).min(self.0.len());
+        let n = (self.0.len() - at).min(buf.len());
+        buf[..n].copy_from_slice(&self.0[at..at + n]);
+        Ok(n)
+    }
+}
+
+/// One line, copied out of the window, and its number (from 1).
+pub struct Line {
+    b: [u8; LINE_MAX],
+    n: usize,
+    pub no: usize,
+}
+
+impl Line {
+    pub fn new() -> Line {
+        Line { b: [0; LINE_MAX], n: 0, no: 0 }
+    }
+
+    /// The line, or `None` when it is not text.
+    pub fn text(&self) -> Option<&str> {
+        core::str::from_utf8(&self.b[..self.n]).ok()
+    }
+}
+
+/// What [`Lines::next`] found.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Problem<'f> {
+pub enum Step {
+    /// A line, in the [`Line`] given.
+    Line,
+    /// A line longer than [`LINE_MAX`], skipped; the `Line`'s number says which.
+    TooLong,
+    /// The file could not be read.
+    Unreadable,
+    End,
+}
+
+/// A file's lines, read a window at a time. `\n` ends a line, a `\r` before it is dropped, and a last line with
+/// no `\n` is a line. The [`Text`] is passed to each call rather than held, so a second reading of the same file
+/// can run inside the first (the duplicate-name check does).
+pub struct Lines {
+    win: [u8; WINDOW],
+    start: usize,
+    end: usize,
+    at: u64,
+    no: usize,
+    eof: bool,
+    /// Inside a line already known to be too long: what is read is dropped until its end.
+    skipping: bool,
+}
+
+impl Lines {
+    pub fn new() -> Lines {
+        Lines { win: [0; WINDOW], start: 0, end: 0, at: 0, no: 0, eof: false, skipping: false }
+    }
+
+    pub fn next<T: Text>(&mut self, t: &mut T, line: &mut Line) -> Step {
+        loop {
+            if let Some(i) = self.win[self.start..self.end].iter().position(|&b| b == b'\n') {
+                let (s, e) = (self.start, self.start + i);
+                self.start = e + 1;
+                self.no += 1;
+                line.no = self.no;
+                if self.skipping {
+                    self.skipping = false;
+                    return Step::TooLong;
+                }
+                return self.take(s, e, line);
+            }
+            if self.eof {
+                if self.skipping {
+                    self.skipping = false;
+                    self.start = self.end;
+                    self.no += 1;
+                    line.no = self.no;
+                    return Step::TooLong;
+                }
+                if self.start < self.end {
+                    let (s, e) = (self.start, self.end);
+                    self.start = self.end;
+                    self.no += 1;
+                    line.no = self.no;
+                    return self.take(s, e, line);
+                }
+                return Step::End;
+            }
+            if self.end - self.start > LINE_MAX + 1 {
+                // No end in more than a whole line's worth (and a CR before it): too long, whatever follows. Drop what is held.
+                self.skipping = true;
+                self.start = 0;
+                self.end = 0;
+            } else if self.start > 0 {
+                self.win.copy_within(self.start..self.end, 0);
+                self.end -= self.start;
+                self.start = 0;
+            }
+            match t.read_at(self.at, &mut self.win[self.end..]) {
+                Err(()) => return Step::Unreadable,
+                Ok(0) => self.eof = true,
+                Ok(n) => {
+                    self.at += n as u64;
+                    self.end += n;
+                }
+            }
+        }
+    }
+
+    fn take(&self, s: usize, mut e: usize, line: &mut Line) -> Step {
+        if e > s && self.win[e - 1] == b'\r' {
+            e -= 1;
+        }
+        if e - s > LINE_MAX {
+            return Step::TooLong;
+        }
+        line.b[..e - s].copy_from_slice(&self.win[s..e]);
+        line.n = e - s;
+        Step::Line
+    }
+}
+
+// ---- WHAT A LINE SAYS ---------------------------------------------------------------------------------------
+
+/// One line of the file, read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Entry<'l> {
+    /// Empty, or only a comment.
+    Blank,
+    Registry(Registry<'l>),
+    /// A plain setting: its place in [`KEYS`], and its value.
+    Setting(usize, &'l str),
+}
+
+/// What is wrong, as a word for the message: the key, or the name, the problem is about.
+type Wrong<'l> = (Bad, &'l str);
+
+/// What one line says, or why it says nothing that can be used.
+pub fn entry(raw: &str) -> Result<Entry<'_>, Wrong<'_>> {
+    let line = raw.split('#').next().unwrap_or("").trim();
+    if line.is_empty() {
+        return Ok(Entry::Blank);
+    }
+    let mut words = line.split_whitespace();
+    let key = words.next().unwrap_or("");
+    let (w1, w2, w3, w4) = (words.next(), words.next(), words.next(), words.next());
+    match key {
+        "registry" => match (w1, w2, w3, w4) {
+            (Some(name), Some(url), Some(pin), None) => {
+                let r = Registry { name, url, pin };
+                check_registry(&r).map_err(|why| (Bad::Invalid(why), "registry"))?;
+                Ok(Entry::Registry(r))
+            }
+            (None, ..) => Err((Bad::NoValue, "registry")),
+            _ => Err((Bad::RegistryForm, "registry")),
+        },
+        _ => {
+            let Some(i) = KEYS.iter().position(|k| k.name == key) else {
+                return Err((Bad::UnknownKey, key));
+            };
+            match (w1, w2) {
+                (None, _) => Err((Bad::NoValue, key)),
+                (Some(_), Some(_)) => Err((Bad::Invalid("one value"), key)),
+                (Some(v), None) => check(key, v).map(|_| Entry::Setting(i, v)).map_err(|why| (Bad::Invalid(why), key)),
+            }
+        }
+    }
+}
+
+/// A registry line turned off with a `#` in front: what it would be, so a command naming it can say so.
+pub fn commented_registry(raw: &str) -> Option<Registry<'_>> {
+    let t = raw.trim_start();
+    if !t.starts_with('#') {
+        return None;
+    }
+    match entry(t.trim_start_matches('#').trim_start()) {
+        Ok(Entry::Registry(r)) => Some(r),
+        _ => None,
+    }
+}
+
+// ---- THE FILE, CHECKED --------------------------------------------------------------------------------------
+
+/// A short string kept by value, so what was read outlives the window it was read through.
+#[derive(Clone, Copy)]
+pub struct Small<const N: usize> {
+    b: [u8; N],
+    n: usize,
+}
+
+impl<const N: usize> Small<N> {
+    #[cfg(test)]
+    pub const EMPTY: Small<N> = Small { b: [0; N], n: 0 };
+
+    /// `s`, cut at `N` bytes on a character boundary. Every caller has checked its length already.
+    pub fn of(s: &str) -> Small<N> {
+        let mut n = s.len().min(N);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        let mut b = [0; N];
+        b[..n].copy_from_slice(&s.as_bytes()[..n]);
+        Small { b, n }
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.b[..self.n]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> PartialEq for Small<N> {
+    fn eq(&self, o: &Self) -> bool {
+        self.as_str() == o.as_str()
+    }
+}
+impl<const N: usize> Eq for Small<N> {}
+
+impl<const N: usize> core::fmt::Debug for Small<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{:?}", self.as_str())
+    }
+}
+
+/// A registry kept by value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Reg {
+    name: Small<NAME_MAX>,
+    url: Small<URL_MAX>,
+    pin: Small<PIN_LEN>,
+}
+
+impl Reg {
+    pub fn of(r: &Registry<'_>) -> Reg {
+        Reg { name: Small::of(r.name), url: Small::of(r.url), pin: Small::of(r.pin) }
+    }
+
+    pub fn get(&self) -> Registry<'_> {
+        Registry { name: self.name.as_str(), url: self.url.as_str(), pin: self.pin.as_str() }
+    }
+}
+
+/// The configuration as read. A file with a problem is never half used: `problem` makes every command refuse
+/// until it is fixed. Only what every command needs is kept; a registry is looked up by [`find`], and every one
+/// is searched ([`each_registry`]).
+pub struct Config {
+    values: [(Small<VALUE_MAX>, Source); KEYS.len()],
+    /// The first registry turned off with `#`.
+    first_off: Option<usize>,
+    /// How many registry lines there are, and the first.
+    registries: usize,
+    first: Option<Reg>,
+    pub problem: Option<Problem>,
+}
+
+/// What is wrong with the file, and on which line (0 for the file as a whole). `word` is the key or name it is
+/// about; `at` another line it involves (where a name was first used, where a registry is commented out).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Problem {
     pub line: usize,
-    pub what: Bad<'f>,
+    pub what: Bad,
+    pub word: Small<64>,
+    pub at: usize,
+}
+
+impl Problem {
+    fn new(line: usize, what: Bad, word: &str) -> Problem {
+        Problem { line, what, word: Small::of(word), at: 0 }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Bad<'f> {
-    UnknownKey(&'f str),
-    NoValue(&'f str),
-    Twice(&'f str),
-    Invalid(&'f str, &'static str),
-    /// A `registry` line that is neither `<name> <url> <pin>` nor the old one-word form.
-    BadRegistry,
-    /// More than [`MAX_REGISTRIES`].
-    TooManyRegistries,
-    /// `use` names a registry the file does not have.
-    NoSuchRegistry(&'f str),
-    /// Several registries and no `use` line: which one is meant is not the program's to guess.
-    NoneInUse,
-    /// `trust-root` beside a named registry, where the pin belongs on the registry's own line.
-    StrayTrustRoot,
+pub enum Bad {
+    UnknownKey,
+    NoValue,
+    /// A setting set twice.
+    Twice,
+    Invalid(&'static str),
+    /// A `registry` line that is not `<name> <url> <pin>`.
+    RegistryForm,
+    /// Two registries with one name; `at` is the first.
+    SameName,
+    /// Every registry the file names is turned off with `#`; `line` is the first. Nothing would be searched, and
+    /// the image's registry is not used in their place behind the operator's back.
+    AllOff,
     NotText,
+    TooLong,
+    Unreadable,
 }
 
-impl<'f> Config<'f> {
-    pub fn get(&self, key: &str) -> &'f str {
+impl Config {
+    pub fn get(&self, key: &str) -> &str {
         // Every caller names a key from `KEYS`; an unknown one reads as empty, which every check refuses.
-        KEYS.iter().position(|k| k.name == key).map(|i| self.values[i].0).unwrap_or("")
+        KEYS.iter().position(|k| k.name == key).map(|i| self.values[i].0.as_str()).unwrap_or("")
     }
 
-    pub fn registries(&self) -> &[Registry<'f>] {
-        &self.regs[..self.nregs]
+    /// Plain setting `i` of [`KEYS`], and where it came from.
+    pub fn value(&self, i: usize) -> (&str, Source) {
+        (self.values[i].0.as_str(), self.values[i].1)
     }
 
-    /// The registry in use.
-    pub fn in_use(&self) -> Registry<'f> {
-        self.regs[self.using]
-    }
-
-    pub fn find(&self, name: &str) -> Option<Registry<'f>> {
-        self.registries().iter().copied().find(|r| r.name == name)
+    /// How many registries are searched: the file's, or the image's when the file names none.
+    pub fn count(&self) -> usize {
+        if self.registries == 0 {
+            read(&mut Bytes(SHIPPED), |_| {}).registries
+        } else {
+            self.registries
+        }
     }
 }
 
-/// Read `text` (the whole file, or `None` when it does not exist).
-pub fn parse(text: Option<&[u8]>) -> Config<'_> {
+/// Read the whole file and check every line. `each` is told every problem, in order; the first is also `problem`.
+pub fn read<T: Text>(t: &mut T, mut each: impl FnMut(&Problem)) -> Config {
     let mut c = Config {
-        values: core::array::from_fn(|i| (KEYS[i].default, Source::Default)),
-        regs: [DEFAULT_REGISTRY; MAX_REGISTRIES],
-        nregs: 0,
-        using: 0,
-        using_source: Source::Default,
-        legacy: false,
+        values: core::array::from_fn(|i| (Small::of(KEYS[i].default), Source::Default)),
+        first_off: None,
+        registries: 0,
+        first: None,
         problem: None,
     };
-    let Some(bytes) = text else {
-        c.nregs = 1;
-        return c;
-    };
-    let Ok(text) = core::str::from_utf8(bytes) else {
-        c.nregs = 1;
-        c.problem = Some(Problem { line: 0, what: Bad::NotText });
-        return c;
-    };
-    let mut use_name: Option<(&str, usize)> = None;
-    let mut legacy_url: Option<&str> = None;
-    let mut legacy_pin: Option<(&str, usize)> = None;
-    for (n, raw) in text.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
+    let mut note = |c: &mut Config, p: Problem| {
+        each(&p);
+        if c.problem.is_none() {
+            c.problem = Some(p);
         }
-        let mut words = line.split_whitespace();
-        let key = words.next().unwrap_or("");
-        let (w1, w2, w3, w4) = (words.next(), words.next(), words.next(), words.next());
-        let problem = |what| Some(Problem { line: n + 1, what });
-        match key {
-            "registry" => match (w1, w2, w3, w4) {
-                (Some(name), Some(url), Some(pin), None) => {
-                    let reg = Registry { name, url, pin };
-                    if let Err(why) = check_registry(&reg) {
-                        c.problem = c.problem.or(problem(Bad::Invalid("registry", why)));
-                    } else if c.registries().iter().any(|r| r.name == name) {
-                        c.problem = c.problem.or(problem(Bad::Twice(name)));
-                    } else if c.nregs == MAX_REGISTRIES {
-                        c.problem = c.problem.or(problem(Bad::TooManyRegistries));
-                    } else {
-                        c.regs[c.nregs] = reg;
-                        c.nregs += 1;
+    };
+    let mut set = 0u32;
+    let mut seen = Seen::new();
+    let mut lines = Lines::new();
+    let mut line = Line::new();
+    loop {
+        match lines.next(t, &mut line) {
+            Step::End => break,
+            Step::Unreadable => {
+                note(&mut c, Problem::new(0, Bad::Unreadable, ""));
+                break;
+            }
+            Step::TooLong => {
+                note(&mut c, Problem::new(line.no, Bad::TooLong, ""));
+                continue;
+            }
+            Step::Line => {}
+        }
+        let no = line.no;
+        let Some(raw) = line.text() else {
+            note(&mut c, Problem::new(no, Bad::NotText, ""));
+            continue;
+        };
+        match entry(raw) {
+            Err((bad, word)) => note(&mut c, Problem::new(no, bad, word)),
+            Ok(Entry::Blank) => {
+                if c.first_off.is_none() && commented_registry(raw).is_some() {
+                    c.first_off = Some(no);
+                }
+            }
+            Ok(Entry::Registry(r)) => {
+                // A name met before is checked by reading the file again up to here; most never are (`Seen`).
+                if seen.maybe(r.name) {
+                    if let Some(first) = earlier(t, r.name, no) {
+                        note(&mut c, Problem { at: first, ..Problem::new(no, Bad::SameName, r.name) });
+                        continue;
                     }
                 }
-                // The form written before registries had names: one address, its pin on its own line.
-                (Some(url), None, None, None) if legacy_url.is_none() => match url_check(url) {
-                    Ok(()) => legacy_url = Some(url),
-                    Err(why) => c.problem = c.problem.or(problem(Bad::Invalid("registry", why))),
-                },
-                (None, ..) => c.problem = c.problem.or(problem(Bad::NoValue("registry"))),
-                _ => c.problem = c.problem.or(problem(Bad::BadRegistry)),
-            },
-            "trust-root" => match (w1, w2) {
-                (Some(pin), None) if legacy_pin.is_none() => match pin_check(pin) {
-                    Ok(()) => legacy_pin = Some((pin, n + 1)),
-                    Err(why) => c.problem = c.problem.or(problem(Bad::Invalid("trust-root", why))),
-                },
-                (Some(_), None) => c.problem = c.problem.or(problem(Bad::Twice("trust-root"))),
-                (None, _) => c.problem = c.problem.or(problem(Bad::NoValue("trust-root"))),
-                _ => c.problem = c.problem.or(problem(Bad::Invalid("trust-root", "one value"))),
-            },
-            "use" => match (w1, w2, use_name) {
-                (Some(name), None, None) => use_name = Some((name, n + 1)),
-                (Some(_), None, Some(_)) => c.problem = c.problem.or(problem(Bad::Twice("use"))),
-                (None, ..) => c.problem = c.problem.or(problem(Bad::NoValue("use"))),
-                _ => c.problem = c.problem.or(problem(Bad::Invalid("use", "one registry's name"))),
-            },
-            _ => {
-                let Some(i) = KEYS.iter().position(|k| k.name == key) else {
-                    c.problem = c.problem.or(problem(Bad::UnknownKey(key)));
-                    continue;
-                };
-                let Some(value) = w1 else {
-                    c.problem = c.problem.or(problem(Bad::NoValue(key)));
-                    continue;
-                };
-                if w2.is_some() {
-                    c.problem = c.problem.or(problem(Bad::Invalid(key, "one value")));
-                } else if c.values[i].1 == Source::File {
-                    c.problem = c.problem.or(problem(Bad::Twice(key)));
-                } else if let Err(why) = check(key, value) {
-                    c.problem = c.problem.or(problem(Bad::Invalid(key, why)));
+                seen.add(r.name);
+                if c.first.is_none() {
+                    c.first = Some(Reg::of(&r));
+                }
+                c.registries += 1;
+            }
+            Ok(Entry::Setting(i, v)) => {
+                if set & (1 << i) != 0 {
+                    note(&mut c, Problem::new(no, Bad::Twice, KEYS[i].name));
                 } else {
-                    c.values[i] = (value, Source::File);
+                    set |= 1 << i;
+                    c.values[i] = (Small::of(v), Source::File);
                 }
             }
         }
     }
-    // The old form is one registry called `default`, unless named ones exist too, which is a mix nobody wrote.
-    if let Some(url) = legacy_url {
-        if c.nregs > 0 {
-            c.problem = c.problem.or(Some(Problem { line: 0, what: Bad::BadRegistry }));
-        } else {
-            c.regs[0] = Registry { name: "default", url, pin: legacy_pin.map(|(p, _)| p).unwrap_or(DEFAULT_REGISTRY.pin) };
-            c.nregs = 1;
-            c.legacy = true;
+    // Registries named, and every one turned off: nothing to search. The image's is not put in their place.
+    if c.registries == 0 {
+        if let Some(at) = c.first_off {
+            note(&mut c, Problem::new(at, Bad::AllOff, "registry"));
         }
-    } else if let Some((_, line)) = legacy_pin {
-        c.problem = c.problem.or(Some(Problem { line, what: Bad::StrayTrustRoot }));
-    }
-    if c.nregs == 0 {
-        // A file that names no registry knows the default one, as a new machine does.
-        c.nregs = 1;
-    }
-    match use_name {
-        Some((name, line)) => match c.registries().iter().position(|r| r.name == name) {
-            Some(i) => {
-                c.using = i;
-                c.using_source = Source::File;
-            }
-            None => c.problem = c.problem.or(Some(Problem { line, what: Bad::NoSuchRegistry(name) })),
-        },
-        None if c.nregs > 1 => c.problem = c.problem.or(Some(Problem { line: 0, what: Bad::NoneInUse })),
-        None => {}
     }
     c
 }
+
+/// Where a registry is in the file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Found {
+    /// The registry, and its line (0 when it is not in the file: the shipped default).
+    Yes(Reg, usize),
+    /// Not there, but a line with a `#` in front would be it: that line.
+    Commented(usize),
+    No,
+}
+
+/// Registry `name`, read from the file again.
+pub fn find<T: Text>(t: &mut T, c: &Config, name: &str) -> Found {
+    if c.registries == 0 {
+        // A file that names no registry knows the shipped ones, as a new machine does.
+        let sc = read(&mut Bytes(SHIPPED), |_| {});
+        return match find(&mut Bytes(SHIPPED), &sc, name) {
+            Found::Yes(r, _) => Found::Yes(r, 0),
+            _ => Found::No,
+        };
+    }
+    let mut lines = Lines::new();
+    let mut line = Line::new();
+    let mut commented = None;
+    loop {
+        match lines.next(t, &mut line) {
+            Step::Line => {}
+            Step::TooLong => continue,
+            Step::Unreadable | Step::End => break,
+        }
+        let Some(raw) = line.text() else { continue };
+        match entry(raw) {
+            Ok(Entry::Registry(r)) if r.name == name => return Found::Yes(Reg::of(&r), line.no),
+            Ok(Entry::Blank) if commented.is_none() && commented_registry(raw).is_some_and(|r| r.name == name) => {
+                commented = Some(line.no);
+            }
+            _ => {}
+        }
+    }
+    commented.map_or(Found::No, Found::Commented)
+}
+
+/// The one registry searched, when there is only one: what most machines have, and what needs nothing looked up.
+pub fn only<T: Text>(t: &mut T, c: &Config) -> Option<Reg> {
+    if c.count() != 1 {
+        return None;
+    }
+    let mut one = None;
+    each_registry(t, c, |r, _| one = Some(Reg::of(r)));
+    one
+}
+
+/// Each registry searched, in the file's order, with its line (0 for the image's, when the file names none).
+pub fn each_registry<T: Text>(t: &mut T, c: &Config, mut f: impl FnMut(&Registry<'_>, usize)) {
+    if c.registries == 0 {
+        // The image's registries, each said to be on no line of the file.
+        return registry_lines(&mut Bytes(SHIPPED), &mut |r, _| f(r, 0));
+    }
+    registry_lines(t, &mut f)
+}
+
+/// Every `registry` line of `t`, with its number.
+fn registry_lines<T: Text>(t: &mut T, f: &mut dyn FnMut(&Registry<'_>, usize)) {
+    let mut lines = Lines::new();
+    let mut line = Line::new();
+    loop {
+        match lines.next(t, &mut line) {
+            Step::Line => {}
+            Step::TooLong => continue,
+            Step::Unreadable | Step::End => break,
+        }
+        if let Some(Ok(Entry::Registry(r))) = line.text().map(entry) {
+            f(&r, line.no);
+        }
+    }
+}
+
+/// The first line before `before` that is a registry called `name`.
+fn earlier<T: Text>(t: &mut T, name: &str, before: usize) -> Option<usize> {
+    let mut lines = Lines::new();
+    let mut line = Line::new();
+    loop {
+        match lines.next(t, &mut line) {
+            Step::Line => {}
+            Step::TooLong => continue,
+            Step::Unreadable | Step::End => return None,
+        }
+        if line.no >= before {
+            return None;
+        }
+        if let Some(Ok(Entry::Registry(r))) = line.text().map(entry) {
+            if r.name == name {
+                return Some(line.no);
+            }
+        }
+    }
+}
+
+/// Which names may have been met: two bits of 2048 per name. A name whose bits are not both set was never met,
+/// so only a likely repeat costs a second reading of the file. Bounded, whatever the number of registries.
+struct Seen([u64; 32]);
+
+impl Seen {
+    fn new() -> Seen {
+        Seen([0; 32])
+    }
+
+    fn bits(name: &str) -> [usize; 2] {
+        // FNV-1a, 64-bit.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in name.bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        [(h % 2048) as usize, ((h >> 32) % 2048) as usize]
+    }
+
+    fn maybe(&self, name: &str) -> bool {
+        Seen::bits(name).iter().all(|&b| self.0[b / 64] & (1 << (b % 64)) != 0)
+    }
+
+    fn add(&mut self, name: &str) {
+        for b in Seen::bits(name) {
+            self.0[b / 64] |= 1 << (b % 64);
+        }
+    }
+}
+
+// ---- THE SHIPPED FILE ---------------------------------------------------------------------------------------
+
+/// The first registry [`SHIPPED`] names: what a host test expects a file naming none to search.
+#[cfg(test)]
+fn shipped_first() -> Reg {
+    read(&mut Bytes(SHIPPED), |_| {}).first.unwrap_or(Reg { name: Small::EMPTY, url: Small::EMPTY, pin: Small::EMPTY })
+}
+
+
+/// The file written on first start: the shipped registries, every setting at its default,
+/// and what each is, so the file always shows what is in effect and nothing is a hidden default (26.4). `None`
+/// when it would not fit `out`.
+pub fn first_start_file(out: &mut [u8]) -> Option<usize> {
+    let mut w = Out { buf: out, n: 0 };
+    w.put("# The godspeed package manager's settings. `#` starts a comment, so a `#` in front turns a line off.\n");
+    w.put("# Read by every command and never written by one: change it with `edit`. `godspeed config` and\n");
+    w.put("# `godspeed registry` show what is in effect, and name any line that does not read.\n");
+    w.put("\n");
+    w.put("# The registries this machine knows: `registry <name> <address> <sha256:root>`, the root being the SHA-256\n");
+    w.put("# of the registry's trust/root/1.toml. Every one is searched; a `#` in front turns one off. A package two\n");
+    w.put("# of them offer is refused, never picked: turn off the one you do not mean.\n");
+    let mut lines = Lines::new();
+    let mut line = Line::new();
+    let mut t = Bytes(SHIPPED);
+    while lines.next(&mut t, &mut line) == Step::Line {
+        let Some(raw) = line.text() else { continue };
+        if let Ok(Entry::Registry(_)) = entry(raw) {
+            w.put(raw.split('#').next().unwrap_or("").trim());
+            w.put("\n");
+        }
+    }
+    for k in KEYS.iter() {
+        w.put("\n# ");
+        w.put(k.about);
+        w.put("\n");
+        w.put(k.name);
+        w.put(" ");
+        w.put(k.default);
+        w.put("\n");
+    }
+    (!w.overflow()).then_some(w.n)
+}
+
+struct Out<'b> {
+    buf: &'b mut [u8],
+    n: usize,
+}
+
+impl Out<'_> {
+    fn put(&mut self, s: &str) {
+        let b = s.as_bytes();
+        // Once past the end nothing more is copied, but `n` keeps counting so `overflow` can say so.
+        if self.n < self.buf.len() {
+            let end = (self.n + b.len()).min(self.buf.len());
+            self.buf[self.n..end].copy_from_slice(&b[..end - self.n]);
+        }
+        self.n += b.len();
+    }
+    fn overflow(&self) -> bool {
+        self.n > self.buf.len()
+    }
+}
+
+// ---- EACH VALUE, CHECKED ------------------------------------------------------------------------------------
 
 /// Whether `value` is acceptable for plain setting `key`, and if not, why, in words a person can act on.
 pub fn check(key: &str, value: &str) -> Result<(), &'static str> {
     match key {
         "tls-roots" => {
-            if value.starts_with('/') && value.ends_with('/') && value.len() > 1 && !value.contains("//") {
+            if value.starts_with('/') && value.ends_with('/') && value.len() > 1 && value.len() <= VALUE_MAX
+                && !value.contains("//") {
                 Ok(())
             } else {
-                Err("tls-roots is a folder: a full path ending in /")
+                Err("tls-roots is a folder: a full path ending in /, at most 200 characters")
             }
         }
         "timeout-secs" => number(value, 1, 100, "timeout-secs is a whole number of seconds, 1 to 100"),
@@ -285,23 +709,20 @@ pub fn check(key: &str, value: &str) -> Result<(), &'static str> {
     }
 }
 
-/// Whether a registry can be added: a name, an `https://` address, a pin.
+/// Whether a registry can be known: a name, an address, a pin.
 pub fn check_registry(r: &Registry<'_>) -> Result<(), &'static str> {
     name_check(r.name)?;
-    url_check(r.url)?;
+    url(r.url)?;
     pin_check(r.pin)
 }
 
-/// A registry's name: what `use` and `remove` call it. Letters, digits and hyphens.
+/// A registry's name: what commands and fetched packages call it. Letters, digits and hyphens.
 pub fn name_check(name: &str) -> Result<(), &'static str> {
     let ok = !name.is_empty() && name.len() <= NAME_MAX && !name.starts_with('-')
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     if ok { Ok(()) } else { Err("a registry's name is 1 to 32 lower-case letters, digits and hyphens") }
 }
 
-fn url_check(url: &str) -> Result<(), &'static str> {
-    self::url(url).map(|_| ())
-}
 
 /// The registry's signing root: `sha256:` and 64 hex digits.
 pub fn pin_check(pin: &str) -> Result<(), &'static str> {
@@ -330,10 +751,26 @@ pub struct Url<'u> {
     pub base: &'u str,
 }
 
-/// `https://host[:port][/path]`. Anything else is refused: the transport is TLS (10.3), so an `http://`
-/// address is a mistake to be named, never one to fall back to.
+/// Whether a registry address is plain `http://`: read with no TLS, so what is fetched is visible on the network.
+/// The signatures are what make a registry trustworthy, not the transport, so nothing it serves is believed any
+/// more for it (`docs/self-hosted-registry.md` 2); a command that reads one says so in a row.
+pub fn plain(s: &str) -> bool {
+    s.starts_with("http://")
+}
+
+/// `https://host[:port][/path]`, the host a DNS name TLS checks the certificate against; or `http://`, whose host
+/// may also be an IPv4 address, since nothing is checked against its name (a lab's server). The path ends in `/`.
 pub fn url(s: &str) -> Result<Url<'_>, &'static str> {
-    let rest = s.strip_prefix("https://").ok_or("a registry is https:// only: the transport is TLS")?;
+    if s.len() > URL_MAX {
+        return Err("a registry's address is at most 400 characters");
+    }
+    let (rest, default_port, tls) = if let Some(r) = s.strip_prefix("https://") {
+        (r, 443, true)
+    } else if let Some(r) = s.strip_prefix("http://") {
+        (r, 80, false)
+    } else {
+        return Err("a registry's address begins https:// (or http://, unchecked by TLS)");
+    };
     let (authority, base) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -346,10 +783,14 @@ pub fn url(s: &str) -> Result<Url<'_>, &'static str> {
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h, p.parse::<u16>().ok().filter(|&p| p != 0).ok_or("the port is a number, 1 to 65535")?),
-        None => (authority, 443),
+        None => (authority, default_port),
     };
-    if !is_dns_name(host) {
-        return Err("the registry's host must be a DNS name, which TLS checks the certificate against");
+    if !is_dns_name(host) && (tls || !is_ipv4(host)) {
+        return Err(if tls {
+            "an https registry's host must be a DNS name, which TLS checks the certificate against"
+        } else {
+            "the registry's host must be a DNS name or an IPv4 address"
+        });
     }
     Ok(Url { host, port, base })
 }
@@ -445,123 +886,265 @@ pub fn civil(epoch: u64) -> (u64, u64, u64, u64, u64) {
     (year, month, day, secs / 3600, secs % 3600 / 60)
 }
 
-/// The file written on first start: the default registry in use and every setting at its default, with
-/// what each is, so the file always shows what is in effect and nothing is a hidden default (26.4).
-pub fn defaults_file(out: &mut [u8]) -> usize {
-    let mut w = Out { buf: out, n: 0 };
-    w.put("# The godspeed package manager's settings. # starts a comment.\n");
-    w.put("# Read at the start of every command. `godspeed config` and `godspeed registry` show them.\n");
-    w.put("\n");
-    registry_block(&mut w, &[DEFAULT_REGISTRY], DEFAULT_REGISTRY.name);
-    for k in KEYS.iter() {
-        w.put("\n# ");
-        w.put(k.about);
-        w.put("\n");
-        w.put(k.name);
-        w.put(" ");
-        w.put(k.default);
-        w.put("\n");
-    }
-    w.n
-}
-
-/// The registries, and the one in use, as the file holds them.
-fn registry_block(w: &mut Out<'_>, regs: &[Registry<'_>], using: &str) {
-    w.put("# The registries this machine knows: name, address, the root their metadata is signed by.\n");
-    w.put("# Exactly one is in use (`godspeed registry use <name>`).\n");
-    for r in regs {
-        w.put("registry ");
-        w.put(r.name);
-        w.put(" ");
-        w.put(r.url);
-        w.put(" ");
-        w.put(r.pin);
-        w.put("\n");
-    }
-    w.put("use ");
-    w.put(using);
-    w.put("\n");
-}
-
-/// The file with plain setting `key` set to `value`: its line replaced where it is, or added at the end,
-/// every other line kept exactly as it was. `None` when the result would not fit `out`.
-pub fn with_value(text: &str, key: &str, value: &str, out: &mut [u8]) -> Option<usize> {
-    let mut w = Out { buf: out, n: 0 };
-    let mut done = false;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        let this = line.split(char::is_whitespace).next() == Some(key);
-        if this && !done {
-            w.put(key);
-            w.put(" ");
-            w.put(value);
-            w.put("\n");
-            done = true;
-        } else if !this {
-            w.put(raw);
-            w.put("\n");
-        }
-    }
-    if !done {
-        w.put(key);
-        w.put(" ");
-        w.put(value);
-        w.put("\n");
-    }
-    (!w.overflow()).then_some(w.n)
-}
-
-/// The file with its registries replaced by `regs` and `using` in use. Every line that is not about
-/// registries is kept exactly as it was; the registry lines, the `use` line and an old `trust-root` line
-/// are replaced by one block where the first of them stood (or at the end, if there were none), so the
-/// comments around them survive. This is also how an old file moves to the new form.
-pub fn with_registries(text: &str, regs: &[Registry<'_>], using: &str, out: &mut [u8]) -> Option<usize> {
-    let mut w = Out { buf: out, n: 0 };
-    let mut placed = false;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        let first = line.split(char::is_whitespace).next().unwrap_or("");
-        let ours = matches!(first, "registry" | "use" | "trust-root");
-        // The block's own two comment lines are written with it, so they are not kept twice.
-        let block_comment = raw.starts_with("# The registries this machine knows") || raw.starts_with("# Exactly one is in use");
-        if ours || block_comment {
-            if !placed {
-                registry_block(&mut w, regs, using);
-                placed = true;
-            }
-        } else {
-            w.put(raw);
-            w.put("\n");
-        }
-    }
-    if !placed {
-        registry_block(&mut w, regs, using);
-    }
-    (!w.overflow()).then_some(w.n)
-}
-
-struct Out<'b> {
-    buf: &'b mut [u8],
-    n: usize,
-}
-
-impl Out<'_> {
-    fn put(&mut self, s: &str) {
-        let b = s.as_bytes();
-        // Once past the end nothing more is copied, but `n` keeps counting so `overflow` can say so.
-        if self.n < self.buf.len() {
-            let end = (self.n + b.len()).min(self.buf.len());
-            self.buf[self.n..end].copy_from_slice(&b[..end - self.n]);
-        }
-        self.n += b.len();
-    }
-    fn overflow(&self) -> bool {
-        self.n > self.buf.len()
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    use std::string::String;
+    use std::vec::Vec;
+
+    const PIN_A: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PIN_B: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// A file read one byte at a time: every line crosses a window's edge somewhere.
+    struct Drip<'b>(&'b [u8]);
+    impl Text for Drip<'_> {
+        fn read_at(&mut self, at: u64, buf: &mut [u8]) -> Result<usize, ()> {
+            let at = at as usize;
+            if at >= self.0.len() || buf.is_empty() {
+                return Ok(0);
+            }
+            buf[0] = self.0[at];
+            Ok(1)
+        }
+    }
+
+    fn all_lines<T: Text>(t: &mut T) -> Vec<(Step, usize, String)> {
+        let mut lines = Lines::new();
+        let mut line = Line::new();
+        let mut out = Vec::new();
+        loop {
+            let s = lines.next(t, &mut line);
+            if s == Step::End {
+                return out;
+            }
+            let text = if s == Step::Line { String::from(line.text().unwrap_or("?")) } else { String::new() };
+            out.push((s, line.no, text));
+        }
+    }
+
+    fn cfg(text: &str) -> (Config, Vec<Problem>) {
+        let mut all = Vec::new();
+        let c = read(&mut Bytes(text.as_bytes()), |p| all.push(*p));
+        (c, all)
+    }
+
+    fn reg_line(name: &str, url: &str, pin: &str) -> String {
+        std::format!("registry {name} {url} {pin}\n")
+    }
+
+    #[test]
+    fn lines_cross_the_window_and_keep_their_numbers() {
+        let long = "x".repeat(LINE_MAX + 1);
+        let text = std::format!("a\r\n\nb{}\n{long}\n{}\nlast", "y".repeat(LINE_MAX - 1), "z".repeat(LINE_MAX));
+        for lines in [all_lines(&mut Bytes(text.as_bytes())), all_lines(&mut Drip(text.as_bytes()))] {
+            let got: Vec<(Step, usize, usize)> = lines.iter().map(|(s, n, t)| (*s, *n, t.len())).collect();
+            assert_eq!(got, [(Step::Line, 1, 1), (Step::Line, 2, 0), (Step::Line, 3, LINE_MAX), (Step::TooLong, 4, 0),
+                             (Step::Line, 5, LINE_MAX), (Step::Line, 6, 4)]);
+            assert_eq!(lines[0].2, "a", "the \\r before \\n is dropped");
+        }
+        // A line many windows long is skipped whole, and the lines after it are still read.
+        let huge = std::format!("{}\nafter\n", "w".repeat(3 * WINDOW));
+        for lines in [all_lines(&mut Bytes(huge.as_bytes())), all_lines(&mut Drip(huge.as_bytes()))] {
+            let got: Vec<(Step, usize, &str)> = lines.iter().map(|(s, n, t)| (*s, *n, t.as_str())).collect();
+            assert_eq!(got, [(Step::TooLong, 1, ""), (Step::Line, 2, "after")]);
+        }
+        // A file that ends inside a line too long is that line, too long, then nothing.
+        let only = "q".repeat(3 * WINDOW);
+        assert_eq!(all_lines(&mut Bytes(only.as_bytes())).iter().map(|l| (l.0, l.1)).collect::<Vec<_>>(), [(Step::TooLong, 1)]);
+        assert!(all_lines(&mut Bytes(b"")).is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_file_says_so() {
+        struct Broken;
+        impl Text for Broken {
+            fn read_at(&mut self, _: u64, _: &mut [u8]) -> Result<usize, ()> {
+                Err(())
+            }
+        }
+        let c = read(&mut Broken, |_| {});
+        assert_eq!(c.problem.map(|p| p.what), Some(Bad::Unreadable));
+    }
+
+    /// The bound is one line, not a number of registries: a thousand read, the last found at the end.
+    #[test]
+    fn any_number_of_registries() {
+        let mut text = String::new();
+        for i in 0..1000 {
+            text += &reg_line(&std::format!("r{i}"), &std::format!("https://r{i}.example/"), PIN_B);
+        }
+        let mut t = Bytes(text.as_bytes());
+        let c = read(&mut t, |_| {});
+        assert!(c.problem.is_none(), "{:?}", c.problem);
+        assert!(matches!(find(&mut t, &c, "r999"), Found::Yes(r, 1000) if r.get().url == "https://r999.example/"));
+        assert_eq!((c.count(), only(&mut t, &c)), (1000, None));
+        let mut n = 0;
+        each_registry(&mut t, &c, |_, _| n += 1);
+        assert_eq!(n, 1000);
+        // The same read a byte at a time.
+        let c = read(&mut Drip(text.as_bytes()), |_| {});
+        assert!(c.problem.is_none());
+    }
+
+    #[test]
+    fn one_name_twice_is_named_with_both_lines_whatever_the_distance() {
+        let mut text = reg_line("dup", "https://a.example/", PIN_A);
+        for i in 0..300 {
+            text += &reg_line(&std::format!("r{i}"), "https://r.example/", PIN_B);
+        }
+        text += &reg_line("dup", "https://b.example/", PIN_B);
+        let (c, all) = cfg(&text);
+        let p = c.problem.unwrap();
+        assert_eq!((p.what, p.line, p.at, p.word.as_str()), (Bad::SameName, 302, 1, "dup"));
+        assert_eq!(all.len(), 1, "{all:?}");
+    }
+
+    /// Every registry is searched; `use`, which chose one, is gone (backlog/fixed/115), so it is an unknown key.
+    #[test]
+    fn every_registry_is_searched_and_use_is_not_read() {
+        let file = [reg_line("default", "https://a.example/", PIN_A), reg_line("mirror", "https://b.example/", PIN_B),
+                    ].concat();
+        let mut t = Bytes(file.as_bytes());
+        let c = read(&mut t, |_| {});
+        assert!(c.problem.is_none(), "{:?}", c.problem);
+        assert_eq!(c.count(), 2);
+        let mut names = Vec::new();
+        each_registry(&mut t, &c, |r, l| names.push((String::from(r.name), l)));
+        assert_eq!(names, [(String::from("default"), 1), (String::from("mirror"), 2)]);
+        assert!(matches!(find(&mut t, &c, "default"), Found::Yes(r, 1) if r.get().url == "https://a.example/"));
+        assert_eq!(find(&mut t, &c, "nope"), Found::No);
+        assert_eq!(only(&mut t, &c), None, "two: each is asked");
+        let one = reg_line("a", "https://a.example/", PIN_B);
+        let mut t = Bytes(one.as_bytes());
+        let c = read(&mut t, |_| {});
+        assert_eq!(only(&mut t, &c).map(|r| r.get().name == "a"), Some(true));
+        for gone in ["use a\n", "trust-root sha256:x\n"] {
+            assert_eq!(cfg(gone).0.problem.map(|p| p.what), Some(Bad::UnknownKey), "{gone}");
+        }
+        let one_word = "registry https://old.example/\n";
+        assert_eq!(cfg(one_word).0.problem.map(|p| p.what), Some(Bad::RegistryForm));
+    }
+
+    /// A `#` in front turns a registry off: it is not there and not a duplicate, and `find` says where it is.
+    /// Every one turned off is a problem: nothing would be searched, and the image's is not used in their place.
+    #[test]
+    fn a_commented_registry_is_not_there_and_all_off_is_a_problem() {
+        let file = [reg_line("a", "https://a.example/", PIN_A), String::from("# "), reg_line("acme", "https://acme.example/", PIN_B),
+                    String::from("#"), reg_line("a", "https://old.example/", PIN_A)].concat();
+        let (c, all) = cfg(&file);
+        assert!(all.is_empty(), "the commented `a` is no duplicate: {all:?}");
+        let mut t = Bytes(file.as_bytes());
+        assert_eq!(find(&mut t, &c, "acme"), Found::Commented(2));
+        let mut n = 0;
+        each_registry(&mut t, &c, |_, _| n += 1);
+        assert_eq!(n, 1);
+        let off = [String::from("timeout-secs 9\n# "), reg_line("acme", "https://acme.example/", PIN_B)].concat();
+        assert_eq!(cfg(&off).0.problem.map(|p| (p.what, p.line)), Some((Bad::AllOff, 2)));
+    }
+
+    /// Every problem is told, in order, so `godspeed registry` can name each; the first is the one kept.
+    #[test]
+    fn every_problem_is_named_by_its_line() {
+        let file = "timeout-secs 5\nspeed 9\ntimeout-secs 6\nregistry\nregistry a https://a.example/\nmax-package-mib 0\n";
+        let (c, all) = cfg(file);
+        let got: Vec<(usize, Bad, &str)> = all.iter().map(|p| (p.line, p.what, p.word.as_str())).collect();
+        assert_eq!(got[..4], [(2, Bad::UnknownKey, "speed"), (3, Bad::Twice, "timeout-secs"), (4, Bad::NoValue, "registry"),
+                              (5, Bad::RegistryForm, "registry")]);
+        assert!(matches!(got[4], (6, Bad::Invalid(_), "max-package-mib")));
+        assert_eq!(c.problem, Some(all[0]));
+        assert_eq!(cfg("# x\ntimeout-secs 0\n").0.problem.map(|p| p.line), Some(2));
+        let mut bytes = Vec::from(&b"timeout-secs 5\n"[..]);
+        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        assert_eq!(read(&mut Bytes(&bytes), |_| {}).problem.map(|p| (p.what, p.line)), Some((Bad::NotText, 2)));
+        let long = std::format!("timeout-secs 5\n# {}\n", "x".repeat(LINE_MAX));
+        assert_eq!(cfg(&long).0.problem.map(|p| (p.what, p.line)), Some((Bad::TooLong, 2)));
+    }
+
+    #[test]
+    fn no_registry_line_is_the_shipped_ones() {
+        let mut t = Bytes(b"timeout-secs 9\n");
+        let c = read(&mut t, |_| {});
+        assert!(c.problem.is_none());
+        assert_eq!(only(&mut t, &c), Some(shipped_first()));
+        let name = shipped_first();
+        assert!(matches!(find(&mut t, &c, name.get().name), Found::Yes(_, 0)));
+        let mut lines = Vec::new();
+        each_registry(&mut t, &c, |_, l| lines.push(l));
+        assert_eq!(lines, [0]);
+    }
+
+    /// The shipped file: it reads, it names a registry, and every registry is https.
+    fn shipped_holds(bytes: &[u8]) {
+        let mut problems = Vec::new();
+        let mut t = Bytes(bytes);
+        let c = read(&mut t, |p| problems.push(*p));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(c.first.is_some(), "a registry");
+        let mut regs = 0;
+        each_registry(&mut t, &c, |r, _| {
+            regs += 1;
+            assert!(!plain(r.url), "{} is http://: what a new machine trusts out of the box is https", r.name);
+        });
+        assert!(regs >= 1);
+    }
+
+    #[test]
+    fn the_shipped_files_read() {
+        shipped_holds(SHIPPED);
+    }
+
+    #[test]
+    fn the_first_start_file_fits_and_reads_back_as_the_shipped_registry() {
+        let mut buf = [0u8; FIRST_MAX];
+        let n = first_start_file(&mut buf).expect("fits");
+        let mut t = Bytes(&buf[..n]);
+        let c = read(&mut t, |_| {});
+        assert!(c.problem.is_none(), "{:?}", c.problem);
+        assert_eq!(only(&mut t, &c), Some(shipped_first()));
+        for (i, k) in KEYS.iter().enumerate() {
+            assert_eq!(c.value(i), (k.default, Source::File));
+        }
+    }
+
+    #[test]
+    fn every_default_passes_its_own_check() {
+        for k in KEYS.iter() {
+            assert_eq!(check(k.name, k.default), Ok(()), "{}", k.name);
+        }
+    }
+
+
+    #[test]
+    fn registry_addresses() {
+        assert_eq!(url("https://a.example"), Ok(Url { host: "a.example", port: 443, base: "/" }));
+        assert_eq!(url("https://a.example:8443/x/"), Ok(Url { host: "a.example", port: 8443, base: "/x/" }));
+        // Plain http, by name or by IPv4 address.
+        assert_eq!(url("http://a.example/"), Ok(Url { host: "a.example", port: 80, base: "/" }));
+        assert_eq!(url("http://192.168.4.40:8000/reg/"), Ok(Url { host: "192.168.4.40", port: 8000, base: "/reg/" }));
+        assert!(plain("http://a.example/") && !plain("https://a.example/"));
+        for bad in ["https://", "https://10.0.0.1", "https://a.example:0", "https://a.example:99999",
+                    "https://a.example/x", "https://a b/", "https://a.example/x?y/", "ftp://a.example", "http://256.1.1.1/",
+                    "http://1.2.3/"] {
+            assert!(url(bad).is_err(), "{bad}");
+        }
+        let long = std::format!("https://a.example/{}/", "p".repeat(URL_MAX));
+        assert!(url(&long).is_err());
+    }
+
+
+    #[test]
+    fn registry_names_and_pins() {
+        for good in ["default", "mirror-2", "a"] {
+            assert_eq!(name_check(good), Ok(()), "{good}");
+        }
+        for bad in ["", "-x", "Upper", "has space", "dot.ted", &"a".repeat(33)] {
+            assert!(name_check(bad).is_err(), "{bad}");
+        }
+        assert!(pin_check("sha256:abc").is_err());
+        assert!(pin_check(PIN_B).is_ok());
+    }
+
     #[test]
     fn a_link_is_http_or_https_with_its_port() {
         assert_eq!(link("https://example.com/a?b=1").map(|(u, t)| (u.host, u.port, u.base, t)), Ok(("example.com", 443, "/a?b=1", true)));
@@ -580,170 +1163,6 @@ mod tests {
         for bad in ["http://256.1.1.1/f", "http://1.2.3/f", "http://1.2.3.4.5/f", "http://1.2.3.0255/f", "http://1..3.4/f"] {
             assert!(link(bad).is_err(), "{bad}");
         }
-    }
-
-    use super::*;
-
-    const PIN_B: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-    fn text(out: &[u8], n: usize) -> &str {
-        core::str::from_utf8(&out[..n]).unwrap_or("")
-    }
-
-    #[test]
-    fn no_file_is_the_default_registry_and_every_default() {
-        let c = parse(None);
-        assert!(c.problem.is_none());
-        assert_eq!(c.registries(), &[DEFAULT_REGISTRY]);
-        assert_eq!(c.in_use(), DEFAULT_REGISTRY);
-        for (i, k) in KEYS.iter().enumerate() {
-            assert_eq!(c.values[i], (k.default, Source::Default));
-        }
-    }
-
-    #[test]
-    fn the_defaults_file_reads_back_as_every_default_from_the_file() {
-        let mut buf = [0u8; FILE_MAX];
-        let n = defaults_file(&mut buf);
-        let c = parse(Some(&buf[..n]));
-        assert!(c.problem.is_none(), "{:?}", c.problem);
-        assert_eq!(c.in_use(), DEFAULT_REGISTRY);
-        assert_eq!(c.using_source, Source::File);
-        assert!(!c.legacy);
-        for (i, k) in KEYS.iter().enumerate() {
-            assert_eq!(c.values[i], (k.default, Source::File));
-        }
-    }
-
-    #[test]
-    fn every_default_passes_its_own_check() {
-        for k in KEYS.iter() {
-            assert_eq!(check(k.name, k.default), Ok(()), "{}", k.name);
-        }
-        assert_eq!(check_registry(&DEFAULT_REGISTRY), Ok(()));
-    }
-
-    #[test]
-    fn several_registries_and_one_in_use() {
-        let file = ["registry default https://a.example/ ", DEFAULT_REGISTRY.pin, "\nregistry mirror https://b.example/ ",
-                    PIN_B, "\nuse mirror\n"].concat();
-        let c = parse(Some(file.as_bytes()));
-        assert!(c.problem.is_none(), "{:?}", c.problem);
-        assert_eq!(c.registries().len(), 2);
-        assert_eq!(c.in_use().name, "mirror");
-        assert_eq!(c.in_use().pin, PIN_B);
-        assert_eq!(c.find("default").map(|r| r.url), Some("https://a.example/"));
-    }
-
-    #[test]
-    fn which_registry_is_meant_is_never_guessed() {
-        let two = ["registry a https://a.example/ ", PIN_B, "\nregistry b https://b.example/ ", PIN_B, "\n"].concat();
-        assert_eq!(parse(Some(two.as_bytes())).problem, Some(Problem { line: 0, what: Bad::NoneInUse }));
-        let named = ["registry a https://a.example/ ", PIN_B, "\nuse c\n"].concat();
-        assert_eq!(parse(Some(named.as_bytes())).problem, Some(Problem { line: 2, what: Bad::NoSuchRegistry("c") }));
-        let dup = ["registry a https://a.example/ ", PIN_B, "\nregistry a https://b.example/ ", PIN_B, "\n"].concat();
-        assert_eq!(parse(Some(dup.as_bytes())).problem, Some(Problem { line: 2, what: Bad::Twice("a") }));
-        // One registry needs no `use` line.
-        let one = ["registry a https://a.example/ ", PIN_B, "\n"].concat();
-        let c = parse(Some(one.as_bytes()));
-        assert!(c.problem.is_none());
-        assert_eq!((c.in_use().name, c.using_source), ("a", Source::Default));
-    }
-
-    #[test]
-    fn a_file_from_before_named_registries_reads_as_default() {
-        let old = ["registry https://old.example/\ntrust-root ", PIN_B, "\ntimeout-secs 9\n"].concat();
-        let c = parse(Some(old.as_bytes()));
-        assert!(c.problem.is_none(), "{:?}", c.problem);
-        assert!(c.legacy);
-        assert_eq!(c.in_use(), Registry { name: "default", url: "https://old.example/", pin: PIN_B });
-        assert_eq!(c.get("timeout-secs"), "9");
-        // Rewritten in the new form, it reads the same and is no longer legacy.
-        let mut out = [0u8; FILE_MAX];
-        let n = with_registries(&old, c.registries(), "default", &mut out).unwrap_or(0);
-        let again = parse(Some(&out[..n]));
-        assert!(again.problem.is_none(), "{:?}", again.problem);
-        assert!(!again.legacy);
-        assert_eq!(again.in_use(), c.in_use());
-        assert!(!text(&out, n).contains("trust-root"));
-        assert!(text(&out, n).contains("timeout-secs 9"));
-        // A pin with no registry beside it is named, not silently ignored.
-        let stray = ["registry a https://a.example/ ", PIN_B, "\ntrust-root ", PIN_B, "\n"].concat();
-        assert_eq!(parse(Some(stray.as_bytes())).problem, Some(Problem { line: 2, what: Bad::StrayTrustRoot }));
-    }
-
-    #[test]
-    fn a_file_with_a_problem_says_which_line() {
-        let c = parse(Some(b"timeout-secs 5\nspeed 9\n"));
-        assert_eq!(c.problem, Some(Problem { line: 2, what: Bad::UnknownKey("speed") }));
-        let c = parse(Some(b"# x\ntimeout-secs 0\n"));
-        assert!(matches!(c.problem, Some(Problem { line: 2, what: Bad::Invalid("timeout-secs", _) })));
-        let c = parse(Some(b"timeout-secs 5\ntimeout-secs 6\n"));
-        assert_eq!(c.problem, Some(Problem { line: 2, what: Bad::Twice("timeout-secs") }));
-        let c = parse(Some(b"registry\n"));
-        assert_eq!(c.problem, Some(Problem { line: 1, what: Bad::NoValue("registry") }));
-        let c = parse(Some(b"registry a https://a.example/\n"));
-        assert_eq!(c.problem, Some(Problem { line: 1, what: Bad::BadRegistry }));
-        let c = parse(Some(b"registry http://a.example/\n"));
-        assert!(matches!(c.problem, Some(Problem { line: 1, what: Bad::Invalid("registry", _) })));
-        let c = parse(Some(&[0xff, 0xfe]));
-        assert_eq!(c.problem, Some(Problem { line: 0, what: Bad::NotText }));
-    }
-
-    #[test]
-    fn registry_addresses() {
-        assert_eq!(url("https://a.example"), Ok(Url { host: "a.example", port: 443, base: "/" }));
-        assert_eq!(url("https://a.example:8443/x/"), Ok(Url { host: "a.example", port: 8443, base: "/x/" }));
-        for bad in ["http://a.example", "https://", "https://10.0.0.1", "https://a.example:0",
-                    "https://a.example:99999", "https://a.example/x", "https://a b/", "https://a.example/x?y/",
-                    "ftp://a.example"] {
-            assert!(url(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn registry_names_and_pins() {
-        for good in ["default", "mirror-2", "a"] {
-            assert_eq!(name_check(good), Ok(()), "{good}");
-        }
-        for bad in ["", "-x", "Upper", "has space", "dot.ted", &"a".repeat(33)] {
-            assert!(name_check(bad).is_err(), "{bad}");
-        }
-        assert!(pin_check("sha256:abc").is_err());
-        assert!(pin_check(PIN_B).is_ok());
-    }
-
-    #[test]
-    fn rewriting_the_registries_keeps_every_other_line() {
-        let mut buf = [0u8; FILE_MAX];
-        let n = defaults_file(&mut buf);
-        let file = text(&buf, n);
-        let regs = [DEFAULT_REGISTRY, Registry { name: "mirror", url: "https://b.example/", pin: PIN_B }];
-        let mut out = [0u8; FILE_MAX];
-        let m = with_registries(file, &regs, "mirror", &mut out).unwrap_or(0);
-        let c = parse(Some(&out[..m]));
-        assert!(c.problem.is_none(), "{:?}", c.problem);
-        assert_eq!(c.registries(), &regs);
-        assert_eq!(c.in_use().name, "mirror");
-        let new = text(&out, m);
-        assert!(new.contains("# how long a request may go with nothing moving\ntimeout-secs 30"));
-        assert_eq!(new.matches("# The registries this machine knows").count(), 1);
-        // Removing one keeps the rest.
-        let k = with_registries(new, &regs[..1], "default", &mut buf).unwrap_or(0);
-        let c = parse(Some(&buf[..k]));
-        assert_eq!(c.registries(), &regs[..1]);
-    }
-
-    #[test]
-    fn setting_a_value_keeps_every_other_line() {
-        let text = "# keep me\ntimeout-secs 30  # note\n";
-        let mut out = [0u8; 256];
-        let n = with_value(text, "timeout-secs", "45", &mut out).unwrap_or(0);
-        assert_eq!(core::str::from_utf8(&out[..n]).unwrap_or(""), "# keep me\ntimeout-secs 45\n");
-        let n = with_value(text, "max-package-mib", "8", &mut out).unwrap_or(0);
-        assert!(core::str::from_utf8(&out[..n]).unwrap_or("").ends_with("timeout-secs 30  # note\nmax-package-mib 8\n"));
-        let mut tiny = [0u8; 8];
-        assert_eq!(with_value(text, "timeout-secs", "45", &mut tiny), None);
     }
 
     #[test]

@@ -18,7 +18,7 @@
 use crate::arch::imp::page_tables::{
     get_hhdm_offset, MapError, PageFlags, PageTable, VirtAddr, PAGE_SIZE,
 };
-use crate::memory::allocator::alloc_frame;
+use crate::memory::allocator::alloc_zeroed_placed;
 use crate::memory::frame::PhysAddr;
 
 // ---------------------------------------------------------------------------
@@ -234,6 +234,8 @@ pub fn load_from(src: &ImageSource) -> Result<LoadedElf, LoadError> {
     }
 
     let mut pt = PageTable::new()?;
+    // Every return below this line but the last gives the table back (backlog/90 D15).
+    let mut unstarted = crate::memory::UnstartedSpace::new(pt.cr3_value(), "the loader");
     let mut mapped_bytes = 0u64;
 
     let ph_base  = ehdr.e_phoff as usize;
@@ -286,13 +288,32 @@ pub fn load_from(src: &ImageSource) -> Result<LoadedElf, LoadError> {
 
         // Map full page-aligned VA range covering [p_vaddr .. p_vaddr + p_memsz).
         let va_start = p_vaddr & !(PAGE_SIZE as u64 - 1);
-        let va_end   = (p_vaddr + p_memsz as u64 + PAGE_SIZE as u64 - 1)
+        let va_end   = p_vaddr.checked_add(p_memsz as u64)
+                       .and_then(|e| e.checked_add(PAGE_SIZE as u64 - 1))
+                       .ok_or(LoadError::SegmentOutOfBounds)?
                        & !(PAGE_SIZE as u64 - 1);
+
+        // Every page of the segment must be a USER address, below the arch's user ceiling. Unchecked,
+        // a crafted image could lay a user page over a kernel or MMIO address, and on x86 the kernel half
+        // of every page table is shared by pointer, so the overlay would not stay in this task's address
+        // space (backlog/90 D29, A5-10). The window is one ceiling and the range does not wrap (checked
+        // above), so its first and last pages decide it; `validate_user_ptr` is the range check the
+        // syscall path already trusts, on every arch.
+        if va_end > va_start
+            && !(crate::arch::imp::validate_user_ptr(va_start, PAGE_SIZE)
+                 && crate::arch::imp::validate_user_ptr(va_end - PAGE_SIZE as u64, PAGE_SIZE))
+        {
+            crate::kprintln!(
+                "loader: segment at {:#x}..{:#x} is outside the user address space - refused", va_start, va_end);
+            return Err(LoadError::SegmentOutOfBounds);
+        }
 
         let mut va = va_start;
         while va < va_end {
-            let frame = alloc_frame().ok_or(LoadError::FrameAllocFailed)?;
-            let phys  = frame.phys_addr().0;
+          // The frame goes back to the allocator if anything below fails - the copy or the map - instead of
+          // being held by nobody (MISCIS-Lean discovery report, section 12, item 5): `alloc_zeroed_placed`
+          // returns it on an `Err`, and the frame has not been seen by anything else.
+          let placed = alloc_zeroed_placed(|phys| -> Result<(), LoadError> {
 
             // ONE unsafe for the whole destination page: turn the freshly allocated frame into a
             // safe slice through the HHDM, and do the zeroing and the copy below as safe writes.
@@ -307,8 +328,7 @@ pub fn load_from(src: &ImageSource) -> Result<LoadedElf, LoadError> {
             let page: &mut [u8] = unsafe {
                 core::slice::from_raw_parts_mut((get_hhdm_offset() + phys) as *mut u8, PAGE_SIZE)
             };
-            // Zero first - this covers BSS (memsz > filesz) for free.
-            page.fill(0);
+            // The frame arrives zeroed (`alloc_zeroed_placed`), which covers BSS (memsz > filesz) for free.
 
             // Copy file bytes for the overlap of this page with the file data range.
             let page_end   = va + PAGE_SIZE as u64;
@@ -330,15 +350,20 @@ pub fn load_from(src: &ImageSource) -> Result<LoadedElf, LoadError> {
             }
 
             pt.map(VirtAddr(va), PhysAddr(phys), flags)?;
-
-            // Frame ownership passes to the page table; freed at task death
-            // (Phase 5). `Frame` is `Copy`/no-Drop, so there is nothing to
-            // release here - not freeing it is the leak.
+            Ok(())
+          });
+          match placed {
+              None => return Err(LoadError::FrameAllocFailed),
+              Some(Err(e)) => return Err(e),
+              // Frame ownership has passed to the page table; it is freed at task death.
+              Some(Ok(())) => {}
+          }
             va += PAGE_SIZE as u64;
         }
         mapped_bytes += va_end - va_start;
     }
 
+    unstarted.disarm();
     Ok(LoadedElf { page_table: pt, entry_va: ehdr.e_entry, mapped_bytes })
 }
 

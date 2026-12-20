@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The ONE device this host binds for a driver of its own (2026-10-23): what `xhci` and `dwc2` do for a USB device
 //! an installed driver package names (`hw_usb`, `docs/developer-services-design.md` 13.1), done on the USB 2.0
 //! controller - the T630's back sockets, behind its rate-matching hub, or a device straight on any root port, every one
@@ -26,9 +26,9 @@ use core::cell::Cell;
 use godspeed as gs;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::{delay, Registers};
-use godspeed_sdk::service_context::usbdev;
-use godspeed_sdk::usbfn;
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed_usb::usbdev;
+use godspeed::driver::bus::wire as usbfn;
+use godspeed::{ipc::Message, ServiceContext};
 
 use crate::{await_hw, control_data, wait as wait_reg, Ep, Parts, CMD_ASE, CMD_IAAD, DATA_BUF, OP_ASYNCLISTADDR,
             OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QTD_ACTIVE, QTD_ERRMASK, QTD_HALTED, RECOVERY, STS_ASS, STS_IAA};
@@ -93,21 +93,24 @@ pub struct Host {
     pub dev: Option<Bound>,
     /// The gen last reported, `Some(None)` for "nothing bound", `None` before the first report.
     last: Option<Option<u32>>,
-    /// Bindings made, and a seed from the clock so a restarted host's gens differ from the dead one's.
+    /// Bindings made, and which life of this host this is (`ctx.instance()`), so a restarted host's
+    /// gens differ from the dead one's whatever the clock does (backlog/fixed/84 C2).
     binds: u32,
-    seed: u32,
+    instance: u32,
     report_said: bool,
 }
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
-        Host { dev: None, last: None, binds: 0, seed: wait::ticks(ctx) as u32, report_said: false }
+        Host { dev: None, last: None, binds: 0, instance: ctx.instance(), report_said: false }
     }
 
     /// The next binding's number (`usbdev::Report::gen`).
     pub fn next_gen(&mut self) -> u32 {
+        // The instance in the high 16 bits, this instance's bind count in the low 16, never 0 - the shape
+        // `godspeed_wifi::usbfn::next_gen` gives `xhci` and `dwc2`, which this host does not depend on.
         self.binds = self.binds.wrapping_add(1);
-        self.seed.rotate_left(8) ^ self.binds
+        ((self.instance & 0xFFFF) << 16) | (self.binds & 0xFFFF).max(1)
     }
 
     /// The bound device left: forgotten, and said.
@@ -155,7 +158,7 @@ impl Host {
         }
         let op = p.first().copied().unwrap_or(0);
         // The function protocol's range, `OP_INFO` to `OP_REPLUG` less the supervisor's ask: what
-        // `godspeed_wifi::usbfn::is_request` says, written out because this host does not link `sdk/wifi`.
+        // `godspeed_wifi::usbfn::is_request` says, written out because this host does not link `lib/wifi`.
         if !(usbfn::OP_INFO..=usbfn::OP_REPLUG).contains(&op) || op == usbdev::ASK {
             return;
         }

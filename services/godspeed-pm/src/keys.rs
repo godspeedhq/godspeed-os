@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! The keys this machine's OPERATOR trusts directly (`docs/developer-services-design.md` 15.6): `godspeed trust add
 //! <publisher> <key>`, `godspeed trust remove`, and their card in `godspeed trust`.
 //!

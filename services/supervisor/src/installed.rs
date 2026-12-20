@@ -28,7 +28,8 @@
 use godspeed::{self as gs, ServiceContext};
 use godspeed_package::{Arch, Kind};
 use godspeed::memory::Region;
-use godspeed_sdk::service_context::{usbdev, SpawnRequest, SPAWN_FLAG_HANDOVER, SPAWN_FLAG_REQ_CONSOLE, SPAWN_FLAG_REQ_RECV, SPAWN_FLAG_WATCHED};
+use godspeed_usb::usbdev;
+use godspeed_sdk::service_context::{SpawnRequest, SPAWN_FLAG_HANDOVER, SPAWN_FLAG_REQ_CONSOLE, SPAWN_FLAG_REQ_RECV, SPAWN_FLAG_WATCHED};
 
 /// The word an app's grant uses for the console - the screen and the keyboard while it runs - beside its peers.
 pub const CONSOLE_GRANT: &str = "console";
@@ -62,6 +63,105 @@ pub const DMA_MAX: u64 = 2 * 1024 * 1024;
 /// How long a built-in driver is given to end when a package takes its device over, before the package is refused.
 const STAND_DOWN_MS: u64 = 2000;
 
+/// What a driver's contract is given for its PCI device. The SAME for a fetched package and a built-in driver
+/// (`docs/driver-library.md`, "The contributor's door"): the built-in driver's contract is read by this, not
+/// copied into a row, so neither can be given what the other could not ask for.
+#[derive(Clone, Copy)]
+pub struct DeviceGrant {
+    /// The device class, its BAR and its interrupt, confined where an IOMMU can confine it (6.4); `NONE` for none.
+    pub hw_flags: u32,
+    /// An interrupt arrives as a message, so a driver that asks for one needs an endpoint: the kernel routes the
+    /// vector to the task's endpoint at spawn, and to nothing when it has none (`irq: ... routed: NO - discarded`).
+    pub needs_endpoint: bool,
+    /// The DMA arena, in 4 KiB pages: a SIZE, never an address.
+    pub dma_pages: u32,
+    /// Which device it holds, as [`device_key`] spells it: what makes two drivers of one device exclusive.
+    pub holds: Option<u32>,
+    /// The device KIND, when the contract names one as well as a PCI class: given instead of the class on a
+    /// system-on-chip ([`DeviceGrant::on`]).
+    pub kind: Option<u32>,
+}
+
+impl DeviceGrant {
+    /// The device this grant names on this machine. A contract that names a PCI class AND a device kind - one
+    /// driver whose device is on a bus on some boards and soldered to the chip on others, as `nic-driver`'s is -
+    /// is given the kind on a system-on-chip (`on_soc`, InspectKernel query 30, `gs::driver::device::soc`) and the
+    /// class everywhere else. Decided 2026-12-04 (`docs/driver-library.md`, "What differs by board"): one contract
+    /// for every board, and the board asked, never an instruction set or a word the spawner passes.
+    pub fn on(&self, on_soc: bool) -> u32 {
+        match self.kind {
+            Some(k) if on_soc => k,
+            _ => self.hw_flags,
+        }
+    }
+}
+
+/// A device KIND in a device key, beside a PCI class, which is 24 bits and never reaches this bit.
+const KIND_KEY: u32 = 1 << 24;
+
+/// The device a contract names, as one number: its PCI class, or its kind marked [`KIND_KEY`]. `None` for none.
+pub fn device_key(c: &check::Contract) -> Option<u32> {
+    c.pci_class.or(c.device_kind.map(|(k, _)| KIND_KEY | k))
+}
+
+/// A device key as a person reads it.
+fn device_text(key: u32) -> Text {
+    if key & KIND_KEY != 0 {
+        let k = key & !KIND_KEY;
+        text(format_args!("{}", check::device_kind_name(k).unwrap_or("an unknown kind")))
+    } else {
+        text(format_args!("class {:06x}", key))
+    }
+}
+
+/// The device a contract asks for, refused when it asks for more than any driver is given. A contract that names
+/// no device is given none, and one that asks for an interrupt or DMA memory without naming a device is refused:
+/// what it asked for would otherwise be dropped without a word (26.7).
+pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
+    use godspeed_sdk::service_context::hwclass;
+    if c.dma_bytes > DMA_MAX {
+        return Err(text(format_args!("its contract asks for {} KiB of DMA memory, and a driver is given at most {} KiB",
+            c.dma_bytes / 1024, DMA_MAX / 1024)));
+    }
+    let dma_pages = c.dma_bytes.div_ceil(4096) as u32;
+    let holds = device_key(c);
+    if let (Some((kind, _)), Some(class)) = (c.device_kind, c.pci_class) {
+        // Both: the class as below, and the kind beside it, chosen by the board at spawn ([`DeviceGrant::on`]).
+        //
+        // `hw_pci_irq` is the CLASS's interrupt, a vector the kernel allocates for that PCI device. Where the kind is
+        // given instead, the device's interrupt is the kind's, routed by the kernel where the board has one, exactly
+        // as for a contract that names only the kind (12.3) - `xhci`'s on the Pi 4, none on the VisionFive, where
+        // it polls. So the ask is honoured where it means something and nothing is dropped: until 2026-12-06 this
+        // combination was refused, and `xhci`, the driver that needs it, could not come through the door.
+        let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, c.confine) } else { hwclass::pci(class, c.pci_bar, c.confine) };
+        return Ok(DeviceGrant { hw_flags, needs_endpoint: c.pci_irq, dma_pages, holds, kind: Some(kind) });
+    }
+    if let Some((kind, name)) = c.device_kind {
+        // A FIXED DEVICE, BY KIND: the kernel maps the block it knows for that kind on this board, and its interrupt
+        // where the kind has one, as it does for a built-in driver of that kind (CLAUDE.md 12.3). `hw_pci_irq` is a
+        // PCI device's, and asking for it here would be dropped without a word.
+        if c.pci_irq {
+            return Err(text(format_args!("its contract asks for a PCI interrupt (hw_pci_irq) for the device kind {}, which is not on PCI", name)));
+        }
+        return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: false, dma_pages, holds, kind: None });
+    }
+    let Some(class) = c.pci_class else {
+        if c.pci_irq || c.dma_bytes > 0 {
+            return Err(text(format_args!("its contract asks for an interrupt or DMA memory and names no device (hw_pci_class or hw_device)")));
+        }
+        return Ok(DeviceGrant { hw_flags: hwclass::NONE, needs_endpoint: false, dma_pages: 0, holds: None, kind: None });
+    };
+    // Confined where an IOMMU can (6.4) unless the contract says `hw_confine = false`, which a package cannot
+    // (`check::package`) and a built-in can only where the supervisor records why (`UNCONFINED`).
+    let hw_flags = if c.pci_irq { hwclass::pci_irq(class, c.pci_bar, c.confine) } else { hwclass::pci(class, c.pci_bar, c.confine) };
+    Ok(DeviceGrant { hw_flags, needs_endpoint: c.pci_irq, dma_pages, holds, kind: None })
+}
+
+/// The memory a contract is given: its `limit`, at most [`MEMORY_MAX`], or [`MEMORY_DEFAULT`] when it names none.
+pub fn memory_limit(c: &check::Contract) -> u64 {
+    match c.memory_limit { 0 => MEMORY_DEFAULT, m => m.min(MEMORY_MAX) }
+}
+
 /// This machine's architecture, in the package format's spelling.
 fn this_arch() -> Option<&'static str> {
     Arch::ALL.into_iter().find(|a| env!("SUPERVISOR_TARGET").starts_with(a.as_str())).map(|a| a.as_str())
@@ -78,8 +178,9 @@ struct Entry {
     utility: bool,
     /// ...and an app: a utility that owns the console while it runs.
     app: bool,
-    /// A driver's device class, once it has been started with it: one installed driver per class.
-    pci_class: Option<u32>,
+    /// The device a driver holds, once it has been started with it ([`device_key`]: a PCI class or a device kind):
+    /// one installed driver per device.
+    device: Option<u32>,
     /// ...or the USB device (vendor, product) a driver HOLDS, through its host: one installed driver per device. Taken
     /// away when it gives the device back (`give_back`).
     usb: Option<(u16, u16)>,
@@ -124,6 +225,9 @@ fn alive(ctx: &ServiceContext, name: &str) -> bool {
 
 pub struct Installed {
     e: [Option<Entry>; MAX_INSTALLED],
+    /// The round-robin cursor for a package whose core is the supervisor's to choose (`crate::place`): the packages
+    /// take their turns among themselves, as the built-ins do in the name-cap map (backlog/fixed/130).
+    next_core: core::cell::Cell<u32>,
     image: Option<Region>,
     /// The installed list is still to be read at boot: `fs` has not answered yet (`try_boot`).
     boot_pending: bool,
@@ -148,14 +252,21 @@ const BOOT_WAIT_SECS: i64 = 120;
 
 impl Installed {
     pub fn new(ctx: &ServiceContext) -> Installed {
-        // A PCI identity is reported only for a controller on a bus; a SoC MAC, and every Arm port, reports 0.
-        let nic_on_bus = godspeed::driver::device::nic_vendor_device(ctx) != 0;
-        Installed { e: [None; MAX_INSTALLED], image: None, boot_pending: false, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
+        // An ethernet controller on a bus, as `hw-enumerator` reports it (it is running by now): a SoC MAC is on
+        // none. Asked of the bus's reporter, not of the kernel, whose query 14 answers only for the device its
+        // CALLER was granted (backlog/fixed/129).
+        #[cfg(has_hw_enumerator)]
+        let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00).is_some_and(|bdf| bdf != 0);
+        #[cfg(not(has_hw_enumerator))]
+        let nic_on_bus = false;
+        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
     }
 
-    /// The built-in driver of PCI class `class` (`crate::in_tree_driver_of`), on this machine.
-    fn in_tree_driver(&self, class: u32) -> Option<&'static str> {
-        crate::in_tree_driver_of(class, self.nic_on_bus)
+    /// The built-in driver of the device `key` ([`device_key`]) on this machine: of a PCI class
+    /// (`crate::in_tree_driver_of`), or of a device kind (`crate::in_tree_driver_of_kind`).
+    fn in_tree_driver(&self, key: u32) -> Option<&'static str> {
+        if key & KIND_KEY != 0 { crate::in_tree_driver_of_kind(key & !KIND_KEY) }
+        else { crate::in_tree_driver_of(key, self.nic_on_bus) }
     }
 
     /// Is the installed list still to be read (`fs` has not answered yet)? The supervisor's loop then waits
@@ -225,7 +336,7 @@ impl Installed {
     /// Is `driver`, a built-in driver, stood down because an installed package holds its device? The death notice,
     /// the reconcile sweep and the startup convergence all ask, so none of them starts it beside the package.
     pub fn holds(&self, driver: &str) -> bool {
-        self.e.iter().flatten().any(|x| x.pci_class.is_some_and(|c| self.in_tree_driver(c) == Some(driver))
+        self.e.iter().flatten().any(|x| x.device.is_some_and(|c| self.in_tree_driver(c) == Some(driver))
             || x.usb.is_some_and(|d| self.in_tree_usb_driver(d) == Some(driver)))
     }
 
@@ -245,11 +356,11 @@ impl Installed {
     fn give_back(&mut self, ctx: &ServiceContext, pkg: &str) {
         let Some(i) = self.find(pkg) else { return };
         let Some(mut e) = self.e[i] else { return };
-        let class = e.pci_class.take();
+        let device = e.device.take();
         let usb = e.usb.take();
         self.e[i] = Some(e);
-        if let Some(holder) = class.and_then(|c| self.in_tree_driver(c)) {
-            ctx.log_fmt(format_args!("supervisor: {}'s device (class {:06x}) goes back to {}", pkg, class.unwrap_or(0), holder));
+        if let Some((key, holder)) = device.and_then(|c| self.in_tree_driver(c).map(|h| (c, h))) {
+            ctx.log_fmt(format_args!("supervisor: {}'s device ({}) goes back to {}", pkg, device_text(key).as_str(), holder));
             self.returned = Some(holder);
         }
         if let Some(((v, p), holder)) = usb.and_then(|d| self.in_tree_usb_driver(d).map(|h| (d, h))) {
@@ -316,10 +427,10 @@ impl Installed {
         if self.returned == Some(driver) { self.returned = None; true } else { false }
     }
 
-    /// Record the device class `pkg` was started with.
-    fn class_of(&mut self, pkg: &str, class: Option<u32>) {
+    /// Record the device `pkg` was started with ([`device_key`]).
+    fn class_of(&mut self, pkg: &str, device: Option<u32>) {
         if let Some(i) = self.find(pkg) {
-            if let Some(mut e) = self.e[i] { e.pci_class = class; self.e[i] = Some(e); }
+            if let Some(mut e) = self.e[i] { e.device = device; self.e[i] = Some(e); }
         }
     }
 
@@ -404,8 +515,8 @@ impl Installed {
     fn adopt_device(&mut self, ctx: &ServiceContext, publisher: &str, name: &str, pkg: &str, version: &str) {
         let Ok(c) = check::package(ctx, publisher, name, version, this_arch(), &mut |_, _| true) else { return };
         if c.kind != Kind::Driver { return; }
-        let holder = match (c.contract.pci_class, c.contract.usb) {
-            (Some(class), _) => { self.class_of(pkg, Some(class)); self.in_tree_driver(class) }
+        let holder = match (device_key(&c.contract), c.contract.usb) {
+            (Some(key), _) => { self.class_of(pkg, Some(key)); self.in_tree_driver(key) }
             (None, Some((v, p))) => { self.usb_of(pkg, Some((v, p))); self.in_tree_usb_driver((v, p)) }
             (None, None) => return,
         };
@@ -431,12 +542,12 @@ impl Installed {
     }
 
     fn remember(&mut self, slot: usize, pkg: &str, version: &str, restarts: u32, (utility, app): (bool, bool)) {
-        let pci_class = self.e[slot].and_then(|x| x.pci_class);
+        let device = self.e[slot].and_then(|x| x.device);
         let usb = self.e[slot].and_then(|x| x.usb);
         let usb_named = self.e[slot].and_then(|x| x.usb_named);
         let handover = self.e[slot].is_some_and(|x| x.handover);
         let key = self.e[slot].map_or(0, |x| x.key);
-        let mut e = Entry { name: [0; NAME_MAX], nl: pkg.len(), version: [0; 24], vl: version.len(), restarts, utility, app, pci_class,
+        let mut e = Entry { name: [0; NAME_MAX], nl: pkg.len(), version: [0; 24], vl: version.len(), restarts, utility, app, device,
                             usb, usb_named, handover, key };
         e.name[..pkg.len()].copy_from_slice(pkg.as_bytes());
         e.version[..version.len()].copy_from_slice(version.as_bytes());
@@ -550,8 +661,8 @@ impl Installed {
             // (`gs::driver::bus`). So it is started only while the host reports it attached, and no interrupt or DMA
             // arena is its to have - those are the host's.
             let Some((vid, pid)) = checked.contract.usb else { return Err(text(format_args!("no USB device"))) };
-            if checked.contract.pci_class.is_some() {
-                return Err(text(format_args!("its contract names both a PCI class and a USB device - a driver drives one device")));
+            if device_key(&checked.contract).is_some() {
+                return Err(text(format_args!("its contract names both a USB device and a PCI class or device kind - a driver drives one device")));
             }
             if !device { return Err(text(format_args!("it is a driver, and its grant does not give it its device"))); }
             if checked.contract.pci_irq || checked.contract.dma_bytes > 0 {
@@ -577,39 +688,57 @@ impl Installed {
             usb_host = Some(host);
             stood_down = crate::in_tree_usb_driver_of(vid, pid, Some(h));
         } else if driver {
-            // ONE DEVICE, BY CLASS. The class is the contract's, signed; the operator approved it ("device"); the
-            // kernel finds which device of that class this is from its own bus scan (a BDF of 0), exactly as for an
-            // in-tree driver named by class (docs/developer-services-design.md 13.1). An interrupt and a DMA arena
-            // are given when the contract asks, the arena only when the operator answered its own question.
-            let Some(class) = checked.contract.pci_class else {
-                return Err(text(format_args!("it is a driver, and its contract names no device (hw_pci_class)")));
+            // ONE DEVICE, BY CLASS OR BY KIND. The class or kind is the contract's, signed; the operator approved it
+            // ("device"). WHICH device: for a PCI class, the one `hw-enumerator` names, exactly as for a built-in driver
+            // (`crate::pci_device_for`), or none and the package is not started; for a kind, what the kernel knows of
+            // the board (docs/developer-services-design.md 13.1). An
+            // interrupt and a DMA arena are given when the contract asks, the arena only when the operator answered
+            // its own question.
+            let Some(key) = device_key(&checked.contract) else {
+                return Err(text(format_args!("it is a driver, and its contract names no device (hw_pci_class or hw_device)")));
             };
             if !device { return Err(text(format_args!("it is a driver, and its grant does not give it its device"))); }
-            if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.pci_class == Some(class)) {
-                return Err(text(format_args!("its device class {:06x} is driven already by the installed {}", class, other.name())));
+            if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.device == Some(key)) {
+                return Err(text(format_args!("its device ({}) is driven already by the installed {}", device_text(key).as_str(), other.name())));
             }
-            let dma = checked.contract.dma_bytes;
-            if dma > DMA_MAX {
-                return Err(text(format_args!("its contract asks for {} KiB of DMA memory, and a package is given at most {} KiB",
-                    dma / 1024, DMA_MAX / 1024)));
-            }
-            if dma > 0 && !memory {
+            let grant = device_grant(&checked.contract)?;
+            if grant.dma_pages > 0 && !memory {
                 return Err(text(format_args!("its contract asks for DMA memory, and its grant does not give it - its device could not reach memory")));
             }
-            // Confined where an IOMMU can confine it: the device then reaches its arena and nothing else (6.4).
-            req.hw_flags = if checked.contract.pci_irq {
-                godspeed_sdk::service_context::hwclass::pci_irq(class, checked.contract.pci_bar, true)
-            } else {
-                godspeed_sdk::service_context::hwclass::pci(class, checked.contract.pci_bar, true)
-            };
-            // An interrupt is delivered as a message, so it needs an endpoint: the kernel routes the vector to the task's
-            // endpoint at spawn, and to nothing when it has none (`irq: ... routed: NO - discarded`).
-            if checked.contract.pci_irq { req.flags |= SPAWN_FLAG_REQ_RECV; }
+            req.hw_flags = grant.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE);
+            // A kind is confined on the contract's word, as a class is (`hw_confine`; a package cannot say false).
+            use godspeed_sdk::service_context::hwclass;
+            if req.hw_flags != 0 && req.hw_flags & hwclass::PCI == 0 && checked.contract.confine {
+                req.hw_flags |= hwclass::PCI_CONFINE;
+            }
+            if grant.needs_endpoint { req.flags |= SPAWN_FLAG_REQ_RECV; }
+            // Named BEFORE anything is stood down, so a package whose device cannot be named takes nothing with it.
             req.bdf = 0;
-            req.dma_pages = dma.div_ceil(4096) as u32;
-            stood_down = self.in_tree_driver(class);
+            if req.hw_flags & godspeed_sdk::service_context::hwclass::PCI != 0 {
+                let class = req.hw_flags & 0x00FF_FFFF;
+                req.bdf = crate::pci_device_for(ctx, pkg, class, false).ok_or_else(|| text(format_args!(
+                    "no device of its class {:06x} was named by hw-enumerator on this machine, so it is given none", class)))?;
+            }
+            // The EHCI kind names its device as a class does (backlog/fixed/129).
+            if req.hw_flags & !hwclass::PCI_CONFINE == hwclass::EHCI {
+                req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, false).ok_or_else(|| text(format_args!(
+                    "no EHCI was named by hw-enumerator on this machine, so it is given none")))?;
+            }
+            // The xHCI and NIC kinds: a card on the bus where there is one, else the SoC's controller (backlog/fixed/130).
+            if let Some(class) = crate::kind_bus_class(req.hw_flags) {
+                req.bdf = crate::kind_device_for(ctx, pkg, class).ok_or_else(|| text(format_args!(
+                    "hw-enumerator did not say whether a device of class {:06x} is on the bus, so it is given none", class)))?;
+            }
+            req.dma_pages = grant.dma_pages;
+            req.hw_clock_hz = checked.contract.clock_hz;
+            stood_down = self.in_tree_driver(key);
         }
-        req.memory_limit = match checked.contract.memory_limit { 0 => MEMORY_DEFAULT, m => m.min(MEMORY_MAX) };
+        req.memory_limit = memory_limit(&checked.contract);
+        // Where its contract says, and how: a required core (`core`) is named as it is, so a machine without it refuses
+        // the package with `PlacementInvalid` rather than moving it; a preferred one (`prefer_core`) is moved by the
+        // supervisor when it is down, loudly ([`crate::place`]).
+        req.core = crate::place(ctx, &self.next_core, pkg, checked.contract.placement.map_or(u32::MAX, |p| p.core()),
+                                checked.contract.placement.is_some_and(|p| p.strict()));
         // A handover-capable start carries a fresh KEY in its spawn mode, which only this supervisor can set: an offer
         // must carry it, so no client of the service can make it hand its state away (`gs::handover`).
         // No hardware random source, no key, and so no handover for this start: it is recorded as unable, and an upgrade
@@ -636,7 +765,7 @@ impl Installed {
             // TAKEN OVER, never shared: the built-in driver is stopped and kept stopped while this package holds its
             // device. The device is recorded FIRST, so the death notice and the reconcile sweep both find it held and
             // leave its driver down; it is given back when the package is uninstalled, ends, or is left down (`holds`).
-            if usb_host.is_none() { self.class_of(pkg, checked.contract.pci_class); }
+            if usb_host.is_none() { self.class_of(pkg, device_key(&checked.contract)); }
             if alive(ctx, holder) {
                 let _ = ctx.kill(holder);
                 let budget = godspeed::driver::wait::Budget::ms(STAND_DOWN_MS);
@@ -662,7 +791,7 @@ impl Installed {
                     else { ", its device" };
                 ctx.log_fmt(format_args!("supervisor: installed {} {} started ({} bytes, {} peer(s){}, checked from disk)",
                     pkg, version, checked.size, np, gave));
-                if driver && usb_host.is_none() { self.class_of(pkg, checked.contract.pci_class); }
+                if driver && usb_host.is_none() { self.class_of(pkg, device_key(&checked.contract)); }
                 Ok(((utility, app), kept, (can_hand_over, key)))
             }
             Err(e) => {

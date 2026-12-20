@@ -18,12 +18,12 @@ checks the file matches source". `backlog/fixed/18` recorded the gap; this close
 | `sdk/rust/src/syscall.rs` | 8 | permitted (§18.1 - the syscall ABI) |
 | `sdk/rust/src/mmio.rs` | 9 | permitted (§18.1 - device registers) |
 | `sdk/rust/src/dma.rs` | 10 | permitted (§18.1 - DMA memory) |
-| `sdk/rust/src/adversarial.rs` | 10 | permitted (§18.1 - the red-team module) |
+| `sdk/rust/src/adversarial.rs` | 13 | permitted (§18.1 - the red-team module) |
 | `sdk/rust/src/memory.rs` | 3 | permitted (§18.1 - a task's own memory, 2026-10-17 amendment) |
-| `sdk/rust/src/service_context.rs` | **80** | **grandfathered floor** (§18.5; +1 `exit`, 2026-10-17 amendment; +2 `power_off_call` and `power_off_pending`, 2026-10-14 amendment - the query 28 site is `power_pending` since 2026-10-15, and the reboot wrappers ride `power_off_call`, so `reboot` on the deadline added none; +1 `device_power` and +1 `cpu_clock`, both by 2026-10-01 amendments; -1 2026-10-04, the dead `cache_send_slot` removed; +1 `boot_record_query`, 2026-10-08 amendment; -4 2026-10-10, the four retired spawn-by-name syscalls, backlog/fixed/80 K14; -3 2026-10-11, the dead NET_DEVICE wrappers, backlog/21) |
+| `sdk/rust/src/service_context.rs` | **76** | **grandfathered floor** (§18.5; +1 `soc`, query 30, 2026-12-04 amendment; +1 `soc_nic`, query 29, 2026-10-28 amendment, backlog/fixed/21; -6 2026-10-28, the six uncalled USB-disk wrappers with syscalls 46-49, backlog/fixed/21; +1 `exit`, 2026-10-17 amendment; +2 `power_off_call` and `power_off_pending`, 2026-10-14 amendment - the query 28 site is `power_pending` since 2026-10-15, and the reboot wrappers ride `power_off_call`, so `reboot` on the deadline added none; +1 `device_power` and +1 `cpu_clock`, both by 2026-10-01 amendments; -1 2026-10-04, the dead `cache_send_slot` removed; +1 `boot_record_query`, 2026-10-08 amendment; -4 2026-10-10, the four retired spawn-by-name syscalls, backlog/fixed/80 K14; -3 2026-10-11, the dead NET_DEVICE wrappers, backlog/fixed/21) |
 | `sdk/rust/src/ipc.rs` | **8** | **grandfathered floor** (§18.5) |
 
-**The 87 (79 + 8) are not 87 defects.** 84 of them are `unsafe { raw_syscall(..) }` CALL SITES (counted 2026-10-12 and moved with `power_off`, 2026-10-14; this read "92" and "88" from an earlier floor and was not moved with it). `raw_syscall`
+**The 84 (76 + 8) are not 84 defects.** 81 of them are `unsafe { raw_syscall(..) }` CALL SITES (counted 2026-10-12, moved with `power_off`, 2026-10-14, recounted 2026-10-29 after the USB-disk wrappers left and `soc_nic` arrived, and one more with `soc`, 2026-12-04; this read "87 (79 + 8)", "84" and "83 (75 + 8)" until then, as the floor moved to 80, 75 and 76). `raw_syscall`
 is an `unsafe fn` because it issues the trap instruction, so every caller must open a block - and
 these two files *are* the wrapper layer whose whole purpose is to keep services `unsafe`-free. That
 worked: `services/` is at **zero**. The isolation simply stopped one layer short of itself.
@@ -32,13 +32,103 @@ The remaining 3 are genuinely different and are the ones to look at first: two b
 blocks (the `SEND_CAP_CACHE` walks) and one raw-pointer deref (`&*(SERVICE_CTX_ADDR as *const ServiceContextData)`).
 
 **The real fix, recorded rather than done:** give `raw_syscall` a SAFE wrapper. The kernel validates
-every user pointer, so passing integers to a validating callee is sound, and ~82 of these would
+every user pointer, so passing integers to a validating callee is sound, and ~80 of these would
 collapse to nothing - taking the SDK to roughly the 35 lines §18.1 actually sanctions. It is an SDK
 redesign on every service's call path and wants hardware validation, so it is written down here
 instead of attempted in the same change that made it visible (§26.7).
 
 Both floors are enforced: a new `unsafe` in any other `sdk/` file FAILS, and either floor growing
 FAILS. They may decrease freely.
+
+---
+
+## 2026-12-17 - x86 keeps out of its first 1 MiB, and watches what it left (backlog/fixed/134)
+
+The Wyse's core table was carved at physical 0, where firmware writes. The allocator now hands out
+nothing below `page_tables::FIRST_ALLOCATABLE_PHYS` (x86: 1 MiB; every other port 0; no unsafe).
+
+| File | Lines | Why |
+|------|-------|-----|
+| `arch/x86_64/boot.rs` | 112 -> 115 (+3) | `check_low_memory`: one block of volatile word reads of the first 64 bytes of the lowest frame the boot memory map called usable (physical 0 on the Wyse) through the direct map, only when that frame is below the 1 MiB floor; and one block writing through the lock-free serial writer when they change. Reads only, but for one block under the `lowmem-write-test` feature (test builds only) that writes one word at offset 0x8 so the watch is shown to fire. |
+
+---
+
+## 2026-12-17 - every kernel entry clears the direction flag (backlog/fixed/134)
+
+Exception and interrupt delivery do not clear RFLAGS.DF, and only SYSCALL's SFMASK did, so a task that set
+DF and trapped in by `ud2` (the SDK's syscall path) or took any interrupt ran the kernel's Rust with DF=1,
+where a compiled `rep movs` copies backwards. Each of the 17 x86 entry stubs that calls Rust now starts with
+`cld` (inside its existing naked asm; no new line). The user's DF comes back with its RFLAGS at `iretq`.
+Found by the commit security review.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `sdk/rust/src/adversarial.rs` | 12 -> 13 (+1) | `x86::log_with_direction_flag`: the SDK's `ud2` `log` trap with `std` before it and `cld` after, for A14, which requires the line to arrive whole. The module holding the x86 probes is renamed `debug_traps` -> `x86`, one arch gate still. |
+
+---
+
+## 2026-12-17 - the trap flag cannot reach the kernel through `syscall` (backlog/fixed/134)
+
+`SFMASK` now clears TF, DF, NT and AC on SYSCALL entry as well as IF (`boot::init_syscall`, a constant;
+no new unsafe), so a task that sets the trap flag and executes `syscall` takes its single step in ring 3
+after the return, not on the kernel's first instruction. Found by the commit security review.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `sdk/rust/src/adversarial.rs` | 11 -> 12 (+1) | `debug_traps::trap_flag_syscall` (x86): A14's faulter that sets TF with POPFQ and executes `syscall` with an unknown number. `fault_debug_trap` moved into the same `debug_traps` module as `int1`, so the two share one arch gate. |
+
+---
+
+## 2026-12-17 - a write watch on the core table (backlog/fixed/134)
+
+On the Wyse, in chaos, the ready flags of cores 0 and 1 in `smp::core`'s table were cleared while their ids
+stayed intact, and the kernel never clears one. Each x86 core now points its debug registers at the table's
+entries once it is ready, so the next CPU write there traps and names the instruction; and a fault handler
+whose `kill_current` comes back says so before it halts. The free refusal for
+per-core arena frames (`allocator::free`, `percpu::arena_of`) adds no unsafe.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `arch/x86_64/boot.rs` | 107 -> 112 (+5) | `arm_core_state_watch`: one block writing DR0-DR3 and DR7 (ring 0, no memory touched). `db_stub`: the `#[unsafe(naked)]` attribute and the `unsafe extern "C" fn` of a #DB entry that passes the frame and calls the handler, the pattern of `df_stub`. `db_handler`: one block reading the five-word frame `db_stub` passed, DR6 and the LAPIC id, and writing through the lock-free serial writer, before every core is halted. `say_kill_returned`: one block reading the LAPIC id and writing through the lock-free serial writer, so a fault handler whose `kill_current` came back says so before it halts every core. `db_stub` also sends a ring-3 #DB on to `exc_stub_noec` (no new line), so a task that traps kills only itself. |
+| `sdk/rust/src/adversarial.rs` | 10 -> 11 (+1) | `fault_debug_trap` (x86, now `debug_traps::int1`): one `int1` for A14, so a ring-3 #DB is shown to kill its task rather than reach the watch's halt. Touches no memory and no register. |
+
+---
+
+## 2026-12-04 - which system-on-chip this is: InspectKernel query 30 (feat/v1-groundwork)
+
+A new ungated query, so a driver for a fixed device - `pwm-audio` first - tells the boards that carry it apart from
+the board itself, and is granted by its contract alone (`docs/driver-library.md`, "The contributor's door"). Each
+port's answer (`arch::imp::soc`) is a constant or an atomic load and adds NO unsafe; the dispatch arm adds none.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `sdk/rust/src/service_context.rs` | 75 -> 76 (+1) | `soc`: one `unsafe { raw_syscall(13, 30, ..) }` call site behind the safe `ServiceContext::soc` and `gs::driver::device::soc`, integers only and no pointer - query 29's twin. The single design consequence the `cpu_clock` entry names. Floor amended at CLAUDE.md 18.5, 2026-12-04. |
+
+---
+
+## 2026-10-31 - the Pi 2's kernel stacks stay never-executable (backlog/90 D21)
+
+The guard split (`page_tables::unmap_4k_strided`) re-mapped the kstack pool's sections as 4 KiB pages
+without the section's execute-never, so W^X stopped at the kernel stacks. The split now carries XN into
+each page, inside its existing block. One test-only block shows it.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `arch/arm/mod.rs` | 56 -> 57 (+1) | `kstack-exec-test` only: `bx lr` written to the first usable page of stack slot 0, cleaned, the I-cache invalidated, and called. Test builds only, one core, before any task exists, so the stack is unused; with W^X the fetch takes a prefetch abort, which is what the feature exists to show, and without it the instruction returns. |
+
+---
+
+## 2026-10-28 - the Pi 2's RNG starts at boot (backlog/76, feat/v1-groundwork)
+
+`hw_random` enabled the BCM2835 RNG on its first call and then waited two million register reads for a
+word - about 650 ms, shorter than the RNG's warm-up, so the first call after boot always failed and the
+first WPA2 handshake hashed its nonce from the cycle counter. The enable now runs at boot (`rng_start`,
+after `timer::init`), so the warm-up is over before any service asks, and the wait is bounded by time on
+the generic timer. The one block that did both is split, so the enable can run from two places.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `arch/arm/mod.rs` | 54 -> 55 (+1) | `rng_enable_locked`: the two volatile writes of the one-time enable (`RNG_STATUS` = the warm-up count, then `RNG_CTRL` = 1), moved out of `hw_random`'s block so `rng_start` can do them at boot. Same registers in the Device-mapped peripheral window, once (an atomic swap), and only under `RNG_LOCK`, which both callers hold. `hw_random`'s block keeps the status reads and the data pop. |
 
 ---
 
@@ -115,7 +205,7 @@ its own core, and AArch64's free invalidates inner-shareable for the idle core t
 | `arch/arm/mod.rs`, `arch/loongarch64/mod.rs`, `arch/riscv32/mod.rs`, `arch/s390x/mod.rs` | -1 each | **shrank**: the empty `broadcast_ipi_all_but_self` stub. |
 | `sdk/rust/src/adversarial.rs` | 8 -> 10 (+2) | **The P7 stale-translation test** (permitted module, 18.1). `Region`, a run of pages that can only be built from a successful `AllocMem`, with `stamp` (one `write_volatile` per 32-bit word) and `first_not` (one `read_volatile` per word). Sound because the constructor is the only way to make one: the pages are mapped, writable, private to the task, page-aligned, and no Rust reference points into them. It lets the `probe` service stay `unsafe`-free while P7 stamps a writer's pages and has a checker given the same addresses read them. |
 
-## 2026-10-11 - the NET_DEVICE wrappers removed (backlog/21 step 2)
+## 2026-10-11 - the NET_DEVICE wrappers removed (backlog/fixed/21 step 2)
 
 No port has an in-kernel network device, and nothing has been granted NET_DEVICE since 2026-09-13, so
 the SDK's three wrappers for syscalls 42-44 had no caller anywhere in the tree.
@@ -2738,7 +2828,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 <!-- unsafe-inventory-start -->
 | File (kernel/src/) | Count | Layer |
 |---|---|---|
-| arch/aarch64/mod.rs | 75 | permitted |
+| arch/aarch64/mod.rs | 76 | permitted |
 | arch/aarch64/sched_user.rs | 4 | permitted |
 | arch/aarch64/uart_rx.rs | 3 | permitted |
 | arch/aarch64/sdio.rs | 3 | permitted |
@@ -2749,7 +2839,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/aarch64/ctxdemo.rs | 7 | permitted |
 | arch/aarch64/gic.rs | 7 | permitted |
 | arch/aarch64/timer.rs | 5 | permitted |
-| arch/aarch64/mmu.rs | 24 | permitted |
+| arch/aarch64/mmu.rs | 25 | permitted |
 | arch/aarch64/ptables.rs | 28 | permitted |
 | arch/aarch64/usermode.rs | 16 | permitted |
 | arch/aarch64/mailbox.rs | 4 | permitted |
@@ -2762,9 +2852,9 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/arm/context.rs | 6 | permitted |
 | arch/arm/context_switch.rs | 13 | permitted |
 | arch/arm/dtb.rs | 6 | permitted |
-| arch/arm/irq.rs | 17 | permitted |
+| arch/arm/irq.rs | 18 | permitted |
 | arch/arm/meminit.rs | 4 | permitted |
-| arch/arm/mmu.rs | 8 | permitted |
+| arch/arm/mmu.rs | 10 | permitted |
 | arch/arm/video.rs | 17 | permitted |
 | arch/arm/bootcon.rs | 2 | permitted |
 | arch/arm/page_tables.rs | 37 | permitted |
@@ -2774,23 +2864,23 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/arm/syscall.rs | 5 | permitted |
 | arch/arm/usermode.rs | 17 | permitted |
 | arch/arm/timer.rs | 7 | permitted |
-| arch/arm/mod.rs | 54 | permitted |
+| arch/arm/mod.rs | 57 | permitted |
 | arch/loongarch64/mod.rs | 24 | permitted |
 | arch/riscv32/mod.rs | 24 | permitted |
 | arch/riscv64/fdt.rs | 3 | permitted |
 | arch/riscv64/sbi.rs | 12 | permitted |
-| arch/riscv64/sv39.rs | 29 | permitted |
-| arch/riscv64/trap.rs | 8 | permitted |
+| arch/riscv64/sv39.rs | 51 | permitted |
+| arch/riscv64/trap.rs | 11 | permitted |
 | arch/riscv64/plic.rs | 5 | permitted |
 | arch/riscv64/syscall.rs | 1 | permitted |
 | arch/riscv64/context_switch.rs | 35 | permitted |
 | arch/riscv64/usermode.rs | 17 | permitted |
 | arch/riscv64/uaccess.rs | 7 | permitted |
 | arch/riscv64/display.rs | 6 | permitted |
-| arch/riscv64/mod.rs | 64 | permitted |
+| arch/riscv64/mod.rs | 66 | permitted |
 | arch/s390x/mod.rs | 19 | permitted |
 | arch/x86_64/ap_boot.rs | 3 | permitted |
-| arch/x86_64/boot.rs | 103 | permitted |
+| arch/x86_64/boot.rs | 115 | permitted |
 | arch/x86_64/context_switch.rs | 11 | permitted |
 | arch/x86_64/fb.rs | 2 | permitted |
 | arch/x86_64/interrupts.rs | 26 | permitted |
@@ -2803,31 +2893,32 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/x86_64/rtc.rs | 1 | permitted |
 | arch/x86_64/syscall_entry.rs | 14 | permitted |
 | capability/table.rs | 7 | permitted |
-| memory/allocator.rs | 48 | permitted |
+| memory/allocator.rs | 49 | permitted |
 | memory/frame.rs | 1 | permitted |
-| memory/mod.rs | 1 | permitted |
+| memory/mod.rs | 2 | permitted |
 | memory/page.rs | 1 | permitted |
+| smp/core.rs | 1 | permitted |
 | smp/ipi.rs | 4 | permitted |
 | smp/mod.rs | 1 | permitted |
 | smp/percpu.rs | 6 | permitted |
-| smp/names.rs | 4 | permitted |
+| smp/names.rs | 0 | permitted |
 | smp/spinlock.rs | 5 | permitted |
 | interrupt/route.rs | 1 | grandfathered |
 | loader.rs | 1 | grandfathered |
 | main.rs | 2 | grandfathered |
 | syscall/dispatch.rs | 2 | grandfathered |
-| task/mod.rs | 7 | grandfathered |
-| task/scheduler.rs | 37 | grandfathered |
+| task/mod.rs | 6 | grandfathered |
+| task/scheduler.rs | 34 | grandfathered |
 <!-- unsafe-inventory-end -->
 
-**Permitted total:** 1133 lines across 72 files  
-**Grandfathered total:** 50 lines across 6 files  
-**Grand total:** 1183 lines across 78 files
+**Permitted total:** 1204 lines across 75 files  
+**Grandfathered total:** 47 lines across 6 files  
+**Grand total:** 1251 lines across 81 files
 
 > These three lines read 394/22, 53/6 and 447/28 until 2026-09-12 - a tree of 28 files that had not
 > existed for months, and a grand total 2.7x low. They are derived by summing the inventory block
 > immediately above, and `scripts/unsafe_check.py` independently prints the same grand total
-> ("78 audited files, 1208 total unsafe lines"). **The check validates the inventory rows, never this
+> ("81 audited files, 1251 total unsafe lines"). **The check validates the inventory rows, never this
 > prose**, which is how a number inside the file the check guards drifted that far. Re-derive them
 > whenever a row moves.
 
@@ -3822,3 +3913,185 @@ nothing. Removed from `hw_random` (leaf 1) and from the three in `cpu_identity` 
 0x80000002-4 and 0). The calls, their order and the extended-leaf guard are unchanged. `_rdrand32_step`
 keeps its block, which it needs. The `__cpuid` calls in `boot.rs` sit inside `unsafe fn` bodies, where the
 compiler does not flag them, and are left as they are.
+
+## `arch/arm/irq.rs` 17 -> 18 (2026-10-29): the doorbell is rung after what it announces
+
+`ring_doorbell` gains one block, `dmb ishst`, before the mailbox WRITE-SET store (backlog/90 D28). A
+cross-core wake marks the task Ready (a Release store) and then rings the target core's mailbox, a Device
+write. Release orders the accesses before the store, not the Device write after it, so on the
+weak-ordered Cortex-A7 the doorbell could reach the other core before the Ready store did, and only an
+unrelated barrier elsewhere covered it. The barrier is the one Linux's driver for this controller issues
+in the same place (`smp_wmb()` in `bcm2836_arm_irqchip_ipi_send_mask`).
+
+| Block | Why it is sound |
+|---|---|
+| `asm!("dmb ishst")` | A store barrier: no memory operand, no register or flag effect, valid in any mode at PL1 |
+
+## `task/scheduler.rs` 37 -> 35 (2026-10-30): `TASK_CORE` and `TASK_WAKEUP_ERR` are atomic
+
+Two `static mut` arrays, each written on one core and read on others, became atomic arrays (backlog/90
+D24): `TASK_CORE` (written at spawn, read by every core's scheduler) is `AtomicU32`, and `TASK_WAKEUP_ERR`
+(written by the waking core, read by the woken task's) is `portable_atomic::AtomicI64`. Both are accessed
+Relaxed, which is the instruction the plain access was; their ordering is still `TASK_VALID`'s and
+`TASK_STATE`'s Release/Acquire. Two blocks existed only to read `TASK_CORE` in `pick_next` and are gone.
+The other blocks that touched them keep their other contents. A fall, so no 18.5 amendment.
+
+## Corrections (2026-10-30, backlog/90 D24): two arguments above were wrong
+
+No count changes. Two entries above argue soundness from an ordering the code does not have, and are
+corrected here rather than rewritten, since this file is the record of what was argued and when.
+
+- **`for_each_cap_of` / `for_each_active_cap`** (the cross-task cap-table read). The argument was that
+  `TASK_VALID` observed true, Acquire, means the table was fully initialised before it. It does not:
+  `TASK_VALID` is set when the slot is RESERVED, before `task_cap_init_empty` zeroes the table and the
+  spawn fills it. What publishes the table is `commit_task`'s Release store of `Ready`. The reader now
+  gates on that (`task_valid`: valid AND not Dead, Acquire), and its SAFETY comment says so. The read
+  stays a best-effort snapshot against the owner's own inserts and removes, which is why the cap
+  assertion over it no longer panics for another task's table.
+- **`NameTable::set`**. Recorded as sound; it made a `&mut` to the whole table while other cores read
+  rows of it. It now writes through a pointer to its own row, and `get` borrows only the row it reads.
+
+Also: `current_task_remove_cap`, `current_task_read_cap_rights` and `current_task_insert_cap` each had
+an `unsafe` block with no SAFETY comment (18.3); each has one now.
+
+## `memory/allocator.rs` 48 -> 49 (2026-10-30): a frame that cannot be mapped goes back
+
+`alloc_zeroed_placed` (backlog/90 D27, KNOWN A10-15): allocate a frame, zero it, hand its address to a
+caller's closure - `AllocMem`'s mapping - and, if the closure fails, return the frame with `free_frame`.
+`AllocMem` leaked the frame on a failed mapping; it could not free it itself without an `unsafe` block in
+`syscall/`, whose floor is frozen, so the free lives here, in a permitted layer, behind a safe signature.
+
+| Block | Why it is sound |
+|---|---|
+| `unsafe { free_frame(frame) }` | `frame` came from `alloc_frame` in the same call and the closure that would have mapped it failed, so it was never mapped or shared; freeing it is its only remaining use |
+
+## `arch/x86_64/boot.rs` 103 -> 107 (2026-10-30): a double fault has a stack of its own
+
+backlog/90 D20. A kernel stack overflow into its guard page raised a #PF the CPU could not push, which is
+a #DF, which it could not push either: a triple fault, and the machine reset with nothing said. Vector 8
+now runs on IST1, a 16 KiB stack per core (core 0's static, the APs' four contiguous frames each), and
+prints one fixed line before halting every core.
+
+| Block | Why it is sound |
+|---|---|
+| `static mut BSP_DF_STACK` | Core 0's IST1 stack; referenced only by address, from `init_gdt(0)`, and used only by the CPU as that stack |
+| `(*tss).ist[0] = top` in `init_gdt` (core 0) | Single writer during the BSP's own init, into the BSP's own TSS, before `ltr` loads it; `top` is 16-aligned |
+| `#[unsafe(naked)] df_stub` | `call df_handler` then `ud2`: nothing is saved because nothing returns; six pushed words plus the call leave the ABI's alignment on a 16-aligned IST top |
+| `serial_puts_nolck` in `df_handler` | The lock-free writer, valid from any context including a fault taken while this core held the serial lock |
+
+## `arch/riscv64/` sv39.rs 29 -> 40, trap.rs 8 -> 10, mod.rs 64 -> 65 (2026-10-30): kernel stacks have guard pages
+
+backlog/90 D20. `unmap_4k_strided` was an empty stub and RISC-V never called `install_kstack_guards`, so the
+224 kernel stacks sat end to end and an overflow wrote into the neighbouring task's stack with nothing said.
+The kernel's gigapage holding the pool is now split and each slot's lowest page unmapped; the split tables
+are shared into every task and never freed by a task's death; and the trap entry takes a kernel trap whose
+stack is in a guard page on an emergency stack, so the fault is reported and every hart halted.
+
+| Block | Why it is sound |
+|---|---|
+| sv39.rs `split_kernel_to_4k`: the slot read and write at each level, the 512 child writes (4) | The kernel's own root and tables, identity-mapped and page-aligned, indices from `vpn` (< 512); the children cover exactly the range of the leaf they replace with its bits, so no mapping moves or changes permission. Boot hart only, before any other hart or task root exists; the caller fences |
+| sv39.rs `clone_kernel_map`, the split-gigabyte arm: the root write and the two reads and one write per 2 MiB slot (4) | Root tables and level-1 tables this kernel wrote, indices < 512; only for a gigabyte `split_kernel_to_4k` recorded, and only into slots the task has not claimed |
+| sv39.rs `reclaim_user`: the kernel root and level-1 reads (2) | Reads of the kernel's own tables, checked with `phys_in_ram`, used only to recognise a shared table and skip it |
+| sv39.rs `map_page`: the kernel-table read beside the walk (1) | A read of the kernel's table at the same place, reached through the split record; it only REFUSES a write into a table every address space shares |
+| trap.rs `emergency_stacks`: the address of `static mut EMERGENCY_STACKS` (1) | `addr_of!`, no reference formed; the stacks are written only through `sp` by a trap that then halts the machine, one per hart |
+| trap.rs `init`: the `tp` read (1) | A register read with no side effects, as `get_lapic_id` does |
+| mod.rs `unmap_4k_strided`: `sfence.vma zero, zero` (1) | A full fence on the boot hart, the only one running, after its own table changed |
+
+The entry's checked path is in the existing `naked_asm!` block and adds no line: it borrows `t0` and `t1`
+into the hart's `TrapArea` and gives both back before either path goes on.
+
+## `arch/riscv64/sv39.rs` 40 -> 51, `mod.rs` 65 -> 66 (2026-10-30): the kernel's own memory is W^X
+
+backlog/90 D21. The kernel mapped all of RAM with read, write AND execute 1 GiB leaves, so a bug that wrote
+chosen bytes anywhere could then run them. `enable_paging` now cuts the kernel image out at 4 KiB, makes
+`.text` read+execute and `.rodata` read-only, and clears execute on every other leaf - only once every text
+page is cut out, so a failure part-way leaves the old map rather than a kernel that cannot run itself.
+
+| Block | Why it is sound |
+|---|---|
+| `protect_kernel_page`: the two reads down the walk, the leaf read and the leaf write (4) | The kernel's own tables, just split by `split_kernel_to_4k`, so every level above the page is a pointer; indices from `vpn`; only the R/W/X bits of one kernel leaf change. Boot hart, before `satp` is written |
+| `strip_kernel_exec`: the walk's three slot addresses and two reads, and the closure's read and write (7) | The kernel's own root and the tables it wrote, indices < 512; one bit (`X`) cleared on a leaf that holds none of `.text`. Before `satp` is written, with nothing else running |
+| mod.rs, `kernel-wx-test` only: a byte of `.text` written back to itself (1) | Test builds only; the value written is the value read, so the image is unchanged if the store is allowed, and with W^X the store faults, which is what the feature exists to show |
+
+## `arch/aarch64/mmu.rs` 24 -> 25, `mod.rs` 75 -> 76 (2026-10-30): the kernel's high map is W^X
+
+backlog/90 D21. The high-half map (`TTBR1`) gave every RAM block EL1 execute, so a kernel bug that wrote
+chosen bytes anywhere could then run them. `enable` now builds the blocks holding `.text` and `.rodata` as
+4 KiB pages from the split arena - text read-only and executable, rodata read-only, the rest of each block
+read/write - and every other RAM block never-executable (`PXN`), all before translation is on.
+
+| Block | Why it is sound |
+|---|---|
+| `take_split_table_mmu_off`: the arena slot address (1) | As `take_split_table`: `n` bounded by `SPLIT_TABLES`, each index handed out once; the count is a plain load and store because it runs with translation off, where memory is Device-typed and an atomic read-modify-write is not safe, on the one core running |
+| mod.rs, `kernel-wx-test` only: a byte of the kernel's code written back to itself (1) | Test builds only; the value written is the value read, so the image is unchanged if the store is allowed, and with W^X it faults, which is what the feature exists to show |
+
+The page and block writes themselves are inside `enable`'s existing `unsafe` block and add no line.
+
+## `arch/aarch64/exceptions.rs` 17 -> 16 (2026-10-30): a kernel fault halts every core
+
+backlog/90 D21. The kernel-fault end of `aarch64_trap_report` parked only the faulting core in a `wfe` loop,
+one `unsafe` line; it now calls `halt_all_cores`, as a panic does, and the line goes. A fall, recorded.
+
+## `arch/aarch64/exceptions.rs` 16 -> 17, `arch/riscv64/trap.rs` 10 -> 11 (2026-10-30): the fault-report guard is per core
+
+The re-entrancy guard on the trap report was one flag for the whole machine on both ports, so two services
+faulting at once on two cores read as a fault inside a report, and the second halted the machine - which any
+task could cause by faulting while another did. Each port now keeps one flag per core and reads its own by a
+register that cannot fault: `MPIDR_EL1` affinity 0 on aarch64, `tp` on riscv64.
+
+| Block | Why it is sound |
+|---|---|
+| aarch64 `reporting_flag`: `mrs mpidr_el1` (1) | A side-effect-free system-register read at EL1, valid in any context including inside a fault |
+| riscv64 `reporting_flag`: `mv tp` (1) | A general-register read with no side effects; `tp` is the hart id in the kernel, as `get_lapic_id` reads it |
+
+## `arch/arm/mmu.rs` 8 -> 10, `mod.rs` 55 -> 56 (2026-10-30): the kernel's own memory is W^X
+
+backlog/90 D21. The Pi 2 mapped all of RAM with read/write/execute 1 MiB sections. `build_tables` now maps
+RAM never-executable, and the sections holding the image as 4 KiB pages from a small static set (`WX_L2`):
+`.text` read-only and executable, `.rodata` read-only, the rest read/write, all PL1 only. A task's L1 shares
+those tables by pointer, and its reclaim frees only tables it owns.
+
+| Block | Why it is sound |
+|---|---|
+| `build_tables`: `&mut WX_L2` (1) | Single-threaded boot with the MMU off, as the `L1` borrow above it; the static is referenced only here and, through the L1 entries written next, by the table walker |
+| `unsafe extern "C"` for `__text_start`, `__rodata_start`, `__data_start` (1) | Linker symbols; only their addresses are taken, never read through |
+| mod.rs, `kernel-wx-test` only: a byte of the kernel's code written back to itself (1) | Test builds only; the value written is the value read, so the image is unchanged if the store is allowed, and with W^X it faults, which is what the feature exists to show |
+
+## `task/scheduler.rs` 35 -> 34, `smp/core.rs` 0 -> 1 (2026-10-30): the core-id read moves to a permitted layer
+
+backlog/90 D28. The tick now checks, once bring-up has reported its cores, that this core's id matches a
+ready core (`smp::core::check_this_core_known`), and needs the id read to do it. That read was
+`current_core_id`'s own `unsafe` line in a grandfathered file; it is now `smp::core::current_lapic_id`, a
+safe fn in a permitted layer (18.5), and `current_core_id` calls it. A fall in the frozen file, recorded.
+
+| Block | Why it is sound |
+|---|---|
+| smp/core.rs `current_lapic_id`: `boot::get_lapic_id()` (1) | The arch's own read of this core's id register, the same call `current_core_id` made; valid before the scheduler or the tick first runs on any core |
+
+## `smp/names.rs` 4 -> 0 (2026-10-31): task names are read by copy, and the table has no `unsafe`
+
+backlog/90 D24. `NameTable::get` handed out `&'static str` into a slot's bytes, and slots are reused: the
+next task to take one rewrote those bytes under whoever still held the borrow. The table's bytes are now
+atomics with a per-slot sequence counter, `get` returns a copied `Name` that is whole or retried, and `set`
+is a safe fn. The `UnsafeCell`, its `unsafe impl Sync`, the raw row borrow in `get` and the write in `set`
+(and `set`'s `unsafe fn`) all go. A fall, recorded.
+
+## `memory/mod.rs` 1 -> 2 (2026-10-31): a failed spawn gives its address space back
+
+backlog/90 D15, kernel-audit T1 and A5-11. A spawn that failed after building its page table leaked every
+frame it had mapped. `memory::UnstartedSpace` owns the root from the loader's `PageTable::new` until the
+task is committed and, dropped while armed, gives it back through `reclaim_unstarted_address_space`: the
+same two arch calls the kill path makes for a dead task. The `unsafe` is here, in a permitted layer, so
+`loader.rs` and `task/mod.rs` stay at their grandfathered floors (18.5).
+
+| Block | Why it is sound |
+|---|---|
+| `reclaim_unstarted_address_space`: `reclaim_user_frames` + `free_page_table_root` (1) | By the fn's contract the root belongs to a task that never ran: no core has it installed and nothing else points into it, which is what both calls require of a dead task's root. Its one caller is `UnstartedSpace`, the only owner of the root until the task is committed |
+
+## `task/mod.rs` 7 -> 6 (2026-12-06): the user stack's frames come from `alloc_zeroed_placed`
+
+MISCIS-Lean discovery report, section 12, item 5. Each user-stack page took a frame, zeroed it with a raw
+`write_bytes` through the HHDM, and mapped it; a map that failed left the frame held by nobody. The stack now
+takes each page through `memory::allocator::alloc_zeroed_placed`, which zeroes the frame and gives it back if
+the map fails, so the zeroing block here goes. The ELF loader's pages and the context page take the same route,
+inside their existing blocks. A fall, recorded.

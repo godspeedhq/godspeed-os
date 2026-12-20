@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `download <link> <path>`: one file from a web server, written to this machine's disk (`utilities/65_download.md`).
 //!
 //! **In this program, and not one of its own, on purpose.** It needs exactly what the package manager already has
@@ -28,7 +28,7 @@ use godspeed::{self as gs, ServiceContext};
 
 use crate::config::{self, Url};
 use crate::http::{head_end, parse_head, Body, Head};
-use crate::https::{self, Fail, HEAD_MAX, IDLE_MS};
+use crate::https::{self, Fail, HEAD_MAX};
 use crate::{cell, Rows};
 
 /// Redirects followed before giving up: what `wget` and browsers allow, about.
@@ -312,7 +312,7 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
 /// GET over plain HTTP: the same framing (`http.rs`) and stall bound as `https.rs`, with no TLS between. The body
 /// goes to `sink` only for a 200, which `on_head` is told about first; any other answer comes back with its head
 /// and nothing delivered.
-fn plain_get(ctx: &ServiceContext, u: &Url<'_>, timeout: u32, on_head: &mut dyn FnMut(&Head) -> bool,
+pub(crate) fn plain_get(ctx: &ServiceContext, u: &Url<'_>, timeout: u32, on_head: &mut dyn FnMut(&Head) -> bool,
              sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<Head, Fail> {
     let mut net = gs::net::Net::new(ctx);
     let ip = net.resolve(u.host).map_err(Fail::Resolve)?;
@@ -329,11 +329,12 @@ fn plain_exchange(ctx: &ServiceContext, stream: &mut gs::net::Stream<'_, '_>, u:
     let mut req = [0u8; 512];
     let n = https::request(&mut req, u.host, u.base);
     let mut off = 0usize;
+    let mut quiet = None;
     while off < n {
         let took = stream.send(&req[off..n]).map_err(|_| Fail::Transport)?;
-        if took > 0 { moved = gs::task::uptime_secs(ctx); } else {
+        if took > 0 { moved = gs::task::uptime_secs(ctx); quiet = None; } else {
             if stalled(moved) { return Err(Fail::Timeout); }
-            gs::task::sleep_ms(ctx, IDLE_MS);
+            https::idle(ctx, &mut quiet);
         }
         off += took;
     }
@@ -353,10 +354,11 @@ fn plain_exchange(ctx: &ServiceContext, stream: &mut gs::net::Stream<'_, '_>, u:
         };
         if got == 0 {
             if stalled(moved) { return Err(Fail::Timeout); }
-            gs::task::sleep_ms(ctx, IDLE_MS);
+            https::idle(ctx, &mut quiet);
             continue;
         }
         moved = gs::task::uptime_secs(ctx);
+        quiet = None;
         let mut from = 0usize;
         if head.is_none() {
             let before = head_len;

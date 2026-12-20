@@ -1,7 +1,8 @@
 # IPC efficiency - backlog
 
-**Status:** tracked as [`backlog/10-ipc-efficiency.md`](../backlog/10-ipc-efficiency.md) - the status
-lives there, the reasoning lives here. Nothing here is built. Recorded because the cost it addresses grows with every
+**Status:** tracked as [`backlog/not_required/10-ipc-efficiency.md`](../backlog/not_required/10-ipc-efficiency.md) - the status
+lives there, the reasoning lives here. One idea here is built: batching the block protocol (`OP_WRITE_BLOCKS`,
+`OP_READ_BLOCKS`, under `backlog/93`); the entry is no longer required, and the rest is unbuilt. Recorded because the cost it addresses grows with every
 step of §4.4's kernel-shrinking work, and the decisions are easier to make before a hot path depends
 on them.
 
@@ -41,7 +42,7 @@ of round trips, not the cost of one.
 
 **Does this become an IPC in a loop, or an IPC once at setup?**
 
-Once at setup is free. D3's `ask_bdf_for_class` runs about six times a boot: ~300 us total, irrelevant.
+Once at setup is free. D3's `ask_bdf_answer` runs about six times a boot: ~300 us total, irrelevant.
 Drivers are usually safe for a different reason - device latency swamps the message. A measured block
 operation took 31 ms, of which IPC is roughly 0.2%.
 

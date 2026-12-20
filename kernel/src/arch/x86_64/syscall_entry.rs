@@ -144,8 +144,12 @@ pub fn validate_user_ptr(ptr: u64, len: usize) -> bool {
 // a user VA while the flag is set is a bad USER pointer, so it kills the caller (like
 // a ring-3 fault) and the system continues. The flag is set NARROWLY (never for a
 // whole syscall), so a genuine kernel bug that faults elsewhere still halts loudly.
-// IF=0 in syscall context => no same-core nesting; per-core => cross-core copies are
-// independent.
+// Per-core => cross-core copies are independent. Same-core: each guarded copy runs with
+// interrupts MASKED (`local_irq_save` around set, copy, clear). A syscall is not IF=0 throughout -
+// a copy after a blocking wait runs with interrupts on - so unmasked, a task preempted mid-copy let
+// the next task's copy on this core clear the shared flag (its own fault then halted the kernel), and
+// a task killed from another core mid-copy left the flag set, so a later genuine kernel fault on this
+// core was taken for a user copy and killed a task instead of halting (backlog/90 D19, A10-2).
 // ---------------------------------------------------------------------------
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -167,6 +171,9 @@ static USER_READ_SCRATCH: PerCoreMut<[u8; crate::ipc::message::MAX_MESSAGE_SIZE]
 pub fn init_percore_arenas(n: usize) {
     USER_COPY_ACTIVE.init_with(n, |_| AtomicBool::new(false));
     USER_READ_SCRATCH.init_with(n, |_| [0u8; crate::ipc::message::MAX_MESSAGE_SIZE]);
+    // The timer and interrupt bookkeeping, one slot per core rather than a fixed 64 (backlog/fixed/128).
+    super::boot::init_timer_arena(n);
+    super::init_irq_debug_arena(n);
 }
 
 /// True iff `core` is mid user-copy - consulted by `pf_handler` to attribute a CPL0 user-VA fault to a
@@ -209,12 +216,14 @@ pub fn copy_user_to_kernel(src: u64, dst: *mut u8, len: usize) -> bool {
     if !validate_user_ptr(src, len) { return false; }
     let core = crate::task::scheduler::current_core_id();
     if core >= num_cores() { return false; }
+    let irq = super::interrupts::local_irq_save(); // one copy, unpreemptible (D19, header)
     USER_COPY_ACTIVE.get(core).store(true, Ordering::SeqCst);
     // SAFETY: `[src, src+len)` is a validated user range and `len` <= one page; `dst` is supplied by
     // the caller, which owns it (the loader passes a just-allocated, HHDM-mapped frame). A fault on
     // the source does not return here - `pf_handler` kills the caller while the guard is set.
     unsafe { core::ptr::copy_nonoverlapping(src as *const u8, dst, len) };
     USER_COPY_ACTIVE.get(core).store(false, Ordering::SeqCst);
+    super::interrupts::local_irq_restore(irq);
     true
 }
 
@@ -230,9 +239,11 @@ pub fn read_user_bytes(ptr: u64, len: usize) -> Option<&'static [u8]> {
     if len > crate::ipc::message::MAX_MESSAGE_SIZE { return None; }
     let core = crate::task::scheduler::current_core_id();
     if core >= num_cores() { return None; }
-    // Base of this core's scratch arena slot (single-owner: only this core, inside an IF=0 syscall,
-    // touches its slot - no aliasing, no same-core nesting).
+    // Base of this core's scratch arena slot (single-owner: only this core touches its slot, and the
+    // copy below runs masked, so no same-core nesting; the returned slice lives only until the next
+    // read or reschedule on this core, as the doc comment above says).
     let base = USER_READ_SCRATCH.as_mut_ptr(core).cast::<u8>();
+    let irq = super::interrupts::local_irq_save(); // one copy, unpreemptible (D19, header)
     USER_COPY_ACTIVE.get(core).store(true, Ordering::SeqCst);
     // SAFETY: `[ptr, ptr+len)` is a validated user range; `base` is this core's scratch
     // of MAX_MESSAGE_SIZE >= len bytes. If a source page is unmapped the CPL0 #PF is
@@ -240,6 +251,7 @@ pub fn read_user_bytes(ptr: u64, len: usize) -> Option<&'static [u8]> {
     // never faults the kernel and never returns from the fault.
     unsafe { core::ptr::copy_nonoverlapping(ptr as *const u8, base, len) };
     USER_COPY_ACTIVE.get(core).store(false, Ordering::SeqCst);
+    super::interrupts::local_irq_restore(irq);
     // SAFETY: `base` points to `len` bytes just initialised in the arena scratch slot.
     Some(unsafe { core::slice::from_raw_parts(base as *const u8, len) })
 }
@@ -251,12 +263,14 @@ pub fn write_user_bytes(dst: u64, src: &[u8]) -> bool {
     if !validate_user_ptr(dst, src.len()) { return false; }
     let core = crate::task::scheduler::current_core_id();
     if core >= num_cores() { return false; }
+    let irq = super::interrupts::local_irq_save(); // one copy, unpreemptible (D19, header)
     USER_COPY_ACTIVE.get(core).store(true, Ordering::SeqCst);
     // SAFETY: range validated; user-space VA disjoint from kernel. If `dst` is unmapped
     // or read-only the CPL0 #PF is caught by pf_handler (USER_COPY_ACTIVE set -> the
     // caller is killed), so this copy never halts the kernel.
     unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst as *mut u8, src.len()) };
     USER_COPY_ACTIVE.get(core).store(false, Ordering::SeqCst);
+    super::interrupts::local_irq_restore(irq);
     true
 }
 
@@ -283,6 +297,7 @@ pub fn read_cycle_counter() -> u64 {
 pub unsafe extern "C" fn cstar_entry() {
     // SAFETY: no stack or GS access; just disables interrupts and halts.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "cli",
         "1: hlt",
         "jmp 1b",
@@ -295,7 +310,7 @@ pub unsafe extern "C" fn cstar_entry() {
 ///   RCX = saved user RIP (return address for ring-3 resume)
 ///   R11 = saved user RFLAGS
 ///   RSP = user RSP (CPU does NOT change it)
-///   RFLAGS masked by SFMASK (IF cleared by our SFMASK = 0x200)
+///   RFLAGS masked by SFMASK (IF, TF, DF, NT and AC cleared; `boot::init_syscall`)
 ///
 /// We return to ring-3 via IRETQ (not SYSRETQ) because on KVM with AMD host
 /// CPUs, SYSRETQ sets SS = STAR+8 = 0x20 (RPL=0) instead of 0x23 (RPL=3).
@@ -330,6 +345,7 @@ pub unsafe extern "C" fn syscall_entry() {
     // GS invariant: swapgs before iretq sets GS.base=0 (user) and
     // KERNEL_GS_BASE=kernel_ptr, so the next SYSCALL's swapgs restores it.
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         "swapgs",
         "mov gs:[0], rsp",      // save user RSP → PER_CORE_SYSCALL.user_rsp
         "mov rsp, gs:[8]",      // load kernel RSP ← PER_CORE_SYSCALL.kernel_rsp
@@ -381,6 +397,7 @@ pub unsafe extern "C" fn syscall_entry() {
 #[unsafe(naked)]
 pub unsafe extern "C" fn ud2_syscall_entry() {
     core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
         // CPL check: saved CS is at [rsp+8] in the CPU exception frame.
         // CS=0x08 → ring-0 kernel ud2 (unexpected crash); CS=0x2b → ring-3 syscall.
         "mov r11, [rsp + 8]",

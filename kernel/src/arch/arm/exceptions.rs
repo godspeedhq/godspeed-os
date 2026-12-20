@@ -79,6 +79,11 @@ fn fault_cause(status: u32) -> &'static [u8] {
 /// `extern "C"` and `-> !` because the stubs `b` here rather than `bl` - there is no return.
 #[no_mangle]
 extern "C" fn arm_exception_report(kind: u32, pc: u32, status: u32, addr: u32) -> ! {
+    // Stop queueing first, as a panic does: every core is about to halt, so a line handed to the serial
+    // ring may never be drained. `halt_all_cores` empties the byte ring these writes still use before the
+    // SMP writers exist. Without both, a kernel fault on real hardware printed nothing at all, and QEMU,
+    // whose UART never backs up, showed the report anyway.
+    super::serial_enter_panic_mode();
     pl011_write(b"\r\n\r\n=== GodspeedOS arm32 EXCEPTION: ");
     pl011_write(kind_name(kind));
     pl011_write(b" ===\r\n");
@@ -102,7 +107,7 @@ extern "C" fn arm_exception_report(kind: u32, pc: u32, status: u32, addr: u32) -
     // not yet kill a task, which stopped being true and sent a reader after the wrong problem.
     pl011_write(b"  a fault in the kernel itself - halting every core.\r\n\r\n");
     // Every core, not just this one (CLAUDE.md 6.2, 19): the others would otherwise go on running
-    // against whatever state this fault was about. `halt_all_cores` is a flag store and a park, so it
+    // against whatever state this fault was about. `halt_all_cores` is a flush of queued output, a flag store and a park, so it
     // is safe to call from a fault path that can assume nothing (backlog/fixed/80 K25; the riscv64 port's
     // same fix is K6).
     super::halt_all_cores()
@@ -335,14 +340,6 @@ unsafe extern "C" fn stub_dabt() -> ! {
     )
 }
 
-/// A USER-mode task took a data or prefetch abort: it touched memory it does not own. Kill just that
-/// task; the kernel and every other task keep running (§10.4 "a protection violation is unrecoverable -
-/// the service is terminated", and the C2/A14/A15 fault-kills-task-not-kernel property, now on ARM).
-///
-/// Reached from `stub_dabt`/`stub_pabt` already in SVC mode, on the faulting task's own kernel stack,
-/// with IRQs masked (abort entry). Never returns: `kill_current` sets the task Dead and switches to the
-/// next runnable task - `yield_current`'s Dead path saves the abandoned handler context to
-/// `CORE_DEAD_CTX` (not the task slot, so no use-after-free) and never resumes it.
 /// Data-abort entry (`stub_dabt`): the status came from DFSR, the address from DFAR.
 extern "C" fn arm_user_fault_kill(pc: u32, addr: u32, fsr: u32, sp_usr: u32) -> ! {
     user_fault_kill(pc, addr, fsr, sp_usr, "data")
@@ -362,6 +359,15 @@ extern "C" fn arm_user_fault_kill_undef(pc: u32, _addr: u32, _fsr: u32, sp_usr: 
     user_fault_kill(pc, 0, 0, sp_usr, "undefined-instruction")
 }
 
+/// A USER-mode task took a data or prefetch abort: it touched memory it does not own. Kill just that
+/// task; the kernel and every other task keep running (§10.4 "a protection violation is unrecoverable -
+/// the service is terminated", and the C2/A14/A15 fault-kills-task-not-kernel property, now on ARM).
+///
+/// Reached from `stub_dabt`/`stub_pabt` already in SVC mode, on the faulting task's own kernel stack,
+/// with IRQs masked (abort entry). Never returns: `kill_current` sets the task Dead and switches to the
+/// next runnable task - `yield_current` saves the abandoned handler context to the task's own slot, which
+/// stays reserved until this core has left it (backlog/90 D10), or to `CORE_DEAD_CTX` when nothing else is
+/// runnable, and never resumes it.
 fn user_fault_kill(pc: u32, addr: u32, dfsr: u32, sp_usr: u32, kind: &str) -> ! {
     let slot = crate::task::scheduler::current_task_slot();
     // NAME the task, do not just number it. Slots are RECYCLED: during a chaos run a service is killed

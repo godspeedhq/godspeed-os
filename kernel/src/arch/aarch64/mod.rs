@@ -852,6 +852,20 @@ extern "C" fn boot_high() -> ! {
         // turn into a loud one.
         crate::task::install_kstack_guards();
 
+        // What `mmu::enable` made of the kernel's W^X, now that a line can be printed (backlog/90 D21).
+        mmu::report_wx();
+        // `kernel-wx-test`: write one byte of the kernel's own code back to itself, so W^X is shown to
+        // refuse it - a permission fault, reported - where the old map took it in silence (backlog/90 D21).
+        #[cfg(feature = "kernel-wx-test")]
+        {
+            crate::kprintln!("kernel-wx-test: writing to the kernel's own text");
+            let at = mmu::report_wx as *const () as *mut u8;
+            // SAFETY: test builds only. The byte written is the byte read, so the image is unchanged if
+            // the store is allowed; with W^X it faults, which is the point.
+            unsafe { at.write_volatile(at.read_volatile()) };
+            crate::kprintln!("kernel-wx-test: the write to text was ALLOWED");
+        }
+
         // The neutral subsystems, in the order the x86 boot brings them up. Done HERE rather than only
         // in the scheduler demo, because a real syscall reaches `current_task_lookup_cap`, which indexes
         // per-core state - and reaching that before it exists is how the user-copy seam went silent
@@ -859,15 +873,26 @@ extern "C" fn boot_high() -> ! {
         // Release the other cores FIRST: `percpu_init` sizes its per-core arenas from `ap_count()`, so
         // it has to run after they have checked in. They park immediately afterwards and do not enter a
         // scheduler until `release_secondaries` says the arenas exist.
+        //
+        // Sized for EVERY secondary released, not for those that checked in within the second. They were
+        // the same number only when all three were on time: `release_secondaries` lets every parked core
+        // go by hardware id, so a core that checked in late - or one numbered past a late one - ran on
+        // arenas sized without it, indexing past their end (backlog/90 D17). A slot for a core that never
+        // arrives costs a little memory and nothing else, since placement and the watchdog ask by READY id.
         #[cfg(feature = "pi4-smp")]
         {
-            let up = smp_boot::start_secondaries();
-            AP_COUNT.store(up as u32, core::sync::atomic::Ordering::Release);
+            let _up = smp_boot::start_secondaries();
+            AP_COUNT.store(smp_boot::SECONDARIES as u32, core::sync::atomic::Ordering::Release);
         }
 
         crate::smp::percpu_init(&bi);
         crate::task::scheduler::init_arenas(crate::smp::percpu::num_cores());
         crate::capability::init();
+        // 6.4 asks that whether DMA can be confined be SAID at boot. This board has no IOMMU (no SMMU is
+        // wired up on any Pi), so `iommu::confine_device` refuses every request; said once, in the shape
+        // x86 and riscv64 use, so nobody reading the log believes a DMA driver is confined (backlog/90 D21,
+        // SEC-34).
+        crate::kprintln!("iommu: none on this board (no SMMU) - a driver given a DMA arena is not confined, and drivers stay in TCB (CLAUDE.md 6.4)");
 
         // Tell the neutral SMP layer this core exists. Easy to omit, because almost nothing notices:
         // most placement paths fall back with `.max(1)` and land on core 0 regardless. The one that
@@ -938,7 +963,8 @@ extern "C" fn boot_high() -> ! {
             // second path also has to be kept working to be worth having, and this one was not being
             // exercised. The driver is deleted, so this is the only path and cannot rot.
             //
-            // `soc_nic_present` is what gates the DMA arena (`HwClass::needs_dma`), and it is set HERE
+            // `GENET_PRESENT`, which `soc_nic` reads, is what gates the DMA arena (`HwClass::needs_dma`
+            // through `found()`), and it is set HERE
             // rather than after a bring-up that no longer happens. Its meaning is "a NIC this port
             // can drive was found", which a probed-and-present GENET satisfies.
             GENET_PRESENT.store(true, core::sync::atomic::Ordering::Release);
@@ -1198,9 +1224,9 @@ pub enum MemoryKind {
 }
 
 // ---- Lifecycle ----
-/// How many secondaries came up. Zero without the SMP feature, and zero if none checked in - both of
-/// which leave the machine correctly running single-core rather than indexing arenas for cores that do
-/// not exist.
+/// How many secondaries were RELEASED, which is what the per-core arenas are sized for: zero without
+/// the SMP feature, else every one, whether or not it checked in in time (a late one still runs; D17).
+/// Which of them reached the scheduler is `smp::core::is_ready`, not this.
 #[cfg(feature = "pi4")]
 static AP_COUNT: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "pi4")]
@@ -1239,12 +1265,12 @@ pub const DRIVER_MMIO_VA: u64 = 0x6000_0000;
 /// **BY DEVICE KIND, NEVER BY SERVICE NAME** (`docs/audio.md`, "No service names in the kernel"). Keyed
 /// on the name, this was the name-keyed authority table `docs/service-ownership.md` says cannot be
 /// enforced once the supervisor holds the images. The kind is what the spawn request asks for.
-pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u64, u64)> {
+pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32, param: u32) -> Option<(u64, u64)> {
     #[cfg(not(feature = "pi4"))]
     {
         // No fixed peripheral windows on the QEMU `virt` variant: it has no GENET and no Pi
         // peripherals at all, so there is nothing to grant.
-        let _ = (pt, kind);
+        let _ = (pt, kind, param);
         None
     }
 
@@ -1277,14 +1303,18 @@ pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u
             // channel: no more DMA reach than an unconfined driver has on this board anyway (6.4), and
             // more than the grant names, which is recorded.
             k::AUDIO_PWM if fixed_device_present(k::AUDIO_PWM) => {
-                if !audio_jack_prepare() {
+                let Some(divi) = audio_pwm_divider(param) else {
+                    crate::kprintln!("audio: a PWM clock of {} Hz cannot be made from PLLD ({} Hz) by an integer divider - REFUSED, no window granted", param, PLLD_HZ);
+                    return None;
+                };
+                if !audio_jack_prepare(divi) {
                     crate::kprintln!("audio: the PWM clock did not report stopping - started anyway; the driver will say what it hears");
                 }
                 let flags = PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE
                     | PageFlags::NO_EXEC | PageFlags::PCD;
                 pt.map(VirtAddr(DRIVER_MMIO_VA), PhysAddr(0xFE20_C000), flags).ok()?;
                 pt.map(VirtAddr(DRIVER_MMIO_VA + 0x1000), PhysAddr(0xFE00_7000), flags).ok()?;
-                crate::kprintln!("audio: jack pins 40/41 on PWM1, PWM clock PLLD/{} - granting PWM + DMA", AUDIO_PWM_DIVI);
+                crate::kprintln!("audio: jack pins 40/41 on PWM1, PWM clock PLLD/{} = {} Hz - granting PWM + DMA", divi, param);
                 return Some((DRIVER_MMIO_VA, 0x2000));
             }
             _ => return None,
@@ -1300,20 +1330,6 @@ pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u
     }
 }
 
-// NO in-kernel network device on this arch, by design.
-//
-// These three hooks exist because the neutral `NET_DEVICE` syscalls (42-44) are arch-agnostic. Here
-// they are deliberately inert: the NIC is driven by the `nic-driver` SERVICE through its own register
-// window, so a frame never passes through the kernel at all. (Note 2026-10-09: this said the Pi 2's
-// hooks front an in-kernel USB-net adapter and that `nic-driver` still holds NET_DEVICE here. Neither
-// holds now: every port's hooks answer "no device", and the supervisor's spawn table no longer grants
-// NET_DEVICE - see the `console` row's neighbour in `services/supervisor/src/main.rs`.)
-//
-// Returning false/0/None is the honest answer, not a fallback: there IS no kernel network device, and
-// a service that asked would be told so rather than quietly given nothing.
-pub fn net_frame_tx(_frame: &[u8]) -> bool {
-    false
-}
 /// The BCM2711's RNG200 block.
 #[cfg(feature = "pi4")]
 const RNG200_BASE: usize = 0xFE10_4000;
@@ -1556,51 +1572,7 @@ pub fn emmc_base_clock_hz() -> u32 { 0 }
 /// No board mailbox on this architecture: the driver uses whatever the chip holds. See query 23.
 pub fn board_mac_packed() -> Option<u64> { None }
 
-/// USB mass-storage block device. NO port has an in-kernel USB stack any more - `arch/arm/dwc2.rs`
-/// and `arch/aarch64/xhci.rs` were both deleted (§6.4, 2026-08-09 and 2026-08-17) - so disks are
-/// userspace drivers everywhere and this always answers "no device". The USB_DISK syscalls (46-49)
-/// are a dead ABI; nothing holds the capability (`task/mod.rs`: `usb_disk: false`).
-/// Storage on this board is a USB stick, never the SD card.
-///
-/// The Pi 4 has a single SD slot and boots from it: firmware, kernel image, FAT partition. GSFS puts
-/// its superblock at LBA 0, exactly where that card's partition table is, so handing the card to the
-/// filesystem overwrites the boot medium. The 32-bit port established that the hard way - it corrupted
-/// two boot cards to RAW before the SD backend was withdrawn - and this board has the same topology,
-/// so it inherits the same rule rather than rediscovering it.
-///
-/// **The kernel drives no USB at all, so there is no in-kernel disk: reported, not hidden.**
-/// These four entry points exist only because the USB stack was in the kernel; hand the controller to
-/// the `xhci` SERVICE and the kernel has no way to reach a mass-storage device - nor should it.
-/// Answering 0/false makes `usb_disk_absent()` true, which is the syscall's existing "no stick plugged
-/// in" answer. (Note 2026-10-09: this once said the service was HID-only, so nothing picked the disk
-/// up. That closed the way it said it should: the `xhci` service drives mass storage too, and
-/// `block-driver` reaches the stick through it over IPC - the boot line beside the PCIe probe says so.
-/// These entry points are simply unused on this port.)
-#[cfg(feature = "pi4")]
-pub fn usb_disk_sectors() -> u64 {
-    0
-}
-#[cfg(feature = "pi4")]
-pub fn usb_disk_read(lba: u64, dst: &mut [u8]) -> bool {
-    let _ = (lba, dst); false
-}
-#[cfg(feature = "pi4")]
-pub fn usb_disk_write(lba: u64, src: &[u8]) -> bool {
-    let _ = (lba, src); false
-}
-#[cfg(feature = "pi4")]
-pub fn usb_disk_flush() -> bool {
-    false
-}
 
-#[cfg(not(feature = "pi4"))]
-pub fn usb_disk_sectors() -> u64 { 0 }
-#[cfg(not(feature = "pi4"))]
-pub fn usb_disk_read(_lba: u64, _dst: &mut [u8]) -> bool { false }
-#[cfg(not(feature = "pi4"))]
-pub fn usb_disk_write(_lba: u64, _src: &[u8]) -> bool { false }
-#[cfg(not(feature = "pi4"))]
-pub fn usb_disk_flush() -> bool { false }
 /// No-op: this arch counts every IRQ in its own dispatcher, not on the timer path.
 pub fn note_irq(_vector: u32) {}
 
@@ -1667,33 +1639,11 @@ pub fn fb_commit(
     _x: usize, _y: usize, _w: usize, _h: usize,
 ) {}
 
-#[cfg(feature = "pi4")]
-pub fn usb_disk_busy() -> bool {
-    false
-}
-#[cfg(not(feature = "pi4"))]
-pub fn usb_disk_busy() -> bool { false }
-/// Is there no USB disk attached at all? Distinct from busy - see `USB_DISK_ABSENT` in the syscall
-/// dispatch. This arch has no USB-disk backend, so a request never reaches one and the question is
-/// moot; the read/write primitives already answer false.
-#[cfg(feature = "pi4")]
-pub fn usb_disk_absent() -> bool {
-    true
-}
-#[cfg(not(feature = "pi4"))]
-pub fn usb_disk_absent() -> bool { true }
 
 
 // No GPIO on this arch (the ARM `gpio` shell command is Pi-only).
 pub fn gpio_op(_op: u32, _pin: u32) -> i64 { -1 }
-pub fn net_frame_rx(_dst: &mut [u8]) -> usize {
-    0
-}
 
-/// The station address and the live link state, for a driver service that has to report both.
-pub fn net_info() -> Option<([u8; 6], bool)> {
-    None
-}
 pub use syscall_entry::{read_cycle_counter, read_user_bytes, validate_user_ptr, write_user_bytes, copy_user_to_kernel};
 
 /// Switch to a new stack top - `sp` on AArch64. `#[inline(always)]` for the same reason as x86.
@@ -1728,7 +1678,7 @@ pub fn park_core_forever() -> ! {
     // SAFETY: masking DAIF and halting is always valid at EL1, and this never returns, so no state is
     // left inconsistent by the mask.
     unsafe {
-        core::arch::asm!("msr daifset, #0xf", options(nomem, nostack));
+        core::arch::asm!("msr daifset, #0xf", options(nostack));
         loop { core::arch::asm!("wfi", options(nomem, nostack)); }
     }
 }
@@ -2337,6 +2287,15 @@ pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {
     // Queued like the kernel log, and against the SAME ring - the wire does not care which side of
     // the syscall boundary a byte came from, and serialising only one of the two is what left the
     // visible half of the log still shredded.
+    //
+    // Output from the foreground owner RENEWS its claim, as on the Pi 2 (`arch/arm`). `to_fb` is true exactly when
+    // the writer owns the console or nobody does - the gate's own predicate - and drawing is the evidence a
+    // full-screen app is still doing its job. Nothing renewed it here, so every claim lapsed 45 s after it was
+    // taken, whatever the owner drew: `chaos max-carnage` lost the console part-way through on the Pi 4 card
+    // (2026-12-11, `its claim lapsed` with chaos still drawing), and the shell could take keys meant for chaos.
+    if to_fb && CONSOLE_FOREGROUND.load(Ordering::Acquire) != u32::MAX {
+        CONSOLE_FG_RENEWED.store(read_cycle_counter(), Ordering::Relaxed);
+    }
     serial_emit(s, false);
     // The gate is now real: `false` means a full-screen app owns the display, so this text belongs on
     // serial only.
@@ -2346,7 +2305,9 @@ pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {
 }
 #[cfg(not(feature = "pi4"))]
 pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {}
-pub fn set_console_echo(on: bool) {}
+/// The kernel echoes nothing on this port, so there is nothing to turn on or off; `ConsoleEcho` answers -1
+/// (backlog/90 D27).
+pub fn set_console_echo(on: bool) -> bool { false }
 
 // Console FOREGROUND. `u32::MAX` = unclaimed (anyone may read, everything reaches the display);
 // otherwise the task slot of the full-screen app that owns the console.
@@ -2375,9 +2336,10 @@ static CONSOLE_FG_RENEWED: portable_atomic::AtomicU64 = portable_atomic::AtomicU
 
 /// Claim exclusive console input and output, for a BOUNDED term.
 #[cfg(feature = "pi4")]
-pub fn claim_console_foreground(task_slot: u32) {
+pub fn claim_console_foreground(task_slot: u32) -> bool {
     CONSOLE_FG_RENEWED.store(read_cycle_counter(), Ordering::Relaxed);
     CONSOLE_FOREGROUND.store(task_slot, Ordering::Release);
+    true
 }
 
 /// Has the current claim lapsed? Released and reported once, at the moment it happens (invariant 12).
@@ -2398,9 +2360,10 @@ fn console_fg_lapsed() -> bool {
 }
 
 #[cfg(feature = "pi4")]
-pub fn release_console_foreground() {
+pub fn release_console_foreground() -> bool {
     CONSOLE_FOREGROUND.store(u32::MAX, Ordering::Release);
     wake_console_waiter();
+    true
 }
 
 #[cfg(feature = "pi4")]
@@ -2493,18 +2456,18 @@ fn wake_console_waiter() {
 }
 
 #[cfg(not(feature = "pi4"))]
-pub fn claim_console_foreground(task_slot: u32) {}
+pub fn claim_console_foreground(task_slot: u32) -> bool { false }
 #[cfg(not(feature = "pi4"))]
-pub fn release_console_foreground() {}
+pub fn release_console_foreground() -> bool { false }
 #[cfg(not(feature = "pi4"))]
 pub fn release_console_foreground_if_owner(task_slot: u32) {}
 #[cfg(not(feature = "pi4"))]
 pub fn console_foreground_allows(task_slot: u32) -> bool { true }
 /// The shell has the console: dismiss the boot screen and present a clean prompt.
 #[cfg(feature = "pi4")]
-pub fn console_boot_complete() { video::boot_complete(); }
+pub fn console_boot_complete() -> bool { video::boot_complete(); true }
 #[cfg(not(feature = "pi4"))]
-pub fn console_boot_complete() {}
+pub fn console_boot_complete() -> bool { false }
 /// A non-UART producer (a keyboard) delivering one byte to the console input ring.
 #[cfg(feature = "pi4")]
 pub fn console_push_byte(b: u8) { uart_rx::push(b) }
@@ -2655,7 +2618,7 @@ pub mod page_tables {
         // and why it is intermittent rather than reliable.
         //
         // `dsb ishst` is the whole obligation: make the stores visible inner-shareable before the space
-        // is installed anywhere. This is the SEC-25/SEC-27 weak-memory contract in `arch/CLAUDE.md` -
+        // is installed anywhere. This is the SEC-25/SEC-27 weak-memory contract in `arch/README.md` -
         // "every `arch::imp` primitive owes a documented SEMANTIC, not just a signature" - met at the
         // one point where a new address space becomes reachable.
         //
@@ -2765,6 +2728,9 @@ pub mod page_tables {
     pub const PHYS_IS_IDENTITY: bool = false;
     #[cfg(not(feature = "pi4"))]
     pub const PHYS_IS_IDENTITY: bool = true;
+    /// The lowest physical address the frame allocator may hand out. Nothing below it is reserved on this
+    /// port (x86 reserves its first 1 MiB to firmware; backlog/fixed/134).
+    pub const FIRST_ALLOCATABLE_PHYS: u64 = 0;
 
     /// No bootloader placed page tables for this port - the kernel builds its own, in `.bss` inside
     /// the kernel image, which the memory map already excludes from usable RAM. So there is nothing
@@ -2797,7 +2763,7 @@ pub mod page_tables {
 
     /// Install an address space.
     ///
-    /// **No TLB maintenance here, and that is deliberate** (SEC-26, `arch/CLAUDE.md`): on AArch64 a
+    /// **No TLB maintenance here, and that is deliberate** (SEC-26, `arch/README.md`): on AArch64 a
     /// `TTBR0_EL1` write flushes nothing, so an address-space *change* must invalidate - and it does,
     /// in `context::switch_context`, which is the only path that switches between two task spaces.
     /// It is a seam member every port answers. No neutral code calls it since the shootdown path that
@@ -3033,6 +2999,8 @@ pub mod interrupts {
     /// `Full` is the ANSWER, not a stub: it says "no capacity", which is a state arm32 also reports.
     pub fn hires_arm(_slot: u32, _us: u32) -> Armed { Armed::Full }
     pub fn hires_release(_slot: u32) {}
+    /// Nothing is ever armed here, so nothing is pending.
+    pub fn hires_pending(_slot: u32) -> bool { false }
 
     pub const XHCI_MSI_VECTOR: u8 = 0x28;
 
@@ -3058,12 +3026,14 @@ pub mod interrupts {
     #[cfg(feature = "pi4")]
     pub fn enable_interrupts() {
         // SAFETY: unmasking IRQs at EL1 is architecturally always valid.
-        unsafe { core::arch::asm!("msr daifclr, #2", options(nomem, nostack)) };
+        unsafe { core::arch::asm!("msr daifclr, #2", options(nostack)) };
     }
     #[cfg(feature = "pi4")]
     pub fn disable_interrupts() {
+        // NOT `nomem`, on purpose: masking interrupts is what protects the memory a critical section
+        // touches, so the compiler must not move those accesses across it (backlog/90 D28).
         // SAFETY: masking IRQs at EL1 is architecturally always valid.
-        unsafe { core::arch::asm!("msr daifset, #2", options(nomem, nostack)) };
+        unsafe { core::arch::asm!("msr daifset, #2", options(nostack)) };
     }
     /// Returns whether IRQs were ENABLED, matching the neutral `local_irq_restore(was_enabled)`
     /// contract. Note the inversion: `DAIF.I` set means masked, so "enabled" is the bit being clear.
@@ -3161,7 +3131,8 @@ pub mod interrupts {
     #[cfg(not(feature = "pi4"))]
     pub fn idle_can_halt() -> bool { false }
     pub fn send_eoi() {}                                     // GIC EOIR
-    pub fn fire_test_irq(irq: u8) {}
+    /// No software-injected interrupt here; `FireIrq` answers -1 (backlog/90 D27).
+    pub fn fire_test_irq(irq: u8) -> bool { false }
 }
 
 // ---------------------------------------------------------------------------
@@ -3199,45 +3170,18 @@ pub mod rtc {
     pub use crate::clock::epoch_secs;
     pub fn capture_boot_time() {}
     pub fn boot_datetime() -> u64 { 0 }
-    /// Where the network-supplied wall clock is anchored: the real epoch at the moment it was set,
-    /// minus the monotonic seconds already elapsed. Zero until SNTP succeeds, and `date` shows zeros
-    /// rather than inventing a time.
-    static WALL_EPOCH_BASE: portable_atomic::AtomicI64 = portable_atomic::AtomicI64::new(0);
-
-    /// The packed wall-clock datetime (query 11). Reconstructed from the SNTP anchor plus monotonic
-    /// seconds, because the Pi 4 has no hardware clock to read.
-    pub fn read_datetime() -> u64 {
-        let base = WALL_EPOCH_BASE.load(core::sync::atomic::Ordering::Relaxed);
-        if base == 0 {
-            return 0; // no wall clock yet
-        }
-        crate::clock::packed_from_epoch(base + now_epoch_monotonic())
-    }
-
-    /// Adopt a wall clock from the network.
-    ///
-    /// **The Pi 4 has no RTC**, so a network time IS the authority here - exactly as on the Pi 2. This
-    /// returned `false` while the port had no networking, and the generic layer reads that as "this
-    /// board's hardware clock is the authority" and refuses the value. Once SNTP worked, that stale
-    /// `false` meant net-stack completed the whole exchange, got a correct epoch from a real server,
-    /// and had it thrown away one call from the finish line.
-    ///
-    /// Anchors base = epoch - monotonic, so every later read reconstructs the current time by adding
-    /// the monotonic counter back. Cap-gated at the syscall by SET_CLOCK, never ambient.
-    pub fn set_wall_clock(epoch: i64) -> bool {
-        WALL_EPOCH_BASE.store(
-            epoch - now_epoch_monotonic(),
-            core::sync::atomic::Ordering::Relaxed,
-        );
-        true
-    }
+    /// The packed hardware wall-clock datetime (query 11): 0, because the Pi 4 has no RTC. The wall clock
+    /// on this board is the `time` service's, from the network. The kernel's network-set anchor, and the
+    /// function that wrote it, had no caller after clock slice 3 and went with the dead
+    /// authority that gated it (backlog/fixed/59).
+    pub fn read_datetime() -> u64 { 0 }
     /// Seconds since the Unix epoch - or, on a board with no clock, seconds since boot.
     ///
     /// **The Pi 4 has no RTC.** Returning a constant 0 made this read as 1970 and, worse, made `uptime`
     /// stand still and `date epoch` report a negative year-0 timestamp: a machine that had been up for
     /// twenty minutes insisted it had been up for none. Seconds-since-boot is not the wall clock, but it
     /// is MONOTONIC and it is true, which is what everything measuring a duration actually needs. The
-    /// wall clock arrives with SNTP, as it did on the Pi 2, and needs the network first.
+    /// wall clock is the `time` service's, from the network, as on the Pi 2.
     pub fn now_epoch_monotonic() -> i64 { super::timer::secs_since_boot() }
 }
 
@@ -3245,7 +3189,16 @@ pub mod rtc {
 /// The Pi 4 has GENET on the SoC. Presence is what the boot probe found - the flag it used to
 /// set was `pci::NIC_FOUND`, which put a non-PCI device into a PCI variable and is exactly the
 /// conflation step D removes.
-pub fn soc_nic_present() -> bool { GENET_PRESENT.load(core::sync::atomic::Ordering::Acquire) }
+/// Which system-on-chip this is (`task::soc`): the `pi4` build is the Raspberry Pi 4's, a BCM2711 (and QEMU's
+/// `raspi4b`, which models one); without it this port is QEMU's `virt`, which has none.
+pub fn soc() -> u32 {
+    if cfg!(feature = "pi4") { crate::task::soc::BCM2711 } else { crate::task::soc::NONE }
+}
+
+pub fn soc_nic() -> u32 {
+    if GENET_PRESENT.load(core::sync::atomic::Ordering::Acquire) { crate::task::soc_nic::GENET }
+    else { crate::task::soc_nic::NONE }
+}
 
 /// Is a device of this fixed kind (`task::kind`) on this board - answered by KIND, never by the name of a
 /// service (`docs/audio.md`, "No service names in the kernel"). The audio jack (`AUDIO_PWM`): the Pi 4 has
@@ -3274,9 +3227,19 @@ const CM_PASSWORD: u32 = 0x5A << 24;
 /// PLLD, 750 MHz on this board: the steady source. PLLC is the core clock and moves with it.
 #[cfg(feature = "pi4")]
 const CM_SRC_PLLD: u32 = 6;
-/// PLLD / 6 = 125 MHz, the PWM clock `pwm-audio` divides into its sample rate (`probe_mode` 4).
+/// PLLD's rate on this board.
 #[cfg(feature = "pi4")]
-const AUDIO_PWM_DIVI: u32 = 6;
+const PLLD_HZ: u32 = 750_000_000;
+#[cfg(feature = "pi4")]
+/// The PWM clock's integer divider for `hz` from PLLD: `None` when PLLD does not divide into it exactly or the
+/// divider is outside its 12-bit field. A rate the clock cannot make is refused, never approximated. The rate is
+/// the driver's, from its contract (`hw_clock_hz`); the kernel chose the divider itself until 2026-12-14 (26.10,
+/// backlog/fixed/130).
+fn audio_pwm_divider(hz: u32) -> Option<u32> {
+    if hz == 0 || PLLD_HZ % hz != 0 { return None; }
+    let d = PLLD_HZ / hz;
+    (1..=4095).contains(&d).then_some(d)
+}
 
 /// Make the audio jack usable, as part of granting it: route its two pins to PWM1 and start the PWM
 /// clock. Both live in SHARED blocks - every pin's function in the GPIO page, every clock in the clock
@@ -3287,7 +3250,7 @@ const AUDIO_PWM_DIVI: u32 = 6;
 /// Circle's sequence (`lib/gpioclock.cpp`): kill the clock and wait for BUSY to clear, set the divider,
 /// set the source, then enable. The BUSY wait is bounded and its failure reported, not fatal.
 #[cfg(feature = "pi4")]
-fn audio_jack_prepare() -> bool {
+fn audio_jack_prepare(divi: u32) -> bool {
     // SAFETY: GPFSEL4, GPIO_PUP_PDN_CNTRL_REG2 and the clock manager's PWM pair are BCM2711 MMIO reached
     // through `mmio()`. Read-modify-write of GPFSEL4 and the pull register changes only pins 40 and 41;
     // CM_PWMCTL/DIV belong to the PWM clock alone.
@@ -3308,7 +3271,7 @@ fn audio_jack_prepare() -> bool {
         for _ in 0..1_000_000 {
             if ctl.read_volatile() & (1 << 7) == 0 { stopped = true; break; } // BUSY clear
         }
-        div.write_volatile(CM_PASSWORD | (AUDIO_PWM_DIVI << 12));
+        div.write_volatile(CM_PASSWORD | (divi << 12));
         for _ in 0..1000 { core::hint::spin_loop(); }
         ctl.write_volatile(CM_PASSWORD | CM_SRC_PLLD);
         for _ in 0..1000 { core::hint::spin_loop(); }
@@ -3334,7 +3297,7 @@ pub mod pci {
     ///
     /// A no-op where there is no BIOS to hand off from. `task/mod.rs` called it under
     /// `#[cfg(target_arch = "x86_64")]`, which is a fact about firmware written into a neutral file.
-    pub fn ehci_bios_handoff() {}
+    pub fn ehci_bios_handoff(_bdf: u32) {}
 
     /// The xHCI controller on this machine, from the generic table - `None` if there is none.
     ///
@@ -3350,15 +3313,38 @@ pub mod pci {
     pub fn xhci() -> Option<PciDevice> { find_by_class(0x0C_03_30) }
 
     /// The Pi 4 HAS PCIe and a real table - what it has NOT is a PCI ethernet controller. GENET is on the
-    /// SoC (`soc_nic_present`), so a class lookup is the right question and `None` is the right
+    /// SoC (`soc_nic`), so a class lookup is the right question and `None` is the right
     /// answer. (This comment previously said "no PCI on this port", copied from the arm32 stub where
     /// it is true; here it was not, and a false statement in a comment is a trap for whoever reads it
     /// next looking for the table that does exist twenty lines below.)
     pub fn nic() -> Option<PciDevice> { None }
-    /// The length of memory BAR `ix`, or 0 when it is not measured - the case on this port: the spawn
-    /// then maps the fixed 64 KiB window it always has, and says so (x86's `pci::bar_len` sizes it;
-    /// backlog/fixed/80 K1).
-    pub fn bar_len(_d: &PciDevice, _ix: usize) -> u64 { 0 }
+    /// The xHCI soldered to this board's SoC, offered as a window; `None`: none here (backlog/fixed/130).
+    pub fn xhci_on_soc() -> Option<PciDevice> { None }
+    /// The ethernet MAC soldered to this board's SoC, offered as a window; `None`: none here, or a fixed block the
+    /// arch maps by kind instead (backlog/fixed/130).
+    pub fn nic_on_soc() -> Option<PciDevice> { None }
+    /// Sized BAR lengths, [device][bar] by table index; 0 = not sized yet. A BAR's size is fixed by the
+    /// device, so it is measured once, on the first grant, and reused by every respawn.
+    static DEV_BAR_LEN: [AtomicU64; MAX_DEVICES * 6] = [const { AtomicU64::new(0) }; MAX_DEVICES * 6];
+
+    /// The length of memory BAR `ix` of `d`, in bytes, or 0 when it cannot be told - then the spawn maps
+    /// the fixed 64 KiB window and says so. Measured by `pcie::bar_len`, the standard probe on this root
+    /// complex's config pair, so the window a driver is granted is its device's BAR (backlog/fixed/85, as x86's
+    /// since backlog/fixed/80 K1).
+    pub fn bar_len(d: &PciDevice, ix: usize) -> u64 {
+        use core::sync::atomic::Ordering;
+        if ix >= 6 || d.index >= MAX_DEVICES || d.bar[ix] == 0 { return 0; }
+        let slot = &DEV_BAR_LEN[d.index * 6 + ix];
+        let known = slot.load(Ordering::Relaxed);
+        if known != 0 { return known; }
+        // Only the `pi4` build has a root complex to ask; any other aarch64 build keeps the fixed window.
+        #[cfg(feature = "pi4")]
+        let len = super::pcie::bar_len(d.bdf, ix);
+        #[cfg(not(feature = "pi4"))]
+        let len = 0;
+        slot.store(len, Ordering::Relaxed);
+        len
+    }
     pub fn first_memory_bar(_d: &PciDevice) -> u64 { 0 }
 
     // ---- The generic device table (step D1). See `arch/x86_64/pci.rs` for the real one.
@@ -3461,8 +3447,8 @@ pub mod pci {
     pub fn program_msix(_bdf: u32, _vector: u8, _dest: u8) -> bool { false }
     /// No LAPIC on ARM; the pool is x86-only until this port grows a generic MSI path.
     pub fn msi_dest_lapic(_core_id: u32) -> u8 { 0 }
-    pub fn program_ehci_msi(_core_id: u32) -> bool { false }
-    pub fn route_ehci_intx() {}
+    pub fn program_ehci_msi(_core_id: u32, _bdf: u32) -> bool { false }
+    pub fn route_ehci_intx(_bdf: u32) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -3564,6 +3550,13 @@ pub mod ap_boot {
 /// and needed explicit `dma_sync` on every buffer; a service has no such primitive, so the mapping
 /// must remove the need rather than rely on the driver author remembering.
 pub const DMA_ARENA_UNCACHED: bool = true;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). The kernel's mapping is cacheable and the driver's is not, so the zeroes
+/// sit in dirty lines the driver cannot see, and a line evicted later would be written over whatever the device
+/// had put there since. Cleaned and invalidated to the point of coherency, before the driver ever runs.
+pub fn publish_dma_arena(phys: u64, len: usize) {
+    mmu::dma_sync(page_tables::get_hhdm_offset() + phys, len);
+}
 
 /// Where a driver's DMA arena is mapped in ITS address space.
 ///

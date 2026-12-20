@@ -1,5 +1,6 @@
 [package]
 name = "pwm-audio"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "The Raspberry Pis' 3.5 mm audio jack: PWM fed by the DMA engine"
 edition = "2021"
@@ -9,7 +10,6 @@ name = "pwm-audio"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
 godspeed = { path = "../../stdlib/rust" }
-# The request protocol, the test tone and `/system/services/<driver>/settings`, shared with `audio-driver` (sdk/audio).
-godspeed-audio = { path = "../../sdk/audio" }
+# The request protocol, the test tone and `/system/services/<driver>/settings`, shared with `audio-driver` (lib/audio).
+godspeed-audio = { path = "../../lib/audio" }

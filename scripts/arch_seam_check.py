@@ -25,7 +25,8 @@ the arch's directory. It does not prove the item is reachable as `arch::imp::NAM
 signature the neutral kernel calls; the compiler is the only check of that. An arch dir with no
 `mod.rs` is not examined, and the SCAFFOLDS below are reported every run but never fail it.
 
-Exit 0 when every port (every arch not in SCAFFOLDS) answers the seam, 1 otherwise.
+Exit 0 when every port (every arch not in SCAFFOLDS) answers the seam, 1 otherwise, 2 when the
+self-test of the scan itself fails (run every time, before the real scan is believed).
 """
 
 import os
@@ -123,18 +124,52 @@ def strip_arch_gated(text):
     return "".join(out)
 
 
+IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+LINE_COMMENT = re.compile(r"//[^\n]*")
+
+
+def scan(text, top, moded):
+    """Every seam member one neutral file names, in the four forms the kernel writes:
+
+    - a path, `arch::imp::NAME` or `arch::imp::MOD::NAME`, any case (`BootInfo`, `ELF_MACHINE`);
+    - a use list, `use crate::arch::imp::{a, B}` or `use crate::arch::imp::MOD::{a, B}`;
+    - a module alias, `use crate::arch::imp::MOD;` and then `MOD::NAME` in the same file.
+
+    Before 2026-12-11 only the first form in lower case was read, so `BootInfo`, `ELF_MACHINE`,
+    `CONSOLE_READ_WAITER` and every member brought in by a use list were not held to the seam
+    (`backlog/90` E2). Comments are dropped first: a name a comment cites is not a call."""
+    text = LINE_COMMENT.sub("", strip_arch_gated(text))
+
+    def add(mod, name):
+        if name in ("self", "super", "crate", "*"):
+            if mod is not None:
+                top.add(mod)
+            return
+        if mod is None:
+            top.add(name)
+        else:
+            moded.setdefault(mod, set()).add(name)
+
+    for m in re.finditer(r"arch::imp::(?:(%s)::)?\{([^}]*)\}" % IDENT, text):
+        mod = m.group(1)
+        for item in m.group(2).split(","):
+            item = item.strip().split(" as ")[0].strip()
+            if item:
+                add(mod, item)
+    for m in re.finditer(r"arch::imp::(%s)(?:::(%s))?" % (IDENT, IDENT), text):
+        add(m.group(1) if m.group(2) else None, m.group(2) or m.group(1))
+    for m in re.finditer(r"use\s+(?:crate::)?arch::imp::([a-z_][a-z0-9_]*)\s*;", text):
+        mod = m.group(1)
+        for u in re.finditer(r"(?<![A-Za-z0-9_:])%s::(%s)" % (re.escape(mod), IDENT), text):
+            add(mod, u.group(1))
+
+
 def wanted():
-    """`arch::imp::NAME` and `arch::imp::MOD::NAME` as the neutral kernel writes them, excluding
-    anything reached only under a `target_arch` gate."""
-    pat = re.compile(r"arch::imp::([a-z_][a-z0-9_]*)(?:::([A-Za-z_][A-Za-z0-9_]*))?")
+    """The seam members the neutral kernel names, excluding anything reached only under a
+    `target_arch` gate."""
     top, moded = set(), {}
     for f in neutral_files():
-        for m in pat.finditer(strip_arch_gated(read(f))):
-            a, b = m.group(1), m.group(2)
-            if b is None:
-                top.add(a)
-            else:
-                moded.setdefault(a, set()).add(b)
+        scan(read(f), top, moded)
     # A name used BOTH ways (`imp::pci` alone and `imp::pci::init`) is a module, not a member.
     top -= set(moded)
     return top, moded
@@ -153,7 +188,7 @@ def arch_text(arch):
 
 def defines(text, name):
     """Is `name` defined as a public item, or brought in by a re-export?"""
-    if re.search(r"pub\s+(?:unsafe\s+)?(?:fn|const|static|struct|enum|type|mod)\s+%s\b"
+    if re.search(r"pub\s+(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?(?:fn|const|static|struct|enum|type|mod)\s+%s\b"
                  % re.escape(name), text):
         return True
     for m in re.finditer(r"pub\s+use\s+[^;]+;", text):
@@ -162,7 +197,45 @@ def defines(text, name):
     return False
 
 
+def selftest():
+    """Run on every invocation: each form `scan` reads, and the definitions `defines` accepts, on
+    fixed text. A scan that stopped reading one of them would shrink the seam quietly - the count would
+    fall and every port would still pass - so it fails here instead, before the real run is believed."""
+    cases = [
+        ("crate::arch::imp::halt();", "halt", None),
+        ("crate::arch::imp::CONSOLE_READ_WAITER.store(1, R);", "CONSOLE_READ_WAITER", None),
+        ("fn f(p: *const arch::imp::BootInfo) {}", "BootInfo", None),
+        ("use crate::arch::imp::{read_user_bytes, ELF_CLASS as C};", "ELF_CLASS", None),
+        ("use crate::arch::imp::page_tables::{map_in_active_tables, PageFlags};", "PageFlags", "page_tables"),
+        ("use crate::arch::imp::pci;" + NEWLINE + "let x = pci::xhci();", "xhci", "pci"),
+        ("crate::arch::imp::context_switch::switch_context(a, b);", "switch_context", "context_switch"),
+    ]
+    bad = []
+    for text, name, mod in cases:
+        top, moded = set(), {}
+        scan(text, top, moded)
+        if name not in (top if mod is None else moded.get(mod, set())):
+            bad.append("scan missed `%s` in: %s" % (name, text.replace(NEWLINE, " ")))
+    top, moded = set(), {}
+    scan("//! cites `arch::imp::NOT_A_MEMBER`" + NEWLINE, top, moded)
+    if "NOT_A_MEMBER" in top:
+        bad.append("scan took a name a comment cites")
+    for decl in ("pub fn x()", "pub unsafe fn x()", 'pub unsafe extern "C" fn x()', "pub static x: u8",
+                 "pub use a::x;"):
+        if not defines(decl, "x"):
+            bad.append("defines refused: %s" % decl)
+    if defines("fn x()", "x") or defines("pub fn xy()", "x"):
+        bad.append("defines accepted a private or different item")
+    return bad
+
+
 def main():
+    bad = selftest()
+    if bad:
+        print("arch seam: SELF-TEST FAILED - the scan would not see the whole seam:")
+        for b in bad:
+            print("  " + b)
+        return 2
     top, moded = wanted()
     arches = arch_dirs()
     problems = []

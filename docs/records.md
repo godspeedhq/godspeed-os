@@ -166,7 +166,7 @@ pair.
 - **Also built:** the **SDK record API** - the `Table` model, `where`/`select`/`sort`,
   `to_json`/`to_yaml`/`to_grid` (over a `RecordSink`), `from_json`, **and the binary wire codec
   (`encode`/`decode`)** now live in `gs::record`, so any service can produce records,
-  render them, or put them on the wire as records (`sdk/rust/CLAUDE.md`). `examples/roster` is a
+  render them, or put them on the wire as records (`sdk/rust/README.md`). `examples/roster` is a
   record *service*: it `encode`s a `Table`, the shell `decode`s it - `roster | where role=core`,
   no `from json`.
 - **Next:** a JSON string-escaper (values are plain ASCII today); `from yaml`; record streams

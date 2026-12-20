@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 """`godspeed-platform.toml`: the facts a release says to developer tooling (docs/developer-services-design.md 11).
 
 The `godspeed` CLI builds a developer's service the way the OS builds its own, so it needs seven facts about

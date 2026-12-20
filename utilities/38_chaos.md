@@ -225,7 +225,7 @@ panel) and `[q] quit` matches the rest of the shell (`observe`, `paginate`).
 > driver re-enumerates its devices and resumes polling; in-flight state is not preserved.
 >
 > **Corrected 2026-10-08:** `events`, `xhci` and `ehci` are watched now - every service in the
-> supervisor's `MANAGED` set is respawned on its own death (`services/CLAUDE.md`) - so the tree no
+> supervisor's `MANAGED` set is respawned on its own death (`services/README.md`) - so the tree no
 > longer waits for a supervisor kill to regrow. The T630 run above is from when it did.
 
 ## 6. Capabilities

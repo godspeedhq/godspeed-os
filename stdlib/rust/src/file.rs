@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! A file as a capability, safely, from a service that serves other clients.
 //!
 //! This module was called `cap` until the standard library grew general capability

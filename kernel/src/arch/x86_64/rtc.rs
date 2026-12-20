@@ -115,16 +115,6 @@ pub fn read_datetime() -> u64 {
     dt
 }
 
-/// Set the wall clock from the network (SNTP). A NO-OP on x86: the hardware CMOS RTC is the authority
-/// here, so `read_datetime` already reports real time and there is nothing to set.
-///
-/// **This has no callers on any arch.** It said it "exists so the arch-neutral `SetClock` syscall
-/// compiles on every arch" - there is no such syscall, and nothing in `syscall/` or `task/` reaches
-/// this. Clock slice 3 gave the wall clock to the `time` service; the seam survived the move. See
-/// `backlog/59`, and `capability/mod.rs`'s `SET_CLOCK_RESOURCE` for the same story on the capability
-/// side.
-pub fn set_wall_clock(_epoch: i64) -> bool { false }   // the CMOS RTC is the authority here
-
 /// A DEGLITCHED "now" in epoch seconds: monotonic + forward-jump-bounded, for time-DELTA uses (per-service
 /// uptime). `read_datetime` already rejects an implausible YEAR and a mid-update read, but a CMOS misread
 /// landing on an in-range year (e.g. 2039) still slips through and, because uptime = now - stamp, surfaces
@@ -188,9 +178,27 @@ fn read_datetime_raw() -> u64 {
     // that is wrong by seconds, hours or years. Measured in QEMU on 2026-10-18 as reads 55 s and 14 s
     // BEHIND, and eleven years ahead, every few seconds; and a read a little AHEAD that the high-water mark
     // accepted stands `now_epoch_monotonic` still until real time catches it, which stretches every deadline
-    // in the system that long. Read under this lock, the pair is one reader's. The callers are syscalls,
-    // the spawn path and boot - no interrupt handler reads the clock - so the lock cannot be re-entered.
-    let _cmos = CMOS.lock();
+    // in the system that long. Read under this lock, the pair is one reader's.
+    //
+    // WITH INTERRUPTS MASKED for the hold (backlog/49). No interrupt handler reads the clock, but that was
+    // not enough: the supervisor's respawn runs on core 0 where the timer can preempt it, and it reads the
+    // clock in `commit_task`. Preempted while holding this lock, it handed core 0 to a task whose syscall
+    // read the clock too - a syscall runs with interrupts off, so it spun here with no tick that could give
+    // the core back to the holder. Core 0 was dead: `SpinLock WEDGE` on this lock and `LIVENESS WEDGE` with
+    // 0 interrupts, at about one supervisor respawn in six in `osdev test shell` since this lock went in
+    // (2026-10-18), and on every one with `cmos-hold-test`. A holder that cannot be preempted always
+    // finishes, and the hold is a few register reads (the RTC's update window at worst, under 2 ms).
+    let _cmos = CMOS.lock_irq();
+    // `cmos-hold-test`: while the supervisor is being respawned, keep the lock for a twentieth of the
+    // liveness watchdog's allowance, so a tick is sure to land inside the hold (backlog/49). Test builds only.
+    #[cfg(feature = "cmos-hold-test")]
+    if crate::task::supervisor_respawn_in_progress() {
+        let t0 = crate::arch::imp::read_cycle_counter();
+        let hold = crate::arch::imp::liveness_deadline_cycles() / 20;
+        while crate::arch::imp::read_cycle_counter().wrapping_sub(t0) < hold {
+            core::hint::spin_loop();
+        }
+    }
     wait_update_clear();
     let (mut sec, mut min, mut hour) = (cmos_read(0), cmos_read(2), cmos_read(4));
     let (mut day, mut month, mut year, mut century) =

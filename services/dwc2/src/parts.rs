@@ -17,7 +17,7 @@
 
 use godspeed::driver::arena::NoRoom;
 use godspeed::driver::{Arena, Part};
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 
 /// The parts. `Copy`: views of the same bytes, passed where the arena was.
 #[derive(Clone, Copy)]

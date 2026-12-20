@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Contract validation - §13.4.
 //! Identity test harness - §22.
 //!
@@ -601,7 +601,7 @@ static ADV_TESTS: &[TestSpec] = &[
         id: "A14", name: "ring3_cpu_exception_kills_task_not_kernel",
         spec_ref: "audits/kernel-audit.md C1/C2 - arch/x86_64/boot.rs exc_dispatch/gpf_handler",
         kind: TestKind::WatchSerial {
-            expect:       &["adv: A14 pass"],
+            expect:       &["adv: A14 DF - this line was copied with the direction flag set", "adv: A14 pass"],
             fail_on:      &["KERNEL PANIC", "KERNEL GPF", "KERNEL EXCEPTION", "adv: A14 FAIL"],
             timeout_secs: 30,
         },
@@ -612,6 +612,33 @@ static ADV_TESTS: &[TestSpec] = &[
         kind: TestKind::WatchSerial {
             expect:       &["adv: A15 pass"],
             fail_on:      &["KERNEL PANIC", "KERNEL PF", "adv: A15 FAIL"],
+            timeout_secs: 30,
+        },
+    },
+    TestSpec {
+        id: "A16", name: "call_deadline_bounds_the_send_leg",
+        spec_ref: "CLAUDE.md 8.2 (CallDeadline); backlog/90 D4 - syscall/dispatch.rs do_call",
+        kind: TestKind::WatchSerial {
+            expect:       &["adv: A16 pass"],
+            fail_on:      &["KERNEL PANIC", "adv: A16 FAIL"],
+            timeout_secs: 30,
+        },
+    },
+    TestSpec {
+        id: "A17", name: "a_reply_cap_carries_one_message",
+        spec_ref: "CLAUDE.md 8.2 (reply cap); backlog/90 D5 - syscall/dispatch.rs send_refusal",
+        kind: TestKind::WatchSerial {
+            expect:       &["adv: A17 pass"],
+            fail_on:      &["KERNEL PANIC", "adv: A17 FAIL"],
+            timeout_secs: 30,
+        },
+    },
+    TestSpec {
+        id: "A18", name: "supervisor_refuses_a_command_without_service_control",
+        spec_ref: "CLAUDE.md 14.4; backlog/fixed/118 - services/supervisor/src/main.rs handle_command",
+        kind: TestKind::WatchSerial {
+            expect:       &["adv: A18 pass", "adv: A18P pass"],
+            fail_on:      &["KERNEL PANIC", "adv: A18 FAIL", "adv: A18P FAIL"],
             timeout_secs: 30,
         },
     },
@@ -1463,6 +1490,16 @@ static TESTS: &[TestSpec] = &[
             ],
             fail_on:      &["KERNEL PANIC"],
             timeout_secs: 60, // identity-only supervisor: ready ~3s; reacquisition phase ~5s; 60s is ~6× margin
+        },
+    },
+    TestSpec {
+        id: "10C", name: "required_core_absent_is_refused", spec_ref: "§22 Test 10C",
+        kind: TestKind::WatchSerial {
+            // `probe-10c` REQUIRES core 15 and the identity boot has four: refused, and never moved to a core that is
+            // up (which would print the preference line instead).
+            expect:       &["task: required core 15 is not ready - spawn REFUSED (PlacementInvalid", "supervisor: probe-10c not started"],
+            fail_on:      &["KERNEL PANIC", "10C FAIL", "preferred core 15 is not ready"],
+            timeout_secs: 60,
         },
     },
     // ----------------------------------------------------------------

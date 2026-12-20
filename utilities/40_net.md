@@ -29,6 +29,9 @@ serves it. `net` is the window onto it: the shell acquires `net-stack` by name a
 | `net scan` | ARP-sweep the local /24 and list the hosts that answer. |
 | `net renew` | Re-run DHCP/ARP to reconfigure the network in place - recover a link that came up after boot (a cable plugged in later), no reboot. |
 | `net lease` | One word for scripts: is there a DHCP lease (`ok` when there is no link to lease on). |
+| `net speed [<target>]` | How fast the network is: latency, download and upload, and where the time went (§2a). |
+| `net speed config` | The speed targets, and which one runs with no name. |
+| `net speed config edit` | The speed targets in the editor, checked when it closes. |
 | `net version` | Print the version. |
 | `net help` | Print usage. |
 
@@ -38,6 +41,44 @@ counters); `net dns <host>` is a live query; `net stats` is a live register read
 
 Related utilities: **`ping <ip>`** (a one-shot ICMP echo to a raw IP, no DNS - see `42_ping.md`) and
 **`sock`** (a UDP socket as a capability - see `41_sock.md`).
+
+## 2a. `net speed`
+
+`net speed` measures; it does not judge. Against one target it reports:
+
+- **latency**: five requests for nothing on one connection, the best of them to the first byte; the connect
+  (with TLS, the handshake) timed on its own;
+- **download**: 25 MiB, or what arrived in 25 s, read and thrown away (nothing touches the disk);
+- **upload**: 10 MiB of zeroes, or what the target ACKNOWLEDGED by 25 s, on a connection of its own;
+- **where the time went**, per direction: how often this side asked `net-stack` and found nothing, and
+  `net-stack`'s own count (`gs::net::Spent`) split into time in `nic-driver`, `net-stack`'s own work, and
+  `net-stack` waiting to be asked; gaps in the data and segments that came twice, when there were any.
+
+Against a cable whose speed `nic-driver` reports, each figure is also given as a share of the link. A radio's
+rate is not read, so no share is shown for it.
+
+**Targets.** A target answers `GET <base>__down?bytes=N` and `POST <base>__up`, as Cloudflare's speed test
+does. `net speed` with no word runs the first target that is on in `/system/services/net/speed`; `net speed
+<name>` runs a named one; `net speed <ip|host>[:port]` (or a full `http://` / `https://` address) runs that
+address there and then. The file is written from the image's own on first use, one target per line, `<name>
+<address>`, `#` turning a line off:
+
+```
+cloudflare      http://speed.cloudflare.com
+# cloudflare-tls  https://speed.cloudflare.com
+```
+
+The image's default is plain http on purpose: it measures the network path without the board's decrypting.
+`https://` targets work, and need the clock set and the target's root in the roots folder. A line that does not
+read is named by its number, and the file is not used until it is fixed: nothing runs from half a file.
+
+**A target on your own network.** `py scripts/speed_server.py` on any PC answers both requests (standard
+library only) and prints the address to type on the board. With the internet out of the path, the figure is the
+board's own.
+
+**Who measures.** The package manager, `godspeed-pm`, beside `download`: it already holds what this needs (its
+connections through `net-stack`, TLS and the roots, `fs` for the targets). The shell adds the one fact only
+`nic-driver` has, which link carries the frames and its speed, and draws the answer.
 
 ## 3. Output
 
@@ -162,6 +203,10 @@ output, so they flow onward like any producer's:
   `| write`; there is no `>`, see `19_write.md`).
 - **to a filter** - `net | match gateway` keeps just the gateway line; `net | count` counts
   the lines.
+- **`net speed`** is a record producer: one row per test (`latency`, `download`, `upload`) with columns
+  `test bytes ms kib_per_s mbit_per_s link_pct waited_ms target over`, every figure a number, and an empty cell
+  where a figure was not measured. `net speed config` is a table of `key value note`. A failure is shown as on
+  the console and ends the pipe.
 - **from** - `net` reads *from* the `net-stack` service (over IPC, acquired by name), not
   from a file or from stdin - so it is always the **first** stage of a pipe, never a later
   one. Nothing pipes *into* `net`; piping into it is a loud `unknown`-shaped error, not a
@@ -201,7 +246,8 @@ the shell. `net` performs no network I/O itself - it asks the service that does.
 
 ## 7. Non-goals (deliberate - §26.2 minimal surface)
 
-- **No configuration.** `net` reads; it never sets an IP, route, or DNS server. Those are
+- **No configuration.** `net` reads; it never sets an IP, route, or DNS server (`net speed config` is the
+  speed test's own targets, not the network's). Those are
   `net-stack`'s job, and a future `net set ...` would be a separate, deliberate surface.
 - **Ping-on-demand is its own utility.** ICMP to an arbitrary IP is `ping <ip>` (`42_ping.md`),
   not a `net` subcommand - `net` reports the gateway ping net-stack froze at boot.

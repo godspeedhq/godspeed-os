@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! What this service is doing, and what every service has done: metrics, traces and the log tail.
 //!
 //! # Two halves, and only one of them was reachable
@@ -52,6 +52,26 @@ pub const SINK: &str = godspeed_sdk::trace::SINK_NAME;
 
 /// How long to wait for the sink. The rings are in memory, so a healthy reply is immediate.
 const ASK_SECS: i64 = 3;
+
+/// The trace wire format itself, for the one kind of program whose job is to SPEAK it: a sink.
+///
+/// Everything above hides this protocol, and an ordinary program should use it that way. A sink is the
+/// protocol's server - `services/events` today, or a replacement for it - so it must know what an event,
+/// a metric and a log record look like on the wire and which opcode asks for what. These are the SDK's
+/// constants, re-exported as the encoder writes them, so the two ends cannot drift. The same shape as
+/// [`crate::ipc::exact`]: there for the program that needs the detail, and not the place to start.
+pub mod wire {
+    pub use godspeed_sdk::trace::{
+        EV_LEN, MET_LEN, MET_NAME_LEN, PEER_LEN, TRACE_OP_DUMP, TRACE_OP_EVENT, TRACE_OP_LOG, TRACE_OP_LOGS,
+        TRACE_OP_METRIC, TRACE_OP_METRICS, TRACE_OP_STATUS,
+    };
+    /// What an event row is: a request, its reply, or the way it failed - a sink records it, a reader prints it.
+    pub use godspeed_sdk::trace::{
+        KIND_ABORTED, KIND_PEER_LOST, KIND_QUEUE_FULL, KIND_REPLY, KIND_REQUEST, KIND_TIMEOUT,
+    };
+    /// The name the sink runs under, which every publisher reaches.
+    pub use godspeed_sdk::trace::SINK_NAME;
+}
 
 /// Declare the name this service publishes under.
 ///
@@ -215,6 +235,7 @@ pub fn status(ctx: &ServiceContext) -> Result<Status, Error> {
 
 /// How an exchange ENDED. One row per exchange, so this is its whole story.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Outcome {
     /// A request went out.
     Request,

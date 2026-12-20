@@ -172,6 +172,10 @@ or explained, and that alone is worth the investigation.
 3. **`examples/holder`** still does a bare, unbounded `ctx.recv()`. It remains Commandment VIII
    broken in the example that teaches the mechanism, and fixing it needs either a deadline (easy, and
    only a mitigation) or hole 2 closed (the real answer).
+   *(MITIGATED 2026-12-09, `76f91e7a`: `holder` waits with `gs::ipc::recv_within(ctx, INVOKE_SECS)` and
+   reports an unanswered invoke as `ReplyDead`, so it no longer hangs and Commandment VIII holds. It is
+   the deadline, not the real answer: a reply is still matched by arrival, not by call, until hole 2 is
+   closed.)*
 
 ---
 

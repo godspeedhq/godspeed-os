@@ -58,8 +58,8 @@ On 2026-10-19 (item 12 has the figures since):
    `.partial` it already keeps.
 6. **Writing to the disk halves a download in QEMU** (fetch 872 KiB/s, `download` about 300 KiB/s). Not
    measured on a board.
-7. **The send path, and `upload`.** Agreed order: `download` first, then make the send path fast (`SND_BUF`
-   is 2 KiB), then an `upload` utility, for an upload speed figure (reported, not passed or failed) and
+7. **The send path, and `upload`.** Agreed order: `download` first, then make the send path fast (the send arena
+   was 2 KiB, backlog/fixed/132), then an `upload` utility, for an upload speed figure (reported, not passed or failed) and
    sending files to a server.
 8. **Two connections at most** (`MAX_CONNS`). Four overflowed net-stack's stack; raising it needs the frames
    measured first.
@@ -73,7 +73,7 @@ On 2026-10-19 (item 12 has the figures since):
    after it:
    - `net-stack` op 21 said `did not answer ARP` for an address off the subnet, where since `3ec99a27` no ARP
      is sent; it says `is off the subnet` now, as op 23 does.
-   - `RxQueue::push` (`sdk/wifi/src/rxq.rs`) turned away a frame over `FRAME_MAX` without counting it; it
+   - `RxQueue::push` (`lib/wifi/src/rxq.rs`) turned away a frame over `FRAME_MAX` without counting it; it
      counts in `too_big` now. The AIC8800's `data_dropped` counts a frame the full queue refused as well as
      `full` does, which is two reports of one loss, now said on the field.
    - The CYW43455's join read 4 KiB, so an association event or a handshake message in a larger superframe
@@ -299,6 +299,8 @@ On 2026-10-19 (item 12 has the figures since):
    may not be the whole limit; and how the reference runs this chip faster on this board (the host's sample
    and drive phase, a clock change after the power-on group, a 4-bit bus) has not been read. Read it first.
 
+   **Taken up on its own (2026-12-17): `backlog/135`.**
+
    **Recovery, the same day.** The dongle's first firmware block failed on the bus at boot on four boots and
    every control read after it was NAKed until it was replugged by hand: `wifi-usb` asks for a software
    replug now (`usbfn::OP_REPLUG`, `bab37ad0`; routed wrongly until `ae4805fb`). **Seen at `91e9448e`, and not
@@ -350,3 +352,75 @@ at about 50 KiB/s, and plugging the cable in part way through stalled it for abo
 the frames to the cable on its next read of the link bit, while `net-stack` kept the radio's address and
 gateway until its next address check (`ADDR_CHECK_SECS`), so the download's frames went to the other
 network. Every backend with a radio routes by that live bit (`dwc2`'s, GENET's, dwmac's and the RTL8168's).)*
+
+## 2026-12-13: the next round, cable and USB radio first
+
+Taken up again at the operator's word ("I think we can eke out more power"). Kept here rather than in a new entry,
+so the figures above stay with the work they explain. In this order:
+
+1. **Measure first, with `net speed` (backlog/fixed/119).** Every figure above includes TLS, the disk or the bar. A LAN run
+   against `scripts/speed_server.py` over plain HTTP gives the network path alone, cable and radio, both directions,
+   with `net-stack`'s own breakdown. Each step below is one change per card, judged by that figure.
+2. **Why the data does not arrive (item 12's open question).** On the T630 the reads cost about 31 us and 115 of 2,515
+   found nothing and waited 1,082 ms: the sender is not sending faster. The suspects, read before changed: the
+   window `net-stack` advertises and how soon it reopens it, the pace of its acknowledgements (delayed ACKs against a
+   sender in slow start), and whether a loss costs a timeout rather than a fast retransmit.
+3. **Batch the cable's frames everywhere.** `OP_NET_RX_BATCH` (several received frames in one exchange, `f78b7b91`)
+   took the Pi 2's ask of its driver from 2,720 to 1,590 us. The RTL8168, e1000, GENET and dwmac paths should take
+   it too, so a 4 KiB message carries as many frames as fit rather than one.
+4. **A plain `http://` read still parks for a tick** after finding nothing (`godspeed-pm/src/download.rs`; only
+   `https://` busy-polls since `fb417544`). A 10 ms tick against a ~30 us read is the difference between megabytes
+   and kilobytes a second; the same wait in `net speed` must not repeat it.
+5. **The send path** (item 7): the send arena was 2 KiB and a send waited for the scheduled poll. Taken up as
+   backlog/fixed/132, with its own card.
+6. **The USB radio (RTL8188CUS, `wifi-usb`)**, from the Pi 2's list above, in order: receive aggregation (several
+   frames to a USB transfer, as `rtl8xxxu` can), the gen-1 IQ calibration, then the reply mailbox (backlog/74, a
+   kernel change and the operator's to decide). Measured on the x86 boards too, where `xhci` is not the limit the
+   Pi 2's `dwc2` is.
+
+**The first card, T630, 2026-12-17 (`0573c6e8`, `net speed` against Cloudflare, plain http; backlog/fixed/119):**
+
+- Cable (RTL8168): latency 40 ms; download **6.5 MiB/s**, 25 MiB in 3.8 s (was 3.0 to 3.8 MiB/s by `download`).
+  Of its 3.8 s: 9,123 asks of `nic-driver` took 2,819 ms and brought 1.9 frames each, `net-stack` 133 ms, `net-stack`
+  waiting to be asked 854 ms; the reader waited 0.3 s. Upload **9 KiB/s**, 5,217 sends refused for room.
+- USB radio (RTL8188CUS): latency 50 ms; download **629 KiB/s** in the 25 s cap, the reader waiting 18.8 s of it;
+  39,976 asks of `nic-driver` brought 0.2 frames each. Upload **9 KiB/s**, 4,305 sends refused for room.
+- The upload is the same 9 KiB/s on both: about 2 KiB every 220 ms, the poll interval twice, not a round trip.
+  Step 5 is the next work.
+- Step 5 done (backlog/fixed/132, image `d8415da8`): upload **1.8 MiB/s** on the cable and **767 KiB/s** on the USB
+  radio. The radio now sends faster than it receives (download 440 KiB/s), so step 6 is where it stands.
+
+**Progress on `feat/net-speed` (2026-12-13, QEMU only, no card yet):**
+
+- Step 1: `net speed` is built (backlog/fixed/119). QEMU's user network, plain http to a server on the host: latency
+  3 ms, download 1.9 MiB/s, upload about 350 KiB/s with 804 sends refused for want of room in the 2 KiB send arena. QEMU
+  figures say nothing about a board's; the first card is the T630's cable and a radio.
+- Step 4: the plain `http://` reads and sends of `download` and `net speed` wait as `https://` does
+  (`https::idle`: yield first, park only after a quiet spell), not a tick at once.
+- Found on the way, and fixed: `net-stack` dropped every full 1 KiB TCP send that arrived while it was asking
+  `nic-driver` for frames, because a held request could be at most 1024 bytes and such a send is 1027
+  (`HELD_BYTES`). Its client timed out. Nothing sent that much at once before `net speed`'s upload.
+- `net-stack`'s own count (`gs::net::Spent`, read with `Stream::spent`) starts at a connection's first read, so it
+  does not split an upload's time; the card says so rather than show zeroes. Step 5 needs it, and changes it there.
+- Step 2, read and measured in QEMU (2026-12-14): **TCP is not what holds a download back there.** The 25 MiB
+  download's 15,267 ms in `net-stack`: 9,212 asks of `nic-driver` took 10,056 ms (1,091 us each) and brought
+  18,263 frames, 60 asks finding none; 1,876 frames went back (one per 9.7 segments, which is `ACK_EVERY`), 1,058 ms
+  at 564 us each; the reader's 6,407 reads cost 103 ms and none found nothing. No gap, no segment ahead of one, no
+  retransmission, so neither the window, the acknowledgements nor a loss came into it. Read in the code, nothing
+  there looks wrong: the window is the free space of a 256 KiB arena (32 KiB over a radio) and is told again as
+  reads free it, acknowledgements go every 8 segments and at once when the burst pauses, three duplicates
+  retransmit without the timer, and a shut window is probed. QEMU's network loses nothing and has no round trip
+  worth the name, so those can only show on a board: the card now says how many frames each ask of `nic-driver`
+  brought and how many were sent, beside the gaps and retransmissions it already showed when there were any.
+- **Step 3 as written has nothing left to give on the e1000 and the RTL8168.** Their drain ([9]) already batches,
+  and two full frames is all a 4 KiB message holds (`BATCH_MSG_MAX` 3,072); QEMU's 2.0 frames an ask is that
+  ceiling. What is left is the COST of an ask, not how many frames it carries: in QEMU an ask is about two of the
+  sends' round trips. Two ways to cut it, neither decided: the driver copying a frame out of its arena a word at a
+  time rather than a byte (`Dma::read8` per byte; on the Pis the arena is uncached, so each is a memory access),
+  and the driver sending frames as they arrive rather than waiting to be asked (the "notify on RX" `nic_drain`'s
+  note already names, a protocol addition). GENET and dwmac are the same: both batch already, to the same 3,072
+  bytes, and both copy a byte at a time (`genet.rs`, `dwmac_ring.rs`).
+
+**The ceiling, restated so it is not forgotten:** every frame crosses services by copy in messages of at most
+4 KiB (CLAUDE.md 2.5, 8.5); the estimate is 15 to 30 MB/s on the cable for this design. The T630 is at 3.0 to 3.8.
+There is room of five to ten times before that question is the operator's.

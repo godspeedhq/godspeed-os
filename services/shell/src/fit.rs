@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! A progress frame made to fit the console (`godspeed_answer` in `main.rs`): its words on one line, its bar
 //! on the line under them, as wide as the console.
 //!

@@ -47,6 +47,7 @@ is UNMISSABILITY. Three structural defences:
     or amend the constitution deliberately. `COMMANDMENTS.baseline.toml` has the full rules.
 """
 
+import json
 import os
 import re
 import sys
@@ -79,7 +80,18 @@ def files_in_scope(check):
     inc, exc = [], 0
     excludes = [e["glob"] for e in check.get("exclude", [])]
     for d in check["dirs"]:
-        for base, _, names in os.walk(os.path.join(ROOT, d)):
+        path = os.path.join(ROOT, d)
+        # A scope entry may name ONE FILE. `os.walk` on a file path yields nothing at all, so a check
+        # declared over `arch/arm/irq.rs` scanned no file and passed: `I-irq-lock` read none of the three
+        # ISR files it names (backlog/90 E1). `scope_entries_empty` below fails an entry that contributes
+        # nothing, so a renamed or deleted file cannot shrink a check to nothing again.
+        if os.path.isfile(path):
+            if os.path.basename(path) in excludes:
+                exc += 1
+            elif path.endswith(".rs"):
+                inc.append(path)
+            continue
+        for base, _, names in os.walk(path):
             for n in sorted(names):
                 if not n.endswith(".rs"):
                     continue
@@ -90,7 +102,51 @@ def files_in_scope(check):
     return sorted(inc), exc
 
 
-def scan_source(check, _pins):
+def compile_time_and_test_lines(text):
+    """The 1-based line numbers of code that never runs on GodspeedOS: a `const _: () = ...;` item (a
+    compile-time assertion; an `assert!` there fails the BUILD, never a running service) and a
+    `#[cfg(test)]` module (host tests). Found by brace matching from the item's first line, with string
+    and character literals and comments skipped so a brace inside one is not counted."""
+    lines = text.split("\n")
+    skip = set()
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        opener = re.match(r"(pub(\([a-z]+\))?\s+)?const\s+_\s*:\s*\(\)\s*=", s) or (
+            s.startswith("#[cfg(test)]") and i + 1 < len(lines)
+            and re.match(r"\s*(pub\s+)?mod\s+\w+\s*\{", lines[i + 1]))
+        if not opener:
+            i += 1
+            continue
+        depth, seen_open, j = 0, False, i
+        while j < len(lines):
+            code = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'|//.*', "", lines[j])
+            depth += code.count("{") + code.count("(") - code.count("}") - code.count(")")
+            seen_open = seen_open or "{" in code or "(" in code
+            skip.add(j + 1)
+            if seen_open and depth <= 0 and (code.rstrip().endswith(";") or code.rstrip().endswith("}")):
+                break
+            j += 1
+        i = j + 1
+    return skip
+
+
+def scope_entries_empty(check):
+    """The scope entries of a source check that contribute no file: a path that does not exist, or one
+    that names nothing a check reads. Each is a hole in what the check claims to cover."""
+    empty = []
+    for d in check["dirs"]:
+        path = os.path.join(ROOT, d)
+        if os.path.isfile(path):
+            if not path.endswith(".rs"):
+                empty.append(d)
+            continue
+        if not any(n.endswith(".rs") for _, _, names in os.walk(path) for n in names):
+            empty.append(d)
+    return empty
+
+
+def scan_source(check, pins):
     """Report each line matching the check's pattern, ignoring comments.
 
     Comment-skipping is deliberate: these Commandments govern what the code DOES. A doc comment
@@ -100,17 +156,42 @@ def scan_source(check, _pins):
     rx = re.compile(check["pattern"])
     sk = re.compile(check["skip"]) if check.get("skip") else None
     out = []
+    for d in scope_entries_empty(check):
+        out.append(Violation(d, 0, "this scope entry contributes no file to the check - the path is missing, "
+                             "or names nothing it reads. Fix the path, or remove the entry and say why."))
+    # Named DEBT, for a check that has some (`debt_pin`): a match whose `relpath:KEY` is listed in that pin
+    # is recorded rather than reported, KEY being what `debt_key` captures from the line. SHRINK ONLY: an
+    # entry that matches nothing any more is itself a violation, as `peer_reacquire_debt` has always been.
+    debt = set((pins or {}).get(check["debt_pin"], []) or []) if check.get("debt_pin") else set()
+    dk = re.compile(check["debt_key"]) if check.get("debt_key") else None
+    seen = set()
     inc, _ = files_in_scope(check)
     for f in inc:
-        for i, ln in enumerate(read(f).split("\n"), 1):
+        rel = os.path.relpath(f, ROOT).replace(os.sep, "/")
+        body = read(f)
+        not_run = compile_time_and_test_lines(body) if check.get("runtime_only") else set()
+        for i, ln in enumerate(body.split("\n"), 1):
+            if i in not_run:
+                continue
             if matches_line(ln, rx, sk):
+                m = dk.search(ln) if dk else None
+                key = f"{rel}:{m.group(1)}" if m else None
+                if key and key in debt:
+                    seen.add(key)
+                    continue
                 out.append(Violation(os.path.relpath(f, ROOT), i, check["fix"]))
+    for stale in sorted(debt - seen):
+        out.append(Violation("COMMANDMENTS.baseline.toml", 0,
+                             f"{check['debt_pin']} lists '{stale}', which matches nothing now. Delete the entry - "
+                             f"a debt list not tightened when the debt is paid rots into a permanent exemption."))
     return out
 
 
 def matches_line(ln, rx, sk):
     s = ln.strip()
-    if s.startswith("//") or s.startswith("*") or s.startswith("#["):
+    # A block comment's continuation line is `*` alone, `* text` or `*/`. This read ANY line starting with
+    # `*` as a comment, so a deref assignment - `*slot = x.unwrap();` - was skipped (backlog/90 E2).
+    if s.startswith("//") or s == "*" or s.startswith("* ") or s.startswith("*/") or s.startswith("#["):
         return False
     if sk and sk.search(ln):
         return False
@@ -174,7 +255,11 @@ def check_managed_watched(check, pins):
 
     out = []
     w = re.search(r"fn is_watched\(name:\s*&str\)\s*->\s*bool\s*\{(.*?)\n\}", sup_code, re.S)
-    if not w or "MANAGED.contains(" not in w.group(1):
+    # THE EXACT SHAPE, not a substring (backlog/90 E2). Mentioning `MANAGED.contains(` passed
+    # `MANAGED.contains(&name) && name != "fs"`, which unwatches `fs`. The body must be the call, optionally
+    # OR-ed with names to ADD - `|| name == "counter"` widens the set and can never remove a managed service.
+    shape = r'MANAGED\.contains\(&name\)(?:\|\|name=="[a-z0-9-]+")*'
+    if not w or not re.fullmatch(shape, re.sub(r"\s+", "", w.group(1))):
         out.append(Violation("services/supervisor/src/main.rs", 0,
                              "`is_watched` is missing or does not answer from MANAGED: a managed service "
                              "would be spawned unwatched, so its death would never reach the supervisor "
@@ -253,7 +338,60 @@ def check_syscall_surface(check, pins):
         out.append(Violation("kernel/src/syscall/dispatch.rs", 0,
                              f"pinned syscall {name} is gone. Removing a responsibility is welcome - "
                              f"update the pin so the recorded surface stays true."))
+    # THE DISPATCH MATCH, not only the enum (backlog/90 E2). The enum is what the pin reads, but the
+    # match is what the kernel RUNS: an arm on a raw number (`57 => ...`) adds a syscall the enum never
+    # names, and the pin above stayed green over it. So every arm of `syscall_handler`'s match must be
+    # `n if n == SyscallNumber::X as u64 =>` naming an enum entry, or the closing `_ =>`; anything else
+    # is a spelling this check cannot read, and fails rather than passes.
+    for v in _match_arm_heads(src, r"fn syscall_handler\(", "match number {"):
+        if isinstance(v, Violation):
+            out.append(v)
+            continue
+        head, line = v
+        if head == "_":
+            continue
+        m = re.fullmatch(r"n if n == SyscallNumber::([A-Za-z][A-Za-z0-9]*)\s+as u64", head)
+        if not m:
+            out.append(Violation("kernel/src/syscall/dispatch.rs", line,
+                                 f"dispatch arm `{head} =>` is not `n if n == SyscallNumber::X as u64`. An arm "
+                                 f"the pin cannot read is a syscall it cannot see: name it in SyscallNumber."))
+        elif m.group(1) not in found:
+            out.append(Violation("kernel/src/syscall/dispatch.rs", line,
+                                 f"dispatch arm names SyscallNumber::{m.group(1)}, which the enum lacks."))
     return out
+
+
+def _match_arm_heads(src, fn_pattern, match_open):
+    """The arm heads of the first `match_open` inside the function `fn_pattern` names, with line numbers.
+
+    Arms are the lines at the first arm's indentation that contain `=>`; deeper lines (an arm's body, a
+    nested match) are not heads. Comment lines are skipped. Yields `(head, line)`, or one Violation when
+    the function or the match cannot be found - an unreadable surface fails, never passes.
+    """
+    fm = re.search(fn_pattern, src)
+    if not fm:
+        yield Violation("kernel/src/syscall/dispatch.rs", 0,
+                        f"cannot find `{fn_pattern}`: its match arms cannot be read, which is a failure")
+        return
+    start = src.find(match_open, fm.end())
+    if start < 0:
+        yield Violation("kernel/src/syscall/dispatch.rs", 0,
+                        f"cannot find `{match_open}` after `{fn_pattern}`: its arms cannot be read")
+        return
+    base_line = src.count("\n", 0, start) + 1
+    lines = src[start:].split("\n")
+    indent, depth = None, 0
+    for i, ln in enumerate(lines[1:], 1):
+        code = ln.split("//", 1)[0]
+        stripped = code.strip()
+        if indent is None and stripped:
+            indent = len(ln) - len(ln.lstrip())
+        if depth == 0 and stripped.startswith("}") and (len(ln) - len(ln.lstrip())) < (indent or 0):
+            return
+        if stripped and depth == 0 and (len(ln) - len(ln.lstrip())) == indent and "=>" in code:
+            yield code.split("=>", 1)[0].strip(), base_line + i
+        depth += code.count("{") - code.count("}")
+        depth = max(depth, 0)
 
 
 def check_arch_device_drivers(check, pins):
@@ -311,7 +449,7 @@ def check_kernel_authorities(check, pins):
     """Commandment I: a new KERNEL AUTHORITY is a new kernel responsibility.
 
     The syscall pin catches new kernel VERBS. This catches new kernel NOUNS: the well-known resources
-    the kernel itself mints authority over (LOG_WRITE, SPAWN, REBOOT, NET_DEVICE ...). Adding one means
+    the kernel itself mints authority over (LOG_WRITE, SPAWN, REBOOT, GPIO_DEVICE ...). Adding one means
     the kernel has taken responsibility for something new, whether or not a syscall was added with it -
     and several of these exist precisely because a syscall alone could not express the authority.
 
@@ -319,8 +457,24 @@ def check_kernel_authorities(check, pins):
     baked into every service's capability table.
     """
     src = read(os.path.join(ROOT, "kernel/src/capability/mod.rs"))
-    found = dict((m[0], m[1]) for m in re.findall(
-        r"pub const ([A-Z_]+)_RESOURCE: ResourceId = ResourceId\((\d+)\)", src))
+    # Any visibility and a hex or underscored id (backlog/90 E2): `pub(crate) const` and `ResourceId(0x20)`
+    # were both invisible to `pub const ... ResourceId(\d+)`. And a `_RESOURCE` const this cannot read
+    # fails outright, so the next spelling nobody thought of is a failure rather than a pass.
+    found, unread = {}, []
+    for ln_no, ln in enumerate(src.split("\n"), 1):
+        code = ln.split("//", 1)[0]
+        if not re.search(r"\bconst\s+[A-Z_0-9]+_RESOURCE\b", code):
+            continue
+        m = re.match(r"\s*(?:pub(?:\([a-z]+\))?\s+)?const\s+([A-Z_0-9]+)_RESOURCE\s*:\s*ResourceId\s*=\s*"
+                     r"ResourceId\(\s*(0[xX][0-9a-fA-F_]+|[0-9_]+)\s*\)\s*;", code)
+        if m:
+            found[m.group(1)] = str(int(m.group(2).replace("_", ""), 0))
+        else:
+            unread.append(ln_no)
+    if unread:
+        return [Violation("kernel/src/capability/mod.rs", n,
+                          "a `_RESOURCE` const this check cannot read: write it as `pub const X_RESOURCE: "
+                          "ResourceId = ResourceId(N);` so the authority pin can see it") for n in unread]
     if not found:
         return [Violation("kernel/src/capability/mod.rs", 0,
                           "cannot find any well-known ResourceId: the pin cannot be verified, and an "
@@ -344,6 +498,18 @@ def check_kernel_authorities(check, pins):
     return out
 
 
+def _cargo_tables(path):
+    """`(parsed Cargo.toml, None)`, or `({}, Violation)` when it cannot be parsed - never a silent empty."""
+    import toml_compat as tomllib  # tomllib on 3.11+, the subset parser below it (README: 3.8)
+    rel = os.path.relpath(path, ROOT).replace("\\", "/")
+    try:
+        with open(path, "rb") as fh:
+            return tomllib.load(fh), None
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        return {}, Violation(rel, 0, f"cannot parse {rel} ({e}): what the kernel links and which features "
+                                     f"it has cannot be verified, and that is a failure, never a pass")
+
+
 def check_kernel_dependencies(check, pins):
     """Commandment I: a crate the kernel links is a responsibility it did not write and must trust.
 
@@ -351,16 +517,17 @@ def check_kernel_dependencies(check, pins):
     passing any of these checks. "Why isn't this a service?" applies to a crate exactly as it applies to
     a subsystem - more sharply, because a service could link it under isolation instead.
     """
-    src = read(os.path.join(ROOT, "kernel/Cargo.toml"))
-    found = set()
-    for block in re.findall(r"^\[(?:target\.[^\]]*\.)?dependencies\](.*?)(?=^\[|\Z)", src, re.S | re.M):
-        for ln in block.split(chr(10)):
-            ln = ln.strip()
-            if not ln or ln.startswith("#"):
-                continue
-            m = re.match(r"([A-Za-z0-9_-]+)\s*=", ln)
-            if m:
-                found.add(m.group(1))
+    # PARSED, not matched (backlog/90 E2): a `[dependencies.foo]` table was invisible to the regex this
+    # replaced. Every dependency table Cargo reads counts - [dependencies], [build-dependencies] and each
+    # [target.*] one. [dev-dependencies] does not: it links into host tests only, never ring 0.
+    found, err = _cargo_tables(os.path.join(ROOT, "kernel/Cargo.toml"))
+    if err:
+        return [err]
+    deps = set(found.get("dependencies", {})) | set(found.get("build-dependencies", {}))
+    for t in (found.get("target") or {}).values():
+        if isinstance(t, dict):
+            deps |= set(t.get("dependencies", {})) | set(t.get("build-dependencies", {}))
+    found = deps
     pinned = set(pins.get("dependencies", []))
     out = [Violation("kernel/Cargo.toml", 0,
                      f"new kernel dependency '{d}': code that will run in ring 0 with the kernel's full "
@@ -426,15 +593,35 @@ def check_kernel_spawns(check, pins):
                           f"'{svc}' is pinned as kernel-spawned but nothing spawns it - update the pin.")
                 for svc in sorted(pinned - set(found))]
         return out
+    unread = []
     for base, _, names in os.walk(os.path.join(ROOT, "kernel/src")):
         for n in sorted(names):
             if not n.endswith(".rs"):
                 continue
             f = os.path.join(base, n)
+            rel = os.path.relpath(f, ROOT).replace("\\", "/")
+            text = read(f)
             # See the seam above: `spawn_service_with_image` is the post-step-C name. Both are
             # matched, because a checker that silently finds nothing after a rename fails open.
-            for m in re.finditer(r'spawn_service_with_(?:config|image)\(\s*"([a-z0-9-]+)"', read(f)):
-                found.setdefault(m.group(1), os.path.relpath(f, ROOT).replace("\\", "/"))
+            for m in re.finditer(r'spawn_service_with_(?:config|image)\(\s*"([a-z0-9-]+)"', text):
+                found.setdefault(m.group(1), rel)
+            # A NON-LITERAL first argument hides the name (backlog/90 E2): `const WHO: &str = "fs";`
+            # then `spawn_service_with_image(WHO, ...)` was a second kernel spawn nobody counted. The one
+            # sanctioned variable is inside `spawn_from_image`, which spawns what the SUPERVISOR's
+            # request names - mechanism a service asked for, not the kernel's own initiative.
+            code = "\n".join(ln.split("//", 1)[0] for ln in text.split("\n"))
+            for m in re.finditer(r'(\bfn\s+)?\bspawn_service_with_(?:config|image)\(\s*([^\s",)][^,)]*)', code):
+                if m.group(1):
+                    continue  # the definition's own signature
+                fns = re.findall(r"\bfn\s+([a-z_0-9]+)", code[:m.start()])
+                if fns and fns[-1] == "spawn_from_image" and m.group(2).strip() == "name":
+                    continue
+                unread.append((rel, code.count("\n", 0, m.start()) + 1, m.group(2).strip()))
+    if unread:
+        return [Violation(rel, ln, f"the kernel spawns `{arg}`, a name this check cannot read. The kernel "
+                                   f"spawns exactly ONE service by its own initiative and names it with a "
+                                   f"literal; only `spawn_from_image` passes the supervisor's `name` on.")
+                for rel, ln, arg in unread]
     out = [Violation(path, 0,
                      f"the kernel spawns '{svc}' on its own initiative. The kernel restarts exactly ONE "
                      f"service - the supervisor - and only because Commandment V leaves nothing else "
@@ -465,9 +652,45 @@ def check_introspect_queries(check, pins):
         return [Violation("kernel/src/syscall/dispatch.rs", 0,
                           "cannot find handle_inspect_kernel: the query pin cannot be verified, and an "
                           "unverifiable pin is a failure, never a pass")]
-    found = {int(m) for m in re.findall(r"^\s+(\d+) =>", body.group(0), re.M)}
+    # Every arm head, not only the single-integer ones (backlog/90 E2): `24 | 29 =>` added query 29
+    # unseen, and a range or a guard would too. An or-pattern of integers is read as its members;
+    # anything else but `_` fails, because a head this check cannot read is a query it cannot pin.
+    found, out = set(), []
+    for v in _match_arm_heads(src, r"fn handle_inspect_kernel\(", "match query_id {"):
+        if isinstance(v, Violation):
+            return [v]
+        head, line = v
+        if head == "_":
+            continue
+        if re.fullmatch(r"\d+(\s*\|\s*\d+)*", head):
+            found |= {int(x) for x in head.split("|")}
+        else:
+            out.append(Violation("kernel/src/syscall/dispatch.rs", line,
+                                 f"InspectKernel arm `{head} =>` is not an integer or `a | b` of them. A query "
+                                 f"this check cannot read is one it cannot pin: write the ids out."))
+    # THE UNGATED SET, pinned too. Moving a query into the `matches!` list beside the gate changes who
+    # may ask it - a widening of authority with no new query and no new syscall, which neither pin
+    # above could see.
+    um = re.search(r"if !matches!\(query_id,\s*([^)]*)\)\s*&&\s*!scheduler::current_task_holds_resource",
+                   body.group(0))
+    if not um or not re.fullmatch(r"\d+(\s*\|\s*\d+)*", um.group(1).strip()):
+        out.append(Violation("kernel/src/syscall/dispatch.rs", 0,
+                             "cannot read the ungated query list (`if !matches!(query_id, a | b ...) && "
+                             "!scheduler::current_task_holds_resource`): which queries skip the INTROSPECT "
+                             "gate cannot be verified, and that is a failure, never a pass"))
+    else:
+        ungated = {int(x) for x in um.group(1).split("|")}
+        pinned_u = {int(q) for q in pins.get("introspect_ungated", [])}
+        out += [Violation("kernel/src/syscall/dispatch.rs", 0,
+                          f"InspectKernel query {q} is UNGATED and not pinned as such. Answering it without "
+                          f"INTROSPECT is a widening of authority: add it to [kernel] introspect_ungated "
+                          f"deliberately, with the reason it discloses nobody's state.")
+                for q in sorted(ungated - pinned_u)]
+        out += [Violation("kernel/src/syscall/dispatch.rs", 0,
+                          f"query {q} is pinned as ungated but is gated now - update the pin.")
+                for q in sorted(pinned_u - ungated)]
     pinned = {int(q) for q in pins.get("introspect_queries", [])}
-    out = [Violation("kernel/src/syscall/dispatch.rs", 0,
+    out += [Violation("kernel/src/syscall/dispatch.rs", 0,
                      f"InspectKernel query {q} is NOT pinned. A new query is a new kernel "
                      f"responsibility that changes no visible surface - the syscall count stays the "
                      f"same. Ask 'why isn't this a service?', then add it to [kernel] "
@@ -490,9 +713,11 @@ def check_kernel_features(check, pins):
 
     Test-only features count too. A build the kernel can be put into is a build someone can ship.
     """
-    src = read(os.path.join(ROOT, "kernel/Cargo.toml"))
-    block = re.search(r"^\[features\](.*?)(?=^\[|\Z)", src, re.S | re.M)
-    found = set(re.findall(r"^([a-z0-9-]+)\s*=", block.group(1), re.M)) if block else set()
+    # Parsed, so an underscore name (`fast_path = []`) or a quoted one is seen (backlog/90 E2).
+    data, err = _cargo_tables(os.path.join(ROOT, "kernel/Cargo.toml"))
+    if err:
+        return [err]
+    found = set(data.get("features", {}))
     pinned = set(pins.get("features", []))
     out = [Violation("kernel/Cargo.toml", 0,
                      f"new kernel feature '{f}': a switch on what the kernel IS, which can add a "
@@ -839,6 +1064,33 @@ def check_contract_authority(check, pins):
     grants = _service_grants()
     out, seen_debt = [], set()
 
+    # EVERY SCHEMA CAPABILITY KEY IS DECIDED (backlog/90 E2). The docstring above has always said that
+    # keeping the map in the baseline "forces a decision" when the schema gains a key - and nothing forced
+    # one: deleting a mapping silently stopped that key being reconciled, and a new schema key was simply
+    # never looked at. Now each key is either mapped to the privilege it claims, or listed in
+    # `contract_not_reconciled` with the reason, and a key in neither - or a listed key the schema no
+    # longer has - fails.
+    not_rec = pins.get("contract_not_reconciled", {}) or {}
+    try:
+        with open(os.path.join(ROOT, "contracts/schema/service.schema.json"), encoding="utf-8") as fh:
+            schema_keys = set(json.load(fh)["properties"]["capabilities"]["properties"])
+    except (OSError, ValueError, KeyError) as e:
+        return [Violation("contracts/schema/service.schema.json", 0,
+                          f"cannot read the schema's capability keys ({e}): which keys IV reconciles cannot "
+                          f"be decided, and an undecidable scope is a failure, never a pass")]
+    for key in sorted(schema_keys - set(mapping) - set(not_rec)):
+        out.append(Violation("COMMANDMENTS.baseline.toml", 0,
+                             f"the schema's capability key `{key}` is neither mapped in contract_privileges nor "
+                             f"listed in contract_not_reconciled. Decide: map it to the privilege it claims, "
+                             f"or list it with the reason it is not reconciled here."))
+    for key in sorted((set(mapping) | set(not_rec)) - schema_keys):
+        out.append(Violation("COMMANDMENTS.baseline.toml", 0,
+                             f"`{key}` is mapped or listed for IV but is not a capability key in the schema. "
+                             f"Delete the stale entry."))
+    for key in sorted(set(mapping) & set(not_rec)):
+        out.append(Violation("COMMANDMENTS.baseline.toml", 0,
+                             f"`{key}` is both mapped and listed as not reconciled. It is one or the other."))
+
     for name, (path, caps) in sorted(_contracts().items()):
         if caps is None:
             out.append(Violation(path, 0,
@@ -933,6 +1185,14 @@ def check_peer_reacquire(check, pins):
                 if fn.endswith(".rs"):
                     with open(os.path.join(dirpath, fn), encoding="utf-8", errors="replace") as fh:
                         text += fh.read()
+        # CODE, not prose, and the crate under either name (backlog/90 E2). This matched the raw text, so a
+        # comment that named an API counted as a recovery path: `nic-driver` passed on its comments, while
+        # its real call, `godspeed::cap::reacquire`, was not recognised, because the API list spells the
+        # standard library `gs::` (the alias most services give it) and `nic-driver` uses its crate name.
+        # A trailing `//` comment is cut at the marker; a `//` inside a string literal cuts the rest of
+        # that line too, which can only make the check stricter.
+        text = "\n".join(ln.split("//", 1)[0] for ln in text.split("\n"))
+        text = re.sub(r"\bgodspeed::", "gs::", text)
         if any(api in text for api in apis):
             continue
         peers = ", ".join(sorted(t[5:] for t in grants[name] if t.startswith("peer:")))
@@ -1086,6 +1346,45 @@ def _grant_decomment(text):
     return re.sub(r'//[^\n]*', '', text)
 
 
+# The spawn flags that carry AUTHORITY: REQ_CONSOLE has the kernel mint CONSOLE_READ (the keyboard),
+# PEERS_GRANT mints every peer cap with GRANT, HANDOVER lets a second instance run under a live name
+# (2.5 amendment 2026-10-17). REQ_RECV, CORE_STRICT and WATCHED shape the task, not its reach.
+AUTHORITY_FLAGS = {"REQ_CONSOLE", "PEERS_GRANT", "HANDOVER"}
+
+
+def _row_fields(src, open_paren):
+    """The top-level comma-separated fields of the tuple whose `(` is at `open_paren`."""
+    depth, fields, cur = 0, [], []
+    for ch in src[open_paren:]:
+        if ch in "([{":
+            depth += 1
+            if depth == 1:
+                continue
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                fields.append("".join(cur).strip())
+                return fields
+        elif ch == "," and depth == 1:
+            fields.append("".join(cur).strip())
+            cur = []
+            continue
+        cur.append(ch)
+    return []
+
+
+def _word_tokens(field, name_re, kind):
+    """`kind:X` for each name in a `|`-joined word of named bits, and `kind-unread:<text>` when the
+    field holds anything else but `0` - a literal or a constant this cannot see through."""
+    toks = {f"{kind}:{n}" for n in re.findall(name_re, field)}
+    rest = re.sub(r'(?:[a-z_]+::)*' + name_re.replace("([A-Z_0-9]+)", "[A-Z_0-9]+").replace("([A-Z_]+)", "[A-Z_]+"),
+                  '', field)
+    rest = re.sub(r'[\s|]', '', rest)
+    if rest not in ("", "0"):
+        toks.add(f"{kind}-unread:{rest}")
+    return toks
+
+
 def _peer_consts(sup_src):
     """`{CONST_NAME: [peer, ...]}` for every `pub const NAME: &[&str] = ..` in the supervisor.
 
@@ -1108,7 +1407,7 @@ def _service_grants():
     Returns `{service: {token: path}}`. TWO sites, because authority moved between them and a pin on
     one alone would have been obsolete on arrival:
 
-      - `services/supervisor/src/main.rs` - the IMAGES / USB_IMAGES rows. Since step C this is where
+      - `services/supervisor/src/main.rs` - the IMAGES rows and the BUILTIN contracts. Since step C this is where
         authority is actually decided: the supervisor names each service's privilege word, its send
         peers and its device class, and the kernel refuses anything the supervisor does not itself
         hold. This is the live grant site and most of the surface.
@@ -1127,8 +1426,50 @@ def _service_grants():
     sup_path = "services/supervisor/src/main.rs"
     sup = _grant_decomment(read(os.path.join(ROOT, sup_path)))
     rows = list(re.finditer(r'\(\s*"([a-z0-9-]+)"\s*,\s*[A-Z0-9_]+_ELF\b', sup))
+    # THE `BUILTIN` TABLE HAS NO GRANT IN ITS ROWS (2026-12-04, `docs/driver-library.md`, "The contributor's
+    # door"): each row is a name, an image and the CONTRACT the supervisor reads at spawn, by the reader and the
+    # rules an installed package's goes through. So the grant is read from that contract, the same fields that
+    # reader acts on, and the contract is named as the grantor - a widening there is a widening here.
+    builtin = re.search(r"const BUILTIN:[^=]*=\s*&\[(.*?)\n\];", sup, re.S)
+    builtin_span = (builtin.start(), builtin.end()) if builtin else (0, 0)
+    if builtin:
+        for name, rel in re.findall(r'\(\s*"([a-z0-9-]+)"\s*,\s*[A-Z0-9_]+_ELF\s*,\s*include_str!\(\s*"([^"]+)"\s*\)',
+                                    builtin.group(1)):
+            cpath = os.path.normpath(os.path.join("services/supervisor/src", rel)).replace(os.sep, "/")
+            full = os.path.join(ROOT, cpath)
+            if not os.path.exists(full):
+                add(name, "contract-unreadable", sup_path)
+                continue
+            cap = ""
+            table = ""
+            for line in read(full).splitlines():
+                line = line.split("#", 1)[0].strip()
+                t = re.match(r"\[\[?([A-Za-z0-9_.-]+)\]?\]$", line)
+                if t:
+                    table = t.group(1)
+                    continue
+                if table == "capabilities":
+                    cap += line + "\n"
+            if re.search(r'^hw_pci_class\s*=', cap, re.M):
+                add(name, "hw:pci_irq" if re.search(r'^hw_pci_irq\s*=\s*true', cap, re.M) else "hw:pci", cpath)
+            if re.search(r'^hw_usb\s*=', cap, re.M):
+                add(name, "hw:usb", cpath)
+            # A fixed device by kind: the schema's name is the lowercase `hwclass::` constant, as a row spelled it.
+            kind = re.search(r'^hw_device\s*=\s*"([a-z0-9_]+)"', cap, re.M)
+            if kind:
+                add(name, "hw:" + kind.group(1).upper(), cpath)
+            # The system-only keys the supervisor reads, honoured only for the driver its `SYSTEM_ONLY` names.
+            if re.search(r'^pci_cfg\s*=\s*true', cap, re.M):
+                add(name, "priv:PCI_CFG", cpath)
+            if re.search(r'^console_push\s*=\s*true', cap, re.M):
+                add(name, "priv:CONSOLE_PUSH", cpath)
+            send = re.search(r'^ipc_send\s*=\s*\[([^\]]*)\]', cap, re.M)
+            for peer in re.findall(r'"([a-z0-9/-]+)"', send.group(1) if send else ""):
+                add(name, f"peer:{peer}", cpath)
     for i, m in enumerate(rows):
         name = m.group(1)
+        if builtin_span[0] <= m.start() < builtin_span[1]:
+            continue
         # A row ends at the next row or at the end of ITS TABLE (`];`), whichever is first. It used to run
         # to the next row or the end of the FILE, so the last row of the last table was credited with every
         # `privbits::` and `hwclass::` written anywhere below it: `dwc2`, last for months, was pinned as
@@ -1146,8 +1487,8 @@ def _service_grants():
         # The peer slice is the first `&[..]` of the row: (name, image, flags, mem, core, PEERS, ..).
         #
         # OR A NAMED CONSTANT, and missing that was a real blind spot in this check for two days.
-        # `nic-driver` and `block-driver` pass `board::NIC_PEERS` / `board::STORAGE_PEERS`, which are
-        # `pub const .. : &[&str]` chosen by `cfg!` per board. The `&[..]` pattern does not match an
+        # `block-driver` passed a board constant (until 2026-12-06) and `nic-driver` one of its own (until
+        # 2026-12-05), a `pub const .. : &[&str]` chosen by `cfg!` per board. The `&[..]` pattern does not match an
         # identifier, so those two rows silently contributed NO peers - the check reported a pass over
         # a grant it could not see, which is the exact defect it exists to catch, in its own code.
         #
@@ -1171,6 +1512,52 @@ def _service_grants():
                 # LOUD, never silent. An unresolvable peer slot becomes a token that must be pinned,
                 # so the gap is visible in the baseline instead of reading as "no peers".
                 add(name, f"peer-unresolved:{named.group(1)}", sup_path)
+        # THE FLAGS AND THE PRIVILEGE WORD, read as FIELDS (backlog/90 E2). A grep for `privbits::X`
+        # sees only that spelling: a literal word (`0x40`) or a named constant granted the same bits
+        # invisibly, and the spawn flags were not read at all - though REQ_CONSOLE has the kernel mint
+        # CONSOLE_READ, the keyboard, and PEERS_GRANT makes every peer cap re-delegatable. So the row is
+        # split at its top-level commas; an authority-bearing flag is a token, and a field this cannot
+        # read is a token too, which must be pinned - loud, never a silent pass.
+        fields = _row_fields(sup, m.start())
+        if len(fields) != 9:
+            add(name, "row-unreadable", sup_path)
+        else:
+            for tok in _word_tokens(fields[2], r"SPAWN_FLAG_([A-Z_]+)", "flag"):
+                if tok.startswith("flag:") and tok[5:] not in AUTHORITY_FLAGS:
+                    continue
+                add(name, tok, sup_path)
+            for tok in _word_tokens(fields[6], r"privbits::([A-Z_0-9]+)", "priv"):
+                add(name, tok, sup_path)
+
+    # ---- the probe table the supervisor compiles in ----------------------------------------------
+    # Every probe's privileges come from functions in this one file, keyed on its name, so the file is
+    # pinned as one grantor: every privilege, class and flag it can hand ANY probe. A REBOOT added for a
+    # probe is a widening like any other, and was invisible until this read it.
+    probe_path = "services/probe/src/table.rs"
+    if os.path.exists(os.path.join(ROOT, probe_path)):
+        probe = _grant_decomment(read(os.path.join(ROOT, probe_path)))
+        for priv in re.findall(r'privbits::([A-Z_0-9]+)', probe):
+            add("probe-table", f"priv:{priv}", probe_path)
+        for hw in re.findall(r'hwclass::([A-Za-z_0-9]+)', probe):
+            add("probe-table", f"hw:{hw}", probe_path)
+        for flag in re.findall(r'SPAWN_FLAG_([A-Z_]+)', probe):
+            if flag in AUTHORITY_FLAGS:
+                add("probe-table", f"flag:{flag}", probe_path)
+        for rhs in re.findall(r'\bp\s*(?:\|=|=)\s*([^;]+);', probe):
+            if re.sub(r'privbits::[A-Z_0-9]+|[\s|]', '', rhs):
+                add("probe-table", "priv-unread:" + re.sub(r'\s+', '', rhs), probe_path)
+
+    # ---- what the kernel lets the supervisor delegate --------------------------------------------
+    # The ceiling on every grant above: the kernel refuses a privilege the supervisor cannot delegate.
+    # Widening it widens what ANY row may ask for, so it is pinned as one more grantor.
+    ker_path = "kernel/src/task/mod.rs"
+    ker_raw = _grant_decomment(read(os.path.join(ROOT, ker_path)))
+    dm = re.search(r'const SUPERVISOR_DELEGATABLE\s*:[^=]*=\s*&\[(.*?)\];', ker_raw, re.S)
+    if not dm:
+        add("kernel-delegatable", "unreadable", ker_path)
+    else:
+        for priv in re.findall(r'privbits::([A-Z_0-9]+)', dm.group(1)):
+            add("kernel-delegatable", f"priv:{priv}", ker_path)
 
     # ---- what the kernel still grants by name ----------------------------------------------------
     ker_path = "kernel/src/task/mod.rs"
@@ -1295,6 +1682,20 @@ def check_chaos_exclusions(check, pins):
         return [Violation("services/chaos/src/main.rs", 0,
                           "cannot find `is_transient`: who is excluded from Maximum Carnage cannot be "
                           "verified, and an unverifiable exclusion set is a failure, never a pass")]
+    # ONLY A DISJUNCTION OF NAME LITERALS (backlog/90 E2). The exclusions below are read off `name == "x"` and
+    # `name.starts_with("x")`; an escape written any other way - `matches!(name, "fs" | "time")`, a table
+    # lookup, a condition - excluded a service while this read nothing from it, and passed. So the body must
+    # be exactly those terms joined by `||`, and anything else fails: what is excluded is then always what
+    # this reads.
+    inner = re.search(r"\{(.*)\}", body.group(0), re.S)
+    inner = re.sub(r"//[^\n]*|\s+", "", inner.group(1)) if inner else ""
+    term = r'(?:name=="[a-z0-9-]+"|name\.starts_with\("[a-z0-9-]+"\))'
+    if not re.fullmatch(rf"{term}(?:\|\|{term})*", inner):
+        return [Violation("services/chaos/src/main.rs", 0,
+                          "`is_transient` is not a plain `||` of `name == \"x\"` and `name.starts_with(\"x\")` "
+                          "terms, so who it excludes cannot be read off it - an exclusion written as a "
+                          "`matches!`, a lookup or a condition would escape the storm unseen. Write it as "
+                          "that disjunction.")]
     excluded = set(re.findall(r'name == "([a-z0-9-]+)"', body.group(0)))
     excluded |= {m + "*" for m in re.findall(r'starts_with\("([a-z0-9-]+)"\)', body.group(0))}
 
@@ -1376,6 +1777,44 @@ def check_kernel_responsibilities(check, pins):
         out.append(Violation("kernel/src/" + m, 0,
                              "a responsibility is claimed for a module that no longer exists - delete "
                              "the claim so the record stays true."))
+    return out
+
+
+# THE WHITELISTS, FROZEN (backlog/90 E2). `kernel_support_roles` and `arch_permitted_roles` decide what
+# the two checks above accept, and they lived only in the baseline - so a seventh responsibility entered
+# with two baseline lines, one role and one claim, and every check stayed green. A second copy here is
+# the ratchet: the baseline must state exactly these, so widening either list means editing this gate's
+# source as well, which 21 names as a change to be argued in the open ("weakens a gate"), never one made
+# quietly in a config. Shrinking is welcome; it is one more line to delete here.
+FROZEN_SUPPORT_ROLES = {"arch-layer", "syscall-entry", "boot-entry", "kernel-log-floor", "invariants"}
+FROZEN_ARCH_PERMITTED_ROLES = {
+    "arch-entry", "boot", "mmu", "interrupts", "timer", "context-switch", "scheduler-entry",
+    "syscall-entry", "usermode", "uaccess", "console", "discovery", "iommu", "clock", "test-scaffold",
+}
+# And the privilege keys IV reconciles may only GROW: moving one into `contract_not_reconciled` stops a
+# contract's claim of it being checked, which is the same silent loss the schema check above prevents.
+FROZEN_CONTRACT_PRIVILEGES = {"service_control", "resource_mint", "pci_cfg", "cpu_clock", "power_off", "console_push"}
+
+
+def check_frozen_tables(check, pins):
+    out = []
+    for key, frozen in (("kernel_support_roles", FROZEN_SUPPORT_ROLES),
+                        ("arch_permitted_roles", FROZEN_ARCH_PERMITTED_ROLES)):
+        have = set(pins.get(key, {}) or [])
+        for r in sorted(have - frozen):
+            out.append(Violation("COMMANDMENTS.baseline.toml", 0,
+                                 f"`{r}` was added to {key}, which decides what counts as a sanctioned kernel "
+                                 f"role. Widening it is a constitutional change: amend CLAUDE.md, and change "
+                                 f"the frozen copy in scripts/commandments.py in the same commit, in the open."))
+        for r in sorted(frozen - have):
+            out.append(Violation("COMMANDMENTS.baseline.toml", 0,
+                                 f"`{r}` left {key} - welcome; delete it from the frozen copy in "
+                                 f"scripts/commandments.py too, so the two stay one record."))
+    mapped = set(pins.get("contract_privileges", {}) or {})
+    for k in sorted(FROZEN_CONTRACT_PRIVILEGES - mapped):
+        out.append(Violation("COMMANDMENTS.baseline.toml", 0,
+                             f"`{k}` is no longer mapped in contract_privileges, so a contract's claim of it is "
+                             f"no longer reconciled against what is granted. That list may only grow."))
     return out
 
 
@@ -1544,6 +1983,26 @@ CHECKS = [
              dict(why="the real module set has NO unclaimed modules (C1-6 closed, and must stay closed)",
                   pins=None, expect=False),
          ]),
+    dict(nature="rule", id="I-frozen-tables", commandment="I",
+         title="the whitelists the kernel checks trust are ratcheted",
+         kind="custom", fn=check_frozen_tables,
+         scope="kernel_support_roles, arch_permitted_roles and contract_privileges against frozen copies here",
+         proves="a sanctioned kernel role cannot be added, nor a privilege key unreconciled, by a baseline "
+                "edit alone",
+         does_not_prove="that an edit to both copies was argued for; that is review, 21",
+         probes=[
+             dict(why="a seventh responsibility entering as a support role must be caught",
+                  pins={"kernel_support_roles": {"arch-layer": "", "syscall-entry": "", "boot-entry": "",
+                                                 "kernel-log-floor": "", "invariants": "", "filesystem": ""}},
+                  expect=True),
+             dict(why="a peripheral role added to the arch whitelist must be caught",
+                  pins={"arch_permitted_roles": sorted(FROZEN_ARCH_PERMITTED_ROLES) + ["storage"]},
+                  expect=True),
+             dict(why="a privilege key dropped from IV's map must be caught",
+                  pins={"contract_privileges": {"service_control": "SERVICE_CONTROL"}}, expect=True),
+             dict(why="the real tables match their frozen copies",
+                  pins=None, expect=False),
+         ]),
     dict(nature="record", id="I-arch-drivers", commandment="I", title="no peripheral device driver lives in the kernel",
          kind="custom", fn=check_arch_device_drivers,
          scope="every .rs under kernel/src/arch, by declared role",
@@ -1611,9 +2070,8 @@ CHECKS = [
                         "vector is resolved from its DEVICE CLASS by the arch seam, so the contract's "
                         "number and the grant are different kinds of fact and pretending to reconcile "
                         "them would be the very thing this check exists to catch. Nor does it cover "
-                        "the kernel-only privileges (CONSOLE_PUSH, INTROSPECT, REBOOT, GPIO, "
-                        "SET_CLOCK, NET_DEVICE) - the U15 doctrine makes the kernel their single "
-                        "source and they have no contract key by design",
+                        "INTROSPECT, REBOOT and GPIO, which have no contract key and ride the "
+                        "supervisor's spawn request (13.6)",
          probes=[
              dict(why="a contract claiming authority it is not granted must be caught",
                   pins={"contract_privileges": {"log_write": "SERVICE_CONTROL"}}, expect=True),
@@ -1654,7 +2112,7 @@ CHECKS = [
     dict(nature="rule", id="VII-service-grants", commandment="VII",
          title="what each service may reach is pinned, not just that it has a name",
          kind="custom", fn=check_service_grants,
-         scope="services/supervisor/src/main.rs IMAGES/USB_IMAGES rows, and kernel/src/task/mod.rs "
+         scope="services/supervisor/src/main.rs IMAGES rows and BUILTIN contracts, and kernel/src/task/mod.rs "
                "service_privileges / service_hw / service_config authority fields",
          proves="no service's reach - privilege bits, send peers, device class, routed IRQ lines, the "
                 "console keyboard, the right to re-delegate - widens without being pinned deliberately",
@@ -1707,6 +2165,12 @@ CHECKS = [
              dict(why="is_watched that does not answer from MANAGED must be caught",
                   pins={"_managed_src": "const MANAGED: [&str; 2] = [\"fs\", \"time\"];\nfn is_watched(name: &str) -> bool {\n    MANAGED.contains(&name)\n}\nfn spawn() { req.flags = flags | if is_watched(name) { SPAWN_FLAG_WATCHED } else { 0 }; }\nfn on_death() { if !name.is_empty() && is_watched(name) { log_fmt(\"{} died, restarting\") } }".replace("MANAGED.contains(&name)", "name == \"fs\""),
                         "_notify_src": "if task_watched(slot) || task_name == \"supervisor\" { bump_name_restart(task_name); } if task_watched(slot) { ipc::names::lookup(\"supervisor\") }", "_flag_src": "req.flags & SPAWN_FLAG_WATCHED != 0, set_task_watched(task_slot, watched);"}, expect=True),
+             dict(why="is_watched that EXCLUDES a managed service with `&&` must be caught (backlog/90 E2)",
+                  pins={"_managed_src": "const MANAGED: [&str; 2] = [\"fs\", \"time\"];\nfn is_watched(name: &str) -> bool {\n    MANAGED.contains(&name)\n}\nfn spawn() { req.flags = flags | if is_watched(name) { SPAWN_FLAG_WATCHED } else { 0 }; }\nfn on_death() { if !name.is_empty() && is_watched(name) { log_fmt(\"{} died, restarting\") } }".replace("MANAGED.contains(&name)", "MANAGED.contains(&name) && name != \"fs\""),
+                        "_notify_src": "if task_watched(slot) || task_name == \"supervisor\" { bump_name_restart(task_name); } if task_watched(slot) { ipc::names::lookup(\"supervisor\") }", "_flag_src": "req.flags & SPAWN_FLAG_WATCHED != 0, set_task_watched(task_slot, watched);"}, expect=True),
+             dict(why="is_watched that ADDS a name with `||` widens the set and must pass",
+                  pins={"_managed_src": "const MANAGED: [&str; 2] = [\"fs\", \"time\"];\nfn is_watched(name: &str) -> bool {\n    MANAGED.contains(&name)\n}\nfn spawn() { req.flags = flags | if is_watched(name) { SPAWN_FLAG_WATCHED } else { 0 }; }\nfn on_death() { if !name.is_empty() && is_watched(name) { log_fmt(\"{} died, restarting\") } }".replace("MANAGED.contains(&name)", "MANAGED.contains(&name) || name == \"counter\""),
+                        "_notify_src": "if task_watched(slot) || task_name == \"supervisor\" { bump_name_restart(task_name); } if task_watched(slot) { ipc::names::lookup(\"supervisor\") }", "_flag_src": "req.flags & SPAWN_FLAG_WATCHED != 0, set_task_watched(task_slot, watched);"}, expect=False),
              dict(why="a spawn request that never sets the flag must be caught",
                   pins={"_managed_src": "const MANAGED: [&str; 2] = [\"fs\", \"time\"];\nfn is_watched(name: &str) -> bool {\n    MANAGED.contains(&name)\n}\nfn spawn() { req.flags = flags | if is_watched(name) { SPAWN_FLAG_WATCHED } else { 0 }; }\nfn on_death() { if !name.is_empty() && is_watched(name) { log_fmt(\"{} died, restarting\") } }".replace("SPAWN_FLAG_WATCHED", "0"),
                         "_notify_src": "if task_watched(slot) || task_name == \"supervisor\" { bump_name_restart(task_name); } if task_watched(slot) { ipc::names::lookup(\"supervisor\") }", "_flag_src": "req.flags & SPAWN_FLAG_WATCHED != 0, set_task_watched(task_slot, watched);"}, expect=True),
@@ -1738,7 +2202,13 @@ CHECKS = [
          exclude=[dict(glob="build.rs",
                        reason="host build scripts: they run on the developer's machine at build time, "
                               "never on GodspeedOS, so a panic there correctly fails the build")],
-         pattern=r"\.unwrap\(\)|\.expect\(|(^|[^a-z_])panic!|todo!|unimplemented!|unreachable!",
+         # The assert family panics at runtime too (backlog/90 E2). `runtime_only` skips what never runs on
+         # GodspeedOS - `const _: () = assert!(..)`, which fails the BUILD, and `#[cfg(test)]` modules - so a
+         # compile-time assertion stays the good pattern it is. `debug_assert*` is compiled out of the
+         # release builds the boards run, and is left to review.
+         pattern=r"\.unwrap\(\)|\.expect\(|(^|[^a-z_])panic!|todo!|unimplemented!|unreachable!"
+                 r"|(^|[^a-z_])assert(_eq|_ne)?!",
+         runtime_only=True,
          fix="a service must never halt the machine: return a loud error instead "
              "(unwrap_or / unwrap_or_else / let-else / an explicit match)",
          proves="no service contains a construct that panics by design",
@@ -1759,6 +2229,12 @@ CHECKS = [
                   code="let Some(x) = foo else { return };", expect=False),
              dict(why="a comment explaining the rule is not a violation of it",
                   code="// never call .unwrap() in a service", expect=False),
+             dict(why="a runtime assert! panics too (backlog/90 E2)", code="assert!(n < MAX);", expect=True),
+             dict(why="assert_eq! likewise", code="assert_eq!(a, b);", expect=True),
+             dict(why="a deref assignment is code, not a block comment (backlog/90 E2)",
+                  code="*slot = next.unwrap();", expect=True),
+             dict(why="a block comment's `* text` line is still a comment",
+                  code=" * never call .unwrap() here", expect=False),
          ]),
     dict(nature="rule", id="VI-static-mut", commandment="VI", title="no unowned global mutable state in services",
          kind="source", dirs=["services"],
@@ -1768,8 +2244,13 @@ CHECKS = [
          # Invariant 9 forbids UNOWNED GLOBAL MUTABLE STATE, not a keyword. Matching only `static mut`
          # caught the form nobody writes any more and missed the one everybody does: a check
          # satisfiable without the property being true, which is the failure the honesty rule names.
-         pattern=r"\bstatic\s+mut\b|^\s*(?:pub\s+)?static\s+[A-Z_][A-Z0-9_]*\s*:\s*"
-                 r"(?:Atomic|SpinLock|Mutex|RwLock|UnsafeCell|Cell|RefCell|OnceCell)",
+         # WIDENED 2026-10-26 (backlog/90 E2): the type may be PATH-QUALIFIED
+         # (`core::sync::atomic::AtomicBool`, which is how `fs` wrote four of them and how this missed
+         # them), an ARRAY of one (`[AtomicU8; N]`), and the item `pub(crate)`.
+         pattern=r"\bstatic\s+mut\b|^\s*(?:pub(?:\([a-z]+\))?\s+)?static\s+[A-Z_][A-Z0-9_]*\s*:\s*\[?\s*"
+                 r"(?:[A-Za-z_][A-Za-z0-9_]*::)*(?:Atomic|SpinLock|Mutex|RwLock|UnsafeCell|Cell|RefCell|OnceCell)",
+         debt_pin="static_state_debt",
+         debt_key=r"static\s+(?:mut\s+)?([A-Z_][A-Z0-9_]*)",
          fix="unowned global mutable state: give it an owner, or pass it explicitly",
          proves="no service holds unowned global mutable state in any of its spellings - "
                 "`static mut`, an atomic static, a static lock, a static cell",
@@ -1783,6 +2264,13 @@ CHECKS = [
                   code="static T: SpinLock<u32> = SpinLock::new(0);", expect=True),
              dict(why="a static UnsafeCell likewise",
                   code="static C: UnsafeCell<u32> = UnsafeCell::new(0);", expect=True),
+             dict(why="a PATH-QUALIFIED atomic is the same state (how `fs` wrote four; backlog/90 E2)",
+                  code="static LATCH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);",
+                  expect=True),
+             dict(why="an ARRAY of atomics likewise",
+                  code="static SLOTS: [AtomicU8; 8] = [const { AtomicU8::new(0) }; 8];", expect=True),
+             dict(why="`pub(crate)` does not make it owned",
+                  code="pub(crate) static N: AtomicU32 = AtomicU32::new(0);", expect=True),
              dict(why="an immutable static is fine", code="static COUNT: u32 = 0;", expect=False),
              dict(why="a const is fine", code="const COUNT: u32 = 0;", expect=False),
          ]),
@@ -1791,7 +2279,8 @@ CHECKS = [
          title="a lock held in interrupt code masks interrupts",
          kind="source",
          dirs=["kernel/src/interrupt", "kernel/src/arch/arm/irq.rs",
-               "kernel/src/arch/aarch64/exceptions.rs", "kernel/src/arch/x86_64/interrupts.rs"],
+               "kernel/src/arch/aarch64/exceptions.rs", "kernel/src/arch/x86_64/interrupts.rs",
+               "kernel/src/arch/riscv64/trap.rs", "kernel/src/arch/riscv64/plic.rs"],
          # A spinlock is NOT reentrant. A hold taken with a plain `lock()` stays preemptible, so the
          # interrupt can fire on the SAME core mid-hold and spin forever on a lock that core already
          # owns. The core keeps taking interrupts and makes no progress - which is precisely what the

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # `audio` - sound: what is playing, the volume, the codec's power, a test tone
 
 Version reported by `audio version`. Implementation shape: **shell built-in**, asking the board's audio
@@ -112,7 +112,7 @@ the adapter (`docs/audio.md`).
 
 An absent, wedged or restarting driver makes `audio` return with a loud sentence, never hang: every ask
 is bounded, and every answer is immediate by design - a tone is started and answered, then followed with
-`status` (`sdk/audio`'s wire protocol, which is tagged so a late answer is never read as the next one).
+`status` (`lib/audio`'s wire protocol, which is tagged so a late answer is never read as the next one).
 
 ## 5. Settings that survive a reboot: the driver's `settings` file
 

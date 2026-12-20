@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Writing to the screen.
 //!
 //! # The authority every function here needs is `log_write`
@@ -142,7 +142,7 @@ pub fn print_fmt(ctx: &ServiceContext, args: core::fmt::Arguments) {
 /// (`NOTICE_SIGNAL`, the shell redraws its prompt). The drivers write them from the SDK's `hid` module; this
 /// is the same definition, so the two ends cannot drift.
 pub mod keys {
-    pub use godspeed_sdk::hid::{CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL};
+    pub use godspeed_sdk::console_signal::{CTRL_ALT_DEL_SIGNAL, MUTE_TOGGLE_SIGNAL, NOTICE_SIGNAL, VOLUME_DOWN_SIGNAL, VOLUME_UP_SIGNAL};
 }
 
 /// Report a failed operation in one line, in the house style: `<what>: <why>`.

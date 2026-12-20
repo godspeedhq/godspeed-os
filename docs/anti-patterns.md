@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Field Guide to Constitutional Violations
 
 These are **architectural** violations, not compiler errors. Most compile; many even work; they violate
@@ -45,7 +45,7 @@ A component takes on responsibility that belongs elsewhere.
 ## Architecture Boundary Leaks
 
 Shared (arch-neutral) kernel code learns ISA-specific details.
-**Grounds:** the single `arch::imp` seam (`kernel/src/arch/CLAUDE.md`, `docs/multi-arch.md`), §18.1;
+**Grounds:** the single `arch::imp` seam (`kernel/src/arch/README.md`, `docs/multi-arch.md`), §18.1;
 mechanically enforced by `scripts/arch_boundary_check.py`.
 
 | Violation | The correct pattern |

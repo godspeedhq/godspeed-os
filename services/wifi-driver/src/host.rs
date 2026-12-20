@@ -28,14 +28,14 @@
 //!
 //! ## What every wait here owes
 //!
-//! Every loop is bounded and every bound RETURNS A RESULT THE CALLER READS (`arch/CLAUDE.md`, rule 2).
+//! Every loop is bounded and every bound RETURNS A RESULT THE CALLER READS (`arch/README.md`, rule 2).
 //! A hardware wait with no bound is a core that never comes back; a bounded wait nobody checks is
 //! worse, because it looks like it worked. `cmd` returns `Option`, and the interrupt register at the
 //! moment of failure is captured BEFORE the line reset clears it - without that, a caller logging
 //! `INTERRUPT` after a failure always reads 0 and cannot tell a timeout from an error.
 
 use godspeed::driver::Registers;
-use godspeed_sdk::ServiceContext;
+use godspeed::ServiceContext;
 use godspeed::driver::wait::{self, Budget};
 
 // Register offsets from the controller base. SDHCI-standard; the BCM2711's Arasan is a conforming
@@ -145,7 +145,7 @@ const CARD_WAIT: Budget = Budget::ms(1_000);
 // about six register writes of four spins each and ends on ten more, 34 spins, so a spin was about
 // 137 us - seventy times what it was written as. Every frame paid it twice (the header, then the body),
 // 10.1 ms a frame, and a 10 MB download over the radio spent 107 s of its 146 there (backlog/93,
-// 2026-10-21). A count is not a duration (`arch/CLAUDE.md`); these gaps are minimums the references
+// 2026-10-21). A count is not a duration (`arch/README.md`); these gaps are minimums the references
 // state in microseconds, so they are held as microseconds, at the 2 us a spin was written to be.
 
 /// The gap this controller requires after a register write, quoted from the driver written for it.

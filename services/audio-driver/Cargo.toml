@@ -1,5 +1,6 @@
 [package]
 name = "audio-driver"
+license = "Apache-2.0"
 version = "0.1.0"
 description = "Intel High Definition Audio driver for the PCs: plays sound and system sounds"
 edition = "2021"
@@ -9,7 +10,6 @@ name = "audio-driver"
 path = "src/main.rs"
 
 [dependencies]
-godspeed-sdk = { path = "../../sdk/rust" }
 godspeed = { path = "../../stdlib/rust" }
-# The request protocol, shared with the shell's `audio` (sdk/audio).
-godspeed-audio = { path = "../../sdk/audio" }
+# The request protocol, shared with the shell's `audio` (lib/audio).
+godspeed-audio = { path = "../../lib/audio" }

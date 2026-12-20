@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # The Godspeed Stranger Test
 
 **The protocol. The bar it measures against is `CLAUDE.md` §22.7, which is where the commitment
@@ -460,3 +460,55 @@ The runs above are left as written - they are the record of what was believed an
 gate, `stdlib/rust/src/io.rs`, `website/src/stdlib.md` and `examples/stdlib-hello` now say what the
 kernel does. The lesson is this document's own, one level up: **a stranger's conclusion is evidence
 about the documentation, not about the system.** Check it against the code before it becomes law.
+
+## Runs 5 to 7: porting a driver by the guide (2026-12-14)
+
+The first runs tested writing a program. These test `docs/driver-porting.md`. The task was to write a driver
+package for a device the tree does not drive, QEMU's RTL8139 (`10ec:8139`), from its Linux and u-boot drivers.
+The driver had to:
+1. reset the chip;
+2. log its MAC;
+3. send one broadcast frame;
+4. say whether the chip reported the frame sent.
+
+**The stranger:** the least capable model, a fresh context, the guide and what it names, and the CLI. It could
+run nothing. **Who boots it:** the tester boots each package in QEMU with the frame captured to a pcap, then runs
+it under GDCS. **The proof:** the console lines, the frames and the GDCS results are in
+`audits/2026-12-14-driver-porting-stranger-test.md`.
+
+| Run | What it had | In QEMU, one network card | Under `gdcs run`, which adds an e1000 |
+|---|---|---|---|
+| 5 | no guide (the tester's error: the guide was on another branch) | frame sent, in the pcap | not run (no `gdcs.toml`) |
+| 6 | the guide as first committed | **no registers**: it named BAR 0, which is I/O | with BAR fixed by the tester: wrote RTL8139 registers into the e1000 |
+| 7 | the guide plus "three things the contract does NOT do" | frame sent, in the pcap, unaided | refused the e1000 by its identity check, loudly |
+
+**Run 5's error was the tester's.** The tester committed the guide on one branch and pointed the stranger at a
+tree on another. The stranger said the guide "does not exist", and it was right. Its run stands as a control: a
+careful stranger reading `gs::driver`'s source found the identity call and `"auto"` on its own.
+
+**Run 6 found two gaps that only running could find.**
+- **The BAR it was never told to choose.** The guide's one contract example (`audio-driver`) names
+  `hw_pci_bar = 0`, and the reference driver picks a BAR at run time. So the stranger named BAR 0, which on the
+  RTL8139 is I/O ports, and the package was given no registers, with no line in the log saying why.
+- **A missing identity check.** The guide asked it to check that a value describes "your" device. It took that
+  as a reason to worry, not a call to make: it wrote that the device could not be identified, missing
+  `nic_vendor_device`. Given the e1000 under GDCS, it wrote into it. Its read-backs, guide step 7, made that
+  visible: `ChipCmd 0x00 (want TX bit 0x04 set)`.
+
+**Run 7 confirms the fix.** The guide now says, beside the contract example:
+- name a memory BAR, or `"auto"`;
+- confirm the device is yours before writing a register;
+- bus mastering is the kernel's.
+
+The stranger's driver sent the frame on its first boot. Its notes say the BAR paragraph was "the most useful"
+part of the guide.
+
+**The finding that no guide can fix.** A PCI contract asks by class, and on a machine with two of a class the
+package is granted the first. Installing the RTL8139 driver under GDCS stood down the in-tree `nic-driver`,
+which was driving the e1000, and handed the e1000 to a package that then refused it, so the machine lost its
+network. A USB contract names its device by vendor and product (`hw_usb`); a PCI one cannot. The guide records
+this. Closing it is a supervisor and kernel change, not a documentation one.
+
+**What GDCS added.** Every package passed in a machine with one network card. Only GDCS's machine, with its
+second card, exposed the identity gap and the platform limit. A driver tested only where it is the only device
+of its class has not been tested.

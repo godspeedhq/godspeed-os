@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! `pwm-audio`: the Raspberry Pi's 3.5 mm jack, driven by PWM and fed by the SoC's DMA engine
 //! (`docs/audio.md`, "The Pis").
 //!
@@ -20,11 +20,13 @@
 //! engine's position every 10 ms through `gs::driver::irq`'s no-interrupt path. The ring is about 370 ms,
 //! which is the margin a polled refill needs.
 //!
-//! **Speaks the same protocol as `audio-driver`** (`sdk/audio`), so the shell's `audio` works the same on
+//! **Speaks the same protocol as `audio-driver`** (`lib/audio`), so the shell's `audio` works the same on
 //! every board. Volume is applied to the samples: the PWM has no amplifier.
 //!
-//! **Which board** comes from the supervisor's spawn row (`probe_mode`: 2 for the Pi 2, 4 for the Pi 4),
-//! declared once in its per-board build facts - not guessed here from the instruction set.
+//! **Which board** it asks the kernel: the system-on-chip (`gs::driver::device::soc`, InspectKernel query 30),
+//! BCM2836 for the Pi 2 and BCM2711 for the Pi 4 - never guessed from the instruction set, and no longer a word
+//! its spawner passes, because it is granted by its contract alone (`docs/driver-library.md`, "The contributor's
+//! door"). Until 2026-12-04 the supervisor passed it as `probe_mode`.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -39,7 +41,7 @@ use godspeed_audio::sounds::{self, Chime};
 use godspeed_audio::wire;
 use godspeed::driver::Registers;
 use godspeed::driver::{Arena, Part};
-use godspeed_sdk::{Message, ServiceContext};
+use godspeed::{ipc::Message, ServiceContext};
 
 // ---- The window: the PWM page at +0, the DMA engine's page at +0x1000 ------------------------------
 const WINDOW: usize = 0x2000;
@@ -130,11 +132,13 @@ struct Board {
     /// firmware's channel mask on each board: 0x7f35 on the Pi 2, 0x07f5 on the Pi 4).
     dreq: u32,
     channel: usize,
-    /// The PWM clock the kernel started: PLLD / 2 on the Pi 2, PLLD / 6 on the Pi 4.
+    /// The PWM clock the kernel started, at the rate this driver's contract names (`hw_clock_hz`, 125 MHz on both
+    /// boards: PLLD / 4 on the Pi 2, PLLD / 6 on the Pi 4). The Pi 2 ran at PLLD / 2 = 250 MHz until 2026-12-14, when
+    /// the rate became the driver's to name (backlog/fixed/130).
     clock_hz: u32,
 }
 
-const PI2: Board = Board { name: "Pi 2", pwm: 0x000, fifo_bus: 0x7E20_C018, dreq: 5, channel: 11, clock_hz: 250_000_000 };
+const PI2: Board = Board { name: "Pi 2", pwm: 0x000, fifo_bus: 0x7E20_C018, dreq: 5, channel: 11, clock_hz: 125_000_000 };
 const PI4: Board = Board { name: "Pi 4", pwm: 0x800, fifo_bus: 0x7E20_C818, dreq: 1, channel: 7, clock_hz: 125_000_000 };
 
 /// What is playing: a tone, or a stream a sender feeds.
@@ -856,11 +860,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 }
 
 fn bring_up<'a>(ctx: &'a ServiceContext, m: Option<&'a Registers>, d: Option<Arena>) -> Device<'a> {
-    let b = match gs::program::mode(&ctx) {
-        2 => PI2,
-        4 => PI4,
+    use godspeed::driver::device::soc;
+    let b = match soc(ctx) {
+        soc::BCM2836 => PI2,
+        soc::BCM2711 => PI4,
         other => {
-            ctx.log_fmt(format_args!("pwm-audio: board {} is not one this driver knows (2 = Pi 2, 4 = Pi 4) - nothing to drive", other));
+            ctx.log_fmt(format_args!("pwm-audio: this board's system-on-chip ({}) is not one whose jack this driver knows (a BCM2836 or a BCM2711) - nothing to drive", other));
             return Device::Absent(wire::no_device::NO_CONTROLLER);
         }
     };

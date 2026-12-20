@@ -16,7 +16,7 @@ limit   = "64MiB"
 [capabilities]
 # Explicit grants only - `ping` can do ONLY what is listed (Commandment VII, no ambient
 # authority). The FULL set of declarable capabilities is in `contracts/schema/service.schema.json`
-# (what `osdev validate` checks) and `contracts/CLAUDE.md`. The options are: ipc_send,
+# (what `osdev validate` checks) and `contracts/README.md`. The options are: ipc_send,
 # ipc_receive, log_write, the authority keys
 # (console_push, resource_mint, service_control, cpu_clock, pci_cfg) and the driver hw_* keys.
 ipc_send    = ["pong"]   # may SEND to pong (the peer). Reacquiring pong after a restart goes through the
@@ -28,7 +28,8 @@ log_write   = true                   # may write the kernel log ring + serial (s
 [placement]
 # OPTIONAL. Omit this whole section and the supervisor ROUND-ROBINS the service across the
 # ready cores - the right default for almost every service. (Omitting does NOT mean "core 0";
-# it means "supervisor, spread me.") Set `core = N` (0-15) ONLY with a real reason to PIN. A
-# pin is STRICT: the supervisor honors it and never reroutes (Commandment IV); an unavailable
-# core REJECTS the spawn (PlacementInvalid), it is not moved. CLAUDE.md §9.2/§13.2.
+# it means "supervisor, spread me.") Two keys, and the contract says which it means:
+# `prefer_core = N` places it on core N when that core is up and elsewhere when not, loudly;
+# `core = N` (0-15) REQUIRES core N: the supervisor honors it and never reroutes (Commandment IV),
+# and an unavailable core REJECTS the spawn (PlacementInvalid). CLAUDE.md §9.2/§13.2.
 core = 0   # pinned to force the cross-core IPC demo (ping on core 0, pong elsewhere); a normal service omits this

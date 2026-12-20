@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Addresses. Pure parsing - no service, no SDK, and no formatter.
 //!
 //! Separate from [`crate::net`] for one reason: this is the only part of the network surface a

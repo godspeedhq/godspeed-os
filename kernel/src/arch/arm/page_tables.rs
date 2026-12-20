@@ -35,7 +35,7 @@ pub const PAGE_SIZE: usize = 4096;
 pub struct VirtAddr(pub u64);
 
 bitflags::bitflags! {
-    /// Neutral page flags. The names are x86-flavoured (the documented leak, `arch/CLAUDE.md`); the
+    /// Neutral page flags. The names are x86-flavoured (the documented leak, `arch/README.md`); the
     /// ARM encoder below maps them onto short-descriptor bits. `WRITABLE` off = read-only; `NO_EXEC`
     /// sets XN; `USER` grants PL0 access (`l2_small_page`). arm32 selects Normal non-cacheable
     /// from `PCD | PWT` (`fb_extra_page_flags`); `WRITE_COMBINE` only drops the shareable bit, so the
@@ -81,7 +81,7 @@ const L2_TYPE_SMALL: u32 = 0b10; // small page; bit 0 (XN) is ORed in separately
 ///
 /// AP/APX come from `WRITABLE`; XN from `NO_EXEC`. `S` (shareable) matches the section mappings `mmu.rs`
 /// made, so a page and a section covering the same memory agree on shareability.
-fn l2_small_page(pa: u32, flags: PageFlags) -> u32 {
+pub(super) fn l2_small_page(pa: u32, flags: PageFlags) -> u32 {
     let mut d = (pa & 0xFFFF_F000) | L2_TYPE_SMALL;
     if flags.contains(PageFlags::PCD) && flags.contains(PageFlags::PWT) {
         // Normal non-cacheable: TEX=0b001, C=0, B=0. Uncached but gathering - see the note above.
@@ -119,7 +119,7 @@ fn l2_small_page(pa: u32, flags: PageFlags) -> u32 {
 }
 
 /// Encode an L1 descriptor pointing at an L2 table at `l2_pa` (1 KiB aligned), domain 0.
-fn l1_table_ptr(l2_pa: u32) -> u32 {
+pub(super) fn l1_table_ptr(l2_pa: u32) -> u32 {
     (l2_pa & 0xFFFF_FC00) | L1_TYPE_TABLE
 }
 
@@ -316,7 +316,7 @@ pub fn read_page_table_base() -> u64 {
 /// L1, so the flush is owed - and it is paid in `context_switch.rs`, which issues `TLBIALL` whenever
 /// TTBR0 changes, not here. No neutral code calls this now: its one neutral caller was the TLB
 /// shootdown's full-flush reload, deleted on 2026-10-10 with the shootdown (`backlog/fixed/80` K20), and it
-/// never flushed anything on this port (`arch/CLAUDE.md`).
+/// never flushed anything on this port (`arch/README.md`).
 pub unsafe fn write_page_table_base(base: u64) {
     // SAFETY: `mcr p15, 0, _, c2, c0, 0` writes TTBR0 at PL1; ISB ensures the following instruction
     // is fetched under the new tables. Caller guarantees `base` is a valid 16 KiB-aligned L1.
@@ -583,11 +583,14 @@ pub unsafe fn fill_kernel_identity(pt_root: u32) {
                 // Kernel section under a service table: fill the L2's holes with kernel pages.
                 let l2 = (d & 0xFFFF_FC00) as *mut u32;
                 let sect_base = s & 0xFFF0_0000;         // the 1 MiB physical base
+                // The section's execute-never, carried to its pages: kernel memory outside `.text` is
+                // never executable (W^X, backlog/90 D21), and a page copied from it must not be either.
+                let xn = if s & (1 << 4) != 0 { PageFlags::NO_EXEC } else { PageFlags::empty() };
                 for j in 0..256 {
                     if l2.add(j).read_volatile() == 0 {
                         let page_pa = sect_base | (j as u32) << 12;
                         // Kernel RW, PL0 none (PRESENT|WRITABLE) - present but privileged.
-                        l2.add(j).write_volatile(l2_small_page(page_pa, PageFlags::PRESENT | PageFlags::WRITABLE));
+                        l2.add(j).write_volatile(l2_small_page(page_pa, PageFlags::PRESENT | PageFlags::WRITABLE | xn));
                     }
                 }
                 clean_dcache(l2 as u32, 1024);
@@ -782,6 +785,9 @@ fn clean_invalidate_dcache_range(addr: u32, len: u32) {
 
 /// ARM runs identity-mapped (VA == PA), so hhdm=0 is the correct value, not "unset".
 pub const PHYS_IS_IDENTITY: bool = true;
+/// The lowest physical address the frame allocator may hand out. Nothing below it is reserved on this
+/// port (x86 reserves its first 1 MiB to firmware; backlog/fixed/134).
+pub const FIRST_ALLOCATABLE_PHYS: u64 = 0;
 
 /// No bootloader placed page tables for this port - the kernel builds its own, in `.bss` inside the
 /// kernel image, which the memory map already excludes from usable RAM. So there is nothing for
@@ -810,13 +816,14 @@ pub fn entry_for_va(virt: u64) -> Option<u64> {
 // top of the stack below it, which on this port is where a BLOCKED task's saved user registers sit
 // (`srsdb` onto its SVC stack). Added 2026-10-12 while that was the suspect for `ask` and `recorder` dying
 // in slot 15; it was not the cause - the guard never fired, and the cause was the kernel's BSS lying under
-// the services' own pages (`kernel-arm.ld`). It stays because x86 and the Pi 4 have it (RISC-V 64's `unmap_4k_strided` is still a
-// stub).
+// the services' own pages (`kernel-arm.ld`). It stays because every other complete port has it (RISC-V 64
+// since 2026-10-30, backlog/90 D20).
 //
-// So the sections the pool spans are split into 4 KiB pages here, once, at boot, with exactly the
-// attributes the section had (`l2_small_page` with PRESENT|WRITABLE is the section's own Normal
-// write-back, shareable, PL1-only, executable mapping, as `fill_kernel_identity` already relies on), and
-// each guard page is then left unmapped. An overflow now takes a data abort in the kernel, which is
+// So the sections the pool spans are split into 4 KiB pages here, once, at boot, with the section's
+// attributes (`l2_small_page` with PRESENT|WRITABLE is Normal write-back, shareable, PL1-only), and with
+// the section's execute-never carried to every page: since the kernel's W^X map (backlog/90 D21) a RAM
+// section is XN, and a page split from it must be too, or the split makes the kernel stacks executable.
+// Each guard page is then left unmapped. An overflow now takes a data abort in the kernel, which is
 // reported and halts: loud, where it was silent.
 //
 // The tables are a static of their own, not the L2 arena: they belong to the kernel and live forever, and
@@ -855,7 +862,7 @@ pub fn unmap_4k_strided(base: u64, stride: u64, count: usize) {
     // whose meaning changes are the guards, which nothing touches.
     unsafe {
         let saved: u32;
-        core::arch::asm!("mrs {s}, cpsr", "cpsid if", s = out(reg) saved, options(nomem, nostack));
+        core::arch::asm!("mrs {s}, cpsr", "cpsid if", s = out(reg) saved, options(nostack));
         for (n, i) in (first..=last).enumerate() {
             let e = l1.add(i).read_volatile();
             if e & 0b11 != 0b10 {
@@ -867,8 +874,10 @@ pub fn unmap_4k_strided(base: u64, stride: u64, count: usize) {
             }
             let t = core::ptr::addr_of_mut!(GUARD_L2.0[n]) as *mut u32;
             let sect = e & 0xFFF0_0000;
+            // The section's XN (bit 4), carried to its pages, as `fill_kernel_identity` does (D21).
+            let xn = if e & (1 << 4) != 0 { PageFlags::NO_EXEC } else { PageFlags::empty() };
             for j in 0..256u32 {
-                t.add(j as usize).write_volatile(l2_small_page(sect | (j << 12), PageFlags::PRESENT | PageFlags::WRITABLE));
+                t.add(j as usize).write_volatile(l2_small_page(sect | (j << 12), PageFlags::PRESENT | PageFlags::WRITABLE | xn));
             }
         }
         for k in 0..count {

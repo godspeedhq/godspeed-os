@@ -58,7 +58,7 @@ Every integrity failure mode is detected (CRC), reported, and refused rather tha
 | File-as-capability (delegated resource caps) | see `milestones/storage/file-as-capability.md` |
 | TCB-drop amendment | CLAUDE.md §6.1 (Phase D, 2026-06-17), §15 |
 
-**Test suite** (all green; counts per `osdev/CLAUDE.md`): `osdev test files` (records/pipes/`result`/
+**Test suite** (all green; counts per `osdev/README.md`): `osdev test files` (records/pipes/`result`/
 `run`/`assert` over a raw AHCI disk), `fs-corrupt` (14), `fs-check` (5), `fs-ioretry` (5), `fs-large`,
 `fs-frag` (11), `fs-journal` (11), `fs-djournal` (7), `fs-compat` (12), `fs-scrub` (6),
 `fs-restart` (7, §22 Test 13).

@@ -33,16 +33,6 @@ pub use bootcon::fb_commit;
 // arm32 slice 5: the in-kernel HID decoder is gone with the rest of the USB stack. Keystroke decoding
 // belongs to whoever owns the keyboard, and that is the `dwc2` SERVICE now (services/dwc2/src/hid.rs).
 
-/// USB-net bridge backends, kept as STUBS that say no.
-///
-/// The syscalls above them (42-44) are arch-neutral, so they stay and only ARM's implementation leaves.
-/// (They once served aarch64's in-kernel GENET too; that driver is deleted, and every port now answers
-/// "no device" here.) On this port the kernel no longer has a network
-/// device: `nic-driver` talks to the `dwc2` service over IPC instead (slice 4b). Answering "no device"
-/// is the truth, and a caller that ignores the answer fails loudly rather than reading stale bytes.
-pub fn net_frame_tx(_frame: &[u8]) -> bool { false }
-pub fn net_frame_rx(_dst: &mut [u8]) -> usize { 0 }
-pub fn net_info() -> Option<([u8; 6], bool)> { None }
 pub mod usermode;
 pub mod loadtest;
 pub mod spawn;
@@ -181,8 +171,8 @@ pub fn tx_ring_drain() {
     }
 }
 
-/// Drain everything, BLOCKING. For the panic path only: a panic message must reach the wire even
-/// though no tick will ever run again.
+/// Drain everything, BLOCKING. For a machine that is stopping: its last output must reach the wire
+/// even though no tick will ever run again.
 pub fn tx_ring_flush_blocking() {
     // SAFETY: as above, plus the bounded TXFF poll `pl011_write_byte` already uses.
     unsafe {
@@ -876,8 +866,8 @@ pub(super) fn pl011_write_raw(s: &[u8], fb: bool) {
 ///
 /// WHAT THIS STILL DOES NOT FIX, said plainly rather than discovered later: a message ASSEMBLED from
 /// several calls is several ring entries, and another core's line can land between them.
-/// `exceptions.rs` builds its fault report from about ten `pl011_write` fragments, so that report can
-/// still interleave. Those sites want to become one `kprintln!` each; this change is what makes that
+/// `exceptions.rs` builds its fault report from about ten `pl011_write` fragments, written straight to
+/// the wire now (`serial_enter_panic_mode`), so that report can still interleave. Those sites want to become one `kprintln!` each; this change is what makes that
 /// worth doing, because until now a single write was not atomic either.
 pub(super) fn pl011_write(s: &[u8]) {
     if !SERIAL_SMP.load(Ordering::Relaxed) { pl011_write_raw(s, true); return; }
@@ -960,6 +950,17 @@ extern "C" fn arm_boot_main() -> ! {
     timer::write_dec_pub(video::emmc_clock_hz());
     pl011_write(b" Hz\r\n");
     mmu::enable();
+    // `kernel-wx-test`: write one byte of the kernel's own code back to itself, so W^X is shown to
+    // refuse it - a permission abort, reported - where the old map took it in silence (backlog/90 D21).
+    #[cfg(feature = "kernel-wx-test")]
+    {
+        pl011_write(b"kernel-wx-test: writing to the kernel's own text\r\n");
+        let at = arm_boot_main as *const () as *mut u8;
+        // SAFETY: test builds only. The byte written is the byte read, so the image is unchanged if the
+        // store is allowed; with W^X it faults, which is the point.
+        unsafe { at.write_volatile(at.read_volatile()) };
+        pl011_write(b"kernel-wx-test: the write to text was ALLOWED\r\n");
+    }
     // Map the framebuffer and bring up the text console over it, so the boot log + shell prompt appear
     // on the TV (mirrored from serial). Everything logged from here on shows on the display.
     if let Some(fb) = fb {
@@ -976,6 +977,9 @@ extern "C" fn arm_boot_main() -> ! {
     // above which must run caches-off.
     sd_route_to_emmc();
     timer::init();
+    // Start the RNG's warm-up now, so it has finished long before a service asks for a word: the first
+    // WPA2 handshake after boot used to find it still warming and fall back (backlog/fixed/76).
+    rng_start();
     const TICK_HZ: u32 = 100; // 10 ms quantum, matching CLAUDE.md section 9.1
     if irq::start_tick(TICK_HZ) {
         irq::selftest(TICK_HZ);
@@ -990,6 +994,25 @@ extern "C" fn arm_boot_main() -> ! {
     // this one never did, so on the Pi 2 a kernel stack that overflowed would have written silently into
     // the saved registers of the task below it (`page_tables::unmap_4k_strided`).
     crate::task::install_kstack_guards();
+    // `kstack-exec-test`: write `bx lr` to the first usable page of stack slot 0 and call it, so the split
+    // the guards made is shown to keep the stacks never-executable - a prefetch abort, reported - where it
+    // once made them executable and the call came back (backlog/90 D21).
+    #[cfg(feature = "kstack-exec-test")]
+    {
+        pl011_write(b"kstack-exec-test: calling an instruction on a kernel stack\r\n");
+        let at = (crate::task::kstack_pool_base() + 4096) as u32;
+        // SAFETY: test builds only, on the one core, before any task exists, so slot 0's stack is unused;
+        // the word is cleaned to the point of coherency and the I-cache invalidated before the call, and
+        // `bx lr` returns to the caller in ARM state if the page is executable.
+        unsafe {
+            (at as *mut u32).write_volatile(0xE12F_FF1E);
+            page_tables::clean_dcache(at, 4);
+            core::arch::asm!("mcr p15, 0, {z}, c7, c5, 0", "dsb", "isb", z = in(reg) 0u32, options(nostack));
+            let f: extern "C" fn() = core::mem::transmute(at as usize);
+            f();
+        }
+        pl011_write(b"kstack-exec-test: the call on a kernel stack RETURNED - the stack is executable\r\n");
+    }
     syscall::selftest();
     usermode::selftest();
     loadtest::selftest();
@@ -1088,10 +1111,10 @@ pub fn cpu_clock(_max: bool) -> Option<u32> { None }
 /// trust as a PCI class code (step D).
 ///
 /// **`block-driver` lost its window here, deliberately.** It was granted the Arasan EMMC by name, and
-/// on this board it never reads it: the disk is a USB stick behind `dwc2` (`storage_is_usb`), and the
+/// on this board it never reads it: the disk is a USB stick behind `dwc2`, and the
 /// EMMC is the boot card, which writing to destroyed two of them. A grant nothing uses is standing
 /// authority a compromise inherits (3.1, 26.9).
-pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u64, u64)> {
+pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32, param: u32) -> Option<(u64, u64)> {
     use crate::memory::frame::PhysAddr;
     use page_tables::{PageFlags, VirtAddr};
     use crate::task::kind as k;
@@ -1107,14 +1130,18 @@ pub fn map_fixed_device(pt: &mut page_tables::PageTable, kind: u32) -> Option<(u
         // shared status, so granting it grants every channel: no more DMA reach than an unconfined
         // driver has on this board anyway (6.4), and more than the grant names, which is recorded.
         k::AUDIO_PWM => {
-            if !audio_jack_prepare() {
+            let Some(divi) = audio_pwm_divider(param) else {
+                crate::kprintln!("audio: a PWM clock of {} Hz cannot be made from PLLD ({} Hz) by an integer divider - REFUSED, no window granted", param, PLLD_HZ);
+                return None;
+            };
+            if !audio_jack_prepare(divi) {
                 crate::kprintln!("audio: the PWM clock did not report stopping - started anyway; the driver will say what it hears");
             }
             let flags = PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE
                 | PageFlags::NO_EXEC | PageFlags::PCD;
             pt.map(VirtAddr(DRIVER_MMIO_VA as u64), PhysAddr(PERIPHERAL_BASE as u64 + 0x20_C000), flags).ok()?;
             pt.map(VirtAddr(DRIVER_MMIO_VA as u64 + 0x1000), PhysAddr(PERIPHERAL_BASE as u64 + 0x7000), flags).ok()?;
-            crate::kprintln!("audio: jack pins 40/45 on PWM0, PWM clock PLLD/{} - granting PWM + DMA", AUDIO_PWM_DIVI);
+            crate::kprintln!("audio: jack pins 40/45 on PWM0, PWM clock PLLD/{} = {} Hz - granting PWM + DMA", divi, param);
             return Some((DRIVER_MMIO_VA as u64, 0x2000));
         }
         _ => return None,
@@ -1172,7 +1199,7 @@ pub fn park_core_forever() -> ! {
     // SAFETY: `cpsid if` masks IRQ and FIQ in CPSR, and `wfi` halts until an unmasked event; both are
     // always valid in a privileged mode, and this never returns, so nothing is left inconsistent.
     unsafe {
-        core::arch::asm!("cpsid if", options(nomem, nostack));
+        core::arch::asm!("cpsid if", options(nostack));
         loop { core::arch::asm!("wfi", options(nomem, nostack)); }
     }
 }
@@ -1185,6 +1212,9 @@ pub fn panic_halt_check() {
 }
 
 pub fn halt_all_cores() -> ! {
+    // No tick will run after this, so anything still queued would never reach the wire. Bounded on a
+    // wedged UART, so a halt cannot hang here.
+    tx_ring_flush_blocking();
     PANIC_HALT.store(true, core::sync::atomic::Ordering::Release);
     park_core_forever()
 }
@@ -1336,16 +1366,9 @@ pub fn board_mac_packed() -> Option<u64> {
 // each verified on hardware - and reaches it through an MMIO window, a DMA arena and the USB vector
 // granted at spawn.
 //
-// These backends remain as stubs that say NO rather than vanishing, because the syscalls above them are
-// arch-neutral (`net_frame_*` once also served aarch64's in-kernel GENET, since deleted; every port
-// answers "no device" now). On arm they answer "no device", which is the truth - the kernel no longer has one - and a client that ignores the answer
-// fails loudly rather than reading stale bytes.
-pub fn usb_disk_sectors() -> u64 { 0 }
-pub fn usb_disk_read(_lba: u64, _dst: &mut [u8]) -> bool { false }
-pub fn usb_disk_write(_lba: u64, _src: &[u8]) -> bool { false }
-/// No in-kernel USB disk on this port (slice 5): always false. Durability is the `dwc2` SERVICE's
-/// job, reached over IPC. (`dwc2::msc_sync_cache` went with `arch/arm/dwc2.rs`.)
-pub fn usb_disk_flush() -> bool { false }
+// The stubs that stood in for it - the USB-disk and in-kernel-network hooks every port answered "no
+// device" from - went with their syscalls (backlog/fixed/21).
+
 /// No-op: this arch counts every IRQ in `irq::arm_irq_dispatch`, which sees them all.
 pub fn note_irq(_vector: u32) {}
 
@@ -1374,7 +1397,7 @@ pub fn core_irq_debug(core: u32) -> (u32, u32) {
 /// `0` disables the check, so the watchdog cannot arm on a rate we have not verified.
 ///
 /// **10 s, not x86's ~3 s**, and the asymmetry is architectural rather than arbitrary: on ARM the USB
-/// stack runs IN-KERNEL from syscall and idle context (`arch/arm/CLAUDE.md`), so a legitimate
+/// stack runs IN-KERNEL from syscall and idle context (`arch/arm/README.md`), so a legitimate
 /// interrupt-masked stretch here is a device wait - port reset, enumeration retries - measured in
 /// hundreds of milliseconds, where x86's longest kernel critical section is a TLB shootdown measured in
 /// microseconds. 10 s leaves ~20x headroom over the worst legitimate case while still catching decisively
@@ -1390,47 +1413,67 @@ pub fn liveness_deadline_cycles() -> u64 {
     (timer::timer_hz() as u64).saturating_mul(LIVENESS_SECS)
 }
 
-/// Did the last USB-disk transfer fail only because the device was BUSY (NAK)? Then it is not a
-/// failure at all - the caller should re-ask, with interrupts enabled in between. Always false on
-/// this port: there is no in-kernel USB disk (slice 5).
-pub fn usb_disk_busy() -> bool { false }
-/// Is there no USB disk attached at all? Distinct from busy - see `USB_DISK_ABSENT` in the syscall
-/// dispatch. Slice 5 took the USB stack out of the kernel (`services/dwc2` owns the controller), so
-/// no request reaches a backend here and the question is moot; the read/write primitives already
-/// answer false.
-pub fn usb_disk_absent() -> bool { true }
 
-/// A hardware-random u32 from the BCM2835 SoC RNG, or None if it never produced (absent/wedged - loud, not
-/// a fallback). Ungated (InspectKernel query 19); the `random` shell utility consumes it, and so does the
-/// WPA2 supplicant's SNonce (`sdk/wifi/src/supplicant.rs`, `snonce`, for `wifi-usb` on this board).
-///
-/// The enable, the "word available" check and the pop are ONE critical section under `RNG_LOCK`
-/// (backlog/fixed/80 K28). Unlocked, two cores asking at once could both see one word available and both read
-/// DATA - one getting the word and the other a stale or empty one - and a second caller could read before
-/// the first had finished the one-time enable. A nonce must not be either. `lock_irq`, because a
-/// preempted holder on this core would otherwise leave the next task here spinning on it; the hold is a
-/// word's wait, microseconds, and bounded below in every case.
-pub fn hw_random() -> Option<u32> {
-    use core::sync::atomic::{AtomicBool, Ordering};
-    const RNG_CTRL:   usize = PERIPHERAL_BASE + 0x10_4000;
-    const RNG_STATUS: usize = PERIPHERAL_BASE + 0x10_4004;
-    const RNG_DATA:   usize = PERIPHERAL_BASE + 0x10_4008;
-    static INIT: AtomicBool = AtomicBool::new(false);
-    static RNG_LOCK: crate::smp::SpinLock<()> = crate::smp::SpinLock::new(());
-    let _one = RNG_LOCK.lock_irq();
-    // SAFETY: the BCM2835 RNG registers are in the already-Device-mapped peripheral window; volatile
-    // 32-bit accesses. One-time enable (a warm-up count, then CTRL=1); read once a word is available.
-    // `RNG_LOCK` is held, so no other core is between the check and the pop.
-    unsafe {
-        if !INIT.swap(true, Ordering::Relaxed) {
+const RNG_CTRL:   usize = PERIPHERAL_BASE + 0x10_4000;
+const RNG_STATUS: usize = PERIPHERAL_BASE + 0x10_4004;
+const RNG_DATA:   usize = PERIPHERAL_BASE + 0x10_4008;
+/// Whether the RNG has been enabled (its warm-up count written, then CTRL set). Once, under `RNG_LOCK`.
+static RNG_INIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The RNG's one critical section: the enable, the "word available" check and the pop (backlog/fixed/80 K28).
+static RNG_LOCK: crate::smp::SpinLock<()> = crate::smp::SpinLock::new(());
+/// How long `hw_random` waits for a word. After the warm-up a word is ready in microseconds; this bound is
+/// what an RNG that never produces costs a caller, with interrupts off.
+const RNG_WAIT_MS: u64 = 20;
+
+/// Enable the RNG if it is not yet: a warm-up count, then CTRL=1. Caller holds `RNG_LOCK`.
+fn rng_enable_locked() {
+    use core::sync::atomic::Ordering;
+    if !RNG_INIT.swap(true, Ordering::Relaxed) {
+        // SAFETY: the BCM2835 RNG registers are in the already-Device-mapped peripheral window; volatile
+        // 32-bit writes, done once, under `RNG_LOCK`.
+        unsafe {
             (RNG_STATUS as *mut u32).write_volatile(0x40000);        // warm-up cycles before the first read
             (RNG_CTRL as *mut u32).write_volatile(1);                // enable
         }
-        // Status bits [31:24] = words available. Bounded so an absent/wedged RNG reports None, not a hang.
+    }
+}
+
+/// Start the RNG at boot (backlog/fixed/76). Its warm-up of `0x40000` cycles takes longer than the old wait
+/// bound gave a caller - the first WPA2 join after boot found no word and hashed its nonce from the cycle
+/// counter instead - so it is started here, once, and is ready by the time any service runs.
+fn rng_start() {
+    let _one = RNG_LOCK.lock_irq();
+    rng_enable_locked();
+}
+
+/// A hardware-random u32 from the BCM2835 SoC RNG, or None if it produced nothing inside `RNG_WAIT_MS`
+/// (absent or wedged - loud, not a fallback). Ungated (InspectKernel query 19).
+///
+/// **A cryptographic source.** The WPA2 supplicant's SNonce comes from here (`lib/wifi/src/supplicant.rs`,
+/// `snonce`, for `wifi-usb` on this board), as does the `random` shell utility. So the enable, the "word
+/// available" check and the pop are ONE critical section under `RNG_LOCK`: unlocked, two cores asking at
+/// once could both see one word available and both read DATA, and a nonce must not be stale or shared.
+/// `lock_irq`, because a preempted holder on this core would leave the next task here spinning on it.
+///
+/// The wait is bounded by TIME on the generic timer (a count is not a duration, CLAUDE.md 26.6): the old
+/// bound of two million register reads came to about 650 ms, shorter than the warm-up, so it failed the
+/// first read after boot by construction. With the RNG started at boot (`rng_start`) a word is ready in
+/// microseconds and `RNG_WAIT_MS` is only what a dead RNG costs. If the timer is dead (no frequency), the
+/// old count bound stands in.
+pub fn hw_random() -> Option<u32> {
+    let _one = RNG_LOCK.lock_irq();
+    rng_enable_locked(); // already done at boot; here only if a caller beat `rng_start`
+    let hz = timer::timer_hz() as u64;
+    let deadline = timer::cntpct().saturating_add(hz.saturating_mul(RNG_WAIT_MS) / 1000);
+    // SAFETY: the BCM2835 RNG registers are in the already-Device-mapped peripheral window; volatile
+    // 32-bit reads. `RNG_LOCK` is held, so no other core is between the check and the pop.
+    unsafe {
+        // Status bits [31:24] = words available.
         let mut n = 0u32;
         while ((RNG_STATUS as *const u32).read_volatile() >> 24) == 0 {
             n += 1;
-            if n > 2_000_000 { return None; }
+            if hz != 0 { if timer::cntpct() >= deadline { return None; } }
+            else if n > 2_000_000 { return None; }
         }
         Some((RNG_DATA as *const u32).read_volatile())
     }
@@ -1839,7 +1882,9 @@ pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {
     // it is the writer that did the drawing, and the lease is about the writer, not the wire.
     serial_emit(s, to_fb);
 }
-pub fn set_console_echo(on: bool) {}
+/// The kernel echoes nothing on this port, so there is nothing to turn on or off; `ConsoleEcho` answers -1
+/// (backlog/90 D27).
+pub fn set_console_echo(on: bool) -> bool { false }
 
 // Console FOREGROUND. `u32::MAX` = unclaimed (anyone may read, everything reaches the TV); otherwise
 // the task slot of the full-screen app that owns the console. These were empty stubs with
@@ -1875,9 +1920,10 @@ static CONSOLE_FG_RENEWED_US: AtomicU32 = AtomicU32::new(0);
 /// is mechanism; nothing guesses what the operator wants, and there is no chord to discover, document,
 /// or find out does not work on the keyboard in front of you. §26.6 lists bounded authority as a
 /// requirement; a perpetual claim was simply an unbounded one that had not bitten yet.
-pub fn claim_console_foreground(task_slot: u32) {
+pub fn claim_console_foreground(task_slot: u32) -> bool {
     CONSOLE_FG_RENEWED_US.store(timer::systimer_us(), Ordering::Relaxed);
     CONSOLE_FOREGROUND.store(task_slot, Ordering::Release);
+    true
 }
 
 /// Has the current claim lapsed? Released and reported once, at the moment it happens (invariant 12).
@@ -1890,9 +1936,10 @@ fn console_fg_lapsed() -> bool {
     pl011_write_no_fb(b"console: the foreground app stopped drawing - its claim lapsed, console returned\n");
     true
 }
-pub fn release_console_foreground() {
+pub fn release_console_foreground() -> bool {
     CONSOLE_FOREGROUND.store(u32::MAX, Ordering::Release);
     wake_console_waiter();
+    true
 }
 pub fn release_console_foreground_if_owner(task_slot: u32) {
     if CONSOLE_FOREGROUND
@@ -1935,10 +1982,11 @@ static BOOT_DISMISSED: AtomicBool = AtomicBool::new(false);
 /// states the contract it expects: "dismiss the boot screen on the TV (clear + stop mirroring logs to
 /// it) and present a clean prompt. Serial keeps the full stream." ARM simply never implemented its
 /// half. Serial is unchanged - it still receives everything, which is what a captured log needs.
-pub fn console_boot_complete() {
-    if BOOT_DISMISSED.swap(true, Ordering::AcqRel) { return; }
+pub fn console_boot_complete() -> bool {
+    if BOOT_DISMISSED.swap(true, Ordering::AcqRel) { return true; }
     BOOT_LOG_TO_FB.store(false, Ordering::Release);
     bootcon::clear_and_home();
+    true
 }
 
 // PL011 receive FIFO -> a single-producer/single-consumer input ring. The producer is `pl011_rx_drain`
@@ -2542,7 +2590,7 @@ pub mod interrupts {
     pub const MSI_POOL_LEN: usize = 0;
     pub use crate::task::scheduler::Armed;
     /// arm32 HAS one: the BCM2835 System Timer's free compare channels, driven from `irq.rs`.
-    pub use super::irq::{hires_arm, hires_release};
+    pub use super::irq::{hires_arm, hires_pending, hires_release};
 
     pub const XHCI_MSI_VECTOR: u8 = 0x28;
 
@@ -2567,13 +2615,16 @@ pub mod interrupts {
     /// deadlock against the interrupted holder - exactly the hang the first service spawn hit.
     pub fn enable_interrupts() {
         // SAFETY: clearing CPSR.I is always valid; the vector table and handlers are installed.
-        unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)) }
+        unsafe { core::arch::asm!("cpsie i", options(nostack)) }
     }
 
     /// Mask IRQs (`cpsid i`).
     pub fn disable_interrupts() {
+        // NOT `nomem`, on purpose: masking interrupts is what protects the memory a critical section touches,
+        // so the compiler must not move those accesses across it (backlog/90 D28). It has no memory effect
+        // of its own; the option would have told the compiler more than that.
         // SAFETY: setting CPSR.I is always architecturally valid.
-        unsafe { core::arch::asm!("cpsid i", options(nomem, nostack)) }
+        unsafe { core::arch::asm!("cpsid i", options(nostack)) }
     }
 
     /// Save the current IRQ-enable state and mask. Returns true if IRQs *were* enabled (so the paired
@@ -2583,7 +2634,7 @@ pub mod interrupts {
         // SAFETY: reading CPSR is side-effect-free; masking IRQs is always valid.
         unsafe {
             core::arch::asm!("mrs {c}, cpsr", c = out(reg) cpsr, options(nomem, nostack));
-            core::arch::asm!("cpsid i", options(nomem, nostack));
+            core::arch::asm!("cpsid i", options(nostack));
         }
         cpsr & 0x80 == 0 // I bit (7) clear == IRQs were enabled
     }
@@ -2592,7 +2643,7 @@ pub mod interrupts {
     pub fn local_irq_restore(was_enabled: bool) {
         if was_enabled {
             // SAFETY: clearing CPSR.I; only done when the saved state had IRQs enabled.
-            unsafe { core::arch::asm!("cpsie i", options(nomem, nostack)) }
+            unsafe { core::arch::asm!("cpsie i", options(nostack)) }
         }
     }
 
@@ -2662,7 +2713,7 @@ pub mod interrupts {
         // aside from itself. Both were individually rate-limited to ~1 s and both yielded to storage,
         // so idle stayed cheap.
         // SAFETY: unmasking IRQs is always valid (vectors + handlers installed); WFI then waits for one.
-        unsafe { core::arch::asm!("cpsie i", "wfi", options(nomem, nostack)) }
+        unsafe { core::arch::asm!("cpsie i", "wfi", options(nostack)) }
     }
 
 /// May the idle loop MASK interrupts, re-check for runnable work, and then halt - relying on the
@@ -2691,7 +2742,8 @@ pub mod interrupts {
 
     pub fn idle_can_halt() -> bool { true } // ARM WFI wakes on the generic-timer IRQ; halting is safe
     pub fn send_eoi() {}                    // BCM2836 timer has no separate EOI (TVAL re-arm clears it)
-    pub fn fire_test_irq(_irq: u8) {}
+    /// No software-injected interrupt here; `FireIrq` answers -1 (backlog/90 D27).
+    pub fn fire_test_irq(_irq: u8) -> bool { false }
 }
 
 // ---------------------------------------------------------------------------
@@ -2700,27 +2752,14 @@ pub mod interrupts {
 
 // ---------------------------------------------------------------------------
 pub mod rtc {
-    use core::sync::atomic::{AtomicI64, Ordering};
     pub use crate::clock::epoch_secs;
-    /// The wall clock the Pi 2 lacks: set from the network (SNTP) via `set_wall_clock`. 0 = not yet set.
-    /// Stored as the epoch at boot (monotonic == 0), so `read_datetime` = base + seconds-since-boot.
-    static WALL_EPOCH_BASE: AtomicI64 = AtomicI64::new(0);
     pub fn capture_boot_time() {}
     pub fn boot_datetime() -> u64 { 0 }
-    /// The packed wall-clock datetime (query 11). 0 until the wall clock is set from the network (there is
-    /// no hardware RTC), then the real time = the SNTP base + monotonic seconds since boot.
-    pub fn read_datetime() -> u64 {
-        let base = WALL_EPOCH_BASE.load(Ordering::Relaxed);
-        if base == 0 { return 0; }                                // no wall clock yet - `date` shows zeros
-        crate::clock::packed_from_epoch(base + now_epoch_monotonic())
-    }
-    /// Set the wall clock: `epoch` is the real Unix time NOW (from SNTP). Store base = epoch - monotonic so
-    /// every later `read_datetime` reconstructs the current time from the monotonic counter. The SetClock
-    /// syscall calls this; it is cap-gated (SET_CLOCK), never ambient.
-    pub fn set_wall_clock(epoch: i64) -> bool {
-        WALL_EPOCH_BASE.store(epoch - now_epoch_monotonic(), Ordering::Relaxed);
-        true                      // this board has no RTC, so a network time IS the authority here
-    }
+    /// The packed hardware wall-clock datetime (query 11): 0, because the Pi 2 has no RTC. The wall clock
+    /// on this board is the `time` service's, from the network. The kernel's network-set anchor, and the
+    /// function that wrote it, had no caller after clock slice 3 and went with the dead
+    /// authority that gated it (backlog/fixed/59).
+    pub fn read_datetime() -> u64 { 0 }
     /// Monotonic seconds since boot, from the generic timer (the Pi 2 has no wall-clock RTC, so this is
     /// NOT a real epoch - but it advances, which is all its callers need: bounding deadline waits and
     /// measuring TSC Hz. A `0` stub here made `calibrate_tsc_hz` spin ~100M yields and every
@@ -2740,7 +2779,10 @@ pub mod rtc {
 // ---------------------------------------------------------------------------
 /// Is there an ethernet controller SOLDERED TO THE SOC - one on no bus the kernel can walk?
 /// See the x86 original for why this is not a second source for `pci::nic()`.
-pub fn soc_nic_present() -> bool { false }
+pub fn soc_nic() -> u32 { crate::task::soc_nic::NONE }
+/// Which system-on-chip this is (`task::soc`): this port is the Raspberry Pi 2's, a BCM2836 (and QEMU's
+/// `raspi2b`, which models one).
+pub fn soc() -> u32 { crate::task::soc::BCM2836 }
 
 /// Is a device of this fixed kind (`task::kind`) on this board? The Pi 2 has two: the DWC2 USB core
 /// and the audio jack (PWM0's two channels on GPIO 40 right and 45 left, through the board's filter).
@@ -2760,8 +2802,18 @@ const CM_KILL: u32 = 1 << 5;
 const CM_ENAB: u32 = 1 << 4;
 /// PLLD, 500 MHz on this board: the steady source. PLLC is the core clock and moves with it.
 const CM_SRC_PLLD: u32 = 6;
-/// PLLD / 2 = 250 MHz, the PWM clock `pwm-audio` divides into its sample rate (`probe_mode` 2).
-const AUDIO_PWM_DIVI: u32 = 2;
+/// PLLD's rate on this board.
+const PLLD_HZ: u32 = 500_000_000;
+
+/// The PWM clock's integer divider for `hz` from PLLD: `None` when PLLD does not divide into it exactly or the
+/// divider is outside its 12-bit field. A rate the clock cannot make is refused, never approximated. The rate is
+/// the driver's, from its contract (`hw_clock_hz`); the kernel chose the divider itself until 2026-12-14 (26.10,
+/// backlog/fixed/130).
+fn audio_pwm_divider(hz: u32) -> Option<u32> {
+    if hz == 0 || PLLD_HZ % hz != 0 { return None; }
+    let d = PLLD_HZ / hz;
+    (1..=4095).contains(&d).then_some(d)
+}
 
 /// Make the audio jack usable, as part of granting it: route its two pins to PWM0 and start the PWM
 /// clock. Both live in SHARED blocks - every pin's function in the GPIO page, every clock in the clock
@@ -2772,7 +2824,7 @@ const AUDIO_PWM_DIVI: u32 = 2;
 /// wait for BUSY to clear, set the divider, set the source, then enable. The BUSY wait is bounded; a
 /// clock that will not stop is reported, and the window is still granted, so the driver says what it
 /// finds rather than the spawn failing silently.
-fn audio_jack_prepare() -> bool {
+fn audio_jack_prepare(divi: u32) -> bool {
     // SAFETY: GPFSEL4, the pull registers and the clock manager's PWM pair are BCM2835 MMIO inside the
     // Device-mapped peripheral window. Read-modify-write of GPFSEL4 changes only pins 40 and 45; the
     // pull strobe clocks only those two pins; CM_PWMCTL/DIV belong to the PWM clock alone.
@@ -2792,7 +2844,7 @@ fn audio_jack_prepare() -> bool {
         for _ in 0..1_000_000 {
             if CM_PWMCTL.read_volatile() & CM_BUSY == 0 { stopped = true; break; }
         }
-        CM_PWMDIV.write_volatile(CM_PASSWORD | (AUDIO_PWM_DIVI << 12));
+        CM_PWMDIV.write_volatile(CM_PASSWORD | (divi << 12));
         for _ in 0..1000 { core::arch::asm!("nop", options(nomem, nostack)); }
         CM_PWMCTL.write_volatile(CM_PASSWORD | CM_SRC_PLLD);
         for _ in 0..1000 { core::arch::asm!("nop", options(nomem, nostack)); }
@@ -2817,10 +2869,15 @@ pub mod pci {
     ///
     /// A no-op where there is no BIOS to hand off from. `task/mod.rs` called it under
     /// `#[cfg(target_arch = "x86_64")]`, which is a fact about firmware written into a neutral file.
-    pub fn ehci_bios_handoff() {}
+    pub fn ehci_bios_handoff(_bdf: u32) {}
 
     pub fn xhci() -> Option<PciDevice> { None }
     pub fn nic() -> Option<PciDevice> { None }
+    /// The xHCI soldered to this board's SoC, offered as a window; `None`: none here (backlog/fixed/130).
+    pub fn xhci_on_soc() -> Option<PciDevice> { None }
+    /// The ethernet MAC soldered to this board's SoC, offered as a window; `None`: none here, or a fixed block the
+    /// arch maps by kind instead (backlog/fixed/130).
+    pub fn nic_on_soc() -> Option<PciDevice> { None }
     /// The length of memory BAR `ix`, or 0 when it is not measured - the case on this port: the spawn
     /// then maps the fixed 64 KiB window it always has, and says so (x86's `pci::bar_len` sizes it;
     /// backlog/fixed/80 K1).
@@ -2858,8 +2915,8 @@ pub mod pci {
     pub fn program_msix(_bdf: u32, _vector: u8, _dest: u8) -> bool { false }
     /// No LAPIC on ARM; the pool is x86-only until this port grows a generic MSI path.
     pub fn msi_dest_lapic(_core_id: u32) -> u8 { 0 }
-    pub fn program_ehci_msi(_core_id: u32) -> bool { false }
-    pub fn route_ehci_intx() {}
+    pub fn program_ehci_msi(_core_id: u32, _bdf: u32) -> bool { false }
+    pub fn route_ehci_intx(_bdf: u32) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -2909,6 +2966,13 @@ pub mod ap_boot {
 ///
 /// ARMv7 DMA is not coherent either - same reasoning as the 64-bit port.
 pub const DMA_ARENA_UNCACHED: bool = true;
+/// Make a driver's DMA arena, just zeroed through the kernel's own mapping, what the driver and its device read
+/// (`task::spawn_service_with_image`). The kernel's mapping is cacheable and the driver's is not, so the zeroes
+/// are cleaned to the point of coherency here, rather than left to `finalize_service_address_space`, which
+/// happens to clean every user page too but does it to publish a new address space, not for this.
+pub fn publish_dma_arena(phys: u64, len: usize) {
+    page_tables::clean_dcache((page_tables::get_hhdm_offset() + phys) as u32, len as u32);
+}
 
 /// Where a driver's DMA arena is mapped in ITS address space.
 ///

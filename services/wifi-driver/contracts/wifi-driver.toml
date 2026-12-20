@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # AArch64 (Raspberry Pi 4: the onboard CYW43455 on the Arasan host) and riscv64 (VisionFive 2 Lite: the
 # AIC8800D80 on its dw_mmc host), each reached over SDIO. The notes and the window below are the Pi 4's; on
 # each board the kernel grants the window by device kind.
@@ -8,9 +8,10 @@
 # tree's `mmcnr@7e300000`). So there is no PCI class code to name, and the window is granted BY DEVICE
 # KIND at spawn (`hw_device = "wifi_sdio"`, `arch::aarch64::map_fixed_device`, the §12.3 fixed-peripheral
 # grant) - never by this service's name - and only where the
-# kernel's boot census saw that controller answer. `hw_mmio` below declares the window truthfully; it is
-# a reviewable statement of what this service may reach (§13.3), not the mechanism that grants it, which
-# is the spawn request (§13.6).
+# kernel's boot census saw that controller answer. This contract IS the grant: the supervisor reads it at
+# spawn (`BUILTIN`, docs/driver-library.md "The contributor's door"), so it names the device by kind and
+# never an address. On the Pi 4 the window is the Arasan SDHCI register block at 0xfe300000, one page; on
+# the VisionFive, its second dw_mmc host. The kernel resolves which, from what it knows of the board.
 name    = "wifi-driver"
 version = "0.1.0"
 
@@ -19,13 +20,13 @@ request = "8MiB"
 limit   = "16MiB"
 
 [capabilities]
-# The Arasan SDHCI register block: 0x100 of registers, so one page. Reached through the SDK's safe
-# `Mmio` wrapper via `ctx.mmio()`, which is what keeps this service free of `unsafe` (§18.1/§18.2).
+# The radio's SD host, by kind: its register window, and the radio's power control (`DevicePower`, CLAUDE.md
+# 12.3), which the kernel mints with the window. Reached through `gs::driver`'s register grant, which is what
+# keeps this service free of `unsafe` (§18.1/§18.2).
 hw_device   = "wifi_sdio"
-hw_mmio     = ["0xfe300000+0x1000"]
 ipc_receive = ["wifi-driver"]
 log_write   = true
-# `fs` - ONE peer, for one file: `/system/shared/wifi/keys`, the credential table on disk (`sdk/wifi/src/keyfile.rs`;
+# `fs` - ONE peer, for one file: `/system/shared/wifi/keys`, the credential table on disk (`lib/wifi/src/keyfile.rs`;
 # `utilities/56_wifi.md` 6). Read once when the radio comes up, written after every change to the
 # table. Reacquired by name when `fs` restarts (Commandment IX), and every request to it is bounded:
 # an `fs` that is absent or mid-restart costs the driver a line in the log and nothing else - it runs
@@ -46,7 +47,7 @@ ipc_send    = ["fs", "power"]
 # NO `hw_interrupt`, deliberately. The driver POLLS, and so does everything above it: control commands
 # complete in microseconds on the CMD line, the scan and the join read frames one at a time between
 # requests, and the data path is pulled - `nic-driver` asks on `net-stack`'s pace and each ask reads what
-# the chip has waiting (`frames::pull`). Joined and idle, the serve loop also pulls every 250 ms (`IDLE_PULL_MS`, `sdk/wifi/src/serve.rs`); a
+# the chip has waiting (`frames::pull`). Joined and idle, the serve loop also pulls every 250 ms (`IDLE_PULL_MS`, `lib/wifi/src/serve.rs`); a
 # card interrupt would let it be read sooner, and would be the first thing to add if that wait ever
 # shows in a measurement. Asking for a vector this service would not service is the failure invariant 12
 # exists to prevent, and a capability granted to nobody's benefit is standing authority a compromise
@@ -62,4 +63,4 @@ ipc_send    = ["fs", "power"]
 # console are on core 0, `block-driver` on 1, `xhci` on 2. This is a PREFERENCE - the supervisor falls
 # back to round-robin if that core is not ready - so it costs nothing on a machine that comes up with
 # fewer cores.
-core = 3
+prefer_core = 3

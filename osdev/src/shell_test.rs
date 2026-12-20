@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 //! Scripted smoke-test for `osdev test shell`.
 //!
 //! Boots the OS (bare-metal mode: pong + ping + observe + shell, no probes)
@@ -1023,7 +1023,7 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     send(&mut write_half, b"hardware why 00:03.0\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
-        Some(r) => check!(r.contains("is driven by nic-driver") && r.contains("not confined"),
+        Some(r) => check!(r.contains("is driven by nic-driver") && r.contains("confined by the IOMMU where the machine has one"),
                           "hardware why: who drives it, and the reason the supervisor records"),
         None => { println!("shell-test: FAIL - timed out after `hardware why 00:03.0`"); fail += 1; }
     }
@@ -1868,6 +1868,13 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains(&format!("from {ver}")) && r.contains("Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors"), "from version: number + creator credit"),
         None    => { println!("shell-test: FAIL - timed out after `from version`"); fail += 1; }
     }
+    // `from` is also the gsh statement `from <path> import <name>`: a line whose third word is `import` goes to the
+    // language, everything else stays the command above (the two were confused, 2026-12-13).
+    send(&mut write_half, b"from /no-such-lib.gsh import f\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
+        Some(r) => check!(r.contains("import: cannot load '/no-such-lib.gsh'"), "from <path> import <name> at the prompt is the import statement"),
+        None    => { println!("shell-test: FAIL - timed out after `from ... import`"); fail += 1; }
+    }
     send(&mut write_half, b"select help\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
         Some(r) => check!(r.contains(&format!("select {ver}")) && r.contains("status | select name core state"), "select help: header + real example"),
@@ -2007,6 +2014,17 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     send(&mut write_half, b"chaos flood-storm xhci 5\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)) {
+        // xhci is started ONLY on a device hw-enumerator reports (backlog/fixed/129, 2026-12-14), and this
+        // QEMU has no xHCI: the supervisor says "xhci not started - ... reports no device of it on this
+        // machine" at boot. Until then it was started unconditionally and flooded here in its no-controller
+        // idle path; that path now has no subject, so the case is SKIPPED with that reason, as ehci's is.
+        // A QEMU given an xHCI floods the running driver below.
+        Some(r) if r.contains("is not running") => {
+            let _ = &r;
+            skip!("chaos: flood-storm xhci",
+                  "no xHCI controller in this QEMU; supervisor correctly did not start it");
+            skip!("chaos: flood-storm xhci - survived all 5", "same: no xhci to flood");
+        }
         Some(r) => {
             check!(r.contains("flood-storm xhci") && r.contains("verdict: PASS"), "chaos: flood-storm xhci - no-controller idle drains, PASS (the gap the sweep missed)");
             check!(r.contains("survived: 5/5"), "chaos: flood-storm xhci - survived all 5 (drained, not clogged)");
@@ -2019,8 +2037,8 @@ pub fn run(image_path: &Path, smp: u32) {
         // the supervisor says so at boot ("no EHCI controller (PCI scan) - not starting ehci"). The
         // case has no subject here, so it is SKIPPED with that reason rather than left red.
         //
-        // The property it pins is not lost: xhci is spawned unconditionally and sits in the very
-        // same no-controller idle path, and its flood-storm case above exercises it for real.
+        // The property it pinned, that a driver with no controller still drains its endpoint, is
+        // exercised for real by block-driver's no-AHCI case below; no USB host runs without one now.
         Some(r) if r.contains("is not running") => {
             let _ = &r;
             skip!("chaos: flood-storm ehci",
@@ -3008,6 +3026,17 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         }
     } else { println!("files-test: FAIL - no flash confirm"); fail += 1; }
 
+    // WAIT OUT THE BOOT BURST before the file cases (`backlog/38`). Once per boot, at a variable point,
+    // net-stack takes its DHCP lease and pings the gateway, and `time` asks NTP and writes the clock
+    // floor through `fs`. A tab completion that landed on that burst queued its `fs` listing behind the
+    // floor write and missed its 10 s budget about one run in three - completed correctly, just late.
+    // Raising the budget is the wrong fix (the entry says why); running the cases after the burst is
+    // the one it names. Bounded, never a failure by itself, and it says what ended it.
+    match wait_boot_burst(&buf, Duration::from_secs(90)) {
+        Some(how) => println!("files-test: boot burst settled ({how})"),
+        None      => println!("files-test: boot burst NOT settled within 90 s - running the cases anyway"),
+    }
+
     // THE STANDARD TREE (`docs/filesystem-layout.md`): a format lays it down, the shell starts at home and
     // `pwd` says so, and the shell's own files land in their folders.
     match run!(b"pwd\r", 10) {
@@ -3577,7 +3606,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── a SERVICE producing records via the binary WIRE CODEC: `roster` builds a Table with the
     //    SDK, `encode`s it, and the shell `decode`s it straight back - NO `from json` round-trip
-    //    (docs/records.md, sdk/rust/CLAUDE.md). Proves records cross a service boundary as records.
+    //    (docs/records.md, sdk/rust/README.md). Proves records cross a service boundary as records.
     match run!(b"roster | where role=core\r", 16) {
         Some(r) => check!(r.contains("Matthew") && !r.contains("Mark"),
                           "roster codec: where filters records decoded from the service stream"),
@@ -3756,7 +3785,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         }
         None => { println!("files-test: FAIL - gsh let timeout"); fail += 2; }
     }
-    // `repeat` writes to its CALLER's output (backlog/84 S2): in a function whose output is captured,
+    // `repeat` writes to its CALLER's output (backlog/fixed/84 S2): in a function whose output is captured,
     // `$(f)`, its runs and verdict land in the variable, as `echo`'s do in the cf tests below. It wrote
     // to the console before, so the variable held none of them. (`$(repeat ...)` itself is refused - a
     // capture takes a producer - and `run ... save` saves only the run's report, for every command.)
@@ -3768,7 +3797,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         }
         None => { println!("files-test: FAIL - repeat capture timeout"); fail += 2; }
     }
-    // A refusal inside `repeat` names `repeat`, not only scripts (backlog/84 S1).
+    // A refusal inside `repeat` names `repeat`, not only scripts (backlog/fixed/84 S1).
     match run!(b"repeat count 1 run /gsh_a.gsh\r", 12) {
         Some(r) => check!(r.contains("neither can `repeat`"), "repeat: a nested run's refusal names repeat"),
         None => { println!("files-test: FAIL - repeat nested run timeout"); fail += 1; }
@@ -6813,6 +6842,38 @@ fn save_repro_serial(buf: &Arc<Mutex<Vec<u8>>>) -> String {
     path
 }
 
+/// The once-per-boot network and clock burst is over (`backlog/38`): the gateway ping has an outcome,
+/// and `time` has either recorded or failed to record the floor AFTER the network set the clock, or
+/// said the network gave no time. Reads the whole capture by position and moves no cursor, so the
+/// cases that follow read exactly what they did before. `None` if the bound passed first.
+fn wait_boot_burst(buf: &Arc<Mutex<Vec<u8>>>, bound: Duration) -> Option<&'static str> {
+    fn find(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
+        if from >= h.len() { return None; }
+        h[from..].windows(n.len()).position(|w| w == n).map(|i| i + from)
+    }
+    let end = std::time::Instant::now() + bound;
+    loop {
+        let settled = {
+            let h = buf.lock().unwrap();
+            let net = find(&h, b"echo reply (ping OK)", 0).is_some()
+                || find(&h, b"no echo reply from the gateway", 0).is_some();
+            let clock = if find(&h, b"time: no network time", 0).is_some() {
+                Some("the network gave no time")
+            } else {
+                find(&h, b"wall clock set from the network", 0).and_then(|at| {
+                    [&b"time: clock floor "[..], b"refused the clock floor", b"cannot reach fs to persist the clock floor"]
+                        .iter().any(|n| find(&h, n, at).is_some())
+                        .then_some("gateway ping done, clock floor written")
+                })
+            };
+            if net { clock } else { None }
+        };
+        if settled.is_some() { return settled; }
+        if std::time::Instant::now() >= end { return None; }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 fn collect_until(
     buf:      &Arc<Mutex<Vec<u8>>>,
     cursor:   &mut usize,
@@ -8276,6 +8337,14 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
            && (first_tcp.contains("tcp: connected to nothing") || first_tcp.contains("byte(s) back")),
            "the boot's first `tcp` reaches net-stack, whatever order the shell and net-stack started in");
 
+    // ---- NO FILESYSTEM YET: the disk is blank (`run_godspeed_test`), and every package command says what to do
+    //      first, not the error's name (backlog/fixed/115). The image's registry is there all along; its file is not.
+    let nofs = run!(b"godspeed search hello\r", 60);
+    check!(nofs.contains("no filesystem - run `drives flash` first") && !nofs.contains("NoFilesystem"),
+           "with no filesystem, a godspeed command says to run `drives flash` first");
+    let nofs_list = run!(b"godspeed list installed\r", 60);
+    check!(nofs_list.contains("no filesystem - run `drives flash` first"), "and so does one that reads no settings");
+
     // ---- `drives flash ... yes` answers the confirmation in advance (`utilities/15_drives.md`), and the
     //      fresh volume is the one every check below runs on.
     let flashed = run!(b"drives flash data yes\r", 60);
@@ -8288,8 +8357,9 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     let bare = run!(b"godspeed\r", 20);
     check!(bare.contains("usage: godspeed search") && bare.contains("registry"), "a bare `godspeed` prints its usage");
     let help = run!(b"godspeed help\r", 20);
-    check!(help.contains("godspeed check") && help.contains("godspeed registry add") && help.contains("godspeed config set"),
-           "`godspeed help` lists every command");
+    check!(help.contains("godspeed check") && help.contains("godspeed registry") && !help.contains("godspeed registry add")
+           && !help.contains("godspeed config set"),
+           "`godspeed help` lists every command, and no longer `registry add` or `config set`");
 
     // ---- FIRST START writes the file with every default, so it shows what is in effect.
     let first = run!(b"godspeed config\r", 60);
@@ -8298,108 +8368,160 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(first.contains("/system/services/godspeed/roots/isrg-root-x2.der"),
            "the roots folder is given ISRG Root X2 on first start");
     let regs = run!(b"godspeed registry\r", 60);
-    check!(regs.contains("default") && regs.contains("https://godspeed-registry.bankole-422.workers.dev") && regs.contains("in use"),
-           "`godspeed registry` lists the default registry, in use");
+    check!(regs.contains("default") && regs.contains("https://godspeed-registry.bankole-422.workers.dev")
+           && regs.contains("signed by sha256:d769") && !regs.contains("in use"),
+           "`godspeed registry` lists the default registry and its root, and none is `in use`");
     let file = run!(b"read /system/services/godspeed/config\r", 30);
-    check!(file.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:") && file.contains("use default")
-           && file.contains("timeout-secs 30"),
-           "the file on disk holds the registry line, the `use` line and the settings");
+    check!(file.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:") && !file.contains("use default")
+           && file.contains("Every one is searched") && file.contains("timeout-secs 30"),
+           "the file on disk holds the registry line, says every one is searched, has no `use` line, and the settings");
     let again = run!(b"godspeed config\r", 60);
     check!(!again.contains("written") && again.contains("file"),
            "a second `godspeed config` writes nothing and reads every value from the file");
 
-    // ---- SET checks first and keeps the rest of the file.
+    // ---- `godspeed config edit` (backlog/fixed/120): the file in the shell's editor, written first if it is missing,
+    //      and checked when the editor closes. Deleted here so the first step is seen; it is written back unchanged.
+    let _ = run!(b"delete /system/services/godspeed/config\r", 30);
+    send(&mut write_half, b"godspeed config edit\r");
+    let opened = collect_until(&buf, &mut cursor, b"Ctrl-S save", Duration::from_secs(60)).unwrap_or_default();
+    check!(opened.contains("written") && opened.contains("Ctrl-S save"),
+           "`godspeed config edit` on a missing file writes it first, then opens it in the editor");
+    send(&mut write_half, b"\x11"); // ^Q: nothing changed, so it closes at once
+    let closed = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).unwrap_or_default();
+    check!(closed.contains("as it is now") && closed.contains("default") && closed.contains("signed by sha256:d769"),
+           "closing the editor checks the file: `godspeed registry` lists what it now holds");
+    let back = run!(b"read /system/services/godspeed/config\r", 30);
+    check!(back.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:") && back.contains("timeout-secs 30"),
+           "the file `config edit` wrote is the shipped one");
+    let extra = run!(b"godspeed config edit now\r", 30);
+    check!(extra.contains("usage: godspeed config edit"), "`godspeed config edit` takes nothing after it");
+    // A bad line saved in the editor is named by its number the moment the editor closes. The cursor opens at the
+    // top, so the typed line becomes line 1; the shipped file is put back after.
+    send(&mut write_half, b"godspeed config edit\r");
+    if collect_until(&buf, &mut cursor, b"Ctrl-S save", Duration::from_secs(60)).is_some() {
+        send(&mut write_half, b"registry broken\r\x13"); // a registry line with no address, then ^S
+        thread::sleep(Duration::from_millis(400));             // let the save land
+        send(&mut write_half, b"\x11");                       // ^Q: saved, so it closes
+        let named = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).unwrap_or_default();
+        check!(named.contains("line 1") && named.contains("a registry is"),
+               "a bad line saved in `godspeed config edit` is named by its number when the editor closes");
+    } else {
+        check!(false, "`godspeed config edit` opened the editor a second time");
+    }
+    let _ = run!(b"delete /system/services/godspeed/config\r", 30);
+    let restored = run!(b"godspeed config\r", 60);
+    check!(restored.contains("written"), "the shipped file is written back for the checks below");
+
+    // ---- THE FILE IS THE OPERATOR'S (backlog/fixed/114): godspeed wrote it once, above, and from now on only reads it.
+    //      Each command that would change it checks what it is given and prints the line instead. These checks
+    //      change it as an operator would, a line at a time: `echo` ends its line, `write` takes the pipe.
+    const CFG: &str = "/system/services/godspeed/config";
+    let shipped = std::fs::read_to_string("services/godspeed-pm/default-config").expect("services/godspeed-pm/default-config");
+    let default_line = shipped.lines().find(|l| l.starts_with("registry default ")).expect("the shipped default registry").to_string();
+    let dl = default_line.as_str();
+    macro_rules! file_of { ($lines:expr) => {{
+        for (i, l) in ($lines).iter().enumerate() {
+            let to = if i == 0 { "write" } else { "write append" };
+            let _ = run!(format!("echo \"{l}\" | {to} {CFG}\r").as_bytes(), 30);
+        }
+    }}; }
+
+    // ---- A SETTING is its line (backlog/fixed/115): `config set` is gone, and `godspeed config` checks the file.
     let set = run!(b"godspeed config set timeout-secs 45\r", 60);
-    check!(set.contains("timeout-secs") && set.contains("45"), "`config set` writes a checked value");
+    check!(set.contains("usage") && set.contains("godspeed config [<key>]"), "`config set` is gone: a usage error");
+    let unchanged = run!(b"read /system/services/godspeed/config\r", 30);
+    check!(unchanged.contains("timeout-secs 30") && !unchanged.contains("timeout-secs 45"), "and writes nothing: the file is as it was");
+    file_of!(&[dl, "timeout-secs 45"]);
     let one = run!(b"godspeed config timeout-secs\r", 60);
-    check!(one.contains("45") && !one.contains("tls-roots"), "`godspeed config <key>` shows that one setting");
-    let after = run!(b"read /system/services/godspeed/config\r", 30);
-    check!(after.contains("timeout-secs 45") && after.contains("# how long a request may go with nothing moving"),
-           "the new value is in the file and the comments around it are kept");
-    let notset = run!(b"godspeed config set registry https://registry.example/\r", 60);
-    check!(notset.contains("not set here") && notset.contains("godspeed registry"),
-           "a registry is not a plain setting, and the refusal names the command that manages it");
+    check!(one.contains("45") && one.contains("file") && !one.contains("tls-roots"),
+           "a value the operator put in the file is read from it, and `godspeed config <key>` shows that one");
     let notshown = run!(b"godspeed config registry\r", 60);
     check!(notshown.contains("not a plain setting"), "`godspeed config registry` points at `godspeed registry`");
-    let nokey = run!(b"godspeed config set speed 9\r", 60);
-    check!(nokey.contains("not a setting"), "an unknown key is refused, naming the settings");
-    let range = run!(b"godspeed config set timeout-secs 0\r", 60);
-    check!(range.contains("1 to 100"), "a value out of range is refused with the range");
+    file_of!(&[dl, "timeout-secs 0"]);
+    let range = run!(b"godspeed config\r", 60);
+    check!(range.contains("line 2") && range.contains("1 to 100"), "a value out of range is a problem by its line, with the range");
 
-    // ---- REGISTRIES: one in use, others known.
+    // ---- REGISTRIES are lines of the file, every one searched (backlog/fixed/115). `add`, `use` and the rest are gone.
     const PIN: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    send(&mut write_half, format!("godspeed registry add mirror https://mirror.example/ {PIN}\r").as_bytes());
-    let asked = collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(20)).unwrap_or_default();
-    check!(asked.contains("anything signed by sha256:bbbb"), "`registry add` shows the root it would trust and asks");
-    let declined = run!(b"n\r", 30);
-    check!(declined.contains("cancelled - nothing was added"), "answering no adds nothing");
-    let none = run!(b"godspeed registry\r", 60);
-    check!(!none.contains("mirror"), "and the list is unchanged");
-    let added = run!(format!("godspeed registry add mirror https://mirror.example/ {PIN} yes\r").as_bytes(), 60);
-    check!(added.contains("mirror") && added.contains("godspeed registry use mirror"),
-           "`registry add ... yes` adds it, not in use, and says how to use it");
+    let mirror_line = format!("registry mirror https://mirror.example/ {PIN}");
+    let ml = mirror_line.as_str();
+    for gone in ["add mirror https://mirror.example/ sha256:abc", "use mirror", "remove mirror", "move mirror https://m.example/", "list"] {
+        let said = run!(format!("godspeed registry {gone}\r").as_bytes(), 60);
+        check!(said.contains("usage") && said.contains("change them with `edit`"),
+               format!("`godspeed registry {gone}` is gone: a usage error saying registries are lines of the file"));
+    }
+    file_of!(&[dl, ml, "timeout-secs 45"]);
     let two = run!(b"godspeed registry\r", 60);
-    check!(two.contains("mirror") && two.contains("in use; signed by sha256:d769"),
-           "both are listed and the default is still the one in use");
-    let dup = run!(format!("godspeed registry add mirror https://other.example/ {PIN} yes\r").as_bytes(), 60);
-    check!(dup.contains("already known"), "a name already taken is refused");
-    let http = run!(format!("godspeed registry add plain http://registry.example/ {PIN} yes\r").as_bytes(), 60);
-    check!(http.contains("https:// only"), "an http:// registry is refused with the reason");
-    let badpin = run!(b"godspeed registry add short https://short.example/ sha256:abc yes\r", 60);
-    check!(badpin.contains("64 hex digits"), "a signing root of the wrong form is refused");
-    let used = run!(b"godspeed registry use mirror\r", 60);
-    check!(used.contains("mirror") && used.contains("in use"), "`registry use` switches to it");
-    let check_mirror = run!(b"godspeed check\r", 90);
-    check!(check_mirror.contains("https://mirror.example/") && check_mirror.contains("mirror (in use)"),
-           "`godspeed check` reaches the registry in use, not the first one listed");
-    let inuse = run!(b"godspeed registry remove mirror\r", 60);
-    check!(inuse.contains("in use"), "the registry in use cannot be removed");
-    let _ = run!(b"godspeed registry use default\r", 60);
-    let removed = run!(b"godspeed registry remove mirror\r", 60);
-    check!(removed.contains("removed"), "a registry not in use is removed");
-    let gone = run!(b"godspeed registry\r", 60);
-    check!(!gone.contains("mirror") && gone.contains("in use"), "and the default is the only one, in use");
-
-    // ---- PIPES: the reports are records; the actions refuse.
+    check!(two.contains("https://mirror.example/") && two.contains("signed by sha256:d769") && two.contains("signed by sha256:bbbb"),
+           "the line put in the file is listed beside the default, each with its root");
+    let dup_line = format!("registry mirror https://other.example/ {PIN}");
+    file_of!(&[dl, ml, dup_line.as_str()]);
+    let dup = run!(b"godspeed registry\r", 60);
+    check!(dup.contains("line 3: a registry called mirror is on line 2 already"), "a name twice in the file is a problem, naming both lines");
+    let http_line = format!("registry lab http://registry.example/ {PIN}");
+    file_of!(&[dl, http_line.as_str()]);
+    let http = run!(b"godspeed registry\r", 60);
+    check!(http.contains("http://registry.example/") && http.contains("plain http, visible on the network"),
+           "a plain http:// registry is accepted, and noted as plain");
+    let ip_line = format!("registry lab http://10.0.2.2:8000/ {PIN}");
+    file_of!(&[dl, ip_line.as_str()]);
+    let ip = run!(b"godspeed registry\r", 60);
+    check!(ip.contains("http://10.0.2.2:8000/") && !ip.contains("problem"), "a plain http registry may be named by its IPv4 address");
+    let tlsip_line = format!("registry lab https://10.0.2.2/ {PIN}");
+    file_of!(&[dl, tlsip_line.as_str()]);
+    let tlsip = run!(b"godspeed registry\r", 60);
+    check!(tlsip.contains("must be a DNS name"), "an https registry by address is a problem: TLS checks a name");
+    file_of!(&[dl, "registry short https://short.example/ sha256:abc"]);
+    let badpin = run!(b"godspeed registry\r", 60);
+    check!(badpin.contains("64 hex digits"), "a signing root of the wrong form is a problem");
+    // `use` and `trust-root` are gone (backlog/fixed/115): before v1, an older file is not kept readable.
+    file_of!(&[dl, ml, "use mirror", "trust-root sha256:abc"]);
+    let useline = run!(b"godspeed registry\r", 60);
+    check!(useline.contains("line 3: no setting is called 'use'") && useline.contains("line 4: no setting is called 'trust-root'"),
+           "a `use` or `trust-root` line is an unknown key, by its line");
+    file_of!(&[dl, ml, "timeout-secs 45"]);
+    let check_both = run!(b"godspeed check\r", 150);
+    check!(check_both.contains("https://mirror.example/") && check_both.contains("godspeed-registry.bankole-422.workers.dev"),
+           "`godspeed check` reaches every registry, one that fails not hiding the other");
+    let regpipe = run!(b"godspeed registry | count\r", 60);
+    check!(regpipe.contains('2'), "`godspeed registry` pipes as records, one per registry");
     let piped = run!(b"godspeed config | where item=timeout-secs\r", 60);
     check!(piped.contains("45") && !piped.contains("tls-roots"), "`godspeed config` pipes as records");
-    let regpipe = run!(b"godspeed registry | count\r", 60);
-    check!(regpipe.contains('1'), "`godspeed registry` pipes as records");
-    let refused = run!(b"godspeed config set timeout-secs 30 | count\r", 30);
-    check!(refused.contains("is an action, not a report"), "`godspeed config set` refuses to start a pipe");
-    let refused2 = run!(b"godspeed registry use default | count\r", 30);
-    check!(refused2.contains("is an action, not a report"), "`godspeed registry use` refuses to start a pipe");
-    let still = run!(b"read /system/services/godspeed/config\r", 30);
-    check!(still.contains("timeout-secs 45"), "the refused pipes changed nothing");
 
-    // ---- A BROKEN FILE is refused whole, naming the line.
-    let _ = run!(b"write append /system/services/godspeed/config colour blue\r", 30);
-    let broken = run!(b"godspeed config\r", 60);
-    check!(broken.contains("no setting is called 'colour'"), "a file with an unknown key is named by line and refused");
-    let fixed = run!(b"godspeed config set timeout-secs 30\r", 60);
-    check!(fixed.contains("no setting is called 'colour'"), "a set on a broken file is refused rather than writing past it");
-    let regbroken = run!(format!("godspeed registry add other https://other.example/ {PIN} yes\r").as_bytes(), 60);
-    check!(regbroken.contains("no setting is called 'colour'"), "so is a registry change");
+    // ---- # TURNS A REGISTRY OFF; every one turned off is a problem, never the image's put in their place.
+    let off_line = format!("# {ml}");
+    file_of!(&[dl, off_line.as_str()]);
+    let offlist = run!(b"godspeed registry\r", 60);
+    check!(!offlist.contains("https://mirror.example/") && offlist.contains("godspeed-registry.bankole-422.workers.dev"),
+           "a registry whose line starts with # is not listed, nor searched");
+    let all_off = format!("# {dl}");
+    file_of!(&[all_off.as_str(), off_line.as_str()]);
+    let alloff = run!(b"godspeed search hello\r", 60);
+    check!(alloff.contains("line 1: every registry is turned off with #"),
+           "every registry turned off is a problem by its line: the image's is not searched behind the operator's back");
 
-    // ---- A FILE FROM BEFORE NAMED REGISTRIES reads as one called `default`, and moves to the new form.
-    let _ = run!(b"write /system/services/godspeed/config registry https://godspeed-registry.bankole-422.workers.dev\r", 30);
+    // ---- EVERY PROBLEM IN THE FILE, each by its line; a command that uses the file refuses it whole.
+    file_of!(&[dl, "colour blue", "timeout-secs 9", "speed 9"]);
+    let broken = run!(b"godspeed registry\r", 60);
+    check!(broken.contains("line 2: no setting is called 'colour'") && broken.contains("line 4: no setting is called 'speed'"),
+           "`godspeed registry` names every problem in the file, each by its line");
+    let cfgbroken = run!(b"godspeed config\r", 60);
+    check!(cfgbroken.contains("no setting is called 'colour'"), "`godspeed config` names the problem too");
+    let regbroken = run!(b"godspeed search hello\r", 60);
+    check!(regbroken.contains("no setting is called 'colour'"), "no registry is searched under a file that does not say what it means");
+
+    // ---- THE ONE-WORD FORM `registry <url>` is gone: a registry line is a name, an address and a root.
+    file_of!(&["registry https://godspeed-registry.bankole-422.workers.dev"]);
     let old = run!(b"godspeed registry\r", 60);
-    check!(old.contains("default") && old.contains("in use") && old.contains("https://godspeed-registry.bankole-422.workers.dev"),
-           "an old `registry <url>` file reads as one registry called `default`, in use");
-    let _ = run!(format!("godspeed registry add other https://other.example/ {PIN} yes\r").as_bytes(), 60);
-    let migrated = run!(b"read /system/services/godspeed/config\r", 30);
-    check!(migrated.contains("registry default https://godspeed-registry.bankole-422.workers.dev sha256:d769")
-           && migrated.contains("registry other https://other.example/") && migrated.contains("use default"),
-           "the first registry change rewrites it in the new form, the old address kept as `default`");
+    check!(old.contains("line 1: a registry is `registry <name> <url> <sha256:root>`"), "`registry <url>` is a problem by its line");
     let _ = run!(b"delete /system/services/godspeed/config\r", 30);
 
     // ---- THE ROOTS: an empty folder trusts nothing, and says so before any connection.
     let _ = run!(b"mkdir /noroots\r", 30);
-    let _ = run!(b"godspeed config\r", 60);
-    let _ = run!(b"godspeed config set tls-roots /noroots/\r", 60);
+    file_of!(&[dl, "tls-roots /noroots/"]);
     let empty = run!(b"godspeed check\r", 60);
     check!(empty.contains("no certificate authority is trusted"), "`check` with no roots refuses before connecting");
-    let _ = run!(b"godspeed config set tls-roots /system/services/godspeed/roots/\r", 60);
+    file_of!(&[dl]);
 
     // ---- THE REGISTRY, over verified TLS. Needs the network.
     let live = run!(b"godspeed check\r", 150);
@@ -8674,7 +8796,14 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
         check!(di.contains("asks for: device") && di.contains("driving that device"),
                "installing a driver asks for its device, by name, and says it starts at every boot driving it");
         check!(di.contains("its device, checked from disk"), "the supervisor starts it with its device");
-        check!(di.contains("hello-driver: device id 0x010000ed, alive true, 5! = 120"),
+        // The driver prints from its own task, on whatever core it was given, when it gets there: the install's
+        // answer and the prompt after it can come first, and did, two runs in four on 2026-12-17 (backlog/133).
+        // So the line is waited for, not expected inside the install's window: it must still appear, and still
+        // before the next command is sent.
+        const DRIVER_LINE: &[u8] = b"hello-driver: device id 0x010000ed, alive true, 5! = 120";
+        let driver_said = di.as_bytes().windows(DRIVER_LINE.len()).any(|w| w == DRIVER_LINE)
+            || collect_until(&buf, &mut cursor, DRIVER_LINE, Duration::from_secs(20)).is_some();
+        check!(driver_said,
                "the driver reads QEMU edu's identity, its liveness register inverts, and the device computes 5! = 120");
         let du = run!(b"godspeed uninstall godspeed/hello-driver yes\r", 60);
         check!(du.contains("uninstalled") && du.contains("stopped"), "and `godspeed uninstall` stops it");
@@ -9021,7 +9150,7 @@ pub fn run_jobs(image_path: &Path, persist_path: &str, smp: u32) {
     }
     let ch_replay = run!(b"foreground 6\r", 60).unwrap_or_default();
     // THE VERIFIER MUST STILL RECOGNISE WHAT THE SERVICE WROTE. This is the assertion the whole
-    // `sdk::churn` refactor exists for: the writer moved into another crate, and if its pattern had
+    // `lib/churn` refactor exists for: the writer moved into another crate, and if its pattern had
     // drifted from the shell's checker, `churn verify` would report NONE TORN while no longer able
     // to see a tear at all.
     let ch_verify = run!(b"churn verify\r", 120).unwrap_or_default();
@@ -11127,6 +11256,24 @@ fn wav_blocks(path: &str) -> Vec<(u32, u32)> {
     }).collect()
 }
 
+/// The longest unbroken run of exact digital zero in the left channel of a QEMU WAV, in milliseconds.
+///
+/// How the muted tone is judged, since 2026-12-04. It was "at least 9 whole silent blocks of 100 ms", and a
+/// silence of about 960 ms covers 9 whole blocks or 8 depending only on where it starts against that grid: the
+/// tones before it drift by a few ms from run to run, so the check failed about one run in four, on the old
+/// commit as on the new (`docs/driver-library.md`, "The contributor's door", where it was measured). A run of
+/// zeros is the silence itself, measured to the sample, and stricter than a block's RMS under 50.
+fn wav_longest_silence_ms(path: &str) -> u32 {
+    let raw = match std::fs::read(path) { Ok(r) => r, Err(_) => return 0 };
+    let start = raw.windows(4).position(|w| w == b"data").map_or(44, |i| i + 8);
+    let data = &raw[start.min(raw.len())..];
+    let (mut best, mut run) = (0usize, 0usize);
+    for f in data.chunks_exact(4) {
+        if i16::from_le_bytes([f[0], f[1]]) == 0 { run += 1; best = best.max(run); } else { run = 0; }
+    }
+    (best / 48) as u32 // 48 kHz: 48 frames a millisecond
+}
+
 /// `osdev test audio` - the `audio` utility, the driver behind it, and the sound itself.
 ///
 /// Two boots on one disk. Boot 1 drives every built verb at the prompt and checks each answer against
@@ -11334,7 +11481,9 @@ pub fn run_audio(image_path: &Path, persist_path: &str, smp: u32) {
     println!("audio-test: the capture is {} block(s) of 100 ms: {} sounding ({} at 1000 Hz, {} at 660 Hz, {} at 330 Hz), {} silent",
         blocks.len(), sounding.len(), k1000, k660, k330, silent);
     check!((29..=36).contains(&k1000), "about 3.2 s of the 1000 Hz tones");
-    check!(silent >= 9, "the muted tone is silence");
+    let quiet_ms = wav_longest_silence_ms(wav);
+    println!("audio-test: the longest run of digital silence is {} ms", quiet_ms);
+    check!(quiet_ms >= 900, "the muted tone is silence - at least 900 ms of exact zeros");
     let mid = sounding.iter().filter(|(rms, hz)| (4000..7500).contains(rms) && (980..=1020).contains(hz)).count();
     let loud = sounding.iter().filter(|(rms, hz)| *rms >= 9500 && (980..=1020).contains(hz)).count();
     check!(mid >= 8, "a tone at the level volume 50 gives (RMS 4000-7500)");
@@ -11471,7 +11620,9 @@ pub fn run_shutdown(image_path: &Path, persist_path: &str, smp: u32) {
     check(s.contains("no other jobs") && !s.contains("\nno jobs"),
           "and says `no other jobs` under it, not `no jobs` as if the line did not count");
     let s = run!(b"shutdown 20m\r");
-    check(s.contains("already due sooner"), "a LATER shutdown is refused - nobody can postpone one already set");
+    check(s.contains("one is already pending"), "a LATER shutdown is refused: the pending one is kept");
+    let s = run!(b"shutdown 5m\r");
+    check(s.contains("one is already pending"), "a SOONER shutdown is refused too: the kernel does not choose between two times");
     let s = run!(b"shutdown status\r");
     check(s.contains("a shutdown is pending"), "`shutdown status` reads the kernel's deadline");
     let s = run!(b"shutdown cancel\r");
@@ -11521,7 +11672,9 @@ pub fn run_shutdown(image_path: &Path, persist_path: &str, smp: u32) {
     let s = run!(b"jobs\r");
     check(s.contains("reboot in ") && s.contains("`reboot cancel`"), "`jobs` lists the pending reboot");
     let s = run!(b"reboot 20m\r");
-    check(s.contains("already due sooner"), "a LATER reboot is refused");
+    check(s.contains("one is already pending"), "a LATER reboot is refused");
+    let s = run!(b"reboot 5m\r");
+    check(s.contains("one is already pending"), "and a SOONER one");
     let s = run!(b"shutdown 5m\r");
     check(s.contains("refused - a reboot is pending"), "a shutdown is refused while a reboot is pending - one deadline");
     let s = run!(b"shutdown status\r");
@@ -12450,7 +12603,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "and nic-driver stays stopped while the package holds its device");
     let out = run!(b"godspeed uninstall godspeed/kind-nic yes\r", 120);
     check!(out.contains("uninstalled"), "kind-nic uninstalls");
-    let _ = collect_until(&buf, &mut cursor, b"nic-driver started again", Duration::from_secs(30));
+    // To the END of the line the check below reads: a wait for its start can return with the rest still arriving.
+    let _ = collect_until(&buf, &mut cursor, b"gave its device back", Duration::from_secs(30));
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     check!(log.contains("godspeed/kind-nic's device (class 020000) goes back to nic-driver")
                && log.contains("supervisor: nic-driver started again - an installed package gave its device back"),
@@ -12526,8 +12680,9 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     monitor_cmd("device_add usb-serial,bus=xhci.0,chardev=fser,id=fser_dev\n");
     let _ = collect_until(&buf, &mut cursor, b"USB device connected (xhci)", Duration::from_secs(30));
     // The prompt drawn again under the notice, with the line - read past here, so the wait for the prompt below
-    // is the one after the command, not this one.
-    let _ = collect_until(&buf, &mut cursor, b"gsh> echo half", Duration::from_secs(10));
+    // is the one after the command, not this one. The line alone: a host's log line can land between the prompt
+    // and it, and a wait for the two together then times out with the run one prompt behind.
+    let _ = collect_until(&buf, &mut cursor, b"echo half", Duration::from_secs(10));
     let finished = run!(b" done\r", 60);
     let around = String::from_utf8_lossy(&buf.lock().unwrap()[typed_at..]).to_string();
     check!(finished.contains("half done") && !around.contains("\nhalf\r") && !around.contains("\nhalf\n"),
@@ -12556,9 +12711,9 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "and reported it as host ehci, beside xhci's report of its own device");
     let stick_out = run!(b"godspeed install /kind-stick-0.1.0.gsp yes\r", 240);
     check!(stick_out.contains("asks for: device"), "a driver of the stick installs");
-    // As for `kind-usb` above: the line may already be in what the install said.
-    if !stick_out.contains("kind-stick: drove") {
-        let _ = collect_until(&buf, &mut cursor, b"kind-stick: drove", Duration::from_secs(60));
+    // As for `kind-usb` above: the line may already be in what the install said. To its end, which the check reads.
+    if !stick_out.contains("QEMU HARDDISK\"; status 0") {
+        let _ = collect_until(&buf, &mut cursor, b"QEMU HARDDISK\"; status 0", Duration::from_secs(60));
     }
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     // `ehci` reported the stick at boot, so the package starts at install, with `ehci` - the host that has it - as its
@@ -12632,6 +12787,18 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "on QEMU's e1000 it takes the NIC over and touches nothing, saying why");
     let out = run!(b"godspeed uninstall godspeed/kind-rtl yes\r", 120);
     check!(out.contains("uninstalled"), "kind-rtl uninstalls");
+
+    // SYSTEM-ONLY AUTHORITY IS NEVER A PACKAGE'S (`docs/driver-library.md`, "The contributor's door"): `kind-cfg` is the
+    // CLI's driver template with one line added, `pci_cfg = true` - reading every PCI device's configuration space,
+    // which `hw-enumerator` alone is given. Signed by a key this machine trusts, so the ONLY thing wrong with it is
+    // that line, and the install must be refused for it, naming it, before the package runs or the supervisor hears
+    // of it. The guard in `check::package` had never been seen firing until this.
+    let cfg = run!(b"godspeed install /kind-cfg-0.1.0.gsp yes\r", 240);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(cfg.contains("pci_cfg") && cfg.contains("no package is given it"),
+           "a package asking for the system-only pci_cfg is refused at install, and the refusal names it");
+    check!(!log.contains("kind-cfg: ") && !log.contains("supervisor: godspeed/kind-cfg"),
+           "and it never ran: nothing of kind-cfg on serial, and the supervisor never started it");
 
     let removed = run!(format!("godspeed trust remove godspeed {KEY}\r").as_bytes(), 60);
     check!(removed.contains("no longer trusted"), "the test key is withdrawn");
@@ -12725,7 +12892,6 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     let _ = run!(b"delete /users/default/hello.txt\r", 30);
     let copied = run!(b"copy /gts-root-r4.der /system/services/godspeed/roots/gts-root-r4.der\r", 30);
     check!(!copied.contains("error") && !copied.contains("not found"), "GTS Root R4 is beside the registry's root");
-    let _ = run!(b"godspeed config set timeout-secs 20\r", 30);
     // Not 16 MiB: that one size is refused by the server (403), 10 MB and 25 MB are not (2026-10-18).
     for (bytes, secs) in [(1_000_000u64, 300u64), (10_000_000, 900)] {
         let line = format!("godspeed check https://speed.cloudflare.com/__down?bytes={bytes}\r");
@@ -12784,5 +12950,382 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     let _ = child.wait();
     let _ = std::fs::write("build/tests/download_serial.log", &*buf.lock().unwrap());
     println!("\ndownload: {pass} passed, {fail} failed (serial: build/tests/download_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// `osdev test net-speed` (backlog/fixed/119): `net speed` against `scripts/speed_server.py` on this host, which the guest
+/// reaches at QEMU's host address (10.0.2.2): a run on the console and in a pipe, and the settings file - written on
+/// first use, a bad line named by its number, a line turned off with `#` honoured, a target by name. Needs nothing
+/// online; the figures are QEMU's user network and say nothing about a board's.
+pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
+    use std::io::BufRead;
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("net-speed: PASS - {}", $label); pass += 1; }
+        else { println!("net-speed: FAIL - {}", $label); fail += 1; }
+    }; }
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    // THE SERVER a contributor runs on their own PC, on loopback here: QEMU's user network brings 10.0.2.2 to it.
+    let sport = pick_free_port();
+    let mut server = match std::process::Command::new("python")
+        .args(["scripts/speed_server.py", "--bind", "127.0.0.1", "--port", &sport.to_string()])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(s) => s,
+        Err(e) => { eprintln!("net-speed: cannot start scripts/speed_server.py ({e})"); std::process::exit(1); }
+    };
+    let served: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    if let Some(out) = server.stdout.take() {
+        let s2 = Arc::clone(&served);
+        thread::spawn(move || { for l in std::io::BufReader::new(out).lines().map_while(Result::ok) { s2.lock().unwrap().push(l); } });
+    }
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-cpu",     "qemu64,+rdrand",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { let _ = server.kill(); eprintln!("net-speed: QEMU launch failed: {e}"); std::process::exit(1); }
+    };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); let _ = server.kill(); eprintln!("net-speed: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); let _ = server.kill(); eprintln!("net-speed: never reached a prompt"); std::process::exit(1);
+    }
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let _ = collect_until(&buf, &mut cursor, b"echo reply (ping OK)", Duration::from_secs(60));
+    let shown = |t: &str| t.trim_end_matches("gsh>").trim().to_string();
+
+    // THE FILE, WRITTEN ON FIRST USE from the image's: Cloudflare over plain http is the one that runs with no name.
+    let cfg = run!(b"net speed config\r", 60);
+    println!("net-speed: `net speed config` said:\n{}", shown(&cfg));
+    check!(cfg.contains("/system/services/net/speed") && cfg.contains("http://speed.cloudflare.com") && cfg.contains("runs this one"),
+           "the first `net speed config` writes the image's targets and names the one that runs");
+    check!(cfg.contains("cloudflare-tls") && cfg.contains("turned off"), "the TLS target is shipped turned off with #");
+
+    // A RUN, by address, against the server on this host.
+    let card = run!(format!("net speed 10.0.2.2:{sport}\r").as_bytes(), 120);
+    println!("net-speed: `net speed 10.0.2.2:{sport}` said:\n{}", shown(&card));
+    check!(card.contains("latency") && card.contains("download") && card.contains("upload") && card.contains("Mbit/s"),
+           "a run by address answers latency, download and upload, in bytes and bits");
+    check!(card.contains("plain http") && card.contains("time") && card.contains("found nothing"),
+           "the card says it was plain http, and where the time went");
+    // The CARD's rows, not the whole console: a service's own log line shares the serial stream, and one that
+    // says "failed" about something else (the SDK dropping a metric sample under load) is not the card failing.
+    let card_failed = |t: &str| t.lines().any(|l| l.starts_with(' ') && l.contains("failed"));
+    check!(!card_failed(&card), "and nothing in it failed");
+    let lines = served.lock().unwrap().clone();
+    check!(lines.iter().any(|l| l.contains("download")) && lines.iter().any(|l| l.contains("upload")),
+           "speed_server.py saw a download and an upload");
+
+    // PIPED, a table of numbers with no status row.
+    let piped = run!(format!("net speed 10.0.2.2:{sport} | select test kib_per_s mbit_per_s\r").as_bytes(), 120);
+    println!("net-speed: piped it said:\n{}", shown(&piped));
+    check!(piped.contains("latency") && piped.contains("download") && piped.contains("upload") && piped.contains("kib_per_s")
+           && !piped.contains("status"), "piped, one row per test with its numbers, and no status row");
+
+    // THE FILE IS THE OPERATOR'S: a line that does not read is named, and the file is not half used.
+    let _ = run!(b"write /system/services/net/speed \"mypc\"\r", 30);
+    let bad = run!(b"net speed config\r", 60);
+    check!(bad.contains("line 1") && bad.contains("two words"), "a bad line is named by its number and what is wrong");
+    let bad_run = run!(b"net speed\r", 60);
+    check!(bad_run.contains("line 1") && !bad_run.contains("download"), "and nothing runs from a file with a bad line");
+    // A target by name, then the same line turned off.
+    let _ = run!(format!("write /system/services/net/speed \"mypc http://10.0.2.2:{sport}\"\r").as_bytes(), 30);
+    let named = run!(b"net speed mypc\r", 120);
+    check!(named.contains("mypc") && named.contains("download") && !card_failed(&named), "a target runs by its name");
+    let _ = run!(format!("write /system/services/net/speed \"# mypc http://10.0.2.2:{sport}\"\r").as_bytes(), 30);
+    let off = run!(b"net speed mypc\r", 60);
+    check!(off.contains("turned off") && !off.contains("download"), "a target turned off with # is refused, and says so");
+    let none_on = run!(b"net speed\r", 60);
+    check!(none_on.contains("none on"), "with every target off, bare `net speed` says so");
+    let unknown = run!(b"net speed nosuch\r", 60);
+    check!(unknown.contains("not a target"), "a name the file does not have is refused");
+    // Deleted, the file is the image's again on next use.
+    let _ = run!(b"delete /system/services/net/speed\r", 30);
+    let again = run!(b"net speed config\r", 60);
+    check!(again.contains("http://speed.cloudflare.com") && again.contains("written"), "deleted, the image's targets are written again");
+    let hint = run!(b"speedtest\r", 30);
+    check!(hint.contains("net speed"), "`speedtest` answers with the Godspeed word");
+    check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
+
+    for l in served.lock().unwrap().iter() { println!("net-speed: the server saw: {}", l.trim()); }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::write("build/tests/net_speed_serial.log", &*buf.lock().unwrap());
+    println!("\nnet-speed: {pass} passed, {fail} failed (serial: build/tests/net_speed_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// `scripts/simulated_registry.py` on this host's port 8443, as `registry.10-0-2-2.sslip.io`, serving `folder` as
+/// plain files. The child and the lines it prints (`served <status> <path>`).
+/// Its port is in the images and the guest's settings, so it cannot move: a port in use is said, not worked around.
+fn start_sim_registry(suite: &str, folder: &Path) -> (std::process::Child, Arc<Mutex<Vec<String>>>) {
+    const SIM_PORT: u16 = 8443;
+    if std::net::TcpListener::bind(("127.0.0.1", SIM_PORT)).is_err() {
+        eprintln!("{suite}: port {SIM_PORT} is in use on this host; the simulated registry needs it");
+        std::process::exit(1);
+    }
+    start_registry_server(suite, SIM_PORT, folder, false)
+}
+
+/// `folder` served over plain HTTP on a free port of this host, which the guest reaches as `10.0.2.2:<port>`.
+fn start_plain_registry(suite: &str, folder: &Path) -> (std::process::Child, u16, Arc<Mutex<Vec<String>>>) {
+    let port = pick_free_port();
+    let (child, served) = start_registry_server(suite, port, folder, true);
+    (child, port, served)
+}
+
+fn start_registry_server(suite: &str, port: u16, folder: &Path, plain: bool) -> (std::process::Child, Arc<Mutex<Vec<String>>>) {
+    use std::io::BufRead;
+    let mut cmd = std::process::Command::new("python");
+    cmd.arg("scripts/simulated_registry.py").arg(port.to_string()).arg(folder);
+    if plain { cmd.arg("plain"); }
+    let mut server = match cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(s) => s,
+        Err(e) => { eprintln!("{suite}: cannot start scripts/simulated_registry.py ({e})"); std::process::exit(1); }
+    };
+    let served: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let served2 = Arc::clone(&served);
+        let out = server.stdout.take().expect("the server's output");
+        thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                served2.lock().unwrap().push(line);
+            }
+        });
+    }
+    let started = std::time::Instant::now();
+    while !served.lock().unwrap().iter().any(|l| l.starts_with("listening")) {
+        if started.elapsed() > Duration::from_secs(15) {
+            server.kill().ok();
+            eprintln!("{suite}: the simulated registry never said it was listening");
+            std::process::exit(1);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    (server, served)
+}
+
+/// `osdev test self-hosted-registry` (backlog/fixed/113): `folder` is a registry made from nothing by `godspeed-trust` -
+/// its own root, pinned by `pin` - holding `godspeed/hello-utility` 0.9.0, served as plain files at
+/// `https://registry.10-0-2-2.sslip.io:8443/`. The machine is pointed at it and installs from it; a wrong pin is
+/// refused first.
+pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32, folder: &Path, pin: &str) {
+    const ADDRESS: &str = "https://registry.10-0-2-2.sslip.io:8443/";
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("self-hosted-registry: PASS - {}", $label); pass += 1; }
+        else { println!("self-hosted-registry: FAIL - {}", $label); fail += 1; }
+    }; }
+    let (mut server, served) = start_sim_registry("self-hosted-registry", folder);
+
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-cpu",     "qemu64,+rdrand",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { server.kill().ok(); eprintln!("self-hosted-registry: QEMU launch failed: {e}"); std::process::exit(1); }
+    };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); server.kill().ok(); eprintln!("self-hosted-registry: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); server.kill().ok(); eprintln!("self-hosted-registry: never reached a prompt"); std::process::exit(1);
+    }
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let _ = collect_until(&buf, &mut cursor, b"echo reply (ping OK)", Duration::from_secs(60));
+
+    // ---- THE CERTIFICATE'S ROOT: the folder's server holds a test certificate, so its authority is trusted first.
+    let _ = run!(b"godspeed config\r", 60);
+    let copied = run!(b"copy /sim-registry-root.der /system/services/godspeed/roots/sim-registry-root.der\r", 30);
+    check!(!copied.contains("error") && !copied.contains("not found"), "the test certificate's authority is put in the roots folder");
+
+    // ---- A WRONG PIN: the same address, another root expected. Nothing from it is believed.
+    const WRONG: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const CFG: &str = "/system/services/godspeed/config";
+    macro_rules! file_of { ($lines:expr) => {{
+        for (i, l) in ($lines).iter().enumerate() {
+            let to = if i == 0 { "write" } else { "write append" };
+            let _ = run!(format!("echo \"{l}\" | {to} {CFG}\r").as_bytes(), 30);
+        }
+    }}; }
+    file_of!(&[format!("registry wrongpin {ADDRESS} {WRONG}").as_str()]);
+    let wrong = run!(b"godspeed list available\r", 180);
+    if wrong.contains("did not resolve") {
+        println!("self-hosted-registry: the name did not resolve - this host is offline or sslip.io is unreachable");
+        check!(false, "registry.10-0-2-2.sslip.io resolves through the guest's DNS");
+    } else {
+        check!(wrong.contains("is not the root wrongpin pins") && !wrong.contains("godspeed/hello-utility"),
+               "a registry whose root 1 is not the pinned one is refused, and nothing it lists is shown");
+
+        // ---- THE RIGHT PIN: the folder's registry, its line put in the file.
+        let mine_line = format!("registry mine {ADDRESS} {pin}");
+        file_of!(&[mine_line.as_str()]);
+        let listed = run!(b"godspeed list available\r", 180);
+        println!("self-hosted-registry: `godspeed list available` said:\n{}", listed.trim_end_matches("gsh>").trim());
+        check!(listed.contains("godspeed/hello-utility") && listed.contains("first contact: root 1 matched the pin"),
+               "its signed snapshot lists the published package, and root 1 matched the pin");
+        let info = run!(b"godspeed info godspeed/hello-utility\r", 180);
+        check!(info.contains("godspeed/hello-utility 0.9.0") && info.contains("latest; published"),
+               "`godspeed info` reads the index godspeed-trust wrote");
+        let fetched = run!(b"godspeed fetch godspeed/hello-utility\r", 240);
+        check!(fetched.contains("godspeed/hello-utility 0.9.0") && fetched.contains("fetched"),
+               "`godspeed fetch` verifies the release through the whole chain and fetches it");
+        let inst = run!(b"godspeed install godspeed/hello-utility yes\r", 180);
+        check!(inst.contains("a utility: type `hello-utility") && !inst.contains("operator trusts"),
+               "it installs as any registry's package: the registry's namespaces vouch for its key, no `trust add`");
+        let ran = run!(b"hello-utility Ada\r", 60);
+        check!(ran.contains("hello, Ada"), "and it runs");
+        let lines = served.lock().unwrap().clone();
+        check!(lines.iter().any(|l| l == "served 200 /trust/timestamp.toml")
+               && lines.iter().any(|l| l == "served 200 /packages/godspeed/hello-utility/0.9.0/x86_64.elf")
+               && lines.iter().any(|l| l == "served 404 /trust/root/2.toml"),
+               format!("every byte came from the folder ({} requests): the timestamp, the binary, and a 404 for a root not made",
+                       lines.iter().filter(|l| l.starts_with("served")).count()));
+
+        // ---- THE SAME FOLDER OVER PLAIN HTTP, by this PC's IPv4 address (backlog/fixed/114): a lab's server with no
+        //      certificate. The signatures are what is trusted, so it is installed from as any registry is.
+        let (mut lab, lab_port, lab_served) = start_plain_registry("self-hosted-registry", folder);
+        let lab_line = format!("registry lab http://10.0.2.2:{lab_port}/ {pin}");
+        file_of!(&[lab_line.as_str()]);
+        let labbed = run!(b"godspeed list available\r", 180);
+        println!("self-hosted-registry: over plain http, `godspeed list available` said:\n{}", labbed.trim_end_matches("gsh>").trim());
+        check!(labbed.contains("godspeed/hello-utility") && labbed.contains("first contact: root 1 matched the pin"),
+               "a plain http registry by IPv4 address lists the package, its root 1 matching the pin");
+        check!(labbed.contains("is plain http"), "and the answer warns that it is plain http");
+        // A package not fetched here: hello-utility was fetched from mine, so it is asked of mine alone (backlog/fixed/117).
+        let labinfo = run!(b"godspeed info godspeed/dep-store\r", 180);
+        check!(labinfo.contains("godspeed/dep-store 0.1.0"), "`godspeed info` reads its index over plain http");
+        check!(lab_served.lock().unwrap().iter().any(|l| l == "served 200 /trust/timestamp.toml"),
+               "the plain server served the signed timestamp: the traffic went to it");
+
+        // ---- EVERY REGISTRY IS SEARCHED (backlog/fixed/115). The folder publishes godspeed/hello-utility 0.9.0; the
+        //      official registry publishes godspeed/hello and its own godspeed/hello-utility 0.3.0.
+        let shipped = std::fs::read_to_string("services/godspeed-pm/default-config").expect("services/godspeed-pm/default-config");
+        let dl = shipped.lines().find(|l| l.starts_with("registry default ")).expect("the shipped default registry").to_string();
+        file_of!(&[mine_line.as_str(), dl.as_str()]);
+        let both = run!(b"godspeed search hello\r", 300);
+        println!("self-hosted-registry: with two registries, `godspeed search hello` said:\n{}", both.trim_end_matches("gsh>").trim());
+        check!(both.contains("godspeed/hello-utility") && both.contains("0.9.0") && both.contains("0.3.0") && both.contains("mine")
+               && both.contains("default") && both.contains("every registry's chain verified"),
+               "a search lists what every registry offers, each row saying which registry");
+        let second = run!(b"godspeed info godspeed/hello\r", 300);
+        check!(second.contains("godspeed/hello 0.4.0") && second.contains("latest; published"),
+               "a package only the second registry publishes is found there, with no edit");
+        // A PACKAGE FETCHED HERE is asked of the registry it came from and no other (backlog/fixed/117), though the
+        // official registry offers a godspeed/hello-utility too.
+        let twice = run!(b"godspeed info godspeed/hello-utility\r", 300);
+        check!(twice.contains("godspeed/hello-utility 0.9.0") && !twice.contains("offered by"),
+               "a package fetched here is asked of the registry it came from, though another offers the name too");
+        let elsewhere = run!(b"godspeed fetch godspeed/hello-utility from default\r", 300);
+        check!(elsewhere.contains("fetched here from mine, not default") && !elsewhere.contains("0.3.0"),
+               "and it is never fetched from another registry, even when asked by name");
+        let mine_off = format!("# {mine_line}");
+        file_of!(&[mine_off.as_str(), dl.as_str()]);
+        let one = run!(b"godspeed info godspeed/hello-utility\r", 300);
+        check!(one.contains("fetched here from mine") && one.contains("starts with #") && !one.contains("0.3.0"),
+               "with # in front of its registry, it is not looked for on the other");
+        // The same root at two addresses is two registries too: a name both offer, fetched from neither, is refused.
+        file_of!(&[mine_line.as_str(), lab_line.as_str()]);
+        let mirrored = run!(b"godspeed info godspeed/dep-store\r", 300);
+        check!(mirrored.contains("offered by mine and lab") && mirrored.contains("not guessed"),
+               "the same folder at two addresses offers one name twice, and it is refused, naming both");
+
+        // ---- A REQUIREMENT COMES FROM THE REGISTRY ITS PACKAGE CAME FROM (backlog/fixed/117). Both registries offer
+        //      godspeed/dep-store; godspeed/dep-user, fetched from mine, needs it.
+        let user = run!(b"godspeed fetch godspeed/dep-user from mine\r", 300);
+        check!(user.contains("godspeed/dep-user 0.1.0") && user.contains("fetched"), "`fetch ... from mine` takes a name two offer from the one named");
+        let _ = run!(b"godspeed fetch godspeed/dep-store from lab\r", 300);
+        let crossed = run!(b"godspeed plan godspeed/dep-user\r", 120);
+        check!(crossed.contains("needs godspeed/dep-store from mine") && crossed.contains("came from lab"),
+               "a requirement fetched from another registry is refused, naming both");
+        let _ = run!(b"godspeed remove godspeed/dep-store\r", 60);
+        let planned = run!(b"godspeed plan godspeed/dep-user\r", 120);
+        check!(planned.contains("fetch from mine, needed by godspeed/dep-user"), "the plan fetches it from mine, the registry dep-user came from");
+        let both = run!(b"godspeed install godspeed/dep-user yes\r", 600);
+        println!("self-hosted-registry: installing a package that needs another said:\n{}", both.trim_end_matches("gsh>").trim());
+        check!(both.contains("fetching godspeed/dep-store 0.1.0 from mine") && both.contains("godspeed/dep-store 0.1.0")
+               && both.contains("godspeed/dep-user 0.1.0") && !both.contains("offered by"),
+               "installing it fetches the requirement from mine, though lab offers it too, and installs both");
+        let fetched = run!(b"godspeed list fetched\r", 60);
+        check!(fetched.lines().any(|l| l.contains("godspeed/dep-store") && l.contains("mine") && !l.contains("lab")),
+               "`godspeed list fetched` says the requirement came from mine");
+        let _ = run!(b"godspeed uninstall godspeed/dep-user,godspeed/dep-store yes\r", 120);
+        let updates = run!(b"godspeed list updates\r", 300);
+        check!(updates.contains("godspeed/hello-utility") && !updates.contains("offered by"),
+               "what was installed still updates from the registry it came from, whatever else is searched");
+        let _ = lab.kill();
+        let _ = lab.wait();
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::write("build/tests/self_hosted_serial.log", &*buf.lock().unwrap());
+    println!("\nself-hosted-registry: {pass} passed, {fail} failed (serial: build/tests/self_hosted_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }

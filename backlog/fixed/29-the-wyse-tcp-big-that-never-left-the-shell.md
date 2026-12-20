@@ -1,7 +1,7 @@
 # 29. A `tcp ... big` on the Wyse that never reached net-stack, and the unbounded wait behind it
 
 **Status: CLOSED, hardware-verified on a Dell Wyse 2026-09-16; moved to `fixed/` 2026-10-13.** Of the
-"Also still open" list at the end, the echo corruption is `backlog/87`, and the T630 has run this
+"Also still open" list at the end, the echo corruption is `backlog/fixed/87`, and the T630 has run this
 branch's work many times since (it merged). Three defects, found in this order
 and each hidden by the one in front of it: an unbounded, unescapable wait in the shell; a held request
 expired against a guessed deadline instead of its client's; and - the actual cause - a wait that slept

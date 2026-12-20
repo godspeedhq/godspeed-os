@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Capabilities: the rights a capability carries, and the operations on one.
 //!
 //! # What a capability is here
@@ -35,7 +35,11 @@
 //! any more. Either way the outcome of the send decides what you may do next, so it is never
 //! ignorable (CLAUDE.md 8.5).
 
-use godspeed_sdk::capability::CapHandle;
+/// The kernel's slot number for a capability, which [`Cap`] wraps. Already in this module's interface -
+/// [`Cap::handle`] returns one and a `Cap` is made `From` one - and re-exported so it can be named. A number
+/// confers nothing: the kernel checks every use against the caller's own table, so a slot this task does not
+/// hold is refused (`fcap`'s forged-handle check asks it exactly that). The SDK's.
+pub use godspeed_sdk::capability::CapHandle;
 use godspeed_sdk::service_context::ServiceContext;
 
 use crate::error::Error;
@@ -65,6 +69,12 @@ pub const APPEND: u8 = 1 << 6;
 /// set here is the floor for every copy that follows.
 pub const GRANT: u8 = 1 << 4;
 
+/// The longest name the kernel holds - a task's, a send peer's, a name-directory entry's - and so the
+/// longest name [`acquire`] can reach and a program can run under: 128 bytes, the bound a `publisher/name`
+/// package needs. For a program that keeps names in fixed arrays rather than borrowing them, so that
+/// every array is exactly as long as a name can be (CLAUDE.md 26.6.1). The SDK's, re-exported.
+pub use godspeed_sdk::service_context::NAME_MAX;
+
 /// A capability this service holds, by the slot the kernel put it in.
 ///
 /// Thin on purpose: the value is an index into this task's capability table, and the kernel is what
@@ -74,6 +84,12 @@ pub const GRANT: u8 = 1 << 4;
 pub struct Cap(pub(crate) CapHandle);
 
 impl Cap {
+    /// A capability that names nothing: every call refuses it, because no task's table has a slot this
+    /// high (the kernel holds 64). For an argument that must be a `Cap` on a path that will not use it -
+    /// `fs` serving its own self-check, where no reply is sent - so that a mistake there is a refusal,
+    /// not a send through whatever happens to sit in slot 0.
+    pub const NONE: Cap = Cap(CapHandle(u32::MAX));
+
     /// The raw slot, for the rare call that still needs the SDK.
     ///
     /// Present so that reaching the lower layer is a visible, deliberate step rather than a reason to
@@ -98,6 +114,23 @@ impl From<CapHandle> for Cap {
     fn from(h: CapHandle) -> Self {
         Cap(h)
     }
+}
+
+/// Why [`reacquire_detail`] could not reacquire a name: it does not resolve right now (transient), this
+/// task's capability table is full (terminal until it restarts), or the request was refused. Its
+/// `reason()` is one clause for a log line. The SDK's, re-exported.
+pub use godspeed_sdk::service_context::AcquireFailure;
+
+/// One capability as the kernel's inspection reports it: its slot, resource, rights and generation, filled in by
+/// `ServiceContext::task_caps`. For a program that shows what a task holds (`caps`, `ask`); it confers nothing.
+/// The SDK's, re-exported.
+pub use godspeed_sdk::CapInfo;
+
+/// [`reacquire`], saying WHY it failed. The two common failures want opposite readings - a name between
+/// instances heals on the next attempt, a full table never does - and a caller that reports an outage
+/// should name the right one (`fs` does, once per outage).
+pub fn reacquire_detail(ctx: &ServiceContext, name: &str) -> Result<(), AcquireFailure> {
+    ctx.reacquire_cap_detail(name).map(|_| ())
 }
 
 /// Acquire a SEND capability to a service, by name, from the kernel's name directory.
@@ -149,10 +182,22 @@ pub fn reacquire(ctx: &ServiceContext, name: &str) -> bool {
 /// 7.3) and happens where a capability is minted or granted, not here.
 ///
 /// Requires the source to hold [`GRANT`]: a capability you may not pass on is also one you may not
-/// copy for passing on. Fails if it lacks GRANT, has gone stale, or the table is full - and those
-/// three are not distinguished, which is a limitation of the syscall rather than of this wrapper.
+/// copy for passing on. Fails if it lacks GRANT, has gone stale, is a reply capability (one message,
+/// never copied), or the table is full - and those four are not distinguished, because the SDK's
+/// `derive_cap` answers `None` for all of them.
 pub fn duplicate(ctx: &ServiceContext, cap: Cap) -> Result<Cap, Error> {
     match ctx.derive_cap(cap.0) {
+        Some(h) => Ok(Cap(h)),
+        None => Err(Error::PermissionDenied),
+    }
+}
+
+/// [`duplicate`] for a reply capability: the copy carries ONE message and cannot be copied (CLAUDE.md
+/// 8.2). Use this for a capability you hand to someone who must answer you; `duplicate` is for one they
+/// keep. Once used it is spent but still holds its slot, so its holder removes it as usual. Fails as
+/// `duplicate` does.
+pub fn duplicate_once(ctx: &ServiceContext, cap: Cap) -> Result<Cap, Error> {
+    match ctx.derive_reply_cap(cap.0) {
         Some(h) => Ok(Cap(h)),
         None => Err(Error::PermissionDenied),
     }

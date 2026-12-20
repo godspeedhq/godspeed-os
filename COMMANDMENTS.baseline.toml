@@ -56,11 +56,27 @@ features = [
 # REMOVES concurrency rather than adding a code path, which is also what makes it useful: a bug that
 # survives on one hart is not a race.
     "riscv-single-hart",
+# x86 test build only: core 2 is never started while core 3 is, so the ready ids have a gap and a
+# QEMU run shows placement and the liveness watchdog asking by ready id (backlog/90 D17). It removes
+# one AP's start from a test boot and adds nothing to a shipping one.
+    "ap-gap-test",
     "arm-autochaos",
     "arm-fault-test",
     "arm-sched-demo",
     "arm-sched-ipc",
     "arm-supervisor",
+# Test builds only: shrinks the delegated band to one slot so the kernel's band-full line is shown
+# to fire (backlog/90 D26). Nothing in a shipping kernel.
+    "band-full-test",
+# Test builds only: each switch-in site that can abort a claim from a task aborts once, so the core is
+# shown still to claim the task it is on (backlog/90 D7).
+    "claim-abort-test",
+# Test builds only (x86): the CMOS clock lock held across a tick during a supervisor respawn, so a
+# preemptible holder is shown to deadlock its core and an interrupt-masked one not to (backlog/49).
+    "cmos-hold-test",
+# Test builds only: a scheduler-loop drain of a pending kernel stack is held across ticks, so the drain is
+# shown not to be re-entered by the timer on its own core (backlog/90 D8).
+    "drain-reentry-test",
     # Diagnostic ONLY, and deliberately registered here rather than slipped in: it changes what the
     # kernel PRINTS on a fatal EL0 fault, never what it does. It widens the stack window, measures the
     # run of whatever fill byte is at SP (the production scan measures ZEROS, so it reported "0 bytes"
@@ -69,6 +85,13 @@ features = [
     # behaviour change on any non-faulting path. Off by default; the faulting task dies either way.
     "fault-dump-wide",
     "iommu-fault-test",
+    # Test builds only: skips each interrupt vector's first notification, as queue pressure would, so a
+    # QEMU boot shows the owed notification paid on the tick (backlog/90 D18). It adds nothing to a
+    # shipping kernel.
+    "irq-miss-test",
+# Test builds only (riscv64, the Pis): a write to the kernel's own text, so its W^X map is shown to refuse one
+# (backlog/90 D21).
+    "kernel-wx-test",
     # Fault-injection, and registered here for the same reason `iommu-fault-test` is: it exists to make
     # an ERROR PATH observable that the ordinary suites cannot reach. The kill-path abandon
     # (`backlog/fixed/48`) replaced a `panic!`, and the race that reaches it needs a core wedged inside a
@@ -81,6 +104,30 @@ features = [
     # carries on - which is the actual question. It adds no kernel responsibility: no syscall, no
     # subsystem, and no behaviour change on any path that is not already about to abandon.
     "kill-abandon-test",
+# Test builds only: a kernel stack is overflowed on purpose, so the fault is shown to be reported
+# rather than to reset the machine (x86) or pass in silence (riscv64) (backlog/90 D20).
+    "kstack-overflow-test",
+# Test builds only (the Pi 2): an instruction on a kernel stack is called, so the guard split is shown
+# to leave the stacks never-executable (backlog/90 D21).
+    "kstack-exec-test",
+# Test builds only: the first self-kill says whether its slot is free while its core is still on it
+# (backlog/90 D10).
+    "selfkill-release-test",
+# Test builds only: the first claim after boot reads as pinned to another core, so the give-back is
+# shown to leave the task runnable (backlog/90 D11).
+    "stale-claim-test",
+# Test builds only: a LAPIC-id lookup that matches no core, so the miss is shown to be said (backlog/90
+# D28).
+    "lapic-miss-test",
+# Test builds only: core 1 clears its own ready flag, so x86's write watch on the core table is shown to
+# catch the write the Wyse saw (backlog/fixed/134).
+    "core-state-write-test",
+# Test builds only (x86): one word written in the low-memory watch's frame, so it is shown to say it
+# (backlog/fixed/134).
+    "lowmem-write-test",
+# Test builds only (Pi 4): core 2 checks in late, so the per-core arenas are shown to cover a released-
+# but-late core and the one numbered past it (backlog/90 D17).
+    "late-ap-test",
     "memmap-clamp-test",
     "mmio-map-fault-test",
 # The ROUTINE half of the kernel's name-directory trace - every register, every clear. Admitted as a
@@ -94,11 +141,26 @@ features = [
 # NOT behind it: they are silent in a healthy run, so they cost nothing to leave in, and they are the
 # half that says something is wrong rather than merely what happened.
     "name-trace",
+# Test builds only: panics while the core holds the log ring, so a QEMU boot shows the panic path
+# reports rather than spinning on its own lock (backlog/90 D28). Nothing in a shipping kernel.
+    "panic-ring-test",
     "pi4",
     "pi4-demo-services",
     "pi4-sched-demo",
     "pi4-smp",
     "pi4-supervisor",
+# Test builds only: the drain leaves a pending page-table root alone, so the kill path is shown to
+# free a second self-kill's predecessor rather than overwrite it (backlog/90 D9).
+    "pml4-pending-test",
+# Test builds only: one routing anomaly recorded on purpose, so the tick is shown to say what the send
+# path recorded rather than printed under its locks (backlog/90 D28).
+    "routing-anomaly-test",
+# Test builds only: one SpawnImage finds its caller's capability table full, so the refusal is shown
+# to come before the child starts rather than after (backlog/90 D27).
+    "spawn-full-table-test",
+# Test builds only: fails the first device and the first framebuffer spawn after their grants, so the
+# failed-spawn unwind is shown to quiesce the device and give the screen back (backlog/90 D15).
+    "spawn-unwind-test",
     "test-bad-elf",
     "test-bad-elf-brutal",
     "test-bad-supervisor",
@@ -110,7 +172,7 @@ features = [
 # `shift 0 width 1` on QEMU and `shift 2 width 4` on the JH7110 without being told which it is on.
 # What remains is only the link address, and that one genuinely cannot be discovered at runtime: a
 # non-relocatable kernel must be placed before it can run. The change that retires the pin entirely
-# is a position-independent kernel (backlog/14). QEMU enters the
+# is a position-independent kernel (backlog/fixed/14). QEMU enters the
 # kernel at 0x8020_0000, the JH7110 at 0x4020_0000 - both read off the board's own OpenSBI banner and
 # confirmed by the vendor image's `kernel_addr_r`. Not even the UART differs (0x1000_0000 on both).
 #
@@ -121,7 +183,7 @@ features = [
 # NOT the `single-core` case. That flag forced a state the same binary could already reach, which is
 # why it was deleted once it had found its bug. Two SoCs with different RAM bases cannot share one
 # non-relocatable image, so this is a real difference rather than a forced one. The change that would
-# retire it is a position-independent kernel - real work, recorded in backlog/14 rather than pretended
+# retire it is a position-independent kernel - real work, recorded in backlog/fixed/14 rather than pretended
 # at. If that lands, this pin goes.
     "visionfive",
 # Diagnostic ONLY, registered for the reason `name-trace` is: it gates OUTPUT, never what the kernel
@@ -246,7 +308,29 @@ service_configs = [
 # own scheduled action, it outlives every service, and its visibility IS the safeguard - a shutdown planted by
 # a compromised holder must be seen by `power`'s warnings and `shutdown status`. It discloses no task's
 # state and confers no authority (docs/shutdown.md 6).
-introspect_queries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28]
+#
+# 29 (added 2026-10-28) is which ethernet controller is SOLDERED TO THE SOC (0 none, 1 GENET, 2 DWMAC):
+# query 14's twin for a MAC on no bus, which has no vendor/device pair to report. The arch's boot probe
+# already decides it - it is what grants nic-driver a window at all - and did not publish it, so the
+# driver chose its backend by instruction set, which names the CPU and not the board (backlog/fixed/21). A read
+# of a fact the kernel holds, not a responsibility; ungated like 14, task-neutral hardware info.
+#
+# 30 (added 2026-12-04) is which SYSTEM-ON-CHIP the board is built on (0 none, 1 BCM2836, 2 BCM2711, 3 JH7110),
+# so a driver for a fixed device - `pwm-audio` first - tells the boards that carry it apart from the board
+# itself and is granted by its contract alone (docs/driver-library.md, "The contributor's door"). Each port is
+# built for its SoC or reads it from its device tree; a read of that fact, query 29's twin, ungated like it.
+# CLAUDE.md 18.5, amendment 2026-12-04.
+#
+# 31 (added 2026-12-14) is the k-th READY core's id, -1 past the last: query 8 gives only the count, and ready ids
+# need not be 0..count (backlog/90 D17). The supervisor names the core of every spawn since the kernel stopped
+# placing a spawn by its own round-robin (backlog/fixed/130), and must be able to name one that exists. A read of a fact
+# the kernel holds; gated like 8. CLAUDE.md 9.2, amendment 2026-12-14.
+introspect_queries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+#
+# The queries answered WITHOUT INTROSPECT - the `matches!` list beside the gate in handle_inspect_kernel,
+# whose comment gives each one's reason. Pinned separately (backlog/90 E2) because moving a query onto
+# this list widens who may ask it while the query set and the syscall count stay exactly the same.
+introspect_ungated = [0, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 28, 29, 30]
 # Commandment I, where it actually bites. Pinning module NAMES cannot see a USB stack added under a
 # legitimate module, so every file under arch/ declares WHAT IT IS. A new file must be classified
 # before it builds, and classifying one honestly as a device driver fails the build - which is the
@@ -335,6 +419,21 @@ reacquire_api = [
 # `supervisor` (the report of the device it binds for a driver of its own). Its `events` emission is the same
 # unpaid half.
 peer_reacquire_debt = ["console", "hw-enumerator"]
+# Commandment VI - mutable statics in services, as of 2026-10-26. Read by `VI-static-mut` (`relpath:NAME`). SHRINK
+# ONLY: an entry that matches nothing is itself a violation.
+#
+# Found when the check was widened to path-qualified types (backlog/90 E2): `fs` wrote these four as
+# `core::sync::atomic::AtomicBool`/`AtomicU32`, which the old pattern did not see. They are `fs`'s own latches -
+# the one-shot stack-depth report in `block_rpc`, and the outage latch and counters that keep an unreachable
+# `block-driver` from flooding the serial line - and live in statics because `block_rpc` is a free function with
+# a dozen callers (their own comment says so). Owning them means threading state through those callers, a
+# refactor of the filesystem service; recorded rather than done inside the checker fix.
+static_state_debt = [
+  "services/fs/src/main.rs:STACK_DEPTH_REPORTED",
+  "services/fs/src/main.rs:PEER_UNREACHABLE",
+  "services/fs/src/main.rs:PEER_UNREACHABLE_SUPPRESSED",
+  "services/fs/src/main.rs:PEER_OUTAGES",
+]
 # Commandment III - constants declared in two files of one crate, as of 2026-09-14. Read by
 # `III-duplicate-constants`. SHRINK ONLY; a stale entry is itself a violation.
 #
@@ -442,10 +541,7 @@ SERVICE_CONTROL    = 6
 RESOURCE_MINT      = 7
 REBOOT             = 8
 ACQUIRE_ANY        = 9
-NET_DEVICE         = 10
 GPIO_DEVICE        = 11
-USB_DISK           = 12
-SET_CLOCK          = 13
 FIRE_IRQ           = 14
 # IMAGE_SPAWN - start a task from a CALLER-SUPPLIED image (`SpawnImage`, syscall 52).
 #
@@ -505,6 +601,11 @@ CPU_CLOCK          = 18
 # SHELL alone: ending the session is the operator's, beside REBOOT. `power` reads the deadline and holds no
 # shutdown authority. A second holder (a power button, docs/shutdown.md) is a decision recorded here. CLAUDE.md 12.3.
 POWER_OFF          = 19
+# PACKAGE CONTROL - ask the supervisor to start, stop or replace an INSTALLED PACKAGE, and nothing else. No
+# syscall checks it: the kernel mints it and stamps on each message its holder sends that the sender held it
+# (bit 41 of `LastRecvBadge`, beside SERVICE_CONTROL's 40). Held by `godspeed-pm`, which needed SERVICE_CONTROL
+# for this and so could also `Kill` any task. Narrowed 2026-12-13, backlog/fixed/118; CLAUDE.md 14.4.
+PACKAGE_CONTROL    = 20
 
 
 [kernel.arch_roles]
@@ -634,9 +735,6 @@ Sleep                    = 37
 ConsoleForeground        = 40
 Call                     = 41
 CallDeadline             = 50
-NetFrameTx               = 42
-NetFrameRx               = 43
-NetInfo                  = 44
 FireIrq                  = 51
 # What the kernel learns is a selector and a register offset - two opaque numbers. It does not learn
 # what they name: not that a bus/device/function encoding sits inside the selector, not how to walk a
@@ -676,7 +774,7 @@ CpuClock                 = 55
 # operator decides when through the shell, and `power` does the countdown, warnings and bounded tidy-up
 # (docs/shutdown.md). What only the kernel can do is the last step, on channels it already owns for
 # `Reboot`, and holding the ONE deadline where no service's death can lose it - one more timed action on
-# the scheduler's existing tick. Earliest wins, any holder cancels, every change logged with who; the
+# the scheduler's existing tick. One slot (a second set is refused; earliest-wins until backlog/fixed/130), any holder cancels, every change logged with who; the
 # deadline is readable by all (query 28). Gated by POWER_OFF, the shell's. CLAUDE.md 12.3, 2026-10-14.
 # Ops 3 and 4 (2026-10-15) set and cancel a REBOOT on the same one deadline, gated by REBOOT, also the shell's;
 # the deadline records which of the two it is, and a request for the other kind is refused, never replaces it.
@@ -689,10 +787,6 @@ PowerOff                 = 56
 # different cause. CLAUDE.md 14.5 amendment, 2026-10-17.
 Exit                     = 57
 Gpio                     = 45
-UsbDiskInfo              = 46
-UsbDiskRead              = 47
-UsbDiskWrite             = 48
-UsbDiskFlush             = 49
 # Step C (docs/service-ownership.md). The pin asks "why isn't this a service?" - and here the honest
 # answer is that it CANNOT be: loading an ELF into a fresh address space is memory isolation, which is
 # the kernel's own job (4.3, MISCIS). Nothing above the kernel can map a page.
@@ -765,11 +859,14 @@ SpawnImage               = 52
 # godspeed-pm (2026-10-16, docs/developer-services-design.md 10): the native package manager, a foreground
 # program for one `godspeed` command. The shell for its answer; `fs` for its own settings and roots under
 # /system/services/godspeed/; `net-stack` for the registry's TCP connection (op 23); `time` for the date a
-# certificate is checked against. No privilege of any kind.
+# certificate is checked against.
 # godspeed-pm reaches the supervisor (2026-10-17) to have it start, stop and list an INSTALLED package
 # (`supcmd::INSTALL`, `UNINSTALL`, `INSTALLED`): IMAGE_SPAWN is the supervisor's alone and undelegated, so the
-# package manager asks rather than spawns. It gains no privilege; CLAUDE.md 14.1 amendment of the same date.
-"godspeed-pm" = ["peer:fs", "peer:net-stack", "peer:shell", "peer:supervisor", "peer:time"]
+# package manager asks rather than spawns. CLAUDE.md 14.1 amendment of the same date.
+# priv:PACKAGE_CONTROL (2026-12-13, backlog/fixed/118): the supervisor starts, stops or replaces a package only for
+# a sender the kernel says holds it (or SERVICE_CONTROL), so the package manager holds it to ask. It held
+# SERVICE_CONTROL for a few hours the same day, which also let it `Kill` any task; this one reaches nothing else.
+"godspeed-pm" = ["peer:fs", "peer:net-stack", "peer:shell", "peer:supervisor", "peer:time", "priv:PACKAGE_CONTROL"]
 # ask-net: the same program, started for a network question, with that question's peers instead
 # (`board::ASK_NET_PEERS`): the shell, the supervisor, `net-stack` (its status) and the board's radio.
 "ask-net" = ["peer:net-stack", "peer:shell", "peer:supervisor", "peer:wifi-driver", "peer:wifi-usb", "priv:INTROSPECT"]
@@ -791,7 +888,9 @@ SpawnImage               = 52
 # denied one step earlier and prove nothing about naming. No peers - the transfer it demonstrates
 # has no receiver, by design.
 "cap-grant" = ["priv:ACQUIRE_ANY"]
-"chaos" = ["peer:supervisor", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
+# flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
+# kernel mint CONSOLE_READ, the keyboard. chaos owns the console foreground while a storm runs, so it reads its own quit key.
+"chaos" = ["flag:REQ_CONSOLE", "peer:supervisor", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 "console" = ["hw:FRAMEBUFFER", "peer:events"]
 "control" = ["peer:events", "peer:supervisor", "priv:FIRE_IRQ", "priv:INTROSPECT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 # copier: peer:audio-driver and peer:pwm-audio (2026-10-09) - the "done" system sound when a background job
@@ -820,9 +919,14 @@ SpawnImage               = 52
 # nic-driver: peer:wifi-usb (R6, 2026-10-06) - on the Pi 2 the USB WiFi dongle's driver is the link's
 # second backend, reached over the frame ops when the cable is out, as wifi-driver is on the Pi 4 and the
 # VisionFive (services/nic-driver/src/radio.rs).
-"nic-driver" = ["hw:BAR_AUTO", "hw:NIC", "hw:pci", "peer:dwc2", "peer:events", "peer:wifi-driver", "peer:wifi-usb"]
+# hw:BAR_AUTO removed 2026-12-05, when nic-driver moved to its contract: it was the row's `hwclass::BAR_AUTO`, which
+# says WHICH window of the granted device to map (the first memory BAR), not a device or an authority. The contract
+# says the same (`hw_pci_bar = "auto"`); the device (hw:pci, hw:NIC), the arena and the peers pin unchanged.
+"nic-driver" = ["hw:NIC", "hw:pci", "peer:dwc2", "peer:events", "peer:wifi-driver", "peer:wifi-usb"]
 "observe" = ["priv:INTROSPECT"]
-"observe-live" = ["priv:INTROSPECT"]
+# flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
+# kernel mint CONSOLE_READ, the keyboard. observe-live is a full-screen view that reads the keys that page and quit it.
+"observe-live" = ["flag:REQ_CONSOLE", "priv:INTROSPECT"]
 "observe-now" = ["priv:INTROSPECT"]
 "ping" = ["peer:pong"]
 # power: peer:fs and peer:copier (2026-10-14) - a shutdown's last-second tidy-up (docs/shutdown.md 4.3).
@@ -832,7 +936,9 @@ SpawnImage               = 52
 "power" = ["peer:copier", "peer:fs", "priv:CPU_CLOCK", "priv:INTROSPECT"]
 "recorder" = ["peer:events", "peer:fs"]
 "resource-server" = ["peer:holder", "priv:RESOURCE_MINT"]
-"shell" = ["peer:block-driver", "peer:console", "peer:events", "peer:fs", "peer:supervisor", "peer:time", "priv:ACQUIRE_ANY", "priv:GPIO", "priv:INTROSPECT", "priv:POWER_OFF", "priv:REBOOT", "priv:SERVICE_CONTROL", "priv:SET_CLOCK_FLOOR", "priv:SPAWN"]
+# flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
+# kernel mint CONSOLE_READ, the keyboard. The shell IS the keyboard's reader.
+"shell" = ["flag:REQ_CONSOLE", "peer:block-driver", "peer:console", "peer:events", "peer:fs", "peer:supervisor", "peer:time", "priv:ACQUIRE_ANY", "priv:GPIO", "priv:INTROSPECT", "priv:POWER_OFF", "priv:REBOOT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 "supervisor" = ["kernel-priv:acquire_any", "kernel-priv:image_spawn", "kernel-priv:introspect", "kernel-priv:recv_endpoint", "kernel-priv:service_control", "kernel-priv:spawn"]
 "time" = ["peer:events", "peer:fs", "peer:net-stack"]
 # wifi-driver: hw:WIFI_SDIO - the Arasan SDIO host the radio sits on, and its power control, granted by
@@ -842,25 +948,44 @@ SpawnImage               = 52
 # 2026-10-06) - `/system/shared/wifi/keys`, which the serve loop every radio shares (`godspeed_wifi::serve`) loads and
 # writes; the same grant wifi-driver carries for the same reason, now that both run that loop.
 # peer:xhci (U2a, 2026-10-06) - the same host role on the boards where `xhci` binds the dongle; one of the
-# two per board (`board::WIFI_USB_PEERS`), and `xhci` answers for that one device only, as `dwc2` does.
-"wifi-usb" = ["peer:dwc2", "peer:fs", "peer:xhci"]
+# two per board (the peers its contract lists, granted where the image holds them), and `xhci` answers for that one
+# device only, as `dwc2` does.
+# hw:usb (2026-12-06) - its device, the RTL8188CUS `0bda:8176`, named in its contract (`hw_usb`) as an installed
+# package names one. NOT NEW AUTHORITY: the supervisor started it for that dongle from a table in its own text
+# (`USB_MATCH`, now `usb_matches` read from this contract), which this pin could not see. Its reach is the host that
+# binds the dongle, a peer above, and only while the dongle is attached; no window, interrupt or arena of its own.
+"wifi-usb" = ["hw:usb", "peer:dwc2", "peer:fs", "peer:xhci"]
 # xhci: peer:wifi-usb (U2a, 2026-10-06) - the one notice the host sends the dongle's driver, `NOTE_RADIO`,
 # when the binding changes; `try_send`, no reply expected - the grant `dwc2` carries for the same notice.
 # peer:supervisor (2026-10-06) - its USB device report (`usbdev`), as `dwc2`'s: facts only, never answered.
 "xhci" = ["hw:XHCI", "hw:pci_irq", "peer:events", "peer:supervisor", "peer:wifi-usb", "priv:CONSOLE_PUSH"]
+# Two grantors that are not services (backlog/90 E2, 2026-10-26), pinned because each widens reach as surely
+# as a row does and neither was read before:
+# probe-table: `services/probe/src/table.rs`, compiled into the supervisor, gives every test probe its
+# privileges by name - SPAWN and SERVICE_CONTROL (they start and kill victims), ACQUIRE_ANY (all but adv-a13,
+# whose subject is being denied it), INTROSPECT (the prop- and stress- drivers read generations), and the
+# software test interrupt for probe-11a. A probe granted REBOOT would appear here. RESOURCE_MINT is adv-a17's
+# alone: a holder cannot make a one-shot copy of a resource it was handed, so the probe mints its own to show
+# that an invocation spends one (CLAUDE.md 8.2, backlog/90 D5). PACKAGE_CONTROL is adv-a18p's alone, in place of
+# SERVICE_CONTROL: it holds what godspeed-pm holds, to show a restart refused and a package command let through
+# (CLAUDE.md 14.4, backlog/fixed/118).
+"probe-table" = ["hw:TEST_IRQ", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:PACKAGE_CONTROL", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
+# kernel-delegatable: SUPERVISOR_DELEGATABLE in kernel/src/task/mod.rs, the ceiling on every row above - the
+# kernel refuses any privilege the supervisor cannot delegate. IMAGE_SPAWN is absent by design (14.1).
+"kernel-delegatable" = ["priv:ACQUIRE_ANY", "priv:CONSOLE_PUSH", "priv:CPU_CLOCK", "priv:FIRE_IRQ", "priv:GPIO", "priv:INTROSPECT", "priv:PACKAGE_CONTROL", "priv:PCI_CFG", "priv:POWER_OFF", "priv:REBOOT", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 
 # --------------------------------------------------------------------------------------------------
 # Commandment IV - which contract capability key corresponds to which privilege bit. Read by
 # `IV-contract-authority`, which reconciles what a contract CLAIMS against what is actually granted.
 #
-# Only these four are reconcilable, and the omissions are deliberate:
+# Only the six below are reconciled, and the omissions are deliberate:
 #   hw_mmio / hw_pci_* / hw_interrupt   a driver's vector and BARs are resolved from its DEVICE CLASS
 #                                       by the arch seam at spawn. The contract's number and the grant
 #                                       are different kinds of fact; pretending to reconcile them
 #                                       would be the defect this check exists to catch.
-#   CONSOLE_PUSH, INTROSPECT, REBOOT,   sanctioned kernel-only grants (the U15 doctrine, see
-#   GPIO, SET_CLOCK*, NET_DEVICE        kernel/src/task/mod.rs). The kernel is their single source and
-#                                       they have no contract key by design.
+#   INTROSPECT, REBOOT, GPIO            no contract key: they ride the supervisor's spawn request (13.6).
+#                                       They were once kernel-only BY-NAME grants (the U15 doctrine,
+#                                       kernel/src/task/mod.rs records it); none is by name now.
 #
 # Adding a capability key to contracts/schema/service.schema.json should force a decision here:
 # reconcilable, or deliberately not, with the reason written down.
@@ -876,6 +1001,30 @@ resource_mint = "RESOURCE_MINT"
 pci_cfg = "PCI_CFG"
 cpu_clock = "CPU_CLOCK"
 power_off = "POWER_OFF"
+console_push = "CONSOLE_PUSH"
+
+# Every OTHER schema capability key, and why IV does not reconcile it (backlog/90 E2). IV fails a
+# schema key that is in neither table, and an entry here that the schema no longer has, so the
+# decision the comment above asks for is now forced rather than hoped for. A reason says where the
+# key IS checked, or why nothing can be.
+[kernel.contract_not_reconciled]
+ipc_send = "a send peer, not a privilege: contract_check.py reconciles it against the spawn row's send_peers"
+ipc_receive = "an endpoint the service registers itself at runtime; nothing is granted from it"
+log_write = "the kernel mints it to every task, in slot 0 (task/mod.rs); contract_check.py checks a printer declares it"
+handover = "a declaration, not a grant (2.5 amendment 2026-10-17): it asks the kernel for nothing"
+hw_device = "a device class, not a privilege: contract_check.py reconciles it against the spawn row's hwclass"
+hw_pci_class = "a device class, not a privilege: contract_check.py reconciles it against the spawn row"
+hw_pci_bar = "part of the device class: contract_check.py reconciles it with hw_pci_class"
+hw_pci_irq = "part of the device class: contract_check.py reconciles it against the row's vector request"
+hw_interrupt = "review-only by the schema's own description: the kernel refuses raw vectors (14.1), nothing grants from it"
+hw_mmio = "review-only by the schema's own description: the kernel refuses raw MMIO (14.1), nothing grants from it"
+hw_pio = "DEAD KEY: the ATA-PIO backend was retired and hw_pio exists nowhere in kernel/ or sdk/"
+hw_dma = "an INSTALLED package's key: the supervisor grants it at install from the signed contract itself, so there is no second declaration to drift (14.1 amendment 2026-10-23)"
+hw_usb = "a device, not a privilege: which USB device a driver is started for - an installed package's from its signed contract (14.1 amendment 2026-10-23), a built-in's from its embedded one (wifi-usb, 2026-12-06); its reach is the host peer in ipc_send, reconciled there, and VII pins it as hw:usb"
+hw_usb_class = "a device class, not a privilege: it decides which USB host is a send peer, and only while that host reports a disk (the supervisor's usb_class_hosts, 2026-12-06); the peer it adds is in ipc_send, reconciled there. Refused for a package"
+hw_confine = "part of the device class (the confine bit of hwclass::pci): false only for a built-in the supervisor's UNCONFINED names with its reason, refused for a package (2026-12-06); VII pins the device it grants"
+hw_clock_hz = "a setting of the device grant, not a privilege: the rate the kernel starts the audio PWM clock at, read by the supervisor from the contract itself into the spawn request, refused by the kernel for any other kind (backlog/fixed/130)"
+spawn = "OPEN GAP, backlog/90 E2: the key is DEAD and array-typed, so SPAWN cannot be declared at all, and chaos, control, shell and the supervisor are granted it undeclared. Closing it needs a schema key, which is covered surface (docs/compatibility.md): the operator's decision"
 
 # Commandment X - which utility spec covers which VERBS, where the filename is not the verb.
 # Read by `X-user-vocabulary`. Two specs each cover a set:
