@@ -1,7 +1,7 @@
 # 136. The Pi 4's radio is held by its 32 KiB window, and behind that by a one-line bus
 
-**Status: OPEN (2026-12-17). Step 1a (the receive queue) carded on the Pi 4 2026-12-21; step 1b (the window) built
-the same day, card owed. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
+**Status: OPEN (2026-12-17). Step 1a (the receive queue) carded on the Pi 4 2026-12-21; step 1b (the window) carded
+the same day: 1.2 and 1.3 MiB/s, and the window is no longer the limit. Step 2 (the bus) next. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
 doing for the visionfive?" - yes.**
 
 ## What was seen
@@ -78,6 +78,21 @@ bursts first, or a larger window turns frames away.
      `net speed` twice; expected a faster download if the window is still the limit, and no "turned away" line.
      Then the VisionFive (the AIC8800 reports at most 127 blocks waiting, so a deeper queue there is the thing to
      watch).
+
+     **Carded on the Pi 4 at `6aa432ca` (2026-12-21)**, cable out, `net speed` twice, each connection saying "at
+     most a 64 KiB window":
+
+     | run | download | upload | round trip | segments with under two segments of window | most unread |
+     |---|---|---|---|---|---|
+     | 1 | 1.2 MiB/s (25.0 MiB in 19.9 s) | 577 KiB/s | 39 ms | 0 | 54 KiB |
+     | 2 | 1.3 MiB/s (25.0 MiB in 18.4 s) | 604 KiB/s | 28 ms | 0 | 5 KiB |
+
+     About 40% up on step 1a's 846 and 932 KiB/s, and the whole 25 MiB now arrives inside the 25 s cap. No
+     segment came ahead of a gap or twice, no frame was turned away, no fault. The window is no longer the limit:
+     it was never near shut, and 64 KiB a 28 to 39 ms round trip allows 1.6 to 2.2 MiB/s. Where the time goes now:
+     of 19.9 s, `net speed` spent 18.1 s waiting on `nic-driver`, and the radio's pulls took about 850 us each
+     (`wifi-driver: pulls this minute`), most of them bringing one frame. That is the bus, step 2. Uploads are
+     unchanged (577 and 604 KiB/s), as a receive window would leave them.
 2. The 4-bit bus: CCCR bus interface control to 4-bit, then the host's data width, as Linux's
    `sdio_enable_4bit_bus` does.
 3. The cable: find where its time goes first.
