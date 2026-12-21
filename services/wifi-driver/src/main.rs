@@ -606,8 +606,14 @@ fn serve_radio(
     let mut host = SdioPower { h, chip };
     // Once, where the loop used to run it on entry: the key-derivation primitives against their vectors.
     let crypto_ok = godspeed_wifi::crypto::selftest(ctx, "wifi-driver");
+    // The received-frame queue, asked for once: a region is returned only when the program ends, so the loop
+    // below reuses this one on every entry (`RxQueue::alloc`).
+    let Ok(mut rxq) = godspeed_wifi::rxq::RxQueue::alloc(ctx) else {
+        ctx.log("wifi-driver: the receive queue's region could not be had, so the radio is not served");
+        godspeed::program::exit(ctx, 1);
+    };
     loop {
-        godspeed_wifi::serve::serve(ctx, "wifi-driver", radio.as_deref_mut(), &mut host, down_reason, crypto_ok);
+        godspeed_wifi::serve::serve(ctx, "wifi-driver", radio.as_deref_mut(), &mut host, down_reason, crypto_ok, &mut rxq);
         // Only a host that sends notices can end the loop, and this one sends none.
         ctx.log("wifi-driver: the serve loop returned, which a radio on the board never asks it to - serving again");
     }

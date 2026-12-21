@@ -1,7 +1,8 @@
 # 136. The Pi 4's radio is held by its 32 KiB window, and behind that by a one-line bus
 
-**Status: OPEN (2026-12-17). Not started; queued behind `backlog/135` (the VisionFive's bus), on the operator's
-word: "do you think the pi2 and pi4 need network bandwidth update like we're doing for the visionfive?" - yes.**
+**Status: OPEN (2026-12-17). Step 1a (the receive queue) built 2026-12-21, card owed; taken up on the operator's
+word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
+doing for the visionfive?" - yes.**
 
 ## What was seen
 
@@ -48,8 +49,16 @@ bursts first, or a larger window turns frames away.
 
 ## The plan, one change per card
 
-1. The radio's read region and window, together, with the 64 KiB region's reason kept (a burst the window allows
-   fits one read).
+1. The radio's read region and window, with the 64 KiB region's reason kept (a burst the window allows fits one
+   read). Two cards, so each says one thing:
+   - **1a, the receive queue (built 2026-12-21).** `lib/wifi/src/rxq.rs`: `RX_SLOTS` 32 -> 64, one whole superframe
+     (`MAX_SUBS`), and the queue's frames in a region its caller asks for once (`RxQueue::alloc`), not on the serve
+     loop's stack, which no longer carries about 51 KiB of it. The Realtek's per-link queue keeps a fixed array of 8.
+     QEMU: the Pi 4 image boots to `gsh>`, no panic, and `wifi-driver`'s serve loop answers `wifi status` (QEMU
+     has no radio); the queue's ring is host-tested against a stand-in region. `wifi-usb` cannot start in QEMU (no
+     dongle is emulated), so its side runs first on the T630. **Card:** the Pi 4, radio, `net speed` twice;
+     expected the same speed as 2026-12-17, and no "turned away" line.
+   - **1b, the window.** `RCV_RADIO` 32 -> 64 KiB, after 1a's card.
 2. The 4-bit bus: CCCR bus interface control to 4-bit, then the host's data width, as Linux's
    `sdio_enable_4bit_bus` does.
 3. The cable: find where its time goes first.

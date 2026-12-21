@@ -402,6 +402,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // The key-derivation primitives against their published vectors, once: the serve loop is entered again
     // on every replug, and this result does not change.
     let crypto_ok = godspeed_wifi::crypto::selftest(&ctx, "wifi-usb");
+    // The received-frame queue, asked for once: the serve loop below is entered again on every replug, and a
+    // region is returned only when the program ends (`RxQueue::alloc`).
+    let Ok(mut rxq) = godspeed_wifi::rxq::RxQueue::alloc(&ctx) else {
+        ctx.log("wifi-usb: the receive queue's region could not be had, so the radio is not served");
+        godspeed::program::exit(&ctx, 1);
+    };
     loop {
         let now = bound(&ctx);
         if said != Some(now) {
@@ -431,7 +437,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         let why = if matches!(now, Ok(Some(_))) { wire::DOWN_BRINGUP } else { wire::DOWN_NO_RADIO };
         heard.serving = now;
         godspeed_wifi::serve::serve(
-            &ctx, "wifi-usb", dongle.as_mut().map(|d| d as &mut dyn Station), &mut heard, why, crypto_ok);
+            &ctx, "wifi-usb", dongle.as_mut().map(|d| d as &mut dyn Station), &mut heard, why, crypto_ok, &mut rxq);
         // The loop ended on a binding notice. With no station up, the binding is read and brought up
         // again even if the host names the same IDs - `rx.rs` says why (a host that bound the dongle
         // while its bring-up was stopped).
