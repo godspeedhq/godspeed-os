@@ -284,6 +284,9 @@ pub fn serve<'s>(
     // THE FRAME PATH (`wire::OP_NET_*`, with the shared queue `crate::rxq`): what `nic-driver` asks once
     // the cable is out. The queue is bounded and the caller's, in a region it asked for once before its loop
     // (`RxQueue::alloc`); the address is asked of the chip once; the rekey count is for the log.
+    // EMPTIED ON ENTRY: the caller's queue outlives a return (`wifi-usb` enters again on every replug), and a
+    // frame from the link before it, handed to the stack on this one, is a frame from nowhere (as `clear` says).
+    rxq.clear();
     // How many of the queue's turned-away frames have been said (`note_full`).
     let mut full_said = 0u32;
     let mut link_mac: Option<[u8; 6]> = None;
