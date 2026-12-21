@@ -379,7 +379,7 @@ const FRAME_MAX: usize = 1600;
 const BATCH_MAX: u8 = 8;
 /// The batch reply (op 9): a whole message, [`godspeed::ipc::MAX_BYTES`]. A frame is taken only while
 /// `FRAME_MAX` more fits, so at 3072 one full 1514-byte frame left 1555 bytes and every ask brought one, and
-/// an ask cost the download about 190 us of the 223 a frame cost it (backlog/136 step 3, after the copy). At
+/// an ask cost the download about 190 us of the 223 a frame cost it (backlog/fixed/136 step 3, after the copy). At
 /// 4096 two fit, and a third never can (1 + 2 x 1516 + 1602 > 4096), so a full ask is half the asks a frame.
 /// The other backends in this service keep 3072; this one is measured.
 const BATCH_MSG_MAX: usize = godspeed::ipc::MAX_BYTES;
@@ -408,7 +408,7 @@ pub struct Genet<'a> {
     /// Counter ticks in 10 ms, from the kernel's own calibration, read once so bring-up can say when it
     /// is 0 and the waits are counted rather than measured. The waits themselves are `gs::driver`'s.
     per_10ms: u64,
-    /// INSTRUMENT (`backlog/136` step 3): counter ticks spent in `receive`, the whole call and the byte copy
+    /// INSTRUMENT (`backlog/fixed/136` step 3): counter ticks spent in `receive`, the whole call and the byte copy
     /// out of the arena within it, and the frames and bytes those ticks moved, since the last report. Said
     /// with the counters every 8,192 frames, then zeroed, so each line is one window's average.
     rx_ticks: core::cell::Cell<u64>,
@@ -1143,7 +1143,7 @@ impl<'a> Genet<'a> {
         // copy size.
         let n = len.min(dst.len()).min(RX_BUF_LENGTH);
         let base = slot * RX_BUF_LENGTH;
-        // EIGHT BYTES A READ (`backlog/136` step 3). The arena is mapped Device-nGnRnE, so every read is its own
+        // EIGHT BYTES A READ (`backlog/fixed/136` step 3). The arena is mapped Device-nGnRnE, so every read is its own
         // uncached bus transaction whatever its width: one byte at a time, a 1,514-byte frame cost about 238 us
         // of the 430 us `nic-driver` spent on it (158 ns a read), measured on the Pi 4 at `c094a6f9`. Aligned
         // 64-bit reads are what Device memory permits (see `clear_arena`): each buffer starts on a 2 KiB
@@ -1181,7 +1181,7 @@ impl<'a> Genet<'a> {
         n
     }
 
-    /// The INSTRUMENT's line (`backlog/136` step 3): of the time `receive` took per frame, how much was the
+    /// The INSTRUMENT's line (`backlog/fixed/136` step 3): of the time `receive` took per frame, how much was the
     /// copy out of the arena, which is mapped Device-nGnRnE, so each read is its own uncached transaction (one
     /// byte a read until the copy went to eight). Nanoseconds from the kernel's calibration; said as uncalibrated, never guessed, without one.
     fn report_receive_time(&self) {

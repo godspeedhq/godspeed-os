@@ -768,7 +768,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
              clock, which is slow but correct",
         );
     }
-    // Four data lines, where the card is wired with four (`backlog/136` step 2). Before anything moves data:
+    // Four data lines, where the card is wired with four (`backlog/fixed/136` step 2). Before anything moves data:
     // the CIS and the backplane ride CMD52, which does not use them. A card or host that will not is said
     // and the bus stays 1-bit, as it was.
     let _ = sdio::enable_4bit_bus(&h, &ctx);

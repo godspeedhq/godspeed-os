@@ -478,7 +478,7 @@ impl<'a> Host<'a> {
 
     /// The data bus width, the host's half of `sdio::enable_4bit_bus` (the card is told first): Host
     /// Control's width bit, as `sdhci_set_bus_width` writes it, read back so a controller that did not take
-    /// it is said rather than assumed. `backlog/136` step 2: the Pi 4's radio is wired with all four lines
+    /// it is said rather than assumed. `backlog/fixed/136` step 2: the Pi 4's radio is wired with all four lines
     /// (`sdio_pins`, `bus-width = <4>` in the vendor's device tree) and ran on one.
     pub fn set_bus_width_4(&self, four: bool, ctx: &ServiceContext) -> bool {
         let before = self.rd(CONTROL0);

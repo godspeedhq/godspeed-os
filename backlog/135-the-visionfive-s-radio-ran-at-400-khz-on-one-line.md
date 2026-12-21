@@ -76,7 +76,7 @@ Not needed for steps 1 and 2, which never run above 4.95 MHz; recorded for whoev
 
    **The upload loss is NOT explained, and the driver could not have said:** it counts no failed or retried
    send, and logged nothing during either upload. Only the bus width changed between the two cards. Recorded,
-   not reasoned away; it matters to anyone who tries the 4-bit bus again, and to the Pi 4's (`backlog/136` 2).
+   not reasoned away; it matters to anyone who tries the 4-bit bus again, and to the Pi 4's (`backlog/fixed/136` 2).
 3. **What is left, if more is wanted:** the per-block cost (about 10 ms a 512-byte block on the upload), and the
-   32 KiB radio window `backlog/136` names first. A faster clock or high speed (CCCR `0x13`) is past what the
+   32 KiB radio window `backlog/fixed/136` names first. A faster clock or high speed (CCCR `0x13`) is past what the
    vendor does on this board and would not touch either.

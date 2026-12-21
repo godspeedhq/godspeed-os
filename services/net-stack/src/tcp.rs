@@ -21,7 +21,7 @@ use godspeed::ServiceContext;
 
 // ── Bounds. Every one of these is a hard ceiling, not a hint. ───────────────────────────────────
 
-/// Connections held at once: FOUR, since 2026-12-21 (`backlog/136`). Each costs its small arenas in
+/// Connections held at once: FOUR, since 2026-12-21 (`backlog/fixed/136`). Each costs its small arenas in
 /// `service_main`'s frame (about 10 KiB) and two regions beside it ([`RCV_BIG`], [`SND_BIG`]), 320 KiB.
 ///
 /// **Why four, pulled by a failure.** A program ended with `q` does not close its connection, and net-stack is
@@ -29,7 +29,7 @@ use godspeed::ServiceContext;
 /// `RECLAIM_IDLE_MS` (15 s, `Tcp::reclaim_idle`). With two, `net speed` quit mid-download and run again at once
 /// was one slot short: its download took the second, and its upload was refused as "the connection table is
 /// full" (the Pi 4, 2026-12-21). Four holds one abandoned connection and a whole run beside it. It does not
-/// remove the cause, which is recorded in `backlog/136`.
+/// remove the cause, which is recorded in `backlog/fixed/136`.
 ///
 /// FOUR overflowed the 256 KiB stack at start once already (2026-10-18, a crash loop in QEMU), and as first built
 /// on 2026-12-21 it would have again: the self-test ran on top of the live table's frame, 116 + 120 + 40 KiB
@@ -76,7 +76,7 @@ pub const RCV_BIG: usize = 256 * 1024;
 /// radio driver reads the chip into. One past what the unscaled field holds, so the SYN asks a scale of 1 and
 /// a peer that does not scale is told 65,535 bytes.
 ///
-/// **64 since 2026-12-21 (`backlog/136` step 1b).** At 32 KiB the window was the limit: 32 KiB a 30 to 40 ms
+/// **64 since 2026-12-21 (`backlog/fixed/136` step 1b).** At 32 KiB the window was the limit: 32 KiB a 30 to 40 ms
 /// round trip is 800 KiB/s to 1.1 MiB/s, and the Pi 4's radio and the VisionFive's both measured there, the
 /// window nearly shut for only 3 to 5 segments of about 15,000. The receive queue was made to hold a whole
 /// superframe first (step 1a), so the bursts a larger window allows are not turned away. A burst still fits
@@ -975,7 +975,7 @@ pub struct Spent {
     /// The window a data segment found when it came: how many came while the window we offered was under
     /// two segments, and the most unread data the arena held. A window that is often nearly shut with the
     /// arena full means the client's reads are the limit; one that stays open means the window's size is
-    /// not (backlog/136, step 1). The connection's smoothed round trip, taken when it was released, is beside them:
+    /// not (backlog/fixed/136, step 1). The connection's smoothed round trip, taken when it was released, is beside them:
     /// a window a round trip is the most a download can move.
     pub win_low: u32,
     pub unread_max: u32,
@@ -1008,7 +1008,7 @@ impl Tcp {
     /// sections one after another on ONE table through this, rather than a fresh `Tcp::new` each: every table
     /// is `MAX_CONNS` connections of about 10 KiB, the compiler gave each its own place in the self-test's
     /// frame, and that frame sits on `service_main`'s. With four connections the two came to 320 KiB of a
-    /// 256 KiB stack (backlog/136).
+    /// 256 KiB stack (backlog/fixed/136).
     #[inline(never)]
     pub fn reset(&mut self, tsc_hz: u64, now_tsc: u64) {
         *self = Tcp::new(tsc_hz, now_tsc);

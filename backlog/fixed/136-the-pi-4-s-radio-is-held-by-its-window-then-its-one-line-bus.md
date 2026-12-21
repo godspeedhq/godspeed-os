@@ -1,13 +1,14 @@
 # 136. The Pi 4's radio is held by its 32 KiB window, and behind that by a one-line bus
 
-**Status: OPEN (2026-12-17). Step 1a (the receive queue) carded on the Pi 4 2026-12-21; step 1b (the window) carded
-the same day: 1.2 and 1.3 MiB/s, and the window is no longer the limit. Step 2 (the 4-bit bus) carded
-the same day: 1.5 and 1.8 MiB/s down, 759 and 790 KiB/s up. Step 3 (the cable): GENET's copy in 8-byte reads carded
-the same day, 2.9 -> 5.2 to 5.9 MiB/s down; and the connection table raised to four after a run straight after a
-quit was refused, carded the same day. Open: the cable's one frame an ask; and, recorded below, the radio's 0-byte
-event frames, a link change mid-download not followed, godspeed-pm's panic when quit, and net-stack not told when a
-connection's holder dies. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
-doing for the visionfive?" - yes.**
+**Status: CLOSED 2026-12-21.** Every step carded on the Pi 4 the same day. The radio: the receive queue (step 1a),
+the 64 KiB window (1b, 1.2 and 1.3 MiB/s), the 4-bit bus (2, 1.5 to 1.8 MiB/s down, 759 to 790 KiB/s up). The cable
+(step 3): GENET's copy in 8-byte reads (2.9 -> 5.2 to 5.9 MiB/s down), four connections (a run straight after a quit
+connects), and two full frames an ask (5.7 and 6.9 MiB/s down, the second at the T630's 6.8). Closed on the
+operator's word ("Ok keep going", to finishing the cable batching and then closing 136 with the rest recorded).
+Left open, recorded below where each was seen, not fixed here: the radio's 0-byte event frames, a link change
+mid-download not followed, `godspeed-pm`'s panic when quit (once in three quits), and net-stack not told when a
+connection's holder dies. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2
+and pi4 need network bandwidth update like we're doing for the visionfive?" - yes.
 
 ## What was seen
 
@@ -260,6 +261,19 @@ bursts first, or a larger window turns frames away.
    boots, `nic-driver` serving, no fault (its GENET receives nothing). **Card:** the Pi 4, cable in, `net speed`
    twice; expected `asks of nic-driver brought` near 1.8 frames each, and the download above 5.9 MiB/s, unless
    the connection itself is the limit (the T630's 6.8 MiB/s suggests it may be near).
+
+   **Carded at `8a95f386` (2026-12-21), the Pi 4, cable in.** No fault, no panic.
+
+   | run | download | upload | asks of nic-driver | frames an ask |
+   |---|---|---|---|---|
+   | 1 | 5.7 MiB/s (25 MiB in 4.3 s) | 1.4 MiB/s | 10,029 | 1.7 |
+   | 2 | 6.9 MiB/s (25 MiB in 3.6 s) | 1.5 MiB/s | 10,334 | 1.7 |
+
+   The asks for a 25 MiB download fell from 18,848 to about 10,000: the change does what it was built to. 1.7,
+   not 1.8, because the small frames of the download's own traffic share the asks. The second run reached the
+   T630's 6.8 MiB/s over the same connection, so the connection is now near the limit; the first, at 5.7, is
+   below the last card's best (5.9), so runs still vary by about a fifth and two runs do not settle a gain
+   smaller than that. The copy stayed at 32 to 33 us a full frame, as expected (unchanged).
 
    **The other two ways, not taken, recorded:**
    - **A shorter idle limit when the table is full** (say 5 s). Risks taking the slot of a live client slow

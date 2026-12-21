@@ -1,6 +1,6 @@
 # 137. The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
 
-**Status: OPEN (2026-12-17). Not started; queued behind `backlog/135` and `backlog/136`, on the operator's word:
+**Status: OPEN (2026-12-17). Not started; queued behind `backlog/135` and `backlog/fixed/136`, on the operator's word:
 "do you think the pi2 and pi4 need network bandwidth update like we're doing for the visionfive?" - yes.**
 
 ## What was seen

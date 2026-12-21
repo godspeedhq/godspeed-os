@@ -14,7 +14,7 @@ pub const SLOT: usize = 2 + FRAME_MAX;
 /// what does not fit from a burst already read (a superframe's sub-frames, the AIC8800's whole queue) is turned
 /// away and counted in `full`.
 ///
-/// **64, since 2026-12-21 (`backlog/136`): one whole superframe.** A Broadcom superframe can carry up to
+/// **64, since 2026-12-21 (`backlog/fixed/136`): one whole superframe.** A Broadcom superframe can carry up to
 /// `MAX_SUBS` (64) sub-frames in its 64 KiB, and a window larger than 32 KiB lets the access point send one
 /// that full; at 32 slots the rest of it would be turned away before anything got faster. It was 32 from
 /// 2026-10-22 and 8 before that, one `nic-driver` batch: on the VisionFive a 10 MB download over the AIC8800
