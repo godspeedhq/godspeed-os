@@ -1,7 +1,7 @@
 # 136. The Pi 4's radio is held by its 32 KiB window, and behind that by a one-line bus
 
-**Status: OPEN (2026-12-17). Step 1a (the receive queue) built 2026-12-21, card owed; taken up on the operator's
-word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
+**Status: OPEN (2026-12-17). Step 1a (the receive queue) carded on the Pi 4 2026-12-21; step 1b (the window) built
+the same day, card owed. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
 doing for the visionfive?" - yes.**
 
 ## What was seen
@@ -56,9 +56,28 @@ bursts first, or a larger window turns frames away.
      loop's stack, which no longer carries about 51 KiB of it. The Realtek's per-link queue keeps a fixed array of 8.
      QEMU: the Pi 4 image boots to `gsh>`, no panic, and `wifi-driver`'s serve loop answers `wifi status` (QEMU
      has no radio); the queue's ring is host-tested against a stand-in region. `wifi-usb` cannot start in QEMU (no
-     dongle is emulated), so its side runs first on the T630. **Card:** the Pi 4, radio, `net speed` twice;
-     expected the same speed as 2026-12-17, and no "turned away" line.
-   - **1b, the window.** `RCV_RADIO` 32 -> 64 KiB, after 1a's card.
+     dongle is emulated), so its side runs first on the T630.
+
+     **Carded on the Pi 4 at `f2268380` (2026-12-21)**, cable out, `net speed` twice: the same speed, and no frame
+     turned away, as expected of a change that only makes room:
+
+     | run | download | upload | round trip | segments with under two segments of window | most unread |
+     |---|---|---|---|---|---|
+     | 1 | 846 KiB/s | 583 KiB/s | 41 ms | 5 | 31 KiB |
+     | 2 | 932 KiB/s | 600 KiB/s | 29 ms | 5 | 31 KiB |
+
+     No "turned away" line, no fault, and in each download 4 segments of about 15,000 arrived ahead of a gap and 4
+     came twice. The window is
+     still what holds it: 32 KiB a 30 to 40 ms round trip is 800 KiB/s to 1.1 MiB/s, where both runs sit.
+     The operator then ran `chaos max-carnage` for 13 minutes on the same boot: `wifi-driver` was killed and
+     restarted 92 times, asking for its queue's region each time, and was never refused; no panic, nothing left down.
+   - **1b, the window (built 2026-12-21).** `RCV_RADIO` 32 -> 64 KiB, so a radio connection's SYN now asks a
+     window scale of 1 (64 KiB is one past what the unscaled field holds); a peer that does not scale is told
+     65,535 bytes. A superframe stays within the 64 KiB read either way: its length is the hardware header's 16
+     bits, whatever the window, so a larger window means more reads, not a larger one. **Card:** the Pi 4, radio,
+     `net speed` twice; expected a faster download if the window is still the limit, and no "turned away" line.
+     Then the VisionFive (the AIC8800 reports at most 127 blocks waiting, so a deeper queue there is the thing to
+     watch).
 2. The 4-bit bus: CCCR bus interface control to 4-bit, then the host's data width, as Linux's
    `sdio_enable_4bit_bus` does.
 3. The cable: find where its time goes first.

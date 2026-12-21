@@ -64,12 +64,18 @@ pub const RCV_SMALL: usize = 8192;
 /// ring (about 370 KiB of segments) filled, the chip stopped its receiver ten times in one download, and 2,699
 /// segments had to be sent again. A larger window needs the frames taken off the ring faster first.
 pub const RCV_BIG: usize = 256 * 1024;
-/// The most a connection over a RADIO offers ([`Conn::small_window`]): 32 KiB, half of the 64 KiB region
-/// each radio driver reads the chip into, so a burst the window allows always fits one read. Under 64 KiB,
-/// so the window field holds it unscaled and the SYN asks no scale. It was [`RCV_SMALL`], 8 KiB, which over
-/// a WiFi round trip is about 200 KiB/s: a 10 MB download over the Pi 4's radio came down at 208 KiB/s,
-/// 25 s of its 46 waiting for data (backlog/93, 2026-10-21).
-pub const RCV_RADIO: usize = 32 * 1024;
+/// The most a connection over a RADIO offers ([`Conn::small_window`]): 64 KiB, the size of the region each
+/// radio driver reads the chip into. One past what the unscaled field holds, so the SYN asks a scale of 1 and
+/// a peer that does not scale is told 65,535 bytes.
+///
+/// **64 since 2026-12-21 (`backlog/136` step 1b).** At 32 KiB the window was the limit: 32 KiB a 30 to 40 ms
+/// round trip is 800 KiB/s to 1.1 MiB/s, and the Pi 4's radio and the VisionFive's both measured there, the
+/// window nearly shut for only 3 to 5 segments of about 15,000. The receive queue was made to hold a whole
+/// superframe first (step 1a), so the bursts a larger window allows are not turned away. A burst still fits
+/// one read: a superframe's length is the hardware header's 16 bits, whatever the window. It was
+/// [`RCV_SMALL`], 8 KiB, before 32: a 10 MB download over the Pi 4's radio came down at 208 KiB/s, 25 s of
+/// its 46 waiting for data (backlog/93, 2026-10-21).
+pub const RCV_RADIO: usize = 64 * 1024;
 /// Out-of-order RANGES tracked while waiting for a gap to fill. A segment that arrives ahead of a gap is put
 /// straight into its place in the receive arena - the window is the arena's free space, so anything in the
 /// window has a place - and only its sequence range is kept here; neighbouring ranges merge. A segment that
@@ -420,7 +426,7 @@ impl Conn {
     /// CYW43455, whose driver reads at most 4 KiB - so the rest stayed unread, the radio stopped, and after a
     /// `godspeed fetch` even `ping` failed (2026-10-19). Both drivers now read into a 64 KiB region (the
     /// CYW43455's `ctrl::RX_REGION`, the AIC8800's `aic::RX_REGION`), and a 7,232-byte superframe came through
-    /// whole on the Pi 4, so the limit is half of that region rather than the 8 KiB that came before it.
+    /// whole on the Pi 4, so the limit is that region rather than the 8 KiB that came before it.
     pub fn small_window(&mut self) {
         self.rcv_limit = RCV_RADIO;
     }
@@ -1707,8 +1713,8 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         // Over a radio the large arena offers only the radio's window, and its SYN asks no scale.
         c.reset();
         c.small_window();
-        check(c.window() as usize == RCV_RADIO && c.our_ws() == 0,
-              "a connection over a radio offers 32 KiB, unscaled, from the large arena", &mut pass, &mut fail);
+        check(c.window() as usize == RCV_RADIO && c.our_ws() == 1,
+              "a connection over a radio offers 64 KiB, at a scale of 1, from the large arena", &mut pass, &mut fail);
     }
     *spare = c.rcv_big.take();
 
