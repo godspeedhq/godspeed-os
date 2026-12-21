@@ -170,3 +170,26 @@ bursts first, or a larger window turns frames away.
    1,514, the instrument kept. **Card:** cable in, `net speed` twice; expected the copy near 30 us a frame if a
    wide read costs what a narrow one does, and the download up from 2.9 MiB/s by as much as the copy gave back.
    What is left after it is the one frame an ask.
+
+   **Carded at `551db2d2` (2026-12-21)**, cable in, `net speed` three times (and once over the radio between):
+
+   | run | download | upload | copy a full frame | in `receive` |
+   |---|---|---|---|---|
+   | before (`c094a6f9`) | 2.9, 2.9 MiB/s | 1.4, 1.6 MiB/s | 238 us | 239 us |
+   | 1 | 5.2 MiB/s (25.0 MiB in 4.7 s) | 1.5 MiB/s | 32 us | 33 us |
+   | 2 | 5.8 MiB/s (25.0 MiB in 4.2 s) | **failed**, see below | 33 us | 34 us |
+   | 3 | 5.3 MiB/s (25.0 MiB in 4.6 s) | 1.4 MiB/s | 32 us | 33 us |
+
+   The copy is 7.4 times cheaper, the 8-byte reads costing about what the 1-byte ones did (170 ns a read), and the
+   download is 1.8 to 2 times faster, now near the T630's 6.8 MiB/s. No frame lost (`overflow 0x0 rx_discards
+   0x0`), no gap, nothing twice, no fault. A frame now costs `nic-driver` about 190 us (3.6 s over 18,900 asks),
+   nearly all of it the ask and its reply, one frame each: that is what is left on the cable.
+
+   **Run 2's upload failed, and that is new:** `connect to 172.66.0.218:80 failed - the connection table is full
+   (reached 'closed')`, 0.3 s after its download ended; the download's connection was released 2.4 s later. The
+   table is `MAX_CONNS = 2` (`tcp.rs`). Once in three; not seen before, when downloads took 8.4 s. Not explained
+   yet, and not caused by the copy as such: a faster download shortens the gap between its end and the upload's
+   connect. Recorded for the next step rather than reasoned away.
+
+   **The radio run between** (still the 4-bit bus): 1.6 MiB/s down, 753 KiB/s up, and the two 0-byte event-channel
+   frames again (step 2), both during it. They recur on four lines.
