@@ -1,7 +1,8 @@
 # 136. The Pi 4's radio is held by its 32 KiB window, and behind that by a one-line bus
 
 **Status: OPEN (2026-12-17). Step 1a (the receive queue) carded on the Pi 4 2026-12-21; step 1b (the window) carded
-the same day: 1.2 and 1.3 MiB/s, and the window is no longer the limit. Step 2 (the bus) next. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
+the same day: 1.2 and 1.3 MiB/s, and the window is no longer the limit. Step 2 (the bus) built the
+same day, card owed. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
 doing for the visionfive?" - yes.**
 
 ## What was seen
@@ -93,6 +94,17 @@ bursts first, or a larger window turns frames away.
      of 19.9 s, `net speed` spent 18.1 s waiting on `nic-driver`, and the radio's pulls took about 850 us each
      (`wifi-driver: pulls this minute`), most of them bringing one frame. That is the bus, step 2. Uploads are
      unchanged (577 and 604 KiB/s), as a receive window would leave them.
-2. The 4-bit bus: CCCR bus interface control to 4-bit, then the host's data width, as Linux's
-   `sdio_enable_4bit_bus` does.
+2. **The 4-bit bus (built 2026-12-21).** As Linux's `sdio_enable_4bit_bus` does it: the card first (CCCR Bus
+   Interface Control bits 1:0 = `0b10`, read back), then the Arasan host (`CONTROL0` bit 1, read back), straight
+   after the operating clock and before anything moves data, and again after a power cycle; a host reset returns
+   the host to 1-bit, so a warm restart sets both ends again. A card or host that will not is said and the bus
+   stays 1-bit. `lib/wifi`'s `sdio::enable_4bit_bus` is the VisionFive attempt's (`509b2012`), restored; that
+   host keeps refusing (`backlog/135` step 2), and its bring-up path never asks. QEMU: both boards build, the Pi 4
+   image boots to `gsh>` with no panic; QEMU has no radio, so the new step is first run on the card.
+
+   **Card:** the Pi 4, cable out, `net speed` twice. Expected: `4-bit bus - card bus iface 0x.. -> 0x.2, host
+   follows` and `host data bus 4-bit`, the firmware upload faster than before, the radio joined, and the download
+   above step 1b's 1.2 and 1.3 MiB/s if the bus is the limit (each pull was about 850 us, mostly wire time at
+   one line and 25 MHz). **Watch the upload:** on the VisionFive the same change cut it to a quarter,
+   unexplained; step 1b's 577 and 604 KiB/s are the figures to hold.
 3. The cable: find where its time goes first.

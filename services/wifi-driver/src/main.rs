@@ -768,6 +768,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
              clock, which is slow but correct",
         );
     }
+    // Four data lines, where the card is wired with four (`backlog/136` step 2). Before anything moves data:
+    // the CIS and the backplane ride CMD52, which does not use them. A card or host that will not is said
+    // and the bus stays 1-bit, as it was.
+    let _ = sdio::enable_4bit_bus(&h, &ctx);
 
     // ---- Stage 4: the card's own common registers. ------------------------------------------------
     sdio::report_cccr(&h, &ctx);
@@ -966,6 +970,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                     if !h.set_operating_clock(OPERATING_HZ, &ctx) {
                                         ctx.log("wifi-driver: the operating clock would not stabilise after the power cycle - continuing at the identification clock");
                                     }
+                                    let _ = sdio::enable_4bit_bus(&h, &ctx);
                                     sdio::set_block_size(&h, 1, 64, &ctx);
                                     sdio::set_block_size(&h, 2, 512, &ctx);
                                     if !sdio::enable_function(&h, 1, &ctx) || !backplane::wake(&h, &ctx) {
