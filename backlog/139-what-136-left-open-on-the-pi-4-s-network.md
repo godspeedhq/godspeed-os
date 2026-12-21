@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 next.
+down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 built and QEMU-checked (`3ce36e45`), card owed.
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -51,6 +51,25 @@ only at 15:54:29, when `net` asked. The stalled connection was not moved.
 
 **Done when:** net-stack notices the change when it happens, not when asked, and a connection left on the old
 link either carries on or fails loudly at once, never stalls.
+
+**Cause:** net-stack asked `nic-driver` for the link's address only on a control request (ops 0, 1, 3, 6,
+12, as `net` sends), at most every `ADDR_CHECK_SECS` (2 s). A download's requests are all badged with its
+connection, so none of them asked; `nic-driver` had moved the frames to the cable at once (the cable always
+wins), the replies went on to the radio's address, and the download stalled until `net` asked.
+
+**Built: `3ce36e45`.** A connection's own requests ask too, still at most every 2 s. After re-configuring on a
+different link, every open connection is ended with `Fault::LinkChanged` (`Tcp::end_for_link_change`): its
+address and next hop belong to the old link. Each is closed as a peer's reset closes one, so bytes already
+received stay readable and its client is told at its next call (the slot reaped, the capability revoked);
+listeners stay; one log line says how many. A rejoin through a different access point (the other
+re-configure beside it) is left as it was. **QEMU:** the Pi 4 image's TCP self-test PASS, 82 checks (five
+new: two open connections ended and named, the unread bytes kept and the slot not reaped under them, a free
+slot left alone, nothing ended when nothing is open); `osdev test net-speed` on x86, 16 passed, downloads
+1.7, 2.2 and 2.1 MiB/s (1.9, 2.4 and 2.2 before), no false link change in its log. QEMU has no second link,
+so the switch itself is the card's. **Card:** the Pi 4, the radio joined, the cable out: `net speed`, and
+plug the cable in during the download; expected within about 2 s `the link's address changed ...
+re-configuring` and `ended 1 open connection(s)`, `net speed` reporting the download failed rather than
+sitting, and the next `net speed` over the cable. Then the other way: the cable out during a download.
 
 ## 3. The radio's 0-byte event frames
 
