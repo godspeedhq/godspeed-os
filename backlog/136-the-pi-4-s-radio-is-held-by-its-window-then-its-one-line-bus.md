@@ -2,7 +2,11 @@
 
 **Status: OPEN (2026-12-17). Step 1a (the receive queue) carded on the Pi 4 2026-12-21; step 1b (the window) carded
 the same day: 1.2 and 1.3 MiB/s, and the window is no longer the limit. Step 2 (the 4-bit bus) carded
-the same day: 1.5 and 1.8 MiB/s down, 759 and 790 KiB/s up. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
+the same day: 1.5 and 1.8 MiB/s down, 759 and 790 KiB/s up. Step 3 (the cable): GENET's copy in 8-byte reads carded
+the same day, 2.9 -> 5.2 to 5.9 MiB/s down; and the connection table raised to four after a run straight after a
+quit was refused, carded the same day. Open: the cable's one frame an ask; and, recorded below, the radio's 0-byte
+event frames, a link change mid-download not followed, godspeed-pm's panic when quit, and net-stack not told when a
+connection's holder dies. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
 doing for the visionfive?" - yes.**
 
 ## What was seen
