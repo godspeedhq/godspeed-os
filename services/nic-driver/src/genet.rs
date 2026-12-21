@@ -377,7 +377,12 @@ const ARENA_NEEDED: usize = RX_BUFS_LEN + TX_BUFS_LEN;
 /// backend in this service so the reply shapes cannot drift.
 const FRAME_MAX: usize = 1600;
 const BATCH_MAX: u8 = 8;
-const BATCH_MSG_MAX: usize = 3072;
+/// The batch reply (op 9): a whole message, [`godspeed::ipc::MAX_BYTES`]. A frame is taken only while
+/// `FRAME_MAX` more fits, so at 3072 one full 1514-byte frame left 1555 bytes and every ask brought one, and
+/// an ask cost the download about 190 us of the 223 a frame cost it (backlog/136 step 3, after the copy). At
+/// 4096 two fit, and a third never can (1 + 2 x 1516 + 1602 > 4096), so a full ask is half the asks a frame.
+/// The other backends in this service keep 3072; this one is measured.
+const BATCH_MSG_MAX: usize = godspeed::ipc::MAX_BYTES;
 
 // --- Bounded waits -----------------------------------------------------------------------------
 
@@ -1466,15 +1471,16 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
                 if opos + 2 + FRAME_MAX > out.len() {
                     break;
                 }
-                let mut rx = [0u8; FRAME_MAX];
-                let n = if cable { g.receive(&mut rx) } else { radio.rx(ctx, &mut rx) };
+                // Straight into the reply, behind its length, rather than through a frame buffer and a
+                // second copy: the check above leaves FRAME_MAX bytes there, and neither side writes past
+                // the slice it is given.
+                let dst = &mut out[opos + 2..opos + 2 + FRAME_MAX];
+                let n = if cable { g.receive(dst) } else { radio.rx(ctx, dst) };
                 if n == 0 {
                     break;
                 }
                 out[opos..opos + 2].copy_from_slice(&(n as u16).to_le_bytes());
-                opos += 2;
-                out[opos..opos + n].copy_from_slice(&rx[..n]);
-                opos += n;
+                opos += 2 + n;
                 count += 1;
             }
             out[0] = count;

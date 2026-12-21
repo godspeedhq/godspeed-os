@@ -247,6 +247,20 @@ bursts first, or a larger window turns frames away.
    abandoned ones, and a third is reclaimed when needed. The cause stays open (below). `godspeed-pm` did not
    panic at either quit this time, so that line (below) was seen once in three quits.
 
+   **Built: two full frames an ask (2026-12-21).** After the copy, a full frame cost the download about 223 us:
+   33 in `receive`, about 190 the ask and its reply, one frame each (`18,848 asks brought 0.9 frames each`). The
+   reply was capped at 3072 bytes and a frame is taken only while `FRAME_MAX` (1600) more fits, so after one
+   1514-byte frame there was never room for a second. GENET's `BATCH_MSG_MAX` is now a whole message (4096):
+   two full frames fit, a third never can, and up to eight small ones (acknowledgements) as before. Each frame
+   is received straight into the reply behind its length, not through a frame buffer and a second copy. The
+   radio's frames come through the same reply, so the radio gets two an ask too. The other backends keep 3072,
+   so `BATCH_MSG_MAX` is no longer declared twice alike and its Commandment III debt entry is deleted (the gate
+   asks for that). Host-tested against net-stack's own walk: seven full frames come as 2, 2, 2, 1, every byte
+   through; ten small ones as eight; mixed sizes up to 1600 whole; an empty ring as `[0]`. QEMU: the Pi 4 image
+   boots, `nic-driver` serving, no fault (its GENET receives nothing). **Card:** the Pi 4, cable in, `net speed`
+   twice; expected `asks of nic-driver brought` near 1.8 frames each, and the download above 5.9 MiB/s, unless
+   the connection itself is the limit (the T630's 6.8 MiB/s suggests it may be near).
+
    **The other two ways, not taken, recorded:**
    - **A shorter idle limit when the table is full** (say 5 s). Risks taking the slot of a live client slow
      between two requests, which is why 15 s was chosen.
