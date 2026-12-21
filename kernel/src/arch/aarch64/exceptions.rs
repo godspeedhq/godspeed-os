@@ -405,7 +405,7 @@ pub fn core_irq_debug(core: u32) -> (u32, u32) {
 /// out of here that acknowledged a real ID retires it. The spurious ID (1023) is the one exception:
 /// it was never raised, so it is not EOI'd.
 #[no_mangle]
-extern "C" fn aarch64_irq_dispatch(_vector: u64, _frame: *mut TrapFrame) {
+extern "C" fn aarch64_irq_dispatch(vector: u64, _frame: *mut TrapFrame) {
     // The raw IAR value goes back to `eoi` unchanged (an SGI's source CPUID is in it); `id` is only for
     // deciding what to do.
     let iar = super::gic::acknowledge();
@@ -432,6 +432,27 @@ extern "C" fn aarch64_irq_dispatch(_vector: u64, _frame: *mut TrapFrame) {
     // IPI senders stubbed; it has had a real mailbox doorbell since, `arch/arm/irq.rs::ring_doorbell`.)
     if id < 16 {
         super::gic::eoi(iar);
+        // EXCEPT A KILL'S STOP (`backlog/139` 1). A kill sends this core a wake straight after it marks the
+        // task Dead, so the task stops while the teardown starts (`kill_task_by_slot`, backlog/90 D14). Taken
+        // here and retired, the wake left a core RUNNING that task in user mode where it was: the task ran
+        // on until its next tick, up to a quantum, found its own endpoint already killed, and `godspeed-pm`
+        // panicked at an operator's quit (`recv_timeout failed: EndpointDead`, 15 ms after the kill began,
+        // before `kill_task` finished). So when the wake interrupts user mode (vector 9, a lower-EL IRQ) and
+        // the task it interrupted is Dead, enter the scheduler now, exactly as the timer tick below does
+        // from the same place; it switches a Dead task away and never resumes it. Only then: any other wake
+        // still only breaks `wfi`, so no new path re-enters the scheduler from inside the kernel (the
+        // hazard `arch/arm/irq.rs` records for its doorbell). Marked not a tick first, so core 0's tick
+        // clock does not count a kill as 10 ms that did not pass (backlog/90 D12).
+        // `current_task_is_dead` indexes by the current slot, so an idling core (no task, its slot out of
+        // range) is ruled out first; vector 9 means a task was running, but the bound is not left to that.
+        if vector == 9
+            && NEUTRAL_SCHED.load(core::sync::atomic::Ordering::Relaxed)
+            && crate::task::scheduler::current_task_slot() < crate::task::scheduler::MAX_TASKS
+            && crate::task::scheduler::current_task_is_dead()
+        {
+            crate::task::scheduler::next_entry_is_not_a_tick();
+            crate::task::scheduler::timer_tick_from_irq(0, 0, 0);
+        }
         return;
     }
     // DEVICE interrupts (GIC Shared Peripheral Interrupts, ID 32 and up) go to USERSPACE.
