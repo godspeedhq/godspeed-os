@@ -191,5 +191,49 @@ bursts first, or a larger window turns frames away.
    yet, and not caused by the copy as such: a faster download shortens the gap between its end and the upload's
    connect. Recorded for the next step rather than reasoned away.
 
+   **Found the same day: not the faster download, an abandoned connection.** The log's own order:
+   1. 15:54:02, a `net speed` over the radio started its download.
+   2. 15:54:14, the cable came up mid-download (`genet link came up after bring-up`); the download stalled.
+   3. 15:54:26, that run was quit (`pipe: aborted`). Quitting ends `godspeed-pm`, so its connection was never
+      closed.
+   4. 15:54:31, the next `net speed`'s download took the table's second slot, and finished.
+   5. 15:54:36, its upload found both slots held and neither closing, so it was refused at once (no `connect
+      waited` line: `any_closing` was false).
+   6. 15:54:39, the abandoned connection was released, 13 s after its program ended.
+
+   net-stack is not told when the program holding a connection dies. It lets a slot go when the connection is
+   closing (a connect waits up to 4 s for one) or when its client has not touched it for `RECLAIM_IDLE_MS`, 15
+   s, and neither held: the abandoned connection was open, and its program had read from it until it was killed
+   10.5 s before. So quitting any download and starting another at once can hit this: `net speed` run again,
+   or a `godspeed` fetch quit and retried.
+
+   **Built: `MAX_CONNS` 2 -> 4** (`tcp.rs`), the operator's choice of three. Each slot is 320 KiB of regions
+   (about 1.3 MiB of net-stack's 16 MiB limit for four) and about 10 KiB on the stack in each table. Four
+   overflowed the 256 KiB stack on 2026-10-18, and as first built here it would have again, which the board
+   build's frame list showed: the self-test (120 KiB, after its sections were made to share one table through
+   `Tcp::reset`, 40 KiB) ran on top of the live table's frame (116 KiB, 72 with two), 276 KiB in all. The
+   stack check measures single frames, so it passed. Fixed by running them one after the other: `service_main`
+   runs the self-test, then calls `serve_forever`, so the deepest is about 160 KiB. QEMU: the Pi 4 image's
+   self-test PASS (77 checks) with all four connections given their large arenas, and `osdev test net-speed`
+   on x86, 16 passed, three downloads and three uploads in full. An abandoned connection
+   still holds its slot for up to 15 s, but a whole run fits beside it. `MAX_LISTEN` stays 2. **Card:** the
+   Pi 4, cable in: start `net speed`, quit it with `q` during the download, run `net speed` again at once, and
+   twice more; expected every upload to connect, and the abandoned connection released within 15 s.
+
+   **The other two ways, not taken, recorded:**
+   - **A shorter idle limit when the table is full** (say 5 s). Risks taking the slot of a live client slow
+     between two requests, which is why 15 s was chosen.
+   - **Tell net-stack when a connection's holder dies.** The cause itself: either the kernel says a delegated
+     resource's last capability is gone, or the supervisor tells net-stack a client died. New mechanism
+     touching authority (CLAUDE.md 7.10, 4.4), so design work, not a constant.
+
+   **Two more seen in the same log, not fixed:**
+   - **A link that changes mid-connection is not followed.** The cable came up at 15:54:14 and the radio's
+     download stalled; net-stack re-configured for the cable (`the link's address changed ...`) only at
+     15:54:29, when `net` asked. The stalled connection was not moved.
+   - **`godspeed-pm` panicked as it ended**: `recv_timeout failed: EndpointDead - endpoint is gone; dying so the
+     supervisor restarts us` (`sdk/rust/src/service_context.rs`), at the quit. A program quit by the operator
+     should end without a panic line.
+
    **The radio run between** (still the 4-bit bus): 1.6 MiB/s down, 753 KiB/s up, and the two 0-byte event-channel
    frames again (step 2), both during it. They recur on four lines.

@@ -3053,6 +3053,18 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         }
     }
 
+    serve_forever(ctx, spare)
+}
+
+/// Everything after the self-test: the TCP table, configuration and the serve loop.
+///
+/// A function of its own, never inlined, so its frame and the self-test's are never on the stack at once.
+/// Both are large (each holds a whole TCP table of `MAX_CONNS` connections, about 10 KiB each), and when
+/// they were one function the self-test ran on top of the live table's frame: with four connections that
+/// was 276 KiB of a 256 KiB stack (backlog/136). Now `service_main` holds almost nothing when it calls
+/// either, and the deepest path is the larger of the two rather than their sum.
+#[inline(never)]
+fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -> ! {
     // THE TCP TABLE, owned here rather than in a static: a service holds no unowned global mutable
     // state (Commandment VI). This struct IS the memory cost of TCP in this service, and its bounds
     // are the constants at the top of `tcp.rs`.

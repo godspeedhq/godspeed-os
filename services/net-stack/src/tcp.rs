@@ -21,14 +21,22 @@ use godspeed::ServiceContext;
 
 // ── Bounds. Every one of these is a hard ceiling, not a hint. ───────────────────────────────────
 
-/// Connections held at once. TWO, not a larger round number, because the transaction model uses
-/// exactly one at a time and a table sized for concurrency that does not exist yet is the
-/// speculative abstraction §26.2 forbids. Each connection costs its small arenas in `service_main`'s frame
-/// (about 10 KiB) and two regions beside it ([`RCV_BIG`], [`SND_BIG`]). FOUR was tried on 2026-10-18 and overflowed
-/// that 256 KiB stack at start in QEMU, a crash loop; what it was for - two connections left by programs ended
-/// with `q` filling the table on the VisionFive - is answered by reclaiming an abandoned one
-/// (`Tcp::reclaim_idle`) instead.
-pub const MAX_CONNS: usize = 2;
+/// Connections held at once: FOUR, since 2026-12-21 (`backlog/136`). Each costs its small arenas in
+/// `service_main`'s frame (about 10 KiB) and two regions beside it ([`RCV_BIG`], [`SND_BIG`]), 320 KiB.
+///
+/// **Why four, pulled by a failure.** A program ended with `q` does not close its connection, and net-stack is
+/// not told its client died: the slot is held until the protocol ends or the connection sits unused for
+/// `RECLAIM_IDLE_MS` (15 s, `Tcp::reclaim_idle`). With two, `net speed` quit mid-download and run again at once
+/// was one slot short: its download took the second, and its upload was refused as "the connection table is
+/// full" (the Pi 4, 2026-12-21). Four holds one abandoned connection and a whole run beside it. It does not
+/// remove the cause, which is recorded in `backlog/136`.
+///
+/// FOUR overflowed the 256 KiB stack at start once already (2026-10-18, a crash loop in QEMU), and as first built
+/// on 2026-12-21 it would have again: the self-test ran on top of the live table's frame, 116 + 120 + 40 KiB
+/// (`service_main`, `selftest`, its reset). The two now run one after the other (`serve_forever`,
+/// `Tcp::reset`), so the deepest is about 160 KiB. `scripts/stack_fit_check.py` measures single frames, not a
+/// path, so it did not see this: count the frames on a path when this grows.
+pub const MAX_CONNS: usize = 4;
 /// Per-connection send arena, the SMALL one: data handed to us that the peer has not acknowledged yet. A
 /// segment cannot be dropped from here until its ACK arrives, because retransmission is reading from it. It is
 /// what a connection has when the large one below could not be had, and what the startup self-test uses.
@@ -847,9 +855,9 @@ impl Listener {
     pub const fn free() -> Self { Listener { port: 0, rid: 0 } }
 }
 
-/// How many ports can be listened on at once. Two, matching `MAX_CONNS`: a machine that can hold two
-/// connections has no use for more listening ports than that, and each is checked on every inbound
-/// segment that matches no connection.
+/// How many ports can be listened on at once. Two, as `MAX_CONNS` was until 2026-12-21: the table grew to hold a
+/// connection abandoned by a program ended with `q` beside a whole run, not because more ports are listened
+/// on, and each listener is checked on every inbound segment that matches no connection.
 pub const MAX_LISTEN: usize = 2;
 
 /// Everything TCP owns. Passed by `&mut` from `service_main` rather than living in a static, because
@@ -994,6 +1002,16 @@ impl Tcp {
                            seg_next: 0, seg_ahead: 0, seg_past: 0, seg_old: 0, gaps: 0, gap_ms: 0, gap_max_ms: 0,
                            win_low: 0, unread_max: 0, srtt_ms: 0 },
         }
+    }
+
+    /// Start this table again from nothing, as `Tcp::new` would, in its own frame. The self-test runs its
+    /// sections one after another on ONE table through this, rather than a fresh `Tcp::new` each: every table
+    /// is `MAX_CONNS` connections of about 10 KiB, the compiler gave each its own place in the self-test's
+    /// frame, and that frame sits on `service_main`'s. With four connections the two came to 320 KiB of a
+    /// 256 KiB stack (backlog/136).
+    #[inline(never)]
+    pub fn reset(&mut self, tsc_hz: u64, now_tsc: u64) {
+        *self = Tcp::new(tsc_hz, now_tsc);
     }
 
     /// Milliseconds since this table was created, or `None` when there is no usable clock.
@@ -1437,7 +1455,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     }
 
     // A peer that offers NO option must leave us at the RFC 1122 default rather than our own 1460.
-    t = Tcp::new(0, 0);
+    t.reset(0, 0);
     {
         let t2 = &mut t;
         if let Some(j) = t2.connect(ctx, 8, peer, 80, net.peer_mac) {
@@ -1498,7 +1516,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     // Driven entirely through the real entry points - `listen`, then `on_frame` with a SYN built by
     // `emit`, then `poll_one` - so this exercises the same code an inbound connection takes and not
     // a paraphrase of it.
-    t = Tcp::new(0, 0);
+    t.reset(0, 0);
     {
         let lst = &mut t;
         check(lst.listen(8080, 42), "a port can be listened on", &mut pass, &mut fail);
@@ -1576,7 +1594,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     }
 
     // ---- the persist timer arms when the peer shuts its window ----
-    t = Tcp::new(0, 0);
+    t.reset(0, 0);
     let t3 = &mut t;
     if let Some(j) = t3.connect(ctx, 9, peer, 80, net.peer_mac) {
         let (lp3, ack3) = { let c = &t3.conns[j]; (c.local_port, c.snd_nxt) };
@@ -1601,7 +1619,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     // The reaper waits for unread bytes to be read, so a peer's last bytes are never thrown away from under a
     // client still reading. A client that has CLOSED is not reading: its connection must be released, or the
     // table fills one leftover close_notify at a time.
-    let mut t = Tcp::new(0, 0);
+    t.reset(0, 0);
     t.conns[0].state = State::Closed;
     t.conns[0].rid = 9;
     t.conns[0].rcv_len = 37;
@@ -1616,7 +1634,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         let mut c = Conn::free();
         c.state = State::Established;
         c.rcv_nxt = 0;
-        let mut t = Tcp::new(0, 0);
+        t.reset(0, 0);
         t.conns[0] = c;
         let seg = [7u8; MSS];
         let mut owed_early = false;
@@ -1637,7 +1655,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     // ---- a connection its client abandoned (ended without closing it) is released when the table is full ----
     // A clock of one tick per millisecond, so the counter itself is the time and a connection last used at 0
     // has been idle as long as the machine has been up.
-    let mut t = Tcp::new(1000, 0);
+    t.reset(1000, 0);
     t.conns[0].state = State::Established;
     t.conns[0].rid = 5;
     t.touch(ctx, 0);
