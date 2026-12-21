@@ -485,10 +485,13 @@ def inline_tag(path):
 
 
 def cargo_metadata():
-    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--offline"], cwd=ROOT,
+    # `--locked`, not `--offline`: the lock file decides every crate and is never changed, and a crate this
+    # machine has not downloaded yet (one used only on another platform, on a fresh CI runner) is fetched
+    # rather than failing the check. `--offline` failed the v0.33.0 release build on exactly that.
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"], cwd=ROOT,
                          capture_output=True, text=True)
     if out.returncode != 0:
-        raise SystemExit("spdx: `cargo metadata --offline` failed - refusing to pass rules 4-6 unread:\n" + out.stderr[-2000:])
+        raise SystemExit("spdx: `cargo metadata --locked` failed - refusing to pass rules 4-6 unread:\n" + out.stderr[-2000:])
     return json.loads(out.stdout)
 
 
