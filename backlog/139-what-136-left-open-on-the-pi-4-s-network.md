@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Item 1 built and QEMU-checked 2026-12-21 (`05e70e9d`), card owed.
+down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 next.
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -31,6 +31,13 @@ committed, printing each time the new path fired):** `chaos kill-storm` of `even
 path fired 72 times, each a killed task taken off a core that was running it. **Card:** the Pi 4, cable in:
 `net speed`, quit with `q` during the download, five times; expected no `PANIC in service` line at any quit,
 each run after a quit connecting.
+
+**Carded at `05e70e9d` (2026-12-21), the Pi 4, cable in. FIXED.** Five `net speed` runs quit with `q` during the
+download, then one run to the end (5.4 MiB/s down, 1.5 MiB/s up). No `PANIC in service` line at any quit, where
+one quit in three showed it before. At each quit `kill_task ... 'godspeed-pm' freed 205 frames` followed
+`pipe: aborted` within 0 to 19 ms. Every run after a quit connected. No fault, no panic. The boot's
+`block-driver died, restarting - killed by supervisor` is not this change: it is on the Pi 4 cards before it too
+(2026-12-20 23:52, 2026-12-21 12:20, 13:13, 14:14, 16:54).
 
 **Recorded, not changed here:** the 32-bit ARM port's doorbell has the same shape (`arch/arm/irq.rs`, "a
 core that is running a task picks it up at its next tick"), deliberately, after a wedge; RISC-V not yet
