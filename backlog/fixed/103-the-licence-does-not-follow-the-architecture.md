@@ -63,8 +63,8 @@ that does not exist on the repository's Python floor.
 
 - `services/dwc2`, `services/wifi-usb` and `services/wifi-driver` keep GPL-2.0-only: each holds material
   derived from GPL code (`audits/2026-12-12-driver-provenance.md` section 1). Nothing was rewritten.
-- `services/godspeed-pm` keeps GPL-2.0-only until its `godspeed-package` pin moves to the revision already
-  licensed `Apache-2.0 OR MIT`, which waits for the operator's approval.
+- `services/godspeed-pm` kept GPL-2.0-only here, until its `godspeed-package` pin moved to the revision
+  licensed `Apache-2.0 OR MIT`. That was done on 2026-12-20, and it is Apache-2.0 now (`backlog/fixed/138`).
 - The exception stays a DRAFT, in force nowhere and named by no file.
 - No commit was signed off on the operator's behalf: the DCO line certifies a person's own statement.
 

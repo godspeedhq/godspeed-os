@@ -1,6 +1,7 @@
 # 130. The kernel still made five small choices for services
 
-**Status: FIXED (2026-12-14), QEMU-verified; cards owed.** Recorded in `backlog/fixed/129` as what was left, and taken up on the operator's
+**Status: FIXED (2026-12-14), QEMU-verified; carded on the T630 (2026-12-16) and the VisionFive, Pi 4 and Pi 2
+(2026-12-17).** Recorded in `backlog/fixed/129` as what was left, and taken up on the operator's
 word ("Go ahead") after deciding which kernel rules stay and which go.
 
 ## What is wrong
@@ -89,5 +90,10 @@ HP T630, 2026-12-16, image `df08321e` built clean (`board.py x86`), cable in:
   reach the kernel on this board (`backlog/fixed/11`), and the RTL8168's idle receiver restarts after 1 s
   without a frame (`nic-driver`, `RTL_STALE_RX_MS`).
 
-Cards owed: VisionFive (item 3, the DWMAC by kind), Pi 4 (items 3 and 4: GENET, xHCI, the jack at /6), Pi 2
-(item 4, the jack at /4).
+The other three boards, 2026-12-17, image `0ba68d1e` (which contains `df08321e`):
+
+- VisionFive 2 Lite (item 3): the DWMAC granted by kind and probed; on the cable, `net speed` 3.5 MiB/s down and
+  1.0 MiB/s up (`backlog/135`).
+- Pi 4 (items 3 and 4): "audio: jack pins 40/41 on PWM1, PWM clock PLLD/6 = 125000000 Hz"; `xhci` came up on the
+  VL805; `nic-driver` drove GENET, `net speed` 3.1 MiB/s down on the cable (`backlog/136`).
+- Pi 2 (item 4): "audio: jack pins 40/45 on PWM0, PWM clock PLLD/4 = 125000000 Hz"; `selfcheck` ran 669, failed 0.
