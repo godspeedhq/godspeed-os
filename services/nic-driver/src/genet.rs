@@ -366,6 +366,8 @@ const RX_BUF_LENGTH: usize = 2048;
 const RX_RING_DESCS: usize = 256;
 // A ring that does not divide 65,536 reads the wrong slot when the 16-bit indices wrap.
 const _: () = assert!(65_536 % RX_RING_DESCS == 0 && RX_RING_DESCS <= TOTAL_DESC);
+// `receive` copies in aligned 8-byte reads, whose last word must stay inside the frame's own buffer.
+const _: () = assert!(RX_BUF_LENGTH % 8 == 0);
 const TX_RING_DESCS: usize = 8;
 const RX_BUFS_LEN: usize = RX_RING_DESCS * RX_BUF_LENGTH;
 const TX_BUFS_LEN: usize = TX_RING_DESCS * RX_BUF_LENGTH;
@@ -1136,9 +1138,19 @@ impl<'a> Genet<'a> {
         // copy size.
         let n = len.min(dst.len()).min(RX_BUF_LENGTH);
         let base = slot * RX_BUF_LENGTH;
+        // EIGHT BYTES A READ (`backlog/136` step 3). The arena is mapped Device-nGnRnE, so every read is its own
+        // uncached bus transaction whatever its width: one byte at a time, a 1,514-byte frame cost about 238 us
+        // of the 430 us `nic-driver` spent on it (158 ns a read), measured on the Pi 4 at `c094a6f9`. Aligned
+        // 64-bit reads are what Device memory permits (see `clear_arena`): each buffer starts on a 2 KiB
+        // boundary of a page-aligned part, and the last word, rounded up, stays inside the buffer because
+        // `n <= RX_BUF_LENGTH`, a multiple of 8. The bytes past `n` in that word are not copied.
         let c0 = godspeed::driver::wait::ticks(self.ctx);
-        for (i, b) in dst.iter_mut().enumerate().take(n) {
-            *b = self.rx.read8(base + i);
+        let mut i = 0;
+        while i < n {
+            let word = self.rx.read64(base + i).to_le_bytes();
+            let take = (n - i).min(8);
+            dst[i..i + take].copy_from_slice(&word[..take]);
+            i += 8;
         }
         let c1 = godspeed::driver::wait::ticks(self.ctx);
 
@@ -1165,8 +1177,8 @@ impl<'a> Genet<'a> {
     }
 
     /// The INSTRUMENT's line (`backlog/136` step 3): of the time `receive` took per frame, how much was the
-    /// byte-at-a-time copy out of the arena, which is mapped Device-nGnRnE, so each byte is its own uncached
-    /// read. Nanoseconds from the kernel's calibration; said as uncalibrated, never guessed, without one.
+    /// copy out of the arena, which is mapped Device-nGnRnE, so each read is its own uncached transaction (one
+    /// byte a read until the copy went to eight). Nanoseconds from the kernel's calibration; said as uncalibrated, never guessed, without one.
     fn report_receive_time(&self) {
         let frames = self.rx_frames.get().max(1) as u64;
         let per_10ms = self.per_10ms;

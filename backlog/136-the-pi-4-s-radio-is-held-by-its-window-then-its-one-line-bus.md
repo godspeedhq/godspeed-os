@@ -151,3 +151,22 @@ bursts first, or a larger window turns frames away.
    So the time is in `nic-driver`, per frame, and two candidates share it: the byte copy, and an IPC round trip
    for every frame. **Next card, an instrument only:** `receive` times itself and its copy, and says both with
    the counters every 8,192 frames (`genet receive time`). Whichever dominates is the change after it.
+
+   **The instrument, carded at `c094a6f9` (2026-12-21)**, cable in, `net speed` twice (2.9 MiB/s down both times,
+   1.4 and 1.6 up, as before):
+
+   | window | frames | bytes each | in `receive` | of it copying |
+   |---|---|---|---|---|
+   | download 1 | 8,192 | 1,507 | 239 us | 238 us |
+   | download 1 | 8,192 | 1,512 | 240 us | 239 us |
+   | download 2 | 8,192 | 1,494 | 237 us | 236 us |
+   | download 2 | 8,192 | 1,513 | 240 us | 239 us |
+   | uploads (acks) | 8,192 | 347, 360 | 57, 59 us | 56, 58 us |
+
+   The copy is nearly all of `receive`, and about 158 ns a byte: one uncached read each. Of the 430 us a frame
+   cost the download, it is 238; the rest, about 190 us, is the ask and its reply.
+
+   **Built: the copy in aligned 8-byte reads** (`genet.rs` `receive`), 189 reads for a full frame instead of
+   1,514, the instrument kept. **Card:** cable in, `net speed` twice; expected the copy near 30 us a frame if a
+   wide read costs what a narrow one does, and the download up from 2.9 MiB/s by as much as the copy gave back.
+   What is left after it is the one frame an ask.
