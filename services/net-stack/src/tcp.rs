@@ -221,6 +221,10 @@ pub enum Fault {
     RetxExhausted,
     /// The handshake did not complete inside its budget.
     ConnectTimeout,
+    /// The link under it changed (`backlog/139` 2): the cable came or went and the other link, with its own
+    /// address, carries the frames now. The connection's address and next hop belong to the old link, so
+    /// it is ended at once rather than left to stall until its retransmissions run out.
+    LinkChanged,
 }
 
 // ── A connection ───────────────────────────────────────────────────────────────────────────────
@@ -1312,6 +1316,21 @@ impl Tcp {
         }
     }
 
+    /// End every open connection because the link under it changed (`Fault::LinkChanged`), and say how
+    /// many. Each is closed as a peer's reset closes one: bytes already received stay readable, and the slot
+    /// is reaped, its capability revoked, once its client has them, so the client's next call is refused
+    /// by the kernel at once instead of waiting on a connection that can no longer move. Listeners stay:
+    /// they hold a port, not an address.
+    pub fn end_for_link_change(&mut self) -> usize {
+        let mut ended = 0;
+        for c in self.conns.iter_mut().filter(|c| c.state != State::Closed) {
+            c.state = State::Closed;
+            c.fault = Fault::LinkChanged;
+            ended += 1;
+        }
+        ended
+    }
+
     /// Release a slot outright: the capability was revoked or the client vanished.
     pub fn forget(&mut self, rid: u64) {
         if let Some(c) = self.by_rid(rid) { c.reset(); }
@@ -1735,6 +1754,26 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
               "a connection over a radio offers 64 KiB, at a scale of 1, from the large arena", &mut pass, &mut fail);
     }
     *spare = c.rcv_big.take();
+
+    // ---- a link change ends every open connection, loudly, and keeps what was received (backlog/139 2) ----
+    t.reset(0, 0);
+    let a = t.connect(ctx, 21, peer, 80, net.peer_mac);
+    let b = t.connect(ctx, 22, peer, 81, net.peer_mac);
+    if let (Some(a), Some(b)) = (a, b) {
+        t.conns[a].state = State::Established;
+        t.conns[a].rcv_len = 5;                    // bytes received and not yet read by the client
+        let free = (0..MAX_CONNS).find(|&k| k != a && k != b);
+        check(t.end_for_link_change() == 2, "a link change ends the two open connections and says so", &mut pass, &mut fail);
+        check(t.conns[a].state == State::Closed && t.conns[a].fault == Fault::LinkChanged
+              && t.conns[b].state == State::Closed && t.conns[b].fault == Fault::LinkChanged,
+              "each is closed with the link change as its reason", &mut pass, &mut fail);
+        check(t.conns[a].readable() == 5 && !t.conns[a].reapable(),
+              "bytes received before the change stay readable, so the slot is not reaped under them", &mut pass, &mut fail);
+        check(free.is_some_and(|k| t.conns[k].fault == Fault::None), "a free slot is left alone", &mut pass, &mut fail);
+        check(t.end_for_link_change() == 0, "with nothing open, nothing is ended", &mut pass, &mut fail);
+    } else {
+        check(false, "two connection slots are available for the link-change check", &mut pass, &mut fail);
+    }
 
     (pass, fail)
 }

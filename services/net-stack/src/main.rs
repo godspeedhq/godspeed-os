@@ -3609,8 +3609,14 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
         // This is the one thing docs/wifi.md 2 did not foresee when it said this service needed no
         // change: the FRAME protocol is untouched, but no cable ever changed its address under the
         // stack, and a radio does.
-        if badge.is_none() && our_mac != [0u8; 6]
-            && matches!(pl.first(), Some(&0) | Some(&1) | Some(&3) | Some(&6) | Some(&12))
+        //
+        // A CONNECTION'S OWN REQUESTS ASK TOO (`backlog/139` 2). This was asked only on the control
+        // requests above, so a download, whose every request is badged with its connection, never asked:
+        // on the Pi 4 the cable came up mid-download over the radio, `nic-driver` moved the frames to the
+        // cable at once (the cable always wins), the replies went on to the radio's address, and the
+        // download stalled for fifteen seconds until `net` asked. Still at most every ADDR_CHECK_SECS.
+        if our_mac != [0u8; 6]
+            && (badge.is_some() || matches!(pl.first(), Some(&0) | Some(&1) | Some(&3) | Some(&6) | Some(&12)))
             && gs::task::epoch_secs_monotonic(&ctx) - last_addr_check_at >= ADDR_CHECK_SECS
         {
             last_addr_check_at = gs::task::epoch_secs_monotonic(&ctx);
@@ -3642,6 +3648,15 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     our_ip = d.our_ip; our_mac = d.our_mac; gw_mac = d.gw_mac; gw_known = d.gw_known; leased = d.leased; netmask = d.netmask; dns_server = d.dns_server; status = d.status;
                     // The access point is asked afresh on the new link, not compared with the old one's.
                     link_peer_seen = None;
+                    // EVERY OPEN CONNECTION BELONGS TO THE OLD LINK: its frames carry the old link's
+                    // address, its next hop is the old link's, and the peer answers the old address. Left
+                    // open it stalls until its retransmissions run out; ended here, its client is refused
+                    // at its next call and can start again on the new link (`backlog/139` 2).
+                    let ended = tcpst.end_for_link_change();
+                    if ended > 0 {
+                        ctx.log_fmt(format_args!(
+                            "net-stack: ended {} open connection(s) - they belonged to the old link; their clients are told at their next call", ended));
+                    }
                 } else if let (Some(was), Some(now)) = (roamed_from, peer) {
                     ctx.log_fmt(format_args!(
                         "net-stack: the radio rejoined through a different access point ({:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} -> {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}) - its lease and gateway may not hold there; re-configuring",
@@ -4039,6 +4054,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                                 tcp::Fault::Reset => "peer reset the connection",
                                 tcp::Fault::RetxExhausted => "no acknowledgement after 6 retransmissions",
                                 tcp::Fault::ConnectTimeout => "no answer to our SYN",
+                                tcp::Fault::LinkChanged => "the link changed under it",
                                 tcp::Fault::None => "no data and no fault (budget expired)",
                             }));
                         0
@@ -4135,6 +4151,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                                         tcp::Fault::Reset => "peer refused the connection",
                                         tcp::Fault::RetxExhausted => "no acknowledgement after 6 retransmissions",
                                         tcp::Fault::ConnectTimeout => "no answer to our SYN in time",
+                                        tcp::Fault::LinkChanged => "the link changed under it",
                                         tcp::Fault::None => "the connection table is full",
                                     },
                                     tcpst.last_state.name()));
