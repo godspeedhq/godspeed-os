@@ -1,8 +1,8 @@
 # 136. The Pi 4's radio is held by its 32 KiB window, and behind that by a one-line bus
 
 **Status: OPEN (2026-12-17). Step 1a (the receive queue) carded on the Pi 4 2026-12-21; step 1b (the window) carded
-the same day: 1.2 and 1.3 MiB/s, and the window is no longer the limit. Step 2 (the bus) built the
-same day, card owed. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
+the same day: 1.2 and 1.3 MiB/s, and the window is no longer the limit. Step 2 (the 4-bit bus) carded
+the same day: 1.5 and 1.8 MiB/s down, 759 and 790 KiB/s up. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2 and pi4 need network bandwidth update like we're
 doing for the visionfive?" - yes.**
 
 ## What was seen
@@ -107,4 +107,26 @@ bursts first, or a larger window turns frames away.
    above step 1b's 1.2 and 1.3 MiB/s if the bus is the limit (each pull was about 850 us, mostly wire time at
    one line and 25 MHz). **Watch the upload:** on the VisionFive the same change cut it to a quarter,
    unexplained; step 1b's 577 and 604 KiB/s are the figures to hold.
+
+   **Carded on the Pi 4 at `37103340` (2026-12-21)**, cable out, `net speed` twice. Both ends took it:
+   `host data bus 4-bit - CONTROL0 0x00000000 -> 0x00000002`, then `4-bit bus - card bus iface 0x40 -> 0x42,
+   host follows`; the firmware went up (stage 11 to stage 12 in 1.27 s), the radio joined, no fault.
+
+   | run | download | upload | round trip | segments with under two segments of window | most unread |
+   |---|---|---|---|---|---|
+   | step 1b, 1-bit | 1.2, 1.3 MiB/s | 577, 604 KiB/s | 39, 28 ms | 0, 0 | 54, 5 KiB |
+   | 1 | 1.5 MiB/s (25.0 MiB in 16.0 s) | 759 KiB/s | 42 ms | 0 | 59 KiB |
+   | 2 | 1.8 MiB/s (25.0 MiB in 13.6 s) | 790 KiB/s | 22 ms | 0 | 5 KiB |
+
+   A pull that brought a frame took 433 and 375 us (`wifi-driver: pulls this minute`), against about 850 us on
+   one line. **The upload ROSE** (about 30%), where on the VisionFive the same change cut it to a quarter, so that
+   loss is not a property of a 4-bit bus as such. No segment came ahead of a gap or
+   twice, and no frame was turned away.
+
+   **Seen during run 2's upload, and not explained:** twice, `a frame on the event channel is 0 bytes, which
+   cannot hold its 4-byte BDC header`, 87 ms apart, between them one `no transmit credit (seq 49, firmware max
+   49)` and one frame `nic-driver` could not send. Whether the 0-byte event frames happened on one line too is
+   not known: the earlier cards' logs were not kept. Recorded, not reasoned away; the next radio card says
+   whether they recur. Running out of credit is the firmware's flow control; the upload finished at full
+   size either way.
 3. The cable: find where its time goes first.
