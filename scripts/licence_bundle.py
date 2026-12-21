@@ -99,7 +99,8 @@ def main():
         shutil.copy(os.path.join(ROOT, f), out)
     shutil.copytree(os.path.join(ROOT, "LICENSES"), os.path.join(out, "LICENSES"))
 
-    meta = json.loads(run(["cargo", "metadata", "--format-version", "1", "--offline"]))
+    # `--locked`: the lock file decides every crate, and one not downloaded yet is fetched (spdx_check.py says why).
+    meta = json.loads(run(["cargo", "metadata", "--format-version", "1", "--locked"]))
     lines = ["# Third-party crates linked into GodspeedOS images", "",
              "Each crate's licence as it declares it, then the licence and notice files from its own source.", ""]
     for p in image_crates(meta):
