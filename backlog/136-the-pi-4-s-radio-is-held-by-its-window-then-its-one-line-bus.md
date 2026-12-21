@@ -220,6 +220,29 @@ bursts first, or a larger window turns frames away.
    Pi 4, cable in: start `net speed`, quit it with `q` during the download, run `net speed` again at once, and
    twice more; expected every upload to connect, and the abandoned connection released within 15 s.
 
+   **Carded at `707df9b4` (2026-12-21), the Pi 4.** The first boot's cable never settled (`PHY has not settled
+   on a speed`, `rx_pkt 0x0`, no DHCP offer); `nic-driver` is unchanged since the card before, and the hardware's
+   own receive count was 0, so a cable or switch-port matter, not this change. On the next try it came up after
+   bring-up, after two runs over the radio. Self-test PASS (77 checks), all four connections with their large
+   arenas, no fault, no panic.
+
+   | run | link | download | upload |
+   |---|---|---|---|
+   | 1 | radio | 1.7 MiB/s | 764 KiB/s |
+   | 2 | radio | quit with `q` at 17% of the download | - |
+   | 3, at once | radio | 1.8 MiB/s | 774 KiB/s |
+   | 4 | cable | 5.1 MiB/s | 1.4 MiB/s |
+   | 5 | cable | 5.5 MiB/s | 1.6 MiB/s |
+   | 6 | cable | quit with `q` at 14% of the download | - |
+   | 7, at once | cable | 5.9 MiB/s | 1.5 MiB/s |
+
+   Both runs straight after a quit connected and finished, which is what failed at `b16fdda3`. No `table is
+   full`, no wait for a slot. 12 connections opened, 10 reaped: the two abandoned ones were still held when the
+   log ended, as designed, since a slot is reclaimed only when the table is full and the connection unused for
+   15 s. With four, a run (two at once: the upload connects before the download is reaped) fits beside two
+   abandoned ones, and a third is reclaimed when needed. The cause stays open (below). `godspeed-pm` did not
+   panic at either quit this time, so that line (below) was seen once in three quits.
+
    **The other two ways, not taken, recorded:**
    - **A shorter idle limit when the table is full** (say 5 s). Risks taking the slot of a live client slow
      between two requests, which is why 15 s was chosen.
