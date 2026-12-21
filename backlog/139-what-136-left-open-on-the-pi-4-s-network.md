@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Not started.
+down. One change per card, in this order. Item 1 built and QEMU-checked 2026-12-21 (`05e70e9d`), card owed.
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -11,9 +11,30 @@ down. One change per card, in this order. Not started.
 download, `recv_timeout failed: EndpointDead - endpoint is gone; dying so the supervisor restarts us`, from
 `sdk/rust/src/service_context.rs` (`recv_timeout`). Not seen at the two quits of the four-connection card.
 
-**Not known:** why its own endpoint is gone while it still runs. Not guessed here; finding that out is the first
-step. **Done when:** a program quit by the operator ends without a panic line, and a service whose endpoint
+**Done when:** a program quit by the operator ends without a panic line, and a service whose endpoint
 really is gone still dies loudly.
+
+**Cause (2026-12-21), from the lines of that log:** `pipe: aborted` at 15:54:26.305 (the shell's quit, which
+kills the program), the panic at .320, and `kill_task: slot=15 'godspeed-pm' freed 205 frames` at .345. So the
+panic came while the kill was under way: the program ran on after it was marked Dead. `kill_task_by_slot` sends
+the task's core a wake straight after the Dead claim so the task stops at once (backlog/90 D14), but on AArch64
+that wake (`SGI_WAKE`) was acknowledged and nothing else (`kernel/src/arch/aarch64/exceptions.rs`). That breaks
+`wfi` on an idle core and leaves a core running the task in user mode where it was, until its next tick, up to a
+quantum: time enough to find its own endpoint killed and panic. On x86 the same wake enters the scheduler.
+
+**Built: `05e70e9d`.** When the wake interrupts user mode (vector 9) and the interrupted task is Dead, the
+handler enters the scheduler as the timer tick does from the same place, marked not a tick (backlog/90 D12).
+Any other wake still only breaks `wfi`; the neutral kernel is untouched. The SDK's panic stays: a service
+whose own endpoint is really gone still dies loudly. **QEMU (Pi 4 image, with a temporary line, not
+committed, printing each time the new path fired):** `chaos kill-storm` of `events` 40/40, `net-stack`
+30/30, `time` 30/30, `fs` 30/30 and `supervisor` 20/20, every round recovered, no panic, no fault; the new
+path fired 72 times, each a killed task taken off a core that was running it. **Card:** the Pi 4, cable in:
+`net speed`, quit with `q` during the download, five times; expected no `PANIC in service` line at any quit,
+each run after a quit connecting.
+
+**Recorded, not changed here:** the 32-bit ARM port's doorbell has the same shape (`arch/arm/irq.rs`, "a
+core that is running a task picks it up at its next tick"), deliberately, after a wedge; RISC-V not yet
+checked. Those are ports this item did not see fail.
 
 ## 2. A link that changes mid-connection is not followed
 
