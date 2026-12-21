@@ -401,6 +401,13 @@ pub struct Genet<'a> {
     /// Counter ticks in 10 ms, from the kernel's own calibration, read once so bring-up can say when it
     /// is 0 and the waits are counted rather than measured. The waits themselves are `gs::driver`'s.
     per_10ms: u64,
+    /// INSTRUMENT (`backlog/136` step 3): counter ticks spent in `receive`, the whole call and the byte copy
+    /// out of the arena within it, and the frames and bytes those ticks moved, since the last report. Said
+    /// with the counters every 8,192 frames, then zeroed, so each line is one window's average.
+    rx_ticks: core::cell::Cell<u64>,
+    copy_ticks: core::cell::Cell<u64>,
+    rx_frames: core::cell::Cell<u32>,
+    rx_bytes: core::cell::Cell<u64>,
 }
 
 /// Address of one ring CONTROL register - past the descriptors AND past nothing else, but past the
@@ -421,7 +428,11 @@ fn dma_reg(block: usize, reg: usize) -> usize {
 
 impl<'a> Genet<'a> {
     pub fn new(ctx: &'a ServiceContext, m: Registers, rx: Part, tx: Part) -> Self {
-        Genet { ctx, m, rx, tx, per_10ms: godspeed::driver::wait::ticks_per_10ms(ctx) }
+        Genet {
+            ctx, m, rx, tx, per_10ms: godspeed::driver::wait::ticks_per_10ms(ctx),
+            rx_ticks: core::cell::Cell::new(0), copy_ticks: core::cell::Cell::new(0),
+            rx_frames: core::cell::Cell::new(0), rx_bytes: core::cell::Cell::new(0),
+        }
     }
 
     fn rd(&self, off: usize) -> u32 {
@@ -1109,6 +1120,7 @@ impl<'a> Genet<'a> {
     /// Non-blocking by construction: a driver polling an idle network must get an immediate zero rather
     /// than holding its core waiting for traffic.
     fn receive(&self, dst: &mut [u8]) -> usize {
+        let t0 = godspeed::driver::wait::ticks(self.ctx);
         let prod = self.rd(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_PROD_INDEX)) & 0xFFFF;
         let cons = self.rd(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_CONS_INDEX)) & 0xFFFF;
         if cons == prod {
@@ -1124,9 +1136,11 @@ impl<'a> Genet<'a> {
         // copy size.
         let n = len.min(dst.len()).min(RX_BUF_LENGTH);
         let base = slot * RX_BUF_LENGTH;
+        let c0 = godspeed::driver::wait::ticks(self.ctx);
         for (i, b) in dst.iter_mut().enumerate().take(n) {
             *b = self.rx.read8(base + i);
         }
+        let c1 = godspeed::driver::wait::ticks(self.ctx);
 
         // Returning the descriptor to the hardware is what keeps receive alive past the first ring's
         // worth. A driver that reads frames without advancing the consumer index receives exactly
@@ -1138,10 +1152,36 @@ impl<'a> Genet<'a> {
         // Every 8,192th frame, the counters - the MAC's overflow and the ring's discard count say whether
         // frames were lost for want of a buffer, which nothing else here can (backlog/93). About one
         // line in 12 MB received.
+        let t1 = godspeed::driver::wait::ticks(self.ctx);
+        self.rx_ticks.set(self.rx_ticks.get().wrapping_add(t1.wrapping_sub(t0)));
+        self.copy_ticks.set(self.copy_ticks.get().wrapping_add(c1.wrapping_sub(c0)));
+        self.rx_frames.set(self.rx_frames.get().wrapping_add(1));
+        self.rx_bytes.set(self.rx_bytes.get().wrapping_add(n as u64));
         if cons.wrapping_add(1) & 0x1FFF == 0 {
             self.report_counters();
+            self.report_receive_time();
         }
         n
+    }
+
+    /// The INSTRUMENT's line (`backlog/136` step 3): of the time `receive` took per frame, how much was the
+    /// byte-at-a-time copy out of the arena, which is mapped Device-nGnRnE, so each byte is its own uncached
+    /// read. Nanoseconds from the kernel's calibration; said as uncalibrated, never guessed, without one.
+    fn report_receive_time(&self) {
+        let frames = self.rx_frames.get().max(1) as u64;
+        let per_10ms = self.per_10ms;
+        if per_10ms == 0 {
+            self.ctx.log("nic-driver: genet receive time - the counter is uncalibrated, so not measured");
+        } else {
+            let ns = |t: u64| t.saturating_mul(10_000_000) / per_10ms / frames;
+            self.ctx.log_fmt(format_args!(
+                "nic-driver: genet receive time - {} frames, {} bytes each: {} ns a frame in receive, {} ns of it copying out of the arena",
+                self.rx_frames.get(), self.rx_bytes.get() / frames, ns(self.rx_ticks.get()), ns(self.copy_ticks.get())));
+        }
+        self.rx_ticks.set(0);
+        self.copy_ticks.set(0);
+        self.rx_frames.set(0);
+        self.rx_bytes.set(0);
     }
 
     /// Queue one frame for transmission. `false` if the frame does not fit a buffer or the engine did

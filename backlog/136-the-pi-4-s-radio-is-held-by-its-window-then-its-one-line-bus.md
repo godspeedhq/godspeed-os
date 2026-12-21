@@ -129,4 +129,25 @@ bursts first, or a larger window turns frames away.
    not known: the earlier cards' logs were not kept. Recorded, not reasoned away; the next radio card says
    whether they recur. Running out of credit is the firmware's flow control; the upload finished at full
    size either way.
-3. The cable: find where its time goes first.
+3. **The cable: where its time goes (measured 2026-12-21).** The Pi 4 at `37103340`, the cable in (GENET, 1000
+   Mbit negotiated), `net speed` twice, no change made for it:
+
+   | run | download | upload | round trip | window nearly shut | most unread |
+   |---|---|---|---|---|---|
+   | 1 | 2.9 MiB/s (25.0 MiB in 8.4 s) | 1.4 MiB/s | 39 ms | 0 segments | 198 KiB of 256 |
+   | 2 | 2.9 MiB/s (25.0 MiB in 8.4 s) | 1.6 MiB/s | 26 ms | 0 segments | 3 KiB |
+
+   - **Not the window:** never near shut, no gap, nothing twice.
+   - **Not lost frames:** every counter line read `overflow 0x0 rx_discards 0x0`.
+   - **The driver, per frame.** Of 8.4 s, `net speed` spent 7.7 and 7.9 s waiting on `nic-driver`, over about
+     18,000 asks that brought 0.9 frames each: about 430 us a frame. The ring was not the limit; it held 20 to 73
+     frames waiting each time the counters were read (`rx_prod - rx_cons`), so frames arrived faster than they
+     were taken.
+   - **One frame an ask, by construction.** A batch reply is `BATCH_MSG_MAX`, 3,072 bytes, and the batch stops
+     when a further full frame (`FRAME_MAX`, 1,600) might not fit, so after one 1,514-byte frame it always stops.
+   - **The copy, suspected and not yet measured.** `receive` copies each frame out of the arena one byte at a
+     time, and the arena is mapped Device-nGnRnE, so a full frame is about 1,500 uncached reads.
+
+   So the time is in `nic-driver`, per frame, and two candidates share it: the byte copy, and an IPC round trip
+   for every frame. **Next card, an instrument only:** `receive` times itself and its copy, and says both with
+   the counters every 8,192 frames (`genet receive time`). Whichever dominates is the change after it.
