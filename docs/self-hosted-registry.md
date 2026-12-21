@@ -43,7 +43,8 @@ These are the rules of this machine's client, `services/godspeed-pm`:
 
 - **The address is `https://host[:port][/path/]`.** The host must be a DNS name, not an IP address, because
   TLS checks the certificate against it. A path is allowed, so a registry can live in a folder of a larger
-  site, and it must end in `/`. Plain `http://` is refused.
+  site, and it must end in `/`. A lab registry may be plain `http://`, whose host may also be an IPv4
+  address (section 4); the TLS rules in the next two points are for `https://` alone.
 - **TLS 1.3, with an ECDSA certificate** (P-256 or P-384). The client offers `TLS_AES_128_GCM_SHA256` with
   X25519 only. **RSA is not supported**: a server whose certificate chain is RSA cannot be reached. Let's
   Encrypt issues ECDSA certificates.
