@@ -82,6 +82,14 @@ this item was seen in. **Recorded:** the client's line names the wrong cause. Th
 `LinkChanged`, but the revoked capability reaches `gs::net::Stream::recv` as end of stream, so `net speed`
 reports the server closing it.
 
+**The same boot, the cable plugged in while idle (2026-12-22).** `nic-driver: genet link came up after
+bring-up` at 09:33:55.807, with no download running; net-stack re-configured for the cable only at 09:34:21.727,
+when `net` asked, 26 s later. Nothing was open, so nothing was lost, and the two `net speed` runs after it went
+over the cable (7.8 and 5.4 MiB/s down, 1.6 and 1.5 MiB/s up). It shows a gap in `3ce36e45`: a connect (op 23)
+is neither a connection's request nor one of the ops that ask, so a `net speed` run before `net` would connect
+from the radio's address over the cable and be ended by its first request's check, a loud failure rather than
+a stall. The plug-in during a radio download is still owed.
+
 ## 3. The radio's 0-byte event frames
 
 **Seen:** twice in one radio upload at step 2 (`a frame on the event channel is 0 bytes, which cannot hold its
