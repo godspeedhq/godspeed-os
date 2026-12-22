@@ -114,4 +114,24 @@ the same lesson was learned on the Pi 2 on 2026-10-27, when single-block round t
 `read_at` that reads its contiguous stretch with one run would make 2 requests per chunk where it makes 8. That
 is a change to `fs`, which every reader on every board goes through, so it waits for the card's number.
 
-**Next step:** a card of the `disk` row. `/big.bin` by cable, and `q` part way through one.
+## The third card (Pi 4, `897d21ea`, image `90098a17...`, 2026-12-22 13:11)
+
+- **The `disk` row confirmed it:** by cable, 470 KiB/s, and **15,331 ms of 20,761 ms in `read_at`**, 2813 reads at
+  5.5 ms each. The other 5.4 s carried 10 MB, about 1.8 MiB/s, which is what the cable carries.
+- **`q` works.** At 14% `godspeed-pm` ended and the prompt came back. `fs` then said once that its reply to the
+  gone reader failed, which is loud and correct.
+
+**Fix (`2210686b`):** `fs`'s `read_at` reads each stretch of consecutive data blocks with `block_read_run` (up to
+7 per request), checks every block's CRC (`data_crc_ok`, shared with `data_read`), and reads a run that did not
+arrive whole block by block. In QEMU the disk's share fell from 2977 ms to 1034 ms for the same 296 reads.
+`fs-corrupt` passes 14 of 14 (a bad block is still refused), `fs-frag` 11 of 11, `fs-large` 1 of 1, and
+`osdev test upload` 12 of 12. `fs-window` and `files` were not run.
+
+**On the operator's word, a `via` row on `upload`'s and `download`'s cards** ("what it used (wifi or ethernet
+cable) ... That way, I don't need to be typing net to make sure"). net-stack already asks `nic-driver` which link
+carries the frames on every connect, so the connect answer now passes it on (`[1, via]`).
+`gs::net::Stream::link()` is new (`aa40ba3f`), and no authority was added. `osdev test upload` checks it
+says `cable` on QEMU's e1000, and `osdev test net-speed` still passes 16 of 16.
+
+**Next step:** a card of both (image `2b7a021b...`). `/big.bin` up by cable, then by radio, with the `via`,
+`speed` and `disk` rows, and a `download` showing its `via`.
