@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 built and QEMU-checked (`3ce36e45`); carded cable-out 2026-12-22, cable-in owed.
+down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 carded both ways 2026-12-22 (`3ce36e45`); its connect check (`816c1632`) owes a card by address.
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -89,6 +89,21 @@ over the cable (7.8 and 5.4 MiB/s down, 1.6 and 1.5 MiB/s up). It shows a gap in
 is neither a connection's request nor one of the ops that ask, so a `net speed` run before `net` would connect
 from the radio's address over the cable and be ended by its first request's check, a loud failure rather than
 a stall. The plug-in during a radio download is still owed.
+
+**Carded at `3ce36e45` (2026-12-22), the cable plugged in during a radio run: PASSES.** The cable came up at
+09:37:40.905 during the upload; `the link's address changed (98:fe:54:1c:dc:54 -> 02:00:00:00:00:01)` at
+41.454, a lease at 43.480 (the DHCP answer took 2.0 s, against 75 ms at the pull; not looked into), `ended 1
+open connection(s)` at 43.524, and `net speed` ended at 43.785 with `the upload failed: the connection broke
+before the answer was complete`. The next run went over the cable, 7.1 MiB/s down, 1.7 MiB/s up. No panic.
+Both directions now meet **Done when**.
+
+**The connect gap closed: `816c1632`.** Ops 21 and 23 ask for the link's address too, before they connect.
+x86 `osdev test net-speed` 16 passed, no false link change. **Carded 2026-12-22 (10:07), not yet the case it
+closes:** the cable plugged in and `net speed` run at once, and the re-configure (32.444) came before the
+connect (`op 23 reached dispatch` at 32.604), the run over the cable at 6.6 MiB/s. But `net speed` resolves
+its name first (`gs::net::Net::resolve`, op 1, which already asked), and `op 23 reached dispatch` is logged
+before the check runs, so the change was seen by the name lookup, not the connect. A connect by address,
+which sends no lookup, is the case: `tcp <ip> <port>` (op 21 alone) after plugging the cable in.
 
 ## 3. The radio's 0-byte event frames
 
