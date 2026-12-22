@@ -716,12 +716,12 @@ impl Installed {
             req.bdf = 0;
             if req.hw_flags & godspeed_sdk::service_context::hwclass::PCI != 0 {
                 let class = req.hw_flags & 0x00FF_FFFF;
-                req.bdf = crate::pci_device_for(ctx, pkg, class, false).ok_or_else(|| text(format_args!(
+                req.bdf = crate::pci_device_for(ctx, pkg, class, false).map_err(|_| text(format_args!(
                     "no device of its class {:06x} was named by hw-enumerator on this machine, so it is given none", class)))?;
             }
             // The EHCI kind names its device as a class does (backlog/fixed/129).
             if req.hw_flags & !hwclass::PCI_CONFINE == hwclass::EHCI {
-                req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, false).ok_or_else(|| text(format_args!(
+                req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, false).map_err(|_| text(format_args!(
                     "no EHCI was named by hw-enumerator on this machine, so it is given none")))?;
             }
             // The xHCI and NIC kinds: a card on the bus where there is one, else the SoC's controller (backlog/fixed/130).
