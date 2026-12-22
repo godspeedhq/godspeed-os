@@ -125,7 +125,13 @@ is a change to `fs`, which every reader on every board goes through, so it waits
 7 per request), checks every block's CRC (`data_crc_ok`, shared with `data_read`), and reads a run that did not
 arrive whole block by block. In QEMU the disk's share fell from 2977 ms to 1034 ms for the same 296 reads.
 `fs-corrupt` passes 14 of 14 (a bad block is still refused), `fs-frag` 11 of 11, `fs-large` 1 of 1, and
-`osdev test upload` 12 of 12. `fs-window` and `files` were not run.
+`osdev test upload` 12 of 12. Run later the same day, all passing: `fs-window`, `fs-restart`,
+`file-cap`, `fs-scrub`, `fs-ioretry`, `fs-cache`, `fs-twoclient`, and `download` (14 of 14, with its `via` row).
+`files` passes 269 of 270, every file check among them, once the scripts it types were quoted (`477eb0d7`: the
+prompt has run gsh itself since `1e5ac149`). The one failure is not this change's: after a storm that killed
+`hw-enumerator` while the supervisor was starting `block-driver`, the driver was started with no PCI device and
+nothing gave it one later, so storage stayed down. It passed in the run before; the supervisor code is
+`ea2a18f4`'s (2026-12-14, in v0.33.0). Put to the operator, not fixed here.
 
 **On the operator's word, a `via` row on `upload`'s and `download`'s cards** ("what it used (wifi or ethernet
 cable) ... That way, I don't need to be typing net to make sure"). net-stack already asks `nic-driver` which link
