@@ -1,7 +1,9 @@
 # 140. There is no `upload` utility: a file on this machine cannot be sent to a web server
 
-**Status: OPEN (2026-12-22).** Opened on the operator's word: "there's no "upload" utility (new backlog, create an
-upload utility)". Nothing is built yet; this entry is the design to settle first.
+**Status: OPEN - built and QEMU-verified, card owed (2026-12-22).** Opened on the operator's word: "there's no "upload"
+utility (new backlog, create an upload utility)", and built on "a quick win, create the upload utility please and
+we can move that to fixed when done". Built in `86692045` and `eac72cf5`; what was decided, and how, is under
+**Built** at the end. Moves to `fixed/` once a card has sent a file.
 
 ## What there is
 
@@ -36,4 +38,34 @@ trusted roots, so it is given no new authority. That is to confirm against its c
    bytes the server received are the file's, a refused upload is named, and a quit with `q` leaves the server
    told nothing more.
 
-**Next step:** the operator's answers to 1 and 2, then the spec `utilities/<NN>_upload.md`, then the build.
+## Built (2026-12-22)
+
+`upload <file> to <link> [post]`, spec `utilities/67_upload.md`, in `services/godspeed-pm/src/upload.rs`. The
+four questions were settled as follows (my choices, made to get it built; each is easy to change):
+
+1. **`PUT` by default, `POST` by the word `post`.** Both send the file as a raw `application/octet-stream` body.
+   `multipart/form-data` is not built: a server that only takes a browser form refuses it, with its status.
+2. **A 2xx is success**, and the card shows its status. A redirect is reported with where it pointed and is not
+   followed. Neither `201`'s `Location` nor the body's first line is shown, only the status: the smallest honest
+   answer, and the spec says so.
+3. **No resume**, in the spec under what it does not do.
+4. **The test** is `osdev test upload`, against the new `scripts/upload_server.py` (also the server for a PC on
+   the operator's network). 11 checks pass: PUT and POST each deliver every byte with a matching SHA-256 (1 MiB
+   plus 1234 bytes, a pattern rather than zeroes); a 403 is named and shows no success card; a missing file, a
+   non-http link and a bad command are each refused. **Not checked by the suite:** `q` mid-upload. The harness
+   cannot press a key at the right moment, so that is the card's to show.
+
+**One sender of a body, not two.** `net speed`'s two kinds of connection (plain and TLS, the `Http` trait) moved
+from `speed.rs` to `services/godspeed-pm/src/conn.rs`, and `post` takes its method. So `upload` and `net speed`'s
+upload send a body by the same code. `osdev test net-speed` still passes, 16 of 16.
+
+**No new authority.** `godspeed-pm` already holds `fs` (download writes files), the network, the clock and the
+roots; its contract is unchanged.
+
+**A security review of the test server** (`eac72cf5`): with `--save`, a name that is not plain letters, digits,
+`.`, `_` and `-` is refused, which rules out a drive, folder or device name. The file is made exclusively and
+published by a link, so nothing is replaced. A path is printed with escapes, and an early refusal closes its
+connection.
+
+**Next step:** a card. Upload over plain http to `scripts/upload_server.py` on the PC, once by cable and once by
+WiFi, and quit one part way through with `q`.
