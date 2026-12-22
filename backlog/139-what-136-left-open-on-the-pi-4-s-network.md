@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 built and QEMU-checked (`3ce36e45`), card owed.
+down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 built and QEMU-checked (`3ce36e45`); carded cable-out 2026-12-22, cable-in owed.
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -70,6 +70,17 @@ so the switch itself is the card's. **Card:** the Pi 4, the radio joined, the ca
 plug the cable in during the download; expected within about 2 s `the link's address changed ...
 re-configuring` and `ended 1 open connection(s)`, `net speed` reporting the download failed rather than
 sitting, and the next `net speed` over the cable. Then the other way: the cable out during a download.
+
+**Carded at `3ce36e45` (2026-12-22), the Pi 4, cable in at boot: the cable-out direction PASSES.**
+`net speed` over the cable, 5.6 MiB/s down, 1.5 MiB/s up. A second run, the cable pulled at 39% of the
+download: the last progress line at 09:31:45.846, `nic-driver: the cable is out` at 47.132, `the link's
+address changed (02:00:00:00:00:01 -> 98:fe:54:1c:dc:54) ... re-configuring` at 47.146, a new lease
+(192.168.4.34) at 47.221, `ended 1 open connection(s)` at 47.271, and `net speed` ended at 47.596 with `the
+server closed the connection before the answer was complete`. A third run over the radio finished: 1.8 MiB/s
+down, 773 KiB/s up. No panic. **Not yet shown:** the cable plugged in during a radio download, the direction
+this item was seen in. **Recorded:** the client's line names the wrong cause. The connection's fault is
+`LinkChanged`, but the revoked capability reaches `gs::net::Stream::recv` as end of stream, so `net speed`
+reports the server closing it.
 
 ## 3. The radio's 0-byte event frames
 
