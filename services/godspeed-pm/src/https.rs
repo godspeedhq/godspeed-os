@@ -218,18 +218,18 @@ impl Session<'_, '_, '_, '_> {
         self.stream.spent().ok()
     }
 
-    /// POST `len` bytes to `path`, the body written piece by piece by `fill` into the buffer it is given, which
+    /// `method` (`POST` or `PUT`) `len` bytes to `path`, the body written piece by piece by `fill` into the buffer it is given, which
     /// returns how much it wrote. `fill` returning 0 stops the upload where it is (a time cap): the session ends
     /// with it and the answer is `Ok(None)`. Otherwise the server's answer, its body read to its end and dropped.
     /// `sent` is told the body's bytes as each piece is taken by `net-stack`.
-    pub fn post(&mut self, path: &str, len: u64, fill: &mut dyn FnMut(&mut [u8]) -> usize,
+    pub fn post(&mut self, method: &str, path: &str, len: u64, fill: &mut dyn FnMut(&mut [u8]) -> usize,
                 sent: &mut dyn FnMut(u64)) -> Result<Option<Head>, Fail> {
         if self.broken {
             return Err(Fail::Closed);
         }
         self.moved();
         let mut req = [0u8; 512];
-        let n = post_request(&mut req, self.host, path, len);
+        let n = post_request(&mut req, method, self.host, path, len);
         let sealed = self.tls.seal(&req[..n], self.out).map_err(Fail::Tls)?;
         self.send_out(sealed)?;
         // A piece and its record fit `out`: the record's header, its type byte and its tag are 22 bytes.
@@ -430,8 +430,8 @@ pub(crate) fn request(out: &mut [u8; 512], host: &str, path: &str) -> usize {
     n
 }
 
-/// A POST of `len` bytes of octets, kept alive like [`request`]: the head only, the body follows it.
-pub(crate) fn post_request(out: &mut [u8; 512], host: &str, path: &str, len: u64) -> usize {
+/// A `POST` or `PUT` of `len` bytes of octets, kept alive like [`request`]: the head only, the body follows it.
+pub(crate) fn post_request(out: &mut [u8; 512], method: &str, host: &str, path: &str, len: u64) -> usize {
     let mut digits = [0u8; 20];
     let mut d = digits.len();
     let mut v = len;
@@ -443,7 +443,7 @@ pub(crate) fn post_request(out: &mut [u8; 512], host: &str, path: &str, len: u64
     }
     let len_text = core::str::from_utf8(&digits[d..]).unwrap_or("0");
     let mut n = 0usize;
-    for part in ["POST ", path, " HTTP/1.1\r\nHost: ", host, "\r\nUser-Agent: godspeed/0.2\r\nAccept: */*\r\n",
+    for part in [method, " ", path, " HTTP/1.1\r\nHost: ", host, "\r\nUser-Agent: godspeed/0.2\r\nAccept: */*\r\n",
                  "Content-Type: application/octet-stream\r\nContent-Length: ", len_text, "\r\nConnection: keep-alive\r\n\r\n"] {
         let b = part.as_bytes();
         let take = b.len().min(out.len() - n);

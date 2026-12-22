@@ -2510,6 +2510,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "ask"     => cmd_ask(ctx, s["ask".len()..].trim()),
         "godspeed" => cmd_godspeed(ctx, cwd, s["godspeed".len()..].trim()),
         "download" => cmd_download(ctx, cwd, s["download".len()..].trim()),
+        "upload"   => cmd_upload(ctx, cwd, s["upload".len()..].trim()),
         "ping"    => cmd_ping(ctx, s["ping".len()..].trim(), out),
         "sock"    => cmd_sock(ctx, out),
         "tcp"     => cmd_tcp(ctx, &args[..argc], out),
@@ -6017,6 +6018,7 @@ const UTILS: &[&str] = &[
     "ask",
     "godspeed",
     "download",
+    "upload",
     "background", "jobs", "foreground",
     "first", "last",
     // record-pipe verbs (pipe-only stages; see docs/records.md)
@@ -6287,6 +6289,13 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("audio system sounds on | off", "the short sounds the system makes on its own: an error, a refusal, a finished job, a USB plug", "audio system sounds off"),
             ("audio status | write <path>", "a report is data: pipe status or info", "audio status | write /audio.txt"),
         ], true),
+        "upload" => help_block(ctx, "upload", "a file from here, sent to a web server", &[
+            ("upload <file> to <link>", "sent as the body of a PUT to that link; https:// is checked, http:// is sent and said to be unchecked", "upload notes.txt to http://192.168.4.40:8000/notes.txt"),
+            ("upload <file> to <link> post", "sent as the body of a POST instead, for a server that takes one", "upload a.bin to https://example.com/in post"),
+            ("while it runs", "a bar with the percentage, the size and the time left; [q] quits, and the server is sent nothing more", ""),
+            ("the answer", "a 2xx is the server taking it; anything else is said with its status, and a redirect is not followed - it would send the file twice", ""),
+            ("no resume", "a broken upload starts again from the beginning: HTTP has no common way to continue one", ""),
+        ], false),
         "download" => help_block(ctx, "download", "a file from a web server, saved here", &[
             ("download <link>", "saved in this folder, named from the link's last part; https:// is checked, http:// is taken and said to be unchecked", "download https://example.com/file.zip"),
             ("download <link> to <file>", "saved as that file instead", "download https://example.com/a.bin to /users/default/a.bin"),
@@ -16146,6 +16155,30 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     let path = core::str::from_utf8(path).unwrap_or("");
     let mut q = [0u8; 512];
     godspeed_show(ctx, fmt_into(&mut q, format_args!("download {} {}", link, path)))
+}
+
+/// `upload <file> to <link> [post]` (`utilities/67_upload.md`): the file's path resolved here, the rest in the
+/// package manager's program beside `download`.
+#[inline(never)]
+fn cmd_upload(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
+    let mut words = arg.split_whitespace();
+    let (file, link, post) = match (words.next(), words.next(), words.next(), words.next(), words.next()) {
+        (Some(f), Some("to"), Some(l), None, None) => (f, l, false),
+        (Some(f), Some("to"), Some(l), Some("post"), None) => (f, l, true),
+        _ => {
+            gs::io::println(ctx, "usage: upload <file> to <link> [post] - `upload help` says more");
+            return Err(ShellError::Unknown);
+        }
+    };
+    if !link.starts_with("http://") && !link.starts_with("https://") {
+        gs::io::println(ctx, "upload: a link begins http:// or https://");
+        return Err(ShellError::Unknown);
+    }
+    let mut pbuf = [0u8; PATH_MAX];
+    let Some(path) = resolve_or_err(ctx, cwd, file, &mut pbuf) else { return Err(ShellError::Unknown) };
+    let path = core::str::from_utf8(path).unwrap_or("");
+    let mut q = [0u8; 512];
+    godspeed_show(ctx, fmt_into(&mut q, format_args!("upload {} {}{}", path, link, if post { " post" } else { "" })))
 }
 
 /// `godspeed registry [add | use]`, `godspeed config [set]`, `godspeed check`

@@ -13088,6 +13088,121 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// `osdev test upload` (backlog/140): `upload` against `scripts/upload_server.py` on loopback, which QEMU's user
+/// network brings to the guest as 10.0.2.2. The server prints each body's SHA-256; the file's own is checked against it.
+pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u32) {
+    use std::io::BufRead;
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("upload: PASS - {}", $label); pass += 1; }
+        else { println!("upload: FAIL - {}", $label); fail += 1; }
+    }; }
+    let want = std::process::Command::new("python")
+        .args(["-c", "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())", expected])
+        .output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if want.len() != 64 { eprintln!("upload: could not hash {expected} on this host"); std::process::exit(1); }
+    let size = std::fs::metadata(expected).map(|m| m.len()).unwrap_or(0);
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    let sport = pick_free_port();
+    let mut server = match std::process::Command::new("python")
+        .args(["scripts/upload_server.py", "--bind", "127.0.0.1", "--port", &sport.to_string()])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(s) => s,
+        Err(e) => { eprintln!("upload: cannot start scripts/upload_server.py ({e})"); std::process::exit(1); }
+    };
+    let served: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    if let Some(out) = server.stdout.take() {
+        let s2 = Arc::clone(&served);
+        thread::spawn(move || { for l in std::io::BufReader::new(out).lines().map_while(Result::ok) { s2.lock().unwrap().push(l); } });
+    }
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-cpu",     "qemu64,+rdrand",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { let _ = server.kill(); eprintln!("upload: QEMU launch failed: {e}"); std::process::exit(1); }
+    };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); let _ = server.kill(); eprintln!("upload: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); let _ = server.kill(); eprintln!("upload: never reached a prompt"); std::process::exit(1);
+    }
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let _ = collect_until(&buf, &mut cursor, b"echo reply (ping OK)", Duration::from_secs(60));
+    let shown = |t: &str| t.trim_end_matches("gsh>").trim().to_string();
+    let saw = |what: &str| served.lock().unwrap().iter().any(|l| l.contains(what));
+
+    // A PUT, the default: the card, then the server's own count and digest of what arrived.
+    let card = run!(format!("upload /up.bin to http://10.0.2.2:{sport}/up.bin\r").as_bytes(), 120);
+    println!("upload: `upload /up.bin to http://10.0.2.2:{sport}/up.bin` said:\n{}", shown(&card));
+    check!(card.contains("sent") && card.contains("/up.bin") && card.contains("as PUT") && card.contains("HTTP 201"),
+           "a PUT is sent, and the card names the file, the method and the server's 201");
+    check!(card.contains("NOT checked"), "plain http is said to be unchecked");
+    thread::sleep(Duration::from_millis(500));
+    check!(saw(&format!("PUT /up.bin  {size} of {size} bytes")), "the server received every byte, by PUT");
+    check!(saw(&want), "and what it received is the file: the SHA-256s match");
+
+    // POST, by its word.
+    let post = run!(format!("upload /up.bin to http://10.0.2.2:{sport}/in post\r").as_bytes(), 120);
+    check!(post.contains("as POST") && post.contains("HTTP 200"), "`post` sends a POST, and the server's 200 is shown");
+    thread::sleep(Duration::from_millis(500));
+    check!(saw(&format!("POST /in  {size} of {size} bytes")), "the server received every byte, by POST");
+
+    // Refused: the server's status is said, and it is a failure.
+    let refused = run!(format!("upload /up.bin to http://10.0.2.2:{sport}/refuse/up.bin\r").as_bytes(), 120);
+    check!(refused.contains("HTTP 403") && refused.contains("did not take the file") && !refused.contains("as PUT"),
+           "a refusal is named by its status, and no success card is shown");
+
+    // What is not there, and what is not a link.
+    let missing = run!(format!("upload /nosuch.bin to http://10.0.2.2:{sport}/x\r").as_bytes(), 60);
+    check!(missing.contains("does not exist"), "a file that is not there is said");
+    let nolink = run!(b"upload /up.bin to ftp://10.0.2.2/x\r", 30);
+    check!(nolink.contains("begins http://"), "a link that is not http or https is refused before anything runs");
+    let usage = run!(b"upload /up.bin\r", 30);
+    check!(usage.contains("usage: upload"), "a command without `to <link>` says how it is used");
+    check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
+
+    for l in served.lock().unwrap().iter() { println!("upload: the server saw: {}", l.trim()); }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::write("build/tests/upload_serial.log", &*buf.lock().unwrap());
+    println!("\nupload: {pass} passed, {fail} failed (serial: build/tests/upload_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `scripts/simulated_registry.py` on this host's port 8443, as `registry.10-0-2-2.sslip.io`, serving `folder` as
 /// plain files. The child and the lines it prints (`served <status> <path>`).
 /// Its port is in the images and the guest's settings, so it cannot move: a port in use is said, not worked around.

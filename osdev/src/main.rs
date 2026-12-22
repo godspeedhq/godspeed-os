@@ -1796,6 +1796,7 @@ fn cmd_test(suite: &str) {
         "driver-packages" => run_driver_packages_test(),
         "download"       => run_download_test(),
         "net-speed"      => run_net_speed_test(),
+        "upload"         => run_upload_test(),
         "self-hosted-registry" => run_self_hosted_registry_test(),
         "fs-metafull"    => run_fs_metafull_test(),
         "fs-unplug"      => run_python_suite("fs: pull the DISK out mid-write (§3.7)", "fs_unplug.py"),
@@ -4233,6 +4234,28 @@ fn run_download_test() {
     gsfs_add_file(persist, "big.bin", &big);
     gsfs_layout(persist);
     crate::shell_test::run_download(&image_path, persist, 2);
+}
+
+/// `osdev test upload` (backlog/140): `upload` against `scripts/upload_server.py` on this host. Offline.
+fn run_upload_test() {
+    println!("\n=== upload: a file sent to a server on this host ===");
+    build_blockdev_fs("selftest", "");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_upload.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    // 1 MiB and a little, so the last piece is short and no length is a round number: a pattern, not zeroes,
+    // so a piece sent twice or out of order changes the digest.
+    let up: Vec<u8> = (0..(1024 * 1024 + 1234u32)).map(|k| (k * 31 + k / 997) as u8).collect();
+    gsfs_add_file(persist, "up.bin", &up);
+    gsfs_layout(persist);
+    std::fs::write("build/tests/upload_expected.bin", &up).expect("write the expected file");
+    crate::shell_test::run_upload(&image_path, persist, "build/tests/upload_expected.bin", 2);
 }
 
 /// `osdev test net-speed` (backlog/fixed/119): `net speed` against `scripts/speed_server.py` on this host. Offline.
