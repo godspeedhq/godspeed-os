@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 fixed and carded both ways 2026-12-22 (`3ce36e45`, `816c1632`). Item 3 carded and fixed (`a79dd017`), its card owed.
+down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 fixed and carded both ways 2026-12-22 (`3ce36e45`, `816c1632`). Item 3 fixed and carded 2026-12-22 (`a79dd017`). Item 4 is the operator's to choose.
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -149,6 +149,12 @@ and 786 KiB/s up, no panic.
 `parse_event` takes no payload as no event. A body of one to three bytes is still described and reported.
 Pi 4 image built, QEMU boots to `gsh>`. **Card:** as above; expected no `a frame on the event channel is 0
 bytes` and no `short event frame`, and `wifi debug stats` counting header-only frames.
+
+**Carded at `a79dd017` (2026-12-22, 10:57), the Pi 4 on the radio, three `net speed` runs. FIXED.** Neither
+line appeared; the runs were 1.7, 2.1 and 1.9 MiB/s down, 747, 773 and 767 KiB/s up, no panic. Weak evidence
+on its own (the card before met one such frame in three runs, and a run may meet none), so the fix rests on
+the instrument's reading of the one it met. The capture ended in `wifi debug stats`' control rows, before the
+header-only count.
 
 ## 4. net-stack is not told when a connection's holder dies
 
