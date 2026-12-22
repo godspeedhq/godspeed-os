@@ -557,6 +557,7 @@ gs memory variant AllocError::Failed
 gs net const NET_SECS: i64
 gs net const SOCKET_SECS: i64
 gs net const TCP_SECS: i64
+gs net enum Link derive(Clone,Copy,Debug,Eq,PartialEq)
 gs net field Spent.drain_ms:u32
 gs net field Spent.drains:u32
 gs net field Spent.drains_empty:u32
@@ -608,6 +609,7 @@ gs net method Socket::fn send_to(&mut self,_:Ipv4,_:u16,_:&[u8],_:&mut[u8])->Res
 gs net method Socket::fn take_held(&mut self)->Option<Message>
 gs net method Status::fn usable(&self)->bool
 gs net method Stream::fn close(mut self)->Result<(),Error>
+gs net method Stream::fn link(&self)->Option<Link>
 gs net method Stream::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
 gs net method Stream::fn send(&mut self,_:&[u8])->Result<usize,Error>
 gs net method Stream::fn spent(&mut self)->Result<Spent,Error>
@@ -620,6 +622,8 @@ gs net struct Spent derive(Clone,Copy,Debug,Default,Eq,PartialEq) non_exhaustive
 gs net struct Status derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs net struct Stream<'n,'a:'n>
 gs net use crate::addr::Ipv4
+gs net variant Link::Cable
+gs net variant Link::Radio
 gs prelude use crate::error::Error
 gs prelude use crate::file::File
 gs prelude use crate::fs::Fs
