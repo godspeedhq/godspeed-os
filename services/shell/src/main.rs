@@ -6290,7 +6290,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("audio status | write <path>", "a report is data: pipe status or info", "audio status | write /audio.txt"),
         ], true),
         "upload" => help_block(ctx, "upload", "a file from here, sent to a web server", &[
-            ("upload <file> to <link>", "sent as the body of a PUT to that link; https:// is checked, http:// is sent and said to be unchecked", "upload notes.txt to http://192.168.4.40:8000/notes.txt"),
+            ("upload <file> to <link>", "sent as the body of a PUT to that link; https:// is checked, http:// is sent and said to be unchecked", "upload notes.txt to http://192.168.4.40:8081/notes.txt"),
             ("upload <file> to <link> post", "sent as the body of a POST instead, for a server that takes one", "upload a.bin to https://example.com/in post"),
             ("while it runs", "a bar with the percentage, the size and the time left; [q] quits, and the server is sent nothing more", ""),
             ("the answer", "a 2xx is the server taking it; anything else is said with its status, and a redirect is not followed - it would send the file twice", ""),
