@@ -3615,8 +3615,14 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
         // on the Pi 4 the cable came up mid-download over the radio, `nic-driver` moved the frames to the
         // cable at once (the cable always wins), the replies went on to the radio's address, and the
         // download stalled for fifteen seconds until `net` asked. Still at most every ADDR_CHECK_SECS.
+        //
+        // SO DOES A REQUEST THAT OPENS ONE (op 21, OP_CONNECT). With nothing open, nothing else asks: on the
+        // Pi 4 a cable plugged in while idle was noticed only when `net` asked, 26 s later, and a connect
+        // before that would have left from the radio's address over the cable, to be ended by its own
+        // first request's check. Asked first, the connection starts on the link that carries it.
         if our_mac != [0u8; 6]
-            && (badge.is_some() || matches!(pl.first(), Some(&0) | Some(&1) | Some(&3) | Some(&6) | Some(&12)))
+            && (badge.is_some()
+                || matches!(pl.first(), Some(&0) | Some(&1) | Some(&3) | Some(&6) | Some(&12) | Some(&21) | Some(&OP_CONNECT)))
             && gs::task::epoch_secs_monotonic(&ctx) - last_addr_check_at >= ADDR_CHECK_SECS
         {
             last_addr_check_at = gs::task::epoch_secs_monotonic(&ctx);
