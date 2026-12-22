@@ -39,4 +39,39 @@ backlog." Kernel work: designed and put to the operator before anything is built
 4. **What it costs to re-check.** MISCIS-Lean, the Kani and Creusot proofs of the capability files, and the
    source-order gates (`scripts/source_order_check.py`), then a card on every port.
 
-**Next step:** the design of 1 and 2, written here and put to the operator.
+## Design proposed (2026-12-22, read from the code, NOTHING BUILT)
+
+**What the code says, which the above did not know:**
+
+- **A client's capability cannot move.** SEC-7 takes GRANT off a delegated capability on delivery
+  (`narrow_embedded_for_receiver`), and `DeriveCap`, `SendWithCap` and an install each need GRANT. Once delivered
+  it stays in one table until it is removed, revoked, or its holder dies.
+- **Owners keep no copy.** `net-stack` and `fs` mint, send a duplicate, and remove their own.
+- **Correction:** a holder's death does NOT empty its table. The table stays as it was and stops being readable
+  (`task_valid` is false for `Dead`) until the slot is reused. A count would have to walk it at death.
+- **In flight** a capability sits in a queued message, a reply place or a blocked sender's record, all under the
+  routing table's lock.
+
+**A. A count per resource**, as item 1 above has it. Every insert, remove, derive, delivery, drop and death adjusts
+it, and so does every place a message is lost: the endpoint drain, `take_blocked_sender`,
+`forget_blocked_sender`, `withdraw_blocked_send`, `clear_waiters_for`, a full receiving table. One missed place
+makes it wrong for good, and it adds work to the IPC path (a benchmark, CLAUDE.md 21).
+
+**B. Look when asked (recommended).** The owner asks "does any capability to my resource N exist?" and the kernel
+looks: the in-flight messages, then every live task's table. No new state, so nothing to drift: the tables are the
+one source (Commandment III). No cost to a send. Bounded: 224 tasks of 64 slots, and 96 endpoints.
+
+- **Who may ask:** the resource's owner only, checked as `ResourceRevoke` checks it. The answer is yes or no,
+  never who.
+- **The one race:** between a message leaving its queue and its capability reaching the receiver's table, it is
+  in neither, and "none" would be a lie. The receiving core marks itself as installing, under the routing lock,
+  until the install ends; while any core is marked the answer is "yes". It can be late, never early.
+- **What it does not do:** it does not wake the owner, which learns when it asks. `net-stack` would ask when its
+  table is full and on a slow tick; `fs` when its 64 open files are full. A wake can be added if one is needed.
+- **Revocation (item 3):** a revoked resource has no owner, so asking about it is refused.
+- **Where it shows:** a new `InspectKernel` query or a syscall, pinned in `COMMANDMENTS.baseline.toml`; a row in
+  CLAUDE.md 4.4's table; `RECLAIM_IDLE_MS` stops being a guess about dead holders and can go.
+- **Not checked yet:** what the Lean model must gain (it has `transferDrop`, and no "exists" claim), and the
+  look's cost on the Pi 2.
+
+**Next step:** the operator's choice of A or B, and for B whether asking is enough without a wake.
