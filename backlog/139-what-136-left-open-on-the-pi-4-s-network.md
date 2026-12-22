@@ -105,6 +105,13 @@ its name first (`gs::net::Net::resolve`, op 1, which already asked), and `op 23 
 before the check runs, so the change was seen by the name lookup, not the connect. A connect by address,
 which sends no lookup, is the case: `tcp <ip> <port>` (op 21 alone) after plugging the cable in.
 
+**Carded again 2026-12-22 (10:10), and again not the case.** The cable came up at 10:10:34.401 and the
+re-configure followed at 34.446, before any command: the `time` service's network ask (op 12, which already
+asked) was the request, and `time: wall clock set from the network` followed at 34.851. `tcp 1.1.1.1 80`
+(op 21 at 46.306) then found the cable already configured and reached `established`. So with the clock not
+yet set, `time`'s own retries catch a link change within a fraction of a second; the connect check acts
+only when nothing else is asking, which is once the clock is set.
+
 ## 3. The radio's 0-byte event frames
 
 **Seen:** twice in one radio upload at step 2 (`a frame on the event channel is 0 bytes, which cannot hold its
