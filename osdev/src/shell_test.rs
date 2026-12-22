@@ -13162,6 +13162,99 @@ pub fn run_bus_unanswered(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// `osdev test storage-adopt` (backlog/144). The disk is a USB stick and there is no SATA controller, as on the boards.
+/// The first supervisor starts `block-driver` with no host and is built never to hear the disk report; it is killed,
+/// and the supervisor that adopts the driver must see that it lacks the disk. Then that supervisor is killed too, and
+/// the driver, which now holds its host, must be left running: a restart would take `fs`'s disk away for nothing.
+pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("storage-adopt: PASS - {}", $label); pass += 1; }
+        else { println!("storage-adopt: FAIL - {}", $label); fail += 1; }
+    }; }
+    let port = pick_free_port();
+    let ctrl_port = pick_free_port();
+    let mut child = std::process::Command::new(&qemu).args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "qemu-xhci,id=xhci",
+        "-drive",   &format!("id=stick,format=raw,file={disk_str},if=none"),
+        "-device",  "usb-storage,bus=xhci.0,drive=stick",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  &format!("tcp::{ctrl_port},server,nowait"),
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+      .spawn().unwrap_or_else(|e| { eprintln!("storage-adopt: QEMU launch failed: {e}"); std::process::exit(1); });
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("storage-adopt: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let Some(mut ctrl) = retry_tcp_connect(ctrl_port, Duration::from_secs(10)) else {
+        child.kill().ok(); eprintln!("storage-adopt: no control channel"); std::process::exit(1);
+    };
+    let mut cursor = 0usize;
+    check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let all = |b: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap()).to_string();
+    let starts = |s: &str| s.matches("task: 'block-driver' spawned OK").count();
+    let wait_for = |b: &Arc<Mutex<Vec<u8>>>, what: &str, n: usize, secs: u64| {
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            if all(b).matches(what).count() >= n { return true; }
+            thread::sleep(Duration::from_millis(200));
+        }
+        false
+    };
+    check!(wait_for(&buf, "TEST - a USB disk report taken as never received", 1, 30),
+           "the disk was reported to a supervisor that did not hear it (the window is open)");
+    let before = run!(b"read /t.txt\r", 40);
+    check!(!before.contains("the-disk-came-back"), "so there is no storage yet: the driver was started without its disk");
+
+    let _ = ctrl.write_all(b"\nKILL supervisor\n");
+    check!(wait_for(&buf, "supervisor: adopted running block-driver", 1, 20), "the next supervisor adopts that driver");
+    // Nothing is typed until it has had time, so only the supervisor can bring the disk back.
+    thread::sleep(Duration::from_secs(12));
+    let mut read = String::new();
+    for _ in 0..5 {
+        read = run!(b"read /t.txt\r", 40);
+        if read.contains("the-disk-came-back") { break; }
+        thread::sleep(Duration::from_secs(2));
+    }
+    check!(read.contains("the-disk-came-back"), "storage is up: a file on the USB disk reads back");
+
+    let had = starts(&all(&buf));
+    let _ = ctrl.write_all(b"\nKILL supervisor\n");
+    check!(wait_for(&buf, "supervisor: adopted running block-driver", 2, 20), "a third supervisor adopts it again");
+    check!(wait_for(&buf, "supervisor: xhci reports a USB disk bound", 2, 20), "and hears of the disk");
+    thread::sleep(Duration::from_secs(8));
+    check!(starts(&all(&buf)) == had, "a driver that holds its disk is not restarted");
+    let again = run!(b"read /t.txt\r", 40);
+    check!(again.contains("the-disk-came-back"), "and the file still reads back");
+    check!(!all(&buf).contains("KERNEL PANIC"), "and the kernel did not panic");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::write("build/tests/storage_adopt_serial.log", &*buf.lock().unwrap());
+    println!("\nstorage-adopt: {pass} passed, {fail} failed (serial: build/tests/storage_adopt_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `osdev test upload` (backlog/fixed/140): `upload` against `scripts/upload_server.py` on loopback, which QEMU's user
 /// network brings to the guest as 10.0.2.2. The server prints each body's SHA-256; the file's own is checked against it.
 pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u32) {

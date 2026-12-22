@@ -24,6 +24,10 @@ counter-test = []
 # `hw-enumerator` is taken as not answering for the first 20 s of uptime, so every driver whose device it names is
 # asked for while nobody can say (backlog/143). Used by `osdev test bus-unanswered`. TEST BUILDS ONLY.
 bus-unanswered-test = []
+# The supervisor that STARTED the storage driver takes every USB disk report as never received, so its driver holds no
+# host; the next supervisor, which adopts that driver, hears them (backlog/144). It makes on every boot what a storm
+# makes by chance: a supervisor killed between the two. Used by `osdev test storage-adopt`. TEST BUILDS ONLY.
+report-lost-test = []
 # Additionally spawn the five examples that nothing else ever runs: `hello`, `stdlib-hello`,
 # `cap-grant`, `e1000` and `driver-skeleton` (examples/). Used by `osdev test examples`. Kept OUT of
 # the daily-driver image and the identity build for the same reason as `counter-test`: an example
