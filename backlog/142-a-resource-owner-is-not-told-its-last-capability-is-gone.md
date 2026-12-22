@@ -74,4 +74,7 @@ one source (Commandment III). No cost to a send. Bounded: 224 tasks of 64 slots,
 - **Not checked yet:** what the Lean model must gain (it has `transferDrop`, and no "exists" claim), and the
   look's cost on the Pi 2.
 
-**Next step:** the operator's choice of A or B, and for B whether asking is enough without a wake.
+**DECIDED: B** (operator, 2026-12-22: "and B"), without a wake, as proposed: a wake can be added if one is
+needed.
+
+**Next step:** build B, after the release, as the operator ordered it ("a release pre-kernel change").
