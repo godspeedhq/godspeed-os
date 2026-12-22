@@ -65,6 +65,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [137](137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
 - [139](139-what-136-left-open-on-the-pi-4-s-network.md) What 136 left open on the Pi 4's network: a panic at quit, a link change, empty event frames, a dead holder
 - [140](140-there-is-no-upload-utility.md) There is no `upload` utility: a file on this machine cannot be sent to a web server
+- [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 
 ## Fixed
