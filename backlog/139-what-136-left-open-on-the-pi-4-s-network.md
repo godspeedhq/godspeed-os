@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 fixed and carded both ways 2026-12-22 (`3ce36e45`, `816c1632`). Item 3's instrument built (`c6c88dd1`), card owed.
+down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 fixed and carded both ways 2026-12-22 (`3ce36e45`, `816c1632`). Item 3 carded and fixed (`a79dd017`), its card owed.
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -135,6 +135,20 @@ the read's header (`frmlen`, `dataoff`, `seq`, `nextlen`, `maxseqnr`, `chanflag`
 chunk count, and the length and channel of the sub-frames either side. Pi 4 image built, QEMU boots to `gsh>`
 (QEMU has no radio, so the line itself is the card's). **Card:** the Pi 4 on the radio, cable out, three
 `net speed` runs; the line is expected where `a frame on the event channel is 0 bytes` appears.
+
+**Carded at `c6c88dd1` (2026-12-22, 10:29), the Pi 4 on the radio, three `net speed` runs: the cause is
+named.** One, in the second run's upload: `short event frame #1 - 0 byte body, sub 0 of 1, a whole read; the
+read: frmlen 12 dataoff 12 seq 177 nextlen 0 maxseqnr 87 chanflag 0x01`. A whole read of exactly the 12 bytes
+of headers is the chip's header-only flow-control frame (`docs/wifi.md`, `frmlen 12, dataoff 12` is not
+impossible), this one marked as the event channel. `Session::note_frame` takes every frame's credit before it
+looks at the channel, so nothing was lost; it counted a header-only frame only on the control channel, so this
+one went on to `parse_event` and was called a broken event. The runs: 1.6, 1.9 and 2.1 MiB/s down, 739, 759
+and 786 KiB/s up, no panic.
+
+**Fixed: `a79dd017`.** A frame with no payload is counted as header-only whatever its channel, and
+`parse_event` takes no payload as no event. A body of one to three bytes is still described and reported.
+Pi 4 image built, QEMU boots to `gsh>`. **Card:** as above; expected no `a frame on the event channel is 0
+bytes` and no `short event frame`, and `wifi debug stats` counting header-only frames.
 
 ## 4. net-stack is not told when a connection's holder dies
 
