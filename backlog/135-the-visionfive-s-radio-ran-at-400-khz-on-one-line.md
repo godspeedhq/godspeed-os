@@ -80,3 +80,15 @@ Not needed for steps 1 and 2, which never run above 4.95 MHz; recorded for whoev
 3. **What is left, if more is wanted:** the per-block cost (about 10 ms a 512-byte block on the upload), and the
    32 KiB radio window `backlog/fixed/136` names first. A faster clock or high speed (CCCR `0x13`) is past what the
    vendor does on this board and would not touch either.
+
+## With the 64 KiB window (`backlog/fixed/136` step 1b), 2026-12-22
+
+The release card at `ff40e0a3`, the first time this board ran it. `net speed` against Cloudflare:
+
+| link | download | upload |
+|---|---|---|
+| AIC8800 radio | 1.0, 1.0, 1.0 MiB/s (815, 784 KiB/s before) | 504, 479, 479 KiB/s (494, 475 before) |
+| cable (DWMAC) | 3.5, 3.5, 3.3 MiB/s | 1.0, 1.1, 1.0 MiB/s, as before |
+
+The window was part of the radio's limit here too, and what it costs a USB dongle (`backlog/137`) it does not cost
+this chip: 61, 4 and 8 segments came again of about 18,000 a run.
