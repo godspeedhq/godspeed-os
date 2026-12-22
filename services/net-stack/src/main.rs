@@ -3610,7 +3610,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
         // change: the FRAME protocol is untouched, but no cable ever changed its address under the
         // stack, and a radio does.
         //
-        // A CONNECTION'S OWN REQUESTS ASK TOO (`backlog/139` 2). This was asked only on the control
+        // A CONNECTION'S OWN REQUESTS ASK TOO (`backlog/fixed/139` 2). This was asked only on the control
         // requests above, so a download, whose every request is badged with its connection, never asked:
         // on the Pi 4 the cable came up mid-download over the radio, `nic-driver` moved the frames to the
         // cable at once (the cable always wins), the replies went on to the radio's address, and the
@@ -3657,7 +3657,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     // EVERY OPEN CONNECTION BELONGS TO THE OLD LINK: its frames carry the old link's
                     // address, its next hop is the old link's, and the peer answers the old address. Left
                     // open it stalls until its retransmissions run out; ended here, its client is refused
-                    // at its next call and can start again on the new link (`backlog/139` 2).
+                    // at its next call and can start again on the new link (`backlog/fixed/139` 2).
                     let ended = tcpst.end_for_link_change();
                     if ended > 0 {
                         ctx.log_fmt(format_args!(

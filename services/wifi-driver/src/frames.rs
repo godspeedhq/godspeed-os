@@ -93,7 +93,7 @@ pub fn pull(
             let channel = sub.chanflag & CHANNEL_MASK;
             let body = &frame[sub.off..sub.off + sub.len];
             if channel == CHANNEL_EVENT && !body.is_empty() && body.len() < 4 {
-                // WHAT THE BUS DELIVERED AROUND A SHORT EVENT FRAME (`backlog/139` 3). `parse_event` says one
+                // WHAT THE BUS DELIVERED AROUND A SHORT EVENT FRAME (`backlog/fixed/139` 3). `parse_event` says one
                 // arrived and nothing more; the Pi 4's radio uploads met them two to four times a run, and
                 // nothing says whether they are whole reads whose payload is empty (a header-only frame on
                 // the event channel), sub-frames of a superframe whose descriptor drew a chunk too short, or

@@ -221,7 +221,7 @@ pub enum Fault {
     RetxExhausted,
     /// The handshake did not complete inside its budget.
     ConnectTimeout,
-    /// The link under it changed (`backlog/139` 2): the cable came or went and the other link, with its own
+    /// The link under it changed (`backlog/fixed/139` 2): the cable came or went and the other link, with its own
     /// address, carries the frames now. The connection's address and next hop belong to the old link, so
     /// it is ended at once rather than left to stall until its retransmissions run out.
     LinkChanged,
@@ -1755,7 +1755,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     }
     *spare = c.rcv_big.take();
 
-    // ---- a link change ends every open connection, loudly, and keeps what was received (backlog/139 2) ----
+    // ---- a link change ends every open connection, loudly, and keeps what was received (backlog/fixed/139 2) ----
     t.reset(0, 0);
     let a = t.connect(ctx, 21, peer, 80, net.peer_mac);
     let b = t.connect(ctx, 22, peer, 81, net.peer_mac);

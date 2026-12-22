@@ -1,6 +1,7 @@
 # 139. What 136 left open on the Pi 4's network: a panic at quit, a link change, empty event frames, a dead holder
 
-**Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
+**Status: CLOSED (2026-12-22).** Items 1 to 3 fixed and carded; item 4 moved to `backlog/142`, the
+operator's choice of the kernel. Opened 2026-12-21. Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
 down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 fixed and carded both ways 2026-12-22 (`3ce36e45`, `816c1632`). Item 3 fixed and carded 2026-12-22 (`a79dd017`). Item 4 is the operator's to choose.
@@ -164,3 +165,26 @@ run's upload (`connection table is full`); `MAX_CONNS` 4 (`707df9b4`) made room 
 cause. **Two ways, both touching authority (CLAUDE.md 7.10, 4.4), so the operator's to choose:** the kernel says
 a delegated resource's last capability is gone, or the supervisor tells net-stack a client died. Designed and
 put to the operator before anything is built.
+
+**Chosen 2026-12-22, and moved to `backlog/142`.** The operator: "Between 1 and 3, lets apply first principles
+to the spirit of Godspeed", then "Lets go for the kernel". The kernel is the only part of the system that
+knows a capability's end; reporting it is mechanism, and the owner learns which resource, not who held it.
+The supervisor's route was set aside because it needs identity. The shell asking a program to quit before
+killing it (CLAUDE.md 14.5's separate clean-shutdown codepath) was weighed too: it covers a quit, not a crash,
+and is not built. `net-stack`'s 15 s reclaim and `MAX_CONNS` 4 stay until 142 lands.
+
+## Post-mortem
+
+- **1, the panic at quit, was a kernel fact in the arch layer.** AArch64 retired a kill's stop interrupt
+  without leaving the dead task, so it ran on to its next tick and met its own revoked endpoint. One
+  condition in `aarch64_irq_dispatch` (`05e70e9d`), QEMU's kill-storms first, then five clean quits on the card.
+- **2, the link change, was two gaps in who asks.** The link's address was read only on control requests,
+  so a download never asked (`3ce36e45`), and a connect by address never asked either (`816c1632`). The
+  first card of the second looked like a pass and was not: the name lookup and then the `time` service's
+  ask had caught the switch first. Reading the order of `op 21 reached dispatch` against the check is what
+  showed it; `tcp <ip>` after the clock was set is what tested it.
+- **3 was a frame mislabelled by us, not by the chip.** A header-only flow-control frame marked as the event
+  channel, counted as header-only only on the control channel. The instrument (`c6c88dd1`) named it on its
+  first card; the fix (`a79dd017`) is three lines.
+- **Not changed, on purpose:** a connection does not survive its link's address changing. The operator,
+  2026-12-22: switching belongs to the programs using `net-stack`, which is `backlog/141` for `download`.

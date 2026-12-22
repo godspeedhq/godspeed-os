@@ -2,13 +2,13 @@
 
 **Status: OPEN (2026-12-22).** Opened on the operator's word: "Open the backlog for download resume and retry."
 The switching between the cable and the radio belongs to the programs using `net-stack`, not to `net-stack`
-(the operator, 2026-12-22, after `backlog/139` 2), and `download` is the first of them.
+(the operator, 2026-12-22, after `backlog/fixed/139` 2), and `download` is the first of them.
 
 ## Evidence
 
 - `utilities/65_download.md`, recorded: "No resume and no retry yet. A download that breaks starts again from the
   beginning when it is run again ... resuming is what will make that cheap, and it is the next step."
-- `backlog/139` 2, carded 2026-12-22 on the Pi 4: a link change ends every open connection at once, loudly
+- `backlog/fixed/139` 2, carded 2026-12-22 on the Pi 4: a link change ends every open connection at once, loudly
   (`ended 1 open connection(s)`), and the client sees its stream end. A download caught in one loses everything
   it had, though its bytes were already on disk in `<file>.partial`.
 

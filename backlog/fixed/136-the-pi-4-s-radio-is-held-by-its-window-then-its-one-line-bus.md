@@ -5,7 +5,7 @@ the 64 KiB window (1b, 1.2 and 1.3 MiB/s), the 4-bit bus (2, 1.5 to 1.8 MiB/s do
 (step 3): GENET's copy in 8-byte reads (2.9 -> 5.2 to 5.9 MiB/s down), four connections (a run straight after a quit
 connects), and two full frames an ask (5.7 and 6.9 MiB/s down, the second at the T630's 6.8). Closed on the
 operator's word ("Ok keep going", to finishing the cable batching and then closing 136 with the rest recorded).
-Left open, recorded below where each was seen and taken up in `backlog/139`: the radio's 0-byte event frames, a link change
+Left open, recorded below where each was seen and taken up in `backlog/fixed/139`: the radio's 0-byte event frames, a link change
 mid-download not followed, `godspeed-pm`'s panic when quit (once in three quits), and net-stack not told when a
 connection's holder dies. Taken up on the operator's word ("start on 136"). First opened on: "do you think the pi2
 and pi4 need network bandwidth update like we're doing for the visionfive?" - yes.

@@ -432,7 +432,7 @@ extern "C" fn aarch64_irq_dispatch(vector: u64, _frame: *mut TrapFrame) {
     // IPI senders stubbed; it has had a real mailbox doorbell since, `arch/arm/irq.rs::ring_doorbell`.)
     if id < 16 {
         super::gic::eoi(iar);
-        // EXCEPT A KILL'S STOP (`backlog/139` 1). A kill sends this core a wake straight after it marks the
+        // EXCEPT A KILL'S STOP (`backlog/fixed/139` 1). A kill sends this core a wake straight after it marks the
         // task Dead, so the task stops while the teardown starts (`kill_task_by_slot`, backlog/90 D14). Taken
         // here and retired, the wake left a core RUNNING that task in user mode where it was: the task ran
         // on until its next tick, up to a quantum, found its own endpoint already killed, and `godspeed-pm`

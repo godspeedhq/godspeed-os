@@ -63,9 +63,9 @@ stays in CLAUDE.md and is not a backlog item.
 - [127](127-a-pci-driver-package-cannot-name-its-device.md) A PCI driver package cannot name its device, only its class: every PCI driver's device is now named by the supervisor (step 3, built); `hw_pci_id` still to build
 - [135](135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 - [137](137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
-- [139](139-what-136-left-open-on-the-pi-4-s-network.md) What 136 left open on the Pi 4's network: a panic at quit, a link change, empty event frames, a dead holder
 - [140](140-there-is-no-upload-utility.md) There is no `upload` utility: a file on this machine cannot be sent to a web server
 - [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
+- [142](142-a-resource-owner-is-not-told-its-last-capability-is-gone.md) A resource's owner is not told when the last capability to it is gone
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 
 ## Fixed
@@ -141,7 +141,7 @@ Each file's name says what it was.
 [124](fixed/124-the-tools-were-reviewed-as-gently-as-the-library.md)
 [126](fixed/126-there-is-no-guide-to-porting-a-driver-only-the-rule.md)
 [128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md) [130](fixed/130-the-kernel-still-made-five-small-choices.md) [119](fixed/119-there-is-no-way-to-measure-the-network-s-speed.md) [131](fixed/131-the-t630-xhci-would-not-reset-until-the-dongle-was-pulled.md) [132](fixed/132-an-upload-ran-at-9-kib-s-whatever-the-link.md) [134](fixed/134-the-wyse-double-faulted-half-a-second-into-chaos.md)
-[87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md) [138](fixed/138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) [136](fixed/136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md)
+[87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md) [138](fixed/138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) [136](fixed/136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md) [139](fixed/139-what-136-left-open-on-the-pi-4-s-network.md)
 
 ## Not required
 
