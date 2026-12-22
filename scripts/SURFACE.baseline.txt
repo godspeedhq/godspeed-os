@@ -882,6 +882,9 @@ record services/godspeed-pm/src/speed.rs:run target
 record services/godspeed-pm/src/speed.rs:run test
 record services/godspeed-pm/src/speed.rs:run value
 record services/godspeed-pm/src/speed.rs:run waited_ms
+record services/godspeed-pm/src/upload.rs:run key
+record services/godspeed-pm/src/upload.rs:run note
+record services/godspeed-pm/src/upload.rs:run value
 record services/shell/src/main.rs:build_audio_hardware_table device
 record services/shell/src/main.rs:build_audio_hardware_table driver
 record services/shell/src/main.rs:build_audio_hardware_table in_use
@@ -1095,6 +1098,7 @@ util name tcp
 util name to
 util name trace
 util name tree
+util name upload
 util name uptime
 util name version
 util name wait

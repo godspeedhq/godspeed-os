@@ -7118,6 +7118,7 @@ static HELP: &[HelpRow] = &[
     Row("ask \"<question>\"", "plain questions about this machine: health, what failed, why a service restarted"),
     Row("godspeed registry | config | check", "the package manager: its registries, its settings, the registry reached over verified TLS"),
     Row("download <link> [to <file>]", "a file from a web server, saved here: https:// checked, http:// said to be unchecked"),
+    Row("upload <file> to <link> [post]", "a file from here, sent to a web server: https:// checked, http:// said to be unchecked"),
     Row("date [epoch]", "date + time; 'epoch' = secs since 1970"),
     Row("uptime", "how long the system has been up (records when piped)"),
     Row("random [n]", "words from the hardware random number generator"),

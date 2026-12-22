@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import http.server
 import os
+import re
 import socket
 import sys
 import time
@@ -24,6 +25,16 @@ import urllib.parse
 CHUNK = 64 * 1024
 # The most one upload takes: a bound on a typo and on a disk filled by accident.
 MAX_BYTES = 1 << 32
+# A name `--save` will write: letters, digits, `.`, `_` and `-`, not starting with `.`. Nothing that a
+# filesystem reads as a folder, a drive (`C:x`) or a device, so a path from the network names a file in the
+# folder and nowhere else.
+SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
+WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)}
+
+
+def shown(text):
+    """`text` with anything that is not printable written as an escape, so a path cannot move this terminal."""
+    return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in text)
 
 
 def rate(n, secs):
@@ -44,16 +55,25 @@ class Upload(http.server.BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length", ""))
         except ValueError:
-            return self.answer(411, "a body needs a Content-Length")
+            return self.answer(411, "a body needs a Content-Length", early=True)
         if n < 0 or n > MAX_BYTES:
-            return self.answer(413, "too large")
-        name = os.path.basename(path.rstrip("/")) or "upload.bin"
+            return self.answer(413, "too large", early=True)
         out = None
         if self.save_to and not path.startswith("/refuse"):
+            name = path.rstrip("/").rsplit("/", 1)[-1] or "upload.bin"
+            if not SAFE_NAME.fullmatch(name) or name.split(".")[0].lower() in WINDOWS_DEVICES:
+                return self.answer(400, "a name to save is letters, digits, '.', '_' and '-'", early=True)
             target = os.path.join(self.save_to, name)
+            partial = target + ".partial"
+            try:
+                # Made here or not at all: two uploads of one name never write one file.
+                out = os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)), "wb")
+            except FileExistsError:
+                return self.answer(409, f"{name} is being uploaded already", early=True)
             if os.path.exists(target):
-                return self.answer(409, f"{name} is already there")
-            out = open(target + ".partial", "wb")
+                out.close()
+                os.remove(partial)
+                return self.answer(409, f"{name} is already there", early=True)
         digest = hashlib.sha256()
         got = 0
         t0 = time.monotonic()
@@ -69,14 +89,21 @@ class Upload(http.server.BaseHTTPRequestHandler):
         except (ConnectionResetError, ConnectionAbortedError):
             pass
         secs = time.monotonic() - t0
-        print(f"{self.client_address[0]}  {self.command} {path}  {got} of {n} bytes in {secs:.1f} s  ({rate(got, secs)})"
+        print(f"{self.client_address[0]}  {self.command} {shown(path)}  {got} of {n} bytes in {secs:.1f} s  ({rate(got, secs)})"
               f"  sha256 {digest.hexdigest()}", flush=True)
         if out:
             out.close()
             if got == n:
-                os.replace(target + ".partial", target)
+                try:
+                    # A link, not a replace: it fails if the name appeared meanwhile, and nothing is overwritten.
+                    os.link(partial, target)
+                except FileExistsError:
+                    got = -1
+                os.remove(partial)
             else:
-                os.remove(target + ".partial")
+                os.remove(partial)
+        if got == -1:
+            return self.answer(409, "the name appeared while this upload ran; nothing was replaced")
         if got < n:
             # The board stopped before the end: nobody is left to answer.
             self.close_connection = True
@@ -88,7 +115,11 @@ class Upload(http.server.BaseHTTPRequestHandler):
     do_PUT = take
     do_POST = take
 
-    def answer(self, status, text):
+    def answer(self, status, text, early=False):
+        """Answer `status`. `early` is a refusal before the body was read: the connection is closed after it, since
+        the unread body would otherwise be taken for the next request."""
+        if early:
+            self.close_connection = True
         body = (text + "\n").encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/plain")
