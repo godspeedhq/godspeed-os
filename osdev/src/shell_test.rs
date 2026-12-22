@@ -13169,6 +13169,8 @@ pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u3
     check!(card.contains("sent") && card.contains("/up.bin") && card.contains("as PUT") && card.contains("HTTP 201"),
            "a PUT is sent, and the card names the file, the method and the server's 201");
     check!(card.contains("NOT checked"), "plain http is said to be unchecked");
+    // QEMU's e1000 is a backend with a cable only, so net-stack names the cable (backlog/140).
+    check!(card.lines().any(|l| l.contains("via") && l.contains("cable")), "the card says the cable carried it");
     thread::sleep(Duration::from_millis(500));
     check!(saw(&format!("PUT /up.bin  {size} of {size} bytes")), "the server received every byte, by PUT");
     check!(saw(&want), "and what it received is the file: the SHA-256s match");
