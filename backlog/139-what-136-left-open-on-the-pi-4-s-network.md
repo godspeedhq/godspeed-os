@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 carded both ways 2026-12-22 (`3ce36e45`); its connect check (`816c1632`) owes a card by address.
+down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 fixed and carded both ways 2026-12-22 (`3ce36e45`, `816c1632`).
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -111,6 +111,15 @@ asked) was the request, and `time: wall clock set from the network` followed at 
 (op 21 at 46.306) then found the cable already configured and reached `established`. So with the clock not
 yet set, `time`'s own retries catch a link change within a fraction of a second; the connect check acts
 only when nothing else is asking, which is once the clock is set.
+
+**Carded at `816c1632` (2026-12-22, 10:13), the same boot, the clock set: the connect check PASSES both
+ways. FIXED.** The cable out, then `tcp 1.1.1.1 80`: `op 21 reached dispatch` at 10:13:22.008, `the link's
+address changed (02:00:00:00:00:01 -> 98:fe:54:1c:dc:54)` at 22.028, a lease at 22.092, and only then
+`tcp -> 1.1.1.1:80` at 22.138, reaching `established` over the radio. The cable in, then the same:
+`op 21 reached dispatch` at 44.278, the change back to the cable at 44.299, `tcp -> 1.1.1.1:80` at 44.430,
+`established`. In each the request that opened the connection was the one that asked, and the connection
+started on the link that carries it. (Each `tcp` held the serve loop about 8 s, `a serve pass took 8220 ms`:
+op 21 drives its connection inside the request until its budget ends, as it always has; not this change.)
 
 ## 3. The radio's 0-byte event frames
 
