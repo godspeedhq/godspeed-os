@@ -81,7 +81,7 @@ struct Writer<'c> {
     /// The server sent no `Content-Length`.
     no_length: bool,
     err: Option<gs::Error>,
-    /// Which link the last connection opened over: the card's `via` row (backlog/140).
+    /// Which link the last connection opened over: the card's `via` row (backlog/fixed/140).
     link: Option<gs::net::Link>,
     t0: i64,
     t0_ms: u64,

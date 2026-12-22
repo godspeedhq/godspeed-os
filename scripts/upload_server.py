@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A server to `upload` to, for a PC on your network (utilities/67_upload.md, backlog/140).
+"""A server to `upload` to, for a PC on your network (utilities/67_upload.md, backlog/fixed/140).
 
     py scripts/upload_server.py                      # every address of this PC, port 8081
     py scripts/upload_server.py --save uploads       # and keep each file in ./uploads

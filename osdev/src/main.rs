@@ -4261,7 +4261,7 @@ fn run_download_test() {
     crate::shell_test::run_download(&image_path, persist, 2);
 }
 
-/// `osdev test upload` (backlog/140): `upload` against `scripts/upload_server.py` on this host. Offline.
+/// `osdev test upload` (backlog/fixed/140): `upload` against `scripts/upload_server.py` on this host. Offline.
 fn run_upload_test() {
     println!("\n=== upload: a file sent to a server on this host ===");
     build_blockdev_fs("selftest", "");

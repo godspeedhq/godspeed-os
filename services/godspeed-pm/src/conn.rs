@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The two kinds of connection this program's web clients use: plain http and TLS, behind one [`Http`], so
 //! `net speed` (`speed.rs`) and `upload` (`upload.rs`) send a body the same way. Moved here from `speed.rs`
-//! when `upload` became its second user (`backlog/140`): one sender of a body, not two.
+//! when `upload` became its second user (`backlog/fixed/140`): one sender of a body, not two.
 
 use godspeed::{self as gs, ServiceContext};
 
@@ -192,7 +192,7 @@ impl Http for Plain<'_, '_, '_> {
     fn link(&self) -> Option<gs::net::Link> { self.link }
 }
 
-/// The `via` row of a card: which link a transfer used, so nobody has to type `net` to know (backlog/140).
+/// The `via` row of a card: which link a transfer used, so nobody has to type `net` to know (backlog/fixed/140).
 pub(crate) fn via_row(r: &mut crate::Rows, link: Option<gs::net::Link>) {
     match link {
         Some(gs::net::Link::Cable) => r.row("via", "cable", "the ethernet cable"),

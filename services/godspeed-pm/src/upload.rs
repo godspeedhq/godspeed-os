@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `upload <file> to <link>`: one file from this machine's disk, sent to a web server (`utilities/67_upload.md`,
-//! `backlog/140`).
+//! `backlog/fixed/140`).
 //!
 //! **In this program, beside `download`, for the reason `download` is:** it needs exactly what the package manager
 //! already holds - `fs` for the file, `net-stack` for the connection, TLS and the roots for an `https://` link, the

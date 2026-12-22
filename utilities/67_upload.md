@@ -1,6 +1,7 @@
 # Utility: `upload` - a file from here, sent to a web server
 
-**Status:** Built 2026-12-22 (`backlog/140`), QEMU-verified (`osdev test upload`). No hardware card yet.
+**Status:** Built 2026-12-22 (`backlog/fixed/140`), QEMU-verified (`osdev test upload`) and carded on the Pi 4 over plain
+`http://`, by cable and by WiFi. An `https://` upload has not been run yet.
 
     upload <file> to <link>
     upload <file> to <link> post

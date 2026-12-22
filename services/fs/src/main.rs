@@ -3796,7 +3796,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                 Some((exts, ne)) => nth_data_block(exts, *ne, idx),
             }
         };
-        // IN RUNS of up to `READ_RUN_MAX` consecutive data blocks, ONE block-driver request each (backlog/140):
+        // IN RUNS of up to `READ_RUN_MAX` consecutive data blocks, ONE block-driver request each (backlog/fixed/140):
         // read block by block, a 3556-byte `IO_CHUNK` took 7 requests, and a 9.5 MiB upload on the Pi 4 spent 15.3
         // of its 20.8 s here (2813 reads at 5.5 ms, each block a USB mass-storage command). A run that does not
         // arrive whole is read block by block, so a bad block is still found, and refused, as itself.

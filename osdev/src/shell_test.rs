@@ -13162,7 +13162,7 @@ pub fn run_bus_unanswered(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// `osdev test upload` (backlog/140): `upload` against `scripts/upload_server.py` on loopback, which QEMU's user
+/// `osdev test upload` (backlog/fixed/140): `upload` against `scripts/upload_server.py` on loopback, which QEMU's user
 /// network brings to the guest as 10.0.2.2. The server prints each body's SHA-256; the file's own is checked against it.
 pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u32) {
     use std::io::BufRead;
@@ -13243,7 +13243,7 @@ pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u3
     check!(card.contains("sent") && card.contains("/up.bin") && card.contains("as PUT") && card.contains("HTTP 201"),
            "a PUT is sent, and the card names the file, the method and the server's 201");
     check!(card.contains("NOT checked"), "plain http is said to be unchecked");
-    // QEMU's e1000 is a backend with a cable only, so net-stack names the cable (backlog/140).
+    // QEMU's e1000 is a backend with a cable only, so net-stack names the cable (backlog/fixed/140).
     check!(card.lines().any(|l| l.contains("via") && l.contains("cable")), "the card says the cable carried it");
     thread::sleep(Duration::from_millis(500));
     check!(saw(&format!("PUT /up.bin  {size} of {size} bytes")), "the server received every byte, by PUT");

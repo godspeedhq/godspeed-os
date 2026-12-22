@@ -1691,7 +1691,7 @@ fn tcp_open(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net
     let i = match t.connect(ctx, rid, dst, dport, net.peer_mac) { Some(i) => i, None => return Err(tcp::Fault::None) };
     // OVER A RADIO, AT MOST `RCV_RADIO` (`Conn::small_window` says why), decided now, before the SYN settles it.
     // The same answer goes back to the client with its capability (`[1, via]`), so a program can say which
-    // link it used without asking anything itself (backlog/140).
+    // link it used without asking anything itself (backlog/fixed/140).
     *via = link_carrier(ctx, pending);
     if *via == 2 {
         t.conns[i].small_window();

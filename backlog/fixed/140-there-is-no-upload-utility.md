@@ -1,9 +1,8 @@
 # 140. There is no `upload` utility: a file on this machine cannot be sent to a web server
 
-**Status: OPEN - built and QEMU-verified, card owed (2026-12-22).** Opened on the operator's word: "there's no "upload"
+**Status: CLOSED (2026-12-22), carded on the Pi 4.** Opened on the operator's word: "there's no "upload"
 utility (new backlog, create an upload utility)", and built on "a quick win, create the upload utility please and
-we can move that to fixed when done". Built in `86692045` and `eac72cf5`; what was decided, and how, is under
-**Built** at the end. Moves to `fixed/` once a card has sent a file.
+we can move that to fixed when done". What was decided is under **Built**, and each card under its own heading.
 
 ## What there is
 
@@ -139,5 +138,22 @@ carries the frames on every connect, so the connect answer now passes it on (`[1
 `gs::net::Stream::link()` is new (`aa40ba3f`), and no authority was added. `osdev test upload` checks it
 says `cable` on QEMU's e1000, and `osdev test net-speed` still passes 16 of 16.
 
-**Next step:** a card of both (image `2b7a021b...`). `/big.bin` up by cable, then by radio, with the `via`,
-`speed` and `disk` rows, and a `download` showing its `via`.
+## The fourth card (Pi 4, image `2b7a021b...`, 2026-12-22 16:38): done
+
+| run | `via` | speed | `disk` |
+|---|---|---|---|
+| upload 9.5 MiB | cable | 926 KiB/s (470 before) | 5343 of 10543 ms (15331 of 20761 before) |
+| upload 9.5 MiB, cable pulled | wifi | 626 KiB/s (327 before) | 5110 of 15577 ms |
+| download 9.5 MiB | wifi | 1.2 MiB/s | - |
+| download 9.5 MiB, cable back in | cable | 2.1 MiB/s | - |
+
+- **A disk read costs 1.9 ms where it cost 5.4**, for the same 2813 reads. Uploads run at twice the speed.
+- **`via` was right each time**, with the cable out and back in.
+- Both uploads were answered HTTP 201, which `scripts/upload_server.py` sends only once the whole body has arrived.
+
+## What is not shown
+
+- **An `https://` upload** has been run nowhere, neither in QEMU nor on a card. It is `download`'s connection and
+  checks, and the body goes through `https::Session::post`, but nobody has sent a file with it.
+- **The digest on a card.** The SHA-256 match is QEMU's; the server's own lines were not kept from the card runs.
+- **The disk is still half of a cable upload**: one `read_at` at a time, each waited for.
