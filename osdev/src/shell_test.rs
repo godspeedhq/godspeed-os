@@ -3776,8 +3776,11 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── gsh language (Slice 1: variables, $-expansion, params, fail). docs/scripting.md. Authored
     //    on one line with `;` (the file stores the `;`; `run` splits it into statements).
+    //    IN SINGLE QUOTES: since `1e5ac149` (backlog/fixed/105) the prompt runs gsh itself, so an unquoted `;`,
+    //    `$` or `{` is the PROMPT's and only the first statement reached the file. Unquoted, the `loop` script
+    //    below ran at the prompt instead, and every check after it read the wrong command's output.
     // let + $-interpolation: `v=$n` prints `v=7` ONLY if $n expanded (the raw statement is `echo v=$n`).
-    let _ = run!(b"write /gsh_a.gsh let n = 7 ; echo v=$n\r", 10);
+    let _ = run!(b"write /gsh_a.gsh 'let n = 7 ; echo v=$n'\r", 10);
     match run!(b"run /gsh_a.gsh\r", 14) {
         Some(r) => {
             check!(r.contains("v=7"), "gsh: let binds and $var interpolates");
@@ -3789,7 +3792,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // `$(f)`, its runs and verdict land in the variable, as `echo`'s do in the cf tests below. It wrote
     // to the console before, so the variable held none of them. (`$(repeat ...)` itself is refused - a
     // capture takes a producer - and `run ... save` saves only the run's report, for every command.)
-    let _ = run!(b"write /gsh_rep.gsh fn f { repeat count 2 echo hi } ; let r = $(f) ; echo got=[$r]\r", 10);
+    let _ = run!(b"write /gsh_rep.gsh 'fn f { repeat count 2 echo hi } ; let r = $(f) ; echo got=[$r]'\r", 10);
     match run!(b"run /gsh_rep.gsh\r", 16) {
         Some(r) => {
             check!(r.contains("got=[repeat 1 of 2: echo hi"), "repeat: its runs go to a function capture, not the console");
@@ -3803,7 +3806,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         None => { println!("files-test: FAIL - repeat nested run timeout"); fail += 1; }
     }
     // undefined variable is a LOUD error (not a silent empty string) and fails the statement.
-    let _ = run!(b"write /gsh_u.gsh echo $missing\r", 10);
+    let _ = run!(b"write /gsh_u.gsh 'echo $missing'\r", 10);
     match run!(b"run /gsh_u.gsh\r", 14) {
         Some(r) => {
             check!(r.contains("undefined variable"), "gsh: undefined $var is loud");
@@ -3812,21 +3815,21 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         None => { println!("files-test: FAIL - gsh undefined timeout"); fail += 2; }
     }
     // immutable by default: reassigning a `let` binding is a loud error.
-    let _ = run!(b"write /gsh_i.gsh let x = 1 ; x = 2\r", 10);
+    let _ = run!(b"write /gsh_i.gsh 'let x = 1 ; x = 2'\r", 10);
     match run!(b"run /gsh_i.gsh\r", 14) {
         Some(r) => check!(r.contains("cannot reassign immutable") && r.contains("run: ran 2, failed 1"),
                           "gsh: reassigning an immutable binding is loud"),
         None => { println!("files-test: FAIL - gsh immutable timeout"); fail += 1; }
     }
     // let mut + reassignment + params: `run … alpha beta` → $arg1/$arg2; who=alpha then who=beta.
-    let _ = run!(b"write /gsh_m.gsh let mut who = $arg1 ; who = $arg2 ; echo picked-$who\r", 10);
+    let _ = run!(b"write /gsh_m.gsh 'let mut who = $arg1 ; who = $arg2 ; echo picked-$who'\r", 10);
     match run!(b"run /gsh_m.gsh alpha beta\r", 14) {
         Some(r) => check!(r.contains("picked-beta") && r.contains("run: ran 3, failed 0"),
                           "gsh: let mut reassigns; $arg1/$arg2 params expand"),
         None => { println!("files-test: FAIL - gsh mut/params timeout"); fail += 1; }
     }
     // fail stops the run: the statement after `fail` does not execute.
-    let _ = run!(b"write /gsh_f.gsh echo one ; fail stop-here ; echo two\r", 10);
+    let _ = run!(b"write /gsh_f.gsh 'echo one ; fail stop-here ; echo two'\r", 10);
     match run!(b"run /gsh_f.gsh\r", 14) {
         Some(r) => check!(r.contains("fail: stop-here") && r.contains("run: ran 2, failed 1") && !r.contains("> echo two"),
                           "gsh: fail prints loudly and stops the run"),
@@ -3835,46 +3838,46 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── gsh Slice 2: if/else, comparisons, `in`, command conditions, `result` (docs/scripting.md §4).
     // numeric comparison, then-branch taken; the else block is skipped (never echoed).
-    let _ = run!(b"write /g2a.gsh let n = 5 ; if $n > 3 { echo big } else { echo small }\r", 10);
+    let _ = run!(b"write /g2a.gsh 'let n = 5 ; if $n > 3 { echo big } else { echo small }'\r", 10);
     match run!(b"run /g2a.gsh\r", 16) {
         Some(r) => check!(r.contains("big") && !r.contains("small") && r.contains("run: ran 2, failed 0"),
                           "gsh: if takes the then-branch on a true comparison (else skipped, counted right)"),
         None => { println!("files-test: FAIL - gsh if-then timeout"); fail += 1; }
     }
     // false comparison → else-branch.
-    let _ = run!(b"write /g2b.gsh let n = 2 ; if $n > 3 { echo big } else { echo small }\r", 10);
+    let _ = run!(b"write /g2b.gsh 'let n = 2 ; if $n > 3 { echo big } else { echo small }'\r", 10);
     match run!(b"run /g2b.gsh\r", 14) {
         Some(r) => check!(r.contains("small") && !r.contains("big"), "gsh: if takes the else-branch on a false comparison"),
         None => { println!("files-test: FAIL - gsh if-else timeout"); fail += 1; }
     }
     // else-if chain + string equality: only the matching arm runs.
-    let _ = run!(b"write /g2c.gsh let g = B ; if $g == A { echo is-a } else if $g == B { echo is-b } else { echo other }\r", 10);
+    let _ = run!(b"write /g2c.gsh 'let g = B ; if $g == A { echo is-a } else if $g == B { echo is-b } else { echo other }'\r", 10);
     match run!(b"run /g2c.gsh\r", 14) {
         Some(r) => check!(r.contains("is-b") && !r.contains("is-a") && !r.contains("other"),
                           "gsh: else-if chain runs only the matching arm"),
         None => { println!("files-test: FAIL - gsh else-if timeout"); fail += 1; }
     }
     // membership: `$x in a b c`.
-    let _ = run!(b"write /g2d.gsh let role = core ; if $role in worker core courier { echo known } else { echo unknown }\r", 10);
+    let _ = run!(b"write /g2d.gsh 'let role = core ; if $role in worker core courier { echo known } else { echo unknown }'\r", 10);
     match run!(b"run /g2d.gsh\r", 14) {
         Some(r) => check!(r.contains("known") && !r.contains("unknown"), "gsh: `$x in ...` membership condition"),
         None => { println!("files-test: FAIL - gsh in timeout"); fail += 1; }
     }
     // negated command condition: `!read <missing>` is true (the read errors).
-    let _ = run!(b"write /g2e.gsh if !read /nope_xyz.txt { echo absent } else { echo present }\r", 10);
+    let _ = run!(b"write /g2e.gsh 'if !read /nope_xyz.txt { echo absent } else { echo present }'\r", 10);
     match run!(b"run /g2e.gsh\r", 16) {
         Some(r) => check!(r.contains("absent") && !r.contains("present"), "gsh: `!<command>` negates a command condition"),
         None => { println!("files-test: FAIL - gsh negate timeout"); fail += 1; }
     }
     // result comparison: branch on the previous statement's specific failure kind.
-    let _ = run!(b"write /g2f.gsh read /nope_xyz.txt ; if result == FileNotFound { echo caught }\r", 10);
+    let _ = run!(b"write /g2f.gsh 'read /nope_xyz.txt ; if result == FileNotFound { echo caught }'\r", 10);
     match run!(b"run /g2f.gsh\r", 14) {
         Some(r) => check!(r.contains("caught") && r.contains("run: ran 2, failed 1"),
                           "gsh: `if result == FileNotFound` branches on the prior result kind"),
         None => { println!("files-test: FAIL - gsh result timeout"); fail += 1; }
     }
     // nested if: the executor handles block nesting (no native recursion).
-    let _ = run!(b"write /g2h.gsh let x = 1 ; if $x == 1 { if $x < 5 { echo nested-ok } }\r", 10);
+    let _ = run!(b"write /g2h.gsh 'let x = 1 ; if $x == 1 { if $x < 5 { echo nested-ok } }'\r", 10);
     match run!(b"run /g2h.gsh\r", 14) {
         Some(r) => check!(r.contains("nested-ok") && r.contains("run: ran 2, failed 0"), "gsh: nested if blocks execute"),
         None => { println!("files-test: FAIL - gsh nested timeout"); fail += 1; }
@@ -3883,7 +3886,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // ── gsh minifier: collapse whitespace OUTSIDE quotes, PRESERVE it inside (aggressive minify).
     // Heavy internal padding must still tokenize correctly (collapse is semantics-neutral outside
     // quotes, since gsh separates tokens by whitespace).
-    let _ = run!(b"write /gmw.gsh let    x   =   7 ;   echo   val-$x\r", 10);
+    let _ = run!(b"write /gmw.gsh 'let    x   =   7 ;   echo   val-$x'\r", 10);
     match run!(b"run /gmw.gsh\r", 14) {
         Some(r) => check!(r.contains("val-7") && r.contains("run: ran 2, failed 0"),
                           "gsh: minifier collapses padded whitespace outside quotes (still tokenizes right)"),
@@ -3891,40 +3894,40 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     }
     // The harness expected string carries TWO spaces and is NOT itself minified, so a bug that
     // collapsed whitespace INSIDE quotes would drop a space and fail this.
-    let _ = run!(b"write /gmq.gsh echo \"keep  gap\"\r", 10);
+    let _ = run!(b"write /gmq.gsh 'echo \"keep  gap\"'\r", 10);
     match run!(b"run /gmq.gsh\r", 14) {
         Some(r) => check!(r.contains("keep  gap"), "gsh: minifier preserves whitespace INSIDE quotes"),
         None => { println!("files-test: FAIL - gsh minify-quote timeout"); fail += 1; }
     }
 
     // ── gsh Slice 3: switch (docs/scripting.md §6). No fallthrough; `_` default; multi-value arms.
-    let _ = run!(b"write /g3a.gsh let cmd = start ; switch $cmd { start { echo starting } stop { echo stopping } _ { echo unknownc } }\r", 10);
+    let _ = run!(b"write /g3a.gsh 'let cmd = start ; switch $cmd { start { echo starting } stop { echo stopping } _ { echo unknownc } }'\r", 10);
     match run!(b"run /g3a.gsh\r", 16) {
         Some(r) => check!(r.contains("starting") && !r.contains("stopping") && !r.contains("unknownc") && r.contains("run: ran 2, failed 0"),
                           "gsh: switch runs the matching arm (others skipped, counted right)"),
         None => { println!("files-test: FAIL - gsh switch timeout"); fail += 1; }
     }
     // multiple values per arm.
-    let _ = run!(b"write /g3b.gsh let r = courier ; switch $r { core { echo iscore } worker courier { echo helper } _ { echo otherr } }\r", 10);
+    let _ = run!(b"write /g3b.gsh 'let r = courier ; switch $r { core { echo iscore } worker courier { echo helper } _ { echo otherr } }'\r", 10);
     match run!(b"run /g3b.gsh\r", 16) {
         Some(r) => check!(r.contains("helper") && !r.contains("iscore") && !r.contains("otherr"), "gsh: switch multi-value arm matches"),
         None => { println!("files-test: FAIL - gsh switch multi timeout"); fail += 1; }
     }
     // `_` default arm.
-    let _ = run!(b"write /g3c.gsh let x = zzz ; switch $x { a { echo isa } _ { echo fellthrough } }\r", 10);
+    let _ = run!(b"write /g3c.gsh 'let x = zzz ; switch $x { a { echo isa } _ { echo fellthrough } }'\r", 10);
     match run!(b"run /g3c.gsh\r", 16) {
         Some(r) => check!(r.contains("fellthrough") && !r.contains("isa"), "gsh: switch `_` default arm"),
         None => { println!("files-test: FAIL - gsh switch default timeout"); fail += 1; }
     }
     // switch on `result`.
-    let _ = run!(b"write /g3d.gsh read /nope_xyz.txt ; switch result { Ok { echo wasok } FileNotFound { echo wasmissing } _ { echo otherr } }\r", 10);
+    let _ = run!(b"write /g3d.gsh 'read /nope_xyz.txt ; switch result { Ok { echo wasok } FileNotFound { echo wasmissing } _ { echo otherr } }'\r", 10);
     match run!(b"run /g3d.gsh\r", 16) {
         Some(r) => check!(r.contains("wasmissing") && !r.contains("wasok"), "gsh: `switch result` matches by result kind"),
         None => { println!("files-test: FAIL - gsh switch result timeout"); fail += 1; }
     }
     // Tier 1 complete: a greet-shape script (param + if + in + switch + else/fail) runs end to end.
     // Kept short so the `write` line fits the 128-char interactive input buffer (MAX_LINE).
-    let _ = run!(b"write /g.gsh let r = $arg1 ; if $r in a b { switch $r { a { echo gotA } b { echo gotB } } } else { fail nomatch }\r", 12);
+    let _ = run!(b"write /g.gsh 'let r = $arg1 ; if $r in a b { switch $r { a { echo gotA } b { echo gotB } } } else { fail nomatch }'\r", 12);
     match run!(b"run /g.gsh a\r", 16) {
         Some(r) => check!(r.contains("gotA") && !r.contains("gotB") && r.contains("failed 0"),
                           "gsh: Tier-1 greet-shape script (param+if+in+switch) runs"),
@@ -3938,7 +3941,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── fmt (utilities/39_fmt.md): one canonical layout, in place, semantics-preserving + idempotent.
     // A valid but jarring one-liner (`;`-joined, inline blocks) expands to canonical layout.
-    let _ = run!(b"write /fm.gsh let n = 7 ; if $n > 5 { echo big } else { echo small }\r", 12);
+    let _ = run!(b"write /fm.gsh 'let n = 7 ; if $n > 5 { echo big } else { echo small }'\r", 12);
     let _ = run!(b"fmt /fm.gsh\r", 12);
     match run!(b"read /fm.gsh\r", 12) {
         Some(r) => check!(r.contains("if $n > 5 {") && r.contains("    echo big") && r.contains("} else {"),
@@ -3956,65 +3959,65 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         None => { println!("files-test: FAIL - fmt idempotent timeout"); fail += 1; }
     }
     // check mode: flags a non-canonical file loudly, never writes.
-    let _ = run!(b"write /fm2.gsh echo a ; echo b\r", 10);
+    let _ = run!(b"write /fm2.gsh 'echo a ; echo b'\r", 10);
     match run!(b"fmt check /fm2.gsh\r", 12) {
         Some(r) => check!(r.contains("not canonical"), "fmt check: flags a non-canonical file loudly (Err, never writes)"),
         None => { println!("files-test: FAIL - fmt check timeout"); fail += 1; }
     }
     // Guardrail: an unparseable script (unbalanced braces) is refused, file left untouched.
-    let _ = run!(b"write /fmb.gsh if $x { echo hi\r", 10);
+    let _ = run!(b"write /fmb.gsh 'if $x { echo hi'\r", 10);
     match run!(b"fmt /fmb.gsh\r", 12) {
         Some(r) => check!(r.contains("won't parse") && r.contains("untouched"), "fmt: refuses an unparseable script, file untouched (guardrail)"),
         None => { println!("files-test: FAIL - fmt guardrail timeout"); fail += 1; }
     }
 
     // ── gsh Slice 4 (Tier 2): integer arithmetic in value position (docs/scripting.md §3).
-    let _ = run!(b"write /a1.gsh let x = 2 + 3 * 4 ; echo x=$x\r", 10);
+    let _ = run!(b"write /a1.gsh 'let x = 2 + 3 * 4 ; echo x=$x'\r", 10);
     match run!(b"run /a1.gsh\r", 14) {
         Some(r) => check!(r.contains("x=14"), "gsh: arithmetic precedence (* before +)"),
         None => { println!("files-test: FAIL - gsh arith prec timeout"); fail += 1; }
     }
-    let _ = run!(b"write /a2.gsh let x = ( 2 + 3 ) * 4 ; echo x=$x\r", 10);
+    let _ = run!(b"write /a2.gsh 'let x = ( 2 + 3 ) * 4 ; echo x=$x'\r", 10);
     match run!(b"run /a2.gsh\r", 14) {
         Some(r) => check!(r.contains("x=20"), "gsh: arithmetic parentheses group"),
         None => { println!("files-test: FAIL - gsh arith paren timeout"); fail += 1; }
     }
-    let _ = run!(b"write /a3.gsh let a = 5 ; let b = 3 ; let s = $a + $b ; echo s=$s\r", 10);
+    let _ = run!(b"write /a3.gsh 'let a = 5 ; let b = 3 ; let s = $a + $b ; echo s=$s'\r", 10);
     match run!(b"run /a3.gsh\r", 14) {
         Some(r) => check!(r.contains("s=8"), "gsh: arithmetic over $vars"),
         None => { println!("files-test: FAIL - gsh arith vars timeout"); fail += 1; }
     }
-    let _ = run!(b"write /a4.gsh let q = 17 / 5 ; let r = 17 % 5 ; echo $q-$r\r", 10);
+    let _ = run!(b"write /a4.gsh 'let q = 17 / 5 ; let r = 17 % 5 ; echo $q-$r'\r", 10);
     match run!(b"run /a4.gsh\r", 14) {
         Some(r) => check!(r.contains("3-2"), "gsh: integer division and modulo"),
         None => { println!("files-test: FAIL - gsh arith divmod timeout"); fail += 1; }
     }
     // the loop idiom: reassign a mutable via arithmetic.
-    let _ = run!(b"write /a5.gsh let mut i = 0 ; i = $i + 1 ; i = $i + 1 ; echo i=$i\r", 10);
+    let _ = run!(b"write /a5.gsh 'let mut i = 0 ; i = $i + 1 ; i = $i + 1 ; echo i=$i'\r", 10);
     match run!(b"run /a5.gsh\r", 14) {
         Some(r) => check!(r.contains("i=2"), "gsh: reassign a mutable via arithmetic (i = $i + 1)"),
         None => { println!("files-test: FAIL - gsh arith reassign timeout"); fail += 1; }
     }
     // divide by zero is loud.
-    let _ = run!(b"write /a6.gsh let x = 5 / 0\r", 10);
+    let _ = run!(b"write /a6.gsh 'let x = 5 / 0'\r", 10);
     match run!(b"run /a6.gsh\r", 14) {
         Some(r) => check!(r.contains("divide by zero") && r.contains("run: ran 1, failed 1"), "gsh: divide by zero is loud"),
         None => { println!("files-test: FAIL - gsh arith div0 timeout"); fail += 1; }
     }
     // a non-integer operand is loud.
-    let _ = run!(b"write /a7.gsh let n = abc ; let x = $n + 1\r", 10);
+    let _ = run!(b"write /a7.gsh 'let n = abc ; let x = $n + 1'\r", 10);
     match run!(b"run /a7.gsh\r", 14) {
         Some(r) => check!(r.contains("not an integer") && r.contains("failed 1"), "gsh: non-integer arithmetic operand is loud"),
         None => { println!("files-test: FAIL - gsh arith nonint timeout"); fail += 1; }
     }
     // arithmetic on the left of a comparison.
-    let _ = run!(b"write /a8.gsh let i = 4 ; if $i + 1 >= 5 { echo reached }\r", 10);
+    let _ = run!(b"write /a8.gsh 'let i = 4 ; if $i + 1 >= 5 { echo reached }'\r", 10);
     match run!(b"run /a8.gsh\r", 14) {
         Some(r) => check!(r.contains("reached"), "gsh: arithmetic in a comparison condition"),
         None => { println!("files-test: FAIL - gsh arith cond timeout"); fail += 1; }
     }
     // a path with `/` and no spaces is NOT arithmetic (the space rule keeps paths and math distinct).
-    let _ = run!(b"write /a9.gsh let d = /work ; echo $d/logs\r", 10);
+    let _ = run!(b"write /a9.gsh 'let d = /work ; echo $d/logs'\r", 10);
     match run!(b"run /a9.gsh\r", 14) {
         Some(r) => check!(r.contains("/work/logs"), "gsh: `$dir/sub` is a path, not division (space rule)"),
         None => { println!("files-test: FAIL - gsh arith path timeout"); fail += 1; }
@@ -4022,13 +4025,13 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── gsh Slice 5 (Tier 2): $( ) command capture as a value (docs/scripting.md §3).
     // capture a producer builtin's output.
-    let _ = run!(b"write /c1.gsh let x = $(echo hello) ; echo cap=$x\r", 10);
+    let _ = run!(b"write /c1.gsh 'let x = $(echo hello) ; echo cap=$x'\r", 10);
     match run!(b"run /c1.gsh\r", 14) {
         Some(r) => check!(r.contains("cap=hello"), "gsh: $(cmd) captures a builtin's output"),
         None => { println!("files-test: FAIL - gsh capture builtin timeout"); fail += 1; }
     }
     // capture date (non-empty, real).
-    let _ = run!(b"write /c2.gsh let d = $(date) ; echo when:$d\r", 10);
+    let _ = run!(b"write /c2.gsh 'let d = $(date) ; echo when:$d'\r", 10);
     match run!(b"run /c2.gsh\r", 14) {
         Some(r) => check!(r.contains("when:") && r.contains("2026"), "gsh: $(date) captures the date stamp"),
         None => { println!("files-test: FAIL - gsh capture date timeout"); fail += 1; }
@@ -4037,56 +4040,56 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // pipeline to a file, then capture the file). A `$(greet | count)` PIPELINE capture is refused
     // loudly (bounded stack); it can't be authored inline (the `|` in the write line is intercepted),
     // so the file-staging path is exercised in the baked scripts/smoke.gsh (osdev test script).
-    let _ = run!(b"write /c3.gsh write /rr.txt captured-content ; let z = $(read /rr.txt) ; echo z=$z\r", 10);
+    let _ = run!(b"write /c3.gsh 'write /rr.txt captured-content ; let z = $(read /rr.txt) ; echo z=$z'\r", 10);
     match run!(b"run /c3.gsh\r", 16) {
         Some(r) => check!(r.contains("z=captured-content"), "gsh: $(read <file>) captures file content"),
         None => { println!("files-test: FAIL - gsh capture read timeout"); fail += 1; }
     }
     // capture into a reassignment.
-    let _ = run!(b"write /c4.gsh let mut x = a ; x = $(echo zed) ; echo x=$x\r", 10);
+    let _ = run!(b"write /c4.gsh 'let mut x = a ; x = $(echo zed) ; echo x=$x'\r", 10);
     match run!(b"run /c4.gsh\r", 14) {
         Some(r) => check!(r.contains("x=zed"), "gsh: $(cmd) captures into a reassignment"),
         None => { println!("files-test: FAIL - gsh capture reassign timeout"); fail += 1; }
     }
     // a bare non-producer is refused loudly (pipe it instead).
-    let _ = run!(b"write /c5.gsh let x = $(status)\r", 10);
+    let _ = run!(b"write /c5.gsh 'let x = $(status)'\r", 10);
     match run!(b"run /c5.gsh\r", 14) {
         Some(r) => check!(r.contains("cannot capture") && r.contains("run: ran 1, failed 1"), "gsh: $(bare-non-producer) refused loudly"),
         None => { println!("files-test: FAIL - gsh capture refuse timeout"); fail += 1; }
     }
 
     // ── gsh Slice 6 (Tier 2): functions (docs/scripting.md §7). Called like a command, named params.
-    let _ = run!(b"write /fn1.gsh fn greet name { echo hi-$name } ; greet Ada\r", 10);
+    let _ = run!(b"write /fn1.gsh 'fn greet name { echo hi-$name } ; greet Ada'\r", 10);
     match run!(b"run /fn1.gsh\r", 14) {
         Some(r) => check!(r.contains("hi-Ada"), "gsh: fn defined + called with a named param"),
         None => { println!("files-test: FAIL - gsh fn call timeout"); fail += 1; }
     }
     // a call may precede its definition (the pre-scan indexes it).
-    let _ = run!(b"write /fn2.gsh doit ; fn doit { echo doit-ok }\r", 10);
+    let _ = run!(b"write /fn2.gsh 'doit ; fn doit { echo doit-ok }'\r", 10);
     match run!(b"run /fn2.gsh\r", 14) {
         Some(r) => check!(r.contains("doit-ok"), "gsh: a call may precede the fn definition"),
         None => { println!("files-test: FAIL - gsh fn prescan timeout"); fail += 1; }
     }
     // a function sees an IMMUTABLE global (scope = params + locals + immutable globals, §7).
-    let _ = run!(b"write /fn3.gsh let g = GLOB ; fn showg { echo saw-$g } ; showg\r", 10);
+    let _ = run!(b"write /fn3.gsh 'let g = GLOB ; fn showg { echo saw-$g } ; showg'\r", 10);
     match run!(b"run /fn3.gsh\r", 14) {
         Some(r) => check!(r.contains("saw-GLOB"), "gsh: fn reads an immutable global"),
         None => { println!("files-test: FAIL - gsh fn global timeout"); fail += 1; }
     }
     // `return` ends the function early - the statement after it does not run.
-    let _ = run!(b"write /fn4.gsh fn early { echo AA ; return ; echo BB } ; early\r", 10);
+    let _ = run!(b"write /fn4.gsh 'fn early { echo AA ; return ; echo BB } ; early'\r", 10);
     match run!(b"run /fn4.gsh\r", 14) {
         Some(r) => check!(r.contains("AA") && !r.contains("BB"), "gsh: return ends the function early"),
         None => { println!("files-test: FAIL - gsh fn return timeout"); fail += 1; }
     }
     // recursion (bounded, no native recursion): each frame has its own scope + arithmetic.
-    let _ = run!(b"write /fn5.gsh fn rec n { if $n > 0 { let m = $n - 1 ; rec $m } else { echo bottom-$n } } ; rec 3\r", 12);
+    let _ = run!(b"write /fn5.gsh 'fn rec n { if $n > 0 { let m = $n - 1 ; rec $m } else { echo bottom-$n } } ; rec 3'\r", 12);
     match run!(b"run /fn5.gsh\r", 16) {
         Some(r) => check!(r.contains("bottom-0"), "gsh: recursion (scoped params + arithmetic, explicit frames)"),
         None => { println!("files-test: FAIL - gsh fn recursion timeout"); fail += 1; }
     }
     // a missing argument is loud.
-    let _ = run!(b"write /fn6.gsh fn need x { echo have-$x } ; need\r", 10);
+    let _ = run!(b"write /fn6.gsh 'fn need x { echo have-$x } ; need'\r", 10);
     match run!(b"run /fn6.gsh\r", 14) {
         Some(r) => check!(r.contains("missing argument"), "gsh: a missing function argument is loud"),
         None => { println!("files-test: FAIL - gsh fn missing-arg timeout"); fail += 1; }
@@ -4094,69 +4097,69 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── gsh Slice 7 (Tier 2): libraries via `import` / `from … import … as …` (§7, load-time).
     // A shared library on disk, then main scripts that import from it.
-    let _ = run!(b"write /liba.gsh fn hi { echo hi-lib } ; fn add2 n { echo got-$n }\r", 10);
+    let _ = run!(b"write /liba.gsh 'fn hi { echo hi-lib } ; fn add2 n { echo got-$n }'\r", 10);
     // whole-lib import: every function becomes callable.
-    let _ = run!(b"write /mi1.gsh import /liba.gsh ; hi\r", 10);
+    let _ = run!(b"write /mi1.gsh 'import /liba.gsh ; hi'\r", 10);
     match run!(b"run /mi1.gsh\r", 14) {
         Some(r) => check!(r.contains("hi-lib"), "gsh: import <path> makes a lib function callable"),
         None => { println!("files-test: FAIL - gsh import-all timeout"); fail += 1; }
     }
     // selective import + a param.
-    let _ = run!(b"write /mi2.gsh from /liba.gsh import add2 ; add2 Z\r", 10);
+    let _ = run!(b"write /mi2.gsh 'from /liba.gsh import add2 ; add2 Z'\r", 10);
     match run!(b"run /mi2.gsh\r", 14) {
         Some(r) => check!(r.contains("got-Z"), "gsh: from <path> import <name> (selective) + param"),
         None => { println!("files-test: FAIL - gsh import-selective timeout"); fail += 1; }
     }
     // aliased import (`as`) renames the binding.
-    let _ = run!(b"write /mi3.gsh from /liba.gsh import hi as greet ; greet\r", 10);
+    let _ = run!(b"write /mi3.gsh 'from /liba.gsh import hi as greet ; greet'\r", 10);
     match run!(b"run /mi3.gsh\r", 14) {
         Some(r) => check!(r.contains("hi-lib"), "gsh: from … import … as <alias> renames the binding"),
         None => { println!("files-test: FAIL - gsh import-as timeout"); fail += 1; }
     }
     // a name collision is LOUD (first definition wins) - `as` is how you resolve it.
-    let _ = run!(b"write /mi4.gsh fn hi { echo main-hi } ; import /liba.gsh ; hi\r", 10);
+    let _ = run!(b"write /mi4.gsh 'fn hi { echo main-hi } ; import /liba.gsh ; hi'\r", 10);
     match run!(b"run /mi4.gsh\r", 14) {
         Some(r) => check!(r.contains("already defined") && r.contains("main-hi"), "gsh: an import name collision is loud"),
         None => { println!("files-test: FAIL - gsh import-collision timeout"); fail += 1; }
     }
     // `as` resolves the collision: both names coexist, no loud clash.
-    let _ = run!(b"write /mi5.gsh fn hi { echo mine } ; from /liba.gsh import hi as libhi ; hi ; libhi\r", 12);
+    let _ = run!(b"write /mi5.gsh 'fn hi { echo mine } ; from /liba.gsh import hi as libhi ; hi ; libhi'\r", 12);
     match run!(b"run /mi5.gsh\r", 16) {
         Some(r) => check!(r.contains("mine") && r.contains("hi-lib") && !r.contains("already defined"), "gsh: `as` resolves a collision (both names coexist)"),
         None => { println!("files-test: FAIL - gsh import-as-resolve timeout"); fail += 1; }
     }
 
     // ── gsh Slice 8 (Tier 2): loops - `for … in words|range|$args`, unbounded `loop`, break/continue.
-    let _ = run!(b"write /fl1.gsh for x in a b c { echo w-$x }\r", 10);
+    let _ = run!(b"write /fl1.gsh 'for x in a b c { echo w-$x }'\r", 10);
     match run!(b"run /fl1.gsh\r", 14) {
         Some(r) => check!(r.contains("w-a") && r.contains("w-b") && r.contains("w-c"), "gsh: for … in <words>"),
         None => { println!("files-test: FAIL - gsh for-words timeout"); fail += 1; }
     }
-    let _ = run!(b"write /fl2.gsh for i in range 3 { echo n-$i }\r", 10);
+    let _ = run!(b"write /fl2.gsh 'for i in range 3 { echo n-$i }'\r", 10);
     match run!(b"run /fl2.gsh\r", 14) {
         Some(r) => check!(r.contains("n-0") && r.contains("n-1") && r.contains("n-2") && !r.contains("n-3"), "gsh: for i in range N"),
         None => { println!("files-test: FAIL - gsh for-range timeout"); fail += 1; }
     }
-    let _ = run!(b"write /fl3.gsh for i in range 2 5 { echo r-$i }\r", 10);
+    let _ = run!(b"write /fl3.gsh 'for i in range 2 5 { echo r-$i }'\r", 10);
     match run!(b"run /fl3.gsh\r", 14) {
         Some(r) => check!(r.contains("r-2") && r.contains("r-4") && !r.contains("r-5") && !r.contains("r-1"), "gsh: for i in range A B"),
         None => { println!("files-test: FAIL - gsh for-range-ab timeout"); fail += 1; }
     }
     // unbounded loop + break, with a mutable slot counter (in place - no arena growth).
-    let _ = run!(b"write /fl4.gsh let mut i = 0 ; loop { i = $i + 1 ; if $i > 3 { break } ; echo L-$i }\r", 10);
+    let _ = run!(b"write /fl4.gsh 'let mut i = 0 ; loop { i = $i + 1 ; if $i > 3 { break } ; echo L-$i }'\r", 10);
     match run!(b"run /fl4.gsh\r", 14) {
         Some(r) => check!(r.contains("L-1") && r.contains("L-3") && !r.contains("L-4"), "gsh: loop + break (slot counter)"),
         None => { println!("files-test: FAIL - gsh loop-break timeout"); fail += 1; }
     }
     // continue skips the rest of the body.
-    let _ = run!(b"write /fl5.gsh for i in range 4 { if $i == 1 { continue } ; echo c-$i }\r", 10);
+    let _ = run!(b"write /fl5.gsh 'for i in range 4 { if $i == 1 { continue } ; echo c-$i }'\r", 10);
     match run!(b"run /fl5.gsh\r", 14) {
         Some(r) => check!(r.contains("c-0") && r.contains("c-2") && r.contains("c-3") && !r.contains("c-1"), "gsh: continue skips the rest of the body"),
         None => { println!("files-test: FAIL - gsh continue timeout"); fail += 1; }
     }
     // Reassign a mutable var to a 24-byte value 200x (~4.8 KiB cumulative): the fixed slot holds, but
     // the old bump-append would overflow the 4 KiB arena partway - so reaching -199 proves the slot fix.
-    let _ = run!(b"write /fl6.gsh let mut n = z ; for i in range 200 { n = 12345678901234567890-$i } ; echo done-$n\r", 10);
+    let _ = run!(b"write /fl6.gsh 'let mut n = z ; for i in range 200 { n = 12345678901234567890-$i } ; echo done-$n'\r", 10);
     match run!(b"run /fl6.gsh\r", 25) {
         Some(r) => check!(r.contains("-199") && !r.contains("storage full"), "gsh: 200 long mutable reassignments (fixed slot, no arena blowup)"),
         None => { println!("files-test: FAIL - gsh slot-stress timeout"); fail += 1; }
@@ -4166,7 +4169,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // (1) Content binding: a single-line producer binds its line to $line (G-hello is expanded output,
     // so it can appear only via the loop body, never in the literal `> echo G-$line` transcript echo).
     let _ = run!(b"write /flsrc.txt hello\r", 10);
-    let _ = run!(b"write /flp1.gsh for line in (read /flsrc.txt) { echo G-$line }\r", 10);
+    let _ = run!(b"write /flp1.gsh 'for line in (read /flsrc.txt) { echo G-$line }'\r", 10);
     match run!(b"run /flp1.gsh\r", 14) {
         Some(r) => check!(r.contains("G-hello"), "gsh: for line in (producer) binds each line to the loop var"),
         None => { println!("files-test: FAIL - gsh for-line bind timeout"); fail += 1; }
@@ -4176,19 +4179,19 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     let _ = run!(b"mkdir /fld\r", 10);
     let _ = run!(b"write /fld/a.txt xxx\r", 10);
     let _ = run!(b"write /fld/b.txt yyy\r", 10);
-    let _ = run!(b"write /flp2.gsh let mut c = 0 ; for line in (tree /fld) { c = $c + 1 } ; echo CNT=$c=END\r", 10);
+    let _ = run!(b"write /flp2.gsh 'let mut c = 0 ; for line in (tree /fld) { c = $c + 1 } ; echo CNT=$c=END'\r", 10);
     match run!(b"run /flp2.gsh\r", 14) {
         Some(r) => check!(r.contains("CNT=") && !r.contains("CNT=0=") && !r.contains("CNT=1="), "gsh: for line in (producer) iterates every line"),
         None => { println!("files-test: FAIL - gsh for-line count timeout"); fail += 1; }
     }
     // (3) break exits a for-line loop (and deletes the temp): the statement after break never runs.
-    let _ = run!(b"write /flp3.gsh for line in (tree /fld) { break ; echo LEAK }\r", 10);
+    let _ = run!(b"write /flp3.gsh 'for line in (tree /fld) { break ; echo LEAK }'\r", 10);
     match run!(b"run /flp3.gsh\r", 14) {
         Some(r) => check!(!r.contains("LEAK"), "gsh: break exits a for-line loop"),
         None => { println!("files-test: FAIL - gsh for-line break timeout"); fail += 1; }
     }
     // (4) A non-producer iter is refused loudly - the body never runs (XX appears nowhere).
-    let _ = run!(b"write /flp4.gsh for line in (frobnicate) { echo XX }\r", 10);
+    let _ = run!(b"write /flp4.gsh 'for line in (frobnicate) { echo XX }'\r", 10);
     match run!(b"run /flp4.gsh\r", 14) {
         Some(r) => check!(!r.contains("XX"), "gsh: for line in (non-producer) refused, body skipped"),
         None => { println!("files-test: FAIL - gsh for-line refuse timeout"); fail += 1; }
@@ -4197,7 +4200,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // inner loop's capture doesn't clobber the outer's. NEST-XY is expanded output only.
     let _ = run!(b"write /flx.txt X\r", 10);
     let _ = run!(b"write /fly.txt Y\r", 10);
-    let _ = run!(b"write /flp5.gsh for a in (read /flx.txt) { for b in (read /fly.txt) { echo NEST-$a$b } }\r", 10);
+    let _ = run!(b"write /flp5.gsh 'for a in (read /flx.txt) { for b in (read /fly.txt) { echo NEST-$a$b } }'\r", 10);
     match run!(b"run /flp5.gsh\r", 14) {
         Some(r) => check!(r.contains("NEST-XY"), "gsh: nested for-line loops use distinct temps"),
         None => { println!("files-test: FAIL - gsh for-line nest timeout"); fail += 1; }
@@ -4207,32 +4210,32 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // we branch on its result. `f` ends in echo (Ok) -> then; `g` reads a missing file (Err) -> else.
     // A marker appears iff its echo executed, so contains/!contains is exact. (Scripts kept short - the
     // `write <path> <content>` line has a length limit; a too-long script is silently truncated.)
-    let _ = run!(b"write /fc1.gsh fn f { echo IN } ; if f { echo THEN1 } else { echo ELSE1 }\r", 10);
+    let _ = run!(b"write /fc1.gsh 'fn f { echo IN } ; if f { echo THEN1 } else { echo ELSE1 }'\r", 10);
     match run!(b"run /fc1.gsh\r", 14) {
         Some(r) => check!(r.contains("IN") && r.contains("THEN1") && !r.contains("ELSE1"), "gsh: if myfn - Ok result takes the then-branch"),
         None => { println!("files-test: FAIL - gsh if-fn then timeout"); fail += 1; }
     }
-    let _ = run!(b"write /fc2.gsh fn g { read /nz } ; if g { echo THEN2 } else { echo ELSE2 }\r", 10);
+    let _ = run!(b"write /fc2.gsh 'fn g { read /nz } ; if g { echo THEN2 } else { echo ELSE2 }'\r", 10);
     match run!(b"run /fc2.gsh\r", 14) {
         Some(r) => check!(r.contains("ELSE2") && !r.contains("THEN2"), "gsh: if myfn - Err result takes the else-branch"),
         None => { println!("files-test: FAIL - gsh if-fn else timeout"); fail += 1; }
     }
-    let _ = run!(b"write /fc3.gsh fn g { read /nz } ; if !g { echo NEG3 }\r", 10);
+    let _ = run!(b"write /fc3.gsh 'fn g { read /nz } ; if !g { echo NEG3 }'\r", 10);
     match run!(b"run /fc3.gsh\r", 14) {
         Some(r) => check!(r.contains("NEG3"), "gsh: if !myfn - negation of a function condition"),
         None => { println!("files-test: FAIL - gsh if-fn neg timeout"); fail += 1; }
     }
-    let _ = run!(b"write /fc4.gsh fn h a { echo ARG-$a } ; if h hi { echo AFT4 }\r", 10);
+    let _ = run!(b"write /fc4.gsh 'fn h a { echo ARG-$a } ; if h hi { echo AFT4 }'\r", 10);
     match run!(b"run /fc4.gsh\r", 14) {
         Some(r) => check!(r.contains("ARG-hi") && r.contains("AFT4"), "gsh: args pass to a function condition"),
         None => { println!("files-test: FAIL - gsh if-fn arg timeout"); fail += 1; }
     }
-    let _ = run!(b"write /fc5.gsh fn g { read /nz } ; if g { echo A5 } else if 1 < 2 { echo EI5 } else { echo C5 }\r", 10);
+    let _ = run!(b"write /fc5.gsh 'fn g { read /nz } ; if g { echo A5 } else if 1 < 2 { echo EI5 } else { echo C5 }'\r", 10);
     match run!(b"run /fc5.gsh\r", 14) {
         Some(r) => check!(r.contains("EI5") && !r.contains("A5") && !r.contains("C5"), "gsh: else if (comparison) after a function-if"),
         None => { println!("files-test: FAIL - gsh if-fn elseif timeout"); fail += 1; }
     }
-    let _ = run!(b"write /fc6.gsh if read /nz { echo CMD1 } else { echo CMD2 }\r", 10);
+    let _ = run!(b"write /fc6.gsh 'if read /nz { echo CMD1 } else { echo CMD2 }'\r", 10);
     match run!(b"run /fc6.gsh\r", 14) {
         Some(r) => check!(r.contains("CMD2") && !r.contains("CMD1"), "gsh: a non-function condition is still a command condition"),
         None => { println!("files-test: FAIL - gsh if-cmd timeout"); fail += 1; }
@@ -4241,49 +4244,49 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // ── gsh: $(fn) - capture a FUNCTION's output into a variable. The body's echo goes to the capture
     // buffer (not the console); the trimmed buffer becomes the value. (Scripts kept short - the write
     // line length limit.)
-    let _ = run!(b"write /cf1.gsh fn g n { echo Hi-$n } ; let m = $(g Ada) ; echo GOT-$m\r", 10);
+    let _ = run!(b"write /cf1.gsh 'fn g n { echo Hi-$n } ; let m = $(g Ada) ; echo GOT-$m'\r", 10);
     match run!(b"run /cf1.gsh\r", 14) {
         Some(r) => check!(r.contains("GOT-Hi-Ada"), "gsh: $(fn) captures a function's output into a variable"),
         None => { println!("files-test: FAIL - gsh fn-cap timeout"); fail += 1; }
     }
-    let _ = run!(b"write /cf2.gsh fn f { echo 42 } ; let n = $(f) ; echo N-$n\r", 10);
+    let _ = run!(b"write /cf2.gsh 'fn f { echo 42 } ; let n = $(f) ; echo N-$n'\r", 10);
     match run!(b"run /cf2.gsh\r", 14) {
         Some(r) => check!(r.contains("N-42"), "gsh: $(fn) with no args"),
         None => { println!("files-test: FAIL - gsh fn-cap noarg timeout"); fail += 1; }
     }
     // The captured value is usable like any variable (here in a condition).
-    let _ = run!(b"write /cf3.gsh fn f { echo yes } ; let v = $(f) ; if $v == yes { echo CMATCH } else { echo CMISS }\r", 10);
+    let _ = run!(b"write /cf3.gsh 'fn f { echo yes } ; let v = $(f) ; if $v == yes { echo CMATCH } else { echo CMISS }'\r", 10);
     match run!(b"run /cf3.gsh\r", 14) {
         Some(r) => check!(r.contains("CMATCH") && !r.contains("CMISS"), "gsh: a $(fn)-captured value is usable downstream"),
         None => { println!("files-test: FAIL - gsh fn-cap use timeout"); fail += 1; }
     }
     // A nested $(fn) (a captured function capturing another) is refused loudly, not silently wrong.
-    let _ = run!(b"write /cf4.gsh fn b { echo x } ; fn a { let y = $(b) ; echo done } ; let z = $(a) ; echo Z-$z\r", 10);
+    let _ = run!(b"write /cf4.gsh 'fn b { echo x } ; fn a { let y = $(b) ; echo done } ; let z = $(a) ; echo Z-$z'\r", 10);
     match run!(b"run /cf4.gsh\r", 14) {
         Some(r) => check!(r.contains("nested") && r.contains("Z-done"), "gsh: nested $(fn) capture is refused loudly"),
         None => { println!("files-test: FAIL - gsh fn-cap nested timeout"); fail += 1; }
     }
 
     // ── gsh Slice 9 (Tier 2): defer - cleanup that runs on scope exit, LIFO, even on fail (§5).
-    let _ = run!(b"write /df1.gsh defer echo deferred-ran ; echo main-ran\r", 10);
+    let _ = run!(b"write /df1.gsh 'defer echo deferred-ran ; echo main-ran'\r", 10);
     match run!(b"run /df1.gsh\r", 14) {
         Some(r) => check!(r.contains("main-ran") && r.contains("deferred-ran"), "gsh: defer runs at script end"),
         None => { println!("files-test: FAIL - gsh defer timeout"); fail += 1; }
     }
     // defer runs even when the script `fail`s.
-    let _ = run!(b"write /df2.gsh defer echo clean-on-fail ; fail boom\r", 10);
+    let _ = run!(b"write /df2.gsh 'defer echo clean-on-fail ; fail boom'\r", 10);
     match run!(b"run /df2.gsh\r", 14) {
         Some(r) => check!(r.contains("clean-on-fail"), "gsh: defer runs even on fail"),
         None => { println!("files-test: FAIL - gsh defer-on-fail timeout"); fail += 1; }
     }
     // defer is function-scoped: it runs when the function returns, before the caller continues.
-    let _ = run!(b"write /df3.gsh fn f { defer echo fn-cleanup ; echo in-fn } ; f ; echo after\r", 10);
+    let _ = run!(b"write /df3.gsh 'fn f { defer echo fn-cleanup ; echo in-fn } ; f ; echo after'\r", 10);
     match run!(b"run /df3.gsh\r", 14) {
         Some(r) => check!(r.contains("fn-cleanup") && r.contains("after"), "gsh: defer is function-scoped (runs on return)"),
         None => { println!("files-test: FAIL - gsh defer-fn timeout"); fail += 1; }
     }
     // defers run LIFO (the last registered runs first).
-    let _ = run!(b"write /df4.gsh defer echo d-one ; defer echo d-two ; echo body\r", 10);
+    let _ = run!(b"write /df4.gsh 'defer echo d-one ; defer echo d-two ; echo body'\r", 10);
     match run!(b"run /df4.gsh\r", 14) {
         Some(r) => {
             let lifo = match (r.find("d-two"), r.find("d-one")) { (Some(t), Some(o)) => t < o, _ => false };
@@ -4322,7 +4325,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
 
     // ── gsh Slice 11 (Tier 2): console input (§8). `input` reads a line; the harness feeds the
     // answer as keystrokes (input blocks, so send the run WITHOUT waiting, then send the reply).
-    let _ = run!(b"write /in1.gsh let x = $(input \"Name: \") ; echo got-$x\r", 10);
+    let _ = run!(b"write /in1.gsh 'let x = $(input \"Name: \") ; echo got-$x'\r", 10);
     send(&mut write_half, b"run /in1.gsh\r");
     match run!(b"Alice\r", 14) {
         Some(r) => check!(r.contains("got-Alice"), "gsh: input reads a console line, captured via $( )"),
@@ -4330,7 +4333,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     }
     // input secret: the value is captured but TAINTED - echoing it is refused, and the secret never
     // reaches the console (invisible entry means the typed reply is not echoed either).
-    let _ = run!(b"write /in2.gsh let pw = $(input secret \"Pass: \") ; echo pw-$pw\r", 10);
+    let _ = run!(b"write /in2.gsh 'let pw = $(input secret \"Pass: \") ; echo pw-$pw'\r", 10);
     send(&mut write_half, b"run /in2.gsh\r");
     match run!(b"hunter2\r", 14) {
         Some(r) => check!(r.contains("refusing to echo a secret") && !r.contains("hunter2"),
@@ -4367,7 +4370,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     }
     // a self-checking script: standalone asserts via `run`, aggregated. (No `|`, so it can be
     // authored with `write`.) Both hold → 0 failures.
-    let _ = run!(b"write /check.gsh assert ok read /lsr/big.txt ; assert fails read /lsr/nope\r", 10);
+    let _ = run!(b"write /check.gsh 'assert ok read /lsr/big.txt ; assert fails read /lsr/nope'\r", 10);
     match run!(b"run /check.gsh\r", 16) {
         Some(r) => check!(r.contains("run: ran 2, failed 0"), "assert: a self-checking script passes (run aggregates)"),
         None    => { println!("files-test: FAIL - assert script timeout"); fail += 1; }
