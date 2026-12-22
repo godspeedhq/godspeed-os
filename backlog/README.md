@@ -66,6 +66,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [140](140-there-is-no-upload-utility.md) There is no `upload` utility: a file on this machine cannot be sent to a web server
 - [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
 - [142](142-a-resource-owner-is-not-told-its-last-capability-is-gone.md) A resource's owner is not told when the last capability to it is gone
+- [143](143-a-driver-asked-for-while-the-bus-reporter-is-down-is-never-started.md) A driver asked for while `hw-enumerator` is down is never started, or starts without its disk
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 
 ## Fixed

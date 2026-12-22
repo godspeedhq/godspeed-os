@@ -1582,6 +1582,12 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     // One stale answer costs one more ask; more than that in a row is a reporter that is not answering
     // this question, and the driver waits for a reporter that does rather than take a guess.
     const TRIES: u32 = 3;
+    // `bus-unanswered-test`: the window a storm opens by chance, held open (backlog/143). Test builds only.
+    #[cfg(feature = "bus-unanswered-test")]
+    if gs::task::uptime_secs(ctx) < 20 {
+        ctx.log_fmt(format_args!("supervisor: TEST - class {:#08x} asked and taken as unanswered", class_code));
+        return None;
+    }
     let c = class_code.to_le_bytes();
     let mut buf = [0u8; 16];
     // A RESTARTED `hw-enumerator` is reached by looking its name up again, once. The request resolves the peer

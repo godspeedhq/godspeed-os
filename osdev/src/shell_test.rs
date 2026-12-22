@@ -13091,6 +13091,77 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// `osdev test bus-unanswered` (backlog/143). The supervisor is built to take `hw-enumerator` as not answering for
+/// 20 s; then storage, the USB host and the NIC must all be running, with nobody asking for them.
+pub fn run_bus_unanswered(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("bus-unanswered: PASS - {}", $label); pass += 1; }
+        else { println!("bus-unanswered: FAIL - {}", $label); fail += 1; }
+    }; }
+    let port = pick_free_port();
+    let mut child = std::process::Command::new(&qemu).args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-device",  "qemu-xhci",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+    ]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+      .spawn().unwrap_or_else(|e| { eprintln!("bus-unanswered: QEMU launch failed: {e}"); std::process::exit(1); });
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("bus-unanswered: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up all the same");
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let all = |b: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap()).to_string();
+    check!(all(&buf).contains("TEST - class 0x010601 asked and taken as unanswered"),
+           "the disk's device was asked for while nobody could say (the window is open)");
+    // Past the window, and time to start and mount. Nothing is typed until then, so nothing but the supervisor's
+    // own clock can bring the drivers back.
+    thread::sleep(Duration::from_secs(35));
+    let mut read = String::new();
+    for _ in 0..5 {
+        read = run!(b"read /t.txt\r", 20);
+        if read.contains("the-disk-came-back") { break; }
+        thread::sleep(Duration::from_secs(2));
+    }
+    check!(read.contains("the-disk-came-back"), "storage is up: a file on the SATA disk reads back");
+    let log = all(&buf);
+    for d in ["block-driver", "xhci", "nic-driver"] {
+        check!(log.contains(&format!("task: '{d}' spawned OK")), format!("{d} was started once its device could be named"));
+    }
+    check!(!log.contains("KERNEL PANIC"), "and the kernel did not panic");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::write("build/tests/bus_unanswered_serial.log", &*buf.lock().unwrap());
+    println!("\nbus-unanswered: {pass} passed, {fail} failed (serial: build/tests/bus_unanswered_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `osdev test upload` (backlog/140): `upload` against `scripts/upload_server.py` on loopback, which QEMU's user
 /// network brings to the guest as 10.0.2.2. The server prints each body's SHA-256; the file's own is checked against it.
 pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u32) {

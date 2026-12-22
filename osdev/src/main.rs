@@ -933,6 +933,11 @@ pub fn cmd_build_examples() {
 /// and recovers it across its own restart (§14/§15). `counter` is kept out of the daily-driver image
 /// (plain `bare-metal`) so its per-tick disk writes are test-only.
 pub fn cmd_build_counter() {
+    cmd_build_bare_metal_with("counter-test");
+}
+
+/// The bare-metal set with the supervisor given one more `feature`, for a suite that needs it.
+fn cmd_build_bare_metal_with(feature: &str) {
     clean_supervisor();
     let non_supervisor = SERVICE_CRATES;
     for crate_name in non_supervisor {
@@ -950,14 +955,14 @@ pub fn cmd_build_counter() {
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
-               "--features", "supervisor/bare-metal,supervisor/counter-test"])
+               "--features", &format!("supervisor/bare-metal,supervisor/{feature}")])
         .status()
         .unwrap_or_else(|e| panic!("failed to run cargo build for supervisor: {}", e));
     if !status.success() {
-        eprintln!("build: supervisor (bare-metal + counter-test) FAILED");
+        eprintln!("build: supervisor (bare-metal + {feature}) FAILED");
         std::process::exit(1);
     }
-    println!("build: supervisor (bare-metal + counter-test) OK");
+    println!("build: supervisor (bare-metal + {feature}) OK");
 
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "kernel", "--target", "x86_64-unknown-none"]
@@ -1760,6 +1765,7 @@ fn cmd_test(suite: &str) {
         "audio"        => run_audio_test(),
         "peer-storm"   => run_peer_storm_test(),
         "adopt-storm"  => run_adopt_storm_test(),
+        "bus-unanswered" => run_bus_unanswered_test(),
         "counter"      => run_counter_test(),
         "examples"     => run_examples_test(),
         "reply-server" => run_reply_server_test(),
@@ -3038,6 +3044,25 @@ fn run_adopt_storm_test() {
     let persist = "build/tests/persist_adopt_storm.img";
     std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
     crate::shell_test::run_adopt_storm(&image_path, persist, 4);
+}
+
+/// `osdev test bus-unanswered` (backlog/143): `hw-enumerator` cannot be asked for the first 20 s, so no driver's
+/// device can be named at boot. Every one of them, the disk's included, must be started once it can.
+fn run_bus_unanswered_test() {
+    println!("\n=== bus-unanswered: drivers whose device nobody could name at boot ===");
+    cmd_build_bare_metal_with("bus-unanswered-test");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_bus_unanswered.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
+    gsfs_layout(persist);
+    crate::shell_test::run_bus_unanswered(&image_path, persist, 4);
 }
 
 fn run_peer_storm_test() {
