@@ -187,18 +187,15 @@ const PING_MAX_PAYLOAD: usize = 1024;
 /// discard, so it is discarded. A CLIENT REQUEST is dropped with its cap reclaimed and counted, which
 /// is `docs/net-tags-design.md` phase-2 behaviour: it times out and retries, which is defined and
 /// recoverable, where consuming it corrupts both sides silently.
-/// Whether the radio carries the link now: `nic-driver`'s status ([3]) answers nine bytes where it has a radio
-/// bridge, the last saying which link carries the frames - 2 is the radio (`Carrier` in its `radio.rs`). No
-/// answer, or another shape, is the cable's answer: the large window is what every wired board was given.
-/// Which link carries the frames, as nic-driver's status says it: 1 the cable, 2 the radio, 0 not said (no
-/// answer, or a link that is down). A nine-byte answer is a backend with a radio bridge and names it in its last
+/// Which link carries the frames, as nic-driver's status says it: 1 the cable, 2 a radio on the board, 3 a USB
+/// dongle's radio, 0 not said (no answer, or a link that is down). A nine-byte answer is a backend with a radio bridge and names it in its last
 /// byte (`Carrier`, nic-driver's `radio.rs`); an eight-byte or long answer is a backend with a cable only.
 fn link_carrier(ctx: &ServiceContext, pending: &mut Displaced) -> u8 {
     match nic_status_req(ctx, pending, &Message::from_bytes(&[3u8]), LINK_SECS) {
         Some(r) => {
             let p = r.payload_bytes();
             match p.len() {
-                9 => if p[8] == 1 || p[8] == 2 { p[8] } else { 0 },
+                9 => if (1..=3).contains(&p[8]) { p[8] } else { 0 },
                 n if n == 8 || n >= 15 => if p[7] != 0 { 1 } else { 0 },
                 _ => 0,
             }
@@ -1689,15 +1686,18 @@ fn tcp_open(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net
     }
     let deadline = t.now_ms(ctx).unwrap_or(0) + budget_ms;
     let i = match t.connect(ctx, rid, dst, dport, net.peer_mac) { Some(i) => i, None => return Err(tcp::Fault::None) };
-    // OVER A RADIO, AT MOST `RCV_RADIO` (`Conn::small_window` says why), decided now, before the SYN settles it.
+    // OVER A RADIO, AT MOST `RCV_RADIO`, or `RCV_DONGLE` over a USB one (`Conn::small_window` says why), decided now, before the SYN settles it.
     // The same answer goes back to the client with its capability (`[1, via]`), so a program can say which
     // link it used without asking anything itself (backlog/fixed/140).
-    *via = link_carrier(ctx, pending);
-    if *via == 2 {
-        t.conns[i].small_window();
+    // A client is told 2 for either radio: which one is this service's concern, not its.
+    let carrier = link_carrier(ctx, pending);
+    *via = carrier.min(2);
+    if carrier >= 2 {
+        let most = if carrier == 3 { tcp::RCV_DONGLE } else { tcp::RCV_RADIO };
+        t.conns[i].small_window(most);
         ctx.log_fmt(format_args!(
             "net-stack: connect - the radio carries the link, so this connection offers at most a {} KiB window",
-            tcp::RCV_RADIO / 1024));
+            most / 1024));
     }
     let n = t.syn_frame(ctx, net, i, &mut frame);
     if n > 0 {
@@ -3004,8 +3004,8 @@ fn link_addr(ctx: &ServiceContext, pending: &mut Displaced) -> Option<(bool, [u8
     let mut mac = [0u8; 6];
     mac.copy_from_slice(&p[1..7]);
     // The third value says the RADIO carries the link. Only a backend with a radio bridge answers nine
-    // bytes (`radio::status` in nic-driver), and its ninth is the carrier, 2 for the radio (`Carrier`).
-    Some((p[7] != 0, mac, p.len() == 9 && p[8] == 2))
+    // bytes (`radio::status` in nic-driver), and its ninth is the carrier, 2 or 3 for a radio (`Carrier`).
+    Some((p[7] != 0, mac, p.len() == 9 && p[8] >= 2))
 }
 
 /// The access point the radio's link goes through (nic-driver op 10), or `None` when it is not known.

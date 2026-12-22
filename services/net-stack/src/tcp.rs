@@ -84,6 +84,12 @@ pub const RCV_BIG: usize = 256 * 1024;
 /// [`RCV_SMALL`], 8 KiB, before 32: a 10 MB download over the Pi 4's radio came down at 208 KiB/s, 25 s of
 /// its 46 waiting for data (backlog/93, 2026-10-21).
 pub const RCV_RADIO: usize = 64 * 1024;
+/// The most a connection over a USB DONGLE's radio offers: 32 KiB, unscaled, half of [`RCV_RADIO`].
+///
+/// **Measured on the Pi 2 with the RTL8188CUS, 2026-12-22 (backlog/137).** At 64 KiB a download ran at 89, 66, 25 and
+/// 17 KiB/s, with up to half its segments arriving ahead of a gap and one gap open 18 s; at 32 KiB, the same image
+/// otherwise, 146, 166 and 157. Why the larger window loses frames there was not looked into.
+pub const RCV_DONGLE: usize = 32 * 1024;
 /// Out-of-order RANGES tracked while waiting for a gap to fill. A segment that arrives ahead of a gap is put
 /// straight into its place in the receive arena - the window is the arena's free space, so anything in the
 /// window has a place - and only its sequence range is kept here; neighbouring ranges merge. A segment that
@@ -429,8 +435,8 @@ impl Conn {
         have.min(self.rcv_limit)
     }
 
-    /// Offer the peer no more than [`RCV_RADIO`], for a connection whose link cannot take a large window's
-    /// bursts. Before the SYN: the window and its scale are settled by the handshake.
+    /// Offer the peer no more than `most` ([`RCV_RADIO`] or [`RCV_DONGLE`]), for a connection whose link cannot take a
+    /// large window's bursts. Before the SYN: the window and its scale are settled by the handshake.
     ///
     /// **Why a link would not.** Over a radio both drivers here read the chip into fixed buffers, and a large
     /// window lets the access point send bursts the chip hands over as one transfer: 26 KiB through the
@@ -439,8 +445,8 @@ impl Conn {
     /// `godspeed fetch` even `ping` failed (2026-10-19). Both drivers now read into a 64 KiB region (the
     /// CYW43455's `ctrl::RX_REGION`, the AIC8800's `aic::RX_REGION`), and a 7,232-byte superframe came through
     /// whole on the Pi 4, so the limit is that region rather than the 8 KiB that came before it.
-    pub fn small_window(&mut self) {
-        self.rcv_limit = RCV_RADIO;
+    pub fn small_window(&mut self, most: usize) {
+        self.rcv_limit = most;
     }
 
     /// The send arena's size: the region, or the small arena.
@@ -1749,9 +1755,13 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     if c.rcv_big.is_some() {
         // Over a radio the large arena offers only the radio's window, and its SYN asks no scale.
         c.reset();
-        c.small_window();
+        c.small_window(RCV_RADIO);
         check(c.window() as usize == RCV_RADIO && c.our_ws() == 1,
               "a connection over a radio offers 64 KiB, at a scale of 1, from the large arena", &mut pass, &mut fail);
+        c.reset();
+        c.small_window(RCV_DONGLE);
+        check(c.window() as usize == RCV_DONGLE && c.our_ws() == 0,
+              "a connection over a USB dongle's radio offers 32 KiB, unscaled", &mut pass, &mut fail);
     }
     *spare = c.rcv_big.take();
 

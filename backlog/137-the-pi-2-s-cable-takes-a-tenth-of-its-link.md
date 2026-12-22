@@ -15,6 +15,22 @@ The Pi 2 at `0ba68d1e` (2026-12-17), `net speed` against Cloudflare, two runs ea
 The Pi 2's Ethernet is 100 Mbit, about 11 MB/s; the cable takes about a tenth of it. Every byte of it crosses
 USB 2.0 through `dwc2`, so this is USB host and LAN9514 work, not a clock setting.
 
+## The radio got slower, and is put back (2026-12-22)
+
+The Pi 2's release card found its radio download far below the table above. `backlog/fixed/136` step 1b had doubled
+the window over every radio, 32 to 64 KiB, for the Pi 4's. The same image with only that put back:
+
+| window | download, one figure a run |
+|---|---|
+| 64 KiB | 89, 66, 25, 17 KiB/s |
+| 32 KiB | 146, 166, 157 KiB/s |
+
+Uploads were the same either way (161 to 181). So a USB dongle's radio is offered 32 KiB (`RCV_DONGLE`) and a radio on
+the board keeps 64: `nic-driver` names the dongle apart in its status (3, where 2 is the board's radio). **Not known:**
+why the larger window loses frames there; and the three fast runs came on a fresh boot, the slow ones late in one.
+**Not run on hardware as built:** the 32 KiB image carded was the one-constant experiment. The operator closed the
+Pi 2's cards there ("The pi2 works. Lets move on"); the T630 has the same dongle and shows it next.
+
 ## The lever already recorded
 
 `services/dwc2/src/net.rs` says it of itself: the LAN9514's turbo receive is set to a burst cap of 8 packets and a

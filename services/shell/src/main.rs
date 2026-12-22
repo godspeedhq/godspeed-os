@@ -14437,7 +14437,7 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 out.line(ctx, if nic_link_up { "link     up via the cable" } else { "link     down - no cable" });
             }
             // A nine-byte answer is a backend with a radio bridge, and its last byte says which link
-            // carries the frames (`Carrier` in nic-driver's `radio.rs`): 1 the cable, 2 the radio, 0 neither. The cable
+            // carries the frames (`Carrier` in nic-driver's `radio.rs`): 1 the cable, 2 a radio on the board, 3 a USB dongle's, 0 neither. The cable
             // always wins; the radio carries the link only while the cable is out and it is joined.
             if p.len() == 9 {
                 // The live link, for the address lines below - as the eight- and long answers set it. It
@@ -14446,7 +14446,7 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 nic_link_up = p[7] != 0;
                 out.line_fmt(ctx, format_args!("link     {}", match p[8] {
                     1 => "up via the cable",
-                    2 => "up via wifi (the cable is out)",
+                    2 | 3 => "up via wifi (the cable is out)",   // 3: a USB dongle's radio
                     _ => "down - no cable, and the radio is not joined",
                 }));
             }
@@ -16333,7 +16333,7 @@ fn net_link_facts(ctx: &ShellCtx) -> (&'static str, u32) {
     let speed = if p.len() >= 32 { match p[15] & 0x03 { 3 => 1000, 2 => 100, 1 => 10, _ => 0 } } else { 0 };
     match p.len() {
         8 => (if p[7] != 0 { "cable" } else { "none" }, 0),
-        9 => (match p[8] { 1 => "cable", 2 => "wifi", _ => "none" }, 0),
+        9 => (match p[8] { 1 => "cable", 2 | 3 => "wifi", _ => "none" }, 0),
         n if n >= 15 => (if p[7] != 0 { "cable" } else { "none" }, speed),
         _ => ("unknown", 0),
     }
