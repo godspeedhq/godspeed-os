@@ -42,21 +42,34 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, src: &str, typed: &str, method: &
         return r.fail("clock", "not set", "a certificate's dates cannot be checked - `date sync` first");
     }
 
-    // THE BODY, read as it is taken: `fill` is handed the connection's piece and fills it from `fs`, one
-    // `read_at` per IO_CHUNK. A read that fails, or a file that ends early, stops the upload where it is
-    // (`fill` returning 0) and is said below rather than sent short.
+    // THE BODY, read as it is taken: `fill` is handed the connection's piece (4 KiB) and fills it from a staging
+    // buffer of one IO_CHUNK, refilled by ONE `read_at` of a whole chunk at a chunk-aligned offset. Filling the
+    // piece straight from `read_at` took two reads per piece, all but the first unaligned, and ran a 9.5 MiB file
+    // at 404 KiB/s over a cable that carries 1.7 MiB/s (the 2026-12-22 card). A read that fails, or a file that
+    // ends early, stops the upload where it is (`fill` returning 0) and is said below rather than sent short.
     let read_err: Cell<Option<gs::Error>> = Cell::new(None);
     let short = Cell::new(false);
-    let off = Cell::new(0u64);
+    let off = Cell::new(0u64); // bytes handed to the connection
     let mut rfs = gs::fs::Fs::new(ctx);
+    let mut stage = [0u8; gs::fs::IO_CHUNK];
+    let mut stage_len = 0usize;
+    let mut stage_pos = 0usize;
+    let mut next_read = 0u64; // where the next chunk starts: always a multiple of IO_CHUNK
     let mut fill = |piece: &mut [u8]| -> usize {
         let mut n = 0usize;
         while n < piece.len() {
-            match rfs.read_at(src, off.get(), &mut piece[n..]) {
-                Ok(0) => { short.set(true); break; }
-                Ok(k) => { n += k; off.set(off.get() + k as u64); }
-                Err(e) => { read_err.set(Some(e)); return 0; }
+            if stage_pos == stage_len {
+                match rfs.read_at(src, next_read, &mut stage) {
+                    Ok(0) => { short.set(true); break; }
+                    Ok(k) => { stage_len = k; stage_pos = 0; next_read += k as u64; }
+                    Err(e) => { read_err.set(Some(e)); return 0; }
+                }
             }
+            let k = (stage_len - stage_pos).min(piece.len() - n);
+            piece[n..n + k].copy_from_slice(&stage[stage_pos..stage_pos + k]);
+            stage_pos += k;
+            n += k;
+            off.set(off.get() + k as u64);
         }
         if short.get() { 0 } else { n }
     };

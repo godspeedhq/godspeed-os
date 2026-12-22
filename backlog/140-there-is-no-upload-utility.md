@@ -67,5 +67,26 @@ roots; its contract is unchanged.
 published by a link, so nothing is replaced. A path is printed with escapes, and an early refusal closes its
 connection.
 
-**Next step:** a card. Upload over plain http to `scripts/upload_server.py` on the PC, once by cable and once by
-WiFi, and quit one part way through with `q`.
+## The first card (Pi 4, `bee4bd57`, image `03bb748e...`, 2026-12-22 12:03)
+
+Every upload was taken, plain http to `scripts/upload_server.py` on the PC (`build/serial_output.log`):
+
+| link | file | answer | upload | download of the same file, same link |
+|---|---|---|---|---|
+| radio | `/t.txt`, 5 B | HTTP 201 | - | - |
+| radio | `/big.bin`, 9.5 MiB | HTTP 201 | 245 KiB/s, 39 s | 1.7 MiB/s |
+| cable | `/t.txt` | HTTP 201 | - | - |
+| cable | `/big.bin` | HTTP 201 | 404 KiB/s, 24 s | 2.0 MiB/s |
+
+The cable switch at 12:09:52 was followed as backlog/fixed/139 built it, and the next upload went over the cable.
+**Not run:** `q` part way.
+
+**404 KiB/s on a cable that carried `net speed`'s upload at 1.7 MiB/s** (backlog/fixed/139) is this utility's,
+because `net speed` sends zeroes and reads no disk. The connection asks `fill` for 4 KiB and `read_at` gives at
+most `IO_CHUNK`, 3556 bytes. So every piece took two reads, and every read after the first started off the
+disk's 508-byte blocks. **Fix (built):** `fill` hands out pieces from a staging buffer of one `IO_CHUNK`,
+refilled by one whole, aligned `read_at`: one read per 3556 bytes, every one aligned. `osdev test upload` still
+passes 11 of 11 with the digests matching. QEMU's rate did not move (0.2 MiB/s before and after, its network the
+bound there), so only the card can say what it bought.
+
+**Next step:** a card of the fix. `/big.bin` by cable and by radio, and `q` part way through one.
