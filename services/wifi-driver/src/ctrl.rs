@@ -418,7 +418,12 @@ impl Session {
         self.tx_max_seq = f.maxseqnr;
         let channel = f.chanflag & 0x0F;
         let body = &buf[f.off..f.off + f.len];
-        let (kind, what, status) = if f.len < DCMD && channel == CHANNEL_CONTROL {
+        // A HEADER-ONLY FRAME IS FLOW CONTROL ON ANY CHANNEL (`backlog/139` 3). `frmlen 12, dataoff 12`, no
+        // payload: the chip sends it to move the credit, which was taken above. Counted here whatever its
+        // channel says; on the Pi 4 one came marked as the event channel (chanflag 0x01, a whole read, seq
+        // 177) during a radio upload, and was reported as a broken event because only a control-channel one
+        // was counted as what it is.
+        let (kind, what, status) = if f.len == 0 || (f.len < DCMD && channel == CHANNEL_CONTROL) {
             self.stats.rx_header_only += 1;
             (trace_kind::RX_OTHER, 0, 0)
         } else if channel == CHANNEL_CONTROL {

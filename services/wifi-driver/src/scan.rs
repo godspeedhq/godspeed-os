@@ -428,6 +428,12 @@ pub(crate) fn event_head(body: &[u8]) -> Option<(u32, u32)> {
 }
 
 pub(crate) fn parse_event(body: &[u8], which: u32, ctx: &ServiceContext) -> Option<Event> {
+    // NO PAYLOAD IS NO EVENT, and not a broken one (`backlog/139` 3): a header-only frame marked as the event
+    // channel is the chip's flow control, and `Session::note_frame` has already counted it (`rx_header_only`)
+    // and taken its credit. Only a body that has bytes and still cannot hold its header is reported below.
+    if body.is_empty() {
+        return None;
+    }
     // THE BDC HEADER FIRST. A data or event frame is not an ethernet frame: it carries four bytes of BDC
     // header and then `data_offset << 2` more before the ethernet header starts.
     let eth = match ethernet_at(body) {

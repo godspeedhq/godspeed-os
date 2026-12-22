@@ -92,13 +92,17 @@ pub fn pull(
         for (i, sub) in subs.iter().take(nsubs).enumerate() {
             let channel = sub.chanflag & CHANNEL_MASK;
             let body = &frame[sub.off..sub.off + sub.len];
-            if channel == CHANNEL_EVENT && body.len() < 4 {
+            if channel == CHANNEL_EVENT && !body.is_empty() && body.len() < 4 {
                 // WHAT THE BUS DELIVERED AROUND A SHORT EVENT FRAME (`backlog/139` 3). `parse_event` says one
                 // arrived and nothing more; the Pi 4's radio uploads met them two to four times a run, and
                 // nothing says whether they are whole reads whose payload is empty (a header-only frame on
                 // the event channel), sub-frames of a superframe whose descriptor drew a chunk too short, or
                 // something misread. The read's own header and the sub-frames either side tell those apart.
                 // The first eight are described, then every 64th, so a flood cannot bury the console.
+                //
+                // CARDED 2026-12-22: the one seen was a whole read of 12 bytes, header-only, which is flow
+                // control and is now counted as such (`Session::note_frame`), not described here. What is
+                // left for this line is a body of one to three bytes, which nothing has shown yet.
                 s.stats.rx_event_short = s.stats.rx_event_short.wrapping_add(1);
                 let k = s.stats.rx_event_short;
                 if k <= 8 || k % 64 == 0 {
