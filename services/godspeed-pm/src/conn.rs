@@ -21,6 +21,7 @@ pub(crate) trait Http {
     fn spent(&mut self) -> Option<gs::net::Spent>;
     fn timing(&self) -> https::Timing;
     fn ip(&self) -> [u8; 4];
+    fn link(&self) -> Option<gs::net::Link>;
 }
 
 impl Http for https::Session<'_, '_, '_, '_> {
@@ -31,6 +32,7 @@ impl Http for https::Session<'_, '_, '_, '_> {
     fn spent(&mut self) -> Option<gs::net::Spent> { https::Session::spent(self) }
     fn timing(&self) -> https::Timing { self.timing }
     fn ip(&self) -> [u8; 4] { self.ip }
+    fn link(&self) -> Option<gs::net::Link> { self.link }
 }
 
 /// A plain HTTP connection kept alive across requests, waiting as `https.rs` waits (`https::idle`).
@@ -43,6 +45,7 @@ pub(crate) struct Plain<'s, 'n, 'c> {
     broken: bool,
     timing: https::Timing,
     ip: [u8; 4],
+    link: Option<gs::net::Link>,
 }
 
 pub(crate) fn plain_session<T>(ctx: &ServiceContext, host: &str, port: u16, timeout: u32,
@@ -52,7 +55,7 @@ pub(crate) fn plain_session<T>(ctx: &ServiceContext, host: &str, port: u16, time
     let mut stream = net.connect(ip, port).map_err(|_| Fail::Connect)?;
     let r = {
         let mut s = Plain { ctx, host, stream: &mut stream, timeout, moved_at: gs::task::uptime_secs(ctx), broken: false,
-                            timing: https::Timing::default(), ip: ip.0 };
+                            timing: https::Timing::default(), ip: ip.0, link: stream.link() };
         f(&mut s)
     };
     let _ = stream.close();
@@ -185,6 +188,16 @@ impl Http for Plain<'_, '_, '_> {
     fn spent(&mut self) -> Option<gs::net::Spent> { self.stream.spent().ok() }
     fn timing(&self) -> https::Timing { self.timing }
     fn ip(&self) -> [u8; 4] { self.ip }
+    fn link(&self) -> Option<gs::net::Link> { self.link }
+}
+
+/// The `via` row of a card: which link a transfer used, so nobody has to type `net` to know (backlog/140).
+pub(crate) fn via_row(r: &mut crate::Rows, link: Option<gs::net::Link>) {
+    match link {
+        Some(gs::net::Link::Cable) => r.row("via", "cable", "the ethernet cable"),
+        Some(gs::net::Link::Radio) => r.row("via", "wifi", "the radio - the cable is out"),
+        None => r.row("via", "not said", "net-stack did not say which link when it connected"),
+    }
 }
 
 /// Open a connection to the target, plain or TLS, and run `f` on it.

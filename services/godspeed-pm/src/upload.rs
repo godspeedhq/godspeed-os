@@ -103,8 +103,11 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, src: &str, typed: &str, method: &
                 if got == size { "" } else { "   [q] quit" }));
         }
     };
-    let res = open(ctx, &u, tls, setup, &mut |s: &mut dyn Http| s.post(method, u.base, size, &mut fill, &mut on_sent))
-        .and_then(|x| x);
+    let link: Cell<Option<gs::net::Link>> = Cell::new(None);
+    let res = open(ctx, &u, tls, setup, &mut |s: &mut dyn Http| {
+        link.set(s.link());
+        s.post(method, u.base, size, &mut fill, &mut on_sent)
+    }).and_then(|x| x);
     let ms = gs::driver::wait::counter_ms(ctx).saturating_sub(began).max(1);
 
     let head = match res {
@@ -138,6 +141,7 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, src: &str, typed: &str, method: &
     r.columns(&["key", "value", "note"]);
     r.row("sent", src, crate::packages::size_text(size).as_str());
     r.row("to", typed, cell(format_args!("as {}", method)).as_str());
+    crate::conn::via_row(r, link.get());
     if tls {
         r.row("checked", "https", "TLS 1.3; the server's certificate chain reaches a trusted root and names it");
     } else {

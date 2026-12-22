@@ -251,8 +251,9 @@ impl<'a> Net<'a> {
         if body(&r).first() != Some(&1) {
             return Err(Error::Unavailable);
         }
+        let link = match body(&r).get(1) { Some(&1) => Some(Link::Cable), Some(&2) => Some(Link::Radio), _ => None };
         let cap = ctx.take_pending_cap().ok_or(Error::Failed)?;
-        Ok(Stream { net: self, ctx, cap, held: Held::new(), closed: false })
+        Ok(Stream { net: self, ctx, cap, held: Held::new(), closed: false, link })
     }
 
     /// Take a network handle. Cheap, allocates nothing, grants nothing.
@@ -783,9 +784,29 @@ pub struct Stream<'n, 'a: 'n> {
     cap: CapHandle,
     held: Held,
     closed: bool,
+    link: Option<Link>,
+}
+
+/// Which link a connection was opened over, as `net-stack` said when it connected ([`Stream::link`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// The ethernet cable.
+    Cable,
+    /// The radio (wifi), which carries the frames only while the cable is out.
+    Radio,
 }
 
 impl<'n, 'a: 'n> Stream<'n, 'a> {
+    /// Which link carried this connection when it opened: the cable or the radio. `None` when `net-stack` did
+    /// not say (the link was down as it answered, or it is older than this answer).
+    ///
+    /// **What was true at the connect, not now.** The cable always wins, so plugging it in or pulling it out
+    /// moves the frames to the other link, and `net-stack` ends this connection when it does
+    /// ([`Error`] on the next call): a connection never carries on over a link other than the one named here.
+    pub fn link(&self) -> Option<Link> {
+        self.link
+    }
+
     fn call(&mut self, right: u8, body_bytes: &[u8]) -> Result<Message, Error> {
         let tag = self.net.next_tag_pub();
         resource::invoke(self.ctx, self.cap, right, tag, Some(NET_SECS as u8), body_bytes, NET_SECS, &mut self.held)

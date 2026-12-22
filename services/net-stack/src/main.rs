@@ -190,10 +190,20 @@ const PING_MAX_PAYLOAD: usize = 1024;
 /// Whether the radio carries the link now: `nic-driver`'s status ([3]) answers nine bytes where it has a radio
 /// bridge, the last saying which link carries the frames - 2 is the radio (`Carrier` in its `radio.rs`). No
 /// answer, or another shape, is the cable's answer: the large window is what every wired board was given.
-fn over_radio(ctx: &ServiceContext, pending: &mut Displaced) -> bool {
+/// Which link carries the frames, as nic-driver's status says it: 1 the cable, 2 the radio, 0 not said (no
+/// answer, or a link that is down). A nine-byte answer is a backend with a radio bridge and names it in its last
+/// byte (`Carrier`, nic-driver's `radio.rs`); an eight-byte or long answer is a backend with a cable only.
+fn link_carrier(ctx: &ServiceContext, pending: &mut Displaced) -> u8 {
     match nic_status_req(ctx, pending, &Message::from_bytes(&[3u8]), LINK_SECS) {
-        Some(r) => { let p = r.payload_bytes(); p.len() == 9 && p[8] == 2 }
-        None => false,
+        Some(r) => {
+            let p = r.payload_bytes();
+            match p.len() {
+                9 => if p[8] == 1 || p[8] == 2 { p[8] } else { 0 },
+                n if n == 8 || n >= 15 => if p[7] != 0 { 1 } else { 0 },
+                _ => 0,
+            }
+        }
+        None => 0,
     }
 }
 
@@ -1671,7 +1681,7 @@ fn tcp_transact(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp,
 /// the slot is released here, so a refused open strands nothing.
 #[inline(never)]
 fn tcp_open(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net: &tcp::Net,
-            rid: u64, dst: [u8; 4], dport: u16, budget_ms: u64) -> Result<usize, tcp::Fault> {
+            rid: u64, dst: [u8; 4], dport: u16, budget_ms: u64, via: &mut u8) -> Result<usize, tcp::Fault> {
     let mut frame = [0u8; 1600];
     if !t.have_clock() {
         ctx.log("net-stack: connect refused - no usable clock, so the handshake could not be bounded");
@@ -1680,7 +1690,10 @@ fn tcp_open(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net
     let deadline = t.now_ms(ctx).unwrap_or(0) + budget_ms;
     let i = match t.connect(ctx, rid, dst, dport, net.peer_mac) { Some(i) => i, None => return Err(tcp::Fault::None) };
     // OVER A RADIO, AT MOST `RCV_RADIO` (`Conn::small_window` says why), decided now, before the SYN settles it.
-    if over_radio(ctx, pending) {
+    // The same answer goes back to the client with its capability (`[1, via]`), so a program can say which
+    // link it used without asking anything itself (backlog/140).
+    *via = link_carrier(ctx, pending);
+    if *via == 2 {
         t.conns[i].small_window();
         ctx.log_fmt(format_args!(
             "net-stack: connect - the radio carries the link, so this connection offers at most a {} KiB window",
@@ -4080,7 +4093,8 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
             // written and closed with COP_RECV / COP_SEND / COP_CLOSE, and `poll_step` keeps it moving
             // between requests. The one-shot transaction (op 21) cannot carry a conversation, and TLS
             // is one: the client speaks, waits, speaks again (`docs/developer-services-design.md`
-            // 10.3). Reply `[1]` with the capability, or `[0]` alone with the reason in this log.
+            // 10.3). Reply `[1, via]` with the capability (`via`: 1 the cable, 2 the radio, 0 not said), or `[0]`
+            // alone with the reason in this log.
             let mut granted = false;
             if pl.len() >= 7 && gw_known {
                 let dip = [pl[1], pl[2], pl[3], pl[4]];
@@ -4133,10 +4147,11 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                 }
                 match gs::resource::mint(&ctx, RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT) {
                     Ok((crid, cap)) => {
-                        match tcp_open(&ctx, pending, &mut tcpst, &net, crid, dip, dport, 8_000) {
+                        let mut via = 0u8;
+                        match tcp_open(&ctx, pending, &mut tcpst, &net, crid, dip, dport, 8_000, &mut via) {
                             Ok(_) => {
                                 granted = gs::cap::duplicate(&ctx, cap).ok()
-                                    .map(|c| reply.send_with_cap(&ctx, c, &[1]))
+                                    .map(|c| reply.send_with_cap(&ctx, c, &[1, via]))
                                     .unwrap_or(false);
                                 if granted {
                                     ctx.log_fmt(format_args!("net-stack: connected to {}.{}.{}.{}:{} for a client",

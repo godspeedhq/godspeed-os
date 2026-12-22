@@ -41,6 +41,7 @@ A card when it is done:
 |---|---|---|
 | `sent` | the file | its size |
 | `to` | the link | `as PUT` or `as POST` |
+| `via` | `cable`, `wifi`, or `not said` | the link the connection opened over, as `net-stack` said when it connected, so nobody types `net` to know; the cable always wins, and a switch ends the transfer |
 | `checked` | `https`, or `NOT checked` | what that means |
 | `answer` | `HTTP <status>` | the server took it |
 | `speed` | KiB/s or MiB/s | the bytes and the time, the connection included |

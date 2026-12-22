@@ -120,6 +120,8 @@ pub struct Session<'c, 'b, 'n, 's> {
     ctx: &'c ServiceContext,
     host: &'c str,
     pub ip: [u8; 4],
+    /// Which link the connection opened over (`gs::net::Stream::link`).
+    pub link: Option<gs::net::Link>,
     timeout_secs: u32,
     /// When the connection last moved a byte, either way: what `timeout-secs` is measured from.
     moved_at: i64,
@@ -156,7 +158,7 @@ pub fn session<T>(ctx: &ServiceContext, host: &str, port: u16, roots: &[&[u8]], 
         let verifier = WebPkiVerifier::new(roots, host, now_secs);
         let (tls, n) = Client::start(hello, verifier, &mut handshake, &mut out).map_err(Fail::Tls)?;
         let mut s = Session {
-            ctx, host, ip: ip.0, timeout_secs, moved_at: gs::task::uptime_secs(ctx), tls, stream: &mut stream, out: &mut out, rec: &mut rec,
+            ctx, host, ip: ip.0, link: stream.link(), timeout_secs, moved_at: gs::task::uptime_secs(ctx), tls, stream: &mut stream, out: &mut out, rec: &mut rec,
             answered: 0, broken: false, rec_len: 0, read_len: 0, timing: Timing::default(),
         };
         s.send_out(n)?;

@@ -81,6 +81,8 @@ struct Writer<'c> {
     /// The server sent no `Content-Length`.
     no_length: bool,
     err: Option<gs::Error>,
+    /// Which link the last connection opened over: the card's `via` row (backlog/140).
+    link: Option<gs::net::Link>,
     t0: i64,
     t0_ms: u64,
     shown_step: u64,
@@ -187,7 +189,7 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
     let w = RefCell::new(Writer {
         ctx, fs: gs::fs::Fs::new(ctx), partial, name, total: 0, got: 0, written: 0, held: 0,
         chunk: [0u8; gs::fs::IO_CHUNK], created: false, no_length: false, err: None, t0: 0, t0_ms: 0, shown_step: u64::MAX, shown_secs: -1,
-        disk: 0, screen: 0, net: https::Timing::default(),
+        disk: 0, screen: 0, net: https::Timing::default(), link: None,
     });
     let (head, tls) = loop {
         let (u, tls) = match config::link(link.as_str()) {
@@ -206,10 +208,15 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
             https::session(ctx, u.host, u.port, setup.roots, now, setup.timeout, |s| {
                 let r = s.get_sized(u.base, &mut |h| w.borrow_mut().on_head(h), &mut |b| w.borrow_mut().put(b));
                 w.borrow_mut().net = s.timing;
+                w.borrow_mut().link = s.link;
                 r
             }).and_then(|x| x)
         } else {
-            plain_get(ctx, &u, setup.timeout, &mut |h| w.borrow_mut().on_head(h), &mut |b| w.borrow_mut().put(b))
+            let mut link = None;
+            let r = plain_get_via(ctx, &u, setup.timeout, &mut |h| w.borrow_mut().on_head(h), &mut |b| w.borrow_mut().put(b),
+                                  &mut link);
+            w.borrow_mut().link = link;
+            r
         };
         let head = match res {
             Ok(h) => h,
@@ -275,7 +282,7 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
         return r.fail("http", dest, cell(format_args!("{} of {} bytes arrived - nothing was saved", got, total)).as_str());
     }
     let (total, got) = (wr.total, wr.got);
-    let (disk, screen, net) = (wr.disk, wr.screen, wr.net);
+    let (disk, screen, net, via) = (wr.disk, wr.screen, wr.net, wr.link);
     drop(wr);
     if let Err(e) = fs.rename(partial, name) {
         let _ = fs.delete(partial);
@@ -287,6 +294,7 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
     r.row("saved", dest, crate::packages::size_text(total).as_str());
     r.row("from", link.as_str(), if hops == 0 { cell(format_args!("as typed")) } else {
         cell(format_args!("after {} redirect{} from {}", hops, if hops == 1 { "" } else { "s" }, typed)) }.as_str());
+    crate::conn::via_row(r, via);
     if tls {
         r.row("checked", "https", "TLS 1.3; the server's certificate chain reaches a trusted root and names it");
     } else {
@@ -314,9 +322,16 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
 /// and nothing delivered.
 pub(crate) fn plain_get(ctx: &ServiceContext, u: &Url<'_>, timeout: u32, on_head: &mut dyn FnMut(&Head) -> bool,
              sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<Head, Fail> {
+    plain_get_via(ctx, u, timeout, on_head, sink, &mut None)
+}
+
+/// [`plain_get`], and which link the connection opened over, in `link`.
+fn plain_get_via(ctx: &ServiceContext, u: &Url<'_>, timeout: u32, on_head: &mut dyn FnMut(&Head) -> bool,
+                 sink: &mut dyn FnMut(&[u8]) -> bool, link: &mut Option<gs::net::Link>) -> Result<Head, Fail> {
     let mut net = gs::net::Net::new(ctx);
     let ip = net.resolve(u.host).map_err(Fail::Resolve)?;
     let mut stream = net.connect(ip, u.port).map_err(|_| Fail::Connect)?;
+    *link = stream.link();
     let r = plain_exchange(ctx, &mut stream, u, timeout, on_head, sink);
     let _ = stream.close();
     r
