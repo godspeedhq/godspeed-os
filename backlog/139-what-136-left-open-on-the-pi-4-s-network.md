@@ -3,7 +3,7 @@
 **Status: OPEN (2026-12-21).** Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
-down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 fixed and carded both ways 2026-12-22 (`3ce36e45`, `816c1632`).
+down. One change per card, in this order. Item 1 fixed and carded 2026-12-21 (`05e70e9d`). Item 2 fixed and carded both ways 2026-12-22 (`3ce36e45`, `816c1632`). Item 3's instrument built (`c6c88dd1`), card owed.
 
 ## 1. `godspeed-pm` panics when the operator quits it
 
@@ -128,6 +128,13 @@ op 21 drives its connection inside the request until its budget ends, as it alwa
 `nic-driver` could not send), and twice again in the radio run between the cable cards. The upload finished at
 full size each time. **Not known:** where they come from. **Next step:** an instrument in the radio's receive
 path naming what the bus delivered around such a frame, carded, before any fix.
+
+**Instrument built: `c6c88dd1`.** `frames::pull` describes the first eight event-channel sub-frames too short
+for their BDC header, then every 64th (`short event frame #N`): a whole read or a sub-frame of a superframe,
+the read's header (`frmlen`, `dataoff`, `seq`, `nextlen`, `maxseqnr`, `chanflag`), the glom descriptor's
+chunk count, and the length and channel of the sub-frames either side. Pi 4 image built, QEMU boots to `gsh>`
+(QEMU has no radio, so the line itself is the card's). **Card:** the Pi 4 on the radio, cable out, three
+`net speed` runs; the line is expected where `a frame on the event channel is 0 bytes` appears.
 
 ## 4. net-stack is not told when a connection's holder dies
 
