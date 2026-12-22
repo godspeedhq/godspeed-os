@@ -28,8 +28,23 @@ the window over every radio, 32 to 64 KiB, for the Pi 4's. The same image with o
 Uploads were the same either way (161 to 181). So a USB dongle's radio is offered 32 KiB (`RCV_DONGLE`) and a radio on
 the board keeps 64: `nic-driver` names the dongle apart in its status (3, where 2 is the board's radio). **Not known:**
 why the larger window loses frames there; and the three fast runs came on a fresh boot, the slow ones late in one.
-**Not run on hardware as built:** the 32 KiB image carded was the one-constant experiment. The operator closed the
-Pi 2's cards there ("The pi2 works. Lets move on"); the T630 has the same dongle and shows it next.
+
+**Carded as built, 2026-12-22 (`39bebe3b`), two runs, both offering "at most a 32 KiB window":**
+
+| when | download | upload | data segments sent again |
+|---|---|---|---|
+| 30 s after boot | 170 KiB/s | 176 KiB/s | 45 |
+| 56 minutes later, the dongle just replugged | 88 KiB/s | 132 KiB/s | 62 |
+
+So the window is not the whole of it: 32 KiB also gave a slow run, with no storm before it. Its upload was slower too,
+which the window we offer does not govern, so that run points at the air or the dongle. The 32 KiB stays: no run at 64
+has passed 89. **Not shown:** a run after a storm. The storm lost the storage first, and the radio had no keys to join.
+
+**The dongle's link was dead after the idle hour.** It joined at 19:12:59, sent its last frame by 19:14:24, and sent
+none until 20:07, when neither name server answered; `ping` then lost 5 of 5 with beacons still arriving. Replugging
+the dongle joined it again at once. The log has no deauthentication and no rekey from the access point. An access
+point dropping an idle station is recorded twice (`backlog/64`; `lib/wifi/src/serve.rs`, reason 4), but there the
+driver was told and rejoined. That this was the same drop, unheard, is a guess.
 
 ## The lever already recorded
 
