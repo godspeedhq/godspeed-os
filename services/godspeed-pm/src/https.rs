@@ -153,12 +153,13 @@ pub fn session<T>(ctx: &ServiceContext, host: &str, port: u16, roots: &[&[u8]], 
     let mut net = gs::net::Net::new(ctx);
     let ip = net.resolve(host).map_err(Fail::Resolve)?;
     let mut stream = net.connect(ip, port).map_err(|_| Fail::Connect)?;
+    let link = stream.link();
     let result = {
         let hello = Hello { server_name: host, random, session_id, x25519_private: private };
         let verifier = WebPkiVerifier::new(roots, host, now_secs);
         let (tls, n) = Client::start(hello, verifier, &mut handshake, &mut out).map_err(Fail::Tls)?;
         let mut s = Session {
-            ctx, host, ip: ip.0, link: stream.link(), timeout_secs, moved_at: gs::task::uptime_secs(ctx), tls, stream: &mut stream, out: &mut out, rec: &mut rec,
+            ctx, host, ip: ip.0, link, timeout_secs, moved_at: gs::task::uptime_secs(ctx), tls, stream: &mut stream, out: &mut out, rec: &mut rec,
             answered: 0, broken: false, rec_len: 0, read_len: 0, timing: Timing::default(),
         };
         s.send_out(n)?;

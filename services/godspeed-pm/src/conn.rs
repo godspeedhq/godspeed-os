@@ -53,9 +53,10 @@ pub(crate) fn plain_session<T>(ctx: &ServiceContext, host: &str, port: u16, time
     let mut net = gs::net::Net::new(ctx);
     let ip = net.resolve(host).map_err(Fail::Resolve)?;
     let mut stream = net.connect(ip, port).map_err(|_| Fail::Connect)?;
+    let link = stream.link();
     let r = {
         let mut s = Plain { ctx, host, stream: &mut stream, timeout, moved_at: gs::task::uptime_secs(ctx), broken: false,
-                            timing: https::Timing::default(), ip: ip.0, link: stream.link() };
+                            timing: https::Timing::default(), ip: ip.0, link };
         f(&mut s)
     };
     let _ = stream.close();
