@@ -44,6 +44,7 @@ A card when it is done:
 | `checked` | `https`, or `NOT checked` | what that means |
 | `answer` | `HTTP <status>` | the server took it |
 | `speed` | KiB/s or MiB/s | the bytes and the time, the connection included |
+| `disk` | ms | the time spent reading the file, and how many reads, of the whole: the disk's share of the speed |
 
 ## What it does not do, recorded rather than hidden
 

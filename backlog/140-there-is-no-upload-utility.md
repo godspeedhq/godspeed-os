@@ -89,4 +89,29 @@ refilled by one whole, aligned `read_at`: one read per 3556 bytes, every one ali
 passes 11 of 11 with the digests matching. QEMU's rate did not move (0.2 MiB/s before and after, its network the
 bound there), so only the card can say what it bought.
 
-**Next step:** a card of the fix. `/big.bin` by cable and by radio, and `q` part way through one.
+## The second card (Pi 4, `80c3cf13`, image `0c8668dc...`, 2026-12-22 12:35)
+
+Again every upload was taken, HTTP 201. The staging buffer bought little:
+
+| link | upload, before | upload, after | download, same boot |
+|---|---|---|---|
+| cable | 404 KiB/s | 459 KiB/s, then 404 KiB/s | 2.2 and 2.8 MiB/s |
+| radio | 245 KiB/s | 327 KiB/s | 1.4 MiB/s |
+
+**Not run again:** `q` part way. (At boot `block-driver` was restarted to be given the USB disk, and `fs` said
+storage was unavailable for half a second and then recovered. That is the Pi 4's usual order and loud,
+not this change.)
+
+**Measured, not guessed: the card now has a `disk` row**, the time spent in `read_at` and how many reads, of
+the whole. In QEMU (`osdev test upload`) it reads **2977 ms of 5144 ms, 296 reads, about 10 ms each**: the file,
+not the network, is most of the time there.
+
+**What it points at, to be confirmed by the card's `disk` row:** `fs`'s `read_at`
+(`services/fs/src/main.rs`) walks the path and then reads its data **one 512-byte block per block-driver
+request**, so about 8 round trips per 3556 bytes, each a USB mass-storage command on the Pi 4. `fs` already has
+`block_read_run` (one request for up to `READ_RUN_MAX`, 7, blocks), used only by the bitmap rebuild. That is where
+the same lesson was learned on the Pi 2 on 2026-10-27, when single-block round trips were most of a `check`. A
+`read_at` that reads its contiguous stretch with one run would make 2 requests per chunk where it makes 8. That
+is a change to `fs`, which every reader on every board goes through, so it waits for the card's number.
+
+**Next step:** a card of the `disk` row. `/big.bin` by cable, and `q` part way through one.

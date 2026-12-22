@@ -55,11 +55,19 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, src: &str, typed: &str, method: &
     let mut stage_len = 0usize;
     let mut stage_pos = 0usize;
     let mut next_read = 0u64; // where the next chunk starts: always a multiple of IO_CHUNK
+    // How long the disk took, said on the card beside the whole: the 2026-12-22 cards ran 404-459 KiB/s on a cable
+    // that carries 1.7 MiB/s, and this is what says whether the file or the connection is the bound.
+    let disk_ms = Cell::new(0u64);
+    let disk_reads = Cell::new(0u64);
     let mut fill = |piece: &mut [u8]| -> usize {
         let mut n = 0usize;
         while n < piece.len() {
             if stage_pos == stage_len {
-                match rfs.read_at(src, next_read, &mut stage) {
+                let r0 = gs::driver::wait::counter_ms(ctx);
+                let got = rfs.read_at(src, next_read, &mut stage);
+                disk_ms.set(disk_ms.get() + gs::driver::wait::counter_ms(ctx).saturating_sub(r0));
+                disk_reads.set(disk_reads.get() + 1);
+                match got {
                     Ok(0) => { short.set(true); break; }
                     Ok(k) => { stage_len = k; stage_pos = 0; next_read += k as u64; }
                     Err(e) => { read_err.set(Some(e)); return 0; }
@@ -140,6 +148,11 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, src: &str, typed: &str, method: &
         r.row("speed", crate::packages::rate_text(sent.get(), ms).as_str(),
               cell(format_args!("{} bytes in {}, the connection included", sent.get(),
                 crate::packages::duration_text(ms / 1000).as_str())).as_str());
+    }
+    if began != 0 {
+        r.row("disk", cell(format_args!("{} ms", disk_ms.get())).as_str(),
+              cell(format_args!("reading the file, {} reads of up to {} bytes, of the {} ms in all", disk_reads.get(),
+                gs::fs::IO_CHUNK, ms)).as_str());
     }
     r.note(format_args!("{}", if tls { "uploaded and checked" } else { "uploaded over plain http - not checked" }));
 }
