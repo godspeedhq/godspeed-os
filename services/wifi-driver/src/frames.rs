@@ -89,9 +89,33 @@ pub fn pull(
         // the access point retries.
         let mut eapol_frame = [0u8; eapol::MAX_KEY_FRAME];
         let mut eapol_len = 0usize;
-        for sub in subs.iter().take(nsubs) {
+        for (i, sub) in subs.iter().take(nsubs).enumerate() {
             let channel = sub.chanflag & CHANNEL_MASK;
             let body = &frame[sub.off..sub.off + sub.len];
+            if channel == CHANNEL_EVENT && body.len() < 4 {
+                // WHAT THE BUS DELIVERED AROUND A SHORT EVENT FRAME (`backlog/139` 3). `parse_event` says one
+                // arrived and nothing more; the Pi 4's radio uploads met them two to four times a run, and
+                // nothing says whether they are whole reads whose payload is empty (a header-only frame on
+                // the event channel), sub-frames of a superframe whose descriptor drew a chunk too short, or
+                // something misread. The read's own header and the sub-frames either side tell those apart.
+                // The first eight are described, then every 64th, so a flood cannot bury the console.
+                s.stats.rx_event_short = s.stats.rx_event_short.wrapping_add(1);
+                let k = s.stats.rx_event_short;
+                if k <= 8 || k % 64 == 0 {
+                    let before = if i > 0 { Some(subs[i - 1]) } else { None };
+                    let after = if i + 1 < nsubs { Some(subs[i + 1]) } else { None };
+                    let side = |x: Option<ctrl::Sub>| x.map(|x| (x.len, x.chanflag & CHANNEL_MASK)).unwrap_or((0, 0xFF));
+                    let (bl, bc) = side(before);
+                    let (al, ac) = side(after);
+                    ctx.log_fmt(format_args!(
+                        "wifi-driver: short event frame #{} - {} byte body, sub {} of {}{}; the read: frmlen {} dataoff {} \
+                         seq {} nextlen {} maxseqnr {} chanflag {:#04x}, {} descriptor chunk(s); before it len {} ch {}, \
+                         after it len {} ch {} (ch 255 = none)",
+                        k, body.len(), i, nsubs, if sub.glommed { " of a superframe" } else { ", a whole read" },
+                        f.frmlen, f.dataoff, f.seq, f.nextlen, f.maxseqnr, f.chanflag, s.glom_descriptor().len(),
+                        bl, bc, al, ac));
+                }
+            }
             if channel == CHANNEL_DATA {
                 let eth = match scan::ethernet_at(body) {
                     Some(eth) => eth,

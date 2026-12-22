@@ -262,6 +262,9 @@ pub struct Stats {
     /// Sub-frames delivered out of superframes - the events and data that used to be dropped with them.
     pub rx_glom_sub: u32,
     pub rx_header_only: u32,
+    /// Sub-frames on the event channel too short for their 4-byte BDC header (`backlog/139` 3), counted in
+    /// the pull that met them so the first few, and every 64th after, are described.
+    pub rx_event_short: u32,
     pub rx_other: u32,
     pub tx_bytes: u32,
     pub rx_bytes: u32,
