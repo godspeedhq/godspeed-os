@@ -1089,8 +1089,9 @@ whose disk state changed and by `dwc2` on its boot enumeration, a plug and an un
 bound - and none at all where the machine has the SATA controller the same contract names, asked of `hw-enumerator`
 (no answer is not taken as absent). A capability is given at spawn, so a change is a restart: the supervisor kills
 `block-driver` and the ordinary restart path starts it with the hosts as they are now; `fs` reacquires it and mounts
-on its next request. A supervisor that adopts a running `block-driver` only records each host's first report, so its
-own respawn does not take the disk away.
+on its next request. A supervisor that adopts a running `block-driver` asks the kernel which host the driver holds
+(`usb_hosts_held`) and restarts it only if that is not the one it should: its own respawn does not take the disk
+away, and a driver started just before a supervisor died is not left without one (`backlog/144`).
 
 **What the driver does with it.** It chooses at run time by what it was given (`service_main`): a register window is
 the SATA controller, a USB host among its peers is the stick, neither is no disk. Its `build.rs` board table, which
@@ -1107,8 +1108,8 @@ built-in the supervisor's `UNCONFINED` names with its reason, and refused for a 
 - On a board whose disk is a stick, every boot starts `block-driver` with no disk and restarts it a moment later, when
   the host's first report arrives: one "block-driver died, restarting - killed by supervisor" line per boot, and a
   plug or an unplug is another. `fs` mounts on its next request, so nothing waits on it.
-- A supervisor that dies and is respawned while the stick is being plugged or pulled adopts a `block-driver` wired
-  for the state before; it is right again at the next plug or unplug.
+- A supervisor that dies and is respawned while the stick is being pulled adopts a `block-driver` that still holds
+  the host, and leaves it: the driver answers "no disk", and serves the stick when it is back.
 - `dwc2` reports at the moment of a change, with no retry of a report the supervisor's queue refused (it says so);
   `xhci` repeats it at the next pass.
 
