@@ -57,3 +57,15 @@ and WiFi rejoined.
   storm killed that driver 0.2 s before the report was read, and an ordinary restart gave it its disk. That case rests
   on `storage-adopt`.
 - One storm of the three asked for was run.
+
+## The second card: the exact case, forced (Pi 2, image `2ee957e8...`, 2026-12-23 11:47)
+
+The first card did not meet the exact case, so this one makes it: `arm_build.py --release --report-lost`, whose first
+supervisor never hears of the USB disk. `read /t.txt` answered `storage unavailable`.
+
+- **The fix, shown on hardware.** `chaos kill-storm supervisor 1`: the next supervisor adopted `block-driver`, heard the
+  disk report 0.05 s later and restarted it with its host. `fs` mounted again 2.1 s after the adoption, with nothing
+  typed, and `read /t.txt` printed `hello`.
+- **No needless restart.** The same command again: the third supervisor adopted the driver, said it already holds its
+  host and left it running. The file read back again.
+- No kernel panic.
