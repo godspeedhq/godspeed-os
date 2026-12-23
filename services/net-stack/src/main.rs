@@ -1411,8 +1411,7 @@ const LOP_ACCEPT: u8 = 0;
 /// Listener: stop answering on this port and release the slot.
 ///
 /// **This has to be an explicit operation, and its absence was a real leak.** Dropping the client's
-/// capability does NOT tell the owner - the kernel revokes the holder's authority, but net-stack's
-/// listener table is its own state and nothing walks back from a dropped cap to it. So a `serve`
+/// capability does NOT tell the owner, which learns it only by asking (`release_unheld`). So a `serve`
 /// that finished left the port registered forever, and after `MAX_LISTEN` runs the machine could
 /// never listen again until net-stack restarted. Found on the Pi 2: the second `serve 8080` was
 /// refused, which is exactly right and exactly unhelpful.
@@ -1791,10 +1790,23 @@ const STREAM_BURST_MS: u64 = 4;
 /// here is 2 s, and a FIN exchange is a round trip or two, so 4 s covers both; a client asking for a
 /// connection waits 20 s for its answer.
 const CONNECT_SLOT_WAIT_MS: u64 = 4_000;
-/// How long a connection's client may leave it untouched before a connect that finds the table full may take
-/// its slot (`Tcp::reclaim_idle`). A client reading a download touches its connection many times a second, and
-/// one between two requests for a few seconds at most; fifteen is far past either.
-const RECLAIM_IDLE_MS: u64 = 15_000;
+/// Let go of every connection and listener nobody holds a capability to any more: a program that is ended closes
+/// nothing, and the kernel knows its capabilities went with it (`gs::resource::held`, backlog/142). Asked only when
+/// something is refused for want of room, so a machine with room asks nothing.
+fn release_unheld(ctx: &ServiceContext, t: &mut tcp::Tcp) {
+    // An id this service does not own any more (`Err`) is one nobody can use either.
+    let held = |rid: u64| gs::resource::held(ctx, rid) == Ok(true);
+    while let Some((rid, idle)) = t.release_unheld(ctx, held) {
+        let _ = gs::resource::revoke(ctx, rid);
+        ctx.log_fmt(format_args!(
+            "net-stack: released a connection nobody holds any more (its program ended without closing it), last used {} ms ago", idle));
+    }
+    while let Some((rid, port)) = t.unlisten_unheld(held) {
+        let _ = gs::resource::revoke(ctx, rid);
+        ctx.log_fmt(format_args!(
+            "net-stack: port {} is free again - nobody holds its listener any more (its program ended without closing it)", port));
+    }
+}
 
 /// How long ONE frame the poll step sends may wait on the driver.
 ///
@@ -3933,7 +3945,13 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
             } else { None };
             let mut granted = false;
             if let Some((rid, cap)) = minted {
-                if tcpst.listen(port, rid) {
+                // Refused, the port or the slot may be a program's that ended without closing it: let those go and
+                // ask once more.
+                let listening = tcpst.listen(port, rid) || {
+                    release_unheld(&ctx, &mut tcpst);
+                    tcpst.listen(port, rid)
+                };
+                if listening {
                     granted = gs::cap::duplicate(&ctx, cap).ok()
                         .map(|c| reply.send_with_cap(&ctx, c, &[1]))
                         .unwrap_or(false);
@@ -4114,6 +4132,8 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     else if by_mask == Some(false) { "off the subnet, via the gateway" }
                     else { "via the gateway" }));
                 let net = tcp::Net { our_mac, peer_mac, our_ip };
+                // A FULL TABLE MAY HOLD WHAT NOBODY OWNS: connections of programs that were ended without closing them.
+                if !tcpst.has_free_slot() { release_unheld(&ctx, &mut tcpst); }
                 // A FULL TABLE THAT IS EMPTYING IS WAITED FOR, briefly. The connection before this one is
                 // often still closing when its client's next command asks for a new one - a client that
                 // ran `godspeed check` and then `godspeed list available` found both slots held by
@@ -4134,16 +4154,6 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     ctx.log_fmt(format_args!("net-stack: connect waited {} ms for a closing connection's slot - {}", waited,
                         if tcpst.has_free_slot() { "freed" } else { "still full" }));
                     if !tcpst.has_free_slot() { tcpst.log_slots(&ctx); }
-                }
-                // STILL FULL: a connection whose client has not used it in RECLAIM_IDLE_MS was abandoned - its program
-                // was ended without closing it - and its slot is taken for this one. Said, with how long it sat.
-                if !tcpst.has_free_slot() {
-                    if let Some((rid, idle)) = tcpst.reclaim_idle(&ctx, RECLAIM_IDLE_MS) {
-                        let _ = gs::resource::revoke(&ctx, rid);
-                        ctx.log_fmt(format_args!(
-                            "net-stack: the connection table was full - released one its client had not used for {} s (a program ended without closing it)",
-                            idle / 1000));
-                    }
                 }
                 match gs::resource::mint(&ctx, RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT) {
                     Ok((crid, cap)) => {

@@ -1,6 +1,6 @@
 # 142. A resource's owner is not told when the last capability to it is gone
 
-**Status: OPEN (2026-12-22).** Opened on the operator's word, choosing the kernel over the shell for
+**Status: OPEN (2026-12-23): built and checked in QEMU, cards owed.** Opened on the operator's word, choosing the kernel over the shell for
 `backlog/fixed/139` 4: "Lets go for the kernel ... we'll tackle this kernel suggestion separately in its new
 backlog." Kernel work: designed and put to the operator before anything is built.
 
@@ -159,19 +159,45 @@ moved and for a mark not set under the hold that dequeues.
 **To check while building:** whether a port runs the syscall with interrupts masked throughout, which would hold off
 that core's tick for the whole look and not one endpoint of it.
 
-## The CLAUDE.md amendment proposed (NOT MADE: it waits for approval)
+## Built (2026-12-23)
 
-Section 4.4, a row in the table of mechanisms:
+The amendment is made (CLAUDE.md 4.4 and 7.10, `docs/constitution-history.md` 7.10). `ResourceHeld` is syscall 58;
+`gs::resource::held` is how a service asks. The `look-cost` instrument is out of the tree; commit `94d8a8af` has it.
 
-> | `ResourceHeld` (58) | tell a resource's owner whether any capability to it still exists | 7.10 |
+**What the code settled that the design above had not:**
 
-Section 7.10, a bullet after "Revoke":
+- **The mark is on the ENDPOINT, not the task.** An endpoint's RECV capability is its one owner's and carries no GRANT,
+  and a task takes one message at a time, so "this endpoint is landing one" is the same fact, kept where the lock that
+  protects it already is (`RoutingEntry::landing`). Its death and its re-registration clear it.
+- **Only a message carrying a DELEGATED capability marks.** Most requests carry a reply capability, which is an
+  endpoint's; those receives pay one test and no second hold of the lock.
+- **The generation is compared as well as the id.** Ids are reused, so a capability to an id's earlier life, still in some
+  table, would otherwise answer "yes" for as long as its holder lives.
+- **A spent one-shot is not a holder.** It keeps its slot with no right left.
+- **A blocked sender's message is not looked at.** Only the owner can send one, and the owner is asking.
 
-> - **Held = look.** The owner may ask whether any capability to a resource it owns still exists (`ResourceHeld`,
->   syscall 58, gated by ownership exactly as `resource_revoke` is). The kernel looks, in messages in flight and then
->   in the live tasks' tables, and answers yes or no, never who. It keeps no count, so there is nothing to drift, and
->   it wakes nobody. "No" is final: a holder can neither copy nor pass on a delegated capability, so only the owner can
->   make another. "Yes" may be a moment old. The owner's own copy counts. What to do with the answer is the owner's
->   (26.10): `net-stack` frees a dead client's connection.
+**Who asks:**
 
-**Next step:** the amendment's approval, then build it.
+- **`net-stack`**, when a connect finds the table full or a listen is refused: it releases each connection and each
+  listening port nobody holds, and `RECLAIM_IDLE_MS` is gone. A live program's quiet connection is never taken. The
+  listener half was not in the design: a killed program's port stayed taken in the same way.
+  Only the self-test covers that half; no suite has killed a program that was listening.
+- **`fs`**, when its 64 open files are taken. It had no guess at all, so a killed program's file kept its slot until `fs`
+  restarted.
+
+**Checked:**
+
+- Host: `tests/host-ipc/tests/t18_resource_held.rs`, over the real routing code (queued, in a reply place, landing, a
+  receiver that dies in between, a re-registered id, an earlier life); `owned_life` in `delegated.rs`.
+- Source order: five rules, each with a mutant. The gate table pins it as owner-gated, with a mutant.
+- Lean: CAP-L15, `gone_final`.
+- `osdev test resource-server` 9/9: a non-owner refused; "held" while the client lives; "not held" once it is killed.
+- `osdev test net-speed` 18/18: four runs quit mid-download, then a whole run at once; four connections released, the
+  last 180 ms after it was used.
+- `osdev test file-cap` 19/19: `fcap abandon` opens 70 files and closes none; the one still held reads at the end.
+
+**Interrupts during the look.** Every port enters a syscall with interrupts masked, and the look never waits, so that core's tick waits
+for the look: about 0.15 ms ordinarily on the Pi 2, 2.3 ms by arithmetic with every queue and table full, against a 10 ms
+tick. `fs` asking about 64 files is 64 syscalls with ticks between them, about 10 ms in all, only when it is full.
+
+**Still to do:** the IPC benchmark beside `main`, and a card on every port.

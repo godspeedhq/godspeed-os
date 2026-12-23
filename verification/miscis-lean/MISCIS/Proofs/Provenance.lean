@@ -46,9 +46,10 @@ inductive Minted (s : State) : Cap → Prop
   (discovery report, section 12); the authority comes from holding IMAGE_SPAWN. -/
   | directory {n : Name} {r : ResId} {rec : Rec} {m : Rights} (hd : s.dir n = some r) (hr : s.res r = some rec)
       (hm : m = SEND ∨ m = SEND ||| GRANT) : Minted s ⟨r, m, rec.gen⟩
-  /-- `ResourceMint`: a delegated id with no owner, rights within READ|WRITE|GRANT. -/
+  /-- `ResourceMint`: a delegated id with no owner, rights within READ|WRITE|GRANT, at a generation above any the id
+  had before. -/
   | resource {r : ResId} {m : Rights} {g : Nat} (hdel : isDelegated r) (hfree : s.owner r = none)
-      (hm : Rights.sub m (READ ||| WRITE ||| GRANT)) : Minted s ⟨r, m, g⟩
+      (hm : Rights.sub m (READ ||| WRITE ||| GRANT)) (hg : ∀ rec, s.res r = some rec → rec.gen < g) : Minted s ⟨r, m, g⟩
   /-- The supervisor's catalogue, and only when no supervisor is alive (`spawn_supervisor`,
   `poll_supervisor_respawn`). -/
   | catalogue {e : ResId} {c : Cap} (hnone : ∀ v, (s.tasks v).live = true → (s.tasks v).isSup = false)
@@ -139,14 +140,18 @@ theorem provenance_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {
       · exact Or.inl hm
       · exact Or.inr hm
     · exact Or.inl hcp
-  | resourceMint u j e r m g _ _ _ hdel hown _ _ _ =>
+  | resourceMint u j e r m g _ _ _ hdel hown hgen _ _ =>
     have hl' : (((s.setRes r ⟨g, .alive⟩).setCap u j (some ⟨r, m &&& (READ ||| WRITE ||| GRANT), g⟩)).tasks t).live
         = true := hl
     have hc' : (((s.setRes r ⟨g, .alive⟩).setCap u j (some ⟨r, m &&& (READ ||| WRITE ||| GRANT), g⟩)).tasks t).caps i
         = some c := hc
     rcases setCap_caps hc' with ⟨_, _, ho⟩ | hold
     · cases ho
-      exact Or.inr (Minted.resource hdel hown (resourceMint_sub m))
+      exact Or.inr (Minted.resource hdel hown (resourceMint_sub m) (by
+        intro rec hr
+        rcases hgen with ⟨h0, _⟩ | ⟨rec', hr', hg'⟩
+        · rw [h0] at hr; cases hr
+        · rw [hr'] at hr; cases hr; omega))
     · exact Or.inl (copied_of_held (by simpa [State.setRes] using hl') hold)
   | resourceRevoke u e r rec _ _ _ _ _ _ _ => exact Or.inl (copied_of_held hl hc)
   | kill u ge cn dg _ _ =>
@@ -207,7 +212,7 @@ theorem no_privilege_escalation {s s' : State} (hr : Reachable s) (h : Step s s'
     | freshEndpoint hfree _ => exact absurd hst (endpoint_not_stable hfree.1)
     | delegated _ hh => exact Or.inr (Or.inr (Or.inl ⟨_, hh⟩))
     | directory hdir _ _ => exact absurd hst (endpoint_not_stable ((inv_reachable hr).dirAlive _ _ hdir).1)
-    | resource hdel _ _ => exact absurd hst (delegated_not_stable hdel)
+    | resource hdel _ _ _ => exact absurd hst (delegated_not_stable hdel)
     | catalogue hnone _ _ => exact Or.inr (Or.inr (Or.inr hnone))
 
 end MISCIS

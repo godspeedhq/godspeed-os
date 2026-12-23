@@ -512,75 +512,6 @@ pub mod wake_trace {
     }
 }
 
-/// **What backlog/142's look would cost** (`look-cost`, a diagnostic: off by default, no release build has it).
-///
-/// Every 500 of core 0's ticks, look for a delegated resource nobody holds, so the walk never ends early, and
-/// print the time of each half: the messages in flight (which holds the routing lock, so every send on every
-/// core waits for it) and the live tasks' capability tables (which holds nothing). Each is timed as found and
-/// again after the caches are filled with something else. The bound comes from the last pair: one queue of 16
-/// messages that each carry four capabilities, and what the walk of one table costs.
-#[cfg(feature = "look-cost")]
-pub mod look_cost {
-    use core::hint::black_box;
-    use core::sync::atomic::{AtomicU32, Ordering};
-    use crate::capability::{delegated, generation::Generation, Capability, ResourceId, Rights};
-    use crate::ipc::{message::Message, queue::MessageQueue};
-    use crate::smp::SpinLock;
-
-    /// More than any cache on a board here holds (the Pi 2's second level is 512 KiB), read a word a line.
-    static OTHER: [AtomicU32; 256 * 1024] = [const { AtomicU32::new(0) }; 256 * 1024];
-    static FULL: SpinLock<MessageQueue> = SpinLock::ZEROED;
-
-    fn chill() {
-        for w in OTHER.iter().step_by(8) { black_box(w.load(Ordering::Relaxed)); }
-    }
-
-    fn timed<R>(f: impl FnOnce() -> R) -> (u64, R) {
-        let t0 = crate::arch::imp::read_cycle_counter();
-        let r = f();
-        (super::cycles_to_us(crate::arch::imp::read_cycle_counter().wrapping_sub(t0)), r)
-    }
-
-    fn tables(id: ResourceId) -> (usize, usize) {
-        let (mut found, mut tasks) = (0, 0);
-        for slot in 0..super::MAX_TASKS {
-            if !super::task_valid(slot) { continue; }
-            tasks += 1;
-            super::for_each_cap_of(slot, |c| found += (c.resource_id == id) as usize);
-        }
-        (found, tasks)
-    }
-
-    fn fill() {
-        let mut q = FULL.lock_irq();
-        if !q.is_empty() { return; }
-        let cap = Capability { resource_id: ResourceId(100), rights: Rights::SEND, generation: Generation(0), call: 0 };
-        let Ok(mut m) = Message::new(&[]) else { return };
-        m.caps = [Some(cap); crate::ipc::message::MAX_EMBEDDED_CAPS];
-        m.cap_count = m.caps.len();
-        while q.enqueue(m).is_ok() {}
-    }
-
-    pub fn maybe_report(ticks: u64) {
-        if ticks == 0 || ticks % 500 != 0 { return; }
-        // The band's last id: claimed only after 2,047 others, so nothing here holds it.
-        let id = ResourceId(delegated::DELEGATED_BASE + delegated::DELEGATED_CAP as u64 - 1);
-        fill();
-        let (fly, (f1, endpoints, messages)) = timed(|| crate::ipc::routing::look_in_flight(id));
-        let (tab, (f2, tasks)) = timed(|| tables(id));
-        chill();
-        let (fly_cold, _) = timed(|| black_box(crate::ipc::routing::look_in_flight(id)));
-        chill();
-        let (tab_cold, _) = timed(|| black_box(tables(id)));
-        chill();
-        let (full_cold, _) = timed(|| black_box(FULL.lock_irq().carrying(id)));
-        let (full_warm, _) = timed(|| black_box(FULL.lock_irq().carrying(id)));
-        crate::kprintln!(
-            "look-cost: in flight {} us, cold {} ({} endpoints, {} messages) | tables {} us, cold {} ({} tasks) | a full queue {} us, cold {} | found {}",
-            fly, fly_cold, endpoints, messages, tab, tab_cold, tasks, full_warm, full_cold, f1 + f2);
-    }
-}
-
 /// Arm a timed wake for `slot` at absolute BSP-tick `deadline` (0 disarms).
 pub fn set_wake_deadline(slot: usize, deadline: u64) {
     if slot < MAX_TASKS {
@@ -1657,6 +1588,22 @@ pub fn for_each_cap_of<F: FnMut(&Capability)>(slot: usize, mut f: F) {
     unsafe { TASK_CAP[slot].assume_init_ref() }.for_each_slot(&mut f);
 }
 
+/// Does any live task's table hold a capability to the resource `id` in its life `gen`? The second half of
+/// `ResourceHeld` (CLAUDE.md 7.10), after `ipc::routing::in_flight` said none is on its way.
+///
+/// It reads the tables with no lock, and is not the best-effort snapshot `for_each_cap_of` is for display: a
+/// capability put in a table before `in_flight` found its endpoint no longer `landing` is seen here, because that
+/// flag is cleared and read under the routing lock. None can be put in one afterwards, since only the caller could
+/// send it. One being REMOVED as this reads may still be seen, which is late, never early.
+pub fn any_task_holds(id: crate::capability::cap::ResourceId, gen: crate::capability::generation::Generation) -> bool {
+    let mut held = false;
+    for slot in 0..MAX_TASKS {
+        for_each_cap_of(slot, |c| held |= c.names(id, gen));
+        if held { return true; }
+    }
+    false
+}
+
 // What `LastRecvBadge` returns, and its two sender bits, are `ipc::message`'s: pure, so `cargo test -p kernel --lib`
 // pins them there.
 use crate::ipc::message::pack_last_recv;
@@ -2221,8 +2168,6 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
             }
             #[cfg(feature = "wake-trace")]
             wake_trace::maybe_report(monotonic_ticks());
-            #[cfg(feature = "look-cost")]
-            if a_tick { look_cost::maybe_report(monotonic_ticks()); }
         }
 
         let prev = CORE_CURRENT.get(cid).load(Ordering::Relaxed);

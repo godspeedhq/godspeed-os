@@ -307,3 +307,8 @@ open MISCIS
 #print axioms MISCIS.Tests.Owner.old_cap_not_live
 #print axioms MISCIS.Tests.Owner.restarted_one_owner
 #print axioms MISCIS.Tests.Owner.twoOwners_unreachable
+#print axioms MISCIS.gone_step
+#print axioms MISCIS.gone_final
+#print axioms MISCIS.gone_no_use
+#print axioms MISCIS.Tests.Flight.held_in_a_table
+#print axioms MISCIS.Tests.Flight.held_in_flight

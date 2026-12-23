@@ -191,11 +191,7 @@ features = [
 # run, and says how far the tick clock moved, so a slow cross-core round trip (BP2 at 10.3 ms on the
 # Wyse, backlog/93) can be put in one place by measurement. No syscall, no subsystem, no responsibility;
 # the one always-built piece is an empty function the x86 wake stub calls.
-    "wake-trace",
-# Diagnostic ONLY, on the same terms. It times a walk over every place a capability can be, for one nobody
-# holds, and prints the times (backlog/142): what the look proposed there would cost, measured before it is
-# built. No syscall, no query and no answer to anyone. It goes when the look is built or refused.
-    "look-cost"
+    "wake-trace"
 ]
 
 # DEBT, NOT AN ALLOWANCE. This list may only ever SHRINK. Kernel responsibility does not expand, so
@@ -789,6 +785,12 @@ PowerOff                 = 56
 # to tell - is the supervisor's (26.10). It is the self-kill path the `kill` syscall already takes, with a
 # different cause. CLAUDE.md 14.5 amendment, 2026-10-17.
 Exit                     = 57
+# RESOURCE HELD - tell the owner of a delegated resource (7.10) whether any capability to it still exists. Why isn't
+# this a service? Only the kernel holds the fact: it destroys a dead task's capabilities and tells nobody, so every
+# service above it could only guess (`net-stack` guessed at 15 s of silence). It looks, in the messages on their way
+# and then the tables; it keeps no count, wakes nobody, and answers yes or no, never who. Gated by ownership, as
+# ResourceRevoke is. What to do with the answer is the owner's (26.10). CLAUDE.md 4.4 and 7.10, 2026-12-23.
+ResourceHeld             = 58
 Gpio                     = 45
 # Step C (docs/service-ownership.md). The pin asks "why isn't this a service?" - and here the honest
 # answer is that it CANNOT be: loading an ELF into a fresh address space is memory isolation, which is

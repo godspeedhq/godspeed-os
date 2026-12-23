@@ -701,6 +701,7 @@ gs record variant Value::Int(u64)
 gs record variant Value::Signed(i64)
 gs record variant Value::Str{off:u32,len:u32}
 gs resource const HELD_MAX: usize
+gs resource fn held(_:&ServiceContext,_:u64)->Result<bool,Error>
 gs resource fn last_badge(_:&ServiceContext)->Option<(u64,u8)>
 gs resource fn mint(_:&ServiceContext,_:u8)->Result<(u64,Cap),Error>
 gs resource fn revoke(_:&ServiceContext,_:u64)->bool

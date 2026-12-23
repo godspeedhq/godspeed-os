@@ -89,10 +89,9 @@ impl Message {
         Ok(msg)
     }
 
-    /// Does this message carry a capability to `id`? (backlog/142, `look-cost`)
-    #[cfg(feature = "look-cost")]
-    pub fn carries(&self, id: crate::capability::cap::ResourceId) -> bool {
-        self.caps.iter().flatten().any(|c| c.resource_id == id)
+    /// Does this message carry a capability to the resource `id` in its life `gen`? (`ResourceHeld`, CLAUDE.md 7.10)
+    pub fn carries(&self, id: crate::capability::cap::ResourceId, gen: crate::capability::generation::Generation) -> bool {
+        self.caps.iter().flatten().any(|c| c.names(id, gen))
     }
 
     pub fn payload_bytes(&self) -> &[u8] {

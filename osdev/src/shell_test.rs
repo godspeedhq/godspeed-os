@@ -5668,6 +5668,7 @@ pub fn run_resource_server(image_path: &Path, smp: u32) {
         None => { eprintln!("resource-server: could not connect to serial {shell_port}"); child.kill().ok(); std::process::exit(1); }
     };
     let mut read_half = stream.try_clone().expect("clone tcp stream");
+    let mut write_half = stream;
     let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     {
         let buf2 = Arc::clone(&buf);
@@ -5701,8 +5702,22 @@ pub fn run_resource_server(image_path: &Path, smp: u32) {
     check!(collect_until(&buf, &mut cursor, b"holder: revoked (CapRevoked)", Duration::from_secs(30 * sc)).is_some(),
            "REVOCABLE: after the owner revoked, the next use returned CapRevoked (§7.5)");
 
+    // PROOF 4 - HELD (`ResourceHeld`, 7.10; backlog/142): only the owner may ask, the answer is yes while the client
+    // lives, and no soon after it is killed holding the capability, which it never closed.
+    check!(collect_until(&buf, &mut cursor, b"holder: refused an answer about a resource it does not own", Duration::from_secs(30 * sc)).is_some(),
+           "HELD: a task that is not the owner is refused an answer");
+    check!(collect_until(&buf, &mut cursor, b"is still held (the kernel says so, not who)", Duration::from_secs(30 * sc)).is_some(),
+           "HELD: the owner is told its client still holds the capability");
+    std::thread::sleep(Duration::from_secs(5));
+    check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("nobody holds resource"),
+           "HELD: and goes on being told so while the client lives, idle");
+    let _ = collect_until(&buf, &mut Default::default(), b"gsh>", Duration::from_secs(60 * sc));
+    send(&mut write_half, b"kill holder\r");
+    check!(collect_until(&buf, &mut cursor, b"any more - its client ended without closing it; released: true", Duration::from_secs(20 * sc)).is_some(),
+           "HELD: the client is killed, and the owner learns nobody holds it");
+
     let whole = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
-    check!(!whole.contains("KERNEL PANIC"), "no kernel panic across mint / use / revoke");
+    check!(!whole.contains("KERNEL PANIC"), "no kernel panic across mint / use / revoke / held");
     let _ = std::fs::write("build/tests/resource_server_serial.log", whole.as_bytes());
 
     child.kill().ok(); child.wait().ok();
@@ -5792,7 +5807,13 @@ pub fn run_fs_filecap(image_path: &Path, persist_path: &str, smp: u32) {
         }
         None => { println!("file-cap: FAIL - fcap timed out"); fail += 1; }
     }
+    // Files whose holder went away (backlog/142): twice, so the second starts on the first one's leftovers.
+    for _ in 0..2 {
+        let r = run!(b"fcap abandon\r", 60).unwrap_or_default();
+        check!(r.contains("fcap abandon: ok"), "fs lets go of open files nobody holds, and of none that somebody does");
+    }
     let whole = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    check!(whole.contains("open files were taken - released"), "and it was the full table that made it ask");
     check!(!whole.contains("KERNEL PANIC"), "no kernel panic");
     // SAVE THE SERIAL. Without it a failure here says only that some property did not hold, and the
     // one line that says WHICH is inside the guest.
@@ -13049,6 +13070,24 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     let lines = served.lock().unwrap().clone();
     check!(lines.iter().any(|l| l.contains("download")) && lines.iter().any(|l| l.contains("upload")),
            "speed_server.py saw a download and an upload");
+
+    // QUIT FOUR TIMES, then a whole run at once (backlog/142): each quit leaves its connection held by nobody, four
+    // fill the table, and the next connect must ask the kernel and release them, not wait for them to look idle.
+    let quits_at = buf.lock().unwrap().len();
+    for _ in 0..4 {
+        send(&mut write_half, format!("net speed 10.0.2.2:{sport}\r").as_bytes());
+        thread::sleep(Duration::from_millis(2500));
+        send(&mut write_half, b"q");
+        let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30));
+    }
+    let after = run!(format!("net speed 10.0.2.2:{sport}\r").as_bytes(), 120);
+    println!("net-speed: after four quits, it said:\n{}", shown(&after));
+    let since = String::from_utf8_lossy(&buf.lock().unwrap()[quits_at..]).into_owned();
+    let freed = since.matches("released a connection nobody holds any more").count();
+    println!("net-speed: {freed} connection(s) of quit runs were released");
+    check!(after.contains("download") && after.contains("upload") && !card_failed(&after),
+           "four runs quit mid-download, and the next one still has room for both its connections");
+    check!(freed > 0 && !since.contains("connection table is full"), "because net-stack released the ones nobody holds, and refused nobody");
 
     // PIPED, a table of numbers with no status row.
     let piped = run!(format!("net speed 10.0.2.2:{sport} | select test kib_per_s mbit_per_s\r").as_bytes(), 120);

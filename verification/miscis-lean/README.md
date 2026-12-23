@@ -75,6 +75,9 @@ axioms):
   somewhere new brought a task to life owning that endpoint, at a generation above every endpoint capability held
   before it (`name_repointed_fresh`). `Tests/Owner.lean` kills a child and respawns it under the same name and
   endpoint id, and the supervisor's capability to the old one is not live.
+- **"nobody holds it" is final** (CAP-L15, CLAUDE.md 7.10): once no live task's table and no message holds a usable
+  capability to a delegated resource in its present life, no step makes one (`gone_final`), so no task uses it again
+  in that life (`gone_no_use`). It is what lets an owner act on `ResourceHeld`'s "no".
 
 And for IPC (Phase 4, a separate model; every theorem rests on `ipcInv_reachable`):
 
@@ -233,6 +236,7 @@ plain English, with the mathematics introduced as it is needed. Then the files, 
 | `MISCIS/Irq.lean` | the vector-to-endpoint table, line masks, id ownership (`IrqStep`) |
 | `MISCIS/Proofs/Irq.lean` | the routing invariant and INT-L1 to INT-L3 |
 | `MISCIS/Flight.lean`, `MISCIS/Proofs/Flight.lean` | capabilities in flight: a transfer in two steps, and CAP-L9 |
+| `MISCIS/Proofs/Held.lean` | "nobody holds it" is final for a delegated resource (CAP-L15, `ResourceHeld`) |
 | `MISCIS/Wake.lean`, `MISCIS/Proofs/Wake.lean`, `Tests/Wake.lean` | the wake-pending flag and a sub-tick sleep: every other one returns at once on the Pi 2, and the repair (`docs/discovery.md`) |
 | `MISCIS/Mailbox.lean`, `MISCIS/Proofs/Mailbox.lean`, `Tests/Mailbox.lean` | a Call's reply refused by a full mailbox is never received (`docs/discovery.md`) |
 | `MISCIS/ReplyTag.lean`, `MISCIS/Proofs/ReplyTag.lean` | the reply side after the 2026-12-08 repair: a number per call, a reply place per mailbox (`TStep`) |

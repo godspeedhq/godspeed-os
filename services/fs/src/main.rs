@@ -3976,7 +3976,12 @@ fn replay_window(_ctx: &ServiceContext) {}
         let e = self.walk(ctx, path).ok_or("not found")?;
         if !is_file(e.itype) { return Err("not a file"); }
         if path.len() > OPEN_PATH_MAX { return Err("path too long"); }
-        let slot = self.open_files.iter().position(|o| o.rid == 0).ok_or("too many open files")?;
+        let free = |f: &Self| f.open_files.iter().position(|o| o.rid == 0);
+        let slot = match free(self) {
+            Some(s) => s,
+            // Full: the ones nobody holds any more go first, and only a table of files in use is refused.
+            None => { self.release_unheld(ctx); free(self).ok_or("too many open files")? }
+        };
         // APPEND-ONLY is a property of the RESOURCE, recorded here, and the bit never reaches the
         // kernel - see `OPEN_APPEND_ONLY`. The minted capability carries ordinary WRITE so the
         // kernel validates a write invoke exactly as it does any other; what narrows it is this
@@ -4097,7 +4102,23 @@ fn replay_window(_ctx: &ServiceContext) {}
             .map(|o| (o.path, o.plen as usize))
     }
 
-    /// Free the open-file slot for `rid` (after a close/revoke). Idempotent.
+    /// Let go of every open file nobody holds a capability to any more. A client that is killed closes nothing, and
+    /// its slot was taken until `fs` restarted; the kernel knows its capability went with it (`gs::resource::held`,
+    /// CLAUDE.md 7.10; backlog/142). Asked only when the table is full, so an `fs` with room asks nothing.
+    fn release_unheld(&mut self, ctx: &ServiceContext) {
+        let mut n = 0;
+        for o in self.open_files.iter_mut().filter(|o| o.rid != 0) {
+            // An id `fs` does not own any more (`Err`) is one nobody can use either.
+            if gs::resource::held(ctx, o.rid) == Ok(true) { continue; }
+            let _ = gs::resource::revoke(ctx, o.rid);
+            o.rid = 0;
+            n += 1;
+        }
+        ctx.log_fmt(format_args!(
+            "fs: all {} open files were taken - released {} nobody holds any more (a program ended without closing them)",
+            MAX_OPEN, n));
+    }
+
     /// A9-3: revoke EVERY outstanding file cap this instance minted, before its state is replaced.
     ///
     /// A remount builds a fresh `Fs`, and the new one has an empty `open_files` table. Without this,
@@ -4118,6 +4139,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         }
     }
 
+    /// Free the open-file slot for `rid` (after a close/revoke). Idempotent.
     fn open_free(&mut self, rid: u64) {
         if rid == 0 { return; }
         for o in self.open_files.iter_mut() {

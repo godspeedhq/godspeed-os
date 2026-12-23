@@ -24,12 +24,11 @@ use godspeed::ServiceContext;
 /// Connections held at once: FOUR, since 2026-12-21 (`backlog/fixed/136`). Each costs its small arenas in
 /// `service_main`'s frame (about 10 KiB) and two regions beside it ([`RCV_BIG`], [`SND_BIG`]), 320 KiB.
 ///
-/// **Why four, pulled by a failure.** A program ended with `q` does not close its connection, and net-stack is
-/// not told its client died: the slot is held until the protocol ends or the connection sits unused for
-/// `RECLAIM_IDLE_MS` (15 s, `Tcp::reclaim_idle`). With two, `net speed` quit mid-download and run again at once
-/// was one slot short: its download took the second, and its upload was refused as "the connection table is
-/// full" (the Pi 4, 2026-12-21). Four holds one abandoned connection and a whole run beside it. It does not
-/// remove the cause, which is recorded in `backlog/fixed/136`.
+/// **Why four, pulled by a failure.** A program ended with `q` does not close its connection. With two, `net speed`
+/// quit mid-download and run again at once was one slot short: its download took the second, and its upload was
+/// refused as "the connection table is full" (the Pi 4, 2026-12-21, `backlog/fixed/136`). The cause went with
+/// backlog/142: a connect that finds the table full asks the kernel which connections nobody holds
+/// ([`Tcp::release_unheld`]). Four stays, for programs that are all alive.
 ///
 /// FOUR overflowed the 256 KiB stack at start once already (2026-10-18, a crash loop in QEMU), and as first built
 /// on 2026-12-21 it would have again: the self-test ran on top of the live table's frame, 116 + 120 + 40 KiB
@@ -330,8 +329,8 @@ pub struct Conn {
     close_pending: bool,
     /// The client CLOSED it: it will read nothing more, so what is unread, or arrives after, is no one's.
     reader_gone: bool,
-    /// When its client last used it (any invocation), in this table's milliseconds: what says a connection
-    /// whose program was ended without closing it has been abandoned ([`Tcp::reclaim_idle`]).
+    /// When its client last used it (any invocation), in this table's milliseconds: said in the log beside a slot
+    /// that was released or could not be, and nothing is decided by it.
     used_ms: u64,
     /// An acknowledgement is owed to the peer, to be sent by `poll_one` on its next pass.
     ///
@@ -1290,24 +1289,32 @@ impl Tcp {
         if let Some(c) = self.conns.get_mut(i) { c.used_ms = now; }
     }
 
-    /// A connection its client has not used for `idle_ms`, released to make room: the longest idle first. Its
-    /// resource id, for the caller to revoke, or `None` when every connection is in use.
+    /// Release one connection nobody holds any more: its resource id, for the caller to revoke, and how long since
+    /// it was used, or `None` when every connection still has a holder. `held` asks the kernel about one id.
     ///
-    /// **Why a connection can be abandoned at all.** A client that is ENDED - `q` on a download, a killed task -
-    /// never closes what it held, and nothing tells this service: the capability went with the task. Its
-    /// connection stays in the table, owned, until the peer gives up, which can be minutes. Only asked when a
-    /// connect finds the table full, so an idle connection that is still wanted keeps its slot while there is
-    /// room. Nothing is sent to the peer; its next segment finds no connection and it times out on its own.
-    pub fn reclaim_idle(&mut self, ctx: &ServiceContext, idle_ms: u64) -> Option<(u64, u64)> {
-        let now = self.now_ms(ctx)?;
-        let (i, idle) = (0..MAX_CONNS)
-            .filter(|&i| self.conns[i].rid != 0)
-            .map(|i| (i, now.saturating_sub(self.conns[i].used_ms)))
-            .filter(|&(_, idle)| idle >= idle_ms)
-            .max_by_key(|&(_, idle)| idle)?;
+    /// **Why one can be left.** A client that is ENDED - `q` on a download, a killed task - never closes what it
+    /// held, and its capability goes with it. The kernel says so when asked (`gs::resource::held`), so a connection
+    /// whose client is alive and quiet is kept however long it is quiet, and one whose client is gone is released at
+    /// once. (It was a guess until backlog/142: released after 15 s unused.) A connection its client CLOSED is left
+    /// alone: it may still be sending the last of its data, and frees its own slot. Nothing is sent to the peer; its
+    /// next segment finds no connection and it times out on its own.
+    pub fn release_unheld(&mut self, ctx: &ServiceContext, held: impl Fn(u64) -> bool) -> Option<(u64, u64)> {
+        let i = (0..MAX_CONNS).find(|&i| {
+            let c = &self.conns[i];
+            c.rid != 0 && !c.reader_gone && !held(c.rid)
+        })?;
         let rid = self.conns[i].rid;
+        let idle = self.now_ms(ctx).unwrap_or(0).saturating_sub(self.conns[i].used_ms);
         self.conns[i].reset();
         Some((rid, idle))
+    }
+
+    /// The same for a listener: its port is free again. Its resource id and its port.
+    pub fn unlisten_unheld(&mut self, held: impl Fn(u64) -> bool) -> Option<(u64, u16)> {
+        let l = self.listeners.iter_mut().find(|l| l.port != 0 && !held(l.rid))?;
+        let was = (l.rid, l.port);
+        *l = Listener::free();
+        Some(was)
     }
 
     /// Each slot, for a log line when the table stays full: its state, whether it is owned, its unread and
@@ -1677,18 +1684,27 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         check(t.conns[0].ack_owed == 0, "a segment that tells the window acknowledges what was owed", &mut pass, &mut fail);
     }
 
-    // ---- a connection its client abandoned (ended without closing it) is released when the table is full ----
+    // ---- a connection nobody holds is released, and a quiet one that is held is kept ----
     // A clock of one tick per millisecond, so the counter itself is the time and a connection last used at 0
-    // has been idle as long as the machine has been up.
+    // has been idle as long as the machine has been up. Slot 0 is just used and its holder is gone; slot 1 has been
+    // quiet since boot and is held; slot 2's client closed it and it is still sending.
     t.reset(1000, 0);
     t.conns[0].state = State::Established;
     t.conns[0].rid = 5;
     t.touch(ctx, 0);
     t.conns[1].state = State::Established;
     t.conns[1].rid = 6;
-    let r = t.reclaim_idle(ctx, 1);
-    check(matches!(r, Some((6, _))) && t.conns[1].rid == 0 && t.conns[0].rid == 5,
-          "the connection nobody has used is released, and the one just used is kept", &mut pass, &mut fail);
+    t.conns[2].state = State::FinWait1;
+    t.conns[2].rid = 7;
+    t.conns[2].reader_gone = true;
+    let r = t.release_unheld(ctx, |rid| rid == 6);
+    check(matches!(r, Some((5, _))) && t.conns[0].rid == 0 && t.conns[1].rid == 6,
+          "the connection nobody holds is released, and the quiet one with a holder is kept", &mut pass, &mut fail);
+    check(t.release_unheld(ctx, |rid| rid == 6).is_none() && t.conns[2].rid == 7,
+          "a connection its client closed is left to finish sending", &mut pass, &mut fail);
+    check(t.listen(8080, 8) && t.unlisten_unheld(|_| true).is_none() && t.unlisten_unheld(|_| false) == Some((8, 8080)) && t.listen(8080, 9),
+          "a port nobody holds the listener of is free again, and one that is held is not", &mut pass, &mut fail);
+    t.unlisten(9);
 
     // ---- the receive arena is a ring: bytes come out in order across its end ----
     let mut pat = [0u8; 6000];

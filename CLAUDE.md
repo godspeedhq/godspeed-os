@@ -262,6 +262,7 @@ owns it:
 | `CpuClock` (55) | set the Arm clock to the firmware's minimum or maximum | §12.3 |
 | `PowerOff` (56) | power off or reboot, now or at the one pending deadline | §12.3 |
 | `Exit` (57) | a task ends itself with a status | §14.5 |
+| `ResourceHeld` (58) | tell a resource's owner whether any capability to it still exists | §7.10 |
 | `InspectKernel` queries 27-31 | the boot record, the pending deadline, `soc_nic`, `soc`, the k-th ready core | §11.4, §12.3, §18.5, §9.2 |
 | The name directory (`ipc::names`) | the recovery anchor for names | §6.1, §6.2 |
 
@@ -287,7 +288,7 @@ given more than the kernel now does?
 The rule: **a kernel mechanism that narrows an all-powerful channel is smaller than the service that would
 own the channel instead.** Count authority, not lines.
 
-History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14).
+History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14, 2026-12-23).
 
 ---
 
@@ -771,11 +772,12 @@ A delegated resource capability lets a service own a resource's *meaning* while 
 - **Mint.** A service asks the kernel (`resource_mint`) to allocate a fresh `ResourceId` in its band, register it (generation 0, Alive), record the service's endpoint as its **owner**, and mint a cap with chosen `Rights` (READ/WRITE/GRANT). The service hands a narrowed copy to a client by ordinary embedded-cap transfer (§8.5). `fs` does this on `Open`, recording `ResourceId → file`.
 - **Use = send.** A holder uses the cap by invoking it. The kernel validates it (generation + required right) and routes the message to the **owning service's endpoint, badged with the `ResourceId`**, so the owner knows which resource without the kernel knowing what it means. A file read or write is thereby validated, denied or revoked by the same code path as any cap. A right byte that names nothing, or names `ONCE`, is refused; an invocation spends a `ONCE` cap like any send.
 - **Revoke = generation bump (§7.5).** The owner revokes a resource it owns (`resource_revoke`); every outstanding cap to it goes stale and the next use returns `CapRevoked`. `fs` revokes on delete/close.
+- **Held = look.** The owner may ask whether any capability to a resource it owns still exists (`ResourceHeld`, syscall 58, gated by ownership exactly as `resource_revoke` is). The kernel looks, in messages in flight and then in the live tasks' tables, and answers yes or no, never who. It keeps no count, so there is nothing to drift, and it wakes nobody. "No" is final: a holder can neither copy nor pass on a delegated capability, so only the owner can make another. "Yes" may be a moment old. The owner's own copy counts. What to do with the answer is the owner's (§26.10): `net-stack` frees a dead client's connection, `fs` its open files.
 - **Minting is gated (§3.1).** `resource_mint` requires the `RESOURCE_MINT` authority, granted only to services that legitimately issue resources (e.g. `fs`). Delegated minting is explicit authority, never ambient.
 
 Every §7.3 property holds for a delegated resource cap exactly as for an endpoint cap. The kernel learns nothing about files; it routes opaque resources. Pinned by §22 Test 14.
 
-History: docs/constitution-history.md (7.10: 2026-06-18, 2026-11-01).
+History: docs/constitution-history.md (7.10: 2026-06-18, 2026-11-01, 2026-12-23).
 
 ---
 

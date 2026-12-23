@@ -134,8 +134,7 @@ def host_ipc(root):
         stubs = f.read()
     with open(os.path.join(crate, "src", "capability", "mod.rs"), encoding="utf-8") as f:
         stubs += f.read()
-    for const, home, ty in (("MAX_TASKS", "task/scheduler.rs", "usize"), ("PEER_NAME_BYTES", "task/limits.rs", "usize"),
-                            ("DELEGATED_BASE", "capability/delegated.rs", "u64")):
+    for const, home, ty in (("MAX_TASKS", "task/scheduler.rs", "usize"), ("PEER_NAME_BYTES", "task/limits.rs", "usize")):
         with open(os.path.join(root, "kernel", "src", *home.split("/")), encoding="utf-8") as f:
             k = re.search(r"pub const %s: %s = (\d+);" % (const, ty), f.read())
         h = re.search(r"pub const %s: %s = (\d+);" % (const, ty), stubs)

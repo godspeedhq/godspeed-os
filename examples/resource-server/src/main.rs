@@ -91,6 +91,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             }
         }
     }
+    // The id of the resource whose holder we are waiting to see go (the last part of this example, below).
+    let mut watched: Option<u64> = None;
+    let mut said_held = false;
+
     // fs drops its own minted cap after handing the client a copy - it serves the resource
     // through the unforgeable badge, never the cap. We do the same.
     gs::cap::remove(&ctx, cap);
@@ -101,7 +105,36 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // presence is unforgeable proof of a real, live cap on a resource we own.
     ctx.log("resource-server: serving resource API");
     loop {
-        let msg = gs::ipc::recv(&ctx);
+        // While a client holds the watched resource, wake each second and ASK whether it still does. The kernel wakes
+        // nobody when a last capability goes, so an owner asks when it matters: here on a clock, in `net-stack` when
+        // its table is full.
+        let msg = match watched {
+            None => gs::ipc::recv(&ctx),
+            Some(rid) => match gs::ipc::recv_within(&ctx, 1) {
+                Some(m) => m,
+                None => {
+                    match gs::resource::held(&ctx, rid) {
+                        Ok(true) if !said_held => {
+                            ctx.log_fmt(format_args!("resource-server: resource {} is still held (the kernel says so, not who)", rid));
+                            said_held = true;
+                        }
+                        Ok(true) => {}
+                        // Final: only we could make another capability to it, and we have not. Let it go.
+                        Ok(false) => {
+                            let freed = gs::resource::revoke(&ctx, rid);
+                            ctx.log_fmt(format_args!(
+                                "resource-server: nobody holds resource {} any more - its client ended without closing it; released: {}", rid, freed));
+                            watched = None;
+                        }
+                        Err(_) => {
+                            ctx.log("resource-server: the kernel says we do not own the resource we are watching");
+                            watched = None;
+                        }
+                    }
+                    continue;
+                }
+            },
+        };
         // The reply cap the holder embedded in the invocation (so we can answer it). It is
         // ONE-SHOT and holds a slot in our table until removed, so every answer below goes through
         // `gs::ipc::reply`, which answers without blocking and gives the slot back. Answering with a
@@ -140,6 +173,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         // delete/close.
                         gs::resource::revoke(&ctx, rid);
                         if let Some(r) = reply { let _ = gs::ipc::reply(&ctx, r, &Message::from_bytes(&[OK])); }
+                        // A client that closes tells us it is done. One that DIES does not, so hand it a second
+                        // resource and watch what happens when it is killed holding it.
+                        if watched.is_none() { watched = grant_second(&ctx); }
                     }
                     _ => {
                         if let Some(r) = reply { let _ = gs::ipc::reply(&ctx, r, &Message::from_bytes(&[DENIED])); }
@@ -155,4 +191,27 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             }
         }
     }
+}
+
+/// Mint a second resource and hand `holder` the capability to it, with the resource's id in the message. The id is a
+/// number and confers nothing: `holder` asks the kernel about it and is refused, because only an owner may ask.
+/// Returns the id to watch. Our own copy is removed, or it would count as a holder for ever.
+fn grant_second(ctx: &ServiceContext) -> Option<u64> {
+    let holder = gs::cap::acquire(ctx, "holder").ok()?;
+    let (rid, cap) = gs::resource::mint(ctx, gs::cap::READ | gs::cap::GRANT).ok()?;
+    let sent = match gs::cap::duplicate(ctx, cap) {
+        Ok(copy) => {
+            let ok = gs::ipc::send_granting(ctx, holder, copy, &Message::from_bytes(&rid.to_le_bytes())).is_ok();
+            if !ok { gs::cap::remove(ctx, copy); }
+            ok
+        }
+        Err(_) => false,
+    };
+    gs::cap::remove(ctx, cap);
+    if !sent {
+        ctx.log("resource-server: the second resource could not be handed over - released");
+        gs::resource::revoke(ctx, rid);
+        return None;
+    }
+    Some(rid)
 }

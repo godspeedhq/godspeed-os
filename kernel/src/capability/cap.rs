@@ -48,6 +48,13 @@ impl Capability {
         Ok(())
     }
 
+    /// Does this capability still name the resource `id` in its life `gen`? What `ResourceHeld` (CLAUDE.md 7.10)
+    /// counts as "a capability to it exists". An id is reused at a higher generation, so a capability to an EARLIER
+    /// life is not one, and neither is a spent one-shot, which keeps its slot with no right left (8.2).
+    pub fn names(&self, id: ResourceId, gen: Generation) -> bool {
+        self.resource_id == id && self.generation == gen && self.rights.0 & !Rights::ONCE.0 != 0
+    }
+
     /// Produce a narrowed copy of this cap for a GRANT transfer (§7.4): the mask, plus this cap's `ONCE`,
     /// which `Rights::narrow` keeps (backlog/90 D5). Panics in debug builds if `mask` would widen rights.
     ///

@@ -149,3 +149,4 @@ dma_alloc_coherent                 # docs/driver-porting.md - Linux DMA API, EXT
 request_irq                        # docs/driver-porting.md - Linux interrupt API, EXTERNAL; same table, mapped to gs::driver::irq
 dev_err                            # docs/driver-porting.md - Linux device logging, EXTERNAL; same table, mapped to ctx.log_fmt
 hw_pci_id                          # backlog/127 - the contract key it designs; not built yet, leaves when it is
+RECLAIM_IDLE_MS                 # net-stack's 15 s guess that a client was gone, removed 2026-12-23 (backlog/142); its history says so

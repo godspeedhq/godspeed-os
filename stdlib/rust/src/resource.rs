@@ -177,6 +177,22 @@ pub fn revoke(ctx: &ServiceContext, resource_id: u64) -> bool {
     ctx.resource_revoke(resource_id)
 }
 
+/// Does anybody still hold a capability to a resource this service owns?
+///
+/// The way to learn that a client is gone. A program that is killed closes nothing and says nothing, but its
+/// capabilities go with it, so when this answers `Ok(false)` the resource can be let go: nobody can use it again,
+/// because a client can neither copy its capability nor pass it on. `Ok(true)` may be a moment old. The answer is
+/// never WHO holds it (CLAUDE.md 7.10).
+///
+/// **Your own copy counts.** Remove what [`mint`] gave you once the client's copy is sent, or this answers yes for
+/// ever. Nothing wakes you when the last one goes: ask when you need the room.
+///
+/// `Err(Error::PermissionDenied)` if this service does not own that id, which a revoked one no longer has an owner
+/// for.
+pub fn held(ctx: &ServiceContext, resource_id: u64) -> Result<bool, Error> {
+    ctx.resource_held(resource_id).ok_or(Error::PermissionDenied)
+}
+
 /// The resource id and right the kernel badged the message just received with.
 ///
 /// `None` means the message was an ordinary name-addressed request rather than a capability

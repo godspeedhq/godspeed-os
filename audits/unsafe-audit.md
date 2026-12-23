@@ -15,7 +15,7 @@ checks the file matches source". `backlog/fixed/18` recorded the gap; this close
 
 | File | Lines | Status |
 |------|-------|--------|
-| `sdk/rust/src/syscall.rs` | 8 | permitted (§18.1 - the syscall ABI) |
+| `sdk/rust/src/syscall.rs` | 9 | permitted (§18.1 - the syscall ABI) |
 | `sdk/rust/src/mmio.rs` | 9 | permitted (§18.1 - device registers) |
 | `sdk/rust/src/dma.rs` | 10 | permitted (§18.1 - DMA memory) |
 | `sdk/rust/src/adversarial.rs` | 13 | permitted (§18.1 - the red-team module) |
@@ -4095,3 +4095,12 @@ MISCIS-Lean discovery report, section 12, item 5. Each user-stack page took a fr
 takes each page through `memory::allocator::alloc_zeroed_placed`, which zeroes the frame and gives it back if
 the map fails, so the zeroing block here goes. The ELF loader's pages and the context page take the same route,
 inside their existing blocks. A fall, recorded.
+
+## `sdk/rust/src/syscall.rs` 8 -> 9 (2026-12-23): `ResourceHeld`
+
+backlog/142. One more `raw_syscall` call, behind a safe `pub(crate) fn resource_held`, in the file 18.1 permits for the
+syscall ABI rather than in `service_context.rs`, whose floor of 76 may only fall (18.5).
+
+| Block | Why it is sound |
+|---|---|
+| `resource_held`: `raw_syscall(58, id, 0, 0)` (1) | The one argument is an integer the kernel checks against the caller's ownership; the call reads and writes no caller memory, so no argument can break memory safety |

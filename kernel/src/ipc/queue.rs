@@ -69,6 +69,11 @@ impl MessageQueue {
         self.len == 0
     }
 
+    /// Does any waiting message carry a capability to `id` in its life `gen`? (`ResourceHeld`, CLAUDE.md 7.10)
+    pub fn carries(&self, id: crate::capability::cap::ResourceId, gen: crate::capability::generation::Generation) -> bool {
+        (0..self.len).any(|i| self.slots[(self.head + i) % QUEUE_DEPTH].as_ref().is_some_and(|m| m.carries(id, gen)))
+    }
+
     /// Enqueue a message. Returns `Err(msg)` if the queue is full.
     ///
     /// The bounds and the count are proved by Creusot over this function (`tests/creusot`): from a queue
@@ -116,14 +121,6 @@ impl MessageQueue {
 
     pub fn depth(&self) -> usize {
         self.len
-    }
-
-    /// How many queued messages carry a capability to `id` (backlog/142, `look-cost`).
-    #[cfg(feature = "look-cost")]
-    pub fn carrying(&self, id: crate::capability::cap::ResourceId) -> usize {
-        (0..self.len)
-            .filter(|i| self.slots[(self.head + i) % QUEUE_DEPTH].as_ref().is_some_and(|m| m.carries(id)))
-            .count()
     }
 
     /// Dequeue the oldest message whose `sender_ep` matches, leaving every other message queued in

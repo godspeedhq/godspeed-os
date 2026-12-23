@@ -113,6 +113,9 @@ pub enum SyscallNumber {
     /// and `Park` take none: a program that has done its job may stop. The death notice says `E` and the
     /// status, so the supervisor tells a finished program from a crashed one (CLAUDE.md 14.5 amendment).
     Exit                   = 57,
+    /// Tell a delegated resource's OWNER whether any capability to it still exists (CLAUDE.md 7.10): yes or no,
+    /// never who. The kernel looks and keeps no count. Gated by ownership, as `ResourceRevoke` is.
+    ResourceHeld           = 58,
 }
 
 /// Raw syscall dispatcher - the one neutral entry every port's trap path calls (`arch/<isa>/`:
@@ -180,6 +183,7 @@ pub unsafe extern "C" fn syscall_handler(
         n if n == SyscallNumber::CpuClock as u64 => handle_cpu_clock(arg0),
         n if n == SyscallNumber::PowerOff as u64 => handle_power_off(arg0, arg1),
         n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
+        n if n == SyscallNumber::ResourceHeld as u64 => handle_resource_held(arg0),
         _ => -1, // Unknown syscall.
     }
 }
@@ -482,6 +486,15 @@ fn deliver(path: &str, msg: &Message, out_buf: u64, buf_len: usize) -> i64 {
     payload.len() as i64
 }
 
+/// `deliver`, and then say the message has landed: from its dequeue until here a delegated capability it carries is
+/// in no queue and perhaps not yet in the table, and `ResourceHeld` answers "held" meanwhile. Every receive path
+/// comes through here, so no exit of `deliver`, a refusal among them, can leave the endpoint landing for ever.
+fn hand_over(path: &str, ep: EndpointId, msg: &Message, out_buf: u64, buf_len: usize) -> i64 {
+    let r = deliver(path, msg, out_buf, buf_len);
+    if crate::ipc::routing::lands(msg) { crate::ipc::routing::landed(ep); }
+    r
+}
+
 /// arg0 = cap_slot, arg1 = out_buf_ptr (user VA), arg2 = out_buf_len.
 ///
 /// Blocks until a message is dequeued from the endpoint, then copies the
@@ -512,7 +525,7 @@ fn handle_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
                     scheduler::wake_by_slot(slot, 0);
                 }
                 // Refused, copied, then badge and capabilities: `deliver` (D27; discovery items 3, 6).
-                return deliver("recv", &msg, out_buf, buf_len);
+                return hand_over("recv", endpoint_id, &msg, out_buf, buf_len);
             }
             Err(IpcError::QueueEmpty) => {
                 let err = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
@@ -552,7 +565,7 @@ fn handle_try_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
             if let Some(slot) = sender_to_wake {
                 scheduler::wake_by_slot(slot, 0);
             }
-            deliver("try_recv", &msg, out_buf, buf_len)
+            hand_over("try_recv", endpoint_id, &msg, out_buf, buf_len)
         }
         Err(IpcError::QueueEmpty) => TRY_RECV_EMPTY,
         Err(e) => ipc_err_to_i64(e),
@@ -597,7 +610,7 @@ fn handle_recv_timeout(packed: u64, out_buf: u64, timeout: u64) -> i64 {
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
-                break deliver("recv_timeout", &msg, out_buf, buf_len);
+                break hand_over("recv_timeout", endpoint_id, &msg, out_buf, buf_len);
             }
             Err(IpcError::QueueEmpty) => {
                 if deadline != 0 && scheduler::monotonic_ticks() >= deadline {
@@ -1711,7 +1724,7 @@ fn do_call(
                 }
                 // Refused, copied, then badge and capabilities, as every receive path: `deliver`. This path
                 // installed the reply's capabilities BEFORE refusing an oversized reply - D27, missed here.
-                break deliver("call", &reply, buf_ptr, reply_buf_cap);
+                break hand_over("call", recv_ep, &reply, buf_ptr, reply_buf_cap);
             }
             Err(IpcError::QueueEmpty) => {
                 call_blocks = call_blocks.saturating_add(1);
@@ -1941,6 +1954,32 @@ fn handle_resource_revoke(id_lo: u64) -> i64 {
         None    => return -1,
     };
     if delegated::revoke_owned(ResourceId(id_lo), owner) { 0 } else { -1 }
+}
+
+// ---------------------------------------------------------------------------
+// Syscall: ResourceHeld (58) - does any capability to a delegated resource you own still exist? (§7.10)
+// ---------------------------------------------------------------------------
+
+/// arg0 = `ResourceId` (u64). Returns 1 if a capability to it exists, 0 if none does, -1 if the caller's endpoint
+/// does not own it. Owner-gated exactly as `handle_resource_revoke` is.
+///
+/// Messages on their way FIRST, then the tables: a capability only goes that way (`routing::in_flight` says why), so
+/// looked for in that order one that moves meanwhile is met later, and "none" is never early. 0 is final: only the
+/// owner can make another. Bounded: 96 endpoints of 17 messages, then 224 tables of 64 slots; about 0.15 ms on an
+/// ordinary Pi 2 (backlog/142).
+fn handle_resource_held(id_lo: u64) -> i64 {
+    use crate::capability::{delegated, ResourceId};
+    let id = ResourceId(id_lo);
+    let owner = match scheduler::current_task_endpoint() {
+        Some(e) => e.0,
+        None    => return -1,
+    };
+    let life = match delegated::owned_life(id, owner) {
+        Some(g) => g,
+        None    => return -1,
+    };
+    if crate::ipc::routing::in_flight(id, life) { return 1; }
+    scheduler::any_task_holds(id, life) as i64
 }
 
 // ---------------------------------------------------------------------------

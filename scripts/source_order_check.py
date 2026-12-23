@@ -6,7 +6,8 @@ MISCIS-Lean proves the switch-in handshake safe under exactly the choices the ke
 `Code.kernel`), and D37 and the kill path rest on the order of a few calls. No tool here interleaves threads (Kani
 cannot), so nothing stopped one of those orders being swapped in an edit that compiles and passes every test. This
 check reads `kernel/src/task/scheduler.rs`, `kernel/src/syscall/dispatch.rs`, `kernel/src/memory/allocator.rs`,
-`kernel/src/task/mod.rs` and `kernel/src/interrupt/route.rs`, and fails if one is no longer there:
+`kernel/src/task/mod.rs`, `kernel/src/interrupt/route.rs` and `kernel/src/ipc/routing.rs`, and fails if one is no
+longer there:
 
   leavingFirst   core_release_current stores CORE_LEAVING, then CORE_CURRENT, both SeqCst.
   curFirst       core_still_using loads CORE_CURRENT, then CORE_LEAVING, both SeqCst.
@@ -34,6 +35,13 @@ and in dispatch.rs:
                  and on no other: a refused send leaves it, for the sender to reclaim (CLAUDE.md 8.5; the
                  model's `Step.transfer`, ReplyTag `move`).
 
+  heldOrder      handle_resource_held asks who owns the resource, then looks in the messages on their way
+                 (`in_flight`), then in the tables (`any_task_holds`). A capability only travels that way, so one that
+                 moves during the look is met later; the other order could answer "none" while it exists (CLAUDE.md
+                 7.10; the model's `Gone`, which reads both at once).
+  heldLands      hand_over delivers a message and only then says it landed (`landed`), and every receive path goes
+                 through it: nothing else calls `deliver`.
+
 and in memory/allocator.rs:
 
   zeroFirst      alloc_zeroed_placed takes a free frame, zeroes it, and only then hands it to `place` (the
@@ -54,6 +62,14 @@ and in interrupt/route.rs:
                  (MISCIS-Lean `IrqLife.release`: a dying task's routes go and their lines close). With killOrder's
                  routes-before-endpoint, no route ever names a dead endpoint (`RoutesLive`).
 
+and in ipc/routing.rs, the mark that makes the look's answer safe between a dequeue and the install:
+
+  landSet        dequeue_locked and call_dequeue set `landing` in the same hold of the table lock that takes the
+                 message out, so no look can find it in neither.
+  landEnds       an endpoint's death and both registrations clear `landing`, so a receiver that died before its
+                 delivery ended does not answer "held" for ever.
+  landRead       in_flight reads the mark, the queue and the reply place of an endpoint in one hold of the lock.
+
 Like syscall_gate_check, it runs its own mutants every time: each rule is applied to a copy of the source with its
 order broken, and must fail there, so a rule that no longer matches anything cannot pass quietly.
 
@@ -70,6 +86,7 @@ DISPATCH = os.path.join(ROOT, "kernel", "src", "syscall", "dispatch.rs")
 ALLOCATOR = os.path.join(ROOT, "kernel", "src", "memory", "allocator.rs")
 TASKMOD = os.path.join(ROOT, "kernel", "src", "task", "mod.rs")
 ROUTE = os.path.join(ROOT, "kernel", "src", "interrupt", "route.rs")
+ROUTING = os.path.join(ROOT, "kernel", "src", "ipc", "routing.rs")
 
 
 def body(src, name):
@@ -314,7 +331,55 @@ ROUTE_MUTANTS = [
     ("releaseMasks", "                irqs[released] = irq as u8;\n", ""),
 ]
 
+
+
+def rule_held_lands(src):
+    why = rule_ordered("hand_over", ["deliver(path, msg, out_buf, buf_len)", "routing::landed(ep)"])(src)
+    if why:
+        return why
+    calls = len(re.findall(r"(?<!fn )\bdeliver\(", code_only(src)))
+    return None if calls == 1 else f"`deliver` is called from {calls} places; only `hand_over` may call it"
+
+
+DISPATCH_RULES += [
+    ("heldOrder", rule_ordered("handle_resource_held", [
+        "delegated::owned_life(id, owner)", "crate::ipc::routing::in_flight(id, life)",
+        "scheduler::any_task_holds(id, life)"])),
+    ("heldLands", rule_held_lands),
+]
+
+
+def rule_land_ends(src):
+    for fn in ("register", "try_register", "kill_endpoint"):
+        if not re.search(r"\.landing\s*= false;", code_only(body(src, fn) or "")):
+            return f"{fn} no longer clears `landing`"
+    return None
+
+
+ROUTING_RULES = [
+    ("landSet", rule_ordered("dequeue_locked", [
+        "table[idx].queue.dequeue()", "table[idx].landing = lands(&msg);", "Ok((msg, sender_slot))"])),
+    ("landSet (call)", rule_ordered("call_dequeue", [
+        "let mut table = TABLE.lock_irq();", "table[mine].reply.take()", "table[mine].landing = lands(&reply);",
+        "return Ok((reply, None));"])),
+    ("landEnds", rule_land_ends),
+    ("landRead", rule_ordered("in_flight", [
+        "let table = TABLE.lock_irq();", "e.landing", "e.queue.carries(id, gen)", "e.reply.as_ref()"])),
+]
+
+ROUTING_MUTANTS = [
+    ("landSet", "    table[idx].landing = lands(&msg);\n", ""),
+    ("landSet (call)", "        table[mine].landing = lands(&reply);\n", ""),
+    ("landEnds", "    table[idx].landing = false;\n    table[idx].awaited_call = 0;\n", "    table[idx].awaited_call = 0;\n"),
+    ("landEnds", "            entry.landing          = false;\n", ""),
+    ("landRead", "e.valid && (e.landing || ", "e.valid && ("),
+]
+
 DISPATCH_MUTANTS = [
+    ("heldOrder", "    if crate::ipc::routing::in_flight(id, life) { return 1; }\n    scheduler::any_task_holds(id, life) as i64",
+     "    if scheduler::any_task_holds(id, life) { return 1; }\n    crate::ipc::routing::in_flight(id, life) as i64"),
+    ("heldLands", "    if crate::ipc::routing::lands(msg) { crate::ipc::routing::landed(ep); }\n", ""),
+    ("heldLands", 'hand_over("try_recv", endpoint_id, &msg', 'deliver("try_recv", &msg'),
     ("chargeFirst", "    let base_va = match scheduler::current_task_claim_alloc(size) {",
      "    let base_va = match Some(0u64) {"),
     ("deliverOrder",
@@ -344,7 +409,8 @@ def main():
     files = [("scheduler.rs", SCHED, RULES, MUTANTS), ("dispatch.rs", DISPATCH, DISPATCH_RULES, DISPATCH_MUTANTS),
              ("allocator.rs", ALLOCATOR, ALLOC_RULES, ALLOC_MUTANTS),
              ("task/mod.rs", TASKMOD, TASK_RULES, TASK_MUTANTS),
-             ("interrupt/route.rs", ROUTE, ROUTE_RULES, ROUTE_MUTANTS)]
+             ("interrupt/route.rs", ROUTE, ROUTE_RULES, ROUTE_MUTANTS),
+             ("ipc/routing.rs", ROUTING, ROUTING_RULES, ROUTING_MUTANTS)]
     bad, dead = [], []
     for fname, path, rules, mutants in files:
         src = open(path, encoding="utf-8").read().replace("\r\n", "\n")
@@ -365,8 +431,8 @@ def main():
               " or, if it changed deliberately, change the model and this check together.")
         return 1
     print(f"source order: {len(RULES)} orders hold in scheduler.rs, {len(DISPATCH_RULES)} in dispatch.rs, "
-          f"{len(ALLOC_RULES)} in allocator.rs, {len(TASK_RULES)} in task/mod.rs and {len(ROUTE_RULES)} in "
-          f"interrupt/route.rs, and each fails on its mutant")
+          f"{len(ALLOC_RULES)} in allocator.rs, {len(TASK_RULES)} in task/mod.rs, {len(ROUTE_RULES)} in "
+          f"interrupt/route.rs and {len(ROUTING_RULES)} in ipc/routing.rs, and each fails on its mutant")
     return 0
 
 

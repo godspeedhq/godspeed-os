@@ -224,6 +224,16 @@ pub fn revoke_owned(id: ResourceId, caller: OwnerId) -> bool {
     true
 }
 
+/// The life (generation) the delegated resource `id` is in, but **only if `caller` owns it**, the same check
+/// `revoke_owned` makes: what `ResourceHeld` looks for. `None` for any id the caller does not own, a revoked one
+/// among them, since a revoked resource has no owner.
+pub fn owned_life(id: ResourceId, caller: OwnerId) -> Option<super::generation::Generation> {
+    if !is_delegated(id) || !BAND.lock_irq().is_owner(slot_of(id), caller) {
+        return None;
+    }
+    get_resource_generation(id)
+}
+
 /// Reclaim **every** delegated resource owned by `owner` - called from the endpoint-death
 /// path when a service dies (e.g. an `fs` restart, which is supported - Phase D). Without
 /// this, a restartable owner's resources would orphan in the band (the new instance gets a
@@ -453,6 +463,30 @@ mod tests {
 
         assert!(!revoke_owned(id, owner), "a freed id has no owner to revoke it");
         assert!(!revoke_owned(ResourceId(100), owner), "outside the band");
+    }
+
+    /// `ResourceHeld`'s gate and what it counts: only the owner learns the life, and a capability to an earlier
+    /// life of the same id, or a spent one-shot, is not a capability to this one.
+    #[test]
+    fn owned_life_is_the_owners_alone_and_a_life_is_not_its_predecessor() {
+        let (owner, other) = (ep(0xD1_0013), ep(0xD1_0014));
+        let id = allocate(owner).unwrap();
+        let life = owned_life(id, owner).unwrap();
+        assert_eq!(owned_life(id, other), None, "only the owner may ask");
+        assert_eq!(owned_life(ResourceId(100), owner), None, "an endpoint is not a delegated resource");
+
+        let held = mint_cap(id, Rights::READ);
+        assert!(held.names(id, life));
+        assert!(!held.names(ResourceId(id.0 + 1), life));
+        assert!(!held.names(id, life.bump()), "a capability to an earlier life");
+        let mut spent = held;
+        spent.rights = Rights::ONCE;
+        assert!(!spent.names(id, life), "a spent one-shot has no right left");
+        spent.rights = Rights::READ | Rights::ONCE;
+        assert!(spent.names(id, life), "an unspent one-shot is a capability");
+
+        assert!(revoke_owned(id, owner));
+        assert_eq!(owned_life(id, owner), None, "a revoked resource has no owner to ask");
     }
 
     /// An owner's death reclaims everything it owns - each cap goes `EndpointDead` - and nothing

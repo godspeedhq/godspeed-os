@@ -114,6 +114,25 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 
     ctx.log("holder: done (use / non-escalation / revoke all checked)");
 
+    // 5. AN OWNER'S QUESTION IS THE OWNER'S (CLAUDE.md 7.10). resource-server now sends a second capability, with the
+    //    resource's id as the payload. We hold it, and we know its id, and neither lets us ask who else holds it:
+    //    the kernel answers `ResourceHeld` to the owner alone. Then we keep it until we are killed, closing nothing,
+    //    and the owner learns we are gone by asking.
+    loop {
+        let msg = gs::ipc::recv(&ctx);
+        if gs::ipc::take_sent_cap(&ctx).is_none() { continue; }
+        let mut id = [0u8; 8];
+        let p = msg.payload_bytes();
+        if p.len() != id.len() { continue; }
+        id.copy_from_slice(p);
+        match gs::resource::held(&ctx, u64::from_le_bytes(id)) {
+            Err(gs::Error::PermissionDenied) => ctx.log("holder: refused an answer about a resource it does not own"),
+            _ => ctx.log("holder: held FAIL - the kernel answered a task that is not the owner"),
+        }
+        ctx.log("holder: holding a second capability, and will not close it");
+        break;
+    }
+
     // Nothing left to do - park rather than spin (Commandment V: bounded, quiet idle).
     gs::ipc::park(&ctx)
 }

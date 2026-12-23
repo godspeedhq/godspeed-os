@@ -28,6 +28,7 @@ both models (`IpcStep.kernelSend`, `SysStep.kernelSend`) and the theorem says so
 | LastRecvBadge | 33 | reads and clears a per-life record (scheduling model: `reserve` resets it) |
 | AcquireSendCap, DeriveCap, RemoveCap | 10, 29, 15 | `acquire`, `derive`, `remove` |
 | ResourceMint, ResourceRevoke | 30, 32 | `resourceMint`, `resourceRevoke` |
+| ResourceHeld | 58 | changes nothing; what its "no" means is `Gone` (`gone_final`) |
 | SpawnImage | 52 | `spawn` (capabilities), `birth_joins` (IPC side), `spawn` (memory, scheduling) |
 | Kill, Exit | 8, 57 | `kill` in every model; the IPC side in `death_reclaims` |
 | AllocMem | 6 | `allocMem` (memory) |

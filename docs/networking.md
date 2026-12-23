@@ -177,6 +177,9 @@ network** - a service that holds no socket cap cannot put a byte on the wire (§
   recv endpoint. No socket cap, no delivery.
 - **Close = revoke.** `net-stack` `resource_revoke`s the socket (generation bump, §7.5); every
   outstanding cap to it goes stale - the next use returns `CapRevoked`. Identical to deleting a file.
+- **A holder that dies closes nothing**, and its capability goes with it. When a connect finds the table full, or a
+  listen finds its port taken, `net-stack` asks the kernel which of its resources nobody holds any more
+  (`ResourceHeld`, CLAUDE.md 7.10; `gs::resource::held`) and releases those, never one a live program holds.
 
 So a socket cap has every §7.3 property a file cap has - unforgeable, non-escalating (rights narrow on
 transfer), scoped to one `SocketId`, revocable, generationed. **"A socket is a capability" is literally

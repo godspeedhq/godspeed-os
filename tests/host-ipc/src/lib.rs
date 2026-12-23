@@ -46,6 +46,8 @@ pub mod task {
         // What `interrupt/route.rs` asks of the scheduler: the core it runs on (for a log line), and to wake the
         // driver its notification found blocked. The wake is recorded, not performed: there is no scheduler here.
         pub fn current_core_id() -> usize { 0 }
+        // Whom `capability/table.rs` names in its stale-capability line.
+        pub fn current_task_name() -> &'static str { "host" }
         static WOKEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
         pub fn wake_by_slot(slot: usize, _status: i64) { WOKEN.lock().unwrap().push(slot); }
         /// The slots woken so far, oldest first.

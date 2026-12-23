@@ -237,3 +237,7 @@ What the machine-checked results do NOT establish. Read this before citing any o
     installs only capabilities on those peers' endpoints, without GRANT unless the row is PEERS_GRANT (read in
     `spawn_service_with_image` and `narrow_installed`, not modelled). An endpoint's name is a ghost fixed when it
     is made; the directory is proved to agree with it.
+31. **`ResourceHeld` is modelled as one look at one instant** (CAP-L15, `MISCIS/Proofs/Held.lean`, 2026-12-23). The
+    kernel looks at the messages, one endpoint per hold of the routing lock, and then at the tables, while other cores
+    run. That a capability moving meanwhile is met later, and is never in neither place, rests on the order and on the
+    `landing` mark, which source-order rules and a host test hold and nothing proves.

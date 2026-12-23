@@ -1315,7 +1315,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("godspeed", &["search", "info", "inspect", "fetch", "list", "verify", "remove", "install", "plan", "resolve", "uninstall", "upgrade", "cleanup", "trust", "registry", "config", "check"]),
     // `cores ticks` and `fcap reuse`/`gsreuse` were in no completion table (`backlog/fixed/80` H21).
     ("cores",   &["ticks"]),
-    ("fcap",    &["reuse", "gsreuse"]),
+    ("fcap",    &["reuse", "gsreuse", "abandon"]),
     ("events",  &["failures", "ipc", "log", "metrics", "persist", "status"]),
     ("trace",   &["blocked", "chain", "deps", "endpoint", "endpoints"]),
     ("busiest", &["mem", "restarts", "queue"]),
@@ -6965,6 +6965,9 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ], false),
         ("fcap", "gsreuse") => help_block(ctx, "fcap gsreuse", "the same question, through the standard library's gs::cap", &[
             ("fcap gsreuse", "as fcap reuse, holding the file through gs::cap", "fcap gsreuse"),
+        ], false),
+        ("fcap", "abandon") => help_block(ctx, "fcap abandon", "does fs let go of open files nobody holds?", &[
+            ("fcap abandon", "open more files than fs has room for, close none, and open one more; a file still held must keep working", "fcap abandon"),
         ], false),
         ("date", "sync") => help_block(ctx, "date sync", "sync the clock from the internet NOW", &[
             ("date sync", "the clock already syncs itself once the network is up - the clock service asks about every 20 s while it is unset; this asks for it immediately instead of waiting", "date sync"),
@@ -23524,6 +23527,7 @@ fn cmd_fcap_help(ctx: &ServiceContext) {
     gs::io::println(ctx, "usage: fcap          run the self-check");
     gs::io::println(ctx, "       fcap reuse    does a file cap minted before an fs restart reach its old blocks after it? (kills fs)");
     gs::io::println(ctx, "       fcap gsreuse  the same question asked of the standard library's gs::cap (kills fs)");
+    gs::io::println(ctx, "       fcap abandon  does fs let go of open files nobody holds any more?");
     gs::io::println(ctx, "       fcap help     this message");
     gs::io::println(ctx, "");
     gs::io::println(ctx, "It creates its own throwaway file, opens it as a real kernel capability,");
@@ -23640,6 +23644,66 @@ fn cmd_fcap_reuse(ctx: &ShellCtx) -> Result<(), ShellError> {
     }
 }
 
+/// More files than `fs` can hold open (its `MAX_OPEN` is 64), so the table must fill whatever else is open.
+const FCAP_ABANDON: usize = 70;
+
+/// `fcap abandon` - does `fs` let go of files whose holder went away without closing them (backlog/142)?
+///
+/// Each open's capability is dropped with no close, which is what a killed program leaves: a file `fs` holds open that
+/// nobody can reach. More are opened than `fs` has room for, so the last ones succeed only if it asks the kernel and
+/// lets the abandoned ones go. One file is held throughout and must still read at the end: letting go of a file
+/// somebody holds would be the worse bug.
+fn cmd_fcap_abandon(ctx: &ShellCtx) -> Result<(), ShellError> {
+    let path = FCAP_TMP;
+    if !ensure_scratch(ctx) {
+        gs::io::println(ctx, "fcap abandon: FAIL - its scratch folder could not be made (storage unavailable?)");
+        return Err(ShellError::Unknown);
+    }
+    if !matches!(fs_request(ctx, OP_WRITE_FILE, path, b"keepme!").as_ref().map(|r| r.payload_bytes().first().copied()),
+                 Some(Some(FS_OK))) {
+        gs::io::println(ctx, "fcap abandon: FAIL - could not create its temp file (storage unavailable?)");
+        return Err(ShellError::Unknown);
+    }
+    let kept = match fc_open(ctx, path, RIGHT_READ) {
+        Some(c) => c,
+        None => {
+            gs::io::println(ctx, "fcap abandon: FAIL - could not open the file it keeps");
+            let _ = sh_delete(ctx, path);
+            return Err(ShellError::Unknown);
+        }
+    };
+    let mut opened = 0usize;
+    while opened < FCAP_ABANDON {
+        match fc_open(ctx, path, RIGHT_READ) {
+            Some(c) => gs::cap::remove(ctx, c),   // dropped, not closed
+            None => break,
+        }
+        opened += 1;
+    }
+    let mut rbuf = [0u8; 1 + 8 + 4];
+    rbuf[0] = FOP_READ;
+    rbuf[9..13].copy_from_slice(&7u32.to_le_bytes());
+    let reads = fc_invoke(ctx, kept, RIGHT_READ, &rbuf).map_or(false, |r| {
+        let p = r.payload_bytes();
+        p.first() == Some(&FS_OK) && p.ends_with(b"keepme!")
+    });
+    let _ = fc_invoke(ctx, kept, RIGHT_READ, &[FOP_CLOSE]);
+    gs::cap::remove(ctx, kept);
+    let _ = sh_delete(ctx, path);
+    if opened < FCAP_ABANDON {
+        gs::io::println_fmt(ctx, format_args!(
+            "fcap abandon: FAIL - the open after {} abandoned files was refused", opened));
+        return Err(ShellError::Unknown);
+    }
+    if !reads {
+        gs::io::println(ctx, "fcap abandon: FAIL - the file still held stopped working");
+        return Err(ShellError::Unknown);
+    }
+    gs::io::println_fmt(ctx, format_args!(
+        "fcap abandon: ok - {} files opened and abandoned, and the one still held reads", opened));
+    Ok(())
+}
+
 /// `fcap gsreuse` - the same question as `fcap reuse`, asked of the STANDARD LIBRARY.
 ///
 /// A `gs::file::File` minted before `fs` dies must reach nothing after it comes back, and must say so
@@ -23737,6 +23801,7 @@ fn cmd_fcap_gsreuse(ctx: &ShellCtx) -> Result<(), ShellError> {
 fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     if arg.trim() == "reuse" { return cmd_fcap_reuse(ctx); }
     if arg.trim() == "gsreuse" { return cmd_fcap_gsreuse(ctx); }
+    if arg.trim() == "abandon" { return cmd_fcap_abandon(ctx); }
     if arg.trim() == "help" { cmd_fcap_help(ctx); return Ok(()); }
     if !arg.trim().is_empty() {
         gs::io::println(ctx, "fcap: takes no argument (it uses its own throwaway file). Try `fcap help`.");

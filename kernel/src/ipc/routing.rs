@@ -60,6 +60,11 @@ struct RoutingEntry {
     /// (8.5). A task has one call in flight, so one place is enough, and a reply can never be refused
     /// for a mailbox full of other traffic - the loss `docs/reply-design.md` decision 2 closes.
     reply: Option<Message>,
+    /// A message carrying a DELEGATED capability has left the queue or the reply place and its receiver has not finished
+    /// installing it (`landed`): for that moment the capability is in neither place, and `in_flight` says so. One
+    /// flag, because an endpoint's RECV capability is its one owner's and a task receives one message at a time.
+    /// Goes with the endpoint: a dead or re-registered entry is landing nothing.
+    landing: bool,
 }
 
 impl RoutingEntry {
@@ -76,6 +81,7 @@ impl RoutingEntry {
             awaited_call: 0,
             next_call: 0,
             reply: None,
+            landing: false,
         }
     }
 }
@@ -456,6 +462,7 @@ pub fn register(id: EndpointId, core_id: u32, generation: Generation) {
             entry.waiting          = 0;
             entry.awaited_call     = 0;
             entry.reply            = None;
+            entry.landing          = false;
             let stale = clear_waiters_for(id);
             drop(table);
             say_stale_waiters(id, stale);
@@ -636,6 +643,7 @@ pub fn try_register(id: EndpointId, core_id: u32, generation: Generation) -> boo
             entry.waiting          = 0;
             entry.awaited_call     = 0;
             entry.reply            = None;
+            entry.landing          = false;
             let stale = clear_waiters_for(id);
             drop(table);
             say_stale_waiters(id, stale);
@@ -870,6 +878,8 @@ fn dequeue_locked(
         }
     };
 
+    table[idx].landing = lands(&msg);
+
     // If a sender was blocked, move the OLDEST one's message into the freed slot.
     let sender_slot = promote_waiter(&mut table[idx]);
 
@@ -925,6 +935,7 @@ pub fn call_dequeue(
         return Err(e);
     }
     if let Some(reply) = table[mine].reply.take() {
+        table[mine].landing = lands(&reply);
         clear_call_await_inner(caller_slot);
         return Ok((reply, None));
     }
@@ -946,6 +957,42 @@ pub fn call_dequeue(
     }
     set_call_await(caller_slot, target);
     Err(IpcError::QueueEmpty)
+}
+
+/// Does delivering `msg` land a delegated capability (7.10)? Only those are asked about (`in_flight`), so a reply
+/// capability, which most requests carry, costs its receive nothing but this.
+pub fn lands(msg: &Message) -> bool {
+    msg.cap_count > 0
+        && msg.caps.iter().flatten().any(|c| crate::capability::delegated::is_delegated(c.resource_id))
+}
+
+/// The receiver of `ep` is done with the message it last took: its capabilities are in its table, or dropped.
+/// Called after every delivery of a message that `lands`, and no other (`hand_over`, `syscall/dispatch.rs`).
+/// A no-op for an endpoint that died meanwhile: its death cleared the flag.
+pub fn landed(ep: EndpointId) {
+    let mut table = TABLE.lock_irq();
+    if let Some(idx) = find_index(&*table, ep) {
+        table[idx].landing = false;
+    }
+}
+
+/// Is a capability to the delegated resource `id`, in its life `gen`, in any message on its way? The first half of
+/// `ResourceHeld` (CLAUDE.md 7.10); the caller looks in the tasks' tables AFTER this, never before.
+///
+/// **One endpoint per hold of the lock**, because every send on every core waits on it: about 14 us on the Pi 2 for
+/// a full queue, against 1.5 ms for all of them (backlog/142, measured). Letting go between endpoints cannot miss
+/// one, because a delegated capability never moves from one endpoint to another. Sending one takes GRANT, delivery
+/// takes GRANT off it (SEC-7), so only the resource's OWNER can send one, and the owner is the caller: it is here,
+/// not sending. For the same reason no blocked sender's record can hold one, and `PENDING` is not read. So it only
+/// goes queue or reply place, then `landing`, then a table, which is the order this and its caller look in.
+///
+/// While an endpoint is `landing` the answer is yes whichever capability it is: late by a moment, never early.
+pub fn in_flight(id: crate::capability::cap::ResourceId, gen: Generation) -> bool {
+    (0..MAX_ENDPOINTS).any(|i| {
+        let table = TABLE.lock_irq();
+        let e = &table[i];
+        e.valid && (e.landing || e.queue.carries(id, gen) || e.reply.as_ref().is_some_and(|m| m.carries(id, gen)))
+    })
 }
 
 /// Withdraw `slot` as the blocked receiver of `ep`, if it is still the one recorded. A wait that ends
@@ -1135,6 +1182,7 @@ pub fn kill_endpoint(endpoint: EndpointId) -> (Option<usize>, Option<usize>) {
     let discarded = table[idx].queue.len() + usize::from(table[idx].reply.is_some());
     table[idx].queue.drain();
     table[idx].reply = None;
+    table[idx].landing = false;
     table[idx].awaited_call = 0;
     let rx = table[idx].blocked_receiver.take();
     // The oldest blocked sender. Any others are drained by the caller with `take_blocked_sender`,
@@ -1158,26 +1206,6 @@ pub fn kill_endpoint(endpoint: EndpointId) -> (Option<usize>, Option<usize>) {
 // ---------------------------------------------------------------------------
 // Private helpers.
 // ---------------------------------------------------------------------------
-
-/// The in-flight half of backlog/142's look, for `look-cost` to time: every queued message, reply place and
-/// blocked sender's message, under the locks the real one needs. Returns (capabilities to `id` found, live
-/// endpoints, messages looked at).
-#[cfg(feature = "look-cost")]
-pub fn look_in_flight(id: crate::capability::cap::ResourceId) -> (usize, usize, usize) {
-    let table = TABLE.lock_irq();
-    let (mut found, mut endpoints, mut messages) = (0, 0, 0);
-    for e in table.iter().filter(|e| e.valid) {
-        endpoints += 1;
-        messages += e.queue.len() + e.reply.is_some() as usize;
-        found += e.queue.carrying(id) + e.reply.as_ref().is_some_and(|m| m.carries(id)) as usize;
-    }
-    let pending = PENDING.lock();
-    for m in pending.by_task.iter().filter(|p| p.ep != 0).filter_map(|p| p.msg.as_ref()) {
-        messages += 1;
-        found += m.carries(id) as usize;
-    }
-    (found, endpoints, messages)
-}
 
 /// Linear scan to find the index of a valid entry with the given id.
 fn find_index(table: &[RoutingEntry; MAX_ENDPOINTS], id: EndpointId) -> Option<usize> {

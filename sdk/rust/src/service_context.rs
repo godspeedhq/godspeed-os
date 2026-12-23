@@ -3552,6 +3552,17 @@ impl ServiceContext {
         unsafe { raw_syscall(32, resource_id, 0, 0) == 0 }
     }
 
+    /// Whether any capability to a resource this service owns still exists (§7.10): in a message on its way, or in a
+    /// live task's table, this service's own copy included. `Some(false)` is final - only the owner can make
+    /// another; `Some(true)` may be a moment old. `None` if this service does not own it. Syscall 58.
+    pub fn resource_held(&self, resource_id: u64) -> Option<bool> {
+        match crate::syscall::resource_held(resource_id) {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
     /// Inject one byte into the console input ring (syscall 20). Only effective
     /// for an input-driver service holding a CONSOLE_PUSH cap (the USB keyboard
     /// driver, §12); the byte reaches the shell exactly like a serial keystroke.
