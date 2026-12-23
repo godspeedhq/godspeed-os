@@ -13089,6 +13089,10 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
            "four runs quit mid-download, and the next one still has room for both its connections");
     check!(freed > 0 && !since.contains("connection table is full"), "because net-stack released the ones nobody holds, and refused nobody");
 
+    let booted = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    check!(booted.contains("tcp selftest PASS") && !booted.contains("tcp selftest: FAIL"),
+           "net-stack's own TCP self-test passed");
+
     // PIPED, a table of numbers with no status row.
     let piped = run!(format!("net speed 10.0.2.2:{sport} | select test kib_per_s mbit_per_s\r").as_bytes(), 120);
     println!("net-speed: piped it said:\n{}", shown(&piped));

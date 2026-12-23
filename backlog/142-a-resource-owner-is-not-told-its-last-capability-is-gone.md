@@ -179,7 +179,9 @@ The amendment is made (CLAUDE.md 4.4 and 7.10, `docs/constitution-history.md` 7.
 **Who asks:**
 
 - **`net-stack`**, when a connect finds the table full or a listen is refused: it releases each connection and each
-  listening port nobody holds, and `RECLAIM_IDLE_MS` is gone. A live program's quiet connection is never taken. The
+  listening port nobody holds, and `RECLAIM_IDLE_MS` is gone. A live program's quiet connection is never taken. A connection its program CLOSED keeps a bound,
+  `ORPHAN_MS` (15 s): the first version of this change had none, so a peer reading the last data a byte at a time could
+  hold a slot for ever, which the old idle rule had bounded. A review of the commit found it. The
   listener half was not in the design: a killed program's port stayed taken in the same way.
   Only the self-test covers that half; no suite has killed a program that was listening.
 - **`fs`**, when its 64 open files are taken. It had no guess at all, so a killed program's file kept its slot until `fs`
@@ -192,7 +194,7 @@ The amendment is made (CLAUDE.md 4.4 and 7.10, `docs/constitution-history.md` 7.
 - Source order: five rules, each with a mutant. The gate table pins it as owner-gated, with a mutant.
 - Lean: CAP-L15, `gone_final`.
 - `osdev test resource-server` 9/9: a non-owner refused; "held" while the client lives; "not held" once it is killed.
-- `osdev test net-speed` 18/18: four runs quit mid-download, then a whole run at once; four connections released, the
+- `osdev test net-speed` 19/19 (it now fails if `net-stack`'s own TCP self-test does): four runs quit mid-download, then a whole run at once; four connections released, the
   last 180 ms after it was used.
 - `osdev test file-cap` 19/19: `fcap abandon` opens 70 files and closes none; the one still held reads at the end.
 
@@ -200,4 +202,21 @@ The amendment is made (CLAUDE.md 4.4 and 7.10, `docs/constitution-history.md` 7.
 for the look: about 0.15 ms ordinarily on the Pi 2, 2.3 ms by arithmetic with every queue and table full, against a 10 ms
 tick. `fs` asking about 64 files is 64 syscalls with ticks between them, about 10 ms in all, only when it is full.
 
-**Still to do:** the IPC benchmark beside `main`, and a card on every port.
+**The benchmark** (`osdev test perf`, QEMU TCG on one machine, cycles, alternating `main` at `08f029a7` and this):
+
+| | main 1 | main 2 | this 1 | this 2 |
+|---|---|---|---|---|
+| B1 same-core round trip, p50 | 1,017,260 | 1,982,704 | 826,954 | 1,987,402 |
+| B2 cross-core round trip, p50 | 4,845,690 | 3,179,298 | 3,823,434 | 3,918,800 |
+| B4 cap validation | 76,110 | 112,111 | 58,899 | 82,118 |
+| B5 spawn | 57,811,665 | 54,487,470 | 63,712,278 | 72,046,303 |
+| B9 4 KiB message copy | 530,522 | 654,540 | 654,478 | 560,297 |
+
+The IPC figures sit inside the spread of one kernel run twice (2x on B1), so they rule out a large cost and cannot show a
+small one. B5 is above both `main` runs in both of these; nothing here is on the spawn path but one more field cleared
+when an endpoint registers, so it is taken for noise and NOT shown to be. A hardware run is what can say.
+
+**The `shutdown` suite** fails two timing checks of 58 here and the same two on `main` at `08f029a7` (`shutdown 20` takes
+29.7 s in both), so they are not this change's. Why the emulated clock runs a third slow on this PC is not found.
+
+**Still to do:** a card on every port.

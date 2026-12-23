@@ -1790,16 +1790,19 @@ const STREAM_BURST_MS: u64 = 4;
 /// here is 2 s, and a FIN exchange is a round trip or two, so 4 s covers both; a client asking for a
 /// connection waits 20 s for its answer.
 const CONNECT_SLOT_WAIT_MS: u64 = 4_000;
-/// Let go of every connection and listener nobody holds a capability to any more: a program that is ended closes
+/// Let go of every connection and listener nobody holds a capability to any more, and of a closed connection whose
+/// peer never lets it end (`tcp::ORPHAN_MS`): a program that is ended closes
 /// nothing, and the kernel knows its capabilities went with it (`gs::resource::held`, backlog/142). Asked only when
 /// something is refused for want of room, so a machine with room asks nothing.
 fn release_unheld(ctx: &ServiceContext, t: &mut tcp::Tcp) {
     // An id this service does not own any more (`Err`) is one nobody can use either.
     let held = |rid: u64| gs::resource::held(ctx, rid) == Ok(true);
-    while let Some((rid, idle)) = t.release_unheld(ctx, held) {
+    while let Some((rid, idle, closed)) = t.release_unheld(ctx, held) {
         let _ = gs::resource::revoke(ctx, rid);
         ctx.log_fmt(format_args!(
-            "net-stack: released a connection nobody holds any more (its program ended without closing it), last used {} ms ago", idle));
+            "net-stack: released a connection {}, last used {} ms ago",
+            if closed { "closed by its program, whose peer never let it end" }
+            else { "nobody holds any more (its program ended without closing it)" }, idle));
     }
     while let Some((rid, port)) = t.unlisten_unheld(held) {
         let _ = gs::resource::revoke(ctx, rid);

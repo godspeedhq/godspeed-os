@@ -149,6 +149,10 @@ pub const MAX_RETX: u8 = 6;
 /// How long a fin-wait-2 whose client has closed it waits for the peer's FIN before its slot is let go. As
 /// long as TIME_WAIT here, and inside the 4 s a connect waits for a closing slot.
 pub const FIN_WAIT_2_MS: u64 = 2_000;
+/// How long a connection its client CLOSED may go on sending before a connect that finds the table full takes its
+/// slot. The peer decides how fast the last data goes, and every byte it accepts restarts the retransmission count,
+/// so without a bound a server that reads a byte at a time holds the slot for as long as it likes (26.6).
+pub const ORPHAN_MS: u64 = 15_000;
 // ── Wire constants ─────────────────────────────────────────────────────────────────────────────
 
 pub const FIN: u8 = 0x01;
@@ -330,7 +334,7 @@ pub struct Conn {
     /// The client CLOSED it: it will read nothing more, so what is unread, or arrives after, is no one's.
     reader_gone: bool,
     /// When its client last used it (any invocation), in this table's milliseconds: said in the log beside a slot
-    /// that was released or could not be, and nothing is decided by it.
+    /// that was released or could not be. Decides only for a connection its client closed ([`ORPHAN_MS`]).
     used_ms: u64,
     /// An acknowledgement is owed to the peer, to be sent by `poll_one` on its next pass.
     ///
@@ -1289,24 +1293,26 @@ impl Tcp {
         if let Some(c) = self.conns.get_mut(i) { c.used_ms = now; }
     }
 
-    /// Release one connection nobody holds any more: its resource id, for the caller to revoke, and how long since
-    /// it was used, or `None` when every connection still has a holder. `held` asks the kernel about one id.
+    /// Release one connection nobody holds any more, or one its client closed [`ORPHAN_MS`] ago that has still not
+    /// ended: its resource id, for the caller to revoke, how long since it was used, and whether it was closed.
+    /// `None` when there is neither. `held` asks the kernel about one id.
     ///
     /// **Why one can be left.** A client that is ENDED - `q` on a download, a killed task - never closes what it
     /// held, and its capability goes with it. The kernel says so when asked (`gs::resource::held`), so a connection
     /// whose client is alive and quiet is kept however long it is quiet, and one whose client is gone is released at
-    /// once. (It was a guess until backlog/142: released after 15 s unused.) A connection its client CLOSED is left
-    /// alone: it may still be sending the last of its data, and frees its own slot. Nothing is sent to the peer; its
+    /// once. (It was a guess until backlog/142: released after 15 s unused.) A connection its client CLOSED may still
+    /// be sending the last of its data, and is given that long to; closing was its last use. Nothing is sent to the peer; its
     /// next segment finds no connection and it times out on its own.
-    pub fn release_unheld(&mut self, ctx: &ServiceContext, held: impl Fn(u64) -> bool) -> Option<(u64, u64)> {
+    pub fn release_unheld(&mut self, ctx: &ServiceContext, held: impl Fn(u64) -> bool) -> Option<(u64, u64, bool)> {
+        let now = self.now_ms(ctx).unwrap_or(0);
         let i = (0..MAX_CONNS).find(|&i| {
             let c = &self.conns[i];
-            c.rid != 0 && !c.reader_gone && !held(c.rid)
+            c.rid != 0 && if c.reader_gone { now.saturating_sub(c.used_ms) >= ORPHAN_MS } else { !held(c.rid) }
         })?;
-        let rid = self.conns[i].rid;
-        let idle = self.now_ms(ctx).unwrap_or(0).saturating_sub(self.conns[i].used_ms);
-        self.conns[i].reset();
-        Some((rid, idle))
+        let c = &mut self.conns[i];
+        let was = (c.rid, now.saturating_sub(c.used_ms), c.reader_gone);
+        c.reset();
+        Some(was)
     }
 
     /// The same for a listener: its port is free again. Its resource id and its port.
@@ -1697,11 +1703,15 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     t.conns[2].state = State::FinWait1;
     t.conns[2].rid = 7;
     t.conns[2].reader_gone = true;
+    t.conns[2].used_ms = u64::MAX;     // used this instant, on a clock that runs 15 "seconds" in microseconds
     let r = t.release_unheld(ctx, |rid| rid == 6);
-    check(matches!(r, Some((5, _))) && t.conns[0].rid == 0 && t.conns[1].rid == 6,
+    check(matches!(r, Some((5, _, false))) && t.conns[0].rid == 0 && t.conns[1].rid == 6,
           "the connection nobody holds is released, and the quiet one with a holder is kept", &mut pass, &mut fail);
     check(t.release_unheld(ctx, |rid| rid == 6).is_none() && t.conns[2].rid == 7,
-          "a connection its client closed is left to finish sending", &mut pass, &mut fail);
+          "a connection its client just closed is left to finish sending", &mut pass, &mut fail);
+    t.conns[2].used_ms = 0;
+    check(matches!(t.release_unheld(ctx, |_| true), Some((7, _, true))) && t.conns[2].rid == 0 && t.conns[1].rid == 6,
+          "one closed long ago whose peer never lets it end is released", &mut pass, &mut fail);
     check(t.listen(8080, 8) && t.unlisten_unheld(|_| true).is_none() && t.unlisten_unheld(|_| false) == Some((8, 8080)) && t.listen(8080, 9),
           "a port nobody holds the listener of is free again, and one that is held is not", &mut pass, &mut fail);
     t.unlisten(9);
