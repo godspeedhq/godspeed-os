@@ -1,6 +1,6 @@
 # 144. A storage driver adopted without its disk is left without it
 
-**Status: OPEN - fixed in QEMU, card owed on the Pi 2 (2026-12-22).** Opened on the operator's word.
+**Status: FIXED (2026-12-23).** QEMU-verified; carded on the Pi 2, one storm. Opened on the operator's word.
 
 ## What was seen
 
@@ -45,4 +45,15 @@ drivers held their host), so the evidence for the fix is `storage-adopt`.
 **Recorded:** an adopted driver whose USB host was itself replaced holds a capability to the dead one, reads as
 holding none, and is restarted once more than it needed.
 
-**Next step:** a Pi 2 card: `chaos max-carnage all-services 10`, then a file read back, a few times.
+## The card (Pi 2, image `a095d2c6...`, 2026-12-23 05:20)
+
+`write /t.txt hello`, then `chaos max-carnage all-services 10` once (seed 759623144483): 70 kills, 5 supervisor
+respawns, no kernel panic. Storage was mounted again 0.7 s after the prompt came back, `read /t.txt` printed `hello`,
+and WiFi rejoined.
+
+- **Shown on hardware:** the changed code restarts a driver that lacks its disk (three times in the storm and once at
+  boot), and storage comes back.
+- **Not shown on hardware:** the exact case. It came close: supervisor 4 adopted a driver started with no disk, but the
+  storm killed that driver 0.2 s before the report was read, and an ordinary restart gave it its disk. That case rests
+  on `storage-adopt`.
+- One storm of the three asked for was run.

@@ -3066,7 +3066,7 @@ fn run_bus_unanswered_test() {
     crate::shell_test::run_bus_unanswered(&image_path, persist, 4);
 }
 
-/// `osdev test storage-adopt` (backlog/144): a storage driver started with no USB host, whose supervisor died before
+/// `osdev test storage-adopt` (backlog/fixed/144): a storage driver started with no USB host, whose supervisor died before
 /// the host reported its disk. The next supervisor must give it the disk, and one after that must leave it alone.
 fn run_storage_adopt_test() {
     println!("\n=== storage-adopt: a storage driver adopted without its disk ===");

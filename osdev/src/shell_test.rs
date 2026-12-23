@@ -13162,7 +13162,7 @@ pub fn run_bus_unanswered(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// `osdev test storage-adopt` (backlog/144). The disk is a USB stick and there is no SATA controller, as on the boards.
+/// `osdev test storage-adopt` (backlog/fixed/144). The disk is a USB stick and there is no SATA controller, as on the boards.
 /// The first supervisor starts `block-driver` with no host and is built never to hear the disk report; it is killed,
 /// and the supervisor that adopts the driver must see that it lacks the disk. Then that supervisor is killed too, and
 /// the driver, which now holds its host, must be left running: a restart would take `fs`'s disk away for nothing.

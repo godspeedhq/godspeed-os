@@ -1525,7 +1525,7 @@ fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
 /// one it ADOPTED, what the kernel says is in its capability table - a SEND capability to a storage host that is
 /// running now. Never assumed. Until 2026-12-22 an adopted driver was taken to hold its host already, given by the
 /// supervisor before from the same report; that supervisor could have died between starting the driver and hearing
-/// the report, and storage then stayed down for good (backlog/144). An adopted driver whose host has itself been
+/// the report, and storage then stayed down for good (backlog/fixed/144). An adopted driver whose host has itself been
 /// replaced holds a capability to the dead one, and reads as holding none: it is restarted once more than it needed.
 fn usb_hosts_held(ctx: &ServiceContext, usb: &UsbState, i: usize, name: &str) -> ([&'static str; 2], usize) {
     if let Some(given) = usb.given.get(i).and_then(|g| g.get()) { return given; }
@@ -3136,7 +3136,7 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
     }
     // ...and its report on the disk it serves (`usbdev::STORAGE`), the same way.
     if let Some((present, host)) = usbdev::decode_storage(msg.payload_bytes()) {
-        // `report-lost-test`: this supervisor started the storage driver, and dies before it hears (backlog/144).
+        // `report-lost-test`: this supervisor started the storage driver, and dies before it hears (backlog/fixed/144).
         #[cfg(feature = "report-lost-test")]
         if usb.started_storage {
             ctx.log("supervisor: TEST - a USB disk report taken as never received");

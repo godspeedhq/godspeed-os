@@ -1091,7 +1091,7 @@ bound - and none at all where the machine has the SATA controller the same contr
 `block-driver` and the ordinary restart path starts it with the hosts as they are now; `fs` reacquires it and mounts
 on its next request. A supervisor that adopts a running `block-driver` asks the kernel which host the driver holds
 (`usb_hosts_held`) and restarts it only if that is not the one it should: its own respawn does not take the disk
-away, and a driver started just before a supervisor died is not left without one (`backlog/144`).
+away, and a driver started just before a supervisor died is not left without one (`backlog/fixed/144`).
 
 **What the driver does with it.** It chooses at run time by what it was given (`service_main`): a register window is
 the SATA controller, a USB host among its peers is the stick, neither is no disk. Its `build.rs` board table, which
