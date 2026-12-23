@@ -1,6 +1,6 @@
 # 143. A driver asked for while `hw-enumerator` is down is never started, or starts without its disk
 
-**Status: FIXED (2026-12-23).** QEMU-verified; the T630 and the Wyse came through their storms, without meeting this case. Opened on the operator's word: "Yes, fix it
+**Status: FIXED (2026-12-23).** QEMU-verified, and shown on the T630 with the case forced (last section). Opened on the operator's word: "Yes, fix it
 with its own backlog".
 
 ## What was seen
@@ -63,3 +63,15 @@ Since `ea2a18f4` (2026-12-14, in v0.33.0) the supervisor names each PCI driver's
   the USB keyboard typed after all three storms of the recheck without being unplugged.
 - **The keyboard, in the first set:** the log shows it unplugged at 09:53:44 and plugged back in. The operator reports
   that it never stopped working while in use, so there is no fault here.
+
+## The case, forced on the T630 (image `d9b755d6...`, 2026-12-23 11:53)
+
+No storm met it, so `osdev image --mode bus-unanswered` makes it: `hw-enumerator` is taken as silent for the first 20 s.
+
+- **The fault:** `block-driver`, `xhci`, `ehci`, `audio-driver` and `nic-driver` were each asked for and not started.
+  `fs` waited 20 s for a disk and came up without one.
+- **The fix, shown on hardware:** with nothing typed, all five were started within 1.7 s of each other once it answered
+  ("hw-enumerator answers now, and it was owed"). `fs` mounted the SATA disk 0.1 s after its driver started.
+- **Then:** `read /t.txt` printed `hello`; `net` showed the cable up, an address and a ping answered; a 9.5 MiB file read
+  from the disk was uploaded at 2.9 MiB/s. The USB keyboard was set up 1.2 s after its driver started. No kernel panic.
+- **Seen:** `audio-driver` came up before the disk, could not read its settings file, and started at the defaults.
