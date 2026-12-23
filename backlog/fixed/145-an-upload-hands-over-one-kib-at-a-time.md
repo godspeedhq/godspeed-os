@@ -59,3 +59,11 @@ download reads, and each is one or two runs. No storm was run on this card.
 **The T630, same image, 2026-12-23 09:49, on the cable:** the same upload to the PC ran at 4.0 MiB/s, and after three
 chaos storms at 3.1, 5.2 and 4.5. There is no earlier figure for that upload on this machine. `net speed` gave
 9.9 MiB/s down and 1.8 up, so its upload to the internet is where it was (1.6 to 1.9, `backlog/133`).
+
+**The Pi 4, image `f0263138...`, 2026-12-23 10:23:** the same upload by cable ran at 1.3 MiB/s, then 1.0 and, after the
+last storm, 1.6 (926 KiB/s before, `backlog/fixed/140`); by WiFi at 792 and 933 KiB/s (626 before). The USB stick is
+most of what is left: 4.5 to 5.4 s of a cable upload's 5.9 to 9.4. `net speed` by cable: 9.9 and 10.1 MiB/s down, 1.8
+and 2.1 up. Three storms of `chaos max-carnage all-services 10` (seeds 996358419006, 517122855709, 473487347312): 233
+kills, 18 supervisor respawns, no kernel panic, `read /t.txt` printing `hello` after each, on the USB keyboard by the
+operator's report. After each storm the first request for the network time went unanswered; it was answered on a later
+try after the first and the last, 92 s and 22 s on.
