@@ -31,12 +31,12 @@ use crate::error::Error;
 /// beyond it the operation stops rather than dropping anything.
 pub const HELD_MAX: usize = 2;
 
-/// The largest request body one invocation carries, plus its tag.
+/// The largest request body one invocation carries, plus its header: a whole message.
 ///
-/// Sized for the biggest user, which is a filesystem chunk. A datagram is far smaller and pays the
+/// The biggest users are a TCP send (`net::SEND_MAX`) and a filesystem chunk. A datagram is far smaller and pays the
 /// same fixed cost - the alternative is a second constant and a second buffer shape, which is a
 /// worse trade than a few unused kilobytes of stack.
-const REQ_MAX: usize = 16 + crate::fs::IO_CHUNK;
+const REQ_MAX: usize = crate::ipc::MAX_BYTES;
 
 /// Messages that arrived during an invocation and were not its reply.
 pub(crate) struct Held {

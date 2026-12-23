@@ -555,6 +555,7 @@ gs memory use godspeed_sdk::service_context::AllocError
 gs memory variant AllocError::Denied
 gs memory variant AllocError::Failed
 gs net const NET_SECS: i64
+gs net const SEND_MAX: usize
 gs net const SOCKET_SECS: i64
 gs net const TCP_SECS: i64
 gs net enum Link derive(Clone,Copy,Debug,Eq,PartialEq)

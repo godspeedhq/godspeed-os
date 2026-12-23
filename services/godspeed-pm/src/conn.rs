@@ -168,7 +168,8 @@ impl Http for Plain<'_, '_, '_> {
         let mut req = [0u8; 512];
         let n = https::post_request(&mut req, method, self.host, path, len);
         self.send_all(&req[..n])?;
-        let mut piece = [0u8; 4096];
+        // One send each: a piece a few bytes over what a send takes would cost a second request for its tail.
+        let mut piece = [0u8; gs::net::SEND_MAX];
         let mut left = len;
         while left > 0 {
             let want = (left as usize).min(piece.len());

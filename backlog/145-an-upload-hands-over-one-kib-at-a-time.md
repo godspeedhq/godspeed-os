@@ -1,0 +1,42 @@
+# 145. An upload hands its data over 1 KiB at a time
+
+**Status: OPEN - fixed in QEMU, card owed on the Wyse (2026-12-23).** Opened on the operator's word, after "I'm sure
+the ethernet speeds can be better". Part of the wider question in `backlog/93`.
+
+## What was seen
+
+The Wyse, image `fc140502...`, 2026-12-23, on a 1 Gbit/s cable. The T630, with the same family of network chip, has
+done 6.8 to 7.7 MiB/s down and 1.6 to 1.9 up (`backlog/133`).
+
+| test | cable | WiFi dongle |
+|---|---|---|
+| download 9.5 MiB from the PC, saved to disk | 1.2 MiB/s | 293 KiB/s |
+| upload 9.5 MiB to the PC | **558 KiB/s**, the disk 0.8 s of its 17.5 | 442 KiB/s |
+| `net speed` download | 2.2 MiB/s | 506, 487 KiB/s |
+| `net speed` upload | **351 KiB/s** | 436, 435 KiB/s |
+
+## The cause, for uploads
+
+`gs::net::Stream::send` moved at most 1024 bytes a request, where a message holds 4096. A request costs `net-stack`
+about the same whatever it carries: the log has 64 sends in about 120 ms, 1.9 ms each, which is about 540 KiB/s. It
+is the same code on every board.
+
+## The fix
+
+- A send carries up to `gs::net::SEND_MAX`, a whole message less its three-byte header, and an upload hands over
+  pieces of that size.
+- `gs::resource`'s request buffer and `net-stack`'s held-request slots take a whole message. The buffer was 3572
+  bytes, which would have refused a full send.
+- `held a client request` is logged at powers of two, not every 64th. At 115200 baud it is estimated to have taken
+  about a tenth of the upload.
+
+**QEMU, 2026-12-23:** `upload` 22/22, `net-speed` 16/16, `download` 14/14, `file-cap` 16/16, `files` 270/270,
+`fs-restart` 11/11. The same 1 MiB uploads reached the server in 1.5 to 4.0 s, where they took 6.5 to 8.7 s.
+
+## Not fixed by this
+
+**Downloads.** A read already moves 4 KiB. What limits them on the Wyse is the time a request and its reply take
+between programs, measured in `backlog/93` item 12.
+
+**Next step:** the Wyse on the cable: `upload /big.bin` to the PC and `net speed`, against the table above. Then this
+moves to `fixed/`.

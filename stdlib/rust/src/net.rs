@@ -123,6 +123,10 @@ pub const SOCKET_SECS: i64 = 30;
 /// site on real hardware certainly is. Restored, and named so it cannot drift again.
 pub const TCP_SECS: i64 = 20;
 
+/// The most bytes one [`Stream::send`] moves: one 4 KiB message, less its three bytes of header. A sender that hands
+/// over pieces of this size makes one request of `net-stack` for each, which is what a send costs, whatever it carries.
+pub const SEND_MAX: usize = crate::ipc::MAX_BYTES - 3;
+
 /// What the machine currently believes about the network.
 ///
 /// A snapshot, not a subscription: `net-stack` re-reads the link when asked, so a cable pulled since
@@ -834,13 +838,13 @@ impl<'n, 'a: 'n> Stream<'n, 'a> {
         Ok(data.len())
     }
 
-    /// Send up to 1024 bytes and return how many were ACCEPTED, which may be fewer, or none while
+    /// Send up to [`SEND_MAX`] bytes and return how many were ACCEPTED, which may be fewer, or none while
     /// `net-stack`'s send buffer is full. Send the rest on a later call; nothing is dropped silently.
     ///
     /// **Authority:** this connection's `WRITE` right.
     pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
-        let mut req = [0u8; 1 + 1024];
-        let n = data.len().min(1024);
+        let mut req = [0u8; 1 + SEND_MAX];
+        let n = data.len().min(SEND_MAX);
         req[0] = COP_SEND;
         req[1..1 + n].copy_from_slice(&data[..n]);
         let r = self.call(RIGHT_WRITE, &req[..1 + n])?;

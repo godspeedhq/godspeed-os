@@ -547,19 +547,18 @@ pub struct Held {
 /// How many displaced requests are kept.
 ///
 /// Four. The endpoint queue behind this is 16 deep (CLAUDE.md §8.5), and a stash as deep as the queue
-/// would just be the queue again in this service's stack - four slots is 4 KiB of `service_main`'s
+/// would just be the queue again in this service's stack - four slots is 16 KiB of `service_main`'s
 /// frame and covers the realistic case, which is one client re-sending into one busy moment.
 const STASH_N: usize = 4;
 
-/// The largest request body that can be held: the largest a `gs::net` client sends, so no request it makes is
-/// too big to keep. That is a UDP `send_to` - the tag and the patience byte, the address (6) and 1024 bytes of
-/// data; a TCP send is three bytes and the same 1024 (`stdlib/rust/src/net.rs`). A request that still does not
-/// fit is dropped rather than truncated - a request half-kept would be served as a DIFFERENT request.
+/// The largest request body that can be held: a whole message, so no request a client can make is too big to keep.
+/// A TCP send fills one (`gs::net::SEND_MAX`).
 ///
 /// It was 1024, which no full-size send fits: every 1 KiB TCP send that arrived while this service was asking
 /// `nic-driver` for frames was dropped, and its client timed out. Nothing sent that much at once until
-/// `net speed`'s upload (backlog/fixed/119), which broke on its first send in QEMU (2026-12-13).
-const HELD_BYTES: usize = 2 + 6 + 1024;
+/// `net speed`'s upload (backlog/fixed/119), which broke on its first send in QEMU (2026-12-13). Then it was a send
+/// of 1024 and its header, until a send grew to a message (backlog/93).
+const HELD_BYTES: usize = gs::ipc::MAX_BYTES;
 
 /// The DEFAULT hold for a request that does not say how long its client will wait.
 ///
@@ -659,9 +658,10 @@ impl Displaced {
         // INSTRUMENT (Pi 4, 2026-09-30): a continuous ping fell to one echo every three seconds after the
         // clock was set, with a one-byte capped request dropped from this stash each cycle and nothing
         // else in the log. Which requests land here, how big they are, and how long they sit is what
-        // the next boot has to say; the first eight and every 64th after that.
+        // the next boot has to say; the first eight, then at each power of two. It was every 64th: a cable upload
+        // holds every send, and at 115200 baud the line took about a tenth of the upload (Wyse, backlog/93).
         self.noted = self.noted.saturating_add(1);
-        if self.noted <= 8 || self.noted % 64 == 0 {
+        if self.noted <= 8 || self.noted.is_power_of_two() {
             ctx.log_fmt(format_args!(
                 "net-stack: held a client request ({} byte(s), tag {:#04x}, patience {} ms, op {}) - an exchange was in progress (#{}, {} held)",
                 pl.len(), pl.first().copied().unwrap_or(0), hold_ms, pl.get(2).copied().unwrap_or(0), self.noted, self.live));
