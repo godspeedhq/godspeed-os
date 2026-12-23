@@ -262,6 +262,9 @@ pub struct Stats {
     /// Sub-frames delivered out of superframes - the events and data that used to be dropped with them.
     pub rx_glom_sub: u32,
     pub rx_header_only: u32,
+    /// Sub-frames on the event channel too short for their 4-byte BDC header (`backlog/fixed/139` 3), counted in
+    /// the pull that met them so the first few, and every 64th after, are described.
+    pub rx_event_short: u32,
     pub rx_other: u32,
     pub tx_bytes: u32,
     pub rx_bytes: u32,
@@ -415,7 +418,12 @@ impl Session {
         self.tx_max_seq = f.maxseqnr;
         let channel = f.chanflag & 0x0F;
         let body = &buf[f.off..f.off + f.len];
-        let (kind, what, status) = if f.len < DCMD && channel == CHANNEL_CONTROL {
+        // A HEADER-ONLY FRAME IS FLOW CONTROL ON ANY CHANNEL (`backlog/fixed/139` 3). `frmlen 12, dataoff 12`, no
+        // payload: the chip sends it to move the credit, which was taken above. Counted here whatever its
+        // channel says; on the Pi 4 one came marked as the event channel (chanflag 0x01, a whole read, seq
+        // 177) during a radio upload, and was reported as a broken event because only a control-channel one
+        // was counted as what it is.
+        let (kind, what, status) = if f.len == 0 || (f.len < DCMD && channel == CHANNEL_CONTROL) {
             self.stats.rx_header_only += 1;
             (trace_kind::RX_OTHER, 0, 0)
         } else if channel == CHANNEL_CONTROL {

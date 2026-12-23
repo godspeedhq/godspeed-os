@@ -19,7 +19,7 @@ absolute.
   sent, and anyone between here and there could have changed them.
 - **A host that is an IP address** (`http://192.168.4.40:8000/file`) is that address: no name server is asked
   (since 2026-10-24; a resolver answers "no such name" for one, so such a link used to fail). An `https://` link
-  by address is still checked, and fails unless the server's certificate names that address.
+  by address is refused before anything is sent: the certificate is checked against a DNS name, and there is none.
 - **Redirects** are followed, up to five. A link that began `https://` and is redirected to `http://` is
   refused: a link that looked checked never quietly becomes one that is not. Typing the `http://` link yourself
   is the way to take it.
@@ -46,6 +46,7 @@ A card when it is done:
 |---|---|---|
 | `saved` | the file | its size |
 | `from` | the link it came from | `as typed`, or how many redirects from the one typed |
+| `via` | `cable`, `wifi`, or `not said` | the link the connection opened over, as `net-stack` said when it connected, so nobody types `net` to know; the cable always wins, and a switch ends the transfer |
 | `checked` | `https`, or `NOT checked` | what that means |
 | `speed` | KiB/s or MiB/s | the bytes and the time, the connection included |
 | `time` | where the time went: `network`, `decrypt`, `disk` and `screen`, in ms | how many reads of `net-stack` it took, and how many found nothing yet, with the time they waited (a read that finds nothing yields and asks again, and parks for a tick once 2 ms of that has found nothing, so the count is of reads, not of pauses). `https://` only; the network and decrypt figures include the handshake, and the name lookup, the connect and the sends are in none |

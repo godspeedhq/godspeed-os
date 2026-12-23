@@ -107,7 +107,7 @@ fn note_full(rxq: &RxQueue, said: &mut u32, who: &str, ctx: &ServiceContext) {
         *said = rxq.full;
         say_fmt(ctx, who, format_args!(
             "{} received frame(s) turned away so far - the receive queue's {} slots were full (frames handed up: {})",
-            rxq.full, crate::rxq::RX_SLOTS, rxq.handed
+            rxq.full, rxq.capacity(), rxq.handed
         ));
     }
 }
@@ -239,6 +239,7 @@ pub fn serve<'s>(
     host: &mut dyn Host,
     down_reason: u8,
     crypto_ok: bool,
+    rxq: &mut RxQueue,
 ) {
     // THE RADIO, AS A STATION. Everything the loop below asks of the chip goes through `radio`; the loop
     // itself is the policy every radio shares (`godspeed_wifi::station`). `host` is here for the power
@@ -281,9 +282,11 @@ pub fn serve<'s>(
     let mut joined_at_secs: i64 = 0;
     let mut joined_security: u8 = sec::OPEN;
     // THE FRAME PATH (`wire::OP_NET_*`, with the shared queue `crate::rxq`): what `nic-driver` asks once
-    // the cable is out. The queue is bounded and on this stack; the address is asked of the chip once; the
-    // rekey count is for the log.
-    let mut rxq = RxQueue::new();
+    // the cable is out. The queue is bounded and the caller's, in a region it asked for once before its loop
+    // (`RxQueue::alloc`); the address is asked of the chip once; the rekey count is for the log.
+    // EMPTIED ON ENTRY: the caller's queue outlives a return (`wifi-usb` enters again on every replug), and a
+    // frame from the link before it, handed to the stack on this one, is a frame from nowhere (as `clear` says).
+    rxq.clear();
     // How many of the queue's turned-away frames have been said (`note_full`).
     let mut full_said = 0u32;
     let mut link_mac: Option<[u8; 6]> = None;
@@ -651,7 +654,7 @@ pub fn serve<'s>(
             if go && radio_on && sweep.is_none() && joined.is_none() {
                 say_fmt(ctx, who, format_args!("joining the network last joined, {}", auto_join_why));
                 match join_known(session, &name, len, sec, &mut stored, &mut joined,
-                                 &mut joined_at_secs, &mut joined_security, &mut rxq, ctx) {
+                                 &mut joined_at_secs, &mut joined_security, &mut *rxq, ctx) {
                     Some(Outcome::Joined) => {
                         last_joined = Some((name, len, sec));
                         auto_join_retry = None;
@@ -727,7 +730,7 @@ pub fn serve<'s>(
                 None => {
                     if last_frame_op.passed(ctx, Budget::ms(IDLE_PULL_MS)) {
                         rxq.clear();
-                        let p = session.pull(&mut rxq, ctx);
+                        let p = session.pull(&mut *rxq, ctx);
                         note_full(&rxq, &mut full_said, who, ctx);
                         if note_pull(session, &p, &mut joined, &mut rekey_seen, who, ctx) {
                             auto_join = rejoin_after_drop(ctx, who, joined_at_secs, last_joined);
@@ -1116,7 +1119,7 @@ pub fn serve<'s>(
                                 say(ctx, who, "radio back on - rejoining the network last joined");
                                 if let Some(outcome) = join_known(session, &name, len, sec, &mut stored,
                                                                   &mut joined, &mut joined_at_secs, &mut joined_security,
-                                                                  &mut rxq, ctx) {
+                                                                  &mut *rxq, ctx) {
                                     out[3] = reply_of(outcome);
                                     out[4] = len;
                                     out[5..5 + SSID_MAX].copy_from_slice(&name);
@@ -1558,7 +1561,7 @@ pub fn serve<'s>(
                 if radio_on && joined.is_some() && sweep.is_none() && eth.len() >= ETH_HEADER {
                     if !session.tx_ok() {
                         // Credit comes back on received frames; a stack that only sends runs dry.
-                        let p = session.pull(&mut rxq, ctx);
+                        let p = session.pull(&mut *rxq, ctx);
                         note_full(&rxq, &mut full_said, who, ctx);
                         if note_pull(session, &p, &mut joined, &mut rekey_seen, who, ctx) {
                             auto_join = rejoin_after_drop(ctx, who, joined_at_secs, last_joined);
@@ -1578,7 +1581,7 @@ pub fn serve<'s>(
                 // The chip is read only when the queue is empty and the radio has a link to read.
                 out[0] = wire::OP_NET_RX;
                 if rxq.is_empty() && radio_on && joined.is_some() && sweep.is_none() {
-                    let p = session.pull(&mut rxq, ctx);
+                    let p = session.pull(&mut *rxq, ctx);
                     note_full(&rxq, &mut full_said, who, ctx);
                     if note_pull(session, &p, &mut joined, &mut rekey_seen, who, ctx) {
                         auto_join = rejoin_after_drop(ctx, who, joined_at_secs, last_joined);

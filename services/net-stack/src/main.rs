@@ -187,13 +187,20 @@ const PING_MAX_PAYLOAD: usize = 1024;
 /// discard, so it is discarded. A CLIENT REQUEST is dropped with its cap reclaimed and counted, which
 /// is `docs/net-tags-design.md` phase-2 behaviour: it times out and retries, which is defined and
 /// recoverable, where consuming it corrupts both sides silently.
-/// Whether the radio carries the link now: `nic-driver`'s status ([3]) answers nine bytes where it has a radio
-/// bridge, the last saying which link carries the frames - 2 is the radio (`Carrier` in its `radio.rs`). No
-/// answer, or another shape, is the cable's answer: the large window is what every wired board was given.
-fn over_radio(ctx: &ServiceContext, pending: &mut Displaced) -> bool {
+/// Which link carries the frames, as nic-driver's status says it: 1 the cable, 2 a radio on the board, 3 a USB
+/// dongle's radio, 0 not said (no answer, or a link that is down). A nine-byte answer is a backend with a radio bridge and names it in its last
+/// byte (`Carrier`, nic-driver's `radio.rs`); an eight-byte or long answer is a backend with a cable only.
+fn link_carrier(ctx: &ServiceContext, pending: &mut Displaced) -> u8 {
     match nic_status_req(ctx, pending, &Message::from_bytes(&[3u8]), LINK_SECS) {
-        Some(r) => { let p = r.payload_bytes(); p.len() == 9 && p[8] == 2 }
-        None => false,
+        Some(r) => {
+            let p = r.payload_bytes();
+            match p.len() {
+                9 => if (1..=3).contains(&p[8]) { p[8] } else { 0 },
+                n if n == 8 || n >= 15 => if p[7] != 0 { 1 } else { 0 },
+                _ => 0,
+            }
+        }
+        None => 0,
     }
 }
 
@@ -540,19 +547,18 @@ pub struct Held {
 /// How many displaced requests are kept.
 ///
 /// Four. The endpoint queue behind this is 16 deep (CLAUDE.md §8.5), and a stash as deep as the queue
-/// would just be the queue again in this service's stack - four slots is 4 KiB of `service_main`'s
+/// would just be the queue again in this service's stack - four slots is 16 KiB of `service_main`'s
 /// frame and covers the realistic case, which is one client re-sending into one busy moment.
 const STASH_N: usize = 4;
 
-/// The largest request body that can be held: the largest a `gs::net` client sends, so no request it makes is
-/// too big to keep. That is a UDP `send_to` - the tag and the patience byte, the address (6) and 1024 bytes of
-/// data; a TCP send is three bytes and the same 1024 (`stdlib/rust/src/net.rs`). A request that still does not
-/// fit is dropped rather than truncated - a request half-kept would be served as a DIFFERENT request.
+/// The largest request body that can be held: a whole message, so no request a client can make is too big to keep.
+/// A TCP send fills one (`gs::net::SEND_MAX`).
 ///
 /// It was 1024, which no full-size send fits: every 1 KiB TCP send that arrived while this service was asking
 /// `nic-driver` for frames was dropped, and its client timed out. Nothing sent that much at once until
-/// `net speed`'s upload (backlog/fixed/119), which broke on its first send in QEMU (2026-12-13).
-const HELD_BYTES: usize = 2 + 6 + 1024;
+/// `net speed`'s upload (backlog/fixed/119), which broke on its first send in QEMU (2026-12-13). Then it was a send
+/// of 1024 and its header, until a send grew to a message (backlog/93).
+const HELD_BYTES: usize = gs::ipc::MAX_BYTES;
 
 /// The DEFAULT hold for a request that does not say how long its client will wait.
 ///
@@ -652,9 +658,10 @@ impl Displaced {
         // INSTRUMENT (Pi 4, 2026-09-30): a continuous ping fell to one echo every three seconds after the
         // clock was set, with a one-byte capped request dropped from this stash each cycle and nothing
         // else in the log. Which requests land here, how big they are, and how long they sit is what
-        // the next boot has to say; the first eight and every 64th after that.
+        // the next boot has to say; the first eight, then at each power of two. It was every 64th: a cable upload
+        // holds every send, and at 115200 baud the line took about a tenth of the upload (Wyse, backlog/93).
         self.noted = self.noted.saturating_add(1);
-        if self.noted <= 8 || self.noted % 64 == 0 {
+        if self.noted <= 8 || self.noted.is_power_of_two() {
             ctx.log_fmt(format_args!(
                 "net-stack: held a client request ({} byte(s), tag {:#04x}, patience {} ms, op {}) - an exchange was in progress (#{}, {} held)",
                 pl.len(), pl.first().copied().unwrap_or(0), hold_ms, pl.get(2).copied().unwrap_or(0), self.noted, self.live));
@@ -1671,7 +1678,7 @@ fn tcp_transact(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp,
 /// the slot is released here, so a refused open strands nothing.
 #[inline(never)]
 fn tcp_open(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net: &tcp::Net,
-            rid: u64, dst: [u8; 4], dport: u16, budget_ms: u64) -> Result<usize, tcp::Fault> {
+            rid: u64, dst: [u8; 4], dport: u16, budget_ms: u64, via: &mut u8) -> Result<usize, tcp::Fault> {
     let mut frame = [0u8; 1600];
     if !t.have_clock() {
         ctx.log("net-stack: connect refused - no usable clock, so the handshake could not be bounded");
@@ -1679,10 +1686,18 @@ fn tcp_open(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net
     }
     let deadline = t.now_ms(ctx).unwrap_or(0) + budget_ms;
     let i = match t.connect(ctx, rid, dst, dport, net.peer_mac) { Some(i) => i, None => return Err(tcp::Fault::None) };
-    // OVER A RADIO, AT MOST `RCV_RADIO` (`Conn::small_window` says why), decided now, before the SYN settles it.
-    if over_radio(ctx, pending) {
-        t.conns[i].small_window();
-        ctx.log("net-stack: connect - the radio carries the link, so this connection offers at most a 32 KiB window");
+    // OVER A RADIO, AT MOST `RCV_RADIO`, or `RCV_DONGLE` over a USB one (`Conn::small_window` says why), decided now, before the SYN settles it.
+    // The same answer goes back to the client with its capability (`[1, via]`), so a program can say which
+    // link it used without asking anything itself (backlog/fixed/140).
+    // A client is told 2 for either radio: which one is this service's concern, not its.
+    let carrier = link_carrier(ctx, pending);
+    *via = carrier.min(2);
+    if carrier >= 2 {
+        let most = if carrier == 3 { tcp::RCV_DONGLE } else { tcp::RCV_RADIO };
+        t.conns[i].small_window(most);
+        ctx.log_fmt(format_args!(
+            "net-stack: connect - the radio carries the link, so this connection offers at most a {} KiB window",
+            most / 1024));
     }
     let n = t.syn_frame(ctx, net, i, &mut frame);
     if n > 0 {
@@ -2989,8 +3004,8 @@ fn link_addr(ctx: &ServiceContext, pending: &mut Displaced) -> Option<(bool, [u8
     let mut mac = [0u8; 6];
     mac.copy_from_slice(&p[1..7]);
     // The third value says the RADIO carries the link. Only a backend with a radio bridge answers nine
-    // bytes (`radio::status` in nic-driver), and its ninth is the carrier, 2 for the radio (`Carrier`).
-    Some((p[7] != 0, mac, p.len() == 9 && p[8] == 2))
+    // bytes (`radio::status` in nic-driver), and its ninth is the carrier, 2 or 3 for a radio (`Carrier`).
+    Some((p[7] != 0, mac, p.len() == 9 && p[8] >= 2))
 }
 
 /// The access point the radio's link goes through (nic-driver op 10), or `None` when it is not known.
@@ -3051,6 +3066,18 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         }
     }
 
+    serve_forever(ctx, spare)
+}
+
+/// Everything after the self-test: the TCP table, configuration and the serve loop.
+///
+/// A function of its own, never inlined, so its frame and the self-test's are never on the stack at once.
+/// Both are large (each holds a whole TCP table of `MAX_CONNS` connections, about 10 KiB each), and when
+/// they were one function the self-test ran on top of the live table's frame: with four connections that
+/// was 276 KiB of a 256 KiB stack (backlog/fixed/136). Now `service_main` holds almost nothing when it calls
+/// either, and the deepest path is the larger of the two rather than their sum.
+#[inline(never)]
+fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -> ! {
     // THE TCP TABLE, owned here rather than in a static: a service holds no unowned global mutable
     // state (Commandment VI). This struct IS the memory cost of TCP in this service, and its bounds
     // are the constants at the top of `tcp.rs`.
@@ -3595,8 +3622,20 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // This is the one thing docs/wifi.md 2 did not foresee when it said this service needed no
         // change: the FRAME protocol is untouched, but no cable ever changed its address under the
         // stack, and a radio does.
-        if badge.is_none() && our_mac != [0u8; 6]
-            && matches!(pl.first(), Some(&0) | Some(&1) | Some(&3) | Some(&6) | Some(&12))
+        //
+        // A CONNECTION'S OWN REQUESTS ASK TOO (`backlog/fixed/139` 2). This was asked only on the control
+        // requests above, so a download, whose every request is badged with its connection, never asked:
+        // on the Pi 4 the cable came up mid-download over the radio, `nic-driver` moved the frames to the
+        // cable at once (the cable always wins), the replies went on to the radio's address, and the
+        // download stalled for fifteen seconds until `net` asked. Still at most every ADDR_CHECK_SECS.
+        //
+        // SO DOES A REQUEST THAT OPENS ONE (op 21, OP_CONNECT). With nothing open, nothing else asks: on the
+        // Pi 4 a cable plugged in while idle was noticed only when `net` asked, 26 s later, and a connect
+        // before that would have left from the radio's address over the cable, to be ended by its own
+        // first request's check. Asked first, the connection starts on the link that carries it.
+        if our_mac != [0u8; 6]
+            && (badge.is_some()
+                || matches!(pl.first(), Some(&0) | Some(&1) | Some(&3) | Some(&6) | Some(&12) | Some(&21) | Some(&OP_CONNECT)))
             && gs::task::epoch_secs_monotonic(&ctx) - last_addr_check_at >= ADDR_CHECK_SECS
         {
             last_addr_check_at = gs::task::epoch_secs_monotonic(&ctx);
@@ -3628,6 +3667,15 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     our_ip = d.our_ip; our_mac = d.our_mac; gw_mac = d.gw_mac; gw_known = d.gw_known; leased = d.leased; netmask = d.netmask; dns_server = d.dns_server; status = d.status;
                     // The access point is asked afresh on the new link, not compared with the old one's.
                     link_peer_seen = None;
+                    // EVERY OPEN CONNECTION BELONGS TO THE OLD LINK: its frames carry the old link's
+                    // address, its next hop is the old link's, and the peer answers the old address. Left
+                    // open it stalls until its retransmissions run out; ended here, its client is refused
+                    // at its next call and can start again on the new link (`backlog/fixed/139` 2).
+                    let ended = tcpst.end_for_link_change();
+                    if ended > 0 {
+                        ctx.log_fmt(format_args!(
+                            "net-stack: ended {} open connection(s) - they belonged to the old link; their clients are told at their next call", ended));
+                    }
                 } else if let (Some(was), Some(now)) = (roamed_from, peer) {
                     ctx.log_fmt(format_args!(
                         "net-stack: the radio rejoined through a different access point ({:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} -> {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}) - its lease and gateway may not hold there; re-configuring",
@@ -4025,6 +4073,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                 tcp::Fault::Reset => "peer reset the connection",
                                 tcp::Fault::RetxExhausted => "no acknowledgement after 6 retransmissions",
                                 tcp::Fault::ConnectTimeout => "no answer to our SYN",
+                                tcp::Fault::LinkChanged => "the link changed under it",
                                 tcp::Fault::None => "no data and no fault (budget expired)",
                             }));
                         0
@@ -4044,7 +4093,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // written and closed with COP_RECV / COP_SEND / COP_CLOSE, and `poll_step` keeps it moving
             // between requests. The one-shot transaction (op 21) cannot carry a conversation, and TLS
             // is one: the client speaks, waits, speaks again (`docs/developer-services-design.md`
-            // 10.3). Reply `[1]` with the capability, or `[0]` alone with the reason in this log.
+            // 10.3). Reply `[1, via]` with the capability (`via`: 1 the cable, 2 the radio, 0 not said), or `[0]`
+            // alone with the reason in this log.
             let mut granted = false;
             if pl.len() >= 7 && gw_known {
                 let dip = [pl[1], pl[2], pl[3], pl[4]];
@@ -4097,10 +4147,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 }
                 match gs::resource::mint(&ctx, RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT) {
                     Ok((crid, cap)) => {
-                        match tcp_open(&ctx, pending, &mut tcpst, &net, crid, dip, dport, 8_000) {
+                        let mut via = 0u8;
+                        match tcp_open(&ctx, pending, &mut tcpst, &net, crid, dip, dport, 8_000, &mut via) {
                             Ok(_) => {
                                 granted = gs::cap::duplicate(&ctx, cap).ok()
-                                    .map(|c| reply.send_with_cap(&ctx, c, &[1]))
+                                    .map(|c| reply.send_with_cap(&ctx, c, &[1, via]))
                                     .unwrap_or(false);
                                 if granted {
                                     ctx.log_fmt(format_args!("net-stack: connected to {}.{}.{}.{}:{} for a client",
@@ -4121,6 +4172,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                         tcp::Fault::Reset => "peer refused the connection",
                                         tcp::Fault::RetxExhausted => "no acknowledgement after 6 retransmissions",
                                         tcp::Fault::ConnectTimeout => "no answer to our SYN in time",
+                                        tcp::Fault::LinkChanged => "the link changed under it",
                                         tcp::Fault::None => "the connection table is full",
                                     },
                                     tcpst.last_state.name()));

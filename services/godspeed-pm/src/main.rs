@@ -38,8 +38,10 @@ mod check;
 mod install;
 mod keys;
 mod config;
+mod conn;
 mod default_root;
 mod download;
+mod upload;
 mod http;
 mod https;
 mod meta;
@@ -107,6 +109,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         (Some("download"), Some(link)) => match (words.next(), words.next()) {
             (Some(dest), None) => download(&ctx, &mut r, link, dest),
             _ => r.fail("usage", "download <link> [to <file>]", "one link, and where to put it"),
+        },
+        // `upload`, the shell's own command (`utilities/67_upload.md`): the shell resolved the file's path.
+        (Some("upload"), Some(src)) => match (words.next(), words.next(), words.next()) {
+            (Some(link), None, None) => upload(&ctx, &mut r, src, link, "PUT"),
+            (Some(link), Some("post"), None) => upload(&ctx, &mut r, src, link, "POST"),
+            _ => r.fail("usage", "upload <file> to <link> [post]", "one file, and where to send it"),
         },
         (Some("check"), Some(page)) if words.clone().next().is_none() => check(&ctx, &mut r, Some(page)),
         // `net speed`, the shell's (`speed.rs`): `config`, or `run <card|table> <over> <link-mbit> [<target>]`.
@@ -571,6 +579,12 @@ fn default_roots(ctx: &ServiceContext, r: &mut Rows, folder: &str) {
 #[inline(never)]
 fn download(ctx: &ServiceContext, r: &mut Rows, link: &str, dest: &str) {
     with_setup(ctx, r, &mut |setup, r| download::run(ctx, r, link, dest, setup));
+}
+
+/// `upload <path> <link> [post]`: the same settings, clock and roots as `download`, then `upload::run`.
+#[inline(never)]
+fn upload(ctx: &ServiceContext, r: &mut Rows, src: &str, link: &str, method: &str) {
+    with_setup(ctx, r, &mut |setup, r| upload::run(ctx, r, src, link, method, setup));
 }
 
 /// What a fetch of any link needs, read once: the settings, the clock if it is set (only `https://` needs it, so

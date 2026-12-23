@@ -48,6 +48,8 @@ const RESP0: usize = 0x10;
 const DATA: usize = 0x20;
 const STATUS: usize = 0x24;
 const CONTROL0: usize = 0x28;
+/// Host Control's data transfer width (`0x28` bit 1, `SDHCI_CTRL_4BITBUS`): set, DAT0-3; clear, DAT0 alone.
+const CONTROL0_4BIT: u32 = 1 << 1;
 /// The DMA-select field of Host Control (`0x28` bits 3-4), which **must be zero for PIO**.
 ///
 /// Linux clears this before EVERY transfer - `sdhci_config_dma`, called from `sdhci_prepare_data` - and
@@ -409,17 +411,17 @@ impl<'a> Host<'a> {
         if !self.set_clock(id_div, ctx) {
             return false;
         }
-        // 1-bit bus, no high-speed, and NO DMA SELECTION. Data moves on DAT0 by PIO, in byte or block
-        // mode (the firmware upload in blocks, frames up to 4 KiB); 4-bit DAT and the 50 MHz mode were
-        // left out when only commands rode the bus, and have not been needed since - and the
-        // DMA-select field must be zero for PIO to work at all on some controllers (see
-        // `CONTROL0_DMA_SELECT`). Written explicitly rather than inherited from whatever the firmware
+        // 1-bit bus, no high-speed, and NO DMA SELECTION. Data moves by PIO, in byte or block mode (the
+        // firmware upload in blocks, frames up to 4 KiB), on DAT0 until the card has been told to use four
+        // lines (`set_bus_width_4`, after identification: a card always starts on one, so the host does
+        // too). The 50 MHz mode is still left out. The DMA-select field must be zero for PIO to work at all
+        // on some controllers (see `CONTROL0_DMA_SELECT`). Written explicitly rather than inherited from whatever the firmware
         // left, which on this board is nothing at all: it boots from the other controller.
         //
         // LOGGED BEFORE AND AFTER, because whether those bits were set is the question. A reader should
         // not have to take "cleared it" on trust when "it was already clear" means something different.
         let c0_before = self.rd(CONTROL0);
-        self.wr(CONTROL0, c0_before & !((1 << 1) | (1 << 2) | CONTROL0_DMA_SELECT));
+        self.wr(CONTROL0, c0_before & !(CONTROL0_4BIT | (1 << 2) | CONTROL0_DMA_SELECT));
         let c0_after = self.rd(CONTROL0);
         ctx.log_fmt(format_args!(
             "wifi-driver: CONTROL0 {:#010x} -> {:#010x} (DMA select was {:#x}, must be 0 for PIO)",
@@ -472,6 +474,25 @@ impl<'a> Host<'a> {
         let d = self.divider_for(hz);
         ctx.log_fmt(format_args!("wifi-driver: raising the card clock to ~{} Hz (divisor {})", hz, d));
         self.set_clock(d, ctx)
+    }
+
+    /// The data bus width, the host's half of `sdio::enable_4bit_bus` (the card is told first): Host
+    /// Control's width bit, as `sdhci_set_bus_width` writes it, read back so a controller that did not take
+    /// it is said rather than assumed. `backlog/fixed/136` step 2: the Pi 4's radio is wired with all four lines
+    /// (`sdio_pins`, `bus-width = <4>` in the vendor's device tree) and ran on one.
+    pub fn set_bus_width_4(&self, four: bool, ctx: &ServiceContext) -> bool {
+        let before = self.rd(CONTROL0);
+        let want = if four { before | CONTROL0_4BIT } else { before & !CONTROL0_4BIT };
+        self.wr(CONTROL0, want);
+        // The Arasan's clock-domain erratum (see `set_clock`): nothing else is written to this register
+        // within two card clocks, and the read back comes after the same settling gap.
+        godspeed::driver::delay::hold(ctx, Budget::us(10));
+        let after = self.rd(CONTROL0);
+        let took = (after & CONTROL0_4BIT != 0) == four;
+        ctx.log_fmt(format_args!(
+            "wifi-driver: host data bus {}-bit - CONTROL0 {:#010x} -> {:#010x}{}",
+            if four { 4 } else { 1 }, before, after, if took { "" } else { " - the controller did NOT take it" }));
+        took
     }
 
     /// Issue one command and wait for it to complete. Returns `RESP0`, or `None` with `last_int` set.
@@ -794,6 +815,9 @@ impl SdioHost for Host<'_> {
     }
     fn set_operating_clock(&self, hz: u32, ctx: &ServiceContext) -> bool {
         Host::set_operating_clock(self, hz, ctx)
+    }
+    fn set_bus_width_4(&self, four: bool, ctx: &ServiceContext) -> bool {
+        Host::set_bus_width_4(self, four, ctx)
     }
     fn cmd(&self, c: Cmd, arg: u32) -> Option<u32> {
         self.cmd_word(cmdtm(c, None), arg)

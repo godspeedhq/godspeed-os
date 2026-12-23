@@ -120,6 +120,8 @@ pub struct Session<'c, 'b, 'n, 's> {
     ctx: &'c ServiceContext,
     host: &'c str,
     pub ip: [u8; 4],
+    /// Which link the connection opened over (`gs::net::Stream::link`).
+    pub link: Option<gs::net::Link>,
     timeout_secs: u32,
     /// When the connection last moved a byte, either way: what `timeout-secs` is measured from.
     moved_at: i64,
@@ -151,12 +153,13 @@ pub fn session<T>(ctx: &ServiceContext, host: &str, port: u16, roots: &[&[u8]], 
     let mut net = gs::net::Net::new(ctx);
     let ip = net.resolve(host).map_err(Fail::Resolve)?;
     let mut stream = net.connect(ip, port).map_err(|_| Fail::Connect)?;
+    let link = stream.link();
     let result = {
         let hello = Hello { server_name: host, random, session_id, x25519_private: private };
         let verifier = WebPkiVerifier::new(roots, host, now_secs);
         let (tls, n) = Client::start(hello, verifier, &mut handshake, &mut out).map_err(Fail::Tls)?;
         let mut s = Session {
-            ctx, host, ip: ip.0, timeout_secs, moved_at: gs::task::uptime_secs(ctx), tls, stream: &mut stream, out: &mut out, rec: &mut rec,
+            ctx, host, ip: ip.0, link, timeout_secs, moved_at: gs::task::uptime_secs(ctx), tls, stream: &mut stream, out: &mut out, rec: &mut rec,
             answered: 0, broken: false, rec_len: 0, read_len: 0, timing: Timing::default(),
         };
         s.send_out(n)?;
@@ -218,18 +221,18 @@ impl Session<'_, '_, '_, '_> {
         self.stream.spent().ok()
     }
 
-    /// POST `len` bytes to `path`, the body written piece by piece by `fill` into the buffer it is given, which
+    /// `method` (`POST` or `PUT`) `len` bytes to `path`, the body written piece by piece by `fill` into the buffer it is given, which
     /// returns how much it wrote. `fill` returning 0 stops the upload where it is (a time cap): the session ends
     /// with it and the answer is `Ok(None)`. Otherwise the server's answer, its body read to its end and dropped.
     /// `sent` is told the body's bytes as each piece is taken by `net-stack`.
-    pub fn post(&mut self, path: &str, len: u64, fill: &mut dyn FnMut(&mut [u8]) -> usize,
+    pub fn post(&mut self, method: &str, path: &str, len: u64, fill: &mut dyn FnMut(&mut [u8]) -> usize,
                 sent: &mut dyn FnMut(u64)) -> Result<Option<Head>, Fail> {
         if self.broken {
             return Err(Fail::Closed);
         }
         self.moved();
         let mut req = [0u8; 512];
-        let n = post_request(&mut req, self.host, path, len);
+        let n = post_request(&mut req, method, self.host, path, len);
         let sealed = self.tls.seal(&req[..n], self.out).map_err(Fail::Tls)?;
         self.send_out(sealed)?;
         // A piece and its record fit `out`: the record's header, its type byte and its tag are 22 bytes.
@@ -430,8 +433,8 @@ pub(crate) fn request(out: &mut [u8; 512], host: &str, path: &str) -> usize {
     n
 }
 
-/// A POST of `len` bytes of octets, kept alive like [`request`]: the head only, the body follows it.
-pub(crate) fn post_request(out: &mut [u8; 512], host: &str, path: &str, len: u64) -> usize {
+/// A `POST` or `PUT` of `len` bytes of octets, kept alive like [`request`]: the head only, the body follows it.
+pub(crate) fn post_request(out: &mut [u8; 512], method: &str, host: &str, path: &str, len: u64) -> usize {
     let mut digits = [0u8; 20];
     let mut d = digits.len();
     let mut v = len;
@@ -443,7 +446,7 @@ pub(crate) fn post_request(out: &mut [u8; 512], host: &str, path: &str, len: u64
     }
     let len_text = core::str::from_utf8(&digits[d..]).unwrap_or("0");
     let mut n = 0usize;
-    for part in ["POST ", path, " HTTP/1.1\r\nHost: ", host, "\r\nUser-Agent: godspeed/0.2\r\nAccept: */*\r\n",
+    for part in [method, " ", path, " HTTP/1.1\r\nHost: ", host, "\r\nUser-Agent: godspeed/0.2\r\nAccept: */*\r\n",
                  "Content-Type: application/octet-stream\r\nContent-Length: ", len_text, "\r\nConnection: keep-alive\r\n\r\n"] {
         let b = part.as_bytes();
         let take = b.len().min(out.len() - n);

@@ -71,6 +71,7 @@
   - [`ask`](utilities/ask.md)
   - [`godspeed`](utilities/godspeed.md)
   - [`download`](utilities/download.md)
+  - [`upload`](utilities/upload.md)
   - [`spawncap`](utilities/spawncap.md)
   - [`sock`](utilities/sock.md)
   - [`tcp`](utilities/tcp.md)

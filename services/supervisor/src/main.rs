@@ -268,7 +268,7 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
                         if ok { spawned_cap = map.get(name).map(CapHandle); }
                         ok
                     } else {
-                        match spawn_by_image(ctx, &map.next_core, name, core, &peers[..np], &[]) {
+                        match spawn_by_image(ctx, map, name, core, &peers[..np], &[]) {
                             Some(Ok(c))  => { spawned_cap = c; true }
                             Some(Err(_)) => false,
                             // No image here means no way to start it: the kernel's by-name pipe spawn
@@ -980,7 +980,7 @@ pub fn place(ctx: &ServiceContext, next: &core::cell::Cell<u32>, name: &str, cor
 
 /// Spawn `name` from a supervisor-held image, if we hold one. `None` means no image by that name is
 /// held here; the caller then asks the kernel, whose catalogue holds only the supervisor (step C).
-fn spawn_by_image(ctx: &ServiceContext, next: &core::cell::Cell<u32>, name: &str, core: u32, peers: &[&str],
+fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u32, peers: &[&str],
                   installs: &[(&str, CapHandle)])
     -> Option<Result<Option<CapHandle>, godspeed_sdk::Error>>
 {
@@ -1019,7 +1019,7 @@ fn spawn_by_image(ctx: &ServiceContext, next: &core::cell::Cell<u32>, name: &str
     // The supervisor chooses the core it names ([`place`]); the strict mark is its own and is not sent.
     let caller_chose = !(core == 0xFFFF || core == u32::MAX);
     let strict       = caller_chose || flags & godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT != 0;
-    req.core         = place(ctx, next, name, if caller_chose { core } else { table_core }, strict);
+    req.core         = place(ctx, &state.next_core, name, if caller_chose { core } else { table_core }, strict);
     req.flags        = (flags & !godspeed_sdk::service_context::SPAWN_FLAG_CORE_STRICT)
                      | if is_watched(name) { godspeed_sdk::service_context::SPAWN_FLAG_WATCHED } else { 0 };
     req.memory_limit = mem;
@@ -1045,27 +1045,39 @@ fn spawn_by_image(ctx: &ServiceContext, next: &core::cell::Cell<u32>, name: &str
     // A driver whose contract names ANOTHER disk as well (`hw_usb_class`: `block-driver`, whose disk is the AHCI
     // controller on a PC and a USB stick everywhere else) is started without a PCI device where none is named, and
     // given none: no window, no arena, no interrupt. Its contract says it has a second way to its work.
+    //
+    // THAT IS FOR A DEVICE THAT IS NOT THERE, NOT FOR A QUESTION NOBODY ANSWERED. Until 2026-12-22 the two were one:
+    // under a storm the disk's driver was started with no disk because `hw-enumerator` was restarting, and every other
+    // PCI driver was not started and never asked for again (backlog/fixed/143). Unanswered, no driver is started and its
+    // start is OWED ([`NameCapMap::owed`], [`start_owed`]).
+    let owe = || {
+        state.owed.set(state.owed.get() | owed_bit(name));
+        Some(Err(godspeed_sdk::Error::NotFound))
+    };
+    state.owed.set(state.owed.get() & !owed_bit(name));
     if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
         let other_way = usb_class_contract(name).is_some();
         match pci_device_for(ctx, name, hw & 0x00FF_FFFF, other_way) {
-            Some(0) => { req.hw_flags = 0; req.dma_pages = 0; }
-            Some(bdf) => req.bdf = bdf,
-            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+            Ok(0) => { req.hw_flags = 0; req.dma_pages = 0; }
+            Ok(bdf) => req.bdf = bdf,
+            Err(Unnamed::Absent) => return Some(Err(godspeed_sdk::Error::NotFound)),
+            Err(Unnamed::Unanswered) => return owe(),
         }
     }
     // The EHCI kind is on PCI, and names its device the same way: the one `hw-enumerator` names for the EHCI class
     // (backlog/fixed/129). The kernel took the first EHCI on the bus until 2026-12-14.
     if hw & !godspeed_sdk::service_context::hwclass::PCI_CONFINE == godspeed_sdk::service_context::hwclass::EHCI {
         match pci_device_for(ctx, name, EHCI_CLASS, false) {
-            Some(bdf) => req.bdf = bdf,
-            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+            Ok(bdf) => req.bdf = bdf,
+            Err(Unnamed::Absent) => return Some(Err(godspeed_sdk::Error::NotFound)),
+            Err(Unnamed::Unanswered) => return owe(),
         }
     }
     // The xHCI and NIC kinds name a card on the bus where there is one, and otherwise the SoC's controller (0).
     if let Some(class) = kind_bus_class(hw) {
         match kind_device_for(ctx, name, class) {
             Some(bdf) => req.bdf = bdf,
-            None => return Some(Err(godspeed_sdk::Error::NotFound)),
+            None => return owe(),
         }
     }
     // The DMA arena, in 4 KiB pages: a SIZE, never an address - the kernel decides WHERE it lives, and refuses a
@@ -1221,6 +1233,15 @@ struct NameCapMap {
     /// The round-robin cursor for a spawn whose core is the supervisor's to choose ([`place`]): kept with the
     /// spawn state, never a static (Commandment VI), and lost with a supervisor restart like the map itself.
     next_core: core::cell::Cell<u32>,
+    /// DRIVERS OWED A START, a bit per `BUILTIN` index: asked for while `hw-enumerator` could not say which device
+    /// they drive ([`Unnamed::Unanswered`]). The next spawn that gets an answer, whichever it is, clears the bit; until
+    /// then the main loop wakes on a bound and [`start_owed`] asks again. Kept with the spawn state, as `next_core` is.
+    owed: core::cell::Cell<u64>,
+}
+/// [`NameCapMap::owed`]'s bit for `name`; 0 for a name that is not a built-in.
+fn owed_bit(name: &str) -> u64 {
+    const _: () = assert!(BUILTIN.len() <= 64, "NameCapMap::owed must have a bit for every built-in");
+    BUILTIN.iter().position(|b| b.0 == name).map_or(0, |i| 1u64 << i)
 }
 impl NameCapMap {
     const fn new() -> Self {
@@ -1231,6 +1252,7 @@ impl NameCapMap {
             count: 0,
             handoff: u32::MAX,
             next_core: core::cell::Cell::new(0),
+            owed: core::cell::Cell::new(0),
         }
     }
     /// Hold `cap` for the caller of the spawn that produced it, freeing any cap held before.
@@ -1301,7 +1323,7 @@ fn spawn_wired(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, peers: &[
     // A supervisor-held image goes down SpawnImage, carrying the same provided caps. Without this
     // a wired service could not move at all: `fs` is spawned with `block-driver`'s cap PROVIDED
     // rather than name-resolved, and the kernel has no row to spawn it from once its image is here.
-    if let Some(r) = spawn_by_image(ctx, &map.next_core, name, 0xFFFF, &[], &installs[..n]) {
+    if let Some(r) = spawn_by_image(ctx, map, name, 0xFFFF, &[], &installs[..n]) {
         return match r {
             Ok(Some(cap)) => {
                 record_name(ctx, map, name, cap);
@@ -1379,7 +1401,7 @@ fn spawn_mapped(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u3
 /// [`spawn_mapped`] with its peers given (none: the row's own).
 fn spawn_mapped_with(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, core: u32, peers: &[&str]) -> bool {
     // A supervisor-held image goes down the SpawnImage path; the kernel has no row for it.
-    if let Some(r) = spawn_by_image(ctx, &map.next_core, name, core, peers, &[]) {
+    if let Some(r) = spawn_by_image(ctx, map, name, core, peers, &[]) {
         return match r {
             Ok(Some(cap)) => { record_name(ctx, map, name, cap); true }
             Ok(None) => true,            // spawned; no endpoint to record
@@ -1478,16 +1500,17 @@ fn spawn_usb_class(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, n
 /// so [`storage_report`] never acted, and the driver's own self-heal needs a host it was never given. Storage stayed
 /// down after `chaos max-carnage` on the VisionFive (2026-12-11). So: while `UsbState::storage_unsure` is set, the
 /// main loop wakes on a bound and asks here; once the answer comes, a driver this supervisor started (`given`) whose
-/// hosts differ from what it should hold is restarted, by a kill the ordinary restart path answers. One adopted from
-/// a previous supervisor (`given` is `None`) is left as it is, as [`storage_report`] leaves it.
+/// hosts differ from what it should hold is restarted, by a kill the ordinary restart path answers. For one adopted
+/// from a previous supervisor (`given` is `None`) the kernel says what it holds ([`usb_hosts_held`]).
 fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
     if !usb.storage_unsure.get() { return; }
     for (i, b) in BUILTIN.iter().enumerate() {
         let Some(c) = usb_class_contract(b.0) else { continue };
         let Some(absent) = pci_class_absent(ctx, &c) else { return };   // still cannot say; the next pass asks
-        let Some(had) = usb.given.get(i).and_then(|g| g.get()) else { continue };
+        if !name_alive(ctx, b.0) { continue; }
+        let had = usb_hosts_held(ctx, usb, i, b.0);
         let want = usb_class_hosts(&c, usb, absent);
-        if want == had || !name_alive(ctx, b.0) { continue; }
+        if want == had { continue; }
         ctx.log_fmt(format_args!(
             "supervisor: {} is restarted to hold the USB host(s) it should ({} now, {} given) - hw-enumerator answers again",
             b.0, want.1, had.1));
@@ -1498,29 +1521,86 @@ fn storage_recheck(ctx: &ServiceContext, usb: &UsbState) {
     usb.storage_unsure.set(false);
 }
 
-/// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`. `None` when it names none, or
+/// The USB hosts the running storage driver `name` (`BUILTIN` index `i`) holds: what this supervisor gave it, or, for
+/// one it ADOPTED, what the kernel says is in its capability table - a SEND capability to a storage host that is
+/// running now. Never assumed. Until 2026-12-22 an adopted driver was taken to hold its host already, given by the
+/// supervisor before from the same report; that supervisor could have died between starting the driver and hearing
+/// the report, and storage then stayed down for good (backlog/fixed/144). An adopted driver whose host has itself been
+/// replaced holds a capability to the dead one, and reads as holding none: it is restarted once more than it needed.
+fn usb_hosts_held(ctx: &ServiceContext, usb: &UsbState, i: usize, name: &str) -> ([&'static str; 2], usize) {
+    if let Some(given) = usb.given.get(i).and_then(|g| g.get()) { return given; }
+    let mut out = [""; 2];
+    let mut n = 0;
+    let Some(slot) = live_slot(ctx, name) else { return (out, 0) };
+    let mut caps = [gs::cap::CapInfo::default(); 64];
+    let k = ctx.task_caps(slot, &mut caps);
+    for &h in STORAGE_HOSTS {
+        let Some(ep) = live_slot(ctx, h).and_then(|s| ctx.task_own_endpoint(s)).filter(|&e| e != 0) else { continue };
+        // Rights: SEND is 4 (the SDK's `CapInfo`).
+        if n < out.len() && caps[..k].iter().any(|c| c.rights & 4 != 0 && c.resource_id == ep) {
+            out[n] = h;
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
+/// Why no PCI device was named for a driver. The two call for opposite things, so they are never one answer.
+enum Unnamed {
+    /// This machine has none, which is final: the driver is not for this machine.
+    Absent,
+    /// `hw-enumerator` could not say (killed, or still starting), which passes: ask again.
+    #[cfg_attr(not(has_hw_enumerator), allow(dead_code))]
+    Unanswered,
+}
+
+/// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`. An error when it names none, or
 /// cannot be asked - and then the driver is not started, and this says which and why (invariant 12). Where there is
 /// no reporter (no PCI on this board) no PCI device can be named.
 ///
-/// `other_way`: its contract names a second device it can do its work through (`hw_usb_class`). Then no device named
-/// is `Some(0)`, start it with no PCI device, said - never a guess at one.
-fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool) -> Option<u32> {
+/// `other_way`: its contract names a second device it can do its work through (`hw_usb_class`). Then a device that is
+/// ABSENT is `Ok(0)`, start it with no PCI device, said - never a guess at one, and never on no answer.
+fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool) -> Result<u32, Unnamed> {
     #[cfg(has_hw_enumerator)]
     let why = match ask_bdf_answer(ctx, class) {
         Some(0) => "hw-enumerator reports no device of it on this machine",
-        Some(bdf) => return Some(bdf),
-        None => "hw-enumerator did not say which device carries it",
+        Some(bdf) => return Ok(bdf),
+        None => {
+            ctx.log_fmt(format_args!(
+                "supervisor: {} not started - it drives PCI class {:#08x} and hw-enumerator did not say which device carries it", name, class));
+            return Err(Unnamed::Unanswered);
+        }
     };
     #[cfg(not(has_hw_enumerator))]
     let why = "this board has no hw-enumerator to name a PCI device";
     if other_way {
         ctx.log_fmt(format_args!(
             "supervisor: {} started with no PCI device of class {:#08x} - {}; its contract's other device (hw_usb_class) is its way to its work", name, class, why));
-        Some(0)
+        Ok(0)
     } else {
         ctx.log_fmt(format_args!(
             "supervisor: {} not started - it drives PCI class {:#08x} and {}, and a driver is started only on a device the system named", name, class, why));
-        None
+        Err(Unnamed::Absent)
+    }
+}
+
+/// START THE DRIVERS THAT ARE OWED IT ([`NameCapMap::owed`]): asked for while `hw-enumerator` could not say which
+/// device they drive. [`reconcile`] does not reach them - one never started has no place in the map, which it reads
+/// as a driver this machine has no hardware for - so nothing did (backlog/fixed/143). A spawn that is answered clears the bit
+/// itself; one still unanswered sets it again, for the next pass. Paced by the main loop's bounded wait, and ended
+/// by an answer: `hw-enumerator` is in `MANAGED`, so it is brought back like any service.
+fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &installed::Installed) {
+    let owed = map.owed.get();
+    if owed == 0 { return; }
+    for (i, b) in BUILTIN.iter().enumerate().filter(|(i, _)| owed & (1u64 << i) != 0) {
+        // Not wanted now, or already started by another path: nothing is owed.
+        if name_alive(ctx, b.0) || !usb.wanted(b.0) || inst.holds(b.0) {
+            map.owed.set(map.owed.get() & !(1u64 << i));
+            continue;
+        }
+        if respawn_managed(ctx, map, usb, b.0) {
+            ctx.log_fmt(format_args!("supervisor: {} started - hw-enumerator answers now, and it was owed", b.0));
+        }
     }
 }
 
@@ -1547,7 +1627,7 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
 }
 
 /// Ask `hw-enumerator` which device carries this class code: `Some(bdf)`, `Some(0)` when it has none, `None` when
-/// it gave no answer - and then the driver asking is not started ([`pci_device_for`]).
+/// it gave no answer - and then the driver asking is not started yet ([`pci_device_for`], [`start_owed`]).
 ///
 /// **ASKED AT SPAWN TIME, NOT CACHED, and that is deliberate.** A cached table would be a SNAPSHOT,
 /// and the thing it describes changes: `hw-enumerator` restarts like any service, and a driver
@@ -1582,6 +1662,12 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     // One stale answer costs one more ask; more than that in a row is a reporter that is not answering
     // this question, and the driver waits for a reporter that does rather than take a guess.
     const TRIES: u32 = 3;
+    // `bus-unanswered-test`: the window a storm opens by chance, held open (backlog/fixed/143). Test builds only.
+    #[cfg(feature = "bus-unanswered-test")]
+    if gs::task::uptime_secs(ctx) < 20 {
+        ctx.log_fmt(format_args!("supervisor: TEST - class {:#08x} asked and taken as unanswered", class_code));
+        return None;
+    }
     let c = class_code.to_le_bytes();
     let mut buf = [0u8; 16];
     // A RESTARTED `hw-enumerator` is reached by looking its name up again, once. The request resolves the peer
@@ -2078,17 +2164,16 @@ struct UsbState {
     /// Whether each host (`usbdev::HOST_*`) last reported a USB DISK bound (`usbdev::STORAGE`). False until a host
     /// says otherwise, as `by_host` is.
     storage: [bool; usbdev::HOSTS],
-    /// A host's FIRST storage report to this supervisor is only recorded, never acted on, when this supervisor ADOPTED
-    /// a running storage driver: that driver was wired by the supervisor before this one, from the same reports, and
-    /// restarting it to re-learn what it already holds would take `fs`'s disk away on every supervisor respawn.
-    storage_quiet: [bool; usbdev::HOSTS],
     /// A storage driver was started, or a disk report weighed, while `hw-enumerator` could not say whether this
     /// machine has the driver's PCI disk controller ([`pci_class_absent`] gave `None`). While set, the main loop
     /// wakes on a bound and [`storage_recheck`] asks again. A `Cell` because the spawn paths hold `&UsbState`.
     storage_unsure: core::cell::Cell<bool>,
     /// The USB hosts each built-in storage driver (by `BUILTIN` index) was given when THIS supervisor last started
-    /// it; `None` for one it did not start (adopted) or whose start failed.
+    /// it; `None` for one it did not start (adopted: [`usb_hosts_held`] asks the kernel) or whose start failed.
     given: [core::cell::Cell<Option<([&'static str; 2], usize)>>; BUILTIN_MAX],
+    /// `report-lost-test` only: this supervisor started the storage driver rather than adopting it.
+    #[cfg(feature = "report-lost-test")]
+    started_storage: bool,
 }
 
 /// At least `BUILTIN.len()`: the size of `UsbState::given`, checked below.
@@ -2099,9 +2184,10 @@ impl UsbState {
     const fn new() -> Self {
         UsbState { present: [false; USB_MATCH_MAX], by_host: [None; usbdev::HOSTS], reported: [false; usbdev::HOSTS],
                    heard: false, ready: false, storage: [false; usbdev::HOSTS],
-                   storage_quiet: [false; usbdev::HOSTS],
                    storage_unsure: core::cell::Cell::new(false),
-                   given: [const { core::cell::Cell::new(None) }; BUILTIN_MAX] }
+                   given: [const { core::cell::Cell::new(None) }; BUILTIN_MAX],
+                   #[cfg(feature = "report-lost-test")]
+                   started_storage: false }
     }
 
     /// Each row's device is present when a host its driver is wired to has it bound.
@@ -2264,11 +2350,12 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
 /// disk - the host binds it and serves its blocks - but the system's storage driver is given that host only while it
 /// has one ([`usb_class_hosts`]). When what it should be given changes, it is RESTARTED, by a kill whose death the
 /// ordinary restart path answers with the hosts as they are now: a capability is given at spawn, so a new peer is a
-/// new instance. `fs` reacquires it by name and mounts the disk on its next request (14.3).
+/// new instance. `fs` reacquires it by name and mounts the disk on its next request (14.3). A driver that already
+/// holds what it should ([`usb_hosts_held`]) is left running: every respawned supervisor hears the disk reported
+/// again, and restarting the driver then would take `fs`'s disk away for nothing.
 fn storage_report(ctx: &ServiceContext, usb: &mut UsbState, present: bool, host: u8) {
     let h = host as usize;
     if h >= usbdev::HOSTS { return; }
-    let quiet = core::mem::replace(&mut usb.storage_quiet[h], false);
     if usb.storage[h] == present { return; }
     let befores: [Option<([&'static str; 2], usize)>; BUILTIN.len()] =
         core::array::from_fn(|i| usb_class_contract(BUILTIN[i].0).map(|c| usb_class_hosts(&c, usb, true)));
@@ -2290,11 +2377,11 @@ fn storage_report(ctx: &ServiceContext, usb: &mut UsbState, present: bool, host:
                 continue;
             }
         }
-        if quiet {
-            ctx.log_fmt(format_args!("supervisor: {} adopted with its USB host as {} last reported it - left as it is", b.0, hname));
+        if !name_alive(ctx, b.0) { continue; }   // its next spawn reads the hosts as they are
+        if usb_hosts_held(ctx, usb, i, b.0) == usb_class_hosts(&c, usb, true) {
+            ctx.log_fmt(format_args!("supervisor: {} already holds the USB host(s) it should - left running", b.0));
             continue;
         }
-        if !name_alive(ctx, b.0) { continue; }   // its next spawn reads the hosts as they are
         ctx.log_fmt(format_args!("supervisor: {} is restarted to be {} {} - {}", b.0,
             if present { "given" } else { "relieved of" }, hname,
             if present { "it reports a USB disk bound" } else { "its USB disk has gone" }));
@@ -2408,13 +2495,16 @@ fn managed_alive(ctx: &ServiceContext) -> [bool; MANAGED_N] {
 /// right now? Same `task_stat` discipline as `managed_alive` (valid AND not Dead=4), for one arbitrary
 /// name - covers non-MANAGED names like `counter` too - so the death-loop and the convergence agree on
 /// what "alive" means. Early-exits on the first match.
-fn name_alive(ctx: &ServiceContext, name: &str) -> bool {
+fn name_alive(ctx: &ServiceContext, name: &str) -> bool { live_slot(ctx, name).is_some() }
+
+/// The task slot of the LIVE task called `name`, by [`name_alive`]'s rule.
+fn live_slot(ctx: &ServiceContext, name: &str) -> Option<u32> {
     for slot in 0..256u32 {
         let st = ctx.task_stat(slot);
         if !st.valid || st.state == 4 { continue; } // 4 = Dead
-        if st.name_str() == name { return true; }
+        if st.name_str() == name { return Some(slot); }
     }
-    false
+    None
 }
 
 /// Respawn one managed service WIRED to its peers (block-driver before fs before shell; nic before net).
@@ -2724,7 +2814,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // (`storage_report`), and starts with none. So there is nothing to order.)
     //
     // Started with no USB host - none has reported yet - and restarted with one when it does. A running instance is
-    // ADOPTED, and then a host's first report is only recorded (`UsbState::storage_quiet`).
+    // ADOPTED, and a host's report then restarts it only if it does not hold that host (`usb_hosts_held`).
+    #[cfg(feature = "report-lost-test")]
     let storage_adopted = name_alive(&ctx, "block-driver");
     ensure_mapped(&ctx, &mut name_map, "block-driver", 0xFFFF);
     // fs needs a disk → bare-metal / blockdev only.
@@ -2936,7 +3027,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Which USB devices are attached is the hosts' to say. Asked before the convergence, which leaves a
     // device's driver alone until its host has answered (`UsbState::wanted`).
     let mut usb = UsbState::new();
-    if storage_adopted { usb.storage_quiet = [true; usbdev::HOSTS]; }
+    #[cfg(feature = "report-lost-test")]
+    { usb.started_storage = !storage_adopted; }
     // What happens to the devices from here on (`hardware events`). Started before the hosts are asked,
     // so the attaches their answers cause are in it.
     let mut events = DevEvents::new(&ctx);
@@ -2968,8 +3060,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     loop {
         // While the installed list is still owed (`fs` had not answered at boot), the wait is BOUNDED so the
         // list is asked for again; once read, this blocks as it always did.
-        // So is it while a storage driver waits on an answer `hw-enumerator` could not give (`storage_recheck`).
-        let msg = if inst.boot_pending() || usb.storage_unsure.get() { gs::ipc::recv_within(&ctx, 2) }
+        // So is it while a storage driver waits on an answer `hw-enumerator` could not give (`storage_recheck`), or
+        // any driver on being told its device (`start_owed`).
+        let msg = if inst.boot_pending() || usb.storage_unsure.get() || name_map.owed.get() != 0 { gs::ipc::recv_within(&ctx, 2) }
                   else { Some(gs::ipc::recv(&ctx)) };
         if let Some(msg) = msg {
             // Read at once, before anything else is received: the next message replaces it.
@@ -3001,6 +3094,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // sent (the kernel says which, `UNHEARD` / dropped). It would otherwise stay dead forever (the "fs
         // gone from observe after a storm" bug). Cheap when nothing is dead.
         reconcile(&ctx, &mut name_map, &usb, &mut inst, &mut events);
+        start_owed(&ctx, &mut name_map, &usb, &inst);
         storage_recheck(&ctx, &usb);
         tell_radio_of_dongle(&ctx, &name_map, &usb, &inst, &mut told_radio);
         name_map.release_handoff(&ctx);
@@ -3042,6 +3136,12 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
     }
     // ...and its report on the disk it serves (`usbdev::STORAGE`), the same way.
     if let Some((present, host)) = usbdev::decode_storage(msg.payload_bytes()) {
+        // `report-lost-test`: this supervisor started the storage driver, and dies before it hears (backlog/fixed/144).
+        #[cfg(feature = "report-lost-test")]
+        if usb.started_storage {
+            ctx.log("supervisor: TEST - a USB disk report taken as never received");
+            return;
+        }
         storage_report(ctx, usb, present, host);
         return;
     }

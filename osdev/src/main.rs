@@ -933,6 +933,11 @@ pub fn cmd_build_examples() {
 /// and recovers it across its own restart (§14/§15). `counter` is kept out of the daily-driver image
 /// (plain `bare-metal`) so its per-tick disk writes are test-only.
 pub fn cmd_build_counter() {
+    cmd_build_bare_metal_with("counter-test");
+}
+
+/// The bare-metal set with the supervisor given one more `feature`, for a suite that needs it.
+fn cmd_build_bare_metal_with(feature: &str) {
     clean_supervisor();
     let non_supervisor = SERVICE_CRATES;
     for crate_name in non_supervisor {
@@ -950,14 +955,14 @@ pub fn cmd_build_counter() {
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
-               "--features", "supervisor/bare-metal,supervisor/counter-test"])
+               "--features", &format!("supervisor/bare-metal,supervisor/{feature}")])
         .status()
         .unwrap_or_else(|e| panic!("failed to run cargo build for supervisor: {}", e));
     if !status.success() {
-        eprintln!("build: supervisor (bare-metal + counter-test) FAILED");
+        eprintln!("build: supervisor (bare-metal + {feature}) FAILED");
         std::process::exit(1);
     }
-    println!("build: supervisor (bare-metal + counter-test) OK");
+    println!("build: supervisor (bare-metal + {feature}) OK");
 
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "kernel", "--target", "x86_64-unknown-none"]
@@ -1603,8 +1608,11 @@ fn cmd_image(mode: &str) {
         "iso-xsend"   => cmd_build_perf_iso("iso-xsend"),
         "iso-xlife"   => cmd_build_perf_iso("iso-xlife"),
         "s8"          => cmd_build_idle(),
+        // The build `osdev test bus-unanswered` boots, for a PC: no driver's device can be named for the first 20 s
+        // (backlog/fixed/143). A TEST image, never a daily one.
+        "bus-unanswered" => cmd_build_bare_metal_with("bus-unanswered-test"),
         other => {
-            eprintln!("image: unknown --mode '{}'; valid: bare-metal, iommu-fault, blockdev, perf, perf-brutal, identity, stress, adv, chaos, fuzz, b2-only, bp2-only, iso-bp3, iso-bp5, iso-bp7, iso-bp9, iso-bp10, iso-s3, iso-s5, iso-s9, iso-c7, iso-xsend, iso-xlife, s8", other);
+            eprintln!("image: unknown --mode '{}'; valid: bare-metal, iommu-fault, blockdev, perf, perf-brutal, identity, stress, adv, chaos, fuzz, b2-only, bp2-only, iso-bp3, iso-bp5, iso-bp7, iso-bp9, iso-bp10, iso-s3, iso-s5, iso-s9, iso-c7, iso-xsend, iso-xlife, s8, bus-unanswered", other);
             std::process::exit(1);
         }
     }
@@ -1760,6 +1768,8 @@ fn cmd_test(suite: &str) {
         "audio"        => run_audio_test(),
         "peer-storm"   => run_peer_storm_test(),
         "adopt-storm"  => run_adopt_storm_test(),
+        "bus-unanswered" => run_bus_unanswered_test(),
+        "storage-adopt" => run_storage_adopt_test(),
         "counter"      => run_counter_test(),
         "examples"     => run_examples_test(),
         "reply-server" => run_reply_server_test(),
@@ -1796,6 +1806,7 @@ fn cmd_test(suite: &str) {
         "driver-packages" => run_driver_packages_test(),
         "download"       => run_download_test(),
         "net-speed"      => run_net_speed_test(),
+        "upload"         => run_upload_test(),
         "self-hosted-registry" => run_self_hosted_registry_test(),
         "fs-metafull"    => run_fs_metafull_test(),
         "fs-unplug"      => run_python_suite("fs: pull the DISK out mid-write (§3.7)", "fs_unplug.py"),
@@ -3039,6 +3050,44 @@ fn run_adopt_storm_test() {
     crate::shell_test::run_adopt_storm(&image_path, persist, 4);
 }
 
+/// `osdev test bus-unanswered` (backlog/fixed/143): `hw-enumerator` cannot be asked for the first 20 s, so no driver's
+/// device can be named at boot. Every one of them, the disk's included, must be started once it can.
+fn run_bus_unanswered_test() {
+    println!("\n=== bus-unanswered: drivers whose device nobody could name at boot ===");
+    cmd_build_bare_metal_with("bus-unanswered-test");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_bus_unanswered.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
+    gsfs_layout(persist);
+    crate::shell_test::run_bus_unanswered(&image_path, persist, 4);
+}
+
+/// `osdev test storage-adopt` (backlog/fixed/144): a storage driver started with no USB host, whose supervisor died before
+/// the host reported its disk. The next supervisor must give it the disk, and one after that must leave it alone.
+fn run_storage_adopt_test() {
+    println!("\n=== storage-adopt: a storage driver adopted without its disk ===");
+    cmd_build_bare_metal_with("report-lost-test");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_storage_adopt.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
+    gsfs_layout(persist);
+    crate::shell_test::run_storage_adopt(&image_path, persist, 4);
+}
+
 fn run_peer_storm_test() {
     println!("
 === peer-storm: fs against a block-driver that keeps dying (forced window) ===");
@@ -4233,6 +4282,31 @@ fn run_download_test() {
     gsfs_add_file(persist, "big.bin", &big);
     gsfs_layout(persist);
     crate::shell_test::run_download(&image_path, persist, 2);
+}
+
+/// `osdev test upload` (backlog/fixed/140): `upload` against `scripts/upload_server.py` on this host, over `http://`
+/// and `https://`. The https half needs the network only to resolve the certificate's sslip.io name.
+fn run_upload_test() {
+    println!("\n=== upload: a file sent to a server on this host ===");
+    build_blockdev_fs("selftest", "");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_upload.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    // 1 MiB and a little, so the last piece is short and no length is a round number: a pattern, not zeroes,
+    // so a piece sent twice or out of order changes the digest.
+    let up: Vec<u8> = (0..(1024 * 1024 + 1234u32)).map(|k| (k * 31 + k / 997) as u8).collect();
+    gsfs_add_file(persist, "up.bin", &up);
+    let root = std::fs::read("osdev/fixtures/sim-registry-root.der").expect("osdev/fixtures/sim-registry-root.der");
+    gsfs_add_file(persist, "sim-registry-root.der", &root);
+    gsfs_layout(persist);
+    std::fs::write("build/tests/upload_expected.bin", &up).expect("write the expected file");
+    crate::shell_test::run_upload(&image_path, persist, "build/tests/upload_expected.bin", 2);
 }
 
 /// `osdev test net-speed` (backlog/fixed/119): `net speed` against `scripts/speed_server.py` on this host. Offline.

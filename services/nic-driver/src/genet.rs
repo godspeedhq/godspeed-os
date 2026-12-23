@@ -366,6 +366,8 @@ const RX_BUF_LENGTH: usize = 2048;
 const RX_RING_DESCS: usize = 256;
 // A ring that does not divide 65,536 reads the wrong slot when the 16-bit indices wrap.
 const _: () = assert!(65_536 % RX_RING_DESCS == 0 && RX_RING_DESCS <= TOTAL_DESC);
+// `receive` copies in aligned 8-byte reads, whose last word must stay inside the frame's own buffer.
+const _: () = assert!(RX_BUF_LENGTH % 8 == 0);
 const TX_RING_DESCS: usize = 8;
 const RX_BUFS_LEN: usize = RX_RING_DESCS * RX_BUF_LENGTH;
 const TX_BUFS_LEN: usize = TX_RING_DESCS * RX_BUF_LENGTH;
@@ -375,7 +377,12 @@ const ARENA_NEEDED: usize = RX_BUFS_LEN + TX_BUFS_LEN;
 /// backend in this service so the reply shapes cannot drift.
 const FRAME_MAX: usize = 1600;
 const BATCH_MAX: u8 = 8;
-const BATCH_MSG_MAX: usize = 3072;
+/// The batch reply (op 9): a whole message, [`godspeed::ipc::MAX_BYTES`]. A frame is taken only while
+/// `FRAME_MAX` more fits, so at 3072 one full 1514-byte frame left 1555 bytes and every ask brought one, and
+/// an ask cost the download about 190 us of the 223 a frame cost it (backlog/fixed/136 step 3, after the copy). At
+/// 4096 two fit, and a third never can (1 + 2 x 1516 + 1602 > 4096), so a full ask is half the asks a frame.
+/// The other backends in this service keep 3072; this one is measured.
+const BATCH_MSG_MAX: usize = godspeed::ipc::MAX_BYTES;
 
 // --- Bounded waits -----------------------------------------------------------------------------
 
@@ -401,6 +408,13 @@ pub struct Genet<'a> {
     /// Counter ticks in 10 ms, from the kernel's own calibration, read once so bring-up can say when it
     /// is 0 and the waits are counted rather than measured. The waits themselves are `gs::driver`'s.
     per_10ms: u64,
+    /// INSTRUMENT (`backlog/fixed/136` step 3): counter ticks spent in `receive`, the whole call and the byte copy
+    /// out of the arena within it, and the frames and bytes those ticks moved, since the last report. Said
+    /// with the counters every 8,192 frames, then zeroed, so each line is one window's average.
+    rx_ticks: core::cell::Cell<u64>,
+    copy_ticks: core::cell::Cell<u64>,
+    rx_frames: core::cell::Cell<u32>,
+    rx_bytes: core::cell::Cell<u64>,
 }
 
 /// Address of one ring CONTROL register - past the descriptors AND past nothing else, but past the
@@ -421,7 +435,11 @@ fn dma_reg(block: usize, reg: usize) -> usize {
 
 impl<'a> Genet<'a> {
     pub fn new(ctx: &'a ServiceContext, m: Registers, rx: Part, tx: Part) -> Self {
-        Genet { ctx, m, rx, tx, per_10ms: godspeed::driver::wait::ticks_per_10ms(ctx) }
+        Genet {
+            ctx, m, rx, tx, per_10ms: godspeed::driver::wait::ticks_per_10ms(ctx),
+            rx_ticks: core::cell::Cell::new(0), copy_ticks: core::cell::Cell::new(0),
+            rx_frames: core::cell::Cell::new(0), rx_bytes: core::cell::Cell::new(0),
+        }
     }
 
     fn rd(&self, off: usize) -> u32 {
@@ -1109,6 +1127,7 @@ impl<'a> Genet<'a> {
     /// Non-blocking by construction: a driver polling an idle network must get an immediate zero rather
     /// than holding its core waiting for traffic.
     fn receive(&self, dst: &mut [u8]) -> usize {
+        let t0 = godspeed::driver::wait::ticks(self.ctx);
         let prod = self.rd(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_PROD_INDEX)) & 0xFFFF;
         let cons = self.rd(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_CONS_INDEX)) & 0xFFFF;
         if cons == prod {
@@ -1124,9 +1143,21 @@ impl<'a> Genet<'a> {
         // copy size.
         let n = len.min(dst.len()).min(RX_BUF_LENGTH);
         let base = slot * RX_BUF_LENGTH;
-        for (i, b) in dst.iter_mut().enumerate().take(n) {
-            *b = self.rx.read8(base + i);
+        // EIGHT BYTES A READ (`backlog/fixed/136` step 3). The arena is mapped Device-nGnRnE, so every read is its own
+        // uncached bus transaction whatever its width: one byte at a time, a 1,514-byte frame cost about 238 us
+        // of the 430 us `nic-driver` spent on it (158 ns a read), measured on the Pi 4 at `c094a6f9`. Aligned
+        // 64-bit reads are what Device memory permits (see `clear_arena`): each buffer starts on a 2 KiB
+        // boundary of a page-aligned part, and the last word, rounded up, stays inside the buffer because
+        // `n <= RX_BUF_LENGTH`, a multiple of 8. The bytes past `n` in that word are not copied.
+        let c0 = godspeed::driver::wait::ticks(self.ctx);
+        let mut i = 0;
+        while i < n {
+            let word = self.rx.read64(base + i).to_le_bytes();
+            let take = (n - i).min(8);
+            dst[i..i + take].copy_from_slice(&word[..take]);
+            i += 8;
         }
+        let c1 = godspeed::driver::wait::ticks(self.ctx);
 
         // Returning the descriptor to the hardware is what keeps receive alive past the first ring's
         // worth. A driver that reads frames without advancing the consumer index receives exactly
@@ -1138,10 +1169,36 @@ impl<'a> Genet<'a> {
         // Every 8,192th frame, the counters - the MAC's overflow and the ring's discard count say whether
         // frames were lost for want of a buffer, which nothing else here can (backlog/93). About one
         // line in 12 MB received.
+        let t1 = godspeed::driver::wait::ticks(self.ctx);
+        self.rx_ticks.set(self.rx_ticks.get().wrapping_add(t1.wrapping_sub(t0)));
+        self.copy_ticks.set(self.copy_ticks.get().wrapping_add(c1.wrapping_sub(c0)));
+        self.rx_frames.set(self.rx_frames.get().wrapping_add(1));
+        self.rx_bytes.set(self.rx_bytes.get().wrapping_add(n as u64));
         if cons.wrapping_add(1) & 0x1FFF == 0 {
             self.report_counters();
+            self.report_receive_time();
         }
         n
+    }
+
+    /// The INSTRUMENT's line (`backlog/fixed/136` step 3): of the time `receive` took per frame, how much was the
+    /// copy out of the arena, which is mapped Device-nGnRnE, so each read is its own uncached transaction (one
+    /// byte a read until the copy went to eight). Nanoseconds from the kernel's calibration; said as uncalibrated, never guessed, without one.
+    fn report_receive_time(&self) {
+        let frames = self.rx_frames.get().max(1) as u64;
+        let per_10ms = self.per_10ms;
+        if per_10ms == 0 {
+            self.ctx.log("nic-driver: genet receive time - the counter is uncalibrated, so not measured");
+        } else {
+            let ns = |t: u64| t.saturating_mul(10_000_000) / per_10ms / frames;
+            self.ctx.log_fmt(format_args!(
+                "nic-driver: genet receive time - {} frames, {} bytes each: {} ns a frame in receive, {} ns of it copying out of the arena",
+                self.rx_frames.get(), self.rx_bytes.get() / frames, ns(self.rx_ticks.get()), ns(self.copy_ticks.get())));
+        }
+        self.rx_ticks.set(0);
+        self.copy_ticks.set(0);
+        self.rx_frames.set(0);
+        self.rx_bytes.set(0);
     }
 
     /// Queue one frame for transmission. `false` if the frame does not fit a buffer or the engine did
@@ -1414,15 +1471,16 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
                 if opos + 2 + FRAME_MAX > out.len() {
                     break;
                 }
-                let mut rx = [0u8; FRAME_MAX];
-                let n = if cable { g.receive(&mut rx) } else { radio.rx(ctx, &mut rx) };
+                // Straight into the reply, behind its length, rather than through a frame buffer and a
+                // second copy: the check above leaves FRAME_MAX bytes there, and neither side writes past
+                // the slice it is given.
+                let dst = &mut out[opos + 2..opos + 2 + FRAME_MAX];
+                let n = if cable { g.receive(dst) } else { radio.rx(ctx, dst) };
                 if n == 0 {
                     break;
                 }
                 out[opos..opos + 2].copy_from_slice(&(n as u16).to_le_bytes());
-                opos += 2;
-                out[opos..opos + n].copy_from_slice(&rx[..n]);
-                opos += n;
+                opos += 2 + n;
                 count += 1;
             }
             out[0] = count;

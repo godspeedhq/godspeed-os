@@ -3790,19 +3790,42 @@ fn replay_window(_ctx: &ServiceContext) {}
         // From here the file exists: a block that cannot be read is DAMAGE, not absence.
         self.read_damaged.set(true);
         let frag = if e.itype == ITYPE_FILE_FRAG { Some(self.ext_of(ctx, &e)?) } else { None };
+        let lba_of = |idx: u64| -> Option<u64> {
+            match &frag {
+                None => Some(e.first_block + idx),
+                Some((exts, ne)) => nth_data_block(exts, *ne, idx),
+            }
+        };
+        // IN RUNS of up to `READ_RUN_MAX` consecutive data blocks, ONE block-driver request each (backlog/fixed/140):
+        // read block by block, a 3556-byte `IO_CHUNK` took 7 requests, and a 9.5 MiB upload on the Pi 4 spent 15.3
+        // of its 20.8 s here (2813 reads at 5.5 ms, each block a USB mass-storage command). A run that does not
+        // arrive whole is read block by block, so a bad block is still found, and refused, as itself.
         let mut done = 0;
         while done < n {
             let pos = offset as usize + done;
-            let idx = (pos / DATA_PAYLOAD) as u64;
-            let lba = match &frag {
-                None => e.first_block + idx,
-                Some((exts, ne)) => nth_data_block(exts, *ne, idx)?,
-            };
-            let blk = data_read(ctx, lba)?;
-            let within = pos % DATA_PAYLOAD;
-            let take = (DATA_PAYLOAD - within).min(n - done);
-            out[done..done + take].copy_from_slice(&blk[within..within + take]);
-            done += take;
+            let first_idx = (pos / DATA_PAYLOAD) as u64;
+            let last_idx = ((pos + (n - done) - 1) / DATA_PAYLOAD) as u64;
+            let first_lba = lba_of(first_idx)?;
+            // How many of the blocks this read still needs follow `first_lba` on the disk, up to a run.
+            let mut count = 1usize;
+            while count < READ_RUN_MAX && first_idx + (count as u64) <= last_idx
+                && lba_of(first_idx + count as u64)? == first_lba + count as u64 {
+                count += 1;
+            }
+            let run = if count > 1 { block_read_run(ctx, first_lba, count) } else { None };
+            for i in 0..count {
+                let pos = offset as usize + done;
+                let lba = first_lba + i as u64;
+                let blk = match &run {
+                    Some(blks) if data_crc_ok(ctx, lba, &blks[i]) => blks[i],
+                    Some(_) => return None,
+                    None => data_read(ctx, lba)?,
+                };
+                let within = pos % DATA_PAYLOAD;
+                let take = (DATA_PAYLOAD - within).min(n - done);
+                out[done..done + take].copy_from_slice(&blk[within..within + take]);
+                done += take;
+            }
         }
         self.read_damaged.set(false);
         Some(n)
@@ -5513,19 +5536,26 @@ fn block_write_run(ctx: &ServiceContext, lba: u64, blocks: &[[u8; BLOCK]]) -> bo
     }
 }
 
-/// Read a **file-data block** at `lba` and verify its CRC trailer. Returns the full 512-byte
-/// block (payload is `[..DATA_PAYLOAD]`) on success; a CRC mismatch is a loud refusal (§3.12) -
-/// `fs` never hands back bytes from a corrupt data block.
-fn data_read(ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
-    let blk = block_read(ctx, lba)?;
-    let stored = u32_at(&blk, DATA_CRC_OFF);
+/// Whether the file-data block read from `lba` carries the CRC of its payload; a mismatch is said, with the
+/// LBA, and is a loud refusal (3.12): `fs` never hands back bytes from a corrupt data block.
+fn data_crc_ok(ctx: &ServiceContext, lba: u64, blk: &[u8; BLOCK]) -> bool {
+    let stored = u32_at(blk, DATA_CRC_OFF);
     let actual = crc32(&blk[..DATA_PAYLOAD]);
     if stored != actual {
         ctx.log_fmt(format_args!(
             "fs: data block CRC mismatch at lba {} (stored {:#010x}, actual {:#010x}) - refusing",
             lba, stored, actual
         ));
-        return None;
+        return false;
     }
+    true
+}
+
+/// Read a **file-data block** at `lba` and verify its CRC trailer. Returns the full 512-byte
+/// block (payload is `[..DATA_PAYLOAD]`) on success; a CRC mismatch is a loud refusal (§3.12) -
+/// `fs` never hands back bytes from a corrupt data block.
+fn data_read(ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {
+    let blk = block_read(ctx, lba)?;
+    if !data_crc_ok(ctx, lba, &blk) { return None; }
     Some(blk)
 }

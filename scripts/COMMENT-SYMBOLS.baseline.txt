@@ -673,3 +673,6 @@ RCR_CHECK_BSSID_BEACON             # Linux rtl8xxxu_regs.h, RCR bit 7, which wif
 RCR_CHECK_BSSID_MATCH              # Linux rtl8xxxu_regs.h, RCR bit 6, which wifi-usb's RCR_CHECK_BSSID sets - external, 26.14
 rtl8xxxu_configure_filter          # Linux rtl8xxxu_core.c, the receive filter wifi-usb's bssid_filter follows - external, 26.14
 DMA_DEFAULT_RX_SIZE                # Linux drivers/net/ethernet/stmicro/stmmac/common.h, 512 receive descriptors, cited by nic-driver's dwmac RX_DESCS - external, 26.14
+sdio_enable_4bit_bus               # Linux drivers/mmc/core/sdio.c - card first, then host; the order lib/wifi sdio::enable_4bit_bus follows - external, 26.14
+SDHCI_CTRL_4BITBUS                 # Linux sdhci.h - Host Control bit 1, the data width bit wifi-driver host.rs names CONTROL0_4BIT - external, 26.14
+sdhci_set_bus_width                # Linux sdhci.c - where that bit is written; host.rs set_bus_width_4 follows it - external, 26.14

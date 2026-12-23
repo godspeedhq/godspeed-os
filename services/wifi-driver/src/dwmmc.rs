@@ -457,6 +457,14 @@ impl SdioHost for Host<'_> {
     fn set_operating_clock(&self, hz: u32, _ctx: &ServiceContext) -> bool {
         self.setup_bus(hz)
     }
+    /// Not on this host: its 4-bit bus was carded and taken back (`backlog/135` step 2: no faster, and the
+    /// upload fell to a quarter, unexplained), so it stays 1-bit and says so if asked.
+    fn set_bus_width_4(&self, four: bool, ctx: &ServiceContext) -> bool {
+        if four {
+            ctx.log("wifi-driver: 4-bit bus - taken back on the dw_mmc host (backlog/135 step 2); staying 1-bit");
+        }
+        !four
+    }
     fn cmd(&self, c: Cmd, arg: u32) -> Option<u32> {
         self.cmd_inner(c, arg, 0)
     }

@@ -21,14 +21,22 @@ use godspeed::ServiceContext;
 
 // ── Bounds. Every one of these is a hard ceiling, not a hint. ───────────────────────────────────
 
-/// Connections held at once. TWO, not a larger round number, because the transaction model uses
-/// exactly one at a time and a table sized for concurrency that does not exist yet is the
-/// speculative abstraction §26.2 forbids. Each connection costs its small arenas in `service_main`'s frame
-/// (about 10 KiB) and two regions beside it ([`RCV_BIG`], [`SND_BIG`]). FOUR was tried on 2026-10-18 and overflowed
-/// that 256 KiB stack at start in QEMU, a crash loop; what it was for - two connections left by programs ended
-/// with `q` filling the table on the VisionFive - is answered by reclaiming an abandoned one
-/// (`Tcp::reclaim_idle`) instead.
-pub const MAX_CONNS: usize = 2;
+/// Connections held at once: FOUR, since 2026-12-21 (`backlog/fixed/136`). Each costs its small arenas in
+/// `service_main`'s frame (about 10 KiB) and two regions beside it ([`RCV_BIG`], [`SND_BIG`]), 320 KiB.
+///
+/// **Why four, pulled by a failure.** A program ended with `q` does not close its connection, and net-stack is
+/// not told its client died: the slot is held until the protocol ends or the connection sits unused for
+/// `RECLAIM_IDLE_MS` (15 s, `Tcp::reclaim_idle`). With two, `net speed` quit mid-download and run again at once
+/// was one slot short: its download took the second, and its upload was refused as "the connection table is
+/// full" (the Pi 4, 2026-12-21). Four holds one abandoned connection and a whole run beside it. It does not
+/// remove the cause, which is recorded in `backlog/fixed/136`.
+///
+/// FOUR overflowed the 256 KiB stack at start once already (2026-10-18, a crash loop in QEMU), and as first built
+/// on 2026-12-21 it would have again: the self-test ran on top of the live table's frame, 116 + 120 + 40 KiB
+/// (`service_main`, `selftest`, its reset). The two now run one after the other (`serve_forever`,
+/// `Tcp::reset`), so the deepest is about 160 KiB. `scripts/stack_fit_check.py` measures single frames, not a
+/// path, so it did not see this: count the frames on a path when this grows.
+pub const MAX_CONNS: usize = 4;
 /// Per-connection send arena, the SMALL one: data handed to us that the peer has not acknowledged yet. A
 /// segment cannot be dropped from here until its ACK arrives, because retransmission is reading from it. It is
 /// what a connection has when the large one below could not be had, and what the startup self-test uses.
@@ -64,12 +72,24 @@ pub const RCV_SMALL: usize = 8192;
 /// ring (about 370 KiB of segments) filled, the chip stopped its receiver ten times in one download, and 2,699
 /// segments had to be sent again. A larger window needs the frames taken off the ring faster first.
 pub const RCV_BIG: usize = 256 * 1024;
-/// The most a connection over a RADIO offers ([`Conn::small_window`]): 32 KiB, half of the 64 KiB region
-/// each radio driver reads the chip into, so a burst the window allows always fits one read. Under 64 KiB,
-/// so the window field holds it unscaled and the SYN asks no scale. It was [`RCV_SMALL`], 8 KiB, which over
-/// a WiFi round trip is about 200 KiB/s: a 10 MB download over the Pi 4's radio came down at 208 KiB/s,
-/// 25 s of its 46 waiting for data (backlog/93, 2026-10-21).
-pub const RCV_RADIO: usize = 32 * 1024;
+/// The most a connection over a RADIO offers ([`Conn::small_window`]): 64 KiB, the size of the region each
+/// radio driver reads the chip into. One past what the unscaled field holds, so the SYN asks a scale of 1 and
+/// a peer that does not scale is told 65,535 bytes.
+///
+/// **64 since 2026-12-21 (`backlog/fixed/136` step 1b).** At 32 KiB the window was the limit: 32 KiB a 30 to 40 ms
+/// round trip is 800 KiB/s to 1.1 MiB/s, and the Pi 4's radio and the VisionFive's both measured there, the
+/// window nearly shut for only 3 to 5 segments of about 15,000. The receive queue was made to hold a whole
+/// superframe first (step 1a), so the bursts a larger window allows are not turned away. A burst still fits
+/// one read: a superframe's length is the hardware header's 16 bits, whatever the window. It was
+/// [`RCV_SMALL`], 8 KiB, before 32: a 10 MB download over the Pi 4's radio came down at 208 KiB/s, 25 s of
+/// its 46 waiting for data (backlog/93, 2026-10-21).
+pub const RCV_RADIO: usize = 64 * 1024;
+/// The most a connection over a USB DONGLE's radio offers: 32 KiB, unscaled, half of [`RCV_RADIO`].
+///
+/// **Measured on the Pi 2 with the RTL8188CUS, 2026-12-22 (backlog/137).** At 64 KiB a download ran at 89, 66, 25 and
+/// 17 KiB/s, with up to half its segments arriving ahead of a gap and one gap open 18 s; at 32 KiB, the same image
+/// otherwise, 146, 166 and 157. Why the larger window loses frames there was not looked into.
+pub const RCV_DONGLE: usize = 32 * 1024;
 /// Out-of-order RANGES tracked while waiting for a gap to fill. A segment that arrives ahead of a gap is put
 /// straight into its place in the receive arena - the window is the arena's free space, so anything in the
 /// window has a place - and only its sequence range is kept here; neighbouring ranges merge. A segment that
@@ -207,6 +227,10 @@ pub enum Fault {
     RetxExhausted,
     /// The handshake did not complete inside its budget.
     ConnectTimeout,
+    /// The link under it changed (`backlog/fixed/139` 2): the cable came or went and the other link, with its own
+    /// address, carries the frames now. The connection's address and next hop belong to the old link, so
+    /// it is ended at once rather than left to stall until its retransmissions run out.
+    LinkChanged,
 }
 
 // ── A connection ───────────────────────────────────────────────────────────────────────────────
@@ -411,8 +435,8 @@ impl Conn {
         have.min(self.rcv_limit)
     }
 
-    /// Offer the peer no more than [`RCV_RADIO`], for a connection whose link cannot take a large window's
-    /// bursts. Before the SYN: the window and its scale are settled by the handshake.
+    /// Offer the peer no more than `most` ([`RCV_RADIO`] or [`RCV_DONGLE`]), for a connection whose link cannot take a
+    /// large window's bursts. Before the SYN: the window and its scale are settled by the handshake.
     ///
     /// **Why a link would not.** Over a radio both drivers here read the chip into fixed buffers, and a large
     /// window lets the access point send bursts the chip hands over as one transfer: 26 KiB through the
@@ -420,9 +444,9 @@ impl Conn {
     /// CYW43455, whose driver reads at most 4 KiB - so the rest stayed unread, the radio stopped, and after a
     /// `godspeed fetch` even `ping` failed (2026-10-19). Both drivers now read into a 64 KiB region (the
     /// CYW43455's `ctrl::RX_REGION`, the AIC8800's `aic::RX_REGION`), and a 7,232-byte superframe came through
-    /// whole on the Pi 4, so the limit is half of that region rather than the 8 KiB that came before it.
-    pub fn small_window(&mut self) {
-        self.rcv_limit = RCV_RADIO;
+    /// whole on the Pi 4, so the limit is that region rather than the 8 KiB that came before it.
+    pub fn small_window(&mut self, most: usize) {
+        self.rcv_limit = most;
     }
 
     /// The send arena's size: the region, or the small arena.
@@ -841,9 +865,9 @@ impl Listener {
     pub const fn free() -> Self { Listener { port: 0, rid: 0 } }
 }
 
-/// How many ports can be listened on at once. Two, matching `MAX_CONNS`: a machine that can hold two
-/// connections has no use for more listening ports than that, and each is checked on every inbound
-/// segment that matches no connection.
+/// How many ports can be listened on at once. Two, as `MAX_CONNS` was until 2026-12-21: the table grew to hold a
+/// connection abandoned by a program ended with `q` beside a whole run, not because more ports are listened
+/// on, and each listener is checked on every inbound segment that matches no connection.
 pub const MAX_LISTEN: usize = 2;
 
 /// Everything TCP owns. Passed by `&mut` from `service_main` rather than living in a static, because
@@ -961,7 +985,7 @@ pub struct Spent {
     /// The window a data segment found when it came: how many came while the window we offered was under
     /// two segments, and the most unread data the arena held. A window that is often nearly shut with the
     /// arena full means the client's reads are the limit; one that stays open means the window's size is
-    /// not (backlog/136, step 1). The connection's smoothed round trip, taken when it was released, is beside them:
+    /// not (backlog/fixed/136, step 1). The connection's smoothed round trip, taken when it was released, is beside them:
     /// a window a round trip is the most a download can move.
     pub win_low: u32,
     pub unread_max: u32,
@@ -988,6 +1012,16 @@ impl Tcp {
                            seg_next: 0, seg_ahead: 0, seg_past: 0, seg_old: 0, gaps: 0, gap_ms: 0, gap_max_ms: 0,
                            win_low: 0, unread_max: 0, srtt_ms: 0 },
         }
+    }
+
+    /// Start this table again from nothing, as `Tcp::new` would, in its own frame. The self-test runs its
+    /// sections one after another on ONE table through this, rather than a fresh `Tcp::new` each: every table
+    /// is `MAX_CONNS` connections of about 10 KiB, the compiler gave each its own place in the self-test's
+    /// frame, and that frame sits on `service_main`'s. With four connections the two came to 320 KiB of a
+    /// 256 KiB stack (backlog/fixed/136).
+    #[inline(never)]
+    pub fn reset(&mut self, tsc_hz: u64, now_tsc: u64) {
+        *self = Tcp::new(tsc_hz, now_tsc);
     }
 
     /// Milliseconds since this table was created, or `None` when there is no usable clock.
@@ -1288,6 +1322,21 @@ impl Tcp {
         }
     }
 
+    /// End every open connection because the link under it changed (`Fault::LinkChanged`), and say how
+    /// many. Each is closed as a peer's reset closes one: bytes already received stay readable, and the slot
+    /// is reaped, its capability revoked, once its client has them, so the client's next call is refused
+    /// by the kernel at once instead of waiting on a connection that can no longer move. Listeners stay:
+    /// they hold a port, not an address.
+    pub fn end_for_link_change(&mut self) -> usize {
+        let mut ended = 0;
+        for c in self.conns.iter_mut().filter(|c| c.state != State::Closed) {
+            c.state = State::Closed;
+            c.fault = Fault::LinkChanged;
+            ended += 1;
+        }
+        ended
+    }
+
     /// Release a slot outright: the capability was revoked or the client vanished.
     pub fn forget(&mut self, rid: u64) {
         if let Some(c) = self.by_rid(rid) { c.reset(); }
@@ -1431,7 +1480,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     }
 
     // A peer that offers NO option must leave us at the RFC 1122 default rather than our own 1460.
-    t = Tcp::new(0, 0);
+    t.reset(0, 0);
     {
         let t2 = &mut t;
         if let Some(j) = t2.connect(ctx, 8, peer, 80, net.peer_mac) {
@@ -1492,7 +1541,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     // Driven entirely through the real entry points - `listen`, then `on_frame` with a SYN built by
     // `emit`, then `poll_one` - so this exercises the same code an inbound connection takes and not
     // a paraphrase of it.
-    t = Tcp::new(0, 0);
+    t.reset(0, 0);
     {
         let lst = &mut t;
         check(lst.listen(8080, 42), "a port can be listened on", &mut pass, &mut fail);
@@ -1570,7 +1619,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     }
 
     // ---- the persist timer arms when the peer shuts its window ----
-    t = Tcp::new(0, 0);
+    t.reset(0, 0);
     let t3 = &mut t;
     if let Some(j) = t3.connect(ctx, 9, peer, 80, net.peer_mac) {
         let (lp3, ack3) = { let c = &t3.conns[j]; (c.local_port, c.snd_nxt) };
@@ -1595,7 +1644,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     // The reaper waits for unread bytes to be read, so a peer's last bytes are never thrown away from under a
     // client still reading. A client that has CLOSED is not reading: its connection must be released, or the
     // table fills one leftover close_notify at a time.
-    let mut t = Tcp::new(0, 0);
+    t.reset(0, 0);
     t.conns[0].state = State::Closed;
     t.conns[0].rid = 9;
     t.conns[0].rcv_len = 37;
@@ -1610,7 +1659,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         let mut c = Conn::free();
         c.state = State::Established;
         c.rcv_nxt = 0;
-        let mut t = Tcp::new(0, 0);
+        t.reset(0, 0);
         t.conns[0] = c;
         let seg = [7u8; MSS];
         let mut owed_early = false;
@@ -1631,7 +1680,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     // ---- a connection its client abandoned (ended without closing it) is released when the table is full ----
     // A clock of one tick per millisecond, so the counter itself is the time and a connection last used at 0
     // has been idle as long as the machine has been up.
-    let mut t = Tcp::new(1000, 0);
+    t.reset(1000, 0);
     t.conns[0].state = State::Established;
     t.conns[0].rid = 5;
     t.touch(ctx, 0);
@@ -1706,11 +1755,35 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     if c.rcv_big.is_some() {
         // Over a radio the large arena offers only the radio's window, and its SYN asks no scale.
         c.reset();
-        c.small_window();
-        check(c.window() as usize == RCV_RADIO && c.our_ws() == 0,
-              "a connection over a radio offers 32 KiB, unscaled, from the large arena", &mut pass, &mut fail);
+        c.small_window(RCV_RADIO);
+        check(c.window() as usize == RCV_RADIO && c.our_ws() == 1,
+              "a connection over a radio offers 64 KiB, at a scale of 1, from the large arena", &mut pass, &mut fail);
+        c.reset();
+        c.small_window(RCV_DONGLE);
+        check(c.window() as usize == RCV_DONGLE && c.our_ws() == 0,
+              "a connection over a USB dongle's radio offers 32 KiB, unscaled", &mut pass, &mut fail);
     }
     *spare = c.rcv_big.take();
+
+    // ---- a link change ends every open connection, loudly, and keeps what was received (backlog/fixed/139 2) ----
+    t.reset(0, 0);
+    let a = t.connect(ctx, 21, peer, 80, net.peer_mac);
+    let b = t.connect(ctx, 22, peer, 81, net.peer_mac);
+    if let (Some(a), Some(b)) = (a, b) {
+        t.conns[a].state = State::Established;
+        t.conns[a].rcv_len = 5;                    // bytes received and not yet read by the client
+        let free = (0..MAX_CONNS).find(|&k| k != a && k != b);
+        check(t.end_for_link_change() == 2, "a link change ends the two open connections and says so", &mut pass, &mut fail);
+        check(t.conns[a].state == State::Closed && t.conns[a].fault == Fault::LinkChanged
+              && t.conns[b].state == State::Closed && t.conns[b].fault == Fault::LinkChanged,
+              "each is closed with the link change as its reason", &mut pass, &mut fail);
+        check(t.conns[a].readable() == 5 && !t.conns[a].reapable(),
+              "bytes received before the change stay readable, so the slot is not reaped under them", &mut pass, &mut fail);
+        check(free.is_some_and(|k| t.conns[k].fault == Fault::None), "a free slot is left alone", &mut pass, &mut fail);
+        check(t.end_for_link_change() == 0, "with nothing open, nothing is ended", &mut pass, &mut fail);
+    } else {
+        check(false, "two connection slots are available for the link-change check", &mut pass, &mut fail);
+    }
 
     (pass, fail)
 }

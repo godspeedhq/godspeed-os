@@ -426,7 +426,8 @@ impl Radio {
 /// same way, which is why it is here.
 pub(crate) fn status(ctx: &ServiceContext, radio: &mut Radio, cable: bool, mac: [u8; 6], carrier: &mut Carrier) -> [u8; 9] {
     // STATUS: [ok, mac(6), link, carrier] - net-stack reads the MAC at [1..7] and the link at
-    // [7]. The ninth byte names the carrier for `net` (1 the cable, 2 the radio, 0 neither), and
+    // [7]. The ninth byte names the carrier (1 the cable, 2 a radio on the board, 3 a USB dongle's radio,
+    // 0 neither) - the dongle apart because it holds less, and `net-stack` offers it a smaller window - and
     // is what makes this reply exactly nine bytes, which no other backend's is (eight, or the
     // RTL8168's thirty-two with the cable in), so a reader can tell whose it is. The link is LIVE either way: the cable from the PHY, the radio
     // from the radio service's own word on its join.
@@ -442,7 +443,7 @@ pub(crate) fn status(ctx: &ServiceContext, radio: &mut Radio, cable: bool, mac: 
             Some((rmac, true, _)) => {
                 out[1..7].copy_from_slice(&rmac);
                 out[7] = 1;
-                out[8] = 2;
+                out[8] = if radio.name == "wifi-usb" { 3 } else { 2 };
                 Carrier::Radio
             }
             _ => {

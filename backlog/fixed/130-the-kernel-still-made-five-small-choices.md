@@ -95,5 +95,5 @@ The other three boards, 2026-12-17, image `0ba68d1e` (which contains `df08321e`)
 - VisionFive 2 Lite (item 3): the DWMAC granted by kind and probed; on the cable, `net speed` 3.5 MiB/s down and
   1.0 MiB/s up (`backlog/135`).
 - Pi 4 (items 3 and 4): "audio: jack pins 40/41 on PWM1, PWM clock PLLD/6 = 125000000 Hz"; `xhci` came up on the
-  VL805; `nic-driver` drove GENET, `net speed` 3.1 MiB/s down on the cable (`backlog/136`).
+  VL805; `nic-driver` drove GENET, `net speed` 3.1 MiB/s down on the cable (`backlog/fixed/136`).
 - Pi 2 (item 4): "audio: jack pins 40/45 on PWM0, PWM clock PLLD/4 = 125000000 Hz"; `selfcheck` ran 669, failed 0.

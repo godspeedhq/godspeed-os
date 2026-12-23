@@ -469,7 +469,6 @@ duplicate_const_debt = [
   "svc/dwc2:PID_DATA1",
   "svc/dwc2:PID_SETUP",
   "svc/nic-driver:BATCH_MAX",
-  "svc/nic-driver:BATCH_MSG_MAX",
   "svc/nic-driver:FRAME_MAX",
   "svc/nic-driver:GMAC_ADDR_HIGH0",
   "svc/nic-driver:GMAC_ADDR_LOW0",

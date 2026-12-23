@@ -123,6 +123,10 @@ pub const SOCKET_SECS: i64 = 30;
 /// site on real hardware certainly is. Restored, and named so it cannot drift again.
 pub const TCP_SECS: i64 = 20;
 
+/// The most bytes one [`Stream::send`] moves: one 4 KiB message, less its three bytes of header. A sender that hands
+/// over pieces of this size makes one request of `net-stack` for each, which is what a send costs, whatever it carries.
+pub const SEND_MAX: usize = crate::ipc::MAX_BYTES - 3;
+
 /// What the machine currently believes about the network.
 ///
 /// A snapshot, not a subscription: `net-stack` re-reads the link when asked, so a cable pulled since
@@ -251,8 +255,9 @@ impl<'a> Net<'a> {
         if body(&r).first() != Some(&1) {
             return Err(Error::Unavailable);
         }
+        let link = match body(&r).get(1) { Some(&1) => Some(Link::Cable), Some(&2) => Some(Link::Radio), _ => None };
         let cap = ctx.take_pending_cap().ok_or(Error::Failed)?;
-        Ok(Stream { net: self, ctx, cap, held: Held::new(), closed: false })
+        Ok(Stream { net: self, ctx, cap, held: Held::new(), closed: false, link })
     }
 
     /// Take a network handle. Cheap, allocates nothing, grants nothing.
@@ -783,9 +788,29 @@ pub struct Stream<'n, 'a: 'n> {
     cap: CapHandle,
     held: Held,
     closed: bool,
+    link: Option<Link>,
+}
+
+/// Which link a connection was opened over, as `net-stack` said when it connected ([`Stream::link`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// The ethernet cable.
+    Cable,
+    /// The radio (wifi), which carries the frames only while the cable is out.
+    Radio,
 }
 
 impl<'n, 'a: 'n> Stream<'n, 'a> {
+    /// Which link carried this connection when it opened: the cable or the radio. `None` when `net-stack` did
+    /// not say (the link was down as it answered, or it is older than this answer).
+    ///
+    /// **What was true at the connect, not now.** The cable always wins, so plugging it in or pulling it out
+    /// moves the frames to the other link, and `net-stack` ends this connection when it does
+    /// ([`Error`] on the next call): a connection never carries on over a link other than the one named here.
+    pub fn link(&self) -> Option<Link> {
+        self.link
+    }
+
     fn call(&mut self, right: u8, body_bytes: &[u8]) -> Result<Message, Error> {
         let tag = self.net.next_tag_pub();
         resource::invoke(self.ctx, self.cap, right, tag, Some(NET_SECS as u8), body_bytes, NET_SECS, &mut self.held)
@@ -813,13 +838,13 @@ impl<'n, 'a: 'n> Stream<'n, 'a> {
         Ok(data.len())
     }
 
-    /// Send up to 1024 bytes and return how many were ACCEPTED, which may be fewer, or none while
+    /// Send up to [`SEND_MAX`] bytes and return how many were ACCEPTED, which may be fewer, or none while
     /// `net-stack`'s send buffer is full. Send the rest on a later call; nothing is dropped silently.
     ///
     /// **Authority:** this connection's `WRITE` right.
     pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
-        let mut req = [0u8; 1 + 1024];
-        let n = data.len().min(1024);
+        let mut req = [0u8; 1 + SEND_MAX];
+        let n = data.len().min(SEND_MAX);
         req[0] = COP_SEND;
         req[1..1 + n].copy_from_slice(&data[..n]);
         let r = self.call(RIGHT_WRITE, &req[..1 + n])?;
