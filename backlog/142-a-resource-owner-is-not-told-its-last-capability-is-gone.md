@@ -71,10 +71,41 @@ one source (Commandment III). No cost to a send. Bounded: 224 tasks of 64 slots,
 - **Revocation (item 3):** a revoked resource has no owner, so asking about it is refused.
 - **Where it shows:** a new `InspectKernel` query or a syscall, pinned in `COMMANDMENTS.baseline.toml`; a row in
   CLAUDE.md 4.4's table; `RECLAIM_IDLE_MS` stops being a guess about dead holders and can go.
-- **Not checked yet:** what the Lean model must gain (it has `transferDrop`, and no "exists" claim), and the
-  look's cost on the Pi 2.
+- **Not checked yet** (the Lean half is answered below): what the Lean model must gain (it has `transferDrop`, and
+  no "exists" claim), and the look's cost on the Pi 2.
 
 **DECIDED: B** (operator, 2026-12-22: "and B"), without a wake, as proposed: a wake can be added if one is
 needed.
+
+## Read again before building (2026-12-23, from the code; NOTHING BUILT)
+
+**The mark must be per TASK, not per core.** The design above has "the receiving core marks itself as installing".
+On x86 a receive that had to wait finishes with interrupts on (`arch/x86_64/syscall_entry.rs`, the header above
+`USER_COPY_ACTIVE`; backlog/90 D19), so its task can be preempted after `dequeue` has taken the message and before
+`install_received_caps` has put the capability in its table. Another task on that core could then receive, set and
+clear the core's mark, and a look would answer "none" while the first task was about to hold the capability: early,
+the one thing the answer must never be. So:
+
+- the mark belongs to the receiving task's slot, set under the routing lock by the dequeue that takes a message
+  carrying a capability, and cleared when `deliver` returns, on its refusals and failed copy too;
+- a task's death clears its mark, since a task killed in between never reaches the clear, and a mark left behind
+  answers "yes" for ever;
+- the look reads the queues, reply places and marks under the routing lock FIRST, then the tables. A capability
+  that was not in flight and not marked at that moment is in a table or gone.
+
+**No capability can slip between two tables while they are walked.** That needs a holder to pass one on, which takes
+GRANT, and only the owner has it (SEC-7). The owner is the caller, so it is not sending while it asks. On a send the
+capability leaves the owner's table only after the message is queued, so it is in both for a moment, never in neither.
+
+**Not another place to look:** the list `TakePendingCap` reads holds slot numbers of capabilities already in the table
+(`ipc/receive.rs`), so walking the table finds them.
+
+**The Lean model already has the flight.** `MISCIS/Flight.lean` models capabilities riding in messages, and
+`Proofs/Flight.lean` counts the places a capability is in (`places`: `post_moves`, `install_moves`, `discard_drops`).
+What it must gain is the look itself and its theorem: once no table and no message holds a capability to a resource,
+none ever will again in that resource's life (a copy needs one to copy). Its receive is one step, so the mark above is outside it and
+is a source-order rule instead (`scripts/source_order_check.py`), with a mutant.
+
+**Still not checked:** the look's cost on the Pi 2.
 
 **Next step:** build B, after the release, as the operator ordered it ("a release pre-kernel change").
