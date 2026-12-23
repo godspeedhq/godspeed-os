@@ -55,3 +55,7 @@ between programs, measured in `backlog/93` item 12.
 Every upload to the PC was answered `HTTP 201`, and there was no kernel panic. The log shows a held send of 4096
 bytes, so full-size sends were in use. The download rows are recorded, not claimed: this change does not touch how a
 download reads, and each is one or two runs. No storm was run on this card.
+
+**The T630, same image, 2026-12-23 09:49, on the cable:** the same upload to the PC ran at 4.0 MiB/s, and after three
+chaos storms at 3.1, 5.2 and 4.5. There is no earlier figure for that upload on this machine. `net speed` gave
+9.9 MiB/s down and 1.8 up, so its upload to the internet is where it was (1.6 to 1.9, `backlog/133`).

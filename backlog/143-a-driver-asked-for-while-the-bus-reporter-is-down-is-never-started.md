@@ -50,5 +50,16 @@ Since `ea2a18f4` (2026-12-14, in v0.33.0) the supervisor names each PCI driver's
   card on the bus" until it restarts. It decides only whether an installed ethernet package stands the built-in
   driver down.
 
-**Next step:** a T630 card: `chaos max-carnage all-services 3` a few times, then a file read back from the SATA
-disk and the USB keyboard still typing.
+## The cards so far (image `490bfdf5...` on the T630, `fc140502...` on the Wyse, 2026-12-23)
+
+- **T630:** three storms of `chaos max-carnage all-services 10` (seeds 217431846244025, 274271272933589,
+  231107267622374): 232 kills, 12 supervisor respawns, no kernel panic. The SATA disk mounted again, and a 9.5 MiB
+  file was read from it and uploaded three times. `/t.txt` was not read back.
+- **Wyse:** five such storms, 25 supervisor respawns, no kernel panic, a file read back after each.
+- **Not shown:** the fix itself. `hw-enumerator` never went unanswered in any of the eight storms, so nothing was owed
+  a start. That case rests on `osdev test bus-unanswered`.
+- **Not explained:** the T630's USB keyboard (on `ehci`) was set up again by the last storm's end, and a report from it
+  reached the driver at 09:53:25, but nothing appeared at the prompt. It was unplugged at 09:53:44, and typed after
+  being plugged back in. The log does not say which key that report was.
+
+**Next step:** on the T630, after a storm, type on the USB keyboard without unplugging it.
