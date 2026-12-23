@@ -67,3 +67,10 @@ and 2.1 up. Three storms of `chaos max-carnage all-services 10` (seeds 996358419
 kills, 18 supervisor respawns, no kernel panic, `read /t.txt` printing `hello` after each, on the USB keyboard by the
 operator's report. After each storm the first request for the network time went unanswered; it was answered on a later
 try after the first and the last, 92 s and 22 s on.
+
+**The VisionFive, image `8f0d3f06...`, 2026-12-23 10:47** (no earlier figure for this upload there): by cable 1.2 MiB/s
+twice, the USB stick 4.7 to 5.6 s of the 7.5 to 7.8; by WiFi 838 KiB/s. `net speed`: by cable 4.3 MiB/s down and 1.5 up,
+by WiFi 1.1 MiB/s down and 876 KiB/s up. Four storms of `chaos max-carnage all-services 10` (seeds 137308445295,
+458038166665, 258731893405, 421200261685), the last with the cable out: 268 kills, 20 supervisor respawns, no kernel
+panic, `read /t.txt` printing `hello` after each, on the USB keyboard by the operator's report. WiFi rejoined and the
+network time was answered after every one.
