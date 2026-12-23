@@ -108,4 +108,21 @@ is a source-order rule instead (`scripts/source_order_check.py`), with a mutant.
 
 **Still not checked:** the look's cost on the Pi 2.
 
-**Next step:** build B, after the release, as the operator ordered it ("a release pre-kernel change").
+## The instrument for the look's cost (2026-12-23)
+
+The kernel feature `look-cost` (off by default, in no release build) does the look every 500 of core 0's ticks, for a
+resource nobody holds so that it never ends early, and prints the time of each half:
+
+- **in flight:** every queue, reply place and blocked sender's message, under the routing lock. Every send on every core
+  waits for this half, so it is the one that matters.
+- **tables:** every live task's capability table, under no lock.
+- **a full queue:** 16 messages of four capabilities each, for the bound: 96 endpoints of 17 messages and 224 blocked
+  senders is 1,856 messages.
+
+Each is timed as found and again after 1 MiB of other memory has gone through the caches. It leaves out the per-task mark,
+which is one store on each side of a receive. The Pi 2 image is `arm_build.py --release --feature look-cost`; it boots in
+QEMU, prints its line and lives through `chaos kill-storm events 5`. QEMU's times say nothing about the board.
+
+**Card:** the Pi 2, idle for a minute, then `chaos max-carnage all-services 10`.
+
+**Next step:** the card, then the CLAUDE.md amendment, then build B.

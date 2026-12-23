@@ -1159,6 +1159,26 @@ pub fn kill_endpoint(endpoint: EndpointId) -> (Option<usize>, Option<usize>) {
 // Private helpers.
 // ---------------------------------------------------------------------------
 
+/// The in-flight half of backlog/142's look, for `look-cost` to time: every queued message, reply place and
+/// blocked sender's message, under the locks the real one needs. Returns (capabilities to `id` found, live
+/// endpoints, messages looked at).
+#[cfg(feature = "look-cost")]
+pub fn look_in_flight(id: crate::capability::cap::ResourceId) -> (usize, usize, usize) {
+    let table = TABLE.lock_irq();
+    let (mut found, mut endpoints, mut messages) = (0, 0, 0);
+    for e in table.iter().filter(|e| e.valid) {
+        endpoints += 1;
+        messages += e.queue.len() + e.reply.is_some() as usize;
+        found += e.queue.carrying(id) + e.reply.as_ref().is_some_and(|m| m.carries(id)) as usize;
+    }
+    let pending = PENDING.lock();
+    for m in pending.by_task.iter().filter(|p| p.ep != 0).filter_map(|p| p.msg.as_ref()) {
+        messages += 1;
+        found += m.carries(id) as usize;
+    }
+    (found, endpoints, messages)
+}
+
 /// Linear scan to find the index of a valid entry with the given id.
 fn find_index(table: &[RoutingEntry; MAX_ENDPOINTS], id: EndpointId) -> Option<usize> {
     for (i, entry) in table.iter().enumerate() {

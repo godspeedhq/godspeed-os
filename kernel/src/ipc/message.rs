@@ -89,6 +89,12 @@ impl Message {
         Ok(msg)
     }
 
+    /// Does this message carry a capability to `id`? (backlog/142, `look-cost`)
+    #[cfg(feature = "look-cost")]
+    pub fn carries(&self, id: crate::capability::cap::ResourceId) -> bool {
+        self.caps.iter().flatten().any(|c| c.resource_id == id)
+    }
+
     pub fn payload_bytes(&self) -> &[u8] {
         &self.payload[..self.payload_len]
     }

@@ -118,6 +118,14 @@ impl MessageQueue {
         self.len
     }
 
+    /// How many queued messages carry a capability to `id` (backlog/142, `look-cost`).
+    #[cfg(feature = "look-cost")]
+    pub fn carrying(&self, id: crate::capability::cap::ResourceId) -> usize {
+        (0..self.len)
+            .filter(|i| self.slots[(self.head + i) % QUEUE_DEPTH].as_ref().is_some_and(|m| m.carries(id)))
+            .count()
+    }
+
     /// Dequeue the oldest message whose `sender_ep` matches, leaving every other message queued in
     /// FIFO order. `None` if no queued message matches.
     ///

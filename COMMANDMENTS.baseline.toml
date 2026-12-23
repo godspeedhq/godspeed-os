@@ -191,7 +191,11 @@ features = [
 # run, and says how far the tick clock moved, so a slow cross-core round trip (BP2 at 10.3 ms on the
 # Wyse, backlog/93) can be put in one place by measurement. No syscall, no subsystem, no responsibility;
 # the one always-built piece is an empty function the x86 wake stub calls.
-    "wake-trace"
+    "wake-trace",
+# Diagnostic ONLY, on the same terms. It times a walk over every place a capability can be, for one nobody
+# holds, and prints the times (backlog/142): what the look proposed there would cost, measured before it is
+# built. No syscall, no query and no answer to anyone. It goes when the look is built or refused.
+    "look-cost"
 ]
 
 # DEBT, NOT AN ALLOWANCE. This list may only ever SHRINK. Kernel responsibility does not expand, so
