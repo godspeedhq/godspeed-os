@@ -1,6 +1,6 @@
 # 145. An upload hands its data over 1 KiB at a time
 
-**Status: OPEN - fixed in QEMU, card owed on the Wyse (2026-12-23).** Opened on the operator's word, after "I'm sure
+**Status: FIXED (2026-12-23).** QEMU-verified and carded on the Wyse. Opened on the operator's word, after "I'm sure
 the ethernet speeds can be better". Part of the wider question in `backlog/93`.
 
 ## What was seen
@@ -31,12 +31,27 @@ is the same code on every board.
   about a tenth of the upload.
 
 **QEMU, 2026-12-23:** `upload` 22/22, `net-speed` 16/16, `download` 14/14, `file-cap` 16/16, `files` 270/270,
-`fs-restart` 11/11. The same 1 MiB uploads reached the server in 1.5 to 4.0 s, where they took 6.5 to 8.7 s.
+`fs-restart` 11/11. The same 1 MiB uploads reached the server in 1.5 to 4.0 s, where they took 6.5 to 8.7 s. Also `godspeed` 170/170,
+`identity` 25/25, and `scripts/tcp_serve_test.py` (a connection coming in) passed on every check.
 
 ## Not fixed by this
 
 **Downloads.** A read already moves 4 KiB. What limits them on the Wyse is the time a request and its reply take
 between programs, measured in `backlog/93` item 12.
 
-**Next step:** the Wyse on the cable: `upload /big.bin` to the PC and `net speed`, against the table above. Then this
-moves to `fixed/`.
+## The card (Wyse, image `490bfdf5...`, 2026-12-23 09:40)
+
+| test | before | after |
+|---|---|---|
+| cable: upload 9.5 MiB to the PC | 558 KiB/s | **2.4 MiB/s** (3.9 s, the disk 0.9 s of it) |
+| cable: `net speed` upload | 351 KiB/s | **1.4, 1.5 MiB/s** |
+| WiFi dongle: upload 9.5 MiB to the PC | 442 KiB/s | **1.1, 1.2 MiB/s** |
+| WiFi dongle: `net speed` upload | 436, 435 KiB/s | **1.0 MiB/s, 933 KiB/s** |
+| cable: download 9.5 MiB from the PC | 1.2 MiB/s | 1.5 MiB/s |
+| cable: `net speed` download | 2.2 MiB/s | 2.5, 2.2 MiB/s |
+| WiFi dongle: download 9.5 MiB from the PC | 293 KiB/s | 653 KiB/s |
+| WiFi dongle: `net speed` download | 506, 487 KiB/s | 343, 395 KiB/s |
+
+Every upload to the PC was answered `HTTP 201`, and there was no kernel panic. The log shows a held send of 4096
+bytes, so full-size sends were in use. The download rows are recorded, not claimed: this change does not touch how a
+download reads, and each is one or two runs. No storm was run on this card.
