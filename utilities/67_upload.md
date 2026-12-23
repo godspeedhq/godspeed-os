@@ -1,7 +1,7 @@
 # Utility: `upload` - a file from here, sent to a web server
 
 **Status:** Built 2026-12-22 (`backlog/fixed/140`), QEMU-verified (`osdev test upload`) and carded on the Pi 4 over plain
-`http://`, by cable and by WiFi. An `https://` upload has not been run yet.
+`http://`, by cable and by WiFi. An `https://` upload is QEMU-verified (2026-12-23) and has not been run on a card.
 
     upload <file> to <link>
     upload <file> to <link> post
@@ -18,7 +18,8 @@ instead (`application/octet-stream`, not a form). `<file>` is relative to the cu
   `/system/services/godspeed/roots/`, and the server's name. A link that fails a check is sent nothing.
 - **`http://`** is sent, and the answer says `NOT checked`: anyone between here and the server could read the
   file or change it.
-- **A host that is an IP address** is that address, with no name lookup, as for `download`.
+- **A host that is an IP address** is that address, with no name lookup, as for `download`: `http://` only, since
+  a certificate is checked against a name.
 
 ## The answer
 
@@ -61,7 +62,7 @@ A card when it is done:
 
 `scripts/upload_server.py` on a PC on the same network takes a `PUT` or a `POST` to any path, saves nothing
 unless asked (`--save <folder>`), and prints what arrived with its SHA-256, so the bytes can be checked
-against the file's:
+against the file's (`--tls <certificate> <key>` serves `https://`):
 
     py scripts/upload_server.py                 # port 8081, every address of this PC
     upload notes.txt to http://<that PC>:8081/notes.txt

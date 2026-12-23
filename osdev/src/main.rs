@@ -4281,7 +4281,8 @@ fn run_download_test() {
     crate::shell_test::run_download(&image_path, persist, 2);
 }
 
-/// `osdev test upload` (backlog/fixed/140): `upload` against `scripts/upload_server.py` on this host. Offline.
+/// `osdev test upload` (backlog/fixed/140): `upload` against `scripts/upload_server.py` on this host, over `http://`
+/// and `https://`. The https half needs the network only to resolve the certificate's sslip.io name.
 fn run_upload_test() {
     println!("\n=== upload: a file sent to a server on this host ===");
     build_blockdev_fs("selftest", "");
@@ -4298,6 +4299,8 @@ fn run_upload_test() {
     // so a piece sent twice or out of order changes the digest.
     let up: Vec<u8> = (0..(1024 * 1024 + 1234u32)).map(|k| (k * 31 + k / 997) as u8).collect();
     gsfs_add_file(persist, "up.bin", &up);
+    let root = std::fs::read("osdev/fixtures/sim-registry-root.der").expect("osdev/fixtures/sim-registry-root.der");
+    gsfs_add_file(persist, "sim-registry-root.der", &root);
     gsfs_layout(persist);
     std::fs::write("build/tests/upload_expected.bin", &up).expect("write the expected file");
     crate::shell_test::run_upload(&image_path, persist, "build/tests/upload_expected.bin", 2);

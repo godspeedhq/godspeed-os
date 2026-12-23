@@ -11,6 +11,9 @@ body has arrived, and nothing else. A path that begins `/refuse` is answered `40
 refusal can be tried. Each upload is one line here: the method, the path, the bytes, how fast, and the SHA-256 of
 what arrived, to hold against the file's. Nothing is kept unless `--save` names a folder; a saved file is named
 by the path's last part, and an existing one is not replaced. The standard library only.
+
+`--tls <certificate> <key>` (two PEM files) serves `https://` instead, TLS 1.3 only. The board takes it only if the
+certificate is ECDSA, names the host in the link, and reaches a root in the board's roots folder.
 """
 import argparse
 import hashlib
@@ -18,6 +21,7 @@ import http.server
 import os
 import re
 import socket
+import ssl
 import sys
 import time
 import urllib.parse
@@ -128,6 +132,12 @@ class Upload(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """A connection that broke, one line: a client that refuses this server's certificate ends here."""
+        print(f"{client_address[0]}  no upload: {type(sys.exc_info()[1]).__name__}: {shown(str(sys.exc_info()[1]))}", flush=True)
+
+
 def this_pc():
     """The address other machines reach this PC at, as best it can tell, or None."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -145,14 +155,22 @@ def main():
     ap.add_argument("--port", type=int, default=8081, help="the port to listen on (8081)")
     ap.add_argument("--bind", default="0.0.0.0", help="the address to listen on (every address of this PC)")
     ap.add_argument("--save", help="a folder to keep each uploaded file in (nothing is kept without it)")
+    ap.add_argument("--tls", nargs=2, metavar=("CERT", "KEY"), help="serve https with this certificate and key (PEM)")
     a = ap.parse_args()
     if a.save:
         os.makedirs(a.save, exist_ok=True)
         Upload.save_to = a.save
-    srv = http.server.ThreadingHTTPServer((a.bind, a.port), Upload)
+    srv = Server((a.bind, a.port), Upload)
+    if a.tls:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_3
+        tls.load_cert_chain(a.tls[0], a.tls[1])
+        # The handshake is made by the connection's own thread, on its first read, so a client that stalls in it
+        # holds up nobody else.
+        srv.socket = tls.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     where = this_pc() if a.bind == "0.0.0.0" else a.bind
-    print(f"upload server on port {a.port}"
-          + (f": on the board, upload <file> to http://{where}:{a.port}/<name>" if where else ""), flush=True)
+    link = f"https://<the certificate's name>:{a.port}/<name>" if a.tls else f"http://{where}:{a.port}/<name>"
+    print(f"upload server on port {a.port}" + (f": on the board, upload <file> to {link}" if where or a.tls else ""), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

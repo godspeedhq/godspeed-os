@@ -153,7 +153,8 @@ says `cable` on QEMU's e1000, and `osdev test net-speed` still passes 16 of 16.
 
 ## What is not shown
 
-- **An `https://` upload** has been run nowhere, neither in QEMU nor on a card. It is `download`'s connection and
-  checks, and the body goes through `https::Session::post`, but nobody has sent a file with it.
+- **An `https://` upload on a card.** In QEMU since 2026-12-23 (`osdev test upload`): PUT and POST arrive whole over
+  TLS 1.3 with matching SHA-256s, and a server whose certificate reaches no trusted root, or is for another name, is
+  sent nothing.
 - **The digest on a card.** The SHA-256 match is QEMU's; the server's own lines were not kept from the card runs.
 - **The disk is still half of a cable upload**: one `read_at` at a time, each waited for.

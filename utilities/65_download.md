@@ -19,7 +19,7 @@ absolute.
   sent, and anyone between here and there could have changed them.
 - **A host that is an IP address** (`http://192.168.4.40:8000/file`) is that address: no name server is asked
   (since 2026-10-24; a resolver answers "no such name" for one, so such a link used to fail). An `https://` link
-  by address is still checked, and fails unless the server's certificate names that address.
+  by address is refused before anything is sent: the certificate is checked against a DNS name, and there is none.
 - **Redirects** are followed, up to five. A link that began `https://` and is redirected to `http://` is
   refused: a link that looked checked never quietly becomes one that is not. Typing the `http://` link yourself
   is the way to take it.

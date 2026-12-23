@@ -13360,6 +13360,67 @@ pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u3
     check!(nolink.contains("begins http://"), "a link that is not http or https is refused before anything runs");
     let usage = run!(b"upload /up.bin\r", 30);
     check!(usage.contains("usage: upload"), "a command without `to <link>` says how it is used");
+
+    // ---- HTTPS: the same server with the simulated registry's test certificate (`osdev/fixtures/README.md`), whose
+    // name public DNS answers with QEMU's address for this host.
+    const NAME: &str = "registry.10-0-2-2.sslip.io";
+    let tport = pick_free_port();
+    let mut tserver = match std::process::Command::new("python")
+        .args(["scripts/upload_server.py", "--bind", "127.0.0.1", "--port", &tport.to_string(),
+               "--tls", "osdev/fixtures/sim-registry.pem", "osdev/fixtures/sim-registry.key"])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(s) => s,
+        Err(e) => { child.kill().ok(); let _ = server.kill(); eprintln!("upload: cannot start the https server ({e})"); std::process::exit(1); }
+    };
+    let tserved: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    if let Some(out) = tserver.stdout.take() {
+        let s2 = Arc::clone(&tserved);
+        thread::spawn(move || { for l in std::io::BufReader::new(out).lines().map_while(Result::ok) { s2.lock().unwrap().push(l); } });
+    }
+    let tsaw = |what: &str| tserved.lock().unwrap().iter().any(|l| l.contains(what));
+    for _ in 0..50 { if tsaw("upload server on port") { break; } thread::sleep(Duration::from_millis(200)); }
+    check!(tsaw("upload server on port"), "the https server is up");
+
+    // The roots folder is made by the package manager's first run; the test certificate's authority is not in it yet.
+    let _ = run!(b"godspeed config\r", 60);
+    let untrusted = run!(format!("upload /up.bin to https://{NAME}:{tport}/untrusted.bin\r").as_bytes(), 120);
+    println!("upload: with the certificate's authority not trusted, it said:\n{}", shown(&untrusted));
+    if untrusted.contains("no such name") || untrusted.contains("no DNS server") {
+        println!("upload: SKIPPED - the https checks were NOT run: {NAME} did not resolve (this host is offline?)");
+    } else {
+        thread::sleep(Duration::from_millis(500));
+        check!(untrusted.contains("does not reach any root"), "a server whose certificate reaches no trusted root is refused");
+        check!(!tsaw("PUT /untrusted.bin"), "and it was sent nothing");
+        let copied = run!(b"copy /sim-registry-root.der /system/services/godspeed/roots/sim-registry-root.der\r", 30);
+        check!(!copied.contains("error") && !copied.contains("not found"), "the certificate's authority is put in the roots folder");
+
+        let byaddr = run!(format!("upload /up.bin to https://10.0.2.2:{tport}/byaddr.bin\r").as_bytes(), 120);
+        check!(byaddr.contains("must be a DNS name") && !tsaw("byaddr.bin"),
+               "an https link by address is refused: there is no name to check the certificate against");
+        // Any name of this shape resolves to the same address; the certificate names only NAME.
+        let othername = run!(format!("upload /up.bin to https://other.10-0-2-2.sslip.io:{tport}/othername.bin\r").as_bytes(), 120);
+        thread::sleep(Duration::from_millis(500));
+        check!(othername.contains("for another name") && !tsaw("PUT /othername.bin"),
+               "a trusted certificate for another name is refused, and that server is sent nothing");
+
+        let card = run!(format!("upload /up.bin to https://{NAME}:{tport}/up.bin\r").as_bytes(), 180);
+        println!("upload: over https it said:\n{}", shown(&card));
+        check!(card.contains("as PUT") && card.contains("HTTP 201") && card.contains("TLS 1.3") && !card.contains("NOT checked"),
+               "an https PUT is sent, and the card says it was checked");
+        thread::sleep(Duration::from_millis(500));
+        check!(tserved.lock().unwrap().iter().any(|l| l.contains(&format!("PUT /up.bin  {size} of {size} bytes")) && l.contains(&want)),
+               "the https server received the file: every byte, and the SHA-256s match");
+        let post = run!(format!("upload /up.bin to https://{NAME}:{tport}/in post\r").as_bytes(), 180);
+        thread::sleep(Duration::from_millis(500));
+        check!(post.contains("as POST") && post.contains("HTTP 200")
+               && tserved.lock().unwrap().iter().any(|l| l.contains(&format!("POST /in  {size} of {size} bytes")) && l.contains(&want)),
+               "an https POST arrives whole too");
+        let refused = run!(format!("upload /up.bin to https://{NAME}:{tport}/refuse/up.bin\r").as_bytes(), 180);
+        check!(refused.contains("HTTP 403") && refused.contains("did not take the file"), "a refusal over https is named by its status");
+    }
+    for l in tserved.lock().unwrap().iter() { println!("upload: the https server saw: {}", l.trim()); }
+    let _ = tserver.kill();
+    let _ = tserver.wait();
     check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
 
     for l in served.lock().unwrap().iter() { println!("upload: the server saw: {}", l.trim()); }
