@@ -181,7 +181,9 @@ The amendment is made (CLAUDE.md 4.4 and 7.10, `docs/constitution-history.md` 7.
 - **`net-stack`**, when a connect finds the table full or a listen is refused: it releases each connection and each
   listening port nobody holds, and `RECLAIM_IDLE_MS` is gone. A live program's quiet connection is never taken. A connection its program CLOSED keeps a bound,
   `ORPHAN_MS` (15 s): the first version of this change had none, so a peer reading the last data a byte at a time could
-  hold a slot for ever, which the old idle rule had bounded. A review of the commit found it. The
+  hold a slot for ever, which the old idle rule had bounded. A review of the commit found it. A peer dialling IN to a full table makes `net-stack`
+  look too, at most once a second (`Tcp::wants_room`); before, only an outgoing connect did, so a machine that only serves
+  never would have. The
   listener half was not in the design: a killed program's port stayed taken in the same way.
   Only the self-test covers that half; no suite has killed a program that was listening.
 - **`fs`**, when its 64 open files are taken. It had no guess at all, so a killed program's file kept its slot until `fs`
@@ -194,7 +196,7 @@ The amendment is made (CLAUDE.md 4.4 and 7.10, `docs/constitution-history.md` 7.
 - Source order: five rules, each with a mutant. The gate table pins it as owner-gated, with a mutant.
 - Lean: CAP-L15, `gone_final`.
 - `osdev test resource-server` 9/9: a non-owner refused; "held" while the client lives; "not held" once it is killed.
-- `osdev test net-speed` 19/19 (it now fails if `net-stack`'s own TCP self-test does): four runs quit mid-download, then a whole run at once; four connections released, the
+- `osdev test net-speed` 21/21 (it now fails if `net-stack`'s own TCP self-test does): four runs quit mid-download, then a whole run at once; four connections released, the
   last 180 ms after it was used.
 - `osdev test file-cap` 19/19: `fcap abandon` opens 70 files and closes none; the one still held reads at the end.
 
@@ -218,5 +220,8 @@ when an endpoint registers, so it is taken for noise and NOT shown to be. A hard
 
 **The `shutdown` suite** fails two timing checks of 58 here and the same two on `main` at `08f029a7` (`shutdown 20` takes
 29.7 s in both), so they are not this change's. Why the emulated clock runs a third slow on this PC is not found.
+
+**Not covered:** a peer whose connection was established and never accepted, because the program that listened ended,
+holds its slot until the peer lets go; it has no resource to ask about.
 
 **Still to do:** a card on every port.

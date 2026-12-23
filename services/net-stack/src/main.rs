@@ -1579,6 +1579,7 @@ fn tcp_transact(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp,
 
     t.stat_seen = 0; t.stat_matched = 0; t.stat_sent = 0;
     t.tx_n = 0; t.tx_log = [0u8; 24];
+    if !t.has_free_slot() { release_unheld(ctx, t); }
     let i = match t.connect(ctx, 1, dst, dport, net.peer_mac) { Some(i) => i, None => return Err(tcp::Fault::None) };
 
     // The opening SYN. Sent through the same path every other frame uses; the SYN-ACK comes back
@@ -2008,6 +2009,9 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
             report_spent(ctx, &mut t.spent);
         }
     }
+
+    // A PEER WAS REFUSED FOR WANT OF A SLOT: let go of what nobody holds, and its next SYN finds the room.
+    if t.wants_room(ctx) { release_unheld(ctx, t); }
 
     // Now let every live connection make its own progress: an acknowledgement owed, a retransmission
     // due, a window probe, a FIN to answer. This is the half that makes a connection able to outlive

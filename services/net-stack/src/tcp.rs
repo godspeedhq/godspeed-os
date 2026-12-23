@@ -940,6 +940,10 @@ pub struct Tcp {
     pub tx_n: usize,
     /// Where this service's time went while a connection was read (`Spent`), said when it is released.
     pub spent: Spent,
+    /// A peer's connection was refused because the table was full, and nobody has looked for a slot since
+    /// ([`Tcp::wants_room`]); and when it was last looked for, in this table's milliseconds.
+    refused: bool,
+    looked_ms: u64,
 }
 
 /// Where `net-stack`'s time goes while a connection is being read, in counter ticks, from its first read
@@ -1010,6 +1014,7 @@ impl Tcp {
             stat_seen: 0, stat_matched: 0, stat_sent: 0, bad_checksum: 0, fragments: 0,
             damaged: None, damaged_len: 0, damaged_seq: 0, damaged_from: ([0; 4], 0), damaged_at: 0, damaged_n: 0,
             tx_log: [0u8; 24], tx_n: 0,
+            refused: false, looked_ms: 0,
             spent: Spent { since: 0, reads: 0, read_bytes: 0, read_ticks: 0, read_polls: 0, stashed: 0, polls: 0,
                            poll_ticks: 0, drains: 0, drain_ticks: 0, frames: 0, empty: 0, sends: 0, send_ticks: 0,
                            seg_next: 0, seg_ahead: 0, seg_past: 0, seg_old: 0, gaps: 0, gap_ms: 0, gap_max_ms: 0,
@@ -1313,6 +1318,17 @@ impl Tcp {
         let was = (c.rid, now.saturating_sub(c.used_ms), c.reader_gone);
         c.reset();
         Some(was)
+    }
+
+    /// Was a peer refused for want of a slot since this was last asked? Then the caller releases what nobody holds,
+    /// and the peer's next SYN finds the room: a machine that only LISTENS opens nothing itself, so no connect of its
+    /// own would ever look. At most once a second, since a peer decides how often it is refused.
+    pub fn wants_room(&mut self, ctx: &ServiceContext) -> bool {
+        let now = self.now_ms(ctx).unwrap_or(0);
+        if !self.refused || (self.looked_ms != 0 && now.saturating_sub(self.looked_ms) < 1_000) { return false; }
+        self.refused = false;
+        self.looked_ms = now.max(1);
+        true
     }
 
     /// The same for a listener: its port is free again. Its resource id and its port.
@@ -1629,6 +1645,15 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         check(lst.conns[k].state == State::Established,
               "closing the listener leaves connections already accepted from it running",
               &mut pass, &mut fail);
+
+        // A peer refused for want of a slot has one looked for, once.
+        check(!lst.wants_room(ctx), "with nobody refused, no slot is looked for", &mut pass, &mut fail);
+        for c in lst.conns.iter_mut() { c.state = State::Established; }
+        let n = emit(&mut buf, &net.our_mac, &their_mac, &their_ip, &net.our_ip,
+                     55002, 9090, their_seq, 0, SYN, 4096, &[]);
+        lst.on_frame(ctx, &net, &buf[..n], &mut sink);
+        check(lst.wants_room(ctx) && !lst.wants_room(ctx),
+              "a peer refused because the table is full has a slot looked for, once", &mut pass, &mut fail);
     }
 
     // ---- the persist timer arms when the peer shuts its window ----
@@ -2027,6 +2052,7 @@ impl Tcp {
                 // that is not there look identical, and from this side it is the difference between
                 // "nobody called" and "somebody called and we had no room" (§26.7).
                 None => {
+                    self.refused = true;
                     ctx.log_fmt(format_args!(
                         "net-stack: refused a connection from {}.{}.{}.{}:{} on port {} - the connection table is full",
                         rip[0], rip[1], rip[2], rip[3], rp, lp));

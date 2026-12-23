@@ -12995,6 +12995,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     let port = pick_free_port();
     // THE SERVER a contributor runs on their own PC, on loopback here: QEMU's user network brings 10.0.2.2 to it.
     let sport = pick_free_port();
+    let inbound = pick_free_port();      // this host's way in to the machine's port 8080
     let mut server = match std::process::Command::new("python")
         .args(["scripts/speed_server.py", "--bind", "127.0.0.1", "--port", &sport.to_string()])
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
@@ -13017,7 +13018,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
         "-serial",  &format!("tcp::{port},server"),
         "-serial",  "null",
         "-display", "none", "-no-reboot", "-no-shutdown",
-        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+        "-device", "e1000,netdev=n0", "-netdev", &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{inbound}-:8080"),
     ]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = match cmd.spawn() {
@@ -13122,6 +13123,35 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(again.contains("http://speed.cloudflare.com") && again.contains("written"), "deleted, the image's targets are written again");
     let hint = run!(b"speedtest\r", 30);
     check!(hint.contains("net speed"), "`speedtest` answers with the Godspeed word");
+
+    // THE SAME FULL TABLE, MET FROM OUTSIDE (backlog/142): a machine that only listens opens nothing itself, so it is
+    // the refused PEER that must make net-stack look. The peer sends its SYN again and finds the room.
+    for _ in 0..4 {
+        send(&mut write_half, format!("net speed 10.0.2.2:{sport}\r").as_bytes());
+        thread::sleep(Duration::from_millis(2500));
+        send(&mut write_half, b"q");
+        let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30));
+    }
+    let serve_at = buf.lock().unwrap().len();
+    send(&mut write_half, b"serve 8080 40s\r");
+    thread::sleep(Duration::from_secs(3));
+    let mut echoed = Vec::new();
+    if let Some(mut s) = retry_tcp_connect(inbound, Duration::from_secs(5)) {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+        let _ = s.write_all(b"anybody there");
+        let mut tmp = [0u8; 256];
+        while !echoed.windows(13).any(|w| w == b"anybody there") {
+            match s.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => echoed.extend_from_slice(&tmp[..n]) }
+        }
+    }
+    let inb = String::from_utf8_lossy(&buf.lock().unwrap()[serve_at..]).into_owned();
+    println!("net-speed: a peer dialling in to a full table was answered {:?}; the console said:\n{}",
+             String::from_utf8_lossy(&echoed), shown(&inb));
+    check!(inb.contains("refused a connection from") && inb.contains("released a connection nobody holds any more"),
+           "a peer refused by a table of dead programs' connections makes net-stack release them");
+    check!(echoed.windows(13).any(|w| w == b"anybody there"), "and its next try is answered");
+    send(&mut write_half, b"q");
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60));
     check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
 
     for l in served.lock().unwrap().iter() { println!("net-speed: the server saw: {}", l.trim()); }
