@@ -13091,7 +13091,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// `osdev test bus-unanswered` (backlog/143). The supervisor is built to take `hw-enumerator` as not answering for
+/// `osdev test bus-unanswered` (backlog/fixed/143). The supervisor is built to take `hw-enumerator` as not answering for
 /// 20 s; then storage, the USB host and the NIC must all be running, with nobody asking for them.
 pub fn run_bus_unanswered(image_path: &Path, persist_path: &str, smp: u32) {
     let qemu      = crate::qemu::qemu_binary();

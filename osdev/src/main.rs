@@ -3047,7 +3047,7 @@ fn run_adopt_storm_test() {
     crate::shell_test::run_adopt_storm(&image_path, persist, 4);
 }
 
-/// `osdev test bus-unanswered` (backlog/143): `hw-enumerator` cannot be asked for the first 20 s, so no driver's
+/// `osdev test bus-unanswered` (backlog/fixed/143): `hw-enumerator` cannot be asked for the first 20 s, so no driver's
 /// device can be named at boot. Every one of them, the disk's included, must be started once it can.
 fn run_bus_unanswered_test() {
     println!("\n=== bus-unanswered: drivers whose device nobody could name at boot ===");

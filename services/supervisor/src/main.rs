@@ -1048,7 +1048,7 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
     //
     // THAT IS FOR A DEVICE THAT IS NOT THERE, NOT FOR A QUESTION NOBODY ANSWERED. Until 2026-12-22 the two were one:
     // under a storm the disk's driver was started with no disk because `hw-enumerator` was restarting, and every other
-    // PCI driver was not started and never asked for again (backlog/143). Unanswered, no driver is started and its
+    // PCI driver was not started and never asked for again (backlog/fixed/143). Unanswered, no driver is started and its
     // start is OWED ([`NameCapMap::owed`], [`start_owed`]).
     let owe = || {
         state.owed.set(state.owed.get() | owed_bit(name));
@@ -1586,7 +1586,7 @@ fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool)
 
 /// START THE DRIVERS THAT ARE OWED IT ([`NameCapMap::owed`]): asked for while `hw-enumerator` could not say which
 /// device they drive. [`reconcile`] does not reach them - one never started has no place in the map, which it reads
-/// as a driver this machine has no hardware for - so nothing did (backlog/143). A spawn that is answered clears the bit
+/// as a driver this machine has no hardware for - so nothing did (backlog/fixed/143). A spawn that is answered clears the bit
 /// itself; one still unanswered sets it again, for the next pass. Paced by the main loop's bounded wait, and ended
 /// by an answer: `hw-enumerator` is in `MANAGED`, so it is brought back like any service.
 fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &installed::Installed) {
@@ -1662,7 +1662,7 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     // One stale answer costs one more ask; more than that in a row is a reporter that is not answering
     // this question, and the driver waits for a reporter that does rather than take a guess.
     const TRIES: u32 = 3;
-    // `bus-unanswered-test`: the window a storm opens by chance, held open (backlog/143). Test builds only.
+    // `bus-unanswered-test`: the window a storm opens by chance, held open (backlog/fixed/143). Test builds only.
     #[cfg(feature = "bus-unanswered-test")]
     if gs::task::uptime_secs(ctx) < 20 {
         ctx.log_fmt(format_args!("supervisor: TEST - class {:#08x} asked and taken as unanswered", class_code));

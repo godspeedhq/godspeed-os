@@ -1,6 +1,6 @@
 # 143. A driver asked for while `hw-enumerator` is down is never started, or starts without its disk
 
-**Status: OPEN - fixed in QEMU, card owed on the T630 (2026-12-22).** Opened on the operator's word: "Yes, fix it
+**Status: FIXED (2026-12-23).** QEMU-verified; the T630 and the Wyse came through their storms, without meeting this case. Opened on the operator's word: "Yes, fix it
 with its own backlog".
 
 ## What was seen
@@ -50,16 +50,17 @@ Since `ea2a18f4` (2026-12-14, in v0.33.0) the supervisor names each PCI driver's
   card on the bus" until it restarts. It decides only whether an installed ethernet package stands the built-in
   driver down.
 
-## The cards so far (image `490bfdf5...` on the T630, `fc140502...` on the Wyse, 2026-12-23)
+## The cards (image `490bfdf5...` on the T630, `fc140502...` on the Wyse, 2026-12-23)
 
 - **T630:** three storms of `chaos max-carnage all-services 10` (seeds 217431846244025, 274271272933589,
   231107267622374): 232 kills, 12 supervisor respawns, no kernel panic. The SATA disk mounted again, and a 9.5 MiB
   file was read from it and uploaded three times. `/t.txt` was not read back.
 - **Wyse:** five such storms, 25 supervisor respawns, no kernel panic, a file read back after each.
-- **Not shown:** the fix itself. `hw-enumerator` never went unanswered in any of the eight storms, so nothing was owed
+- **Not shown:** the fix itself. `hw-enumerator` never went unanswered in any storm logged on either machine, so nothing was owed
   a start. That case rests on `osdev test bus-unanswered`.
-- **Not explained:** the T630's USB keyboard (on `ehci`) was set up again by the last storm's end, and a report from it
-  reached the driver at 09:53:25, but nothing appeared at the prompt. It was unplugged at 09:53:44, and typed after
-  being plugged back in. The log does not say which key that report was.
-
-**Next step:** on the T630, after a storm, type on the USB keyboard without unplugging it.
+- **T630 again, the same day:** more storms, two of them logged (seeds 218358680694150 and 276261681649435: 181 kills,
+  14 supervisor respawns, no kernel panic). `read /t.txt` printed `hello` after each, and the operator reports that
+  the USB keyboard typed after all three storms of the recheck without being unplugged.
+- **Seen once, not explained:** after the first set, a report from that keyboard reached `ehci` at 09:53:25 and nothing
+  appeared at the prompt; it was unplugged at 09:53:44 and typed once plugged back in. The log does not say which key
+  the report was, and the storms since have not shown it again.
