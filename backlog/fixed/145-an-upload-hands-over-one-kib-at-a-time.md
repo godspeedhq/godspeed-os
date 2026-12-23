@@ -74,3 +74,10 @@ by WiFi 1.1 MiB/s down and 876 KiB/s up. Four storms of `chaos max-carnage all-s
 458038166665, 258731893405, 421200261685), the last with the cable out: 268 kills, 20 supervisor respawns, no kernel
 panic, `read /t.txt` printing `hello` after each, on the USB keyboard by the operator's report. WiFi rejoined and the
 network time was answered after every one.
+
+**The Pi 2, image `4164900a...`, 2026-12-23 11:58:** `net speed`'s upload by cable went from 347 and 349 KiB/s
+(`backlog/137`) to 639, its download staying at 1.2 MiB/s. The 9.5 MiB upload, with no earlier figure: 293 KiB/s by
+cable, 436 after the storms, 195 by the WiFi dongle; reading the USB stick is about half of a cable upload (18.1 s of
+33.3, then 11.6 of 22.4). Downloads of the same file: 178 KiB/s by cable and 107 by the dongle, whose link dropped twice for
+about 2 s; both are `backlog/137`'s. Three storms of `chaos max-carnage all-services 10` (seeds 1042258894980,
+628140640159, 509170197706): 201 kills, 13 supervisor respawns, no kernel panic, `/t.txt` reading `hello` after each.
