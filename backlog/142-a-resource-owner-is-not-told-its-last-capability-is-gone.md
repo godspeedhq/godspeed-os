@@ -125,4 +125,53 @@ QEMU, prints its line and lives through `chaos kill-storm events 5`. QEMU's time
 
 **Card:** the Pi 2, idle for a minute, then `chaos max-carnage all-services 10`.
 
-**Next step:** the card, then the CLAUDE.md amendment, then build B.
+## The Pi 2's answer (2026-12-23), and what it changes
+
+28 looks: idle, and either side of a 10-round `max-carnage` (68 kills, 59 floods, no panic, the prompt back). Times in
+microseconds:
+
+| | median | most |
+|---|---|---|
+| in flight, as found (26 to 29 endpoints, 0 to 16 messages) | 94 | 107 |
+| in flight, cold | 81.5 | 88 |
+| tables, as found (13 to 16 tasks) | 47.5 | 55 |
+| tables, cold | 42 | 50 |
+| one full queue, warm / cold | 2.5 / 11 | 4 / 13 |
+
+- **An ordinary look is about 0.15 ms**, and 0.1 ms of it would hold the routing lock.
+- **The bound is not acceptable under one hold.** 1,856 messages are 116 full queues: about 1.5 ms at the cold figure,
+  with every send on every core waiting. Worked out from the full queue, not observed: no look met more than 16
+  messages. Every table live (224) is about 0.9 ms by the same arithmetic, under no lock.
+
+**So the lock is taken per endpoint, not across the look.** One hold is then one queue and its reply place, 17 messages,
+about 14 us cold. It is safe because a delegated capability in flight never moves from one endpoint to another:
+
+- to be sent it needs GRANT, and the kernel takes GRANT off a delegated capability wherever it is delivered or installed
+  (`narrow_embedded_for_receiver`, called by `install_received_caps` and `narrow_installed`), so only the owner can
+  send one;
+- the owner is the caller, so it is sending nothing while it asks;
+- so a capability in flight goes one way: blocked sender's record, that endpoint's queue, the receiver's mark, the
+  receiver's table. The look reads in that same order, so one that moves during the look is met later, never missed.
+
+The order is what the answer rests on, so it is a rule in `scripts/source_order_check.py`, with mutants for a stage
+moved and for a mark not set under the hold that dequeues.
+
+**To check while building:** whether a port runs the syscall with interrupts masked throughout, which would hold off
+that core's tick for the whole look and not one endpoint of it.
+
+## The CLAUDE.md amendment proposed (NOT MADE: it waits for approval)
+
+Section 4.4, a row in the table of mechanisms:
+
+> | `ResourceHeld` (58) | tell a resource's owner whether any capability to it still exists | 7.10 |
+
+Section 7.10, a bullet after "Revoke":
+
+> - **Held = look.** The owner may ask whether any capability to a resource it owns still exists (`ResourceHeld`,
+>   syscall 58, gated by ownership exactly as `resource_revoke` is). The kernel looks, in messages in flight and then
+>   in the live tasks' tables, and answers yes or no, never who. It keeps no count, so there is nothing to drift, and
+>   it wakes nobody. "No" is final: a holder can neither copy nor pass on a delegated capability, so only the owner can
+>   make another. "Yes" may be a moment old. The owner's own copy counts. What to do with the answer is the owner's
+>   (26.10): `net-stack` frees a dead client's connection.
+
+**Next step:** the amendment's approval, then build it.
