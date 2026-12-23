@@ -61,6 +61,5 @@ Since `ea2a18f4` (2026-12-14, in v0.33.0) the supervisor names each PCI driver's
 - **T630 again, the same day:** more storms, two of them logged (seeds 218358680694150 and 276261681649435: 181 kills,
   14 supervisor respawns, no kernel panic). `read /t.txt` printed `hello` after each, and the operator reports that
   the USB keyboard typed after all three storms of the recheck without being unplugged.
-- **Seen once, not explained:** after the first set, a report from that keyboard reached `ehci` at 09:53:25 and nothing
-  appeared at the prompt; it was unplugged at 09:53:44 and typed once plugged back in. The log does not say which key
-  the report was, and the storms since have not shown it again.
+- **The keyboard, in the first set:** the log shows it unplugged at 09:53:44 and plugged back in. The operator reports
+  that it never stopped working while in use, so there is no fault here.

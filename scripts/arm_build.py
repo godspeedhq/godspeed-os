@@ -184,6 +184,10 @@ def main():
                     help="build `fs` with the crash-window feature: a transaction touching /cutme... "
                          "holds the commit-to-checkpoint window open for 10 s, so a power cut is "
                          "guaranteed to land inside it")
+    ap.add_argument("--report-lost", action="store_true",
+                    help="TEST IMAGE (backlog/fixed/144): the supervisor that starts the storage driver never hears "
+                         "of the USB disk, so there is no storage until that supervisor is killed "
+                         "(`chaos kill-storm supervisor 1`) and the next one adopts the driver")
     ap.add_argument("--qemu", action="store_true",
                     help="target QEMU emulation (identity DWC2 DMA in services/dwc2); "
                          "default is real-Pi hardware (VideoCore bus alias)")
@@ -240,7 +244,8 @@ def main():
             # `examples-test` adds the five examples nothing else ever spawns. Same feature the x86
             # `osdev test examples` uses, so what is proven here is the same thing proven there.
             feats = ["--features",
-                     "bare-metal,examples-test" if args.examples else "bare-metal"]
+                     "bare-metal" + (",examples-test" if args.examples else "")
+                                  + (",report-lost-test" if args.report_lost else "")]
         elif svc == "dwc2" and args.qemu:
             feats = ["--features", "qemu"]
         elif svc == "fs" and args.crash_window:

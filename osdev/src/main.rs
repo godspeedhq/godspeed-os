@@ -1608,8 +1608,11 @@ fn cmd_image(mode: &str) {
         "iso-xsend"   => cmd_build_perf_iso("iso-xsend"),
         "iso-xlife"   => cmd_build_perf_iso("iso-xlife"),
         "s8"          => cmd_build_idle(),
+        // The build `osdev test bus-unanswered` boots, for a PC: no driver's device can be named for the first 20 s
+        // (backlog/fixed/143). A TEST image, never a daily one.
+        "bus-unanswered" => cmd_build_bare_metal_with("bus-unanswered-test"),
         other => {
-            eprintln!("image: unknown --mode '{}'; valid: bare-metal, iommu-fault, blockdev, perf, perf-brutal, identity, stress, adv, chaos, fuzz, b2-only, bp2-only, iso-bp3, iso-bp5, iso-bp7, iso-bp9, iso-bp10, iso-s3, iso-s5, iso-s9, iso-c7, iso-xsend, iso-xlife, s8", other);
+            eprintln!("image: unknown --mode '{}'; valid: bare-metal, iommu-fault, blockdev, perf, perf-brutal, identity, stress, adv, chaos, fuzz, b2-only, bp2-only, iso-bp3, iso-bp5, iso-bp7, iso-bp9, iso-bp10, iso-s3, iso-s5, iso-s9, iso-c7, iso-xsend, iso-xlife, s8, bus-unanswered", other);
             std::process::exit(1);
         }
     }
