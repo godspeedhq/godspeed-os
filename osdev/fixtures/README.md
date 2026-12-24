@@ -35,6 +35,7 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `kind-nic-0.1.0.gsp` | `osdev test driver-packages` | takes the ethernet device over from `nic-driver` and reads its MAC (e1000 or RTL8168), read-only |
 | `kind-chip-0.1.0.gsp` | `osdev test driver-packages` | names one chip, the RTL8139 (`hw_pci_id = "10ec:8139"`), on a machine that has an e1000 first, and reads its MAC, read-only |
 | `kind-nochip-0.1.0.gsp` | `osdev test driver-packages` | the same package naming the RTL8168 (`10ec:8168`), which QEMU has not got: it must not be started |
+| `kind-bykind-0.1.0.gsp` | `osdev test driver-packages` | asks for its device by kind (`hw_device = "nic"`), not by class, says which card it was given and touches nothing |
 | `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | drives QEMU's FTDI serial adapter (`0403:6001`) through its host with `gs::driver::bus` |
 | `kind-stick-0.1.0.gsp` | `osdev test driver-packages` | a SCSI INQUIRY to QEMU's USB stick (`46f4:0001`) through `ehci`, which the suite builds with `bind-any-class` (no image does) |
 | `kind-cfg-0.1.0.gsp` | `osdev test driver-packages` | asks for `pci_cfg`, which no package is given; install must refuse it. The CLI now refuses to package this, so it is kept as built |
@@ -44,7 +45,7 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `sim-registry-root.der` | `osdev test self-hosted-registry` | a TEST certificate authority (P-384, "Godspeed Simulated Registry Root", 2026 to 2036) whose key was thrown away once it signed the certificate below; the suite puts it in the guest's roots folder |
 | `sim-registry.pem`, `sim-registry.key` | `scripts/simulated_registry.py` | the simulated domain's certificate (P-256, `registry.10-0-2-2.sslip.io`, signed by the root above) and its private key, for the folder server. The key is a TEST secret, committed on purpose: it is trusted only by a machine whose roots folder holds `sim-registry-root.der`, which only that suite puts there |
 
-`kind-nic`, `kind-chip`, `kind-nochip`, `kind-usb`, `kind-stick`, `kind-rtl` and `kind-dongle` are the driver template changed in two places,
+`kind-nic`, `kind-chip`, `kind-nochip`, `kind-bykind`, `kind-usb`, `kind-stick`, `kind-rtl` and `kind-dongle` are the driver template changed in two places,
 its contract (the device it names) and `src/main.rs`. `dep-*` were made from the `hello-service` template; their
 projects are kept beside the CLI's examples, outside this tree.
 

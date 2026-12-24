@@ -109,18 +109,35 @@ pub fn device_key(c: &check::Contract) -> Option<u32> {
 struct Held {
     /// What its contract names ([`device_key`]).
     key: u32,
-    /// Which device on the bus that was, or 0 for a device on no bus.
-    bdf: u32,
+    /// The PCI class that device is looked for by, whether the contract named it by class or by kind ([`on_bus`]);
+    /// `None` for a device no bus has.
+    class: Option<u32>,
+    /// Which device on the bus that is: `Some(0)` for one on no bus, `None` when a respawned supervisor could not ask.
+    bdf: Option<u32>,
     /// The built-in driver of THIS device, stood down while the package holds it, and given it back after. `None` when
     /// no built-in driver drives it - a second card of a class whose first a built-in driver keeps (backlog/127).
     from: Option<&'static str>,
 }
 
 impl Held {
-    /// Are these one device? By address on a bus; by kind for a device on none.
+    /// Are these one device? By address where both are known, and by class, or by kind, where one is not: a device that
+    /// could not be asked about is taken to be the same one, since two drivers on one device cost the machine.
     fn same(&self, o: &Held) -> bool {
-        if self.bdf != 0 || o.bdf != 0 { self.bdf == o.bdf } else { self.key == o.key }
+        match (self.bdf, o.bdf) {
+            (Some(a), Some(b)) if a != 0 || b != 0 => a == b,
+            _ => self.class.unwrap_or(self.key) == o.class.unwrap_or(o.key),
+        }
     }
+}
+
+/// The question whose answer names the device a contract is given for the flags `hw`: a PCI class, and the chip when the
+/// contract names one. `None` for a device no bus has. Asked at a start and again by a respawned supervisor, so both
+/// record the same device.
+fn on_bus(c: &check::Contract, hw: u32) -> Option<(u32, Option<(u16, u16)>)> {
+    use godspeed_sdk::service_context::hwclass;
+    if hw & hwclass::PCI != 0 { return Some((hw & 0x00FF_FFFF, c.pci_id)); }
+    if hw & !hwclass::PCI_CONFINE == hwclass::EHCI { return Some((crate::EHCI_CLASS, None)); }
+    crate::kind_bus_class(hw).map(|class| (class, None))
 }
 
 /// A device key as a person reads it.
@@ -561,10 +578,13 @@ impl Installed {
         if c.kind != Kind::Driver { return; }
         let holder = match (device_key(&c.contract), c.contract.usb) {
             (Some(key), _) => {
-                // WHICH device it holds is asked again. Unanswered, the built-in driver of its class is taken to be the
-                // one it displaced: a driver kept stopped costs its device, two on one device cost the machine.
+                // WHICH device it holds is asked again, by the question its start asked. Unanswered, the built-in
+                // driver of its class is taken to be the one it displaced, and the device to be any of its class
+                // ([`Held::same`]): a driver kept stopped costs its device, two on one device cost the machine.
+                let hw = device_grant(&c.contract).map(|g| g.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE));
+                let ask = hw.ok().and_then(|hw| on_bus(&c.contract, hw));
                 #[cfg(has_hw_enumerator)]
-                let bdf = if key & KIND_KEY == 0 { crate::ask_bdf_answer(ctx, key, c.contract.pci_id) } else { Some(0) };
+                let bdf = match ask { Some((class, id)) => crate::ask_bdf_answer(ctx, class, id), None => Some(0) };
                 #[cfg(not(has_hw_enumerator))]
                 let bdf = Some(0);
                 let from = match bdf.map(|b| self.driver_of(ctx, key, c.contract.pci_id, b)) {
@@ -574,7 +594,7 @@ impl Installed {
                         self.in_tree_driver(key)
                     }
                 };
-                self.device_of(pkg, Some(Held { key, bdf: bdf.unwrap_or(0), from }));
+                self.device_of(pkg, Some(Held { key, class: ask.map(|(class, _)| class), bdf, from }));
                 from
             }
             (None, Some((v, p))) => { self.usb_of(pkg, Some((v, p))); self.in_tree_usb_driver((v, p)) }
@@ -791,7 +811,7 @@ impl Installed {
             }
             req.dma_pages = grant.dma_pages;
             req.hw_clock_hz = checked.contract.clock_hz;
-            let mine = Held { key, bdf: req.bdf, from: None };
+            let mine = Held { key, class: on_bus(&checked.contract, req.hw_flags).map(|(class, _)| class), bdf: Some(req.bdf), from: None };
             if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.device.is_some_and(|d| d.same(&mine))) {
                 return Err(text(format_args!("its device ({}) is driven already by the installed {}", device_text(key).as_str(), other.name())));
             }

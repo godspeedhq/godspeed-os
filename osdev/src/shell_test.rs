@@ -12780,6 +12780,29 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "a driver whose chip this machine has not got is refused, and the refusal names the chip");
     check!(!log.contains("nic-driver stood down") && running(&tasks, "nic-driver"), "and nothing is stopped for it");
 
+    // ONE HOLDER PER DEVICE, THROUGH A SUPERVISOR'S RESTART AND HOWEVER IT WAS ASKED FOR. `kind-bykind` asks by kind
+    // (`nic`) and is given the e1000 by its address. A respawned supervisor recorded it with no address, so `kind-nic`,
+    // which asks by class, was given the same card: two drivers on one device (found by the commit's security review).
+    let from = buf.lock().unwrap().len();
+    let _ = run!(b"godspeed install /users/default/kind-bykind-0.1.0.gsp yes\r", 240);
+    let _ = collect_until(&buf, &mut cursor, b"kind-bykind: given", Duration::from_secs(10));
+    thread::sleep(Duration::from_secs(1));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("kind-bykind: given 8086:100e"), "a package that asks by kind is given the first network card");
+    let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
+    let _ = run!(b"sleep 5\r", 60);
+    let second = run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r", 240);
+    let tasks = run!(b"status\r", 60);
+    check!(storm.contains("recovered: 1/1") && second.contains("driven already by the installed godspeed/kind-bykind")
+               && !tasks.contains("godspeed/kind-nic"),
+           "after the supervisor restarts, a second package is still refused the card the first one holds");
+    let from = buf.lock().unwrap().len();
+    let _ = run!(b"godspeed uninstall godspeed/kind-nic yes\r", 120);
+    let _ = run!(b"godspeed uninstall godspeed/kind-bykind yes\r", 120);
+    let _ = run!(b"sleep 3\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("nic-driver started again"), "and nic-driver starts again when that card is given back");
+
     // A DRIVER OF A USB DEVICE: no registers of its own. `xhci` bound the adapter at boot and reported it, so the
     // package starts when it is installed, with `xhci` as its peer, and drives the device through it.
     let usb = run!(b"godspeed install /kind-usb-0.1.0.gsp yes\r", 240);

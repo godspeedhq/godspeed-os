@@ -22,13 +22,18 @@ Points 1, 2, 4 and 7 as designed, with no kernel change. Two things differ from 
 - **`hw_pci_id` beside `hw_device` is refused.** On a system-on-chip the kind is what is given, and the ID would have
   been dropped without a word (26.7).
 
-`osdev test driver-packages`, on a machine with an e1000 first on the bus and an RTL8139 second: 48 passed, 0 failed.
+`osdev test driver-packages`, on a machine with an e1000 first on the bus and an RTL8139 second: 51 passed, 0 failed.
 
 - A package naming `10ec:8139` is given the RTL8139 (`00:05.0`) and reads its MAC; `nic-driver` keeps the e1000.
 - After the supervisor is killed, both still run and `nic-driver` is not stopped.
 - A second package of the class is given the e1000, and only then is `nic-driver` stopped. Uninstalling the first does
   not start it again; uninstalling the second does.
 - A package naming `10ec:8168`, which QEMU has not got, is refused by its ID, and nothing is stopped.
+- One device has one holder through a supervisor's restart, however the package asked for it. The first version did
+  not hold this: a respawned supervisor recorded a package that asks by kind (`hw_device = "nic"`), or one whose device
+  it could not ask about, with no address, so a second package was given the same card. Found by a security review of
+  the commit; the check fails without the fix (50 passed, 1 failed). A device that cannot be asked about is now taken
+  to be any of its class.
 
 `kinds` 20 and 0, the shell suite 275 and 0 (4 skipped), identity 25 and 0.
 
