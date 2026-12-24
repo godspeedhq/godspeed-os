@@ -1,6 +1,6 @@
 # 32. The `fs` suites run in no gate, and two of them were red
 
-**Status: `osdev test fs-all` runs 33 suites in ~60 minutes, last full green 33 of 33
+**Status: `osdev test fs-all` runs 34 suites in ~60 minutes, last full green 33 of the 33 there were
 (2026-09-22, re-run after the journal-reporting change), and
 `.github/workflows/storage.yml` runs it in CI. ONE THING REMAINS OPEN, and it is not technical: that
 workflow is `workflow_dispatch` only, because push triggers across this project are deliberately

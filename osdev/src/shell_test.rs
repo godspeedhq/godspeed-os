@@ -9490,6 +9490,94 @@ pub fn run_fs_twoclient(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// backlog/75: a directory block that cannot be read ONCE, while a write asks whether its name is taken.
+///
+/// The `lost-lookup-test` build fails every such lookup of a name beginning `flaky` that is already there, and
+/// the read after it works, which is what a USB stick that drops one read does. "Could not look" is not "the
+/// name is free": each of these must be REFUSED. Taken for free, it puts a second entry of the same name beside
+/// the first, and `dir` shows the name twice, as it did on the Pi 2's stick.
+pub fn run_fs_lostlookup(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("fs-lostlookup: PASS - {}", $label); pass += 1; }
+        else { println!("fs-lostlookup: FAIL - {}", $label); fail += 1; }
+    }; }
+
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => { eprintln!("fs-lostlookup: QEMU launch failed: {e}"); std::process::exit(1); } };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("fs-lostlookup: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); eprintln!("fs-lostlookup: never reached a prompt"); std::process::exit(1);
+    }
+
+    let mut ask = |cmd: &str| -> String {
+        send(&mut write_half, format!("{cmd}\r").as_bytes());
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(90)).unwrap_or_default()
+    };
+    ask("write /flaky.txt first-content");
+    ask("write /plain.txt plain-content");
+    ask("mkdir /flakydir");
+    let wrote   = ask("write /flaky.txt second-content");
+    let made    = ask("mkdir /flakydir");
+    let made_p  = ask("mkdir /flakydir parents");
+    let renamed = ask("rename /plain.txt flaky.txt");
+    ask("mkdir /sub");
+    ask("write /sub/mover.txt mover-content");
+    let moved   = ask("move /sub/mover.txt /flaky.txt");
+    let listing = ask("dir /");
+    let content = ask("read /flaky.txt");
+    let fsck    = ask("drives check");
+
+    let w = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    child.kill().ok(); child.wait().ok();
+    let _ = std::fs::write("build/tests/fs_lostlookup_serial.log", &w);
+
+    let injected = |s: &str| s.contains("[lost-lookup-test]");
+    let entries = |name: &str| listing.lines().filter(|l| l.split_whitespace().next() == Some(name)).count();
+    check!(injected(&wrote) && injected(&made) && injected(&made_p) && injected(&renamed) && injected(&moved),
+           "the read was lost under each of write, mkdir, mkdir parents, rename and move");
+    check!(entries("flaky.txt") == 1, format!("flaky.txt is listed once (listed {} times)", entries("flaky.txt")));
+    check!(entries("flakydir") == 1 || entries("flakydir/") == 1,
+           format!("flakydir is listed once (listed {} times)", entries("flakydir") + entries("flakydir/")));
+    check!(entries("plain.txt") == 1, "the file whose rename was refused keeps its name");
+    check!(content.contains("first-content"), "the file that was there still holds what it held");
+    check!(!wrote.contains("wrote "), "the write is not said to have worked");
+    check!(!made.contains("created ") && !made_p.contains("created "), "neither mkdir is said to have worked");
+    check!(fsck.contains("0 bad"), "drives check finds no bad block");
+
+    println!("\nfs-lostlookup: {pass} passed, {fail} failed  (serial -> build/tests/fs_lostlookup_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// Carnage §3.5, second bullet: a client timeout on the OTHER side of the commit.
 ///
 /// `fs-dupop` loses the reply to a move that ALREADY RAN. This discards the request BEFORE it runs,

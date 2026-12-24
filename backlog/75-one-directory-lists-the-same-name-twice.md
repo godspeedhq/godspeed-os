@@ -1,6 +1,40 @@
 # 75. One directory lists the same name twice
 
-**Status: OPEN - seen once, 2026-10-06, on the Pi 2's USB stick; not investigated. No cause is claimed here.**
+**Status: OPEN (2026-12-24): a cause found, reproduced and fixed in QEMU; a card owed.** Seen once, 2026-10-06, on the
+Pi 2's USB stick. The cause below produces exactly that listing. That it is what happened on that stick is likely and
+not shown.
+
+## The cause found (2026-12-24)
+
+`fs` looks a name up before it makes an entry (`dir_find`, `services/fs/src/main.rs`), and a directory block that could
+not be read gave the same answer as a name that is not there. The write then added a new entry, and its own read of the
+same block, a moment later, worked. The transaction committed, because nothing in it had failed. One lost read is all it
+takes, and the Pi's USB sticks do lose one and answer the next (`td_read` in the same file records it on hardware).
+
+`osdev test fs-lostlookup` loses that one read under each operation. Before the fix, `dir` listed `flaky.txt` four times
+and `flakydir` twice, from `write`, `mkdir`, `rename` and `move`. Two things were worse than the listing:
+
+- each operation said it had worked;
+- `read` returned the OLD content, because a lookup finds the first entry and the new one was second.
+
+**Fixed:** the lookup now returns an error for "could not look", which the compiler makes every caller handle, and the
+write is refused with nothing changed.
+
+**Checked in QEMU (2026-12-24):** `fs-lostlookup` 3 passed and 5 failed before the fix, 8 and 0 after. All 34 storage
+suites pass, 33 in one run and `fs-lyingflush` run again alone, because the host's linker failed before it started. The
+shell suite 275 and 0 (4 skipped), identity 25 and 0, file-cap 19 and 0.
+
+**What it does not cover:**
+
+- **A stick that has the entries already keeps them.** `delete <name>` removes the first, which is the one `read` shows;
+  the other then answers to the name. Nothing is lost until the second `delete`.
+- **`drives check` does not notice two entries of one name.** It walks the tree by blocks, and never compares names.
+- **A read that fails while only LOOKING still says "not found"** (`stat`, `read`, `delete`). It changes nothing, and it
+  names the wrong reason.
+- **A drive that answers with an OLD copy of the block**, checksum and all, would still look like a free name.
+
+**Card, on the Pi 2 with that stick:** `dir /` for the pairs, `read` and `delete` each once, `dir /` again; then
+`chaos max-carnage all-services 10 yes` and `dir /`: no name listed twice.
 
 ## What was seen
 

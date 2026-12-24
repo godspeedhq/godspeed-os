@@ -139,7 +139,7 @@ is the trap this project has hit most:
 
 ```
 osdev build                 # the commandment checks, redteam probes and checkers
-osdev test fs-all           # 33 suites, every storage suite
+osdev test fs-all           # 34 suites, every storage suite
 osdev test shell
 osdev test files
 ```

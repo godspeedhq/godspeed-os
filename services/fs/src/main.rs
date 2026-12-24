@@ -201,6 +201,8 @@ const COMMIT_CRC_OFF: usize = 508;
 // limit - a too-deep tree is refused loudly rather than risking the service stack.
 const MAX_TREE_DEPTH: u32 = 64;
 
+/// Why a write that had to look in a directory first was refused. Under 64 bytes, which is what the shell shows.
+const DIR_UNREAD: &str = "the directory could not be read; nothing was changed";
 /// How long the `crash-window` build holds the commit-to-checkpoint window open, in seconds.
 /// Long enough to reach for a plug and short enough that an accidental arm is not a wedge.
 #[cfg(feature = "crash-window")]
@@ -3311,29 +3313,39 @@ fn replay_window(_ctx: &ServiceContext) {}
         Entry { itype: ITYPE_DIR, sealed: false, size: 0, first_block: self.root_first_block, block_count: self.root_block_count, loc: None }
     }
 
-    /// Find `name` among a directory's entries; returns the child (with its on-disk loc).
-    fn dir_find(&self, ctx: &ServiceContext, dir: &Entry, name: &[u8]) -> Option<Entry> {
+    /// Find `name` among a directory's entries; returns the child (with its on-disk loc), `Ok(None)` when every
+    /// block was read and none holds it.
+    ///
+    /// **A block that could not be read is an `Err`, never `Ok(None)`.** Everything that makes an entry asks here
+    /// whether the name is taken, and "could not look" read as "it is free" put a second entry of the same name
+    /// beside the first when the next read worked, as a USB stick's does (backlog/75, `osdev test fs-lostlookup`).
+    fn dir_find(&self, ctx: &ServiceContext, dir: &Entry, name: &[u8]) -> Result<Option<Entry>, &'static str> {
         for bi in 0..dir.block_count {
             let block = dir.first_block + bi;
-            let blk = self.td_read(ctx, block)?;
+            let blk = self.td_read(ctx, block).ok_or(DIR_UNREAD)?;
             for slot in 0..RECS_PER_BLOCK {
                 let o = slot * REC_SIZE;
                 if blk[o] == ITYPE_FREE { continue; }
                 let nl = blk[o + 1] as usize;
                 if nl == 0 || nl > NAME_MAX { continue; }
                 if &blk[o + 2..o + 2 + nl] == name {
-                    return Some(Entry {
+                    #[cfg(feature = "lost-lookup-test")]
+                    if self.txn_active && name.starts_with(b"flaky") {
+                        ctx.log("fs: [lost-lookup-test] the directory block holding this name could not be read, once");
+                        return Err(DIR_UNREAD);
+                    }
+                    return Ok(Some(Entry {
                         itype: blk[o],
                         size: rec_size(&blk, o),
                         sealed: rec_is_sealed(&blk, o),
                         first_block: u64_at(&blk, o + 48),
                         block_count: u64_at(&blk, o + 56),
                         loc: Some(Loc { block, slot }),
-                    });
+                    }));
                 }
             }
         }
-        None
+        Ok(None)
     }
 
     fn walk(&self, ctx: &ServiceContext, path: &[u8]) -> Option<Entry> {
@@ -3347,7 +3359,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         let mut cur = self.root_entry();
         for comp in components(path) {
             if cur.itype != ITYPE_DIR { return None; }
-            cur = self.dir_find(ctx, &cur, comp)?;
+            cur = self.dir_find(ctx, &cur, comp).ok()??;
         }
         if cacheable {
             let mut c = WalkCache { len: path.len(), path: [0; WALK_CACHE_PATH], entry: Some(cur) };
@@ -3364,7 +3376,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         for comp in components(path) {
             if let Some(name) = last {
                 if cur.itype != ITYPE_DIR { return None; }
-                cur = self.dir_find(ctx, &cur, name)?;
+                cur = self.dir_find(ctx, &cur, name).ok()??;
             }
             last = Some(comp);
         }
@@ -3485,7 +3497,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         let (mut parent, name) = self.walk_parent(ctx, path).ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
         if !valid_name(name) { return Err("bad name"); }
-        if self.dir_find(ctx, &parent, name).is_some() { return Err("already exists"); }
+        if self.dir_find(ctx, &parent, name)?.is_some() { return Err("already exists"); }
         let first = self.alloc_run(ctx, 1)?;
         let mut blk = [0u8; BLOCK];
         if !self.td_write(ctx, first, &mut blk) { return Err("dir block init failed"); }
@@ -3512,7 +3524,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         let mut cur = self.root_entry();
         for comp in components(path) {
             if cur.itype != ITYPE_DIR { return Err("a path component is not a directory"); }
-            match self.dir_find(ctx, &cur, comp) {
+            match self.dir_find(ctx, &cur, comp)? {
                 Some(child) => cur = child,
                 None => {
                     if !valid_name(comp) { return Err("bad name"); }
@@ -3520,7 +3532,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                     let mut blk = [0u8; BLOCK];
                     if !self.td_write(ctx, first, &mut blk) { return Err("dir block init failed"); }
                     self.dir_add(ctx, &mut cur, comp, ITYPE_DIR, 0, first, 1)?;
-                    cur = self.dir_find(ctx, &cur, comp).ok_or("created dir not found")?;
+                    cur = self.dir_find(ctx, &cur, comp)?.ok_or("created dir not found")?;
                 }
             }
         }
@@ -3532,7 +3544,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         let (mut parent, name) = self.walk_parent(ctx, path).ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
         if !valid_name(name) { return Err("bad name"); }
-        let existing = self.dir_find(ctx, &parent, name);
+        let existing = self.dir_find(ctx, &parent, name)?;
         // A sealed file is frozen: overwriting it here would be a new extent under the same name,
         // which is exactly the rewrite the seal exists to refuse.
         if existing.as_ref().map_or(false, |e| e.sealed) { return Err("file is sealed - its content cannot be changed"); }
@@ -3645,7 +3657,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         let (mut parent, name) = self.walk_parent(ctx, path).ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent is not a directory"); }
         if !valid_name(name) { return Err("bad name"); }
-        let existing = self.dir_find(ctx, &parent, name);
+        let existing = self.dir_find(ctx, &parent, name)?;
         if let Some(ref e) = existing {
             if !is_file(e.itype) { return Err("path is a directory"); }
             // A SEALED FILE IS FROZEN HERE TOO, and this check was missing.
@@ -3939,7 +3951,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         if !valid_name(newname) { return Err("bad new name"); }
         let (parent, oldname) = self.walk_parent(ctx, path).ok_or("path not found")?;
         if parent.itype != ITYPE_DIR { return Err("parent not a directory"); }
-        if self.dir_find(ctx, &parent, newname).is_some() { return Err("name already exists"); }
+        if self.dir_find(ctx, &parent, newname)?.is_some() { return Err("name already exists"); }
         for bi in 0..parent.block_count {
             let block = parent.first_block + bi;
             let mut blk = self.td_read(ctx, block).ok_or("dir read failed")?;
@@ -4640,7 +4652,7 @@ fn replay_window(_ctx: &ServiceContext) {}
         let (mut dparent, dname) = self.walk_parent(ctx, dst).ok_or("dest path not found")?;
         if dparent.itype != ITYPE_DIR { return Err("dest not a directory"); }
         if !valid_name(dname) { return Err("bad dest name"); }
-        if self.dir_find(ctx, &dparent, dname).is_some() { return Err("dest exists"); }
+        if self.dir_find(ctx, &dparent, dname)?.is_some() { return Err("dest exists"); }
         let (sparent, sname) = self.walk_parent(ctx, src).ok_or("source not found")?;
         // Same directory → it's a rename (avoids the grow-stale-parent hazard).
         if sparent.first_block == dparent.first_block {

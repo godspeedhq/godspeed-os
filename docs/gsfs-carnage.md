@@ -1,6 +1,6 @@
 # GSFS maximum carnage - the guarantees, written down, then attacked
 
-**Status, as of 2026-09-22.** `osdev test fs-all` runs **33 suites**, all passing together (~60 min, each in its own process). That sweep is the point: two of them were sitting RED with nothing watching, and BOTH were faults in the TEST rather than the filesystem - `fs-tear-detect` assumed a precondition instead of establishing it, and `fs-tear`'s probe did not recognise one of the two answers its own oracle calls legal. A suite that rots quietly is what `backlog/32` exists to prevent.
+**Status, as of 2026-09-22.** `osdev test fs-all` runs **34 suites** (~60 min, each in its own process). The 33 there were on that date all passed together; `fs-lostlookup` was added 2026-12-24 (3.7). That sweep is the point: two of them were sitting RED with nothing watching, and BOTH were faults in the TEST rather than the filesystem - `fs-tear-detect` assumed a precondition instead of establishing it, and `fs-tear`'s probe did not recognise one of the two answers its own oracle calls legal. A suite that rots quietly is what `backlog/32` exists to prevent.
 
 Built and passing in QEMU: torn writes (`fs-tear`, nine operations and 220 tear points, §3.1),
 resource exhaustion (`fs-full` 14/0, `fs-metafull`), power cuts aimed and random (`fs-window` 8/0,
@@ -666,6 +666,12 @@ test: a MISSING completion costs the caller its full 30 s deadline **by design**
 retries a busy device that long), so nine injections starved the verification phase of clock and
 `drives check` reported nothing - indistinguishable from corruption at a glance. And the warm-up is
 measured, not guessed: a boot consumes ~795 completions.
+
+- **One directory read lost, the next one good - BUILT (`fs-lostlookup`, 2026-12-24), and it found a real gap.** Every
+  write asks first whether its name is taken, and a block that could not be read answered "no". When the read after
+  it worked, `write`, `mkdir`, `rename` and `move` each put a second entry of the same name beside the first, said
+  they had worked, and `read` went on returning the old file. Fixed: the lookup says "could not look" apart from
+  "not there", and the write is refused with nothing changed (`backlog/75`).
 
 ### 3.8a Power cuts, deliberately and at random - BUILT (`fs-window` 8/0, `fs-churn` 8/0)
 
