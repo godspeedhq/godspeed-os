@@ -1,6 +1,6 @@
 # 142. A resource's owner is not told when the last capability to it is gone
 
-**Status: OPEN (2026-12-23): built and checked in QEMU, cards owed.** Opened on the operator's word, choosing the kernel over the shell for
+**Status: OPEN (2026-12-24): built, checked in QEMU, and carded on the Pi 2 and the Pi 4; the VisionFive and x86 cards owed.** Opened on the operator's word, choosing the kernel over the shell for
 `backlog/fixed/139` 4: "Lets go for the kernel ... we'll tackle this kernel suggestion separately in its new
 backlog." Kernel work: designed and put to the operator before anything is built.
 
@@ -239,4 +239,18 @@ NOT ruled out, and only a board can say.
 **Not covered:** a peer whose connection was established and never accepted, because the program that listened ended,
 holds its slot until the peer lets go; it has no resource to ask about.
 
-**Still to do:** a card on every port.
+## The cards (2026-12-24, image `11b2de1b`)
+
+`net speed` was quit with `q` until the connection table was full, then run once more and left to finish. Then
+`chaos max-carnage all-services 10`, and the same two checks again.
+
+| | Pi 2 | Pi 4 |
+|---|---|---|
+| `fcap abandon`, before and after chaos | ok, `fs` released 63 | ok, `fs` released 63 |
+| dead connections released when a slot was needed | 3, and connected in the same second | 3, and connected in the same second |
+| that run, by cable | 1010 KiB/s down, 663 KiB/s up | 7.1 MiB/s down, 1.8 MiB/s up |
+| chaos | 60 kills, no kernel panic | 73 kills, no kernel panic |
+
+The Pi 4's first download after chaos was slow (2.4 MiB/s) for a reason of its own: `backlog/146`.
+
+**Still to do:** a card on the VisionFive and on x86.
