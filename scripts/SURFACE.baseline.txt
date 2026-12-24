@@ -10,6 +10,7 @@ contract constraint $.capabilities.hw_mmio[] pattern="^0x[0-9a-fA-F]+\\+0x[0-9a-
 contract constraint $.capabilities.hw_pci_bar maximum=5
 contract constraint $.capabilities.hw_pci_bar minimum=0
 contract constraint $.capabilities.hw_pci_class pattern="^[0-9a-fA-F]{6}$"
+contract constraint $.capabilities.hw_pci_id pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
 contract constraint $.capabilities.hw_pio[] pattern="^0x[0-9a-fA-F]+\\+0x[0-9a-fA-F]+$"
 contract constraint $.capabilities.hw_usb pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
 contract constraint $.capabilities.ipc_receive[] pattern="^[a-z][a-z0-9-]*$"
@@ -37,6 +38,7 @@ contract key $.capabilities.hw_interrupt
 contract key $.capabilities.hw_mmio
 contract key $.capabilities.hw_pci_bar
 contract key $.capabilities.hw_pci_class
+contract key $.capabilities.hw_pci_id
 contract key $.capabilities.hw_pci_irq
 contract key $.capabilities.hw_pio
 contract key $.capabilities.hw_usb
@@ -59,6 +61,7 @@ contract key $.resources.memory.limit
 contract key $.resources.memory.request
 contract key $.version
 contract required $.capabilities
+contract required $.capabilities.hw_pci_class
 contract required $.name
 contract required $.resources
 contract required $.resources.memory
@@ -81,6 +84,7 @@ contract type $.capabilities.hw_mmio[] string
 contract type $.capabilities.hw_pci_bar integer
 contract type $.capabilities.hw_pci_bar string
 contract type $.capabilities.hw_pci_class string
+contract type $.capabilities.hw_pci_id string
 contract type $.capabilities.hw_pci_irq boolean
 contract type $.capabilities.hw_pio array
 contract type $.capabilities.hw_pio[] string

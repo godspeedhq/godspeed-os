@@ -36,6 +36,8 @@
     "capabilities": {
       "type": "object",
       "additionalProperties": false,
+      "anyOf": [{ "not": { "required": ["hw_pci_id"] } }, { "required": ["hw_pci_class"] }],
+      "not": { "required": ["hw_pci_id", "hw_device"] },
       "properties": {
         "ipc_send": {
           "type": "array",
@@ -92,6 +94,11 @@
           "type": "string",
           "pattern": "^[0-9a-fA-F]{6}$",
           "description": "ANY PCI device, named by the industry-standard 24-bit (class, subclass, prog-if) triple as six hex digits - e.g. \"010601\" AHCI, \"020000\" ethernet, \"0c0330\" xHCI. A driver for a device this kernel has never heard of needs NO kernel change: the supervisor puts the code in the spawn request and the PCI scan answers it. The runtime BAR ADDRESS is the one fact never written down (step D1)."
+        },
+        "hw_pci_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$",
+          "description": "WHICH device of `hw_pci_class`, by its vendor and device IDs (`10ec:8139`), for a driver written for one chip. It narrows the class and never replaces it: the class is what the kernel checks the named device against. The supervisor asks `hw-enumerator` for that device and starts the driver on it or not at all, never on another of the class. Without it the driver is given the first device of its class. Of two identical devices it is the first on the bus. Not with `hw_device`: a device on the board has no PCI ID (backlog/127)."
         },
         "hw_pci_bar": {
           "description": "Which BAR holds this device's registers - an INDEX (xHCI 0, AHCI 5), never an address - or \"auto\" for the first mapped MEMORY BAR. Belongs to the DRIVER, not the bus, which is why the contract states it.",

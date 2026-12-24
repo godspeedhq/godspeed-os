@@ -1348,8 +1348,8 @@ restart, with nothing cached between. An installed package:
 2. Runs under its package name, `publisher/name`, which no built-in service can hold, so it can never stand in for one when a client reacquires a name.
 3. Is restarted at most five times in one supervisor's lifetime (`RESTARTS_MAX`), then left down, loudly (6.2).
 4. If its kind is `app` (`gs::app`), is started with `SPAWN_FLAG_REQ_CONSOLE` only when its grant names `console`, which install asks about by name; an app whose grant does not is refused. The console is a spawn flag, not a privilege bit, and a service or a utility is never given it. The kernel takes the console back when the app dies.
-5. If its kind is `driver`, is given one device, each part named in its signed contract and approved by the operator: a PCI device by class (`hw_pci_class`), the device `hw-enumerator` names for the class and the kernel checks, exactly as for a built-in driver (§12.3), with its register window, its interrupt when asked (`hw_pci_irq`, vector allocated by the kernel) and a DMA arena of the size asked (`hw_dma`, at most 2 MiB, never an address); or a USB device by vendor and product (`hw_usb`), with no hardware authority of its own - its host (`xhci`, `dwc2`, `ehci`) serves its transfers to it (`gs::driver::bus`). Confinement is requested; whether it happens is the kernel's, per device (§6.4).
-6. Takes over, rather than shares, a device an in-tree driver drives: the supervisor stops that driver while the package is installed and restarts it when the package is uninstalled, ends, or is left down. The kernel does not enforce one holder per PCI device; the supervisor does.
+5. If its kind is `driver`, is given one device, each part named in its signed contract and approved by the operator: a PCI device by class (`hw_pci_class`), optionally narrowed to one chip by vendor and device ID (`hw_pci_id`), the device `hw-enumerator` names for them and the kernel checks against the class, exactly as for a built-in driver (§12.3), with its register window, its interrupt when asked (`hw_pci_irq`, vector allocated by the kernel) and a DMA arena of the size asked (`hw_dma`, at most 2 MiB, never an address); or a USB device by vendor and product (`hw_usb`), with no hardware authority of its own - its host (`xhci`, `dwc2`, `ehci`) serves its transfers to it (`gs::driver::bus`). Confinement is requested; whether it happens is the kernel's, per device (§6.4).
+6. Takes over, rather than shares, a device an in-tree driver drives: the supervisor stops that driver, and only when it drives that same device, not another of its class, while the package is installed and restarts it when the package is uninstalled, ends, or is left down. The kernel does not enforce one holder per PCI device; the supervisor does.
 
 **Recorded limitations of installed packages (26.7):**
 
@@ -1360,7 +1360,7 @@ restart, with nothing cached between. An installed package:
 None of this adds a syscall, a privilege bit or a kernel responsibility: the supervisor already starts
 images and already decides with what.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice).
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 

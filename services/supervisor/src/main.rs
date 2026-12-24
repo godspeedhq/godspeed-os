@@ -1057,7 +1057,8 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
     state.owed.set(state.owed.get() & !owed_bit(name));
     if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
         let other_way = usb_class_contract(name).is_some();
-        match pci_device_for(ctx, name, hw & 0x00FF_FFFF, other_way) {
+        let id = match &row.peers { RowPeers::Contract(c) => c.pci_id, _ => None };
+        match pci_device_for(ctx, name, hw & 0x00FF_FFFF, id, other_way) {
             Ok(0) => { req.hw_flags = 0; req.dma_pages = 0; }
             Ok(bdf) => req.bdf = bdf,
             Err(Unnamed::Absent) => return Some(Err(godspeed_sdk::Error::NotFound)),
@@ -1067,7 +1068,7 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
     // The EHCI kind is on PCI, and names its device the same way: the one `hw-enumerator` names for the EHCI class
     // (backlog/fixed/129). The kernel took the first EHCI on the bus until 2026-12-14.
     if hw & !godspeed_sdk::service_context::hwclass::PCI_CONFINE == godspeed_sdk::service_context::hwclass::EHCI {
-        match pci_device_for(ctx, name, EHCI_CLASS, false) {
+        match pci_device_for(ctx, name, EHCI_CLASS, None, false) {
             Ok(bdf) => req.bdf = bdf,
             Err(Unnamed::Absent) => return Some(Err(godspeed_sdk::Error::NotFound)),
             Err(Unnamed::Unanswered) => return owe(),
@@ -1453,7 +1454,7 @@ fn pci_class_absent(ctx: &ServiceContext, c: &check::Contract) -> Option<bool> {
     let Some(class) = c.pci_class else { return Some(true) };
     #[cfg(has_hw_enumerator)]
     {
-        ask_bdf_answer(ctx, class).map(|bdf| bdf == 0)
+        ask_bdf_answer(ctx, class, c.pci_id).map(|bdf| bdf == 0)
     }
     #[cfg(not(has_hw_enumerator))]
     {
@@ -1554,20 +1555,36 @@ enum Unnamed {
     Unanswered,
 }
 
-/// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`. An error when it names none, or
+/// A contract's `hw_pci_id` as a log line says it after the class: ` with ID 10ec:8139`, or nothing.
+pub struct WithId(pub Option<(u16, u16)>);
+
+impl core::fmt::Display for WithId {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self.0 { Some((v, d)) => write!(f, " with ID {:04x}:{:04x}", v, d), None => Ok(()) }
+    }
+}
+
+/// The `hw_pci_id` of the built-in driver `name`'s contract, if it names one.
+#[cfg(has_hw_enumerator)]
+fn pci_id_of(name: &str) -> Option<(u16, u16)> {
+    rows().find(|r| r.name == name).and_then(|r| match &r.peers { RowPeers::Contract(c) => c.pci_id, _ => None })
+}
+
+/// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`, narrowed to the chip `id` when
+/// its contract names one (`hw_pci_id`) - and then never another device of the class (backlog/127). An error when it names none, or
 /// cannot be asked - and then the driver is not started, and this says which and why (invariant 12). Where there is
 /// no reporter (no PCI on this board) no PCI device can be named.
 ///
 /// `other_way`: its contract names a second device it can do its work through (`hw_usb_class`). Then a device that is
 /// ABSENT is `Ok(0)`, start it with no PCI device, said - never a guess at one, and never on no answer.
-fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool) -> Result<u32, Unnamed> {
+fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, id: Option<(u16, u16)>, other_way: bool) -> Result<u32, Unnamed> {
     #[cfg(has_hw_enumerator)]
-    let why = match ask_bdf_answer(ctx, class) {
+    let why = match ask_bdf_answer(ctx, class, id) {
         Some(0) => "hw-enumerator reports no device of it on this machine",
         Some(bdf) => return Ok(bdf),
         None => {
             ctx.log_fmt(format_args!(
-                "supervisor: {} not started - it drives PCI class {:#08x} and hw-enumerator did not say which device carries it", name, class));
+                "supervisor: {} not started - it drives PCI class {:#08x}{} and hw-enumerator did not say which device carries it", name, class, WithId(id)));
             return Err(Unnamed::Unanswered);
         }
     };
@@ -1575,11 +1592,11 @@ fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool)
     let why = "this board has no hw-enumerator to name a PCI device";
     if other_way {
         ctx.log_fmt(format_args!(
-            "supervisor: {} started with no PCI device of class {:#08x} - {}; its contract's other device (hw_usb_class) is its way to its work", name, class, why));
+            "supervisor: {} started with no PCI device of class {:#08x}{} - {}; its contract's other device (hw_usb_class) is its way to its work", name, class, WithId(id), why));
         Ok(0)
     } else {
         ctx.log_fmt(format_args!(
-            "supervisor: {} not started - it drives PCI class {:#08x} and {}, and a driver is started only on a device the system named", name, class, why));
+            "supervisor: {} not started - it drives PCI class {:#08x}{} and {}, and a driver is started only on a device the system named", name, class, WithId(id), why));
         Err(Unnamed::Absent)
     }
 }
@@ -1611,7 +1628,7 @@ fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: 
 pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u32> {
     #[cfg(has_hw_enumerator)]
     {
-        let answer = ask_bdf_answer(ctx, class);
+        let answer = ask_bdf_answer(ctx, class, None);
         if answer.is_none() {
             ctx.log_fmt(format_args!(
                 "supervisor: {} not started - hw-enumerator did not say whether a device of class {:#08x} is on the bus, so the device it drives cannot be named", name, class));
@@ -1626,7 +1643,7 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
     }
 }
 
-/// Ask `hw-enumerator` which device carries this class code: `Some(bdf)`, `Some(0)` when it has none, `None` when
+/// Ask `hw-enumerator` which device carries this class code, and this vendor and device ID when `id` names them: `Some(bdf)`, `Some(0)` when it has none, `None` when
 /// it gave no answer - and then the driver asking is not started yet ([`pci_device_for`], [`start_owed`]).
 ///
 /// **ASKED AT SPAWN TIME, NOT CACHED, and that is deliberate.** A cached table would be a SNAPSHOT,
@@ -1652,7 +1669,7 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
 /// discarded: the question is asked again, which takes the answer that is now waiting, up to
 /// `TRIES` times. Still no matching answer is `None` - the driver is not started - never a wrong device.
 #[cfg(has_hw_enumerator)]
-fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
+fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>) -> Option<u32> {
     use godspeed_sdk::service_context::hwclass::{BY_CLASS as OP_BY_CLASS, PREFER_OWN};
     // A driver drives a device that stands for itself, not a display's companion function: the T630
     // has two HD Audio controllers, the HDMI one at 00:01.1 beside its GPU and the analog one at
@@ -1669,6 +1686,9 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
         return None;
     }
     let c = class_code.to_le_bytes();
+    let (v, d) = id.unwrap_or((0, 0));
+    let (vb, db) = (v.to_le_bytes(), d.to_le_bytes());
+    let ask = [OP_BY_CLASS, c[0], c[1], c[2], PREFER_OWN, vb[0], vb[1], db[0], db[1]];
     let mut buf = [0u8; 16];
     // A RESTARTED `hw-enumerator` is reached by looking its name up again, once. The request resolves the peer
     // through the SDK's send-cap cache, which still holds the dead instance's cap: every ask after a restart
@@ -1678,17 +1698,18 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     let mut reacquired = false;
     for _ in 0..TRIES {
         match ctx.request_with_reply_deadline_outcome_into(
-            "hw-enumerator", &[OP_BY_CLASS, c[0], c[1], c[2], PREFER_OWN], &mut buf, ANSWER_SECS)
+            "hw-enumerator", &ask, &mut buf, ANSWER_SECS)
         {
-            DeadlineOutcomeInto::Reply(n) if n >= 8 => {
+            DeadlineOutcomeInto::Reply(n) if n >= 12 => {
                 let bdf = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
                 let answered = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-                if answered == class_code {
+                let which = (u16::from_le_bytes([buf[8], buf[9]]), u16::from_le_bytes([buf[10], buf[11]]));
+                if answered == class_code && which == (v, d) {
                     return Some(bdf);
                 }
                 ctx.log_fmt(format_args!(
-                    "supervisor: hw-enumerator's answer was for class {:#08x}, not {:#08x} (a late answer to an earlier question) - discarded, asking again",
-                    answered, class_code));
+                    "supervisor: hw-enumerator's answer was for class {:#08x}{}, not {:#08x}{} (a late answer to an earlier question) - discarded, asking again",
+                    answered, WithId((which != (0, 0)).then_some(which)), class_code, WithId(id)));
             }
             DeadlineOutcomeInto::Reply(n) => {
                 // Too short to name its question: the device count (4 bytes) or an unknown-op `?` (1).
@@ -1696,7 +1717,7 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
                 // reply buffer is 16 bytes, the kernel refuses a reply larger than the buffer it was
                 // told of, and that refusal ends the asking below - no answer, and no driver.)
                 ctx.log_fmt(format_args!(
-                    "supervisor: hw-enumerator answered {} byte(s) where a class answer is 8 (an answer to another question) - discarded, asking again",
+                    "supervisor: hw-enumerator answered {} byte(s) where a class answer is 12 (an answer to another question) - discarded, asking again",
                     n));
             }
             DeadlineOutcomeInto::SendFailed | DeadlineOutcomeInto::PeerDied if !reacquired => {

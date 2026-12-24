@@ -89,6 +89,9 @@ pub struct Contract {
     pub memory_limit: u64,
     /// `hw_pci_class`: the device a driver drives, as the 24-bit PCI class code; `None` for anything else.
     pub pci_class: Option<u32>,
+    /// `hw_pci_id`: WHICH device of that class, by vendor and device ID; `None` for the first of the class. It narrows
+    /// `hw_pci_class` and never stands alone (backlog/127).
+    pub pci_id: Option<(u16, u16)>,
     /// `hw_pci_bar`: which BAR holds its registers - an index, or 7 for "the first memory BAR" (`auto`).
     pub pci_bar: u32,
     /// `hw_pci_irq`: it asks for an interrupt.
@@ -221,7 +224,7 @@ fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text>
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
+                             pci_class: None, pci_id: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
                              placement: None, device_kind: None, clock_hz: 0 };
     let (mut name, mut version) = (None, None);
     let mut table = "";
@@ -245,6 +248,15 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
                 if s.len() != 6 { return Err(text(format_args!("contract.toml line {}: hw_pci_class is six hex digits", n))); }
                 out.pci_class = Some(u32::from_str_radix(s, 16)
                     .map_err(|_| text(format_args!("contract.toml line {}: hw_pci_class is six hex digits", n)))?);
+            }
+            Line::Pair("hw_pci_id", Val::Str(s)) if table == "capabilities" => {
+                let bad = || text(format_args!("contract.toml line {}: hw_pci_id is the vendor and device, four hex digits each: \"10ec:8139\"", n));
+                let (v, d) = s.split_once(':').ok_or_else(bad)?;
+                if v.len() != 4 || d.len() != 4 { return Err(bad()); }
+                let id = (u16::from_str_radix(v, 16).map_err(|_| bad())?, u16::from_str_radix(d, 16).map_err(|_| bad())?);
+                // Vendor 0 is no vendor, and 0000:0000 is how `hw-enumerator` is asked for any device of the class.
+                if id.0 == 0 { return Err(bad()); }
+                out.pci_id = Some(id);
             }
             Line::Pair("hw_pci_bar", Val::Int(b)) if table == "capabilities" && b <= 5 => out.pci_bar = b as u32,
             Line::Pair("hw_pci_bar", Val::Str("auto")) if table == "capabilities" => out.pci_bar = 7,
@@ -285,6 +297,15 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             }
             _ => {}
         }
+    }
+    // The ID says WHICH device of a class; the class is what the kernel checks the named device against, so an ID alone
+    // is refused. Beside a device kind it is refused too: on a system-on-chip the kind is what is given, and the ID
+    // would be dropped without a word (26.7).
+    if out.pci_id.is_some() && out.pci_class.is_none() {
+        return Err(text(format_args!("its contract names hw_pci_id and no hw_pci_class - the ID says which device of a class")));
+    }
+    if out.pci_id.is_some() && out.device_kind.is_some() {
+        return Err(text(format_args!("its contract names both hw_pci_id and hw_device - a device on the board has no PCI ID")));
     }
     match (name, version) {
         (Some(n), Some(v)) => Ok((n, v, out)),

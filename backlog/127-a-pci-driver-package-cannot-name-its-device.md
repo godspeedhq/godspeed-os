@@ -1,10 +1,9 @@
 # 127. A PCI driver package cannot name its device, only its class
 
-**Status: OPEN (2026-12-14). Step 3 built, the rest designed.** Step 3 was built the same day with the operator's
-"built-in drivers should not be special": the supervisor names the device of EVERY PCI driver, built-in and package
-alike, from `hw-enumerator` (`pci_device_for`), and the kernel's first-of-class fallback is removed, so a PCI grant
-with no device named is refused (CLAUDE.md 12.3, 2026-12-14). Still to build: the `hw_pci_id` key (1, 2), the
-stand-down by device (4) and the docs (6). Found by the stranger test of the porting guide
+**Status: OPEN (2026-12-24): built and checked in QEMU; a T630 card and the GDCS half owed.** Step 3 was built on
+2026-12-14: the supervisor names the device of EVERY PCI driver, built-in and package alike (`pci_device_for`), and a
+PCI grant with no device named is refused (CLAUDE.md 12.3). The rest was built on 2026-12-24 ("What was built" below).
+Found by the stranger test of the porting guide
 (`docs/stranger-test.md` runs 5 to 7, evidence `audits/2026-12-14-driver-porting-stranger-test.md`). Decided in the
 spirit of the project, then put to the operator, who agreed with every one (2026-12-14):
 - the key narrows the class (1);
@@ -12,6 +11,34 @@ spirit of the project, then put to the operator, who agreed with every one (2026
 - every driver package has its device resolved by the supervisor (3);
 - the kernel does not verify the ID, because the kernel does no policy (5);
 - no identity call is added (6).
+
+## What was built (2026-12-24)
+
+Points 1, 2, 4 and 7 as designed, with no kernel change. Two things differ from the design:
+
+- **The identity call stays (6).** `backlog/fixed/129` changed query 14 to answer for the device its CALLER was granted,
+  so the check the guide taught is no longer wrong for the second card. The guide now says to name the chip in the
+  contract, and keeps the call for a driver that drives several chips of a class.
+- **`hw_pci_id` beside `hw_device` is refused.** On a system-on-chip the kind is what is given, and the ID would have
+  been dropped without a word (26.7).
+
+`osdev test driver-packages`, on a machine with an e1000 first on the bus and an RTL8139 second: 48 passed, 0 failed.
+
+- A package naming `10ec:8139` is given the RTL8139 (`00:05.0`) and reads its MAC; `nic-driver` keeps the e1000.
+- After the supervisor is killed, both still run and `nic-driver` is not stopped.
+- A second package of the class is given the e1000, and only then is `nic-driver` stopped. Uninstalling the first does
+  not start it again; uninstalling the second does.
+- A package naming `10ec:8168`, which QEMU has not got, is refused by its ID, and nothing is stopped.
+
+`kinds` 20 and 0, the shell suite 275 and 0 (4 skipped), identity 25 and 0.
+
+**Still owed:**
+
+- **The T630 card.** `osdev/fixtures/kind-nochip-0.1.0.gsp` names `10ec:8168`, the T630's own network card, so there it
+  installs: it should say `drives 10ec:8168` with the card's MAC, `nic-driver` should stop, and uninstalling should
+  bring the network back.
+- **GDCS refuses the key.** Its list of keys a driver may ask for (in its own repository, stage 1) does not have
+  `hw_pci_id`, so `gdcs check` fails a package that uses it, and the first proof below (`gdcs run`) has not been run.
 
 ## What is wrong
 
@@ -40,7 +67,7 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
   record reports them. Op 3 (the BDF of the first device of a class) is its one search, and it already takes an
   optional byte for a narrower question (`PREFER_OWN`).
 - **The stand-down follows the class, not the device.** The supervisor stands down whichever in-tree driver drives
-  the class (`in_tree_driver_of`), and records the hold by class key (`device_key`, `class_of`, `holds`), so it
+  the class (`in_tree_driver_of`), and recorded the hold by class key (`device_key`, `holds`), so it
   cannot tell "the package takes my device" from "the package takes a different device of my class".
 
 ## The design, decided

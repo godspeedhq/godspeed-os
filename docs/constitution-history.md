@@ -1296,6 +1296,15 @@ rule in the same change, with its date added to that section's History line.
 > resolves a placement. A spawn request with a memory limit of 0 is refused: the kernel supplied a default for it,
 > which was a size chosen for a service by the kernel.
 
+> **Amendment 2026-12-24 (backlog/127): a driver package can name its chip, and takes over a device, not a class.** A
+> contract named a PCI device by class alone, so on a machine with two network cards an RTL8139 driver was given the
+> e1000, and the built-in driver of the e1000 was stopped for it. `hw_pci_id` (vendor and device ID) narrows the class:
+> the package is started on that device or not at all. The built-in driver is stopped only when the device it drives is
+> the one the package was given. The kernel is unchanged: it checks the named device against the class, and which of two
+> devices a driver gets is the supervisor's choice (26.10). The recorded residual: the kernel cannot tell the device
+> asked for from another of the same class, so a wrong answer from `hw-enumerator` would be granted. Its answer names
+> the class and the ID it was asked for, and the supervisor refuses one that does not match.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

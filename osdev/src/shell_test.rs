@@ -12636,6 +12636,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         "-serial",  "null",
         "-display", "none", "-no-reboot", "-no-shutdown",
         "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+        // A SECOND network card, after the e1000 on the bus and of the same class: `kind-chip` names it by its ID.
+        "-device", "rtl8139,netdev=n1,mac=52:54:00:12:34:99", "-netdev", "user,id=n1",
         // The driver template's device: QEMU's teaching device, which no GodspeedOS driver claims.
         "-device", "edu",
         // The USB driver package's device: an FTDI serial adapter (0403:6001) behind an xHCI, which no GodspeedOS
@@ -12729,6 +12731,55 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let refused = held.matches("gen mismatch").count();
     check!(refused < 5, format!("while the package held the NIC, nothing kept sending to nic-driver ({refused} refused)"));
 
+    // A DRIVER THAT NAMES ITS CHIP (backlog/127). The machine has two network cards and the e1000 is first, so by class
+    // alone this package was handed the e1000 and `nic-driver` was stopped for it. Naming `10ec:8139` it gets the
+    // RTL8139, and `nic-driver` keeps the e1000.
+    let from = buf.lock().unwrap().len();
+    let chip = run!(b"godspeed install /users/default/kind-chip-0.1.0.gsp yes\r", 240);
+    check!(chip.contains("asks for: device"), "a driver that names its chip installs");
+    let _ = collect_until(&buf, &mut cursor, b"kind-chip: drives", Duration::from_secs(10));
+    thread::sleep(Duration::from_secs(1));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("kind-chip: drives 10ec:8139, MAC 52:54:00:12:34:99"), "it is given the chip it names, the second card on the bus");
+    check!(log.contains("supervisor: nic-driver keeps its device") && !log.contains("nic-driver stood down"),
+           "and nic-driver, which drives the other card, is not stopped");
+    let running = |out: &str, name: &str| out.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+    // A RESPAWNED SUPERVISOR reads the package's device again, and must not stop nic-driver for it either.
+    let from = buf.lock().unwrap().len();
+    let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
+    check!(storm.contains("recovered: 1/1"), "the supervisor is killed while kind-chip runs, and comes back");
+    let _ = run!(b"sleep 5\r", 60);
+    let tasks = run!(b"status\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(running(&tasks, "nic-driver") && tasks.contains("godspeed/kind-chip") && !log.contains("nic-driver stood down"),
+           "after it both still run: the new supervisor knows the package holds the other card");
+    // TWO PACKAGES OF ONE CLASS, on two devices: allowed, where one holder per class refused the second.
+    let from = buf.lock().unwrap().len();
+    let both = run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r", 240);
+    let _ = collect_until(&buf, &mut cursor, b"kind-nic: took", Duration::from_secs(10));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(!both.contains("driven already") && log.contains("nic-driver stood down - the installed godspeed/kind-nic"),
+           "a second package of the class is given the first card, and nic-driver is stopped for that one");
+    // The one that took nothing gives nothing back: uninstalling it must not start nic-driver beside kind-nic.
+    let from = buf.lock().unwrap().len();
+    let out = run!(b"godspeed uninstall godspeed/kind-chip yes\r", 120);
+    let _ = run!(b"sleep 3\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(out.contains("uninstalled") && !log.contains("nic-driver started again") && !log.contains("goes back to nic-driver"),
+           "kind-chip uninstalls, and nic-driver is not started while kind-nic still holds its card");
+    let out = run!(b"godspeed uninstall godspeed/kind-nic yes\r", 120);
+    let _ = collect_until(&buf, &mut cursor, b"gave its device back", Duration::from_secs(30));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(out.contains("uninstalled") && log.contains("nic-driver started again"), "and starts again when kind-nic gives its card back");
+    // THE CHIP IS NOT HERE: not started, on any card, and nothing is stopped for it.
+    let from = buf.lock().unwrap().len();
+    let none = run!(b"godspeed install /users/default/kind-nochip-0.1.0.gsp yes\r", 240);
+    let tasks = run!(b"status\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(none.contains("020000 with ID 10ec:8168") && !log.contains("kind-nochip: drives"),
+           "a driver whose chip this machine has not got is refused, and the refusal names the chip");
+    check!(!log.contains("nic-driver stood down") && running(&tasks, "nic-driver"), "and nothing is stopped for it");
+
     // A DRIVER OF A USB DEVICE: no registers of its own. `xhci` bound the adapter at boot and reported it, so the
     // package starts when it is installed, with `xhci` as its peer, and drives the device through it.
     let usb = run!(b"godspeed install /kind-usb-0.1.0.gsp yes\r", 240);
@@ -12806,7 +12857,9 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(log.matches("kind-usb: drove").count() > drove_before,
            "plugged back in, it is started again and drives the adapter again");
     // And the network came back with `nic-driver`: no send on a dead capability once it was given its NIC again.
-    let back = log.find("nic-driver started again").unwrap_or(log.len());
+    // Counted from the LAST time it was given back: each death before that costs every client one refused send, which is
+    // how a client learns of it (14.3), and `kind-chip`'s part above adds a supervisor restart and a second stand-down.
+    let back = log.rfind("nic-driver started again").unwrap_or(log.len());
     let after = &log[back..];
     let stale = after.matches("gen mismatch").count();
     check!(stale < 5, format!("after nic-driver is given its NIC back, nothing keeps sending on its old capability ({stale} refused)"));

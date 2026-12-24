@@ -206,7 +206,7 @@ spawn.
 
 | In a Linux driver | In a Godspeed driver |
 |---|---|
-| a PCI or platform match table, `probe` | the contract: `hw_pci_class` and `hw_pci_bar`, or `hw_device` for an SoC block |
+| a PCI or platform match table, `probe` | the contract: `hw_pci_class`, `hw_pci_id` for one chip, and `hw_pci_bar`, or `hw_device` for an SoC block |
 | `ioremap`, `readl`, `writel` | `gs::driver::registers`: offsets within the granted window, never an address |
 | `dma_alloc_coherent`, `kmalloc` for DMA | `gs::driver::arena`: one granted region laid out by name and alignment |
 | `request_irq` and a handler | `gs::driver::irq`: the service waits on its interrupt and re-arms it |
@@ -248,14 +248,13 @@ Three things the contract does NOT do for you, each raised by a stranger followi
   one you want. `hw_pci_bar = "auto"` asks for the first memory BAR, which is what `nic-driver`'s contract
   does. Today a contract that names an I/O BAR is given NO registers and nothing says why:
   `gs::driver::registers` returns `None`, so check it and say so in your log.
-- **It does not check that the device is yours.** A contract asks by class, so a driver for one ethernet
-  chip is given whichever ethernet controller the kernel found, and on a machine with two of a class it is
-  given the first: GDCS's machine always has an e1000, and an RTL8139 driver run there was handed it.
-  Confirm the identity before writing a register: for a network card,
-  `gs::driver::device::nic_vendor_device` returns `vendor | device << 16`. A driver without that check
-  wrote its registers into the e1000 (`docs/stranger-test.md`, run 6). A PCI contract cannot yet name the
-  device it wants by vendor and product, as a USB one can with `hw_usb`, so where the first of the class
-  is not yours, say so and stop: the check makes a wrong grant loud, it cannot make it right (`backlog/127`).
+- **A class alone does not say which device.** A driver for one ethernet chip that names only the class is given
+  the first ethernet controller on the bus, whichever chip it is: GDCS's machine always has an e1000, and an RTL8139
+  driver run there was handed it and wrote its registers into it (`docs/stranger-test.md`, run 6). A driver for one
+  chip names the chip: `hw_pci_id = "10ec:8139"`, vendor and device, beside `hw_pci_class`. It is then started on that
+  device or not at all. A driver for a standard interface (xHCI, HD Audio) names only the class and drives any of it.
+  One that drives several chips of a class reads which it was given: for a network card,
+  `gs::driver::device::nic_vendor_device` returns `vendor | device << 16` for the driver's own device.
 - **It is not where bus mastering is turned on.** A driver cannot write PCI configuration space. The
   kernel enables the device's bus mastering and memory decoding when it starts a driver it grants DMA (on
   x86 the boot log says `bus-master + memory-space ENABLED for DMA driver spawn`).

@@ -333,7 +333,10 @@ pub fn requests(ctx: &ServiceContext, r: &mut Rows, which: &str) {
         r.entry(&[C::S("console"), C::S("the screen and the keyboard while it runs"), C::S("an app is given it by its kind")]);
     }
     if checked.kind == godspeed_package::Kind::Driver {
-        let class = checked.contract.pci_class.map_or(cell(format_args!("none named")), |c| cell(format_args!("{:06x}", c)));
+        let class = checked.contract.pci_class.map_or(cell(format_args!("none named")), |c| match checked.contract.pci_id {
+            Some((v, d)) => cell(format_args!("{:06x} with ID {:04x}:{:04x}, and no other", c, v, d)),
+            None => cell(format_args!("{:06x}", c)),
+        });
         let gives = match (checked.contract.usb, checked.contract.device_kind) {
             (Some((v, p)), _) => cell(format_args!("the USB device {:04x}:{:04x}, through its USB host: started while it is attached", v, p)),
             (None, Some((_, kind))) => cell(format_args!("the board's {} device: its registers, as the kernel knows them for this board", kind)),

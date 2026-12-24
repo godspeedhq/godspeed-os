@@ -77,3 +77,9 @@
 - contract constraint $.placement.prefer_core minimum=0
 + contract key $.placement.prefer_core
 + contract type $.placement.prefer_core integer
+
+## 2026-12-24: hw_pci_id is a new key and this is its own pattern: no contract that was valid stops being valid (backlog/127)
+- contract constraint $.capabilities.hw_pci_id pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
+- contract required $.capabilities.hw_pci_class
++ contract key $.capabilities.hw_pci_id
++ contract type $.capabilities.hw_pci_id string

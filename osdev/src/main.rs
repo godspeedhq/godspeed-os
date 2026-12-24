@@ -347,6 +347,12 @@ fn gsfs_layout(path: &str) {
 /// `file_record`, and updates the free count. Intended right after `format_superblock` (minimal,
 /// unfragmented layout). `name` ≤ 38 bytes; fits in the single root directory block (7 entries).
 fn gsfs_add_file(path: &str, name: &str, content: &[u8]) {
+    gsfs_add_file_in(path, "", name, content)
+}
+
+/// [`gsfs_add_file`] into the directory `dir` (`users/default`; empty for the root), which `gsfs_layout` has made: a
+/// directory block holds seven entries, and the root spends two on the standard tree.
+fn gsfs_add_file_in(path: &str, dir: &str, name: &str, content: &[u8]) {
     let mut data = std::fs::read(path)
         .unwrap_or_else(|e| { eprintln!("bake: cannot read {}: {}", path, e); std::process::exit(1); });
     if data.len() < 512 || &data[0..8] != FS_SB_MAGIC {
@@ -404,8 +410,14 @@ fn gsfs_add_file(path: &str, name: &str, content: &[u8]) {
         let crc = crc32::crc32(&data[blk_off..blk_off + FS_DATA_PAYLOAD]);
         data[blk_off + FS_DATA_PAYLOAD..blk_off + FS_DATA_PAYLOAD + 4].copy_from_slice(&crc.to_le_bytes());
     }
-    // Add a root file_record into the first free 64-byte slot (type 0 = free).
-    let rd = root_first * 512;
+    // Add a file_record to the directory's block, in the first free 64-byte slot (type 0 = free).
+    let mut rd = root_first * 512;
+    for comp in dir.split('/').filter(|c| !c.is_empty()) {
+        rd = (0..FS_RECS_PER_BLOCK).map(|slot| rd + slot * 64)
+            .find(|&r| data[r] == FS_ITYPE_DIR && &data[r + 2..r + 2 + data[r + 1] as usize] == comp.as_bytes())
+            .map(|r| rdu(&data, r + 48) as usize * 512)
+            .unwrap_or_else(|| { eprintln!("bake: no directory /{} in {}", dir, path); std::process::exit(1); });
+    }
     let mut placed = false;
     for slot in 0..FS_RECS_PER_BLOCK {
         let r = rd + slot * 64;
@@ -420,12 +432,12 @@ fn gsfs_add_file(path: &str, name: &str, content: &[u8]) {
             break;
         }
     }
-    if !placed { eprintln!("bake: root directory is full"); std::process::exit(1); }
-    // Re-stamp the root directory block's CRC trailer after mutating its records.
+    if !placed { eprintln!("bake: directory /{} is full", dir); std::process::exit(1); }
+    // Re-stamp the directory block's CRC trailer after mutating its records.
     fs_dir_stamp_crc(&mut data[rd..rd + 512]);
     std::fs::write(path, &data)
         .unwrap_or_else(|e| { eprintln!("bake: cannot write {}: {}", path, e); std::process::exit(1); });
-    println!("bake: wrote /{} ({} bytes, {} block(s) at {}) into {}", name, content.len(), nblocks, first, path);
+    println!("bake: wrote /{}{}{} ({} bytes, {} block(s) at {}) into {}", dir, if dir.is_empty() { "" } else { "/" }, name, content.len(), nblocks, first, path);
 }
 
 /// `osdev script-disk <out> <script>` - produce a flashable GSFS data disk with `<script>` baked
@@ -4239,6 +4251,12 @@ fn run_driver_packages_test() {
         gsfs_add_file(persist, f, &bytes);
     }
     gsfs_layout(persist);
+    // The root's one block is full with those, so these two are in a directory.
+    for f in ["kind-chip-0.1.0.gsp", "kind-nochip-0.1.0.gsp"] {
+        let path = format!("osdev/fixtures/{f}");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        gsfs_add_file_in(persist, "users/default", f, &bytes);
+    }
     crate::shell_test::run_driver_packages(&image_path, persist, 2);
 }
 
