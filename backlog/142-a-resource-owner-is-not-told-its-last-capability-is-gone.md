@@ -215,8 +215,23 @@ tick. `fs` asking about 64 files is 64 syscalls with ticks between them, about 1
 | B9 4 KiB message copy | 530,522 | 654,540 | 654,478 | 560,297 |
 
 The IPC figures sit inside the spread of one kernel run twice (2x on B1), so they rule out a large cost and cannot show a
-small one. B5 is above both `main` runs in both of these; nothing here is on the spawn path but one more field cleared
-when an endpoint registers, so it is taken for noise and NOT shown to be. A hardware run is what can say.
+small one. B5 is above both `main` runs in both of these, though nothing here is on the spawn path but one more field
+cleared when an endpoint registers, so it was measured again.
+
+**Again, in sixteen interleaved pairs (2026-12-24)**, under KVM in WSL, `08f029a7` against `11b2de1b`, the order swapped
+each pair. Six pairs were run for B5; they showed B2 higher too, so ten more were run and are read on their own:
+
+| median, this against `main` | first 6 pairs | slower in | fresh 10 pairs | slower in |
+|---|---|---|---|---|
+| B5 spawn | -0.8% | 3 | +2.7% | 4 |
+| B2 cross-core round trip, p50 | +34.3% | 5 | +9.7% | 6 |
+| B1 same-core round trip, p50 | -6.7% | 3 | +11.6% | 6 |
+| B3 ten yields | -1.3% | 3 | +20.3% | 8 |
+| B10 the same ten yields | +26.0% | 5 | -13.2% | 3 |
+
+B5 did not get slower: the first figures were noise. B3 and B10 run the same loop, so what they differ by is what this
+setup cannot see, 20% and more. B2 is inside that and did not repeat, so no cost is shown on it; one smaller than that is
+NOT ruled out, and only a board can say.
 
 **The `shutdown` suite** fails two timing checks of 58 here and the same two on `main` at `08f029a7` (`shutdown 20` takes
 29.7 s in both), so they are not this change's. Why the emulated clock runs a third slow on this PC is not found.
