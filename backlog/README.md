@@ -65,6 +65,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [137](137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
 - [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
+- [147](147-a-respawned-supervisor-starts-a-driver-on-a-card-a-package-holds.md) A respawned supervisor starts its own driver on a card an installed package holds
 
 ## Fixed
 

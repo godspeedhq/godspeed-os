@@ -40,6 +40,7 @@ pub const DEVICE_GRANT: &str = "device";
 pub const MEMORY_GRANT: &str = "memory";
 
 use crate::check::{self, Text, MAX_PEERS, PEER_MAX};
+use crate::HeldBack;
 
 /// The installed packages, one per line: `publisher/name version`.
 pub const LIST: &str = "/system/packages/installed";
@@ -226,6 +227,9 @@ struct Entry {
     handover: bool,
     /// The key it was started with (`gs::handover::mode`): an offer must carry it, so nobody else can make it hand over.
     key: u32,
+    /// Found running, and which device it holds could not be read (`adopt_device`): the built-in drivers wait while it
+    /// runs ([`Installed::held_back`]).
+    unread: bool,
 }
 
 impl Entry {
@@ -258,6 +262,21 @@ fn alive(ctx: &ServiceContext, name: &str) -> bool {
     })
 }
 
+/// Is any package running? Only a package's task has a name of the form `publisher/name` (CLAUDE.md 14.1).
+fn package_running(ctx: &ServiceContext) -> bool {
+    (0..256u32).any(|slot| {
+        let st = ctx.task_stat(slot);
+        st.valid && st.state != 4 && split(st.name_str()).is_some()
+    })
+}
+
+/// What a supervisor holds back as it starts (`crate::HeldBack`): nothing on a cold boot, when no package runs yet.
+/// `fs` is asked once whether it answers, because when it does not, the drivers it needs must not wait for it.
+pub fn held_at_start(ctx: &ServiceContext) -> HeldBack {
+    if !package_running(ctx) { return HeldBack::Nobody; }
+    if alive(ctx, "fs") && gs::fs::Fs::new(ctx).exists(LIST).is_ok() { HeldBack::Drivers } else { HeldBack::AllButStorage }
+}
+
 pub struct Installed {
     e: [Option<Entry>; MAX_INSTALLED],
     /// The round-robin cursor for a package whose core is the supervisor's to choose (`crate::place`): the packages
@@ -266,6 +285,8 @@ pub struct Installed {
     image: Option<Region>,
     /// The installed list is still to be read at boot: `fs` has not answered yet (`try_boot`).
     boot_pending: bool,
+    /// The list has not been read, pending or given up on: what a running package holds is not known.
+    boot_unread: bool,
     /// When the boot read was first asked, in seconds of uptime, and whether the wait has been said.
     boot_since: i64,
     boot_said: bool,
@@ -294,7 +315,7 @@ impl Installed {
         let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
-        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
+        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
     }
 
     /// The built-in driver of the device `key` ([`device_key`]) on this machine: of a PCI class
@@ -334,6 +355,17 @@ impl Installed {
     /// with a bound rather than forever, and asks again (`try_boot`).
     pub fn boot_pending(&self) -> bool { self.boot_pending }
 
+    /// What the supervisor still holds back (`crate::HeldBack`): asked on every pass, so it ends when the packages have
+    /// been read, or when the one that could not be is gone.
+    pub fn held_back(&self, ctx: &ServiceContext) -> HeldBack {
+        let unknown = (self.boot_unread && package_running(ctx))
+            || self.e.iter().flatten().any(|x| x.unread && alive(ctx, x.name()));
+        if unknown { HeldBack::AllButStorage } else { HeldBack::Nobody }
+    }
+
+    /// Was `driver` given its device back, and is not started again yet? [`Installed::returned`] takes the answer.
+    pub fn gave_back(&self, driver: &str) -> bool { self.returned == Some(driver) }
+
     fn find(&self, name: &str) -> Option<usize> {
         self.e.iter().position(|x| x.is_some_and(|x| x.name() == name))
     }
@@ -344,7 +376,7 @@ impl Installed {
     /// Record whether the version of `pkg` now running can hand over, and the key it was started with.
     fn note_handover(&mut self, pkg: &str, (can, key): (bool, u32)) {
         if let Some(i) = self.find(pkg) {
-            if let Some(mut e) = self.e[i] { e.handover = can; e.key = key; self.e[i] = Some(e); }
+            if let Some(mut e) = self.e[i] { e.handover = can; e.key = key; e.unread = false; self.e[i] = Some(e); }
         }
     }
 
@@ -574,7 +606,16 @@ impl Installed {
     /// A driver package found running by a respawned supervisor: its contract read from the disk again, so the device
     /// it holds is recorded and the built-in driver this supervisor's startup brought back is stood down once more.
     fn adopt_device(&mut self, ctx: &ServiceContext, publisher: &str, name: &str, pkg: &str, version: &str) {
-        let Ok(c) = check::package(ctx, publisher, name, version, this_arch(), &mut |_, _| true) else { return };
+        let c = match check::package(ctx, publisher, name, version, this_arch(), &mut |_, _| true) {
+            Ok(c) => c,
+            Err(_) => {
+                if let Some(i) = self.find(pkg) {
+                    if let Some(mut e) = self.e[i] { e.unread = true; self.e[i] = Some(e); }
+                }
+                ctx.log_fmt(format_args!("supervisor: installed {} runs, and its package could not be read to say which device it holds - no built-in driver is started while it runs", pkg));
+                return;
+            }
+        };
         if c.kind != Kind::Driver { return; }
         let holder = match (device_key(&c.contract), c.contract.usb) {
             (Some(key), _) => {
@@ -628,7 +669,7 @@ impl Installed {
         let handover = self.e[slot].is_some_and(|x| x.handover);
         let key = self.e[slot].map_or(0, |x| x.key);
         let mut e = Entry { name: [0; NAME_MAX], nl: pkg.len(), version: [0; 24], vl: version.len(), restarts, utility, app, device,
-                            usb, usb_named, handover, key };
+                            usb, usb_named, handover, key, unread: false };
         e.name[..pkg.len()].copy_from_slice(pkg.as_bytes());
         e.version[..version.len()].copy_from_slice(version.as_bytes());
         self.e[slot] = Some(e);
@@ -949,7 +990,7 @@ impl Installed {
         let mut list = [0u8; 1024];
         let n = match gs::fs::Fs::new(ctx).read_into(LIST, &mut list) {
             Ok(n) => n,
-            Err(gs::Error::NotFound) => { self.boot_pending = false; return; }
+            Err(gs::Error::NotFound) => { self.boot_pending = false; self.boot_unread = false; return; }
             // `Malformed` only once a read has gone unanswered: it is that read's answer, arriving late and
             // taken as this one's (seen 2026-10-18, the boot right after a reboot) - stale, not a "no".
             Err(e @ (gs::Error::OutcomeUnknown | gs::Error::Unreachable | gs::Error::Busy | gs::Error::Unavailable))
@@ -969,6 +1010,7 @@ impl Installed {
             }
         };
         self.boot_pending = false;
+        self.boot_unread = false;
         if self.boot_said {
             ctx.log_fmt(format_args!("supervisor: {} read after {} s - starting the installed packages", LIST, waited));
         }

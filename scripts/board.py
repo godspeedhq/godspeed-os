@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """ONE way to build a bootable image, for any of the four ports.
 
-    py scripts/board.py pi2 | pi4 | visionfive | x86  [--crash-window]
+    py scripts/board.py pi2 | pi4 | visionfive | x86  [--crash-window] [--card <script.gsh>]
+
+`--card` bakes one gsh script into THIS image as the command `card`, so a hardware test is one word at the
+prompt instead of a page of typing. No other image has the command. Never release one built with it.
 
 WHY THIS EXISTS. Four ports had four build interfaces, and the differences were not decorative -
 they cost two flashes and a bisect on 2026-09-22:
@@ -22,7 +25,7 @@ WHAT THIS FIXES, as rules rather than habits:
 
   1. A BOARD IMAGE IS ALWAYS RELEASE. There is no flag to ask for debug, because nobody wants a
      debug board image and two ports have now proven what one does.
-  2. EVERY PORT TAKES THE SAME FLAGS. `--crash-window` is the only flag; it builds on the three
+  2. EVERY PORT TAKES THE SAME FLAGS. `--card` works on all four. `--crash-window` builds on the three
      non-x86 ports and is REFUSED, loudly, on x86 (whose crash-window image `osdev test fs-window`
      stages for itself).
   3. EVERY BUILD ENDS THE SAME WAY: the artifact, its size, and exactly what to copy where -
@@ -107,9 +110,18 @@ def main():
     if board not in BOARDS:
         fail("unknown board %r. One of: %s" % (board, ", ".join(BOARDS)))
     extra = argv[1:]
+    card = None
+    if "--card" in extra:
+        i = extra.index("--card")
+        if i + 1 >= len(extra) or not os.path.isfile(extra[i + 1]):
+            fail("--card needs a gsh script file")
+        card = os.path.abspath(extra[i + 1])
+        extra = extra[:i] + extra[i + 2:]
+    # Set either way, so one left in the environment never puts the command into an ordinary image.
+    os.environ["GODSPEED_CARD"] = card or ""
     for a in extra:
         if a not in ("--crash-window",):
-            fail("unknown flag %r. The only flag is --crash-window.\n"
+            fail("unknown flag %r. The flags are --crash-window and --card <script>.\n"
                  "        A board image is ALWAYS release - there is deliberately no way to ask\n"
                  "        for debug, because a debug kernel has faulted a board." % a)
 
@@ -153,6 +165,9 @@ def main():
     print("  deploy:")
     for line in b["deploy"]:
         print("    " + line)
+    if card:
+        print("")
+        print("  *** TEST IMAGE - `card` at the prompt runs %s ***" % os.path.basename(card))
     if "--crash-window" in extra:
         print("")
         print("  *** CRASH-WINDOW IMAGE - NOT A NORMAL ONE ***")

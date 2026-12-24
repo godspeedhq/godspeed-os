@@ -5698,8 +5698,14 @@ const _: () = {
     }
 };
 
+/// The steps of a hardware test, in an image built with `scripts/board.py <board> --card <script>`; empty, and no
+/// command, in every other (`build.rs`).
+const CARD: &str = include_str!(concat!(env!("OUT_DIR"), "/card.gsh"));
+const _: () = assert!(CARD.len() < 65536, "the --card script exceeds the 64 KiB baked-script ceiling");
+
 /// The baked source of library command `name`, or `None` if `name` is not a library command.
 fn library_script(name: &str) -> Option<&'static str> {
+    if name == "card" && !CARD.is_empty() { return Some(CARD); }
     LIBRARY.iter().find(|(n, _)| *n == name).map(|&(_, src)| src)
 }
 

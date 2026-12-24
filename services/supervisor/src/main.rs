@@ -1054,6 +1054,13 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
         state.owed.set(state.owed.get() | owed_bit(name));
         Some(Err(godspeed_sdk::Error::NotFound))
     };
+    // Nor is a driver started while a running package may hold its device and that is not read yet. Said once.
+    if held_back(state, name, hw) {
+        if state.owed.get() & owed_bit(name) == 0 {
+            ctx.log_fmt(format_args!("supervisor: {} waits - an installed package is running, and which device it holds is not read yet", name));
+        }
+        return owe();
+    }
     state.owed.set(state.owed.get() & !owed_bit(name));
     if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
         let other_way = usb_class_contract(name).is_some();
@@ -1238,6 +1245,38 @@ struct NameCapMap {
     /// they drive ([`Unnamed::Unanswered`]). The next spawn that gets an answer, whichever it is, clears the bit; until
     /// then the main loop wakes on a bound and [`start_owed`] asks again. Kept with the spawn state, as `next_core` is.
     owed: core::cell::Cell<u64>,
+    /// Which built-in drivers wait because a running package may hold their device ([`HeldBack`]).
+    held: core::cell::Cell<HeldBack>,
+}
+
+/// THE BUILT-IN DRIVERS A SUPERVISOR DOES NOT START YET. One that was respawned finds packages already running, and
+/// which devices they hold is on the disk, not in it. Until it has read that, a driver of its own started on a
+/// package's device would reset it, and its death would take the device's bus mastering and its confinement away
+/// (backlog/147). So its start is owed ([`NameCapMap::owed`]) and [`start_owed`] settles it: started once no package
+/// is found to hold the device, dropped when one is.
+#[derive(Clone, Copy, PartialEq)]
+pub enum HeldBack {
+    /// None: no package was running, or what each holds has been read.
+    Nobody,
+    /// Every driver of a device: `fs` answers, so the reading needs none of them.
+    Drivers,
+    /// Every one but those the disk itself is reached through ([`reaches_the_disk`]), because `fs` does not answer.
+    AllButStorage,
+}
+
+/// Is `name` a driver the system's disk may be reached through: the storage driver, or a USB host that serves disks?
+fn reaches_the_disk(name: &str) -> bool {
+    usb_class_contract(name).is_some() || STORAGE_HOSTS.contains(&name)
+}
+
+/// Does `name`, a built-in given the hardware `hw`, wait now ([`HeldBack`])?
+fn held_back(state: &NameCapMap, name: &str, hw: u32) -> bool {
+    let drives = owed_bit(name) != 0 && (hw != 0 || usb_match_of(name).is_some());
+    match state.held.get() {
+        HeldBack::Nobody => false,
+        HeldBack::Drivers => drives,
+        HeldBack::AllButStorage => drives && !reaches_the_disk(name),
+    }
 }
 /// [`NameCapMap::owed`]'s bit for `name`; 0 for a name that is not a built-in.
 fn owed_bit(name: &str) -> u64 {
@@ -1254,6 +1293,7 @@ impl NameCapMap {
             handoff: u32::MAX,
             next_core: core::cell::Cell::new(0),
             owed: core::cell::Cell::new(0),
+            held: core::cell::Cell::new(HeldBack::Nobody),
         }
     }
     /// Hold `cap` for the caller of the spawn that produced it, freeing any cap held before.
@@ -1604,7 +1644,8 @@ fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, id: Option<(u16,
 /// START THE DRIVERS THAT ARE OWED IT ([`NameCapMap::owed`]): asked for while `hw-enumerator` could not say which
 /// device they drive. [`reconcile`] does not reach them - one never started has no place in the map, which it reads
 /// as a driver this machine has no hardware for - so nothing did (backlog/fixed/143). A spawn that is answered clears the bit
-/// itself; one still unanswered sets it again, for the next pass. Paced by the main loop's bounded wait, and ended
+/// itself; one still unanswered sets it again, for the next pass. Owed too, and settled here: a driver that waited for
+/// what the running packages hold ([`HeldBack`]). Paced by the main loop's bounded wait, and ended
 /// by an answer: `hw-enumerator` is in `MANAGED`, so it is brought back like any service.
 fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &installed::Installed) {
     let owed = map.owed.get();
@@ -1616,7 +1657,7 @@ fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: 
             continue;
         }
         if respawn_managed(ctx, map, usb, b.0) {
-            ctx.log_fmt(format_args!("supervisor: {} started - hw-enumerator answers now, and it was owed", b.0));
+            ctx.log_fmt(format_args!("supervisor: {} started - it was owed a start, and what it waited for is known now", b.0));
         }
     }
 }
@@ -2572,7 +2613,10 @@ fn reconcile(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &
         // "resurrect" a deliberately-skipped driver on the first death notification, undoing the skip.
         // Mirrors converge's `map.get(...).is_none()` guard.
         // A built-in driver an installed package took the device from stays down until the package gives it back.
-        if alive[i] || map.get(MANAGED[i]).is_none() || !usb.wanted(MANAGED[i]) || inst.holds(MANAGED[i]) { continue; }
+        // Given back, it is started even if this supervisor never started it: one respawned while a package held the
+        // device has no place for it in the map (backlog/147).
+        let unmapped = map.get(MANAGED[i]).is_none() && !inst.gave_back(MANAGED[i]);
+        if alive[i] || unmapped || !usb.wanted(MANAGED[i]) || inst.holds(MANAGED[i]) { continue; }
         // respawn_RETRY, not a single respawn_managed: the reconcile backstop recovers a service whose
         // death NOTIFICATION was dropped (endpoint overflow under a storm), so a transient respawn
         // failure here has no later death to ride - it must retry to satisfaction like the death arms
@@ -2613,6 +2657,8 @@ fn converge(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState) {
         for i in 0..MANAGED_N {
             // Only reconverge a service this build actually manages (`ensure_*` recorded it in the map).
             if given_up[i] || alive[i] || map.get(MANAGED[i]).is_none() || !usb.wanted(MANAGED[i]) { continue; }
+            // Waiting on purpose ([`HeldBack`]): `start_owed`'s to start, not a service that will not come up.
+            if map.held.get() != HeldBack::Nobody && map.owed.get() & owed_bit(MANAGED[i]) != 0 { continue; }
             all_settled = false;
             attempts[i] += 1;
             if attempts[i] > MAX_TRIES {
@@ -2641,6 +2687,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // A built-in driver whose contract this cannot act on is named now, before anything is started, rather than
     // discovered as a driver that never came up (`BUILTIN`).
     check_builtin(&ctx);
+
+    // PACKAGES ALREADY RUNNING mean this is a respawn, and they may hold devices. Settled before any driver is started.
+    name_map.held.set(installed::held_at_start(&ctx));
 
     // Path C / Phase 5: the kernel boots the supervisor directly (init is removed), so the
     // supervisor now spawns `events` - moved here from init. events is not TCB (§11.3): retry
@@ -3064,6 +3113,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // respawned supervisor adopts the ones still running rather than starting a second (`installed.rs`).
     let mut inst = installed::Installed::new(&ctx);
     inst.boot(&ctx);
+    name_map.held.set(inst.held_back(&ctx));
 
     // Death-notification restart loop (H11 ph6; extended for fs + block-driver in Phase D).
     // The kernel enqueues the name of a dead restartable service to our endpoint; we respawn
@@ -3092,6 +3142,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             name_map.release_handoff(&ctx);
         }
         inst.try_boot(&ctx);
+        name_map.held.set(inst.held_back(&ctx));
         // DRAIN WHAT IS ALREADY QUEUED, THEN SWEEP. The sweep ran after every single message, so after a
         // multi-kill it found the services whose notifications were still QUEUED behind this one, respawned
         // them, and logged "missed death notification" for each - and then each notification arrived and

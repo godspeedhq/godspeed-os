@@ -41,6 +41,19 @@ fn main() {
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "unknown".into());
     let arch = if arch == "arm" { "arm32".to_string() } else { arch };
     println!("cargo:rustc-env=GODSPEED_ARCH={arch}");
+
+    // A HARDWARE TEST'S STEPS, as one command. `board.py <board> --card <script>` names a gsh script, and that image
+    // alone has a `card` command that runs it (`library_script`), so nobody types the steps on a board. Every other
+    // build bakes an empty file, and has no such command.
+    println!("cargo:rerun-if-env-changed=GODSPEED_CARD");
+    let card = match std::env::var("GODSPEED_CARD") {
+        Ok(path) if !path.is_empty() => {
+            println!("cargo:rerun-if-changed={path}");
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("GODSPEED_CARD={path}: {e}"))
+        }
+        _ => String::new(),
+    };
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("card.gsh"), card).unwrap();
     let git_log = workspace.join(".git").join("logs").join("HEAD");
     if git_log.exists() {
         println!("cargo:rerun-if-changed={}", git_log.display());

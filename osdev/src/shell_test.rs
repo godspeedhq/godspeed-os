@@ -12709,7 +12709,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(log.contains("kind-nic: took the ethernet device over - e1000 (8086:100e), status ") && log.contains("MAC 52:54:00:12:34:56"),
            "and the package drives the e1000 nic-driver had: it reads its status and its MAC");
     // Kept down: give the reconcile sweep time to run, then nic-driver must still not be running.
-    let _ = run!(b"sleep 3\r", 60);
+    let _ = run!(b"wait 3\r", 60);
     let tasks = run!(b"status\r", 60);
     let after = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     check!(!after.contains("reconcile respawned nic-driver") && !tasks.lines().any(|l| l.split_whitespace().nth(1) == Some("nic-driver"))
@@ -12748,7 +12748,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let from = buf.lock().unwrap().len();
     let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
     check!(storm.contains("recovered: 1/1"), "the supervisor is killed while kind-chip runs, and comes back");
-    let _ = run!(b"sleep 5\r", 60);
+    let _ = run!(b"wait 5\r", 60);
     let tasks = run!(b"status\r", 60);
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
     check!(running(&tasks, "nic-driver") && tasks.contains("godspeed/kind-chip") && !log.contains("nic-driver stood down"),
@@ -12763,7 +12763,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     // The one that took nothing gives nothing back: uninstalling it must not start nic-driver beside kind-nic.
     let from = buf.lock().unwrap().len();
     let out = run!(b"godspeed uninstall godspeed/kind-chip yes\r", 120);
-    let _ = run!(b"sleep 3\r", 60);
+    let _ = run!(b"wait 3\r", 60);
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
     check!(out.contains("uninstalled") && !log.contains("nic-driver started again") && !log.contains("goes back to nic-driver"),
            "kind-chip uninstalls, and nic-driver is not started while kind-nic still holds its card");
@@ -12789,8 +12789,15 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     thread::sleep(Duration::from_secs(1));
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
     check!(log.contains("kind-bykind: given 8086:100e"), "a package that asks by kind is given the first network card");
+    let from = buf.lock().unwrap().len();
     let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
-    let _ = run!(b"sleep 5\r", 60);
+    let _ = run!(b"wait 5\r", 60);
+    // AND NEVER TWO, EVEN FOR A MOMENT (backlog/147). The new supervisor started nic-driver on the card first, and read
+    // that a package held it only afterwards: the card was reset under the package, and lost its bus mastering and its
+    // confinement when nic-driver was stopped again.
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("supervisor: ready") && !log.contains("nic-driver stood down again") && !log.contains("name-map + nic-driver"),
+           "a respawned supervisor does not start nic-driver on the card the package holds");
     let second = run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r", 240);
     let tasks = run!(b"status\r", 60);
     check!(storm.contains("recovered: 1/1") && second.contains("driven already by the installed godspeed/kind-bykind")
@@ -12799,7 +12806,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let from = buf.lock().unwrap().len();
     let _ = run!(b"godspeed uninstall godspeed/kind-nic yes\r", 120);
     let _ = run!(b"godspeed uninstall godspeed/kind-bykind yes\r", 120);
-    let _ = run!(b"sleep 3\r", 60);
+    let _ = run!(b"wait 3\r", 60);
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
     check!(log.contains("nic-driver started again"), "and nic-driver starts again when that card is given back");
 
@@ -12831,7 +12838,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     // device again (`adopt_device`), or the unplug would not stop it; and the replug must start it again.
     let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
     check!(storm.contains("recovered: 1/1"), "the supervisor is killed while kind-usb runs, and comes back");
-    let _ = run!(b"sleep 5\r", 60);
+    let _ = run!(b"wait 5\r", 60);
     let monitor_cmd = |cmd: &str| {
         if let Some(mut m) = retry_tcp_connect(mon_port, Duration::from_secs(5)) {
             thread::sleep(Duration::from_millis(500));
@@ -12931,6 +12938,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     monitor_cmd(&format!("drive_add 0 if=none,id=stick2,format=raw,file={stick_str}\n"));
     monitor_cmd("device_add usb-storage,bus=ehci.0,port=3,drive=stick2,id=stick_dev2\n");
     let _ = collect_until(&buf, &mut cursor, b"on root port 3 bound", Duration::from_secs(30));
+    // The supervisor's report of it is a later line, which the check below reads too.
+    let _ = collect_until(&buf, &mut cursor, b"46f4:0001 attached on ehci", Duration::from_secs(30));
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     let moved = log.rfind("ehci: root port 1 is empty").map(|i| &log[i..]).unwrap_or("");
     check!(moved.contains("ehci: USB device 46f4:0001 on root port 3 bound for a driver of its own")
