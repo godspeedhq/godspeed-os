@@ -5967,6 +5967,7 @@ pub fn run_fs_check_names(image_path: &Path, persist_path: &str, smp: u32) {
     for i in 0..9 { cmds.push(format!("write /many/name-{i} content-{i}")); }
     cmds.push("write /many/deep/er/twin-a content-a".into());
     cmds.push("write /many/deep/er/twin-b content-b".into());
+    cmds.extend(own(&["write /many/deep/er/esc-a1 x", "write /many/deep/er/esc-b1 x"]));
     cmds.extend(own(&["mkdir /systex", "mkdir /systez", "drives check"]));
     let (outs, _) = boot(&cmds);
     let clean = outs.last().cloned().unwrap_or_default();
@@ -5974,11 +5975,11 @@ pub fn run_fs_check_names(image_path: &Path, persist_path: &str, smp: u32) {
 
     // `name-7` and `name-8` become second and third entries of `name-0`; `twin-b` a second `twin-a`;
     // the two empty folders become a second and a third `system`, which is what the Pi 2's stick held.
+    let give = |names: &[(&[u8], &[u8])]| -> usize {
     let mut data = std::fs::read(persist_path).expect("read disk");
     let data_start = u64::from_le_bytes(data[40..48].try_into().unwrap()) as usize; // past the journal's old copies
     let mut renamed = 0usize;
-    for (old, new) in [(&b"name-7"[..], &b"name-0"[..]), (b"name-8", b"name-0"), (b"twin-b", b"twin-a"),
-                       (b"systex", b"system"), (b"systez", b"system")] {
+    for &(old, new) in names {
         for b in (data_start * 512..data.len()).step_by(512) {
             // A directory block is one whose record region verifies. A block a folder grew out of still holds
             // its old records and may be changed too: nothing reads it, so the count is a floor.
@@ -5995,6 +5996,10 @@ pub fn run_fs_check_names(image_path: &Path, persist_path: &str, smp: u32) {
         }
     }
     std::fs::write(persist_path, &data).expect("write disk");
+    renamed
+    };
+    let renamed = give(&[(b"name-7", b"name-0"), (b"name-8", b"name-0"), (b"twin-b", b"twin-a"),
+                         (b"systex", b"system"), (b"systez", b"system")]);
     check!(renamed >= 5, format!("the disk was given its duplicate names ({renamed} records)"));
 
     let (o, whole) = boot(&own(&[
@@ -6018,7 +6023,14 @@ pub fn run_fs_check_names(image_path: &Path, persist_path: &str, smp: u32) {
     check!(o[10].contains("2 duplicate name(s), the first /system"), "one in the top folder is named by its path");
     check!(o[16].contains("services"), "two empty folders named `system` go, and the one in use stays");
     check!(o[15].contains(ok), "with every name different the volume is consistent again");
-    check!(!whole.contains("KERNEL PANIC"), "no kernel panic");
+    // A disk prepared elsewhere: the shared name clears the screen when it is printed as it is.
+    let evil = &b"e\x1b[2J1"[..];
+    give(&[(b"esc-a1", evil), (b"esc-b1", evil)]);
+    let (o, hostile) = boot(&own(&["drives check", "assert fails drives check"]));
+    check!(o[0].contains("the first /many/deep/er/e.[2J1:") && o[1].contains("the first /many/deep/er/e.[2J1:")
+           && !hostile.contains("e\x1b[2J1"),
+           "a name holding an escape sequence is shown with a `.` for it, on the screen and in the log");
+    check!(!whole.contains("KERNEL PANIC") && !hostile.contains("KERNEL PANIC"), "no kernel panic");
     println!("\nfs-check (names): {pass} passed, {fail} failed  (serial -> build/tests/fs_check_names_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }

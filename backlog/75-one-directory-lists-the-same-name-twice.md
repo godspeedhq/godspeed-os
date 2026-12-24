@@ -69,7 +69,7 @@ spares beside a folder in use: rename the first aside, `delete` the name once pe
 refused), and rename the first back.
 
 **Checked in QEMU:** `osdev test fs-check` gives a disk five duplicates, across two blocks of one folder, two levels
-down, and in `/`: 13 passed (the older half 9). On an emulated Pi 2 the card's script cleared two empty spares and kept
+down, and in `/`, and one whose name holds an escape sequence, shown with a `.` for it: 14 passed (the older half 9). On an emulated Pi 2 the card's script cleared two empty spares and kept
 the real `/system`, and with a spare that was not empty it kept that under another name.
 
 ## What was seen

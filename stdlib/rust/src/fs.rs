@@ -79,7 +79,8 @@ pub struct Check {
 }
 
 impl Check {
-    /// The path of the first duplicate found, as bytes, cut to [`PATH_MAX`]; empty when there is none.
+    /// The path of the first duplicate found, **to show and not to open**: every byte that is not plain
+    /// printable text is a `.`, and it is cut to [`PATH_MAX`]. Empty when there is none.
     pub fn duplicate(&self) -> &[u8] {
         &self.duplicate[..self.duplicate_len as usize]
     }

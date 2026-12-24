@@ -4598,7 +4598,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                             let (path, len) = self.trail_path(ctx, &st.trail[..depth as usize], name);
                             ctx.log_fmt(format_args!(
                                 "fs: check - {} is there more than once: the entry in slot {} of lba {} shares its name with an earlier one, which is the only one a path reaches{}",
-                                core::str::from_utf8(&path[..len]).unwrap_or("(a name that is not text)"), slot, block,
+                                core::str::from_utf8(&path[..len]).unwrap_or("?"), slot, block,
                                 if st.same_name == LOGGED_MAX { " (no more are named here)" } else { "" }));
                             if st.same_name == 1 { (st.first, st.first_len) = (path, len); }
                         }
@@ -4612,11 +4612,16 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// The path of `name` in the directory `trail` leads to, read back from the records on the way. Cut, and
     /// ending in `...`, when it is longer than a path may be; a record that cannot be read is a `?`.
+    ///
+    /// **To be SHOWN, so it is made safe here**, once for the log and for every client that prints the reply:
+    /// a disk prepared elsewhere can hold a name with an escape sequence or a `/` in it, and each byte that is
+    /// not a plain printable one becomes a `.`, as `dir` shows it.
     fn trail_path(&self, ctx: &ServiceContext, trail: &[Loc], name: &[u8]) -> ([u8; PATH_MAX], usize) {
         let mut out = [0u8; PATH_MAX];
         let mut len = 0usize;
         let mut push = |part: &[u8]| {
-            for &b in b"/".iter().chain(part) {
+            let shown = part.iter().map(|&b| if (0x20..0x7f).contains(&b) && b != b'/' { b } else { b'.' });
+            for b in core::iter::once(b'/').chain(shown) {
                 if len == PATH_MAX { out[PATH_MAX - 3..].copy_from_slice(b"..."); return; }
                 out[len] = b;
                 len += 1;
