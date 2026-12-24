@@ -117,7 +117,7 @@ spawn_pipe                         # backlog/fixed/80 K14 - DELETED 2026-10-10, 
 spawn_pipe_on                      # backlog/fixed/80 K14 - DELETED 2026-10-10, the per-core SDK wrapper for SpawnPipe (19); syscall retired; a record of a removal must name what was removed
 CAP_SYS_BOOT                       # docs/shutdown.md - Linux capability gating reboot(2), EXTERNAL; how other systems gate shutdown
 zx_system_powerctl                 # docs/shutdown.md - Fuchsia syscall, EXTERNAL; how other systems gate shutdown
-ZX_CHANNEL_PEER_CLOSED             # backlog/142-a-resource-owner-is-not-told-its-last-capability-is-gone.md - Fuchsia signal, EXTERNAL; the precedent for telling an owner its last holder is gone
+ZX_CHANNEL_PEER_CLOSED             # backlog/fixed/142-a-resource-owner-is-not-told-its-last-capability-is-gone.md - Fuchsia signal, EXTERNAL; the precedent for telling an owner its last holder is gone
 RASPBERRYPI_FREQ_INTERVAL          # docs/power.md 15.7 - Linux raspberrypi-cpufreq.c, EXTERNAL; the 100 MHz step the governor's design was read from
 cpufreq_policy_transition_delay_us # docs/power.md 15.7 - Linux cpufreq.c, EXTERNAL; caps ondemand's default interval at 10 ms on the Pi 4
 cpumask_setall                     # docs/power.md 15.7 - Linux cpufreq-dt.c, EXTERNAL; every core in one policy
@@ -149,4 +149,4 @@ dma_alloc_coherent                 # docs/driver-porting.md - Linux DMA API, EXT
 request_irq                        # docs/driver-porting.md - Linux interrupt API, EXTERNAL; same table, mapped to gs::driver::irq
 dev_err                            # docs/driver-porting.md - Linux device logging, EXTERNAL; same table, mapped to ctx.log_fmt
 hw_pci_id                          # backlog/127 - the contract key it designs; not built yet, leaves when it is
-RECLAIM_IDLE_MS                 # net-stack's 15 s guess that a client was gone, removed 2026-12-23 (backlog/142); its history says so
+RECLAIM_IDLE_MS                 # net-stack's 15 s guess that a client was gone, removed 2026-12-23 (backlog/fixed/142); its history says so

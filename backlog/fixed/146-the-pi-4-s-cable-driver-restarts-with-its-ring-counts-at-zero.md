@@ -28,7 +28,7 @@ The driver's own counters say why. After the restart:
 `init_rx_ring` and `init_tx_ring` wrote 0 to both indices of each ring. One of each pair is the controller's own, and it
 keeps its count whatever is written. At a cold boot that count is 0, so it only shows after a restart. U-Boot's driver
 for this controller has the rule in a comment: "cannot init RDMA_PROD_INDEX to 0, so align RDMA_CONS_INDEX on it
-instead", and the same for transmit. It was so from the first version of this driver, and is not from `backlog/142`.
+instead", and the same for transmit. It was so from the first version of this driver, and is not from `backlog/fixed/142`.
 
 ## Fixed (2026-12-24)
 

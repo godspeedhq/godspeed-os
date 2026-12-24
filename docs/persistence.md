@@ -1227,7 +1227,7 @@ table, and returns it. `is_delegated(id)`, `owner_of(id)`, `revoke_owned(id, cal
   `revoke_owned` only proceeds if the calling task's endpoint owns the id). Bumps the generation
   (Revoked) so every outstanding file cap to it goes stale → next `ResourceInvoke` returns
   `CapRevoked` (§7.5). Frees the owner slot. `fs` calls this on delete/close.
-- **`ResourceHeld(resource_id) -> i64`** (syscall 58, 2026-12-23, backlog/142) - owner-gated the same way. Says whether
+- **`ResourceHeld(resource_id) -> i64`** (syscall 58, 2026-12-23, backlog/fixed/142) - owner-gated the same way. Says whether
   any capability to it still exists, never who holds it. A client that is killed closes nothing, so when all 64 open
   files are taken `fs` asks about each and lets go of the ones nobody holds.
 

@@ -1983,7 +1983,7 @@ fn handle_resource_revoke(id_lo: u64) -> i64 {
 /// Messages on their way FIRST, then the tables: a capability only goes that way (`routing::in_flight` says why), so
 /// looked for in that order one that moves meanwhile is met later, and "none" is never early. 0 is final: only the
 /// owner can make another. Bounded: 96 endpoints of 17 messages, then 224 tables of 64 slots; about 0.15 ms on an
-/// ordinary Pi 2 (backlog/142).
+/// ordinary Pi 2 (backlog/fixed/142).
 fn handle_resource_held(id_lo: u64) -> i64 {
     use crate::capability::{delegated, ResourceId};
     let id = ResourceId(id_lo);

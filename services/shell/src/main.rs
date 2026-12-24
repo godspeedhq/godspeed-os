@@ -23647,7 +23647,7 @@ fn cmd_fcap_reuse(ctx: &ShellCtx) -> Result<(), ShellError> {
 /// More files than `fs` can hold open (its `MAX_OPEN` is 64), so the table must fill whatever else is open.
 const FCAP_ABANDON: usize = 70;
 
-/// `fcap abandon` - does `fs` let go of files whose holder went away without closing them (backlog/142)?
+/// `fcap abandon` - does `fs` let go of files whose holder went away without closing them (backlog/fixed/142)?
 ///
 /// Each open's capability is dropped with no close, which is what a killed program leaves: a file `fs` holds open that
 /// nobody can reach. More are opened than `fs` has room for, so the last ones succeed only if it asks the kernel and

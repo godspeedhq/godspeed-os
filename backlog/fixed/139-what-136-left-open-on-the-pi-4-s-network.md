@@ -1,6 +1,6 @@
 # 139. What 136 left open on the Pi 4's network: a panic at quit, a link change, empty event frames, a dead holder
 
-**Status: CLOSED (2026-12-22).** Items 1 to 3 fixed and carded; item 4 moved to `backlog/142`, the
+**Status: CLOSED (2026-12-22).** Items 1 to 3 fixed and carded; item 4 moved to `backlog/fixed/142`, the
 operator's choice of the kernel. Opened 2026-12-21. Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
@@ -166,7 +166,7 @@ cause. **Two ways, both touching authority (CLAUDE.md 7.10, 4.4), so the operato
 a delegated resource's last capability is gone, or the supervisor tells net-stack a client died. Designed and
 put to the operator before anything is built.
 
-**Chosen 2026-12-22, and moved to `backlog/142`.** The operator: "Between 1 and 3, lets apply first principles
+**Chosen 2026-12-22, and moved to `backlog/fixed/142`.** The operator: "Between 1 and 3, lets apply first principles
 to the spirit of Godspeed", then "Lets go for the kernel". The kernel is the only part of the system that
 knows a capability's end; reporting it is mechanism, and the owner learns which resource, not who held it.
 The supervisor's route was set aside because it needs identity. The shell asking a program to quit before

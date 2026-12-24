@@ -27,7 +27,7 @@ use godspeed::ServiceContext;
 /// **Why four, pulled by a failure.** A program ended with `q` does not close its connection. With two, `net speed`
 /// quit mid-download and run again at once was one slot short: its download took the second, and its upload was
 /// refused as "the connection table is full" (the Pi 4, 2026-12-21, `backlog/fixed/136`). The cause went with
-/// backlog/142: a connect that finds the table full asks the kernel which connections nobody holds
+/// backlog/fixed/142: a connect that finds the table full asks the kernel which connections nobody holds
 /// ([`Tcp::release_unheld`]). Four stays, for programs that are all alive.
 ///
 /// FOUR overflowed the 256 KiB stack at start once already (2026-10-18, a crash loop in QEMU), and as first built
@@ -1305,7 +1305,7 @@ impl Tcp {
     /// **Why one can be left.** A client that is ENDED - `q` on a download, a killed task - never closes what it
     /// held, and its capability goes with it. The kernel says so when asked (`gs::resource::held`), so a connection
     /// whose client is alive and quiet is kept however long it is quiet, and one whose client is gone is released at
-    /// once. (It was a guess until backlog/142: released after 15 s unused.) A connection its client CLOSED may still
+    /// once. (It was a guess until backlog/fixed/142: released after 15 s unused.) A connection its client CLOSED may still
     /// be sending the last of its data, and is given that long to; closing was its last use. Nothing is sent to the peer; its
     /// next segment finds no connection and it times out on its own.
     pub fn release_unheld(&mut self, ctx: &ServiceContext, held: impl Fn(u64) -> bool) -> Option<(u64, u64, bool)> {

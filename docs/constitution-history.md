@@ -161,7 +161,7 @@ rule in the same change, with its date added to that section's History line.
 > id at a position, -1 past the last, gated by `INTROSPECT` like 8. A read of a fact the kernel holds, not a
 > responsibility; it shares one SDK call site with query 8, so no `unsafe` line was added (18.5).
 
-> **Amendment 2026-12-23 (backlog/142): `ResourceHeld` (58) joins the table.** A read of a fact only the kernel holds -
+> **Amendment 2026-12-23 (backlog/fixed/142): `ResourceHeld` (58) joins the table.** A read of a fact only the kernel holds -
 > that a capability went with the task that held it - answered to the resource's owner alone. The text is under 7.10.
 
 ## 6.1 TCB Members
@@ -586,7 +586,7 @@ rule in the same change, with its date added to that section's History line.
 > owned by a service while the kernel still mints, validates, routes, and revokes its caps. This is
 > the mechanism that makes "a file is a capability" literally true (`docs/persistence.md` §7.2).
 
-> **Amendment 2026-12-23 (backlog/142): `ResourceHeld`, syscall 58 - an owner may ask whether anybody still holds its
+> **Amendment 2026-12-23 (backlog/fixed/142): `ResourceHeld`, syscall 58 - an owner may ask whether anybody still holds its
 > resource.** A task that dies takes its capabilities with it, and the kernel told nobody. So an owner could not tell a
 > client that was quiet from one that was gone: `net-stack` guessed, letting a connection go after 15 s unused, and `fs`
 > did not guess, so a killed program's open file kept its slot until `fs` restarted.
@@ -602,7 +602,7 @@ rule in the same change, with its date added to that section's History line.
 > never says who. Not policy: when to ask and what to do about the answer are the owner's (26.10).
 >
 > **What it costs.** Nothing on any other path but one test of a message's capability on receive. The look was measured
-> on the Pi 2 before it was built (backlog/142): about 0.15 ms, asked for only when an owner is out of room. The
+> on the Pi 2 before it was built (backlog/fixed/142): about 0.15 ms, asked for only when an owner is out of room. The
 > messages are searched one endpoint per hold of the routing lock, so a look never holds that lock for its whole length.
 
 ## 8.2 Syscalls

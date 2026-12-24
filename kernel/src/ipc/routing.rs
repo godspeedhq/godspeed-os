@@ -980,7 +980,7 @@ pub fn landed(ep: EndpointId) {
 /// `ResourceHeld` (CLAUDE.md 7.10); the caller looks in the tasks' tables AFTER this, never before.
 ///
 /// **One endpoint per hold of the lock**, because every send on every core waits on it: about 14 us on the Pi 2 for
-/// a full queue, against 1.5 ms for all of them (backlog/142, measured). Letting go between endpoints cannot miss
+/// a full queue, against 1.5 ms for all of them (backlog/fixed/142, measured). Letting go between endpoints cannot miss
 /// one, because a delegated capability never moves from one endpoint to another. Sending one takes GRANT, delivery
 /// takes GRANT off it (SEC-7), so only the resource's OWNER can send one, and the owner is the caller: it is here,
 /// not sending. For the same reason no blocked sender's record can hold one, and `PENDING` is not read. So it only

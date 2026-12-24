@@ -1793,7 +1793,7 @@ const STREAM_BURST_MS: u64 = 4;
 const CONNECT_SLOT_WAIT_MS: u64 = 4_000;
 /// Let go of every connection and listener nobody holds a capability to any more, and of a closed connection whose
 /// peer never lets it end (`tcp::ORPHAN_MS`): a program that is ended closes
-/// nothing, and the kernel knows its capabilities went with it (`gs::resource::held`, backlog/142). Asked only when
+/// nothing, and the kernel knows its capabilities went with it (`gs::resource::held`, backlog/fixed/142). Asked only when
 /// something is refused for want of room, so a machine with room asks nothing.
 fn release_unheld(ctx: &ServiceContext, t: &mut tcp::Tcp) {
     // An id this service does not own any more (`Err`) is one nobody can use either.

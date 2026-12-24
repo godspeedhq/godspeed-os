@@ -4116,7 +4116,7 @@ fn replay_window(_ctx: &ServiceContext) {}
 
     /// Let go of every open file nobody holds a capability to any more. A client that is killed closes nothing, and
     /// its slot was taken until `fs` restarted; the kernel knows its capability went with it (`gs::resource::held`,
-    /// CLAUDE.md 7.10; backlog/142). Asked only when the table is full, so an `fs` with room asks nothing.
+    /// CLAUDE.md 7.10; backlog/fixed/142). Asked only when the table is full, so an `fs` with room asks nothing.
     fn release_unheld(&mut self, ctx: &ServiceContext) {
         let mut n = 0;
         for o in self.open_files.iter_mut().filter(|o| o.rid != 0) {

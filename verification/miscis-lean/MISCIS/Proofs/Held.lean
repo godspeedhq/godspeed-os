@@ -1,5 +1,5 @@
 /-
-  MISCIS/Proofs/Held.lean - "nobody holds it" is final (CLAUDE.md 7.10, `ResourceHeld`, syscall 58; backlog/142).
+  MISCIS/Proofs/Held.lean - "nobody holds it" is final (CLAUDE.md 7.10, `ResourceHeld`, syscall 58; backlog/fixed/142).
 
   A delegated resource's owner asks whether any capability to it still exists, and acts on "no" by letting the
   resource go: `net-stack` a connection, `fs` an open file. Acting is right only if "no" stays true. This is that:

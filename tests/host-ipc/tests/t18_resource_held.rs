@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! t18: `ResourceHeld`'s look in the messages on their way (CLAUDE.md 7.10; backlog/142), over the real routing
+//! t18: `ResourceHeld`'s look in the messages on their way (CLAUDE.md 7.10; backlog/fixed/142), over the real routing
 //! table. The rule is one-sided: "none" must never be said while a capability exists; "held" may be late.
 //!
 //! The scheduler's tables are not here, so a scenario says where the receiver is: between a dequeue and `landed` is

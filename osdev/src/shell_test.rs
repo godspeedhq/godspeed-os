@@ -5702,7 +5702,7 @@ pub fn run_resource_server(image_path: &Path, smp: u32) {
     check!(collect_until(&buf, &mut cursor, b"holder: revoked (CapRevoked)", Duration::from_secs(30 * sc)).is_some(),
            "REVOCABLE: after the owner revoked, the next use returned CapRevoked (§7.5)");
 
-    // PROOF 4 - HELD (`ResourceHeld`, 7.10; backlog/142): only the owner may ask, the answer is yes while the client
+    // PROOF 4 - HELD (`ResourceHeld`, 7.10; backlog/fixed/142): only the owner may ask, the answer is yes while the client
     // lives, and no soon after it is killed holding the capability, which it never closed.
     check!(collect_until(&buf, &mut cursor, b"holder: refused an answer about a resource it does not own", Duration::from_secs(30 * sc)).is_some(),
            "HELD: a task that is not the owner is refused an answer");
@@ -5807,7 +5807,7 @@ pub fn run_fs_filecap(image_path: &Path, persist_path: &str, smp: u32) {
         }
         None => { println!("file-cap: FAIL - fcap timed out"); fail += 1; }
     }
-    // Files whose holder went away (backlog/142): twice, so the second starts on the first one's leftovers.
+    // Files whose holder went away (backlog/fixed/142): twice, so the second starts on the first one's leftovers.
     for _ in 0..2 {
         let r = run!(b"fcap abandon\r", 60).unwrap_or_default();
         check!(r.contains("fcap abandon: ok"), "fs lets go of open files nobody holds, and of none that somebody does");
@@ -13236,7 +13236,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(lines.iter().any(|l| l.contains("download")) && lines.iter().any(|l| l.contains("upload")),
            "speed_server.py saw a download and an upload");
 
-    // QUIT FOUR TIMES, then a whole run at once (backlog/142): each quit leaves its connection held by nobody, four
+    // QUIT FOUR TIMES, then a whole run at once (backlog/fixed/142): each quit leaves its connection held by nobody, four
     // fill the table, and the next connect must ask the kernel and release them, not wait for them to look idle.
     let quits_at = buf.lock().unwrap().len();
     for _ in 0..4 {
@@ -13288,7 +13288,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     let hint = run!(b"speedtest\r", 30);
     check!(hint.contains("net speed"), "`speedtest` answers with the Godspeed word");
 
-    // THE SAME FULL TABLE, MET FROM OUTSIDE (backlog/142): a machine that only listens opens nothing itself, so it is
+    // THE SAME FULL TABLE, MET FROM OUTSIDE (backlog/fixed/142): a machine that only listens opens nothing itself, so it is
     // the refused PEER that must make net-stack look. The peer sends its SYN again and finds the room.
     for _ in 0..4 {
         send(&mut write_half, format!("net speed 10.0.2.2:{sport}\r").as_bytes());
