@@ -859,7 +859,7 @@ impl<'a> Genet<'a> {
         // EMPTY MEANS EQUAL, not zero. The producer index is the hardware's, and it keeps its count
         // whatever is written to it, so the consumer index, ours, is set to match (U-Boot's driver for
         // this controller: "cannot init RDMA_PROD_INDEX to 0"). Writing 0 to both left a restarted driver
-        // about 18,900 old descriptors to walk before it was level with the wire (`backlog/146`).
+        // about 18,900 old descriptors to walk before it was level with the wire (`backlog/fixed/146`).
         let start = self.rd(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_PROD_INDEX)) & 0xFFFF;
         self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_CONS_INDEX), start);
         // How many descriptors the hardware fills before it counts a batch done. 1 = report every
@@ -918,7 +918,7 @@ impl<'a> Genet<'a> {
         );
         // The same rule as the receive ring, the other way round: here the CONSUMER index is the hardware's.
         // A producer index set to 0 below it is a queue of up to 65,535 descriptors to send, and the
-        // engine sent them: 38,413 frames nobody asked for (`backlog/146`).
+        // engine sent them: 38,413 frames nobody asked for (`backlog/fixed/146`).
         let start = self.rd(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_CONS_INDEX)) & 0xFFFF;
         self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_PROD_INDEX), start);
         self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, DMA_MBUF_DONE_THRESH), 1);

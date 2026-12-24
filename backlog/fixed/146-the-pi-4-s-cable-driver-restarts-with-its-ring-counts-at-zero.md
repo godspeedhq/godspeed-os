@@ -1,6 +1,6 @@
 # 146. The Pi 4's cable driver restarts with its ring counts at zero, and the controller does not
 
-**Status: OPEN (2026-12-24): fixed and booted in QEMU, which has no GENET; the Pi 4 card is owed.**
+**Status: CLOSED (2026-12-24): fixed and carded on the Pi 4.** QEMU has no GENET, so the board is the only check of it.
 
 ## Evidence (Pi 4, 2026-12-24, image `11b2de1b`)
 
@@ -39,5 +39,17 @@ instead", and the same for transmit. It was so from the first version of this dr
 - `transmit` reads its index from the register, as `receive` does. A second copy, which started at 0, is gone.
 - One line at bring-up says where each ring starts.
 
-**The card should show:** `genet rings start at` with each pair equal or nearly so after a restart, and a download right
-after chaos at the speed of one before it.
+## The card (Pi 4, 2026-12-24, the fix on image `11b2de1b`)
+
+`chaos max-carnage all-services 10` (80 kills, no kernel panic), then `net speed` 6 s after the prompt came back:
+
+| | before chaos | after | once more |
+|---|---|---|---|
+| connecting | 73 ms | 193 ms | 176 ms |
+| latency, the best of 5 | 42 ms | 40 ms | 60 ms |
+| download | 7.6 MiB/s | 9.7 MiB/s | 8.2 MiB/s |
+| upload | 2.0 MiB/s | 2.2 MiB/s | 1.8 MiB/s |
+| segments that came again | 0 | 0 | 0 |
+
+`nic-driver` was restarted six times and started level each time, the last at receive `0x5deb` of `0x5deb` and transmit
+`0x2a13` of `0x2a13`. The controller then sent what the driver queued and no more: `0x99` frames for `0x99`.

@@ -251,6 +251,6 @@ holds its slot until the peer lets go; it has no resource to ask about.
 | that run, by cable | 1010 KiB/s down, 663 KiB/s up | 7.1 MiB/s down, 1.8 MiB/s up |
 | chaos | 60 kills, no kernel panic | 73 kills, no kernel panic |
 
-The Pi 4's first download after chaos was slow (2.4 MiB/s) for a reason of its own: `backlog/146`.
+The Pi 4's first download after chaos was slow (2.4 MiB/s) for a reason of its own: `backlog/fixed/146`.
 
 **Still to do:** a card on the VisionFive and on x86.
