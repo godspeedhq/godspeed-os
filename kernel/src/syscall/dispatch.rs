@@ -506,7 +506,7 @@ fn hand_over(path: &str, ep: EndpointId, msg: &Message, out_buf: u64, buf_len: u
 fn handle_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
     let cap = match scheduler::current_task_lookup_cap(cap_slot as usize, Rights::RECV) {
         Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(e),
+        Err(e) => return wait_failed(cap_err_to_i64(e)),
     };
     // §3.1 (no ambient authority): the recv below requires a validated RECV cap,
     // which the lookup above enforced.
@@ -529,12 +529,29 @@ fn handle_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
             }
             Err(IpcError::QueueEmpty) => {
                 let err = scheduler::block_and_reschedule(TaskState::BlockedOnRecv);
-                if err != 0 { return err; }
+                if err != 0 { return wait_failed(err); }
                 // Sender woke us; loop to dequeue the message.
             }
-            Err(e) => return ipc_err_to_i64(e),
+            Err(e) => return wait_failed(ipc_err_to_i64(e)),
         }
     }
+}
+
+/// What a receive that FAILED returns: `err`, to a live task. A dead one is switched away from for good.
+///
+/// A task killed from another core runs on until its core takes the kill's wake, and on the ports where that
+/// wake only breaks an idle core's halt (ARM32, `arch/arm/irq.rs`; RISC-V, `smp::ipi::ipi_handler`) until its
+/// next tick. In that time its next receive finds its own endpoint gone, and handing it that error made it
+/// report a panic it did not have: `PANIC in service: recv failed: EndpointDead`, for a task that was killed.
+/// So it goes no further, by the switch `Exit` makes; the killing core is waiting for exactly that. Asked
+/// only once a receive has already failed, so a delivered message costs nothing more.
+fn wait_failed(err: i64) -> i64 {
+    if scheduler::current_task_is_dead() {
+        scheduler::yield_current();
+        // A Dead task is never scheduled again; reaching here would be a scheduler bug, said loudly.
+        crate::kprintln!("task: slot {} was killed and is still running", scheduler::current_task_slot());
+    }
+    err
 }
 
 /// Sentinel returned by `TryRecv` when the endpoint queue is empty (distinct from a
@@ -548,7 +565,7 @@ pub const TRY_RECV_EMPTY: i64 = -1000;
 fn handle_try_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
     let cap = match scheduler::current_task_lookup_cap(cap_slot as usize, Rights::RECV) {
         Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(e),
+        Err(e) => return wait_failed(cap_err_to_i64(e)),
     };
     let endpoint_id = EndpointId(cap.resource_id.0);
 
@@ -568,7 +585,7 @@ fn handle_try_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
             hand_over("try_recv", endpoint_id, &msg, out_buf, buf_len)
         }
         Err(IpcError::QueueEmpty) => TRY_RECV_EMPTY,
-        Err(e) => ipc_err_to_i64(e),
+        Err(e) => wait_failed(ipc_err_to_i64(e)),
     }
 }
 
@@ -587,7 +604,7 @@ fn handle_recv_timeout(packed: u64, out_buf: u64, timeout: u64) -> i64 {
     let buf_len  = (packed >> 16) as usize;
     let cap = match scheduler::current_task_lookup_cap(cap_slot, Rights::RECV) {
         Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(e),
+        Err(e) => return wait_failed(cap_err_to_i64(e)),
     };
     let endpoint_id = EndpointId(cap.resource_id.0);
 
@@ -629,7 +646,7 @@ fn handle_recv_timeout(packed: u64, out_buf: u64, timeout: u64) -> i64 {
     scheduler::clear_wake_deadline(my_slot);
     // A timed-out or failed wait leaves the registration its last dequeue made (backlog/90 D2).
     crate::ipc::routing::withdraw_receiver(endpoint_id, my_slot);
-    result
+    if result < 0 && result != RECV_TIMED_OUT { wait_failed(result) } else { result }
 }
 
 /// Re-open the IOAPIC gate for a level-triggered IRQ after the driver has cleared its device's
