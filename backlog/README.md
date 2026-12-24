@@ -65,6 +65,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [137](137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
 - [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
 - [142](142-a-resource-owner-is-not-told-its-last-capability-is-gone.md) A resource's owner is not told when the last capability to it is gone
+- [146](146-the-pi-4-s-cable-driver-restarts-with-its-ring-counts-at-zero.md) The Pi 4's cable driver restarts with its ring counts at zero, and the controller does not
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 
 ## Fixed

@@ -811,6 +811,23 @@ impl<'a> Genet<'a> {
         }
     }
 
+    /// Stop a DMA engine, so the index `init_rx_ring` and `init_tx_ring` read from it cannot move under them.
+    ///
+    /// The driver restarts and the controller does not: after a restart the engines are still running for the
+    /// instance that died. Linux stops them at the same point, before it builds its rings. An
+    /// engine that will not say it stopped is reported and bring-up goes on, as Linux's teardown does.
+    fn stop_dma(&self, block: usize, name: &str) {
+        self.wr(dma_reg(block, DMA_CTRL), 0);
+        self.wr(dma_reg(block, DMA_RING_CFG), 0);
+        let stopped = wait::until(self.ctx, DMA_START_WAIT, || {
+            self.rd(dma_reg(block, DMA_STATUS)) & DMA_DISABLED != 0
+        });
+        if stopped.is_err() {
+            self.ctx.log_fmt(format_args!(
+                "nic-driver: genet {} DMA did not say it stopped - its ring index may be read while it moves", name));
+        }
+    }
+
     /// Build the receive ring: one arena buffer per descriptor, the ring bounds, the indices, and the
     /// ring position - then read the geometry back before anything is enabled.
     fn init_rx_ring(&self) -> bool {
@@ -839,10 +856,12 @@ impl<'a> Genet<'a> {
             ring_reg(RDMA_OFFSET, RING_INDEX, DMA_END_ADDR),
             (RX_RING_DESCS * WORDS_PER_BD - 1) as u32,
         );
-        // BOTH indices, and each is a different party's register: the producer is the hardware's, the
-        // consumer is ours. Zeroing only one leaves the ring half-initialised.
-        self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_PROD_INDEX), 0);
-        self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_CONS_INDEX), 0);
+        // EMPTY MEANS EQUAL, not zero. The producer index is the hardware's, and it keeps its count
+        // whatever is written to it, so the consumer index, ours, is set to match (U-Boot's driver for
+        // this controller: "cannot init RDMA_PROD_INDEX to 0"). Writing 0 to both left a restarted driver
+        // about 18,900 old descriptors to walk before it was level with the wire (`backlog/146`).
+        let start = self.rd(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_PROD_INDEX)) & 0xFFFF;
+        self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_CONS_INDEX), start);
         // How many descriptors the hardware fills before it counts a batch done. 1 = report every
         // frame, which is what a polled driver wants.
         self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, DMA_MBUF_DONE_THRESH), 1);
@@ -852,9 +871,12 @@ impl<'a> Genet<'a> {
         // told the engine where in it to start writing. An engine with no position never advances -
         // which is a ring that reports exactly what a filtered-out or disabled MAC reports, and is why
         // that survived three separate fixes upstream of it.
-        self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_WRITE_PTR), 0);
+        //
+        // The position of the descriptor the index names, which is where `receive` looks for the next frame.
+        let at = (start as usize % RX_RING_DESCS * WORDS_PER_BD) as u32;
+        self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_WRITE_PTR), at);
         self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_WRITE_PTR_HI), 0);
-        self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_READ_PTR), 0);
+        self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_READ_PTR), at);
         self.wr(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_READ_PTR_HI), 0);
 
         // Flow-control thresholds. Linux programs these on every ring; a zero XOFF threshold is a
@@ -894,13 +916,17 @@ impl<'a> Genet<'a> {
             ring_reg(TDMA_OFFSET, RING_INDEX, DMA_END_ADDR),
             (TX_RING_DESCS * WORDS_PER_BD - 1) as u32,
         );
-        self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_PROD_INDEX), 0);
-        self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_CONS_INDEX), 0);
+        // The same rule as the receive ring, the other way round: here the CONSUMER index is the hardware's.
+        // A producer index set to 0 below it is a queue of up to 65,535 descriptors to send, and the
+        // engine sent them: 38,413 frames nobody asked for (`backlog/146`).
+        let start = self.rd(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_CONS_INDEX)) & 0xFFFF;
+        self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_PROD_INDEX), start);
         self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, DMA_MBUF_DONE_THRESH), 1);
         self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_FLOW_PERIOD), 0);
-        self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_READ_PTR), 0);
+        let at = (start as usize % TX_RING_DESCS * WORDS_PER_BD) as u32;
+        self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_READ_PTR), at);
         self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_READ_PTR_HI), 0);
-        self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_WRITE_PTR), 0);
+        self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_WRITE_PTR), at);
         self.wr(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_WRITE_PTR_HI), 0);
 
         let got = self.rd(ring_reg(TDMA_OFFSET, RING_INDEX, DMA_RING_BUF_SIZE));
@@ -1084,6 +1110,8 @@ impl<'a> Genet<'a> {
         self.config_phy_clock_delay();
         self.apply_link_settings();
 
+        self.stop_dma(TDMA_OFFSET, "transmit");
+        self.stop_dma(RDMA_OFFSET, "receive");
         self.clear_arena();
         if !self.init_rx_ring() {
             return None;
@@ -1117,6 +1145,13 @@ impl<'a> Genet<'a> {
 
         // Narrow to our address plus broadcast before any traffic is admitted.
         self.set_rx_filter(mac);
+        // Where each ring starts. Not 0 after a restart, and each pair must start (nearly) equal.
+        self.ctx.log_fmt(format_args!(
+            "nic-driver: genet rings start at receive {:#x} of {:#x}, transmit {:#x} of {:#x}",
+            self.rd(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_CONS_INDEX)) & 0xFFFF,
+            self.rd(ring_reg(RDMA_OFFSET, RING_INDEX, RDMA_PROD_INDEX)) & 0xFFFF,
+            self.rd(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_CONS_INDEX)) & 0xFFFF,
+            self.rd(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_PROD_INDEX)) & 0xFFFF));
         Some(mac)
     }
 
@@ -1203,11 +1238,14 @@ impl<'a> Genet<'a> {
 
     /// Queue one frame for transmission. `false` if the frame does not fit a buffer or the engine did
     /// not take it.
-    fn transmit(&self, frame: &[u8], tx_next: &mut u32) -> bool {
+    fn transmit(&self, frame: &[u8]) -> bool {
         if frame.len() > RX_BUF_LENGTH {
             return false;
         }
-        let slot = (*tx_next as usize) % TX_RING_DESCS;
+        // The producer index is read back from its register, as `receive` reads the consumer's: the ring
+        // does not start at 0 after a restart, and a second copy of the index could disagree with it.
+        let prod = self.rd(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_PROD_INDEX)) & 0xFFFF;
+        let slot = (prod as usize) % TX_RING_DESCS;
         let base = slot * RX_BUF_LENGTH;
         for (i, b) in frame.iter().enumerate() {
             self.tx.write8(base + i, *b);
@@ -1221,10 +1259,9 @@ impl<'a> Genet<'a> {
         self.wr(desc_word(TDMA_OFFSET, slot, DMA_DESC_LENGTH_STATUS), len_stat);
 
         // Publishing the producer index IS the handover, so it goes last.
-        *tx_next = tx_next.wrapping_add(1);
         self.wr(
             ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_PROD_INDEX),
-            *tx_next & 0xFFFF,
+            prod.wrapping_add(1) & 0xFFFF,
         );
         true
     }
@@ -1354,7 +1391,6 @@ fn reply_failed(ctx: &ServiceContext, e: godspeed::Error, n: &mut u32) {
 
 /// `mac` is `None` while the MAC is down (`genet_main`): the cable then carries nothing, and the radio does.
 fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
-    let mut tx_next: u32 = 0;
     // Bounds the post-transmit counter report, so a diagnostic cannot become a console flood (§26.6).
     // It lives here rather than in `transmit` because it is serve-loop state, not driver state, and
     // because printing from the transmit path is what makes it useful: it is the thing that proved the
@@ -1507,7 +1543,7 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
                             p.len(), radio_tx_fail));
                     }
                 }
-            } else if !g.transmit(p, &mut tx_next) {
+            } else if !g.transmit(p) {
                 // A failed transmit must not be dropped on the floor: the reply would still come back
                 // normally, so net-stack would wait out its whole deadline for an answer to a frame
                 // that never left the host - a send that did not happen, reported as one that did.
