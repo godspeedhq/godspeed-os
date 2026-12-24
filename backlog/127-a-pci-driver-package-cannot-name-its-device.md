@@ -1,6 +1,6 @@
 # 127. A PCI driver package cannot name its device, only its class
 
-**Status: OPEN (2026-12-24): built and checked in QEMU; a T630 card and the GDCS half owed.** Step 3 was built on
+**Status: OPEN (2026-12-24): built, checked in QEMU and carded on the T630; the GDCS half owed.** Step 3 was built on
 2026-12-14: the supervisor names the device of EVERY PCI driver, built-in and package alike (`pci_device_for`), and a
 PCI grant with no device named is refused (CLAUDE.md 12.3). The rest was built on 2026-12-24 ("What was built" below).
 Found by the stranger test of the porting guide
@@ -37,11 +37,25 @@ Points 1, 2, 4 and 7 as designed, with no kernel change. Two things differ from 
 
 `kinds` 20 and 0, the shell suite 275 and 0 (4 skipped), identity 25 and 0.
 
+## The card (T630, 2026-12-24, image `31ffcd6e...`)
+
+`kind-nochip-0.1.0.gsp`, which QEMU refuses for want of its chip, names the T630's own network card:
+
+- It installed and said `drives 10ec:8168, MAC 7c:d3:0a:2b:b0:e3`, on the device at `01:00.0`; `nic-driver` stopped.
+- After `chaos kill-storm supervisor 1` it was still running, in its slot, not restarted.
+- `kind-nic`, which asks for the same card by class, was refused: `driven already by the installed
+  godspeed/kind-nochip`.
+- Uninstalled, `nic-driver` started again, and `net speed` ran at 8.6 MiB/s down and 1.8 up. No panic.
+
+**Seen there, NOT fixed: a respawned supervisor starts the built-in driver beside the package for a moment.** It starts
+its built-in services first and reads which packages hold a device after, so `nic-driver` was started on the held card,
+reset it, and was stopped about 0.1 s later. Its death turned the card's bus mastering off and released its IOMMU
+confinement. `kind-nochip` does no DMA and lost nothing; a package that does would be left with a card that had been
+reset, could not reach memory, and was no longer confined. That last is read from the log and the code, not tested. It
+has been so since driver packages could take a device over (`5fcaf500`), and is not from `hw_pci_id`.
+
 **Still owed:**
 
-- **The T630 card.** `osdev/fixtures/kind-nochip-0.1.0.gsp` names `10ec:8168`, the T630's own network card, so there it
-  installs: it should say `drives 10ec:8168` with the card's MAC, `nic-driver` should stop, and uninstalling should
-  bring the network back.
 - **GDCS refuses the key.** Its list of keys a driver may ask for (in its own repository, stage 1) does not have
   `hw_pci_id`, so `gdcs check` fails a package that uses it, and the first proof below (`gdcs run`) has not been run.
 

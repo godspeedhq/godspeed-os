@@ -60,7 +60,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [104](104-miscis-certification.md) MISCIS certification readiness: make the kernel independently assessable (post-v1, zero-cost first)
 - [112](112-the-package-registry-s-address-cannot-change.md) The package registry's address cannot change, and the default one carries a personal name
 - [125](125-main-does-not-require-the-code-owners-review.md) `main` does not require the code owner's review: `CODEOWNERS` asks, nothing enforces
-- [127](127-a-pci-driver-package-cannot-name-its-device.md) A PCI driver package cannot name its device, only its class: `hw_pci_id` names the chip, built and checked in QEMU; a T630 card and the GDCS half owed
+- [127](127-a-pci-driver-package-cannot-name-its-device.md) A PCI driver package cannot name its device, only its class: `hw_pci_id` names the chip, built, checked in QEMU and carded on the T630; the GDCS half owed
 - [135](135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 - [137](137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
 - [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
