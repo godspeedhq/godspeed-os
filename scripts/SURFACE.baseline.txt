@@ -405,6 +405,7 @@ gs fs const REASON_MAX: usize
 gs fs const SWEEP_SECS: i64
 gs fs field Check.bad:u32
 gs fs field Check.dirs:u32
+gs fs field Check.duplicates:u32
 gs fs field Check.files:u32
 gs fs field Check.free:u64
 gs fs field Check.free_before:u64
@@ -426,6 +427,7 @@ gs fs field Scrub.files:u32
 gs fs field Scrub.scanned:u64
 gs fs field Stat.is_dir:bool
 gs fs field Stat.size:u64
+gs fs method Check::fn duplicate(&self)->&[u8]
 gs fs method DirEntry::fn name_str(&self)->Option<&'n str>
 gs fs method Drive::fn label(&self)->&[u8]
 gs fs method Fs::fn check(&mut self)->Result<Check,Error>

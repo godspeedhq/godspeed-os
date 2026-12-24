@@ -108,6 +108,8 @@ pub const WHY_WRITE: u8 = 4;
 /// the disk when the truth was that a `drives check` held `fs` for six seconds. Measured, not
 /// theorised: it is what the first `jobs` suite run produced.
 pub const WHY_UNANSWERED: u8 = 5;
+/// `drives check` found two entries of one name in a directory (backlog/75).
+pub const WHY_SAME_NAME: u8 = 6;
 
 const FS_OK: u8 = 0;
 
@@ -729,10 +731,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         // since 2026-10-14 a `drives check` typed at the prompt RUNS as this job, so `[b]` can
                         // detach it (`backlog/fixed/89`), and what it prints must not change with where it ran.
                         use core::fmt::Write as _;
+                        let mut same: Option<gs::fs::Check> = None; // a check that found duplicate names
                         let outcome = if kind == KIND_SCRUB {
                             gfs.scrub().map(|v| { (v.files, v.dirs, v.bad, v.scanned, 0u64, 0u64) })
                         } else {
-                            gfs.check().map(|v| { (v.files, v.dirs, v.bad, v.used, v.free, v.free_before) })
+                            gfs.check().map(|v| { same = Some(v).filter(|v| v.duplicates > 0); (v.files, v.dirs, v.bad, v.used, v.free, v.free_before) })
                         };
                         job.ended_at = gs::task::epoch_secs_monotonic(&ctx) as u64;
                         match fsr(&ctx, if kind == KIND_SCRUB { "scrub" } else { "check" }, outcome.map(|_| 0)) {
@@ -765,7 +768,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                     if bad > 0 {
                                         let _ = write!(job.out,
                                             "check: WARNING - {} file(s)/dir(s) had unreadable (CRC-failed) blocks; see the log\n", bad);
-                                    } else {
+                                    }
+                                    if let Some(v) = &same {
+                                        let _ = write!(job.out,
+                                            "check: WARNING - {} duplicate name(s), the first {}: only the first entry of a name can be reached. Nothing was removed; `rename` that one and the next answers to the name\n",
+                                            v.duplicates, core::str::from_utf8(v.duplicate()).unwrap_or("?"));
+                                    }
+                                    if bad == 0 && same.is_none() {
                                         job.out.write(b"check: ok - filesystem is consistent\n");
                                     }
                                 }
@@ -773,6 +782,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                 if bad > 0 {
                                     job.state = ST_FAILED;
                                     job.why = WHY_READ;
+                                } else if same.is_some() {
+                                    job.state = ST_FAILED;
+                                    job.why = WHY_SAME_NAME;
                                 } else {
                                     job.state = ST_DONE;
                                 }

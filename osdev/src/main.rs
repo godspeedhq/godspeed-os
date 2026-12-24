@@ -3340,6 +3340,7 @@ fn run_fs_check_test() {
     println!("fs-check: drifted free count {} -> {} (both copies), correct value is {}", correct_free, bogus, correct_free);
 
     crate::shell_test::run_fs_check(&image_path, persist, correct_free, 4);
+    crate::shell_test::run_fs_check_names(&image_path, persist, 4);
 }
 
 /// Phase M - the adversarial suite. `fs` takes client-supplied paths, offsets, sizes and names over

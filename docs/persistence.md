@@ -712,7 +712,8 @@ byte in its data block, boot: `fs` logs a "data block CRC mismatch" and the read
   the bitmap is rebuildable from the tree, checksumming it is redundant (§6.10's deferred
   bitmap-CRC is folded into fsck, not built separately). Verified by `osdev test fs-check` (5/0):
   drift the free count host-side (both copies, CRC re-stamped), boot, `drives check` rebuilds the
-  correct value, 0 bad, the file survives. the selfcheck suite also runs `assert ok drives check` on
+  correct value, 0 bad, the file survives. It also counts entries that share a name in one directory, and reports
+  them without removing any (`backlog/75`). the selfcheck suite also runs `assert ok drives check` on
   a populated tree (in the script test). No regression (files 130/0).
 - **Phase H - block I/O error handling. ✅ Built + verified 2026-06-17.** A failed block
   read/write just failed the op. Now `block-driver` issues every read/write/zero through

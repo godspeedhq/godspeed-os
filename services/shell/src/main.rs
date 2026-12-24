@@ -6433,7 +6433,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("drives flash [drive] [label]", "format a drive as GSFS (ERASES)", "drives flash 0 data"),
             ("drives label [drive] <name>", "name / rename a drive", "drives label 0 archive"),
             ("drives reset [drive]", "un-format a drive back to raw", "drives reset 0"),
-            ("drives check [drive]", "verify (fsck): rebuild bitmap/free, report CRC failures", "drives check"),
+            ("drives check [drive]", "verify (fsck): rebuild bitmap/free, report CRC failures and duplicate names", "drives check"),
             ("drives scrub [drive]", "read-only integrity sweep: verify every block's CRC, report (changes nothing)", "drives scrub"),
         ], true),
         "dir" => help_block(ctx, "dir", "list a directory (records when piped)", &[
@@ -25293,6 +25293,7 @@ const WHY_NO_DEST: u8 = 2;
 const WHY_READ: u8 = 3;
 const WHY_WRITE: u8 = 4;
 const WHY_UNANSWERED: u8 = 5;
+const WHY_SAME_NAME: u8 = 6;
 
 /// Eight rows, fixed. The table does not GROW and does not QUEUE (§26.6, and §6 of the design
 /// note); a ninth job takes the row of the OLDEST FINISHED one, and is refused outright only when
@@ -25380,6 +25381,7 @@ fn why_words(why: u8) -> &'static str {
         WHY_NO_SOURCE => "the source does not exist, or is a directory",
         WHY_NO_DEST => "the destination could not be created (no space, bad path, or it exists)",
         WHY_READ => "reading the source failed",
+        WHY_SAME_NAME => "a folder holds more than one entry of the same name",
         WHY_WRITE => "writing the destination failed",
         WHY_UNANSWERED => "the filesystem stopped answering (it is slow or stuck, not necessarily broken)",
         _ => "no reason recorded",
@@ -27557,8 +27559,9 @@ fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
 /// count from it, and verify every block's CRC. Repairs allocation drift non-destructively;
 /// reports (does not delete) files/dirs whose blocks fail their CRC. No confirmation needed -
 /// it never erases data. Reply: [FS_OK, files:u32, dirs:u32, bad:u32, used:u64, free:u64,
-/// stored_free_before:u64] - the last field is what the SUPERBLOCK claimed before the rebuild, so a
-/// repair that was NEEDED can be reported rather than only its result.
+/// free before:u64, duplicates:u32, path_len:u8, path] - "free before" is what the
+/// SUPERBLOCK claimed before the rebuild, so a repair that was NEEDED can be reported rather than only its
+/// result; "duplicates" counts entries that share a name in their folder, and "path" is the first (backlog/75).
 fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
     // THE SHELL'S OWN CHECK, which offers only `[q]`: it is the shell parked in ONE `fs` request, with no
     // running state to hand to a service. Typed at the prompt, `drives check` runs as a job instead and its
@@ -27575,9 +27578,10 @@ fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
         ReqOutcome::Reply(r) => {
             let p = r.payload_bytes();
             if no_fs(ctx, p) { return Err(ShellError::Unknown); }
-            if p.first() == Some(&FS_OK) && p.len() >= 29 {
+            if p.first() == Some(&FS_OK) && p.len() >= 42 && p.len() >= 42 + p[41] as usize {
                 let u32a = |o: usize| u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
                 let u64a = |o: usize| u64::from_le_bytes([p[o], p[o+1], p[o+2], p[o+3], p[o+4], p[o+5], p[o+6], p[o+7]]);
+                let same = u32a(37);
                 let (files, dirs, bad, used, free) = (u32a(1), u32a(5), u32a(9), u64a(13), u64a(21));
                 gs::io::println_fmt(ctx, format_args!(
                     "check: {} files, {} dirs, {} bad; {} blocks used, {} free (bitmap + free count rebuilt from the tree)",
@@ -27587,9 +27591,8 @@ fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
                 // fsck rebuilt the free count from the tree either way, so this line used to look
                 // identical on a healthy volume and on one whose accounting had drifted - and drift
                 // is evidence about something else (an interrupted write, a leaked extent) that was
-                // being repaired away unseen (26.7). The older reply has no such field, so a short
-                // one still prints the line above and simply says nothing more.
-                if p.len() >= 37 {
+                // being repaired away unseen (26.7).
+                {
                     let before = u64a(29);
                     if before == free {
                         gs::io::println(ctx, "check: the free count already agreed with the tree - nothing was repaired");
@@ -27609,6 +27612,13 @@ fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
                 if bad > 0 {
                     gs::io::println_fmt(ctx, format_args!(
                         "check: WARNING - {} file(s)/dir(s) had unreadable (CRC-failed) blocks; see the log", bad));
+                }
+                if same > 0 {
+                    gs::io::println_fmt(ctx, format_args!(
+                        "check: WARNING - {} duplicate name(s), the first {}: only the first entry of a name can be reached. Nothing was removed; `rename` that one and the next answers to the name",
+                        same, str_of(&p[42..42 + p[41] as usize])));
+                }
+                if bad > 0 || same > 0 {
                     Err(ShellError::Unknown)
                 } else {
                     gs::io::println(ctx, "check: ok - filesystem is consistent");

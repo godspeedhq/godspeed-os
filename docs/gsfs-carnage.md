@@ -55,7 +55,7 @@ before `fs-tear` joined and roughly doubles with it, because `fs-tear` boots QEM
 | `fs-restart` | `fs` killed and respawned; the volume re-mounts and the data is there |
 | `fs-time` | a full machine REBOOT, then the bytes and the dates are re-read from disk |
 | `fs-fuzz` | hostile arguments through the shell (83 checks, §3.9); the 599 malformed protocol requests are `fs`'s boot-time protocol selftest (`docs/gsfs-next.md` 1c), not this suite |
-| `fs-check` / `fs-scrub` | the bitmap rebuilt from the tree; a read-only CRC sweep that repairs nothing |
+| `fs-check` / `fs-scrub` | the bitmap rebuilt from the tree; duplicate names reported (`backlog/75`); a read-only CRC sweep that repairs nothing |
 | `fs-compat` | unknown `compat` / `ro_compat` / `incompat` bits drive mount, mount-read-only, refuse |
 | `fs-frag` / `fs-large` / `file-cap` | extent lists, multi-megabyte streaming, the capability surface |
 

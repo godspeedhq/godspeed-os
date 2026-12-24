@@ -71,6 +71,18 @@ pub struct Check {
     /// What the superblock claimed was free BEFORE the rebuild. Compare it with `free`: equal means
     /// nothing needed repairing, and different means the count had drifted and now has not.
     pub free_before: u64,
+    /// Entries that share a name with an earlier one in their directory. A path reaches only the first
+    /// of them. **Not repaired** - which one to keep is somebody's to decide. `fs` logs each.
+    pub duplicates: u32,
+    duplicate: [u8; PATH_MAX],
+    duplicate_len: u8,
+}
+
+impl Check {
+    /// The path of the first duplicate found, as bytes, cut to [`PATH_MAX`]; empty when there is none.
+    pub fn duplicate(&self) -> &[u8] {
+        &self.duplicate[..self.duplicate_len as usize]
+    }
 }
 
 /// What [`Fs::scrub`] found. Read-only: it changes nothing on disk.
@@ -689,6 +701,9 @@ impl<'a> Fs<'a> {
 
     /// Rebuild the free-space bitmap from the file tree, and report what was found.
     ///
+    /// Two things it reports and leaves alone: blocks that do not verify ([`Check::bad`]) and entries that
+    /// share a name ([`Check::duplicates`]). A volume with either is not consistent.
+    ///
     /// This is `fsck`. It WRITES - the bitmap is rebuilt from the tree, which is the irreducible
     /// source (26.4: the bitmap and free count are derived views, and this is their repair path).
     /// A read-only mount refuses it.
@@ -704,9 +719,12 @@ impl<'a> Fs<'a> {
     pub fn check(&mut self) -> Result<Check, Error> {
         let r = self.call(OP_CHECK, &[], &[], SWEEP_SECS)?;
         let b = r.body();
-        if b.len() < 36 {
+        // [files u32, dirs u32, bad u32, used u64, free u64, free_before u64, duplicates u32, path_len, path..]
+        if b.len() < 41 || b[40] as usize > PATH_MAX || b.len() < 41 + b[40] as usize {
             return Err(Error::Malformed);
         }
+        let mut duplicate = [0u8; PATH_MAX];
+        duplicate[..b[40] as usize].copy_from_slice(&b[41..41 + b[40] as usize]);
         Ok(Check {
             files: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
             dirs: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
@@ -714,6 +732,9 @@ impl<'a> Fs<'a> {
             used: u64::from_le_bytes([b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19]]),
             free: u64::from_le_bytes([b[20], b[21], b[22], b[23], b[24], b[25], b[26], b[27]]),
             free_before: u64::from_le_bytes([b[28], b[29], b[30], b[31], b[32], b[33], b[34], b[35]]),
+            duplicates: u32::from_le_bytes([b[36], b[37], b[38], b[39]]),
+            duplicate,
+            duplicate_len: b[40],
         })
     }
 

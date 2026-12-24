@@ -5935,6 +5935,94 @@ pub fn run_fs_check(image_path: &Path, persist_path: &str, expect_free: u64, smp
     if fail > 0 { std::process::exit(1); }
 }
 
+/// backlog/75: `drives check` on a tree where a folder holds two entries of one name, which nothing in `fs`
+/// makes any more and a disk from before may hold. Three boots of one disk: make folders with every name
+/// different, one of them longer than a directory block; give entries the name of another host-side, CRC
+/// re-stamped; then check, take the way out the report gives, and check again.
+pub fn run_fs_check_names(image_path: &Path, persist_path: &str, smp: u32) {
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("fs-check: PASS - {}", $label); pass += 1; } else { println!("fs-check: FAIL - {}", $label); fail += 1; }
+    }; }
+    let boot = |cmds: &[String]| -> (Vec<String>, String) {
+        let (mut child, buf, mut w) = boot_shell(image_path, persist_path, smp, "fs-check");
+        let mut cursor = 0usize;
+        let mut outs = Vec::new();
+        if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).is_some() {
+            for c in cmds {
+                send(&mut w, format!("{c}\r").as_bytes());
+                outs.push(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)).unwrap_or_default());
+            }
+        }
+        outs.resize(cmds.len(), String::new());
+        let whole = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+        child.kill().ok(); child.wait().ok();
+        (outs, whole)
+    };
+    let ok = "check: ok - filesystem is consistent";
+    let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+
+    // Ten names in `/many`, so the last three are in its second block; two in a folder two levels down.
+    let mut cmds = own(&["mkdir /many", "mkdir /many/deep/er parents"]);
+    for i in 0..9 { cmds.push(format!("write /many/name-{i} content-{i}")); }
+    cmds.push("write /many/deep/er/twin-a content-a".into());
+    cmds.push("write /many/deep/er/twin-b content-b".into());
+    cmds.extend(own(&["mkdir /systex", "mkdir /systez", "drives check"]));
+    let (outs, _) = boot(&cmds);
+    let clean = outs.last().cloned().unwrap_or_default();
+    check!(clean.contains(ok) && !clean.contains("duplicate"), "a folder of ten different names is consistent");
+
+    // `name-7` and `name-8` become second and third entries of `name-0`; `twin-b` a second `twin-a`;
+    // the two empty folders become a second and a third `system`, which is what the Pi 2's stick held.
+    let mut data = std::fs::read(persist_path).expect("read disk");
+    let data_start = u64::from_le_bytes(data[40..48].try_into().unwrap()) as usize; // past the journal's old copies
+    let mut renamed = 0usize;
+    for (old, new) in [(&b"name-7"[..], &b"name-0"[..]), (b"name-8", b"name-0"), (b"twin-b", b"twin-a"),
+                       (b"systex", b"system"), (b"systez", b"system")] {
+        for b in (data_start * 512..data.len()).step_by(512) {
+            // A directory block is one whose record region verifies. A block a folder grew out of still holds
+            // its old records and may be changed too: nothing reads it, so the count is a floor.
+            let crc = crate::crc32::crc32(&data[b..b + 448]);
+            if data[b + 448..b + 452] != crc.to_le_bytes() { continue; }
+            for r in (b..b + 448).step_by(64) {
+                if data[r] != 0 && data[r + 1] as usize == old.len() && &data[r + 2..r + 2 + old.len()] == old {
+                    data[r + 2..r + 2 + new.len()].copy_from_slice(new);
+                    renamed += 1;
+                }
+            }
+            let crc = crate::crc32::crc32(&data[b..b + 448]);
+            data[b + 448..b + 452].copy_from_slice(&crc.to_le_bytes());
+        }
+    }
+    std::fs::write(persist_path, &data).expect("write disk");
+    check!(renamed >= 5, format!("the disk was given its duplicate names ({renamed} records)"));
+
+    let (o, whole) = boot(&own(&[
+        "drives check", "dir /many", "assert fails drives check",
+        "rename /many/name-0 kept-0", "rename /many/name-0 kept-7", "read /many/kept-0", "read /many/kept-7", "read /many/name-0",
+        "drives check",
+        "rename /many/deep/er/twin-a kept-a", "drives check",
+        "rename /system system-live", "delete /system", "delete /system", "rename /system-live system", "drives check", "dir /system",
+    ]));
+    let _ = std::fs::write("build/tests/fs_check_names_serial.log", &whole);
+    check!(o[0].contains("5 duplicate name(s), the first "), "all five duplicates are counted, across blocks and in a folder below");
+    check!(!o[0].contains(ok), "and the volume is not called consistent");
+    check!(whole.contains("/many/name-0 is there more than once") && whole.contains("/many/deep/er/twin-a is there more than once"),
+           "each is named in the log by its path");
+    check!(o[1].lines().filter(|l| l.split_whitespace().next() == Some("name-0")).count() == 3,
+           "it removed none of them");
+    check!(o[2].contains("ok") && !o[2].contains("FAILED"), "a script sees the check fail");
+    check!(o[5].contains("content-0") && o[6].contains("content-7") && o[7].contains("content-8"),
+           "`rename` on the first makes the next one answer, and every file still holds its own content");
+    check!(o[8].contains("3 duplicate name(s), the first /many/deep/er/twin-a"), "the first that is left is named on the screen");
+    check!(o[10].contains("2 duplicate name(s), the first /system"), "one in the top folder is named by its path");
+    check!(o[16].contains("services"), "two empty folders named `system` go, and the one in use stays");
+    check!(o[15].contains(ok), "with every name different the volume is consistent again");
+    check!(!whole.contains("KERNEL PANIC"), "no kernel panic");
+    println!("\nfs-check (names): {pass} passed, {fail} failed  (serial -> build/tests/fs_check_names_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `drives scrub` (Phase K): boot a PRE-FORMATTED disk holding a clean file and a file with a
 /// CORRUPTED data block. `drives scrub` must report `1 bad` without panicking, leave the disk
 /// UNCHANGED (a second scrub still reports `1 bad` - read-only, no repair), and the clean file

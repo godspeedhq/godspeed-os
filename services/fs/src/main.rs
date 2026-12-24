@@ -439,6 +439,8 @@ const RIGHT_GRANT: u8 = 1 << 4;
 // fs's stack and kills it on boot. A bigger table needs `Fs` (or this table) OFF the stack first.
 const MAX_OPEN: usize = 64;
 const OPEN_PATH_MAX: usize = 96;
+/// The longest path `drives check` names, which is the longest the library sends (`gs::fs::PATH_MAX`).
+const PATH_MAX: usize = 120;
 #[derive(Clone, Copy)]
 struct OpenFile {
     rid: u64, // 0 = free slot
@@ -632,6 +634,32 @@ struct Entry {
 struct Loc {
     block: u64,
     slot: usize,
+}
+
+/// What the walk of `drives check` has counted, and where in the tree it is.
+struct CheckWalk {
+    files: u32,
+    dirs: u32,
+    /// Files and directories with a block that could not be read or failed its CRC.
+    bad: u32,
+    /// Blocks the tree references.
+    used: u64,
+    /// Entries that share a name with an earlier one in their directory (backlog/75).
+    same_name: u32,
+    /// The path of the first of those, for the reply.
+    first: [u8; PATH_MAX],
+    first_len: usize,
+    /// The record followed at each level, so a path can be read back when there is something to name, and
+    /// costs the walk nothing when there is not.
+    trail: [Loc; MAX_TREE_DEPTH as usize + 1],
+}
+
+impl CheckWalk {
+    fn new(used: u64) -> Self {
+        CheckWalk { files: 0, dirs: 0, bad: 0, used, same_name: 0, first: [0; PATH_MAX], first_len: 0,
+                    trail: [Loc { block: 0, slot: 0 }; MAX_TREE_DEPTH as usize + 1] }
+    }
+    fn first_path(&self) -> &[u8] { &self.first[..self.first_len] }
 }
 
 /// `mount` error sentinel: the device itself was unreadable (a block read returned `None`), e.g.
@@ -1849,11 +1877,13 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
                     send(&[FS_ERR]);
                 }
                 Some(f) => match f.check(ctx) {
-                    Ok((files, dirs, bad, used, stored_before)) => {
-                        // 37 bytes now, not 29: the trailing u64 is what the SUPERBLOCK said before
-                        // the rebuild, so a client can report that a repair was needed rather than
-                        // only its result. Appended, so a client reading the first 29 is unaffected.
-                        let mut out = [0u8; 37];
+                    Ok((w, stored_before)) => {
+                        // The u64 at 29 is what the SUPERBLOCK said before the rebuild, so a client can report
+                        // that a repair was needed rather than only its result. After it: how many entries share
+                        // a name already used in their folder, and the path of the first of them.
+                        let CheckWalk { files, dirs, bad, used, same_name, .. } = w;
+                        let first = w.first_path();
+                        let mut out = [0u8; 42 + PATH_MAX];
                         out[0] = FS_OK;
                         out[1..5].copy_from_slice(&files.to_le_bytes());
                         out[5..9].copy_from_slice(&dirs.to_le_bytes());
@@ -1861,7 +1891,10 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
                         out[13..21].copy_from_slice(&used.to_le_bytes());
                         out[21..29].copy_from_slice(&f.free_blocks.to_le_bytes());
                         out[29..37].copy_from_slice(&stored_before.to_le_bytes());
-                        send(&out);
+                        out[37..41].copy_from_slice(&same_name.to_le_bytes());
+                        out[41] = first.len() as u8;
+                        out[42..42 + first.len()].copy_from_slice(first);
+                        send(&out[..42 + first.len()]);
                     }
                     Err(_) => send(&[FS_ERR]),
                 },
@@ -4288,10 +4321,10 @@ fn replay_window(_ctx: &ServiceContext) {}
     // mid-check is harmless: the tree is still truth and a re-run finishes the job.
 
     /// Walk the filesystem from root, rebuild the bitmap + free count, verify CRCs. Returns
-    /// `(files, dirs, bad, used)`.
+    /// a [`CheckWalk`].
     /// fsck: rebuild the free bitmap and the free count from the tree, which is the truth (26.4).
     ///
-    /// Returns `(files, dirs, bad, used, stored_free_before)`. **That last one is the point, and it
+    /// Returns the walk and the free count that was stored before it. **That last one is the point, and it
     /// used to be thrown away.** This overwrote `self.free_blocks` with the recomputed value and
     /// persisted it, so a volume whose stored free count had DRIFTED was silently corrected and
     /// nobody ever learned it had been wrong. A repair that reports nothing is the same shape as a
@@ -4301,7 +4334,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     ///
     /// The repair itself is unchanged and still happens. What is added is that the disagreement is
     /// REPORTED, loudly in the log and back to the caller.
-    fn check(&mut self, ctx: &ServiceContext) -> Result<(u32, u32, u32, u64, u64), &'static str> {
+    fn check(&mut self, ctx: &ServiceContext) -> Result<(CheckWalk, u64), &'static str> {
         // COUNT THE OLD BITMAP'S SET BITS BEFORE DESTROYING IT.
         //
         // Until this existed, the one filesystem fault that actually destroys data had NO DETECTOR.
@@ -4374,14 +4407,14 @@ fn replay_window(_ctx: &ServiceContext) {}
         // System blocks [0, data_start): superblock + bitmap + journal. Plus the backup block.
         self.bm_set_range(ctx, 0, self.data_start, true)?;
         self.bm_set_range(ctx, self.total_blocks - 1, 1, true)?;
-        let mut st = (0u32, 0u32, 0u32, self.data_start + 1); // (files, dirs, bad, used)
+        let mut st = CheckWalk::new(self.data_start + 1);
         let root = self.root_entry();
         self.check_subtree(ctx, root.itype, root.first_block, root.block_count, 0, &mut st)?;
         // Recompute the free count from what the tree actually uses, and persist BOTH superblock
         // copies (heals a drifted free count + refreshes the backup).
-        // What the rebuilt bitmap says, so the two can be compared. `st.3` is the block count the
+        // What the rebuilt bitmap says, so the two can be compared. `st.used` is the block count the
         // tree walk marked used, which is exactly the number of bits now set.
-        let new_set = st.3;
+        let new_set = st.used;
         if old_set != new_set {
             if old_set < new_set {
                 // THE ONE THAT DESTROYS DATA. Bits were clear for blocks the tree uses, so
@@ -4398,7 +4431,7 @@ fn replay_window(_ctx: &ServiceContext) {}
             }
         }
         let stored_before = self.free_blocks;
-        self.free_blocks = self.total_blocks - st.3;
+        self.free_blocks = self.total_blocks - st.used;
         if stored_before != self.free_blocks {
             // SAY IT. The numbers disagreeing means the superblock's accounting did not match the
             // tree, and the tree is the truth - so the repair is right, and the fact that a repair
@@ -4427,42 +4460,53 @@ fn replay_window(_ctx: &ServiceContext) {}
                 else { "counted too little" }));
         }
         self.persist_super(ctx)?;
-        Ok((st.0, st.1, st.2, st.3, stored_before))
+        Ok((st, stored_before))
     }
 
-    /// Mark a node's extent used, recurse into directories, verify file/dir CRCs. `st` is
-    /// `(files, dirs, bad, used)`. Bounded like `free_subtree` (depth cap + small frames).
+    /// Mark a node's extent used, recurse into directories, verify file/dir CRCs, and count the entries that
+    /// share a name. Bounded like `free_subtree` (depth cap + small frames).
     fn check_subtree(&mut self, ctx: &ServiceContext, itype: u8, first: u64, count: u64,
-                     depth: u32, st: &mut (u32, u32, u32, u64)) -> Result<(), &'static str> {
+                     depth: u32, st: &mut CheckWalk) -> Result<(), &'static str> {
         if depth > MAX_TREE_DEPTH { return Err("tree too deep"); }
         self.bm_set_range(ctx, first, count, true)?; // the extent is referenced → mark it used
-        st.3 += count;
+        st.used += count;
         if itype == ITYPE_DIR {
-            st.1 += 1;
+            st.dirs += 1;
+            let mut unread = false;
             for bi in 0..count {
                 let (kids, nk) = {
                     match self.td_read(ctx, first + bi) {
                         Some(blk) => {
-                            let mut kids = [(0u8, 0u64, 0u64); RECS_PER_BLOCK];
+                            let mut kids = [(0u8, 0u64, 0u64, 0usize); RECS_PER_BLOCK];
                             let mut nk = 0usize;
                             for slot in 0..RECS_PER_BLOCK {
                                 let o = slot * REC_SIZE;
                                 if blk[o] == ITYPE_FREE { continue; }
-                                kids[nk] = (blk[o], u64_at(&blk, o + 48), u64_at(&blk, o + 56));
+                                kids[nk] = (blk[o], u64_at(&blk, o + 48), u64_at(&blk, o + 56), slot);
                                 nk += 1;
                             }
                             (kids, nk)
                         }
-                        None => { st.2 += 1; continue; } // corrupt dir block - already logged loudly
+                        None => { st.bad += 1; unread = true; continue; } // corrupt dir block - already logged loudly
                     }
                 };
                 for k in 0..nk {
-                    let (kt, kf, kc) = kids[k];
+                    let (kt, kf, kc, slot) = kids[k];
+                    st.trail[depth as usize] = Loc { block: first + bi, slot };
                     self.check_subtree(ctx, kt, kf, kc, depth + 1, st)?;
                 }
             }
+            // A directory with a block nobody can read is counted bad above, and its names cannot be compared.
+            if !unread {
+                let dir = Entry { itype, sealed: false, size: 0, first_block: first, block_count: count, loc: None };
+                if !self.check_names(ctx, &dir, depth, st) {
+                    ctx.log_fmt(format_args!(
+                        "fs: check - the directory at lba {} could not be read again, so its names were not all compared", first));
+                    st.bad += 1;
+                }
+            }
         } else {
-            st.0 += 1;
+            st.files += 1;
             // Verify each data block's CRC (data_read logs a mismatch loudly). Blocks stay
             // marked used regardless - the entry references them; freeing would risk reuse.
             if itype == ITYPE_FILE_FRAG {
@@ -4474,7 +4518,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                         for i in 0..ne {
                             let (s, l) = exts[i];
                             self.bm_set_range(ctx, s, l, true)?; // data runs are referenced → used
-                            st.3 += l;
+                            st.used += l;
                             for j in 0..l {
                                 let got = self.data_read_m(ctx, s + j);
                                 self.note_walk_read(got.is_some())?;
@@ -4488,9 +4532,9 @@ fn replay_window(_ctx: &ServiceContext) {}
                                 }
                             }
                         }
-                        if !ok { st.2 += 1; }
+                        if !ok { st.bad += 1; }
                     }
-                    None => { st.2 += 1; } // corrupt extent block - logged loudly
+                    None => { st.bad += 1; } // corrupt extent block - logged loudly
                 }
             } else {
                 let mut ok = true;
@@ -4514,10 +4558,81 @@ fn replay_window(_ctx: &ServiceContext) {}
                         ok = false;
                     }
                 }
-                if !ok { st.2 += 1; }
+                if !ok { st.bad += 1; }
             }
         }
         Ok(())
+    }
+
+    /// Count the entries of `dir` that share a name with an earlier one, which nothing should make and which a
+    /// path can never reach (backlog/75). Reports and repairs nothing: which of them to keep is not a question
+    /// the tree can answer. Returns false when a block could not be read, so not every name was compared.
+    ///
+    /// One pass over the directory. `seen` remembers two bits per name, so a name whose two bits are both set
+    /// MAY have been met before, and only those are looked up; the lookup, which finds the first entry of a
+    /// name, decides. A leaf call, so its 8 KiB is on the stack once and not once per level of the tree.
+    fn check_names(&self, ctx: &ServiceContext, dir: &Entry, depth: u32, st: &mut CheckWalk) -> bool {
+        const LOGGED_MAX: u32 = 16;
+        let mut seen = [0u64; 1024]; // 65,536 bits
+        for bi in 0..dir.block_count {
+            let block = dir.first_block + bi;
+            let Some(blk) = self.td_read(ctx, block) else { return false };
+            for slot in 0..RECS_PER_BLOCK {
+                let o = slot * REC_SIZE;
+                if blk[o] == ITYPE_FREE { continue; }
+                let nl = blk[o + 1] as usize;
+                if nl == 0 || nl > NAME_MAX { continue; }
+                let name = &blk[o + 2..o + 2 + nl];
+                let h = crc32(name);
+                let mut met = true;
+                for bit in [(h & 0xFFFF) as usize, (h >> 16) as usize] {
+                    met &= seen[bit / 64] >> (bit % 64) & 1 != 0;
+                    seen[bit / 64] |= 1 << (bit % 64);
+                }
+                if !met { continue; }
+                match self.dir_find(ctx, dir, name) {
+                    Ok(Some(e)) if e.loc.is_some_and(|l| l.block == block && l.slot == slot) => {} // the first one
+                    Ok(Some(_)) => {
+                        st.same_name += 1;
+                        if st.same_name <= LOGGED_MAX {
+                            let (path, len) = self.trail_path(ctx, &st.trail[..depth as usize], name);
+                            ctx.log_fmt(format_args!(
+                                "fs: check - {} is there more than once: the entry in slot {} of lba {} shares its name with an earlier one, which is the only one a path reaches{}",
+                                core::str::from_utf8(&path[..len]).unwrap_or("(a name that is not text)"), slot, block,
+                                if st.same_name == LOGGED_MAX { " (no more are named here)" } else { "" }));
+                            if st.same_name == 1 { (st.first, st.first_len) = (path, len); }
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// The path of `name` in the directory `trail` leads to, read back from the records on the way. Cut, and
+    /// ending in `...`, when it is longer than a path may be; a record that cannot be read is a `?`.
+    fn trail_path(&self, ctx: &ServiceContext, trail: &[Loc], name: &[u8]) -> ([u8; PATH_MAX], usize) {
+        let mut out = [0u8; PATH_MAX];
+        let mut len = 0usize;
+        let mut push = |part: &[u8]| {
+            for &b in b"/".iter().chain(part) {
+                if len == PATH_MAX { out[PATH_MAX - 3..].copy_from_slice(b"..."); return; }
+                out[len] = b;
+                len += 1;
+            }
+        };
+        for l in trail {
+            match self.td_read(ctx, l.block) {
+                Some(blk) => {
+                    let o = l.slot * REC_SIZE;
+                    push(&blk[o + 2..o + 2 + (blk[o + 1] as usize).min(NAME_MAX)]);
+                }
+                None => push(b"?"),
+            }
+        }
+        push(name);
+        (out, len)
     }
 
     // ── scrub / `drives scrub` (Phase K) ──────────────────────────────────────
