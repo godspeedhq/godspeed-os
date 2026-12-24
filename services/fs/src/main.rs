@@ -523,6 +523,8 @@ struct Fs {
     /// minutes of a prompt that looks dead. Bounding the STREAK turns "the device is not answering"
     /// into one answer instead of one answer per block.
     io_fail_streak: core::cell::Cell<u32>,
+    /// Read runs of this walk (`check`, `scrub`) that did not arrive whole and were read block by block.
+    runs_refused: core::cell::Cell<u32>,
     /// Block operations issued while serving ONE client request. Reset at the top of `serve`, reported
     /// at the bottom. Counts the trips, not the time: the question "is a slow request thousands of
     /// block ops, or a handful of slow ones?" has completely different answers, and a count settles it
@@ -2330,6 +2332,7 @@ impl Fs {
             flush_warned: core::cell::Cell::new(false),
             io_error_seen: core::cell::Cell::new(false), read_damaged: core::cell::Cell::new(false),
             io_fail_streak: core::cell::Cell::new(0),
+            runs_refused: core::cell::Cell::new(0),
             blk_ops: core::cell::Cell::new(0),
             blk_cycles: core::cell::Cell::new(0),
             clock: core::cell::Cell::new((0, 0)),
@@ -3022,6 +3025,7 @@ fn replay_window(_ctx: &ServiceContext) {}
             flush_warned: core::cell::Cell::new(false),
             io_error_seen: core::cell::Cell::new(false), read_damaged: core::cell::Cell::new(false),
             io_fail_streak: core::cell::Cell::new(0),
+            runs_refused: core::cell::Cell::new(0),
             blk_ops: core::cell::Cell::new(0),
             blk_cycles: core::cell::Cell::new(0),
             clock: core::cell::Cell::new((0, 0)),
@@ -4366,13 +4370,13 @@ fn replay_window(_ctx: &ServiceContext) {}
         // trips were most of what was left of a Pi 2 check once the zeroing went. A run that does not arrive
         // whole is read block by block, so an unreadable block is still found, and zeroed, as itself.
         let mut b = 0u64;
-        let mut runs_refused = 0u64;               // read runs that did not arrive whole - said below
+        self.runs_refused.set(0);
         while b < bitmap_blocks {
             let n = ((bitmap_blocks - b) as usize).min(READ_RUN_MAX);
             let t = self.blk_begin(ctx);
             let got = block_read_run(ctx, self.bitmap_start + b, n);
             self.blk_end(ctx, t);
-            if got.is_none() { runs_refused += 1; }
+            if got.is_none() { self.runs_refused.set(self.runs_refused.get() + 1); }
             for i in 0..n {
                 let at = b + i as u64;
                 let blk = match &got {
@@ -4396,20 +4400,14 @@ fn replay_window(_ctx: &ServiceContext) {}
             b += n as u64;
         }
         self.zero_bitmap_run(ctx, run)?;
-        // SAID. A refused run falls back to single reads, which is correct and slow - and was SILENT: it hid
-        // two bugs in one day (`xhci` dropping the op, `block-driver` cutting the reply to one block), each
-        // found only by counting block ops. One line per check, owned by this walk.
-        if runs_refused > 0 {
-            ctx.log_fmt(format_args!(
-                "fs: check - {} of the bitmap's read runs did not arrive whole and were read block by block (correct, slower; the block path is refusing OP_READ_BLOCKS)",
-                runs_refused));
-        }
         // System blocks [0, data_start): superblock + bitmap + journal. Plus the backup block.
         self.bm_set_range(ctx, 0, self.data_start, true)?;
         self.bm_set_range(ctx, self.total_blocks - 1, 1, true)?;
         let mut st = CheckWalk::new(self.data_start + 1);
         let root = self.root_entry();
-        self.check_subtree(ctx, root.itype, root.first_block, root.block_count, 0, &mut st)?;
+        let walked = self.check_subtree(ctx, root.itype, root.first_block, root.block_count, 0, &mut st);
+        self.say_refused_runs(ctx, "check");
+        walked?;
         // Recompute the free count from what the tree actually uses, and persist BOTH superblock
         // copies (heals a drifted free count + refreshes the backup).
         // What the rebuilt bitmap says, so the two can be compared. `st.used` is the block count the
@@ -4519,45 +4517,34 @@ fn replay_window(_ctx: &ServiceContext) {}
                             let (s, l) = exts[i];
                             self.bm_set_range(ctx, s, l, true)?; // data runs are referenced → used
                             st.used += l;
-                            for j in 0..l {
-                                let got = self.data_read_m(ctx, s + j);
-                                self.note_walk_read(got.is_some())?;
-                                if got.is_none() {
-                                    ctx.log_fmt(format_args!(
-                                        "fs: check - block {} of run {} (lba {}, len {}) failed verification{}",
-                                        j + 1, i + 1, s, l,
-                                        if j + 1 == l { " (LAST block of this run)" } else { "" }
-                                    ));
-                                    ok = false;
-                                }
-                            }
+                            ok &= self.verify_run(ctx, s, l, &|j| {
+                                ctx.log_fmt(format_args!(
+                                    "fs: check - block {} of run {} (lba {}, len {}) failed verification{}",
+                                    j + 1, i + 1, s, l,
+                                    if j + 1 == l { " (LAST block of this run)" } else { "" }
+                                ));
+                            })?;
                         }
                         if !ok { st.bad += 1; }
                     }
                     None => { st.bad += 1; } // corrupt extent block - logged loudly
                 }
             } else {
-                let mut ok = true;
-                for bi in 0..count {
-                    let got = self.data_read_m(ctx, first + bi);
-                    self.note_walk_read(got.is_some())?;
-                    if got.is_none() {
-                        // WHICH block of the extent, not just which LBA. `data_read` already names the
-                        // lba and the two CRCs; what it cannot know is whether this is the middle of a
-                        // file or its LAST block - and that distinction decides what the report MEANS.
-                        // A tail block is allocated when the extent is sized and only written when data
-                        // reaches it, so an unwritten tail carries no CRC stamp and reads as
-                        // `stored 0x00000000` on a filesystem that is perfectly healthy. Everything
-                        // else here is real damage. Reporting "1 bad" without saying which case it was
-                        // is what makes `drives check` fail with no way to tell a bug from bit-rot.
-                        ctx.log_fmt(format_args!(
-                            "fs: check - block {} of {} in the extent at lba {} failed verification{}",
-                            bi + 1, count, first,
-                            if bi + 1 == count { " (this is the LAST block of the extent)" } else { "" }
-                        ));
-                        ok = false;
-                    }
-                }
+                let ok = self.verify_run(ctx, first, count, &|bi| {
+                    // WHICH block of the extent, not just which LBA. `data_read` already names the
+                    // lba and the two CRCs; what it cannot know is whether this is the middle of a
+                    // file or its LAST block - and that distinction decides what the report MEANS.
+                    // A tail block is allocated when the extent is sized and only written when data
+                    // reaches it, so an unwritten tail carries no CRC stamp and reads as
+                    // `stored 0x00000000` on a filesystem that is perfectly healthy. Everything
+                    // else here is real damage. Reporting "1 bad" without saying which case it was
+                    // is what makes `drives check` fail with no way to tell a bug from bit-rot.
+                    ctx.log_fmt(format_args!(
+                        "fs: check - block {} of {} in the extent at lba {} failed verification{}",
+                        bi + 1, count, first,
+                        if bi + 1 == count { " (this is the LAST block of the extent)" } else { "" }
+                    ));
+                })?;
                 if !ok { st.bad += 1; }
             }
         }
@@ -4670,10 +4657,58 @@ fn replay_window(_ctx: &ServiceContext) {}
         Ok(())
     }
 
+    /// Read `count` data blocks from `first` and verify each one's CRC, naming to `bad` the position of each that
+    /// fails. `Ok(true)` is every one good; `Err` is a device that has stopped answering (`note_walk_read`).
+    ///
+    /// IN RUNS of up to `READ_RUN_MAX`, one request each: read singly, one 9.5 MiB file was 19,686 of the 21,505
+    /// requests of a 172 s `drives check` on the Pi 2's stick. A run that does not arrive whole is read block by
+    /// block, so an unreadable block is still found as itself, and `say_refused_runs` says that it happened.
+    /// Never inlined: a run's buffers would otherwise be in every level of the walk's recursion (26.6.1).
+    #[inline(never)]
+    fn verify_run(&self, ctx: &ServiceContext, first: u64, count: u64, bad: &dyn Fn(u64)) -> Result<bool, &'static str> {
+        let mut ok = true;
+        let mut at = 0u64;
+        while at < count {
+            let n = (count - at).min(READ_RUN_MAX as u64) as usize;
+            let run = if n > 1 {
+                let t = self.blk_begin(ctx);
+                let got = block_read_run(ctx, first + at, n);
+                self.blk_end(ctx, t);
+                if got.is_none() { self.runs_refused.set(self.runs_refused.get() + 1); }
+                got
+            } else { None };
+            for i in 0..n {
+                let pos = at + i as u64;
+                let good = match &run {
+                    Some(blks) => data_crc_ok(ctx, first + pos, &blks[i]),
+                    None => self.data_read_m(ctx, first + pos).is_some(),
+                };
+                self.note_walk_read(good)?;
+                if !good { bad(pos); ok = false; }
+            }
+            at += n as u64;
+        }
+        Ok(ok)
+    }
+
+    /// SAID, once per walk: the fall back to single reads is correct and slow, and while it was silent it hid two
+    /// bugs in the block path, each found only by counting block ops.
+    fn say_refused_runs(&self, ctx: &ServiceContext, walk: &str) {
+        let n = self.runs_refused.take();
+        if n > 0 {
+            ctx.log_fmt(format_args!(
+                "fs: {} - {} read run(s) did not arrive whole and were read block by block (correct, slower; the block path is refusing OP_READ_BLOCKS)",
+                walk, n));
+        }
+    }
+
     fn scrub(&self, ctx: &ServiceContext) -> Result<(u32, u32, u32, u64), &'static str> {
+        self.runs_refused.set(0);
         let mut st = (0u32, 0u32, 0u32, 0u64); // (files, dirs, bad, scanned)
         let root = self.root_entry();
-        self.scrub_subtree(ctx, root.itype, root.first_block, root.block_count, 0, &mut st)?;
+        let walked = self.scrub_subtree(ctx, root.itype, root.first_block, root.block_count, 0, &mut st);
+        self.say_refused_runs(ctx, "scrub");
+        walked?;
         Ok((st.0, st.1, st.2, st.3))
     }
 
@@ -4718,11 +4753,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                         for i in 0..ne {
                             let (s, l) = exts[i];
                             st.3 += l;
-                            for j in 0..l {
-                                let got = self.data_read_m(ctx, s + j);
-                                self.note_walk_read(got.is_some())?;
-                                if got.is_none() { ok = false; }
-                            }
+                            ok &= self.verify_run(ctx, s, l, &|_| {})?;
                         }
                         if !ok { st.2 += 1; }
                     }
@@ -4730,13 +4761,7 @@ fn replay_window(_ctx: &ServiceContext) {}
                 }
             } else {
                 st.3 += count;
-                let mut ok = true;
-                for bi in 0..count {
-                    let got = self.data_read_m(ctx, first + bi);
-                    self.note_walk_read(got.is_some())?;
-                    if got.is_none() { ok = false; }
-                }
-                if !ok { st.2 += 1; }
+                if !self.verify_run(ctx, first, count, &|_| {})? { st.2 += 1; }
             }
         }
         Ok(())
