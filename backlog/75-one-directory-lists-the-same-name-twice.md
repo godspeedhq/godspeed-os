@@ -1,7 +1,7 @@
 # 75. One directory lists the same name twice
 
-**Status: OPEN (2026-12-24): a cause found, reproduced and fixed in QEMU; a card owed.** Seen once, 2026-10-06, on the
-Pi 2's USB stick. The cause below produces exactly that listing. That it is what happened on that stick is likely and
+**Status: OPEN (2026-12-24): the cause found is fixed, and its card made no new pair, but the stick has three entries
+named `system` whose age is not known.** Seen twice on the Pi 2's USB stick, 2026-10-06 and 2026-12-24. The cause below produces exactly that listing. That it is what happened on that stick is likely and
 not shown.
 
 ## The cause found (2026-12-24)
@@ -33,8 +33,21 @@ shell suite 275 and 0 (4 skipped), identity 25 and 0, file-cap 19 and 0.
   names the wrong reason.
 - **A drive that answers with an OLD copy of the block**, checksum and all, would still look like a free name.
 
-**Card, on the Pi 2 with that stick:** `dir /` for the pairs, `read` and `delete` each once, `dir /` again; then
-`chaos max-carnage all-services 10 yes` and `dir /`: no name listed twice.
+## The card (Pi 2, 2026-12-24, image built from `ccc8e009`)
+
+**`/` lists `system` three times**, two with no date and one of 2026-12-11, before this run's writes and after. The
+card had been run once before, on the same image, with its log lost, so an entry made by that first run is not ruled
+out: a folder made before the clock is set has no date. What is inside each of the three would date it, and nothing on
+the board can look: a path always leads to the first. The files listed twice in October are gone.
+
+- Ten rounds of `write` over a name, `rename` and `move` onto one just freed, `mkdir` once: one entry of each name.
+- `chaos max-carnage all-services 20`: 144 kills, and `fs` lost block reads in it (`block read failed`, six times).
+  After it `/` had the same entries as before and the test folder one of each name. No new pair.
+- **`drives check` said `ok - filesystem is consistent` both times**, with three entries named `system` in `/`. It should report
+  such a tree.
+
+**On such a stick `delete` is not the way out for a folder in use.** It removes the FIRST entry, which is the one every
+lookup finds: here `/system`, with the settings, the packages and the keys the machine is using.
 
 ## What was seen
 

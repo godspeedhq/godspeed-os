@@ -44,6 +44,10 @@ one quit in three showed it before. At each quit `kill_task ... 'godspeed-pm' fr
 core that is running a task picks it up at its next tick"), deliberately, after a wedge; RISC-V not yet
 checked. Those are ports this item did not see fail.
 
+**Closed on both since (`f382a6a7`, 2026-12-24), in the neutral kernel:** a receive that fails in a task already killed
+no longer returns to it. In QEMU 39 such lines became 0 on the Pi 2 image and 87 became 0 on RISC-V. **Carded on the
+Pi 2:** 20 rounds of `chaos max-carnage all-services`, 144 kills, no `PANIC in service` line. Not on a VisionFive yet.
+
 ## 2. A link that changes mid-connection is not followed
 
 **Seen:** the cable came up at 15:54:14 during a download over the radio, and the download stalled; net-stack
