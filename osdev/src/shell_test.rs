@@ -12792,7 +12792,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let from = buf.lock().unwrap().len();
     let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
     let _ = run!(b"wait 5\r", 60);
-    // AND NEVER TWO, EVEN FOR A MOMENT (backlog/147). The new supervisor started nic-driver on the card first, and read
+    // AND NEVER TWO, EVEN FOR A MOMENT (backlog/fixed/147). The new supervisor started nic-driver on the card first, and read
     // that a package held it only afterwards: the card was reset under the package, and lost its bus mastering and its
     // confinement when nic-driver was stopped again.
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();

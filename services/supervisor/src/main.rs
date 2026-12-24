@@ -1252,7 +1252,7 @@ struct NameCapMap {
 /// THE BUILT-IN DRIVERS A SUPERVISOR DOES NOT START YET. One that was respawned finds packages already running, and
 /// which devices they hold is on the disk, not in it. Until it has read that, a driver of its own started on a
 /// package's device would reset it, and its death would take the device's bus mastering and its confinement away
-/// (backlog/147). So its start is owed ([`NameCapMap::owed`]) and [`start_owed`] settles it: started once no package
+/// (backlog/fixed/147). So its start is owed ([`NameCapMap::owed`]) and [`start_owed`] settles it: started once no package
 /// is found to hold the device, dropped when one is.
 #[derive(Clone, Copy, PartialEq)]
 pub enum HeldBack {
@@ -2614,7 +2614,7 @@ fn reconcile(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &
         // Mirrors converge's `map.get(...).is_none()` guard.
         // A built-in driver an installed package took the device from stays down until the package gives it back.
         // Given back, it is started even if this supervisor never started it: one respawned while a package held the
-        // device has no place for it in the map (backlog/147).
+        // device has no place for it in the map (backlog/fixed/147).
         let unmapped = map.get(MANAGED[i]).is_none() && !inst.gave_back(MANAGED[i]);
         if alive[i] || unmapped || !usb.wanted(MANAGED[i]) || inst.holds(MANAGED[i]) { continue; }
         // respawn_RETRY, not a single respawn_managed: the reconcile backstop recovers a service whose

@@ -47,7 +47,7 @@ Points 1, 2, 4 and 7 as designed, with no kernel change. Two things differ from 
   godspeed/kind-nochip`.
 - Uninstalled, `nic-driver` started again, and `net speed` ran at 8.6 MiB/s down and 1.8 up. No panic.
 
-**Seen there, and fixed since as `backlog/147`: a respawned supervisor starts the built-in driver beside the package for a moment.** It starts
+**Seen there, and fixed since as `backlog/fixed/147`: a respawned supervisor starts the built-in driver beside the package for a moment.** It starts
 its built-in services first and reads which packages hold a device after, so `nic-driver` was started on the held card,
 reset it, and was stopped about 0.1 s later. Its death turned the card's bus mastering off and released its IOMMU
 confinement. `kind-nochip` does no DMA and lost nothing; a package that does would be left with a card that had been

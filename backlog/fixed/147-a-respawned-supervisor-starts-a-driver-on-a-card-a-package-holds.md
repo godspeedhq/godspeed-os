@@ -1,6 +1,6 @@
 # 147. A respawned supervisor starts its own driver on a card an installed package holds
 
-**Status: OPEN.** Fixed 2026-12-24 and checked in QEMU; a card on the T630 is owed.
+**Status: CLOSED (2026-12-24): fixed and carded on the T630.** What was not tried is listed below.
 
 ## Evidence (T630, 2026-12-24, the card for `backlog/127`)
 
@@ -47,7 +47,20 @@ waited for nothing (`wait` now); and one check read the log before the line it n
 - **A package running but not on the installed list** (a supervisor killed in the middle of an install) is not known to
   the new supervisor, so its device is not either.
 
-## The card
+## The card (T630, 2026-12-24, image built from `b55ebf52`)
+
+Every check passed, and no panic:
+
+- `kind-nic` took the RTL8168 and `nic-driver` stopped.
+- The supervisor was killed. The new one said `nic-driver waits - an installed package is running, and which device it
+  holds is not read yet`, and never started it: no `stood down again`, no reset of the card. The package kept running.
+- Uninstalled, `nic-driver` was started by the supervisor that had never started it, with bus mastering on and the card
+  confined again, and 3 of 3 pings to the PC were answered.
+
+**Seen in the log, not changed:** right after `nic-driver waits` comes `spawn 'nic-driver' from image FAILED (NotFound)`.
+Nothing failed: a held start is reported by the same line as a failed one.
+
+## How the card was run
 
 `py scripts/board.py x86 --card <script>` bakes one gsh script into that image as the command `card`, so a hardware test
 is one word at the prompt. No other image has the command. This card's script installs `kind-nic`, kills the supervisor,
