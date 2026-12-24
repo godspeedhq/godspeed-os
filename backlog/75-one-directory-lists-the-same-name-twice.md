@@ -1,7 +1,7 @@
 # 75. One directory lists the same name twice
 
 **Status: OPEN (2026-12-24): the cause found is fixed, its card made no new pair, and `drives check` now reports
-duplicate names. Owed: a card of that report, and of clearing the Pi 2 stick's two spare `system` folders.** Seen twice on the Pi 2's USB stick, 2026-10-06 and 2026-12-24. The cause below produces exactly that listing. That it is what happened on that stick is likely and
+duplicate names, carded too. Owed: the full storage and shell suites on that report.** Seen twice on the Pi 2's USB stick, 2026-10-06 and 2026-12-24. The cause below produces exactly that listing. That it is what happened on that stick is likely and
 not shown.
 
 ## The cause found (2026-12-24)
@@ -71,6 +71,14 @@ refused), and rename the first back.
 **Checked in QEMU:** `osdev test fs-check` gives a disk five duplicates, across two blocks of one folder, two levels
 down, and in `/`, and one whose name holds an escape sequence, shown with a `.` for it: 14 passed (the older half 9). On an emulated Pi 2 the card's script cleared two empty spares and kept
 the real `/system`, and with a spare that was not empty it kept that under another name.
+
+**The card (Pi 2, 2026-12-24, image built from `cf2a3024`):** the check failed on the stick, counted the two spares and
+named `/system`; both were empty and were deleted, the real one kept its five folders, and the second check said
+`ok - filesystem is consistent`, two directories and two blocks fewer. No panic and no lost block read.
+
+**Seen there, not changed:** each check took 172 and 176 s, about 8 ms for each of 21,500 block reads, most of them one
+10 MB file read a block at a time. The shell waits 180 s for it, and a check typed at the prompt runs as a job on the
+library's `SWEEP_SECS`, 120 s, which this stick is past.
 
 ## What was seen
 
