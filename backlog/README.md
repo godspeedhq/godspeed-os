@@ -49,7 +49,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [68](68-after-826-chaos-rounds-and-a-kill-all-services-the-pi4-display-went-black.md) After 826 rounds of chaos and a `kill all-services`, the Pi 4's display went black and the console's paint took 595 ms
 - [71](71-a-v1-compatibility-promise-is-not-credible-yet-and-the-path-to-one.md) A v1 "no breaking changes" promise is not credible yet - and the path to one: reshape, freeze, gate, soak
 - [74](74-on-every-board-image-the-last-services-spawned-get-no-reply-mailbox.md) On every board image the last services spawned get no reply mailbox, and `net-stack` is always one of them
-- [75](75-one-directory-lists-the-same-name-twice.md) One directory lists the same name twice
 - [78](78-a-device-behind-the-wyse-usb3-hub-wedges-the-xhci-command-ring.md) A device behind the Wyse's USB3 hub wedges `xhci`'s command ring, and the keyboard is lost until a root port changes
 - [86](86-a-client-sends-to-events-one-generation-late-after-a-kill-storm.md) Some client sends to `events` one generation late for about 30 s after a kill storm
 - [90](90-adversarial-verification-and-executable-commandments.md) Adversarial verification of the kernel, and the commandments made more executable
@@ -140,6 +139,7 @@ Each file's name says what it was.
 [126](fixed/126-there-is-no-guide-to-porting-a-driver-only-the-rule.md)
 [128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md) [130](fixed/130-the-kernel-still-made-five-small-choices.md) [119](fixed/119-there-is-no-way-to-measure-the-network-s-speed.md) [131](fixed/131-the-t630-xhci-would-not-reset-until-the-dongle-was-pulled.md) [132](fixed/132-an-upload-ran-at-9-kib-s-whatever-the-link.md) [134](fixed/134-the-wyse-double-faulted-half-a-second-into-chaos.md)
 [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md) [138](fixed/138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) [136](fixed/136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md) [139](fixed/139-what-136-left-open-on-the-pi-4-s-network.md) [140](fixed/140-there-is-no-upload-utility.md) [144](fixed/144-a-storage-driver-adopted-without-its-disk-is-left-without-it.md) [145](fixed/145-an-upload-hands-over-one-kib-at-a-time.md) [142](fixed/142-a-resource-owner-is-not-told-its-last-capability-is-gone.md) [146](fixed/146-the-pi-4-s-cable-driver-restarts-with-its-ring-counts-at-zero.md) [143](fixed/143-a-driver-asked-for-while-the-bus-reporter-is-down-is-never-started.md) [147](fixed/147-a-respawned-supervisor-starts-a-driver-on-a-card-a-package-holds.md)
+[75](fixed/75-one-directory-lists-the-same-name-twice.md)
 
 ## Not required
 

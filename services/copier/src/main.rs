@@ -108,7 +108,7 @@ pub const WHY_WRITE: u8 = 4;
 /// the disk when the truth was that a `drives check` held `fs` for six seconds. Measured, not
 /// theorised: it is what the first `jobs` suite run produced.
 pub const WHY_UNANSWERED: u8 = 5;
-/// `drives check` found two entries of one name in a directory (backlog/75).
+/// `drives check` found two entries of one name in a directory (backlog/fixed/75).
 pub const WHY_SAME_NAME: u8 = 6;
 
 const FS_OK: u8 = 0;

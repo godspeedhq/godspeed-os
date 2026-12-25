@@ -3474,7 +3474,7 @@ fn run_fs_all_tests() {
         // stays honest when nothing happened, and that an abandoned request leaves no partial state.
         "fs-lostreq",
         // One directory read fails and the next works: the write must be refused, not make a second
-        // entry of the same name (backlog/75).
+        // entry of the same name (backlog/fixed/75).
         "fs-lostlookup",
         // §3.5, the third bullet: TWO REAL CLIENTS on one directory. `recorder` writes a capture
         // through `fs` on its own schedule while the shell churns a path beside it, so the
@@ -4515,9 +4515,9 @@ fn run_fs_lostreq_test() {
     crate::shell_test::run_fs_lostreq(&image_path, persist, 4);
 }
 
-/// A directory block that cannot be read ONCE, while a write asks whether its name is taken (backlog/75).
+/// A directory block that cannot be read ONCE, while a write asks whether its name is taken (backlog/fixed/75).
 fn run_fs_lostlookup_test() {
-    println!("\n=== fs: one lost directory read must not make a name twice (backlog/75) ===");
+    println!("\n=== fs: one lost directory read must not make a name twice (backlog/fixed/75) ===");
     build_blockdev_fs("lost-lookup-test", "");
     let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
     if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }

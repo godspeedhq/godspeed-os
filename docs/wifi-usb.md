@@ -642,7 +642,7 @@ at boot, and once more after a replug - one per bind, as predicted, where R4 gav
 radio on, not associated, the last scan's age and count. `wifi scan`: 16 networks in 2 s; after the replug,
 22 in 3 s (a replug starts a new loop, so `wifi status` between the two said "last scan none": the cache is the loop's, and a new bind is a new radio). `wifi list` printed the cache, the saved network marked `saved`. After the replug the dongle came
 back to `R3b done` with no STATUS-stage error, and the join stayed refused naming R5. `dir` worked, and
-turned up something that is not WiFi's: two entries with one name in `/` (`backlog/75`).
+turned up something that is not WiFi's: two entries with one name in `/` (`backlog/fixed/75`).
 
 R4 is done on the Pi 2. Owed elsewhere: the Pi 4 and the VisionFive check card for the shared loop (above).
 *(Both ran on 2026-10-06 and passed - above in this section; the VisionFive's chaos run found a `nic-driver`

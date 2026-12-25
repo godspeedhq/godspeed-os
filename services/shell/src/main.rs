@@ -27561,7 +27561,7 @@ fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
 /// it never erases data. Reply: [FS_OK, files:u32, dirs:u32, bad:u32, used:u64, free:u64,
 /// free before:u64, duplicates:u32, path_len:u8, path] - "free before" is what the
 /// SUPERBLOCK claimed before the rebuild, so a repair that was NEEDED can be reported rather than only its
-/// result; "duplicates" counts entries that share a name in their folder, and "path" is the first (backlog/75).
+/// result; "duplicates" counts entries that share a name in their folder, and "path" is the first (backlog/fixed/75).
 fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
     // THE SHELL'S OWN CHECK, which offers only `[q]`: it is the shell parked in ONE `fs` request, with no
     // running state to hand to a service. Typed at the prompt, `drives check` runs as a job instead and its

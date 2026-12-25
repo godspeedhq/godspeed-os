@@ -646,7 +646,7 @@ struct CheckWalk {
     bad: u32,
     /// Blocks the tree references.
     used: u64,
-    /// Entries that share a name with an earlier one in their directory (backlog/75).
+    /// Entries that share a name with an earlier one in their directory (backlog/fixed/75).
     same_name: u32,
     /// The path of the first of those, for the reply.
     first: [u8; PATH_MAX],
@@ -3355,7 +3355,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     ///
     /// **A block that could not be read is an `Err`, never `Ok(None)`.** Everything that makes an entry asks here
     /// whether the name is taken, and "could not look" read as "it is free" put a second entry of the same name
-    /// beside the first when the next read worked, as a USB stick's does (backlog/75, `osdev test fs-lostlookup`).
+    /// beside the first when the next read worked, as a USB stick's does (backlog/fixed/75, `osdev test fs-lostlookup`).
     fn dir_find(&self, ctx: &ServiceContext, dir: &Entry, name: &[u8]) -> Result<Option<Entry>, &'static str> {
         for bi in 0..dir.block_count {
             let block = dir.first_block + bi;
@@ -4552,7 +4552,7 @@ fn replay_window(_ctx: &ServiceContext) {}
     }
 
     /// Count the entries of `dir` that share a name with an earlier one, which nothing should make and which a
-    /// path can never reach (backlog/75). Reports and repairs nothing: which of them to keep is not a question
+    /// path can never reach (backlog/fixed/75). Reports and repairs nothing: which of them to keep is not a question
     /// the tree can answer. Returns false when a block could not be read, so not every name was compared.
     ///
     /// One pass over the directory. `seen` remembers two bits per name, so a name whose two bits are both set

@@ -5935,7 +5935,7 @@ pub fn run_fs_check(image_path: &Path, persist_path: &str, expect_free: u64, smp
     if fail > 0 { std::process::exit(1); }
 }
 
-/// backlog/75: `drives check` on a tree where a folder holds two entries of one name, which nothing in `fs`
+/// backlog/fixed/75: `drives check` on a tree where a folder holds two entries of one name, which nothing in `fs`
 /// makes any more and a disk from before may hold. Three boots of one disk: make folders with every name
 /// different, one of them longer than a directory block; give entries the name of another host-side, CRC
 /// re-stamped; then check, take the way out the report gives, and check again.
@@ -9590,7 +9590,7 @@ pub fn run_fs_twoclient(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// backlog/75: a directory block that cannot be read ONCE, while a write asks whether its name is taken.
+/// backlog/fixed/75: a directory block that cannot be read ONCE, while a write asks whether its name is taken.
 ///
 /// The `lost-lookup-test` build fails every such lookup of a name beginning `flaky` that is already there, and
 /// the read after it works, which is what a USB stick that drops one read does. "Could not look" is not "the

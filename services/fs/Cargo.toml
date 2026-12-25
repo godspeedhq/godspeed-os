@@ -16,7 +16,7 @@ lose-reply-test = []
 drop-request-test = []
 # Every lookup, inside a write, of a name that begins `flaky` and is already there meets a directory block it
 # cannot read; the next read of that block works. What a USB stick that drops one read does, on demand, for
-# `osdev test fs-lostlookup` (backlog/75). TEST BUILDS ONLY.
+# `osdev test fs-lostlookup` (backlog/fixed/75). TEST BUILDS ONLY.
 lost-lookup-test = []
 # Hold the commit-to-checkpoint window OPEN for a few seconds, on demand, so an operator with a
 # power cable can aim at it. The journal's recovery path is the one thing three real power cuts on

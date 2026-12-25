@@ -1,7 +1,7 @@
 # 75. One directory lists the same name twice
 
-**Status: OPEN (2026-12-24): the cause found is fixed, its card made no new pair, and `drives check` now reports
-duplicate names, carded too. Owed: the full storage and shell suites on that report.** Seen twice on the Pi 2's USB stick, 2026-10-06 and 2026-12-24. The cause below produces exactly that listing. That it is what happened on that stick is likely and
+**Status: FIXED (2026-12-24).** The cause found is fixed, `drives check` reports duplicate names, and both are carded on
+the Pi 2. Seen twice on the Pi 2's USB stick, 2026-10-06 and 2026-12-24. The cause below produces exactly that listing. That it is what happened on that stick is likely and
 not shown.
 
 ## The cause found (2026-12-24)
@@ -76,9 +76,28 @@ the real `/system`, and with a spare that was not empty it kept that under anoth
 named `/system`; both were empty and were deleted, the real one kept its five folders, and the second check said
 `ok - filesystem is consistent`, two directories and two blocks fewer. No panic and no lost block read.
 
-**Seen there, not changed:** each check took 172 and 176 s, about 8 ms for each of 21,500 block reads, most of them one
-10 MB file read a block at a time. The shell waits 180 s for it, and a check typed at the prompt runs as a job on the
-library's `SWEEP_SECS`, 120 s, which this stick is past.
+**Seen there:** each check took 172 and 176 s, about 8 ms for each of 21,500 block reads, most of them one 10 MB file
+read a block at a time. The shell waits 180 s for it, and a check typed at the prompt runs as a job on the library's
+`SWEEP_SECS`, 120 s, which this stick was past.
+
+## The check and the scrub read files in runs (2026-12-24)
+
+Both now ask for up to seven consecutive blocks in one request. A run that does not arrive whole is read block by
+block, so a bad block is still named.
+
+**The card (Pi 2, 2026-12-24, image built from the code of `dee3a631`), the same stick and the same files:**
+
+| | before | after |
+|---|---|---|
+| `drives check` in a script | 172 and 176 s, 21,500 requests | 11.8 s, 4,175 requests |
+| `drives check` typed at the prompt | not run | 11.8 s, 4,175 requests |
+| `drives scrub` | not run | 8.1 s, 2,937 requests |
+
+No bad block, no run that had to be read again, no panic. The two limits (180 s and 120 s) are as they were, so a volume
+holding far more data can still outlast them.
+
+**The suites on that code:** all 34 storage suites pass, 33 in one run and `fs-unplug` run again alone (it had refused to
+start, because the RISC-V kernel it boots had been built for the VisionFive). The shell suite 275 and 0 (4 skipped).
 
 ## What was seen
 

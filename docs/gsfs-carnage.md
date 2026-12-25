@@ -55,7 +55,7 @@ before `fs-tear` joined and roughly doubles with it, because `fs-tear` boots QEM
 | `fs-restart` | `fs` killed and respawned; the volume re-mounts and the data is there |
 | `fs-time` | a full machine REBOOT, then the bytes and the dates are re-read from disk |
 | `fs-fuzz` | hostile arguments through the shell (83 checks, §3.9); the 599 malformed protocol requests are `fs`'s boot-time protocol selftest (`docs/gsfs-next.md` 1c), not this suite |
-| `fs-check` / `fs-scrub` | the bitmap rebuilt from the tree; duplicate names reported (`backlog/75`); a read-only CRC sweep that repairs nothing |
+| `fs-check` / `fs-scrub` | the bitmap rebuilt from the tree; duplicate names reported (`backlog/fixed/75`); a read-only CRC sweep that repairs nothing |
 | `fs-compat` | unknown `compat` / `ro_compat` / `incompat` bits drive mount, mount-read-only, refuse |
 | `fs-frag` / `fs-large` / `file-cap` | extent lists, multi-megabyte streaming, the capability surface |
 
@@ -671,7 +671,7 @@ measured, not guessed: a boot consumes ~795 completions.
   write asks first whether its name is taken, and a block that could not be read answered "no". When the read after
   it worked, `write`, `mkdir`, `rename` and `move` each put a second entry of the same name beside the first, said
   they had worked, and `read` went on returning the old file. Fixed: the lookup says "could not look" apart from
-  "not there", and the write is refused with nothing changed (`backlog/75`).
+  "not there", and the write is refused with nothing changed (`backlog/fixed/75`).
 
 ### 3.8a Power cuts, deliberately and at random - BUILT (`fs-window` 8/0, `fs-churn` 8/0)
 
