@@ -54,6 +54,15 @@ confinement. `kind-nochip` does no DMA and lost nothing; a package that does wou
 reset, could not reach memory, and was no longer confined. That last is read from the log and the code, not tested. It
 has been so since driver packages could take a device over (`5fcaf500`), and is not from `hw_pci_id`.
 
+## The second card (T630, 2026-12-25, image built from `0f70e9d1`)
+
+One script, 22 checks, all passed, no panic. New on hardware, beside the first card's results:
+
+- `kind-chip`, naming `10ec:8139`, which the T630 has not got, was refused by its ID and `nic-driver` was not stopped.
+- `kind-nochip` held the card through the supervisor's restart with `backlog/fixed/147`'s fix in place: `nic-driver` was
+  not started beside it.
+- Given back, the card was confined again and 3 of 3 pings to the PC were answered.
+
 ## GDCS (2026-12-25)
 
 GDCS refused the key as a privilege. `S1.device` now takes it, beside a class and never with a device kind or a USB

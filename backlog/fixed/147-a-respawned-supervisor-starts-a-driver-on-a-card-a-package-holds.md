@@ -60,6 +60,9 @@ Every check passed, and no panic:
 **Seen in the log, not changed:** right after `nic-driver waits` comes `spawn 'nic-driver' from image FAILED (NotFound)`.
 Nothing failed: a held start is reported by the same line as a failed one.
 
+**Again on 2026-12-25** (T630, image built from `0f70e9d1`), with `kind-nochip`, which names the chip, holding the card:
+the same result. `nic-driver` stayed down, the package kept running, and the card was given back and confined.
+
 ## How the card was run
 
 `py scripts/board.py x86 --card <script>` bakes one gsh script into that image as the command `card`, so a hardware test
