@@ -12831,7 +12831,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let refused = held.matches("gen mismatch").count();
     check!(refused < 5, format!("while the package held the NIC, nothing kept sending to nic-driver ({refused} refused)"));
 
-    // A DRIVER THAT NAMES ITS CHIP (backlog/127). The machine has two network cards and the e1000 is first, so by class
+    // A DRIVER THAT NAMES ITS CHIP (backlog/fixed/127). The machine has two network cards and the e1000 is first, so by class
     // alone this package was handed the e1000 and `nic-driver` was stopped for it. Naming `10ec:8139` it gets the
     // RTL8139, and `nic-driver` keeps the e1000.
     let from = buf.lock().unwrap().len();

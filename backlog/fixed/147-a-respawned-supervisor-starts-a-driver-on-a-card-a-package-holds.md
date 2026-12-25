@@ -2,7 +2,7 @@
 
 **Status: CLOSED (2026-12-24): fixed and carded on the T630.** What was not tried is listed below.
 
-## Evidence (T630, 2026-12-24, the card for `backlog/127`)
+## Evidence (T630, 2026-12-24, the card for `backlog/fixed/127`)
 
 `godspeed/kind-nochip` held the RTL8168 and `nic-driver` was stood down. `chaos kill-storm supervisor 1`, and the new
 supervisor started `nic-driver` on that card, then read that the package held it and stopped `nic-driver` again about

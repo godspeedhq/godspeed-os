@@ -348,7 +348,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             (Some(3), _) if p.len() >= 4 => {
                 let want = u32::from_le_bytes([p[1], p[2], p[3], 0]);
                 let prefer_own = p.get(4).is_some_and(|b| b & 1 != 0);
-                // Which device of the class, by vendor and device ID, when the asker drives one chip (backlog/127).
+                // Which device of the class, by vendor and device ID, when the asker drives one chip (backlog/fixed/127).
                 let id = if p.len() >= 9 { (u16::from_le_bytes([p[5], p[6]]), u16::from_le_bytes([p[7], p[8]])) } else { (0, 0) };
                 let of_class = || found.iter().take(n)
                     .filter(|f| f.class_code == want && (id == (0, 0) || (f.vendor, f.device) == id));

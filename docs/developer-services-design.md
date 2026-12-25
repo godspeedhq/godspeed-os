@@ -1230,7 +1230,7 @@ was given that device's registers and nothing else, and a class an in-tree drive
 one of the five things this section asks for, and the operator's goal for `gs::driver` was all of them, so the
 rest is `feat/driver-packages` (2026-10-23):
 
-- **One chip of the class** (2026-12-24, `backlog/127`): `hw_pci_id = "10ec:8139"`, vendor and device, beside
+- **One chip of the class** (2026-12-24, `backlog/fixed/127`): `hw_pci_id = "10ec:8139"`, vendor and device, beside
   `hw_pci_class`. The package is started on that device or not at all, and a built-in driver is stopped for it only
   when it drives that same device. Of two identical cards it is given the first on the bus.
 - **An interrupt**: `hw_pci_irq = true` in the contract, and the supervisor sets `PCI_IRQ` in the spawn request, as

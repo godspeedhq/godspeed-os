@@ -1075,7 +1075,7 @@ rule in the same change, with its date added to that section's History line.
 > built-in or installed alike - the BDF `hw-enumerator` reports for the class - and starts none, loudly, when it
 > cannot. The kernel refuses a PCI grant with no device named, as it already refused one whose device is absent or
 > of another class. The operator declined a further kernel check of the device's vendor and device ID: deciding
-> which device of a class a driver gets is policy, and stays in the supervisor (backlog/127).
+> which device of a class a driver gets is policy, and stays in the supervisor (backlog/fixed/127).
 
 > **Amendment 2026-12-14 (backlog/fixed/129): the EHCI kind names its device.** After the kernel stopped choosing a
 > PCI device for a class, it still chose one for the `ehci` kind: the first EHCI on the bus, whose interrupt, handoff
@@ -1296,7 +1296,7 @@ rule in the same change, with its date added to that section's History line.
 > resolves a placement. A spawn request with a memory limit of 0 is refused: the kernel supplied a default for it,
 > which was a size chosen for a service by the kernel.
 
-> **Amendment 2026-12-24 (backlog/127): a driver package can name its chip, and takes over a device, not a class.** A
+> **Amendment 2026-12-24 (backlog/fixed/127): a driver package can name its chip, and takes over a device, not a class.** A
 > contract named a PCI device by class alone, so on a machine with two network cards an RTL8139 driver was given the
 > e1000, and the built-in driver of the e1000 was stopped for it. `hw_pci_id` (vendor and device ID) narrows the class:
 > the package is started on that device or not at all. The built-in driver is stopped only when the device it drives is

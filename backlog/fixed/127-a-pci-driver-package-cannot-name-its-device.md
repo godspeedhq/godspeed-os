@@ -1,6 +1,6 @@
 # 127. A PCI driver package cannot name its device, only its class
 
-**Status: OPEN (2026-12-24): built, checked in QEMU and carded on the T630; the GDCS half owed.** Step 3 was built on
+**Status: FIXED (2026-12-25): built, checked in QEMU, carded on the T630, and accepted by GDCS.** Step 3 was built on
 2026-12-14: the supervisor names the device of EVERY PCI driver, built-in and package alike (`pci_device_for`), and a
 PCI grant with no device named is refused (CLAUDE.md 12.3). The rest was built on 2026-12-24 ("What was built" below).
 Found by the stranger test of the porting guide
@@ -54,10 +54,20 @@ confinement. `kind-nochip` does no DMA and lost nothing; a package that does wou
 reset, could not reach memory, and was no longer confined. That last is read from the log and the code, not tested. It
 has been so since driver packages could take a device over (`5fcaf500`), and is not from `hw_pci_id`.
 
-**Still owed:**
+## GDCS (2026-12-25)
 
-- **GDCS refuses the key.** Its list of keys a driver may ask for (in its own repository, stage 1) does not have
-  `hw_pci_id`, so `gdcs check` fails a package that uses it, and the first proof below (`gdcs run`) has not been run.
+GDCS refused the key as a privilege. `S1.device` now takes it, beside a class and never with a device kind or a USB
+device, and names the chip in its report. The change is in the `godspeed-gdcs` repository, with three packages built to
+fail it.
+
+**`gdcs run`, the first proof below,** on this tree's x86-64 image, with the e1000 at `00:04.0` and an RTL8139 at
+`00:05.0`. The package is `kind-chip`, which names `10ec:8139`, and not run 7's, which was not found on this machine:
+
+- 22 passed, 0 failed, 7 not run. It was granted `00:05.0` and read that card's MAC, and `nic-driver` was not stopped.
+- `kind-nochip`, naming `10ec:8168`, was refused by its ID on the same machine and nothing was stopped. GDCS reports the
+  install as failed, which is right.
+- **Not run:** the seven Stage 2 attempts made by GDCS's own probes, which are built for 0.33.0 and refuse another
+  release. They test the machine's isolation, not this key.
 
 ## What is wrong
 

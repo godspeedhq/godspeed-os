@@ -116,7 +116,7 @@ struct Held {
     /// Which device on the bus that is: `Some(0)` for one on no bus, `None` when a respawned supervisor could not ask.
     bdf: Option<u32>,
     /// The built-in driver of THIS device, stood down while the package holds it, and given it back after. `None` when
-    /// no built-in driver drives it - a second card of a class whose first a built-in driver keeps (backlog/127).
+    /// no built-in driver drives it - a second card of a class whose first a built-in driver keeps (backlog/fixed/127).
     from: Option<&'static str>,
 }
 
@@ -326,7 +326,7 @@ impl Installed {
     }
 
     /// The built-in driver of the device at `bdf`, which a package naming `key` and `id` was given: the driver to stand
-    /// down, or `None` when the built-in driver of the class drives another device and keeps it (backlog/127). An error
+    /// down, or `None` when the built-in driver of the class drives another device and keeps it (backlog/fixed/127). An error
     /// when `hw-enumerator` does not say which device that driver has: then nothing is stood down on a guess.
     fn driver_of(&self, ctx: &ServiceContext, key: u32, id: Option<(u16, u16)>, bdf: u32) -> Result<Option<&'static str>, Text> {
         let Some(driver) = self.in_tree_driver(key) else { return Ok(None) };

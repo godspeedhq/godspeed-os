@@ -90,7 +90,7 @@ pub struct Contract {
     /// `hw_pci_class`: the device a driver drives, as the 24-bit PCI class code; `None` for anything else.
     pub pci_class: Option<u32>,
     /// `hw_pci_id`: WHICH device of that class, by vendor and device ID; `None` for the first of the class. It narrows
-    /// `hw_pci_class` and never stands alone (backlog/127).
+    /// `hw_pci_class` and never stands alone (backlog/fixed/127).
     pub pci_id: Option<(u16, u16)>,
     /// `hw_pci_bar`: which BAR holds its registers - an index, or 7 for "the first memory BAR" (`auto`).
     pub pci_bar: u32,

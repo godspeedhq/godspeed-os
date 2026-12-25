@@ -1611,7 +1611,7 @@ fn pci_id_of(name: &str) -> Option<(u16, u16)> {
 }
 
 /// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`, narrowed to the chip `id` when
-/// its contract names one (`hw_pci_id`) - and then never another device of the class (backlog/127). An error when it names none, or
+/// its contract names one (`hw_pci_id`) - and then never another device of the class (backlog/fixed/127). An error when it names none, or
 /// cannot be asked - and then the driver is not started, and this says which and why (invariant 12). Where there is
 /// no reporter (no PCI on this board) no PCI device can be named.
 ///
