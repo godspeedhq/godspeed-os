@@ -63,6 +63,9 @@ Nothing failed: a held start is reported by the same line as a failed one.
 **Again on 2026-12-25** (T630, image built from `0f70e9d1`), with `kind-nochip`, which names the chip, holding the card:
 the same result. `nic-driver` stayed down, the package kept running, and the card was given back and confined.
 
+**And on the Dell Wyse 5070** the same day, with the same image and script: the same result, on a machine with no
+IOMMU the kernel can use.
+
 ## How the card was run
 
 `py scripts/board.py x86 --card <script>` bakes one gsh script into that image as the command `card`, so a hardware test

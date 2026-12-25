@@ -63,6 +63,9 @@ One script, 22 checks, all passed, no panic. New on hardware, beside the first c
   not started beside it.
 - Given back, the card was confined again and 3 of 3 pings to the PC were answered.
 
+**The Dell Wyse 5070, the same day, image and script:** 22 of 22, no panic, with the same results on its own RTL8168.
+That machine has no IOMMU the kernel can use, so nothing there was confined before or after.
+
 ## GDCS (2026-12-25)
 
 GDCS refused the key as a privilege. `S1.device` now takes it, beside a class and never with a device kind or a USB
