@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+"""The serial console of a board under test: one program holds the port, logs it, and takes typing from two places.
+
+A serial port has one owner. A terminal program that owns it can log, but nothing else can type. This owns the port
+instead, and:
+
+  - shows the board's output in its window, and sends what the operator types there;
+  - writes the output to a log, each line stamped `[2026-12-26 22:24:45.664] `;
+  - takes commands from a second program on this PC (`send`), and marks each one in the log.
+
+    py scripts/board_console.py open                         # COM5, build/serial_output.log
+    py scripts/board_console.py open --port tcp:127.0.0.1:5555   # a QEMU `-serial tcp:...,server=on`
+    py scripts/board_console.py status
+    py scripts/board_console.py send "drives check" --until "check: ok" --timeout 60
+    py scripts/board_console.py key q
+
+Ctrl+] in the window closes it. Every other key goes to the board, Ctrl+C included.
+
+What `send` refuses. A line that erases a disk, turns the machine off or resets it, removes a system file, or names
+the WiFi keys is refused, unless the window was opened with `--allow-danger`. This guards against a mistake, not an
+attacker: a script the board runs can still contain any of them. A line is also refused while the operator has one
+half typed, because the two would join.
+
+Who may send. The listener is on 127.0.0.1 and wants a random token, new at each start, from
+`build/board_console.json`. Without it a web page open on this PC could post a line to the port.
+
+`send` exits 0 when the text was seen, 2 when refused, 3 on the timeout, 4 on a kernel panic.
+"""
+import argparse
+import codecs
+import collections
+import datetime
+import hmac
+import json
+import os
+import queue
+import re
+import secrets
+import socket
+import sys
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATE = os.path.join(ROOT, "build", "board_console.json")
+LOG = os.path.join(ROOT, "build", "serial_output.log")
+QUIT = "\x1d"  # Ctrl+]
+LINE_MAX = 512
+KEYS = {"q": b"q", "enter": b"\r", "esc": b"\x1b", "ctrl-c": b"\x03"}
+
+DANGER = [
+    (r"\bdrives\s+(flash|reset|godspeed)\b", "it erases a disk"),
+    (r"\b(reboot|shutdown)\b", "it stops the machine"),
+    (r"\bdelete\b.*(/system\b|\s/(\s|,|;|$))", "it removes system files"),
+    (r"wifi[./]keys", "it names the WiFi keys"),
+]
+
+
+def refusal(line):
+    """Why this line may not be sent, or None."""
+    if len(line) > LINE_MAX:
+        return f"the line is over {LINE_MAX} characters"
+    if any(ord(c) < 32 or ord(c) > 126 for c in line):
+        return "only plain printable characters may be sent"
+    for pattern, why in DANGER:
+        if re.search(pattern, line, re.IGNORECASE):
+            return f"{why}; open the window with --allow-danger to permit it"
+    return None
+
+
+class Cleaner:
+    """Drops escape sequences and control bytes from a stream, whatever the chunks it arrives in."""
+
+    def __init__(self):
+        self.state = 0  # 0 text, 1 after ESC, 2 inside a CSI sequence
+
+    def feed(self, data):
+        out = bytearray()
+        for b in data:
+            if self.state == 1:
+                self.state = 2 if b == 0x5B else 0
+            elif self.state == 2:
+                if 0x40 <= b <= 0x7E:
+                    self.state = 0
+            elif b == 0x1B:
+                self.state = 1
+            elif b in (0x09, 0x0A) or (b >= 0x20 and b != 0x7F):
+                out.append(b)
+        return bytes(out)
+
+
+class Log:
+    """The log file. Opened to append for each write, so emptying it in an editor while this runs is safe."""
+
+    def __init__(self, path):
+        self.path = path
+        self.clean = Cleaner()
+        self.at_start = True
+
+    def write(self, data):
+        text = self.clean.feed(data)
+        if text:
+            self._append(text)
+
+    def mark(self, note):
+        lead = b"" if self.at_start else b"\n"
+        self._append(lead + f"## board_console: {note}\n".encode("ascii", "replace"))
+
+    def _append(self, text):
+        stamp = datetime.datetime.now().strftime("[%Y-%m-%d %H:%M:%S.%f")[:-3].encode() + b"] "
+        out = bytearray()
+        for b in text:
+            if b == 0x0A:
+                if self.at_start:
+                    out += stamp
+                out += b"\r\n"
+                self.at_start = True
+                continue
+            if self.at_start:
+                out += stamp
+                self.at_start = False
+            out.append(b)
+        with open(self.path, "ab") as f:
+            f.write(out)
+
+
+class TcpPort:
+    """A QEMU serial port served over TCP."""
+
+    def __init__(self, host, port):
+        self.sock = socket.create_connection((host, port), timeout=5)
+
+    def read(self):
+        self.sock.settimeout(0.01)
+        try:
+            data = self.sock.recv(4096)
+        except (TimeoutError, BlockingIOError):
+            return b""
+        if not data:
+            raise OSError("the other end closed the connection")
+        return data
+
+    def write(self, data):
+        self.sock.settimeout(5)
+        self.sock.sendall(data)
+
+    def close(self):
+        self.sock.close()
+
+
+class ComPort:
+    """A Windows serial port, 115200 8N1, no flow control, DTR and RTS on."""
+
+    def __init__(self, name):
+        import ctypes
+        from ctypes import wintypes as w
+        self.ct, self.w = ctypes, w
+        k = self.k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileW.restype = w.HANDLE
+        k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+        for fn in ("ReadFile", "WriteFile"):
+            getattr(k, fn).argtypes = [w.HANDLE, w.LPVOID, w.DWORD, ctypes.POINTER(w.DWORD), w.LPVOID]
+        for fn in ("SetCommState", "SetCommTimeouts"):
+            getattr(k, fn).argtypes = [w.HANDLE, w.LPVOID]
+        k.CloseHandle.argtypes = [w.HANDLE]
+        self.h = k.CreateFileW("\\\\.\\" + name, 0xC0000000, 0, None, 3, 0, None)
+        if self.h == w.HANDLE(-1).value:
+            self.h = None
+            err = ctypes.get_last_error()
+            if err == 5:
+                raise OSError(f"{name} is in use by another program (close Tera Term)")
+            raise OSError(f"{name}: {ctypes.FormatError(err).strip()}")
+        try:
+            self._check(k.SetCommState(self.h, ctypes.byref(self.dcb())), "SetCommState")
+            # Return at once with whatever is there, or after 10 ms with nothing.
+            limits = (w.DWORD * 5)(0xFFFFFFFF, 0xFFFFFFFF, 10, 0, 1000)
+            self._check(k.SetCommTimeouts(self.h, ctypes.byref(limits)), "SetCommTimeouts")
+        except OSError:
+            self.close()
+            raise
+
+    @staticmethod
+    def dcb():
+        import ctypes
+        from ctypes import wintypes as w
+
+        class DCB(ctypes.Structure):
+            _fields_ = [("size", w.DWORD), ("baud", w.DWORD), ("flags", w.DWORD), ("reserved", w.WORD),
+                        ("xon_lim", w.WORD), ("xoff_lim", w.WORD), ("bits", w.BYTE), ("parity", w.BYTE),
+                        ("stop", w.BYTE), ("chars", ctypes.c_char * 5), ("reserved1", w.WORD)]
+
+        d = DCB(size=ctypes.sizeof(DCB))
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.BuildCommDCBW.argtypes = [w.LPCWSTR, w.LPVOID]
+        if not k.BuildCommDCBW("baud=115200 parity=N data=8 stop=1 dtr=on rts=on", ctypes.byref(d)):
+            raise OSError("BuildCommDCB refused the settings")
+        return d
+
+    def _check(self, ok, what):
+        if not ok:
+            raise OSError(f"{what}: {self.ct.FormatError(self.ct.get_last_error()).strip()}")
+
+    def read(self):
+        buf, n = self.ct.create_string_buffer(4096), self.w.DWORD(0)
+        self._check(self.k.ReadFile(self.h, buf, 4096, self.ct.byref(n), None), "read")
+        return buf.raw[:n.value]
+
+    def write(self, data):
+        n = self.w.DWORD(0)
+        self._check(self.k.WriteFile(self.h, data, len(data), self.ct.byref(n), None), "write")
+        if n.value != len(data):
+            raise OSError("the port took no more bytes")
+
+    def close(self):
+        if self.h is not None:
+            self.k.CloseHandle(self.h)
+            self.h = None
+
+
+def open_port(spec):
+    if spec.startswith("tcp:"):
+        _, host, port = spec.split(":")
+        return TcpPort(host, int(port))
+    return ComPort(spec)
+
+
+class Console:
+    def __init__(self, args):
+        self.args = args
+        self.log = Log(args.log)
+        self.lock = threading.Lock()
+        self.tx = collections.deque()      # one byte each, or a ("mark", note)
+        self.half_typed = 0                # characters the operator has typed since the last Enter
+        self.listeners = []
+        self.up = False
+        self.last_rx = None
+        self.stop = threading.Event()
+        self.screen = queue.Queue(maxsize=4000)
+
+    def say(self, text):
+        self.show(f"\r\n[board_console] {text}\r\n".encode())
+
+    def show(self, data):
+        # Selecting text in a Windows console stops its output. The port must not stop with it, so the screen
+        # has its own thread, and falls behind by dropping. The log never drops.
+        try:
+            self.screen.put_nowait(data)
+        except queue.Full:
+            pass
+
+    def run_screen(self):
+        # Decoded here, not written as bytes: Python's console writer never returns from a write that ends part
+        # way through a UTF-8 character, and a board prints raw bytes.
+        text = codecs.getincrementaldecoder("utf-8")("replace")
+        while True:
+            sys.stdout.write(text.decode(self.screen.get()))
+            sys.stdout.flush()
+
+    def run_port(self):
+        told = None
+        while not self.stop.is_set():
+            try:
+                port = open_port(self.args.port)
+            except OSError as e:
+                if str(e) != told:
+                    told = str(e)
+                    self.say(f"cannot open {self.args.port}: {e} - trying again each second")
+                self.stop.wait(1)
+                continue
+            told = None
+            self.up = True
+            self.say(f"{self.args.port} open, logging to {self.args.log}. Ctrl+] closes this window's program.")
+            try:
+                self.pump(port)
+            except OSError as e:
+                with self.lock:
+                    lost = sum(1 for item in self.tx if isinstance(item, int))
+                    self.tx.clear()
+                note = f"{self.args.port} lost: {e}" + (f"; {lost} typed byte(s) not sent" if lost else "")
+                self.log.mark(note)
+                self.say(note)
+            finally:
+                self.up = False
+                port.close()
+            self.stop.wait(1)
+
+    def pump(self, port):
+        next_tx = 0.0
+        while not self.stop.is_set():
+            data = port.read()
+            if data:
+                self.last_rx = time.monotonic()
+                self.log.write(data)
+                self.show(data)
+                with self.lock:
+                    for q in self.listeners:
+                        q.put(data)
+            if time.monotonic() < next_tx:
+                continue
+            with self.lock:
+                item = self.tx.popleft() if self.tx else None
+            if isinstance(item, tuple):
+                self.log.mark(item[1])
+                self.say(item[1])
+            elif item is not None:
+                port.write(bytes([item]))
+                next_tx = time.monotonic() + self.args.pace / 1000
+
+    def operator(self, data):
+        with self.lock:
+            for b in data:
+                if b in (0x0D, 0x03):
+                    self.half_typed = 0
+                elif b == 0x08:
+                    self.half_typed = max(0, self.half_typed - 1)
+                elif b >= 0x20:
+                    self.half_typed += 1
+            self.tx.extend(data)
+
+    def run_keyboard(self):
+        """Read keys until Ctrl+]."""
+        import msvcrt
+        special = {"H": b"\x1b[A", "P": b"\x1b[B", "M": b"\x1b[C", "K": b"\x1b[D", "G": b"\x1b[H", "O": b"\x1b[F",
+                   "I": b"\x1b[5~", "Q": b"\x1b[6~", "S": b"\x1b[3~"}
+        while True:
+            c = msvcrt.getwch()
+            if c == QUIT:
+                return
+            if c in ("\x00", "\xe0"):
+                seq = special.get(msvcrt.getwch())
+                if seq:
+                    with self.lock:
+                        self.tx.extend(seq)
+                continue
+            self.operator(c.encode("utf-8", "ignore"))
+
+    def serve(self, listener, token):
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.client, args=(conn, token), daemon=True).start()
+
+    def client(self, conn, token):
+        q = None
+        try:
+            conn.settimeout(5)
+            f = conn.makefile("rb")
+            try:
+                req = json.loads(f.readline(8192))
+                good = hmac.compare_digest(str(req["token"]).encode(), token.encode())
+            except (ValueError, KeyError, TypeError):
+                return
+            if not good:
+                return
+
+            def answer(**kv):
+                conn.sendall(json.dumps(kv).encode() + b"\n")
+
+            if req.get("op") == "status":
+                quiet = None if self.last_rx is None else round(time.monotonic() - self.last_rx, 1)
+                answer(ok=True, port=self.args.port, open=self.up, log=self.args.log, quiet_secs=quiet,
+                       allow_danger=self.args.allow_danger, operator_half_typed=self.half_typed > 0)
+                return
+            if req.get("op") == "key":
+                name = req.get("text")
+                if name not in KEYS:
+                    return answer(ok=False, why=f"the keys are {', '.join(KEYS)}")
+                data, note, why = KEYS[name], f"sent key {name}", None
+            elif req.get("op") == "send":
+                line = str(req.get("text", ""))
+                data, note = line.encode("ascii", "ignore") + b"\r", f"sent: {line}"
+                why = None if self.args.allow_danger else refusal(line)
+                if self.args.allow_danger and (len(line) > LINE_MAX or not line.isprintable() or not line.isascii()):
+                    why = "only plain printable characters may be sent"
+            else:
+                return answer(ok=False, why="unknown request")
+            q = queue.Queue()
+            with self.lock:
+                if why is None and not self.up:
+                    why = f"{self.args.port} is not open"
+                if why is None and self.half_typed and req["op"] == "send":
+                    why = "the operator has a line half typed"
+                if why is None:
+                    self.listeners.append(q)
+                    self.tx.append(("mark", note))
+                    self.tx.extend(data)
+            if why:
+                shown = note.encode("ascii", "replace").decode()[:120]
+                if req["op"] == "send":
+                    self.say(f"refused ({shown}): {why}")
+                return answer(ok=False, why=why)
+            answer(ok=True)
+            conn.settimeout(5)
+            while not self.stop.is_set():
+                try:
+                    conn.sendall(q.get(timeout=1))
+                except queue.Empty:
+                    # A client that has gone is only seen by looking.
+                    conn.setblocking(False)
+                    try:
+                        if conn.recv(1) == b"":
+                            return
+                    except BlockingIOError:
+                        pass
+                    conn.settimeout(5)
+        except OSError:
+            pass
+        finally:
+            with self.lock:
+                if q in self.listeners:
+                    self.listeners.remove(q)
+            conn.close()
+
+
+def windows_console():
+    """Escape sequences on, and Ctrl+C a key like any other. Returns what puts it back."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.GetStdHandle.restype = ctypes.c_void_p
+    saved = []
+    for which, clear, add in ((-10, 0x1, 0), (-11, 0, 0x5)):
+        h, mode = ctypes.c_void_p(k.GetStdHandle(which)), ctypes.c_uint32()
+        if k.GetConsoleMode(h, ctypes.byref(mode)):
+            saved.append((h, mode.value))
+            k.SetConsoleMode(h, (mode.value & ~clear) | add)
+    k.SetConsoleOutputCP(65001)
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="")
+    return lambda: [k.SetConsoleMode(h, m) for h, m in saved]
+
+
+def cmd_open(args):
+    if ask({"op": "status"}) is not None:
+        sys.exit("board_console: one is open already - `py scripts/board_console.py status`")
+    con = Console(args)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    token = secrets.token_hex(16)
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, "w") as f:
+        json.dump({"port": listener.getsockname()[1], "token": token, "pid": os.getpid()}, f)
+    restore = windows_console() if os.name == "nt" and not args.no_keyboard else (lambda: None)
+    for target, a in ((con.run_screen, ()), (con.serve, (listener, token))):
+        threading.Thread(target=target, args=a, daemon=True).start()
+    port = threading.Thread(target=con.run_port, daemon=True)
+    port.start()
+    try:
+        if args.no_keyboard:
+            while True:
+                time.sleep(3600)
+        else:
+            con.run_keyboard()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        con.stop.set()
+        port.join(3)
+        restore()
+        listener.close()
+        try:
+            os.remove(STATE)
+        except OSError:
+            pass
+        # The screen thread may be held by text selected in the window, and a normal exit would wait for it. The
+        # log is closed after every write, so nothing is lost.
+        os._exit(0)
+
+
+def connect():
+    try:
+        with open(STATE) as f:
+            state = json.load(f)
+        return socket.create_connection(("127.0.0.1", state["port"]), timeout=5), state["token"]
+    except (OSError, ValueError, KeyError):
+        return None, None
+
+
+def ask(req):
+    """One question, its answer, and the connection closed. None when no console is open."""
+    conn, token = connect()
+    if conn is None:
+        return None
+    with conn:
+        try:
+            conn.sendall(json.dumps(dict(req, token=token)).encode() + b"\n")
+            return json.loads(conn.makefile("rb").readline())
+        except (OSError, ValueError):
+            return None
+
+
+def cmd_status(_args):
+    got = ask({"op": "status"})
+    if got is None:
+        sys.exit("board_console: no console is open")
+    for key, value in got.items():
+        if key != "ok":
+            print(f"{key:20} {value}")
+
+
+def cmd_send(args):
+    sys.stdout.reconfigure(errors="replace")
+    conn, token = connect()
+    if conn is None:
+        sys.exit("board_console: no console is open")
+    conn.sendall(json.dumps({"op": args.op, "text": args.text, "token": token}).encode() + b"\n")
+    head = b""
+    while not head.endswith(b"\n"):
+        b = conn.recv(1)
+        if not b:
+            sys.exit("board_console: the console closed the connection")
+        head += b
+    got = json.loads(head)
+    if not got["ok"]:
+        print(f"refused: {got['why']}", file=sys.stderr)
+        sys.exit(2)
+    clean, text, shown, found = Cleaner(), "", 0, False
+    end = time.monotonic() + args.timeout
+    # With nothing to wait for, the output of the next `--timeout` seconds is the answer.
+    while (left := end - time.monotonic()) > 0:
+        conn.settimeout(left)
+        try:
+            data = conn.recv(4096)
+        except TimeoutError:
+            break
+        if not data:
+            print("\nboard_console: the console closed", file=sys.stderr)
+            sys.exit(3)
+        text += clean.feed(data).decode("utf-8", "replace")
+        sys.stdout.write(text[shown:])
+        sys.stdout.flush()
+        shown = len(text)
+        if "KERNEL PANIC" in text:
+            sys.exit(4)
+        # The board echoes the line, so what is waited for is looked for after it.
+        after = text.find("\n")
+        if after >= 0:
+            seen = [i for u in args.until if (i := text.find(u, after)) >= 0]
+            if seen and "\n" in text[min(seen):]:
+                return
+            if seen:
+                # Seen, in a line still arriving: a moment for the rest. A prompt never ends its line.
+                end = min(end, time.monotonic() + 1)
+                found = True
+    if args.until and not found:
+        print(f"\nboard_console: not seen in {args.timeout} s: {' | '.join(args.until)}", file=sys.stderr)
+        sys.exit(3)
+
+
+def main():
+    p = argparse.ArgumentParser(description="The serial console of a board under test.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    o = sub.add_parser("open", help="own the port: show it, log it, take typing")
+    o.add_argument("--port", default="COM5", help="COM5, or tcp:127.0.0.1:<port> for QEMU")
+    o.add_argument("--log", default=LOG)
+    o.add_argument("--pace", type=int, default=20, help="ms between bytes sent, so a small receive buffer keeps up")
+    o.add_argument("--allow-danger", action="store_true", help="let `send` erase disks and stop the machine")
+    o.add_argument("--no-keyboard", action="store_true", help="take no typing in the window")
+    o.set_defaults(fn=cmd_open)
+    s = sub.add_parser("status", help="is a console open, and is the board talking")
+    s.set_defaults(fn=cmd_status)
+    for name, what in (("send", "type a line, and Enter"), ("key", "press one of: " + ", ".join(KEYS))):
+        c = sub.add_parser(name, help=what)
+        c.add_argument("text")
+        c.add_argument("--until", action="append", default=[], help="stop when this is seen (may be repeated)")
+        c.add_argument("--timeout", type=float, default=10)
+        c.set_defaults(fn=cmd_send, op=name)
+    args = p.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
