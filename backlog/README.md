@@ -64,6 +64,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 - [148](148-a-machine-cannot-be-logged-in-to-from-another.md) A machine cannot be logged in to from another: `remote`, over SSH (after v1)
+- [149](149-a-fix-to-one-built-in-service-needs-a-whole-new-image.md) A fix to one built-in service needs a whole new image and a card swap
 
 ## Fixed
 
