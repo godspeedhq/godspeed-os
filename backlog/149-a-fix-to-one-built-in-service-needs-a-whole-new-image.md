@@ -60,21 +60,28 @@ reboot does not mend that. Try them on a stick with nothing on it that matters.
 - A change to a service's contract or spawn row: its privileges, peers, memory, core or device.
 - A change to a message both ends must agree on, unless every end is replaced together.
 
-## Proposed, and to be confirmed before building
+## How far it reaches
 
-- **Size.** An installed image may be 1 MiB (`IMAGE_MAX`). The shell is over it on three ports (1.7 MiB on the
-  VisionFive, 1.1 MiB on the Pi 2 and Pi 4), and `godspeed-pm` on the VisionFive. Leave those out at first.
-- **One service at a time.** The supervisor's memory is asked for once and not given back, so the number is fixed.
-- **The supervisor's own death.** Its replacement adopts the running service and has lost the bytes, so the next
-  restart of it is the built-in, and the log says so.
+- **Every built-in but the supervisor, the shell included.** An installed image may be 1 MiB (`IMAGE_MAX`). The shell
+  as built is over it on three ports, and most of that is symbols the board never uses: without them it is 0.82 to
+  0.92 MiB on all four, and `godspeed-pm` 0.56 to 0.74 MiB. So the file is made without them.
+- **Several at once.** Memory the supervisor asks for is not given back, so each service has one place, asked for the
+  first time it is replaced and used again for each later build of it. Iterating on one service costs one place.
+- **The supervisor's own death.** Its replacement adopts the running service and has lost the bytes. It reads the file
+  from the disk again and checks it again, as a restart of a package does. If it cannot, the next restart is the
+  built-in, and the log says so. A boot never does this: it always starts the image's own.
 - **The law.** It is a change to what the supervisor does with images, so it is an amendment to CLAUDE.md 14.1, agreed
   before it is built.
 
-Still open: a `.gsp` today carries the registry's chain of trust (`docs/developer-services-design.md` 15.1), and a
-build a minute old is in no registry. What one signed by a developer's own key carries in its place is to be designed.
+## The key
+
+A new pair, made for this alone. The public half is built into a test image and into no release image; the private half
+stays on the developer's PC, outside the repository. No key in use for the registry or for packages is used for this.
+The file needs no registry documents: a `.gsp` without them is already a form the machine reads, for a key its
+operator trusts (`docs/developer-services-design.md` 15).
 
 ## The next step
 
-Settle what is above, then build it for one service with no device and no disk behind it (`time`), in QEMU: replace
+Agree the amendment, then build it for one service with no device and no disk behind it (`time`), in QEMU: replace
 it, see `status` say so, kill it and see the new bytes come back, give it a build that crashes and see the built-in
-return, and reboot to the built-in. Then `block-driver`, the case that shows the image is truly held in memory.
+return, and reboot to the built-in. Then `block-driver`, the case that shows the image is truly held in memory, and the shell.
