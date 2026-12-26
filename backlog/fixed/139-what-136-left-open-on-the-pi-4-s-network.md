@@ -50,6 +50,8 @@ Pi 2:** 20 rounds of `chaos max-carnage all-services`, 144 kills, no `PANIC in s
 image built from `94470896`):** 20 rounds, 145 kills, no such line, where the image before the fix printed 5 in 10
 rounds and 64 kills. Afterwards all 14 services were up, 3 of 3 pings answered by cable, and `drives check` found the
 disk consistent.
+The image without the card script (`4d01837a`), same day: `selfcheck` 678 passed and 0 failed, then 20 rounds and 141
+kills with no such line, then the same checks passed.
 
 ## 2. A link that changes mid-connection is not followed
 
