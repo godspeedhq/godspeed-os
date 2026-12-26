@@ -46,7 +46,10 @@ checked. Those are ports this item did not see fail.
 
 **Closed on both since (`f382a6a7`, 2026-12-24), in the neutral kernel:** a receive that fails in a task already killed
 no longer returns to it. In QEMU 39 such lines became 0 on the Pi 2 image and 87 became 0 on RISC-V. **Carded on the
-Pi 2:** 20 rounds of `chaos max-carnage all-services`, 144 kills, no `PANIC in service` line. Not on a VisionFive yet.
+Pi 2:** 20 rounds of `chaos max-carnage all-services`, 144 kills, no `PANIC in service` line. **And on the VisionFive (2026-12-26,
+image built from `94470896`):** 20 rounds, 145 kills, no such line, where the image before the fix printed 5 in 10
+rounds and 64 kills. Afterwards all 14 services were up, 3 of 3 pings answered by cable, and `drives check` found the
+disk consistent.
 
 ## 2. A link that changes mid-connection is not followed
 
