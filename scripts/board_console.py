@@ -15,7 +15,8 @@ instead, and:
     py scripts/board_console.py send "drives check" --until "check: ok" --timeout 60
     py scripts/board_console.py key q
 
-Ctrl+] in the window closes it. Every other key goes to the board, Ctrl+C included.
+F10 or Ctrl+] in the window closes it, and so does `py scripts/board_console.py close` from any other. Every other
+key goes to the board, Ctrl+C included.
 
 What `send` refuses. A line that erases a disk, turns the machine off or resets it, removes a system file, or names
 the WiFi keys is refused, unless the window was opened with `--allow-danger`. This guards against a mistake, not an
@@ -327,6 +328,11 @@ class Console:
     def run_port(self):
         told = None
         while not self.stop.is_set():
+            # A USB serial adapter that has stopped holds the call that sets its speed, for as long as it is plugged in.
+            slow = threading.Timer(3, self.say, (f"{self.args.port} is there and does not answer: unplug the serial "
+                                                 "adapter and plug it in again",))
+            slow.daemon = True
+            slow.start()
             try:
                 port = open_port(self.args.port)
             except OSError as e:
@@ -335,9 +341,11 @@ class Console:
                     self.say(f"cannot open {self.args.port}: {e} - trying again each second")
                 self.stop.wait(1)
                 continue
+            finally:
+                slow.cancel()
             told = None
             self.up = True
-            self.say(f"{self.args.port} open, logging to {self.args.log}. Ctrl+] closes this window's program.")
+            self.say(f"{self.args.port} open, logging to {self.args.log}. F10 or Ctrl+] closes it.")
             try:
                 self.pump(port)
             except OSError as e:
@@ -385,16 +393,23 @@ class Console:
             self.tx.extend(data)
 
     def run_keyboard(self):
-        """Read keys until Ctrl+]."""
+        """Read keys until F10, Ctrl+], or `close`."""
         import msvcrt
         special = {"H": b"\x1b[A", "P": b"\x1b[B", "M": b"\x1b[C", "K": b"\x1b[D", "G": b"\x1b[H", "O": b"\x1b[F",
                    "I": b"\x1b[5~", "Q": b"\x1b[6~", "S": b"\x1b[3~"}
-        while True:
+        while not self.stop.is_set():
+            # Asked before it is read, so `close` from another window is not held up by a key nobody presses.
+            if not msvcrt.kbhit():
+                time.sleep(0.01)
+                continue
             c = msvcrt.getwch()
             if c == QUIT:
                 return
             if c in ("\x00", "\xe0"):
-                seq = special.get(msvcrt.getwch())
+                name = msvcrt.getwch()
+                if name == "D":  # F10
+                    return
+                seq = special.get(name)
                 if seq:
                     self.operator(seq)
                 continue
@@ -428,6 +443,10 @@ class Console:
                 quiet = None if self.last_rx is None else round(time.monotonic() - self.last_rx, 1)
                 answer(ok=True, port=self.args.port, open=self.up, log=self.args.log, quiet_secs=quiet,
                        allow_danger=self.args.allow_danger, operator_half_typed=self.half_typed)
+                return
+            if req.get("op") == "close":
+                answer(ok=True)
+                self.stop.set()
                 return
             if req.get("op") == "key":
                 name = req.get("text")
@@ -528,13 +547,13 @@ def cmd_open(args):
     port.start()
     try:
         if args.no_keyboard:
-            while True:
-                time.sleep(3600)
+            con.stop.wait()
         else:
             con.run_keyboard()
     except KeyboardInterrupt:
         pass
     finally:
+        con.say("closing")
         con.stop.set()
         port.join(3)
         con.log.close()
@@ -578,6 +597,17 @@ def cmd_status(_args):
     for key, value in got.items():
         if key != "ok":
             print(f"{key:20} {value}")
+
+
+def cmd_close(_args):
+    if ask({"op": "close"}) is None:
+        sys.exit("board_console: no console is open")
+    end = time.monotonic() + 10
+    while os.path.exists(STATE):
+        if time.monotonic() > end:
+            sys.exit("board_console: it was told to close and has not")
+        time.sleep(0.1)
+    print("closed")
 
 
 def cmd_send(args):
@@ -643,6 +673,8 @@ def main():
     o.set_defaults(fn=cmd_open)
     s = sub.add_parser("status", help="is a console open, and is the board talking")
     s.set_defaults(fn=cmd_status)
+    e = sub.add_parser("close", help="close the open console, from any window")
+    e.set_defaults(fn=cmd_close)
     for name, what in (("send", "type a line, and Enter"), ("key", "press one of: " + ", ".join(KEYS))):
         c = sub.add_parser(name, help=what)
         c.add_argument("text")
