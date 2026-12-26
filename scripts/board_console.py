@@ -79,6 +79,8 @@ def refusal(line):
     # The shell reads `drives 'flash'` as `drives flash`, and a closing quote ends a word there, so the line is looked
     # at with its quotes gone and again with each one a space.
     readings = [line.replace("'", by).replace('"', by) for by in ("", " ")]
+    # `//system` and `/./system` are `/system` on the board.
+    readings = [re.sub(r"/+", "/", re.sub(r"(/\.)+(?=[/\s,;|]|$)", "/", reading)) for reading in readings]
     for pattern, why in DANGER:
         if any(re.search(pattern, reading, re.IGNORECASE) for reading in readings):
             return f"{why}; open the window with --allow-danger to permit it"
@@ -520,7 +522,19 @@ def cmd_open(args):
     listener.listen(4)
     token = secrets.token_hex(16)
     home = os.path.dirname(STATE)
-    os.makedirs(home, mode=0o700, exist_ok=True)
+    # Always a new folder: one already there may be another account's, or grant one something. A stranger's file in it
+    # stops this here.
+    try:
+        os.remove(STATE)
+    except FileNotFoundError:
+        pass
+    os.makedirs(os.path.dirname(home), exist_ok=True)
+    try:
+        if os.path.lexists(home):
+            os.rmdir(home)
+        os.mkdir(home, 0o700)
+    except OSError as e:
+        sys.exit(f"board_console: cannot start {home} afresh: {e}")
     if os.name == "nt":
         # On Windows a mode does not restrict reading. The folder is made private before the token is in it, so there is
         # no moment when another account could open the file. Windows itself and its administrators still can.
@@ -529,10 +543,6 @@ def cmd_open(args):
         r = subprocess.run(["icacls", home, "/inheritance:r", "/grant:r", f"{who}:(OI)(CI)F"], capture_output=True, text=True)
         if r.returncode:
             sys.exit(f"board_console: cannot make {home} private: {r.stderr.strip()}")
-    try:
-        os.remove(STATE)
-    except FileNotFoundError:
-        pass
     with os.fdopen(os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump({"port": listener.getsockname()[1], "token": token, "pid": os.getpid()}, f)
     restore = windows_console() if os.name == "nt" and not args.no_keyboard else (lambda: None)
