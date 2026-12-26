@@ -19,10 +19,11 @@ Ctrl+] in the window closes it. Every other key goes to the board, Ctrl+C includ
 What `send` refuses. A line that erases a disk, turns the machine off or resets it, removes a system file, or names
 the WiFi keys is refused, unless the window was opened with `--allow-danger`. This guards against a mistake, not an
 attacker: a script the board runs can still contain any of them. A line is also refused while the operator has one
-half typed, because the two would join.
+half typed, because the two would join. `send` takes no `$`, no backslash, no bare yes or no, and no relative path
+to a command that removes or replaces: this program cannot know what they would mean on the board.
 
 Who may send. The listener is on 127.0.0.1 and wants a random token, new at each start, from
-`build/board_console.json`. Without it a web page open on this PC could post a line to the port.
+`build/board_console.json`, which only this user may read. Without it a web page open on this PC could post a line to the port.
 
 `send` exits 0 when the text was seen, 2 when refused, 3 on the timeout, 4 on a kernel panic.
 """
@@ -51,7 +52,10 @@ KEYS = {"q": b"q", "enter": b"\r", "esc": b"\x1b", "ctrl-c": b"\x03"}
 DANGER = [
     (r"\bdrives\s+(flash|reset|godspeed)\b", "it erases a disk"),
     (r"\b(reboot|shutdown)\b", "it stops the machine"),
-    (r"\bdelete\b.*(/system\b|\s/(\s|,|;|$))", "it removes system files"),
+    (r"\b(delete|move|rename|write|copy|edit)\b.*(/system\b|\.\.|[\s,]/([\s,;|]|$))", "it could change system files"),
+    (r"\b(delete|move|rename)\s+[^/\s]", "it names a file by a relative path"),
+    (r"\b(delete|move|rename)\b.*,\s*[^/\s]", "it names a file by a relative path"),
+    (r"^\s*(y|yes|n|no)\s*$", "it answers a question that may be the operator's"),
     (r"wifi[./]keys", "it names the WiFi keys"),
 ]
 
@@ -62,8 +66,12 @@ def refusal(line):
         return f"the line is over {LINE_MAX} characters"
     if any(ord(c) < 32 or ord(c) > 126 for c in line):
         return "only plain printable characters may be sent"
+    if "$" in line or "\\" in line:
+        return "what a `$` or a backslash becomes is only known on the board; put it in a script"
+    # The shell reads `drives 'flash'` as `drives flash`, so the quotes go before the words are looked at.
+    plain = line.replace("'", "").replace('"', "")
     for pattern, why in DANGER:
-        if re.search(pattern, line, re.IGNORECASE):
+        if re.search(pattern, plain, re.IGNORECASE):
             return f"{why}; open the window with --allow-danger to permit it"
     return None
 
@@ -230,7 +238,7 @@ class Console:
         self.log = Log(args.log)
         self.lock = threading.Lock()
         self.tx = collections.deque()      # one byte each, or a ("mark", note)
-        self.half_typed = 0                # characters the operator has typed since the last Enter
+        self.half_typed = False            # the operator has touched the line since the last Enter
         self.listeners = []
         self.up = False
         self.last_rx = None
@@ -309,12 +317,9 @@ class Console:
     def operator(self, data):
         with self.lock:
             for b in data:
-                if b in (0x0D, 0x03):
-                    self.half_typed = 0
-                elif b == 0x08:
-                    self.half_typed = max(0, self.half_typed - 1)
-                elif b >= 0x20:
-                    self.half_typed += 1
+                # Any other key may leave something on the line: a letter, Tab, an arrow that recalls one.
+                # Backspace is not counted back to empty, because this cannot see what is there.
+                self.half_typed = b not in (0x0D, 0x03)
             self.tx.extend(data)
 
     def run_keyboard(self):
@@ -329,8 +334,7 @@ class Console:
             if c in ("\x00", "\xe0"):
                 seq = special.get(msvcrt.getwch())
                 if seq:
-                    with self.lock:
-                        self.tx.extend(seq)
+                    self.operator(seq)
                 continue
             self.operator(c.encode("utf-8", "ignore"))
 
@@ -361,7 +365,7 @@ class Console:
             if req.get("op") == "status":
                 quiet = None if self.last_rx is None else round(time.monotonic() - self.last_rx, 1)
                 answer(ok=True, port=self.args.port, open=self.up, log=self.args.log, quiet_secs=quiet,
-                       allow_danger=self.args.allow_danger, operator_half_typed=self.half_typed > 0)
+                       allow_danger=self.args.allow_danger, operator_half_typed=self.half_typed)
                 return
             if req.get("op") == "key":
                 name = req.get("text")
@@ -380,7 +384,7 @@ class Console:
             with self.lock:
                 if why is None and not self.up:
                     why = f"{self.args.port} is not open"
-                if why is None and self.half_typed and req["op"] == "send":
+                if why is None and self.half_typed and data.endswith(b"\r"):
                     why = "the operator has a line half typed"
                 if why is None:
                     self.listeners.append(q)
@@ -439,7 +443,21 @@ def cmd_open(args):
     listener.listen(4)
     token = secrets.token_hex(16)
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    with open(STATE, "w") as f:
+    try:
+        os.remove(STATE)
+    except FileNotFoundError:
+        pass
+    fd = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    if os.name == "nt":
+        # On Windows the mode does not restrict reading, so the empty file's permissions are cut to this user first.
+        import subprocess
+        who = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
+        r = subprocess.run(["icacls", STATE, "/inheritance:r", "/grant:r", f"{who}:F"], capture_output=True, text=True)
+        if r.returncode:
+            os.close(fd)
+            os.remove(STATE)
+            sys.exit(f"board_console: cannot make {STATE} private: {r.stderr.strip()}")
+    with os.fdopen(fd, "w") as f:
         json.dump({"port": listener.getsockname()[1], "token": token, "pid": os.getpid()}, f)
     restore = windows_console() if os.name == "nt" and not args.no_keyboard else (lambda: None)
     for target, a in ((con.run_screen, ()), (con.serve, (listener, token))):
