@@ -5,8 +5,8 @@ A serial port has one owner. A terminal program that owns it can log, but nothin
 instead, and:
 
   - shows the board's output in its window, and sends what the operator types there;
-  - writes the output to a log, each line stamped `[2026-12-26 22:24:45.664] `. One file: emptied each time this
-    is opened, and again if it reaches 100 MB;
+  - writes the output to a log, each line stamped `[2026-12-26 22:24:45.664] `. One file, emptied each time
+    this is opened and as long as the session makes it;
   - takes commands from a second program on this PC (`send`), and marks each one in the log.
 
     py scripts/board_console.py open                         # COM5, build/serial_output.log
@@ -100,17 +100,17 @@ class Cleaner:
 
 
 class Log:
-    """The log file, bounded, and never the reason a byte from the board is lost.
+    """The log file: one session, however long, and never the reason a byte from the board is lost.
 
     Opened for each write, so emptying it in an editor while this runs is safe. Another program can hold the file for
     a moment (an editor, a virus scanner) and the write is then refused: what was to be written waits here and goes
-    in the next one. At its limit the file is emptied and started again, and says so in its first line.
+    in the next one.
     """
 
     WAITING_MAX = 8 << 20
 
-    def __init__(self, path, limit=100 << 20, say=lambda text: None):
-        self.path, self.limit, self.say = path, limit, say
+    def __init__(self, path, say=lambda text: None):
+        self.path, self.say = path, say
         self.empty_first = True   # a session starts with an empty file
         self.clean = Cleaner()
         self.at_start = True
@@ -152,7 +152,9 @@ class Log:
         if not self.waiting or (time.monotonic() < self.retry_at and not now_please):
             return
         try:
-            self._keep_small()
+            if self.empty_first and os.path.exists(self.path):
+                os.truncate(self.path, 0)
+            self.empty_first = False
             with open(self.path, "ab", buffering=0) as f:
                 # One unbuffered write: what it took is taken off, so a failure repeats and drops nothing.
                 del self.waiting[:f.write(self.waiting)]
@@ -171,20 +173,6 @@ class Log:
             lost, self.lost = self.lost, 0
             self.mark(f"{lost} byte(s) not logged: the file could not be written")
         self.refused_since, self.told = None, False
-
-    def _keep_small(self):
-        if not os.path.exists(self.path):
-            self.empty_first = False
-            return
-        if self.empty_first:
-            os.truncate(self.path, 0)
-            self.empty_first = False
-        elif os.path.getsize(self.path) + len(self.waiting) > self.limit:
-            os.truncate(self.path, 0)
-            note = f"the log reached {self.limit >> 20} MB and was started again; what came before is gone"
-            stamp = datetime.datetime.now().strftime("[%Y-%m-%d %H:%M:%S.%f")[:-3]
-            self.waiting[:0] = f"{stamp}] ## board_console: {note}\r\n".encode()
-            self.say(note)
 
     def close(self):
         end = time.monotonic() + 2
@@ -296,7 +284,7 @@ def open_port(spec):
 class Console:
     def __init__(self, args):
         self.args = args
-        self.log = Log(args.log, int(args.log_limit * (1 << 20)), self.say)
+        self.log = Log(args.log, self.say)
         self.lock = threading.Lock()
         self.tx = collections.deque()      # one byte each, or a ("mark", note)
         self.half_typed = False            # the operator has touched the line since the last Enter
@@ -666,8 +654,6 @@ def main():
     o = sub.add_parser("open", help="own the port: show it, log it, take typing")
     o.add_argument("--port", default="COM5", help="COM5, or tcp:127.0.0.1:<port> for QEMU")
     o.add_argument("--log", default=LOG)
-    o.add_argument("--log-limit", type=float, default=100, metavar="MB",
-                   help="at this size the log is emptied and started again (default 100)")
     o.add_argument("--pace", type=int, default=20, help="ms between bytes sent, so a small receive buffer keeps up")
     o.add_argument("--allow-danger", action="store_true", help="let `send` erase disks and stop the machine")
     o.add_argument("--no-keyboard", action="store_true", help="take no typing in the window")
