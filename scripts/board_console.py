@@ -5,8 +5,8 @@ A serial port has one owner. A terminal program that owns it can log, but nothin
 instead, and:
 
   - shows the board's output in its window, and sends what the operator types there;
-  - writes the output to a log, each line stamped `[2026-12-26 22:24:45.664] `, and starts it again at 5 MB, keeping
-    the older part in `serial_output.1.log` (one copy, so 10 MB in all);
+  - writes the output to a log, each line stamped `[2026-12-26 22:24:45.664] `. One file: emptied each time this
+    is opened, and again if it reaches 100 MB;
   - takes commands from a second program on this PC (`send`), and marks each one in the log.
 
     py scripts/board_console.py open                         # COM5, build/serial_output.log
@@ -39,7 +39,6 @@ import os
 import queue
 import re
 import secrets
-import shutil
 import socket
 import sys
 import threading
@@ -105,16 +104,14 @@ class Log:
 
     Opened for each write, so emptying it in an editor while this runs is safe. Another program can hold the file for
     a moment (an editor, a virus scanner) and the write is then refused: what was to be written waits here and goes
-    in the next one. At its limit the file is copied to `<name>.1<ext>`, over the copy before it, and emptied, so the
-    two together stay within twice the limit, and whatever waited while the file was held.
+    in the next one. At its limit the file is emptied and started again, and says so in its first line.
     """
 
     WAITING_MAX = 8 << 20
 
-    def __init__(self, path, limit=5 << 20, say=lambda text: None):
+    def __init__(self, path, limit=100 << 20, say=lambda text: None):
         self.path, self.limit, self.say = path, limit, say
-        stem, ext = os.path.splitext(path)
-        self.older = f"{stem}.1{ext}"
+        self.empty_first = True   # a session starts with an empty file
         self.clean = Cleaner()
         self.at_start = True
         self.waiting = bytearray()
@@ -155,13 +152,13 @@ class Log:
         if not self.waiting or (time.monotonic() < self.retry_at and not now_please):
             return
         try:
-            self._turn_over()
+            self._keep_small()
             with open(self.path, "ab", buffering=0) as f:
                 # One unbuffered write: what it took is taken off, so a failure repeats and drops nothing.
                 del self.waiting[:f.write(self.waiting)]
         except OSError as e:
             now = time.monotonic()
-            self.retry_at = now + 0.25   # a try may copy the whole file, and the port is read by this thread
+            self.retry_at = now + 0.25   # the port is read by this thread too
             self.refused_since = self.refused_since or now
             if now - self.refused_since > 5 and not self.told:
                 self.told = True
@@ -175,16 +172,19 @@ class Log:
             self.mark(f"{lost} byte(s) not logged: the file could not be written")
         self.refused_since, self.told = None, False
 
-    def _turn_over(self):
-        try:
-            size = os.path.getsize(self.path)
-        except FileNotFoundError:
+    def _keep_small(self):
+        if not os.path.exists(self.path):
+            self.empty_first = False
             return
-        if size + len(self.waiting) <= self.limit:
-            return
-        shutil.copyfile(self.path, self.older)
-        os.truncate(self.path, 0)
-        self.say(f"the log reached its limit; the older part is in {self.older}")
+        if self.empty_first:
+            os.truncate(self.path, 0)
+            self.empty_first = False
+        elif os.path.getsize(self.path) + len(self.waiting) > self.limit:
+            os.truncate(self.path, 0)
+            note = f"the log reached {self.limit >> 20} MB and was started again; what came before is gone"
+            stamp = datetime.datetime.now().strftime("[%Y-%m-%d %H:%M:%S.%f")[:-3]
+            self.waiting[:0] = f"{stamp}] ## board_console: {note}\r\n".encode()
+            self.say(note)
 
     def close(self):
         end = time.monotonic() + 2
@@ -345,6 +345,7 @@ class Console:
                 slow.cancel()
             told = None
             self.up = True
+            self.log.mark(f"{self.args.port} open")
             self.say(f"{self.args.port} open, logging to {self.args.log}. F10 or Ctrl+] closes it.")
             try:
                 self.pump(port)
@@ -665,8 +666,8 @@ def main():
     o = sub.add_parser("open", help="own the port: show it, log it, take typing")
     o.add_argument("--port", default="COM5", help="COM5, or tcp:127.0.0.1:<port> for QEMU")
     o.add_argument("--log", default=LOG)
-    o.add_argument("--log-limit", type=float, default=5, metavar="MB",
-                   help="at this size the log is moved to <name>.1.log and started again (default 5)")
+    o.add_argument("--log-limit", type=float, default=100, metavar="MB",
+                   help="at this size the log is emptied and started again (default 100)")
     o.add_argument("--pace", type=int, default=20, help="ms between bytes sent, so a small receive buffer keeps up")
     o.add_argument("--allow-danger", action="store_true", help="let `send` erase disks and stop the machine")
     o.add_argument("--no-keyboard", action="store_true", help="take no typing in the window")
