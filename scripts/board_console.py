@@ -25,7 +25,7 @@ half typed, because the two would join. `send` takes no `$`, no backslash, no ba
 to a command that removes or replaces: this program cannot know what they would mean on the board.
 
 Who may send. The listener is on 127.0.0.1 and wants a random token, new at each start, from
-`build/board_console.json`, which only this user may read. Without it a web page open on this PC could post a line to the port.
+`build/board_console/`, which no other ordinary account may read. Without it a web page open on this PC could post a line to the port.
 
 `send` exits 0 when the text was seen, 2 when refused, 3 on the timeout, 4 on a kernel panic.
 """
@@ -45,18 +45,24 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STATE = os.path.join(ROOT, "build", "board_console.json")
+STATE = os.path.join(ROOT, "build", "board_console", "state.json")
 LOG = os.path.join(ROOT, "build", "serial_output.log")
 QUIT = "\x1d"  # Ctrl+]
 LINE_MAX = 512
 KEYS = {"q": b"q", "enter": b"\r", "esc": b"\x1b", "ctrl-c": b"\x03"}
 
+# The commands that change or remove a file they are given.
+CHANGES = r"\b(delete|move|rename|write|copy|edit|fmt|seal)"
 DANGER = [
     (r"\bdrives\s+(flash|reset|godspeed)\b", "it erases a disk"),
     (r"\b(reboot|shutdown)\b", "it stops the machine"),
-    (r"\b(delete|move|rename|write|copy|edit)\b.*(/system\b|\.\.|[\s,]/([\s,;|]|$))", "it could change system files"),
-    (r"\b(delete|move|rename)\s+[^/\s]", "it names a file by a relative path"),
-    (r"\b(delete|move|rename)\b.*,\s*[^/\s]", "it names a file by a relative path"),
+    (r"^(?!\s*(read|dir|tree|find|count)\s[^|;]*$).*/system\b", "it could change system files"),
+    (r"\.\.", "it names a path by `..`"),
+    (r"\bcd\b", "it moves the operator's prompt"),
+    (CHANGES + r"\b.*[\s,]/([\s,;|]|$)", "it names the whole disk"),
+    (CHANGES + r"\s+(?!(append|prepend)\s+/)[^/\s]", "it names a file by a relative path"),
+    (CHANGES + r"\b.*,\s*[^/\s]", "it names a file by a relative path"),
+    (r"\b(copy|move|rename)\s+\S+\s+[^/\s]", "it names a file by a relative path"),
     (r"^\s*(y|yes|n|no)\s*$", "it answers a question that may be the operator's"),
     (r"wifi[./]keys", "it names the WiFi keys"),
 ]
@@ -70,10 +76,11 @@ def refusal(line):
         return "only plain printable characters may be sent"
     if "$" in line or "\\" in line:
         return "what a `$` or a backslash becomes is only known on the board; put it in a script"
-    # The shell reads `drives 'flash'` as `drives flash`, so the quotes go before the words are looked at.
-    plain = line.replace("'", "").replace('"', "")
+    # The shell reads `drives 'flash'` as `drives flash`, and a closing quote ends a word there, so the line is looked
+    # at with its quotes gone and again with each one a space.
+    readings = [line.replace("'", by).replace('"', by) for by in ("", " ")]
     for pattern, why in DANGER:
-        if re.search(pattern, plain, re.IGNORECASE):
+        if any(re.search(pattern, reading, re.IGNORECASE) for reading in readings):
             return f"{why}; open the window with --allow-danger to permit it"
     return None
 
@@ -512,22 +519,21 @@ def cmd_open(args):
     listener.bind(("127.0.0.1", 0))
     listener.listen(4)
     token = secrets.token_hex(16)
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    home = os.path.dirname(STATE)
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        # On Windows a mode does not restrict reading. The folder is made private before the token is in it, so there is
+        # no moment when another account could open the file. Windows itself and its administrators still can.
+        import subprocess
+        who = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
+        r = subprocess.run(["icacls", home, "/inheritance:r", "/grant:r", f"{who}:(OI)(CI)F"], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"board_console: cannot make {home} private: {r.stderr.strip()}")
     try:
         os.remove(STATE)
     except FileNotFoundError:
         pass
-    fd = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    if os.name == "nt":
-        # On Windows the mode does not restrict reading, so the empty file's permissions are cut to this user first.
-        import subprocess
-        who = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
-        r = subprocess.run(["icacls", STATE, "/inheritance:r", "/grant:r", f"{who}:F"], capture_output=True, text=True)
-        if r.returncode:
-            os.close(fd)
-            os.remove(STATE)
-            sys.exit(f"board_console: cannot make {STATE} private: {r.stderr.strip()}")
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump({"port": listener.getsockname()[1], "token": token, "pid": os.getpid()}, f)
     restore = windows_console() if os.name == "nt" and not args.no_keyboard else (lambda: None)
     for target, a in ((con.run_screen, ()), (con.serve, (listener, token))):
