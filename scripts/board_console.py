@@ -522,6 +522,8 @@ def cmd_open(args):
     listener.listen(4)
     token = secrets.token_hex(16)
     home = os.path.dirname(STATE)
+    if os.name == "nt" and sys.version_info < (3, 13):
+        sys.exit("board_console: needs Python 3.13 or later, which can create a private folder")
     # Always a new folder: one already there may be another account's, or grant one something. A stranger's file in it
     # stops this here.
     try:
@@ -536,8 +538,8 @@ def cmd_open(args):
     except OSError as e:
         sys.exit(f"board_console: cannot start {home} afresh: {e}")
     if os.name == "nt":
-        # On Windows a mode does not restrict reading. The folder is made private before the token is in it, so there is
-        # no moment when another account could open the file. Windows itself and its administrators still can.
+        # `os.mkdir` with 0o700 makes the folder private as it is created, from Python 3.13 on; an older one ignores the
+        # mode. This then leaves only this user named. Windows itself and its administrators can still read it.
         import subprocess
         who = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
         r = subprocess.run(["icacls", home, "/inheritance:r", "/grant:r", f"{who}:(OI)(CI)F"], capture_output=True, text=True)
