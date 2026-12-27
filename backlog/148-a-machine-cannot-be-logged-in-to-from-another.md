@@ -80,7 +80,7 @@ Not run on the Pi 2, the Pi 4 or a real x86 machine. It builds for all of them.
   refused by Commandment VI, rightly. `gs` needs a call that takes no context; the source is ungated already. The hook is
   then safe code (`getrandom`'s `extern_impl`, a nightly feature).
 - **`gs` cannot say that the other end has gone.** `Conn::recv` answers 0 both for "nothing yet" and for "closed", so a refused
-  client held the server for its whole 30 seconds. To be fixed first.
+  client held the server for its whole 30 seconds. `peer_done`, on both kinds of connection, tells them apart now.
 - **The machine's own key** is made once and kept, or a client warns of a changed machine at every login.
 
 ## Ed25519 only, and it says so (decided 2026-12-27)
@@ -132,4 +132,4 @@ besides this entry, found by searching the source on 2026-12-27:
 
 ## The next step
 
-`Conn::recv` first, then the second session's design: where its input and output go, on its own.
+The second session's design: where its input and output go, on its own.

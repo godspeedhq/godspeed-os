@@ -435,6 +435,11 @@ impl Conn {
 
     pub fn in_use(&self) -> bool { self.state != State::Closed || self.rid != 0 }
 
+    /// Whether the peer has said it will send no more, and all it sent has been read.
+    pub fn peer_done(&self) -> bool {
+        self.rcv_len == 0 && matches!(self.state, State::CloseWait | State::LastAck | State::TimeWait | State::Closed)
+    }
+
     /// The smoothed round trip (RFC 6298), 0 before any sample: the SYN and the first data sent are timed.
     pub fn srtt_ms(&self) -> u64 { self.srtt_ms }
 

@@ -64,11 +64,21 @@ const LOP_CLOSE: u8 = 1;
 
 // Operations on a CONNECTION capability.
 const COP_RECV: u8 = 0;
+const COP_STAT: u8 = 3;
 const COP_SEND: u8 = 1;
 const COP_CLOSE: u8 = 2;
 const COP_SPENT: u8 = 4;
 
 /// Everything after the echoed tag.
+/// What `COP_STAT` said of the peer. Its seventh byte is the answer; a shorter reply never said.
+fn peer_done(r: Result<Message, Error>) -> Result<bool, Error> {
+    match r {
+        Ok(m) => body(&m).get(6).map(|&d| d != 0).ok_or(Error::Malformed),
+        Err(Error::Revoked) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 fn body(m: &Message) -> &[u8] {
     let b = m.payload_bytes();
     if b.len() > 1 { &b[1..] } else { &[] }
@@ -712,6 +722,19 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
         Ok(((b[1] as usize) << 8 | b[0] as usize).min(data.len()))
     }
 
+    /// Whether the other end has finished sending, and everything it sent has been read.
+    ///
+    /// [`recv`](Conn::recv) answers zero both while nothing has arrived and when nothing more will. This tells
+    /// them apart, so ask it after a zero. The peer may still be reading: `true` says only that it sends no more.
+    ///
+    /// A connection already released answers `true`: its handle is stale because it is over.
+    ///
+    /// **Authority:** this connection's `READ` right.
+    pub fn peer_done(&mut self) -> Result<bool, Error> {
+        let cap = self.cap;
+        peer_done(self.lis.call(cap, RIGHT_READ, &[COP_STAT]))
+    }
+
     /// Whether [`close`](Conn::close) has already been called on this handle.
     pub fn is_closed(&self) -> bool {
         self.closed
@@ -836,6 +859,18 @@ impl<'n, 'a: 'n> Stream<'n, 'a> {
         }
         buf[..data.len()].copy_from_slice(data);
         Ok(data.len())
+    }
+
+    /// Whether the other end has finished sending, and everything it sent has been read.
+    ///
+    /// [`recv`](Stream::recv) answers zero both while nothing has arrived and when nothing more will. This tells
+    /// them apart, so ask it after a zero. The peer may still be reading: `true` says only that it sends no more.
+    ///
+    /// A connection already released answers `true`: its handle is stale because it is over.
+    ///
+    /// **Authority:** this connection's `READ` right.
+    pub fn peer_done(&mut self) -> Result<bool, Error> {
+        peer_done(self.call(RIGHT_READ, &[COP_STAT]))
     }
 
     /// Send up to [`SEND_MAX`] bytes and return how many were ACCEPTED, which may be fewer, or none while

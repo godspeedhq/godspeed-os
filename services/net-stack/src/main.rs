@@ -1436,7 +1436,8 @@ const COP_RECV: u8 = 0;
 const COP_SEND: u8 = 1;
 /// Connection: begin an orderly close.
 const COP_CLOSE: u8 = 2;
-/// Connection: report state, bytes readable, and bytes unacknowledged - without moving any of it.
+/// Connection: report state, bytes readable, bytes unacknowledged, the fault, and whether the peer is done sending
+/// and all of it is read - without moving any of it.
 const COP_STAT: u8 = 3;
 /// Connection: where this service's time has gone since its count began (`tcp::Spent`), and this connection's
 /// unacknowledged bytes, without moving any data: what `net speed` reports as the split between `nic-driver`,
@@ -3867,7 +3868,8 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                         resp[1..3].copy_from_slice(&rd.to_le_bytes());
                         resp[3..5].copy_from_slice(&un.to_le_bytes());
                         resp[5] = c.fault as u8;
-                        6
+                        resp[6] = c.peer_done() as u8;
+                        7
                     }
                     // Sixteen little-endian u32s, in the order `gs::net::Spent` reads them: milliseconds and
                     // counts, never ticks, so the client needs no clock of this service's. A first byte of 1

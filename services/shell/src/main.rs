@@ -15051,8 +15051,8 @@ fn net_listen(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellE
         let t1 = gs::task::epoch_secs_monotonic(ctx);
         while gs::task::epoch_secs_monotonic(ctx) - t1 < 10 {
             match conn.recv(&mut buf) {
-                // Zero is "nothing yet", not end of stream - keep asking until the window closes.
-                Ok(0) => {}
+                // Zero is "nothing yet" unless the peer is done sending; otherwise ask until the window closes.
+                Ok(0) => if matches!(conn.peer_done(), Ok(true)) { break; },
                 Ok(n) => { got = n; break; }
                 // `q` during the read: stop serving after this connection is closed.
                 Err(gs::Error::Cancelled) => { quit = true; break; }

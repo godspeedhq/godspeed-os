@@ -598,6 +598,7 @@ gs net impl impl<'n,'a:'n>Drop for Socket<'n,'a>
 gs net impl impl<'n,'a:'n>Drop for Stream<'n,'a>
 gs net method Conn::fn close(mut self)->Result<(),Error>
 gs net method Conn::fn is_closed(&self)->bool
+gs net method Conn::fn peer_done(&mut self)->Result<bool,Error>
 gs net method Conn::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
 gs net method Conn::fn send(&mut self,_:&[u8])->Result<usize,Error>
 gs net method Listener::fn accept(&mut self)->Result<Option<Conn<'_,'n,'a>>,Error>
@@ -621,6 +622,7 @@ gs net method Socket::fn take_held(&mut self)->Option<Message>
 gs net method Status::fn usable(&self)->bool
 gs net method Stream::fn close(mut self)->Result<(),Error>
 gs net method Stream::fn link(&self)->Option<Link>
+gs net method Stream::fn peer_done(&mut self)->Result<bool,Error>
 gs net method Stream::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
 gs net method Stream::fn send(&mut self,_:&[u8])->Result<usize,Error>
 gs net method Stream::fn spent(&mut self)->Result<Spent,Error>

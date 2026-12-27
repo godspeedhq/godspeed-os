@@ -527,6 +527,14 @@ pub fn run(image_path: &Path, smp: u32) {
     check!(echoed_s.contains("stranger-knocks"),
            "net listen: a HOST TCP client sent bytes into the guest and got them back");
 
+    // A caller that leaves without a word is noticed when it leaves, not when its 10 seconds are up.
+    let _ = collect_until(&buf, &mut cursor, b"waiting for the next connection", Duration::from_secs(10));
+    drop(TcpStream::connect("127.0.0.1:18080"));
+    let left = std::time::Instant::now();
+    let gone = collect_until(&buf, &mut cursor, b"waiting for the next connection", Duration::from_secs(20)).unwrap_or_default();
+    check!(gone.contains("connected but sent nothing") && left.elapsed() < Duration::from_secs(6),
+           "net listen: a caller that hung up is seen to have gone (gs::net peer_done)");
+
     // Stop it rather than waiting out the 25s, then let the prompt come back.
     send(&mut write_half, b"q");
     let served = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).unwrap_or_default();
