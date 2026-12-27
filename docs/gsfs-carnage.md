@@ -1,6 +1,6 @@
 # GSFS maximum carnage - the guarantees, written down, then attacked
 
-**Status, as of 2026-09-22.** `osdev test fs-all` runs **34 suites** (~60 min, each in its own process). The 33 there were on that date all passed together; `fs-lostlookup` was added 2026-12-24 (3.7). That sweep is the point: two of them were sitting RED with nothing watching, and BOTH were faults in the TEST rather than the filesystem - `fs-tear-detect` assumed a precondition instead of establishing it, and `fs-tear`'s probe did not recognise one of the two answers its own oracle calls legal. A suite that rots quietly is what `backlog/32` exists to prevent.
+**Status, as of 2026-09-22.** `osdev test fs-all` runs **35 suites** (~60 min, each in its own process). The 33 there were on that date all passed together; `fs-lostlookup` was added 2026-12-24 (3.7). That sweep is the point: two of them were sitting RED with nothing watching, and BOTH were faults in the TEST rather than the filesystem - `fs-tear-detect` assumed a precondition instead of establishing it, and `fs-tear`'s probe did not recognise one of the two answers its own oracle calls legal. A suite that rots quietly is what `backlog/32` exists to prevent.
 
 Built and passing in QEMU: torn writes (`fs-tear`, nine operations and 220 tear points, §3.1),
 resource exhaustion (`fs-full` 14/0, `fs-metafull`), power cuts aimed and random (`fs-window` 8/0,

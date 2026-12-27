@@ -178,6 +178,9 @@ impl Verify {
         }
         let finished = self.now.done && self.now.volume != 0 || self.wait_done(ctx, FINISH_MS, true);
         let _ = ctx.kill("chaos-work");
+        // Again: the storm's last request for one waits with the supervisor, and a supervisor that had just been
+        // killed read it two seconds after `chaos` had tidied up (VisionFive, 2026-12-27: 7090 pages "lost").
+        crate::reap_hogs(ctx);
         gs::task::sleep_ms(ctx, 500);
 
         let mut faults = 0u32;

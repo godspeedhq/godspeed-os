@@ -1162,7 +1162,7 @@ static CORE_SCHED_CTX: PerCoreMut<TaskContext> = PerCoreMut::new();
 
 /// Has this core entered `run()` and recorded the page-table root its idle context comes back to?
 ///
-/// **Until it has, it runs no task** (`backlog/155`). A core announces itself ready, and may have its interrupts
+/// **Until it has, it runs no task** (`backlog/fixed/158`). A core announces itself ready, and may have its interrupts
 /// on, a moment before it reaches `run()`. A wake landing in that moment switched it into a task with the idle
 /// root still zero, which `switch_context` reads as "keep the root that is live". So it came back to idle on
 /// the TASK's root, went on into `run()`, and `run()` recorded that one as the idle root. Nothing was wrong

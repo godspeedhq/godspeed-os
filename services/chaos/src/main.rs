@@ -123,6 +123,14 @@ impl Rng {
     }
 }
 
+/// Kill every `mem-pressure` task there is. Bounded, so a kill racing a respawn cannot spin forever.
+fn reap_hogs(ctx: &ServiceContext) {
+    let mut g = 0u32;
+    while slot_of(ctx, "mem-pressure").is_some() && g < 512 {
+        let _ = ctx.kill("mem-pressure"); g += 1;
+    }
+}
+
 /// Start the work a `verify` run storms. Here, beside the `mem-pressure` spawn, because this file is where the
 /// Commandment II check reads what `chaos` starts, and so may leave out of the storm.
 fn start_work(ctx: &ServiceContext) -> bool { ctx.spawn("chaos-work").is_ok() }
@@ -708,10 +716,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // since the rest were refused as already running; reclaim ALL the same: kill until none remain, not
     // just once, so a task that outlives one kill (or a prior run's orphan) cannot leak its held memory. Bounded so a kill racing a respawn cannot spin forever. This runs BEFORE the shell-wait
     // below, so freeing the task pool lets a killed shell respawn into a slot.
-    let mut g = 0u32;
-    while slot_of(&ctx, "mem-pressure").is_some() && g < 512 {
-        let _ = ctx.kill("mem-pressure"); g += 1;
-    }
+    reap_hogs(&ctx);
 
     if let Some(v) = checking { v.judge(&ctx, held); }
 

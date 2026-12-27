@@ -279,7 +279,7 @@ pub unsafe extern "C" fn switch_context(current: *mut TaskContext, next: *const 
         }
         // And it must map the kernel, or this hart cannot fetch the instruction after `csrw satp`, nor the
         // trap vector that would report it: it faults for ever, in silence, and all anyone learns is that a
-        // core went dark (`backlog/155`). Three loads, and the machine says what it found instead.
+        // core went dark (`backlog/fixed/158`). Three loads, and the machine says what it found instead.
         // Compared with the kernel's own entry, not merely found: a table freed and reused holds somebody
         // else's words, and one of them can look like a valid entry.
         let here = switch_context as *const () as u64;
