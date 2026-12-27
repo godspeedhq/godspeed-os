@@ -649,7 +649,7 @@ impl gs::call::Watch for ShellCtx {
 /// operator found on `date sync` and `ping` (2026-10-17). Between commands there is no command clock, and
 /// it is printed here as before.
 fn say_quit(ctx: &ShellCtx) {
-    if ctx.cmd_active.get() { gs::call::Watch::notice(ctx); } else { say_quit(ctx); }
+    if ctx.cmd_active.get() { gs::call::Watch::notice(ctx); } else { term::println(ctx, "  [q] quit"); }
 }
 
 impl core::ops::Deref for ShellCtx {
