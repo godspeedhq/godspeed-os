@@ -56,6 +56,7 @@ pub fn unpack(ctx: &ServiceContext, r: &mut Rows, service: &str, file: &str) {
     // The binary, a chunk at a time. Its size and digest are the check's to judge, over what reached the disk.
     let to = check::replace_path(service, "image.elf");
     let _ = fs.delete(to.as_str());
+    let mark = match fs.mark() { Ok(m) => m, Err(e) => return bad(r, to.as_str(), e) };
     let (mut off, mut size) = (0u64, 0u64);
     let (mut made, mut wrote) = (Ok(()), Ok(()));
     let got = src.get_sized(cell(format_args!("{}{}", dir, arch.artifact_file())).as_str(), &mut |h| {
@@ -73,5 +74,6 @@ pub fn unpack(ctx: &ServiceContext, r: &mut Rows, service: &str, file: &str) {
         Ok(h) if h.status == 404 => return r.fail("arch", arch.as_str(), "the file has no build for this machine"),
         _ => return r.fail("file", file, "it could not be read to the end - copy it again"),
     }
+    if let Err(e) = fs.settle(mark) { return bad(r, to.as_str(), e); }
     r.row("service", service, "unpacked - the supervisor checks it and restarts the service");
 }

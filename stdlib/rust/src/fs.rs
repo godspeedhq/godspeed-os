@@ -155,6 +155,9 @@ const OP_OPEN: u8 = 30;
 const OP_CHECK: u8 = 27;
 const OP_SEAL: u8 = 31;
 const OP_QUIESCE: u8 = 32;
+const OP_SETTLE: u8 = 33;
+/// How often [`Fs::settle`] asks again, and how often [`Fs::write`] writes a lost file again.
+const SETTLE_TRIES: u32 = 3;
 const OP_SCRUB: u8 = 29;
 const OP_STAT_FILE: u8 = 12;
 const OP_MKDIR: u8 = 13;
@@ -282,6 +285,10 @@ pub struct Fs<'a> {
     /// work it is waiting for, which is the bug this whole module keeps finding elsewhere.
     patience: Option<i64>,
 }
+
+/// Where the volume stood when a file was begun ([`Fs::mark`]), for [`Fs::settle`] to compare with.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Mark(u64);
 
 /// What [`stat`](Fs::stat) found.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -969,14 +976,71 @@ impl<'a> Fs<'a> {
         // Larger than one message: size it, then fill it positionally. `OP_WRITE_AT` at a fixed
         // offset is positionally idempotent - the same bytes at the same offset land the same way
         // twice - which is what makes a chunked write safe to resume at all.
-        self.create_sized(path.as_ref(), data.len() as u64)?;
-        let mut off = 0;
-        while off < data.len() {
-            let n = (data.len() - off).min(IO_CHUNK);
-            self.write_at(path.as_ref(), off as u64, &data[off..off + n])?;
-            off += n;
+        // Chunks the disk lost after accepting them are written again, with the file, here.
+        for _ in 0..SETTLE_TRIES {
+            let mark = self.mark()?;
+            self.create_sized(path.as_ref(), data.len() as u64)?;
+            let mut off = 0;
+            while off < data.len() {
+                let n = (data.len() - off).min(IO_CHUNK);
+                self.write_at(path.as_ref(), off as u64, &data[off..off + n])?;
+                off += n;
+            }
+            match self.settle(mark) {
+                Err(Error::Lost) => {}
+                other => return other,
+            }
         }
-        Ok(())
+        Err(Error::Lost)
+    }
+
+    /// Note where the volume stands, before writing a file in chunks. Give it to [`settle`](Fs::settle)
+    /// after the last chunk.
+    ///
+    /// **Blocks**. Read-only. **Take it before [`create_sized`](Fs::create_sized)**, so nothing falls
+    /// between.
+    pub fn mark(&mut self) -> Result<Mark, Error> {
+        self.settle_call(0)
+    }
+
+    /// Is every chunk written since `since` on the disk? Asks the disk to finish them first.
+    ///
+    /// **Blocks**. Safe to repeat. **Call it after the last [`write_at`](Fs::write_at), and before
+    /// anything trusts the file** - before a rename over the old one, above all.
+    ///
+    /// A USB disk's driver answers a chunk when it HOLDS it and writes it with its neighbours a moment
+    /// later, which is most of its speed. A driver that dies in that moment takes the chunk with it, and
+    /// what the file then holds there is what the disk held before - an older file's bytes, which pass
+    /// their checksum.
+    ///
+    /// # Errors
+    /// - [`Error::Lost`] - some of it may be missing. Begin again: a new mark, `create_sized`, every
+    ///   chunk.
+    /// - anything else - it is not known. Treat the file as unfinished.
+    pub fn settle(&mut self, since: Mark) -> Result<(), Error> {
+        let mut last = Error::Unreachable;
+        for _ in 0..SETTLE_TRIES {
+            match self.settle_call(1) {
+                Ok(now) if now == since => return Ok(()),
+                Ok(_) => return Err(Error::Lost),
+                // `fs` died or was slow with the question: the one that answers next has another number if
+                // it is another instance, so asking again cannot turn a loss into a yes.
+                Err(e @ (Error::PeerDied | Error::OutcomeUnknown | Error::Unreachable | Error::Busy)) => {
+                    last = e;
+                    let _ = crate::cap::reacquire(self.ctx, "fs");
+                    crate::task::sleep_ms(self.ctx, 200);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    fn settle_call(&mut self, flush: u8) -> Result<Mark, Error> {
+        let r = self.call(OP_SETTLE, &[], &[flush], self.secs())?;
+        let b = r.body();
+        let n: [u8; 8] = b.get(..8).and_then(|s| s.try_into().ok()).ok_or(Error::Malformed)?;
+        Ok(Mark(u64::from_le_bytes(n)))
     }
 
     /// Create a directory. Fails if the parent does not exist, or if the name already does
@@ -1034,6 +1098,9 @@ impl<'a> Fs<'a> {
     /// Even so this returns [`Error::OutcomeUnknown`] honestly on a timeout, because the DECISION to
     /// re-send belongs to the caller who knows the offset is fixed - not to a library that would be
     /// guessing.
+    ///
+    /// **`Ok` means accepted, not on the disk.** Take a [`mark`](Fs::mark) before the file and
+    /// [`settle`](Fs::settle) it after the last chunk; [`write`](Fs::write) does both itself.
     pub fn write_at(&mut self, path: impl AsRef<[u8]>, offset: u64, data: &[u8]) -> Result<(), Error> {
         if data.len() > IO_CHUNK {
             return Err(Error::InvalidInput);

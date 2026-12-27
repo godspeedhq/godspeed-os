@@ -224,6 +224,7 @@ impl<'a> Work<'a> {
 
         let whole = (CHUNKS * IO_CHUNK) as u64;
         // Sizing `part` afresh replaces whatever an interrupted try left there, so repeating it is safe.
+        let Some(mark) = self.persist(|fs| fs.mark()) else { return };
         if self.persist(|fs| fs.create_sized(PART, whole)).is_none() { return; }
         for c in 0..CHUNKS {
             if c == CHUNKS / 2 { self.say(&[SAY_MID_WRITE]); }
@@ -232,6 +233,13 @@ impl<'a> Work<'a> {
             for (k, b) in buf.iter_mut().enumerate() { *b = godspeed_churn::byte_at(gen, off + k); }
             // A write at a fixed offset lands the same way twice, so it may be asked again.
             if self.persist(|fs| fs.write_at(PART, off as u64, &buf)).is_none() { return; }
+        }
+        // Chunks a driver accepted and died holding: `part` is not whole, and nothing was replaced yet.
+        let kept = self.fs.settle(mark);
+        self.tally(|w| &mut w.disk, kept.is_ok());
+        if kept.is_err() {
+            self.ctx.log("chaos-work: the disk lost part of a write and said so - the file is left as it was");
+            return;
         }
 
         // The two steps that are NOT safe to ask again. One that gives no answer leaves two possibilities, and

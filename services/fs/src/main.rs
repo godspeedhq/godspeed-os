@@ -247,6 +247,7 @@ const OP_READ_BLOCKS: u8 = 7;
 const READ_RUN_MAX: usize = 7;
 const BLK_OK: u8 = 0;
 const BLK_ERR: u8 = 1;        // the driver's STATUS_ERR - it answered, and said the operation failed
+const BLK_LOST: u8 = 3;        // on a flush: writes the USB host had said were done may not be on the disk
 const BLK_UNREACHABLE: u8 = 2; // on a flush: the driver answered, but reached no device (its USB host was
                                // silent or had no disk bound) - `backlog/fixed/57`
 
@@ -301,6 +302,12 @@ const OP_SEAL: u8 = 31;
 /// `QUIESCE_SECS`, so nothing changes between the flush and the power going off. BOUNDED, so a shutdown that never
 /// comes - its caller died between the two - leaves a filesystem that takes writes again by itself.
 const OP_QUIESCE: u8 = 32;
+/// `[op, 0, flush:u8]` -> `[FS_OK, epoch:u64]`. Has anything this volume accepted been lost? `epoch` changes
+/// whenever that may have happened: a driver that held writes failed or was replaced, or `fs` itself was. With
+/// `flush` 1 the device is made to finish every write first. A program notes it before it writes a file in
+/// chunks and asks again after: the same number means every chunk is on the disk, another means write the file
+/// again (`gs::fs::Fs::mark`, `settle`).
+const OP_SETTLE: u8 = 33;
 /// How long a quiesce refuses writes. The power-off follows within about three seconds (`power` starts its tidy-up
 /// three out); ten is the margin, and a cancelled shutdown ends it at once (`[op, 0, 1]`).
 const QUIESCE_SECS: i64 = 10;
@@ -504,6 +511,10 @@ struct Fs {
     // mount instead of on every commit. A device that does not implement SYNCHRONIZE CACHE must not
     // brick the filesystem - we cannot make it durable, but we can refuse to pretend otherwise.
     flush_warned: core::cell::Cell<bool>,
+    /// What `OP_SETTLE` answers. Starts at the clock's tick count, so no two mounts share a value.
+    epoch: core::cell::Cell<u64>,
+    /// A chunk was accepted since the last durable flush: a loss is then worth a line in the log.
+    chunks_owed: core::cell::Cell<bool>,
     // Set the moment a block operation reports a device I/O error. The driver can REVIVE a dead USB
     // device by resetting its port - which restores availability but discards whatever the device had
     // buffered, because a port reset clears its volatile cache and this device accepts no flush. So an
@@ -1706,7 +1717,7 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
                     send(&[FS_OK]);
                 }
                 Some(f) => {
-                    let durable = block_flush(ctx);
+                    let durable = matches!(f.flush(ctx), FlushOutcome::Durable);
                     f.quiesced_until = gs::task::epoch_secs_monotonic(ctx) + QUIESCE_SECS;
                     ctx.log_fmt(format_args!(
                         "fs: quiesced for a shutdown or reboot - the device {}; writes refused for {} s",
@@ -2008,7 +2019,16 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
             let offset = u64_at(tail, 0);
             let chunk = &tail[8..];
             // Direct (not journaled): no transaction - the fast streaming path (§6.8 data model).
-            send_res!(send, fs.write_at(ctx, path, offset, chunk, false));
+            let r = fs.write_at(ctx, path, offset, chunk, false);
+            if r.is_ok() { fs.chunks_owed.set(true); }
+            send_res!(send, r);
+        }
+        OP_SETTLE => {
+            // A flush the drive refuses is said once per mount by `durable_or_warn`; the writes were sent either way.
+            if tail.first() == Some(&1) { let _ = fs.durable_or_warn(ctx); }
+            let mut out = [FS_OK; 9];
+            out[1..].copy_from_slice(&fs.epoch.get().to_le_bytes());
+            send(&out);
         }
         OP_WRITE_AT_J => {
             if tail.len() < 8 { send(&[FS_ERR]); return; }
@@ -2362,6 +2382,7 @@ impl Fs {
             quiesced_until: 0,
             last_bad_dir_lba: core::cell::Cell::new(u64::MAX),
             flush_warned: core::cell::Cell::new(false),
+            epoch: core::cell::Cell::new(gs::driver::wait::ticks(ctx)), chunks_owed: core::cell::Cell::new(false),
             io_error_seen: core::cell::Cell::new(false), read_damaged: core::cell::Cell::new(false),
             io_fail_streak: core::cell::Cell::new(0),
             runs_refused: core::cell::Cell::new(0),
@@ -2587,9 +2608,23 @@ impl Fs {
         if ok { Ok(()) } else { Err("bitmap zero failed") }
     }
 
+    /// Flush the device, and move `epoch` on when anything accepted before may be lost. A device that answers
+    /// "refused" has every write it was sent, so that alone moves nothing.
+    fn flush(&self, ctx: &ServiceContext) -> FlushOutcome {
+        let (outcome, lost) = block_flush_outcome(ctx);
+        if lost || matches!(outcome, FlushOutcome::NoAnswer | FlushOutcome::Unreachable) {
+            self.epoch.set(self.epoch.get().wrapping_add(1));
+            if self.chunks_owed.replace(false) {
+                ctx.log("fs: file data accepted since the last flush may not be on the disk - a program still writing its file is told to write it again");
+            }
+        }
+        if matches!(outcome, FlushOutcome::Durable) { self.chunks_owed.set(false); }
+        outcome
+    }
+
     fn durable_or_warn(&self, ctx: &ServiceContext) -> bool {
         let t_blk = self.blk_begin(ctx);
-        let outcome = block_flush_outcome(ctx);
+        let outcome = self.flush(ctx);
         self.blk_end(ctx, t_blk);
         if matches!(outcome, FlushOutcome::Durable) { return true; }
         if !self.flush_warned.get() {
@@ -3071,6 +3106,7 @@ fn replay_window(_ctx: &ServiceContext) {}
             quiesced_until: 0,
             last_bad_dir_lba: core::cell::Cell::new(u64::MAX),
             flush_warned: core::cell::Cell::new(false),
+            epoch: core::cell::Cell::new(gs::driver::wait::ticks(ctx)), chunks_owed: core::cell::Cell::new(false),
             io_error_seen: core::cell::Cell::new(false), read_damaged: core::cell::Cell::new(false),
             io_fail_streak: core::cell::Cell::new(0),
             runs_refused: core::cell::Cell::new(0),
@@ -5636,21 +5672,26 @@ enum FlushOutcome {
     Unreachable,
 }
 
-fn block_flush_outcome(ctx: &ServiceContext) -> FlushOutcome {
-    match block_rpc(ctx, &[OP_FLUSH]) {
-        Some(reply) => {
-            match reply.body().first() {
-                Some(&BLK_OK) => FlushOutcome::Durable,
-                Some(&BLK_UNREACHABLE) => FlushOutcome::Unreachable,
-                _ => FlushOutcome::Refused,
-            }
+/// Ask for a flush: what became of it, and whether the driver said that writes it had answered may be lost
+/// (`BLK_LOST`). That answer flushed nothing, so it is asked again, `FLUSH_TRIES` times at most.
+fn block_flush_outcome(ctx: &ServiceContext) -> (FlushOutcome, bool) {
+    const FLUSH_TRIES: u32 = 3;
+    let mut lost = false;
+    for _ in 0..FLUSH_TRIES {
+        let Some(reply) = block_rpc(ctx, &[OP_FLUSH]) else { return (FlushOutcome::NoAnswer, lost) };
+        match reply.body().first() {
+            Some(&BLK_OK) => return (FlushOutcome::Durable, lost),
+            Some(&BLK_UNREACHABLE) => return (FlushOutcome::Unreachable, lost),
+            Some(&BLK_LOST) => lost = true,
+            _ => return (FlushOutcome::Refused, lost),
         }
-        None => FlushOutcome::NoAnswer,
     }
+    // A driver replaced on every try: nothing was flushed, and it says nothing about the drive.
+    (FlushOutcome::Unreachable, lost)
 }
 
 fn block_flush(ctx: &ServiceContext) -> bool {
-    matches!(block_flush_outcome(ctx), FlushOutcome::Durable)
+    matches!(block_flush_outcome(ctx).0, FlushOutcome::Durable)
 }
 
 /// Stamp a **directory block**'s CRC trailer over its record region and write it (raw, no

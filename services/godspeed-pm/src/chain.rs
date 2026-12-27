@@ -251,6 +251,7 @@ fn fetch_snapshot(ctx: &ServiceContext, s: &mut dyn Source, base: &str, fs: &mut
     let fs = core::cell::RefCell::new(fs);
     let size: core::cell::Cell<Option<u64>> = core::cell::Cell::new(None);
     let store: core::cell::Cell<Option<gs::Error>> = core::cell::Cell::new(None);
+    let mark: core::cell::Cell<Option<gs::fs::Mark>> = core::cell::Cell::new(None);
     let too_large = core::cell::Cell::new(false);
     let mut hash = Sha256Stream::new();
     let mut chunk = [0u8; gs::fs::IO_CHUNK];
@@ -260,6 +261,7 @@ fn fetch_snapshot(ctx: &ServiceContext, s: &mut dyn Source, base: &str, fs: &mut
     let head = s.get_sized(path.as_str(), &mut |h| {
         match h.length {
             Some(n) if n <= SNAPSHOT_FILE_MAX && n > 0 => {
+                match fs.borrow_mut().mark() { Ok(m) => mark.set(Some(m)), Err(e) => { store.set(Some(e)); return false; } }
                 if let Err(e) = fs.borrow_mut().create_sized(partial, n) { store.set(Some(e)); return false; }
                 size.set(Some(n));
                 true
@@ -298,6 +300,7 @@ fn fetch_snapshot(ctx: &ServiceContext, s: &mut dyn Source, base: &str, fs: &mut
     if head.status != 200 { return Err(Why::Missing { path, status: head.status }); }
     if held > 0 { fs.borrow_mut().write_at(partial, written, &chunk[..held]).map_err(Why::Store)?; written += held as u64; }
     if Some(written) != size.get() { return Err(Why::Net(Fail::Closed)); }
+    if let Some(m) = mark.get() { fs.borrow_mut().settle(m).map_err(Why::Store)?; }
     Ok((hash.finish(), written))
 }
 

@@ -95,6 +95,7 @@ fn serve(sectors: u64, ctx: &ServiceContext, p: &[u8], reply: crate::Reply) {
             super::xhciblk::Flush::Durable => STATUS_OK,
             super::xhciblk::Flush::Refused => STATUS_ERR,
             super::xhciblk::Flush::Unreachable => super::STATUS_UNREACHABLE,
+            super::xhciblk::Flush::Lost => super::STATUS_LOST,
         };
         reply.send(ctx, &[status]);
         return;

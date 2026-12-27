@@ -1076,6 +1076,7 @@ fn store(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, base: &str, nam
         bin_rel.push(arch.artifact_file());
         let mut bin = staging;
         bin.push("/").push(arch.artifact_file());
+        let mark = fs.mark().map_err(Why::Store)?;
         fs.create_sized(bin.as_str(), artifact.size).map_err(Why::Store)?;
         let mut verifier = ArtifactVerifier::new(artifact);
         let mut chunk = [0u8; gs::fs::IO_CHUNK];
@@ -1141,6 +1142,10 @@ fn store(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, base: &str, nam
         }
         if held > 0 {
             fs.write_at(bin.as_str(), written, &chunk[..held]).map_err(Why::Store)?;
+        }
+        if let Err(e) = fs.settle(mark) {
+            let _ = fs.delete_all(staging.as_str());
+            return Err(Why::Store(e));
         }
         if verifier.finish().is_err() {
             let _ = fs.delete_all(staging.as_str());

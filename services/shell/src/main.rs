@@ -4725,16 +4725,10 @@ fn forlines_capture(ctx: &ShellCtx, cwd: &Cwd, inner: &str, temp: &[u8]) -> Resu
     }
     let data = rb.bytes();
     if data.is_empty() { return Ok(()); } // no file -> forlines_step's first read returns None -> empty loop
-    if !fs_write_new(ctx, temp, data.len() as u64) { gs::io::println(ctx, "gsh: for line: capture write failed"); return Err(()); }
-    let mut w = 0usize;
-    while w < data.len() {
-        let m = (data.len() - w).min(IO_CHUNK); // IO_CHUNK is 508-aligned, so each offset is block-aligned
-        if !fs_write_at(ctx, temp, w as u64, &data[w..w + m]) {
-            let _ = sh_delete(ctx, temp);
-            gs::io::println(ctx, "gsh: for line: capture write failed");
-            return Err(());
-        }
-        w += m;
+    if !fs_write_all(ctx, temp, data) {
+        let _ = sh_delete(ctx, temp);
+        gs::io::println(ctx, "gsh: for line: capture write failed");
+        return Err(());
     }
     Ok(())
 }
@@ -5649,14 +5643,7 @@ fn save_report(ctx: &ShellCtx, path: &[u8], data: &[u8]) -> bool {
     if data.len() <= IO_CHUNK {
         return sh_write_within(ctx, path, data, SAVE_FS_MAX_SECS);
     }
-    if !fs_write_new(ctx, path, data.len() as u64) { return false; }
-    let mut off = 0usize;
-    while off < data.len() {
-        let end = (off + IO_CHUNK).min(data.len());
-        if !fs_write_at(ctx, path, off as u64, &data[off..end]) { return false; }
-        off = end;
-    }
-    true
+    fs_write_all(ctx, path, data)
 }
 
 /// Cap on per-command summary lines `run` records (the verdict array). Commands past this still
@@ -7776,7 +7763,7 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
 
     // One newline per line, which the arena does not store.
     let bytes = (used + have) as u64;
-    if !fs_write_new(ctx, path, bytes) {
+    let Some(mark) = fs_write_new(ctx, path, bytes) else {
         // SAY WHY, AND SAY WHAT TO DO ABOUT IT. This printed "could not create the file" and stopped
         // there, which on a Dell Wyse meant `scrollback save /docs/sb.txt` failed with no hint that
         // `/docs` simply did not exist - the vague failure 26.7 forbids, in the one place an
@@ -7794,7 +7781,7 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
                 str_of(path))),
         }
         return Err(ShellError::Unknown);
-    }
+    };
     let mut chunk = [0u8; IO_CHUNK];
     let (mut at, mut c, mut off) = (0usize, 0usize, 0u64);
     for r in 0..have {
@@ -7817,7 +7804,7 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
         }
         at += n;
     }
-    if c > 0 && !fs_write_at(ctx, path, off, &chunk[..c]) {
+    if (c > 0 && !fs_write_at(ctx, path, off, &chunk[..c])) || fs_write_done(ctx, mark).is_err() {
         let why = ctx.last_write_err.borrow();
         gs::io::println_fmt(ctx, format_args!(
             "scrollback: the write failed part-way - {} is INCOMPLETE ({})",
@@ -20689,20 +20676,13 @@ fn stream_overwrite(ctx: &ShellCtx, p: &[u8], data: &[u8]) {
         ctx.fs_tag.set(g.tag());
         return;
     }
-    if !fs_write_new(ctx, p, data.len() as u64) {
-        if !said_stopped(ctx, "pipe", "") {
-            gs::io::println(ctx, "pipe: write failed (bad path, or parent missing?)");
+    if !fs_write_all(ctx, p, data) {
+        if !said_stopped(ctx, "pipe", "the file may be incomplete") {
+            let why = ctx.last_write_err.borrow();
+            gs::io::println_fmt(ctx, format_args!("pipe: write failed - {}",
+                why.get().unwrap_or("bad path, or parent missing?")));
         }
         return;
-    }
-    let mut off = 0usize;
-    while off < data.len() {
-        let end = (off + IO_CHUNK).min(data.len());
-        if !fs_write_at(ctx, p, off as u64, &data[off..end]) {
-            gs::io::println(ctx, "pipe: write failed mid-stream");
-            return;
-        }
-        off = end;
     }
     gs::io::println_fmt(ctx, format_args!("piped {} bytes → {}", data.len(), str_of(p)));
 }
@@ -20735,7 +20715,8 @@ fn fs_stream_combine(ctx: &ShellCtx, p: &[u8], new: &[u8], prepend: bool) -> boo
     if total == 0 {
         return sh_write(ctx, p, &[]);
     }
-    if !ensure_scratch(ctx) || !fs_write_new(ctx, WRITE_TMP, total as u64) { return false; }
+    if !ensure_scratch(ctx) { return false; }
+    let Some(mark) = fs_write_new(ctx, WRITE_TMP, total as u64) else { return false };
     // Ordered segments: prepend = [new (mem) | old (disk)]; append = [old (disk) | new (mem)].
     let (first_len, first_is_new) = if prepend { (new.len(), true) } else { (old_size, false) };
     let mut off = 0usize;
@@ -20764,6 +20745,8 @@ fn fs_stream_combine(ctx: &ShellCtx, p: &[u8], new: &[u8], prepend: bool) -> boo
         if !fs_write_at(ctx, WRITE_TMP, off as u64, &chunk[..n]) { return false; }
         off += n;
     }
+    // Before the old file goes: a temp file with a hole in it must not take its place.
+    if fs_write_done(ctx, mark).is_err() { return false; }
     let _ = sh_delete(ctx, p);
     sh_move(ctx, WRITE_TMP, p)
 }
@@ -23063,9 +23046,19 @@ impl LastWriteErr {
 }
 
 /// Create/truncate `path` to hold `total` bytes (allocates the whole extent). Pairs with
-/// `fs_write_at` to stream a large file.
-fn fs_write_new(ctx: &ShellCtx, path: &[u8], total: u64) -> bool {
+/// `fs_write_at` to stream a large file, and with `fs_write_done` after the last chunk: hand that the
+/// mark this returns. `None` is a failure, its reason in `last_write_err`.
+fn fs_write_new(ctx: &ShellCtx, path: &[u8], total: u64) -> Option<gs::fs::Mark> {
     let mut g = ctx.fs();
+    // Before the create, so nothing the disk loses falls between.
+    let mark = match g.mark() {
+        Ok(m) => m,
+        Err(e) => {
+            ctx.last_write_err.borrow_mut().set_text(e.as_str());
+            ctx.fs_tag.set(g.tag());
+            return None;
+        }
+    };
     let r = g.create_sized(path, total);
     let ok = r.is_ok();
     if !ok {
@@ -23084,7 +23077,40 @@ fn fs_write_new(ctx: &ShellCtx, path: &[u8], total: u64) -> bool {
         }
     }
     ctx.fs_tag.set(g.tag());
-    ok
+    ok.then_some(mark)
+}
+
+/// Every chunk of a streamed file was accepted: did the disk keep them (`gs::fs::Fs::settle`)? Asked before
+/// anything trusts the file or moves it over another. The reason for an error is in `last_write_err`.
+fn fs_write_done(ctx: &ShellCtx, since: gs::fs::Mark) -> Result<(), gs::Error> {
+    let mut g = ctx.fs();
+    let r = g.settle(since);
+    if let Err(e) = r { ctx.last_write_err.borrow_mut().set_text(e.as_str()); }
+    ctx.fs_tag.set(g.tag());
+    r
+}
+
+/// How often a file is written, first try included, when the disk loses part of it.
+const WRITE_TRIES: u32 = 3;
+
+/// Write `data` as `path` in chunks, whole: written again when the disk lost part of it. `false` leaves the
+/// reason in `last_write_err`.
+fn fs_write_all(ctx: &ShellCtx, path: &[u8], data: &[u8]) -> bool {
+    for _ in 0..WRITE_TRIES {
+        let Some(mark) = fs_write_new(ctx, path, data.len() as u64) else { return false };
+        let mut off = 0usize;
+        while off < data.len() {
+            let end = (off + IO_CHUNK).min(data.len()); // IO_CHUNK is 508-aligned, so each offset is block-aligned
+            if !fs_write_at(ctx, path, off as u64, &data[off..end]) { return false; }
+            off = end;
+        }
+        match fs_write_done(ctx, mark) {
+            Ok(()) => return true,
+            Err(gs::Error::Lost) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Write `chunk` into `path` at block-aligned byte `offset`.
@@ -24809,7 +24835,8 @@ fn edit_save(ctx: &ShellCtx, ed: &mut Editor) -> bool {
             return false;
         }
     } else {
-        if !ensure_scratch(ctx) || !fs_write_new(ctx, EDIT_TMP, total as u64) { return false; }
+        if !ensure_scratch(ctx) { return false; }
+        let Some(mark) = fs_write_new(ctx, EDIT_TMP, total as u64) else { return false };
         let mut off = 0usize;
         let mut chunk = [0u8; IO_CHUNK];
         while off < total {
@@ -24819,6 +24846,7 @@ fn edit_save(ctx: &ShellCtx, ed: &mut Editor) -> bool {
             if !fs_write_at(ctx, EDIT_TMP, off as u64, &chunk[..got]) { return false; }
             off += got;
         }
+        if fs_write_done(ctx, mark).is_err() { return false; }
         // Atomic-ish replace: delete the target (ignore "not found" on a first save), move temp in.
         let _ = sh_delete(ctx, path);
         if !sh_move(ctx, EDIT_TMP, path) { return false; }
@@ -25094,7 +25122,7 @@ fn fmt_to_temp(ctx: &ShellCtx, src: &[u8], tmp: &[u8]) -> Result<u64, FmtErr> {
         fmt_stream_pass(ctx, src, &mut count)?; // no temp exists yet - safe to `?`
     }
     let _ = sh_delete(ctx, tmp); // clear any stale temp
-    if !fs_write_new(ctx, tmp, total) { return Err(FmtErr::Write); }
+    let Some(mark) = fs_write_new(ctx, tmp, total) else { return Err(FmtErr::Write) };
     let mut wlen = 0usize;
     let mut woff = 0u64;
     let mut werr = false;
@@ -25118,7 +25146,7 @@ fn fmt_to_temp(ctx: &ShellCtx, src: &[u8], tmp: &[u8]) -> Result<u64, FmtErr> {
         rr
     };
     if let Err(e) = r { let _ = sh_delete(ctx, tmp); return Err(e); }
-    if werr { let _ = sh_delete(ctx, tmp); return Err(FmtErr::Write); }
+    if werr || fs_write_done(ctx, mark).is_err() { let _ = sh_delete(ctx, tmp); return Err(FmtErr::Write); }
     Ok(total)
 }
 
@@ -25511,7 +25539,20 @@ fn mkdir_at(ctx: &ShellCtx, path: &[u8]) -> bool {
 fn copy_file_streaming(ctx: &ShellCtx, src: &[u8], dst: &[u8]) -> Option<u64> {
     let (size, is_dir) = fs_stat(ctx, src)?;
     if is_dir { return None; }
-    if !fs_write_new(ctx, dst, size) { return None; }
+    for _ in 0..WRITE_TRIES {
+        let mark = fs_write_new(ctx, dst, size)?;
+        copy_chunks(ctx, src, dst, size)?;
+        match fs_write_done(ctx, mark) {
+            Ok(()) => return Some(size),
+            Err(gs::Error::Lost) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// The chunks of `copy_file_streaming`, from the first byte to the last. `None` when any failed.
+fn copy_chunks(ctx: &ShellCtx, src: &[u8], dst: &[u8], size: u64) -> Option<()> {
     let mut chunk = [0u8; IO_CHUNK];
     let mut off = 0u64;
     while off < size {
@@ -25526,7 +25567,7 @@ fn copy_file_streaming(ctx: &ShellCtx, src: &[u8], dst: &[u8]) -> Option<u64> {
         if !fs_write_at(ctx, dst, off, &chunk[..n]) { return None; }
         off += n as u64;
     }
-    Some(size)
+    Some(())
 }
 
 /// Copy one file `src`→`dst` by streaming. Returns true on success; logs on failure so a

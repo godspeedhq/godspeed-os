@@ -218,6 +218,8 @@ struct Capture {
     /// Epoch seconds when the capture started. Coverage is a MEASURED rate, never the estimate the
     /// caller asked for: a duration is a target, and the machine decides whether it was met.
     started_at: u64,
+    /// Taken when the current piece was begun, asked about when it is finished.
+    mark: Option<gs::fs::Mark>,
 }
 
 impl Capture {
@@ -240,6 +242,7 @@ impl Capture {
             total_written: 0,
             filled: 0,
             started_at: 0,
+            mark: None,
         }
     }
 
@@ -274,6 +277,16 @@ impl Capture {
             self.staged = 0;
         }
         ok
+    }
+
+    /// The current piece is finished: say so if the disk lost part of it. The lines are gone from the kernel's
+    /// buffer by now, so there is nothing to write again.
+    fn settle(&mut self, ctx: &ServiceContext) {
+        if let Some(m) = self.mark.take() {
+            if let Err(e) = fs(ctx).settle(m) {
+                ctx.log_fmt(format_args!("recorder: this piece of the capture may have a hole in it - {}", e.as_str()));
+            }
+        }
     }
 
     /// Stage one line, flushing whole chunks as they fill. False once the capture is full.
@@ -317,6 +330,7 @@ fn rotate(ctx: &ServiceContext, cap: &mut Capture) {
         }
     }
     let _ = cap.flush(ctx, true);
+    cap.settle(ctx);
 
     // SHIFT THE PIECES DOWN, oldest first: .N-1 is deleted, .N-2 becomes .N-1, and the base becomes
     // .1. The base name is then free for a fresh file, which is what keeps `/log.txt` the newest at
@@ -341,6 +355,7 @@ fn rotate(ctx: &ServiceContext, cap: &mut Capture) {
     let mut p = [0u8; PATH_MAX + 2];
     let pn = cap.cur_path(&mut p);
     cap.filled = 0;
+    cap.mark = fs(ctx).mark().ok();
     if fs(ctx).create_sized(core::str::from_utf8(&p[..pn]).unwrap_or(""), cap.capacity).is_err() {
         ctx.log("recorder: could not open the next capture file - stopping");
         cap.on = false;
@@ -398,6 +413,7 @@ fn finish(ctx: &ServiceContext, cap: &mut Capture, why: &[u8]) {
     n += 1;
     let _ = cap.push_line(ctx, &foot[..n]);
     let _ = cap.flush(ctx, true);
+    cap.settle(ctx);
     cap.on = false;
     ctx.log_fmt(format_args!(
         "recorder: capture ended - {} line(s), {} byte(s), {} lost to the window",
@@ -561,6 +577,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // ALLOCATE ONLY, then answer. The extent is one cheap `fs` call; the pre-fill is
                     // the expensive part and now happens in the loop below, so the caller is never
                     // blocked on an unbounded amount of device I/O.
+                    cap.mark = fs(&ctx).mark().ok();
                     if fs(&ctx).create_sized(core::str::from_utf8(&path[..plen]).unwrap_or(""), cap.capacity).is_err() {
                         ctx.log("recorder: could not create the capture file - is there a filesystem?");
                         reply_op(&ctx, op_code, REC_ERR);

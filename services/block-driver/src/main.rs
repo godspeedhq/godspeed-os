@@ -270,6 +270,8 @@ const STATUS_ERR: u8 = 1;
 // so a flush that never got that far must not be reported the same way (`backlog/fixed/57`). Only the USB
 // backend can be in that position: AHCI and SDHCI drive their device directly.
 const STATUS_UNREACHABLE: u8 = 2;
+// A flush answered by a USB host that may have lost writes it had said were done (`xhciblk::Flush::Lost`).
+const STATUS_LOST: u8 = 3;
 
 /// Drive the AHCI controller directly, through the BAR the kernel granted this service.
 fn backend_run(ctx: &ServiceContext, m: &godspeed::driver::Registers) -> ! { ahci::run(ctx, m) }

@@ -37,7 +37,7 @@ Seven things it does not do:
   `fs` and `block-driver`, each deaf, mute or wrong, `fs` also late). No command hung, each said which service did not
   answer, and each service worked again within about 3 s of being put back. `date` alone was wrong: it blamed the board
   for having no clock. It now says the clock service did not answer.
-- [ ] C. A bad network (6).
+- [ ] C. A bad network (6). Built, and passing in QEMU; on the VisionFive it is `backlog/161`.
 - [ ] D. A full machine (7).
 
 ## What it found
@@ -70,15 +70,7 @@ journal has no test yet.
 | 100 | 25 | 1 | FAIL: `wifi-usb` not back; one file "older than it could be" |
 
 - **One core stopped, and the kernel panicked** (three times, 2026-12-27). Found and fixed: `backlog/fixed/158`.
-- **A file holds two writes (2026-12-27, OPEN, cause proven).** `xhci` answers a run of file data when it HOLDS it, and
-  writes it up to 10 ms later with the runs that follow (`services/xhci/src/msc.rs`, WRITE GATHERING). If it dies in
-  between, those runs are gone and nobody is told. The writer sends again only the one run that failed.
-  - **Shown** by `chaos max-carnage xhci 60 yes verify pace 1500`, twice in two minutes. One file: chunks 0 to 11 from
-    write 1, chunks 12 to 15 from write 6. `fs` lived throughout, the one request that failed was the write of chunk 12,
-    and it went in when asked again. The other: chunks 0 to 14 old, 15 new. `xhci` holds sixteen such runs at most.
-  - **The checksum does not catch it,** as the comment there says it does: the blocks still hold an earlier file's data,
-    whose checksum is good.
-  - **It is not only chaos.** Whatever writes a file in chunks and sends a failed chunk again can lose the ones before.
+- **A file held two writes** (2026-12-27). A USB driver that died took pieces of the file with it: `backlog/159`.
 - **7090 pages that did not come back were `chaos`'s own.** Its last request for a `mem-pressure` waited with a supervisor
   that had just been killed, which started it two seconds after `chaos` had tidied up.
 - **The endpoint was not a leak.** A service started late in a boot gets no reply mailbox (`backlog/74`) and may get one
@@ -88,6 +80,4 @@ journal has no test yet.
 - **The wrong answer was `verify`'s.** The disk was away for 90 seconds, longer than the work asks for. It took "nobody
   answered" about a delete as "deleted", and later called the old file, still there, wrong. A question without an answer
   now stays open, and is settled before the file is touched again.
-- **The dongle was real.** Killed in the middle of its bring-up it stops answering, as on the Pi 4 (`backlog/fixed/83`), and
-  the hub's own power cut did not revive it. A reboot did. Cutting the root port's power did not either (tried
-  2026-12-27, not kept), and killing `wifi-usb` or `xhci` by hand 22 times did not hang it; only the storm does.
+- **The dongle was real.** Killed in the middle of its bring-up it stops answering until a reboot: `backlog/160`.

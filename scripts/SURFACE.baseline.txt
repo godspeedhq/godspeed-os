@@ -379,6 +379,7 @@ gs error variant Error::Damaged
 gs error variant Error::Failed
 gs error variant Error::Foreign
 gs error variant Error::InvalidInput
+gs error variant Error::Lost
 gs error variant Error::Malformed
 gs error variant Error::NoFilesystem
 gs error variant Error::NotFound
@@ -441,6 +442,7 @@ gs fs method Fs::fn exists(&mut self,_:impl AsRef<[u8]>)->Result<bool,Error>
 gs fs method Fs::fn from_tag(_:&'a ServiceContext,_:u8)->Fs<'a>
 gs fs method Fs::fn keeping(mut self,_:&'a dyn Fn(u8))->Fs<'a>
 gs fs method Fs::fn list_dir<F>(&mut self,_:impl AsRef<[u8]>,_:F)->Result<Listing,Error>where F:FnMut(DirEntry<'_>)->bool
+gs fs method Fs::fn mark(&mut self)->Result<Mark,Error>
 gs fs method Fs::fn move_to(&mut self,_:impl AsRef<[u8]>,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn new(_:&'a ServiceContext)->Fs<'a>
 gs fs method Fs::fn noticing(mut self,_:&'a dyn Fn())->Fs<'a>
@@ -454,6 +456,7 @@ gs fs method Fs::fn rename(&mut self,_:impl AsRef<[u8]>,_:impl AsRef<[u8]>)->Res
 gs fs method Fs::fn resume(&mut self)->Result<(),Error>
 gs fs method Fs::fn scrub(&mut self)->Result<Scrub,Error>
 gs fs method Fs::fn seal(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
+gs fs method Fs::fn settle(&mut self,_:Mark)->Result<(),Error>
 gs fs method Fs::fn stat(&mut self,_:impl AsRef<[u8]>)->Result<Stat,Error>
 gs fs method Fs::fn tag(&self)->u8
 gs fs method Fs::fn watching(mut self,_:&'a dyn call::Watch)->Fs<'a>
@@ -465,6 +468,7 @@ gs fs struct DirEntry<'n> derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Drive derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Fs<'a>
 gs fs struct Listing derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+gs fs struct Mark derive(Clone,Copy,Debug,Eq,PartialEq)
 gs fs struct Scrub derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Stat derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs handover const EARLY_MAX: usize

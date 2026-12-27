@@ -82,6 +82,9 @@ pub struct Disk {
     /// A gathered write failed since the last FLUSH, after its runs were answered as written: the next
     /// FLUSH answers an error, so `fs` learns it at its barrier (6.1).
     pub gather_lost: bool,
+    /// No FLUSH has been answered for this disk yet: runs an earlier instance of this driver answered as
+    /// written may have died with it, so the first FLUSH answers [`STATUS_LOST`].
+    pub unvouched: bool,
     /// WRITE(10)s that completed, and the time in each of their three stages in all, in us: the command,
     /// the data and the status. Where a write's time goes decides what overlapping writes could save - the
     /// status wait can be left in flight, the data cannot.
@@ -182,7 +185,7 @@ pub fn bind(
         ep_in, ep_out, mps, t.mps));
     Some(Disk { ep_in, ep_out, mps, ep0_mps: t.mps, pid_in: chan::PID_DATA0, pid_out: chan::PID_DATA0, iface, fail_streak: 0,
         busy_cbw: 0, busy_data: 0, busy_csw: 0, commands: 0,
-        gather_lba: 0, gather_n: 0, gather_at: None, gather_lost: false,
+        gather_lba: 0, gather_n: 0, gather_at: None, gather_lost: false, unvouched: true,
         w_cmds: 0, w_cbw_us: 0, w_data_us: 0, w_csw_us: 0 })
 }
 
@@ -562,6 +565,8 @@ pub const STATUS_ERR: u8 = 1;
 /// No mass-storage device is bound, so the request reached no device - the same value and meaning as
 /// `xhci`'s (`backlog/fixed/57`): a refusal by a device and the absence of one are different facts.
 pub const STATUS_NO_DISK: u8 = 2;
+/// A FLUSH's answer when something answered as written may not be on the stick (xhci's `STATUS_LOST`).
+pub const STATUS_LOST: u8 = 3;
 
 /// WRITE(10): `count` consecutive blocks from the start of the arena's data buffer, ONE BLOCK PER COMMAND.
 ///
@@ -618,8 +623,9 @@ pub fn write_blocks(
 /// **What a run's reply means, said plainly.** "Held, to be written", not "on the stick": the promise a
 /// device's own write cache already makes. Only file data comes as runs (`fs`'s direct path); the journal
 /// and metadata are single writes and pass straight through, after what is held. A gathered write that
-/// fails is said, and the next FLUSH answers an error (`gather_lost`). What is held when the stick is
-/// pulled is lost and said (`note_drop`).
+/// fails is said, and the next FLUSH answers [`STATUS_LOST`] (`gather_lost`). What is held when the stick is
+/// pulled is lost and said (`note_drop`). What is held when this driver dies is lost with nobody to say it,
+/// so the first FLUSH a disk is asked for answers [`STATUS_LOST`] too (`unvouched`).
 pub fn write_held(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, disk: &mut Disk) {
     let (lba, n) = (disk.gather_lba, disk.gather_n);
     if n == 0 {
@@ -804,9 +810,10 @@ pub fn serve(
             let cdb = [0x35u8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             // A held write that failed since the last barrier fails this one: `fs` was told the run was
             // written, and the barrier is where it must learn otherwise (6.1).
-            out[0] = if core::mem::replace(&mut disk.gather_lost, false) {
-                ctx.log("dwc2-svc: FLUSH answered with an error - a gathered write failed since the last one");
-                STATUS_ERR
+            let lost = core::mem::replace(&mut disk.gather_lost, false);
+            if lost { ctx.log("dwc2-svc: FLUSH answered `lost` - a gathered write failed since the last one"); }
+            out[0] = if core::mem::replace(&mut disk.unvouched, false) || lost {
+                STATUS_LOST
             } else if bot(ctx, mmio, dma, t, disk, &cdb, false, 0).is_some() {
                 STATUS_OK
             } else {

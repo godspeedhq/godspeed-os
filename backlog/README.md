@@ -67,6 +67,9 @@ stays in CLAUDE.md and is not a backlog item.
 - [150](150-trying-a-new-kernel-needs-a-card-or-stick-swap.md) Trying a new kernel or supervisor needs a card or stick swap
 - [153](153-tab-stops-completing-deeper-in-a-command.md) Tab stops completing deeper in a command, file paths above all (very low priority)
 - [157](157-one-core-and-is-it-fast-enough.md) Godspeed on one core: it boots there, and nobody has measured how well it runs
+- [159](159-a-usb-driver-that-died-took-file-writes-with-it.md) A USB driver that died took file writes with it, and nobody was told
+- [160](160-a-wifi-dongle-killed-mid-start-stays-dead-until-a-reboot.md) A WiFi dongle whose driver is killed while starting it stays dead until a reboot
+- [161](161-the-network-has-only-been-tried-on-a-good-link.md) The VisionFive's network has only been tried on a good link
 - [155](155-chaos-proves-only-that-the-kernel-survived.md) `chaos` proves only that the kernel survived: no work under the storm, no verdict, no stuck service
 
 ## Fixed
