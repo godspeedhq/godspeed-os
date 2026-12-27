@@ -67,6 +67,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [150](150-trying-a-new-kernel-needs-a-card-or-stick-swap.md) Trying a new kernel or supervisor needs a card or stick swap
 - [153](153-tab-stops-completing-deeper-in-a-command.md) Tab stops completing deeper in a command, file paths above all (very low priority)
 - [160](160-a-wifi-dongle-killed-mid-start-stays-dead-until-a-reboot.md) A WiFi dongle whose driver is killed while starting it stays dead until a reboot
+- [163](163-the-machine-cannot-say-what-it-is-made-of.md) The machine cannot say what it is made of: `about sbom`
 - [155](155-chaos-proves-only-that-the-kernel-survived.md) `chaos` proves only that the kernel survived: no work under the storm, no verdict, no stuck service
 
 ## Fixed
