@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-27): an idea to refine. Nothing is designed in detail and nothing is built.**
+**Status: OPEN (2026-12-27): the VisionFive boots an image over the network, by hand. The rest is an idea to refine.**
 
 ## What is true today
 
@@ -25,13 +25,33 @@ kernel, on a wired switch of its own, because the home router's DHCP answered fi
 
 It needs a cable and the PC switched on, so it is for development and is not an install.
 
+**The VisionFive does it (2026-12-27).** Its U-Boot (2021.10, in the board's flash) stops for two seconds for a key and
+has `dhcp`, `tftpboot` and `booti`. Over the serial line, on the home network and beside the router's own DHCP:
+
+    setenv autoload no
+    dhcp
+    setenv serverip <the PC>
+    tftpboot ${kernel_addr_r} vf.img
+    load mmc 0:3 ${fdt_addr_r} /dtbs/6.12.5-starfive/starfive/jh7110s-starfive-visionfive-2-lite.dtb
+    booti ${kernel_addr_r} - ${fdt_addr_r}
+
+- The image is 4 MB and took 7 s at 600 KiB/s, from a small read-only TFTP server on the PC. It reached `gsh>`.
+- The first was the image already on the card (`537c8e7a`), to prove the way. New ones are booted the same way since.
+- Nothing is saved: the image is in memory, `saveenv` is not used, and a plain reboot boots the card.
+- The card is still needed for the device tree, and to boot without the PC.
+- `dhcp` needs `autoload no`, or it asks the router for a file.
+
+Still to do for it: a script in the repository that does this in one command. It is by hand, and with files kept
+outside the repository, until then.
+
 **To find out, from each board's documents and then on the board:**
 
 1. Whether the T630's firmware can network boot as the Wyse's does.
 2. Whether the VisionFive's U-Boot, whose environment is the compiled-in default, can be made to fetch over the
-   network from the card's own boot menu file, without changing its flash.
+   network from the card's own boot menu file, without changing its flash. (By serial it can: above.)
 3. Whether the Pi 4 and the Pi 2 can, and what each needs on the card or in its firmware settings.
-4. Whether it can work on the home network, beside the router's DHCP, instead of on a separate switch.
+4. Whether x86 can do it on the home network, beside the router's DHCP, instead of on a separate switch. The
+   VisionFive can, because its U-Boot is told the server's address and does not need DHCP to name it.
 5. What each board does when the PC does not answer. It should boot its card or stick as it does now.
 
 **A thing to weigh:** a plain network boot checks no signature, so whatever answers first on that network supplies the
@@ -127,4 +147,7 @@ Step 4 is the one that matters: without it, one bad kernel means a swap again.
 Two small things to look at first, since they decide which way is shortest:
 
 1. On the VisionFive, stop U-Boot at its menu and print its boot settings: whether it can boot from the network or USB.
+   **Done (2026-12-27):** the network works, above. For USB it has `usb`, `usbboot` and `fatload`; not tried. It also has
+   `fatwrite`, so it may be able to write a new image to the card itself; not tried, because a bad write there could
+   stop the board booting without the PC.
 2. On the VisionFive, a read-only trial: identify the card through its own controller and read its first block.
