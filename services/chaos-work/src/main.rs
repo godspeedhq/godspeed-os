@@ -334,7 +334,7 @@ impl<'a> Work<'a> {
         b[0] = SAY_TOTALS;
         let mut n = 1;
         let mut put = |v: u32| { b[n..n + 4].copy_from_slice(&v.to_le_bytes()); n += 4; };
-        put(self.done as u32);
+        put(self.done as u32 | (self.finish_at.is_some() as u32) << 1);
         put(self.wrong);
         put(self.checked);
         put(self.volume);
@@ -357,6 +357,8 @@ impl<'a> Work<'a> {
     /// was promised to be, and the volume must check clean.
     fn finish(&mut self, f: &Option<Fetch>, worked: [bool; 4]) {
         self.finish_at = Some(self.now());
+        // Said at once: `chaos` repeats the word until it hears this, since a wait for an answer can take the first one.
+        self.say_totals();
         for t in [&mut self.disk, &mut self.lan, &mut self.clock, &mut self.fetch] { t.back_ms = NEVER; }
         let limit = self.now() + PERSIST_MS;
         for _ in 0..TRIES {

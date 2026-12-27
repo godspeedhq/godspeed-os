@@ -33,7 +33,7 @@ struct Kind { ok: u32, failed: u32, longest_ms: u32, back_ms: u32 }
 const KINDS: [&str; 4] = ["disk", "network", "clock", "fetch"];
 
 #[derive(Clone, Copy, Default)]
-struct Totals { done: bool, wrong: u32, checked: u32, volume: u32, kinds: [Kind; 4] }
+struct Totals { done: bool, finishing: bool, wrong: u32, checked: u32, volume: u32, kinds: [Kind; 4] }
 
 struct Base { name: [u8; NAME_MAX], len: usize, back_ms: Option<u32> }
 
@@ -75,7 +75,7 @@ impl Verify {
         start[0] = 1;
         let n = fetch.len().min(start.len() - 1);
         start[1..1 + n].copy_from_slice(&fetch[..n]);
-        if !say(ctx, &start[..1 + n]) || !v.wait_done(ctx, READY_MS) {
+        if !say(ctx, &start[..1 + n]) || !v.wait_done(ctx, READY_MS, false) {
             gs::io::println(ctx, "chaos: verify - the work did not report before the storm, so there is nothing to verify");
             let _ = ctx.kill("chaos-work");
             return None;
@@ -99,7 +99,7 @@ impl Verify {
                 Some(1) => mid = true,
                 Some(2) if b.len() >= 1 + 4 * 20 => {
                     let v = |k: usize| u32::from_le_bytes([b[1 + 4 * k], b[2 + 4 * k], b[3 + 4 * k], b[4 + 4 * k]]);
-                    self.now = Totals { done: v(0) != 0, wrong: v(1), checked: v(2), volume: v(3), kinds: [Kind::default(); 4] };
+                    self.now = Totals { done: v(0) & 1 != 0, finishing: v(0) & 2 != 0, wrong: v(1), checked: v(2), volume: v(3), kinds: [Kind::default(); 4] };
                     for (k, t) in self.now.kinds.iter_mut().enumerate() {
                         *t = Kind { ok: v(4 + 4 * k), failed: v(5 + 4 * k), longest_ms: v(6 + 4 * k), back_ms: v(7 + 4 * k) };
                     }
@@ -132,10 +132,17 @@ impl Verify {
         killed
     }
 
-    fn wait_done(&mut self, ctx: &ServiceContext, ms: u64) -> bool {
+    /// Tell the work the storm is over, once a second until it says it heard: it may have no reply mailbox of its
+    /// own, and then a wait for an answer takes whatever comes. `step` counts the caller's looks.
+    fn say_over(&mut self, ctx: &ServiceContext, step: u64) {
+        self.hear(ctx);
+        if !self.now.finishing && step % (1000 / STEP_MS) == 0 { let _ = say(ctx, &[2]); }
+    }
+
+    fn wait_done(&mut self, ctx: &ServiceContext, ms: u64, over: bool) -> bool {
         self.now.done = false;
-        for _ in 0..ms / STEP_MS {
-            self.hear(ctx);
+        for step in 0..ms / STEP_MS {
+            if over { self.say_over(ctx, step) } else { self.hear(ctx); }
             if self.now.done { return true; }
             if quit(ctx) { return false; }
             gs::task::sleep_ms(ctx, STEP_MS);
@@ -148,12 +155,12 @@ impl Verify {
     pub fn judge(mut self, ctx: &ServiceContext, held: u64) {
         let ended = Since::now(ctx);
         gs::io::println(ctx, "chaos: verify - the storm is over, checking what it left ([q] quit)");
-        let told = say(ctx, &[2]);
 
         // Every service back, and then none of them restarting.
         let mut last_restarts = u64::MAX;
         let mut steady = 0u64;
-        for _ in 0..BACK_MS / STEP_MS {
+        for step in 0..BACK_MS / STEP_MS {
+            self.say_over(ctx, step);
             let (mut restarts, mut all) = (0u64, true);
             for b in self.base[..self.nbase].iter_mut() {
                 match slot_of(ctx, str_of(&b.name[..b.len])) {
@@ -166,11 +173,10 @@ impl Verify {
             }
             steady = if all && restarts == last_restarts { steady + STEP_MS } else { 0 };
             last_restarts = restarts;
-            self.hear(ctx);
             if steady >= STEADY_MS || quit(ctx) { break; }
             gs::task::sleep_ms(ctx, STEP_MS);
         }
-        let finished = told && (self.now.done && self.now.volume != 0 || self.wait_done(ctx, FINISH_MS));
+        let finished = self.now.done && self.now.volume != 0 || self.wait_done(ctx, FINISH_MS, true);
         let _ = ctx.kill("chaos-work");
         gs::task::sleep_ms(ctx, 500);
 
