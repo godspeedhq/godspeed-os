@@ -4199,8 +4199,15 @@ impl ServiceContext {
     pub fn spawn_via_supervisor(&self, name: &str, core: u32, peers: &[&str])
         -> Result<Option<CapHandle>, crate::Error>
     {
+        self.ask_supervisor(supcmd::SPAWN, name, core, peers)
+    }
+
+    /// `op` is [`supcmd::SPAWN`] or [`supcmd::RESTART`]; the rest is [`Self::spawn_via_supervisor`]'s.
+    fn ask_supervisor(&self, op: u8, name: &str, core: u32, peers: &[&str])
+        -> Result<Option<CapHandle>, crate::Error>
+    {
         let mut buf = [0u8; supcmd::MAX];
-        let n = supcmd::encode(&mut buf, supcmd::SPAWN, core, name, peers)
+        let n = supcmd::encode(&mut buf, op, core, name, peers)
             .ok_or(crate::Error::InvalidArgument)?;
         let msg = crate::ipc::Message::from_bytes(&buf[..n]);
         for attempt in 0..2 {
@@ -4211,6 +4218,10 @@ impl ServiceContext {
                     if ok { return Ok(cap); }
                     // Answered "no". Reclaim any cap that rode along, or it leaks a table slot.
                     if let Some(c) = cap { self.remove_cap(c); }
+                    // Refused for the authority this caller lacks (14.4), said as the kernel's `Kill` says it.
+                    if reply.payload_bytes().get(1..).is_some_and(|why| why.starts_with(b"refused:")) {
+                        return Err(crate::Error::Cap(CapError::CapNotHeld));
+                    }
                     return Err(crate::Error::InvalidArgument);
                 }
                 Ok(None) => return Err(crate::Error::InvalidArgument),
@@ -4293,17 +4304,19 @@ impl ServiceContext {
 
     /// Kill then respawn a service with optional core override (§14.4).
     ///
-    /// A service that is not running is simply started - that is `NotFound` from the kill, and the
-    /// one kill failure that is passed over. A refusal (no `SERVICE_CONTROL`) is returned, and
-    /// nothing is spawned: until 2026-10-10 the kill's result was discarded, so a caller without the
-    /// authority to kill went on to spawn a second copy (`backlog/fixed/80` S4, CLAUDE.md 13.6).
+    /// ONE command, which the supervisor carries out whole. This killed the service and then asked for a spawn,
+    /// and the supervisor could read the death first and restart the service itself: the spawn was then refused as
+    /// already running, so a restart that had worked was reported as failed, and a core that was asked for was
+    /// ignored (backlog/fixed/151).
+    ///
+    /// A service that is not running is simply started. A caller without `SERVICE_CONTROL` is refused with
+    /// `CapNotHeld`, and nothing is killed or started (CLAUDE.md 14.4).
     pub fn restart(&self, name: &str, core_override: Option<u32>) -> Result<(), crate::Error> {
-        match self.kill(name) {
-            Ok(()) | Err(crate::Error::NotFound) => {}
-            Err(e) => return Err(e),
-        }
-        let core = core_override.unwrap_or(0xFFFF);
-        self.spawn_on(name, core)
+        if self.find_send_slot("supervisor").is_none() { return Err(crate::Error::NotFound); }
+        // The new service's endpoint cap comes back with the answer and is not kept, as in `spawn_on`.
+        self.ask_supervisor(supcmd::RESTART, name, core_override.unwrap_or(u32::MAX), &[]).map(|cap| {
+            if let Some(c) = cap { self.remove_cap(c); }
+        })
     }
 
     // ---------------------------------------------------------------------------

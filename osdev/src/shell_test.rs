@@ -945,6 +945,17 @@ pub fn run(image_path: &Path, smp: u32) {
         let killed = ask(b"ask \"why did time restart?\"\r", 40);
         check!(killed.contains("`time` WAS KILLED BY `shell`") && killed.contains("not a failure of `time` itself"),
                "ask: a kill is named from the kernel's death notice - who called it, and that it was no failure");
+        // `restart` IS ONE COMMAND to the supervisor (backlog/fixed/151). As a kill and then a spawn it could lose to the
+        // supervisor's own restart of the dead service, and say "restart failed" of one that had worked.
+        let mut said = 0;
+        for _ in 0..10 {
+            if ask(b"restart time\r", 20).contains("restarted: time") { said += 1; }
+        }
+        check!(said == 10, "restart: ten in a row, and every one says it restarted");
+        let placed = ask(b"restart time 1\r", 20);
+        std::thread::sleep(Duration::from_secs(1));
+        let row = ask(b"status | where name=time | select core\r", 20);
+        check!(placed.contains("restarted: time") && row.lines().any(|l| l.trim() == "1"), "restart: a core that is asked for is used");
         // Curly quotes, as a phone types them. Their middle byte is 0x80, the keyboard's Ctrl+Alt+Del
         // signal, and this line used to REBOOT the machine.
         let curly = ask("ask \u{201c}tell me a joke\u{201d}\r".as_bytes(), 40);

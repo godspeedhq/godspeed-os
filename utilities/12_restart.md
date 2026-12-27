@@ -71,10 +71,10 @@ Then build the image with its public half, and boot it: `py scripts/board.py vis
   exposed for dev-mode use; it is subject to the same strict placement rules. The
   shell does not check for a dev mode, and a `<core>` that is not a number is
   ignored (the restart proceeds unplaced).
-- The shell's `restart` is the SDK's `ServiceContext::restart`: a `kill`, then a
-  spawn through the supervisor. A `kill` that finds nothing to kill is tolerated, so
-  a service that was not running is simply spawned; any other refusal of the `kill`
-  ends the restart as a failure. Results print `restarted: <name>` or
+- The shell's `restart` is the SDK's `ServiceContext::restart`: one command to the
+  supervisor, which kills the service and starts it again before it does anything else.
+  A service that was not running is simply started. The death is recorded as the
+  supervisor's kill, since the supervisor is what made it. Results print `restarted: <name>` or
   `restart failed: <name>` (an `Err`).
 - **Same guards as `kill`** (it is the kill half): requires `SERVICE_CONTROL`.
   There is NO trusted-root refusal, and the shell refuses only `supervisor`,
