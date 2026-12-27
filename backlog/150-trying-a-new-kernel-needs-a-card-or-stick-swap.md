@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-27): the VisionFive boots an image over the network, by hand. The rest is an idea to refine.**
+**Status: OPEN (2026-12-27): the VisionFive boots an image over the network, in one command. The rest is an idea to refine.**
 
 ## What is true today
 
@@ -41,8 +41,9 @@ has `dhcp`, `tftpboot` and `booti`. Over the serial line, on the home network an
 - The card is still needed for the device tree, and to boot without the PC.
 - `dhcp` needs `autoload no`, or it asks the router for a file.
 
-Still to do for it: a script in the repository that does this in one command. It is by hand, and with files kept
-outside the repository, until then.
+**One command does it:** `py scripts/visionfive_netboot.py`, with `board_console.py open --allow-danger` in a window of its
+own. It reboots the board, stops U-Boot, serves the image itself and stops when the board has it: 32 s from `reboot` to
+a running kernel. `scripts/README.md` has the three lines.
 
 **To find out, from each board's documents and then on the board:**
 
@@ -116,7 +117,10 @@ Step 4 is the one that matters: without it, one bad kernel means a swap again.
     os                                         the version, which copy is running, and what the other one holds
     os upgrade                                 the newest release, from the official address
     os upgrade from /path/to/os.gsp            from a file, or a link to the PC
+    os upgrade from https://a.private.repo     the newest release there
+    os list [from <address>]                   the releases for this board, and which one is running
     os rollback                                boot the other copy
+    os install to <drive>                      put the running OS on another drive, so the machine boots from it
 
 - Its own utility and not a part of `godspeed`: the OS is not a package. It has another key, another writer and a
   reboot at the end, and `rollback` has no meaning for a package. The download can still be done by `godspeed-pm`, as
@@ -124,10 +128,31 @@ Step 4 is the one that matters: without it, one bad kernel means a swap again.
 - A link may be plain `http://`: the signature is what is trusted, not the connection.
 - **A `.gsp` and not a `.img`.** An `.img` has no signature and no digest, and does not say which machine it is for.
   The x86 one is a whole disk with its own partition table, so writing it would erase the storage part.
+- **A private repository's images need its own key, trusted on the machine first**, by a step that asks. An address is
+  not enough: whatever answers there would supply the kernel. The official key is not needed for them, and trusting one
+  repository's key trusts it for the OS only.
+- **`from` is for that one command.** The next plain `os upgrade` looks at the official address again, so a test against
+  another one does not quietly stay.
 - **The file names the board**, not only the architecture: a kernel for one AArch64 board is not a kernel for another.
 - **Signed by a key for the OS alone.** No package publisher's key, and no key for the package registry, can sign one.
 - **`godspeed-pm` downloads and unpacks; something smaller writes the boot disk**, after checking the signature again.
   `godspeed-pm` reads whatever the network sends, so it should not hold the right to overwrite the kernel.
+
+**`os install to <drive>`: from the microSD card or the stick to the drive** (idea, 2026-12-27). A new machine boots once
+from the card and puts itself on its drive.
+
+- **It formats as part of installing, and there is no `os format`.** A bootable drive is a boot part and a storage part
+  laid out together, so formatting it alone leaves a drive that neither boots nor stores. A drive that only holds files
+  is `drives flash`, which exists.
+- **It erases the drive**, so it names it (label, size, what is on it), asks as `drives flash` does, and refuses the
+  drive the machine booted from.
+- **It lays out both copies**, A and B, so that `os upgrade` and `os rollback` work on it from the first day.
+- **It replaces the planned `drives godspeed install`** (`utilities/15_drives.md` 2, `docs/prime.md`), which is not built:
+  one place for the OS on a disk, and `drives` stays about files.
+- **Where the image comes from is open.** The x86 machines can read their own stick. The Pis and the VisionFive have no
+  driver for the boot card, so there it is a signed `.gsp`, or that driver first.
+- **The machine must then boot from that drive.** The x86 machines can. For the others it is the question of the USB
+  stick, above.
 
 | Board | What it would need |
 |---|---|

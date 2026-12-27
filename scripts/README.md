@@ -13,6 +13,14 @@ The board's console, over serial. Everything it prints is kept in `build/serial_
 py scripts/board_console.py open --allow-danger
 ```
 
+Boot the VisionFive 2 on the image just built, over the network and without touching its card (the console open as
+above, the cable and the card in):
+
+```
+py scripts/board.py visionfive --development
+py scripts/visionfive_netboot.py
+```
+
 `net speed <this PC's address>:8080` on the board:
 
 ```
