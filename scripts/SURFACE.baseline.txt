@@ -972,6 +972,10 @@ record services/shell/src/main.rs:build_jobs_table percent
 record services/shell/src/main.rs:build_jobs_table src
 record services/shell/src/main.rs:build_jobs_table state
 record services/shell/src/main.rs:build_jobs_table total
+record services/shell/src/main.rs:build_net_list_table in_use
+record services/shell/src/main.rs:build_net_list_table link
+record services/shell/src/main.rs:build_net_list_table network
+record services/shell/src/main.rs:build_net_list_table state
 record services/shell/src/main.rs:build_observe_table core
 record services/shell/src/main.rs:build_observe_table mem
 record services/shell/src/main.rs:build_observe_table name
@@ -1201,10 +1205,12 @@ util sub match except
 util sub net arp
 util sub net dns
 util sub net lease
+util sub net list
 util sub net renew
 util sub net scan
 util sub net speed
 util sub net stats
+util sub net use
 util sub observe now
 util sub reboot cancel
 util sub reboot now

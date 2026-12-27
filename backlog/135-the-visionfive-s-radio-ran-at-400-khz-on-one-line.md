@@ -1,7 +1,8 @@
 # 135. The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 
 **Status: OPEN (2026-12-17). Step 1 (the vendor's 4.95 MHz) carded at `18303cd8`: the radio about 8 times faster,
-and kept. Step 2 (the 4-bit bus) carded and taken back: no faster, and upload fell to a quarter, unexplained.** Taken up from `backlog/93` on the operator's word, after the
+and kept. Step 2 (the 4-bit bus) carded and taken back, then KEPT on 2026-12-27 once the clock was understood: the
+radio about twice as fast down and four times up (the last section).** Taken up from `backlog/93` on the operator's word, after the
 card round at `0ba68d1e`: "wifi on the vision5 is dog slow".
 
 ## What was seen
@@ -45,7 +46,7 @@ Not needed for steps 1 and 2, which never run above 4.95 MHz; recorded for whoev
 ## The plan, one change per card
 
 1. **Built: the vendor's 4.95 MHz, at the vendor's point, on one line.** `aic::setup` sets the bus to
-   `VENDOR_BUS_HZ` between CCCR `0xF2` and byte mode, as `aicwf_sdiov3_func_init` does, so the whole upload
+   `BUS_HZ` between CCCR `0xF2` and byte mode, as `aicwf_sdiov3_func_init` does, so the whole upload
    and the runtime run at it. Prediction: the clock line reads `4950000 Hz (asked 5000000 Hz, ciu 49500000 Hz,
    div 5)`; the upload, about 9 s at 400 kHz, takes well under half that; the radio joins; `net speed` over it
    rises several-fold from 103 KiB/s.
@@ -92,3 +93,36 @@ The release card at `ff40e0a3`, the first time this board ran it. `net speed` ag
 
 The window was part of the radio's limit here too, and what it costs a USB dongle (`backlog/137`) it does not cost
 this chip: 61, 4 and 8 segments came again of about 18,000 a run.
+
+## The clock was four times what the driver said, and the 4-bit bus works, 2026-12-27
+
+Measured on the board over the network, with the cable in and `net use wifi` (`backlog/fixed/152`), the radio's service
+replaced live.
+
+**The clock.** 1000 reads moved 10,856,448 bytes in 4.53 s on ONE data line: 19.2 Mbit/s, which a 4.95 MHz clock cannot
+carry. The controller's input is 198 MHz, not 49.5: Linux sets the generator's divider to 8 for the 50 MHz the device tree
+asks for, and nothing on our way up touches the 2 it starts with. So "4.95 MHz" was 19.8, and the two "25 MHz" cards that
+left the radio down were at 99 MHz. `CIU_HZ` is corrected; the bus stays at the 19.8 MHz it has really run at since
+`18303cd8`.
+
+**The 4-bit bus**, tried again: 9,493,504 bytes in 1.04 s, 4.4 times faster, and a full frame is sent in about 80 us where
+it took 240. The upload rose. Why it fell in step 2 is still not known; two runs on this same day, before anything was
+changed, gave 8 and 75 KiB/s up and later ones 1 MiB/s, so the air is a possible cause and not a proven one.
+
+**A messageful at a time.** `nic-driver` asked the radio for one frame an exchange, and once more to find nothing.
+`OP_NET_RX_BATCH` (0x13) brings what one message holds, as `dwc2` already answers for the Pi 2's cable.
+
+`net speed`, MiB/s (the local server is a PC on the same WiFi, so each byte crosses the air twice):
+
+| | local, down | local, up | Cloudflare, down | Cloudflare, up |
+|---|---|---|---|---|
+| before | 0.7, 0.6, 1.2, 1.0 | 0.01, 0.07, 1.1, 1.0 | 1.2 | 0.96 |
+| the 4-bit bus | 1.8, 1.2, 2.1, 2.0 | 2.1, 1.8, 2.0, 1.9 | | |
+| and the batch | 2.1, 2.0, 2.6, 2.0, 2.2, 2.0 | 2.0, 2.2, 1.8, 2.2, 2.2, 1.8 | 1.7, 1.9, 1.8, 2.1, 1.8, 1.9 | 1.7, 1.8, 1.2, 1.7, 1.5, 1.5 |
+
+On 2026-12-22 Cloudflare gave 1.0 down and about 0.48 up.
+
+**Tried and not kept: a 128 KiB window.** 0.7, 0.7, 1.0 MiB/s down from Cloudflare with the radio's queue turning frames
+away, and 0.9, 1.0, 1.2 with a queue of 128 slots, against 1.8 to 2.1 at 64 KiB before and after.
+
+**Owed:** a card for the Pi 4 and for a dongle. The batch reaches their radios too, and neither has run it.

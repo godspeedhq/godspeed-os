@@ -638,7 +638,14 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
         // THE CABLE, read live on every request: PHYSTATUS is one register read, not the MDIO
         // transactions GENET pays, so nothing is gained by remembering it. A `chaos link-flap` override
         // counts as the cable, so a forced DOWN hands the frames to the radio as an unplug would.
-        let cable = force_link.unwrap_or(mmio.read8(RTL_PHYSTATUS) & 0x02 != 0);
+        let cable_in = force_link.unwrap_or(mmio.read8(RTL_PHYSTATUS) & 0x02 != 0);
+        // WHICH LINK, asked or chosen (`net use`, `Radio::choose`).
+        if { let p = req.payload_bytes(); p.len() <= 2 && p.first() == Some(&11) } {
+            let out = radio.choose(ctx, req.payload_bytes(), cable_in);
+            answer(ctx, reply_cap, &out, &mut reply_fails);
+            continue;
+        }
+        let cable = radio.carries_cable(ctx, cable_in);
         // ACK any latched RX/TX interrupt status before servicing. We POLL (IMR=0), and an UNCLEARED RDU
         // (Rx Descriptor Unavailable) or FOVW (Rx FIFO Overflow) HALTS the RTL8168 receiver - `net stats`
         // showed ISR=0x95 (RDU+TDU latched). But acking ALONE does not un-halt it once the ring actually
@@ -668,7 +675,11 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             rx_stopped = true;
         }
         let taken = arena.rx_ring.read32(rx_idx * 16) & RTL_DESC_OWN != 0;
-        let why = if rx_stopped && taken {
+        // A receiver nobody collects from is not restarted: the radio carries the frames, and one restart when
+        // the cable takes them back empties the ring.
+        let why = if !cable {
+            None
+        } else if rx_stopped && taken {
             Some("the chip stopped it and every frame was taken")
         } else if collected_at.passed(ctx, Budget::ms(RTL_STALE_RX_MS)) {
             Some(if rx_stopped { "the chip stopped it and nothing was collected for 1 s" }
@@ -794,22 +805,10 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
         // are drained back-to-back, and the drain stops at the first the NIC still owns: it returns what
         // is there and never waits for more (RECEIVING RETURNS WHAT IS THERE, above).
         if { let p = req.payload_bytes(); p.len() == 1 && p[0] == 9 && !cable } {
-            // THE CABLE OUT: the same batch, from the radio, one frame per ask until it has none (as on
-            // the Pi 2). The room check comes BEFORE the ask, so a frame is never taken from the radio
-            // only to be dropped for lack of space.
-            let mut out = [0u8; BATCH_MSG_MAX];
-            let mut opos = 1usize;
-            let mut nfr = 0u8;
-            while (nfr as usize) < BATCH_MAX && opos + 2 + FRAME_MAX <= out.len() {
-                let n = radio.rx(&ctx, &mut rxbuf);
-                if n == 0 { break; }
-                out[opos..opos + 2].copy_from_slice(&(n as u16).to_le_bytes());
-                opos += 2;
-                out[opos..opos + n].copy_from_slice(&rxbuf[..n]);
-                opos += n;
-                nfr += 1;
-            }
-            out[0] = nfr;
+            // THE RADIO CARRIES THE FRAMES: the same batch, built by the radio, in one exchange. A whole message, as
+            // the radio fills one: a smaller buffer would lose the frames past it.
+            let mut out = [0u8; godspeed::ipc::MAX_BYTES];
+            let (nfr, opos) = radio.rx_batch(&ctx, &mut out);
             answer(ctx, reply_cap, &out[..opos], &mut reply_fails);
             clock.answered(ctx, got, nfr, "the radio");
             continue;
@@ -1113,7 +1112,6 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
     const RX_TRIES: usize = 1;
     const FRAME_MAX: usize = 1600;
     const BATCH_MAX: u8 = 8;
-    const BATCH_MSG_MAX: usize = 3072;
     // Failed transmits, so the report is rate-limited rather than per-frame. Serve-loop-local (this
     // service's own state, threaded through the loop) - not a file-scope static.
     let mut tx_fail: u32 = 0;
@@ -1356,7 +1354,9 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
     let mut radio_tx_fail: u32 = 0;
     // The cable: the USB ethernet's own link bit (`dev_info`), re-read at most every `CABLE_RECHECK_MS`
     // on whatever request arrives, and on every STATUS. With no USB ethernet at all there is no cable.
-    let mut cable = { let mut ni = [0u8; 7]; dev_info(&ctx, &mut ni) && ni[6] != 0 };
+    let mut cable_in = { let mut ni = [0u8; 7]; dev_info(&ctx, &mut ni) && ni[6] != 0 };
+    // ...and whether the frames go over it, which is the same thing unless the radio was chosen (`carries_cable`).
+    let mut cable = cable_in;
     let mut cable_read_at = wait::Since::now(&ctx);
 
     // Poll the bulk IN endpoint up to RX_TRIES times for one received frame; returns its length (0 = none).
@@ -1387,7 +1387,8 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
         if cable_read_at.passed(&ctx, Budget::ms(CABLE_RECHECK_MS)) {
             cable_read_at = wait::Since::now(&ctx);
             let mut ni = [0u8; 7];
-            cable = dev_info(&ctx, &mut ni) && ni[6] != 0;
+            cable_in = dev_info(&ctx, &mut ni) && ni[6] != 0;
+            cable = radio.carries_cable(&ctx, cable_in);
         }
 
         if p.len() == 1 && p[0] == 3 {
@@ -1395,7 +1396,8 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
             // while it has one, the radio's when it does not and the dongle is joined. Read fresh.
             let mut ni = [0u8; 7];
             let have = dev_info(&ctx, &mut ni);
-            cable = have && ni[6] != 0;
+            cable_in = have && ni[6] != 0;
+            cable = radio.carries_cable(&ctx, cable_in);
             cable_read_at = wait::Since::now(&ctx);
             let mut mac = [0u8; 6];
             if have {
@@ -1407,38 +1409,22 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
             // WHICH ACCESS POINT carries the radio's link - asked only after STATUS has said the radio does.
             let out = radio::peer(&ctx, &mut radio, cable);
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out)), &ctx, &mut reply_fails);
+        } else if p.len() <= 2 && p.first() == Some(&11) {
+            // WHICH LINK, asked or chosen (`net use`, `Radio::choose`).
+            let out = radio.choose(&ctx, p, cable_in);
+            cable = radio.carries_cable(&ctx, cable_in);
+            note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out)), &ctx, &mut reply_fails);
         } else if p.len() == 1 && p[0] == 4 {
             // RX-only: one frame, no TX.
             let mut rx = [0u8; FRAME_MAX];
             let n = if cable { rx_one(&ctx, &mut rx) } else { radio.rx(&ctx, &mut rx) };
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&rx[..n])), &ctx, &mut reply_fails);
         } else if p.len() == 1 && p[0] == 9 {
-            // BATCH RX drain: [count:u8] then per frame [len:u16 LE][bytes].
-            let mut out = [0u8; BATCH_MSG_MAX];
-            let mut opos = 1usize;
-            let mut count = 0u8;
-            // The cable's batch is `dwc2`'s, in one exchange (`dev_rx_batch`); the radio's is built here,
-            // a frame at a time.
-            if cable {
-                opos = dev_rx_batch(&ctx, &mut out);
-                count = out[0];
-            }
-            while !cable && count < BATCH_MAX as u8 {
-                // Check a MAX-size frame would fit BEFORE dequeuing, so a frame is never pulled off the
-                // device only to be dropped for lack of room (userspace-audit Audit 5, A5-U2). net-stack
-                // re-polls (op 4/9) for whatever we stop short of.
-                if opos + 2 + FRAME_MAX > out.len() { break; }
-                let mut rx = [0u8; FRAME_MAX];
-                let n = radio.rx(&ctx, &mut rx);
-                if n == 0 { break; }
-                out[opos] = (n & 0xff) as u8;
-                out[opos + 1] = ((n >> 8) & 0xff) as u8;
-                opos += 2;
-                out[opos..opos + n].copy_from_slice(&rx[..n]);
-                opos += n;
-                count += 1;
-            }
-            out[0] = count;
+            // BATCH RX drain: [count:u8] then per frame [len:u16 LE][bytes]. A whole message, as the radio
+            // fills one: a smaller buffer would lose the frames past it.
+            let mut out = [0u8; godspeed::ipc::MAX_BYTES];
+            // Built by whichever carries the frames, `dwc2` for the cable or the radio, each in one exchange.
+            let opos = if cable { dev_rx_batch(&ctx, &mut out) } else { radio.rx_batch(&ctx, &mut out).1 };
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out[..opos])), &ctx, &mut reply_fails);
         } else if p.len() == 1 && matches!(p[0], 5 | 6 | 7 | 8) {
             // UNSUPPORTED on this backend - answered `[0]`, not `[1]`.
@@ -1713,6 +1699,16 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             sreply[7] = mmio.as_ref()
                 .map_or(0, |m| ((m.read32(REG_STATUS) >> 1) & 1) as u8);
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&sreply)), &ctx, &mut reply_fails);
+            godspeed::cap::remove(&ctx, reply_cap);
+            continue;
+        }
+
+        // [11] WHICH LINK (`net list`, `net use`): the cable, the only one this backend has. The radio is refused,
+        // as `Radio::choose` refuses one that is not joined.
+        if { let p = req.payload_bytes(); p.len() <= 2 && p.first() == Some(&11) } {
+            let up = mmio.as_ref().map_or(0, |m| ((m.read32(REG_STATUS) >> 1) & 1) as u8);
+            let refused = (req.payload_bytes().get(1) == Some(&1)) as u8;
+            note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&[11, 0, up, up, refused])), &ctx, &mut reply_fails);
             godspeed::cap::remove(&ctx, reply_cap);
             continue;
         }

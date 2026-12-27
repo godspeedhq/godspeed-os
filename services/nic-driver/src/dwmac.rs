@@ -418,7 +418,9 @@ fn serve(ctx: &ServiceContext, mut w: Wire) -> ! {
     // WHICH LINK CARRIES THE FRAMES - the cable always wins (`radio::Carrier`). Between re-reads, `cable`
     // is the answer, re-read at most every `CABLE_RECHECK_MS` on whatever request arrives.
     // The cable carries frames only through a MAC that is up.
-    let mut cable = link_was_up && matches!(w, Wire::Up(_));
+    let mut cable_in = link_was_up && matches!(w, Wire::Up(_));
+    // ...and whether the frames go over it, which is the same thing unless the radio was chosen (`carries_cable`).
+    let mut cable = cable_in;
     let mut cable_read_at = godspeed::driver::wait::ticks(ctx);
     let mut carrier = if cable { Carrier::Cable } else { Carrier::None };
     // The onboard radio first, and the USB dongle's service as the other: the bridge follows whichever
@@ -493,7 +495,8 @@ fn serve(ctx: &ServiceContext, mut w: Wire) -> ! {
             } else {
                 link_was_up = up;
             }
-            cable = up && matches!(w, Wire::Up(_));
+            cable_in = up && matches!(w, Wire::Up(_));
+            cable = radio.carries_cable(ctx, cable_in);
         }
 
         if p.len() == 1 && p[0] == 3 {
@@ -506,6 +509,11 @@ fn serve(ctx: &ServiceContext, mut w: Wire) -> ! {
             // WHICH ACCESS POINT carries the radio's link. Until the radio, a one-byte 10 here was
             // taken for a frame to send; net-stack asks it only after STATUS has named the radio.
             let out = radio::peer(ctx, &mut radio, cable);
+            crate::note_reply(godspeed::ipc::try_send_to(ctx, reply_cap, &Message::from_bytes(&out)), ctx, &mut fails);
+        } else if p.len() <= 2 && p.first() == Some(&11) {
+            // WHICH LINK, asked or chosen (`net use`, `Radio::choose`).
+            let out = radio.choose(ctx, p, cable_in);
+            cable = radio.carries_cable(ctx, cable_in);
             crate::note_reply(godspeed::ipc::try_send_to(ctx, reply_cap, &Message::from_bytes(&out)), ctx, &mut fails);
         } else if p.len() == 1 && p[0] == 4 {
             asked += 1;
@@ -523,15 +531,23 @@ fn serve(ctx: &ServiceContext, mut w: Wire) -> ! {
             let mut opos = 1usize;
             let mut count = 0usize;
             asked += 1;
-            while count < crate::BATCH_MAX {
+            // The radio's batch is built by the radio, in one exchange; the cable's here, off the ring.
+            let wired = cable && matches!(w, Wire::Up(_));
+            if !wired {
+                let (n, used) = radio.rx_batch(ctx, &mut out);
+                (count, opos) = (n as usize, used);
+                if n == 0 { empty += 1 }
+                handed += n as u64;
+            }
+            while wired && count < crate::BATCH_MAX {
                 if opos + 2 + crate::FRAME_MAX > out.len() {
                     break;
                 }
                 // Straight into the reply, behind its length: the check above leaves FRAME_MAX bytes there.
                 let dst = &mut out[opos + 2..opos + 2 + crate::FRAME_MAX];
                 let n = match &mut w {
-                    Wire::Up(d) if cable => d.receive(dst),
-                    _ => radio.rx(ctx, dst),
+                    Wire::Up(d) => d.receive(dst),
+                    _ => 0,
                 };
                 if n == 0 {
                     if count == 0 { empty += 1 }

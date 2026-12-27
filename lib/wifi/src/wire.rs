@@ -196,6 +196,10 @@ pub const OP_NET_INFO: u8 = 0x10;
 pub const OP_NET_TX: u8 = 0x11;
 /// `[0x12]` -> `[0x12, len_lo, len_hi, ethernet frame...]`; a length of 0 is "nothing waiting".
 pub const OP_NET_RX: u8 = 0x12;
+/// `[0x13]` -> `[0x13, count, (len u16 LE, ethernet frame) x count]`: what is waiting, oldest first, as much of it
+/// as one message holds - two full frames. `dwc2` answers the same op the same way for its cable. One exchange
+/// where [`OP_NET_RX`] takes one a frame and one more to find nothing.
+pub const OP_NET_RX_BATCH: u8 = 0x13;
 
 /// A sweep is running. For `OP_LIST` this is a REFUSAL: the cache is not served while it is about to be
 /// replaced (`utilities/56_wifi.md` §3, Commandment III). Byte 1 is the count heard so far.

@@ -1402,7 +1402,9 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
     let mut link_was_up = g.link_is_up();
     let mut rxbuf = [0u8; FRAME_MAX];
     // WHICH LINK CARRIES THE FRAMES - see `Carrier`. Between re-reads, `cable` is the answer.
-    let mut cable = link_was_up && mac.is_some();
+    let mut cable_in = link_was_up && mac.is_some();
+    // ...and whether the frames go over it, which is the same thing unless the radio was chosen (`carries_cable`).
+    let mut cable = cable_in;
     let mut cable_read_at = godspeed::driver::wait::ticks(ctx);
     let mut carrier = if cable { Carrier::Cable } else { Carrier::None };
     // The onboard radio first, and the USB dongle's service as the other: the bridge follows whichever
@@ -1473,7 +1475,8 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
             } else {
                 link_was_up = up_now;
             }
-            cable = up_now && mac.is_some();
+            cable_in = up_now && mac.is_some();
+            cable = radio.carries_cable(ctx, cable_in);
         }
 
         if p.len() == 1 && p[0] == 3 {
@@ -1490,6 +1493,11 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
         } else if p.len() == 1 && p[0] == 10 {
             let out = radio::peer(ctx, &mut radio, cable);
             if let Err(e) = godspeed::ipc::try_send_to(ctx, reply_cap, &Message::from_bytes(&out)) { reply_failed(ctx, e, &mut reply_failures); }
+        } else if p.len() <= 2 && p.first() == Some(&11) {
+            // WHICH LINK, asked or chosen (`net use`, `Radio::choose`).
+            let out = radio.choose(ctx, p, cable_in);
+            cable = radio.carries_cable(ctx, cable_in);
+            if let Err(e) = godspeed::ipc::try_send_to(ctx, reply_cap, &Message::from_bytes(&out)) { reply_failed(ctx, e, &mut reply_failures); }
         } else if p.len() == 1 && p[0] == 4 {
             // RX-only: one frame, no TX.
             let n = if cable { g.receive(&mut rxbuf) } else { radio.rx(ctx, &mut rxbuf) };
@@ -1500,7 +1508,11 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
             let mut out = [0u8; BATCH_MSG_MAX];
             let mut opos = 1usize;
             let mut count = 0u8;
-            while count < BATCH_MAX {
+            // The radio's batch is built by the radio, in one exchange; the cable's here, off the ring.
+            if !cable {
+                (count, opos) = radio.rx_batch(ctx, &mut out);
+            }
+            while cable && count < BATCH_MAX {
                 // Check a MAX-size frame would fit BEFORE taking one, so a frame is never pulled off
                 // the ring only to be dropped for lack of room (userspace-audit A5-U2). net-stack
                 // re-polls for whatever we stop short of.
@@ -1511,7 +1523,7 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
                 // second copy: the check above leaves FRAME_MAX bytes there, and neither side writes past
                 // the slice it is given.
                 let dst = &mut out[opos + 2..opos + 2 + FRAME_MAX];
-                let n = if cable { g.receive(dst) } else { radio.rx(ctx, dst) };
+                let n = g.receive(dst);
                 if n == 0 {
                     break;
                 }

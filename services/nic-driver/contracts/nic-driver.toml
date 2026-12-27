@@ -50,9 +50,9 @@ log_write = true
 # `try_send` with the result discarded, so the sink can never slow or fail this service.
 # `wifi-driver` - the onboard radio of the Pi 4 and the VisionFive 2, the link's other backend
 # (docs/wifi.md 2): when the cable is out and the radio is joined, this service carries net-stack's frames
-# to it over the same three ops (0x10 INFO / 0x11 TX / 0x12 RX) it answers upward. Granted only where the
+# to it over the same four ops (0x10 INFO / 0x11 TX / 0x12 RX / 0x13 a batch of RX) it answers upward. Granted only where the
 # image holds `wifi-driver`, which is where the bridge is built; the policy - the
-# cable always wins - is `Carrier` in `radio.rs`, shared by every backend with a radio.
+# cable always wins, unless the operator chose the radio with `net use wifi` - is `Carrier` in `radio.rs`, shared by every backend with a radio.
 # `wifi-usb` - the USB WiFi dongle's driver, the same bridge on the Pi 2 and the PCs, and the second
 # radio on the bridge boards (`wifi hardware use`); granted where that image is embedded (docs/wifi-usb.md).
 ipc_send  = ["dwc2", "wifi-driver", "wifi-usb", "events"]

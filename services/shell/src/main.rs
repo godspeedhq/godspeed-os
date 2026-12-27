@@ -1356,7 +1356,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("trace",   &["blocked", "chain", "deps", "endpoint", "endpoints"]),
     ("busiest", &["mem", "restarts", "queue"]),
     ("date",    &["epoch", "sync"]),
-    ("net",     &["dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
+    ("net",     &["list", "use", "dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
     ("drives",  &["flash", "label", "reset", "check", "scrub"]),
     ("wifi",    &["scan", "list", "join", "leave", "status", "info", "debug", "forget", "stored", "radio", "hardware"]),
     // Only the verbs that are BUILT: completing one that answers "not built yet" would teach a word
@@ -1431,6 +1431,7 @@ const COLUMN_STAGES: &[&str] = &["where", "select", "sort", "sum", "min", "max",
 /// completion table that carries its own copy of the service names is one more place for them to
 /// drift - the exact complaint `CHAOS_RESTARTABLE`'s own comment makes about the other three copies.
 const SUBCMD_SECOND: &[(&str, &str, &[&str])] = &[
+    ("net", "use", &["wifi", "auto"]),
     ("events", "persist",      &["start", "stop", "status"]),
     ("events", "log",          &["boot"]),
     // The storms take a SERVICE, and a misspelt service name is refused with a list - so completing
@@ -6304,6 +6305,8 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("net arp <ip>", "resolve one host's MAC by ARP", "net arp 192.168.4.1"),
             ("net scan", "ARP-sweep the local /24 for live hosts", "net scan"),
             ("net renew", "re-run DHCP/ARP after plugging in a cable (recover without a reboot)", "net renew"),
+            ("net list", "each link: the cable, wifi, wifi-usb - its state, its network, and which one is in use", "net list"),
+            ("net use wifi|auto", "send frames over wifi with the cable in, or let the machine choose again (the cable first)", "net use wifi"),
             ("net speed [<target>]", "how fast: latency, download and upload, and where the time went", "net speed"),
             ("net | write <path>", "snapshot the status to a file", "net | write /netstat.txt"),
         ], true),
@@ -6716,6 +6719,15 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("net speed config edit", "the settings file in the editor, checked by its lines when the editor closes", "net speed config edit"),
             ("piped", "one row per test, every figure a number: test bytes ms kib_per_s mbit_per_s link_pct waited_ms target over", "net speed | select test kib_per_s"),
             ("what it moves", "25 MiB down and 10 MiB up, or 25 s each, whichever ends first; nothing is written to the disk", "net speed"),
+        ], false),
+        ("net", "list") => help_block(ctx, "net list", "each link this machine has, and which one is in use", &[
+            ("net list", "one row a link: link state network in_use", "net list | where in_use=yes"),
+        ], false),
+        ("net", "use") => help_block(ctx, "net use", "which link the frames go over", &[
+            ("net use", "the link in use, and whether it was chosen", "net use"),
+            ("net use wifi", "wifi, although the cable is in; refused while no radio is joined. Lasts until `net use auto` or a reboot", "net use wifi"),
+            ("net use auto", "the machine chooses: the cable while it is in, wifi when it is out", "net use auto"),
+            ("which radio", "with two, that is `wifi hardware use onboard|usb`", "wifi hardware"),
         ], false),
         ("net", "lease") => help_block(ctx, "net lease", "one word: is there a DHCP lease", &[
             ("net lease", "prints `ok` (DHCP granted an address, or no link so nothing to lease), `none` (link up, on the fallback address), or nothing if net-stack does not answer - built for `selfcheck`", "net lease"),
@@ -10906,8 +10918,14 @@ fn cmd_net(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     if arg == "lease" {
         return net_lease(ctx, out);
     }
+    if arg == "list" {
+        return net_list(ctx, out);
+    }
+    if split_first(arg).0 == "use" {
+        return net_use(ctx, split_first(arg).1.trim(), out);
+    }
     if !arg.is_empty() {
-        gs::io::println(ctx, "net: unknown subcommand - try net, net dns <host>, net stats, net arp <ip>, net scan, net renew, or net help");
+        gs::io::println(ctx, "net: unknown subcommand - try net, net list, net use wifi|auto, net dns <host>, net stats, net arp <ip>, net scan, net renew, or net help");
         return Err(ShellError::Unknown);
     }
     net_status(ctx, out)
@@ -14401,6 +14419,110 @@ fn net_unconfigured_reason(ctx: &ShellCtx) -> Option<&'static str> {
     None
 }
 
+/// `nic-driver`'s answer to op 11: which link carries the frames, and whether an operator chose it.
+struct NetLinks { chosen: bool, cable: bool, carrier: u8, refused: u8 }
+
+/// Ask op 11, or set the choice with it: `[11]` ask, `[11, 1]` wifi, `[11, 0]` auto. Asking again is safe, so
+/// `net_query`'s repeat after a silent second is too. `Err` is why there is no answer, in words.
+fn net_links(ctx: &ShellCtx, req: &[u8]) -> Result<NetLinks, &'static str> {
+    match net_query(ctx, "nic-driver", &Message::from_bytes(req), 3, None) {
+        NetQ::Aborted => Err("stopped"),
+        NetQ::Timeout => Err("nic-driver did not answer"),
+        NetQ::Reply(r) => match *r.payload_bytes() {
+            [11, chosen, cable, carrier, refused] => Ok(NetLinks { chosen: chosen != 0, cable: cable != 0, carrier, refused }),
+            _ => Err("this machine's network driver cannot say"),
+        },
+    }
+}
+
+/// The links as `net list` shows them: `f(link, state, network, in use)` for the cable, then each radio that is
+/// running. The radio's state is its own service's word (`wifi_hardware_rows`), the rest is `nic-driver`'s.
+fn net_list_rows(ctx: &ShellCtx, mut f: impl FnMut(&str, &str, &[u8], bool)) -> Result<NetLinks, &'static str> {
+    let l = net_links(ctx, &[11])?;
+    f("cable", if l.cable { "up" } else { "no cable" }, &[], l.carrier == 1);
+    for (i, r) in wifi_hardware_rows(ctx).iter().enumerate() {
+        // In `RADIOS` order: the board's own, then the dongle.
+        let (name, carrier) = if i == 0 { ("wifi", 2) } else { ("wifi-usb", 3) };
+        if let Some(r) = r { f(name, r.state, &r.network[..r.network_len], l.carrier == carrier); }
+    }
+    Ok(l)
+}
+
+/// `net list` (utilities/40_net.md 2b).
+fn net_list(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
+    out.line_fmt(ctx, format_args!("{:<9}  {:<14}  {:<20}  {}", "LINK", "STATE", "NETWORK", "IN USE"));
+    let l = net_list_rows(ctx, |link, state, network, used| {
+        let mut shown = [b'.'; wifi_wire::SSID_MAX];
+        let network = if network.is_empty() { "-" } else { wifi_ssid_text(network, &mut shown) };
+        out.line_fmt(ctx, format_args!("{:<9}  {:<14}  {:<20}  {}", link, state, network, if used { "yes" } else { "" }));
+    });
+    match l {
+        Ok(l) => { if l.chosen { out.line(ctx, "wifi was chosen with `net use wifi`; `net use auto` lets the machine choose again"); } Ok(()) }
+        Err(why) => { gs::io::println_fmt(ctx, format_args!("net: {}", why)); Err(ShellError::Unknown) }
+    }
+}
+
+/// `net list` in a pipe: `link`, `state`, `network`, `in_use` (`yes`, or empty).
+fn build_net_list_table(ctx: &ShellCtx) -> Option<Table> {
+    let mut t = Table::new(&["link", "state", "network", "in_use"]);
+    let l = net_list_rows(ctx, |link, state, network, used| {
+        let mut shown = [b'.'; wifi_wire::SSID_MAX];
+        let row = [
+            t.intern(link.as_bytes()),
+            t.intern(state.as_bytes()),
+            if network.is_empty() { Value::Empty } else { t.intern(wifi_ssid_text(network, &mut shown).as_bytes()) },
+            if used { t.intern(b"yes") } else { Value::Empty },
+        ];
+        t.add_row(&row);
+    });
+    if let Err(why) = l { gs::io::println_fmt(ctx, format_args!("net: {}", why)); return None; }
+    Some(t)
+}
+
+/// `net use [wifi|auto]` (utilities/40_net.md 2b).
+fn net_use(ctx: &ShellCtx, which: &str, out: &mut Out) -> Result<(), ShellError> {
+    let req: &[u8] = match which {
+        "" => &[11],
+        "wifi" => &[11, 1],
+        "auto" => &[11, 0],
+        "cable" => {
+            gs::io::println(ctx, "net: `net use auto` uses the cable whenever it is in - there is no other way to choose it");
+            return Err(ShellError::Unknown);
+        }
+        "wifi-usb" | "usb" | "onboard" => {
+            gs::io::println(ctx, "net: which radio is `wifi hardware use onboard|usb`; `net use wifi` then sends the frames over it");
+            return Err(ShellError::Unknown);
+        }
+        _ => {
+            gs::io::println(ctx, "net: usage: net use wifi|auto  (net list shows the links)");
+            return Err(ShellError::Unknown);
+        }
+    };
+    let l = match net_links(ctx, req) {
+        Ok(l) => l,
+        Err(why) => { gs::io::println_fmt(ctx, format_args!("net: {}", why)); return Err(ShellError::Unknown); }
+    };
+    if l.refused != 0 {
+        gs::io::println(ctx, if l.refused == 2 {
+            "net: no radio answers, so nothing was changed (`wifi hardware` shows the radios)"
+        } else {
+            "net: no radio is joined to a network, so nothing was changed - `wifi join` first (`net list` shows the links)"
+        });
+        return Err(ShellError::Unknown);
+    }
+    out.line_fmt(ctx, format_args!("{} - {}",
+        match l.carrier { 1 => "the cable", 2 => "wifi", 3 => "wifi-usb", _ => "no link" },
+        match (l.chosen, l.carrier) {
+            (true, 1) => "wifi is chosen, but its radio is not joined, so the cable carries the frames until it is",
+            (true, _) => "chosen; `net use auto`, or a reboot, lets the machine choose again",
+            (false, _) => "auto: the cable while it is in, wifi when it is out",
+        }));
+    if !which.is_empty() {
+        out.line(ctx, "each link has an address of its own, so open connections end and `net` shows the new one in a moment");
+    }
+    Ok(())
+}
+
 /// Link state as the DRIVER reports it, or `None` when the driver could not be reached. Asked of
 /// `nic-driver` (byte 7 of its `[3]` status), which reads the PHY rather than a cached boot-time flag.
 /// Used to explain an unset clock (`date`), a failed lookup (`net_unconfigured_reason`) and `net lease`.
@@ -14521,8 +14643,12 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 // was not set here, so a radio-bridge board with the cable out and the radio not joined
                 // said `link down` and then printed the old address and `ping ok` as if it were up.
                 nic_link_up = p[7] != 0;
+                // A radio with the cable in was CHOSEN, and nothing else says so: a forgotten choice looks like a
+                // slow cable.
+                let chosen = p[8] >= 2 && matches!(net_links(ctx, &[11]), Ok(l) if l.chosen && l.cable);
                 out.line_fmt(ctx, format_args!("link     {}", match p[8] {
                     1 => "up via the cable",
+                    2 | 3 if chosen => "up via wifi, chosen with `net use wifi` (the cable is in; `net use auto` goes back to it)",
                     2 | 3 => "up via wifi (the cable is out)",   // 3: a USB dongle's radio
                     _ => "down - no cable, and the radio is not joined",
                 }));
@@ -15538,7 +15664,8 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
     let (c0, _) = split_first(stages[0]);
     // `wifi list` and `wifi hardware` are the `wifi` verbs that are tables; `status`, `info` and the rest are labelled lines.
     let wifi_records = c0 == "wifi" && matches!(split_first(stages[0]).1.trim(), "list" | "hardware");
-    // `net speed` and `net speed config` are tables; bare `net` is labelled lines.
+    // `net speed`, `net speed config` and `net list` are tables; bare `net` is labelled lines.
+    let net_list_records = c0 == "net" && split_first(stages[0]).1.trim() == "list";
     let net_speed_records = c0 == "net" && split_first(split_first(stages[0]).1.trim()).0 == "speed";
     // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
     // device in full are labelled lines.
@@ -15562,7 +15689,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         }
         if cap.overflow { gs::io::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
         Stream::Bytes(cap)
-    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || net_speed_records {
+    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || net_speed_records || net_list_records {
         let arg = split_first(stages[0]).1;
         // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
         // a report, which is the one thing a refusal exists to prevent.
@@ -15589,6 +15716,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
             // `godspeed config | where note=file`: the reports as records. An action is refused before here
             // (`producer_refusal`): its value is its effect.
             "godspeed" => match build_godspeed_table(ctx, arg, None) { Some(t) => t, None => return Err(ShellError::Unknown) },
+            "net" if net_list_records => match build_net_list_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "net" => match build_net_speed_table(ctx, split_first(arg.trim()).1.trim()) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "wifi" if arg.trim() == "hardware" => build_wifi_hardware_table(ctx),
             "audio" if arg.trim() == "hardware" => build_audio_hardware_table(ctx),

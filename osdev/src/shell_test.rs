@@ -432,6 +432,27 @@ pub fn run(image_path: &Path, smp: u32) {
     check!(renew_out.contains("network up") || renew_out.contains("still no gateway"),
            "net renew: re-runs the dance in place and reports (recover a link, no reboot - op 8)");
 
+    // net list / net use (nic-driver op 11): which link carries the frames, and the choice of the radio. This
+    // machine has a cable and no radio, so choosing one must be refused and change nothing; the switch itself is
+    // a board's (backlog/fixed/152).
+    send(&mut write_half, b"net list\r");
+    let links = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(links.lines().any(|l| l.starts_with("cable") && l.contains("up") && l.trim_end().ends_with("yes")),
+           "net list: the cable, up and in use");
+    send(&mut write_half, b"net list | where in_use=yes | count\r");
+    let links = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(links.lines().any(|l| l.trim() == "1"), "net list: pipes as records, one of them in use");
+    send(&mut write_half, b"net use wifi\r");
+    let use_wifi = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(use_wifi.contains("no radio is joined") && use_wifi.contains("nothing was changed"),
+           "net use wifi: refused with no radio joined, and says nothing changed");
+    send(&mut write_half, b"net use auto\r");
+    let use_auto = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(use_auto.contains("the cable - auto"), "net use auto: the cable, chosen by the machine");
+    send(&mut write_half, b"net use cable\r");
+    let use_cable = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(use_cable.contains("net use auto"), "net use cable: refused, naming the command that does it");
+
     // net scan (op 7) is deliberately NOT tested here: it broadcasts an ARP to all 254 /24 hosts, and on
     // QEMU's quiet slirp (only the gateway answers, no broadcast chatter) each non-responding host burns
     // nic-driver's full RX_POLL_MAX wait, so the sweep runs ~100s - unfair to gate on. It is fast on a

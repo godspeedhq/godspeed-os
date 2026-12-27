@@ -248,7 +248,7 @@ pub fn serve<'s>(
     // the Realtek's in `wifi-usb`.
     // Bounded: 2 status bytes plus 32 records of 45 is 1442 for a list, and 2 plus 64 names of 33 is 2114 for
     // `stored` - both inside this fixed buffer, inside a 4 KiB message.
-    let mut out = [0u8; 2560];
+    let mut out = [0u8; gs::ipc::MAX_BYTES];
 
     // THE SWEEP IS A STATE, NOT A CALL. `wifi scan` starts one and returns; the loop below advances it one
     // frame per turn and answers requests between frames, so `wifi list`, `wifi status` and an abort are
@@ -1575,11 +1575,12 @@ pub fn serve<'s>(
                 out[1] = sent as u8;
                 2
             }
-            (wire::OP_NET_RX, Some(session)) => {
+            (wire::OP_NET_RX | wire::OP_NET_RX_BATCH, Some(session)) => {
                 last_frame_op = Since::now(ctx);
-                // `[op, len_lo, len_hi, frame...]`, oldest first; a length of 0 is "nothing waiting".
+                // One frame, `[op, len_lo, len_hi, frame...]`, a length of 0 being "nothing waiting"; or as many as
+                // one message holds, `[op, count, (len, frame) x count]`. Oldest first either way.
                 // The chip is read only when the queue is empty and the radio has a link to read.
-                out[0] = wire::OP_NET_RX;
+                out[0] = op;
                 if rxq.is_empty() && radio_on && joined.is_some() && sweep.is_none() {
                     let p = session.pull(&mut *rxq, ctx);
                     note_full(&rxq, &mut full_said, who, ctx);
@@ -1588,9 +1589,24 @@ pub fn serve<'s>(
                         auto_join_why = "after the access point dropped it";
                     }
                 }
-                let n = rxq.pop(&mut out[3..]);
-                out[1..3].copy_from_slice(&(n as u16).to_le_bytes());
-                3 + n
+                if op == wire::OP_NET_RX {
+                    let n = rxq.pop(&mut out[3..]);
+                    out[1..3].copy_from_slice(&(n as u16).to_le_bytes());
+                    3 + n
+                } else {
+                    let (mut at, mut count) = (2usize, 0u8);
+                    while let Some(len) = rxq.next_len() {
+                        if count == u8::MAX || at + 2 + len > out.len() {
+                            break;
+                        }
+                        let n = rxq.pop(&mut out[at + 2..]);
+                        out[at..at + 2].copy_from_slice(&(n as u16).to_le_bytes());
+                        at += 2 + n;
+                        count += 1;
+                    }
+                    out[1] = count;
+                    at
+                }
             }
             _ => {
                 out[0] = wire::UNKNOWN_OP;

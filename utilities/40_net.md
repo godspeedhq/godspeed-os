@@ -29,6 +29,8 @@ serves it. `net` is the window onto it: the shell acquires `net-stack` by name a
 | `net scan` | ARP-sweep the local /24 and list the hosts that answer. |
 | `net renew` | Re-run DHCP/ARP to reconfigure the network in place - recover a link that came up after boot (a cable plugged in later), no reboot. |
 | `net lease` | One word for scripts: is there a DHCP lease (`ok` when there is no link to lease on). |
+| `net list` | The links this machine has, and which one is in use (§2b). |
+| `net use [wifi\|auto]` | Send the frames over WiFi with the cable in, or let the machine choose (§2b). |
 | `net speed [<target>]` | How fast the network is: latency, download and upload, and where the time went (§2a). |
 | `net speed config` | The speed targets, and which one runs with no name. |
 | `net speed config edit` | The speed targets in the editor, checked when it closes. |
@@ -36,8 +38,8 @@ serves it. `net` is the window onto it: the shell acquires `net-stack` by name a
 | `net help` | Print usage. |
 
 Bare `net` reports the status net-stack froze at boot (plus a live read of the NIC's own hardware
-counters); `net dns <host>` is a live query; `net stats` is a live register read. `net` never
-*changes* the network - it reads and resolves (`0_conventions.md` §7, and the non-goals below).
+counters); `net dns <host>` is a live query; `net stats` is a live register read. `net` reads and resolves
+(`0_conventions.md` §7, and the non-goals below); the one thing it chooses is the link, with `net use`.
 
 Related utilities: **`ping <ip>`** (a one-shot ICMP echo to a raw IP, no DNS - see `42_ping.md`) and
 **`sock`** (a UDP socket as a capability - see `41_sock.md`).
@@ -79,6 +81,36 @@ board's own.
 **Who measures.** The package manager, `godspeed-pm`, beside `download`: it already holds what this needs (its
 connections through `net-stack`, TLS and the roots, `fs` for the targets). The shell adds the one fact only
 `nic-driver` has, which link carries the frames and its speed, and draws the answer.
+
+## 2b. `net list` and `net use`
+
+```
+gsh> net list
+LINK       STATE           NETWORK               IN USE
+cable      up              -                     yes
+wifi       joined          home
+```
+
+One row a link: the cable, then each radio whose service is running, `wifi` (the board's own) and `wifi-usb` (a
+dongle). The cable's state is `up` or `no cable`; a radio's is what `wifi hardware` shows. It pipes, with the columns
+`link state network in_use`: `net list | where in_use=yes`.
+
+The machine chooses the link itself, the cable while it is in and WiFi when it is out (`56_wifi.md` 10). `net use`
+chooses otherwise:
+
+- **`net use wifi`** sends the frames over the radio with the cable in. It is refused, and nothing changes, while no
+  radio is joined to a network.
+- **`net use auto`** lets the machine choose again.
+- **`net use`** alone says which link is in use and whether it was chosen.
+
+Each link has its own address, so a change ends open connections, and `net` shows the new address a moment later.
+
+If the chosen radio leaves its network, the cable carries the frames until it joins again; the log says both. The choice
+is not saved: a reboot, or a restart of `nic-driver`, is back to `auto`. While it is in force `net` says so, so that a
+forgotten one is not taken for a slow cable.
+
+There is no `net use cable`, because `auto` already uses the cable whenever it is in. With two radios, which one is used
+is `wifi hardware use onboard|usb`.
 
 ## 3. Output
 
@@ -207,6 +239,7 @@ output, so they flow onward like any producer's:
   `test bytes ms kib_per_s mbit_per_s link_pct waited_ms target over`, every figure a number, and an empty cell
   where a figure was not measured. `net speed config` is a table of `key value note`. A failure is shown as on
   the console and ends the pipe.
+- **`net list`** is a record producer too: one row per link, `link state network in_use`.
 - **from** - `net` reads *from* the `net-stack` service (over IPC, acquired by name), not
   from a file or from stdin - so it is always the **first** stage of a pipe, never a later
   one. Nothing pipes *into* `net`; piping into it is a loud `unknown`-shaped error, not a
@@ -247,7 +280,7 @@ the shell. `net` performs no network I/O itself - it asks the service that does.
 ## 7. Non-goals (deliberate - §26.2 minimal surface)
 
 - **No configuration.** `net` reads; it never sets an IP, route, or DNS server (`net speed config` is the
-  speed test's own targets, not the network's). Those are
+  speed test's own targets, not the network's, and `net use` picks a link, not its settings). Those are
   `net-stack`'s job, and a future `net set ...` would be a separate, deliberate surface.
 - **Ping-on-demand is its own utility.** ICMP to an arbitrary IP is `ping <ip>` (`42_ping.md`),
   not a `net` subcommand - `net` reports the gateway ping net-stack froze at boot.
