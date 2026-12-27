@@ -1224,6 +1224,8 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
     let bytes = line.bytes();
     let tok_start = bytes.iter().rposition(|&b| b == b' ').map(|s| s + 1).unwrap_or(0);
     let seg_start = bytes[..tok_start].iter().rposition(|&b| b == b'|').map(|i| i + 1).unwrap_or(0);
+    // `repeat count 3 read /pa<Tab>`: what is being typed belongs to `read`, so it is completed as `read`'s.
+    let seg_start = repeated_command(bytes, seg_start, tok_start);
     // The token is the segment's COMMAND if only spaces sit between the segment start and it.
     let is_command = bytes[seg_start..tok_start].iter().all(|&b| b == b' ');
     // Does this segment's command take FILE PATHS as arguments? A service-name / number / keyword
@@ -1231,7 +1233,8 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
     // filesystem (which wrongly surfaced /users/default/history, e.g. `chaos max-carnage all-services <tab>`
     // landing on the rounds arg). Computed here while `bytes` is borrowed, before any mutating call.
     let seg_cmd = bytes[seg_start..].split(|&b| b == b' ').find(|w| !w.is_empty());
-    let is_no_path = seg_cmd.map(|c| NO_PATH_CMDS.iter().any(|k| k.as_bytes() == c)).unwrap_or(false);
+    let is_no_path = seg_cmd.map(|c| NO_PATH_CMDS.iter().any(|k| k.as_bytes() == c)).unwrap_or(false)
+        && !is_restart_file(&bytes[seg_start..tok_start]);
 
     if is_command {
         // Command names = built-in utilities + system-library scripts (both are typed by name).
@@ -1243,6 +1246,39 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
     } else if !complete_keyword(ctx, line, seg_start, tok_start) && !is_no_path {
         complete_path(ctx, line, cwd, tok_start);                 // not a keyword and takes paths → file path
     }
+}
+
+/// Where the command `repeat` runs begins, when the token being typed is past `repeat`'s own words
+/// (`repeat [count N] [wait S] <command ...>`); otherwise `seg_start`, and `repeat` completes as itself.
+fn repeated_command(bytes: &[u8], seg_start: usize, tok_start: usize) -> usize {
+    // The word at or after `from`, among those finished before the token, and where it starts.
+    let word = |from: usize| -> (usize, &[u8]) {
+        let at = (from..tok_start).find(|&i| bytes[i] != b' ').unwrap_or(tok_start);
+        let end = (at..tok_start).find(|&i| bytes[i] == b' ').unwrap_or(tok_start);
+        (at, &bytes[at..end])
+    };
+    let (at, first) = word(seg_start);
+    if first != b"repeat" { return seg_start; }
+    let mut from = at + first.len();
+    let mut own = false;                                  // has `repeat` been given `count N` or `wait S`?
+    // `count` and `wait`, once each: a third pass finds the command.
+    for _ in 0..3 {
+        let (at, w) = word(from);
+        if w.is_empty() { return if own { tok_start } else { seg_start }; }
+        if w != b"count" && w != b"wait" { return at; }
+        let (n_at, n) = word(at + w.len());
+        if n.is_empty() { return seg_start; }             // its number is what is being typed
+        from = n_at + n.len();
+        own = true;
+    }
+    seg_start
+}
+
+/// Is a FILE what comes next: `restart <service> with `? The one place `restart`, which is otherwise in
+/// `NO_PATH_CMDS`, takes a path.
+fn is_restart_file(before: &[u8]) -> bool {
+    let mut w = before.split(|&b| b == b' ').filter(|w| !w.is_empty());
+    w.next() == Some(b"restart") && w.next().is_some() && w.next() == Some(b"with") && w.next().is_none()
 }
 
 /// Commands whose arguments are service names, numbers, or fixed keywords - NEVER file paths. Tab at
@@ -1620,6 +1656,11 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
 
     // `ping [count N] [bytes N] <ip>`: the option keywords may appear in either order before the IP, so
     // complete them at ANY position where the token prefix-matches one not already used (not just first).
+    // `restart <name> with <file>`, which only a development image has (CLAUDE.md 14.1).
+    if cfg!(development) && "restart".as_bytes() == cmd && prior == 1 {
+        return complete_from_list(ctx, line, tok_start, &["with"]);
+    }
+
     if "ping".as_bytes() == cmd {
         const PING_OPTS: &[&str] = &["count", "bytes", "version", "help"];
         // Room for every option: a 2-slot array dropped `version` and `help` (`backlog/fixed/80` H14).

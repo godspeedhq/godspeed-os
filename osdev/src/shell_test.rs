@@ -3168,6 +3168,11 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         Some(r) => check!(r.contains("nested-content"), "tab: /docs/i<Tab> completes to inside.txt + runs"),
         None    => { println!("files-test: FAIL - tab abs-path timeout"); fail += 1; }
     }
+    // The command `repeat` runs is completed as that command's, options or none (backlog/153).
+    match run!(b"repeat count 1 read /docs/i\t\r", 10) {
+        Some(r) => check!(r.contains("nested-content"), "tab: a path completes inside `repeat count 1 read ...` + runs"),
+        None    => { println!("files-test: FAIL - tab repeat-path timeout"); fail += 1; }
+    }
     // Relative path (cwd is /docs): `read n<Tab>` → `read note.txt ` → runs → note.txt's content.
     match run!(b"read n\t\r", 10) {
         Some(r) => check!(r.contains("hello world"), "tab: relative n<Tab> completes to note.txt + runs"),
@@ -13640,6 +13645,11 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
         check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
         thread::sleep(Duration::from_secs(5));
         check!(run!("status", 20).contains("every service is this image's own"), "a boot starts the image's own services");
+
+        // Tab completes `with`, and a file after it (backlog/153). Ctrl-C clears the line: nothing is restarted.
+        send(&mut w, b"restart time wi\t/users/default/da\t\x03");
+        let out = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+        check!(out.contains("restart time with /users/default/damaged.gsp"), "Tab completes `with` and the file after it");
 
         // Refused, and the running service left alone.
         let starts = count("time: starting");

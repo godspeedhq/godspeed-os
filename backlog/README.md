@@ -65,6 +65,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 - [148](148-a-machine-cannot-be-logged-in-to-from-another.md) A machine cannot be logged in to from another: `remote`, over SSH (after v1)
 - [150](150-trying-a-new-kernel-needs-a-card-or-stick-swap.md) Trying a new kernel or supervisor needs a card or stick swap
+- [152](152-net-list-and-net-use-choose-the-link.md) `net list` and `net use`: see the links, and choose WiFi with the cable in
+- [153](153-tab-stops-completing-deeper-in-a-command.md) Tab stops completing deeper in a command, file paths above all (very low priority)
 
 ## Fixed
 
