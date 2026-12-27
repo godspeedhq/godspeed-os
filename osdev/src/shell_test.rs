@@ -13677,6 +13677,72 @@ pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// `osdev test fs-heldlost` (`backlog/159`): the disk is a USB stick, whose driver answers a piece of a file when it
+/// holds it, and the driver is killed in the middle of files, again and again. No file may end up made of two writes,
+/// and at least one writer must have been told that the disk lost part of its file - or nothing here was tested.
+pub fn run_fs_heldlost(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("fs-heldlost: PASS - {}", $label); pass += 1; }
+        else { println!("fs-heldlost: FAIL - {}", $label); fail += 1; }
+    }; }
+    let port = pick_free_port();
+    let mut child = std::process::Command::new(&qemu).args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "qemu-xhci,id=xhci",
+        "-drive",   &format!("id=stick,format=raw,file={disk_str},if=none"),
+        "-device",  "usb-storage,bus=xhci.0,drive=stick",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+      .spawn().unwrap_or_else(|e| { eprintln!("fs-heldlost: QEMU launch failed: {e}"); std::process::exit(1); });
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("fs-heldlost: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let read = run!(b"read /t.txt\r", 40);
+    check!(read.contains("the-disk-came-back"), "the USB disk is up");
+    send(&mut write_half, b"chaos max-carnage xhci 40 yes verify pace 1500\r");
+    let said = collect_until(&buf, &mut cursor, b"verdict:", Duration::from_secs(240)).is_some();
+    check!(said, "the storm ends with a verdict");
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30));
+    let all = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    let lost = all.matches("the disk lost part of a write and said so").count();
+    println!("fs-heldlost: {lost} write(s) reported lost");
+    check!(lost > 0, "a writer was told that the disk lost part of its file");
+    check!(!all.contains("is not one write"), "no file is made of two writes");
+    let checked = all.lines().find(|l| l.contains("files: checked")).unwrap_or("").trim().to_string();
+    println!("fs-heldlost: {checked}");
+    check!(checked.contains(", 0 wrong") && !checked.contains("checked 0 times"), "files were read back, none wrong");
+    check!(!all.contains("KERNEL PANIC"), "and the kernel did not panic");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::write("build/tests/fs_heldlost_serial.log", &*buf.lock().unwrap());
+    println!("\nfs-heldlost: {pass} passed, {fail} failed (serial: build/tests/fs_heldlost_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `osdev test replace` (backlog/fixed/149): `restart <service> with <file>.gsp` on `time`, `block-driver` and the shell, what
 /// is refused, the fall back from a build that crashes, a supervisor's own death, and a reboot.
 pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {

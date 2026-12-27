@@ -845,6 +845,10 @@ Phase J makes that recoverable, **opt-in per write**:
   journal, lands the checksummed commit record (the atomic point), checkpoints it home, and
   invalidates. A crash before the commit record discards the chunk; after it, the next mount's
   `recover` replays it home. The chunk is applied **whole or not at all** - never torn.
+- **"Accepted" is not "on the disk".** A USB host driver answers a chunk when it holds it, so one that dies takes it
+  along. `OP_SETTLE` has the device finish every write and answers a number that changes when something accepted may be
+  lost. A program compares it with the one it took before the file (`gs::fs::Fs::mark` and `settle`) and writes the file
+  again if it moved (`backlog/159`).
 - **Default `WRITE_AT` stays direct** - the fast streaming path is unchanged. The caller chooses the
   guarantee: pay the double-write (journal + home) for atomicity, or take the fast path and rely on
   the read-time CRC. The durability contract is explicit, not hidden (§26.5/§26.7).
