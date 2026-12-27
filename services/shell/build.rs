@@ -9,6 +9,14 @@ fn main() {
     println!("cargo:rerun-if-changed={}", ld.display());
     println!("cargo:rustc-link-arg=--entry=service_main");
 
+    // A DEVELOPMENT IMAGE (CLAUDE.md 14.1, backlog/149): the public half of the developer's key, and with it the
+    // commands that replace a built-in. Given by `scripts/board.py --development`; without it neither is compiled.
+    println!("cargo:rerun-if-env-changed=GODSPEED_DEVELOPMENT_KEY");
+    println!("cargo::rustc-check-cfg=cfg(development, values(none()))");
+    if std::env::var("GODSPEED_DEVELOPMENT_KEY").is_ok_and(|k| !k.is_empty()) {
+        println!("cargo:rustc-cfg=development");
+    }
+
     // Stamp the short git commit SHA into the build so the `version` command can report the exact
     // build (e.g. "GodspeedOS 0.3.0 (a1b2c3d)"). Best-effort: a checkout with no git, or a build
     // from a tarball, reports "unknown". `.git/logs/HEAD` is appended on every commit/checkout, so

@@ -1,6 +1,6 @@
 # 149. A fix to one built-in service needs a whole new image and a card swap
 
-**Status: OPEN (2026-12-26): a design with its command agreed, nothing built.**
+**Status: OPEN (2026-12-27): built, and passing in QEMU (`osdev test replace`, 33 of 33). No board has run it yet.**
 
 ## What is true today
 
@@ -79,8 +79,26 @@ stays on the developer's PC, outside the repository. No key in use for the regis
 The file needs no registry documents: a `.gsp` without them is already a form the machine reads, for a key its
 operator trusts (`docs/developer-services-design.md` 15).
 
+## What was built
+
+`utilities/12_restart.md` 2.1 says how to use it. The parts: `osdev service-file` builds, packs and signs one service;
+`scripts/board.py --development` builds the image, and refuses an ordinary image that carries the command;
+`godspeed-pm` unpacks the file under `/system/services/godspeed/replace/`; `services/supervisor/src/replace.rs` checks
+it, holds it and falls back.
+
+`osdev test replace` signs with a key of its own and replaces `time`, `block-driver` and the shell with their own
+binaries, one string changed, so the log says whose bytes run. It covers what is refused (another key, another
+contract, a damaged file, another service's file, the supervisor, an install), a kill, a restart, the supervisor's own
+death, a build that crashes, and a reboot.
+
+**Where it differs from the design above:**
+
+- `godspeed-pm` has no contract, so there is nothing to match and it cannot be replaced.
+- A service nobody watches (one started for a single command) has no fall back, since the supervisor hears of no death.
+- A build that hangs without dying is not noticed: the operator puts the built-in back, or reboots.
+- A first supervisor that dies before `fs` has answered leaves the last boot's list for its successor, which cannot
+  tell it from this boot's.
+
 ## The next step
 
-Build it for one service with no device and no disk behind it (`time`), in QEMU: replace
-it, see `status` say so, kill it and see the new bytes come back, give it a build that crashes and see the built-in
-return, and reboot to the built-in. Then `block-driver`, the case that shows the image is truly held in memory, and the shell.
+On a board: replace `time` with a build fetched over the network, then reboot.

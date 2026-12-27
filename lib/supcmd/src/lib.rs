@@ -194,6 +194,17 @@ pub mod supcmd {
     /// `handover` - it stops the old and starts the new, as INSTALL after UNINSTALL would. Answered `[OK, how]`, `how`
     /// `b'H'` handed over live or `b'R'` restarted, or `[FAILED, reason...]`.
     pub const HANDOVER: u8 = b'H';
+    /// Restart a BUILT-IN service from an image unpacked on the disk, in place of the one it was built with:
+    /// `[MARKER, REPLACE, name...]` (CLAUDE.md 14.1, backlog/149). A development image only; any other answers
+    /// `[UNKNOWN]`. The supervisor reads and checks the whole image before it stops the running service. Answered
+    /// `[OK]`, or `[FAILED, reason...]`, and after a failure the service is as it was.
+    pub const REPLACE: u8 = b'P';
+    /// Put a replaced built-in back on the image's own: `[MARKER, BUILTIN, name...]`. `[OK]`, `[FAILED, reason...]`,
+    /// or `[UNKNOWN]` when it was not replaced.
+    pub const BUILTIN: u8 = b'B';
+    /// Which built-ins run from an image on the disk? Read only: `[MARKER, REPLACED]`, answered with
+    /// `[OK, count, (len, name)*]`, or `[UNKNOWN]` on an image that cannot replace any.
+    pub const REPLACED: u8 = b'Q';
     /// A device's driver died and was restarted.
     pub const EV_RESTARTED: u8 = 1;
     /// A device's driver died and its restart failed.

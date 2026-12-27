@@ -1376,7 +1376,7 @@ without a new image.
 
 **Recorded limitation (26.7):** on a development image, whoever holds the development key and can use the shell can
 run any code with a built-in service's authority. A faulty `fs` or `block-driver` can also damage the disk, and a
-reboot does not undo that. **Not built yet** (`backlog/149`).
+reboot does not undo that. `godspeed-pm` has no contract to match, so it cannot be replaced either.
 
 History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24; 2026-12-27).
 

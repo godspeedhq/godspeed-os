@@ -18,3 +18,5 @@ toml       = "0.8"
 jsonschema = "0.18"
 clap       = { version = "4", features = ["derive"] }
 fatfs      = "0.3"
+# `osdev service-file` writes and signs a `.gsp`: the same crate, at the same revision, that `godspeed-pm` reads one with.
+godspeed-package = { git = "https://github.com/godspeedhq/godspeed-cli", rev = "9afe4ed01838eeabc81ef835deb5bb0ca7a101a4", features = ["std"] }

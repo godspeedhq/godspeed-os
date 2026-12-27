@@ -1315,6 +1315,10 @@ rule in the same change, with its date added to that section's History line.
 > responsibility, because the supervisor already starts images it supplies. The kernel and the supervisor stay
 > irreplaceable, since the supervisor is the recovery anchor's one spawn (6.2) and ships inside the kernel image.
 
+> **Amendment 2026-12-27 (backlog/149), as built.** 14.1's "Not built yet" is removed: it is built and pinned by
+> `osdev test replace`. One narrowing found in building it is recorded there: a replacement's contract must match the
+> built-in's, and `godspeed-pm` has none, so it cannot be replaced.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

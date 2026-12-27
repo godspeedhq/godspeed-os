@@ -1495,6 +1495,10 @@ already has to guarantee.
 
 ---
 
+**A built-in's image from the disk, on a development image (CLAUDE.md 14.1, `utilities/12_restart.md` 2.1).** The one
+other case: the supervisor restarts a built-in from a file signed by the developer's own key, holding the bytes in its
+own memory (`services/supervisor/src/replace.rs`). The row stays the built-in's, and no release image can do it.
+
 ## 8. How Linux and Windows install a driver, and why ours is a different problem
 
 Worth knowing what the mainstream systems actually do here, because they solve a problem this design

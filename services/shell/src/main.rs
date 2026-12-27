@@ -2546,6 +2546,10 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "restart" => {
             if argc < 2 { gs::io::println(ctx, "usage: restart <name> [core]"); Err(ShellError::Unknown) }
             else {
+                #[cfg(development)]
+                if argc >= 3 && args[2] == "with" {
+                    return cmd_replace(ctx, cwd, args[1], if argc == 4 { args[3] } else { "" });
+                }
                 let core = if argc >= 3 { parse_u32(args[2]) } else { None };
                 cmd_restart(ctx, args[1], core)
             }
@@ -6401,6 +6405,10 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
         "restart" => help_block(ctx, "restart", "restart a service", &[
             ("restart <name>", "restart (re-placed per contract)", "restart pong"),
             ("restart <name> <core>", "restart on core <core>", "restart pong 2"),
+            #[cfg(development)]
+            ("restart <name> with <file>.gsp", "start it from this file until the next boot", "restart time with time.gsp"),
+            #[cfg(development)]
+            ("restart <name> with built-in", "back to this image's own", "restart time with built-in"),
             ("restart <a>,<b>,...", "restart several, each per its own contract (no core override)", "restart fs,events"),
         ], true),
         "reboot" => help_block(ctx, "reboot", "reset the machine, now or after a delay", &[
@@ -8280,10 +8288,31 @@ const ARCH: &str = env!("GODSPEED_ARCH");
 /// Pipeable like `about` (`version | write /ver.txt`). The SHA is stamped at build time by `build.rs`;
 /// a build with no git reports `unknown`. The architecture is reported because the same source builds
 /// for several ISAs, so a serial log or bug report must say which one it came from.
-fn cmd_version_os(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError> {
+fn cmd_version_os(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     out.line_fmt(ctx, format_args!("GodspeedOS {} {} ({})",
                                    env!("CARGO_PKG_VERSION"), ARCH, env!("GODSPEED_GIT_SHA")));
+    #[cfg(development)]
+    say_replaced(ctx, out);
     Ok(())
+}
+
+/// Which built-ins run from a file instead of this image, under `status` and `version`, so a result from a patched
+/// machine is never taken for the image's (CLAUDE.md 14.1). A development image only.
+#[cfg(development)]
+fn say_replaced(ctx: &ShellCtx, out: &mut Out) {
+    use godspeed_supcmd::supcmd;
+    let Some(m) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::REPLACED]) else {
+        return out.line_fmt(ctx, format_args!("development image - the supervisor did not say which services are replaced"));
+    };
+    let p = m.payload_bytes();
+    let count = if p.first() == Some(&supcmd::OK) { p.get(1).copied().unwrap_or(0) } else { 0 };
+    if count == 0 { return out.line_fmt(ctx, format_args!("development image - every service is this image's own")); }
+    let mut at = 2usize;
+    for _ in 0..count {
+        let Some(name) = p.get(at).and_then(|&l| p.get(at + 1..at + 1 + l as usize)) else { break };
+        at += 1 + name.len();
+        out.line_fmt(ctx, format_args!("REPLACED: {} - from a file, until the next boot", core::str::from_utf8(name).unwrap_or("?")));
+    }
 }
 
 /// The record-pipe-ONLY stage verbs: names that run inside a pipe and nowhere else. `whatis` reports
@@ -19310,12 +19339,14 @@ fn trace_chain(ctx: &ServiceContext, root: u32) -> Result<(), ShellError> {
     Ok(())
 }
 
-fn cmd_status(ctx: &ServiceContext) -> Result<(), ShellError> {
+fn cmd_status(ctx: &ShellCtx) -> Result<(), ShellError> {
     let t = build_status_table(ctx);
     { let mut o = Out::Console; t.to_grid(&mut OutSink { ctx, out: &mut o }); }
     if t.overflow() {
         gs::io::println_fmt(ctx, format_args!("status: more than {} rows shown (bounded)", REC_MAX_ROWS));
     }
+    #[cfg(development)]
+    say_replaced(ctx, &mut Out::Console);
     Ok(())
 }
 
@@ -20761,6 +20792,67 @@ fn cmd_restart(ctx: &ServiceContext, name: &str, core: Option<u32>) -> Result<()
         return run_list(ctx, "restart", name, |s| restart_one(ctx, s, None));
     }
     restart_one(ctx, name, core)
+}
+
+/// `restart <service> with <file>.gsp` and `restart <service> with built-in` (`utilities/12_restart.md` 2.1): the file
+/// is unpacked by the package manager's program, then the supervisor checks it, holds it in memory and restarts the
+/// service from it, answering why not when it will not. A development image only.
+#[cfg(development)]
+#[inline(never)]
+fn cmd_replace(ctx: &ShellCtx, cwd: &Cwd, name: &str, with: &str) -> Result<(), ShellError> {
+    use godspeed_supcmd::supcmd;
+    /// The supervisor reads up to 1 MiB from the disk and restarts the service before it answers.
+    const SECS: i64 = 60;
+    if with.is_empty() || name.contains(',') || name.contains('/') || name.is_empty() {
+        gs::io::println(ctx, "usage: restart <service> with <file>.gsp | built-in   (one service)");
+        return Err(ShellError::Unknown);
+    }
+    if is_core_service(name) {
+        gs::io::println(ctx, "restart: the supervisor cannot be replaced - it needs a new image");
+        return Err(ShellError::Denied);
+    }
+    let own = with == "built-in";
+    if !own {
+        if matches!(name, "fs" | "block-driver") {
+            gs::io::println_fmt(ctx, format_args!(
+                "warning: a fault in {} can damage the disk, and neither the built-in nor a reboot mends that.", name));
+        }
+        let mut pbuf = [0u8; PATH_MAX];
+        let Some(path) = resolve_or_err(ctx, cwd, with, &mut pbuf) else { return Err(ShellError::Unknown) };
+        let path = core::str::from_utf8(path).unwrap_or("");
+        let mut q = [0u8; 512];
+        godspeed_show(ctx, fmt_into(&mut q, format_args!("replace {} {}", name, path)))?;
+    }
+    if name == "shell" { gs::io::println(ctx, "restarting this shell - a new prompt follows"); }
+    let mut b = [0u8; 2 + supcmd::NAME_MAX];
+    if name.len() > supcmd::NAME_MAX { return Err(ShellError::Unknown); }
+    b[0] = supcmd::MARKER;
+    b[1] = if own { supcmd::BUILTIN } else { supcmd::REPLACE };
+    b[2..2 + name.len()].copy_from_slice(name.as_bytes());
+    let m = match gs::call::request_watched(ctx, "supervisor", &Message::from_bytes(&b[..2 + name.len()]), SECS, ctx) {
+        Ok(m) => m,
+        Err(e) => {
+            gs::io::println_fmt(ctx, format_args!("restart: the supervisor did not answer ({:?}) - `status` says what runs now", e));
+            return Err(ShellError::Unknown);
+        }
+    };
+    let p = m.payload_bytes();
+    match p.first() {
+        Some(&supcmd::OK) => {
+            gs::io::println_fmt(ctx, format_args!("restarted: {} - {}", name,
+                if own { "the image's own again" } else { "from the file, until the next boot" }));
+            Ok(())
+        }
+        Some(&supcmd::UNKNOWN) if own => {
+            gs::io::println_fmt(ctx, format_args!("restart: {} is already the image's own", name));
+            Ok(())
+        }
+        _ => {
+            let why = p.get(1..).and_then(|w| core::str::from_utf8(w).ok()).filter(|w| !w.is_empty()).unwrap_or("the supervisor gave no reason");
+            gs::io::println_fmt(ctx, format_args!("restart: {} not replaced - {}", name, why));
+            Err(ShellError::Unknown)
+        }
+    }
 }
 
 /// Restart ONE service. Used directly for a bare `restart <svc> [core]` and per-segment by the comma-list

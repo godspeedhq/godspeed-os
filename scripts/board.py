@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """ONE way to build a bootable image, for any of the four ports.
 
-    py scripts/board.py pi2 | pi4 | visionfive | x86  [--crash-window] [--card <script.gsh>]
+    py scripts/board.py pi2 | pi4 | visionfive | x86  [--crash-window] [--card <script.gsh>] [--development]
 
 `--card` bakes one gsh script into THIS image as the command `card`, so a hardware test is one word at the
 prompt instead of a page of typing. No other image has the command. Never release one built with it.
+
+`--development` builds in the PUBLIC half of your development key, and with it the command
+`restart <service> with <file>.gsp` (CLAUDE.md 14.1, utilities/12_restart.md). Never release one built with it.
 
 WHY THIS EXISTS. Four ports had four build interfaces, and the differences were not decorative -
 they cost two flashes and a bisect on 2026-09-22:
@@ -36,6 +39,7 @@ WHAT THIS FIXES, as rules rather than habits:
 The per-port scripts stay, and stay callable - this owns the POLICY, not the work.
 """
 import os
+import re
 import subprocess
 import sys
 import time
@@ -98,6 +102,28 @@ def fail(msg):
     sys.exit(1)
 
 
+# Words only the development shell holds (`say_replaced`, services/shell/src/main.rs).
+DEVELOPMENT_MARK = b"development image - every service is this image's own"
+
+
+def development_key():
+    """The PUBLIC half of the development key, from the file `osdev service-file` signs with. Only that line is kept."""
+    path = os.environ.get("GODSPEED_DEVELOPMENT_KEY_FILE")
+    if not path:
+        base = (os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME")
+                or os.path.join(os.path.expanduser("~"), ".config"))
+        path = os.path.join(base, "godspeed-development", "godspeed", "signing-key.toml")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.fullmatch(r'public = "(ed25519:[0-9a-f]{64})"', line.strip())
+                if m:
+                    return m.group(1)
+    except OSError as e:
+        fail("no development key at %s (%s) - utilities/12_restart.md says how to make one" % (path, e.strerror))
+    fail("%s holds no public key" % path)
+
+
 def main():
     argv = sys.argv[1:]
     if not argv or argv[0] in ("-h", "--help"):
@@ -119,9 +145,13 @@ def main():
         extra = extra[:i] + extra[i + 2:]
     # Set either way, so one left in the environment never puts the command into an ordinary image.
     os.environ["GODSPEED_CARD"] = card or ""
+    # Set either way, for the same reason.
+    development = "--development" in extra
+    extra = [a for a in extra if a != "--development"]
+    os.environ["GODSPEED_DEVELOPMENT_KEY"] = development_key() if development else ""
     for a in extra:
         if a not in ("--crash-window",):
-            fail("unknown flag %r. The flags are --crash-window and --card <script>.\n"
+            fail("unknown flag %r. The flags are --crash-window, --card <script> and --development.\n"
                  "        A board image is ALWAYS release - there is deliberately no way to ask\n"
                  "        for debug, because a debug kernel has faulted a board." % a)
 
@@ -157,6 +187,12 @@ def main():
             fail("%s is OLDER than this build - it was not regenerated.\n"
                  "        Flashing it would test the previous image." % rel)
         print("  %-42s %9d bytes" % (rel, os.path.getsize(p)))
+        # Read from the artifact itself: an ordinary image must not carry the command that replaces a built-in, and a
+        # development image that lacks it is not one. Each direction keeps the other honest about the marker.
+        with open(p, "rb") as f:
+            if (DEVELOPMENT_MARK in f.read()) != development:
+                fail("%s %s. Do not use this image." % (rel, "was built for development and has no `restart ... with`"
+                     if development else "carries `restart ... with`, which only a development image may"))
     # The notices that must travel with the image (docs/licensing.md 7). Never fails a board build; a gap is
     # printed as NOT RELEASABLE, and the release workflow runs it with --strict.
     print("")
@@ -168,6 +204,9 @@ def main():
     if card:
         print("")
         print("  *** TEST IMAGE - `card` at the prompt runs %s ***" % os.path.basename(card))
+    if development:
+        print("")
+        print("  *** DEVELOPMENT IMAGE - built-in services can be replaced from a file. Never release it. ***")
     if "--crash-window" in extra:
         print("")
         print("  *** CRASH-WINDOW IMAGE - NOT A NORMAL ONE ***")

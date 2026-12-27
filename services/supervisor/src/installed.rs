@@ -200,7 +200,7 @@ pub fn memory_limit(c: &check::Contract) -> u64 {
 }
 
 /// This machine's architecture, in the package format's spelling.
-fn this_arch() -> Option<&'static str> {
+pub fn this_arch() -> Option<&'static str> {
     Arch::ALL.into_iter().find(|a| env!("SUPERVISOR_TARGET").starts_with(a.as_str())).map(|a| a.as_str())
 }
 

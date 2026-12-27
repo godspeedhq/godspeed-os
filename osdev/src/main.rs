@@ -38,6 +38,7 @@
 //!   osdev validate | mkfs | script-disk | shell
 
 mod crc32;
+mod service_file;
 mod disk_image;
 mod qemu;
 mod fs_model;
@@ -134,6 +135,14 @@ enum Commands {
     Mkfs { image: String },
     /// Build a flashable GSFS data disk with a `.gsh` script baked in (run it on hardware).
     ScriptDisk { out: String, script: String },
+    /// Build one built-in service and pack it as a signed `.gsp`, for `restart <service> with <file>.gsp` on a
+    /// development image (backlog/149). Signed with the development key, never the package key.
+    ServiceFile {
+        service: String,
+        /// The board it is for: x86, pi2, pi4 or visionfive.
+        #[arg(long, default_value = "x86")]
+        board: String,
+    },
 }
 
 fn main() {
@@ -156,6 +165,7 @@ fn main() {
             cmd_conform(check, selftest, list, explain.as_deref()),
         Commands::Mkfs { image }     => cmd_mkfs(&image),
         Commands::ScriptDisk { out, script } => cmd_script_disk(&out, &script),
+        Commands::ServiceFile { service, board } => { service_file::cmd(&service, &board); }
     }
 }
 
@@ -1596,7 +1606,12 @@ fn cmd_image(mode: &str) {
     // the kernel to re-embed the supervisor this mode built (see that helper for
     // the stale-embed rationale). So no clean is needed here.
     match mode {
-        "bare-metal"  => cmd_build_bare_metal(),
+        "bare-metal"  => {
+            if std::env::var("GODSPEED_DEVELOPMENT_KEY").is_ok_and(|k| !k.is_empty()) {
+                println!("image: GODSPEED_DEVELOPMENT_KEY is set - a DEVELOPMENT IMAGE, never to be released");
+            }
+            cmd_build_bare_metal()
+        }
         "iommu-fault" => cmd_build_iommu_fault(),
         "blockdev"    => cmd_build_blockdev(),
         "perf"        => cmd_build_perf(),
@@ -1782,6 +1797,7 @@ fn cmd_test(suite: &str) {
         "adopt-storm"  => run_adopt_storm_test(),
         "bus-unanswered" => run_bus_unanswered_test(),
         "storage-adopt" => run_storage_adopt_test(),
+        "replace" => run_replace_test(),
         "counter"      => run_counter_test(),
         "examples"     => run_examples_test(),
         "reply-server" => run_reply_server_test(),
@@ -3080,6 +3096,63 @@ fn run_bus_unanswered_test() {
     gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
     gsfs_layout(persist);
     crate::shell_test::run_bus_unanswered(&image_path, persist, 4);
+}
+
+/// `osdev test replace` (backlog/149): a development image, signed for with a key of this test's own, whose built-ins
+/// are replaced from files. Each good file is the service's own binary with one string changed, so the serial log says
+/// whose bytes are running.
+fn run_replace_test() {
+    println!("\n=== replace: a built-in service restarted from a file ===");
+    const SEED: [u8; 32] = [7; 32];
+    // Every cargo this starts inherits it; no developer's key is read.
+    std::env::set_var("GODSPEED_DEVELOPMENT_KEY", godspeed_package::ManifestSignature::public_key(&SEED).to_string());
+    // Before the supervisor, which `embed_order_check.py` wants newest.
+    let ok = std::process::Command::new("cargo")
+        .args(["build", "--release", "-p", "fault-test", "--target", "x86_64-unknown-none"])
+        .status().is_ok_and(|s| s.success());
+    if !ok { eprintln!("build: fault-test FAILED"); std::process::exit(1); }
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let elf = |name: &str| service_file::trim_elf(&std::fs::read(format!("target/x86_64-unknown-none/release/{name}")).expect("service ELF"))
+        .expect("trim");
+    // The same length, so nothing in the binary moves.
+    let changed = |name: &str, from: &str, to: &str| {
+        let mut b = elf(name);
+        assert_eq!(from.len(), to.len());
+        let at = b.windows(from.len()).position(|w| w == from.as_bytes()).unwrap_or_else(|| panic!("{name} holds no `{from}`"));
+        b[at..at + to.len()].copy_from_slice(to.as_bytes());
+        b
+    };
+    let pack = |seed: &[u8; 32], name: &str, image: &[u8], extra: &str| {
+        let c = std::fs::read_to_string(format!("services/{name}/contracts/{name}.toml")).expect("contract") + extra;
+        service_file::pack(seed, name, "0.1.0", c.as_bytes(), godspeed_package::Arch::X86_64, image)
+    };
+    let time = changed("time", "time: starting", "time: REPLACED");
+    let good = pack(&SEED, "time", &time, "");
+    let mut damaged = good.clone();
+    let mid = damaged.len() / 2;
+    damaged[mid] ^= 0x55;
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_replace.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_layout(persist);
+    gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
+    gsfs_add_file(persist, "disk.gsp", &pack(&SEED, "block-driver", &changed("block-driver", "block-driver: AHCI HBA v", "BLOCK-REPLACEDAHCI HBA v"), ""));
+    gsfs_add_file(persist, "shell.gsp", &pack(&SEED, "shell", &changed("shell", "usage: restart <name>", "usage: RESTART <name>"), ""));
+    for (name, bytes) in [
+        ("time.gsp", good),
+        ("crash.gsp", pack(&SEED, "time", &elf("fault-test"), "")),
+        ("other-key.gsp", pack(&[9; 32], "time", &time, "")),
+        ("contract.gsp", pack(&SEED, "time", &time, "\n[placement]\ncore = 0\n")),
+        ("damaged.gsp", damaged),
+    ] {
+        gsfs_add_file_in(persist, "users/default", name, &bytes);
+    }
+    crate::shell_test::run_replace(&image_path, persist, 4);
 }
 
 /// `osdev test storage-adopt` (backlog/fixed/144): a storage driver started with no USB host, whose supervisor died before

@@ -313,6 +313,86 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     }
 }
 
+/// Where a built-in's replacement is unpacked: `<REPLACE_DIR><service>/`. Apart from `DIR`, so nothing that lists,
+/// installs or starts a package ever sees one.
+#[cfg(development)]
+pub const REPLACE_DIR: &str = "/system/services/godspeed/replace/";
+/// The publisher a replacement's manifest names, and the only one taken: an ordinary package is refused here, and
+/// `install` refuses this name.
+pub const BUILT_IN: &str = "built-in";
+/// The public half of the key a replacement must be signed by: the developer's own, given to the build
+/// (`GODSPEED_DEVELOPMENT_KEY`, `scripts/board.py --development`). A release image is built without it.
+#[cfg(development)]
+pub const DEVELOPMENT_KEY: &str = env!("GODSPEED_DEVELOPMENT_KEY");
+
+/// The replacement file `file` of the built-in `service`.
+#[cfg(development)]
+pub fn replace_path(service: &str, file: &str) -> Text {
+    text(format_args!("{}{}/{}", REPLACE_DIR, service, file))
+}
+
+/// Check the unpacked replacement of the built-in `service` from the disk (CLAUDE.md 14.1, backlog/149): signed by the
+/// development key and no other, naming this service, for this machine, with the very contract the image was built
+/// with (`contract_now`). What it asks for grants nothing; a contract that differs is a change that needs an image.
+/// The binary goes to `image` as in [`package`]; its size is the answer.
+#[cfg(development)]
+#[inline(never)]
+pub fn built_in(ctx: &ServiceContext, service: &str, arch: &str, contract_now: &str,
+                image: &mut dyn FnMut(u64, &[u8]) -> bool) -> Result<u64, Text> {
+    let mut fs = gs::fs::Fs::new(ctx);
+    let read = |fs: &mut gs::fs::Fs<'_>, file: &str, buf: &mut [u8]| -> Result<usize, Text> {
+        fs.read_into(replace_path(service, file).as_str(), buf)
+            .map_err(|e| text(format_args!("{} could not be read: {:?}", file, e)))
+    };
+    let mut m = [0u8; MANIFEST_MAX];
+    let ml = read(&mut fs, "manifest.toml", &mut m)?;
+    let mut s = [0u8; MSIG_MAX];
+    let sl = read(&mut fs, "manifest.sig", &mut s)?;
+    let sig = ManifestSignature::parse(core::str::from_utf8(&s[..sl]).unwrap_or(""))
+        .and_then(|g| g.verify(&m[..ml]).map(|()| g))
+        .map_err(|e| text(format_args!("the signature does not verify over manifest.toml ({:?})", e)))?;
+    if text(format_args!("{}", sig.key)).as_str() != DEVELOPMENT_KEY {
+        return Err(text(format_args!("it is not signed by the development key this image was built with")));
+    }
+    let mut arts = Artifacts::new();
+    let man = meta::manifest(core::str::from_utf8(&m[..ml]).unwrap_or(""), &mut arts)
+        .map_err(|b| text(format_args!("manifest.toml line {}: {}", b.line, b.why)))?.manifest;
+    if man.name.publisher() != BUILT_IN || man.name.name() != service {
+        return Err(text(format_args!("it is {}/{}, not the built-in {}", man.name.publisher(), man.name.name(), service)));
+    }
+    let layout: godspeed_package::Version = gs::program::LAYOUT_RELEASE.parse()
+        .map_err(|_| text(format_args!("this machine's layout release is not a version")))?;
+    if man.os_release < layout {
+        return Err(text(format_args!("it was built for GodspeedOS {}, which reads another layout at start", man.os_release)));
+    }
+    let mut c = [0u8; CONTRACT_MAX];
+    let cl = read(&mut fs, godspeed_package::CONTRACT_FILE, &mut c)?;
+    if Sha256Digest::of(&c[..cl]) != man.contract {
+        return Err(text(format_args!("contract.toml is not the contract the manifest names")));
+    }
+    // LINE BY LINE, so a checkout's line endings are not a difference.
+    if !core::str::from_utf8(&c[..cl]).unwrap_or("").lines().eq(contract_now.lines()) {
+        return Err(text(format_args!("its contract is not the one this image was built with - a changed contract needs a new image")));
+    }
+    let art = *man.artifacts.iter().find(|a| a.arch.as_str() == arch)
+        .ok_or_else(|| text(format_args!("it holds no {} binary, and this machine is {}", arch, arch)))?;
+    let bin = replace_path(service, "image.elf");
+    let mut v = ArtifactVerifier::new(art);
+    let mut chunk = [0u8; gs::fs::IO_CHUNK];
+    let mut off = 0u64;
+    while off < art.size {
+        let want = ((art.size - off) as usize).min(chunk.len());
+        let got = fs.read_at(bin.as_str(), off, &mut chunk[..want])
+            .map_err(|e| text(format_args!("the binary could not be read: {:?}", e)))?;
+        if got == 0 { break; }
+        v.update(&chunk[..got]).map_err(|e| text(format_args!("the binary is not the one the manifest names ({:?})", e)))?;
+        if !image(off, &chunk[..got]) { return Err(text(format_args!("the binary is larger than a service image may be"))); }
+        off += got as u64;
+    }
+    v.finish().map_err(|e| text(format_args!("the binary is not the one the manifest names ({:?})", e)))?;
+    Ok(art.size)
+}
+
 /// Check `<DIR><publisher>/<name>/<version>` from the disk.
 ///
 /// `arch`, when given, is the only architecture accepted - the supervisor passes this machine's, since an image

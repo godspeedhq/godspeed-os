@@ -1470,6 +1470,7 @@ version = "0.34.0"
 dependencies = [
  "clap",
  "fatfs",
+ "godspeed-package",
  "jsonschema",
  "serde",
  "serde_json",

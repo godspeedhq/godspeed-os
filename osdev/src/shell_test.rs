@@ -13601,6 +13601,128 @@ pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// `osdev test replace` (backlog/149): `restart <service> with <file>.gsp` on `time`, `block-driver` and the shell, what
+/// is refused, the fall back from a build that crashes, a supervisor's own death, and a reboot.
+pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("replace: PASS - {}", $label); pass += 1; }
+        else { println!("replace: FAIL - {}", $label); fail += 1; }
+    }; }
+    let mut whole: Vec<u8> = Vec::new();
+    {
+        let (mut child, buf, mut w) = boot_shell(image_path, persist_path, smp, "replace");
+        let mut cursor = 0usize;
+        macro_rules! run { ($c:expr, $secs:expr) => {{
+            send(&mut w, concat!($c, "\r").as_bytes());
+            collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+        }}; }
+        let count = |what: &str| String::from_utf8_lossy(&buf.lock().unwrap()).matches(what).count();
+        let wait = |what: &str, n: usize, secs: u64| {
+            let end = std::time::Instant::now() + Duration::from_secs(secs);
+            while std::time::Instant::now() < end {
+                if count(what) >= n { return true; }
+                thread::sleep(Duration::from_millis(200));
+            }
+            false
+        };
+        check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
+        thread::sleep(Duration::from_secs(5));
+        check!(run!("status", 20).contains("every service is this image's own"), "a boot starts the image's own services");
+
+        // Refused, and the running service left alone.
+        let starts = count("time: starting");
+        for (cmd, why) in [
+            ("restart time with /users/default/other-key.gsp", "not signed by the development key"),
+            ("restart time with /users/default/contract.gsp", "its contract is not the one"),
+            ("restart time with /users/default/damaged.gsp", "not the one the manifest names"),
+            ("restart events with /users/default/time.gsp", "not a build of the built-in events"),
+            ("restart supervisor with /users/default/time.gsp", "cannot be replaced"),
+        ] {
+            send(&mut w, format!("{cmd}\r").as_bytes());
+            let out = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).unwrap_or_default();
+            check!(out.contains(why), format!("refused: {why}"));
+        }
+        check!(run!("godspeed install /users/default/time.gsp", 60).contains("does not trust"), "installing one as a package is refused");
+        check!(count("time: starting") == starts, "and nothing was stopped by any of them");
+
+        // time: replaced, killed, and the new bytes come back.
+        check!(run!("restart time with /users/default/time.gsp", 60).contains("restarted: time - from the file"), "time is replaced");
+        check!(wait("time: REPLACED", 1, 10), "the file's bytes are running");
+        check!(run!("status", 20).contains("REPLACED: time"), "status says so");
+        check!(run!("version", 20).contains("REPLACED: time"), "version says so");
+        let _ = run!("kill time", 20);
+        check!(wait("time: REPLACED", 2, 20), "killed, it comes back from the file's bytes");
+        let _ = run!("restart time", 20);
+        check!(wait("time: REPLACED", 3, 20), "restarted, it is still the file's");
+
+        // The supervisor dies: the next one reads the file again.
+        let _ = run!("kill supervisor", 30);
+        check!(wait("time still runs from its replacement, read again", 1, 40), "a respawned supervisor reads it back");
+        let _ = run!("kill time", 20);
+        check!(wait("time: REPLACED", 4, 30), "and restarts from it");
+
+        // A build that crashes.
+        let own = count("time: starting");
+        let _ = run!("restart time with /users/default/crash.gsp", 60);
+        check!(wait("going back to the BUILT-IN", 1, 40), "a build that keeps crashing is given up");
+        check!(wait("time: starting", own + 1, 20), "and the built-in runs again");
+        thread::sleep(Duration::from_secs(2));
+        check!(run!("status", 20).contains("every service is this image's own"), "and status says so");
+
+        // block-driver: the file is on the disk it serves.
+        check!(run!("restart block-driver with /disk.gsp", 60).contains("restarted: block-driver - from the file"), "block-driver is replaced");
+        check!(wait("BLOCK-REPLACED", 1, 20), "the file's bytes are running");
+        let mut read = String::new();
+        for _ in 0..5 {
+            read = run!("read /t.txt", 40);
+            if read.contains("the-disk-came-back") { break; }
+            thread::sleep(Duration::from_secs(2));
+        }
+        check!(read.contains("the-disk-came-back"), "and the disk is served through it");
+        let n = count("BLOCK-REPLACED");
+        let _ = run!("kill block-driver", 20);
+        check!(wait("BLOCK-REPLACED", n + 1, 20), "killed, it comes back with the disk away");
+        check!(run!("restart block-driver with built-in", 40).contains("the image's own again"), "and goes back when asked");
+
+        // The shell, from inside itself.
+        send(&mut w, b"restart shell with /shell.gsp\r");
+        check!(wait("supervisor: shell now starts from its REPLACEMENT", 1, 60), "the shell is replaced");
+        thread::sleep(Duration::from_secs(6));
+        cursor = buf.lock().unwrap().len();
+        check!(run!("restart", 20).contains("usage: RESTART"), "the new prompt is the file's shell");
+        check!(run!("status", 20).contains("REPLACED: shell"), "and it says so of itself");
+        check!(count("KERNEL PANIC") == 0, "the kernel did not panic");
+        let _ = child.kill();
+        let _ = child.wait();
+        whole.extend_from_slice(&buf.lock().unwrap());
+    }
+    // The same disk, booted again.
+    thread::sleep(Duration::from_millis(500));
+    {
+        let (mut child, buf, mut w) = boot_shell(image_path, persist_path, smp, "replace");
+        let mut cursor = 0usize;
+        check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "it boots again");
+        thread::sleep(Duration::from_secs(8));
+        send(&mut w, b"status\r");
+        let st = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+        check!(st.contains("every service is this image's own"), "after a reboot every service is the image's own");
+        send(&mut w, b"kill supervisor\r");
+        thread::sleep(Duration::from_secs(10));
+        send(&mut w, b"status\r");
+        thread::sleep(Duration::from_secs(4));
+        let all = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+        check!(!all.contains("read again") && !all.contains("REPLACED"), "and a supervisor killed then finds nothing left from before");
+        check!(!all.contains("KERNEL PANIC"), "the kernel did not panic");
+        let _ = child.kill();
+        let _ = child.wait();
+        whole.extend_from_slice(&buf.lock().unwrap());
+    }
+    let _ = std::fs::write("build/tests/replace_serial.log", &whole);
+    println!("\nreplace: {pass} passed, {fail} failed (serial: build/tests/replace_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `osdev test upload` (backlog/fixed/140): `upload` against `scripts/upload_server.py` on loopback, which QEMU's user
 /// network brings to the guest as 10.0.2.2. The server prints each body's SHA-256; the file's own is checked against it.
 pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u32) {

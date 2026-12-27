@@ -46,6 +46,8 @@ mod http;
 mod https;
 mod meta;
 mod packages;
+#[cfg(development)]
+mod replace;
 mod source;
 mod speed;
 mod speed_lines;
@@ -183,6 +185,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             (None, _) => unpack(&ctx, &mut r, file, false, false),
             (Some("accept-old"), None) => unpack(&ctx, &mut r, file, true, false),
             _ => r.fail("usage", "godspeed install <file>.gsp [yes] [accept-old]", "a package file, as the CLI writes one"),
+        },
+        // `restart <service> with <file>.gsp`, its first half: the shell resolved the path. A development image only.
+        #[cfg(development)]
+        (Some("replace"), Some(service)) => match (words.next(), words.next()) {
+            (Some(file), None) => replace::unpack(&ctx, &mut r, service, file),
+            _ => r.fail("usage", "restart <service> with <file>.gsp", "one built-in service, and one package file"),
         },
         (Some("install"), None) => r.fail("usage", "godspeed install <publisher/name>[@version]", "a fetched package to install"),
         // What installing a package takes: its requirements, resolved, in the order to install them (`install.rs`).

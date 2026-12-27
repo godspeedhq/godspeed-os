@@ -67,6 +67,42 @@ use godspeed_usb::usbdev;
 // come through this channel. The reply status is one byte, so a caller can log the truth rather than
 // assume success.
 
+/// `REPLACE` and `BUILTIN` on an image that is not a development one: it can do neither.
+#[cfg(not(development))]
+fn replace_command(_: &ServiceContext, _: &mut NameCapMap, _: &UsbState, _: &installed::Installed, _: bool, _: &str)
+    -> Result<bool, check::Text> { Ok(false) }
+
+/// Start the built-in `name` from its unpacked replacement (`to_file`), or from its own image again (CLAUDE.md 14.1,
+/// backlog/149). Everything that can refuse is asked before the running service is stopped. `Ok(false)`: asked to put
+/// back one that is not replaced.
+#[cfg(development)]
+#[inline(never)]
+fn replace_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &installed::Installed, to_file: bool, name: &str)
+    -> Result<bool, check::Text> {
+    let say = |args: core::fmt::Arguments<'_>| {
+        let mut t = check::Text::new();
+        let _ = core::fmt::Write::write_fmt(&mut t, args);
+        t
+    };
+    if name == "supervisor" { return Err(say(format_args!("the supervisor cannot be replaced - it needs a new image"))); }
+    if !to_file && !map.replaced.is(name) { return Ok(false); }
+    if inst.holds(name) { return Err(say(format_args!("an installed package drives its device, so {} is not running", name))); }
+    if to_file { map.replaced.load(ctx, name)?; } else { map.replaced.forget(name); }
+    // Recorded while `fs` still serves: it may be the one replaced.
+    map.replaced.record(ctx);
+    ctx.log_fmt(format_args!("supervisor: {} now starts from {}", name, if to_file { "its REPLACEMENT" } else { "the BUILT-IN" }));
+    let running = name_alive(ctx, name);
+    // Not running and not kept running (`copier`, a USB device's driver with no device): its next start is the new one.
+    if !running && !(is_watched(name) && usb.wanted(name)) { return Ok(true); }
+    if running { let _ = ctx.kill(name); }
+    if respawn_retry(ctx, map, usb, name) { return Ok(true); }
+    if !to_file { return Err(say(format_args!("the built-in did not start"))); }
+    map.replaced.forget(name);
+    let back = respawn_retry(ctx, map, usb, name);
+    map.replaced.record(ctx);
+    Err(say(format_args!("it could not be started - {}", if back { "the built-in is running again" } else { "and neither could the built-in" })))
+}
+
 /// Handle a command and answer it. Returns false if this was not a command at all.
 ///
 /// The reply is NON-BLOCKING and the reply cap is reclaimed either way: a caller that has gone away
@@ -84,7 +120,7 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
     // A PACKAGE is narrower: its install, uninstall and handover are also done for a sender that held
     // PACKAGE_CONTROL, which no syscall checks and so cannot `Kill` anything. `godspeed-pm` holds that one, not
     // SERVICE_CONTROL (narrowed 2026-12-13). Restarting or starting a built-in service still needs SERVICE_CONTROL.
-    let services = payload.len() > 1 && matches!(payload[1], supcmd::RESTART | supcmd::SPAWN);
+    let services = payload.len() > 1 && matches!(payload[1], supcmd::RESTART | supcmd::SPAWN | supcmd::REPLACE | supcmd::BUILTIN);
     let packages = payload.len() > 1 && matches!(payload[1], supcmd::INSTALL | supcmd::UNINSTALL | supcmd::HANDOVER);
     let refused: Option<&[u8]> = if services && !sender.sender_controls {
         Some(b"refused: the sender does not hold service_control (CLAUDE.md 14.4)")
@@ -180,6 +216,25 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
         if inst.stop(ctx, pkg) { supcmd::OK } else { supcmd::UNKNOWN }
     } else if payload.len() == 2 && payload[1] == supcmd::INSTALLED {
         body_len = inst.answer(ctx, &mut body);
+        supcmd::OK
+    } else if cfg!(development) && payload.len() > 2 && matches!(payload[1], supcmd::REPLACE | supcmd::BUILTIN) {
+        let name = core::str::from_utf8(&payload[2..]).unwrap_or("");
+        match replace_command(ctx, map, usb, inst, payload[1] == supcmd::REPLACE, name) {
+            Ok(true) => supcmd::OK,
+            Ok(false) => supcmd::UNKNOWN,
+            Err(why) => {
+                ctx.log_fmt(format_args!("supervisor: {} NOT replaced: {}", name, why.as_str()));
+                let w = why.as_str().as_bytes();
+                let len = w.len().min(body.len() - 1);
+                body[0] = supcmd::FAILED;
+                body[1..1 + len].copy_from_slice(&w[..len]);
+                body_len = 1 + len;
+                supcmd::FAILED
+            }
+        }
+    } else if cfg!(development) && payload.len() == 2 && payload[1] == supcmd::REPLACED {
+        #[cfg(development)]
+        { body_len = map.replaced.answer(&mut body); }
         supcmd::OK
     } else if payload.len() == 2 && payload[1] == supcmd::MANAGED {
         body_len = managed_answer(map, usb, inst, &mut body);
@@ -1010,6 +1065,8 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
             &contract_peers[..n]
         }
     };
+    #[cfg(development)]
+    let image = state.replaced.image(ctx, name).unwrap_or(image);
     let mut req = godspeed_sdk::service_context::SpawnRequest::new(image, name);
     // An explicit core from the caller wins (a RESTART override, 14.4), and is STRICT. Otherwise the row's, which
     // is what the contract says: STRICT when the contract REQUIRES it (`core`, carried in the row's flags), a
@@ -1118,6 +1175,8 @@ mod meta;
 #[path = "../../godspeed-pm/src/check.rs"]
 mod check;
 mod installed;
+#[cfg(development)]
+mod replace;
 
 /// The built-in driver of a USB device, by its vendor and product (`usb_matches`), if this image has one - and, given
 /// the host the device is on, only one wired to that host: the dongle bound by `ehci` is not `wifi-usb`'s, whose peer
@@ -1247,6 +1306,9 @@ struct NameCapMap {
     owed: core::cell::Cell<u64>,
     /// Which built-in drivers wait because a running package may hold their device ([`HeldBack`]).
     held: core::cell::Cell<HeldBack>,
+    /// Which built-ins start from an image on the disk, on a development image (`replace.rs`).
+    #[cfg(development)]
+    replaced: replace::Replaced,
 }
 
 /// THE BUILT-IN DRIVERS A SUPERVISOR DOES NOT START YET. One that was respawned finds packages already running, and
@@ -1294,6 +1356,8 @@ impl NameCapMap {
             next_core: core::cell::Cell::new(0),
             owed: core::cell::Cell::new(0),
             held: core::cell::Cell::new(HeldBack::Nobody),
+            #[cfg(development)]
+            replaced: replace::Replaced::new(),
         }
     }
     /// Hold `cap` for the caller of the spawn that produced it, freeing any cap held before.
@@ -2691,6 +2755,15 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // PACKAGES ALREADY RUNNING mean this is a respawn, and they may hold devices. Settled before any driver is started.
     name_map.held.set(installed::held_at_start(&ctx));
 
+    // A service this supervisor keeps already running means the same: what its predecessor had replaced is read back
+    // now, before anything is started, when `fs` can answer, and after the boot set otherwise.
+    #[cfg(development)]
+    {
+        let respawned = managed_alive(&ctx).iter().any(|&a| a);
+        name_map.replaced.at_start(respawned);
+        if respawned && name_alive(&ctx, "fs") { name_map.replaced.settle(&ctx); }
+    }
+
     // Path C / Phase 5: the kernel boots the supervisor directly (init is removed), so the
     // supervisor now spawns `events` - moved here from init. events is not TCB (§11.3): retry
     // once on failure and continue without it (logging never depended on it: `ctx.log()` writes the
@@ -3113,6 +3186,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // respawned supervisor adopts the ones still running rather than starting a second (`installed.rs`).
     let mut inst = installed::Installed::new(&ctx);
     inst.boot(&ctx);
+    // The installed list was read, so `fs` answers (or never will): the same moment serves the replacements' record.
+    #[cfg(development)]
+    if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
     name_map.held.set(inst.held_back(&ctx));
 
     // Death-notification restart loop (H11 ph6; extended for fs + block-driver in Phase D).
@@ -3142,6 +3218,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             name_map.release_handoff(&ctx);
         }
         inst.try_boot(&ctx);
+        #[cfg(development)]
+        if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
         name_map.held.set(inst.held_back(&ctx));
         // DRAIN WHAT IS ALREADY QUEUED, THEN SWEEP. The sweep ran after every single message, so after a
         // multi-kill it found the services whose notifications were still QUEUED behind this one, respawned
@@ -3273,6 +3351,8 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
     }
     if !name.is_empty() && is_watched(name) {
         ctx.log_fmt(format_args!("supervisor: {} died, restarting{}", name, How(how)));
+        #[cfg(development)]
+        let gave_up = how.first() != Some(&death::KILLED) && name_map.replaced.ended(ctx, name);
         if respawn_retry(ctx, name_map, usb, name) {
             ctx.log_fmt(format_args!("supervisor: {} restarted", name));
             events.note(ctx, supcmd::EV_RESTARTED, name, 0, 0);
@@ -3280,6 +3360,8 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
             ctx.log_fmt(format_args!("supervisor: {} restart FAILED", name));
             events.note(ctx, supcmd::EV_RESTART_FAILED, name, 0, 0);
         }
+        #[cfg(development)]
+        if gave_up { name_map.replaced.record(ctx); }
     }
 }
 
