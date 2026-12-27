@@ -69,24 +69,18 @@ journal has no test yet.
 | 60 | 40 | 0 | PASS |
 | 100 | 25 | 1 | FAIL: `wifi-usb` not back; one file "older than it could be" |
 
-- **One core stopped, and the kernel panicked (2026-12-27; cause found and fixed, the storm on the board is OPEN).**
-  Three times on the VisionFive, within a minute of a boot. A core going idle installed a page table that did not map
-  the kernel, so it could fetch neither its next instruction nor the handler that would have reported the fault. The
-  other cores noticed ten seconds later and stopped the machine, as they should.
-  - **Cause.** A core turned its interrupts on and announced itself ready a moment before it recorded the page table its
-    idle loop comes back to. A wake in that moment switched it into a task first. Coming back, it recorded the TASK's
-    table as the idle one. Nothing was wrong until that task was killed and its table's memory reused. It was decided at
-    boot, which is why one boot ran 100 rounds and another stopped in its first. Every port has the gap; the VisionFive
-    prints a line in it.
-  - **Fix.** A core runs no task until it has recorded its idle table (`CORE_CAN_IDLE`, `task/scheduler.rs`). On RISC-V a
-    switch also checks that the table it is about to install maps the kernel, and says what it found if it does not.
-  - **Shown in QEMU** with the gap stretched to 300 ms: the kernel without the fix panicked in round 1; with it, 12 rounds
-    of 12, the supervisor respawned 6 times. One run of each.
-- **A file holds two writes (2026-12-27, OPEN).** Fourth storm on the fixed kernel: `f3` was right up to byte 32004, the
-  start of its tenth chunk, and older data followed. `fs` had answered yes to every chunk, and the rename came after.
-  `xhci` was killed six times in the seven seconds before. Likely, not proven: the USB stick took the chunk into its
-  own memory, and the port reset that a new `xhci` does lost it. `fs` re-mounts after such an error, but nothing tells
-  whoever was part way through a file. The metadata was whole.
+- **One core stopped, and the kernel panicked** (three times, 2026-12-27). Found and fixed: `backlog/fixed/158`.
+- **A file holds two writes (2026-12-27, OPEN, cause proven).** `xhci` answers a run of file data when it HOLDS it, and
+  writes it up to 10 ms later with the runs that follow (`services/xhci/src/msc.rs`, WRITE GATHERING). If it dies in
+  between, those runs are gone and nobody is told. The writer sends again only the one run that failed.
+  - **Shown** by `chaos max-carnage xhci 60 yes verify pace 1500`, twice in two minutes. One file: chunks 0 to 11 from
+    write 1, chunks 12 to 15 from write 6. `fs` lived throughout, the one request that failed was the write of chunk 12,
+    and it went in when asked again. The other: chunks 0 to 14 old, 15 new. `xhci` holds sixteen such runs at most.
+  - **The checksum does not catch it,** as the comment there says it does: the blocks still hold an earlier file's data,
+    whose checksum is good.
+  - **It is not only chaos.** Whatever writes a file in chunks and sends a failed chunk again can lose the ones before.
+- **7090 pages that did not come back were `chaos`'s own.** Its last request for a `mem-pressure` waited with a supervisor
+  that had just been killed, which started it two seconds after `chaos` had tidied up.
 - **The endpoint was not a leak.** A service started late in a boot gets no reply mailbox (`backlog/74`) and may get one
   when it is restarted. The check now allows one for each service.
 - **The unheard word was `verify`'s fault.** `chaos` said it once, and a program with no reply mailbox can lose a message
