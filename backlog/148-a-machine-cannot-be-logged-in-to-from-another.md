@@ -130,7 +130,7 @@ besides this entry, found by searching the source on 2026-12-27:
 - **A new kernel or supervisor cannot be put on from afar** (`backlog/150`). Services can, on a development image.
 - **A kernel panic is shown on its screen alone.**
 
-## The second session (proposed 2026-12-27, not agreed)
+## The second session (agreed 2026-12-27)
 
 Two services: `remote`, which holds the connection and the keys, and `remote-shell`, the shell's own program started under a
 second name.
@@ -147,7 +147,7 @@ the other machine  <- SSH ->  net-stack  <->  remote  <- IPC ->  remote-shell
   (CLAUDE.md 8.9). To wait for a key it asks with a deadline and asks again. `[q]` is the same question with no wait.
 - **`remote` holds no privilege.** The supervisor starts both. The authority of a session is `remote-shell`'s, the same as the
   local shell's. Whoever controls `remote` controls what is typed there, as with a keyboard driver (CLAUDE.md 6.4).
-- **`remote-shell` starts at a login and ends with it**, so nothing of one session is left for the next. The local shell, and
+- **`remote-shell` serves one login and ends with it**, and the supervisor starts the next one to wait, so nothing of one session is left for the next. The local shell, and
   the screen, are not involved.
 - **`ssh <address> <command>` runs one command** and sends back its output alone, with no log lines in it. This is what a script
   or an agent needs.
@@ -155,15 +155,20 @@ the other machine  <- SSH ->  net-stack  <->  remote  <- IPC ->  remote-shell
 What the first version does not do, each refused by name:
 
 - More than one session at a time.
-- `observe` live and installed apps, which draw on the machine's own screen. `observe now` works, and `edit`, being part of the
-  shell, is to be tried.
+- `observe`, `chaos` and installed apps, which write to the machine's own screen themselves. That includes `observe now`,
+  which an earlier version of this page said would work.
+- `ask` and `godspeed`, whose services are wired to answer `shell` and no other.
+- `edit`, being part of the shell, is to be tried.
 
-**Found while building the layer:** the SDK's own waits read the keyboard for `q` (three loops in
-`sdk/rust/src/service_context.rs`), past the layer. In a remote session `q` would do nothing during a long request until those ask
-the command's watch for the key. Part of step 2.
+**Found while building it:**
 
-To settle while building: the shell's scratch folder is one fixed path and must be each shell's own, and the memory of a second
-shell on the Pi 2.
+- The SDK's own waits read the keyboard for `q`, past the layer. They now ask the command's watch for the key.
+- Each shell empties its scratch folder at first use, so two shells on one folder would take each other's files. Each has its own.
+- The kernel allows six send peers, and `remote-shell` needs `remote` as well, so it is not given `console`, which it does not
+  draw on.
+
+To settle: the memory of a second shell on the Pi 2, and one program used by both shells at the same moment (the second is told it
+could not be started).
 
 ## The next step
 
