@@ -528,7 +528,7 @@ pub fn run(image_path: &Path, smp: u32) {
            "net listen: a HOST TCP client sent bytes into the guest and got them back");
 
     // A caller that leaves without a word is noticed when it leaves, not when its 10 seconds are up.
-    let _ = collect_until(&buf, &mut cursor, b"waiting for the next connection", Duration::from_secs(10));
+    let first = collect_until(&buf, &mut cursor, b"waiting for the next connection", Duration::from_secs(10)).unwrap_or_default();
     drop(TcpStream::connect("127.0.0.1:18080"));
     let left = std::time::Instant::now();
     let gone = collect_until(&buf, &mut cursor, b"waiting for the next connection", Duration::from_secs(20)).unwrap_or_default();
@@ -537,8 +537,8 @@ pub fn run(image_path: &Path, smp: u32) {
 
     // Stop it rather than waiting out the 25s, then let the prompt come back.
     send(&mut write_half, b"q");
-    let served = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).unwrap_or_default();
-    check!(served.contains("accepted a connection"),
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40));
+    check!(first.contains("accepted a connection"),
            "net listen: the guest accepted the connection through ACCEPT's embedded capability");
 
     // tcp to a CLOSED host port: the peer resets, and the transaction must be ANSWERED as failed.
