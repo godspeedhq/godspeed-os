@@ -138,7 +138,8 @@ dns      192.168.4.1
 - **link** - which link is up: `up via the cable` or `down - no cable` on a single-link backend (the
   e1000, QEMU's), and on every board with a radio bridge (the Pi 2, the Pi 4, the VisionFive, the PCs'
   RTL8168) `up via the cable`, `up via wifi (the cable is out)` or `down - no cable, and the radio is
-  not joined`. When it says down,
+  not joined`. After `net use wifi` it says the radio was chosen, and `up via the cable for now` while the
+  chosen radio is not joined. When it says down,
   the address lines below say so too rather than showing the last address held.
 - **nic-mac** - the MAC read off the chip, and whether the chip reset succeeded (queries
   `nic-driver`; `TIMEOUT` here means MMIO is not reaching the chip).

@@ -14435,6 +14435,15 @@ fn net_links(ctx: &ShellCtx, req: &[u8]) -> Result<NetLinks, &'static str> {
     }
 }
 
+/// What `net` says while the cable carries the frames. A machine told to use the radio whose radio is not joined yet
+/// is on the cable too, and saying only that reads as if `net use wifi` had not been heard.
+fn cable_words(ctx: &ShellCtx) -> &'static str {
+    match net_links(ctx, &[11]) {
+        Ok(l) if l.chosen => "up via the cable for now - wifi is chosen (`net use wifi`) and takes over once its radio is joined",
+        _ => "up via the cable",
+    }
+}
+
 /// The links as `net list` shows them: `f(link, state, network, in use)` for the cable, then each radio that is
 /// running. The radio's state is its own service's word (`wifi_hardware_rows`), the rest is `nic-driver`'s.
 fn net_list_rows(ctx: &ShellCtx, mut f: impl FnMut(&str, &str, &[u8], bool)) -> Result<NetLinks, &'static str> {
@@ -14647,7 +14656,7 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 // slow cable.
                 let chosen = p[8] >= 2 && matches!(net_links(ctx, &[11]), Ok(l) if l.chosen && l.cable);
                 out.line_fmt(ctx, format_args!("link     {}", match p[8] {
-                    1 => "up via the cable",
+                    1 => cable_words(ctx),
                     2 | 3 if chosen => "up via wifi, chosen with `net use wifi` (the cable is in; `net use auto` goes back to it)",
                     2 | 3 => "up via wifi (the cable is out)",   // 3: a USB dongle's radio
                     _ => "down - no cable, and the radio is not joined",
@@ -14660,7 +14669,7 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 // The carrier in the same words as the eight- and nine-byte answers above. A backend with
                 // a radio answers nine bytes while the cable is out, so a long answer is the cable's; on
                 // the PCs `link up via wifi` and this line are the two halves of one switch.
-                out.line(ctx, if nic_link_up { "link     up via the cable" } else { "link     down - no cable" });
+                out.line_fmt(ctx, format_args!("link     {}", if nic_link_up { cable_words(ctx) } else { "down - no cable" }));
                 let rx_len = u16::from_le_bytes([p[9], p[10]]);
                 let tx_cnt = u16::from_le_bytes([p[11], p[12]]);
                 let rx_cnt = u16::from_le_bytes([p[13], p[14]]);

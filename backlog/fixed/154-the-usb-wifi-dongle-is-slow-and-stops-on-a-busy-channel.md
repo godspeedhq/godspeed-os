@@ -34,6 +34,12 @@ With the gain following the noise by itself, on the same channel: 1.0 MiB/s down
 `net speed`, then 1.1 MiB/s after a sweep, and 1.1 and 1.0 MiB/s after the driver was restarted. What made the noise was
 not measured.
 
+## The access point drops the dongle, seen
+
+2026-12-27, 12:51, on the VisionFive, not staged: as `net use wifi` moved the link to a dongle that had carried nothing for
+13 minutes, the access point sent a deauthentication (reason 2). `wifi-usb` said so and had joined again 1.1 s later.
+What `net` said in the meantime is `backlog/fixed/156`.
+
 ## After a storm
 
 One image with all of it built in, on the VisionFive, 2026-12-27: `chaos max-carnage all-services 100` (seed 438766547505)
@@ -43,7 +49,5 @@ killed 767 times with no kernel panic. The same 15 services were running after i
 
 ## What is left
 
-- **A lost association is now noticed, but has not been seen on hardware.** Until now nothing looked for the access point
-  ending it, so the driver went on saying it was joined.
 - **A quiet channel has not been measured with the final code.**
 - **12 to 16 % of the access point's frames are still sent twice.** None of the fixes moved that.
