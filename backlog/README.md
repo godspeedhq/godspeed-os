@@ -64,7 +64,6 @@ stays in CLAUDE.md and is not a backlog item.
 - [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
 - [148](148-a-machine-cannot-be-logged-in-to-from-another.md) A machine cannot be logged in to from another: `remote`, over SSH (after v1)
-- [149](149-a-fix-to-one-built-in-service-needs-a-whole-new-image.md) A fix to one built-in service needs a whole new image and a card swap
 - [150](150-trying-a-new-kernel-needs-a-card-or-stick-swap.md) Trying a new kernel or supervisor needs a card or stick swap
 
 ## Fixed
@@ -140,7 +139,7 @@ Each file's name says what it was.
 [124](fixed/124-the-tools-were-reviewed-as-gently-as-the-library.md)
 [126](fixed/126-there-is-no-guide-to-porting-a-driver-only-the-rule.md)
 [128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md) [130](fixed/130-the-kernel-still-made-five-small-choices.md) [119](fixed/119-there-is-no-way-to-measure-the-network-s-speed.md) [131](fixed/131-the-t630-xhci-would-not-reset-until-the-dongle-was-pulled.md) [132](fixed/132-an-upload-ran-at-9-kib-s-whatever-the-link.md) [134](fixed/134-the-wyse-double-faulted-half-a-second-into-chaos.md)
-[87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md) [138](fixed/138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) [136](fixed/136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md) [139](fixed/139-what-136-left-open-on-the-pi-4-s-network.md) [140](fixed/140-there-is-no-upload-utility.md) [144](fixed/144-a-storage-driver-adopted-without-its-disk-is-left-without-it.md) [145](fixed/145-an-upload-hands-over-one-kib-at-a-time.md) [142](fixed/142-a-resource-owner-is-not-told-its-last-capability-is-gone.md) [146](fixed/146-the-pi-4-s-cable-driver-restarts-with-its-ring-counts-at-zero.md) [143](fixed/143-a-driver-asked-for-while-the-bus-reporter-is-down-is-never-started.md) [147](fixed/147-a-respawned-supervisor-starts-a-driver-on-a-card-a-package-holds.md)
+[87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md) [138](fixed/138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) [136](fixed/136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md) [139](fixed/139-what-136-left-open-on-the-pi-4-s-network.md) [140](fixed/140-there-is-no-upload-utility.md) [144](fixed/144-a-storage-driver-adopted-without-its-disk-is-left-without-it.md) [145](fixed/145-an-upload-hands-over-one-kib-at-a-time.md) [142](fixed/142-a-resource-owner-is-not-told-its-last-capability-is-gone.md) [146](fixed/146-the-pi-4-s-cable-driver-restarts-with-its-ring-counts-at-zero.md) [143](fixed/143-a-driver-asked-for-while-the-bus-reporter-is-down-is-never-started.md) [147](fixed/147-a-respawned-supervisor-starts-a-driver-on-a-card-a-package-holds.md) [149](fixed/149-a-fix-to-one-built-in-service-needs-a-whole-new-image.md)
 [75](fixed/75-one-directory-lists-the-same-name-twice.md) [127](fixed/127-a-pci-driver-package-cannot-name-its-device.md)
 
 ## Not required

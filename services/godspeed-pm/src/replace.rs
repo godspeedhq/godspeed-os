@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `replace <service> <file>`: the first half of the shell's `restart <service> with <file>.gsp`, on a development
-//! image only (CLAUDE.md 14.1, backlog/149). It unpacks the file where the supervisor reads a replacement, and then
+//! image only (CLAUDE.md 14.1, backlog/fixed/149). It unpacks the file where the supervisor reads a replacement, and then
 //! checks what it wrote with the check the supervisor runs again before it stops anything (`check::built_in`, but for
 //! the image's own contract, which only the supervisor holds).
 

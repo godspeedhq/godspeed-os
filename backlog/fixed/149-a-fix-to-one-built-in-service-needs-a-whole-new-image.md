@@ -1,6 +1,6 @@
 # 149. A fix to one built-in service needs a whole new image and a card swap
 
-**Status: OPEN (2026-12-27): built, and passing in QEMU (`osdev test replace`, 33 of 33). No board has run it yet.**
+**Status: FIXED (2026-12-27).** QEMU: `osdev test replace`, 33 of 33. VisionFive: below.
 
 ## What is true today
 
@@ -99,6 +99,19 @@ death, a build that crashes, and a reboot.
 - A first supervisor that dies before `fs` has answered leaves the last boot's list for its successor, which cannot
   tell it from this boot's.
 
-## The next step
+## On the VisionFive (2026-12-27, image `45216fe4`)
 
-On a board: replace `time` with a build fetched over the network, then reboot.
+Driven over serial, each file fetched from the PC with `download`:
+
+- `time`: replaced; came back from the file after a kill, and after the supervisor was killed and had read it again.
+- `events` from `time`'s file: refused.
+- `block-driver`: replaced on the USB disk it serves, and came back after a kill. `fs` reacquired it and a file read
+  back. Then `with built-in` put the image's own back.
+- The shell (843 KiB): replaced from inside itself.
+- `version` and `status` named each one that was replaced.
+- A reboot started the image's own services, and a supervisor killed after it found nothing left to read.
+- No kernel panic.
+
+**Not tried on a board:** a build that crashes, and the other refusals. QEMU covers them. The files held the same code
+as the image, so what proves the file's bytes run is the QEMU test, where one string differs. The T630, the Wyse and
+the Pis have not run it.

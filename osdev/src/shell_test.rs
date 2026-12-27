@@ -13601,7 +13601,7 @@ pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// `osdev test replace` (backlog/149): `restart <service> with <file>.gsp` on `time`, `block-driver` and the shell, what
+/// `osdev test replace` (backlog/fixed/149): `restart <service> with <file>.gsp` on `time`, `block-driver` and the shell, what
 /// is refused, the fall back from a build that crashes, a supervisor's own death, and a reboot.
 pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
     let mut pass = 0usize; let mut fail = 0usize;

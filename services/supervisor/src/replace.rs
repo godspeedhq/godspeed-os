@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! A BUILT-IN SERVICE STARTED FROM AN IMAGE ON THE DISK, on a development image only (CLAUDE.md 14.1, backlog/149).
+//! A BUILT-IN SERVICE STARTED FROM AN IMAGE ON THE DISK, on a development image only (CLAUDE.md 14.1, backlog/fixed/149).
 //!
 //! `restart <service> with <file>.gsp` has `godspeed-pm` unpack the file to `check::REPLACE_DIR`, and then asks this
 //! supervisor (`supcmd::REPLACE`). The image is read whole into memory here and checked as it is read, BEFORE the

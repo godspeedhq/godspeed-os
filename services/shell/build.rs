@@ -9,7 +9,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", ld.display());
     println!("cargo:rustc-link-arg=--entry=service_main");
 
-    // A DEVELOPMENT IMAGE (CLAUDE.md 14.1, backlog/149): the public half of the developer's key, and with it the
+    // A DEVELOPMENT IMAGE (CLAUDE.md 14.1, backlog/fixed/149): the public half of the developer's key, and with it the
     // commands that replace a built-in. Given by `scripts/board.py --development`; without it neither is compiled.
     println!("cargo:rerun-if-env-changed=GODSPEED_DEVELOPMENT_KEY");
     println!("cargo::rustc-check-cfg=cfg(development, values(none()))");

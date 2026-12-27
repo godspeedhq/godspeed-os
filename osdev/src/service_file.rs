@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `osdev service-file <service> --board <board>`: one built-in service, built and packed as a signed `.gsp` for
-//! `restart <service> with <file>.gsp` on a development image (CLAUDE.md 14.1, backlog/149).
+//! `restart <service> with <file>.gsp` on a development image (CLAUDE.md 14.1, backlog/fixed/149).
 //!
 //! The binary is trimmed exactly as the supervisor's build script trims the one it embeds, and the contract is the
 //! service's own from this tree. The key is the DEVELOPMENT key, a file outside the repository that signs nothing

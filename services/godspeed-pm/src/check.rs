@@ -331,7 +331,7 @@ pub fn replace_path(service: &str, file: &str) -> Text {
     text(format_args!("{}{}/{}", REPLACE_DIR, service, file))
 }
 
-/// Check the unpacked replacement of the built-in `service` from the disk (CLAUDE.md 14.1, backlog/149): signed by the
+/// Check the unpacked replacement of the built-in `service` from the disk (CLAUDE.md 14.1, backlog/fixed/149): signed by the
 /// development key and no other, naming this service, for this machine, with the very contract the image was built
 /// with (`contract_now`). What it asks for grants nothing; a contract that differs is a change that needs an image.
 /// The binary goes to `image` as in [`package`]; its size is the answer.

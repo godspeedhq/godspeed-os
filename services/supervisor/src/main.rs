@@ -73,7 +73,7 @@ fn replace_command(_: &ServiceContext, _: &mut NameCapMap, _: &UsbState, _: &ins
     -> Result<bool, check::Text> { Ok(false) }
 
 /// Start the built-in `name` from its unpacked replacement (`to_file`), or from its own image again (CLAUDE.md 14.1,
-/// backlog/149). Everything that can refuse is asked before the running service is stopped. `Ok(false)`: asked to put
+/// backlog/fixed/149). Everything that can refuse is asked before the running service is stopped. `Ok(false)`: asked to put
 /// back one that is not replaced.
 #[cfg(development)]
 #[inline(never)]

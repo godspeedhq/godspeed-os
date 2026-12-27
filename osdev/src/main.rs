@@ -136,7 +136,7 @@ enum Commands {
     /// Build a flashable GSFS data disk with a `.gsh` script baked in (run it on hardware).
     ScriptDisk { out: String, script: String },
     /// Build one built-in service and pack it as a signed `.gsp`, for `restart <service> with <file>.gsp` on a
-    /// development image (backlog/149). Signed with the development key, never the package key.
+    /// development image (backlog/fixed/149). Signed with the development key, never the package key.
     ServiceFile {
         service: String,
         /// The board it is for: x86, pi2, pi4 or visionfive.
@@ -3098,7 +3098,7 @@ fn run_bus_unanswered_test() {
     crate::shell_test::run_bus_unanswered(&image_path, persist, 4);
 }
 
-/// `osdev test replace` (backlog/149): a development image, signed for with a key of this test's own, whose built-ins
+/// `osdev test replace` (backlog/fixed/149): a development image, signed for with a key of this test's own, whose built-ins
 /// are replaced from files. Each good file is the service's own binary with one string changed, so the serial log says
 /// whose bytes are running.
 fn run_replace_test() {

@@ -195,7 +195,7 @@ pub mod supcmd {
     /// `b'H'` handed over live or `b'R'` restarted, or `[FAILED, reason...]`.
     pub const HANDOVER: u8 = b'H';
     /// Restart a BUILT-IN service from an image unpacked on the disk, in place of the one it was built with:
-    /// `[MARKER, REPLACE, name...]` (CLAUDE.md 14.1, backlog/149). A development image only; any other answers
+    /// `[MARKER, REPLACE, name...]` (CLAUDE.md 14.1, backlog/fixed/149). A development image only; any other answers
     /// `[UNKNOWN]`. The supervisor reads and checks the whole image before it stops the running service. Answered
     /// `[OK]`, or `[FAILED, reason...]`, and after a failure the service is as it was.
     pub const REPLACE: u8 = b'P';
