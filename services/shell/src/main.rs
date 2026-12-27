@@ -10446,6 +10446,12 @@ fn cmd_date(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> 
         // it owns the clock, so it owns the clock's state (§3.8).
         // fall through to display the freshly-set time
     }
+    // No answer is not "the clock is not set": that reading blamed the board for a service that was stuck, after
+    // asking it twice more (backlog/155).
+    if time_rpc(ctx, &[1]).is_none() {
+        gs::io::println(ctx, "date: the clock service did not answer");
+        return Err(ShellError::Unknown);
+    }
     let dt = Datetime::from_epoch_secs(time_now(ctx).unwrap_or(0));
     let source = time_source(ctx);
     if arg == "epoch" && source == ClockSource::Unset {

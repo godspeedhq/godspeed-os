@@ -9649,6 +9649,9 @@ pub fn run_fs_twoclient(image_path: &Path, persist_path: &str, smp: u32) {
 /// the read after it works, which is what a USB stick that drops one read does. "Could not look" is not "the
 /// name is free": each of these must be REFUSED. Taken for free, it puts a second entry of the same name beside
 /// the first, and `dir` shows the name twice, as it did on the Pi 2's stick.
+///
+/// The same build drops one block of the checkpoint of any commit under a path beginning `/torn`, which is what a
+/// driver dying there does. The journal is then the only whole copy, and the next commit must not write over it.
 pub fn run_fs_lostlookup(image_path: &Path, persist_path: &str, smp: u32) {
     let qemu      = crate::qemu::qemu_binary();
     let image_str = image_path.to_string_lossy().replace('\\', "/");
@@ -9713,6 +9716,11 @@ pub fn run_fs_lostlookup(image_path: &Path, persist_path: &str, smp: u32) {
     ask("write /shaky.txt there-all-along");
     ask("mkdir /shakydir");
     let unread  = [ask("read /shaky.txt"), ask("size /shaky.txt"), ask("dir /shakydir")];
+    // A commit whose checkpoint lost a block is finished from the journal BEFORE another commit writes over it.
+    let torn    = ask("mkdir /torndir");
+    let after   = ask("mkdir /after");
+    let both    = ask("dir /");
+    let sound   = ask("drives check");
 
     let w = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     child.kill().ok(); child.wait().ok();
@@ -9723,6 +9731,13 @@ pub fn run_fs_lostlookup(image_path: &Path, persist_path: &str, smp: u32) {
            "a file that could not be looked for is never said to be missing");
 
     let injected = |s: &str| s.contains("[lost-lookup-test]");
+    let listed = |name: &str| both.lines().filter(|l| l.split_whitespace().next()
+        .is_some_and(|n| n.trim_end_matches('/') == name)).count();
+    println!("fs-lostlookup: after the torn commit - {}", sound.replace(['\r', '\n'], " | "));
+    check!(injected(&torn) && !torn.contains("created "), "a commit that lost a block of its checkpoint is not said to have worked");
+    check!(after.contains("journal recovered"), "it is finished from the journal before the next commit");
+    check!(listed("torndir") == 1 && listed("after") == 1, "both directories are there, once each");
+    check!(sound.contains("0 bad"), "and drives check finds no bad block");
     let entries = |name: &str| listing.lines().filter(|l| l.split_whitespace().next() == Some(name)).count();
     check!(injected(&wrote) && injected(&made) && injected(&made_p) && injected(&renamed) && injected(&moved),
            "the read was lost under each of write, mkdir, mkdir parents, rename and move");

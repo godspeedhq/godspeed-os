@@ -672,6 +672,11 @@ measured, not guessed: a boot consumes ~795 completions.
   it worked, `write`, `mkdir`, `rename` and `move` each put a second entry of the same name beside the first, said
   they had worked, and `read` went on returning the old file. Fixed: the lookup says "could not look" apart from
   "not there", and the write is refused with nothing changed (`backlog/fixed/75`).
+- **One checkpoint block lost, the driver back a moment later - BUILT (the same suite, 2026-12-27), and it lost files.** The
+  volume stayed mounted, as it does when the driver and not the disk failed, so the next commit wrote over the journal
+  record that still held the missing blocks. The directory failed its CRC and its files were gone. Fixed: while a
+  committed write is not wholly in place nothing else is committed, and `fs` re-mounts, which finishes it from the
+  journal, before the next request (`backlog/155`).
 
 ### 3.8a Power cuts, deliberately and at random - BUILT (`fs-window` 8/0, `fs-churn` 8/0)
 

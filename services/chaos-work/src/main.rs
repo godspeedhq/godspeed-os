@@ -44,6 +44,8 @@ const FILES: [&str; 4] = [
 ];
 /// One file, in messages: 16 of them is 56 KiB, long enough that a kill lands inside it.
 const CHUNKS: usize = 16;
+/// A chunk no single write made. A write's number is below 251 (`godspeed_churn::generation`).
+const NO_WRITE: u8 = 251;
 /// How long one request waits. Short: the service it asks may have just been killed.
 const PATIENCE_SECS: i64 = 5;
 /// How long a step that cannot be left half done is tried for, and how long the last check waits for each
@@ -154,8 +156,9 @@ impl<'a> Work<'a> {
     }
 
     /// Read `f<n>` whole and hold it against what it may contain. What it turned out to be is then the one
-    /// thing it may contain.
-    fn check_file(&mut self, n: usize) {
+    /// thing it may contain. `false` when nothing answered: what it may contain is then as open as before, and
+    /// no step may be built on it.
+    fn check_file(&mut self, n: usize) -> bool {
         let path = FILES[n];
         let size = match self.persist(|fs| match fs.stat(path) {
             Ok(s) => Ok(Some(s.size)),
@@ -163,7 +166,7 @@ impl<'a> Work<'a> {
             Err(e) => Err(e),
         }) {
             Some(s) => s,
-            None => return,
+            None => return false,
         };
         let may = self.may[n];
         let holds: Holds = match size {
@@ -171,9 +174,11 @@ impl<'a> Work<'a> {
             Some(size) => {
                 if size != (CHUNKS * IO_CHUNK) as u64 {
                     self.wrong(format_args!("{} is {} bytes, not {}", path, size, CHUNKS * IO_CHUNK));
-                    return;
+                    return false;
                 }
-                let mut gen = 0u8;
+                // Which write each chunk came from. All sixteen are read before any is judged: which half of a mixed
+                // file is the old one says what went wrong, and the first difference alone does not tell.
+                let mut from = [NO_WRITE; CHUNKS];
                 for c in 0..CHUNKS {
                     let off = c * IO_CHUNK;
                     let mut buf = [0u8; IO_CHUNK];
@@ -181,15 +186,19 @@ impl<'a> Work<'a> {
                     // a disk that has just gone away reads as, so it is asked again like any failure.
                     let Some(got) = self.persist(|fs| fs.read_at(path, off as u64, &mut buf)) else {
                         self.wrong(format_args!("{} is there and could not be read at {}", path, off));
-                        return;
+                        return false;
                     };
-                    if c == 0 { gen = buf[0]; }
-                    let bad = buf[..got].iter().enumerate()
-                        .find(|(k, &b)| b != godspeed_churn::byte_at(gen, off + k)).map(|(k, _)| k);
-                    if got != IO_CHUNK || bad.is_some() {
-                        self.wrong(format_args!("{} holds two writes: they meet at byte {}", path, off + bad.unwrap_or(got)));
-                        return;
+                    if got == IO_CHUNK {
+                        from[c] = (0..NO_WRITE)
+                            .find(|&g| buf.iter().enumerate().all(|(k, &b)| b == godspeed_churn::byte_at(g, off + k)))
+                            .unwrap_or(NO_WRITE);
                     }
+                }
+                let gen = from[0];
+                if gen == NO_WRITE || from.iter().any(|&g| g != gen) {
+                    self.wrong(format_args!("{} is not one write: its chunks are from {:?}, and {:?} or {:?} was promised",
+                        path, from, may[0], may[1]));
+                    return false;
                 }
                 Some(gen)
             }
@@ -199,6 +208,7 @@ impl<'a> Work<'a> {
             self.wrong(format_args!("{} holds {:?}, and only {:?} or {:?} was ever promised", path, holds, may[0], may[1]));
         }
         self.may[n] = [holds, holds];
+        true
     }
 
     /// One file replaced: written whole as `part`, the old one deleted, `part` renamed.
@@ -206,6 +216,11 @@ impl<'a> Work<'a> {
         let n = (self.step % FILES.len() as u64) as usize;
         let gen = godspeed_churn::generation(self.step);
         self.step += 1;
+
+        // A replacement that was left unanswered may still have the old file in place. Settled first: a storm that
+        // held the disk away for longer than the last look waited had this step guess the old file was gone, and
+        // then call the old file wrong.
+        if self.may[n][0] != self.may[n][1] && !self.check_file(n) { return; }
 
         let whole = (CHUNKS * IO_CHUNK) as u64;
         // Sizing `part` afresh replaces whatever an interrupted try left there, so repeating it is safe.
@@ -227,8 +242,7 @@ impl<'a> Work<'a> {
             self.tally(|w| &mut w.disk, gone.is_ok());
             self.may[n] = [None, if gone.is_ok() { None } else { old }];
             if gone.is_err() {
-                self.check_file(n);
-                if self.may[n][0].is_some() { return; }
+                if !self.check_file(n) || self.may[n][0].is_some() { return; }
             }
         }
         let name = &FILES[n][DIR.len() + 1..];

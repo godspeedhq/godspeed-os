@@ -565,6 +565,9 @@ it is completed. There is no third outcome **on a backend that attests durabilit
 *(2026-10-09: recovery also re-reads the staged blocks and checks them against the payload CRC
 before applying any of them. A mismatch applies nothing and leaves the journal intact for the next
 mount, with a loud log saying the tree is not known consistent - `Fs::recover`.)*
+*(2026-12-27: the replay is not only for a restart. If a checkpoint write fails while `fs` stays up, or a mount could
+not read the journal or finish a replay, the journal still holds the only whole copy. `commit_txn` then refuses every
+commit, and `fs` re-mounts before the next request, which replays it - `replay_owed`.)*
 
 **Backends that cannot be ordered (2026-07-25, corrected 2026-09-23).** The rule is BACKEND-specific
 rather than architectural: a device that refuses or lies about a flush cannot enforce the journal-data

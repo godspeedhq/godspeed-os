@@ -56,24 +56,24 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--board", required=True)
     p.add_argument("--address", required=True, help="this PC's address, as the board reaches it")
-    p.add_argument("--no-build", action="store_true", help="the stand-ins are built and on the board already")
+    p.add_argument("--no-build", action="store_true", help="the stand-ins are built already")
     p.add_argument("what", nargs="*", default=ALL)
     a = p.parse_args()
     where = os.path.join(ROOT, "build", "services", a.board)
-    if not a.no_build:
-        for w in a.what:
-            svc, how = w.split(":")
-            subprocess.run(["cargo", "run", "-q", "-p", "osdev", "--", "service-file", svc, "--board", a.board,
-                            "--stuck", how], cwd=ROOT, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=where)
-        handler.log_message = lambda *_: None
-        srv = http.server.ThreadingHTTPServer(("", 8084), handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        for w in a.what:
-            f = w.replace(":", "-") + ".gsp"
-            ok, out = console("send", f"download http://{a.address}:8084/{f}", 60)
-            if "downloaded" not in out and "speed" not in out:
-                sys.exit(f"{f} did not reach the board:\n{out[-600:]}")
+    for w in a.what if not a.no_build else []:
+        svc, how = w.split(":")
+        subprocess.run(["cargo", "run", "-q", "-p", "osdev", "--", "service-file", svc, "--board", a.board,
+                        "--stuck", how], cwd=ROOT, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_): pass
+    handler = functools.partial(Quiet, directory=where)
+    srv = http.server.ThreadingHTTPServer(("", 8084), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    for w in a.what:
+        f = w.replace(":", "-") + ".gsp"
+        ok, out = console("send", f"download http://{a.address}:8084/{f}", 60)
+        if "downloaded" not in out and "speed" not in out:
+            sys.exit(f"{f} did not reach the board:\n{out[-600:]}")
     bad = 0
     for w in a.what:
         svc, how = w.split(":")

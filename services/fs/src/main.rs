@@ -550,6 +550,14 @@ struct Fs {
     /// and RETRIED - re-mounting on it acts on a report the hardware never made, and the re-mount
     /// fails the same way, which is how a healthy volume got degraded mid-write.
     transport_fail_seen: core::cell::Cell<bool>,
+    /// The journal holds a committed transaction that is not, or may not be, wholly home. Set when a checkpoint
+    /// write fails and when a mount could not finish its recovery. The next commit would write over that record,
+    /// and with it the only copy of the blocks still missing, so `commit_txn` refuses while this is set and the
+    /// serve loop re-mounts, which replays it, before the next request (backlog/155).
+    replay_owed: core::cell::Cell<bool>,
+    /// `lost-lookup-test` build: this transaction's second home block is not written.
+    #[cfg(feature = "lost-lookup-test")]
+    lose_checkpoint: bool,
     /// The mutable superblock fields as last successfully PERSISTED, or `None` if that is unknown
     /// (before the first persist of this mount). Purely a write-avoidance record: the in-memory
     /// fields remain the truth and this is derived from them, never consulted as a source (§26.4).
@@ -937,8 +945,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // mount is exactly that. Cheap: the flag is only ever set by a real device I/O error, so the
         // common path costs one `Cell` read per request.
         if let Some(f) = fs.as_ref() {
-            if f.io_error_seen.get() {
-                ctx.log("fs: device I/O error seen - re-mounting before serving (a revival may have discarded buffered writes; cached geometry is not trusted across it)");
+            if f.replay_owed.get() || f.io_error_seen.get() {
+                ctx.log(if f.replay_owed.get() {
+                    "fs: a committed write is not wholly in place - re-mounting before serving, which finishes it from the journal"
+                } else { "fs: device I/O error seen - re-mounting before serving (a revival may have discarded buffered writes; cached geometry is not trusted across it)" });
                 // A9-3: the caps this state handed out do not survive the state. Revoke before
                 // replacing it, so holders get CapRevoked (recoverable) rather than FS_NOTFOUND.
                 if let Some(old) = fs.as_mut() { old.revoke_all_open(&ctx); }
@@ -1090,10 +1100,10 @@ fn self_test(ctx: &ServiceContext, fs: &mut Fs) {
         }
     }
 
-    if let Some(n) = fs.read_path(ctx, GREET, &mut buf) {
+    if let Ok(Some(n)) = fs.read_path(ctx, GREET, &mut buf) {
         if &buf[..n] == GREET_DATA {
             ctx.log("fs: persisted file 'greeting' verified across boot");
-            if let Some(m) = fs.read_path(ctx, NESTED, &mut buf) {
+            if let Ok(Some(m)) = fs.read_path(ctx, NESTED, &mut buf) {
                 if &buf[..m] == NESTED_DATA {
                     ctx.log("fs: nested '/etc/motd' verified across boot");
                 }
@@ -1108,14 +1118,14 @@ fn self_test(ctx: &ServiceContext, fs: &mut Fs) {
     }
     match fs.write_path(ctx, NESTED, NESTED_DATA) {
         Ok(()) => match fs.read_path(ctx, NESTED, &mut buf) {
-            Some(n) if &buf[..n] == NESTED_DATA => ctx.log("fs: nested file round-trip OK (/etc/motd)"),
+            Ok(Some(n)) if &buf[..n] == NESTED_DATA => ctx.log("fs: nested file round-trip OK (/etc/motd)"),
             _ => ctx.log("fs: nested round-trip MISMATCH"),
         },
         Err(e) => ctx.log_fmt(format_args!("fs: nested write FAILED: {}", e)),
     }
     match fs.write_path(ctx, GREET, GREET_DATA) {
         Ok(()) => match fs.read_path(ctx, GREET, &mut buf) {
-            Some(n) if &buf[..n] == GREET_DATA => ctx.log("fs: file round-trip OK (greeting)"),
+            Ok(Some(n)) if &buf[..n] == GREET_DATA => ctx.log("fs: file round-trip OK (greeting)"),
             _ => ctx.log("fs: file round-trip MISMATCH"),
         },
         Err(e) => ctx.log_fmt(format_args!("fs: write FAILED: {}", e)),
@@ -1176,7 +1186,14 @@ fn journal_crash_test(ctx: &ServiceContext, fs: &mut Fs) {
     const F: &[u8] = b"/jcrash.txt";
     const D: &[u8] = b"journal crash consistency proof";
     let mut buf = [0u8; MAX_FILE_BYTES];
-    if let Some(n) = fs.read_path(ctx, F, &mut buf) {
+    let found = match fs.read_path(ctx, F, &mut buf) {
+        Ok(n) => n,
+        Err(e) => {
+            ctx.log_fmt(format_args!("fs: jcrash could not be read: {}", e));
+            return;
+        }
+    };
+    if let Some(n) = found {
         if &buf[..n] == D {
             ctx.log("fs: jcrash RECOVERED+VERIFIED across simulated crash");
         } else {
@@ -1955,6 +1972,8 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
     // protocol op or a shell verb existing to say it.
     #[cfg(feature = "crash-window")]
     { fs.crash_window_armed = path.starts_with(b"/cutme"); }
+    #[cfg(feature = "lost-lookup-test")]
+    { fs.lose_checkpoint = path.starts_with(b"/torn"); }
 
     macro_rules! txn {
         ($e:expr) => {{
@@ -2312,11 +2331,15 @@ impl Fs {
         // Idempotent - a clean shutdown leaves no commit record, so this is a no-op then. (A
         // read-only mount still recovers: replaying an already-committed write is not a new write,
         // and leaving the fs torn would be worse - see §6.15.)
-        Fs::recover(ctx, u64_at(&sb, 108));
+        let recovered = Fs::recover(ctx, u64_at(&sb, 108));
         // The replay may have rewritten the superblock - see the note above this function. Read it
         // again, and fall back to the pre-replay copy if that read fails, because a mount that got
-        // this far on the first read must not be lost to a transient failure on the second.
-        let sb = Self::read_superblock(ctx).unwrap_or(sb);
+        // this far on the first read must not be lost to a transient failure on the second. The older copy
+        // may be out of date, so that mount is good for reading only until the next one (`replay_owed`).
+        let (sb, replay_owed) = match Self::read_superblock(ctx) {
+            Ok(again) => (again, !recovered),
+            Err(_) => (sb, true),
+        };
         let mut label = [0u8; LABEL_MAX];
         let ll = (sb[76] as usize).min(LABEL_MAX);
         label[..ll].copy_from_slice(&sb[77..77 + ll]);
@@ -2347,6 +2370,9 @@ impl Fs {
             clock: core::cell::Cell::new((0, 0)),
             walk_cache: core::cell::Cell::new(WalkCache::EMPTY),
             transport_fail_seen: core::cell::Cell::new(false),
+            replay_owed: core::cell::Cell::new(replay_owed),
+            #[cfg(feature = "lost-lookup-test")]
+            lose_checkpoint: false,
             // `None` = unknown, so the first persist of this mount always writes. One write per
             // mount is the price of never assuming what is on a disk we have not written to yet.
             sb_persisted: None,
@@ -2637,6 +2663,10 @@ impl Fs {
     fn crash_window(&mut self, _ctx: &ServiceContext) {}
 
     fn commit_txn(&mut self, ctx: &ServiceContext) -> Result<(), &'static str> {
+        if self.replay_owed.get() {
+            self.abort_txn();
+            return Err("an earlier write must be finished from the journal first; nothing was changed");
+        }
         if self.txn_overflow { self.abort_txn(); return Err("transaction too large to commit atomically"); }
         let n = self.txn_n;
         if n == 0 { self.txn_active = false; return Ok(()); }
@@ -2718,12 +2748,18 @@ impl Fs {
         for i in 0..n {
             let mut why = None;
             let t_blk = self.blk_begin(ctx);
-            let homed = block_write_kind(ctx, self.txn_lba[i], &self.txn_blk[i], &mut why);
+            #[cfg(feature = "lost-lookup-test")]
+            let lost = i == 1 && core::mem::take(&mut self.lose_checkpoint);
+            #[cfg(not(feature = "lost-lookup-test"))]
+            let lost = false;
+            if lost { ctx.log("fs: [lost-lookup-test] the driver is gone after one block of the checkpoint"); }
+            let homed = !lost && block_write_kind(ctx, self.txn_lba[i], &self.txn_blk[i], &mut why);
             self.blk_end(ctx, t_blk);
             if !homed {
                 // Commit is durable: the next mount will replay this transaction. Report, but
                 // the data is safe - no corruption, only a deferred checkpoint.
-                self.note_block_fail(why);
+                self.replay_owed.set(true);
+                self.note_block_fail(if lost { Some(BlockFail::Transport) } else { why });
                 return Err("checkpoint write failed (will replay on next mount)");
             }
         }
@@ -2771,23 +2807,25 @@ impl Fs {
 
     /// Replay a committed-but-unfinished transaction at mount (idempotent). Called with the
     /// journal geometry from the just-validated superblock, before serving any request.
-    fn recover(ctx: &ServiceContext, journal_start: u64) {
+    /// `false` when a record may still be owed: the journal could not be read, or a block did not get home. Every
+    /// other ending is a decision about the record that a second look would not change.
+    fn recover(ctx: &ServiceContext, journal_start: u64) -> bool {
         let commit = match block_read(ctx, journal_start) {
             Some(b) => b,
             None => {
                 ctx.log("fs: could not READ the journal block at mount - recovery did not run. This says nothing about whether a journal is there; the tree is not known consistent, so run `drives check`.");
-                return;
+                return false;
             }
         };
         // NO MAGIC = NO JOURNAL. The one genuinely uneventful case, and the only silent one: this is
         // what an ordinary clean shutdown leaves behind.
-        if u32_at(&commit, 0) != JOURNAL_MAGIC { return; }
+        if u32_at(&commit, 0) != JOURNAL_MAGIC { return true; }
         // PAST HERE A RECORD EXISTS. Every remaining bail is a decision about a real journal and says
         // so, because "nothing was printed" must mean ONE thing, not two.
         let n = u32_at(&commit, 4) as usize;
         if n == 0 || n > TXN_CAP || 12 + n * 8 > COMMIT_CRC_OFF {
             ctx.log_fmt(format_args!("fs: the journal record is present but its BLOCK COUNT is impossible ({} of at most {}) - it was torn mid-write or is not a record at all. Applying NOTHING, which is correct: a count this size was never durably written, so the transaction was never committed and home is untouched.", n, TXN_CAP));
-            return;
+            return true;
         }
         if crc32(&commit[..12 + n * 8]) != u32_at(&commit, COMMIT_CRC_OFF) {
             // THE CUT LANDED INSIDE THE COMMIT WINDOW AND THE RECORD DID NOT SURVIVE IT.
@@ -2803,7 +2841,7 @@ impl Fs {
             // the record. Those are different facts about the hardware, and 6.1's backend-conditional
             // guarantee turns on exactly which one a given board produces.
             ctx.log_fmt(format_args!("fs: the journal record is present but TORN - its own CRC does not match ({} block(s) claimed). Applying NOTHING, which is correct: the record was never durably written, so the transaction was never committed and HOME IS UNTOUCHED. What this tells you is that the power was lost INSIDE the commit window rather than outside it.", n));
-            return;
+            return true;
         }
         // VERIFY THE PAYLOAD BEFORE APPLYING ANY OF IT. Read every staged block first and check it
         // against the checksum the commit recorded. A transaction whose blocks do not match is one the
@@ -2821,7 +2859,7 @@ impl Fs {
                 Some(blk) => per[i * 4..i * 4 + 4].copy_from_slice(&crc32(&blk).to_le_bytes()),
                 None => {
                     ctx.log("fs: journal replay could not READ its own staged blocks - left intact, retries next mount");
-                    return;
+                    return false;
                 }
             }
         }
@@ -2842,7 +2880,7 @@ impl Fs {
             // So: leave the journal alone, say what is actually known, and degrade. `drives check`
             // rebuilds the bitmap from the tree and is the tool for exactly this.
             ctx.log("fs: journal payload does NOT match its commit record - the device did not durably write what the record authorises. Leaving the journal INTACT and applying NOTHING. Home blocks may be PARTIALLY applied (the commit record is written before the checkpoint), so the tree is not known consistent: run `drives check`. This will be re-verified on the next mount.");
-            return;
+            return true;
         }
         // Pass 2: apply - re-verifying EACH block against the checksum pass 1 computed for it.
         //
@@ -2858,7 +2896,7 @@ impl Fs {
                 Some(blk) => {
                     if crc32(&blk).to_le_bytes() != per[i * 4..i * 4 + 4] {
                         ctx.log("fs: journal block changed between verify and apply - aborting the replay with the journal INTACT (it will be re-verified next mount); home is not written from unchecked bytes");
-                        return;
+                        return false;
                     }
                     if !block_write(ctx, lba, &blk) { replayed_ok = false; }
                     // PAUSE PART-WAY THROUGH THE REPLAY (`crash-window-replay` build only).
@@ -2887,6 +2925,7 @@ impl Fs {
         } else {
             ctx.log("fs: journal replay hit a block I/O error - left intact, re-replays on next mount");
         }
+        replayed_ok
     }
 
     /// Hold a journal REPLAY open part-way through (`crash-window-replay` build only).
@@ -3040,6 +3079,9 @@ fn replay_window(_ctx: &ServiceContext) {}
             clock: core::cell::Cell::new((0, 0)),
             walk_cache: core::cell::Cell::new(WalkCache::EMPTY),
             transport_fail_seen: core::cell::Cell::new(false),
+            replay_owed: core::cell::Cell::new(false),
+            #[cfg(feature = "lost-lookup-test")]
+            lose_checkpoint: false,
             // `None` = unknown, so the first persist of this mount always writes. One write per
             // mount is the price of never assuming what is on a disk we have not written to yet.
             sb_persisted: None,
