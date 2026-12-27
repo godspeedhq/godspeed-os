@@ -10,7 +10,7 @@ connection and echoes what it is sent (`utilities/49_serve.md`); it starts no sh
 
 ## The direction
 
-- **A utility named `remote`** (`serve` is taken): `remote on` says the address to connect to, `remote off` ends it.
+- **A utility named `remote`**: `remote on` says the address to connect to, `remote off` ends it.
 - **SSH, not a protocol of our own**, so any computer connects with the `ssh` it already has.
 - **Keys before users.** Logging in needs to know who is asking, not accounts: a list of trusted public keys, as
   `godspeed trust` keeps for publishers. Until there are users a trusted key is the one operator. With users
@@ -20,7 +20,7 @@ Rules it starts with:
 
 1. Off until someone at the machine turns it on.
 2. Never without encryption, and never without a key. No passwords.
-3. A remote session is given less than the local one: no disk erase, shutdown or reboot unless granted.
+3. A remote session is given what the local shell is given, until there are users (decided 2026-12-27; it was to be given less).
 4. The local screen says when somebody is connected.
 
 ## What it needs
@@ -91,6 +91,44 @@ Not run on the Pi 2, the Pi 4 or a real x86 machine. It builds for all of them.
 - `remote on` says that it takes Ed25519 keys.
 - **The machine cannot report that somebody offered RSA.** The client is told what the server takes and never sends the key. What
   it can say is that the client offered no Ed25519 key.
+
+## The commands (decided 2026-12-27)
+
+| Command | What it does |
+|---|---|
+| `remote` | on or off, the address, the port, the trusted keys, who is connected |
+| `remote on` [`port 2222`] | starts it, on port 22 unless told otherwise, and keeps it on after a reboot |
+| `remote off` | stops it, ends the sessions, and keeps it off |
+| `remote keys` | the trusted keys: name, fingerprint, when added |
+| `remote keys add <key or file>`, `remote keys remove <name>` | adds one, removes one |
+| `remote config`, `remote config edit` | the settings, shown or in the editor, as `net speed config` does |
+
+- **Not `ssh`.** That word means connecting out to another machine, and is kept for a client.
+- **`remote` is a service**, so the prompt comes back at once. With no trusted key and nobody at the machine to approve one, it
+  does not listen.
+- **Its files are in `/system/services/remote/`:** the machine's own key, the settings, and the trusted keys, one to a line in
+  the form of an OpenSSH `.pub` file. A line that is not an Ed25519 key is refused with its number and the reason.
+- **The first key is approved, not typed.** The client connects, the machine shows the key's fingerprint and asks `trust it?
+  [y/N]` on its own screen, and the client connects again. It asks only for a few minutes after `remote on`; later an unknown
+  key is refused and nobody is asked.
+
+**Recorded limitations (CLAUDE.md 26.7):**
+
+- A remote session has the whole of the shell's authority, so whoever holds a trusted key can erase the disks, shut the machine
+  down and trust more keys. The reason is a machine with no serial line, worked on from another. It is to be narrowed when
+  there are users.
+- Anything that can write to `/system` can add a trusted key, as it can replace the packages' trust record (CLAUDE.md 14.1).
+
+## What it is first for: a laptop with no serial line
+
+Boot Godspeed on it, format its drive, join the WiFi, `remote on`, and do the rest from another machine. What that needs
+besides this entry, found by searching the source on 2026-12-27:
+
+- **No driver for a PS/2 or I2C keyboard**, which is what most laptops have built in. A USB keyboard works.
+- **No driver for an NVMe drive.** `block-driver` has AHCI, USB storage and the SD card. So the first one is an older laptop with
+  a SATA drive, its controller set to AHCI.
+- **A new kernel or supervisor cannot be put on from afar** (`backlog/150`). Services can, on a development image.
+- **A kernel panic is shown on its screen alone.**
 
 ## The next step
 

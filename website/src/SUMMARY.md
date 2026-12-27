@@ -75,7 +75,6 @@
   - [`spawncap`](utilities/spawncap.md)
   - [`sock`](utilities/sock.md)
   - [`tcp`](utilities/tcp.md)
-  - [`serve`](utilities/serve.md)
   - [`ping`](utilities/ping.md)
   - [`version`](utilities/version.md)
   - [`wait`](utilities/wait.md)

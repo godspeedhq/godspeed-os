@@ -514,7 +514,7 @@ stash. A held request used to be dropped after a FIXED `HOLD_MS` of 1.5 s, and t
 compile-time assertion saying why: `HOLD_MS < 3_000`, "a held request must be served before the
 shortest client deadline". That was correct when every client on this hop waited 3 s.
 
-Then the transaction path (`tcp`, `sock`, `serve`'s listen) was given a 20 s bound, and the assertion
+Then the transaction path (`tcp`, `sock`, `net listen`'s listen) was given a 20 s bound, and the assertion
 quietly became a defect. net-stack threw a request away at 1.5 s while its client sat patiently for
 another 18.5, the client timed out, reacquired, re-sent, and the re-send was answered in
 milliseconds. Measured as 19.67 s and 19.99 s to dispatch, twice, with the arrival receipt showing the

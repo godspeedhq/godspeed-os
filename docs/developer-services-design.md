@@ -689,7 +689,7 @@ obeys `utilities/0_conventions.md` like any utility: `help` at every depth, `[q]
 ### 10.3 Transport: the registry is HTTPS, and Godspeed has no TLS
 
 The registry is static files read over HTTPS (the CLI repository's docs/publishing-design.md). Godspeed has TCP
-(`net-stack`, the `tcp` and `serve` utilities) and no TLS.
+(`net-stack`, the `tcp` and `net listen` utilities) and no TLS.
 
 **Decided 2026-10-16 by the operator: TLS, not plain HTTP.** The signed trust metadata would protect
 integrity and freshness over plain HTTP, but what a machine fetches would be visible to anyone on the path,

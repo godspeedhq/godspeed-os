@@ -25,7 +25,7 @@ misread (§8), and runs a bounded poll step when no client is asking.
 Both halves of the API that this needed now exist. A long-lived connection is a thing a client can
 HOLD - a TCP connection as a delegated resource capability, the way a file and a UDP socket are
 (`gs::net::Net::connect`, which `godspeed` uses for its TLS connection to the registry) - and
-`listen`/`accept` let the machine serve rather than only fetch (`serve`, `utilities/49_serve.md`).
+`listen`/`accept` let the machine serve rather than only fetch (`net listen`, `utilities/40_net.md` 2c).
 `tcp` itself stays one transaction.
 
 ## What the protocol actually implements

@@ -34,6 +34,7 @@ serves it. `net` is the window onto it: the shell acquires `net-stack` by name a
 | `net speed [<target>]` | How fast the network is: latency, download and upload, and where the time went (§2a). |
 | `net speed config` | The speed targets, and which one runs with no name. |
 | `net speed config edit` | The speed targets in the editor, checked when it closes. |
+| `net listen <port> [for]` | Answer TCP connections, printing and echoing each, until `q` (§2c). |
 | `net version` | Print the version. |
 | `net help` | Print usage. |
 
@@ -111,6 +112,40 @@ forgotten one is not taken for a slow cable.
 
 There is no `net use cable`, because `auto` already uses the cable whenever it is in. With two radios, which one is used
 is `wifi hardware use onboard|usb`.
+
+## 2c. `net listen`
+
+    net listen <port> [for]
+
+Answers TCP connections on a port, one after another: each is accepted, printed, echoed back and closed. It is a test,
+that another machine can reach this one. It logs nobody in and serves no file. It was the utility `serve` until 2026-12-27.
+
+| | |
+|---|---|
+| `<port>` | 1 to 65535 |
+| `[for]` | `30s`, `5m`, `2h`, `1d` or plain seconds, up to a year. Left out, it waits until `q` |
+
+```
+gsh> net listen 8080
+listening on 192.168.4.37:8080 - answering connections
+  [q] quit
+still listening - 10s, 0 served
+accepted a connection (1)
+received 11 byte(s): knock knock
+echoed 11 byte(s) back
+closed - waiting for the next connection
+```
+
+- **In the foreground.** It holds the prompt and ends at `q`, or when its time is up, and says how many it answered.
+- **The address is asked of `net-stack`**, so it is the one held now. Bytes that are not printable ASCII show as `.`. A peer has
+  10 seconds to send something, or `the peer connected but sent nothing`.
+- **The port is released on every way out.** If the release fails it says so, and the next `net listen` on that port is
+  refused (`backlog/28`).
+- **When `net-stack` will not listen** (no address yet, the port is taken, or both listener slots are in use), its log says which.
+- **The listener and each connection are capabilities** `net-stack` mints (CLAUDE.md 7.10): reading needs `READ`, sending and closing
+  need `WRITE`, and a stale one gets `CapRevoked` from the kernel.
+- **Tested both ways.** In QEMU by `osdev test shell` and `scripts/tcp_serve_test.py`, which connect from outside the machine.
+  On the HP T630 (2026-09-24), three connections from another machine on the network came back byte for byte.
 
 ## 3. Output
 

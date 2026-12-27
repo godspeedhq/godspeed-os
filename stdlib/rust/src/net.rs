@@ -653,7 +653,7 @@ impl<'n, 'a: 'n> Drop for Listener<'n, 'a> {
 /// One accepted TCP connection, held as a capability.
 ///
 /// Borrows its [`Listener`], so one connection is open at a time and the tag counter has a single
-/// owner from `Net` down. That is `serve`'s real model - accept one, answer it, close, accept the
+/// owner from `Net` down. That is `net listen`'s real model - accept one, answer it, close, accept the
 /// next - now enforced rather than remembered.
 pub struct Conn<'c, 'n: 'c, 'a: 'n> {
     lis: &'c mut Listener<'n, 'a>,

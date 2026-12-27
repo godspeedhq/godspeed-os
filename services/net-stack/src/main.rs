@@ -434,7 +434,7 @@ impl Reply {
     ///
     /// Until `e3fcf7ed` the kernel refused a zero-length send on x86, AArch64 and RISC-V
     /// (`backlog/fixed/66`), so the reply never left and the caller waited out its entire deadline. On a
-    /// Pi 4 that was five seconds on every `serve` close, while the close itself had worked (net-stack
+    /// Pi 4 that was five seconds on every `net listen` close, while the close itself had worked (net-stack
     /// reaped the connection 400 ms later). An empty message is delivered on every port now; the
     /// rule stays for the reason below.
     ///
@@ -1417,9 +1417,9 @@ const LOP_ACCEPT: u8 = 0;
 /// Listener: stop answering on this port and release the slot.
 ///
 /// **This has to be an explicit operation, and its absence was a real leak.** Dropping the client's
-/// capability does NOT tell the owner, which learns it only by asking (`release_unheld`). So a `serve`
+/// capability does NOT tell the owner, which learns it only by asking (`release_unheld`). So a `net listen`
 /// that finished left the port registered forever, and after `MAX_LISTEN` runs the machine could
-/// never listen again until net-stack restarted. Found on the Pi 2: the second `serve 8080` was
+/// never listen again until net-stack restarted. Found on the Pi 2: the second `net listen 8080` was
 /// refused, which is exactly right and exactly unhelpful.
 ///
 /// The same rule `fs` follows for a file: the holder closes it, and the owner reclaims.
@@ -1859,7 +1859,7 @@ const _: () = assert!(SLOW_PASS_MS > POLL_MS + POLL_BUDGET_MS,
 // **These collided, and hardware paid for it twice.** `HOLD_MS` (how long a displaced client
 // request is kept) and `POLL_BUDGET_MS` (how long a poll step may run) were both 500 ms, set an
 // hour apart and never compared: a request stashed at the START of a poll expired at exactly the
-// moment that poll finished. On a Pi 2 that ate the echo of a `serve` session - the board logged
+// moment that poll finished. On a Pi 2 that ate the echo of a `net listen` session - the board logged
 // `received 14 byte(s)`, held the reply request, dropped it, and the client timed out against a
 // connection that was working perfectly.
 //
@@ -2878,7 +2878,7 @@ fn link_notify(ctx: &ServiceContext, msg: &str) {
 ///
 /// **A poll that blocks longer than a client's patience is worse than a poll that is skipped.** On a
 /// Pi 2 the shell asked net-stack to send ten bytes, net-stack was inside a poll, and the client's
-/// five-second budget expired before it was answered: `serve: the echo was not accepted`, on a
+/// five-second budget expired before it was answered: `net listen: the echo was not accepted`, on a
 /// connection that was working perfectly. Bounded in work is not bounded in time (§26.6).
 fn nic_req_ms(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, ms: u64) -> Option<Message> {
     if pending.nic_absent(ctx) {
@@ -3378,7 +3378,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     // `POLL_MS` no matter how busy this service is.
                     //
                     // **It used to run only when the timed receive EXPIRED, and hardware found what
-                    // that costs.** `serve` polls accept about ten times a second, which is roughly
+                    // that costs.** `net listen` polls accept about ten times a second, which is roughly
                     // the poll interval - so the timeout almost never fired, the poll almost never
                     // ran, and the machine stopped answering ARP while it was waiting to be
                     // connected to. The accept polling starved the very poll step that makes accept
@@ -3509,7 +3509,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
         //
         // It does. `pending.note` runs for EVERY message, and it had an explicit arm handing a badged
         // one the `HOLD_MS` constant - so `accept`, whose client waits twenty seconds, was put aside
-        // for 1500 ms and then dropped, and `serve` never saw a connection that had already arrived.
+        // for 1500 ms and then dropped, and `net listen` never saw a connection that had already arrived.
         // `HOLD_MS`'s own comment had diagnosed exactly this for the named path and stopped one path
         // short: "a constant cannot know a client's deadline, so it stopped guessing and the client
         // now says." Now both say.
@@ -3531,10 +3531,10 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                 _ => (pl_raw, Reply { cap: reply_cap, tag: None }),
             },
         };
-        // ARRIVAL RECEIPT for the ops a person waits on, and ONLY those: `tcp`, `serve`'s listen, and a
+        // ARRIVAL RECEIPT for the ops a person waits on, and ONLY those: `tcp`, `net listen`'s listen, and a
         // connect (op 23), which opens one connection per conversation.
         //
-        // `tcp` and `serve`'s listen are typed by hand and answered in one round trip, so one line
+        // `tcp` and `net listen`'s listen are typed by hand and answered in one round trip, so one line
         // each is no flood - unlike the status and accept polls, which run ten times a second and are
         // deliberately left silent. Its whole job is to separate "the request never reached dispatch"
         // from "it reached dispatch and the work went wrong", which on a Wyse could not be told apart:

@@ -135,7 +135,7 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
     reads it through `gs::call::Watch` - a `gs::fs` handle lent `.watching(ctx)` (the shell's `ctx.fs()`),
     `gs::call::request_watched`, `recv_quittable` - so the notice is per command, a command
     made of many fast requests is covered as well as one slow request, and `q` stops the command at its
-    next request. A script, a `wait` and `selfcheck` stop on it too. (`tcp`, `serve` and `sock` use a
+    next request. A script, a `wait` and `selfcheck` stop on it too. (`tcp`, `net listen` and `sock` use a
     `gs::net` handle with its own notice: quittable, on the request's clock rather than the command's.) A
     wait the watch cannot see is a defect to fix; the few that cannot trap anyone - under 2 s, one pass of
     a loop that reads `q`, after a `q`, or between commands - say so beside them (`// quit-ok:`), and
@@ -190,7 +190,7 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
 
     **Worked example, and the reason "never block on a bare `request_with_reply`" is written as an
     absolute.** The whole networking surface broke this rule on one helper. `ns_request` - what `tcp`,
-    `sock` and `serve`'s listen all go through - used a bare `request_with_reply`, which parks the
+    `sock` and `net listen`'s listen all go through - used a bare `request_with_reply`, which parks the
     shell INSIDE the syscall where it cannot poll the console. On a Dell Wyse a `tcp` that net-stack
     never answered froze the prompt: no echo, no `q`, and the machine had to be power-cycled. **A
     deadline was not the fix and adding one first was not enough** - it made the freeze 20 seconds
@@ -232,7 +232,7 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
     sources - `match`, `count`, `sort`, `first`, `last`, `where`, `select`, `to`, `from`, `sum`, `min`,
     `max`, `avg`, `paginate`, `write`, `assert`, `result` - and `result`/`assert` refuse to start a pipe
     with a sentence that names the idiom they belong to. The other 22, each for a reason rather than an
-    omission (the library scripts, `serve` and `gpio` are not in `UTILS` and are listed with them):
+    omission (the library scripts and `gpio` are not in `UTILS` and are listed with them, as is `net listen`):
 
     | Not a pipe source | Why |
     |---|---|
@@ -243,7 +243,7 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
     | `wifi scan`, `join`, `leave`, `forget`, `radio ...` | Actions; `join` also reads a passphrase from the console, and piped its prompt would vanish. Refused with a sentence naming the reports |
     | `churn <seconds>`, `churn tear`, `churn reset` | Actions; `churn verify` is the report and pipes |
     | `chaos`, `fcap` | Exercisers whose value is what they prove while running; `chaos` writes its report with `save` |
-    | `serve`, `gpio` | `serve` runs until stopped; `gpio` drives pins - the one read it offers is a single line on the Pi 2 only |
+    | `net listen`, `gpio` | `net listen` runs until stopped; `gpio` drives pins - the one read it offers is a single line on the Pi 2 only |
 
     *(Note 2026-10-09: the count above is dated. `audio` and `hardware` have since joined `UTILS` and
     both are in `is_producer_builtin`, so `UTILS` now holds 68 names and 29 of them start a pipe; the
@@ -251,7 +251,7 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
 
     *(Note 2026-10-25: recounted. `UTILS` holds 82 names and 34 of them start a pipe - `ask`,
     `godspeed` (its reports only), `audio` (its reports only) and `hardware` joined, and `random` and
-    `tcp` are in `UTILS` now, as are `serve`, `gpio`, `spawncap` and `spawnwired`. The 17 stages are
+    `tcp` are in `UTILS` now, as are `serve` (`net listen` since 2026-12-27), `gpio`, `spawncap` and `spawnwired`. The 17 stages are
     unchanged; the other 31 are not sources, `shutdown` and `download` among the actions.)*
 13. **If it does not fit the common pipes, `write` still captures it.** Any producer's output
     snapshots to a file with `| write <path>` (redirection is `| write`; there is no `>`, see

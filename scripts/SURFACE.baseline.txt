@@ -1106,7 +1106,6 @@ util name scrollback
 util name seal
 util name select
 util name selfcheck
-util name serve
 util name session
 util name shutdown
 util name sock
@@ -1210,6 +1209,7 @@ util sub net arp
 util sub net dns
 util sub net lease
 util sub net list
+util sub net listen
 util sub net renew
 util sub net scan
 util sub net speed

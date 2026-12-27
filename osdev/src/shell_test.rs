@@ -76,7 +76,7 @@ pub fn run(image_path: &Path, smp: u32) {
         "-device",  "e1000,netdev=n0",
         // HOSTFWD, so the harness can be a TCP CLIENT of the guest. SLIRP only restricts the
         // guest reaching OUTWARD (its only peer is the gateway); inbound is exactly what this is
-        // for, and it is what makes `serve` - and ACCEPT's embedded connection capability - testable
+        // for, and it is what makes `net listen` - and ACCEPT's embedded connection capability - testable
         // at all.
         "-netdev",  "user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080",
         // Phase 1 step 3: dump every frame on the NIC backend to a pcap, so we can confirm
@@ -496,17 +496,17 @@ pub fn run(image_path: &Path, smp: u32) {
     check!(sock_out.contains("sock: UDP socket cap - sent"),
            "sock: opened + invoked a UDP socket capability (socket = capability, §7.10)");
 
-    // serve (utilities/42_serve.md): a TCP LISTENER as a capability, exercised by a real client.
+    // net listen (utilities/40_net.md 2c): a TCP LISTENER as a capability, exercised by a real client.
     //
     // The strongest test of the socket-capability path in this repository, because ACCEPT returns an
     // EMBEDDED CONNECTION CAPABILITY - the one part of the tagging on this branch that nothing else
     // reaches. A reply believed on a mismatched tag would hand the shell a capability to the wrong
     // connection; here the bytes have to come back to the host or the test fails.
-    send(&mut write_half, b"serve 8080 25s\r");
+    send(&mut write_half, b"net listen 8080 25s\r");
     let listening = collect_until(&buf, &mut cursor, b"answering connections",
                                   Duration::from_secs(20)).unwrap_or_default();
     check!(listening.contains("listening on"),
-           "serve: the guest is listening on a TCP port (listener = capability, §7.10)");
+           "net listen: the guest is listening on a TCP port (listener = capability, §7.10)");
 
     // Now be the client. Retry briefly: the guest has printed that it is listening, but the
     // forwarded port is the HOST's view and may take a moment to accept.
@@ -525,13 +525,13 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     let echoed_s = String::from_utf8_lossy(&echoed).into_owned();
     check!(echoed_s.contains("stranger-knocks"),
-           "serve: a HOST TCP client sent bytes into the guest and got them back");
+           "net listen: a HOST TCP client sent bytes into the guest and got them back");
 
     // Stop it rather than waiting out the 25s, then let the prompt come back.
     send(&mut write_half, b"q");
     let served = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).unwrap_or_default();
     check!(served.contains("accepted a connection"),
-           "serve: the guest accepted the connection through ACCEPT's embedded capability");
+           "net listen: the guest accepted the connection through ACCEPT's embedded capability");
 
     // tcp to a CLOSED host port: the peer resets, and the transaction must be ANSWERED as failed.
     // `net-stack` answered a failed op 21 with an EMPTY message until 2026-10-10, which this x86
@@ -13482,7 +13482,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
         let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30));
     }
     let serve_at = buf.lock().unwrap().len();
-    send(&mut write_half, b"serve 8080 40s\r");
+    send(&mut write_half, b"net listen 8080 40s\r");
     thread::sleep(Duration::from_secs(3));
     let mut echoed = Vec::new();
     if let Some(mut s) = retry_tcp_connect(inbound, Duration::from_secs(5)) {

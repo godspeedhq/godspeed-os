@@ -1291,7 +1291,7 @@ fn is_restart_file(before: &[u8]) -> bool {
 /// same commit; a path-taking utility is left out. Opting out of path completion is explicit + per-command.
 const NO_PATH_CMDS: &[&str] = &[
     "chaos", "kill", "spawn", "restart", "ping", "net", "drives", "observe", "date", "uptime",
-    "wait", "repeat", "whatis", "busiest", "random", "gpio", "events", "trace", "tcp", "serve", "cores", "fcap",
+    "wait", "repeat", "whatis", "busiest", "random", "gpio", "events", "trace", "tcp", "cores", "fcap",
     // A binding's name is not a path (`backlog/fixed/105`).
     "session",
     // Take no argument at all, so nothing to complete.
@@ -1356,7 +1356,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("trace",   &["blocked", "chain", "deps", "endpoint", "endpoints"]),
     ("busiest", &["mem", "restarts", "queue"]),
     ("date",    &["epoch", "sync"]),
-    ("net",     &["list", "use", "dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
+    ("net",     &["list", "listen", "use", "dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
     ("drives",  &["flash", "label", "reset", "check", "scrub"]),
     ("wifi",    &["scan", "list", "join", "leave", "status", "info", "debug", "forget", "stored", "radio", "hardware"]),
     // Only the verbs that are BUILT: completing one that answers "not built yet" would teach a word
@@ -2545,6 +2545,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         // `net speed` takes the folder this was typed in, for `net speed config edit`'s editor.
         "net" if split_first(s["net".len()..].trim()).0 == "speed" =>
             net_speed(ctx, cwd, split_first(s["net".len()..].trim()).1.trim()),
+        "net" if argc >= 2 && args[1] == "listen" => net_listen(ctx, &args[1..argc], out),
         "net"     => cmd_net(ctx, s["net".len()..].trim(), out),
         "wifi"    => cmd_wifi(ctx, s["wifi".len()..].trim(), out),
         "audio"   => cmd_audio(ctx, cwd, s["audio".len()..].trim(), out),
@@ -2556,7 +2557,6 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "ping"    => cmd_ping(ctx, s["ping".len()..].trim(), out),
         "sock"    => cmd_sock(ctx, out),
         "tcp"     => cmd_tcp(ctx, &args[..argc], out),
-        "serve"   => cmd_serve(ctx, &args[..argc], out),
         "uptime"  => cmd_uptime(ctx),
         "random"  => cmd_random(ctx, if argc >= 2 { args[1] } else { "" }, out),
         "gpio"    => cmd_gpio(ctx, if argc >= 2 { args[1] } else { "" }, if argc >= 3 { args[2] } else { "" }),
@@ -6017,6 +6017,7 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     ("curl",  "download"),
     // How fast the network is (utilities/40_net.md 2a). Another company's word for it; this one says what it reads.
     ("speedtest", "net speed"),
+    ("serve", "net listen"),   // its name here until 2026-12-27
     // The POSIX shell's own words (`backlog/fixed/105`): the gsh language runs at the prompt, in its own form.
     ("while", "loop { if !<condition> { break } ... }"),
     ("until", "loop { if <condition> { break } ... }"),
@@ -6043,7 +6044,7 @@ const UTILS: &[&str] = &[
     "spawn", "kill", "restart", "reboot", "shutdown", "chaos", "drives", "dir", "cd", "pwd", "home", "read", "write", "edit", "fcap",
     // Seven that answered a command and not `<cmd> version` / `<cmd> help` (`backlog/fixed/80` H8):
     // `fmt help` read "help" as a path, and `whatis` called all seven unknown.
-    "fmt", "tcp", "serve", "random", "gpio", "spawncap", "spawnwired",
+    "fmt", "tcp", "random", "gpio", "spawncap", "spawnwired",
     // `events` and `trace` were absent, so they alone among the utilities answered neither
     // `<util> version` nor `<util> help` - conventions rule 1, unmet since they shipped. Both already
     // HAD help blocks; nothing referred a reader to them. Safe to add: the intercept fires only on
@@ -6185,10 +6186,6 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
         "tcp" => help_block(ctx, "tcp", "one TCP transaction: connect, send, print the reply, close", &[
             ("tcp <ip> <port> [text]", "connect to an IPv4 address (not a name - `net dns` first), send the text, print what comes back; q quits the wait", "tcp 10.0.2.2 8080 hello"),
         ], true),
-        "serve" => help_block(ctx, "serve", "answer TCP connections on a port, echoing each, until q", &[
-            ("serve <port>", "accept, read, echo and close each connection, until q", "serve 8080"),
-            ("serve <port> <for>", "the same, bounded: 30s, 5m, 2h, 1d or plain seconds", "serve 8080 5m"),
-        ], true),
         "random" => help_block(ctx, "random", "words from the hardware random number generator", &[
             ("random", "one 32-bit word, as hex and decimal", "random"),
             ("random <n>", "n words, 1 to 64", "random 4"),
@@ -6295,6 +6292,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("net list", "each link: the cable, wifi, wifi-usb - its state, its network, and which one is in use", "net list"),
             ("net use wifi|auto", "send frames over wifi with the cable in, or let the machine choose again (the cable first)", "net use wifi"),
             ("net speed [<target>]", "how fast: latency, download and upload, and where the time went", "net speed"),
+            ("net listen <port> [for]", "answer TCP connections, printing and echoing each, until q", "net listen 8080"),
             ("net | write <path>", "snapshot the status to a file", "net | write /netstat.txt"),
         ], true),
         "wifi" => help_block(ctx, "wifi", "join and inspect a wireless network", &[
@@ -6707,6 +6705,10 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("net speed config edit", "the settings file in the editor, checked by its lines when the editor closes", "net speed config edit"),
             ("piped", "one row per test, every figure a number: test bytes ms kib_per_s mbit_per_s link_pct waited_ms target over", "net speed | select test kib_per_s"),
             ("what it moves", "25 MiB down and 10 MiB up, or 25 s each, whichever ends first; nothing is written to the disk", "net speed"),
+        ], false),
+        ("net", "listen") => help_block(ctx, "net listen", "answer TCP connections on a port, echoing each, until q", &[
+            ("net listen <port>", "accept, read, print, echo and close each connection, until q", "net listen 8080"),
+            ("net listen <port> <for>", "the same, bounded: 30s, 5m, 2h, 1d or plain seconds", "net listen 8080 5m"),
         ], false),
         ("net", "list") => help_block(ctx, "net list", "each link this machine has, and which one is in use", &[
             ("net list", "one row a link: link state network in_use", "net list | where in_use=yes"),
@@ -7253,7 +7255,7 @@ static HELP: &[HelpRow] = &[
     Sec("Network"),
     Row("sock", "open a UDP socket as a real capability and send through it"),
     Row("tcp <ip> <port> [text]", "one TCP transaction: connect, send, print the reply"),
-    Row("serve <port> [for]", "answer TCP connections, echoing each, until q"),
+    Row("net listen <port> [for]", "answer TCP connections, echoing each, until q"),
     Gap,
     Sec("Power"),
     Row("reboot [<delay>|now]", "reset the machine, in 3 s, after a delay, or now"),
@@ -10915,11 +10917,16 @@ fn cmd_net(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     if arg == "list" {
         return net_list(ctx, out);
     }
+    if split_first(arg).0 == "listen" {
+        // At the prompt `execute` runs it. Here it would be a stage of a pipe or a capture, and it ends only at `q`.
+        gs::io::println(ctx, "net: `net listen` runs until you quit it, so it cannot be piped or captured");
+        return Err(ShellError::Unknown);
+    }
     if split_first(arg).0 == "use" {
         return net_use(ctx, split_first(arg).1.trim(), out);
     }
     if !arg.is_empty() {
-        gs::io::println(ctx, "net: unknown subcommand - try net, net list, net use wifi|auto, net dns <host>, net stats, net arp <ip>, net scan, net renew, or net help");
+        gs::io::println(ctx, "net: unknown subcommand - try net, net list, net listen <port>, net use wifi|auto, net dns <host>, net stats, net arp <ip>, net scan, net renew, or net help");
         return Err(ShellError::Unknown);
     }
     net_status(ctx, out)
@@ -14868,7 +14875,7 @@ fn cmd_tcp(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellErro
 /// of seconds.
 ///
 /// Returns `None` for anything it does not understand, so a typo is refused rather than silently
-/// read as some other number - `serve 8080 5x` must not quietly become five seconds.
+/// read as some other number - `net listen 8080 5x` must not quietly become five seconds.
 fn parse_duration(a: &str) -> Option<i64> {
     let b = a.as_bytes();
     if b.is_empty() { return None; }
@@ -14894,7 +14901,7 @@ fn parse_duration(a: &str) -> Option<i64> {
     Some(secs)
 }
 
-/// `serve <port> [for]` - answer connections on `<port>` until you quit.
+/// `net listen <port> [for]` - answer connections on `<port>` until you quit.
 ///
 /// **This is the machine acting as a host rather than a client**, and it is the first command that
 /// does. Everything networking has done until now dialled out; this answers.
@@ -14908,16 +14915,16 @@ fn parse_duration(a: &str) -> Option<i64> {
 /// Still not a daemon, and the distinction is worth keeping: it runs in the foreground, holds the
 /// prompt, and ends when you press `q`. A server that outlives its shell is a service with a
 /// contract of its own (§26.2).
-fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellError> {
+fn net_listen(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellError> {
     if args.len() < 2 || args[1] == "help" {
-        out.line(ctx, "usage: serve <port> [for]   - accept connections on <port>, echo each, close it");
+        out.line(ctx, "usage: net listen <port> [for]   - accept connections on <port>, echo each, close it");
         out.line(ctx, "       runs until you quit; `for` bounds it: 30s, 5m, 2h, 1d");
-        out.line(ctx, "       e.g. serve 8080        serve 8080 5m");
+        out.line(ctx, "       e.g. net listen 8080        net listen 8080 5m");
         return Ok(());
     }
     let port: u16 = match args[1].parse() {
         Ok(p) if p > 0 => p,
-        _ => { out.line(ctx, "serve: the argument must be a port, 1 to 65535"); return Err(ShellError::Unknown); }
+        _ => { out.line(ctx, "net listen: the argument must be a port, 1 to 65535"); return Err(ShellError::Unknown); }
     };
     // NO DEADLINE BY DEFAULT. A server that stops listening because a timer ran out is a server that
     // was not listening when somebody called, and the first version of this had a 30-second cap that
@@ -14929,7 +14936,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
             Some(n) if n > 0 => Some(n),
             _ => {
                 out.line_fmt(ctx, format_args!(
-                    "serve: `{}` is not a duration - try 30s, 5m, 2h, 1d, or a plain number of seconds", a));
+                    "net listen: `{}` is not a duration - try 30s, 5m, 2h, 1d, or a plain number of seconds", a));
                 return Err(ShellError::Unknown);
             }
         },
@@ -14937,7 +14944,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
 
     // 1. Ask net-stack to listen. The reply carries a LISTENER capability.
     // Through `gs::net`: the opcodes, the capability lifetimes and the correlation tag are the
-    // library's now. What stays here is what `serve` MEANS.
+    // library's now. What stays here is what `net listen` MEANS.
     // A notice, so `q` reaches the `Cancelled` arm below, and a keep, so type-ahead survives (H16).
     let notice = || say_quit(ctx);
     let keep = |b: u8| ctx.keep_key(b);
@@ -14945,10 +14952,10 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
     let mut lis = match gnet.listen(port) {
         Ok(l) => l,
         // The user's own `q` while it was being opened. Nothing was granted, so nothing leaks.
-        Err(gs::Error::Cancelled) => { gs::io::println(ctx, "serve: aborted"); return Ok(()); }
+        Err(gs::Error::Cancelled) => { gs::io::println(ctx, "net listen: aborted"); return Ok(()); }
         Err(e) => {
             gs::io::println_fmt(ctx, format_args!(
-                "serve: net-stack would not listen on that port - {} (see its log for why)",
+                "net listen: net-stack would not listen on that port - {} (see its log for why)",
                 e.as_str()));
             return Err(ShellError::Unknown);
         }
@@ -15007,7 +15014,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
                 // The listener is gone - net-stack restarted, and the port went with it. Say so
                 // rather than polling a capability that can never answer again.
                 Err(e) => {
-                    out.line_fmt(ctx, format_args!("serve: the listener failed - {}", e.as_str()));
+                    out.line_fmt(ctx, format_args!("net listen: the listener failed - {}", e.as_str()));
                     break 'waiting None;
                 }
             }
@@ -15050,7 +15057,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
                 // `q` during the read: stop serving after this connection is closed.
                 Err(gs::Error::Cancelled) => { quit = true; break; }
                 Err(e) => {
-                    out.line_fmt(ctx, format_args!("serve: the read failed - {}", e.as_str()));
+                    out.line_fmt(ctx, format_args!("net listen: the read failed - {}", e.as_str()));
                     break;
                 }
             }
@@ -15066,7 +15073,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
                                            core::str::from_utf8(&show[..got]).unwrap_or("?")));
             match conn.send(&buf[..got]) {
                 Ok(took) => out.line_fmt(ctx, format_args!("echoed {} byte(s) back", took)),
-                Err(e) => out.line_fmt(ctx, format_args!("serve: the echo was not accepted - {}",
+                Err(e) => out.line_fmt(ctx, format_args!("net listen: the echo was not accepted - {}",
                                                          e.as_str())),
             }
         } else {
@@ -15083,16 +15090,16 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
     }
 
     // One release, on every path out. `close` reports; dropping would also release the port but
-    // could not say whether it worked, and a port that was not released refuses the next `serve`.
+    // could not say whether it worked, and a port that was not released refuses the next `net listen`.
     if let Err(e) = lis.close() {
         out.line_fmt(ctx, format_args!(
-            "serve: the port was NOT released ({}) - the next `serve` on it will be refused",
+            "net listen: the port was NOT released ({}) - the next `net listen` on it will be refused",
             e.as_str()));
     }
     match (quit, limit) {
         (false, Some(n)) => out.line_fmt(ctx, format_args!(
-            "serve: {}s elapsed, {} connection(s) served", n, served)),
-        _ => out.line_fmt(ctx, format_args!("serve: stopped after {} connection(s)", served)),
+            "net listen: {}s elapsed, {} connection(s) served", n, served)),
+        _ => out.line_fmt(ctx, format_args!("net listen: stopped after {} connection(s)", served)),
     }
     Ok(())
 }
@@ -15110,7 +15117,7 @@ fn cmd_sock(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     // WHERE THE RESOLVER ACTUALLY IS. This sent to 10.0.2.3 - QEMU SLIRP's resolver, hardcoded - so
     // on real hardware the datagram went nowhere and the command reported "the peer did not answer",
     // which is true about that address and misleading about the machine. The lease knows; ask it, the
-    // same way `serve` asks for the address it prints.
+    // same way `net listen` asks for the address it prints.
     // status: our_ip(4) gateway(4) gw_mac(6) flags(1) dns(4)
     let dns = match net_status_reply(ctx) {
         Some(r) => {

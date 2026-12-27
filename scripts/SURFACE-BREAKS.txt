@@ -83,3 +83,7 @@
 - contract required $.capabilities.hw_pci_class
 + contract key $.capabilities.hw_pci_id
 + contract type $.capabilities.hw_pci_id string
+
+## 2026-12-27: `serve` is `net listen`: it is a network test, and the name is kept for serving something (backlog/148)
+- util name serve
++ util sub net listen

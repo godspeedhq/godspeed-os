@@ -5,7 +5,7 @@ retry that did not measurably help; the real fix is a design change, described b
 
 ## What happens
 
-`serve <port>` asks `net-stack` to listen, and asks it to stop on the way out. When that second ask
+`net listen <port>` (the utility `serve` until 2026-12-27, and below) asks `net-stack` to listen, and asks it to stop on the way out. When that second ask
 does not land, the port stays registered and the next `serve` on it is refused:
 
 ```
