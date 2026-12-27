@@ -37,6 +37,46 @@ It needs a cable and the PC switched on, so it is for development and is not an 
 **A thing to weigh:** a plain network boot checks no signature, so whatever answers first on that network supplies the
 kernel. That is a development arrangement only.
 
+## Faster still: write the new image to the microSD from the board
+
+For the Pis and the VisionFive, whose OS is one file on the card. The board downloads the image, writes it over that
+file, and reboots. No cable or server is needed at boot, unlike network boot, and it is the first part of the two-copy
+install below. Looked into on 2026-12-27, by reading only; nothing was run.
+
+**Writing it safely.** The card is FAT, but the writer need not be able to change a FAT. The PC puts a file of a fixed
+size on the card once, larger than any image. The writer finds that file's blocks by reading, and overwrites those and
+no others. Nothing else on the card can be damaged by a power cut.
+
+**Each board:**
+
+- **VisionFive: the best place to start.** The card's controller and the radio's are the same kind, a DesignWare
+  SD/MMC host, and `services/wifi-driver/src/dwmmc.rs` already drives the radio's. What is missing is the SD card
+  commands (`services/block-driver/src/sdhci.rs` has them, for another controller), the card's window, clocks and pins
+  as a device kind, and the writer. Its firmware is in flash and not on the card, so a bad write cannot brick it.
+- **Pi 4.** The card is on a controller of its own, `emmc2` (`kernel/src/arch/aarch64/sdio.rs`), apart from the
+  radio's. Whether `sdhci.rs` can drive it is not checked.
+- **Pi 2.** `sdhci.rs` drove its card before it was taken out of the build, for destroying two of them.
+
+**Whoever may write the card can replace the kernel.** So it is a service of its own, never `block-driver` and never
+reachable by `fs`: the two cards were lost because storage was given the whole card.
+
+**Going back by itself, on the Pi 4.** Its firmware has this built in, called `tryboot`: a reboot asked for in a
+special way uses another set of files once, and the reboot after that uses the usual ones. So a kernel that hangs is
+undone by a power cycle. A forum answer says the Pi 3 and earlier cannot choose between partitions this way; what the
+Pi 2 can do is not known. How the VisionFive's U-Boot could do the same is not known either.
+
+## Or boot from the USB stick
+
+If a board's boot loader can load the kernel from the USB stick, the board can replace it with the storage driver it
+already has, and no card driver is needed. To find out:
+
+1. Whether each board can boot from USB: the Pi 4 by its own firmware, the VisionFive by its U-Boot, the Pi 2 perhaps
+   with only its first boot file left on the card.
+2. How the stick would be shared. GSFS takes a whole disk today, and a boot loader wants a FAT partition, so GSFS must
+   first be able to live in a partition. That is also what x86 needs, below.
+
+A kernel that will not boot is easy to recover here: the stick goes to the PC, or the board boots its card.
+
 ## Kept for later: install to the boot disk, with two copies
 
 The real feature, for a machine that is not on a desk beside a PC. The boot disk or card holds two copies of the OS, A
@@ -82,4 +122,7 @@ Step 4 is the one that matters: without it, one bad kernel means a swap again.
 
 ## The next step
 
-Answer the five network boot questions, then choose the first board.
+Two small things to look at first, since they decide which way is shortest:
+
+1. On the VisionFive, stop U-Boot at its menu and print its boot settings: whether it can boot from the network or USB.
+2. On the VisionFive, a read-only trial: identify the card through its own controller and read its first block.
