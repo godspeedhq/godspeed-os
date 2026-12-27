@@ -1305,6 +1305,16 @@ rule in the same change, with its date added to that section's History line.
 > asked for from another of the same class, so a wrong answer from `hw-enumerator` would be granted. Its answer names
 > the class and the ID it was asked for, and the supervisor refuses one that does not match.
 
+> **Amendment 2026-12-27 (backlog/149): a built-in service can be replaced on a development image.** 14.1 said an
+> installed package is the one case where an image comes from the disk, and 16 that a built-in is updated by building a
+> new image, so a one-line fix to a service cost an image, a card swap and a boot each time it was tried. The supervisor
+> may now restart a built-in from a signed file, on an image built with a developer's own public key and on no release
+> image. The service keeps the built-in's authority exactly: the file supplies code and nothing else, so no authority is
+> added to what the image already grants, and a change of authority still needs an image. A boot always starts the
+> image's own services, so a bad build cannot lock anyone out. The kernel is unchanged: no syscall, privilege or
+> responsibility, because the supervisor already starts images it supplies. The kernel and the supervisor stay
+> irreplaceable, since the supervisor is the recovery anchor's one spawn (6.2) and ships inside the kernel image.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

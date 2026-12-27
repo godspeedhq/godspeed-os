@@ -70,18 +70,17 @@ reboot does not mend that. Try them on a stick with nothing on it that matters.
 - **The supervisor's own death.** Its replacement adopts the running service and has lost the bytes. It reads the file
   from the disk again and checks it again, as a restart of a package does. If it cannot, the next restart is the
   built-in, and the log says so. A boot never does this: it always starts the image's own.
-- **The law.** It is a change to what the supervisor does with images, so it is an amendment to CLAUDE.md 14.1, agreed
-  before it is built.
+- **The law.** CLAUDE.md 14.1 allows it since 2026-12-27.
 
 ## The key
 
-A new pair, made for this alone. The public half is built into a test image and into no release image; the private half
+Each developer makes their own pair, for this alone. The public half is built into a test image and into no release image; the private half
 stays on the developer's PC, outside the repository. No key in use for the registry or for packages is used for this.
 The file needs no registry documents: a `.gsp` without them is already a form the machine reads, for a key its
 operator trusts (`docs/developer-services-design.md` 15).
 
 ## The next step
 
-Agree the amendment, then build it for one service with no device and no disk behind it (`time`), in QEMU: replace
+Build it for one service with no device and no disk behind it (`time`), in QEMU: replace
 it, see `status` say so, kill it and see the new bytes come back, give it a build that crashes and see the built-in
 return, and reboot to the built-in. Then `block-driver`, the case that shows the image is truly held in memory, and the shell.

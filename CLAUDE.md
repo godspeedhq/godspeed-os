@@ -1338,7 +1338,7 @@ consequence of that compromise is larger. Signature checking over each image
 (`docs/service-ownership.md`, step 2) is what closes it, and today it covers installed packages only.
 
 **Installed packages** (`godspeed install`, `utilities/61_godspeed.md`) are the one case where the image
-comes from the disk. The supervisor reads the package from `/system/packages/`, checks the publisher's
+comes from the disk, but for a built-in replaced on a development image (below). The supervisor reads the package from `/system/packages/`, checks the publisher's
 signature over its manifest, the signing key's standing in this machine's trust record, and the contract
 and binary against the manifest's digests, then hands the kernel the very bytes it hashed through
 `SpawnImage` (`services/supervisor/src/installed.rs`). It does so at install, at every boot and at every
@@ -1360,7 +1360,25 @@ restart, with nothing cached between. An installed package:
 None of this adds a syscall, a privilege bit or a kernel responsibility: the supervisor already starts
 images and already decides with what.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24).
+**Replacing a built-in on a development image.** `restart <service> with <file>.gsp` has the supervisor restart a
+built-in service from an image read from the disk, in place of the one it was built with, so a fix can be tried
+without a new image.
+
+1. The service keeps the built-in's own privileges, peers, memory limit, core and device. A file whose contract
+   differs is refused.
+2. The file must be signed by the development key, which is used for nothing else: a developer's own, whose public
+   half was built into that image. The supervisor reads the whole image into its own memory and checks it there before
+   it stops the running service.
+3. A boot always starts the image's own services. A replacement that keeps dying is given up for the built-in,
+   loudly, and `status` shows every service that is replaced.
+4. The kernel and the supervisor cannot be replaced.
+5. A release image has neither the key nor the command.
+
+**Recorded limitation (26.7):** on a development image, whoever holds the development key and can use the shell can
+run any code with a built-in service's authority. A faulty `fs` or `block-driver` can also damage the disk, and a
+reboot does not undo that. **Not built yet** (`backlog/149`).
+
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24; 2026-12-27).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 
@@ -1476,7 +1494,7 @@ running address space (§2.5). This is the path for installed packages (`godspee
 `utilities/61_godspeed.md`): the signature and trust checks of §14.1, the contract, and the operator's
 approval, then a restart with the new binary - or, for a service whose running and new versions both declare `handover`,
 the new version started beside the old, which hands over its state and ends (§2.5, `gs::handover`). Built-in
-services are updated by building a new image.
+services are updated by building a new image; on a development image one can be tried first, until the next boot (§14.1).
 
 ---
 
