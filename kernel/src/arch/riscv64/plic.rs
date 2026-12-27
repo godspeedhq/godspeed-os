@@ -25,8 +25,11 @@
 //! **Level-triggered, so masked between delivery and the driver's ack.** INTx stays asserted until the
 //! driver clears the cause in its device, so the source is DISABLED in its context when it is delivered
 //! (`mask_vector`, called by `interrupt::route::deliver`) and enabled again by the driver's `IrqUnmask`
-//! (`unmask_vector`). The claim is completed at once, which is safe precisely because the source is off
-//! until the driver says so.
+//! (`unmask_vector`). THE CLAIM IS COMPLETED THERE TOO, after the enable and not before: the PLIC silently
+//! ignores a completion for a source that is not enabled in the context (the RISC-V PLIC specification,
+//! Interrupt Completion), and then forwards that source never again. Until 2026-12-27 this file completed
+//! right after the mask. QEMU took it; on the VisionFive 2 a line gave one interrupt and no more
+//! (backlog/100).
 
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -287,13 +290,17 @@ pub fn set_vector(vector: u8, on: bool) {
     let Some(slot) = slot_of(vector) else { return };
     let ctx = SLOT_CTX[slot].load(Ordering::Acquire);
     if ctx != NONE {
-        set_enable(ctx, SLOT_SOURCE[slot].load(Ordering::Relaxed), on);
+        let src = SLOT_SOURCE[slot].load(Ordering::Relaxed);
+        set_enable(ctx, src, on);
+        // The completion `handle` left owing. With none owed it can cost one extra notice, never lose one.
+        if on { wr(claim(ctx), src); }
     }
 }
 
-/// A supervisor external interrupt on this hart: claim each pending source, deliver its vector, and
-/// complete it. Bounded, so a source that re-asserts without end cannot hold the hart here: what is
-/// left is taken on the next trap. A source no route names is switched off and said once.
+/// A supervisor external interrupt on this hart: claim each pending source and deliver its vector. It is
+/// completed when its driver opens the line again (`set_vector`). Bounded, so a source that re-asserts
+/// without end cannot hold the hart here: what is left is taken on the next trap. A source no route names
+/// is switched off and said once, and is not completed, so it does not come back.
 pub fn handle() {
     let Some((hart, ctx)) = here() else { return };
     for _ in 0..16 {
@@ -303,13 +310,12 @@ pub fn handle() {
         }
         match (0..SLOTS).find(|&s| SLOT_SOURCE[s].load(Ordering::Relaxed) == src && SLOT_CTX[s].load(Ordering::Relaxed) == ctx) {
             // SAFETY: the trap handler, with `sstatus.SIE` clear for the whole of it - the calling
-            // convention `deliver` names. It masks the source before the completion below.
+            // convention `deliver` names.
             Some(s) => unsafe { crate::interrupt::route::deliver(if s == USB_SLOT { USB_VECTOR } else { POOL_BASE + s as u8 }) },
             None => {
                 set_enable(ctx, src, false);
                 crate::kprintln!("plic: source {} claimed on hart {} with no route - switched off", src, hart);
             }
         }
-        wr(claim(ctx), src);
     }
 }

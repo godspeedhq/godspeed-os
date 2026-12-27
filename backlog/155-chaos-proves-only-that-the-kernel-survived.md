@@ -32,7 +32,7 @@ Seven things it does not do:
 ## Steps
 
 - [ ] A. `verify`: real work under the storm, aimed kills, a verdict (1, 2, 3 and 5). Built and passing in QEMU
-  (`osdev test files`); how it judges is `utilities/38_chaos.md` 5c.
+  (`osdev test files`) and on the VisionFive 2; how it judges is `utilities/38_chaos.md` 5c.
 - [ ] B. Stuck services (4).
 - [ ] C. A bad network (6).
 - [ ] D. A full machine (7).
@@ -48,3 +48,18 @@ closed that for the lookup inside it, and so for whatever creates a name; `stat`
 through `walk`. Any program that trusts a "not found" could act on it. `walk` and `walk_parent` now carry the failure, the
 request is refused with its reason, and `read` says `storage unavailable`. A file whose seal could not be read is
 given no writable capability. `osdev test fs-lostlookup` holds it, and the same seed passes.
+
+**On the VisionFive 2** (cable, keyboard, stick and USB WiFi dongle in, the dongle chosen; a fetch over HTTP running too):
+
+| Rounds | Files checked | Wrong | Verdict |
+|---|---|---|---|
+| 25 | 26 | 0 | FAIL: `wifi-usb` not back; one endpoint more than before |
+| 100 | 468 | 0 | FAIL: `wifi-usb` not back; the work never heard that the storm was over |
+| 60 | 40 | 0 | PASS |
+
+- **The endpoint was not a leak.** A service started late in a boot gets no reply mailbox (`backlog/74`) and may get one
+  when it is restarted. The check now allows one for each service.
+- **The unheard word was `verify`'s fault.** `chaos` said it once, and a program with no reply mailbox can lose a message
+  while it waits for an answer. It is now said until the work answers.
+- **The dongle was real.** Killed in the middle of its bring-up it stops answering, as on the Pi 4 (`backlog/fixed/83`), and
+  the hub's own power cut did not revive it. A reboot did.

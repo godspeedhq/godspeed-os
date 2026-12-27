@@ -4929,11 +4929,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // rule was "A BOUND HID means the short deadline, full stop - interrupts or not", which is
         // correct but pays ~100 wakes/sec everywhere. This keeps the fast floor where it is EARNED
         // and the slow one where interrupts are doing the job, and decides by measurement.
+        //
+        // The proof is `HID_UNWOKEN` reports in a row, each found after sleeping the whole slow deadline. Until
+        // 2026-12-27 it was one report found on any pass an interrupt had not begun, and a pass begun by a MESSAGE
+        // can find a report whose interrupt is a moment behind it: with a USB WiFi dongle's traffic arriving, the
+        // VisionFive took to polling within half a second of its interrupt working (backlog/100).
+        const HID_UNWOKEN: u8 = 2;
+        let mut hid_unwoken = 0u8;
         let mut hid_needs_poll = false;
         let mut hid_poll_noted = false;
-        // Was THIS pass woken by an interrupt? Declared out here because the harvest sites are far
-        // below the wait and `is_irq` does not reach them.
+        // How THIS pass began: by an interrupt, or by sleeping out the slow deadline. (Neither: a message, or
+        // a short deadline.) Declared out here because the harvest is far below the wait.
         let mut irq_this_pass = false;
+        let mut slept_out = false;
         let mut int_idx = [0usize; MAX_HID];
         let mut int_cycle = [1u32; MAX_HID];
         let mut need_queue = [true; MAX_HID];
@@ -5299,7 +5307,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // Not a warning: the driver has RECOVERED the latency, and says so with the reason.
                 // Without this line a machine at the fast floor and a machine at the slow one look
                 // identical in the log, which is how the 500 ms floor survived being shipped.
-                ctx.log("xhci: a HID report arrived with no interrupt - polling input at the 10ms tick (interrupts are not covering this controller's HID)");
+                ctx.log("xhci: HID reports arrive with no interrupt - polling input at the 10ms tick (interrupts are not covering this controller's HID)");
                 hid_poll_noted = true;
             }
             if irq_seen && !irq_noted {
@@ -5365,11 +5373,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // idle branch IS the keystroke path, and 500 ms of it is the lag a user reports as "the
             // typing went slow after I moved the keyboard to the xHCI port".
             //
-            // So it is not assumed either way. The driver watches whether a report ever turns up on
-            // a pass no interrupt woke, and if one does it stops relying on interrupts for input
+            // So it is not assumed either way. The driver watches whether reports turn up after a slow
+            // deadline slept to its end, and if they do it stops relying on interrupts for input
             // from then on. Interrupt-driven boards never set it and keep the 2-wakes/sec idle that
             // the power work bought; boards where MSI is silent - or is delivered but not for HID -
-            // pay one slow keystroke, once, and are at the tick floor forever after.
+            // pay two slow keystrokes, once, and are at the tick floor forever after.
             let deadline_ms = if wake_fast {
                 base
             } else if polling {
@@ -5414,6 +5422,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             if is_irq { msi_count = msi_count.saturating_add(1); }
             // Assigned, not or-ed: this is a property of the pass, and it must CLEAR on a timeout.
             irq_this_pass = is_irq;
+            slept_out = matches!(woke, Woke::Timeout) && deadline_ms >= HUB_POLL_MS;
             // Woken by a message that is NOT an interrupt - i.e. a block request, or anything else
             // addressed to this endpoint. Counted because the arithmetic says something is: the idle
             // deadline is HUB_POLL_MS (2 wakes/sec) and MSI runs ~5/sec, yet the loop turns ~39
@@ -5582,7 +5591,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         } else if let Some(d) = devs[..ndev].iter().position(|h| h.slot == slot_id) {
                             deliver_hid_report(&ctx, &dma, d, &devs, &mut kb_last,
                                                &mut kb_rep, &mut kb_caps, &mut mouse);
-                            if !irq_this_pass { hid_needs_poll = true; }   // harvested without an interrupt: polling is load-bearing here
+                            if irq_this_pass { hid_unwoken = 0; }
+                            else if slept_out { hid_unwoken = hid_unwoken.saturating_add(1); }
+                            if hid_unwoken >= HID_UNWOKEN { hid_needs_poll = true; }
                             need_queue[d] = true;
                         } else if disk.as_ref().is_some_and(|d| d.slot == slot_id) {
                             // The disk's gather write, finished while nothing was waiting for it
@@ -6345,7 +6356,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     if devs[k].slot < 32 && eaten.have & (1 << devs[k].slot) != 0 {
                         deliver_hid_report(&ctx, &dma, k, &devs, &mut kb_last,
                                            &mut kb_rep, &mut kb_caps, &mut mouse);
-                        if !irq_this_pass { hid_needs_poll = true; }   // harvested without an interrupt: polling is load-bearing here
                         need_queue[k] = true;
                     }
                 }
