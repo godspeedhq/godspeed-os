@@ -52,7 +52,9 @@ no others. Nothing else on the card can be damaged by a power cut.
 - **VisionFive: the best place to start.** The card's controller and the radio's are the same kind, a DesignWare
   SD/MMC host, and `services/wifi-driver/src/dwmmc.rs` already drives the radio's. What is missing is the SD card
   commands (`services/block-driver/src/sdhci.rs` has them, for another controller), the card's window, clocks and pins
-  as a device kind, and the writer. Its firmware is in flash and not on the card, so a bad write cannot brick it.
+  as a device kind, and the writer. Its firmware is in flash and not on the card, so a bad write cannot brick it. The board's own log shows
+  the card is `mmc0` and the radio is on the other host, so driving one leaves the other alone. It also shows U-Boot
+  finding the ethernet port, and stopping for two seconds for a key, which is how its settings can be read.
 - **Pi 4.** The card is on a controller of its own, `emmc2` (`kernel/src/arch/aarch64/sdio.rs`), apart from the
   radio's. Whether `sdhci.rs` can drive it is not checked.
 - **Pi 2.** `sdhci.rs` drove its card before it was taken out of the build, for destroying two of them.

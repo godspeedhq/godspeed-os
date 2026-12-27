@@ -107,7 +107,8 @@ Driven over serial, each file fetched from the PC with `download`:
 - `events` from `time`'s file: refused.
 - `block-driver`: replaced on the USB disk it serves, and came back after a kill. `fs` reacquired it and a file read
   back. Then the image's own was put back, by a separate form of the command that has since been removed: a plain
-  `restart` does it now, which was simpler. That form has run in QEMU and not on a board.
+  `restart` does it now, which was simpler, and
+  has run on the board too (`537c8e7a`): `time` and the shell each went back with it.
 - The shell (843 KiB): replaced from inside itself.
 - `version` and `status` named each one that was replaced.
 - A reboot started the image's own services, and a supervisor killed after it found nothing left to read.
