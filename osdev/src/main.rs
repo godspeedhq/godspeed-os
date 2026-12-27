@@ -142,6 +142,9 @@ enum Commands {
         /// The board it is for: x86, pi2, pi4 or visionfive.
         #[arg(long, default_value = "x86")]
         board: String,
+        /// Pack a stand-in that misbehaves in the service's place (`tests/stuck`): deaf, mute, wrong or late.
+        #[arg(long)]
+        stuck: Option<String>,
     },
 }
 
@@ -165,7 +168,7 @@ fn main() {
             cmd_conform(check, selftest, list, explain.as_deref()),
         Commands::Mkfs { image }     => cmd_mkfs(&image),
         Commands::ScriptDisk { out, script } => cmd_script_disk(&out, &script),
-        Commands::ServiceFile { service, board } => { service_file::cmd(&service, &board); }
+        Commands::ServiceFile { service, board, stuck } => { service_file::cmd(&service, &board, stuck.as_deref()); }
     }
 }
 

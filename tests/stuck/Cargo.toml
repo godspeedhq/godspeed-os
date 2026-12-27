@@ -1,0 +1,13 @@
+[package]
+name = "stuck"
+license = "Apache-2.0"
+version = "0.1.0"
+description = "Stands in for a built-in service and misbehaves, for chaos testing a development image. In no image."
+edition = "2021"
+
+[[bin]]
+name = "stuck"
+path = "src/main.rs"
+
+[dependencies]
+godspeed = { path = "../../stdlib/rust" }

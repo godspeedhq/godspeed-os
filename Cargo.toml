@@ -52,6 +52,7 @@ members = [
     "services/probe",
     "services/observe",
     "services/shell",
+    "tests/stuck",
     "services/dwc2",
     "services/xhci",
     "services/ehci",

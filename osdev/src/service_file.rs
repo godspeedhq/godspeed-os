@@ -66,7 +66,15 @@ pub fn pack(seed: &[u8; 32], service: &str, version: &str, contract: &[u8], arch
     out
 }
 
-pub fn cmd(service: &str, board: &str) -> PathBuf {
+/// What `tests/stuck` can do in a service's place (`HOW` there).
+pub const STUCK: [&str; 4] = ["deaf", "mute", "wrong", "late"];
+
+/// `stuck`: pack `tests/stuck` under the service's name and contract instead of the service, misbehaving that way.
+pub fn cmd(service: &str, board: &str, stuck: Option<&str>) -> PathBuf {
+    if let Some(how) = stuck.filter(|h| !STUCK.contains(h)) {
+        fail(format!("--stuck takes one of {}, not `{how}`", STUCK.join(", ")))
+    }
+    let krate = if stuck.is_some() { "stuck" } else { service };
     let (arch, triple) = match board {
         "x86" => ("x86_64", "x86_64-unknown-none"),
         "pi2" => ("armv7a", "armv7a-none-eabi"),
@@ -89,20 +97,22 @@ pub fn cmd(service: &str, board: &str) -> PathBuf {
     let seed = seed();
     let public = ManifestSignature::public_key(&seed).to_string();
     let ok = std::process::Command::new("cargo")
-        .args(["build", "--release", "-p", service, "--target", triple])
+        .args(["build", "--release", "-p", krate, "--target", triple])
+        .env("GODSPEED_STUCK", stuck.unwrap_or("mute"))
         .env("GODSPEED_DEVELOPMENT_KEY", &public)
         .status().unwrap_or_else(|e| fail(format!("cargo did not run: {e}"))).success();
-    if !ok { fail(format!("{service} did not build")) }
-    let elf = Path::new("target").join(triple).join("release").join(service);
+    if !ok { fail(format!("{krate} did not build")) }
+    let elf = Path::new("target").join(triple).join("release").join(krate);
     let bytes = std::fs::read(&elf).unwrap_or_else(|e| fail(format!("{}: {e}", elf.display())));
     let image = trim_elf(&bytes).unwrap_or_else(|why| fail(format!("{}: {why}", elf.display())));
     if image.len() > IMAGE_MAX { fail(format!("{service} is {} bytes, and the supervisor holds at most {IMAGE_MAX}", image.len())) }
 
     let out = pack(&seed, service, version, &contract, arch, &image);
-    let to = Path::new("build").join("services").join(board).join(format!("{service}.gsp"));
+    let file = match stuck { Some(how) => format!("{service}-{how}.gsp"), None => format!("{service}.gsp") };
+    let to = Path::new("build").join("services").join(board).join(&file);
     std::fs::create_dir_all(to.parent().unwrap()).and_then(|()| std::fs::write(&to, &out))
         .unwrap_or_else(|e| fail(format!("{}: {e}", to.display())));
     println!("service-file: {} ({} bytes), for {board}", to.display(), out.len());
-    println!("  on the board:  restart {service} with {service}.gsp");
+    println!("  on the board:  restart {service} with {file}");
     to
 }
