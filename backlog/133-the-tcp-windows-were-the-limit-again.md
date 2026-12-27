@@ -146,7 +146,16 @@ are ones where a batch brought one frame and the time between asks grew: the boa
 **Proof.** The queue's Creusot contracts were rewritten for the new form and hold, and the copy itself is now proved to be the
 same message; five deliberate breaks of the code each failed the proof (`tests/creusot/README.md`).
 
-**Open:** the upload to a far server did not move.
+**The upload to a far server was the send buffer.** 64 KiB a round trip, and the 256 KiB tried in December had been slower
+under the old copies. Tried again over the cable, three runs each, back to back:
+
+| `SND_BIG` | upload to Cloudflare | upload on the local network |
+|---|---|---|
+| 64 KiB | 1.7, 1.7, 1.7 MiB/s | 3.8, 5.0, 3.9 |
+| 256 KiB | 4.1, 3.6, 2.6 | 3.7, 4.9, 5.3 |
+
+256 KiB is kept: the radio's upload was no lower with it (`backlog/135`). Not tried over a USB dongle, where it was slower
+in December.
 
 ## Evidence owed
 

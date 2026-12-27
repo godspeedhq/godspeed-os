@@ -43,13 +43,16 @@ pub const SND_SMALL: usize = 2048;
 /// Per-connection send arena, the LARGE one: a region asked of the kernel once per slot, beside [`RCV_BIG`]
 /// ([`Tcp::give_buffers`]). It is the most this machine can have on the wire unacknowledged, so with the small
 /// arena an upload moved 2 KiB a round trip: 9 KiB/s on the T630's cable and its USB radio alike (2026-12-17,
-/// backlog/fixed/132). 64 KiB took the T630's cable upload to 1.8 MiB/s. 256 KiB was tried (backlog/133) and the
-/// upload was lower in all three runs (cable 1.5 MiB/s, the USB radio 529 and 642 KiB/s against 767), so it is
-/// back to 64 KiB until what limits an upload is measured. `cwnd` and the peer's window still decide how much of
+/// backlog/fixed/132). 64 KiB took the T630's cable upload to 1.8 MiB/s.
+///
+/// **256 KiB since 2026-12-27 (backlog/133).** 64 KiB over a far server's round trip was the limit: on the
+/// VisionFive's cable an upload to Cloudflare ran at 1.7 MiB/s in all three runs with 64, and 4.1, 3.6 and 2.6 with
+/// 256, the local network's unchanged and the radio's no lower. It had been tried ten days before on the T630 and
+/// was slower, when every message cost the kernel five or six 4 KiB copies. `cwnd` and the peer's window still decide how much of
 /// it goes out. An acknowledgement copies what is left down to the front. A ring that moved a head instead was
 /// tried (backlog/133) and the T630's cable upload was 1.3 MiB/s in both runs with it, 1.6 to 1.9 in three
 /// without it, so the copy stays.
-pub const SND_BIG: usize = 64 * 1024;
+pub const SND_BIG: usize = 256 * 1024;
 /// Per-connection receive arena, the SMALL one: inside the connection, in `service_main`'s frame. Its FREE
 /// SPACE is what we advertise as the window, so it is the most un-read data a peer can push at this machine,
 /// and so how much a download moves per round trip. It is what a connection has when the large one below
@@ -82,6 +85,9 @@ pub const RCV_BIG: usize = 256 * 1024;
 /// one read: a superframe's length is the hardware header's 16 bits, whatever the window. It was
 /// [`RCV_SMALL`], 8 KiB, before 32: a 10 MB download over the Pi 4's radio came down at 208 KiB/s, 25 s of
 /// its 46 waiting for data (backlog/93, 2026-10-21).
+///
+/// **128 was tried on the VisionFive, 2026-12-27, and is slower** (`backlog/135`): the radio's queue turned frames
+/// away, and with a queue made to hold them the download was still about half as fast, with more gaps.
 pub const RCV_RADIO: usize = 64 * 1024;
 /// The most a connection over a USB DONGLE's radio offers: 32 KiB, unscaled, half of [`RCV_RADIO`].
 ///
