@@ -55,6 +55,8 @@ interrupts do not reach it. A pass begun by a message from the dongle's driver c
 moment behind. The proof is now two reports in a row, each found after sleeping the whole slow deadline. This is shared
 code: x86 and the Pi 4 are to be seen with it.
 
+**Typed on by hand for a minute (2026-12-27):** the USB keyboard on the VisionFive, with nothing wrong seen.
+
 ## What is left
 
 Item 2 is `backlog/15`. Items 3 and 4 wait for a measurement that asks for them.
