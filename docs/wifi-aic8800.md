@@ -183,7 +183,8 @@ the driver computes, or something else is not as believed (`CTYPE` is 0 and the 
 1-bit, so it is not a wider bus that nobody set). The likeliest is that `CIU_HZ` is not 49.5 MHz: that
 figure is the vendor kernel's arithmetic from the device tree, never a measurement. If so, identification
 also runs above the 400 kHz the SD specification allows before a card is selected - which this chip has
-tolerated on every boot, and another might not. Open until something measures the card clock itself.
+tolerated on every boot, and another might not. **Measured 2026-12-27, and it was so:** the input clock is 198 MHz,
+so that card ran at 1.6 MHz (section 5).
 
 **V2's third card: the firmware started (2026-10-04).** The patch table's groups written as
 `aicbt_patch_table_load` writes them (127 confirmed memory writes, the version group skipped, the
@@ -393,9 +394,20 @@ image this radio runs on 4 data lines at 4.95 MHz, about 2.5 MB/s of bus, where 
 400 kHz, about 50 KB/s.
 
 That is also why the two 25 MHz cards failed (`backlog/135`): nothing on this board runs the chip that fast.
-The driver now does the vendor's step at the vendor's point (`aic::setup`, `VENDOR_BUS_HZ`), still on one
+The driver now does the vendor's step at the vendor's point (`aic::setup`, `BUS_HZ`), still on one
 data line: that took the radio from 103 to about 800 KiB/s down. A 4-bit bus was carded and taken back; it
 was no faster and the upload fell to a quarter, unexplained (`backlog/135`).
+
+**The clocks above that are ours, corrected (2026-12-27).** The controller's input clock here is 198 MHz, not 49.5. The
+vendor's figure is right for Linux, which sets the generator's divider to 8 when the device tree asks it for 50 MHz;
+nothing on our way up touches it, and it stays at 2. So every rate this driver asked for came out four times higher:
+"4.95 MHz" was 19.8, "400 kHz" was 1.6 MHz, and the two "25 MHz" cards were at 99 MHz, which is why they failed. It was
+found by timing the bus: 1000 reads moved 10,856,448 bytes in 4.53 s on one data line. `dwmmc::CIU_HZ` now says 198 MHz,
+identification runs at a true 400 kHz, and the bus at the 19.8 MHz every card since `18303cd8` used, inside SDIO's
+default speed.
+
+**And it runs on four data lines.** Tried again with the clock right, the same 1000 reads take 1.04 s for 9,493,504
+bytes, 4.4 times faster, and this time the upload rose too (`backlog/135`).
 
 ## 6. Talking to the firmware
 
@@ -485,9 +497,8 @@ command from a chip nobody has powered before. Everything after it is protocol.
 - ~~How the firmware reports a lost link.~~ **Settled (2026-10-05): `SM_DISCONNECT_IND`**, reason 1 when the
   unread link was dropped and 0 after the host's own `radio off`. An access point switched off has not
   been tried.
-- The clock questions in sections 4 and 5: whether `CIU_HZ` is really 49.5 MHz. (Whether the chip tolerates
-  more than the vendor's 4.95 MHz is answered as far as it needs to be: the vendor never runs it faster on
-  this board, section 5.)
+- ~~The clock questions in sections 4 and 5: whether `CIU_HZ` is really 49.5 MHz.~~ **Settled 2026-12-27: it is
+  198 MHz** (section 5), and the chip has run at 19.8 MHz, four times the vendor's rate, since `18303cd8`.
 
 ## 10. Also done on this board, and what is left
 
