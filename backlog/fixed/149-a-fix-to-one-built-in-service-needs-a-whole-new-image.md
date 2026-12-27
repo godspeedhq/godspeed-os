@@ -1,6 +1,6 @@
 # 149. A fix to one built-in service needs a whole new image and a card swap
 
-**Status: FIXED (2026-12-27).** QEMU: `osdev test replace`, 33 of 33. VisionFive: below.
+**Status: FIXED (2026-12-27).** QEMU: `osdev test replace`, 38 of 38. VisionFive: below.
 
 ## What is true today
 
@@ -15,8 +15,8 @@ Installing a package is not the way, and that is deliberate (CLAUDE.md 14.1). An
 ## The command
 
     restart net-stack with net-stack.gsp     stop it, and start it from this file
-    restart net-stack                        restart it, still from the file
-    restart net-stack with built-in          back to the image's own
+    restart net-stack                        restart it from the image's own
+    kill net-stack                           it comes back, still from the file
     (a reboot)                               always back to the image's own
 
 `restart` and not `spawn`: `spawn` refuses a service that is running, and this nearly always replaces one that is.
@@ -106,7 +106,8 @@ Driven over serial, each file fetched from the PC with `download`:
 - `time`: replaced; came back from the file after a kill, and after the supervisor was killed and had read it again.
 - `events` from `time`'s file: refused.
 - `block-driver`: replaced on the USB disk it serves, and came back after a kill. `fs` reacquired it and a file read
-  back. Then `with built-in` put the image's own back.
+  back. Then the image's own was put back, by a separate form of the command that has since been removed: a plain
+  `restart` does it now, which was simpler. That form has run in QEMU and not on a board.
 - The shell (843 KiB): replaced from inside itself.
 - `version` and `status` named each one that was replaced.
 - A reboot started the image's own services, and a supervisor killed after it found nothing left to read.

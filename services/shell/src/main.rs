@@ -6407,8 +6407,6 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("restart <name> <core>", "restart on core <core>", "restart pong 2"),
             #[cfg(development)]
             ("restart <name> with <file>.gsp", "start it from this file until the next boot", "restart time with time.gsp"),
-            #[cfg(development)]
-            ("restart <name> with built-in", "back to this image's own", "restart time with built-in"),
             ("restart <a>,<b>,...", "restart several, each per its own contract (no core override)", "restart fs,events"),
         ], true),
         "reboot" => help_block(ctx, "reboot", "reset the machine, now or after a delay", &[
@@ -20785,7 +20783,7 @@ fn kill_one(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
     }
 }
 
-fn cmd_restart(ctx: &ServiceContext, name: &str, core: Option<u32>) -> Result<(), ShellError> {
+fn cmd_restart(ctx: &ShellCtx, name: &str, core: Option<u32>) -> Result<(), ShellError> {
     // `restart a,b,c` restarts each per its OWN contract placement. A single `[core]` override is
     // SINGLE-service only - a list plus one core is ambiguous, so the core arg is ignored for a list.
     if name.contains(',') {
@@ -20794,40 +20792,49 @@ fn cmd_restart(ctx: &ServiceContext, name: &str, core: Option<u32>) -> Result<()
     restart_one(ctx, name, core)
 }
 
-/// `restart <service> with <file>.gsp` and `restart <service> with built-in` (`utilities/12_restart.md` 2.1): the file
-/// is unpacked by the package manager's program, then the supervisor checks it, holds it in memory and restarts the
-/// service from it, answering why not when it will not. A development image only.
+/// `restart <service> with <file>.gsp` (`utilities/12_restart.md` 2.1): the file is unpacked by the package manager's
+/// program, then the supervisor checks it, holds it in memory and restarts the service from it, answering why not when
+/// it will not. A development image only.
 #[cfg(development)]
 #[inline(never)]
-fn cmd_replace(ctx: &ShellCtx, cwd: &Cwd, name: &str, with: &str) -> Result<(), ShellError> {
-    use godspeed_supcmd::supcmd;
-    /// The supervisor reads up to 1 MiB from the disk and restarts the service before it answers.
-    const SECS: i64 = 60;
-    if with.is_empty() || name.contains(',') || name.contains('/') || name.is_empty() {
-        gs::io::println(ctx, "usage: restart <service> with <file>.gsp | built-in   (one service)");
+fn cmd_replace(ctx: &ShellCtx, cwd: &Cwd, name: &str, file: &str) -> Result<(), ShellError> {
+    if file.is_empty() || name.contains(',') || name.contains('/') || name.is_empty() {
+        gs::io::println(ctx, "usage: restart <service> with <file>.gsp   (one service; plain `restart <service>` goes back)");
         return Err(ShellError::Unknown);
     }
     if is_core_service(name) {
         gs::io::println(ctx, "restart: the supervisor cannot be replaced - it needs a new image");
         return Err(ShellError::Denied);
     }
-    let own = with == "built-in";
-    if !own {
-        if matches!(name, "fs" | "block-driver") {
-            gs::io::println_fmt(ctx, format_args!(
-                "warning: a fault in {} can damage the disk, and neither the built-in nor a reboot mends that.", name));
-        }
-        let mut pbuf = [0u8; PATH_MAX];
-        let Some(path) = resolve_or_err(ctx, cwd, with, &mut pbuf) else { return Err(ShellError::Unknown) };
-        let path = core::str::from_utf8(path).unwrap_or("");
-        let mut q = [0u8; 512];
-        godspeed_show(ctx, fmt_into(&mut q, format_args!("replace {} {}", name, path)))?;
+    if matches!(name, "fs" | "block-driver") {
+        gs::io::println_fmt(ctx, format_args!(
+            "warning: a fault in {} can damage the disk, and neither the built-in nor a reboot mends that.", name));
     }
+    let mut pbuf = [0u8; PATH_MAX];
+    let Some(path) = resolve_or_err(ctx, cwd, file, &mut pbuf) else { return Err(ShellError::Unknown) };
+    let path = core::str::from_utf8(path).unwrap_or("");
+    let mut q = [0u8; 512];
+    godspeed_show(ctx, fmt_into(&mut q, format_args!("replace {} {}", name, path)))?;
     if name == "shell" { gs::io::println(ctx, "restarting this shell - a new prompt follows"); }
+    if ask_replace(ctx, godspeed_supcmd::supcmd::REPLACE, name)? {
+        gs::io::println_fmt(ctx, format_args!("restarted: {} - from the file, until the next boot or a plain `restart {}`", name, name));
+        return Ok(());
+    }
+    gs::io::println_fmt(ctx, format_args!("restart: {} not replaced - the supervisor does not know it", name));
+    Err(ShellError::Unknown)
+}
+
+/// Have the supervisor restart `name` from its unpacked file (`REPLACE`) or from the image's own (`BUILTIN`).
+/// `Ok(false)`: there was nothing to do, so for `BUILTIN` the service was not replaced. A refusal is printed here.
+#[cfg(development)]
+fn ask_replace(ctx: &ShellCtx, op: u8, name: &str) -> Result<bool, ShellError> {
+    use godspeed_supcmd::supcmd;
+    /// The supervisor reads up to 1 MiB from the disk and restarts the service before it answers.
+    const SECS: i64 = 60;
+    if name.len() > supcmd::NAME_MAX { return Ok(false); }
     let mut b = [0u8; 2 + supcmd::NAME_MAX];
-    if name.len() > supcmd::NAME_MAX { return Err(ShellError::Unknown); }
     b[0] = supcmd::MARKER;
-    b[1] = if own { supcmd::BUILTIN } else { supcmd::REPLACE };
+    b[1] = op;
     b[2..2 + name.len()].copy_from_slice(name.as_bytes());
     let m = match gs::call::request_watched(ctx, "supervisor", &Message::from_bytes(&b[..2 + name.len()]), SECS, ctx) {
         Ok(m) => m,
@@ -20838,18 +20845,11 @@ fn cmd_replace(ctx: &ShellCtx, cwd: &Cwd, name: &str, with: &str) -> Result<(), 
     };
     let p = m.payload_bytes();
     match p.first() {
-        Some(&supcmd::OK) => {
-            gs::io::println_fmt(ctx, format_args!("restarted: {} - {}", name,
-                if own { "the image's own again" } else { "from the file, until the next boot" }));
-            Ok(())
-        }
-        Some(&supcmd::UNKNOWN) if own => {
-            gs::io::println_fmt(ctx, format_args!("restart: {} is already the image's own", name));
-            Ok(())
-        }
+        Some(&supcmd::OK) => Ok(true),
+        Some(&supcmd::UNKNOWN) => Ok(false),
         _ => {
             let why = p.get(1..).and_then(|w| core::str::from_utf8(w).ok()).filter(|w| !w.is_empty()).unwrap_or("the supervisor gave no reason");
-            gs::io::println_fmt(ctx, format_args!("restart: {} not replaced - {}", name, why));
+            gs::io::println_fmt(ctx, format_args!("restart: {} - {}", name, why));
             Err(ShellError::Unknown)
         }
     }
@@ -20857,10 +20857,17 @@ fn cmd_replace(ctx: &ShellCtx, cwd: &Cwd, name: &str, with: &str) -> Result<(), 
 
 /// Restart ONE service. Used directly for a bare `restart <svc> [core]` and per-segment by the comma-list
 /// path in cmd_restart (which passes core=None, since a list + one core is ambiguous).
-fn restart_one(ctx: &ServiceContext, name: &str, core: Option<u32>) -> Result<(), ShellError> {
+fn restart_one(ctx: &ShellCtx, name: &str, core: Option<u32>) -> Result<(), ShellError> {
     if is_core_service(name) {
         gs::io::println(ctx, PROTECTED_MSG);
         return Err(ShellError::Denied);
+    }
+    // What is typed is what runs: without `with <file>`, a replaced service goes back to the image's own. It comes
+    // before the refusal of the shell below, so a replaced shell has a way back. A `kill` or a crash keeps the file.
+    #[cfg(development)]
+    if ask_replace(ctx, godspeed_supcmd::supcmd::BUILTIN, name)? {
+        gs::io::println_fmt(ctx, format_args!("restarted: {} - the image's own again", name));
+        if core.is_none() { return Ok(()); }
     }
     if let Some(msg) = session_critical_msg(name) {
         gs::io::println(ctx, msg);

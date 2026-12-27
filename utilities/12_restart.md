@@ -23,8 +23,7 @@ back on a **different core**: identity is stable, location is not (§11, §14.2)
 | `restart <name> <core>` | Restart and place it on the given core (dev-mode override). |
 | `restart <a>,<b>,...` | Restart each (comma list, no spaces, at most 16), each placed per its own contract; a core argument is ignored for a list. |
 | `restart` (no name) | Prints `usage: restart <name> [core]`. |
-| `restart <name> with <file>.gsp` | **Development image only (2.1).** Start `<name>` from this file, until the next boot. |
-| `restart <name> with built-in` | **Development image only (2.1).** Back to the image's own. |
+| `restart <name> with <file>.gsp` | **Development image only (2.1).** Start `<name>` from this file, until the next boot or a plain `restart <name>`. |
 
 ### 2.1 Trying a fix without a new image
 
@@ -50,9 +49,10 @@ Then build the image with its public half, and boot it: `py scripts/board.py vis
 
 - Everything is checked before the running service is stopped: the signature, that the file is a build of this service
   for this machine, that its contract is the built-in's line for line, and the image's size and digest.
-- The service keeps the file through `restart`, `kill` and a crash. `status` and `version` say `REPLACED: time`.
+- What is typed is what runs: a plain `restart time` goes back to the image's own.
+- The service keeps the file through a `kill` and a crash. `status` and `version` say `REPLACED: time`.
 - Three deaths of its own, each within a minute of starting, and the built-in comes back by itself. A build that HANGS
-  does not die and is not noticed: use `with built-in`, or reboot.
+  does not die and is not noticed: a plain `restart` goes back, or a reboot.
 - A service the supervisor does not watch (one started for a single command, such as `ask`) has no such fall back.
 - A reboot always starts the image's own services.
 - The shell can be replaced from inside itself; a new prompt follows.

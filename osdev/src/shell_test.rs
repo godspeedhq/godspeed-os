@@ -13653,8 +13653,11 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
         check!(run!("version", 20).contains("REPLACED: time"), "version says so");
         let _ = run!("kill time", 20);
         check!(wait("time: REPLACED", 2, 20), "killed, it comes back from the file's bytes");
-        let _ = run!("restart time", 20);
-        check!(wait("time: REPLACED", 3, 20), "restarted, it is still the file's");
+        let own = count("time: starting");
+        check!(run!("restart time", 40).contains("the image's own again"), "a plain restart puts the built-in back");
+        check!(wait("time: starting", own + 1, 10), "and its bytes are running");
+        let _ = run!("restart time with /users/default/time.gsp", 60);
+        check!(wait("time: REPLACED", 3, 20), "and it can be replaced again");
 
         // The supervisor dies: the next one reads the file again.
         let _ = run!("kill supervisor", 30);
@@ -13683,7 +13686,7 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
         let n = count("BLOCK-REPLACED");
         let _ = run!("kill block-driver", 20);
         check!(wait("BLOCK-REPLACED", n + 1, 20), "killed, it comes back with the disk away");
-        check!(run!("restart block-driver with built-in", 40).contains("the image's own again"), "and goes back when asked");
+        check!(run!("restart block-driver", 40).contains("the image's own again"), "and goes back when asked");
 
         // The shell, from inside itself.
         send(&mut w, b"restart shell with /shell.gsp\r");
@@ -13692,6 +13695,12 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
         cursor = buf.lock().unwrap().len();
         check!(run!("restart", 20).contains("usage: RESTART"), "the new prompt is the file's shell");
         check!(run!("status", 20).contains("REPLACED: shell"), "and it says so of itself");
+        send(&mut w, b"restart shell\r");
+        check!(wait("supervisor: shell now starts from the BUILT-IN", 1, 60), "a plain restart puts the shell back");
+        thread::sleep(Duration::from_secs(6));
+        cursor = buf.lock().unwrap().len();
+        check!(run!("restart", 20).contains("usage: restart"), "and the prompt is the image's own");
+        check!(run!("restart shell", 20).contains("shell"), "a shell that is not replaced is still refused, and answers");
         check!(count("KERNEL PANIC") == 0, "the kernel did not panic");
         let _ = child.kill();
         let _ = child.wait();
