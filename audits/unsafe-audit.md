@@ -1655,6 +1655,7 @@ matching the x86/ARM implementations so a real port inherits the obligation rath
 | `arch/riscv64/display.rs` | 2 -> 4 (+2) | 2026-09-08: display stage two - the clocks and resets. Two more MMIO accessors, this time for the two clock/reset generators rather than the PMU, and their soundness is ORDERING rather than address: `syscrg` is in the always-on part of the SoC, but `voutcrg` is inside the VOUT domain, so it is touched only after the power domain reports on and the system clocks feeding it are enabled. That order is the whole content of the file. Every enable is READ BACK, because a write into an unpowered block is silence rather than an error, and every reset deassert is BOUNDED - the reference driver notes that deasserting a reset whose clock is still gated never completes, so the bound is what turns an ordering mistake into a reported failure instead of a dead machine. Register facts from `clk-starfive-jh71x0.h`, `starfive,jh7110-crg.h` and `reset-starfive-jh7110.c`. |
 | `arch/riscv64/display.rs` | 0 -> 2 (new file) | 2026-09-08: display bring-up, first stage - the VOUT power domain. TWO lines, a volatile read and a volatile write of the JH7110 PMU at 0x1703_0000, at the address the device tree gave and inside the identity map. Sound at any time for a reason that is the whole point of starting here: the PMU is in the ALWAYS-ON block, so its registers answer whatever else on the SoC is powered down. Nothing in this file touches the display controller, the video-out clock controller or the HDMI transmitter, because all three sit INSIDE the domain being switched on and a read there while it is unpowered is a bus transaction with nothing to answer it rather than a zero. The only registers written are the power request and its three-write encourage sequence, which is the PMU's documented interface for exactly this (Linux `drivers/pmdomain/starfive/jh71xx-pmu.c`, read as a datasheet per 26.14). |
 | `arch/riscv64/mod.rs` | 57 -> 59 (+2) | 2026-09-08: the early-boot log replay, so the television shows the whole boot rather than joining it at the first timer tick. TWO lines, both over one fixed 16 KiB array: the copy into it while there is no screen, and the slice over it when there is. The copy is exclusive because it holds the same flag the painting path holds - a byte is either kept for later or drawn now, never both and never torn between cores - and its length is clamped to the space remaining, so a boot that talks more than expected loses the tail of the replay rather than reaching past the array. The read happens before the screen is armed, so nothing else is in the array at the time. The kernel's own log ring is NOT an alternative: the arch's `print_str` writes the UART directly and never enters it, and draining it here would take it from the `events` service, which is the one thing it exists for. |
+| `arch/riscv64/context_switch.rs` | 35 -> 36 (+1) | 2026-12-27: `root_without_a_kernel`, which prints a context whose page-table root does not map the kernel, and its neighbours, before the hart stops. One aligned read of a word already checked to be inside RAM. |
 | `arch/riscv64/context_switch.rs` | 34 -> 35 (+1) | 2026-09-10: the `next.sp` read, for the kernel stack guard beside the root guard. Worse to get wrong than the address space: a trap taken from S-mode runs on whatever `sp` it finds, so a garbage kernel stack does not fault once but forever - the fault handler's own prologue faults on the same bad pointer before reaching an instruction that could report it. The read is of the same `next` the caller already guarantees valid, one line from the `cr3` read above it. |
 | `arch/riscv64/context_switch.rs` | 30 -> 34 (+4) | 2026-09-10: `switch_context` is SPLIT, taking the shape `arch/aarch64` already has - ordinary Rust installs the address space, then a naked `riscv64_switch_registers` does the registers alone. The four lines are the `next.cr3` read, the `phys_in_ram` guard's two reads, and the `csrw satp` + `sfence.vma` that used to live in the asm. The point of the split is that naked assembly cannot call anything, so it could neither CHECK the root nor SAY anything when it was impossible - and installing a reclaimed root leaves the hart executing where the kernel's text is unmapped, unable even to fetch the handler that would report it. In Rust the check is a call and the failure is a panic: bounded and loud, where the old shape was a hart that simply vanished. |
 | `arch/riscv64/mod.rs` | 66 -> 67 (+1) | 2026-09-10: `note_stage` reads its own `ra`, so the wedge dump prints WHERE a stage was stamped from and not only which stage. Three times in one hunt a stage was read as a location and proved ambiguous - 14 meant both wedged-in-the-drain and halted-by-a-neighbour, 15 meant both before and after the progress stamp, and 17 sat on `syscall_slot`, which has eight call sites. A return address cannot be ambiguous. One `mv {}, ra`: no operands, no memory effect, meaningful only because the function is `#[inline(never)]`, which is stated at the block. |
@@ -2868,12 +2869,12 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/loongarch64/mod.rs | 24 | permitted |
 | arch/riscv32/mod.rs | 24 | permitted |
 | arch/riscv64/fdt.rs | 3 | permitted |
-| arch/riscv64/sbi.rs | 12 | permitted |
+| arch/riscv64/sbi.rs | 13 | permitted |
 | arch/riscv64/sv39.rs | 51 | permitted |
 | arch/riscv64/trap.rs | 11 | permitted |
 | arch/riscv64/plic.rs | 4 | permitted |
 | arch/riscv64/syscall.rs | 1 | permitted |
-| arch/riscv64/context_switch.rs | 35 | permitted |
+| arch/riscv64/context_switch.rs | 36 | permitted |
 | arch/riscv64/usermode.rs | 17 | permitted |
 | arch/riscv64/uaccess.rs | 7 | permitted |
 | arch/riscv64/display.rs | 6 | permitted |
@@ -4104,6 +4105,15 @@ syscall ABI rather than in `service_context.rs`, whose floor of 76 may only fall
 | Block | Why it is sound |
 |---|---|
 | `resource_held`: `raw_syscall(58, id, 0, 0)` (1) | The one argument is an integer the kernel checks against the caller's ownership; the call reads and writes no caller memory, so no argument can break memory safety |
+
+## `arch/riscv64/sbi.rs` 12 -> 13 (2026-12-27): asking the firmware about a silent hart
+
+backlog/155. The halt dump asks the firmware to run a fence on each other hart, so a hart that lost its way in the
+kernel can be told from one stopped below it.
+
+| Block | Why it is sound |
+|---|---|
+| `hart_answers`: SBI RFENCE functions 0 and 1 (1) | Flushes the named hart's instruction cache, or its cached translations, and touches no memory. It may not return, which is why only the halt dump calls it, last |
 
 ## `arch/riscv64/plic.rs` 5 -> 4 (2026-12-27): one read of the hart's id
 

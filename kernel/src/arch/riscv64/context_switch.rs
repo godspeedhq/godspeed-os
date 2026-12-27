@@ -277,6 +277,20 @@ pub unsafe extern "C" fn switch_context(current: *mut TaskContext, next: *const 
                 crate::memory::allocator::phys_in_ram(root)
             );
         }
+        // And it must map the kernel, or this hart cannot fetch the instruction after `csrw satp`, nor the
+        // trap vector that would report it: it faults for ever, in silence, and all anyone learns is that a
+        // core went dark (`backlog/155`). Three loads, and the machine says what it found instead.
+        // Compared with the kernel's own entry, not merely found: a table freed and reused holds somebody
+        // else's words, and one of them can look like a valid entry.
+        let here = switch_context as *const () as u64;
+        let kernel_root = super::KERNEL_ROOT.load(Ordering::Relaxed);
+        if kernel_root != 0 && super::sv39::translate(root, here).map(super::sv39::pte_phys)
+            != super::sv39::translate(kernel_root, here).map(super::sv39::pte_phys)
+        {
+            root_without_a_kernel(next, root);
+        }
+        super::note_root(root);
+        super::note_stage(super::stage::SWITCH_ROOT);
         // SAFETY: `root` has just been checked to be a page-aligned physical address inside RAM. The
         // encoding is PPN in the low 44 bits with MODE 8 (Sv39). The fence is not optional: `satp`
         // takes effect immediately, but stale translations from the outgoing space survive it.
@@ -288,6 +302,7 @@ pub unsafe extern "C" fn switch_context(current: *mut TaskContext, next: *const 
                 options(nostack),
             );
         }
+        super::note_stage(super::stage::SWITCH_FENCED);
     }
     // AND THE STACK, which is worse to get wrong than the address space.
     //
@@ -316,6 +331,31 @@ pub unsafe extern "C" fn switch_context(current: *mut TaskContext, next: *const 
     super::note_stage(super::stage::SWITCH_ARMED);
     // SAFETY: the caller's contract; the address space this returns into is now installed.
     unsafe { riscv64_switch_registers(current, next) }
+}
+
+/// Say what the context holding an unusable root looks like, with the one before it and the one after, and stop.
+/// A context is fifteen words, the root last: which of them are wrong says what wrote over it.
+#[cold]
+#[inline(never)]
+fn root_without_a_kernel(next: *const TaskContext, root: u64) -> ! {
+    let at = next as u64;
+    crate::kprintln!("switch_context: the context at {:#x} names page-table root {:#x}, which does not map the kernel (the kernel's own is {:#x})",
+        at, root, super::KERNEL_ROOT.load(Ordering::Relaxed));
+    const WORDS: u64 = (core::mem::size_of::<TaskContext>() / 8) as u64;
+    for (what, from) in [("before", at - WORDS * 8), ("itself", at), ("after ", at + WORDS * 8)] {
+        for row in 0..WORDS.div_ceil(5) {
+            let mut w = [0u64; 5];
+            for (i, w) in w.iter_mut().enumerate() {
+                let p = from + (row * 5 + i as u64) * 8;
+                if crate::memory::allocator::phys_in_ram(p) {
+                    // SAFETY: an aligned word inside RAM, which the kernel maps whole; read, never written.
+                    *w = unsafe { (p as *const u64).read_volatile() };
+                }
+            }
+            crate::kprintln!("  {} +{:#04x}: {:#x} {:#x} {:#x} {:#x} {:#x}", what, row * 40, w[0], w[1], w[2], w[3], w[4]);
+        }
+    }
+    panic!("switch_context: page-table root {:#x} does not map the kernel; installing it would stop this hart without a word", root);
 }
 
 #[unsafe(naked)]

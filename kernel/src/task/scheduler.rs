@@ -1160,6 +1160,16 @@ static CORE_DEAD_CTX: PerCoreMut<TaskContext> = PerCoreMut::new();
 /// Saved context for each core's idle scheduler loop.
 static CORE_SCHED_CTX: PerCoreMut<TaskContext> = PerCoreMut::new();
 
+/// Has this core entered `run()` and recorded the page-table root its idle context comes back to?
+///
+/// **Until it has, it runs no task** (`backlog/155`). A core announces itself ready, and may have its interrupts
+/// on, a moment before it reaches `run()`. A wake landing in that moment switched it into a task with the idle
+/// root still zero, which `switch_context` reads as "keep the root that is live". So it came back to idle on
+/// the TASK's root, went on into `run()`, and `run()` recorded that one as the idle root. Nothing was wrong
+/// until the task was killed and its root freed and reused: the core's next switch to idle installed it, and
+/// the core stopped without a word. Found on the VisionFive 2, where the core prints a line in that gap.
+static CORE_CAN_IDLE: PerCore<AtomicBool> = PerCore::new();
+
 /// Initialise the owner-mutable per-core scheduler arenas (§26.6.1, `smp::percpu`). Call ONCE at boot
 /// (`main`, right after `smp::percpu_init` sets the width) - before any core enters `run()`. The
 /// contexts start zeroed (`run()` seeds CR3); the pending-kstack lists start empty.
@@ -1169,6 +1179,7 @@ pub fn init_arenas(n: usize) {
     CORE_PENDING_KSTACK.init_with(n, |_| core::array::from_fn(|_| AtomicU64::new(0)));
     CORE_DEAD_CTX.init_with(n, |_| ZERO_CTX);
     CORE_SCHED_CTX.init_with(n, |_| ZERO_CTX);
+    CORE_CAN_IDLE.init_with(n, |_| AtomicBool::new(false));
     CORE_CURRENT.init_with(n, |_| AtomicUsize::new(IDLE));
     ENTRY_NOT_A_TICK.init_with(n, |_| AtomicBool::new(false));
     CORE_ACTIVE_TICKS.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
@@ -1910,6 +1921,8 @@ pub fn run(core_id: u32) -> ! {
         let cr3 = crate::arch::imp::read_page_table_base();
         (*CORE_SCHED_CTX.as_mut_ptr(cid)).cr3 = cr3;
     }
+    // From here an interrupt may switch this core into a task, because it can switch back.
+    CORE_CAN_IDLE.get(cid).store(true, Ordering::Release);
 
     // Arm the TSC-Deadline timer now that cr3 is seeded.  The arm was deferred
     // from init_local_apic to here so that any timer ISR firing after this point
@@ -2287,6 +2300,10 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
             // aren't credited (prev fails the valid check), so a blocked service reads ~0%.
             TASK_RUN_TICKS[prev].fetch_add(1, Ordering::Relaxed);
         }
+
+        // Not in `run()` yet: nothing to come back to, so no switch. The loop picks whatever is Ready as its
+        // first act, so a wake that lands here is not lost. See `CORE_CAN_IDLE`.
+        if !CORE_CAN_IDLE.get(cid).load(Ordering::Acquire) { return; }
 
         // Path C / Phase 6: the supervisor respawn is NO LONGER pinned here. The old code returned
         // (suppressing the switch) so the ~22 ms spawn ran uninterrupted - but that STARVED any Core-0

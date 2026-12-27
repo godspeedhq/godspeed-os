@@ -66,6 +66,11 @@ pub const RESET_TYPE_WARM_REBOOT: u64 = 0x0000_0002;
 pub const RESET_REASON_NONE: u64 = 0x0000_0000;
 const FID_SEND_IPI: u64 = 0;
 
+/// Remote fences. Only the halt dump asks for one, to learn whether a silent hart still runs firmware.
+const EXT_RFENCE: u64 = 0x5246_4E43;
+const FID_REMOTE_FENCE_I: u64 = 0;
+const FID_REMOTE_SFENCE_VMA: u64 = 1;
+
 /// Remote fences ("RFNC"), which is how one hart reaches another hart's caches and TLBs - and which
 /// this kernel deliberately does NOT use.
 ///
@@ -254,6 +259,35 @@ pub fn send_ipi(mask: u64, mask_base: u64) -> bool {
     // harts and does nothing else.
     let r = unsafe { call(EXT_IPI, FID_SEND_IPI, mask, mask_base) };
     r.error == 0
+}
+
+/// Have the firmware run a fence on `hart` and wait for it. `false` if it cannot be asked.
+///
+/// **It may never return**: the firmware waits for that hart, and a hart stopped below the kernel does not
+/// answer. That is what the halt dump asks it for, last, with nothing left to lose. Nothing else may.
+///
+/// `translations`: throw away the hart's cached address translations, all of them, and not its instructions.
+pub fn hart_answers(hart: u64, translations: bool) -> bool {
+    if !probe(EXT_RFENCE) {
+        return false;
+    }
+    let fid = if translations { FID_REMOTE_SFENCE_VMA } else { FID_REMOTE_FENCE_I };
+    let err: i64;
+    // SAFETY: RFENCE functions 0 and 1 flush the named hart's instruction cache or its translations, which
+    // are both only ever copies, and touch no memory. `a2` and `a3` zero is every address.
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") 1i64 => err,
+            inlateout("a1") hart => _,
+            in("a2") 0,
+            in("a3") 0,
+            in("a6") fid,
+            in("a7") EXT_RFENCE,
+            options(nostack)
+        );
+    }
+    err == 0
 }
 
 /// Three-argument SBI call, for the one extension that needs a third.
