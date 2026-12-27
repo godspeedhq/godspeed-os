@@ -9693,10 +9693,18 @@ pub fn run_fs_lostlookup(image_path: &Path, persist_path: &str, smp: u32) {
     let listing = ask("dir /");
     let content = ask("read /flaky.txt");
     let fsck    = ask("drives check");
+    // Outside a write the wrong answer is "no such file" (backlog/155): these are there, and could not be looked for.
+    ask("write /shaky.txt there-all-along");
+    ask("mkdir /shakydir");
+    let unread  = [ask("read /shaky.txt"), ask("size /shaky.txt"), ask("dir /shakydir")];
 
     let w = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     child.kill().ok(); child.wait().ok();
     let _ = std::fs::write("build/tests/fs_lostlookup_serial.log", &w);
+    for u in &unread { println!("fs-lostlookup: said - {}", u.replace(['\r', '\n'], " | ")); }
+    check!(unread.iter().all(|u| u.contains("[lost-lookup-test]")), "the read was lost under each command that only looks");
+    check!(!unread.iter().any(|u| { let u = u.to_lowercase(); u.contains("no such") || u.contains("not found") || u.contains("no file") }),
+           "a file that could not be looked for is never said to be missing");
 
     let injected = |s: &str| s.contains("[lost-lookup-test]");
     let entries = |name: &str| listing.lines().filter(|l| l.split_whitespace().next() == Some(name)).count();
