@@ -5540,6 +5540,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // Ack the interrupter (clear IP, keep IE) BEFORE draining the ring, so an event
             // arriving mid-drain re-sets IP and re-arms a fresh MSI-X (no missed events).
             mmio.write32(ir0 + 0x00, IMAN_IE | IMAN_IP);
+            // On a board whose interrupt is a WIRE (the VisionFive) the kernel switched the line off when it delivered;
+            // the cause is cleared above, so open it. Every pass, not only one an interrupt woke: a notice taken by a
+            // disk transfer's own wait would otherwise leave it off. Nothing to do for a message-signalled one.
+            irq.rearm(&ctx);
 
             // Drain ALL pending events. Transfer events → decode HID; other events (port
             // status change, etc.) are dequeued and ignored (hot-plug is handled by the

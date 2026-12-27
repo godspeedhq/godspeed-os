@@ -2871,7 +2871,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/riscv64/sbi.rs | 12 | permitted |
 | arch/riscv64/sv39.rs | 51 | permitted |
 | arch/riscv64/trap.rs | 11 | permitted |
-| arch/riscv64/plic.rs | 5 | permitted |
+| arch/riscv64/plic.rs | 4 | permitted |
 | arch/riscv64/syscall.rs | 1 | permitted |
 | arch/riscv64/context_switch.rs | 35 | permitted |
 | arch/riscv64/usermode.rs | 17 | permitted |
@@ -4104,3 +4104,8 @@ syscall ABI rather than in `service_context.rs`, whose floor of 76 may only fall
 | Block | Why it is sound |
 |---|---|
 | `resource_held`: `raw_syscall(58, id, 0, 0)` (1) | The one argument is an integer the kernel checks against the caller's ownership; the call reads and writes no caller memory, so no argument can break memory safety |
+
+## `arch/riscv64/plic.rs` 5 -> 4 (2026-12-27): one read of the hart's id
+
+backlog/100. Routing the VisionFive's USB interrupt needed the boot hart's PLIC context, which two functions already
+found, each with its own block. All three now ask `here`, the one block left. A fall, recorded.
