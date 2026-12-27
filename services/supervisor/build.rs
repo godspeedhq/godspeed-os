@@ -64,7 +64,7 @@ fn main() {
     // it kills itself on every boot by design, so no image anyone uses may carry it.
     let fault_test: &[&str] = if std::env::var("CARGO_FEATURE_FAULT_TEST").is_ok() { &["fault-test"] } else { &[] };
 
-    // Somebody else's terminal, with no login yet (`backlog/148`): embedded ONLY for `osdev test remote-shell`.
+    // Logging in from another machine (`backlog/148`): embedded ONLY where the `remote-test` feature is asked for.
     let remote_test: &[&str] = if std::env::var("CARGO_FEATURE_REMOTE_TEST").is_ok() { &["remote"] } else { &[] };
 
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();

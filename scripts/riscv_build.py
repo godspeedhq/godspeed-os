@@ -152,6 +152,10 @@ def main():
             for ex in ["hello", "stdlib-hello", "cap-grant", "e1000", "driver-skeleton"]:
                 run(["cargo", "build", "-p", ex, "--target", TARGET, "--release"])
         sup_feats = "bare-metal,examples-test" if "--examples" in sys.argv else "bare-metal"
+        # `remote` and `remote-shell` (backlog/148), in no ordinary image yet.
+        if "--remote" in sys.argv:
+            run(["cargo", "build", "-p", "remote", "--target", TARGET, "--release"])
+            sup_feats += ",remote-test"
         run(["cargo", "build", "-p", "supervisor", "--target", TARGET, "--release",
              "--features", sup_feats])
         sup = os.path.join(ROOT, "target", TARGET, "release", "supervisor")
@@ -173,9 +177,10 @@ def main():
         # when it recognises nothing.
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
         import embed_order_check, stack_fit_check
-        embed_order_check.enforce(ROOT, TARGET, "release", SERVICES)
+        built = SERVICES + (["remote"] if "--remote" in sys.argv else [])
+        embed_order_check.enforce(ROOT, TARGET, "release", built)
         stack_fit_check.enforce(shutil.which("rust-objdump") or "rust-objdump",
-                                ROOT, TARGET, "release", SERVICES, 64 * 4096)
+                                ROOT, TARGET, "release", built, 64 * 4096)
 
     if board and not rel:
         sys.exit("--visionfive without --release: refusing.\n"

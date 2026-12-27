@@ -41,7 +41,8 @@ examples-test = []
 # (`pi4_build.py --el0-fault-test`). Spawned once and not watched: restarting it would only fault again.
 fault-test = []
 # Additionally embed and spawn `remote` (services/remote) and `remote-shell`, the shell's own program serving another
-# machine (backlog/148). TEST BUILDS ONLY (`osdev test remote-shell`): its connection takes anyone, with no login.
+# machine (backlog/148). TEST BUILDS ONLY while it is being built: `osdev test remote-shell`, and
+# `riscv_build.py --remote` for the VisionFive. Off until `remote on`, and by key alone.
 remote-test = []
 # Additionally spawn `reply-server` + its client `asker` (examples/) on top of the bare-metal set.
 # `asker` sends `reply-server` a request carrying an embedded reply cap; reply-server replies over it;
