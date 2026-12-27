@@ -889,6 +889,10 @@ struct HubCut {
 /// addressed (USB 2.0 §7.1.7.5 gives 10 ms). 20 for margin: the cost is 20 ms per downstream port at
 /// enumeration, and the alternative is a device that never enumerates at all.
 const PORT_RECOVERY_MS: u64 = 20;
+/// What a device is owed after it takes its new address, before anything is asked at it: USB 2.0 9.2.6.3
+/// gives it 2 ms, and Linux waits 10. It was asked at once until 2026-12-27. The pause does not cure the WiFi dongle
+/// that stops taking an address (`backlog/160`).
+const ADDRESS_RECOVERY_MS: u64 = 10;
 
 /// How long to wait for USBCMD.HCRST to clear after a reset is requested.
 ///
@@ -2049,6 +2053,7 @@ fn address_downstream(
         disable_slot(ctx, dma, mmio, dboff, ir0, slot, ev_idx, ev_cycle, cmd_idx);
         return None;
     }
+    delay::hold_parked(ctx, Budget::ms(ADDRESS_RECOVERY_MS));
     // Read the device descriptor over the downstream slice's EP0 ring (offset 0).
     if !control(
         dma,
@@ -3224,6 +3229,7 @@ fn enumerate_one(
         "xhci: Address Device OK - device on port {} addressed (slot {})",
         port, slot
     ));
+    delay::hold_parked(ctx, Budget::ms(ADDRESS_RECOVERY_MS));
 
     // Get Device Descriptor (18 bytes) over EP0 at ring offset 0 - for the device class (0x09 = hub).
     let data_phys = dma.data_buf.phys();

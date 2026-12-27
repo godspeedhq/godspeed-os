@@ -12,3 +12,18 @@ Pi 4 before (`backlog/fixed/83`).
 - A reboot brings it back. Cutting the hub port's power did not, nor did cutting the root port's.
 - Killing `wifi-usb` or `xhci` by hand 22 times did not cause it. Only the storm does, which kills them again while they
   are still starting.
+
+## What was tried (2026-12-27)
+
+A storm that kills only `xhci` (`chaos max-carnage xhci 60 yes verify pace 1500`) hangs the dongle in about half its
+runs, in three minutes.
+
+- **Not the pause after the address.** `xhci` asked for the descriptor at once, where USB 2.0 gives the device 2 ms and
+  Linux waits 10. The pause is kept because the device is owed it; 5 of 10 storms still hung.
+- **Nothing the bus can do wakes it.** Tried on a hung dongle: five seconds for the address, a suspend and a resume, the
+  port disabled for five seconds, three resets in a row, and the hub's ports told to cut their power for ten seconds.
+- **The chip is alive.** Register reads (vendor requests) are answered at address 0. Only standard requests are not, and
+  most likely those are its 8051's to answer. `MCU_FW_DL` reads 0x05. Clearing it and restarting the 8051 did not help.
+- **`wifi-usb` carried a bring-up on across a reset.** When `xhci` died in the middle, the next request reached the new
+  `xhci` without an error, so the firmware was started on a chip whose power-on the reset had undone. Seen in 6 of 8 hangs
+  before the end, so not the only cause. It now compares the binding before each stage and begins again.

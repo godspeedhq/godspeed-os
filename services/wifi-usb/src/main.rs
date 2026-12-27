@@ -132,7 +132,7 @@ pub(crate) fn chip_text(c: u32) -> (&'static str, &'static str, char, &'static s
 
 /// U1's reads, logged and decoded, then the bring-up. The radio as a `Station` when it came up as far as
 /// receiving; `None` when it stopped, said where.
-fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, link: &'l RefCell<rx::Link>, sys_cfg: &mut Option<u32>) -> Option<station::Dongle<'l>> {
+fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, gen: u32, link: &'l RefCell<rx::Link>, sys_cfg: &mut Option<u32>) -> Option<station::Dongle<'l>> {
     ctx.log_fmt(format_args!("wifi-usb: {} has bound a radio at {:04x}:{:04x}", host_name(ctx), vid, pid));
     let cfg = read32(ctx, REG_SYS_CFG);
     let iso = read32(ctx, REG_SYS_ISO_CTRL);
@@ -181,7 +181,7 @@ fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, link: &'l RefCell<rx::
                 }
             };
             let umc_cut_b = c & SYS_CFG_VENDOR_UMC != 0 && (c >> SYS_CFG_CHIP_VER_SHIFT) & 0xF == 1;
-            let (mac, queues, power) = bring_up(ctx, tx_paths, umc_cut_b)?;
+            let (mac, queues, power) = bring_up(ctx, gen, tx_paths, umc_cut_b)?;
             let is_8188r = power.is_8188r;
             if !rx::start(ctx) {
                 return None;
@@ -225,10 +225,22 @@ fn report_power(ctx: &ServiceContext, power: &rtl_power::TxPower) {
 /// The ceiling on a bring-up step's REPORTED duration; see `bring_up`.
 const REPORT_CEILING_MS: u64 = 60_000;
 
+/// Whether the dongle is still under the binding this bring-up began with; said if not. A host that died and came back
+/// has reset the dongle, and the requests of a bring-up reach the new host without an error. So one carried on: it
+/// started its firmware on a chip whose power-on the reset had undone (VisionFive, 2026-12-27, `backlog/160`). The
+/// notice of the new binding is waiting, and a fresh bring-up begins with it.
+fn same_binding(ctx: &ServiceContext, gen: u32, stage: &str) -> bool {
+    if matches!(bound(ctx), Ok(Some((_, _, now))) if now == gen) {
+        return true;
+    }
+    ctx.log_fmt(format_args!("wifi-usb: the dongle was reset during its bring-up, found before {} - beginning again", stage));
+    false
+}
+
 /// R1 (`docs/wifi-usb.md`): the efuse, then the power-on - Linux's order (`rtl8xxxu_init_device`) - and on
 /// through R2 and R3a. The dongle's own address, from its efuse, and how many transmit queues its endpoints
 /// serve, when every stage completed; `None` when one stopped, said where.
-fn bring_up(ctx: &ServiceContext, tx_paths: u8, umc_cut_b: bool) -> Option<([u8; 6], u8, rtl_power::TxPower)> {
+fn bring_up(ctx: &ServiceContext, gen: u32, tx_paths: u8, umc_cut_b: bool) -> Option<([u8; 6], u8, rtl_power::TxPower)> {
     // How long each half took, for the log - `Deadline::elapsed_us` is the stdlib's measure of a wait. The
     // bound is a ceiling for the report only; every wait inside the efuse walk and the power-on is
     // bounded on its own (`rtl8188.rs`).
@@ -276,6 +288,7 @@ fn bring_up(ctx: &ServiceContext, tx_paths: u8, umc_cut_b: bool) -> Option<([u8;
         }
     };
     let clock = gs::driver::wait::Deadline::start(ctx, gs::driver::wait::Budget::ms(REPORT_CEILING_MS));
+    if !same_binding(ctx, gen, "the power-on") { return None; }
     match rtl8188::power_on(ctx) {
         Ok(cr) => ctx.log_fmt(format_args!(
             "wifi-usb: powered on in {} ms - CR={:#06x}; R1 done", clock.elapsed_us() / 1000, cr)),
@@ -289,7 +302,7 @@ fn bring_up(ctx: &ServiceContext, tx_paths: u8, umc_cut_b: bool) -> Option<([u8;
         return None;
     }
     ctx.log("wifi-usb: transmit queues set up - priority, the receive boundary, and the page reservation where the MAC was cold");
-    if !firmware(ctx) {
+    if !firmware(ctx, gen) || !same_binding(ctx, gen, "the radio's set-up") {
         return None;
     }
     // R3a: the MAC, the baseband and the RF set up, tuned to one channel, and the channel read back out of
@@ -378,7 +391,7 @@ fn replug(ctx: &ServiceContext) {
 
 /// R2: the embedded firmware checked, its header read, downloaded (up to `DOWNLOAD_TRIES` times, as Linux
 /// tries), and started; the chip's own `WINT_INIT_READY` is the word that it runs.
-fn firmware(ctx: &ServiceContext) -> bool {
+fn firmware(ctx: &ServiceContext, gen: u32) -> bool {
     let fnv = rtl_fw::fnv1a(FIRMWARE);
     if fnv != FIRMWARE_FNV {
         ctx.log_fmt(format_args!(
@@ -401,6 +414,7 @@ fn firmware(ctx: &ServiceContext) -> bool {
     let mut tries = 0;
     let blocks = loop {
         tries += 1;
+        if !same_binding(ctx, gen, "a firmware download") { return false; }
         match rtl8188::download_firmware(ctx, code) {
             Ok(n) => break n,
             Err(why) if tries < DOWNLOAD_TRIES => ctx.log_fmt(format_args!(
@@ -415,6 +429,7 @@ fn firmware(ctx: &ServiceContext) -> bool {
     ctx.log_fmt(format_args!(
         "wifi-usb: firmware downloaded - {} blocks of up to {} bytes in {} ms ({} {})",
         blocks, rtl_fw::BLOCK, clock.elapsed_us() / 1000, tries, if tries == 1 { "try" } else { "tries" }));
+    if !same_binding(ctx, gen, "the firmware's start") { return false; }
     match rtl8188::start_firmware(ctx) {
         Ok(dl) => {
             ctx.log_fmt(format_args!("wifi-usb: the firmware is RUNNING - MCU_FW_DL={:#010x}; R2 done", dl));
@@ -459,12 +474,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         if said != Some(now) {
             dongle = None;
             match now {
-                Ok(Some((vid, pid, _))) => {
+                Ok(Some((vid, pid, gen))) => {
                     heard = rx::Heard::new(&link, host_name(&ctx));
                     link.borrow_mut().renew();
                     heard.ids = Some((vid, pid));
                     heard.place = where_bound(&ctx);
-                    dongle = identify(&ctx, vid, pid, &link, &mut heard.sys_cfg);
+                    dongle = identify(&ctx, vid, pid, gen, &link, &mut heard.sys_cfg);
                     if let Some(d) = dongle.as_ref() {
                         heard.us = d.address();
                         heard.chip = Some(d.chip());
