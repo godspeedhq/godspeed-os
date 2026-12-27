@@ -1,15 +1,18 @@
 # services/remote/
 
-Holds the connection of somebody logged in from another machine, and serves it to `remote-shell`, the shell's own
-program started under a second name (`backlog/148`). The messages between them are `lib/remotecmd`.
+Lets somebody log in from another machine over SSH, and serves them to `remote-shell`, the shell's own program started
+under a second name (`backlog/148`). The command is `utilities/68_remote.md`; the messages are `lib/remotecmd`.
 
-**Being built, and in no image anyone uses.** Its connection is plain TCP with no login, there to test the session
-itself, and only `osdev test remote-shell` builds an image with it. SSH replaces it before anything ships.
+**Being built, and in no image anyone uses:** only `osdev test remote-shell` builds an image with it.
 
-**The shell asks and this answers.** One client, one request at a time, and the connection is touched only while a
-request is in hand, so no request can arrive in the middle of a wait on `net-stack`.
+- `main.rs`: the one loop, the settings, and the session between a caller and the shell.
+- `ssh.rs`: one connection. `sunset` speaks the protocol and touches no device; this moves its bytes.
+- `keys.rs`: the trusted keys, their file and their fingerprints.
 
 ## Traps when changing it
 
-- **Close the connection before answering `OVER`.** That answer ends the shell, whose successor asks at once, and
-  a request that arrives during a wait on `net-stack` is held behind it.
+- **Every request carries its own reply capability and its sender's authority**, read at the receive (`gs::ipc::Request`).
+  A message that arrives during a call to `net-stack` is held with both, so nothing here reads "the last capability".
+- **Refuse a sender without `service_control` before reading the message.** Anything that could answer `KEYS` or trust a
+  key would have the shell's authority.
+- **Nothing in the session's loop may wait long.** The `remote` command is answered from it.

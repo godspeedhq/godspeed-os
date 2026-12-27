@@ -397,7 +397,7 @@ gs file method File::fn close(mut self)->Result<(),Error>
 gs file method File::fn read_at(&mut self,_:u64,_:&mut[u8])->Result<usize,Error>
 gs file method File::fn rights(&self)->u8
 gs file method File::fn size(&mut self)->Result<u64,Error>
-gs file method File::fn take_held(&mut self)->Option<Message>
+gs file method File::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs file method File::fn write_at(&mut self,_:u64,_:&[u8])->Result<(),Error>
 gs file struct File<'f,'a:'f>
 gs fs const DIR_PAGE_MAX: u16
@@ -513,6 +513,9 @@ gs ipc field Message.cap_count:usize
 gs ipc field Message.caps:[Option<CapHandle>;4]
 gs ipc field Message.payload:[u8;MAX_PAYLOAD]
 gs ipc field Message.payload_len:usize
+gs ipc field Request.controls:bool
+gs ipc field Request.msg:Message
+gs ipc field Request.reply:Option<Cap>
 gs ipc fn park(_:&ServiceContext)->!
 gs ipc fn peer(_:&ServiceContext,_:&str)->Option<Cap>
 gs ipc fn peer_at(_:&ServiceContext,_:usize)->Option<Cap>
@@ -529,8 +532,10 @@ gs ipc fn try_send(_:&ServiceContext,_:&str,_:&Message)->Result<(),Error>
 gs ipc fn try_send_to(_:&ServiceContext,_:Cap,_:&Message)->Result<(),Error>
 gs ipc method Message::fn from_bytes(_:&[u8])->Self
 gs ipc method Message::fn payload_bytes(&self)->&[u8]
+gs ipc method Request::fn of(_:&ServiceContext,_:Message)->Request
 gs ipc mod exact
 gs ipc struct Message
+gs ipc struct Request
 gs ipc use godspeed_sdk::ipc::Message
 gs ipc::exact enum CapError derive(Clone,Copy,Debug,Eq,PartialEq)
 gs ipc::exact enum IpcError derive(Clone,Copy,Debug,Eq,PartialEq)
@@ -602,9 +607,10 @@ gs net method Conn::fn is_closed(&self)->bool
 gs net method Conn::fn peer_done(&mut self)->Result<bool,Error>
 gs net method Conn::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
 gs net method Conn::fn send(&mut self,_:&[u8])->Result<usize,Error>
+gs net method Conn::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net method Listener::fn accept(&mut self)->Result<Option<Conn<'_,'n,'a>>,Error>
 gs net method Listener::fn close(mut self)->Result<(),Error>
-gs net method Listener::fn take_held(&mut self)->Option<Message>
+gs net method Listener::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net method Net::fn arp(&mut self,_:Ipv4)->Result<Option<[u8;6]>,Error>
 gs net method Net::fn connect<'n>(&'n mut self,_:Ipv4,_:u16)->Result<Stream<'n,'a>,Error>
 gs net method Net::fn keeping(mut self,_:&'a dyn Fn(u8))->Net<'a>
@@ -619,7 +625,7 @@ gs net method Net::fn tcp(&mut self,_:Ipv4,_:u16,_:&[u8],_:&mut[u8])->Result<usi
 gs net method Net::fn watching(mut self,_:&'a dyn call::Watch)->Net<'a>
 gs net method Net::fn with_notice(_:&'a ServiceContext,_:&'a dyn Fn())->Net<'a>
 gs net method Socket::fn send_to(&mut self,_:Ipv4,_:u16,_:&[u8],_:&mut[u8])->Result<usize,Error>
-gs net method Socket::fn take_held(&mut self)->Option<Message>
+gs net method Socket::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net method Status::fn usable(&self)->bool
 gs net method Stream::fn close(mut self)->Result<(),Error>
 gs net method Stream::fn link(&self)->Option<Link>
@@ -627,7 +633,7 @@ gs net method Stream::fn peer_done(&mut self)->Result<bool,Error>
 gs net method Stream::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
 gs net method Stream::fn send(&mut self,_:&[u8])->Result<usize,Error>
 gs net method Stream::fn spent(&mut self)->Result<Spent,Error>
-gs net method Stream::fn take_held(&mut self)->Option<Message>
+gs net method Stream::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net struct Conn<'c,'n:'c,'a:'n>
 gs net struct Listener<'n,'a:'n>
 gs net struct Net<'a>
@@ -734,6 +740,7 @@ gs task fn datetime(_:&ServiceContext)->Datetime
 gs task fn epoch_secs_monotonic(_:&ServiceContext)->i64
 gs task fn hw_random(_:&ServiceContext)->Option<u32>
 gs task fn kill(_:&ServiceContext,_:&str)->Result<(),crate::Error>
+gs task fn random_word()->Option<u32>
 gs task fn sleep_ms(_:&ServiceContext,_:u64)
 gs task fn sleep_quantum(_:&ServiceContext)
 gs task fn sleep_ticks(_:&ServiceContext,_:u64)
@@ -999,6 +1006,8 @@ record services/shell/src/main.rs:build_persist_status_table lost
 record services/shell/src/main.rs:build_persist_status_table path
 record services/shell/src/main.rs:build_persist_status_table rotations
 record services/shell/src/main.rs:build_persist_status_table state
+record services/shell/src/main.rs:build_remote_keys_table fingerprint
+record services/shell/src/main.rs:build_remote_keys_table name
 record services/shell/src/main.rs:build_status_table core
 record services/shell/src/main.rs:build_status_table mem
 record services/shell/src/main.rs:build_status_table name
@@ -1099,6 +1108,7 @@ util name pwd
 util name random
 util name read
 util name reboot
+util name remote
 util name rename
 util name repeat
 util name restart
@@ -1222,6 +1232,11 @@ util sub observe now
 util sub reboot cancel
 util sub reboot now
 util sub reboot status
+util sub remote config
+util sub remote keys
+util sub remote off
+util sub remote on
+util sub remote status
 util sub scrollback save
 util sub session clear
 util sub session forget

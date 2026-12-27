@@ -771,7 +771,7 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      | godspeed_sdk::service_context::privbits::POWER_OFF
      | godspeed_sdk::service_context::privbits::GPIO, 1, 0),
     #[cfg(feature = "remote-test")]
-    ("remote", REMOTE_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, u32::MAX, &["net-stack"], 0, 0, 0),
+    ("remote", REMOTE_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, u32::MAX, &["net-stack", "fs"], 0, 0, 0),
     ("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, &["block-driver", "events"],
      godspeed_sdk::service_context::privbits::RESOURCE_MINT, 0, 0),
     // No `time` peer and no clock authority: the clock left net-stack on 2026-10-01 (`time` asks for its own NTP

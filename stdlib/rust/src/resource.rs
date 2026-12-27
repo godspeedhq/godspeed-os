@@ -23,6 +23,7 @@ use godspeed_sdk::service_context::{ReqOutcome, ServiceContext};
 
 use crate::cap::Cap;
 use crate::error::Error;
+use crate::ipc::Request;
 
 /// How many messages that are NOT our reply one invocation will hold before it stops taking them.
 ///
@@ -40,7 +41,7 @@ const REQ_MAX: usize = crate::ipc::MAX_BYTES;
 
 /// Messages that arrived during an invocation and were not its reply.
 pub(crate) struct Held {
-    msgs: [Option<Message>; HELD_MAX],
+    msgs: [Option<Request>; HELD_MAX],
     n: usize,
 }
 
@@ -52,7 +53,7 @@ impl Held {
     /// Take the oldest held message, or `None`.
     ///
     /// FIFO: handing them back out of order would have a client's two requests answered backwards.
-    pub(crate) fn take(&mut self) -> Option<Message> {
+    pub(crate) fn take(&mut self) -> Option<Request> {
         if self.n == 0 {
             return None;
         }
@@ -134,7 +135,7 @@ pub(crate) fn invoke(
                     // operation completed is genuinely unknown - say exactly that.
                     return Err(Error::OutcomeUnknown);
                 }
-                held.msgs[held.n] = Some(m);
+                held.msgs[held.n] = Some(Request::of(ctx, m));
                 held.n += 1;
             }
             // The caller's own abort. Not a fault.

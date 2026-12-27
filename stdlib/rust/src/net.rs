@@ -560,7 +560,7 @@ impl<'n, 'a: 'n> Socket<'n, 'a> {
     /// Drain this in a loop after every operation if your task serves clients - they are real
     /// requests, held rather than dropped, and only you can answer them. A program that serves
     /// nobody always gets `None`.
-    pub fn take_held(&mut self) -> Option<Message> {
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
         self.held.take()
     }
 }
@@ -649,7 +649,7 @@ impl<'n, 'a: 'n> Listener<'n, 'a> {
 
     /// Take one message that arrived during an operation and was NOT the reply. See
     /// [`Socket::take_held`].
-    pub fn take_held(&mut self) -> Option<Message> {
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
         self.held.take()
     }
 }
@@ -733,6 +733,12 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
     pub fn peer_done(&mut self) -> Result<bool, Error> {
         let cap = self.cap;
         peer_done(self.lis.call(cap, RIGHT_READ, &[COP_STAT]))
+    }
+
+    /// Take one message that arrived during an operation and was NOT the reply. See
+    /// [`Socket::take_held`].
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
+        self.lis.take_held()
     }
 
     /// Whether [`close`](Conn::close) has already been called on this handle.
@@ -927,7 +933,7 @@ impl<'n, 'a: 'n> Stream<'n, 'a> {
 
     /// Take one message that arrived during an operation and was NOT the reply. See
     /// [`Socket::take_held`].
-    pub fn take_held(&mut self) -> Option<Message> {
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
         self.held.take()
     }
 }

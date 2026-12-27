@@ -737,8 +737,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     }
     // A REMOTE SHELL waits here for somebody to log in. The boot screen and the capture below are the machine's own.
     if let Some(s) = &ctx.remote {
-        term::start(ctx, s);
-        term::print(ctx, "GodspeedOS - type 'help'\n");
+        let mut cmd = [0u8; godspeed_remotecmd::COMMAND_MAX];
+        let n = term::start(ctx, s, &mut cmd);
+        if n > 0 { one_command(ctx, &cmd[..n]); }
+        term::print(ctx, "GodspeedOS - type 'help', and 'exit' to leave\n");
     } else {
     // One atomic console write (text + newline together) so a concurrent driver boot-log
     // can't slip between the message and its newline on the serial console.
@@ -982,6 +984,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                 }
                 let entry: &[u8] = if block { pending.bytes() } else { line.bytes() };
+                // Only a caller from another machine has somewhere to go back to.
+                if ctx.remote.is_some() && trim_bytes(entry) == b"exit" { term::finish(ctx); }
                 if !trim_bytes(entry).is_empty() {
                     // Enter, before anything waits: the command clock runs from here (below).
                     let entered = gs::task::epoch_secs_monotonic(&ctx);
@@ -1417,6 +1421,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     // fails a help row whose literal first word Tab does not reach, so the next one cannot drift in.
     ("shutdown", &["now", "status", "cancel"]),
     ("reboot",  &["now", "status", "cancel"]),
+    ("remote",  &["status", "on", "off", "keys", "config"]),
     ("assert",  &["ok", "fails", "fails-with"]),
     ("background", &["copy", "delete", "drives", "churn"]),
     ("fmt",     &["check"]),
@@ -1480,6 +1485,9 @@ const SUBCMD_SECOND: &[(&str, &str, &[&str])] = &[
     // The radios by name (`wifi_radio_service`), and `use` to choose between them.
     ("wifi",   "hardware",     &["onboard", "usb", "use"]),
     ("audio",  "off",          &["hard"]),
+    ("remote", "on",           &["port"]),
+    ("remote", "keys",         &["add", "remove"]),
+    ("remote", "config",       &["edit"]),
     ("audio",  "debug",        &audio_wire::DEBUG_VIEWS),
     ("audio",  "system",       &["sounds"]),
     ("wifi",   "debug",        &["events", "stats", "firmware", "transport", "trace"]),
@@ -2584,6 +2592,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "net"     => cmd_net(ctx, s["net".len()..].trim(), out),
         "wifi"    => cmd_wifi(ctx, s["wifi".len()..].trim(), out),
         "audio"   => cmd_audio(ctx, cwd, s["audio".len()..].trim(), out),
+        "remote"  => cmd_remote(ctx, cwd, s["remote".len()..].trim(), out),
         "hardware" => cmd_hardware(ctx, cwd, s["hardware".len()..].trim(), out),
         "ask"     => cmd_ask(ctx, s["ask".len()..].trim()),
         "godspeed" => cmd_godspeed(ctx, cwd, s["godspeed".len()..].trim()),
@@ -3425,6 +3434,25 @@ fn classify_typed(ctx: &ShellCtx, line: &[u8], sess: &Session) -> Typed {
         }
     }
     Typed::Command
+}
+
+/// `ssh <machine> <command>`: run that and leave. What it printed is all the caller gets: the library this machine
+/// speaks SSH with cannot send whether it succeeded, so a failure is known by what it said.
+#[inline(never)]
+fn one_command(ctx: &ShellCtx, line: &[u8]) -> ! {
+    let mut cwd = Cwd::home();
+    ctx.begin_command_at(gs::task::epoch_secs_monotonic(ctx));
+    // The answer may be going to a file, so no `[q] quit` is put in it; Ctrl-C at the other end leaves.
+    ctx.quit_shown();
+    let kind = classify_typed(ctx, line, &ctx.session.borrow());
+    let _ = match kind {
+        Typed::Command => execute(ctx, line, &mut cwd, Ok(()), 0, &mut Out::Console),
+        Typed::Language => run_typed(ctx, &mut cwd, line),
+        Typed::Refuse(why) => { term::println(ctx, why); Err(ShellError::Unknown) }
+    };
+    ctx.end_command();
+    tidy_helpers(ctx);
+    term::finish(ctx)
 }
 
 /// Run a typed line or block as a one-line script over the prompt's session (`backlog/fixed/105`).
@@ -6052,6 +6080,9 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     ("curl",  "download"),
     // How fast the network is (utilities/40_net.md 2a). Another company's word for it; this one says what it reads.
     ("speedtest", "net speed"),
+    // Letting somebody in is `remote` (utilities/68_remote.md); connecting out has no command yet.
+    ("sshd",  "remote"),
+    ("ssh",   "remote - it lets other machines log in here; there is no way to log in to another from here yet"),
     ("serve", "net listen"),   // its name here until 2026-12-27
     // The POSIX shell's own words (`backlog/fixed/105`): the gsh language runs at the prompt, in its own form.
     ("while", "loop { if !<condition> { break } ... }"),
@@ -6089,6 +6120,7 @@ const UTILS: &[&str] = &[
     "mkdir", "copy", "move", "rename", "delete", "seal", "churn", "find", "tree", "match", "count", "sort",
     "wifi",
     "audio",
+    "remote",
     "hardware",
     "ask",
     "godspeed",
@@ -6362,6 +6394,17 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("audio debug [view]", "the driver's own account: stats (bare), codec, stream, trace, registers", "audio debug codec"),
             ("audio system sounds on | off", "the short sounds the system makes on its own: an error, a refusal, a finished job, a USB plug", "audio system sounds off"),
             ("audio status | write <path>", "a report is data: pipe status or info", "audio status | write /audio.txt"),
+        ], true),
+        "remote" => help_block(ctx, "remote", "let other machines log in to this one over SSH", &[
+            ("remote", "this usage", "remote"),
+            ("remote status", "on or off, the port, who is logged in, and this machine's fingerprint", "remote status"),
+            ("remote on [port <number>]", "listen for callers, now and after a reboot; port 22 unless told", "remote on"),
+            ("remote off", "stop, and end any session", "remote off"),
+            ("remote keys", "the keys that may log in, by name", "remote keys"),
+            ("remote keys add <file or key>", "trust the Ed25519 key in a .pub file, or pasted: whoever holds its other half can do everything you can here", "remote keys add laptop.pub"),
+            ("remote keys remove <name>", "stop trusting that key, and end its session", "remote keys remove laptop"),
+            ("remote config [edit]", "the settings file, shown or opened in the editor", "remote config edit"),
+            ("from the other machine", "ssh <this machine's address>; the user name is not looked at, and there are no passwords", ""),
         ], true),
         "upload" => help_block(ctx, "upload", "a file from here, sent to a web server", &[
             ("upload <file> to <link>", "sent as the body of a PUT to that link; https:// is checked, http:// is sent and said to be unchecked", "upload notes.txt to http://192.168.4.40:8081/notes.txt"),
@@ -6987,6 +7030,25 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("hardware", "why") => help_block(ctx, "hardware why", "why a device is handled the way it is", &[
             ("hardware why <device>", "who drives it, why that service, and the reason the supervisor records beside its spawn row", "hardware why 00:12.0"),
         ], false),
+        ("remote", "status") => help_block(ctx, "remote status", "whether other machines can log in, and who has", &[
+            ("remote status", "labelled lines; compare `this machine` with what ssh shows the first time it connects", "remote status"),
+        ], false),
+        ("remote", "on") => help_block(ctx, "remote on", "let other machines log in", &[
+            ("remote on", "on now and after a reboot; it listens once a key is trusted", "remote on"),
+            ("remote on port <number>", "on another port", "remote on port 2222"),
+        ], false),
+        ("remote", "off") => help_block(ctx, "remote off", "let nobody log in", &[
+            ("remote off", "off now and after a reboot; a session is ended, yours too if you typed this in one", "remote off"),
+        ], false),
+        ("remote", "keys") => help_block(ctx, "remote keys", "the keys that may log in", &[
+            ("remote keys", "one row each: its name and fingerprint, as `ssh-keygen -l` shows it", "remote keys"),
+            ("remote keys add <file or key>", "trust the key in a .pub file, or its line pasted; named by the last word of its line; Ed25519 only, not RSA", "remote keys add laptop.pub"),
+            ("remote keys remove <name>", "stop trusting it, and end its session", "remote keys remove laptop"),
+        ], false),
+        ("remote", "config") => help_block(ctx, "remote config", "its settings file", &[
+            ("remote config", "show /system/services/remote/settings: `on` and `port`", "remote config"),
+            ("remote config edit", "open it in the editor; it is read again when the editor closes", "remote config edit"),
+        ], false),
         ("audio", "status") => help_block(ctx, "audio status", "what audio is doing now, read live from the driver", &[
             ("audio status", "on or off, volume, muted, output, what is playing and how far, underruns", "audio status"),
             ("audio status | match volume", "a report is data: labelled lines", "audio status | match volume"),
@@ -7211,6 +7273,7 @@ static HELP: &[HelpRow] = &[
     Row("ask \"<question>\"", "plain questions about this machine: health, what failed, why a service restarted"),
     Row("godspeed registry | config | check", "the package manager: its registries, its settings, the registry reached over verified TLS"),
     Row("download <link> [to <file>]", "a file from a web server, saved here: https:// checked, http:// said to be unchecked"),
+    Row("remote status|on|off|keys|config", "let other machines log in to this one over SSH, by key"),
     Row("upload <file> to <link> [post]", "a file from here, sent to a web server: https:// checked, http:// said to be unchecked"),
     Row("date [epoch]", "date + time; 'epoch' = secs since 1970"),
     Row("uptime", "how long the system has been up (records when piped)"),
@@ -12026,6 +12089,119 @@ fn audio_pipe_refusal(arg: &str) -> Option<&'static str> {
     }
 }
 
+/// `remote`'s settings file (`services/remote`).
+const REMOTE_CONFIG: &str = "/system/services/remote/settings";
+
+/// Ask the `remote` service, and print why when it did not do it. `None` is a failure already said.
+fn remote_ask(ctx: &ShellCtx, words: core::fmt::Arguments) -> Option<Message> {
+    use godspeed_remotecmd as wire;
+    let mut line = [0u8; 512];
+    let line = fmt_into(&mut line, words);
+    let mut m = Message::from_bytes(&[wire::ASK]);
+    let n = line.len().min(m.payload.len() - 1);
+    m.payload[1..1 + n].copy_from_slice(&line.as_bytes()[..n]);
+    m.payload_len = 1 + n;
+    let r = match gs::call::request_watched(ctx, "remote", &m, 30, ctx) {
+        Ok(r) => r,
+        Err(gs::Error::Cancelled) => return None,
+        Err(gs::Error::Unreachable | gs::Error::NotFound) => {
+            term::println(ctx, "remote: its service is not running on this machine");
+            return None;
+        }
+        Err(e) => { term::println_fmt(ctx, format_args!("remote: its service did not answer ({})", e.as_str())); return None; }
+    };
+    if r.payload_bytes().first() == Some(&wire::OPEN) { return Some(r); }
+    term::println_fmt(ctx, format_args!("remote: {}", remote_text(&r)));
+    None
+}
+
+fn remote_text(m: &Message) -> &str { core::str::from_utf8(m.payload_bytes().get(1..).unwrap_or(&[])).unwrap_or("?").trim_end() }
+
+/// The trusted keys as records: `name`, `fingerprint`.
+fn build_remote_keys_table(ctx: &ShellCtx) -> Option<Table> {
+    let r = remote_ask(ctx, format_args!("keys"))?;
+    let mut t = Table::new(&["name", "fingerprint"]);
+    for l in remote_text(&r).lines() {
+        if let Some((name, print)) = l.split_once(' ') {
+            let row = [t.intern(name.as_bytes()), t.intern(print.as_bytes())];
+            t.add_row(&row);
+        }
+    }
+    Some(t)
+}
+
+/// `remote` (utilities/68_remote.md): let other machines log in to this one. The `remote` service owns the settings
+/// and the keys; this asks it.
+#[inline(never)]
+fn cmd_remote(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), ShellError> {
+    let (verb, rest) = split_first(arg.trim());
+    let rest = rest.trim();
+    let r = match (verb, rest) {
+        ("", _) => { util_help(ctx, "remote"); return Ok(()); }
+        ("status", "") => remote_ask(ctx, format_args!("status")),
+        ("off", "") => remote_ask(ctx, format_args!("off")),
+        ("on", port) => remote_ask(ctx, format_args!("on {}", port)),
+        ("keys", "") => {
+            let Some(t) = build_remote_keys_table(ctx) else { return Err(ShellError::Unknown) };
+            hw_grid(ctx, out, &t, "no key is trusted - `remote keys add <file.pub>`");
+            return Ok(());
+        }
+        ("keys", rest) => match split_first(rest) {
+            // The key itself, pasted, or the file it is in.
+            ("add", key) if key.trim().starts_with("ssh-") => remote_ask(ctx, format_args!("add {}", key.trim())),
+            ("add", file) if !file.trim().is_empty() => {
+                let mut pbuf = [0u8; PATH_MAX];
+                let Some(path) = resolve_or_err(ctx, cwd, file.trim(), &mut pbuf) else { return Err(ShellError::Unknown) };
+                let mut b = [0u8; 240];
+                let Some(n) = fs_read_file(ctx, path, &mut b, 10) else {
+                    term::println_fmt(ctx, format_args!("remote: cannot read {} - a .pub file with an Ed25519 key is one short line", file.trim()));
+                    return Err(ShellError::FileNotFound);
+                };
+                let line = core::str::from_utf8(&b[..n]).unwrap_or("").lines().next().unwrap_or("");
+                remote_ask(ctx, format_args!("add {}", line.trim()))
+            }
+            ("remove", name) if !name.trim().is_empty() => remote_ask(ctx, format_args!("remove {}", name.trim())),
+            _ => { term::println(ctx, "usage: remote keys | remote keys add <file> | remote keys remove <name>"); return Err(ShellError::Unknown); }
+        },
+        ("config", "") => {
+            let mut b = [0u8; 1024];
+            match fs_read_file(ctx, REMOTE_CONFIG.as_bytes(), &mut b, 10) {
+                Some(n) => for l in core::str::from_utf8(&b[..n]).unwrap_or("").lines() { out.line(ctx, l); },
+                None => out.line_fmt(ctx, format_args!("no settings yet: it is off, and `remote on` writes them to {}", REMOTE_CONFIG)),
+            }
+            return Ok(());
+        }
+        ("config", "edit") => {
+            // `off` writes the file, and with no file it is off already.
+            if fs_stat_r(ctx, REMOTE_CONFIG.as_bytes()).is_err() && remote_ask(ctx, format_args!("off")).is_none() { return Err(ShellError::Unknown); }
+            cmd_edit(ctx, cwd, REMOTE_CONFIG)?;
+            if remote_ask(ctx, format_args!("reload")).is_none() { return Err(ShellError::Unknown); }
+            remote_ask(ctx, format_args!("status"))
+        }
+        _ => {
+            term::println(ctx, "usage: remote status | on [port <number>] | off | keys | config - `remote help` says what each does");
+            return Err(ShellError::Unknown);
+        }
+    };
+    let Some(r) = r else { return Err(ShellError::Unknown) };
+    for l in remote_text(&r).lines() { out.line(ctx, l); }
+    // What to type on the other machine, once somebody could.
+    if matches!(verb, "status" | "on") {
+        let port = remote_text(&r).lines().find_map(|l| l.strip_prefix("port: ").or_else(|| l.strip_prefix("on, port ")?.split(',').next()));
+        let on = remote_text(&r).lines().next().is_some_and(|l| l == "state: on" || l.starts_with("on, port "));
+        if let (true, Some(port)) = (on, port) {
+            // The answer begins with our address, all zeroes until there is one.
+            let ip = net_status_reply(ctx).and_then(|m| match *m.payload_bytes() { [a, b, c, d, ..] if a != 0 => Some([a, b, c, d]), _ => None });
+            match ip {
+                Some([a, b, c, d]) if port == "22" => out.line_fmt(ctx, format_args!("log in with: ssh {}.{}.{}.{}", a, b, c, d)),
+                Some([a, b, c, d]) => out.line_fmt(ctx, format_args!("log in with: ssh -p {} {}.{}.{}.{}", port, a, b, c, d)),
+                None => out.line(ctx, "log in with: nothing yet - this machine has no address (`net`)"),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The services that can own a radio, in the order they are asked: the onboard radio's driver
 /// (`docs/wifi.md`), then a USB dongle's (`docs/wifi-usb.md`). Each answers the same protocol through the
 /// same serve loop (`godspeed_wifi::serve`), so which one is running is the only thing this shell needs
@@ -15715,6 +15891,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
     let net_speed_records = c0 == "net" && split_first(split_first(stages[0]).1.trim()).0 == "speed";
     // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
     // device in full are labelled lines.
+    let remote_records = c0 == "remote" && split_first(stages[0]).1.trim() == "keys";
     let audio_records = c0 == "audio" && matches!(split_first(stages[0]).1.trim(), "outputs" | "hardware");
     // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
     let hardware_records = c0 == "hardware" && {
@@ -15735,7 +15912,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         }
         if cap.overflow { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
         Stream::Bytes(cap)
-    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || net_speed_records || net_list_records {
+    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || remote_records || net_speed_records || net_list_records {
         let arg = split_first(stages[0]).1;
         // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
         // a report, which is the one thing a refusal exists to prevent.
@@ -15766,6 +15943,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
             "net" => match build_net_speed_table(ctx, split_first(arg.trim()).1.trim()) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "wifi" if arg.trim() == "hardware" => build_wifi_hardware_table(ctx),
             "audio" if arg.trim() == "hardware" => build_audio_hardware_table(ctx),
+            "remote" => match build_remote_keys_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "audio" => match build_audio_outputs_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "hardware" => match build_hardware_table(ctx, cwd, arg) { Some(t) => t, None => return Err(ShellError::Unknown) },
             "wifi"    => match build_wifi_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
@@ -20453,7 +20631,7 @@ fn is_producer_builtin(name: &str) -> bool {
     // a few times: `help | write /big.txt; help | write append /big.txt; …`.
     matches!(name, "read" | "echo" | "tree" | "input"
                  | "about" | "version" | "whatis" | "mem" | "cores" | "date" | "net" | "ping" | "sock" | "help" | "pwd"
-                 | "wifi" | "audio" | "hardware" | "random" | "tcp" | "churn" | "session")
+                 | "wifi" | "audio" | "remote" | "hardware" | "random" | "tcp" | "churn" | "session")
 }
 
 /// Which `wifi` verbs may start a pipe: the REPORTS, whose value is their output (`utilities/56_wifi.md`
@@ -20481,6 +20659,8 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
     match cmd {
         "wifi" => wifi_pipe_refusal(arg),
         "audio" => audio_pipe_refusal(arg),
+        "remote" if matches!(arg.trim(), "status" | "keys" | "config" | "version") => None,
+        "remote" => Some("pipe: pipe a report: remote status, keys or config"),
         "godspeed" => match (arg.split_whitespace().next(), arg.split_whitespace().nth(1)) {
             (Some("fetch" | "remove" | "install" | "uninstall" | "upgrade"), _) | (Some("trust"), Some("reset" | "add" | "remove")) => Some("pipe: 'godspeed fetch', 'remove', 'install', 'uninstall', 'upgrade', 'trust reset', 'trust add' and 'trust remove' are actions, not reports, so they cannot start a pipe - the reports are: godspeed search, info, inspect, list, plan, resolve, verify, trust, registry, config and check"),
             (Some("config"), _) | (Some("check"), None) | (Some("registry"), _) | (Some("search"), _) | (Some("info"), _) | (Some("list"), _)
@@ -20541,6 +20721,7 @@ fn run_producer(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool
         "net"          => { let _ = cmd_net(ctx, arg, out); }
         "wifi"         => return cmd_wifi(ctx, arg, out).is_ok(),
         "audio"        => return cmd_audio(ctx, cwd, arg, out).is_ok(),
+        "remote"       => return cmd_remote(ctx, cwd, arg, out).is_ok(),
         "hardware"     => return cmd_hardware(ctx, cwd, arg, out).is_ok(),
         "random"       => { let _ = cmd_random(ctx, arg, out); }
         "tcp"          => {

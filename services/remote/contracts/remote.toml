@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# `remote` - holds the connection of somebody logged in from another machine and serves it to `remote-shell`.
+# `remote` - lets somebody log in from another machine over SSH, and serves them to `remote-shell`.
 #
 # It is given NO authority of its own: what a session may do is `remote-shell`'s. Whoever controls this service
 # controls what is typed there, as with a keyboard driver (CLAUDE.md 6.4).
@@ -12,5 +12,5 @@ limit   = "8MiB"
 
 [capabilities]
 ipc_receive = ["remote"]
-ipc_send    = ["net-stack"]
+ipc_send    = ["net-stack", "fs"]
 log_write   = true

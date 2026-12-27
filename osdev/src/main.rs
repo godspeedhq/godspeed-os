@@ -3105,7 +3105,7 @@ fn run_remote_shell_test() {
     format_superblock(persist);
     gsfs_add_file(persist, "t.txt", b"one\ntwo\nthree\n");
     gsfs_layout(persist);
-    crate::shell_test::run_remote_shell(&image_path, persist, 4);
+    crate::shell_test::run_remote_shell(&image_path, persist, 4, &|name, bytes| gsfs_add_file(persist, name, bytes));
 }
 
 /// `osdev test bus-unanswered` (backlog/fixed/143): `hw-enumerator` cannot be asked for the first 20 s, so no driver's

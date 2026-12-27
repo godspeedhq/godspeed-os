@@ -947,9 +947,9 @@ SpawnImage               = 52
 # remote and remote-shell (2026-12-27, operator approved, backlog/148; test builds only so far). `remote` holds the
 # connection of somebody logged in from another machine and no authority. `remote-shell` is the shell's own program
 # serving them: the local shell's privileges and peers, so it is a second holder of POWER_OFF and REBOOT (CLAUDE.md
-# 12.3). Neither the keyboard nor
-# `console`: its keys come from `remote` and its output goes there.
-"remote" = ["peer:net-stack"]
+# 12.3). Neither the keyboard nor `console`: its keys come from `remote` and its output goes there. `fs` for `remote`
+# is its settings, the trusted keys and the machine's own key, in /system/services/remote/.
+"remote" = ["peer:fs", "peer:net-stack"]
 "remote-shell" = ["peer:block-driver", "peer:events", "peer:fs", "peer:remote", "peer:supervisor", "peer:time", "priv:ACQUIRE_ANY", "priv:GPIO", "priv:INTROSPECT", "priv:POWER_OFF", "priv:REBOOT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 "resource-server" = ["peer:holder", "priv:RESOURCE_MINT"]
 # flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the

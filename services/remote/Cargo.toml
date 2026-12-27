@@ -10,5 +10,10 @@ name = "remote"
 path = "src/main.rs"
 
 [dependencies]
+# The SSH protocol itself, with no device, no heap and no `unsafe` (`backlog/148`). Pinned: it is what lets people in.
+sunset = { version = "=0.6.0", default-features = false, features = ["mlkem"] }
+# `sunset` asks it for random bytes; `ssh.rs` answers with the machine's own.
+getrandom = { version = "0.4", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 godspeed = { path = "../../stdlib/rust" }
 godspeed-remotecmd = { path = "../../lib/remotecmd" }

@@ -46,21 +46,29 @@ fn ask(ctx: &ShellCtx, req: &[u8], wait_ms: u16) -> gs::ipc::Message {
     gs::program::exit(ctx, 0)
 }
 
-/// Wait until somebody logs in.
-pub fn start(ctx: &ShellCtx, s: &Session) {
+/// Wait until somebody logs in. Returns the length of the one command they asked for, put in `cmd`, or 0 for a shell.
+pub fn start(ctx: &ShellCtx, s: &Session, cmd: &mut [u8; wire::COMMAND_MAX]) -> usize {
     let [lo, hi] = WAIT_MS.to_le_bytes();
     let req = gs::ipc::Message::from_bytes(&[wire::START, lo, hi]);
     loop {
         // quit-ok: nobody is there to press a key until this is answered
         match gs::call::request_within(ctx, REMOTE, &req, WAIT_MS as i64 / 1000 + wire::MARGIN_SECS) {
-            Ok(m) => if let [wire::OPEN, r0, r1, c0, c1, ..] = *m.payload_bytes() {
+            Ok(m) => if let [wire::OPEN, r0, r1, c0, c1, ref asked @ ..] = *m.payload_bytes() {
                 s.size.set((u16::from_le_bytes([r0, r1]), u16::from_le_bytes([c0, c1])));
-                return;
+                let n = asked.len().min(cmd.len());
+                cmd[..n].copy_from_slice(&asked[..n]);
+                return n;
             },
             // `remote` is not up, or died: it is looked for again, slowly, since nobody can log in without it.
             Err(_) => gs::task::sleep_ms(ctx, 1000),
         }
     }
+}
+
+/// End the session from this side: what was written is sent first, then the caller is let go.
+pub fn finish(ctx: &ShellCtx) -> ! {
+    ask(ctx, &[wire::DONE], 0);
+    gs::program::exit(ctx, 0)
 }
 
 fn fetch(ctx: &ShellCtx, s: &Session, wait_ms: u16) {

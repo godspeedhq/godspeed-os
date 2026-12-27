@@ -170,6 +170,11 @@ pub fn hw_random(ctx: &ServiceContext) -> Option<u32> {
     ctx.hw_random()
 }
 
+/// [`hw_random`] for a library's hook that is given no context. Ungated, for the same reason.
+pub fn random_word() -> Option<u32> {
+    ServiceContext::random_word()
+}
+
 /// Whether the `time` service's clock is worth showing as a date at all.
 ///
 /// Says nothing about [`datetime`] on a board with no RTC: there `Ntp` can be true while

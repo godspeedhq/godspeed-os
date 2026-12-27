@@ -14307,25 +14307,39 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
     if fail > 0 { std::process::exit(1); }
 }
 
-/// One end of a byte stream the test reads in the background: the serial console, or a remote caller.
-struct Far { out: TcpStream, buf: Arc<Mutex<Vec<u8>>>, cursor: usize, closed: Arc<std::sync::atomic::AtomicBool> }
+/// One end of a session, the local console over its serial line or a caller over `ssh`, with all it has said.
+struct Far { out: Box<dyn Write + Send>, buf: Arc<Mutex<Vec<u8>>>, cursor: usize, ssh: Option<std::process::Child> }
 
 impl Far {
-    fn over(stream: TcpStream) -> Far {
-        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut read = stream.try_clone().expect("clone tcp stream");
-        let (b, c) = (Arc::clone(&buf), Arc::clone(&closed));
+    fn listen(buf: &Arc<Mutex<Vec<u8>>>, mut from: impl Read + Send + 'static) {
+        let b = Arc::clone(buf);
         thread::spawn(move || {
             let mut tmp = [0u8; 1024];
-            loop {
-                match read.read(&mut tmp) {
-                    Ok(0) | Err(_) => { c.store(true, std::sync::atomic::Ordering::SeqCst); break; }
-                    Ok(n) => b.lock().unwrap().extend_from_slice(&tmp[..n]),
-                }
+            while let Ok(n) = from.read(&mut tmp) {
+                if n == 0 { break; }
+                b.lock().unwrap().extend_from_slice(&tmp[..n]);
             }
         });
-        Far { out: stream, buf, cursor: 0, closed }
+    }
+    fn over(stream: TcpStream) -> Far {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        Self::listen(&buf, stream.try_clone().expect("clone tcp stream"));
+        Far { out: Box::new(stream), buf, cursor: 0, ssh: None }
+    }
+    /// Run the computer's own `ssh`, asking for a terminal unless there is a `command`.
+    fn ssh(port: u16, key: Option<&Path>, command: Option<&str>) -> Far {
+        let mut c = std::process::Command::new("ssh");
+        c.args(["-F", "none", "-p", &port.to_string(), "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
+                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=20",
+                "-o", "PreferredAuthentications=publickey", "-v"]);
+        match key { Some(k) => { c.arg("-i").arg(k); } None => { c.args(["-o", "PubkeyAuthentication=no"]); } }
+        if command.is_none() { c.arg("-tt"); }
+        c.arg("anybody@127.0.0.1").args(command);
+        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("an `ssh` on this computer");
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        Self::listen(&buf, p.stdout.take().unwrap());
+        Self::listen(&buf, p.stderr.take().unwrap());
+        Far { out: Box::new(p.stdin.take().unwrap()), buf, cursor: 0, ssh: Some(p) }
     }
     fn until(&mut self, what: &str, secs: u64) -> Option<String> {
         collect_until(&self.buf, &mut self.cursor, what.as_bytes(), Duration::from_secs(secs))
@@ -14336,33 +14350,75 @@ impl Far {
         self.until("gsh>", secs).unwrap_or_default()
     }
     fn all(&self) -> String { String::from_utf8_lossy(&self.buf.lock().unwrap()).into_owned() }
+    /// Whether `ssh` has ended by itself within `secs`.
+    fn ended(&mut self, secs: u64) -> bool {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            if self.ssh.as_mut().is_none_or(|p| !matches!(p.try_wait(), Ok(None))) { return true; }
+            thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+    /// The computer's end goes without a goodbye.
+    fn cut(&mut self) { if let Some(p) = &mut self.ssh { let _ = p.kill(); let _ = p.wait(); } }
+}
+impl Drop for Far { fn drop(&mut self) { self.cut(); } }
+
+/// A key pair for the test, made by the computer's own `ssh-keygen`: the private file, the public line, the fingerprint.
+fn test_key(dir: &Path, kind: &str, name: &str) -> (std::path::PathBuf, String, String) {
+    let file = dir.join(name);
+    let keygen = |args: &[&str]| {
+        let o = std::process::Command::new("ssh-keygen").args(args).stdin(Stdio::null()).output().expect("an `ssh-keygen` on this computer");
+        assert!(o.status.success(), "ssh-keygen {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let path = file.to_string_lossy().into_owned();
+    keygen(&["-q", "-t", kind, "-N", "", "-C", name, "-f", &path]);
+    let print = keygen(&["-l", "-f", &path]).split_whitespace().nth(1).unwrap_or("?").to_string();
+    let line = std::fs::read_to_string(format!("{path}.pub")).expect("the public half");
+    (file, line, print)
 }
 
-/// `osdev test remote-shell` (`backlog/148`): log in over TCP as a caller on another machine, and check that the caller
-/// has a whole shell, that neither shell's output or keys reach the other, and that a session's end leaves nothing.
-pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32) {
-    let qemu = crate::qemu::qemu_binary();
+/// `osdev test remote-shell` (`backlog/148`): let a computer's own `ssh` in by key and nobody else, and check that the
+/// caller has a whole shell, that neither shell's output or keys reach the other, and that a session's end leaves nothing.
+/// `bake` puts a file on the disk before it starts.
+pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &dyn Fn(&str, &[u8])) {
+    // In the user's own temporary folder: `ssh` refuses a private key others can read.
+    let dir = std::env::temp_dir().join(format!("godspeed-remote-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let (good, good_pub, good_print) = test_key(&dir, "ed25519", "laptop");
+    let (bad, _, bad_print) = test_key(&dir, "ed25519", "stranger");
+    let (rsa, rsa_pub, _) = test_key(&dir, "rsa", "old");
+    bake("laptop.pub", good_pub.as_bytes());
+    bake("old.pub", rsa_pub.as_bytes());
+    bake("cut.pub", &good_pub.as_bytes()[..60]);
+
     let image_str = image_path.to_string_lossy().replace('\\', "/");
-    let (serial_port, port) = (pick_free_port(), pick_free_port());
-    let mut child = std::process::Command::new(&qemu).args([
-        "-drive",   &format!("format=raw,file={image_str},if=ide"),
-        "-device",  "ich9-ahci,id=ahci",
-        "-drive",   &format!("id=data,format=raw,file={persist_path},if=none"),
-        "-device",  "ide-hd,drive=data,bus=ahci.0",
-        "-smp",     &smp.to_string(),
-        "-m",       "512M",
-        "-serial",  &format!("tcp::{serial_port},server"),
-        "-serial",  "null",
-        "-device",  "e1000,netdev=n0",
-        "-netdev",  &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:2323"),
-        "-display", "none", "-no-reboot", "-no-shutdown",
-    ])
-    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-    .spawn().unwrap_or_else(|e| { eprintln!("remote-shell: QEMU launch failed: {e}"); std::process::exit(1); });
-    let Some(serial) = retry_tcp_connect(serial_port, Duration::from_secs(10)) else {
-        eprintln!("remote-shell: no serial"); child.kill().ok(); std::process::exit(1);
+    let boot = || {
+        let (serial_port, port) = (pick_free_port(), pick_free_port());
+        let mut child = std::process::Command::new(crate::qemu::qemu_binary()).args([
+            "-drive",   &format!("format=raw,file={image_str},if=ide"),
+            "-device",  "ich9-ahci,id=ahci",
+            "-drive",   &format!("id=data,format=raw,file={persist_path},if=none"),
+            "-device",  "ide-hd,drive=data,bus=ahci.0",
+            "-cpu",     "qemu64,+rdrand",
+            "-smp",     &smp.to_string(),
+            "-m",       "512M",
+            "-serial",  &format!("tcp::{serial_port},server"),
+            "-serial",  "null",
+            "-device",  "e1000,netdev=n0",
+            "-netdev",  &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:2323"),
+            "-display", "none", "-no-reboot", "-no-shutdown",
+        ])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().unwrap_or_else(|e| { eprintln!("remote-shell: QEMU launch failed: {e}"); std::process::exit(1); });
+        let Some(serial) = retry_tcp_connect(serial_port, Duration::from_secs(10)) else {
+            eprintln!("remote-shell: no serial"); child.kill().ok(); std::process::exit(1);
+        };
+        (child, Far::over(serial), port)
     };
-    let mut local = Far::over(serial);
+    let (mut child, mut local, mut port) = boot();
     let (mut pass, mut fail) = (0usize, 0usize);
     macro_rules! check {
         ($ok:expr, $label:expr, $seen:expr) => {
@@ -14370,34 +14426,61 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32) {
             else { println!("remote-shell: FAIL - {}\n--- saw:\n{}\n---", $label, $seen); fail += 1; }
         };
     }
-    // QEMU's forwarder accepts before the guest does, so a caller is IN only once the prompt arrives.
-    macro_rules! login {
-        ($secs:expr) => {{
-            let until = Instant::now() + Duration::from_secs($secs);
-            loop {
-                let mut f = Far::over(retry_tcp_connect(port, Duration::from_secs(5)).expect("the forwarded port"));
-                if f.until("gsh>", 20).is_some() { break Some(f); }
-                if Instant::now() > until { break None; }
+    // A caller is asked for the size of their terminal, and answers as a terminal does.
+    let login = |port: u16, secs: u64| {
+        let until = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let mut f = Far::ssh(port, Some(&good), None);
+            if f.until("\x1b[6n", 25).is_some() {
+                send(&mut f.out, b"\x1b[40;100R");
+                if f.until("gsh>", 25).is_some() { return Ok(f); }
             }
-        }};
-    }
-    let up = local.until("gsh>", 60).is_some() && local.until("remote: TEST BUILD", 60).is_some();
-    check!(up, "the local prompt and `remote` are up", local.all());
-    if let Some(mut far) = login!(60) {
-        check!(far.all().contains("GodspeedOS - type 'help'\r\n"), "a caller is greeted, each line ended for a terminal", far.all());
+            if Instant::now() > until { return Err(f.all()); }
+        }
+    };
+    check!(local.until("gsh>", 60).is_some(), "the local prompt is up", local.all());
+    let r = local.run("remote status", 40);
+    check!(r.contains("state: off") && r.contains("trusted keys: 0"), "it is off until told otherwise", r);
+    let r = local.run("remote keys add /old.pub", 30);
+    check!(r.contains("only Ed25519"), "an RSA key is refused, and why", r);
+    let r = local.run("remote keys add /cut.pub", 30);
+    check!(r.contains("damaged or cut short"), "a key cut short is refused", r);
+    let r = local.run("remote on port 2323", 30);
+    check!(r.contains("once a key is trusted"), "on with no key says it is not listening yet", r);
+    let r = local.run("remote keys add /laptop.pub", 30);
+    check!(r.contains(&format!("trusted laptop, {good_print}")), "a key is trusted, with the fingerprint `ssh-keygen` gives", r);
+    let r = local.run("remote keys add /laptop.pub", 30);
+    check!(r.contains("already trusted"), "the same key twice is refused", r);
+    let r = local.run("remote keys | where name=laptop", 30);
+    check!(r.contains(&good_print), "the keys are records", r);
+    let r = local.run("ssh", 20);
+    check!(r.contains("remote"), "`ssh` names `remote`", r);
+    let status = local.run("remote status", 30);
+    let machine = status.lines().find_map(|l| l.split_once("this machine: ")).map(|(_, p)| p.trim().to_string()).unwrap_or_default();
+    check!(status.contains("state: on") && machine.starts_with("SHA256:"), "it is on, and names its own key", status);
+
+    match login(port, 60) {
+        Err(seen) => check!(false, "a caller with the trusted key reaches a prompt", format!("{seen}\n--- serial:\n{}", local.all())),
+        Ok(mut far) => {
+        let seen = far.all();
+        check!(seen.contains(&machine), "the machine's fingerprint is the one `remote status` gave", seen);
+        check!(seen.contains("kex: algorithm: mlkem768x25519"), "the exchange is the post-quantum one", seen);
+        check!(seen.contains("GodspeedOS - type 'help'"), "a caller is greeted", seen);
+        let r = local.run("remote status", 30);
+        check!(r.contains("logged in: laptop"), "the local shell says who is logged in", r);
         let r = far.run("echo far-marker", 20);
-        check!(r.matches("far-marker").count() >= 2, "a command typed there answers there", r);
+        check!(r.matches("far-marker").count() >= 2 && r.contains("far-marker\r\n"), "a command typed there answers there, each line ended for a terminal", r);
         let r = far.run("read /t.txt | count", 30);
         check!(r.contains('3') && !r.contains("failed"), "a pipe through a program answers the shell that started it", r);
         let r = far.run("events log boot", 60);
         check!(r.len() > 4000, "a long answer arrives, prompt and all", r.len());
         println!("remote-shell: {} bytes of it", r.len());
-        // The two full-screen programs that are part of the shell itself.
+        // The two full-screen programs that are part of the shell itself, on the 40 rows this terminal said it has.
         send(&mut far.out, b"help\r");
-        let drawn = far.until("\x1b[", 20).is_some();
+        let drawn = far.until("\x1b[40;", 20).is_some();
         thread::sleep(Duration::from_secs(1));
         send(&mut far.out, b"q");
-        check!(drawn && far.until("gsh>", 20).is_some(), "`help` draws its screen there, and `q` leaves it", far.all());
+        check!(drawn && far.until("gsh>", 20).is_some(), "`help` draws to the terminal's last row, and `q` leaves it", far.all());
         send(&mut far.out, b"edit /far-edit.txt\r");
         let drawn = far.until("Ctrl-S save", 20).is_some();
         send(&mut far.out, b"typed far away\x13");
@@ -14429,29 +14512,67 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32) {
         let r = far.run("dir /system/scratch", 20);
         check!(r.contains("remote-shell") && r.lines().any(|l| l.contains("shell") && !l.contains("remote-shell")),
                "each shell has its own scratch folder", r);
-        // Leaving: the next caller gets a new shell.
+        // Leaving: `exit` ends the caller's own `ssh`, and the next caller gets a new shell.
         let _ = far.run("cd /system", 20);
-        let _ = far.out.shutdown(std::net::Shutdown::Both);
-        drop(far);
-        let gone = local.until("remote: the session is over", 60);
-        check!(gone.is_some(), "a caller who leaves is noticed", local.all());
-    } else { check!(false, "a caller reaches a prompt", local.all()); }
-    for (how, what) in [("", "after the last one left"), ("kill remote", "after `remote` was killed"), ("kill remote-shell", "after `remote-shell` was killed")] {
-        if !how.is_empty() { let _ = local.run(how, 20); }
-        match login!(90) {
-            Some(mut f) => {
-                let r = f.run("pwd", 20);
-                check!(r.contains("/users/default"), format!("a new caller {what} starts clean"), r);
-                let _ = f.out.shutdown(std::net::Shutdown::Both);
-            }
-            None => check!(false, format!("a new caller {what} starts clean"), local.all()),
+        send(&mut far.out, b"exit\r");
+        check!(far.ended(15), "`exit` ends the caller's `ssh`", far.all());
+        check!(local.until("remote: a caller has gone", 30).is_some(), "and is noticed", local.all());
         }
     }
+    // One command and leave. What it prints is all that comes back.
+    let mut one = Far::ssh(port, Some(&good), Some("read /t.txt"));
+    check!(one.ended(60) && one.all().contains("one\ntwo\nthree\n"), "`ssh <machine> read /t.txt` prints the file and leaves", one.all());
+    // Nobody else gets in.
+    let mut f = Far::ssh(port, Some(&bad), None);
+    check!(f.ended(40) && f.all().contains("Permission denied"), "a key that is not trusted is refused", f.all());
+    let r = local.run("remote status", 30);
+    check!(r.contains(&bad_print) && r.contains("nobody"), "and `remote status` gives its fingerprint", r);
+    for (key, what) in [(Some(rsa.as_path()), "an RSA key"), (None, "no key")] {
+        let mut f = Far::ssh(port, key, None);
+        check!(f.ended(40) && f.all().contains("Permission denied"), format!("{what} is refused"), f.all());
+    }
+    for (how, what) in [("", "after the last one left"), ("cut", "after a caller vanished"), ("kill remote", "after `remote` was killed"), ("kill remote-shell", "after `remote-shell` was killed")] {
+        if how == "cut" {
+            if let Ok(mut f) = login(port, 60) { f.cut(); }
+        } else if !how.is_empty() { let _ = local.run(how, 20); }
+        match login(port, 90) {
+            Ok(mut f) => { let r = f.run("pwd", 20); check!(r.contains("/users/default"), format!("a new caller {what} starts clean"), r); }
+            Err(seen) => check!(false, format!("a new caller {what} starts clean"), format!("{seen}\n--- serial:\n{}", local.all())),
+        }
+    }
+    // The next boot: the same settings, the same key trusted, and the same machine as far as the caller can tell.
+    let _ = local.run("echo still-here", 20);
+    check!(!local.all().contains("KERNEL PANIC"), "the local shell is well", local.all());
+    let mut serial = local.all();
+    child.kill().ok();
+    child.wait().ok();
+    (child, local, port) = boot();
+    check!(local.until("gsh>", 60).is_some(), "it boots again", local.all());
+    match login(port, 60) {
+        Ok(mut f) => {
+            check!(f.all().contains(&machine), "after a reboot it is on, with the same key of its own", f.all());
+            let _ = local.run("remote keys remove laptop", 30);
+            check!(f.ended(20), "a session ends when its key is removed", f.all());
+        }
+        Err(seen) => check!(false, "after a reboot it is on", format!("{seen}\n--- serial:\n{}", local.all())),
+    }
+    let _ = local.run("remote keys add /laptop.pub", 30);
+    match login(port, 60) {
+        Ok(mut f) => {
+            let r = local.run("remote off", 30);
+            check!(r.contains("off, and it stays off") && f.ended(20), "`remote off` ends the session", format!("{r}\n{}", f.all()));
+        }
+        Err(seen) => check!(false, "the key added again is taken", seen),
+    }
+    let mut f = Far::ssh(port, Some(&good), None);
+    check!(f.until("\x1b[6n", 15).is_none(), "and nobody gets in after it", f.all());
     let r = local.run("echo still-here", 20);
     check!(r.contains("still-here") && !local.all().contains("KERNEL PANIC"), "the local shell is well at the end", r);
     child.kill().ok();
     child.wait().ok();
-    let _ = std::fs::write("build/tests/remote_shell_serial.log", local.all());
+    serial.push_str(&local.all());
+    let _ = std::fs::write("build/tests/remote_shell_serial.log", serial);
+    let _ = std::fs::remove_dir_all(&dir);
     println!("\nremote-shell: {pass} passed, {fail} failed (serial: build/tests/remote_shell_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }

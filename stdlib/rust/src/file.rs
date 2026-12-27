@@ -128,7 +128,7 @@ impl<'f, 'a: 'f> File<'f, 'a> {
     /// but only you can answer them.
     ///
     /// Returns `None` for a task that serves nobody, always.
-    pub fn take_held(&mut self) -> Option<Message> {
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
         self.held.take()
     }
 

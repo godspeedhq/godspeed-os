@@ -149,7 +149,7 @@ the other machine  <- SSH ->  net-stack  <->  remote  <- IPC ->  remote-shell
   local shell's. Whoever controls `remote` controls what is typed there, as with a keyboard driver (CLAUDE.md 6.4).
 - **`remote-shell` serves one login and ends with it**, and the supervisor starts the next one to wait, so nothing of one session is left for the next. The local shell, and
   the screen, are not involved.
-- **`ssh <address> <command>` runs one command** and sends back its output alone, with no log lines in it. This is what a script
+- **One command can be given after the address** (`utilities/68_remote.md`), and its output alone comes back, with no log lines in it. This is what a script
   or an agent needs.
 
 What the first version does not do, each refused by name:

@@ -174,7 +174,7 @@ def peerNames : Row → List Name
   | .probe_table => []
   | .pwm_audio => [Nm.fs]
   | .recorder => [Nm.events, Nm.fs]
-  | .remote => [Nm.net_stack]
+  | .remote => [Nm.fs, Nm.net_stack]
   | .remote_shell => [Nm.block_driver, Nm.events, Nm.fs, Nm.remote, Nm.supervisor, Nm.time]
   | .resource_server => [Nm.holder]
   | .shell => [Nm.block_driver, Nm.console, Nm.events, Nm.fs, Nm.supervisor, Nm.time]

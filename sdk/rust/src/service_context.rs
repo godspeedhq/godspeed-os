@@ -3306,6 +3306,11 @@ impl ServiceContext {
     /// A hardware-random u32 from the SoC RNG (the BCM2835 RNG on the Pi 2), or None if this build exposes
     /// no hardware RNG. Ungated (entropy confers no authority). The `random` shell utility consumes it.
     pub fn hw_random(&self) -> Option<u32> {
+        Self::random_word()
+    }
+
+    /// `hw_random` for a library that asks with no context in hand. It reaches no authority, so it needs none.
+    pub fn random_word() -> Option<u32> {
         // SAFETY: syscall(13) = InspectKernel; query 19 = a hardware-random u32 (-1 if unavailable).
         let r = unsafe { raw_syscall(13, 19, 0, 0) };
         if r < 0 { None } else { Some(r as u32) }
