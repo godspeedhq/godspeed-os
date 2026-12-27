@@ -142,7 +142,8 @@ enum Commands {
         /// The board it is for: x86, pi2, pi4 or visionfive.
         #[arg(long, default_value = "x86")]
         board: String,
-        /// Pack a stand-in that misbehaves in the service's place (`tests/stuck`): deaf, mute, wrong or late.
+        /// Pack a stand-in that misbehaves in the service's place (`tests/stuck`): deaf, mute, wrong or late;
+        /// or, for net-stack, `bad-network`: itself, with frames lost, repeated, reordered and damaged.
         #[arg(long)]
         stuck: Option<String>,
     },

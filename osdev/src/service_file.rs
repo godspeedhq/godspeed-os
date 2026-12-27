@@ -69,12 +69,16 @@ pub fn pack(seed: &[u8; 32], service: &str, version: &str, contract: &[u8], arch
 /// What `tests/stuck` can do in a service's place (`HOW` there).
 pub const STUCK: [&str; 4] = ["deaf", "mute", "wrong", "late"];
 
+/// The one stand-in that is the service itself: `net-stack` built to spoil frames both ways (its `badnet.rs`).
+const BAD_NETWORK: &str = "bad-network";
+
 /// `stuck`: pack `tests/stuck` under the service's name and contract instead of the service, misbehaving that way.
 pub fn cmd(service: &str, board: &str, stuck: Option<&str>) -> PathBuf {
-    if let Some(how) = stuck.filter(|h| !STUCK.contains(h)) {
-        fail(format!("--stuck takes one of {}, not `{how}`", STUCK.join(", ")))
+    let bad_network = stuck == Some(BAD_NETWORK) && service == "net-stack";
+    if let Some(how) = stuck.filter(|h| !STUCK.contains(h) && !bad_network) {
+        fail(format!("--stuck takes one of {}, or {BAD_NETWORK} for net-stack, not `{how}`", STUCK.join(", ")))
     }
-    let krate = if stuck.is_some() { "stuck" } else { service };
+    let krate = if stuck.is_some() && !bad_network { "stuck" } else { service };
     let (arch, triple) = match board {
         "x86" => ("x86_64", "x86_64-unknown-none"),
         "pi2" => ("armv7a", "armv7a-none-eabi"),
@@ -98,6 +102,7 @@ pub fn cmd(service: &str, board: &str, stuck: Option<&str>) -> PathBuf {
     let public = ManifestSignature::public_key(&seed).to_string();
     let ok = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", krate, "--target", triple])
+        .args(if bad_network { &["--features", BAD_NETWORK][..] } else { &[] })
         .env("GODSPEED_STUCK", stuck.unwrap_or("mute"))
         .env("GODSPEED_DEVELOPMENT_KEY", &public)
         .status().unwrap_or_else(|e| fail(format!("cargo did not run: {e}"))).success();

@@ -58,6 +58,8 @@ const GATEWAY_IP:  [u8; 4] = [10, 0, 2, 2];
 /// TCP lives in its own module: `docs/tcp-design.md` explains why, and it keeps the protocol
 /// separable from the request/response services around it.
 mod tcp;
+#[cfg(feature = "bad-network")]
+mod badnet;
 
 /// The 16-bit one's-complement checksum used by IPv4 and ICMP (RFC 1071): sum the 16-bit big-endian
 /// words, fold the carries, invert. The field being covered must be zero when this is computed.
@@ -255,6 +257,10 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
     if pending.nic_absent(ctx) {
         return None;
     }
+    #[cfg(feature = "bad-network")]
+    let spoiled = badnet::sent(ctx, msg);
+    #[cfg(feature = "bad-network")]
+    let msg = spoiled.as_ref().unwrap_or(msg);
     // A plain bounded request (`gs::call::request_once_sifted`, in `sifted_req`), NOT the `Call`
     // primitive. Switching this to `Call`
     // during the x86 work is what stopped Pi 2 networking, and it was isolated by elimination on
@@ -2878,6 +2884,10 @@ fn nic_req_ms(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, ms: 
     if pending.nic_absent(ctx) {
         return None;
     }
+    #[cfg(feature = "bad-network")]
+    let spoiled = badnet::sent(ctx, msg);
+    #[cfg(feature = "bad-network")]
+    let msg = spoiled.as_ref().unwrap_or(msg);
     let r = ctx.request_with_reply_ms_sifted("nic-driver", msg, ms, |m| {
         let badge = gs::resource::last_badge(ctx);
         match gs::ipc::take_sent_cap(ctx) {
@@ -2961,6 +2971,8 @@ fn nic_drain_ms(ctx: &ServiceContext, pending: &mut Displaced, ms: u64) -> Optio
             None => true,
         }
     });
+    #[cfg(feature = "bad-network")]
+    let r = r.map(|m| badnet::heard(ctx, m));
     reacquire_after(ctx, pending, r)
 }
 
@@ -2978,6 +2990,8 @@ fn nic_drain_ms(ctx: &ServiceContext, pending: &mut Displaced, ms: u64) -> Optio
 /// BLOCK instead of ask, which needs a protocol addition and is real work rather than a constant.
 fn nic_drain(ctx: &ServiceContext, pending: &mut Displaced) -> Option<Message> {
     let r = nic_req(ctx, pending, &Message::from_bytes(&[9u8]), LINK_SECS);
+    #[cfg(feature = "bad-network")]
+    let r = r.map(|m| badnet::heard(ctx, m));
     let empty = match r.as_ref() {
         Some(m) => { let p = m.payload_bytes(); p.is_empty() || p[0] == 0 }
         None    => true,
