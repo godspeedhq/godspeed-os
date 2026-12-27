@@ -36,6 +36,11 @@ WHAT IT CANNOT SEE, said rather than implied:
   - a wait between commands (the history save, `tidy_helpers`, an audio shortcut). Those run with no command
     clock; `ask_watched`'s plain branch is marked for exactly that.
 
+ONE TERMINAL, TOO. The shell prints and reads keys only through `term.rs`, so a shell serving another machine
+(`backlog/148`) differs in that file alone. A direct call anywhere else is refused: there it would put one
+session's output on the machine's own screen, or take that screen's keys. The key waits inside the SDK are not
+seen here.
+
 `--report` lists every counted site with its marker. `--bless` rewrites the baseline. `--selftest` proves
 the check fires on an unmarked wait and passes a marked one.
 """
@@ -57,6 +62,13 @@ SILENT = re.compile(
     r"|\bFs::(?:new|from_tag)\s*\((?![^\n]*\.(?:watching|noticing)\s*\()"
     r"|\bNet::new\s*\("
 )
+# The console, reached past `term.rs`. A plain `ctx.console_read()` is the shell's own method, which goes there.
+DIRECT = re.compile(
+    r"\bgs::io::(?:print|println|print_fmt|println_fmt|report)\s*\("
+    r"|\.console_(?:write|line)\w*\s*\("
+    r"|\.inner\s*\.(?:try_)?console_read\s*\("
+)
+TERM = "term.rs"
 MARK = re.compile(r"^\s*//\s*quit-ok:\s*(\S.{9,})")
 WINDOW = 4
 
@@ -83,6 +95,22 @@ def scan_text(text, where):
                 break
         sites.append((where, i + 1, line.strip(), reason))
     return sites, marks
+
+
+def direct_text(text, where):
+    """Every line that reaches the console past `term.rs`, as (where, line, code)."""
+    return [(where, i + 1, l.strip()) for i, l in enumerate(text.split("\n")) if DIRECT.search(strip_comment(l))]
+
+
+def direct():
+    out = []
+    for dirpath, _, files in os.walk(SHELL):
+        for f in sorted(files):
+            if f.endswith(".rs") and f != TERM:
+                p = os.path.join(dirpath, f)
+                text = io.open(p, encoding="utf-8", errors="replace").read()
+                out += direct_text(text, os.path.relpath(p, ROOT).replace(os.sep, "/"))
+    return out
 
 
 def scan():
@@ -118,7 +146,11 @@ def selftest():
              "let r = ctx.request_with_reply_ms(\"copier\", &m, 9000);\n")
     far = ("// quit-ok: this marker is too far above to cover the wait below\n\n\n\n\n"
            "let r = ctx.request_with_reply_ms(\"copier\", &m, 9000);\n")
+    past = "gs::io::println(ctx, s);\nctx.console_write(s);\nlet b = ctx.inner.try_console_read();\n"
+    through = "term::println(ctx, s);\nlet b = ctx.console_read();\n// gs::io::println(ctx, s) once\n"
     checks = [
+        ("a print or key read past term.rs is refused", [d[1] for d in direct_text(past, "t")], [1, 2, 3]),
+        ("one through it is not", [d[1] for d in direct_text(through, "t")], []),
         ("an unmarked plain request is counted and fails", scan_text(bad, "t")[0], [None]),
         ("a marked one passes", [s[3] is not None for s in scan_text(ok, "t")[0]], [True]),
         ("a watched request is not counted", scan_text(watched, "t")[0], []),
@@ -155,6 +187,14 @@ def main():
             fh.write(f"{marks}  services/shell\n")
         print(f"quit-wait: baseline rewritten - {marks} marker(s); say why in the commit.")
         return 0
+    past = direct()
+    if past:
+        print("QUIT-WAIT CHECK FAILED - the shell reaches the console past its own `term.rs`:\n")
+        for where, n, code in past:
+            print(f"  {where}:{n}: {code}")
+        print("\nUse `term::println` and its siblings, or `ctx.console_read()` / `ctx.try_console_read()` for a key.")
+        print("A direct call would reach the machine's own screen from a remote session (backlog/148).")
+        return 1
     unmarked = [s for s in sites if s[3] is None]
     allowed = load_baseline()
     if unmarked:

@@ -141,7 +141,7 @@ the other machine  <- SSH ->  net-stack  <->  remote  <- IPC ->  remote-shell
 
 - **No kernel change.** The kernel has one keyboard ring with one reader, and it stays the local shell's. A remote shell never
   touches it: it asks `remote` for keys and hands `remote` its output, as messages.
-- **The shell needs one thin layer.** What it prints goes through the five functions of `gs::io`, and it reads keys by two calls,
+- **The shell needs one thin layer.** What it prints goes through four functions of `gs::io`, and it reads keys by two calls,
   in 47 places. The layer sends both to the console or to `remote`, chosen once at the start.
 - **`remote-shell` asks, `remote` answers.** Every exchange is a request from the shell, so neither side can block the other
   (CLAUDE.md 8.9). To wait for a key it asks with a deadline and asks again. `[q]` is the same question with no wait.
@@ -158,6 +158,10 @@ What the first version does not do, each refused by name:
 - `observe` live and installed apps, which draw on the machine's own screen. `observe now` works, and `edit`, being part of the
   shell, is to be tried.
 
+**Found while building the layer:** the SDK's own waits read the keyboard for `q` (three loops in
+`sdk/rust/src/service_context.rs`), past the layer. In a remote session `q` would do nothing during a long request until those ask
+the command's watch for the key. Part of step 2.
+
 To settle while building: the shell's scratch folder is one fixed path and must be each shell's own, and the memory of a second
 shell on the Pi 2.
 
@@ -165,7 +169,9 @@ shell on the Pi 2.
 
 The order, each step tested before the next:
 
-1. The layer in the shell, with nothing else changed: the whole shell suite must pass as before.
+1. The layer in the shell, with nothing else changed: the whole shell suite must pass as before. **Built 2026-12-27**
+   (`services/shell/src/term.rs`): 1105 prints and every key read go through it, and `scripts/quit_wait_check.py` refuses one that
+   does not.
 2. `remote-shell` against a plain test service in place of `remote`, in QEMU.
 3. `remote` with `sunset`, one trusted key from a file, then `remote on`, `off`, `keys` and `config`.
 4. Approving a key at the screen, and coming back after a reboot.
