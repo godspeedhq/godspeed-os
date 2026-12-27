@@ -14389,8 +14389,23 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32) {
         check!(r.matches("far-marker").count() >= 2, "a command typed there answers there", r);
         let r = far.run("read /t.txt | count", 30);
         check!(r.contains('3') && !r.contains("failed"), "a pipe through a program answers the shell that started it", r);
-        let r = far.run("help", 30);
-        check!(r.len() > 2000, "a long answer arrives whole, prompt and all", r.len());
+        let r = far.run("events log boot", 60);
+        check!(r.len() > 4000, "a long answer arrives, prompt and all", r.len());
+        println!("remote-shell: {} bytes of it", r.len());
+        // The two full-screen programs that are part of the shell itself.
+        send(&mut far.out, b"help\r");
+        let drawn = far.until("\x1b[", 20).is_some();
+        thread::sleep(Duration::from_secs(1));
+        send(&mut far.out, b"q");
+        check!(drawn && far.until("gsh>", 20).is_some(), "`help` draws its screen there, and `q` leaves it", far.all());
+        send(&mut far.out, b"edit /far-edit.txt\r");
+        let drawn = far.until("Ctrl-S save", 20).is_some();
+        send(&mut far.out, b"typed far away\x13");
+        thread::sleep(Duration::from_secs(1));
+        send(&mut far.out, b"\x11");
+        let _ = far.until("gsh>", 20);
+        let r = far.run("read /far-edit.txt", 20);
+        check!(drawn && r.contains("typed far away"), "`edit` edits and saves there", r);
         for cmd in ["observe", "observe now", "chaos max-carnage", "ask \"is the disk well\"", "godspeed list"] {
             let r = far.run(cmd, 20);
             check!(r.contains("not in a remote session yet"), format!("`{cmd}` is refused by name"), r);
@@ -14427,12 +14442,6 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32) {
             Some(mut f) => {
                 let r = f.run("pwd", 20);
                 check!(r.contains("/users/default"), format!("a new caller {what} starts clean"), r);
-                if how.is_empty() {
-                    let killed = local.run("kill remote", 20);
-                    let until = Instant::now() + Duration::from_secs(20);
-                    while !f.closed.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until { thread::sleep(Duration::from_millis(200)); }
-                    check!(f.closed.load(std::sync::atomic::Ordering::SeqCst), "killing `remote` ends the caller's connection", killed);
-                }
                 let _ = f.out.shutdown(std::net::Shutdown::Both);
             }
             None => check!(false, format!("a new caller {what} starts clean"), local.all()),

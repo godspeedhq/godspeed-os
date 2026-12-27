@@ -158,7 +158,6 @@ What the first version does not do, each refused by name:
 - `observe`, `chaos` and installed apps, which write to the machine's own screen themselves. That includes `observe now`,
   which an earlier version of this page said would work.
 - `ask` and `godspeed`, whose services are wired to answer `shell` and no other.
-- `edit`, being part of the shell, is to be tried.
 
 **Found while building it:**
 
@@ -166,6 +165,10 @@ What the first version does not do, each refused by name:
 - Each shell empties its scratch folder at first use, so two shells on one folder would take each other's files. Each has its own.
 - The kernel allows six send peers, and `remote-shell` needs `remote` as well, so it is not given `console`, which it does not
   draw on.
+
+- **A caller is not told when `remote` itself dies.** `net-stack` lets a dead program's connection go without a word to the other
+  end (`release_unheld` in `services/net-stack/src/tcp.rs`), so the caller's terminal waits until its own side gives up. To be
+  settled with SSH, which can ask whether the other end is alive.
 
 To settle: the memory of a second shell on the Pi 2, and one program used by both shells at the same moment (the second is told it
 could not be started).
