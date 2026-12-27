@@ -3571,7 +3571,7 @@ fn run_fs_all_tests() {
         // One directory read fails and the next works: the write must be refused, not make a second
         // entry of the same name (backlog/fixed/75).
         "fs-lostlookup",
-        // A USB driver answers a piece of a file while it still holds it, and dies (backlog/159).
+        // A USB driver answers a piece of a file while it still holds it, and dies (backlog/fixed/159).
         "fs-heldlost",
         // §3.5, the third bullet: TWO REAL CLIENTS on one directory. `recorder` writes a capture
         // through `fs` on its own schedule while the shell churns a path beside it, so the

@@ -1,6 +1,6 @@
 # 159: a USB driver that died took file writes with it, and nobody was told
 
-**Status: OPEN (2026-12-27): cause proven, fix built, being tested on the VisionFive 2.**
+**Status: FIXED (2026-12-27).** Proven on the VisionFive 2 and in QEMU.
 
 Found by `chaos ... verify` (`backlog/155`): a file held pieces of two different writes, and passed its checksum.
 
@@ -29,3 +29,14 @@ Nothing in the kernel. The writer asks.
   number and flushes again. A new `fs` starts from another number, so the two dying together is covered.
 - `gs::fs::Fs::write`, `copy` and the shell's reports write the file again themselves, three times at most. The rest say
   what happened and leave the old file in place: the shell asks before it moves a temporary file over a real one.
+
+## Proof (2026-12-27)
+
+- **On the VisionFive 2,** more than twenty storms of 60 kills on `xhci`, which before the fix kept a mixed file twice in
+  two minutes. No file was wrong. The writers were told of lost pieces instead: 57 writes in the first storm, with 184
+  files checked.
+- **In QEMU,** `osdev test fs-heldlost` kills the driver while it holds pieces: 40 writes were reported lost and 119 files
+  checked, none wrong. All 25 filesystem suites pass.
+- **The cost:** 10 MB copied on a USB stick in 18.0, 18.0 and 20.6 s before, and 20.7, 17.7 and 19.6 s after.
+
+Still owed a run on hardware: the Pi 2, the Pi 4 and the x86 boards.

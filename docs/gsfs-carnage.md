@@ -675,7 +675,7 @@ measured, not guessed: a boot consumes ~795 completions.
 - **A USB driver dead with pieces of a file in its hands - BUILT (`fs-heldlost`, 2026-12-27), and it mixed two writes.**
   `xhci` and `dwc2` answer a piece of a file when they hold it. One killed in that moment took the pieces with it, and
   the blocks kept an older file's data, whose checksum is good. Fixed: a new driver's first flush says it cannot vouch
-  for the last one's writes, and a program asks whether its file was kept before it trusts it (`backlog/159`).
+  for the last one's writes, and a program asks whether its file was kept before it trusts it (`backlog/fixed/159`).
 - **One checkpoint block lost, the driver back a moment later - BUILT (the same suite, 2026-12-27), and it lost files.** The
   volume stayed mounted, as it does when the driver and not the disk failed, so the next commit wrote over the journal
   record that still held the missing blocks. The directory failed its CRC and its files were gone. Fixed: while a

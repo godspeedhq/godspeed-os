@@ -37,10 +37,15 @@ Seven things it does not do:
   `fs` and `block-driver`, each deaf, mute or wrong, `fs` also late). No command hung, each said which service did not
   answer, and each service worked again within about 3 s of being put back. `date` alone was wrong: it blamed the board
   for having no clock. It now says the clock service did not answer.
-- [ ] C. A bad network (6). Built, and passing in QEMU; on the VisionFive it is `backlog/161`.
+- [x] C. A bad network (6). Passing in QEMU and on the VisionFive (`backlog/fixed/161`).
 - [ ] D. A full machine (7).
 
 ## What it found
+
+**It asked for a service back that nobody restarts (2026-12-27, fixed).** On one hart a run said FAIL for `copier`, a helper
+the shell starts for one background job; one was left from `selfcheck`, and a kill ends it for good. `chaos` now asks the
+supervisor, before the storm, which services it restarts, and judges those. On the VisionFive 2, with a `copier`
+left running on purpose: 15 of 15 back, PASS.
 
 **`fs` said a file was not there when it could not look (2026-12-27, fixed).** The first `verify` run, in QEMU, seed 4242,
 was a FAIL: two files held an older write than any that could have been there. A delete had died with `fs`; the work then
@@ -70,7 +75,7 @@ journal has no test yet.
 | 100 | 25 | 1 | FAIL: `wifi-usb` not back; one file "older than it could be" |
 
 - **One core stopped, and the kernel panicked** (three times, 2026-12-27). Found and fixed: `backlog/fixed/158`.
-- **A file held two writes** (2026-12-27). A USB driver that died took pieces of the file with it: `backlog/159`.
+- **A file held two writes** (2026-12-27). A USB driver that died took pieces of the file with it: `backlog/fixed/159`.
 - **7090 pages that did not come back were `chaos`'s own.** Its last request for a `mem-pressure` waited with a supervisor
   that had just been killed, which started it two seconds after `chaos` had tidied up.
 - **The endpoint was not a leak.** A service started late in a boot gets no reply mailbox (`backlog/74`) and may get one

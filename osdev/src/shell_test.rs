@@ -13677,7 +13677,7 @@ pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// `osdev test fs-heldlost` (`backlog/159`): the disk is a USB stick, whose driver answers a piece of a file when it
+/// `osdev test fs-heldlost` (`backlog/fixed/159`): the disk is a USB stick, whose driver answers a piece of a file when it
 /// holds it, and the driver is killed in the middle of files, again and again. No file may end up made of two writes,
 /// and at least one writer must have been told that the disk lost part of its file - or nothing here was tested.
 pub fn run_fs_heldlost(image_path: &Path, persist_path: &str, smp: u32) {
