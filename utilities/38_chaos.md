@@ -248,7 +248,7 @@ longest time that kind of work was unusable.
 **Aimed kills**, in an `all-services` run: `fs` or `block-driver` when a file is half written, and any service that came
 back less than a second ago.
 
-**The verdict** needs all of these: every service that ran before runs again and none is still restarting; every kind of
+**The verdict** needs all of these: every service that ran before, and that the supervisor restarts, runs again and none is still restarting; every kind of
 work that worked before works again; nothing was wrong; `drives check` finds no fault; free memory is back to within 4
 MiB of where it began; and there are no more endpoints than before, but for one a service. A USB device that hangs and
 needs unplugging is a FAIL too: its driver does not come back until its device does.

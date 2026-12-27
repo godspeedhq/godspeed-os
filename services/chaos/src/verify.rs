@@ -7,12 +7,13 @@
 //! lost or damaged, and the memory came back.
 //!
 //! The judging of the services is by the kernel's task table and `chaos-work`'s own requests, never by asking
-//! the supervisor, which is one of the victims.
+//! the supervisor, which is one of the victims. It is asked one thing, before the storm: which services it restarts.
 
 use crate::{slot_of, str_of, Rng, NAME_MAX};
 use godspeed as gs;
 use gs::driver::wait::Since;
 use gs::{ipc::Message, ServiceContext};
+use godspeed_supcmd::supcmd;
 
 const MAX_BASE: usize = 32;
 /// How long the work may take to show what it can do before the storm, and to finish after it.
@@ -49,6 +50,19 @@ pub struct Verify {
     returning: u32,
 }
 
+/// Whether a killed `name` is started again: the supervisor's own list (`supcmd::MANAGED`), an installed package
+/// (`publisher/name`), or the supervisor itself, which the kernel starts.
+fn restarted(managed: &[u8], name: &str) -> bool {
+    if name == "supervisor" || name.contains('/') { return true; }
+    let mut rest = managed.get(2..).unwrap_or(&[]);
+    while let Some((&len, tail)) = rest.split_first() {
+        let Some(n) = tail.get(..len as usize) else { return false };
+        if n == name.as_bytes() { return true; }
+        rest = &tail[len as usize..];
+    }
+    false
+}
+
 impl Verify {
     /// Take the measure of the machine and start the work. `None` when the work could not be started, said.
     pub fn begin(ctx: &ServiceContext, fetch: &[u8]) -> Option<Verify> {
@@ -59,9 +73,19 @@ impl Verify {
             frames: ctx.inspect_kernel_free_frames(), endpoints: ctx.inspect_kernel_endpoint_count(),
             before: Totals::default(), now: Totals::default(), mid_write: 0, returning: 0,
         };
+        // Only what comes back when killed is owed back. A helper the shell starts for one job (`copier`) is ended by
+        // a kill for good, and one left from an earlier job was judged missing (VisionFive, 2026-12-27).
+        let q = Message::from_bytes(&[supcmd::MARKER, supcmd::MANAGED]);
+        let managed = gs::call::request_within(ctx, "supervisor", &q, 2).ok()
+            .filter(|m| m.payload_bytes().first() == Some(&supcmd::OK));
+        if managed.is_none() {
+            gs::io::println(ctx, "chaos: verify - the supervisor did not say what it restarts, so every running service is judged");
+        }
         for slot in 0..256u32 {
             let st = ctx.task_stat(slot);
             if !st.valid || st.state == 4 || crate::is_transient(st.name_str()) || v.nbase == MAX_BASE { continue; }
+            let owed = managed.as_ref().map_or(true, |m| restarted(m.payload_bytes(), st.name_str()));
+            if !owed { continue; }
             let (b, n) = (&mut v.base[v.nbase], st.name_str().len());
             b.name[..n].copy_from_slice(st.name_str().as_bytes());
             b.len = n;
