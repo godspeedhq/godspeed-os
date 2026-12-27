@@ -27,3 +27,15 @@ runs, in three minutes.
 - **`wifi-usb` carried a bring-up on across a reset.** When `xhci` died in the middle, the next request reached the new
   `xhci` without an error, so the firmware was started on a chip whose power-on the reset had undone. Seen in 6 of 8 hangs
   before the end, so not the only cause. It now compares the binding before each stage and begins again.
+- **The binding check did not end the hangs.** With it and the pause, 5 of 6 storms, each on a fresh boot, still hung the
+  dongle, all between the firmware's start and the radio's set-up. No bring-up was carried across a reset in any of them.
+- **It hangs far less without a reboot first.** Six storms in a row on a machine left running all passed, 60 kills each. The
+  next one, on a fresh boot, hung it after three kills. Not explained.
+- **Stopping the 8051 does not give the bus back its answers.** On a hung dongle, a trial `xhci` stopped the 8051 over
+  address 0 (reg 0x0003 = 0x50, `MCU_FW_DL` = 0), reset the port and gave the address again; then the same with the 8051
+  restarted. Every write succeeded and read back as written, and each time the address was still not answered.
+
+## What is left
+
+Nothing tried in software revives it, so what remains is not to hang it. A bring-up killed after the firmware starts is the
+case to look at. A normal boot is not affected: it takes a second kill while the driver is still starting.
