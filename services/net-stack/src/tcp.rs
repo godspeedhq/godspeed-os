@@ -2523,7 +2523,11 @@ impl Tcp {
             // network does not), the field stops at 64 KiB of a 256 KiB arena: comparing the free space sent
             // an update on every poll, forever, and since this comes before new data the TLS ClientHello was
             // never sent at all (2026-10-18, read off the capture).
-            let step = (MSS as u32).min(c.rcv_cap() as u32 / 2);
+            // A LARGE ARENA WAITS FOR AN ACKNOWLEDGEMENT'S WORTH (`ACK_EVERY`). A client reads 4 KiB at a time, so
+            // at one MSS every read sent an update of its own: three quarters of the frames a 25 MiB download sent
+            // on the VisionFive, about 200 us each. A small arena keeps the rule above, where waiting would stall it.
+            let cap = c.rcv_cap() as u32;
+            let step = if cap >= 8 * ACK_EVERY { ACK_EVERY } else { (MSS as u32).min(cap / 2) };
             if c.advertisable().saturating_sub(c.last_adv) >= step {
                 let w = c.adv(false);
                 return emit(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
