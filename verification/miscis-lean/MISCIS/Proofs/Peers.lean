@@ -414,14 +414,14 @@ theorem pinned_peer_no_grant {s : PState} (h : PReach s) {t : TaskId} {k : Slot}
   · exact ho
 
 /-- **Who can reach the supervisor**, without being handed a capability at runtime: the supervisor, and tasks of
-the rows that pin ACQUIRE_ANY (`cap-grant`, `chaos`, the probes, the shell) or `peer:supervisor` (`ask`, `ask-net`,
+the rows that pin ACQUIRE_ANY (`cap-grant`, `chaos`, the probes, the shell under either name) or `peer:supervisor` (`ask`, `ask-net`,
 `chaos`, `control`, `dwc2`, `ehci`, `godspeed-pm`, the shell, `xhci`). A spawn on command and an installed package
 may never name it. -/
 theorem supervisor_senders {s : PState} (h : PReach s) {t : TaskId} {k : Slot} {c : Cap}
     (hl : (s.cap.tasks t).live = true) (hc : (s.cap.tasks t).caps k = some c) (he : isEndpoint c.rid)
     (hlv : Live s.cap c) (hn : s.nm c.rid = SUPERVISOR_NAME) :
     (s.cap.tasks t).isSup = true ∨ (s.cap.tasks t).ep = some c.rid ∨ s.obtained t c.rid c.gen false ∨
-    s.row t ∈ [.cap_grant, .chaos, .probe_table, .shell, .ask, .ask_net, .control, .dwc2, .ehci, .godspeed_pm,
+    s.row t ∈ [.cap_grant, .chaos, .probe_table, .shell, .remote_shell, .ask, .ask_net, .control, .dwc2, .ehci, .godspeed_pm,
                .xhci] := by
   rcases endpoint_holder h hl hc he hlv with hj | ho
   · rcases hj with hj | hj | hj | ⟨hp, _⟩
@@ -444,7 +444,7 @@ theorem block_driver_senders {s : PState} (h : PReach s) {t : TaskId} {k : Slot}
     (hlv : Live s.cap c) (hn : s.nm c.rid = Nm.block_driver) :
     (s.cap.tasks t).isSup = true ∨ (s.cap.tasks t).ep = some c.rid ∨ s.obtained t c.rid c.gen false ∨
     s.cmd t = true ∨
-    s.row t ∈ [.cap_grant, .chaos, .probe_table, .shell, .ask, .fs, .installed] := by
+    s.row t ∈ [.cap_grant, .chaos, .probe_table, .shell, .remote_shell, .ask, .fs, .installed] := by
   rcases endpoint_holder h hl hc he hlv with hj | ho
   · rcases hj with hj | hj | hj | ⟨hp, _⟩
     · exact Or.inr (Or.inl hj)

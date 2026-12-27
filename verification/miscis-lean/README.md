@@ -55,7 +55,7 @@ axioms):
 - **who can ever hold a privilege** (CAP-L11): a privilege capability that can be used (READ or WRITE) never carries
   GRANT, so it never moves from the task a spawn put it in, and a spawn names only what its row pins. The rows are
   `MISCIS/GrantTable.lean`, generated from Commandment VII's pinned grants (`scripts/grant_table_check.py` fails the
-  build when they differ). So, in every reachable state: only the shell can power off or reboot
+  build when they differ). So, in every reachable state: only the shell, as `shell` or `remote-shell`, can power off or reboot
   (`only_shell_powers_off`, `only_shell_reboots`); SERVICE_CONTROL is held by the supervisor, the shell, `chaos`,
   `control` and the probes (`service_control_holders`); `godspeed-pm` can never `Kill` (`godspeed_pm_cannot_kill`);
   the keyboard is read by the shell, `chaos`, `observe-live` and installed apps (`keyboard_readers`). The one

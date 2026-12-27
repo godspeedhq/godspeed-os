@@ -40,6 +40,9 @@ examples-test = []
 # as it starts, to prove the kernel kills it and every core keeps running. TEST BUILDS ONLY
 # (`pi4_build.py --el0-fault-test`). Spawned once and not watched: restarting it would only fault again.
 fault-test = []
+# Additionally embed and spawn `remote` (services/remote) and `remote-shell`, the shell's own program serving another
+# machine (backlog/148). TEST BUILDS ONLY (`osdev test remote-shell`): its connection takes anyone, with no login.
+remote-test = []
 # Additionally spawn `reply-server` + its client `asker` (examples/) on top of the bare-metal set.
 # `asker` sends `reply-server` a request carrying an embedded reply cap; reply-server replies over it;
 # the round-trip is asserted by `osdev test reply-server`. Kept OUT of the daily-driver image and

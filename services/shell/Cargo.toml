@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 godspeed-supcmd = { path = "../../lib/supcmd" }
+godspeed-remotecmd = { path = "../../lib/remotecmd" }
 godspeed-churn = { path = "../../lib/churn" }
 godspeed-wifi = { path = "../../lib/wifi" }
 godspeed-audio = { path = "../../lib/audio" }

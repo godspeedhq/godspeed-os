@@ -1856,6 +1856,7 @@ fn cmd_test(suite: &str) {
         "drives"       => run_drives_scripted_test(),
         "files"        => run_files_test(),
         "quit"         => run_quit_test(),
+        "remote-shell" => run_remote_shell_test(),
         "shutdown"     => run_shutdown_test(),
         "sticky"       => run_sticky_test(),
         "edit"         => run_edit_test(),
@@ -3082,6 +3083,29 @@ fn run_adopt_storm_test() {
     let persist = "build/tests/persist_adopt_storm.img";
     std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
     crate::shell_test::run_adopt_storm(&image_path, persist, 4);
+}
+
+/// `osdev test remote-shell` (backlog/148): the shell serving a caller on another machine while the local shell goes on.
+/// The connection is plain TCP with no login, so `remote` is built and embedded for this test alone.
+fn run_remote_shell_test() {
+    println!("\n=== remote-shell: a shell for a caller on another machine ===");
+    let ok = std::process::Command::new("cargo")
+        .args(["build", "--release", "-p", "remote", "--target", "x86_64-unknown-none"])
+        .status().is_ok_and(|s| s.success());
+    if !ok { eprintln!("build: remote FAILED"); std::process::exit(1); }
+    cmd_build_bare_metal_with("remote-test");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_remote_shell.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_add_file(persist, "t.txt", b"one\ntwo\nthree\n");
+    gsfs_layout(persist);
+    crate::shell_test::run_remote_shell(&image_path, persist, 4);
 }
 
 /// `osdev test bus-unanswered` (backlog/fixed/143): `hw-enumerator` cannot be asked for the first 20 s, so no driver's

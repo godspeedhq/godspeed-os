@@ -215,6 +215,8 @@ pub trait Watch {
     fn notice_due_in(&self) -> i64;
     /// The notice is due. The watch shows it once per command; a wait may call this more than once.
     fn notice(&self);
+    /// The next key the operator has typed, if any. The console's, unless this watch's operator is elsewhere.
+    fn key(&self, ctx: &ServiceContext) -> Option<u8> { ctx.try_console_read() }
     /// A key a wait read that is not a quit key, kept for the command line that follows.
     fn keep(&self, key: u8);
     /// A wait was ended by the operator's quit key.
@@ -265,7 +267,8 @@ pub fn request_watched_sifted(
         }
         let t0 = ctx.epoch_secs_monotonic();
         let out = ctx.request_with_reply_keyhint_sifted_keeping(
-            peer, msg, due, secs, ServiceContext::QUIT_KEYS, || watch.notice(), |m| mine(m), &|k| watch.keep(k));
+            peer, msg, due, secs, ServiceContext::QUIT_KEYS, || watch.notice(), |m| mine(m),
+            &|| watch.key(ctx), &|k| watch.keep(k));
         // Name the outcome before acting on it. The quittable SDK wait answers a passed deadline and a send
         // that never left with the same `Timeout`, but it reports the deadline only once it has passed - so a
         // `Timeout` sooner than `secs` is a send that never left, and nothing else.

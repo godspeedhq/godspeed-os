@@ -654,7 +654,7 @@ impl Installed {
     pub fn run_utility(&mut self, ctx: &ServiceContext, task: &str, peers: &[&str]) -> Result<(), Text> {
         let Some(e) = self.find(task).and_then(|i| self.e[i]) else { return Err(text(format_args!("`{}` is not installed", task))) };
         if !e.utility { return Err(text(format_args!("`{}` is a service, started at boot - not run on demand", task))); }
-        if peers.iter().any(|p| *p != "shell") {
+        if peers.iter().any(|p| *p != "shell" && *p != "remote-shell") {
             return Err(text(format_args!("a utility is started for the shell, with the shell as its peer and nothing else asked")));
         }
         if alive(ctx, task) { return Err(text(format_args!("`{}` is already running", task))); }

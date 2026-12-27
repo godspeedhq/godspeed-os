@@ -335,6 +335,14 @@ the sink returns.
 **Read it with:** `events ipc`, `events metrics`, `events log`, `events status`.
 **Peers:** thirteen services declare it as a send peer; it publishes to nobody.
 
+### `remote` - a connection from another machine
+
+**Being built, and in no image yet.** It holds the connection of somebody logged in from another machine and serves it
+to `remote-shell`, the shell's own program started under a second name. `remote` has no authority of its own: a
+session does what the shell may do. SSH is the connection it will hold; today it is a test one.
+
+**Peers:** `net-stack`.
+
 ### `recorder` - the capture that outlives the screen
 
 Spawned **on demand** by `events persist start`, never at boot, and deliberately **not restarted**.

@@ -847,6 +847,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "godspeed-remotecmd"
+version = "0.1.0"
+
+[[package]]
 name = "godspeed-sdk"
 version = "0.34.0"
 dependencies = [
@@ -1772,6 +1776,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
+name = "remote"
+version = "0.1.0"
+dependencies = [
+ "godspeed",
+ "godspeed-remotecmd",
+]
+
+[[package]]
 name = "reply-server"
 version = "0.1.0"
 dependencies = [
@@ -2005,6 +2017,7 @@ dependencies = [
  "godspeed",
  "godspeed-audio",
  "godspeed-churn",
+ "godspeed-remotecmd",
  "godspeed-supcmd",
  "godspeed-wifi",
 ]

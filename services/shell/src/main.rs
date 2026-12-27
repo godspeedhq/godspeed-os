@@ -512,6 +512,8 @@ pub struct ShellCtx {
     copier_owed_at: core::cell::Cell<i64>,
     /// What the prompt keeps between lines: its `let` bindings and its functions (`backlog/fixed/105`).
     session: core::cell::RefCell<Session>,
+    /// The session with another machine this shell serves (`remote-shell`), or `None` on this machine's console.
+    remote: Option<term::Session>,
 }
 
 /// The shell's bounded type-ahead (see `ShellCtx::typeahead`): a FIFO of keys, and whether a key has
@@ -536,7 +538,28 @@ impl TypeAhead {
     }
 }
 
+/// The shell's scratch folder: disposable, emptied by the shell the first time a session needs it.
+/// `remote-shell` has its own: each empties its folder, and would take the other's files with it.
+macro_rules! scratch {
+    ($ctx:expr, $file:literal) => {
+        if $ctx.remote.is_some() { concat!("/system/scratch/remote-shell", $file) } else { concat!("/system/scratch/shell", $file) }
+    };
+}
+
 impl ShellCtx {
+    /// The name this shell runs under: what a program it starts is wired to answer.
+    fn name(&self) -> &'static str { if self.remote.is_some() { "remote-shell" } else { "shell" } }
+    /// Whether a program of this machine's has taken the console from this shell. A remote shell's terminal is its own.
+    fn is_console_foreground(&self) -> bool { self.remote.is_some() || self.inner.is_console_foreground() }
+    /// Rows and columns of the terminal this shell writes to.
+    fn console_dims(&self) -> (u16, u16) { self.remote.as_ref().map_or_else(|| self.inner.console_dims(), |s| s.size()) }
+    /// True, having said so, when `what` draws on this machine's own screen and this shell serves another.
+    fn needs_screen(&self, what: &str) -> bool {
+        if self.remote.is_some() {
+            term::println_fmt(self, format_args!("{}: not in a remote session yet - it answers on this machine's own screen", what));
+        }
+        self.remote.is_some()
+    }
     /// Keep a key a waiting request read and did not want - the `keep` a noticing `Fs`/`Net`/request
     /// is given. A full buffer drops the key and says so ONCE until it has emptied.
     fn keep_key(&self, b: u8) {
@@ -640,6 +663,7 @@ impl gs::call::Watch for ShellCtx {
             term::println(self, if self.offer_b.get() { "  [q] quit   [b] background" } else { "  [q] quit" });
         }
     }
+    fn key(&self, _: &ServiceContext) -> Option<u8> { self.raw_key() }
     fn keep(&self, key: u8) { self.keep_key(key); }
     fn quit(&self) { self.quit.set(true); }
 }
@@ -662,7 +686,8 @@ impl core::ops::Deref for ShellCtx {
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
     // so a traced service says - see `sdk::trace` for why that costs nothing in trust.
-    gs::trace::as_name(&ctx, "shell");
+    let ctx_name = if gs::program::mode(&ctx) == term::MODE_REMOTE { "remote-shell" } else { "shell" };
+    gs::trace::as_name(&ctx, ctx_name);
     // `fs` requests carry a correlation tag at byte 0 (`req[0] = tag`), so the opcode is at byte 1.
     ctx.trace_op_at("fs", 1);
     // Same for net-stack, which now carries a tag at byte 0 too - without this the trace ring would
@@ -673,7 +698,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // coercion lets it pass to anything expecting the SDK type. The tag now has an owner with the same
     // lifetime as the shell, instead of being a `static` that outlives nothing and belongs to no one.
     let ctx = ShellCtx {
-        inner: ctx,
         fs_tag: core::cell::Cell::new(0),
         scratch_ready: core::cell::Cell::new(false),
         net_tag: core::cell::Cell::new(0),
@@ -699,6 +723,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         copier_owed: core::cell::Cell::new(false),
         copier_owed_at: core::cell::Cell::new(0),
         session: core::cell::RefCell::new(Session::new()),
+        remote: (gs::program::mode(&ctx) == term::MODE_REMOTE).then(term::Session::new),
+        inner: ctx,
     };
     let ctx = &ctx;
     // The boot sequence (kernel + every service's logs, the xHCI enumeration) is
@@ -709,6 +735,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     for _ in 0..256 {
         gs::task::yield_now(ctx);
     }
+    // A REMOTE SHELL waits here for somebody to log in. The boot screen and the capture below are the machine's own.
+    if let Some(s) = &ctx.remote {
+        term::start(ctx, s);
+        term::print(ctx, "GodspeedOS - type 'help'\n");
+    } else {
     // One atomic console write (text + newline together) so a concurrent driver boot-log
     // can't slip between the message and its newline on the serial console.
     term::print(ctx, "shell: ready (type 'help')\n");
@@ -737,6 +768,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // giving up on one slow answer - a capture missed because storage was half a second late is
     // exactly the unattended failure sticky exists to prevent.
     sticky_resume(ctx);
+    }
 
     // The shell owns echo from here on. The kernel's auto-echo (console_push_byte)
     // can only echo single bytes blindly, so it prints the `[` and `A` of an arrow
@@ -2571,7 +2603,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "roster"  => cmd_roster(ctx),
         // No argument → show the shell's OWN capabilities (authority is explicit; the shell can
         // inspect itself like any other service). `caps <bogus>` → Err(FileNotFound).
-        "caps"    => if argc < 2 { cmd_caps(ctx, "shell") } else { cmd_caps(ctx, args[1]) },
+        "caps"    => if argc < 2 { cmd_caps(ctx, ctx.name()) } else { cmd_caps(ctx, args[1]) },
         // service-control - on the Result model: `assert fails spawn supervisor` holds (a
         // protected core service is `Err(Denied)`); a missing arg is a usage `Err`.
         "spawn"   => {
@@ -4662,10 +4694,10 @@ fn for_step(ctx: &ShellCtx, b: &[u8], vars: &mut Vars, var: usize, it: ForIter, 
 
 /// The temp-file path for a `for line in (producer)` loop: `fl<id>~` in the shell's scratch folder (id =
 /// the loop's `{` position, unique + stable). Written into `buf`; returns the used slice.
-fn forlines_temp(id: u32, buf: &mut [u8; FL_TEMP_MAX]) -> &[u8] {
-    const PRE: &[u8] = b"/system/scratch/shell/fl";
-    buf[..PRE.len()].copy_from_slice(PRE);
-    let mut n = PRE.len();
+fn forlines_temp<'b>(ctx: &ShellCtx, id: u32, buf: &'b mut [u8; FL_TEMP_MAX]) -> &'b [u8] {
+    let pre = scratch!(ctx, "/fl").as_bytes();
+    buf[..pre.len()].copy_from_slice(pre);
+    let mut n = pre.len();
     let mut d = [0u8; 10];
     let mut di = 0usize;
     let mut v = id;
@@ -4683,7 +4715,7 @@ fn forlines_temp(id: u32, buf: &mut [u8; FL_TEMP_MAX]) -> &[u8] {
 #[inline(never)]
 fn forlines_step(ctx: &ShellCtx, vars: &mut Vars, var: usize, off: u32, id: u32) -> Option<ForIter> {
     let mut tb = [0u8; FL_TEMP_MAX];
-    let temp = forlines_temp(id, &mut tb);
+    let temp = forlines_temp(ctx, id, &mut tb);
     let mut rbuf = [0u8; IO_CHUNK];
     let n = match fs_read_at(ctx, temp, off as u64, &mut rbuf) {
         Some(n) => n,
@@ -5160,7 +5192,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
             let it0 = if rest.len() >= 2 && rest[0] == b'(' && rest[rest.len() - 1] == b')' {
                 let inner = trim_bytes(&rest[1..rest.len() - 1]);
                 let mut tb = [0u8; FL_TEMP_MAX];
-                let temp = forlines_temp(open as u32, &mut tb);
+                let temp = forlines_temp(ctx, open as u32, &mut tb);
                 match forlines_capture(ctx, cwd, str_of(inner), temp) {
                     Ok(()) => ForIter::FileLines { off: 0, id: open as u32 },
                     Err(()) => { failed += 1; pos = end + 1; continue; } // loud already; skip the loop
@@ -5280,7 +5312,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                             // exiting a for-line loop for good -> delete its captured temp file.
                             if let ForIter::FileLines { id, .. } = it {
                                 let mut tb = [0u8; FL_TEMP_MAX];
-                                let t = forlines_temp(id, &mut tb);
+                                let t = forlines_temp(ctx, id, &mut tb);
                                 let _ = sh_delete(ctx, t);
                             }
                             sp = i; pos = body_end + 1;               // pop loop + inner frames, exit past `}`
@@ -12302,7 +12334,7 @@ fn ask_sifted_quittable(ctx: &ShellCtx, peer: &str, msg: &Message, max_ms: u64,
     let out = ctx.inner.request_with_reply_keyhint_sifted_keeping(peer, msg, hint, secs,
         ServiceContext::QUIT_KEYS,
         || { if !noticed.get() { noticed.set(true); say_quit(ctx); } },
-        mine, &|b| ctx.keep_key(b));
+        mine, &|| ctx.raw_key(), &|b| ctx.keep_key(b));
     match out {
         ReqOutcome::Reply(r) => (Some(r), true),
         ReqOutcome::Aborted => { ctx.quit.set(true); (None, true) }
@@ -12414,8 +12446,9 @@ fn wifi_ask_keys(ctx: &ShellCtx, req: &[u8], hint_secs: i64, max_secs: i64, on_l
     let msg = wifi_tagged(req, tag);
     let ask = || {
         let t0 = gs::driver::wait::Since::now(ctx);
-        let out = ctx.request_with_reply_keyhint_sifted(ctx.wifi_radio.get(), &msg, hint_secs, max_secs,
-            ServiceContext::QUIT_KEYS, &on_linger, |m| wifi_sift(ctx, m, Some(tag)));
+        let out = ctx.request_with_reply_keyhint_sifted_keeping(ctx.wifi_radio.get(), &msg, hint_secs, max_secs,
+            ServiceContext::QUIT_KEYS, &on_linger, |m| wifi_sift(ctx, m, Some(tag)),
+            &|| ctx.raw_key(), &|b| ctx.keep_key(b));
         (out, !t0.passed(ctx, gs::driver::wait::Budget::ms(250)))
     };
     let (mut outcome, mut at_once) = ask();
@@ -15439,7 +15472,7 @@ fn build_dir_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
 /// right words). Mirrors `cmd_caps`'s decoding. `name` empty → this shell's own caps.
 #[inline(never)]
 fn build_caps_table(ctx: &ShellCtx, name: &str) -> Option<Table> {
-    let name = if name.is_empty() { "shell" } else { name };
+    let name = if name.is_empty() { ctx.name() } else { name };
     let slot = match slot_of(ctx, name) {
         Some(s) => s,
         None => { term::println(ctx, "caps: no such live service"); return None; }
@@ -16255,6 +16288,7 @@ fn ask_status(t: &Table) -> Option<String8> {
 /// One assessment either way - `evidence` changes how much is SHOWN, not what was asked.
 #[inline(never)]
 fn cmd_ask(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
+    if ctx.needs_screen("ask") { return Err(ShellError::Denied); }
     let arg = arg.trim();
     if arg.is_empty() {
         term::println(ctx, "usage: ask \"<question>\" | ask evidence \"<question>\" - `ask help` lists what it can answer");
@@ -16405,6 +16439,7 @@ fn cmd_upload(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
 /// the status says so.
 #[inline(never)]
 fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
+    if ctx.needs_screen("godspeed") { return Err(ShellError::Denied); }
     if arg.trim().is_empty() {
         term::println(ctx, "usage: godspeed search | info | fetch | install | upgrade | uninstall | list | verify | remove | trust | registry | config | check - `godspeed help` says what each does");
         return Err(ShellError::Unknown);
@@ -19684,6 +19719,7 @@ fn gen_of(ctx: &ShellCtx, name: &str) -> Option<u32> {
 /// via its own caps and parks. Kill any parked prior instance first (one-shot
 /// observe has no graceful self-exit in v1), so at most one lingers.
 fn cmd_observe_now(ctx: &ShellCtx) -> Result<(), ShellError> {
+    if ctx.needs_screen("observe") { return Err(ShellError::Denied); }
     let _ = ctx.kill("observe-now");
     if ctx.spawn("observe-now").is_err() {
         term::println(ctx, "observe: failed to spawn observe-now");
@@ -19759,7 +19795,7 @@ fn cmd_observe_now(ctx: &ShellCtx) -> Result<(), ShellError> {
 fn observe_shell_core(ctx: &ShellCtx) -> u32 {
     for slot in 0..256u32 {
         let st = ctx.task_stat(slot);
-        if st.valid && st.name_str() == "shell" { return st.core as u32; }
+        if st.valid && st.name_str() == ctx.name() { return st.core as u32; }
     }
     0
 }
@@ -19778,6 +19814,7 @@ const OBSERVE_QPOLL_MS: u64 = 30;
 /// while `observe` is up - otherwise a busy wait would peg the core and make every task on it
 /// read as ~100% in observe's own display. Then we restore the screen and our read loop resumes.
 fn cmd_observe_live(ctx: &ShellCtx) -> Result<(), ShellError> {
+    if ctx.needs_screen("observe") { return Err(ShellError::Denied); }
     let _ = ctx.kill("observe-live"); // clear any stale instance
     // Pin the painter to a DIFFERENT core than this shell. Its framebuffer-heavy repaint must not
     // share a core with this q-poll loop, or it starves `q` (the "stuck" that showed up once the
@@ -20052,7 +20089,7 @@ const MAX_STAGES: usize = 8;
 /// shell's endpoint until the service sends an EOT (0x04), then the service is reaped. Whole-
 /// buffer messaging (≤ one message each way) keeps the bounded queues deadlock-free (§8.9).
 fn drain_service(ctx: &ShellCtx, svc: &str, input: Option<&[u8]>, out: &mut Cap) -> bool {
-    !matches!(drain_service_with(ctx, svc, &["shell"], input, out, FILTER_WAIT_SECS, None, None), Drained::Failed)
+    !matches!(drain_service_with(ctx, svc, &[ctx.name()], input, out, FILTER_WAIT_SECS, None, None), Drained::Failed)
 }
 
 /// How a [`drain_service_with`] ended. Each way but `Eot` has already been said on the console; the
@@ -20295,6 +20332,7 @@ mod installed_state {
 /// the app's keys and the next command fought over one ring.
 fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
     use godspeed_supcmd::{death, supcmd};
+    if ctx.needs_screen(task) { return Err(ShellError::Denied); }
     if !spawn_watched(ctx, task, &["shell"], UTILITY_START_SECS) {
         term::println_fmt(ctx, format_args!("{}: could not be started", task));
         return Err(ShellError::Unknown);
@@ -20368,7 +20406,7 @@ fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
 fn run_utility(ctx: &ShellCtx, task: &str, args: &str, out: &mut Out) -> Result<(), ShellError> {
     use godspeed_supcmd::{death, supcmd};
     let mut cap = Cap::new();
-    let how = drain_stage(ctx, task, &["shell"], Some(args.as_bytes()), &mut cap, FILTER_WAIT_SECS, None, None, 1000);
+    let how = drain_stage(ctx, task, &[ctx.name()], Some(args.as_bytes()), &mut cap, FILTER_WAIT_SECS, None, None, 1000);
     out.put_bytes(ctx, &cap.buf[..cap.len]);
     if !matches!(how, Drained::Eot) { return Err(ShellError::Unknown); }
     // How it ended: the supervisor keeps the newest death per name (`supcmd::DEATH`).
@@ -20618,7 +20656,8 @@ fn parse_write_mode(arg: &str) -> (WriteMode, &str) {
     (WriteMode::Overwrite, arg)
 }
 
-const WRITE_TMP: &[u8] = b"/system/scratch/shell/write.tmp"; // append/prepend staging file
+/// The append/prepend staging file.
+fn write_tmp(ctx: &ShellCtx) -> &'static [u8] { scratch!(ctx, "/write.tmp").as_bytes() }
 
 /// Read exactly `out.len()` bytes from `path` at byte `off`, looping `read_at`. False on short read.
 fn read_file_exact(ctx: &ShellCtx, path: &[u8], off: usize, out: &mut [u8]) -> bool {
@@ -20699,7 +20738,7 @@ fn stream_overwrite(ctx: &ShellCtx, p: &[u8], data: &[u8]) {
 
 /// Append or prepend `new` to file `p`, streaming through a temp file: the original is read (via
 /// `read_at`) while the combined content `[old|new]` (append) or `[new|old]` (prepend) is written
-/// to `WRITE_TMP`, which then atomically replaces the target. Constant memory (one IO_CHUNK
+/// to `write_tmp`, which then atomically replaces the target. Constant memory (one IO_CHUNK
 /// scratch), any file size. `prepend` is a **full-file rewrite** - there is no insert-at-front in
 /// the filesystem - so it costs the same as rewriting the file (honest, §26.7). True on success.
 #[inline(never)]
@@ -20726,7 +20765,7 @@ fn fs_stream_combine(ctx: &ShellCtx, p: &[u8], new: &[u8], prepend: bool) -> boo
         return sh_write(ctx, p, &[]);
     }
     if !ensure_scratch(ctx) { return false; }
-    let Some(mark) = fs_write_new(ctx, WRITE_TMP, total as u64) else { return false };
+    let Some(mark) = fs_write_new(ctx, write_tmp(ctx), total as u64) else { return false };
     // Ordered segments: prepend = [new (mem) | old (disk)]; append = [old (disk) | new (mem)].
     let (first_len, first_is_new) = if prepend { (new.len(), true) } else { (old_size, false) };
     let mut off = 0usize;
@@ -20752,13 +20791,13 @@ fn fs_stream_combine(ctx: &ShellCtx, p: &[u8], new: &[u8], prepend: bool) -> boo
             }
             i += take;
         }
-        if !fs_write_at(ctx, WRITE_TMP, off as u64, &chunk[..n]) { return false; }
+        if !fs_write_at(ctx, write_tmp(ctx), off as u64, &chunk[..n]) { return false; }
         off += n;
     }
     // Before the old file goes: a temp file with a hole in it must not take its place.
     if fs_write_done(ctx, mark).is_err() { return false; }
     let _ = sh_delete(ctx, p);
-    sh_move(ctx, WRITE_TMP, p)
+    sh_move(ctx, write_tmp(ctx), p)
 }
 
 /// The `write` pipe sink: `… | write [append|prepend] <path>`. Parses the mode (plain overwrites),
@@ -21181,6 +21220,7 @@ fn chaos_wait_recovery(ctx: &ShellCtx, name: &str, og: u32) -> bool {
 }
 
 fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
+    if ctx.needs_screen("chaos") { return Err(ShellError::Denied); }
     // Tokenize the raw line ourselves - `chaos kill-storm <svc> [rounds] [save <path>]` runs past
     // the shell's MAX_ARGS=4 tokenizer (6 tokens), so we can't rely on the shared `args` array.
     let mut tok: [&str; 12] = [""; 12];
@@ -22334,23 +22374,22 @@ fn time_synced_secs_ago(ctx: &ShellCtx) -> Option<i64> {
 const HOME: &str = "/users/default";
 /// Command history, in the operator's folder: it is theirs, not the machine's.
 const HISTORY: &[u8] = b"/users/default/history";
-/// The shell's scratch folder: disposable, emptied by the shell the first time a session needs it.
-const SCRATCH: &[u8] = b"/system/scratch/shell";
-/// Room for `SCRATCH`/fl, a u32 and `~`.
+/// Room for the scratch folder/fl, a u32 and `~`.
 const FL_TEMP_MAX: usize = 48;
 
 /// Empty and make the scratch folder, once per instance, before the first file goes in it. Scratch belongs
 /// to its owner, who empties it when it starts (`docs/filesystem-layout.md` 7); the shell does it at the
 /// first use rather than at start because start must not touch `fs`. Safe to repeat, and it touches nothing
-/// outside `SCRATCH`.
+/// outside that folder.
 fn ensure_scratch(ctx: &ShellCtx) -> bool {
     if ctx.scratch_ready.get() { return true; }
+    let folder = scratch!(ctx, "");
     let mut g = ctx.fs();
-    let emptied = match g.delete_all(SCRATCH) {
+    let emptied = match g.delete_all(folder) {
         Ok(()) | Err(gs::Error::NotFound) => true,
         Err(_) => false,
     };
-    let ok = emptied && g.create_dir_all(SCRATCH).is_ok();
+    let ok = emptied && g.create_dir_all(folder).is_ok();
     ctx.fs_tag.set(g.tag());
     if ok { ctx.scratch_ready.set(true); }
     ok
@@ -23884,7 +23923,7 @@ fn recv_quittable(ctx: &ShellCtx, secs: i64, noticed: &core::cell::Cell<bool>, k
         let out = ctx.recv_abortable_deadline_noticing(secs, after, &|| {
             noticed.set(true);
             gs::call::Watch::notice(ctx);
-        }, keep);
+        }, &|| ctx.raw_key(), keep);
         if let ReqOutcome::Aborted = out { ctx.quit.set(true); }
         return out;
     }
@@ -23892,14 +23931,14 @@ fn recv_quittable(ctx: &ShellCtx, secs: i64, noticed: &core::cell::Cell<bool>, k
     ctx.recv_abortable_deadline_noticing(secs, after, &|| {
         noticed.set(true);
         say_quit(ctx);
-    }, keep)
+    }, &|| ctx.raw_key(), keep)
 }
 
 /// The largest file-cap request the shell builds, plus its tag. Every `fcap` request is a short
 /// header and a small chunk; a caller needing more is refused rather than silently truncated.
 const FC_REQ_MAX: usize = 512;
-const FCAP_TMP: &[u8] = b"/system/scratch/shell/fcap-selftest";
-const FCAP_TMP_RENAMED: &[u8] = b"/system/scratch/shell/fcap-selftest.renamed";
+fn fcap_tmp(ctx: &ShellCtx) -> &'static [u8] { scratch!(ctx, "/fcap-selftest").as_bytes() }
+fn fcap_tmp_renamed(ctx: &ShellCtx) -> &'static [u8] { scratch!(ctx, "/fcap-selftest.renamed").as_bytes() }
 fn cmd_fcap_help(ctx: &ShellCtx) {
     term::println_fmt(ctx, format_args!(
         "fcap {} - file-as-capability self-check (a diagnostic, not a file tool)", UTIL_VERSION));
@@ -24034,7 +24073,7 @@ const FCAP_ABANDON: usize = 70;
 /// lets the abandoned ones go. One file is held throughout and must still read at the end: letting go of a file
 /// somebody holds would be the worse bug.
 fn cmd_fcap_abandon(ctx: &ShellCtx) -> Result<(), ShellError> {
-    let path = FCAP_TMP;
+    let path = fcap_tmp(ctx);
     if !ensure_scratch(ctx) {
         term::println(ctx, "fcap abandon: FAIL - its scratch folder could not be made (storage unavailable?)");
         return Err(ShellError::Unknown);
@@ -24187,7 +24226,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         term::println(ctx, "fcap: takes no argument (it uses its own throwaway file). Try `fcap help`.");
         return Err(ShellError::Unknown);
     }
-    let path = FCAP_TMP;
+    let path = fcap_tmp(ctx);
     if !ensure_scratch(ctx) {
         term::println(ctx, "fcap: FAIL - its scratch folder could not be made (storage unavailable?)");
         return Err(ShellError::Unknown);
@@ -24292,16 +24331,16 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     // up front and chunks go in at block-aligned offsets, exactly as `recorder` does it. So the rule
     // is against the resource's own HIGH-WATER MARK, not against end-of-file - the file is its final
     // size from the first moment.
-    const APPEND_PATH: &[u8] = b"/system/scratch/shell/fcap_append";
+    let append_path = scratch!(ctx, "/fcap_append").as_bytes();
     const BLK: u64 = 508;   // DATA_PAYLOAD - `write_at` demands block-aligned offsets
-    let _ = sh_delete(ctx, APPEND_PATH);
+    let _ = sh_delete(ctx, append_path);
     let mut newreq = [0u8; 8];
     newreq[..8].copy_from_slice(&(3 * BLK).to_le_bytes());
-    if !matches!(fs_request(ctx, OP_WRITE_NEW, APPEND_PATH, &newreq).as_ref().map(|r| r.payload_bytes().first().copied()),
+    if !matches!(fs_request(ctx, OP_WRITE_NEW, append_path, &newreq).as_ref().map(|r| r.payload_bytes().first().copied()),
                  Some(Some(FS_OK))) {
         fail(ctx, "fcap: FAIL pre-allocate append test file");
         ok = false;
-    } else if let Some(ap) = fc_open(ctx, APPEND_PATH, RIGHT_READ | OPEN_APPEND_ONLY) {
+    } else if let Some(ap) = fc_open(ctx, append_path, RIGHT_READ | OPEN_APPEND_ONLY) {
         term::println(ctx, "fcap: opened append-only (file cap)");
         let mut wr = |off: u64, tag: &[u8; 4]| -> Option<u8> {
             let mut w = [0u8; 13];
@@ -24335,14 +24374,14 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         fail(ctx, "fcap: FAIL open append-only");
         ok = false;
     }
-    let _ = sh_delete(ctx, APPEND_PATH);
+    let _ = sh_delete(ctx, append_path);
 
     // Cleanup so `fcap` is leak-free and re-runnable (e.g. in selfcheck): drop both shell handles
     // (rw revoked at close, ro revoked at rename) and delete the throwaway file (now at the renamed
     // path). Otherwise each run orphans cap-table slots and leaves a stray file behind.
     gs::cap::remove(ctx, ro);
     gs::cap::remove(ctx, rw);
-    let _ = sh_delete(ctx, FCAP_TMP_RENAMED);
+    let _ = sh_delete(ctx, fcap_tmp_renamed(ctx));
 
     // ---- THE SAME PROPERTY, THROUGH THE STANDARD LIBRARY -------------------------------------
     //
@@ -24353,12 +24392,12 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     // counter (the `File` borrows the `Fs` handle precisely so a second counter cannot exist). If
     // the tag is wrong in either direction, or the counters diverge, this read returns somebody
     // else's answer instead of "gsdata".
-    const GSCAP_PATH: &str = "/system/scratch/shell/fcap-gs";
+    let gscap_path = scratch!(ctx, "/fcap-gs");
     {
         let mut gfs = ctx.fs();
         let r = (|| -> Result<(), gs::Error> {
-            gfs.create_sized(GSCAP_PATH, 32)?;
-            let mut f = gfs.open(GSCAP_PATH, gs::cap::READ | gs::cap::WRITE)?;
+            gfs.create_sized(gscap_path, 32)?;
+            let mut f = gfs.open(gscap_path, gs::cap::READ | gs::cap::WRITE)?;
             f.write_at(0, b"gsdata")?;
             let mut buf = [0u8; 32];
             let n = f.read_at(0, &mut buf)?;
@@ -24379,7 +24418,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         // A READ-only capability must be refused its write by the KERNEL, before fs is reached.
         // Same non-escalation assertion as above, made through the library.
         let mut gfs2 = ctx.fs();
-        let denied = match gfs2.open(GSCAP_PATH, gs::cap::READ) {
+        let denied = match gfs2.open(gscap_path, gs::cap::READ) {
             Ok(mut ro2) => {
                 let e = ro2.write_at(0, b"nope");
                 let _ = ro2.close();
@@ -24398,7 +24437,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         // report WRITE alone and close under it. It recorded the mask ASKED for until 2026-10-10,
         // and the kernel refused that close - `fs`'s slot stayed taken (`backlog/fixed/80` G2).
         let mut gfs4 = ctx.fs();
-        let appended = match gfs4.open(GSCAP_PATH, gs::cap::WRITE | gs::cap::APPEND) {
+        let appended = match gfs4.open(gscap_path, gs::cap::WRITE | gs::cap::APPEND) {
             Ok(ap) => ap.rights() == gs::cap::WRITE && ap.close().is_ok(),
             Err(_) => false,
         };
@@ -24410,7 +24449,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
             ok = false;
         }
         let mut gfs3 = ctx.fs();
-        let _ = gfs3.delete(GSCAP_PATH);
+        let _ = gfs3.delete(gscap_path);
         ctx.fs_tag.set(gfs3.tag());
     }
 
@@ -24442,7 +24481,8 @@ const EDIT_TAB: usize = 4;                 // Tab inserts this many spaces
 const EDIT_ADD_MAX: usize = 32 * 1024;     // add-buffer: new typed bytes between saves (save resets)
 const EDIT_MAX_PIECES: usize = 1024;       // span-list size (save resets); each edit adds ≤2 spans
 const EDIT_LINE_MAX: usize = 8192;         // bound on a single line's length for nav/render scans
-const EDIT_TMP: &[u8] = b"/system/scratch/shell/edit.tmp"; // save staging file
+/// The save staging file.
+fn edit_tmp(ctx: &ShellCtx) -> &'static [u8] { scratch!(ctx, "/edit.tmp").as_bytes() }
 
 /// One span of the document: `len` bytes starting at `start` in either the original file on disk
 /// (`add == false`) or the in-memory add buffer (`add == true`). The document is the ordered
@@ -24846,20 +24886,20 @@ fn edit_save(ctx: &ShellCtx, ed: &mut Editor) -> bool {
         }
     } else {
         if !ensure_scratch(ctx) { return false; }
-        let Some(mark) = fs_write_new(ctx, EDIT_TMP, total as u64) else { return false };
+        let Some(mark) = fs_write_new(ctx, edit_tmp(ctx), total as u64) else { return false };
         let mut off = 0usize;
         let mut chunk = [0u8; IO_CHUNK];
         while off < total {
             let n = (total - off).min(IO_CHUNK);
             let got = ed.read_span(ctx, off, n, &mut chunk);
             if got == 0 { return false; } // short read of the source → fail loudly, keep `modified`
-            if !fs_write_at(ctx, EDIT_TMP, off as u64, &chunk[..got]) { return false; }
+            if !fs_write_at(ctx, edit_tmp(ctx), off as u64, &chunk[..got]) { return false; }
             off += got;
         }
         if fs_write_done(ctx, mark).is_err() { return false; }
         // Atomic-ish replace: delete the target (ignore "not found" on a first save), move temp in.
         let _ = sh_delete(ctx, path);
-        if !sh_move(ctx, EDIT_TMP, path) { return false; }
+        if !sh_move(ctx, edit_tmp(ctx), path) { return false; }
     }
 
     // Reset the budget: the saved file is now the original; one Orig span over it, add buffer empty.

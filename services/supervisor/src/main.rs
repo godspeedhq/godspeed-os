@@ -440,6 +440,8 @@ static E1000_ELF: &[u8] = include_bytes!(env!("SVC_E1000_ELF"));
 #[cfg(feature = "examples-test")]
 static DRIVER_SKELETON_ELF: &[u8] = include_bytes!(env!("SVC_DRIVER_SKELETON_ELF"));
 // The deliberate-fault service, present only in the `fault-test` build, for the reason the examples' cfg is.
+#[cfg(feature = "remote-test")]
+static REMOTE_ELF: &[u8] = include_bytes!(env!("SVC_REMOTE_ELF"));
 #[cfg(feature = "fault-test")]
 static FAULT_TEST_ELF: &[u8] = include_bytes!(env!("SVC_FAULT_TEST_ELF"));
 static SHELL_ELF: &[u8] = include_bytes!(env!("SVC_SHELL_ELF"));
@@ -756,6 +758,20 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      | godspeed_sdk::service_context::privbits::REBOOT
      | godspeed_sdk::service_context::privbits::POWER_OFF
      | godspeed_sdk::service_context::privbits::GPIO, 0, 0),
+    // The same program serving somebody logged in from another machine (`backlog/148`), in mode 1. The same authority
+    // as the local shell, decided 2026-12-27, until there are users. NOT the keyboard: its keys come from `remote`.
+    #[cfg(feature = "remote-test")]
+    ("remote-shell", SHELL_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
+     8 * 1024 * 1024, u32::MAX, &["fs", "block-driver", "time", "events", "supervisor", "remote"],
+     godspeed_sdk::service_context::privbits::SPAWN
+     | godspeed_sdk::service_context::privbits::INTROSPECT
+     | godspeed_sdk::service_context::privbits::SERVICE_CONTROL
+     | godspeed_sdk::service_context::privbits::ACQUIRE_ANY
+     | godspeed_sdk::service_context::privbits::REBOOT
+     | godspeed_sdk::service_context::privbits::POWER_OFF
+     | godspeed_sdk::service_context::privbits::GPIO, 1, 0),
+    #[cfg(feature = "remote-test")]
+    ("remote", REMOTE_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, u32::MAX, &["net-stack"], 0, 0, 0),
     ("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, &["block-driver", "events"],
      godspeed_sdk::service_context::privbits::RESOURCE_MINT, 0, 0),
     // No `time` peer and no clock authority: the clock left net-stack on 2026-10-01 (`time` asks for its own NTP
@@ -2014,7 +2030,7 @@ const MANAGED: [&str; MANAGED_N] =
 /// two copies of it (death notification, restart count) are gone, and with them the drift that cost `time`
 /// and `control` their restarts (`docs/audio.md`, "No service names in the kernel").
 fn is_watched(name: &str) -> bool {
-    MANAGED.contains(&name) || name == "counter"
+    MANAGED.contains(&name) || name == "counter" || name == "remote" || name == "remote-shell"
 }
 
 /// WHAT HAS HAPPENED TO THE DEVICES THIS SUPERVISOR DRIVES - for `hardware events` (`supcmd::EVENTS`).
@@ -2995,6 +3011,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // would be disk-write noise in the daily-driver image and identity build. Wired from the map
     // like the shell (its `fs` send peer); on a supervisor respawn ensure_wired adopts the running
     // instance instead of duplicating it. block-driver + fs are spawned above (bare-metal set).
+    #[cfg(feature = "remote-test")]
+    for name in ["remote", "remote-shell"] { ensure_mapped(&ctx, &mut name_map, name, 0xFFFF); }
+
     #[cfg(feature = "counter-test")]
     ensure_wired(&ctx, &mut name_map, "counter", &["fs"]);
 

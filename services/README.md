@@ -41,6 +41,7 @@ they held (CLAUDE.md 14.2, 14.3).
 work is done (`end_helper`, `drain_service_with` in `services/shell`). `recorder` and `copier` are not
 restarted on purpose: a respawn would not know its target and would look alive doing nothing. `probe`
 is test-only and never in a bare-metal image; `fault-test` is embedded only by the `fault-test` feature.
+`remote` and `remote-shell` (`backlog/148`) are embedded only by `remote-test`, and restarted like any service.
 
 ## Boot spawn order
 

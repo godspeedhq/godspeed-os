@@ -46,6 +46,8 @@ inductive Row where
   | probe_table
   | pwm_audio
   | recorder
+  | remote
+  | remote_shell
   | resource_server
   | shell
   | stdlib_hello
@@ -86,6 +88,8 @@ def pinned : Row → List ResId
   | .probe_table => [ACQUIRE_ANY, INTROSPECT, PACKAGE_CONTROL, RESOURCE_MINT, SERVICE_CONTROL, SPAWN]
   | .pwm_audio => []
   | .recorder => []
+  | .remote => []
+  | .remote_shell => [ACQUIRE_ANY, GPIO, INTROSPECT, POWER_OFF, REBOOT, SERVICE_CONTROL, SPAWN]
   | .resource_server => [RESOURCE_MINT]
   | .shell => [ACQUIRE_ANY, CONSOLE_READ, GPIO, INTROSPECT, POWER_OFF, REBOOT, SERVICE_CONTROL, SPAWN]
   | .stdlib_hello => []
@@ -128,14 +132,16 @@ abbrev Nm.power : Name := 29
 abbrev Nm.probe_table : Name := 30
 abbrev Nm.pwm_audio : Name := 31
 abbrev Nm.recorder : Name := 32
-abbrev Nm.reply_server : Name := 33
-abbrev Nm.resource_server : Name := 34
-abbrev Nm.shell : Name := 35
-abbrev Nm.stdlib_hello : Name := 36
-abbrev Nm.time : Name := 37
-abbrev Nm.wifi_driver : Name := 38
-abbrev Nm.wifi_usb : Name := 39
-abbrev Nm.xhci : Name := 40
+abbrev Nm.remote : Name := 33
+abbrev Nm.remote_shell : Name := 34
+abbrev Nm.reply_server : Name := 35
+abbrev Nm.resource_server : Name := 36
+abbrev Nm.shell : Name := 37
+abbrev Nm.stdlib_hello : Name := 38
+abbrev Nm.time : Name := 39
+abbrev Nm.wifi_driver : Name := 40
+abbrev Nm.wifi_usb : Name := 41
+abbrev Nm.xhci : Name := 42
 
 /-- The send peers a row pins. -/
 def peerNames : Row → List Name
@@ -168,6 +174,8 @@ def peerNames : Row → List Name
   | .probe_table => []
   | .pwm_audio => [Nm.fs]
   | .recorder => [Nm.events, Nm.fs]
+  | .remote => [Nm.net_stack]
+  | .remote_shell => [Nm.block_driver, Nm.events, Nm.fs, Nm.remote, Nm.supervisor, Nm.time]
   | .resource_server => [Nm.holder]
   | .shell => [Nm.block_driver, Nm.console, Nm.events, Nm.fs, Nm.supervisor, Nm.time]
   | .stdlib_hello => [Nm.fs]

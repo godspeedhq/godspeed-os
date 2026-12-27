@@ -1,26 +1,147 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Where this shell's output goes and its keys come from. Every line the shell prints and every key it reads
-//! passes through here, so a shell serving another machine (`backlog/148`) differs in this file alone.
+//! Where this shell's output goes and its keys come from: this machine's console, or, for `remote-shell`, the
+//! service that holds the connection to another machine (`backlog/148`). Every line the shell prints and every key
+//! it reads passes through here, so the two differ in this file alone.
 //!
 //! The functions take a [`ShellCtx`], never a bare `ServiceContext`: which session it is belongs to the shell's
 //! own state, and the type says so at each call.
 
-use crate::{gs, ShellCtx};
+use core::cell::{Cell, RefCell};
+use core::fmt::Write;
+
+use godspeed_remotecmd as wire;
+
+use crate::{gs, ShellCtx, TypeAhead};
+
+/// The mode the supervisor starts `remote-shell` in (its row in the spawn table).
+pub const MODE_REMOTE: u32 = 1;
+
+const REMOTE: &str = "remote";
+/// How long one request waits at `remote` for a login or a key before the shell asks again.
+const WAIT_MS: u16 = 30_000;
+
+/// A session with another machine.
+pub struct Session {
+    /// Rows and columns of the terminal at the other end.
+    size: Cell<(u16, u16)>,
+    /// Keys that came with one answer and are still to be read.
+    keys: RefCell<TypeAhead>,
+}
+
+impl Session {
+    pub fn new() -> Session { Session { size: Cell::new((24, 80)), keys: RefCell::new(TypeAhead::new()) } }
+    pub fn size(&self) -> (u16, u16) { self.size.get() }
+}
+
+/// Ask `remote`, and leave when the session is over or `remote` cannot say: this program ends with its session, and
+/// the supervisor starts the next one clean.
+fn ask(ctx: &ShellCtx, req: &[u8], wait_ms: u16) -> gs::ipc::Message {
+    let secs = wait_ms as i64 / 1000 + wire::MARGIN_SECS;
+    // quit-ok: a key that is waiting is answered at once, a write in one pass; `remote` ends a caller that has gone
+    match gs::call::request_once(ctx, REMOTE, &gs::ipc::Message::from_bytes(req), secs) {
+        Ok(m) if m.payload_bytes().first() == Some(&wire::OPEN) => return m,
+        Ok(_) => ctx.log("remote-shell: the session is over"),
+        Err(e) => ctx.log_fmt(format_args!("remote-shell: `remote` did not answer ({}) - leaving", e.as_str())),
+    }
+    gs::program::exit(ctx, 0)
+}
+
+/// Wait until somebody logs in.
+pub fn start(ctx: &ShellCtx, s: &Session) {
+    let [lo, hi] = WAIT_MS.to_le_bytes();
+    let req = gs::ipc::Message::from_bytes(&[wire::START, lo, hi]);
+    loop {
+        // quit-ok: nobody is there to press a key until this is answered
+        match gs::call::request_within(ctx, REMOTE, &req, WAIT_MS as i64 / 1000 + wire::MARGIN_SECS) {
+            Ok(m) => if let [wire::OPEN, r0, r1, c0, c1, ..] = *m.payload_bytes() {
+                s.size.set((u16::from_le_bytes([r0, r1]), u16::from_le_bytes([c0, c1])));
+                return;
+            },
+            // `remote` is not up, or died: it is looked for again, slowly, since nobody can log in without it.
+            Err(_) => gs::task::sleep_ms(ctx, 1000),
+        }
+    }
+}
+
+fn fetch(ctx: &ShellCtx, s: &Session, wait_ms: u16) {
+    let [lo, hi] = wait_ms.to_le_bytes();
+    let m = ask(ctx, &[wire::KEYS, lo, hi], wait_ms);
+    let mut keys = s.keys.borrow_mut();
+    // The buffer is empty when this is called and holds more than one answer can carry.
+    for &b in &m.payload_bytes()[1..] { keys.push(b); }
+}
+
+fn send(ctx: &ShellCtx, b: &[u8]) {
+    let mut req = [0u8; 1 + BUF];
+    req[0] = wire::WRITE;
+    for part in b.chunks(BUF) {
+        req[1..1 + part.len()].copy_from_slice(part);
+        // Not taken: the other end is reading slowly. `remote` ends a session that has stopped reading.
+        while ask(ctx, &req[..1 + part.len()], 0).payload_bytes().get(1) != Some(&1) {
+            gs::task::sleep_ms(ctx, 20);
+        }
+    }
+}
+
+/// Bytes gathered before they are sent, so a formatted line is one message and not one for each of its parts.
+const BUF: usize = 256;
+struct Gather<'c> { ctx: &'c ShellCtx, buf: [u8; BUF], n: usize }
+impl Write for Gather<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for &b in s.as_bytes() {
+            if self.n == BUF { self.flush(); }
+            self.buf[self.n] = b;
+            self.n += 1;
+        }
+        Ok(())
+    }
+}
+impl Gather<'_> {
+    fn flush(&mut self) { if self.n > 0 { send(self.ctx, &self.buf[..self.n]); self.n = 0; } }
+}
+
+/// Not inlined, so its buffer is not in the frame of every caller on a machine's own console.
+#[inline(never)]
+fn far(ctx: &ShellCtx, args: core::fmt::Arguments, end: &str) {
+    let mut g = Gather { ctx, buf: [0; BUF], n: 0 };
+    let _ = g.write_fmt(args);
+    let _ = g.write_str(end);
+    g.flush();
+}
 
 /// Write a line.
-pub fn println(ctx: &ShellCtx, s: &str) { gs::io::println(ctx, s); }
+pub fn println(ctx: &ShellCtx, s: &str) {
+    if ctx.remote.is_some() { far(ctx, format_args!("{}", s), "\n") } else { gs::io::println(ctx, s) }
+}
 
 /// Write without a newline.
-pub fn print(ctx: &ShellCtx, s: &str) { gs::io::print(ctx, s); }
+pub fn print(ctx: &ShellCtx, s: &str) {
+    if ctx.remote.is_some() { far(ctx, format_args!("{}", s), "") } else { gs::io::print(ctx, s) }
+}
 
 /// Write a formatted line.
-pub fn println_fmt(ctx: &ShellCtx, args: core::fmt::Arguments) { gs::io::println_fmt(ctx, args); }
+pub fn println_fmt(ctx: &ShellCtx, args: core::fmt::Arguments) {
+    if ctx.remote.is_some() { far(ctx, args, "\n") } else { gs::io::println_fmt(ctx, args) }
+}
 
 /// Write formatted text without a newline.
-pub fn print_fmt(ctx: &ShellCtx, args: core::fmt::Arguments) { gs::io::print_fmt(ctx, args); }
+pub fn print_fmt(ctx: &ShellCtx, args: core::fmt::Arguments) {
+    if ctx.remote.is_some() { far(ctx, args, "") } else { gs::io::print_fmt(ctx, args) }
+}
 
 /// Wait for the next key.
-pub fn key(ctx: &ShellCtx) -> u8 { ctx.inner.console_read() }
+pub fn key(ctx: &ShellCtx) -> u8 {
+    let Some(s) = &ctx.remote else { return ctx.inner.console_read() };
+    loop {
+        if let Some(b) = s.keys.borrow_mut().pop() { return b; }
+        fetch(ctx, s, WAIT_MS);
+    }
+}
 
 /// The next key, if one is waiting.
-pub fn try_key(ctx: &ShellCtx) -> Option<u8> { ctx.inner.try_console_read() }
+pub fn try_key(ctx: &ShellCtx) -> Option<u8> {
+    let Some(s) = &ctx.remote else { return ctx.inner.try_console_read() };
+    if let Some(b) = s.keys.borrow_mut().pop() { return Some(b); }
+    fetch(ctx, s, 0);
+    s.keys.borrow_mut().pop()
+}

@@ -14306,3 +14306,143 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
     println!("\nself-hosted-registry: {pass} passed, {fail} failed (serial: build/tests/self_hosted_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }
+
+/// One end of a byte stream the test reads in the background: the serial console, or a remote caller.
+struct Far { out: TcpStream, buf: Arc<Mutex<Vec<u8>>>, cursor: usize, closed: Arc<std::sync::atomic::AtomicBool> }
+
+impl Far {
+    fn over(stream: TcpStream) -> Far {
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut read = stream.try_clone().expect("clone tcp stream");
+        let (b, c) = (Arc::clone(&buf), Arc::clone(&closed));
+        thread::spawn(move || {
+            let mut tmp = [0u8; 1024];
+            loop {
+                match read.read(&mut tmp) {
+                    Ok(0) | Err(_) => { c.store(true, std::sync::atomic::Ordering::SeqCst); break; }
+                    Ok(n) => b.lock().unwrap().extend_from_slice(&tmp[..n]),
+                }
+            }
+        });
+        Far { out: stream, buf, cursor: 0, closed }
+    }
+    fn until(&mut self, what: &str, secs: u64) -> Option<String> {
+        collect_until(&self.buf, &mut self.cursor, what.as_bytes(), Duration::from_secs(secs))
+    }
+    /// Type a line and take everything to the next prompt.
+    fn run(&mut self, line: &str, secs: u64) -> String {
+        send(&mut self.out, format!("{line}\r").as_bytes());
+        self.until("gsh>", secs).unwrap_or_default()
+    }
+    fn all(&self) -> String { String::from_utf8_lossy(&self.buf.lock().unwrap()).into_owned() }
+}
+
+/// `osdev test remote-shell` (`backlog/148`): log in over TCP as a caller on another machine, and check that the caller
+/// has a whole shell, that neither shell's output or keys reach the other, and that a session's end leaves nothing.
+pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let (serial_port, port) = (pick_free_port(), pick_free_port());
+    let mut child = std::process::Command::new(&qemu).args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={persist_path},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-smp",     &smp.to_string(),
+        "-m",       "512M",
+        "-serial",  &format!("tcp::{serial_port},server"),
+        "-serial",  "null",
+        "-device",  "e1000,netdev=n0",
+        "-netdev",  &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:2323"),
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ])
+    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+    .spawn().unwrap_or_else(|e| { eprintln!("remote-shell: QEMU launch failed: {e}"); std::process::exit(1); });
+    let Some(serial) = retry_tcp_connect(serial_port, Duration::from_secs(10)) else {
+        eprintln!("remote-shell: no serial"); child.kill().ok(); std::process::exit(1);
+    };
+    let mut local = Far::over(serial);
+    let (mut pass, mut fail) = (0usize, 0usize);
+    macro_rules! check {
+        ($ok:expr, $label:expr, $seen:expr) => {
+            if $ok { println!("remote-shell: PASS - {}", $label); pass += 1; }
+            else { println!("remote-shell: FAIL - {}\n--- saw:\n{}\n---", $label, $seen); fail += 1; }
+        };
+    }
+    // QEMU's forwarder accepts before the guest does, so a caller is IN only once the prompt arrives.
+    macro_rules! login {
+        ($secs:expr) => {{
+            let until = Instant::now() + Duration::from_secs($secs);
+            loop {
+                let mut f = Far::over(retry_tcp_connect(port, Duration::from_secs(5)).expect("the forwarded port"));
+                if f.until("gsh>", 20).is_some() { break Some(f); }
+                if Instant::now() > until { break None; }
+            }
+        }};
+    }
+    let up = local.until("gsh>", 60).is_some() && local.until("remote: TEST BUILD", 60).is_some();
+    check!(up, "the local prompt and `remote` are up", local.all());
+    if let Some(mut far) = login!(60) {
+        check!(far.all().contains("GodspeedOS - type 'help'\r\n"), "a caller is greeted, each line ended for a terminal", far.all());
+        let r = far.run("echo far-marker", 20);
+        check!(r.matches("far-marker").count() >= 2, "a command typed there answers there", r);
+        let r = far.run("read /t.txt | count", 30);
+        check!(r.contains('3') && !r.contains("failed"), "a pipe through a program answers the shell that started it", r);
+        let r = far.run("help", 30);
+        check!(r.len() > 2000, "a long answer arrives whole, prompt and all", r.len());
+        for cmd in ["observe", "observe now", "chaos max-carnage", "ask \"is the disk well\"", "godspeed list"] {
+            let r = far.run(cmd, 20);
+            check!(r.contains("not in a remote session yet"), format!("`{cmd}` is refused by name"), r);
+        }
+        // Both at once: the caller waits, the local shell works, and neither sees the other.
+        send(&mut far.out, b"wait 30\r");
+        let _ = far.until("quit", 10);
+        let r = local.run("echo near-marker", 20);
+        check!(r.contains("near-marker"), "the local shell answers while the caller's command runs", r);
+        let t = Instant::now();
+        send(&mut far.out, b"q");
+        let back = far.until("gsh>", 10);
+        check!(back.is_some() && t.elapsed() < Duration::from_secs(3), "`q` typed there quits the command there", format!("{:?} {back:?}", t.elapsed()));
+        check!(!far.all().contains("near-marker"), "the local shell's output did not reach the caller", far.all());
+        check!(!local.all().contains("far-marker"), "the caller's output did not reach the local console", "far-marker on serial");
+        // Scratch: a staging file made by each, in its own folder.
+        let _ = far.run("write /far.txt a", 20);
+        let _ = far.run("write append /far.txt b", 20);
+        let _ = local.run("write /near.txt c", 20);
+        let _ = local.run("write append /near.txt d", 20);
+        let r = far.run("dir /system/scratch", 20);
+        check!(r.contains("remote-shell") && r.lines().any(|l| l.contains("shell") && !l.contains("remote-shell")),
+               "each shell has its own scratch folder", r);
+        // Leaving: the next caller gets a new shell.
+        let _ = far.run("cd /system", 20);
+        let _ = far.out.shutdown(std::net::Shutdown::Both);
+        drop(far);
+        let gone = local.until("remote: the session is over", 60);
+        check!(gone.is_some(), "a caller who leaves is noticed", local.all());
+    } else { check!(false, "a caller reaches a prompt", local.all()); }
+    for (how, what) in [("", "after the last one left"), ("kill remote", "after `remote` was killed"), ("kill remote-shell", "after `remote-shell` was killed")] {
+        if !how.is_empty() { let _ = local.run(how, 20); }
+        match login!(90) {
+            Some(mut f) => {
+                let r = f.run("pwd", 20);
+                check!(r.contains("/users/default"), format!("a new caller {what} starts clean"), r);
+                if how.is_empty() {
+                    let killed = local.run("kill remote", 20);
+                    let until = Instant::now() + Duration::from_secs(20);
+                    while !f.closed.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until { thread::sleep(Duration::from_millis(200)); }
+                    check!(f.closed.load(std::sync::atomic::Ordering::SeqCst), "killing `remote` ends the caller's connection", killed);
+                }
+                let _ = f.out.shutdown(std::net::Shutdown::Both);
+            }
+            None => check!(false, format!("a new caller {what} starts clean"), local.all()),
+        }
+    }
+    let r = local.run("echo still-here", 20);
+    check!(r.contains("still-here") && !local.all().contains("KERNEL PANIC"), "the local shell is well at the end", r);
+    child.kill().ok();
+    child.wait().ok();
+    let _ = std::fs::write("build/tests/remote_shell_serial.log", local.all());
+    println!("\nremote-shell: {pass} passed, {fail} failed (serial: build/tests/remote_shell_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}

@@ -1093,6 +1093,14 @@ rule in the same change, with its date added to that section's History line.
 > the kernel's choice, and moving one is a cancel and a set. Separately, a spawn request with a memory limit of 0 is
 > refused, where the kernel used to supply its own default (14.1).
 
+> **Amendment 2026-12-27 (backlog/148): a second holder of `POWER_OFF` and `REBOOT`.** 12.3 said the shell alone
+> holds them. Logging in from another machine starts the shell's own program a second time, as `remote-shell`, and a
+> session there is given the authority of the local shell: Godspeed has no users yet, so there is nobody to give less
+> to, and a remote operator who cannot restart the machine cannot administer it. What it is not given is the
+> keyboard; its keys come from `remote`, which holds the connection and no privilege, and which is therefore inside
+> the shell's trust as a keyboard driver is (6.4, SEC-2). Both rows exist only in a test build until the connection
+> has a login. MISCIS-Lean's `only_shell_powers_off` and `only_shell_reboots` name the two rows.
+
 ## 13.2 Placement Field (Strict)
 
 > **Amendment 2026-12-14 (backlog/fixed/01): a contract says whether its core is REQUIRED or PREFERRED, and the code

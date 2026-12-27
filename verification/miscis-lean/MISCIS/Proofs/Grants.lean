@@ -231,25 +231,26 @@ theorem usable_never_granted {s : GState} (h : GReach s) {t : TaskId} {i : Slot}
     (hu : usable c.rights) : ¬ Rights.has c.rights GRANT :=
   (privHeld_reach h t i c hl hc hp hu).1
 
-/-- **Only the shell can power the machine off** (`PowerOff`, 56, gated on POWER_OFF with WRITE). -/
+/-- **Only the shell can power the machine off** (`PowerOff`, 56, gated on POWER_OFF with WRITE): started as `shell`,
+or as `remote-shell`, the same program serving somebody logged in from another machine. -/
 theorem only_shell_powers_off {s : GState} (h : GReach s) {t : TaskId} (hh : Holds s.cap t POWER_OFF WRITE) :
-    s.row t = .shell := by
+    s.row t ∈ [.shell, .remote_shell] := by
   rcases holder_row h (by decide) (Or.inr rfl) hh with ⟨_, hm⟩ | ⟨_, hm⟩
   · exact absurd hm (by decide)
-  · cases hr : s.row t <;> rw [hr] at hm <;> first | rfl | exact absurd hm (by decide)
+  · cases hr : s.row t <;> rw [hr] at hm <;> first | decide | exact absurd hm (by decide)
 
 /-- **Only the shell can reboot it** (`Reboot`, 18, and the `PowerOff` reboot ops, gated on REBOOT). -/
 theorem only_shell_reboots {s : GState} (h : GReach s) {t : TaskId} (hh : Holds s.cap t REBOOT WRITE) :
-    s.row t = .shell := by
+    s.row t ∈ [.shell, .remote_shell] := by
   rcases holder_row h (by decide) (Or.inr rfl) hh with ⟨_, hm⟩ | ⟨_, hm⟩
   · exact absurd hm (by decide)
-  · cases hr : s.row t <;> rw [hr] at hm <;> first | rfl | exact absurd hm (by decide)
+  · cases hr : s.row t <;> rw [hr] at hm <;> first | decide | exact absurd hm (by decide)
 
 /-- **Who can kill and restart** (`Kill`, 8, and the supervisor's RESTART and SPAWN, gated on SERVICE_CONTROL with
-WRITE): the supervisor, the shell, `chaos`, `control`, and the test probes. -/
+WRITE): the supervisor, the shell under either name, `chaos`, `control`, and the test probes. -/
 theorem service_control_holders {s : GState} (h : GReach s) {t : TaskId}
     (hh : Holds s.cap t SERVICE_CONTROL WRITE) :
-    (s.cap.tasks t).isSup = true ∨ s.row t ∈ [.shell, .chaos, .control, .probe_table] := by
+    (s.cap.tasks t).isSup = true ∨ s.row t ∈ [.shell, .remote_shell, .chaos, .control, .probe_table] := by
   rcases holder_row h (by decide) (Or.inr rfl) hh with ⟨hs, _⟩ | ⟨_, hm⟩
   · exact Or.inl hs
   · right; cases hr : s.row t <;> rw [hr] at hm <;> first | decide | exact absurd hm (by decide)
@@ -271,7 +272,7 @@ theorem godspeed_pm_cannot_kill {s : GState} (h : GReach s) {t : TaskId}
   · rw [hsup] at hs; cases hs
   · rw [hrow] at hm; exact absurd hm (by decide)
 
-/-- **Who can read the keyboard** (`ConsoleRead`, gated on CONSOLE_READ): the shell, `chaos`, `observe-live`, and an
+/-- **Who can read the keyboard** (`ConsoleRead`, gated on CONSOLE_READ): the shell (not `remote-shell`), `chaos`, `observe-live`, and an
 installed app whose grant names the console. -/
 theorem keyboard_readers {s : GState} (h : GReach s) {t : TaskId} (hh : Holds s.cap t CONSOLE_READ READ) :
     s.row t ∈ [.shell, .chaos, .observe_live, .installed] := by

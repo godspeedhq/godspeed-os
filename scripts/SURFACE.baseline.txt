@@ -146,6 +146,7 @@ gs call fn request_within_notice(_:&ServiceContext,_:&str,_:&Message,_:i64,_:Opt
 gs call trait Watch
 gs call trait-item Watch::fn active(&self)->bool
 gs call trait-item Watch::fn keep(&self,_:u8)
+gs call trait-item Watch::fn key(&self,_:&ServiceContext)->Option<u8>
 gs call trait-item Watch::fn notice(&self)
 gs call trait-item Watch::fn notice_due_in(&self)->i64
 gs call trait-item Watch::fn quit(&self)

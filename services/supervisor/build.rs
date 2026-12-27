@@ -64,6 +64,9 @@ fn main() {
     // it kills itself on every boot by design, so no image anyone uses may carry it.
     let fault_test: &[&str] = if std::env::var("CARGO_FEATURE_FAULT_TEST").is_ok() { &["fault-test"] } else { &[] };
 
+    // Somebody else's terminal, with no login yet (`backlog/148`): embedded ONLY for `osdev test remote-shell`.
+    let remote_test: &[&str] = if std::env::var("CARGO_FEATURE_REMOTE_TEST").is_ok() { &["remote"] } else { &[] };
+
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let usb: &[&str] = match arch.as_str() {
         "x86_64"  => &["xhci", "ehci"],
@@ -191,7 +194,7 @@ fn main() {
 
     let mut contracts = String::from("/// Every program this image holds that has a contract, and that contract.\nconst CONTRACTS: &[(&str, &str)] = &[\n");
     for name in EMBEDDED.iter().chain(usb.iter()).chain(enumerator.iter()).chain(radio.iter()).chain(usb_radio.iter()).chain(audio.iter())
-                        .chain(probe.iter()).chain(examples.iter()).chain(fault_test.iter()) {
+                        .chain(probe.iter()).chain(examples.iter()).chain(fault_test.iter()).chain(remote_test.iter()) {
         let elf = target_dir.join(name);
         // LOUD, not a fallback (invariant 12). An embedded image that silently resolved to nothing
         // would produce a supervisor that cannot start the service, failing far from the cause.

@@ -1832,7 +1832,7 @@ impl ServiceContext {
     ) -> ReqOutcome {
         let op = self.trace_in(peer, msg);
         let out = self.request_with_reply_qhint_inner(
-            peer, msg, hint_after_secs, max_secs, Self::QUIT_KEYS, on_linger, |_| true, Some(keep));
+            peer, msg, hint_after_secs, max_secs, Self::QUIT_KEYS, on_linger, |_| true, &|| self.try_console_read(), Some(keep));
         self.trace_out(peer, op, match &out {
             ReqOutcome::Reply(_) => crate::trace::KIND_REPLY,
             ReqOutcome::Aborted  => crate::trace::KIND_ABORTED,
@@ -1855,7 +1855,7 @@ impl ServiceContext {
         leave_keys: &[u8], on_linger: impl FnOnce(),
     ) -> ReqOutcome {
         let op = self.trace_in(peer, msg);
-        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, |_| true, None);
+        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, |_| true, &|| self.try_console_read(), None);
         self.trace_out(peer, op, match &out {
             ReqOutcome::Reply(_) => crate::trace::KIND_REPLY,
             ReqOutcome::Aborted  => crate::trace::KIND_ABORTED,
@@ -1874,31 +1874,18 @@ impl ServiceContext {
     /// For a peer whose replies the caller can recognise (a correlation tag) on an endpoint that also
     /// takes other traffic: the unsifted form returns the first message whatever it is, so a late
     /// answer to a request this caller already gave up on is read as the answer to this one.
-    pub fn request_with_reply_keyhint_sifted(
-        &self, peer: &str, msg: &crate::ipc::Message, hint_after_secs: i64, max_secs: i64,
-        leave_keys: &[u8], on_linger: impl FnOnce(),
-        mine: impl FnMut(&crate::ipc::Message) -> bool,
-    ) -> ReqOutcome {
-        let op = self.trace_in(peer, msg);
-        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, mine, None);
-        self.trace_out(peer, op, match &out {
-            ReqOutcome::Reply(_) => crate::trace::KIND_REPLY,
-            ReqOutcome::Aborted  => crate::trace::KIND_ABORTED,
-            ReqOutcome::Timeout  => crate::trace::KIND_TIMEOUT,
-        });
-        out
-    }
-
-    /// [`Self::request_with_reply_keyhint_sifted`] that HANDS BACK every key it reads that is not a leave
-    /// key, in order, as [`Self::request_with_reply_qhint_keeping`] does for the unsifted request. For a
-    /// caller whose waits must say `[q] quit` and must not lose what the operator types meanwhile.
+    ///
+    /// It HANDS BACK every key it reads that is not a leave key, in order, as
+    /// [`Self::request_with_reply_qhint_keeping`] does for the unsifted request. `read` is where the keys come
+    /// from: the console, or for a shell serving another machine, that machine (`backlog/148`).
     pub fn request_with_reply_keyhint_sifted_keeping(
         &self, peer: &str, msg: &crate::ipc::Message, hint_after_secs: i64, max_secs: i64,
         leave_keys: &[u8], on_linger: impl FnOnce(),
-        mine: impl FnMut(&crate::ipc::Message) -> bool, keep: &dyn Fn(u8),
+        mine: impl FnMut(&crate::ipc::Message) -> bool,
+        read: &dyn Fn() -> Option<u8>, keep: &dyn Fn(u8),
     ) -> ReqOutcome {
         let op = self.trace_in(peer, msg);
-        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, mine, Some(keep));
+        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, mine, read, Some(keep));
         self.trace_out(peer, op, match &out {
             ReqOutcome::Reply(_) => crate::trace::KIND_REPLY,
             ReqOutcome::Aborted  => crate::trace::KIND_ABORTED,
@@ -2544,6 +2531,7 @@ impl ServiceContext {
         leave_keys: &[u8],
         on_linger: impl FnOnce(),
         mut mine: impl FnMut(&crate::ipc::Message) -> bool,
+        read: &dyn Fn() -> Option<u8>,
         keep: Option<&dyn Fn(u8)>,
     ) -> ReqOutcome {
         // Drain any stale reply a prior INSTANT-abort left in our endpoint (see the abortable variant).
@@ -2596,7 +2584,7 @@ impl ServiceContext {
                 }
             }
             if noticed {
-                while let Some(b) = self.try_console_read() {
+                while let Some(b) = read() {
                     if leave_keys.contains(&b) { return ReqOutcome::Aborted; }
                     // Not a leave key: the operator's typing, handed back when the caller can keep it.
                     if let Some(k) = keep { k(b); }
@@ -2636,22 +2624,23 @@ impl ServiceContext {
     /// ran was lost: `ask`'s answer takes seconds, and the next command typed during it vanished in QEMU
     /// (the receive-side half of `backlog/fixed/80` H16).
     pub fn recv_abortable_deadline_keeping(&self, max_secs: i64, keep: &dyn Fn(u8)) -> ReqOutcome {
-        self.recv_abortable_deadline_noticing(max_secs, i64::MAX, &|| {}, keep)
+        self.recv_abortable_deadline_noticing(max_secs, i64::MAX, &|| {}, &|| self.try_console_read(), keep)
     }
 
     /// [`Self::recv_abortable_deadline_keeping`] that calls `on_linger` ONCE when no message has come
     /// after `hint_after_secs` - the receive-side twin of [`Self::request_with_reply_qhint`]. The SDK
     /// supplies the timing and the caller the words, as there: a task with no prompt has nothing to
-    /// print, so this never writes to the console itself.
+    /// print, so this never writes to the console itself. `read` is where the keys come from.
     pub fn recv_abortable_deadline_noticing(
-        &self, max_secs: i64, hint_after_secs: i64, on_linger: &dyn Fn(), keep: &dyn Fn(u8),
+        &self, max_secs: i64, hint_after_secs: i64, on_linger: &dyn Fn(),
+        read: &dyn Fn() -> Option<u8>, keep: &dyn Fn(u8),
     ) -> ReqOutcome {
         let t0 = self.epoch_secs_monotonic();
         let mut lingered = false;
         loop {
             // Block, do not spin - see `await_slice`.
             if let Some(r) = self.await_slice(Self::AWAIT_SLICE_MS) { return ReqOutcome::Reply(r); }
-            while let Some(b) = self.try_console_read() {
+            while let Some(b) = read() {
                 if b == b'q' || b == b'Q' || b == 0x1b { return ReqOutcome::Aborted; }
                 keep(b);
             }
