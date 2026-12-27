@@ -130,6 +130,42 @@ besides this entry, found by searching the source on 2026-12-27:
 - **A new kernel or supervisor cannot be put on from afar** (`backlog/150`). Services can, on a development image.
 - **A kernel panic is shown on its screen alone.**
 
+## The second session (proposed 2026-12-27, not agreed)
+
+Two services: `remote`, which holds the connection and the keys, and `remote-shell`, the shell's own program started under a
+second name.
+
+```
+the other machine  <- SSH ->  net-stack  <->  remote  <- IPC ->  remote-shell
+```
+
+- **No kernel change.** The kernel has one keyboard ring with one reader, and it stays the local shell's. A remote shell never
+  touches it: it asks `remote` for keys and hands `remote` its output, as messages.
+- **The shell needs one thin layer.** What it prints goes through the five functions of `gs::io`, and it reads keys by two calls,
+  in 47 places. The layer sends both to the console or to `remote`, chosen once at the start.
+- **`remote-shell` asks, `remote` answers.** Every exchange is a request from the shell, so neither side can block the other
+  (CLAUDE.md 8.9). To wait for a key it asks with a deadline and asks again. `[q]` is the same question with no wait.
+- **`remote` holds no privilege.** The supervisor starts both. The authority of a session is `remote-shell`'s, the same as the
+  local shell's. Whoever controls `remote` controls what is typed there, as with a keyboard driver (CLAUDE.md 6.4).
+- **`remote-shell` starts at a login and ends with it**, so nothing of one session is left for the next. The local shell, and
+  the screen, are not involved.
+- **`ssh <address> <command>` runs one command** and sends back its output alone, with no log lines in it. This is what a script
+  or an agent needs.
+
+What the first version does not do, each refused by name:
+
+- More than one session at a time.
+- `observe` live and installed apps, which draw on the machine's own screen. `observe now` works, and `edit`, being part of the
+  shell, is to be tried.
+
+To settle while building: the shell's scratch folder is one fixed path and must be each shell's own, and the memory of a second
+shell on the Pi 2.
+
 ## The next step
 
-The second session's design: where its input and output go, on its own.
+The order, each step tested before the next:
+
+1. The layer in the shell, with nothing else changed: the whole shell suite must pass as before.
+2. `remote-shell` against a plain test service in place of `remote`, in QEMU.
+3. `remote` with `sunset`, one trusted key from a file, then `remote on`, `off`, `keys` and `config`.
+4. Approving a key at the screen, and coming back after a reboot.
