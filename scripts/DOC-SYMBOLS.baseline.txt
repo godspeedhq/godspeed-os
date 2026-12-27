@@ -150,3 +150,8 @@ request_irq                        # docs/driver-porting.md - Linux interrupt AP
 dev_err                            # docs/driver-porting.md - Linux device logging, EXTERNAL; same table, mapped to ctx.log_fmt
 hw_pci_id                          # backlog/fixed/127 - the contract key it designs; not built yet, leaves when it is
 RECLAIM_IDLE_MS                 # net-stack's 15 s guess that a client was gone, removed 2026-12-23 (backlog/fixed/142); its history says so
+aes_backend                        # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+chacha20_force_soft                # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+extern_impl                        # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+poly1305_backend                   # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+sha2_backend                       # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
