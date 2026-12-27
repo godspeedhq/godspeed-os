@@ -17,6 +17,8 @@ include!("trim_elf.rs");
 const PUBLISHER: &str = "built-in";
 /// The largest image the supervisor holds (`IMAGE_MAX`, services/supervisor/src/installed.rs).
 const IMAGE_MAX: usize = 1024 * 1024;
+/// The longest contract the supervisor reads from one (`BUILT_IN_CONTRACT_MAX`, services/godspeed-pm/src/check.rs).
+const CONTRACT_MAX: usize = 8 * 1024;
 
 fn fail(why: String) -> ! {
     eprintln!("service-file: {why}");
@@ -79,6 +81,7 @@ pub fn cmd(service: &str, board: &str) -> PathBuf {
         .find(|p| p.exists())
         .unwrap_or_else(|| fail(format!("no contract for `{service}` under services/ or examples/ - run this in the repository, for a built-in service")));
     let contract = std::fs::read(&contract_path).unwrap_or_else(|e| fail(format!("{}: {e}", contract_path.display())));
+    if contract.len() > CONTRACT_MAX { fail(format!("{} is {} bytes, and the supervisor reads at most {CONTRACT_MAX}", contract_path.display(), contract.len())) }
     let table: toml::Table = String::from_utf8_lossy(&contract).parse().unwrap_or_else(|e| fail(format!("{}: {e}", contract_path.display())));
     let version = table.get("version").and_then(|v| v.as_str()).unwrap_or_else(|| fail("the contract has no version".into()));
 

@@ -50,6 +50,10 @@ pub fn operator_trusts(fs: &mut gs::fs::Fs<'_>, publisher: &str, key: &str) -> R
 pub const MANIFEST_MAX: usize = 4 * 1024;
 pub const MSIG_MAX: usize = 1024;
 pub const CONTRACT_MAX: usize = 4 * 1024;
+/// The same for a built-in's own contract, whose comments make it longer: `nic-driver`'s is over 6 KiB, so at
+/// [`CONTRACT_MAX`] it, `xhci` and `wifi-driver` could not be replaced. `osdev service-file` holds this figure too.
+#[cfg(development)]
+pub const BUILT_IN_CONTRACT_MAX: usize = 8 * 1024;
 pub const ORIGIN_MAX: usize = 1024;
 pub const NAMESPACES_MAX: usize = 8 * 1024;
 /// The most send peers a contract may request and still be installed.
@@ -365,7 +369,7 @@ pub fn built_in(ctx: &ServiceContext, service: &str, arch: &str, contract_now: &
     if man.os_release < layout {
         return Err(text(format_args!("it was built for GodspeedOS {}, which reads another layout at start", man.os_release)));
     }
-    let mut c = [0u8; CONTRACT_MAX];
+    let mut c = [0u8; BUILT_IN_CONTRACT_MAX];
     let cl = read(&mut fs, godspeed_package::CONTRACT_FILE, &mut c)?;
     if Sha256Digest::of(&c[..cl]) != man.contract {
         return Err(text(format_args!("contract.toml is not the contract the manifest names")));

@@ -13,7 +13,7 @@ use crate::{cell, Rows};
 
 /// The names it is unpacked under, beside how a package file spells them.
 const DOCS: [(&str, usize); 3] = [
-    ("manifest.toml", check::MANIFEST_MAX), ("manifest.sig", check::MSIG_MAX), (godspeed_package::CONTRACT_FILE, check::CONTRACT_MAX),
+    ("manifest.toml", check::MANIFEST_MAX), ("manifest.sig", check::MSIG_MAX), (godspeed_package::CONTRACT_FILE, check::BUILT_IN_CONTRACT_MAX),
 ];
 
 #[inline(never)]
@@ -40,7 +40,7 @@ pub fn unpack(ctx: &ServiceContext, r: &mut Rows, service: &str, file: &str) {
     let bad = |r: &mut Rows, what: &str, e: gs::Error| r.fail("disk", what, cell(format_args!("could not be written: {:?}", e)).as_str());
     let folder = check::replace_path(service, "");
     if let Err(e) = fs.create_dir_all(folder.as_str().trim_end_matches('/')) { return bad(r, folder.as_str(), e); }
-    let mut buf = [0u8; check::MANIFEST_MAX];
+    let mut buf = [0u8; check::BUILT_IN_CONTRACT_MAX];
     for (name, max) in DOCS {
         let mut n = 0usize;
         let got = src.get(cell(format_args!("{}{}", dir, name)).as_str(), &mut |b: &[u8]| {
