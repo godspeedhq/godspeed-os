@@ -1858,7 +1858,7 @@ Received frames, through the Pi 4's `xhci` first (the operator's test board; the
 **Telling a slot's two endpoints apart.** The dongle's EP0 and its armed bulk IN share one slot, and a
 completion for one must never be taken as the other's. `next_event_at` now returns the transfer event's
 endpoint ID (bits 20:16) and residual (bits 23:0) beside what it already did, and `EvMail` files a
-completion that another consumer dequeued by endpoint as well as by slot (`take_ep0`, `take_bulk`;
+completion that another consumer dequeued by endpoint as well as by slot (`take_ep0`, and `take_radio`, a queue in order since the IN became a ring on 2026-12-27;
 `take` and `have` keep their meaning for the keyboard and the hub probes). Every consumer that files one -
 the disk's wait, the hub probe, the poll drain, the dongle's control transfer - passes the endpoint.
 
@@ -1868,6 +1868,9 @@ same command; built as `bind_msc` builds the disk's). Its ring is the second hal
 is EP0's data stage; its 3584-byte buffer (`usbfn::BULK_IN_MAX`, seven packets) is the slice's
 interrupt-ring page. That keeps every RING away from the page after the EP0 ring, which the VL805 reads
 into (section 27); a data buffer there does no harm. The Link is written eagerly, as EP0's is.
+
+*(Since 2026-12-27 the IN is a ring of eight buffers in pages of its own, with every free one armed; the next
+paragraph is how it was built. Section 54.)*
 
 **The protocol, as `dwc2` answers it:** one transfer kept armed, Interrupt On Completion and On Short
 Packet, so every frame completes at once; a completion held, `NOTE_BULK_IN` told (sent again each pass
@@ -3214,3 +3217,22 @@ for the afresh binding (section 52).
 13.1) `wifi-usb` on `gs::driver::bus` joined on the VisionFive and the Pi 2 - on the Pi 2 with `selfcheck` 659 run,
 0 failed, on the dongle and on the cable - and on the Pi 4 it stood down for a driver package and was given the
 dongle back. The T630 and the Wyse cards are still owed.)*
+
+## 54. The dongle's speed, and a busy channel (2026-12-27) - hardware-verified on the VisionFive
+
+The figures are in `backlog/fixed/154`. What the driver and `xhci` do now:
+
+- **The receiver's gain follows the noise** (`rtl_gain.rs`). Once a second while joined, the driver reads how many times
+  the receiver started on something that was not a frame, and turns the gain down or back up. The gain stays below the
+  access point's own strength, turns back if the access point goes unheard, and is at its most eager for a sweep and a
+  join. Linux's `rtlwifi` does the same with slower steps.
+- **`xhci` keeps eight receive buffers armed**, as `dwc2` does, and repairs both ends of a halted endpoint.
+- **The link queue holds 64 frames.** At 8 it lost frames the chip had already acknowledged.
+- **The radio is quieted before the chip is powered down.** Without it, about one restart in four after a busy run never
+  joined.
+- **Acknowledgement rates and the IQ calibration** are set as Linux sets them. Neither changed this dongle's speed.
+- **An access point ending the association is noticed** (`mgmt::ended_by`), and the driver joins again. Not yet seen to
+  happen on hardware.
+
+`wifi hardware usb` writes the gain, the noise and the access point's frames by rate to the log. An access point that is
+close and still sends at 1 and 2 Mb/s is not hearing acknowledgements.

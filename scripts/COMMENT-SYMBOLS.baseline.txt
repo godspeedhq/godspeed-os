@@ -501,6 +501,7 @@ EFUSE_REAL_CONTENT_LEN_8192C       # Linux rtl8xxxu / rtlwifi (core.c, 8192c.c, 
 PFM_ALDN                           # Linux rtl8xxxu / rtlwifi (core.c, 8192c.c, regs.h), cited by wifi-usb for the RTL8188CUS efuse and power-on (R1) - external, 26.14
 rtl8192cu_power_on                 # Linux rtl8xxxu / rtlwifi (core.c, 8192c.c, regs.h), cited by wifi-usb for the RTL8188CUS efuse and power-on (R1) - external, 26.14
 rtl8xxxu_init_device               # Linux rtl8xxxu / rtlwifi (core.c, 8192c.c, regs.h), cited by wifi-usb for the RTL8188CUS efuse and power-on (R1) - external, 26.14
+rtl8xxxu_disable_device            # Linux rtl8xxxu core.c, cited by wifi-usb for powering the chip down when its driver stops - external, 26.14
 rtl8xxxu_read_efuse                # Linux rtl8xxxu / rtlwifi (core.c, 8192c.c, regs.h), cited by wifi-usb for the RTL8188CUS efuse and power-on (R1) - external, 26.14
 rtl8xxxu_read_efuse8               # Linux rtl8xxxu / rtlwifi (core.c, 8192c.c, regs.h), cited by wifi-usb for the RTL8188CUS efuse and power-on (R1) - external, 26.14
 REG_FW_START_ADDRESS               # Linux rtl8xxxu (core.c, regs.h, rtl8xxxu.h), cited by wifi-usb for the RTL8188CUS firmware download (R2) - external, 26.14
@@ -674,6 +675,18 @@ FIF_BCN_PRBRESP_PROMISC            # Linux mac80211 filter flag, set while scann
 RCR_CHECK_BSSID_BEACON             # Linux rtl8xxxu_regs.h, RCR bit 7, which wifi-usb's RCR_CHECK_BSSID sets - external, 26.14
 RCR_CHECK_BSSID_MATCH              # Linux rtl8xxxu_regs.h, RCR bit 6, which wifi-usb's RCR_CHECK_BSSID sets - external, 26.14
 rtl8xxxu_configure_filter          # Linux rtl8xxxu_core.c, the receive filter wifi-usb's bssid_filter follows - external, 26.14
+DM_DIG_MAX                         # Linux rtlwifi (rtl8192c/dm_common.c, rtl8192ce/reg.h, core.h), cited by wifi-usb for the false-start counters and the gain bounds - external, 26.14
+DM_DIG_MIN                         # Linux rtlwifi (rtl8192c/dm_common.c, rtl8192ce/reg.h, core.h), cited by wifi-usb for the false-start counters and the gain bounds - external, 26.14
+RCCK0_FACOUNTERLOWER               # Linux rtlwifi (rtl8192c/dm_common.c, rtl8192ce/reg.h, core.h), cited by wifi-usb for the false-start counters and the gain bounds - external, 26.14
+RCCK0_FACOUNTERUPPER               # Linux rtlwifi (rtl8192c/dm_common.c, rtl8192ce/reg.h, core.h), cited by wifi-usb for the false-start counters and the gain bounds - external, 26.14
+ROFDM_PHYCOUNTER1                  # Linux rtlwifi (rtl8192c/dm_common.c, rtl8192ce/reg.h, core.h), cited by wifi-usb for the false-start counters and the gain bounds - external, 26.14
+rtl8xxxu_fill_iqk_matrix_a         # Linux rtl8xxxu (core.c), cited by wifi-usb for the RTL8188CUS IQ calibration - external, 26.14
+rtl8xxxu_gen1_phy_iq_calibrate     # Linux rtl8xxxu (core.c), cited by wifi-usb for the RTL8188CUS IQ calibration - external, 26.14
+rtl8xxxu_iqk_path_a                # Linux rtl8xxxu (core.c), cited by wifi-usb for the RTL8188CUS IQ calibration - external, 26.14
+rtl8xxxu_phy_iqcalibrate           # Linux rtl8xxxu (core.c), cited by wifi-usb for the RTL8188CUS IQ calibration - external, 26.14
+rtl8xxxu_set_basic_rates           # Linux rtl8xxxu (core.c), cited by wifi-usb for the acknowledgement rates - external, 26.14
+rtl8xxxu_simularity_compare        # Linux rtl8xxxu (core.c), cited by wifi-usb for the RTL8188CUS IQ calibration - external, 26.14
+rtl92c_dm_false_alarm_counter_statistics# Linux rtlwifi (rtl8192c/dm_common.c, rtl8192ce/reg.h, core.h), cited by wifi-usb for the false-start counters and the gain bounds - external, 26.14
 DMA_DEFAULT_RX_SIZE                # Linux drivers/net/ethernet/stmicro/stmmac/common.h, 512 receive descriptors, cited by nic-driver's dwmac RX_DESCS - external, 26.14
 sdio_enable_4bit_bus               # Linux drivers/mmc/core/sdio.c - card first, then host; the order lib/wifi sdio::enable_4bit_bus follows - external, 26.14
 SDHCI_CTRL_4BITBUS                 # Linux sdhci.h - Host Control bit 1, the data width bit wifi-driver host.rs names CONTROL0_4BIT - external, 26.14

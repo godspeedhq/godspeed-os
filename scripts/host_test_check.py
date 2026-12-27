@@ -38,6 +38,8 @@ FILES = [
     "services/wifi-usb/src/rtl_rx.rs",
     # Its transmit descriptor, for a management frame, signed (R5a).
     "services/wifi-usb/src/rtl_tx.rs",
+    "services/wifi-usb/src/rtl_gain.rs",
+    "services/wifi-usb/src/rtl_iq.rs",
     "services/wifi-usb/src/rtl_power.rs",
     # A beacon or probe response read from the raw frame, for every radio that forwards frames.
     "lib/wifi/src/mgmt.rs",

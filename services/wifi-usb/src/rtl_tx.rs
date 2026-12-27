@@ -107,9 +107,19 @@ const LEGACY_RATES: [u8; 12] = [2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108];
 
 /// The rate mask for the firmware (`update_rate_mask`'s `ramask`, the legacy part of
 /// `sta->deflink.supp_rates[0]`): a bit for each rate the access point lists in its Supported Rates (1) and
-/// Extended Supported Rates (50) elements. Basic-rate flags (bit 7) are ignored; a rate this chip does not
-/// list is ignored; an element walk that would run past the end stops - the lengths are from the air.
+/// Extended Supported Rates (50) elements. Basic-rate flags (bit 7) are ignored here
+/// (`basic_rates` reads them); a rate this chip does not list is ignored; an element walk that would run past the end stops - the lengths are from the air.
 pub fn rate_mask(ies: &[u8]) -> u32 {
+    rates_where(ies, |_| true)
+}
+
+/// The rates the access point marks basic (bit 7), in the same bits: those every station on the network hears, so the
+/// ones an acknowledgement may go at (`rtl8188::ack_rates`).
+pub fn basic_rates(ies: &[u8]) -> u32 {
+    rates_where(ies, |r| r & 0x80 != 0)
+}
+
+fn rates_where(ies: &[u8], want: impl Fn(u8) -> bool) -> u32 {
     let mut mask = 0u32;
     let mut at = 0usize;
     while at + 2 <= ies.len() {
@@ -119,7 +129,7 @@ pub fn rate_mask(ies: &[u8]) -> u32 {
             break;
         }
         if id == 1 || id == 50 {
-            for &r in &ies[at + 2..end] {
+            for &r in ies[at + 2..end].iter().filter(|&&r| want(r)) {
                 if let Some(i) = LEGACY_RATES.iter().position(|&x| x == r & 0x7F) {
                     mask |= 1 << i;
                 }
@@ -237,6 +247,7 @@ mod tests {
         // A g-only network (no CCK): the four low bits clear.
         let g = [1, 8, 0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C];
         assert_eq!(rate_mask(&g), 0xFF0);
+        assert_eq!(basic_rates(&[1, 4, 0x82, 0x84, 0x0C, 0x98, 50, 1, 0xB0]), 1 | 1 << 1 | 1 << 6 | 1 << 8);
         assert_eq!(rate_mask(&[1, 9, 2]), 0, "an element longer than what is left stops the walk");
     }
 

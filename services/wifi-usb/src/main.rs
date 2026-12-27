@@ -36,6 +36,8 @@
 use godspeed as gs;
 use core::cell::RefCell;
 
+use godspeed::driver::delay;
+use godspeed::driver::wait::Budget;
 use godspeed::driver::bus::{UsbDevice, UsbError};
 use godspeed::ServiceContext;
 use godspeed_wifi::station::Station;
@@ -43,6 +45,8 @@ use godspeed_wifi::wire;
 
 mod rtl8188;
 mod rtl_fw;
+mod rtl_gain;
+mod rtl_iq;
 mod rtl_power;
 mod rtl_queues;
 // Read by `rx` (R3b): what the host's bulk IN hands up. Host-tested as well.
@@ -176,7 +180,8 @@ fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, link: &'l RefCell<rx::
                     }
                 }
             };
-            let (mac, queues, power) = bring_up(ctx, tx_paths)?;
+            let umc_cut_b = c & SYS_CFG_VENDOR_UMC != 0 && (c >> SYS_CFG_CHIP_VER_SHIFT) & 0xF == 1;
+            let (mac, queues, power) = bring_up(ctx, tx_paths, umc_cut_b)?;
             let is_8188r = power.is_8188r;
             if !rx::start(ctx) {
                 return None;
@@ -184,7 +189,7 @@ fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, link: &'l RefCell<rx::
             // What the power-off needs (R9): the efuse's word, and a UMC chip of cut B from `SYS_CFG`.
             let chip = rtl8188::Chip {
                 is_8188r,
-                umc_cut_b: c & SYS_CFG_VENDOR_UMC != 0 && (c >> SYS_CFG_CHIP_VER_SHIFT) & 0xF == 1,
+                umc_cut_b,
             };
             Some(station::Dongle::new(mac, FIRST_CHANNEL, queues, chip, power, link))
         }
@@ -223,7 +228,7 @@ const REPORT_CEILING_MS: u64 = 60_000;
 /// R1 (`docs/wifi-usb.md`): the efuse, then the power-on - Linux's order (`rtl8xxxu_init_device`) - and on
 /// through R2 and R3a. The dongle's own address, from its efuse, and how many transmit queues its endpoints
 /// serve, when every stage completed; `None` when one stopped, said where.
-fn bring_up(ctx: &ServiceContext, tx_paths: u8) -> Option<([u8; 6], u8, rtl_power::TxPower)> {
+fn bring_up(ctx: &ServiceContext, tx_paths: u8, umc_cut_b: bool) -> Option<([u8; 6], u8, rtl_power::TxPower)> {
     // How long each half took, for the log - `Deadline::elapsed_us` is the stdlib's measure of a wait. The
     // bound is a ceiling for the report only; every wait inside the efuse walk and the power-on is
     // bounded on its own (`rtl8188.rs`).
@@ -260,7 +265,8 @@ fn bring_up(ctx: &ServiceContext, tx_paths: u8) -> Option<([u8; 6], u8, rtl_powe
                     None => "from NORMAL_SIE_EP_TX",
                     Some(_) => "NORMAL_SIE_EP_TX read 0 - from the bulk OUT endpoints in its configuration descriptor",
                 }));
-            (c, q)
+            let chip = rtl8188::Chip { is_8188r: power.is_8188r, umc_cut_b };
+            (if c { true } else { from_warm(ctx, chip) }, q)
         }
         (c, q) => {
             ctx.log_fmt(format_args!(
@@ -316,6 +322,42 @@ fn bring_up(ctx: &ServiceContext, tx_paths: u8) -> Option<([u8; 6], u8, rtl_powe
         }
     }
 }
+
+/// The MAC is running from an earlier life of this driver, one that was killed and could not stop it. Linux powers
+/// the chip down whenever its driver stops (`rtl8xxxu_disable_device`), so its next start is from cold; a killed
+/// service cannot, so the next one does it here. Setting a running chip up again on top of itself left it failing
+/// every receive, or no longer answering on USB at all until it was unplugged (VisionFive, 2026-12-27). Whether the
+/// MAC is cold afterwards; one that is not is set up warm, as before, and said.
+///
+/// Receive is closed first and what the chip still holds given time to leave (`rtl8188::radio_off`, `rtl8xxxu_stop`'s
+/// order). A chip powered down with frames arriving came back failing its transfers, until it was powered down quiet.
+fn from_warm(ctx: &ServiceContext, chip: rtl8188::Chip) -> bool {
+    if let Err(why) = rtl8188::radio_off(ctx) {
+        ctx.log_fmt(format_args!("wifi-usb: the running radio was not quieted before the power-down - {}", why));
+    }
+    delay::hold_parked(ctx, Budget::ms(DRAIN_MS));
+    if let Err(why) = rtl8188::power_off(ctx, chip) {
+        ctx.log_fmt(format_args!("wifi-usb: the running chip was not powered down first - {}; set up as it is", why));
+        return false;
+    }
+    match rtl8188::mac_is_cold(ctx) {
+        Ok(true) => {
+            ctx.log("wifi-usb: the chip an earlier driver left running is powered down - starting from cold, as Linux does");
+            true
+        }
+        Ok(false) => {
+            ctx.log("wifi-usb: the chip was powered down and its MAC still reads warm - set up as it is");
+            false
+        }
+        Err(why) => {
+            ctx.log_fmt(format_args!("wifi-usb: the MAC's state after the power-down was not read - {}", why));
+            false
+        }
+    }
+}
+
+/// How long a quieted chip has to hand over what it had received: its buffer is 10 KiB, a millisecond of USB.
+const DRAIN_MS: u64 = 20;
 
 /// The channel R3a tunes to: 1, the first in every regulatory domain, so a beacon heard on it proves the
 /// receive path without a scan.
@@ -397,7 +439,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut dongle: Option<station::Dongle> = None;
     // What the radio has heard since it was last brought up (R3b), and the host's notices (`rx.rs`).
     // The link the station and the receive side share (`rx::Link`): owned here, for the service's life.
-    let link = RefCell::new(rx::Link::new());
+    let Ok(frames) = godspeed_wifi::rxq::RxQueue::alloc(&ctx) else {
+        ctx.log("wifi-usb: the link's queue could not be had, so the radio is not served");
+        godspeed::program::exit(&ctx, 1);
+    };
+    let link = RefCell::new(rx::Link::new(frames));
     let mut heard = rx::Heard::new(&link, host_name(&ctx));
     // The key-derivation primitives against their published vectors, once: the serve loop is entered again
     // on every replug, and this result does not change.
@@ -415,7 +461,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             match now {
                 Ok(Some((vid, pid, _))) => {
                     heard = rx::Heard::new(&link, host_name(&ctx));
-                    *link.borrow_mut() = rx::Link::new();
+                    link.borrow_mut().renew();
                     heard.ids = Some((vid, pid));
                     heard.place = where_bound(&ctx);
                     dongle = identify(&ctx, vid, pid, &link, &mut heard.sys_cfg);

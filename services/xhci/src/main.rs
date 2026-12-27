@@ -108,6 +108,8 @@ pub(crate) struct Parts {
     /// The Scratchpad Buffer Array, and the `MAX_SCRATCHPAD` page-aligned buffers it points at.
     pub(crate) sba: Part,
     pub(crate) scratch: Part,
+    /// The WiFi dongle's received transfers, one page a slot (`radio::RX_SLOTS`).
+    pub(crate) radio_rx: Part,
     /// The disk's own region (`msc`): its two rings, its command page and its data buffer.
     pub(crate) disk: Part,
 }
@@ -116,7 +118,7 @@ impl Parts {
     /// Every part, as the whole arena was zeroed before.
     fn zero(&self) {
         for p in [&self.dcbaa, &self.cmd_ring, &self.event_ring, &self.erst, &self.probe, &self.input_ctx,
-                  &self.data_buf, &self.config_buf, &self.slices, &self.sba, &self.scratch, &self.disk] {
+                  &self.data_buf, &self.config_buf, &self.slices, &self.sba, &self.scratch, &self.disk, &self.radio_rx] {
             p.zero();
         }
     }
@@ -139,14 +141,15 @@ fn lay_out(ctx: &ServiceContext, a: Arena) -> Option<Parts> {
         sba: l.take("scratchpad array", PAGE, PAGE)?,
         scratch: l.take("scratchpad", MAX_SCRATCHPAD * PAGE, PAGE)?,
         disk: l.take("disk", msc::DISK_REGION_BYTES, PAGE)?,
+        radio_rx: l.take("radio receive", radio::RX_SLOTS * radio::RX_SLOT, PAGE)?,
     }))();
     match laid {
         Ok(p) => {
             ctx.log_fmt(format_args!(
-                "xhci: arena laid out - DCBAA {:#x}, command ring {:#x}, event ring {:#x}, ERST {:#x}, probe {:#x}, input context {:#x}, data {:#x}, config {:#x}, slices {:#x}, scratchpad array {:#x}, scratchpad {:#x}, disk {:#x} ({} of {} bytes)",
+                "xhci: arena laid out - DCBAA {:#x}, command ring {:#x}, event ring {:#x}, ERST {:#x}, probe {:#x}, input context {:#x}, data {:#x}, config {:#x}, slices {:#x}, scratchpad array {:#x}, scratchpad {:#x}, disk {:#x}, radio {:#x} ({} of {} bytes)",
                 p.dcbaa.offset(), p.cmd_ring.offset(), p.event_ring.offset(), p.erst.offset(), p.probe.offset(),
                 p.input_ctx.offset(), p.data_buf.offset(), p.config_buf.offset(), p.slices.offset(),
-                p.sba.offset(), p.scratch.offset(), p.disk.offset(), l.used(), l.len()));
+                p.sba.offset(), p.scratch.offset(), p.disk.offset(), p.radio_rx.offset(), l.used(), l.len()));
             Some(p)
         }
         Err(e) => {
@@ -179,32 +182,41 @@ pub(crate) struct EvMail {
     /// instead of waiting out a deadline for an answer that already came and was discarded.
     cc: [u32; 32],
     /// The same completion filed again by ENDPOINT, for a slot that has more than one in flight: the
-    /// WiFi dongle's EP0 and its armed bulk IN share a slot (U2b), and a completion for one must never
-    /// be collected as the other's. `have` keeps its meaning for every other consumer. `take_bulk`
-    /// leaves the slot's `have` bit set, which nothing acts on: only a keyboard's or mouse's slot is
-    /// re-armed from `have`, and the dongle is never one.
+    /// WiFi dongle's EP0 and its armed bulk INs share a slot (U2b), and a completion for one must never
+    /// be collected as the other's: the bulk IN's are kept apart, in `radio`. `have` keeps its meaning for
+    /// every other consumer.
     ep0_have: u32,
     ep0_cc: [u32; 32],
-    bulk_have: u32,
-    bulk_cc: [u32; 32],
-    /// The bulk completion's residual (the transfer event's bits 23:0): what was NOT transferred.
-    bulk_res: [u32; 32],
     /// The TRB the filed completion retires (the transfer event's pointer), so a waiter with ONE TD
     /// in flight can tell its own completion from a stale one for the same slot (`take_trb`).
     trb: [u64; 32],
+    /// The dongle's bulk IN completions, `(completion, residual)`, oldest first: it has up to `radio::RX_SLOTS` in
+    /// flight, and one place would keep only the last of those another consumer dequeued.
+    radio: [(u32, u32); radio::RX_SLOTS],
+    radio_n: usize,
+    /// The slot and endpoint those are for; slot 0, which no device has, for none.
+    radio_ep: (u32, u32),
 }
 
 impl EvMail {
     pub(crate) fn new() -> Self {
         Self {
-            have: 0, cc: [0; 32], ep0_have: 0, ep0_cc: [0; 32], bulk_have: 0, bulk_cc: [0; 32], bulk_res: [0; 32],
-            trb: [0; 32],
+            have: 0, cc: [0; 32], ep0_have: 0, ep0_cc: [0; 32],
+            trb: [0; 32], radio: [(0, 0); radio::RX_SLOTS], radio_n: 0, radio_ep: (0, 0),
         }
     }
 
     /// File a completion belonging to a consumer other than the one that dequeued it. `ep` is the
     /// transfer event's endpoint ID (DCI), `res` its residual and `trb` the TRB it retires.
     pub(crate) fn put(&mut self, sid: u32, ep: u32, cc: u32, res: u32, trb: u64) {
+        if (sid, ep) == self.radio_ep {
+            // Never more than are in flight; a stray past that is dropped, as `radio::bulk_done` drops one.
+            if let Some(e) = self.radio.get_mut(self.radio_n) {
+                *e = (cc, res);
+                self.radio_n += 1;
+            }
+            return;
+        }
         if sid < 32 {
             self.have |= 1 << sid;
             self.cc[sid as usize] = cc;
@@ -212,10 +224,6 @@ impl EvMail {
             if ep == 1 {
                 self.ep0_have |= 1 << sid;
                 self.ep0_cc[sid as usize] = cc;
-            } else {
-                self.bulk_have |= 1 << sid;
-                self.bulk_cc[sid as usize] = cc;
-                self.bulk_res[sid as usize] = res;
             }
         }
     }
@@ -226,7 +234,6 @@ impl EvMail {
         let mask = match keep { Some(s) if s < 32 => 1u32 << s, _ => 0 };
         self.have &= mask;
         self.ep0_have &= mask;
-        self.bulk_have &= mask;
     }
 
     /// Collect this slot's EP0 completion, if one was filed - never an endpoint's beside it.
@@ -239,13 +246,24 @@ impl EvMail {
         None
     }
 
-    /// Collect this slot's non-EP0 completion, if one was filed: `(completion, residual)`.
-    pub(crate) fn take_bulk(&mut self, sid: u32) -> Option<(u32, u32)> {
-        if sid < 32 && self.bulk_have & (1 << sid) != 0 {
-            self.bulk_have &= !(1 << sid);
-            return Some((self.bulk_cc[sid as usize], self.bulk_res[sid as usize]));
+    /// Whose bulk IN completions `put` keeps in order for [`Self::take_radio`]: the bound dongle's, or none.
+    pub(crate) fn follow_radio(&mut self, ep: Option<(u32, u32)>) {
+        let ep = ep.unwrap_or((0, 0));
+        if ep != self.radio_ep {
+            self.radio_ep = ep;
+            self.radio_n = 0;
         }
-        None
+    }
+
+    /// The dongle's oldest filed bulk IN completion: `(completion, residual)`.
+    pub(crate) fn take_radio(&mut self) -> Option<(u32, u32)> {
+        if self.radio_n == 0 {
+            return None;
+        }
+        let first = self.radio[0];
+        self.radio.copy_within(1..self.radio_n, 0);
+        self.radio_n -= 1;
+        Some(first)
     }
 
     /// Collect this slot's completion only if it retires `want`, the one TRB its waiter has in flight
@@ -256,7 +274,6 @@ impl EvMail {
     pub(crate) fn take_trb(&mut self, sid: u32, want: u64) -> Option<Result<u32, u64>> {
         if sid < 32 && self.have & (1 << sid) != 0 {
             self.have &= !(1 << sid);
-            self.bulk_have &= !(1 << sid);
             self.ep0_have &= !(1 << sid);
             let i = sid as usize;
             return Some(if self.trb[i] == want { Ok(self.cc[i]) } else { Err(self.trb[i]) });
@@ -283,16 +300,16 @@ impl EvMail {
 // and the buffers are parts after the device slices (`Parts`), sized in the arena's
 // size: the supervisor's `dma_pages` for `xhci`, which is the only statement of it.
 // Hub enumeration needs several slices live at once - the hub's own slice plus each downstream
-// device's - so MAX_SLICES is larger than MAX_HID (docs/usb-hub.md). The arena is 336 pages:
+// device's - so MAX_SLICES is larger than MAX_HID (docs/usb-hub.md). The arena is 344 pages:
 // the controller's 7 + 10 slices of 4 (40) + the SBA (1) = 48, then 256 of scratchpad, then the
-// disk's 32 (`msc::DISK_REGION_BYTES`); `lay_out` refuses, naming the part, an arena that is short.
+// disk's 32 (`msc::DISK_REGION_BYTES`), then the dongle's 8 (`radio::RX_SLOTS`); `lay_out` refuses, naming the part, an arena that is short.
 //
 // Ten, not six, since 2026-10-25: a USB3 hub is TWO hubs to this driver, its USB2 half and its
 // SuperSpeed half, each holding a slice. The Wyse has two such hubs, which is four slices before
 // anything is plugged in, and a keyboard, the WiFi dongle and the boot stick made seven. The seventh
 // had no slice. Ten leaves room for a mouse and a hub more.
 const MAX_SLICES: usize = 10; // per-device DMA slices (bound HIDs + transient hub/enum)
-const MAX_SCRATCHPAD: usize = 256; // arena room = 336 pages - 48 - the disk's 32
+const MAX_SCRATCHPAD: usize = 256; // arena room = 344 pages - 48 - the disk's 32 - the dongle's 8
 
 /// Counter ticks in `ms` milliseconds, exactly as the SDK's `duration_cycles` computes them: never 0,
 /// and 1 on a machine whose counter the kernel could not calibrate. For the tick-domain instruments
@@ -5217,6 +5234,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // and either one owes the endpoint a re-arm - so the set spans them. Per pass, but the disk's
             // entry is kept (above).
             eaten.keep_only(disk.as_ref().map(|d| d.slot));
+            eaten.follow_radio(radio.as_ref().filter(|r| r.in_dci != 0).map(|r| (r.slot, r.in_dci)));
             if disk_lost_carry {
                 if let Some(d) = disk.as_mut() {
                     d.mark_lost();
@@ -5539,6 +5557,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // a storm, not a busy moment. The next pass drains the rest; nothing is lost.
             let seg_a = wait::ticks(&ctx);          // block serving + HID re-arm, before the drain
             seg_serve = seg_serve.wrapping_add(seg_a.wrapping_sub(work_t0));
+            if let Some(r) = radio.as_mut() {
+                radio::filed(&ctx, r, &mut eaten);
+            }
             let mut drained = 0u32;
             loop {
                 drained += 1;
@@ -6294,9 +6315,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // The dongle's bulk IN: a completion another consumer dequeued and filed this pass, and a
             // `NOTE_BULK_IN` its driver's queue refused, sent again (U2b).
             if let Some(r) = radio.as_mut() {
-                if let Some((cc, res)) = eaten.take_bulk(r.slot) {
-                    radio::bulk_done(&ctx, r, cc, res);
-                }
+                radio::filed(&ctx, r, &mut eaten);
                 radio::service(&ctx, r);
             }
             if disk_gone {

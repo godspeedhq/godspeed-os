@@ -7,21 +7,21 @@
 //!
 //! **U2a (2026-10-06): who it is, and its control transfers, both directions.** That is everything
 //! `wifi-usb`'s bring-up asks of a host up to and including the firmware, the MAC, baseband and RF tables
-//! and the channel (R1 to R3a). **U2b: the bulk IN** that carries received frames - one transfer kept
-//! armed, held when it completes, `NOTE_BULK_IN` told, collected by `OP_BULK_IN`, as `dwc2` does. **U2c:
+//! and the channel (R1 to R3a). **U2b: the bulk IN** that carries received frames - a ring of `RX_SLOTS` kept
+//! armed (one, until 2026-12-27), each held when it completes, `NOTE_BULK_IN` told, collected by `OP_BULK_IN`, as `dwc2` does. **U2c:
 //! the bulk OUTs** that carry sent frames - `OP_BULK_OUT`, one frame at a time, waited for, as `dwc2`
 //! sends them.
 //!
 //! **Where it lives in the arena.** In the device slice it was enumerated into, kept as a keyboard's is,
 //! and a dongle has no interrupt endpoint to use the slice's last two pages for: the EP0 ring is the
 //! slice's EP0 page; the report page holds a control transfer's data stage, the bulk OUT rings and the
-//! bulk IN ring (`OUT_RINGS_AT`, `IN_RING_AT`); the interrupt-ring page is the bulk IN's receive buffer.
-//! A frame to send is staged in the data buffer (`Parts::data_buf`), which only enumeration otherwise uses. No new arena, so no
-//! kernel change.
+//! bulk IN ring (`OUT_RINGS_AT`, `IN_RING_AT`); the interrupt-ring page is unused.
+//! What it receives lands in a part of its own (`Parts::radio_rx`, `RX_SLOTS` pages). A frame to send is staged in the
+//! data buffer (`Parts::data_buf`), which only enumeration otherwise uses.
 //!
 //! **Matched by slot AND endpoint (U2b).** EP0 and the armed bulk IN share the dongle's slot, so every
 //! completion is told apart by the transfer event's endpoint ID, and one filed by another consumer is filed
-//! by endpoint too (`EvMail::take_ep0`, `take_bulk`).
+//! by endpoint too (`EvMail::take_ep0`, `take_radio`).
 //!
 //! A completion belonging to someone else - a keystroke - is filed in the caller's `EvMail`, as the disk
 //! path files it, so the caller re-arms that endpoint.
@@ -36,17 +36,14 @@ use gs::driver::wait::{self, Budget};
 
 use crate::msc::POLL_GRANULARITY;
 use crate::{
-    device_ctx_off, ep0_hw_dequeue, ep0_tr_off, EP0_RING_BYTES, int_tr_off, next_event_at, report_off, reset_endpoint, EvMail,
+    device_ctx_off, ep0_hw_dequeue, ep0_tr_off, EP0_RING_BYTES, next_event_at, report_off, reset_endpoint, EvMail,
     TRB_DATA_STAGE, TRB_LINK, TRB_NORMAL, TRB_SETUP_STAGE, TRB_SIZE, TRB_STATUS_STAGE, TRB_TRANSFER_EVENT,
 };
 
 /// The bulk IN ring: the second half of the slice's report page, whose first half holds EP0's data stage
-/// (`usbfn::CONTROL_MAX` bytes) and the bulk OUT rings (`OUT_RINGS_AT`). Its received transfer lands in the slice's interrupt-ring page, which the
-/// dongle has no interrupt endpoint to use - a data buffer, so the VL805 reading past the EP0 ring into it
-/// does no harm.
+/// (`usbfn::CONTROL_MAX` bytes) and the bulk OUT rings (`OUT_RINGS_AT`).
 pub const IN_RING_AT: usize = 0x800;
 pub const IN_RING_BYTES: usize = 0x800;
-const _: () = assert!(usbfn::BULK_IN_MAX <= 0x1000);
 
 /// The bulk OUT rings (U2c): up to three, in the report page between EP0's data stage and the IN ring,
 /// each followed by a 64-byte gap. The VL805 reads the 64 bytes after any TRB it fetches; past a ring's
@@ -105,14 +102,36 @@ pub fn parse_eps(dma: &Part, off: usize, len: usize) -> Eps {
     e
 }
 
-/// The bulk IN's state: nothing armed, a transfer armed, a completed transfer held for `wifi-usb` (its
-/// length), or a failed one (its completion code) waiting for the next ask to repair the endpoint.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Rx {
-    Off,
-    Armed,
-    Held(usize),
-    Failed(u32),
+/// The bulk IN's receive ring: `RX_SLOTS` transfers, each into its own page of `Parts::radio_rx`. Every free slot is
+/// armed at once, so the controller goes from one received frame to the next with nobody in between, and a completed
+/// one is held, oldest first, until `wifi-usb` collects it (`OP_BULK_IN`), which arms its slot again. It was ONE
+/// transfer, armed again only when collected: between the two the dongle had nowhere to put a frame, its own small
+/// buffer filled, and what it could not acknowledge the access point sent again, 12% of a download on the VisionFive
+/// (2026-12-27). `dwc2` keeps the same eight (`RX_SLOTS` there) for the same reason.
+pub const RX_SLOTS: usize = 8;
+pub const RX_SLOT: usize = 0x1000;
+const _: () = assert!(usbfn::BULK_IN_MAX <= RX_SLOT);
+const _: () = assert!((RX_SLOTS + 2) * TRB_SIZE <= IN_RING_BYTES);
+
+struct Rx {
+    len: [usize; RX_SLOTS],
+    /// The oldest held slot; `held` completed ones from there, then `armed` in flight.
+    head: usize,
+    held: usize,
+    armed: usize,
+    /// A transfer failed (its completion code): the endpoint stopped, what was armed behind it will not run, and the
+    /// next ask repairs it.
+    failed: Option<u32>,
+}
+
+impl Rx {
+    fn new() -> Self {
+        Rx { len: [0; RX_SLOTS], head: 0, held: 0, armed: 0, failed: None }
+    }
+    /// Something for the driver to ask about: a transfer held, or a failure to repair.
+    fn waiting(&self) -> bool {
+        self.held > 0 || self.failed.is_some()
+    }
 }
 
 /// The dongle this host binds: a Realtek RTL8188CUS, the one `wifi-usb` drives - the same pair `dwc2` binds.
@@ -180,7 +199,7 @@ pub struct Radio {
     /// milliseconds for as long as a package held the dongle (VisionFive, 2026-10-24), as `nic-driver`'s radio
     /// bridge did before its `gone` (`backlog/fixed/88`).
     driver_gone: bool,
-    in_repairs: u32,
+    in_repairs: Repairs,
     /// Transfers received and failed, for the log.
     rx_frames: u32,
     rx_failed: u32,
@@ -190,7 +209,7 @@ pub struct Radio {
     n_out: usize,
     out_cur: [usize; MAX_OUT],
     out_pcs: [u32; MAX_OUT],
-    out_repairs: u32,
+    out_repairs: Repairs,
     tx_frames: u32,
     tx_failed: u32,
     /// Notices the driver took in place of an answer and named in an `OP_SYNC` (`usbfn::OP_SYNC`), sent
@@ -206,9 +225,9 @@ pub struct Radio {
 impl Radio {
     pub fn new(slot: u32, dev_idx: usize, port: u32, ids: u32) -> Self {
         Radio { slot, dev_idx, port, ids, gen: 0, hub_slot: 0, hub_port: 0, cur: EP0_RUNTIME_START, pcs: 1, repairs: 0, checked: false,
-                in_dci: 0, in_mps: 0, in_cur: 0, in_pcs: 1, rx: Rx::Off, note_owed: false, driver_gone: false, in_repairs: 0,
+                in_dci: 0, in_mps: 0, in_cur: 0, in_pcs: 1, rx: Rx::new(), note_owed: false, driver_gone: false, in_repairs: Repairs::new(),
                 rx_frames: 0, rx_failed: 0,
-                out_dci: [0; MAX_OUT], n_out: 0, out_cur: [0; MAX_OUT], out_pcs: [1; MAX_OUT], out_repairs: 0,
+                out_dci: [0; MAX_OUT], n_out: 0, out_cur: [0; MAX_OUT], out_pcs: [1; MAX_OUT], out_repairs: Repairs::new(),
                 tx_frames: 0, tx_failed: 0, sync_bulk: false, sync_radio: false, syncs: 0, last_req: None }
     }
 
@@ -218,7 +237,7 @@ impl Radio {
         self.in_mps = mps;
         self.in_cur = 0;
         self.in_pcs = 1;
-        self.rx = Rx::Off;
+        self.rx = Rx::new();
     }
 
     /// The bulk OUTs configured at bind (U2c), in descriptor order, their rings zeroed there.
@@ -255,8 +274,49 @@ const MAX_UNRELATED: u32 = 4096;
 /// Tries for `OP_CONTROL`, as `dwc2`'s `CONTROL_TRIES`: a transient on the bus is retried; `OP_CONTROL_ONCE`
 /// gets one, for a transfer that must not reach the device twice (a firmware block).
 const CONTROL_TRIES: u32 = 4;
-/// Endpoint repairs allowed in one pass before the dongle is given up on until the next enumeration.
+/// Endpoint repairs allowed: for EP0 in one pass, before the dongle is given up on until the next enumeration; for a
+/// bulk endpoint in one run of failures ([`Repairs`]).
 const MAX_REPAIRS: u32 = 8;
+/// How long a bulk endpoint must go without a repair for its count to start again.
+const REPAIR_QUIET_MS: u64 = 1000;
+/// Commands a pass may have issued before a bulk repair is refused: the command ring is one page a pass and does not
+/// wrap (256 TRBs), a repair takes two, and the rest is kept for the walk and for releasing slots.
+const REPAIR_CMD_LIMIT: usize = 224;
+
+/// A bulk endpoint's repairs, bounded as a RUN: at most `MAX_REPAIRS` with less than `REPAIR_QUIET_MS` between them.
+/// It was a count for the whole binding, and starting the dongle's driver costs at least one repair (the chip's
+/// reset fails the transfer the host has armed), so after some eight restarts the radio could no longer receive
+/// until it was unplugged, and nothing said so (VisionFive, 2026-12-27).
+struct Repairs {
+    run: u32,
+    last: Option<wait::Since>,
+}
+
+impl Repairs {
+    fn new() -> Self {
+        Repairs { run: 0, last: None }
+    }
+
+    /// Whether one more may be done now, counted if so. The first refusal of a run is said.
+    fn allow(&mut self, ctx: &ServiceContext, what: &str, cmd_idx: usize) -> bool {
+        if self.last.as_ref().map_or(true, |t| t.passed(ctx, Budget::ms(REPAIR_QUIET_MS))) {
+            self.run = 0;
+        }
+        let full = cmd_idx >= REPAIR_CMD_LIMIT;
+        if self.run >= MAX_REPAIRS || full {
+            if self.run <= MAX_REPAIRS {
+                self.run = MAX_REPAIRS + 1;
+                ctx.log_fmt(format_args!("xhci: the radio's {} endpoint is not repaired again - {}", what,
+                    if full { "this pass has no room for more commands; `restart xhci` starts a new one" }
+                    else { "eight repairs in a row did not hold; tried again when it has been quiet for a second" }));
+            }
+            return false;
+        }
+        self.run += 1;
+        self.last = Some(wait::Since::now(ctx));
+        true
+    }
+}
 
 /// The controller state a radio request needs, gathered so the calls stay readable.
 pub struct Hc<'a> {
@@ -338,9 +398,7 @@ fn control_once(
 
     let mut deadline = wait::Deadline::start(ctx, Budget::ms(CONTROL_MS));
     let mut unrelated = 0u32;
-    if let Some((cc, res)) = eaten.take_bulk(r.slot) {
-        bulk_done(ctx, r, cc, res);
-    }
+    filed(ctx, r, eaten);
     if let Some(cc) = eaten.take_ep0(r.slot) {
         return finish(hc, r, data, len, data_in, cc);
     }
@@ -518,6 +576,7 @@ pub fn serve(
     let Some(reply) = gs::ipc::take_sent_cap(ctx) else { return Served::Done };
     let mut radio = radio;
     if let Some(r) = radio.as_deref_mut() {
+        filed(ctx, r, eaten);
         r.last_req = Some(wait::Since::now(ctx));
     }
     // `OP_SYNC`: never answered (`usbfn::OP_SYNC`) - the reply capability given back, the named notice
@@ -555,7 +614,7 @@ pub fn serve(
                 out[1] = usbfn::ST_NO_DEVICE;
                 2
             }
-            Some(r) => bulk_in_request(ctx, hc, r, &mut out, ev_idx, ev_cycle, cmd_idx),
+            Some(r) => bulk_in_request(ctx, hc, r, &mut out, ev_idx, ev_cycle, cmd_idx, eaten),
         };
         let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&out[..n]));
         return Served::Done;
@@ -729,46 +788,79 @@ const SUPERVISOR: &str = "supervisor";
 #[allow(clippy::too_many_arguments)]
 fn bulk_in_request(
     ctx: &ServiceContext, hc: &Hc, r: &mut Radio, out: &mut [u8],
-    ev_idx: &mut usize, ev_cycle: &mut u32, cmd_idx: &mut usize,
+    ev_idx: &mut usize, ev_cycle: &mut u32, cmd_idx: &mut usize, eaten: &mut EvMail,
 ) -> usize {
     if r.in_dci == 0 {
         out[1] = usbfn::ST_FAILED;
         return 2;
     }
-    let mut n = 2;
-    match r.rx {
-        Rx::Held(len) => {
-            let buf = int_tr_off(r.dev_idx);
-            for (i, b) in out[2..2 + len].iter_mut().enumerate() {
-                *b = hc.dma.slices.read8(buf + i);
-            }
-            n = 2 + len;
-            r.rx = Rx::Off;
-            r.note_owed = false;
+    if r.rx.failed.is_some() {
+        // What was held before the failure is still good, and goes first when the repair is refused.
+        if repair_in(ctx, hc, r, ev_idx, ev_cycle, cmd_idx, eaten) {
+            r.rx.failed = None;
+        } else if r.rx.held == 0 {
+            out[1] = usbfn::ST_FAILED;
+            return 2;
         }
-        Rx::Failed(_) => {
-            if !repair_in(ctx, hc, r, ev_idx, ev_cycle, cmd_idx) {
-                out[1] = usbfn::ST_FAILED;
-                return 2;
-            }
-            r.rx = Rx::Off;
-        }
-        Rx::Off | Rx::Armed => {}
     }
-    if r.rx == Rx::Off {
-        arm(hc, r);
+    let mut n = 2;
+    if r.rx.held > 0 {
+        let slot = r.rx.head;
+        let len = r.rx.len[slot];
+        copy_out(&hc.dma.radio_rx, slot * RX_SLOT, &mut out[2..2 + len]);
+        n = 2 + len;
+        r.rx.head = (slot + 1) % RX_SLOTS;
+        r.rx.held -= 1;
+    }
+    r.note_owed &= r.rx.waiting();
+    if r.rx.failed.is_none() {
+        let before = r.rx.armed;
+        while r.rx.held + r.rx.armed < RX_SLOTS {
+            arm(hc, r);
+        }
+        if r.rx.armed != before {
+            hc.mmio.write32(hc.dboff + r.slot as usize * 4, r.in_dci);
+        }
     }
     out[1] = usbfn::ST_OK;
     n
 }
 
-/// Arm one bulk IN transfer of `usbfn::BULK_IN_MAX` bytes (a multiple of the packet size, so the device
-/// never sends more than fits) into the slice's interrupt-ring page. Interrupt On Completion and On Short
+/// `out.len()` bytes from `at` in `p`, eight at a time: a frame a byte at a time is 1,500 separate reads.
+fn copy_out(p: &Part, at: usize, out: &mut [u8]) {
+    let mut o = at;
+    let mut words = out.chunks_exact_mut(8);
+    for w in &mut words {
+        w.copy_from_slice(&p.read64(o).to_le_bytes());
+        o += 8;
+    }
+    for (i, b) in words.into_remainder().iter_mut().enumerate() {
+        *b = p.read8(o + i);
+    }
+}
+
+/// `data` to the start of `p`, eight bytes at a time.
+fn copy_in(p: &Part, data: &[u8]) {
+    let mut o = 0;
+    let words = data.chunks_exact(8);
+    let rest = words.remainder();
+    for w in words {
+        p.write64(o, u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
+        o += 8;
+    }
+    for (i, &b) in rest.iter().enumerate() {
+        p.write8(o + i, b);
+    }
+}
+
+/// Queue one bulk IN transfer of `usbfn::BULK_IN_MAX` bytes (a multiple of the packet size, so the device
+/// never sends more than fits) into the ring's next free slot; the caller rings the doorbell once for all it queued. Interrupt On Completion and On Short
 /// Packet, so a transfer shorter than the buffer - every frame - completes at once. The Link is written
 /// eagerly, as EP0's is (the VL805, `control_once`).
 fn arm(hc: &Hc, r: &mut Radio) {
     let ring = report_off(r.dev_idx) + IN_RING_AT;
-    let bp = hc.dma.slices.phys_at(int_tr_off(r.dev_idx));
+    let slot = (r.rx.head + r.rx.held + r.rx.armed) % RX_SLOTS;
+    let bp = hc.dma.radio_rx.phys_at(slot * RX_SLOT);
     let t = ring + r.in_cur;
     hc.dma.slices.write32(t, bp as u32);
     hc.dma.slices.write32(t + 4, (bp >> 32) as u32);
@@ -784,28 +876,38 @@ fn arm(hc: &Hc, r: &mut Radio) {
         r.in_cur = 0;
         r.in_pcs ^= 1;
     }
-    r.rx = Rx::Armed;
-    hc.mmio.write32(hc.dboff + r.slot as usize * 4, r.in_dci);
+    r.rx.armed += 1;
+}
+
+/// The IN completions another consumer of the event ring filed for the dongle, oldest first. Before any newer one is
+/// taken straight from the ring: the slots are in completion order.
+pub fn filed(ctx: &ServiceContext, r: &mut Radio, eaten: &mut EvMail) {
+    while let Some((cc, res)) = eaten.take_radio() {
+        bulk_done(ctx, r, cc, res);
+    }
 }
 
 /// The bulk IN's completion, from whichever consumer dequeued it: a transfer held and `wifi-usb` told,
 /// or a failure kept for the next ask to repair. A completion with nothing armed is stray and ignored.
 pub fn bulk_done(ctx: &ServiceContext, r: &mut Radio, cc: u32, res: u32) {
-    if r.rx != Rx::Armed {
+    if r.rx.armed == 0 {
         return;
     }
     if cc == 1 || cc == 13 {
         let len = usbfn::BULK_IN_MAX.saturating_sub(res as usize);
-        r.rx = Rx::Held(len);
+        r.rx.len[(r.rx.head + r.rx.held) % RX_SLOTS] = len;
+        r.rx.held += 1;
+        r.rx.armed -= 1;
         r.rx_frames = r.rx_frames.wrapping_add(1);
         if r.rx_frames == 1 {
             ctx.log_fmt(format_args!("xhci: {}'s first bulk IN transfer - {} bytes (U2b)", r.what(), len));
         }
         r.note_owed = !tell_bulk(ctx, &mut r.driver_gone);
     } else {
-        r.rx = Rx::Failed(cc);
+        r.rx.failed = Some(cc);
+        r.rx.armed = 0;
         r.rx_failed = r.rx_failed.wrapping_add(1);
-        if r.rx_failed <= 3 {
+        if r.rx_failed <= 3 || r.rx_failed.is_power_of_two() {
             ctx.log_fmt(format_args!(
                 "xhci: {}'s bulk IN transfer failed - cc={} ({} so far); repaired on the next ask", r.what(),
                 cc, r.rx_failed));
@@ -817,8 +919,8 @@ pub fn bulk_done(ctx: &ServiceContext, r: &mut Radio, cc: u32, res: u32) {
 
 /// Once a pass: the notices named in an `OP_SYNC`, again, once the driver is between requests; then a
 /// `NOTE_BULK_IN` the driver's queue refused (or that a sync left owed), sent again while a transfer is
-/// still held or failed. Nothing is armed until the held transfer is collected, so a notice lost for good
-/// would stop receive for good.
+/// still held or failed. A full ring arms nothing until a transfer is collected, so a notice lost for good would stop
+/// receive for good.
 pub fn service(ctx: &ServiceContext, r: &mut Radio) {
     if (r.sync_bulk || r.sync_radio)
         && r.last_req.as_ref().map_or(true, |t| t.passed(ctx, Budget::ms(DRIVER_QUIET_MS)))
@@ -831,7 +933,7 @@ pub fn service(ctx: &ServiceContext, r: &mut Radio) {
             r.note_owed = true;
         }
     }
-    if r.note_owed && matches!(r.rx, Rx::Held(_) | Rx::Failed(_)) {
+    if r.note_owed && r.rx.waiting() {
         r.note_owed = !tell_bulk(ctx, &mut r.driver_gone);
     }
 }
@@ -858,18 +960,19 @@ fn tell_bulk(ctx: &ServiceContext, gone: &mut bool) -> bool {
 }
 
 /// The bulk IN after a failed transfer: its ring cleared and the endpoint reset to the ring's start
-/// (`reset_endpoint`: Reset Endpoint from Halted, then Set TR Dequeue), bounded per pass.
+/// (`reset_endpoint`: Reset Endpoint from Halted, then Set TR Dequeue), bounded ([`Repairs`]).
 fn repair_in(
     ctx: &ServiceContext, hc: &Hc, r: &mut Radio, ev_idx: &mut usize, ev_cycle: &mut u32, cmd_idx: &mut usize,
+    eaten: &mut EvMail,
 ) -> bool {
-    if r.in_repairs >= MAX_REPAIRS {
+    if !r.in_repairs.allow(ctx, "bulk IN", *cmd_idx) {
         return false;
     }
-    r.in_repairs += 1;
     let ring = report_off(r.dev_idx) + IN_RING_AT;
     for off in (0..IN_RING_BYTES).step_by(4) {
         hc.dma.slices.write32(ring + off, 0);
     }
+    let halted = ep_halted(hc, r, r.in_dci);
     if !reset_endpoint(
         ctx, hc.dma, hc.mmio, hc.dboff, hc.ir0, r.slot, r.in_dci, ring, device_ctx_off(r.dev_idx), hc.ctx_size,
         ev_idx, ev_cycle, cmd_idx,
@@ -878,7 +981,31 @@ fn repair_in(
     }
     r.in_cur = 0;
     r.in_pcs = 1;
+    if halted {
+        clear_halt(ctx, hc, r, r.in_dci, ev_idx, ev_cycle, eaten);
+    }
     true
+}
+
+/// Is the controller's endpoint Halted (xHCI 6.2.3), the one state `reset_endpoint` leaves by Reset Endpoint?
+fn ep_halted(hc: &Hc, r: &Radio, dci: u32) -> bool {
+    hc.dma.slices.read32(device_ctx_off(r.dev_idx) + dci as usize * hc.ctx_size) & 0x7 == 2
+}
+
+/// `CLEAR_FEATURE(ENDPOINT_HALT)` for `dci`, after a Reset Endpoint: that command starts the CONTROLLER's data toggle
+/// again at DATA0, and this is what starts the dongle's (USB 2.0 9.4.5). Without it the two could disagree, and on the
+/// VisionFive (2026-12-27) they did, after a driver killed while frames were arriving: the next transfer failed, was
+/// repaired back into the same disagreement, and so on, with a frame getting through now and then.
+fn clear_halt(
+    ctx: &ServiceContext, hc: &Hc, r: &mut Radio, dci: u32, ev_idx: &mut usize, ev_cycle: &mut u32, eaten: &mut EvMail,
+) {
+    let ep = (dci / 2) as u8 | if dci & 1 != 0 { 0x80 } else { 0 };
+    let cc = control_once(ctx, hc, r, &[0x02, 0x01, 0, 0, ep, 0, 0, 0], &mut [], 0, false, ev_idx, ev_cycle, eaten);
+    if cc != Some(1) {
+        ctx.log_fmt(format_args!(
+            "xhci: {} did not take the clear of endpoint {:#04x} (cc={}, 0 = no answer) - its next transfer may fail again",
+            r.what(), ep, cc.unwrap_or(0)));
+    }
 }
 
 /// `OP_BULK_OUT`: `p` is `[op, out, transfer...]`, `out` the OUT endpoint's position in the configuration
@@ -897,9 +1024,7 @@ fn bulk_out(
     if idx >= r.n_out || data.is_empty() || data.len() > OUT_FRAME_MAX {
         return usbfn::ST_BAD_REQUEST;
     }
-    for (i, &b) in data.iter().enumerate() {
-        hc.dma.data_buf.write8(i, b);
-    }
+    copy_in(&hc.dma.data_buf, data);
     let dci = r.out_dci[idx];
     let ring = report_off(r.dev_idx) + out_ring_at(idx);
     let bp = hc.dma.data_buf.phys();
@@ -950,33 +1075,32 @@ fn bulk_out(
         return usbfn::ST_OK;
     }
     r.tx_failed = r.tx_failed.wrapping_add(1);
-    if r.tx_failed <= 3 {
+    if r.tx_failed <= 3 || r.tx_failed.is_power_of_two() {
         ctx.log_fmt(format_args!(
             "xhci: {}'s bulk OUT {} failed - cc={} (0 = no completion within {} ms), {} byte(s); endpoint state {} ({} so far)", r.what(),
             idx, cc.unwrap_or(0), OUT_MS, data.len(),
             hc.dma.slices.read32(device_ctx_off(r.dev_idx) + dci as usize * hc.ctx_size) & 0x7, r.tx_failed));
     }
-    if !repair_out(ctx, hc, r, idx, ev_idx, ev_cycle, cmd_idx) && r.tx_failed <= 3 {
+    if !repair_out(ctx, hc, r, idx, ev_idx, ev_cycle, cmd_idx, eaten) && r.tx_failed <= 3 {
         ctx.log_fmt(format_args!("xhci: {}'s bulk OUT could not be repaired - the next frame may not go out", r.what()));
     }
     usbfn::ST_FAILED
 }
 
 /// A bulk OUT after a failed or unanswered frame: its ring cleared and the endpoint reset to the ring's
-/// start (`reset_endpoint` stops a running endpoint first), bounded per pass - the command ring is one page
-/// per pass and does not wrap.
+/// start (`reset_endpoint` stops a running endpoint first), bounded ([`Repairs`]).
 fn repair_out(
     ctx: &ServiceContext, hc: &Hc, r: &mut Radio, idx: usize, ev_idx: &mut usize, ev_cycle: &mut u32,
-    cmd_idx: &mut usize,
+    cmd_idx: &mut usize, eaten: &mut EvMail,
 ) -> bool {
-    if r.out_repairs >= MAX_REPAIRS {
+    if !r.out_repairs.allow(ctx, "bulk OUT", *cmd_idx) {
         return false;
     }
-    r.out_repairs += 1;
     let ring = report_off(r.dev_idx) + out_ring_at(idx);
     for off in (0..OUT_RING_BYTES).step_by(4) {
         hc.dma.slices.write32(ring + off, 0);
     }
+    let halted = ep_halted(hc, r, r.out_dci[idx]);
     if !reset_endpoint(
         ctx, hc.dma, hc.mmio, hc.dboff, hc.ir0, r.slot, r.out_dci[idx], ring, device_ctx_off(r.dev_idx),
         hc.ctx_size, ev_idx, ev_cycle, cmd_idx,
@@ -985,5 +1109,8 @@ fn repair_out(
     }
     r.out_cur[idx] = 0;
     r.out_pcs[idx] = 1;
+    if halted {
+        clear_halt(ctx, hc, r, r.out_dci[idx], ev_idx, ev_cycle, eaten);
+    }
     true
 }

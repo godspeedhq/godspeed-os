@@ -16,6 +16,10 @@ pub const DESC_LEN: usize = 24;
 const PACKET_ALIGN: usize = 128;
 /// `DESC_RATE_6M`: below it the rate is CCK (1, 2, 5.5, 11 Mb/s), and the signal is read the CCK way.
 const DESC_RATE_6M: u8 = 0x04;
+/// The chip's rate numbers (`DESC_RATE_*`), in Mb/s, for the log: 0 to 11 the legacy ones, 12 to 19 MCS 0 to 7 at
+/// 20 MHz with the long guard interval. The two-stream rates after them are not this one-antenna chip's.
+pub const RATES: [&str; 20] = ["1", "2", "5.5", "11", "6", "9", "12", "18", "24", "36", "48", "54",
+    "6.5n", "13n", "19.5n", "26n", "39n", "52n", "58.5n", "65n"];
 
 /// The fields of a receive descriptor this driver reads.
 #[derive(Debug, PartialEq, Clone, Copy)]
