@@ -4,6 +4,8 @@ Synchronous message passing (CLAUDE.md 8): the routing table of endpoints and th
 (`routing.rs`), the `Message` type, and the kernel name directory (`names.rs`, CLAUDE.md 6.1). No
 `unsafe`. `routing_model.rs` and `names_model.rs` are host-test models only.
 
+- **A message is copied by its length, not its size** (`Message::copy_from`): it is passed by reference and copied
+  once into its place and once out. A slot outside the queue's indices keeps old bytes that nothing reads.
 - **Send (8.4):** after the cap check, `routing::enqueue` hands back a blocked receiver to wake; on a full
   queue the sender is recorded as blocked, and a freed slot takes the oldest waiter's message first.
 - **Call and reply (8.2, `docs/reply-design.md`):** `begin_call` numbers the call, the reply cap carries

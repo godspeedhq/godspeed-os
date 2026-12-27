@@ -107,7 +107,7 @@ impl TestRoutingModel {
             return Err(IpcError::EndpointDead);
         }
         let msg = Message::new(&[0u8]).expect("1-byte message always fits");
-        entry.queue.enqueue(msg).map_err(|_| IpcError::QueueFull)
+        if entry.queue.enqueue(&msg) { Ok(()) } else { Err(IpcError::QueueFull) }
     }
 
     /// Dequeue the head message - models the `recv` syscall path.
@@ -118,9 +118,7 @@ impl TestRoutingModel {
         if !cap_gen.matches(entry.generation) {
             return Err(IpcError::EndpointDead);
         }
-        entry.queue.dequeue()
-            .map(|_| ())
-            .ok_or(IpcError::QueueEmpty)
+        if entry.queue.dequeue(&mut Message::empty()) { Ok(()) } else { Err(IpcError::QueueEmpty) }
     }
 }
 

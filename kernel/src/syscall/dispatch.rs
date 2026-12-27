@@ -317,7 +317,7 @@ fn deliver_to_console_service(bytes: &[u8]) -> i64 {
     let Ok(msg) = crate::ipc::message::Message::new(bytes) else { return 0 };
 
     let my_slot = scheduler::current_task_slot();
-    match crate::ipc::routing::enqueue_from_kernel_blocking(ep, msg, my_slot) {
+    match crate::ipc::routing::enqueue_from_kernel_blocking(ep, &msg, my_slot) {
         Ok(Some(receiver_slot)) => {
             scheduler::wake_by_slot(receiver_slot, 0);
             0
@@ -379,10 +379,8 @@ fn handle_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     };
     let endpoint_id = EndpointId(cap.resource_id.0);
 
-    let mut msg = match build_message(msg_ptr, msg_len) {
-        Ok(m)  => m,
-        Err(e) => return e,
-    };
+    let mut msg = Message::empty();
+    if let Err(e) = build_message(&mut msg, msg_ptr, msg_len) { return e; }
     // A send on a reply cap is that call's reply (`Capability::call`, CLAUDE.md 8.2).
     msg.call = cap.call;
 
@@ -393,7 +391,7 @@ fn handle_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
 
     // enqueue atomically records us as a blocked sender if QueueFull -
     // no separate record_blocked_sender call needed.
-    match crate::ipc::routing::enqueue(endpoint_id, msg, cap.generation, Some(my_slot)) {
+    match crate::ipc::routing::enqueue(endpoint_id, &msg, cap.generation, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_spend_once(cap_slot as usize);
             scheduler::wake_by_slot(receiver_slot, 0);
@@ -517,10 +515,11 @@ fn handle_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
     if !validate_user_ptr(out_buf, buf_len) { return -1; }
 
     let my_slot = scheduler::current_task_slot();
+    let mut msg = Message::empty();
 
     loop {
-        match crate::ipc::routing::dequeue(endpoint_id, cap.generation, Some(my_slot)) {
-            Ok((msg, sender_to_wake)) => {
+        match crate::ipc::routing::dequeue(endpoint_id, cap.generation, Some(my_slot), &mut msg) {
+            Ok(sender_to_wake) => {
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
@@ -577,8 +576,9 @@ fn handle_try_recv(cap_slot: u64, out_buf: u64, out_len: u64) -> i64 {
     // (`Some(my_slot)`), and the next message for this endpoint then woke the task out of whatever it
     // was waiting in by then - a blocking send told 0, "delivered", with its message still waiting
     // (backlog/90 D2).
-    match crate::ipc::routing::dequeue(endpoint_id, cap.generation, None) {
-        Ok((msg, sender_to_wake)) => {
+    let mut msg = Message::empty();
+    match crate::ipc::routing::dequeue(endpoint_id, cap.generation, None, &mut msg) {
+        Ok(sender_to_wake) => {
             if let Some(slot) = sender_to_wake {
                 scheduler::wake_by_slot(slot, 0);
             }
@@ -621,9 +621,10 @@ fn handle_recv_timeout(packed: u64, out_buf: u64, timeout: u64) -> i64 {
         scheduler::monotonic_ticks().wrapping_add(scheduler::cycles_to_ticks(timeout))
     };
 
+    let mut msg = Message::empty();
     let result = loop {
-        match crate::ipc::routing::dequeue(endpoint_id, cap.generation, Some(my_slot)) {
-            Ok((msg, sender_to_wake)) => {
+        match crate::ipc::routing::dequeue(endpoint_id, cap.generation, Some(my_slot), &mut msg) {
+            Ok(sender_to_wake) => {
                 if let Some(slot) = sender_to_wake {
                     scheduler::wake_by_slot(slot, 0);
                 }
@@ -754,10 +755,8 @@ fn handle_try_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     };
     let endpoint_id = EndpointId(cap.resource_id.0);
 
-    let mut msg = match build_message(msg_ptr, msg_len) {
-        Ok(m)  => m,
-        Err(e) => return e,
-    };
+    let mut msg = Message::empty();
+    if let Err(e) = build_message(&mut msg, msg_ptr, msg_len) { return e; }
     // A send on a reply cap is that call's reply (`Capability::call`, CLAUDE.md 8.2).
     msg.call = cap.call;
 
@@ -765,7 +764,7 @@ fn handle_try_send(cap_slot: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     // which the lookup above enforced.
 
     // Pass None for blocked_sender_slot - QueueFull is returned directly.
-    match crate::ipc::routing::enqueue(endpoint_id, msg, cap.generation, None) {
+    match crate::ipc::routing::enqueue(endpoint_id, &msg, cap.generation, None) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_spend_once(cap_slot as usize);
             scheduler::wake_by_slot(receiver_slot, 0);
@@ -791,7 +790,7 @@ fn copy_out(dst: u64, bytes: &[u8]) -> bool {
 }
 
 /// Build a kernel `Message` from a user-space pointer + length.
-fn build_message(msg_ptr: u64, msg_len: u64) -> Result<Message, i64> {
+fn build_message(msg: &mut Message, msg_ptr: u64, msg_len: u64) -> Result<(), i64> {
     let len = msg_len as usize;
     if len > MAX_MESSAGE_SIZE {
         return Err(ipc_err_to_i64(IpcError::MessageTooLarge));
@@ -809,7 +808,7 @@ fn build_message(msg_ptr: u64, msg_len: u64) -> Result<Message, i64> {
             None    => return Err(-1),
         }
     };
-    let mut msg = Message::new(bytes).map_err(|e| ipc_err_to_i64(e))?;
+    msg.set_payload(bytes).map_err(ipc_err_to_i64)?;
     // Stamp the sender's primary endpoint (kernel-set, unforgeable by userspace - the payload cannot
     // influence it). Every user send path funnels through here, so a blocked `Call` can correlate its
     // reply by WHO sent it (`call_dequeue`), instead of trusting queue arrival order - which handed a
@@ -827,7 +826,7 @@ fn build_message(msg_ptr: u64, msg_len: u64) -> Result<Message, i64> {
     // ...and PACKAGE_CONTROL, the narrower one: a package's install, uninstall or handover, and nothing else.
     msg.sender_packages = scheduler::current_task_holds_resource(
         crate::capability::PACKAGE_CONTROL_RESOURCE, Rights::WRITE);
-    Ok(msg)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1484,10 +1483,8 @@ fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     };
 
     // 3. Build message with embedded cap.
-    let mut msg = match build_message(msg_ptr, msg_len) {
-        Ok(m)  => m,
-        Err(e) => return e,
-    };
+    let mut msg = Message::empty();
+    if let Err(e) = build_message(&mut msg, msg_ptr, msg_len) { return e; }
     msg.caps[0]   = Some(cap_to_grant);
     msg.cap_count = 1;
     msg.call      = endpoint_cap.call;   // a reply may carry a capability (`Capability::call`)
@@ -1498,7 +1495,7 @@ fn handle_send_with_cap(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     //    On QueueFull the message (with cap) is stored in the routing table as
     //    a blocked-sender record; remove the cap from the sender's table so it
     //    is not duplicated.
-    match crate::ipc::routing::enqueue(endpoint_id, msg, endpoint_cap.generation, Some(my_slot)) {
+    match crate::ipc::routing::enqueue(endpoint_id, &msg, endpoint_cap.generation, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_remove_cap(grant_slot);
             scheduler::current_task_spend_once(endpoint_slot);
@@ -1624,10 +1621,8 @@ fn do_call(
     if !validate_user_ptr(buf_ptr, (req_len as usize).max(reply_buf_cap)) { return -1; }
 
     // 3. Build the request with the reply cap embedded (mirrors SendWithCap).
-    let mut msg = match build_message(buf_ptr, req_len) {
-        Ok(m)  => m,
-        Err(e) => return e,
-    };
+    let mut msg = Message::empty();
+    if let Err(e) = build_message(&mut msg, buf_ptr, req_len) { return e; }
     // The call's number, taken before the request leaves so that a reply, however fast, finds its call
     // waiting. From here on EVERY exit ends the call (`end_call`), so nothing is awaited after it.
     let call_no = match crate::ipc::routing::begin_call(recv_ep, recv_cap.generation) {
@@ -1661,7 +1656,7 @@ fn do_call(
     // 4. Send the request to the peer, removing the reply cap once it is delivered/enqueued (exactly
     //    as SendWithCap). On a full queue we block as a sender; the peer dying there wakes us with
     //    EndpointDead via the existing kill_endpoint blocked-sender path (§8.6).
-    match crate::ipc::routing::enqueue(target_ep, msg, target_cap.generation, Some(my_slot)) {
+    match crate::ipc::routing::enqueue(target_ep, &msg, target_cap.generation, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_remove_cap(reply_slot);
             scheduler::current_task_spend_once(target_slot);
@@ -1734,14 +1729,11 @@ fn do_call(
     let call_h0 = scheduler::core_idle_halts(scheduler::current_core_id());
     let mut call_blocks: u32 = 0;
     let result = loop {
-        match crate::ipc::routing::call_dequeue(recv_ep, recv_cap.generation, target_ep, target_cap.generation, my_slot) {
-            Ok((reply, sender_to_wake)) => {
-                if let Some(slot) = sender_to_wake {
-                    scheduler::wake_by_slot(slot, 0);
-                }
+        match crate::ipc::routing::call_dequeue(recv_ep, recv_cap.generation, target_ep, target_cap.generation, my_slot, &mut msg) {
+            Ok(()) => {
                 // Refused, copied, then badge and capabilities, as every receive path: `deliver`. This path
                 // installed the reply's capabilities BEFORE refusing an oversized reply - D27, missed here.
-                break hand_over("call", recv_ep, &reply, buf_ptr, reply_buf_cap);
+                break hand_over("call", recv_ep, &msg, buf_ptr, reply_buf_cap);
             }
             Err(IpcError::QueueEmpty) => {
                 call_blocks = call_blocks.saturating_add(1);
@@ -1920,10 +1912,8 @@ fn handle_resource_invoke(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     //    only this handler - after validating the cap above - sets it; an ordinary `send`
     //    leaves it 0, so the owner can trust a badged message is a real cap invocation and not
     //    a payload a client crafted over a plain send (§7.10).
-    let mut msg = match build_message(msg_ptr, msg_len) {
-        Ok(m)  => m,
-        Err(e) => return e,
-    };
+    let mut msg = Message::empty();
+    if let Err(e) = build_message(&mut msg, msg_ptr, msg_len) { return e; }
     msg.badge_id    = file_cap.resource_id.0;
     msg.badge_right = right_bits;
     msg.caps[0]   = Some(reply_cap);
@@ -1935,7 +1925,7 @@ fn handle_resource_invoke(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     //    backlog/90 D5). A live owner matches; a dead or reused one gets EndpointDead via check_live.
     let owner_gen = crate::capability::generation::Generation(owner_gen_at_mint);
     let my_slot   = scheduler::current_task_slot();
-    match crate::ipc::routing::enqueue(owner, msg, owner_gen, Some(my_slot)) {
+    match crate::ipc::routing::enqueue(owner, &msg, owner_gen, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_remove_cap(reply_slot);
             scheduler::current_task_spend_once(file_slot);

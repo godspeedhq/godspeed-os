@@ -13,9 +13,9 @@ use host_ipc::ipc::{routing, message::IpcError, queue::QUEUE_DEPTH};
 fn t11_a_reregistered_id_hands_back_its_stale_blocked_sender() {
     let e = ep(240);
     routing::register(e, 0, g(1));
-    for i in 0..QUEUE_DEPTH { routing::enqueue(e, msg(i as u8, 300), g(1), None).unwrap(); }
+    for i in 0..QUEUE_DEPTH { host_ipc::by_value::enqueue(e, msg(i as u8, 300), g(1), None).unwrap(); }
     // Task 17 blocks sending: the queue is full.
-    assert!(matches!(routing::enqueue(e, msg(0xC7, 401), g(1), Some(17)), Err(IpcError::QueueFull)));
+    assert!(matches!(host_ipc::by_value::enqueue(e, msg(0xC7, 401), g(1), Some(17)), Err(IpcError::QueueFull)));
     assert!(routing::is_blocked_sending(17), "control: the sender is recorded blocked");
     // The id is registered again with no death in between (the drain that should have run was missed).
     routing::register(e, 0, g(2));

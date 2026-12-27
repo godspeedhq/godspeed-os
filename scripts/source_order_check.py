@@ -358,18 +358,18 @@ def rule_land_ends(src):
 
 ROUTING_RULES = [
     ("landSet", rule_ordered("dequeue_locked", [
-        "table[idx].queue.dequeue()", "table[idx].landing = lands(&msg);", "Ok((msg, sender_slot))"])),
+        "table[idx].queue.dequeue(out)", "table[idx].landing = lands(out);", "Ok(sender_slot)"])),
     ("landSet (call)", rule_ordered("call_dequeue", [
-        "let mut table = TABLE.lock_irq();", "table[mine].reply.take()", "table[mine].landing = lands(&reply);",
-        "return Ok((reply, None));"])),
+        "let mut table = TABLE.lock_irq();", "core::mem::take(&mut table[mine].replied)", "out.copy_from(&table[mine].reply);",
+        "table[mine].landing = lands(out);", "return Ok(());"])),
     ("landEnds", rule_land_ends),
     ("landRead", rule_ordered("in_flight", [
-        "let table = TABLE.lock_irq();", "e.landing", "e.queue.carries(id, gen)", "e.reply.as_ref()"])),
+        "let table = TABLE.lock_irq();", "e.landing", "e.queue.carries(id, gen)", "e.replied && e.reply.carries(id, gen)"])),
 ]
 
 ROUTING_MUTANTS = [
-    ("landSet", "    table[idx].landing = lands(&msg);\n", ""),
-    ("landSet (call)", "        table[mine].landing = lands(&reply);\n", ""),
+    ("landSet", "    table[idx].landing = lands(out);\n", ""),
+    ("landSet (call)", "        table[mine].landing = lands(out);\n", ""),
     ("landEnds", "    table[idx].landing = false;\n    table[idx].awaited_call = 0;\n", "    table[idx].awaited_call = 0;\n"),
     ("landEnds", "            entry.landing          = false;\n", ""),
     ("landRead", "e.valid && (e.landing || ", "e.valid && ("),

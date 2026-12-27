@@ -19,14 +19,14 @@ use host_ipc::ipc::{routing, message::IpcError, queue::QUEUE_DEPTH};
 fn t17a_queued_messages_and_their_caps_die_with_the_endpoint() {
     let e = ep(600);
     routing::register(e, 0, g(3));
-    routing::enqueue(e, msg(1, 601), g(3), None).unwrap();
+    host_ipc::by_value::enqueue(e, msg(1, 601), g(3), None).unwrap();
     let mut carrying = msg(2, 601);
     carrying.caps[0] = Some(Capability {
         resource_id: ResourceId(602), rights: Rights::SEND | Rights::GRANT, generation: g(0), call: 0,
     });
     carrying.cap_count = 1;
-    routing::enqueue(e, carrying, g(3), None).unwrap();
-    routing::enqueue(e, msg(3, 601), g(3), None).unwrap();
+    host_ipc::by_value::enqueue(e, carrying, g(3), None).unwrap();
+    host_ipc::by_value::enqueue(e, msg(3, 601), g(3), None).unwrap();
 
     // The owner dies with three unread messages; its id is reused by a new task.
     routing::kill_endpoint(e);
@@ -35,7 +35,7 @@ fn t17a_queued_messages_and_their_caps_die_with_the_endpoint() {
     assert!(routing::try_register(e, 0, g(4)));
 
     // Nothing the dead owner was sent reaches the new one, the capability included (`discard`).
-    assert!(matches!(routing::dequeue(e, g(4), None), Err(IpcError::QueueEmpty)),
+    assert!(matches!(host_ipc::by_value::dequeue(e, g(4), None), Err(IpcError::QueueEmpty)),
         "a message queued to the dead owner was delivered to the task that reused its id");
 }
 
@@ -44,20 +44,20 @@ fn t17b_a_full_queue_is_empty_for_the_next_owner() {
     let e = ep(610);
     routing::register(e, 0, g(7));
     for i in 0..QUEUE_DEPTH {
-        routing::enqueue(e, msg(i as u8, 611), g(7), None).unwrap();
+        host_ipc::by_value::enqueue(e, msg(i as u8, 611), g(7), None).unwrap();
     }
-    assert!(routing::enqueue(e, msg(99, 611), g(7), None).is_err(), "the queue holds QUEUE_DEPTH");
+    assert!(host_ipc::by_value::enqueue(e, msg(99, 611), g(7), None).is_err(), "the queue holds QUEUE_DEPTH");
 
     routing::kill_endpoint(e);
     assert!(routing::try_register(e, 0, g(8)));
 
     // The new owner has the whole queue: QUEUE_DEPTH messages fit, in order, and none is the old owner's.
     for i in 0..QUEUE_DEPTH {
-        routing::enqueue(e, msg(100 + i as u8, 612), g(8), None)
+        host_ipc::by_value::enqueue(e, msg(100 + i as u8, 612), g(8), None)
             .unwrap_or_else(|_| panic!("message {i} refused: the dead owner's messages still fill the queue"));
     }
     for i in 0..QUEUE_DEPTH {
-        let (m, _) = routing::dequeue(e, g(8), None).unwrap();
+        let (m, _) = host_ipc::by_value::dequeue(e, g(8), None).unwrap();
         assert_eq!((m.payload[0], m.sender_ep), (100 + i as u8, 612));
     }
 }

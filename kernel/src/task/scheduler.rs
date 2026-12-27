@@ -3402,7 +3402,7 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
                 crate::ipc::names::lookup("supervisor"),
                 crate::ipc::message::Message::new(&note[..n]),
             ) {
-                match crate::ipc::routing::enqueue_from_interrupt(sup_ep, msg) {
+                match crate::ipc::routing::enqueue_from_interrupt(sup_ep, &msg) {
                     crate::ipc::routing::Enqueue::Woke(sup_slot) => wake_by_slot(sup_slot, 0),
                     crate::ipc::routing::Enqueue::Queued => {}
                     // THE SUPERVISOR WAS NOT THERE TO HEAR IT. Its endpoint is dead or unregistered -

@@ -19,10 +19,13 @@ for a `ONCE` cap, `ONCE` added exactly when asked, nothing else changed: MISCIS-
 `MessageQueue::at` (the message `i` places from the head, round the ring), `enqueue` keeps every message and puts the
 new one last, and `dequeue` returns the first and moves the rest up by one (MISCIS-Lean's `Ipc.q`, a list appended
 at the back and taken from the front). And through `MessageQueue::filled` (every place within the length holds
-a message), both keep a filled queue filled, and `dequeue` of a filled, non-empty queue never gives `None`. The contract on each function says exactly what is claimed.
+a sound message, one whose length it can hold), both keep a filled queue filled. A message is copied by its length, so what
+is proved of a copy is `Message::same`: every field, and every payload byte within the length. `Message::copy_from`,
+which makes every such copy, is proved to give the same message and never one longer than it can hold. The contract on each function says exactly what is claimed.
 The proofs are not vacuous: with `narrow` changed to drop `ONCE`, `enqueue` to move the head or to write one slot
 past the tail, `dequeue` to take the slot after the head, `narrow_for_grant` to drop the call number, or `derived`
-to copy a `ONCE` cap, the proof failed; so did `dequeue` claiming `None` from a filled, non-empty queue.
+to copy a `ONCE` cap, the proof failed; so it did with `copy_from` changed to leave the call number behind, to copy one
+byte too few, or to take the length unchecked.
 
 **Not proved:** every other function in those files, including `dequeue_matching` (a loop that would need
 invariants) and `Message::new`; `next_generation`, which Creusot cannot translate (a `static`) and is left to the

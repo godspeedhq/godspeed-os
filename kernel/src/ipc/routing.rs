@@ -59,7 +59,9 @@ struct RoutingEntry {
     /// The REPLY PLACE: room for exactly the one reply the owner's `Call` awaits, outside the queue's 16
     /// (8.5). A task has one call in flight, so one place is enough, and a reply can never be refused
     /// for a mailbox full of other traffic - the loss `docs/reply-design.md` decision 2 closes.
-    reply: Option<Message>,
+    reply: Message,
+    /// Whether `reply` holds one.
+    replied: bool,
     /// A message carrying a DELEGATED capability has left the queue or the reply place and its receiver has not finished
     /// installing it (`landed`): for that moment the capability is in neither place, and `in_flight` says so. One
     /// flag, because an endpoint's RECV capability is its one owner's and a task receives one message at a time.
@@ -80,7 +82,8 @@ impl RoutingEntry {
             waiting: 0,
             awaited_call: 0,
             next_call: 0,
-            reply: None,
+            reply: Message::empty(),
+            replied: false,
             landing: false,
         }
     }
@@ -134,7 +137,7 @@ static SENDS_ABANDONED: portable_atomic::AtomicU64 = portable_atomic::AtomicU64:
 /// tick: this runs under `TABLE` and `PENDING`, on the full-queue path of every send, and a serial line
 /// printed here holds both for as long as the line takes (backlog/90 D28; the rule is stated in
 /// `try_register_optional`: never print while holding the routing table).
-fn block_sender(entry: &mut RoutingEntry, slot: usize, msg: Message) {
+fn block_sender(entry: &mut RoutingEntry, slot: usize, msg: &Message) {
     let mut p = PENDING.lock();
     if slot >= p.by_task.len() {
         DEFERRED_PAST_MAX.store(slot as u64 + 1, Ordering::Relaxed);
@@ -160,7 +163,7 @@ fn block_sender(entry: &mut RoutingEntry, slot: usize, msg: Message) {
     }
     let seq = p.next_seq;
     p.next_seq += 1;
-    p.by_task[slot] = PendingSend { ep: entry.id.0, seq, msg: Some(msg) };
+    p.by_task[slot] = PendingSend { ep: entry.id.0, seq, msg: Some(*msg) };
     entry.waiting = entry.waiting.saturating_add(1);
 }
 
@@ -214,10 +217,10 @@ fn take_oldest(entry: &mut RoutingEntry) -> Option<(usize, Option<Message>)> {
 fn promote_waiter(entry: &mut RoutingEntry) -> Option<usize> {
     let (slot, msg) = take_oldest(entry)?;
     if let Some(m) = msg {
-        if let Err(m) = entry.queue.enqueue(m) {
+        if !entry.queue.enqueue(&m) {
             // Cannot happen - the caller freed a slot under this lock - but if it did, the sender keeps
             // waiting with its message rather than being woken to a delivery that did not happen.
-            block_sender(entry, slot, m);
+            block_sender(entry, slot, &m);
             return None;
         }
     }
@@ -461,7 +464,7 @@ pub fn register(id: EndpointId, core_id: u32, generation: Generation) {
             entry.blocked_receiver = None;
             entry.waiting          = 0;
             entry.awaited_call     = 0;
-            entry.reply            = None;
+            entry.replied          = false;
             entry.landing          = false;
             let stale = clear_waiters_for(id);
             drop(table);
@@ -642,7 +645,7 @@ pub fn try_register(id: EndpointId, core_id: u32, generation: Generation) -> boo
             entry.blocked_receiver = None;
             entry.waiting          = 0;
             entry.awaited_call     = 0;
-            entry.reply            = None;
+            entry.replied          = false;
             entry.landing          = false;
             let stale = clear_waiters_for(id);
             drop(table);
@@ -695,7 +698,7 @@ pub fn get_generation(id: EndpointId) -> Generation {
 /// A reply never queues and never blocks its sender: it goes to the reply place (`place_reply_locked`).
 pub fn enqueue(
     endpoint: EndpointId,
-    msg: Message,
+    msg: &Message,
     cap_gen: Generation,
     blocked_sender_slot: Option<usize>,
 ) -> Result<Option<usize>, IpcError> {
@@ -717,16 +720,17 @@ pub fn enqueue(
 fn place_reply_locked(
     table: &mut [RoutingEntry; MAX_ENDPOINTS],
     endpoint: EndpointId,
-    msg: Message,
+    msg: &Message,
     cap_gen: Generation,
 ) -> Result<Option<usize>, IpcError> {
     let idx = find_index(table, endpoint).ok_or(IpcError::EndpointDead)?;
     check_live(&table[idx], cap_gen)?;
     let entry = &mut table[idx];
-    if msg.call != entry.awaited_call || entry.reply.is_some() {
+    if msg.call != entry.awaited_call || entry.replied {
         return Err(IpcError::ReplyDead);
     }
-    entry.reply = Some(msg);
+    entry.reply.copy_from(msg);
+    entry.replied = true;
     Ok(entry.blocked_receiver.take())
 }
 
@@ -759,7 +763,7 @@ pub fn begin_call(recv: EndpointId, recv_gen: Generation) -> Result<u32, IpcErro
     }
     entry.next_call = n;
     entry.awaited_call = n;
-    let stale = entry.reply.take().is_some();
+    let stale = core::mem::take(&mut entry.replied);
     drop(table);
     if stale {
         say_stale_reply(recv);
@@ -775,7 +779,7 @@ pub fn end_call(recv: EndpointId) {
     let stale = match find_index(&*table, recv) {
         Some(i) => {
             table[i].awaited_call = 0;
-            table[i].reply.take().is_some()
+            core::mem::take(&mut table[i].replied)
         }
         None => false,
     };
@@ -788,7 +792,7 @@ pub fn end_call(recv: EndpointId) {
 fn enqueue_locked(
     table: &mut [RoutingEntry; MAX_ENDPOINTS],
     endpoint: EndpointId,
-    msg: Message,
+    msg: &Message,
     cap_gen: Generation,
     blocked_sender_slot: Option<usize>,
 ) -> Result<Option<usize>, IpcError> {
@@ -798,8 +802,8 @@ fn enqueue_locked(
     if let Some(slot) = table[idx].blocked_receiver.take() {
         match table[idx].queue.enqueue(msg) {
             // The usual case: the queue was empty, a receiver was waiting - deliver and wake it.
-            Ok(()) => return Ok(Some(slot)),
-            Err(msg) => {
+            true => return Ok(Some(slot)),
+            false => {
                 // A blocked receiver whose queue is FULL. Impossible on a plain `recv`, which blocks only
                 // on an empty queue - and routine on a `Call` (§8.2): the caller waits for one specific
                 // reply while every other message sent to it fills its queue behind it. This branch used
@@ -821,8 +825,8 @@ fn enqueue_locked(
     }
 
     match table[idx].queue.enqueue(msg) {
-        Ok(()) => Ok(None),
-        Err(msg) => {
+        true => Ok(None),
+        false => {
             // Queue full.
             if let Some(slot) = blocked_sender_slot {
                 // Atomically record the sender as blocked under the same lock,
@@ -852,9 +856,10 @@ pub fn dequeue(
     endpoint: EndpointId,
     cap_gen: Generation,
     blocked_receiver_slot: Option<usize>,
-) -> Result<(Message, Option<usize>), IpcError> {
+    out: &mut Message,
+) -> Result<Option<usize>, IpcError> {
     let mut table = TABLE.lock_irq();
-    dequeue_locked(&mut *table, endpoint, cap_gen, blocked_receiver_slot)
+    dequeue_locked(&mut *table, endpoint, cap_gen, blocked_receiver_slot, out)
 }
 
 fn dequeue_locked(
@@ -862,28 +867,26 @@ fn dequeue_locked(
     endpoint: EndpointId,
     cap_gen: Generation,
     blocked_receiver_slot: Option<usize>,
-) -> Result<(Message, Option<usize>), IpcError> {
+    out: &mut Message,
+) -> Result<Option<usize>, IpcError> {
     let idx = find_index(table, endpoint).ok_or(IpcError::EndpointDead)?;
     check_live(&table[idx], cap_gen)?;
 
-    let msg = match table[idx].queue.dequeue() {
-        Some(m) => m,
-        None => {
-            // Queue empty.
-            if let Some(slot) = blocked_receiver_slot {
-                // Atomically record the receiver as blocked under the same lock.
-                table[idx].blocked_receiver = Some(slot);
-            }
-            return Err(IpcError::QueueEmpty);
+    if !table[idx].queue.dequeue(out) {
+        // Queue empty.
+        if let Some(slot) = blocked_receiver_slot {
+            // Atomically record the receiver as blocked under the same lock.
+            table[idx].blocked_receiver = Some(slot);
         }
-    };
+        return Err(IpcError::QueueEmpty);
+    }
 
-    table[idx].landing = lands(&msg);
+    table[idx].landing = lands(out);
 
     // If a sender was blocked, move the OLDEST one's message into the freed slot.
     let sender_slot = promote_waiter(&mut table[idx]);
 
-    Ok((msg, sender_slot))
+    Ok(sender_slot)
 }
 
 /// Dequeue a CALL reply, or register the caller as blocked-in-CALL awaiting `target` (§8.6
@@ -917,7 +920,8 @@ pub fn call_dequeue(
     target: EndpointId,
     target_gen: Generation,
     caller_slot: usize,
-) -> Result<(Message, Option<usize>), IpcError> {
+    out: &mut Message,
+) -> Result<(), IpcError> {
     let mut table = TABLE.lock_irq();
 
     // 1. Take an already-delivered REPLY - and only the reply to THIS call - without registering as
@@ -934,10 +938,11 @@ pub fn call_dequeue(
         clear_call_await_inner(caller_slot);
         return Err(e);
     }
-    if let Some(reply) = table[mine].reply.take() {
-        table[mine].landing = lands(&reply);
+    if core::mem::take(&mut table[mine].replied) {
+        out.copy_from(&table[mine].reply);
+        table[mine].landing = lands(out);
         clear_call_await_inner(caller_slot);
-        return Ok((reply, None));
+        return Ok(());
     }
 
     // 2. Queue empty: if the would-be replier is already dead, the reply can never arrive.
@@ -991,7 +996,7 @@ pub fn in_flight(id: crate::capability::cap::ResourceId, gen: Generation) -> boo
     (0..MAX_ENDPOINTS).any(|i| {
         let table = TABLE.lock_irq();
         let e = &table[i];
-        e.valid && (e.landing || e.queue.carries(id, gen) || e.reply.as_ref().is_some_and(|m| m.carries(id, gen)))
+        e.valid && (e.landing || e.queue.carries(id, gen) || (e.replied && e.reply.carries(id, gen)))
     })
 }
 
@@ -1064,7 +1069,7 @@ pub enum Enqueue {
 /// says so (`Enqueue::QueueFull`) for the caller to report. `Enqueue::Woke(slot)` names a receiver
 /// that was blocked on `recv`, for the caller to wake with `scheduler::wake_by_slot` (which handles
 /// the cross-core IPI).
-pub fn enqueue_from_interrupt(endpoint: EndpointId, msg: Message) -> Enqueue {
+pub fn enqueue_from_interrupt(endpoint: EndpointId, msg: &Message) -> Enqueue {
     let mut table = TABLE.lock_irq();
     let idx = match find_index(&*table, endpoint) {
         Some(i) => i,
@@ -1080,8 +1085,8 @@ pub fn enqueue_from_interrupt(endpoint: EndpointId, msg: Message) -> Enqueue {
         // the receiver back matters: taking it and then not queueing anything would leave a task
         // blocked forever with nothing coming.
         return match table[idx].queue.enqueue(msg) {
-            Ok(()) => Enqueue::Woke(slot),
-            Err(_) => {
+            true => Enqueue::Woke(slot),
+            false => {
                 table[idx].blocked_receiver = Some(slot);
                 Enqueue::QueueFull
             }
@@ -1089,8 +1094,8 @@ pub fn enqueue_from_interrupt(endpoint: EndpointId, msg: Message) -> Enqueue {
     }
 
     match table[idx].queue.enqueue(msg) {
-        Ok(()) => Enqueue::Queued,
-        Err(_) => Enqueue::QueueFull,
+        true => Enqueue::Queued,
+        false => Enqueue::QueueFull,
     }
 }
 
@@ -1109,7 +1114,7 @@ pub fn enqueue_from_interrupt(endpoint: EndpointId, msg: Message) -> Enqueue {
 /// `EndpointDead` if the terminal dies rather than hanging.
 pub fn enqueue_from_kernel_blocking(
     endpoint: EndpointId,
-    msg: Message,
+    msg: &Message,
     sender_slot: usize,
 ) -> Result<Option<usize>, IpcError> {
     let mut table = TABLE.lock_irq();
@@ -1119,8 +1124,8 @@ pub fn enqueue_from_kernel_blocking(
     }
     if let Some(slot) = table[idx].blocked_receiver.take() {
         match table[idx].queue.enqueue(msg) {
-            Ok(()) => return Ok(Some(slot)),
-            Err(msg) => {
+            true => return Ok(Some(slot)),
+            false => {
                 // A blocked receiver whose queue is full - a `Call` waiting behind a full inbox (see
                 // `enqueue_locked`, `backlog/fixed/65`). The receiver keeps waiting; the writer is blocked
                 // exactly as it is on the plain full path below.
@@ -1131,8 +1136,8 @@ pub fn enqueue_from_kernel_blocking(
         }
     }
     match table[idx].queue.enqueue(msg) {
-        Ok(()) => Ok(None),
-        Err(msg) => {
+        true => Ok(None),
+        false => {
             block_sender(&mut table[idx], sender_slot, msg);
             Err(IpcError::QueueFull)
         }
@@ -1179,9 +1184,9 @@ pub fn kill_endpoint(endpoint: EndpointId) -> (Option<usize>, Option<usize>) {
     //
     // Bounded and rate-limited: an endpoint dying with a full queue is 16 messages, and a storm kills
     // many endpoints, so say the first and then every 64th.
-    let discarded = table[idx].queue.len() + usize::from(table[idx].reply.is_some());
+    let discarded = table[idx].queue.len() + usize::from(table[idx].replied);
     table[idx].queue.drain();
-    table[idx].reply = None;
+    table[idx].replied = false;
     table[idx].landing = false;
     table[idx].awaited_call = 0;
     let rx = table[idx].blocked_receiver.take();

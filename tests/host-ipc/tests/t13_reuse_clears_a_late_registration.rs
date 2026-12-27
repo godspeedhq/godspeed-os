@@ -32,7 +32,7 @@ fn t13a_a_call_registered_after_the_kill_is_cleared_at_reuse() {
     routing::register(mailbox, 0, g(4));
     killed(90);
     // The dying task's Call, still running on its own core, registers the call it awaits after the clear.
-    assert!(matches!(routing::call_dequeue(mailbox, g(4), target, g(3), 90), Err(IpcError::QueueEmpty)));
+    assert!(matches!(host_ipc::by_value::call_dequeue(mailbox, g(4), target, g(3), 90), Err(IpcError::QueueEmpty)));
     assert_eq!(routing::call_await_endpoint(90), target.0, "the late registration is the D37 window");
     reserved(90);
     // A new task now lives in slot 90. The dead task's target dies: nobody is awaiting it.
@@ -45,14 +45,14 @@ fn t13a_a_call_registered_after_the_kill_is_cleared_at_reuse() {
 fn t13b_a_blocked_send_registered_after_the_kill_is_cleared_at_reuse() {
     let ex = ep(402);
     routing::register(ex, 0, g(5));
-    for i in 0..QUEUE_DEPTH { routing::enqueue(ex, msg(i as u8, 300), g(5), None).unwrap(); }
+    for i in 0..QUEUE_DEPTH { host_ipc::by_value::enqueue(ex, msg(i as u8, 300), g(5), None).unwrap(); }
     killed(91);
     // The dying task's send, still running on its own core, blocks on the full queue after the clear.
-    assert!(matches!(routing::enqueue(ex, msg(0x91, 403), g(5), Some(91)), Err(IpcError::QueueFull)));
+    assert!(matches!(host_ipc::by_value::enqueue(ex, msg(0x91, 403), g(5), Some(91)), Err(IpcError::QueueFull)));
     reserved(91);
     // A new task lives in slot 91. ex's owner drains its queue: the dead task's never-accepted message is not
     // promoted, and nobody is woken for it.
-    let (_m, w) = routing::dequeue(ex, g(5), None).unwrap();
+    let (_m, w) = host_ipc::by_value::dequeue(ex, g(5), None).unwrap();
     assert_eq!(w, None, "I-REUSE violated: slot 91's new task would be woken for the dead task's send");
     assert!(!drain_tags(ex, g(5)).contains(&0x91), "the dead task's message is delivered");
 }

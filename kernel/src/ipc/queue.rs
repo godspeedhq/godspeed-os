@@ -19,7 +19,7 @@ pub const QUEUE_DEPTH: usize = 16;
 /// init time (all fields are zeroed); never copy a live queue.
 #[derive(Copy, Clone)]
 pub struct MessageQueue {
-    slots: [Option<Message>; QUEUE_DEPTH],
+    slots: [Message; QUEUE_DEPTH],
     head: usize,
     len: usize,
 }
@@ -32,21 +32,21 @@ impl MessageQueue {
     /// the proofs (`tests/creusot`); the kernel's build never sees it.
     #[cfg(creusot)]
     #[logic(open(self))]
-    pub fn at(self, i: Int) -> Option<Message> {
+    pub fn at(self, i: Int) -> Message {
         pearlite! { self.slots@[(self.head@ + i) % QUEUE_DEPTH@] }
     }
 
-    /// Every place within the length holds a message. `new` starts with none to hold; `enqueue` and
-    /// `dequeue` keep it (proved below). Compiled only for the proofs.
+    /// Every place within the length holds a sound message, one that says no more than it can hold. `new` starts
+    /// with none to hold; `enqueue` and `dequeue` keep it (proved below). Compiled only for the proofs.
     #[cfg(creusot)]
     #[logic(open(self))]
     pub fn filled(self) -> bool {
-        pearlite! { forall<i> 0 <= i && i < self.len@ ==> self.at(i) != None }
+        pearlite! { forall<i> 0 <= i && i < self.len@ ==> self.at(i).sound() }
     }
 
     pub const fn new() -> Self {
         Self {
-            slots: [None; QUEUE_DEPTH],
+            slots: [Message::empty(); QUEUE_DEPTH],
             head: 0,
             len: 0,
         }
@@ -71,52 +71,56 @@ impl MessageQueue {
 
     /// Does any waiting message carry a capability to `id` in its life `gen`? (`ResourceHeld`, CLAUDE.md 7.10)
     pub fn carries(&self, id: crate::capability::cap::ResourceId, gen: crate::capability::generation::Generation) -> bool {
-        (0..self.len).any(|i| self.slots[(self.head + i) % QUEUE_DEPTH].as_ref().is_some_and(|m| m.carries(id, gen)))
+        (0..self.len).any(|i| self.slots[(self.head + i) % QUEUE_DEPTH].carries(id, gen))
     }
 
-    /// Enqueue a message. Returns `Err(msg)` if the queue is full.
+    /// Enqueue a copy of `msg`. `false` if the queue is full, and nothing changed.
     ///
     /// The bounds and the count are proved by Creusot over this function (`tests/creusot`): from a queue
     /// whose head and length are in range, they stay in range, the head does not move, and the length
     /// grows by one or the queue was full and is unchanged. And the contents: every message already queued
-    /// keeps its place (`at`), and the new one is last; a queue with a message in every place within its
-    /// length (`filled`) still has one.
+    /// keeps its place (`at`), untouched, and the new one is last, the same message (`Message::same`); a queue with
+    /// a sound message in every place within its length (`filled`) still has one.
     #[cfg_attr(creusot, creusot_std::macros::requires((*self).head@ < QUEUE_DEPTH@ && (*self).len@ <= QUEUE_DEPTH@))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((^self).head@ < QUEUE_DEPTH@ && (^self).len@ <= QUEUE_DEPTH@))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((^self).head == (*self).head))]
-    #[cfg_attr(creusot, creusot_std::macros::ensures(match result { Ok(_) => (^self).len@ == (*self).len@ + 1, Err(_) => (*self).len@ == QUEUE_DEPTH@ && (^self).len == (*self).len }))]
-    #[cfg_attr(creusot, creusot_std::macros::ensures(result == Ok(()) ==> (forall<i> 0 <= i && i < (*self).len@ ==> (^self).at(i) == (*self).at(i)) && (^self).at((*self).len@) == Some(msg)))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result == ((*self).len@ < QUEUE_DEPTH@)))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result ==> (^self).len@ == (*self).len@ + 1))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(!result ==> ^self == *self))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result ==> forall<i> 0 <= i && i < (*self).len@ ==> (^self).at(i) == (*self).at(i)))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result && msg.sound() ==> (^self).at((*self).len@).same(*msg)))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((*self).filled() ==> (^self).filled()))]
-    pub fn enqueue(&mut self, msg: Message) -> Result<(), Message> {
+    pub fn enqueue(&mut self, msg: &Message) -> bool {
         if self.is_full() {
-            return Err(msg);
+            return false;
         }
         let tail = (self.head + self.len) % QUEUE_DEPTH;
-        self.slots[tail] = Some(msg);
+        self.slots[tail].copy_from(msg);
         self.len += 1;
-        Ok(())
+        true
     }
 
-    /// Dequeue the oldest message.
+    /// Dequeue the oldest message into `out`. `false` if there is none, and `out` is untouched.
     ///
     /// Proved by Creusot as `enqueue` is: an empty queue gives nothing and is unchanged; otherwise the head
-    /// moves on by one, round the ring, and the length falls by one; the message returned is the first
-    /// (`at(0)`), and every other moves up one place. From a `filled` queue it stays `filled`, and a
-    /// non-empty one never gives `None`.
+    /// moves on by one, round the ring, and the length falls by one; `out` is the same message as the first
+    /// (`at(0)`), and every other moves up one place. From a `filled` queue it stays `filled`.
     #[cfg_attr(creusot, creusot_std::macros::requires((*self).head@ < QUEUE_DEPTH@ && (*self).len@ <= QUEUE_DEPTH@))]
     #[cfg_attr(creusot, creusot_std::macros::ensures((^self).head@ < QUEUE_DEPTH@ && (^self).len@ <= QUEUE_DEPTH@))]
-    #[cfg_attr(creusot, creusot_std::macros::ensures((*self).len@ == 0 ==> result == None && (^self).len == (*self).len && (^self).head == (*self).head))]
-    #[cfg_attr(creusot, creusot_std::macros::ensures((*self).len@ > 0 ==> (^self).len@ == (*self).len@ - 1 && (^self).head@ == ((*self).head@ + 1) % QUEUE_DEPTH@))]
-    #[cfg_attr(creusot, creusot_std::macros::ensures((*self).len@ > 0 ==> result == (*self).at(0) && (forall<i> 0 <= i && i < (^self).len@ ==> (^self).at(i) == (*self).at(i + 1)) && ((*self).filled() ==> (^self).filled() && result != None)))]
-    #[cfg_attr(creusot, creusot_std::macros::ensures((*self).len@ == 0 ==> ((*self).filled() ==> (^self).filled())))]
-    pub fn dequeue(&mut self) -> Option<Message> {
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result == ((*self).len@ > 0)))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(!result ==> ^self == *self && ^out == *out))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result ==> (^self).len@ == (*self).len@ - 1 && (^self).head@ == ((*self).head@ + 1) % QUEUE_DEPTH@))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result && (*self).at(0).sound() ==> (^out).same((*self).at(0))))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(result ==> forall<i> 0 <= i && i < (^self).len@ ==> (^self).at(i) == (*self).at(i + 1)))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures((*self).filled() ==> (^self).filled()))]
+    pub fn dequeue(&mut self, out: &mut Message) -> bool {
         if self.is_empty() {
-            return None;
+            return false;
         }
-        let msg = self.slots[self.head].take();
+        out.copy_from(&self.slots[self.head]);
         self.head = (self.head + 1) % QUEUE_DEPTH;
         self.len -= 1;
-        msg
+        true
     }
 
     pub fn depth(&self) -> usize {
@@ -124,7 +128,7 @@ impl MessageQueue {
     }
 
     /// Dequeue the oldest message whose `sender_ep` matches, leaving every other message queued in
-    /// FIFO order. `None` if no queued message matches.
+    /// FIFO order. `false` if no queued message matches, and `out` is untouched.
     ///
     /// This is the primitive behind reply correlation in `Call` (§8.2): the caller's own endpoint
     /// receives BOTH unrelated client requests and the awaited reply, and taking the plain queue head
@@ -136,28 +140,27 @@ impl MessageQueue {
     ///
     /// A message matches only if BOTH its sender's endpoint id and that endpoint's generation are the
     /// ones asked for: ids are reused, so the id alone matched a dead incarnation's reply (D5).
-    pub fn dequeue_matching(&mut self, sender_ep: u64, sender_gen: u32) -> Option<Message> {
+    pub fn dequeue_matching(&mut self, sender_ep: u64, sender_gen: u32, out: &mut Message) -> bool {
         for i in 0..self.len {
             let idx = (self.head + i) % QUEUE_DEPTH;
-            let matches = self.slots[idx].as_ref()
-                .is_some_and(|m| m.sender_ep == sender_ep && m.sender_gen == sender_gen);
+            let matches = self.slots[idx].sender_ep == sender_ep && self.slots[idx].sender_gen == sender_gen;
             if !matches { continue; }
-            let msg = self.slots[idx].take();
+            out.copy_from(&self.slots[idx]);
             // Close the gap: shift every later message back one slot, keeping FIFO order.
             for j in i..self.len - 1 {
                 let from = (self.head + j + 1) % QUEUE_DEPTH;
                 let to   = (self.head + j) % QUEUE_DEPTH;
-                self.slots[to] = self.slots[from].take();
+                self.slots[to] = self.slots[from];
             }
             self.len -= 1;
-            return msg;
+            return true;
         }
-        None
+        false
     }
 
     /// Drain all messages without delivering them (called on endpoint death - §8.6).
     pub fn drain(&mut self) {
-        while self.dequeue().is_some() {}
+        self.reset();
     }
 
     /// Reset to empty in-place, without creating a large stack temporary.
@@ -165,7 +168,7 @@ impl MessageQueue {
     /// Call this instead of `queue = MessageQueue::new()` when re-initialising
     /// an existing entry: the new() form constructs a ~67 KiB temporary on the
     /// caller's stack, which overflows the 64 KiB SYSCALL kernel stack.
-    /// After drain() all slots are already None; we only need to reset indices.
+    /// The indices are the whole of it: a slot outside them holds no message, whatever bytes are left in it.
     pub fn reset(&mut self) {
         self.head = 0;
         self.len  = 0;
@@ -177,6 +180,21 @@ mod tests {
     use super::*;
     use crate::ipc::message::Message;
     use proptest::prelude::*;
+
+    /// The queue by value, for the tests: what it was asked to hold, and what it gave back.
+    trait ByValue {
+        fn put(&mut self, m: Message) -> Result<(), Message>;
+        fn take(&mut self) -> Option<Message>;
+        fn take_matching(&mut self, ep: u64, gen: u32) -> Option<Message>;
+    }
+    impl ByValue for MessageQueue {
+        fn put(&mut self, m: Message) -> Result<(), Message> { if self.enqueue(&m) { Ok(()) } else { Err(m) } }
+        fn take(&mut self) -> Option<Message> { let mut m = Message::empty(); self.dequeue(&mut m).then_some(m) }
+        fn take_matching(&mut self, ep: u64, gen: u32) -> Option<Message> {
+            let mut m = Message::empty();
+            self.dequeue_matching(ep, gen, &mut m).then_some(m)
+        }
+    }
 
     fn msg(byte: u8) -> Message {
         Message::new(&[byte]).unwrap()
@@ -193,9 +211,9 @@ mod tests {
     #[test]
     fn enqueue_dequeue_single() {
         let mut q = MessageQueue::new();
-        q.enqueue(msg(42)).unwrap();
+        q.put(msg(42)).unwrap();
         assert_eq!(q.depth(), 1);
-        let out = q.dequeue().unwrap();
+        let out = q.take().unwrap();
         assert_eq!(out.payload_bytes(), &[42]);
     }
 
@@ -203,10 +221,10 @@ mod tests {
     fn fifo_order_preserved() {
         let mut q = MessageQueue::new();
         for i in 0..8u8 {
-            q.enqueue(msg(i)).unwrap();
+            q.put(msg(i)).unwrap();
         }
         for i in 0..8u8 {
-            let out = q.dequeue().unwrap();
+            let out = q.take().unwrap();
             assert_eq!(out.payload_bytes(), &[i]);
         }
     }
@@ -215,36 +233,36 @@ mod tests {
     fn full_queue_rejects_enqueue() {
         let mut q = MessageQueue::new();
         for i in 0..QUEUE_DEPTH as u8 {
-            q.enqueue(msg(i)).unwrap();
+            q.put(msg(i)).unwrap();
         }
         assert!(q.is_full());
         assert_eq!(q.depth(), QUEUE_DEPTH);
         let extra = msg(99);
-        assert!(q.enqueue(extra).is_err());
+        assert!(q.put(extra).is_err());
     }
 
     #[test]
     fn empty_queue_dequeue_returns_none() {
         let mut q = MessageQueue::new();
-        assert!(q.dequeue().is_none());
+        assert!(q.take().is_none());
     }
 
     #[test]
     fn depth_tracks_enqueue_dequeue() {
         let mut q = MessageQueue::new();
-        q.enqueue(msg(1)).unwrap();
-        q.enqueue(msg(2)).unwrap();
+        q.put(msg(1)).unwrap();
+        q.put(msg(2)).unwrap();
         assert_eq!(q.depth(), 2);
-        q.dequeue();
+        q.take();
         assert_eq!(q.depth(), 1);
-        q.dequeue();
+        q.take();
         assert_eq!(q.depth(), 0);
     }
 
     #[test]
     fn drain_empties_queue() {
         let mut q = MessageQueue::new();
-        for i in 0..10u8 { q.enqueue(msg(i)).unwrap(); }
+        for i in 0..10u8 { q.put(msg(i)).unwrap(); }
         q.drain();
         assert!(q.is_empty());
         assert_eq!(q.depth(), 0);
@@ -254,11 +272,11 @@ mod tests {
     fn wraparound_preserves_fifo() {
         // Fill then drain half, fill again - exercises the head/tail wrap.
         let mut q = MessageQueue::new();
-        for i in 0..8u8 { q.enqueue(msg(i)).unwrap(); }
-        for _ in 0..8 { q.dequeue(); }
-        for i in 10..18u8 { q.enqueue(msg(i)).unwrap(); }
+        for i in 0..8u8 { q.put(msg(i)).unwrap(); }
+        for _ in 0..8 { q.take(); }
+        for i in 10..18u8 { q.put(msg(i)).unwrap(); }
         for i in 10..18u8 {
-            assert_eq!(q.dequeue().unwrap().payload_bytes(), &[i]);
+            assert_eq!(q.take().unwrap().payload_bytes(), &[i]);
         }
     }
 
@@ -266,11 +284,11 @@ mod tests {
     fn queue_head_tail_invariant_depth_le_capacity() {
         let mut q = MessageQueue::new();
         for i in 0..QUEUE_DEPTH as u8 {
-            q.enqueue(msg(i)).unwrap();
+            q.put(msg(i)).unwrap();
             assert!(q.depth() <= QUEUE_DEPTH);
         }
         for _ in 0..QUEUE_DEPTH {
-            q.dequeue();
+            q.take();
             assert!(q.depth() <= QUEUE_DEPTH);
         }
     }
@@ -278,33 +296,33 @@ mod tests {
     #[test]
     fn reset_clears_without_drain() {
         let mut q = MessageQueue::new();
-        for i in 0..5u8 { q.enqueue(msg(i)).unwrap(); }
+        for i in 0..5u8 { q.put(msg(i)).unwrap(); }
         q.drain(); // drain first so slots are None
         q.reset();
         assert!(q.is_empty());
         // Re-use after reset works correctly.
-        q.enqueue(msg(77)).unwrap();
-        assert_eq!(q.dequeue().unwrap().payload_bytes(), &[77]);
+        q.put(msg(77)).unwrap();
+        assert_eq!(q.take().unwrap().payload_bytes(), &[77]);
     }
 
     #[test]
     fn reset_empties_a_queue_that_was_not_drained() {
         let mut q = MessageQueue::new();
-        for i in 0..5u8 { q.enqueue(msg(i)).unwrap(); }
+        for i in 0..5u8 { q.put(msg(i)).unwrap(); }
         q.reset();
         assert!(q.is_empty());
         assert_eq!(q.len(), 0);
-        q.enqueue(msg(77)).unwrap();
-        assert_eq!(q.dequeue().unwrap().payload_bytes(), &[77]);
+        q.put(msg(77)).unwrap();
+        assert_eq!(q.take().unwrap().payload_bytes(), &[77]);
     }
 
     #[test]
     fn len_is_the_number_waiting() {
         let mut q = MessageQueue::new();
         assert_eq!(q.len(), 0);
-        for i in 0..3u8 { q.enqueue(msg(i)).unwrap(); }
+        for i in 0..3u8 { q.put(msg(i)).unwrap(); }
         assert_eq!(q.len(), 3);
-        q.dequeue();
+        q.take();
         assert_eq!(q.len(), 2);
     }
 
@@ -320,15 +338,15 @@ mod tests {
     #[test]
     fn dequeue_matching_takes_the_reply_and_keeps_the_rest_in_order() {
         let mut q = MessageQueue::new();
-        q.enqueue(from(1, 10)).unwrap();
-        q.enqueue(from(2, 20)).unwrap();
-        q.enqueue(from(1, 11)).unwrap();
-        q.enqueue(from(3, 30)).unwrap();
-        let got = q.dequeue_matching(2, 0).unwrap();
+        q.put(from(1, 10)).unwrap();
+        q.put(from(2, 20)).unwrap();
+        q.put(from(1, 11)).unwrap();
+        q.put(from(3, 30)).unwrap();
+        let got = q.take_matching(2, 0).unwrap();
         assert_eq!((got.sender_ep, got.payload_bytes()), (2, &[20][..]));
         assert_eq!(q.len(), 3);
         for (ep, b) in [(1, 10), (1, 11), (3, 30)] {
-            let m = q.dequeue().unwrap();
+            let m = q.take().unwrap();
             assert_eq!((m.sender_ep, m.payload_bytes()), (ep, &[b][..]));
         }
         assert!(q.is_empty());
@@ -338,11 +356,11 @@ mod tests {
     #[test]
     fn dequeue_matching_takes_the_oldest_match() {
         let mut q = MessageQueue::new();
-        q.enqueue(from(5, 1)).unwrap();
-        q.enqueue(from(5, 2)).unwrap();
-        assert_eq!(q.dequeue_matching(5, 0).unwrap().payload_bytes(), &[1]);
-        assert_eq!(q.dequeue_matching(5, 0).unwrap().payload_bytes(), &[2]);
-        assert!(q.dequeue_matching(5, 0).is_none());
+        q.put(from(5, 1)).unwrap();
+        q.put(from(5, 2)).unwrap();
+        assert_eq!(q.take_matching(5, 0).unwrap().payload_bytes(), &[1]);
+        assert_eq!(q.take_matching(5, 0).unwrap().payload_bytes(), &[2]);
+        assert!(q.take_matching(5, 0).is_none());
     }
 
     /// Same endpoint id, another generation: a different incarnation, never the reply (D5).
@@ -353,10 +371,10 @@ mod tests {
         late.sender_gen = 5; // the dead incarnation of endpoint 7
         let mut now = from(7, 2);
         now.sender_gen = 9;  // its successor, same id
-        q.enqueue(late).unwrap();
-        q.enqueue(now).unwrap();
-        assert_eq!(q.dequeue_matching(7, 9).unwrap().payload_bytes(), &[2]);
-        assert!(q.dequeue_matching(7, 9).is_none(), "the dead incarnation's message is not the reply");
+        q.put(late).unwrap();
+        q.put(now).unwrap();
+        assert_eq!(q.take_matching(7, 9).unwrap().payload_bytes(), &[2]);
+        assert!(q.take_matching(7, 9).is_none(), "the dead incarnation's message is not the reply");
         assert_eq!(q.len(), 1);
     }
 
@@ -364,13 +382,13 @@ mod tests {
     #[test]
     fn dequeue_matching_without_a_match_changes_nothing() {
         let mut q = MessageQueue::new();
-        q.enqueue(from(1, 1)).unwrap();
-        q.enqueue(from(2, 2)).unwrap();
-        assert!(q.dequeue_matching(9, 0).is_none());
+        q.put(from(1, 1)).unwrap();
+        q.put(from(2, 2)).unwrap();
+        assert!(q.take_matching(9, 0).is_none());
         assert_eq!(q.len(), 2);
-        assert_eq!(q.dequeue().unwrap().payload_bytes(), &[1]);
-        assert_eq!(q.dequeue().unwrap().payload_bytes(), &[2]);
-        assert!(MessageQueue::new().dequeue_matching(0, 0).is_none());
+        assert_eq!(q.take().unwrap().payload_bytes(), &[1]);
+        assert_eq!(q.take().unwrap().payload_bytes(), &[2]);
+        assert!(MessageQueue::new().take_matching(0, 0).is_none());
     }
 
     /// A FULL queue: the slot past the tail is the head, so a shift that ran one step too far would move
@@ -379,12 +397,12 @@ mod tests {
     fn dequeue_matching_in_a_full_queue() {
         for head in [0usize, 5] {
             let mut q = MessageQueue::new();
-            for _ in 0..head { q.enqueue(msg(0)).unwrap(); q.dequeue(); }
-            for b in 0..QUEUE_DEPTH as u8 { q.enqueue(from(if b == 6 { 9 } else { 1 }, b)).unwrap(); }
+            for _ in 0..head { q.put(msg(0)).unwrap(); q.take(); }
+            for b in 0..QUEUE_DEPTH as u8 { q.put(from(if b == 6 { 9 } else { 1 }, b)).unwrap(); }
             assert!(q.is_full());
-            assert_eq!(q.dequeue_matching(9, 0).unwrap().payload_bytes(), &[6]);
+            assert_eq!(q.take_matching(9, 0).unwrap().payload_bytes(), &[6]);
             for b in (0..QUEUE_DEPTH as u8).filter(|&b| b != 6) {
-                assert_eq!(q.dequeue().unwrap().payload_bytes(), &[b]);
+                assert_eq!(q.take().unwrap().payload_bytes(), &[b]);
             }
             assert!(q.is_empty());
         }
@@ -394,12 +412,12 @@ mod tests {
     #[test]
     fn dequeue_matching_across_the_wrap() {
         let mut q = MessageQueue::new();
-        for i in 0..(QUEUE_DEPTH - 2) as u8 { q.enqueue(msg(i)).unwrap(); }
-        for _ in 0..(QUEUE_DEPTH - 2) { q.dequeue(); }
+        for i in 0..(QUEUE_DEPTH - 2) as u8 { q.put(msg(i)).unwrap(); }
+        for _ in 0..(QUEUE_DEPTH - 2) { q.take(); }
         // head is now QUEUE_DEPTH - 2; these four occupy the last two slots and the first two.
-        for (ep, b) in [(1, 1), (1, 2), (7, 3), (1, 4)] { q.enqueue(from(ep, b)).unwrap(); }
-        assert_eq!(q.dequeue_matching(7, 0).unwrap().payload_bytes(), &[3]);
-        for b in [1u8, 2, 4] { assert_eq!(q.dequeue().unwrap().payload_bytes(), &[b]); }
+        for (ep, b) in [(1, 1), (1, 2), (7, 3), (1, 4)] { q.put(from(ep, b)).unwrap(); }
+        assert_eq!(q.take_matching(7, 0).unwrap().payload_bytes(), &[3]);
+        for b in [1u8, 2, 4] { assert_eq!(q.take().unwrap().payload_bytes(), &[b]); }
         assert!(q.is_empty());
     }
 
@@ -434,8 +452,8 @@ mod tests {
 
     fn apply(q: &mut MessageQueue, op: &Op) {
         match op {
-            Op::Enq(b) => { let _ = q.enqueue(msg(*b)); }
-            Op::Deq    => { let _ = q.dequeue(); }
+            Op::Enq(b) => { let _ = q.put(msg(*b)); }
+            Op::Deq    => { let _ = q.take(); }
         }
     }
 
@@ -467,9 +485,9 @@ mod tests {
             items in proptest::collection::vec(any::<u8>(), 1..=QUEUE_DEPTH),
         ) {
             let mut q = MessageQueue::new();
-            for &b in &items { q.enqueue(msg(b)).unwrap(); }
+            for &b in &items { q.put(msg(b)).unwrap(); }
             for &b in &items {
-                let msg = q.dequeue().unwrap();
+                let msg = q.take().unwrap();
                 prop_assert_eq!(msg.payload_bytes(), &[b]);
             }
         }
@@ -484,15 +502,15 @@ mod tests {
                 match *op {
                     COp::Enq(e, b) => {
                         let full = model.len() == QUEUE_DEPTH;
-                        prop_assert_eq!(q.enqueue(from(e, b)).is_err(), full);
+                        prop_assert_eq!(q.put(from(e, b)).is_err(), full);
                         if !full { model.push_back((e, b)); }
                     }
                     COp::Deq => {
-                        let got = q.dequeue().map(|m| (m.sender_ep, m.payload_bytes()[0]));
+                        let got = q.take().map(|m| (m.sender_ep, m.payload_bytes()[0]));
                         prop_assert_eq!(got, model.pop_front());
                     }
                     COp::Match(e) => {
-                        let got = q.dequeue_matching(e, 0).map(|m| (m.sender_ep, m.payload_bytes()[0]));
+                        let got = q.take_matching(e, 0).map(|m| (m.sender_ep, m.payload_bytes()[0]));
                         let want = model.iter().position(|&(s, _)| s == e).and_then(|i| model.remove(i));
                         prop_assert_eq!(got, want);
                     }
@@ -500,7 +518,7 @@ mod tests {
                 prop_assert_eq!(q.len(), model.len());
             }
             while let Some(want) = model.pop_front() {
-                let m = q.dequeue().unwrap();
+                let m = q.take().unwrap();
                 prop_assert_eq!((m.sender_ep, m.payload_bytes()[0]), want);
             }
             prop_assert!(q.is_empty());

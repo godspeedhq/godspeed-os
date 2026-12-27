@@ -123,30 +123,31 @@ fn test_ipc_routing() {
     ipc::routing::register(ep, 0, Generation::INITIAL);
 
     let msg = ipc::Message::new(b"hello").expect("msg");
-    match ipc::routing::enqueue(ep, msg, Generation::INITIAL, None) {
+    match ipc::routing::enqueue(ep, &msg, Generation::INITIAL, None) {
         Ok(None) => kprintln!("ipc-test: enqueue ok - message queued"),
         other    => panic!("ipc-test: enqueue unexpected: {:?}", other),
     }
 
-    match ipc::routing::dequeue(ep, Generation::INITIAL, None) {
-        Ok((m, None)) => {
+    let mut m = ipc::Message::empty();
+    match ipc::routing::dequeue(ep, Generation::INITIAL, None, &mut m) {
+        Ok(None) => {
             assert_eq!(m.payload_bytes(), b"hello", "payload mismatch");
             kprintln!("ipc-test: dequeue ok - received 'hello'");
         }
         other => panic!("ipc-test: dequeue unexpected: {:?}", other),
     }
 
-    match ipc::routing::dequeue(ep, Generation::INITIAL, None) {
+    match ipc::routing::dequeue(ep, Generation::INITIAL, None, &mut m) {
         Err(IpcError::QueueEmpty) => kprintln!("ipc-test: queue-empty ok"),
         other => panic!("ipc-test: expected QueueEmpty, got: {:?}", other),
     }
 
     for i in 0u8..16 {
         let m = ipc::Message::new(&[i]).expect("fill");
-        ipc::routing::enqueue(ep, m, Generation::INITIAL, None).expect("fill enqueue");
+        ipc::routing::enqueue(ep, &m, Generation::INITIAL, None).expect("fill enqueue");
     }
     let overflow = ipc::Message::new(b"overflow").expect("overflow");
-    match ipc::routing::enqueue(ep, overflow, Generation::INITIAL, None) {
+    match ipc::routing::enqueue(ep, &overflow, Generation::INITIAL, None) {
         Err(IpcError::QueueFull) =>
             kprintln!("ipc-test: queue-full ok - QueueFull after 16 msgs"),
         other => panic!("ipc-test: expected QueueFull, got: {:?}", other),
@@ -156,7 +157,7 @@ fn test_ipc_routing() {
     ipc::routing::register(ep2, 0, Generation::INITIAL);
     ipc::routing::kill_endpoint(ep2);
     let m2 = ipc::Message::new(b"dead").expect("m2");
-    match ipc::routing::enqueue(ep2, m2, Generation::INITIAL, None) {
+    match ipc::routing::enqueue(ep2, &m2, Generation::INITIAL, None) {
         Err(IpcError::EndpointDead) =>
             kprintln!("ipc-test: endpoint-dead ok - EndpointDead after kill"),
         other => panic!("ipc-test: expected EndpointDead, got: {:?}", other),

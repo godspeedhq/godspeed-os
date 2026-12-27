@@ -23,20 +23,20 @@ fn t12a_a_late_reply_does_not_answer_the_next_call() {
     routing::register(rc, 0, g(6));
     // Call #1 gives up before S answers.
     let first = routing::begin_call(rc, g(6)).unwrap();
-    assert!(matches!(routing::call_dequeue(rc, g(6), s, g(5), 80), Err(IpcError::QueueEmpty)));
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 80), Err(IpcError::QueueEmpty)));
     routing::withdraw_receiver(rc, 80);
     routing::clear_call_await(80);
     routing::end_call(rc);
     // S answers call #1 late: refused, its sender told ReplyDead, and nothing is left behind.
-    assert!(matches!(routing::enqueue(rc, answer(first, 0x01, 400, 5), g(6), None), Err(IpcError::ReplyDead)));
+    assert!(matches!(host_ipc::by_value::enqueue(rc, answer(first, 0x01, 400, 5), g(6), None), Err(IpcError::ReplyDead)));
     // Call #2 to the same S finds nothing yet - not call #1's answer.
     let second = routing::begin_call(rc, g(6)).unwrap();
     assert_ne!(first, second);
-    assert!(matches!(routing::call_dequeue(rc, g(6), s, g(5), 80), Err(IpcError::QueueEmpty)),
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 80), Err(IpcError::QueueEmpty)),
         "I-CALL violated: call #2 took a message before S answered it");
     // S answers call #2, and that is what call #2 returns.
-    assert_eq!(routing::enqueue(rc, answer(second, 0x02, 400, 5), g(6), None).unwrap(), Some(80));
-    let (m, _) = routing::call_dequeue(rc, g(6), s, g(5), 80).unwrap();
+    assert_eq!(host_ipc::by_value::enqueue(rc, answer(second, 0x02, 400, 5), g(6), None).unwrap(), Some(80));
+    let (m, _) = host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 80).unwrap();
     assert_eq!(m.payload_bytes()[0], 0x02);
 }
 
@@ -47,11 +47,11 @@ fn t12b_an_ordinary_message_from_the_server_is_not_the_answer() {
     routing::register(rc, 0, g(6));
     let call = routing::begin_call(rc, g(6)).unwrap();
     // S sends C a notice on an ordinary cap (no call number), stamped as S's own.
-    routing::enqueue(rc, reply(0x4E /* notice */, 402, 5), g(6), None).unwrap();
-    assert!(matches!(routing::call_dequeue(rc, g(6), s, g(5), 81), Err(IpcError::QueueEmpty)),
+    host_ipc::by_value::enqueue(rc, reply(0x4E /* notice */, 402, 5), g(6), None).unwrap();
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 81), Err(IpcError::QueueEmpty)),
         "I-CALL violated: the server's notice was taken as the answer");
-    routing::enqueue(rc, answer(call, 0x41, 402, 5), g(6), None).unwrap();
-    let (m, _) = routing::call_dequeue(rc, g(6), s, g(5), 81).unwrap();
+    host_ipc::by_value::enqueue(rc, answer(call, 0x41, 402, 5), g(6), None).unwrap();
+    let (m, _) = host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 81).unwrap();
     assert_eq!(m.payload_bytes()[0], 0x41);
     // The notice is still there for the ordinary receive, in order.
     routing::end_call(rc);
@@ -65,10 +65,10 @@ fn t12c_a_worker_s_reply_is_taken() {
     routing::register(w, 0, g(7));
     routing::register(rc, 0, g(6));
     let call = routing::begin_call(rc, g(6)).unwrap();
-    assert!(matches!(routing::call_dequeue(rc, g(6), s, g(5), 82), Err(IpcError::QueueEmpty)));
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 82), Err(IpcError::QueueEmpty)));
     // W answers on the moved cap: the number travels with it, though the stamp says W, not S.
-    assert_eq!(routing::enqueue(rc, answer(call, 0x57, 405, 7), g(6), None).unwrap(), Some(82));
-    let (m, _) = routing::call_dequeue(rc, g(6), s, g(5), 82)
+    assert_eq!(host_ipc::by_value::enqueue(rc, answer(call, 0x57, 405, 7), g(6), None).unwrap(), Some(82));
+    let (m, _) = host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 82)
         .expect("I-CALL violated: the worker's reply was not taken");
     assert_eq!(m.payload_bytes()[0], 0x57);
 }
@@ -79,13 +79,13 @@ fn t12d_a_reply_is_not_lost_to_a_full_mailbox() {
     routing::register(s, 0, g(5));
     routing::register(rc, 0, g(6));
     let call = routing::begin_call(rc, g(6)).unwrap();
-    for i in 0..QUEUE_DEPTH { routing::enqueue(rc, msg(i as u8, 999), g(6), None).unwrap(); }
-    assert!(matches!(routing::enqueue(rc, msg(0xEE, 999), g(6), None), Err(IpcError::QueueFull)),
+    for i in 0..QUEUE_DEPTH { host_ipc::by_value::enqueue(rc, msg(i as u8, 999), g(6), None).unwrap(); }
+    assert!(matches!(host_ipc::by_value::enqueue(rc, msg(0xEE, 999), g(6), None), Err(IpcError::QueueFull)),
         "the queue must be full for this test to mean anything");
-    assert!(matches!(routing::call_dequeue(rc, g(6), s, g(5), 83), Err(IpcError::QueueEmpty)));
-    routing::enqueue(rc, answer(call, 0x52, 407, 5), g(6), None)
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 83), Err(IpcError::QueueEmpty)));
+    host_ipc::by_value::enqueue(rc, answer(call, 0x52, 407, 5), g(6), None)
         .expect("I-CALL violated: the reply was refused because the mailbox was full of other traffic");
-    let (m, _) = routing::call_dequeue(rc, g(6), s, g(5), 83).unwrap();
+    let (m, _) = host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 83).unwrap();
     assert_eq!(m.payload_bytes()[0], 0x52);
     // The sixteen others are untouched.
     routing::end_call(rc);
@@ -98,9 +98,9 @@ fn t12e_a_second_reply_to_one_call_is_refused() {
     routing::register(s, 0, g(5));
     routing::register(rc, 0, g(6));
     let call = routing::begin_call(rc, g(6)).unwrap();
-    routing::enqueue(rc, answer(call, 0x01, 409, 5), g(6), None).unwrap();
-    assert!(matches!(routing::enqueue(rc, answer(call, 0x02, 409, 5), g(6), None), Err(IpcError::ReplyDead)));
-    let (m, _) = routing::call_dequeue(rc, g(6), s, g(5), 84).unwrap();
+    host_ipc::by_value::enqueue(rc, answer(call, 0x01, 409, 5), g(6), None).unwrap();
+    assert!(matches!(host_ipc::by_value::enqueue(rc, answer(call, 0x02, 409, 5), g(6), None), Err(IpcError::ReplyDead)));
+    let (m, _) = host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 84).unwrap();
     assert_eq!(m.payload_bytes()[0], 0x01);
 }
 
@@ -110,12 +110,12 @@ fn t12f_the_reply_place_dies_with_its_endpoint() {
     routing::register(s, 0, g(5));
     routing::register(rc, 0, g(6));
     let call = routing::begin_call(rc, g(6)).unwrap();
-    routing::enqueue(rc, answer(call, 0x01, 411, 5), g(6), None).unwrap();
+    host_ipc::by_value::enqueue(rc, answer(call, 0x01, 411, 5), g(6), None).unwrap();
     // C dies with the reply unread; its id is reused by a new task.
     routing::kill_endpoint(rc);
     assert!(routing::try_register(rc, 0, g(9)));
     // The new owner's first call does not inherit the dead caller's reply.
     let _ = routing::begin_call(rc, g(9)).unwrap();
-    assert!(matches!(routing::call_dequeue(rc, g(9), s, g(5), 85), Err(IpcError::QueueEmpty)),
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(9), s, g(5), 85), Err(IpcError::QueueEmpty)),
         "I-CALL violated: a new owner of the endpoint took its dead predecessor's reply");
 }
