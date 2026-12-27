@@ -1,0 +1,14 @@
+[package]
+name = "chaos-work"
+license = "Apache-2.0"
+version = "0.1.0"
+description = "The disk and network work `chaos max-carnage ... verify` storms, and the check of what it left"
+edition = "2021"
+
+[[bin]]
+name = "chaos-work"
+path = "src/main.rs"
+
+[dependencies]
+godspeed-churn = { path = "../../lib/churn" }
+godspeed = { path = "../../stdlib/rust" }

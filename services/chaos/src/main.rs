@@ -32,6 +32,8 @@
 #![no_std]
 #![no_main]
 
+mod verify;
+
 use godspeed as gs;
 use gs::{ServiceContext, ipc::Message};
 /// The longest task name the kernel holds; a victim's name is kept whole, never cut, so the kill names it.
@@ -105,7 +107,7 @@ const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]; /
 // whatever chaos spawns (`mem-pressure`, its ammunition). Add a name to this function that chaos
 // neither is nor spawns and the build fails.
 fn is_transient(name: &str) -> bool {
-    name == "chaos" || name == "mem-pressure"
+    name == "chaos" || name == "mem-pressure" || name == "chaos-work"
 }
 
 // A tiny xorshift64 PRNG - there is no std rng in no_std. Seeded from the RTC start time (varies run to
@@ -120,6 +122,10 @@ impl Rng {
         self.0 = x; x
     }
 }
+
+/// Start the work a `verify` run storms. Here, beside the `mem-pressure` spawn, because this file is where the
+/// Commandment II check reads what `chaos` starts, and so may leave out of the storm.
+fn start_work(ctx: &ServiceContext) -> bool { ctx.spawn("chaos-work").is_ok() }
 
 fn str_of(b: &[u8]) -> &str { core::str::from_utf8(b).unwrap_or("?") }
 
@@ -280,6 +286,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // (`/system/utilities/chaos/last-run`), 0 none.
     let mut given_seed: Option<u64> = None;
     let mut seed_drawn_by_shell = false;
+    // `| verify u8 | pace_ms u16 | fetch_len u8 | fetch` sits between the seed and the target: whether to run real
+    // work under the storm and judge it (`verify.rs`), the beat between rounds (0 = `PACE_MS`), and what that work
+    // is to fetch over the network, as `chaos-work` reads it.
+    let mut verify = false;
+    let mut pace_ms = PACE_MS;
+    let mut fetch = [0u8; 255];
+    let mut fetch_len = 0usize;
     {
         let t0 = gs::task::epoch_secs_monotonic(&ctx);
         let mut aw = 0u32;
@@ -293,7 +306,17 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     given_seed = Some(u64::from_le_bytes(s));
                     seed_drawn_by_shell = b[4] == 2;
                 }
-                if b.len() > 13 { let n = (b.len() - 13).min(128); tbuf[..n].copy_from_slice(&b[13..13 + n]); tlen = n; }
+                if b.len() >= 17 {
+                    verify = b[13] != 0;
+                    let p = u16::from_le_bytes([b[14], b[15]]);
+                    if p != 0 { pace_ms = p as u64; }
+                    let rest = &b[17..];
+                    fetch_len = (b[16] as usize).min(rest.len());
+                    fetch[..fetch_len].copy_from_slice(&rest[..fetch_len]);
+                    let target = &rest[fetch_len..];
+                    tlen = target.len().min(tbuf.len());
+                    tbuf[..tlen].copy_from_slice(&target[..tlen]);
+                }
                 break;
             }
             if gs::task::epoch_secs_monotonic(&ctx) - t0 >= 2 { break; }
@@ -439,6 +462,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         if g > 0 { ctx.log_fmt(format_args!("chaos: reaped {} orphaned mem-pressure task(s) from a prior killed run", g)); }
     }
 
+    // The work under the storm, and its aimed kills' own draws, so `verify` does not change which services a seed picks.
+    let mut held = 0u64;   // what this task allocated and still holds, which the verdict must not call a leak
+    let mut aimed = Rng::new(seed ^ 0xA5A5_5A5A_C3C3_3C3C);
+    let mut checking = if verify { verify::Verify::begin(&ctx, &fetch[..fetch_len]) } else { None };
+    // Asked to verify and unable to: the storm alone would end looking like the run that was asked for.
+    if verify && checking.is_none() { rounds = 0; }
+
     'carnage: loop {
         // `q` aborts (round boundary; also polled between each kill/flood in the sweep below, so one q
         // press aborts within a sub-step rather than lagging a whole round). The kernel buffers the
@@ -557,7 +587,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // for each refusal says `AlreadyRunning`.
         // The system holding IS the point; the offense is what we count.
         // (Reclaimed at cleanup below.)
-        let _ = ctx.alloc_mem(MEMP_CHUNK); mempr += 1;
+        if ctx.alloc_mem(MEMP_CHUNK).is_ok() { held += MEMP_CHUNK as u64; }
+        mempr += 1;
         if ctx.spawn("mem-pressure").is_err() { spawns_refused += 1; }
         spawns += 1;
 
@@ -645,7 +676,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // keeps `q` responsive (worst case one chunk, not one beat) and leaves the CPU to the services
         // being tortured, which is the thing under test.
         let mut waited = 0u64;
-        while waited < PACE_MS {
+        while waited < pace_ms {
+            if let Some(v) = checking.as_mut() {
+                if target_random { killed += v.aim(&ctx, &mut aimed); }
+            }
             if let Some(b) = ctx.try_console_read() { if b == b'q' || b == b'Q' { ack_quit(&ctx); break 'carnage; } }
             gs::task::sleep_ms(&ctx, PACE_CHUNK_MS);
             waited += PACE_CHUNK_MS;
@@ -678,6 +712,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     while slot_of(&ctx, "mem-pressure").is_some() && g < 512 {
         let _ = ctx.kill("mem-pressure"); g += 1;
     }
+
+    if let Some(v) = checking { v.judge(&ctx, held); }
 
     // HANDOFF - the order is load-bearing. Our last kill may have just taken the shell, so FIRST wait
     // (bounded) for a live shell to hand the keyboard back to, THEN release the foreground so that shell

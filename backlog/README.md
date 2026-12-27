@@ -66,6 +66,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [148](148-a-machine-cannot-be-logged-in-to-from-another.md) A machine cannot be logged in to from another: `remote`, over SSH (after v1)
 - [150](150-trying-a-new-kernel-needs-a-card-or-stick-swap.md) Trying a new kernel or supervisor needs a card or stick swap
 - [153](153-tab-stops-completing-deeper-in-a-command.md) Tab stops completing deeper in a command, file paths above all (very low priority)
+- [155](155-chaos-proves-only-that-the-kernel-survived.md) `chaos` proves only that the kernel survived: no work under the storm, no verdict, no stuck service
 
 ## Fixed
 

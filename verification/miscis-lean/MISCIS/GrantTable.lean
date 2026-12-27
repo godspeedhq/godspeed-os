@@ -24,6 +24,7 @@ inductive Row where
   | block_driver
   | cap_grant
   | chaos
+  | chaos_work
   | console
   | control
   | copier
@@ -63,6 +64,7 @@ def pinned : Row → List ResId
   | .block_driver => []
   | .cap_grant => [ACQUIRE_ANY]
   | .chaos => [ACQUIRE_ANY, CONSOLE_READ, INTROSPECT, SERVICE_CONTROL, SPAWN]
+  | .chaos_work => []
   | .console => []
   | .control => [FIRE_IRQ, INTROSPECT, SERVICE_CONTROL, SPAWN]
   | .copier => []
@@ -101,38 +103,39 @@ abbrev Nm.audio_driver : Name := 4
 abbrev Nm.block_driver : Name := 5
 abbrev Nm.cap_grant : Name := 6
 abbrev Nm.chaos : Name := 7
-abbrev Nm.console : Name := 8
-abbrev Nm.control : Name := 9
-abbrev Nm.copier : Name := 10
-abbrev Nm.counter : Name := 11
-abbrev Nm.dwc2 : Name := 12
-abbrev Nm.ehci : Name := 13
-abbrev Nm.events : Name := 14
-abbrev Nm.fs : Name := 15
-abbrev Nm.godspeed_pm : Name := 16
-abbrev Nm.greet : Name := 17
-abbrev Nm.holder : Name := 18
-abbrev Nm.hw_enumerator : Name := 19
-abbrev Nm.installed : Name := 20
-abbrev Nm.net_stack : Name := 21
-abbrev Nm.nic_driver : Name := 22
-abbrev Nm.observe : Name := 23
-abbrev Nm.observe_live : Name := 24
-abbrev Nm.observe_now : Name := 25
-abbrev Nm.ping : Name := 26
-abbrev Nm.pong : Name := 27
-abbrev Nm.power : Name := 28
-abbrev Nm.probe_table : Name := 29
-abbrev Nm.pwm_audio : Name := 30
-abbrev Nm.recorder : Name := 31
-abbrev Nm.reply_server : Name := 32
-abbrev Nm.resource_server : Name := 33
-abbrev Nm.shell : Name := 34
-abbrev Nm.stdlib_hello : Name := 35
-abbrev Nm.time : Name := 36
-abbrev Nm.wifi_driver : Name := 37
-abbrev Nm.wifi_usb : Name := 38
-abbrev Nm.xhci : Name := 39
+abbrev Nm.chaos_work : Name := 8
+abbrev Nm.console : Name := 9
+abbrev Nm.control : Name := 10
+abbrev Nm.copier : Name := 11
+abbrev Nm.counter : Name := 12
+abbrev Nm.dwc2 : Name := 13
+abbrev Nm.ehci : Name := 14
+abbrev Nm.events : Name := 15
+abbrev Nm.fs : Name := 16
+abbrev Nm.godspeed_pm : Name := 17
+abbrev Nm.greet : Name := 18
+abbrev Nm.holder : Name := 19
+abbrev Nm.hw_enumerator : Name := 20
+abbrev Nm.installed : Name := 21
+abbrev Nm.net_stack : Name := 22
+abbrev Nm.nic_driver : Name := 23
+abbrev Nm.observe : Name := 24
+abbrev Nm.observe_live : Name := 25
+abbrev Nm.observe_now : Name := 26
+abbrev Nm.ping : Name := 27
+abbrev Nm.pong : Name := 28
+abbrev Nm.power : Name := 29
+abbrev Nm.probe_table : Name := 30
+abbrev Nm.pwm_audio : Name := 31
+abbrev Nm.recorder : Name := 32
+abbrev Nm.reply_server : Name := 33
+abbrev Nm.resource_server : Name := 34
+abbrev Nm.shell : Name := 35
+abbrev Nm.stdlib_hello : Name := 36
+abbrev Nm.time : Name := 37
+abbrev Nm.wifi_driver : Name := 38
+abbrev Nm.wifi_usb : Name := 39
+abbrev Nm.xhci : Name := 40
 
 /-- The send peers a row pins. -/
 def peerNames : Row → List Name
@@ -143,6 +146,7 @@ def peerNames : Row → List Name
   | .block_driver => [Nm.dwc2, Nm.events, Nm.xhci]
   | .cap_grant => []
   | .chaos => [Nm.supervisor]
+  | .chaos_work => [Nm.chaos, Nm.fs, Nm.net_stack, Nm.time]
   | .console => [Nm.events]
   | .control => [Nm.events, Nm.supervisor]
   | .copier => [Nm.audio_driver, Nm.fs, Nm.pwm_audio]

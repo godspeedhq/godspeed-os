@@ -28,7 +28,7 @@ fn main() {
     println!("cargo:rustc-env=SUPERVISOR_TARGET={}", std::env::var("TARGET").unwrap());
 
     // The images this supervisor carries.
-    const EMBEDDED: &[&str] = &["pong", "roster", "reply-server", "holder", "upper", "mem-pressure",
+    const EMBEDDED: &[&str] = &["pong", "roster", "reply-server", "holder", "upper", "mem-pressure", "chaos-work",
         "ping", "time", "events", "recorder", "copier", "ask", "godspeed-pm", "asker", "resource-server", "chaos", "control", "observe", "greet",
         "counter", "shell", "fs", "net-stack", "block-driver", "console", "nic-driver", "power"];
 

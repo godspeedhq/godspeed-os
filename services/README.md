@@ -36,7 +36,7 @@ they held (CLAUDE.md 14.2, 14.3).
 ## Started on demand, not restarted
 
 `recorder` (`events persist`), `copier` (`background`), `ask`, `godspeed-pm` (`godspeed`), `chaos`
-(spawns `mem-pressure`), and `observe` (the shell's `observe` runs it as `observe-live` or
+(spawns `mem-pressure` and `chaos-work`), and `observe` (the shell's `observe` runs it as `observe-live` or
 `observe-now`). The shell starts them, and ends `recorder`, `copier`, `ask` and `godspeed-pm` when their
 work is done (`end_helper`, `drain_service_with` in `services/shell`). `recorder` and `copier` are not
 restarted on purpose: a respawn would not know its target and would look alive doing nothing. `probe`

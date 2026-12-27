@@ -4735,6 +4735,22 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
                && rec.contains(&format!("replay chaos max-carnage all-services 3 seed {}", recorded)),
            "chaos: last-run holds the seed and the command that replays it");
 
+    // `verify` (backlog/155): real work under the storm and a verdict. Paced so that work is under way when a kill
+    // lands; at the plain beat half the services die four times a second and nothing is ever half done.
+    send(&mut write_half, b"chaos max-carnage all-services 1 from x\r");
+    // Waited for by its own words: a prompt an earlier, retried command left behind would answer a wait for `gsh>`.
+    let bad = collect_until(&buf, &mut cursor, b"`from` takes an http address", Duration::from_secs(20));
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20));
+    check!(bad.is_some(), "chaos: verify's `from` refuses what is not an address");
+    send(&mut write_half, b"chaos max-carnage all-services 12 yes verify pace 2000 seed 4242\r");
+    let judged = collect_until(&buf, &mut cursor, b"verdict: ", Duration::from_secs(420)).unwrap_or_default();
+    let verdict = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).unwrap_or_default();
+    let line = |k: &str| judged.lines().find(|l| l.contains(k)).unwrap_or("").trim().to_string();
+    println!("files-test: verify said - {} | {} | {}", line("services: "), line("disk: "), line("aimed kills: "));
+    check!(line("disk: ").contains("done") && line("files: ").contains(" 0 wrong"),
+           "chaos: verify wrote and read files through the storm, and none was wrong");
+    check!(verdict.trim_start().starts_with("PASS"), "chaos: verify ends with a verdict, PASS");
+
     // Save the whole transcript. A check that fails here used to leave NOTHING to look at - the
     // harness printed a label and threw the serial away, so the first move on any failure was to
     // reproduce the whole run by hand. Same treatment `shell-test` already gives itself.

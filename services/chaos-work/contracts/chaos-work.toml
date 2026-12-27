@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The work a `chaos max-carnage ... verify` run storms: files written, renamed and read back, the network
+# and the clock asked. Spawned BY chaos and ended by it, so Commandment II derives it as apparatus.
+#
+# It holds no privilege: it is an ordinary client, because what an ordinary client sees is what is tested.
+name    = "chaos-work"
+version = "0.1.0"
+
+[resources.memory]
+request = "4MiB"
+limit   = "8MiB"
+
+[capabilities]
+ipc_receive = ["chaos-work"]
+# `chaos` is told what the work is in the middle of, so that a kill can land there.
+ipc_send    = ["fs", "net-stack", "time", "chaos"]
+log_write   = true

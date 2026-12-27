@@ -896,6 +896,10 @@ SpawnImage               = 52
 # flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
 # kernel mint CONSOLE_READ, the keyboard. chaos owns the console foreground while a storm runs, so it reads its own quit key.
 "chaos" = ["flag:REQ_CONSOLE", "peer:supervisor", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
+# chaos-work (2026-12-27, backlog/155): the work a `chaos max-carnage ... verify` run storms. An ordinary client with no
+# privilege: `fs`, `net-stack` and `time` are what it uses while they are killed, and `chaos` is told, by `try_send`,
+# what it is in the middle of and what it found. Started and ended by `chaos`, and in no boot set.
+"chaos-work" = ["peer:chaos", "peer:fs", "peer:net-stack", "peer:time"]
 "console" = ["hw:FRAMEBUFFER", "peer:events"]
 "control" = ["peer:events", "peer:supervisor", "priv:FIRE_IRQ", "priv:INTROSPECT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 # copier: peer:audio-driver and peer:pwm-audio (2026-10-09) - the "done" system sound when a background job

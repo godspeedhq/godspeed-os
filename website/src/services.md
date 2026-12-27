@@ -374,6 +374,8 @@ for one job and ends, or is ended, when the job is done.
   input so that `q` reaches it, and it never kills itself. Its spawn-storm ammunition, and the victim
   of `chaos mem-pressure`, is **`mem-pressure`**: it allocates up to its memory limit, checks that a
   refused allocation stays refused, and waits to be killed, which is how its memory comes back.
+  With `verify` it also starts **`chaos-work`**, an ordinary client with no privilege, which writes files and
+  asks the network and the clock while the storm runs, and checks what it was promised.
 - **`fault-test`** is in no image anyone uses: only a fault-test build (`pi4_build.py --el0-fault-test`)
   carries it. It takes one deliberate null read as it starts, so the boot shows the kernel killing a
   faulting task while every core carries on. It holds nothing but its log, and it is not restarted.

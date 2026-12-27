@@ -15,6 +15,7 @@ members = [
     "services/mem-pressure",
     "services/fault-test",
     "services/chaos",
+    "services/chaos-work",
     "services/block-driver",
     "services/nic-driver",
     "services/wifi-driver",

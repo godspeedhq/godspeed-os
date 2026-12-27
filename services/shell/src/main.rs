@@ -1597,8 +1597,8 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
     // `chaos max-carnage <target> <rounds> <tab>`: complete the optional confirm-skip word. Per
     // utilities/0_conventions.md 5, a subcommand that does not complete is one the operator has to
     // already know about - which is what makes typing words as cheap as flags.
-    if "chaos".as_bytes() == cmd && prior == 3 && words.clone().next() == Some("max-carnage".as_bytes()) {
-        return complete_from_list(ctx, line, tok_start, &["yes"]);
+    if "chaos".as_bytes() == cmd && prior >= 3 && words.clone().next() == Some("max-carnage".as_bytes()) {
+        return complete_from_list(ctx, line, tok_start, &["yes", "verify", "pace", "from", "seed"]);
     }
 
     // `kill <svc>[,svc,...]`: complete a service name plus the `all-services` keyword. kill takes a
@@ -6475,6 +6475,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("chaos mem-pressure [rounds]", "spawn a mem-pressure that allocs to its limit, kill it, confirm the memory is reclaimed (alloc-to-limit + no leak, S7)", "chaos mem-pressure 5"),
             ("chaos spawn-storm [count]", "spawn mem-pressure tasks until the task-pool/memory ceiling REFUSES one (loud Err, no panic), then kill all + confirm full reclaim", "chaos spawn-storm"),
             ("chaos max-carnage <all-services|svc|svc,svc> <n> [yes]", "the chaos monkey: 'all-services' = RANDOM carnage over the whole restartable set each round (supervisor a normal victim, nothing protected-last); or aim at one / a comma-list. A TARGET AND A ROUNDS COUNT ARE REQUIRED - there is no uncapped default (a firehose is a big N; q aborts early). Under system-wide mem-pressure + spawn-storm; proves the system RECOVERS from any kill order. 'q' aborts (via SERIAL if it storms the USB keyboard drivers)", "chaos max-carnage all-services 5000"),
+            ("chaos max-carnage <target> <n> verify", "the same storm over real work: files written and read back, the network and the clock asked, kills aimed at the middle of a file and at services just come back; ends PASS or FAIL. `pace <ms>` sets the beat between rounds (250), `from <host[:port]/path>` also fetches a file over and over and compares it", "chaos max-carnage all-services 100 yes verify pace 3000"),
             ("chaos link-flap [n]", "networking-specific: simulate a cable unplug/replug n times (a report override, no hardware touch); net-stack notices the loss and self-configures on the up edge. tests LINK recovery, not process death. 'q' aborts", "chaos link-flap 3"),
         ], true),
         "drives" => help_block(ctx, "drives", "manage attached disks (records when piped)", &[
@@ -8377,7 +8378,7 @@ const PIPE_ONLY_VERBS: &[&str] = &["where", "select", "to", "from", "sum", "min"
 /// anything) - keep roughly in sync with the supervisor's managed set + the shell's spawn targets.
 const KNOWN_SERVICES: &[&str] = &[
     "supervisor", "block-driver", "fs", "events", "shell", "xhci", "ehci", "nic-driver", "net-stack",
-    "ping", "pong", "greet", "roster", "chaos", "observe", "mem-pressure",
+    "ping", "pong", "greet", "roster", "chaos", "observe", "mem-pressure", "chaos-work",
 ];
 
 /// `whatis <name>` - what runs when this name is typed at the prompt: a shell built-in, a library
@@ -21183,7 +21184,7 @@ fn chaos_wait_recovery(ctx: &ShellCtx, name: &str, og: u32) -> bool {
 fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
     // Tokenize the raw line ourselves - `chaos kill-storm <svc> [rounds] [save <path>]` runs past
     // the shell's MAX_ARGS=4 tokenizer (6 tokens), so we can't rely on the shared `args` array.
-    let mut tok: [&str; 8] = [""; 8];
+    let mut tok: [&str; 12] = [""; 12];
     let mut ntok = 0;
     for t in rest.split_whitespace() {
         if ntok == tok.len() { break; }
@@ -21197,6 +21198,7 @@ fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
         gs::io::println(ctx, "  spawn-storm       [n]   spawn mem-pressure tasks to the ceiling; loud refusal");
         gs::io::println(ctx, "  max-carnage <all-services|svc|svc,svc,...> <n>  all-services = RANDOM storm, or aim/list; TARGET + ROUNDS required");
         gs::io::println(ctx, "                          ('q' aborts; SERIAL only if the run kills the keyboard)");
+        gs::io::println(ctx, "                          add 'verify' for real work under the storm and a PASS or FAIL");
         gs::io::println(ctx, "  link-flap         [n]   simulate a cable unplug/replug; net-stack self-configures (net only)");
         // The lists come FROM THE ARRAY (`backlog/fixed/80` H3): this line used to name nine services by hand,
         // `shell` among them, which kill-storm refuses.
@@ -21255,10 +21257,28 @@ fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
                 // "Subcommands are words, never single-letter flags".
                 let mut preconfirmed = false;
                 let mut seed: Option<u64> = None;
+                let mut work = ChaosWork { verify: false, pace_ms: 0, fetch: [0; 255], fetch_len: 0 };
                 let mut i = 3;
                 while i < ntok {
                     match tok[i] {
                         "yes" => preconfirmed = true,
+                        "verify" => work.verify = true,
+                        "pace" => {
+                            match tok[..ntok].get(i + 1).and_then(|t| parse_u32(t)) {
+                                Some(ms @ 25..=60_000) => { work.pace_ms = ms as u16; i += 1; }
+                                _ => {
+                                    gs::io::println(ctx, "max-carnage: `pace` takes the milliseconds between rounds, 25 to 60000, e.g. pace 3000");
+                                    return Err(ShellError::Unknown);
+                                }
+                            }
+                        }
+                        "from" => {
+                            if !tok[..ntok].get(i + 1).is_some_and(|t| work.fetch_from(t)) {
+                                gs::io::println(ctx, "max-carnage: `from` takes an http address, host[:port]/path, e.g. from 192.168.1.10:8080/file");
+                                return Err(ShellError::Unknown);
+                            }
+                            i += 1;
+                        }
                         "seed" => {
                             match tok.get(i + 1).and_then(|t| parse_seed(t)) {
                                 Some(v) if i + 1 < ntok => { seed = Some(v); i += 1; }
@@ -21270,13 +21290,17 @@ fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
                         }
                         other => {
                             gs::io::println_fmt(ctx, format_args!(
-                                "max-carnage: unknown word '{}' - after the rounds: yes, seed <n>", other));
+                                "max-carnage: unknown word '{}' - after the rounds: yes, seed <n>, verify, pace <ms>, from <address>", other));
                             return Err(ShellError::Unknown);
                         }
                     }
                     i += 1;
                 }
-                chaos_launch(ctx, target, rounds, preconfirmed, seed)
+                if work.fetch_len != 0 && !work.verify {
+                    gs::io::println(ctx, "max-carnage: `from` is what a `verify` run fetches - add verify");
+                    return Err(ShellError::Unknown);
+                }
+                chaos_launch(ctx, target, rounds, preconfirmed, seed, &work)
             }
         }
         "link-flap"    => chaos_link_flap(ctx, &tok, ntok),
@@ -21381,6 +21405,31 @@ fn chaos_link_flap(ctx: &ShellCtx, tok: &[&str], ntok: usize) -> Result<(), Shel
 /// primitive, syscall 40), runs the storm with the SHELL itself a target now, and on `q` hands the
 /// keyboard back + self-terminates. The shell goes "muted" (see the main loop) for the duration. Kill
 /// any prior instance first - one-shot, no graceful self-exit race - exactly like `observe now`.
+/// The words after the rounds that say what `chaos` runs beside the storm, as its launch message carries them.
+struct ChaosWork { verify: bool, pace_ms: u16, fetch: [u8; 255], fetch_len: usize }
+
+impl ChaosWork {
+    /// Take `[http://]host[:port]/path` as `[port_hi, port_lo, host_len, host.., path..]`, which `chaos-work` reads.
+    /// False when it is not one, or is longer than `chaos-work` keeps (64 for the host, 160 for the path).
+    fn fetch_from(&mut self, url: &str) -> bool {
+        let url = url.strip_prefix("http://").unwrap_or(url);
+        let Some(slash) = url.find('/') else { return false };
+        let (at, path) = url.split_at(slash);
+        let (host, port) = match at.split_once(':') {
+            Some((h, p)) => (h, match parse_u32(p) { Some(p @ 1..=65535) => p as u16, _ => return false }),
+            None => (at, 80),
+        };
+        let n = 3 + host.len() + path.len();
+        if host.is_empty() || host.len() > 64 || path.len() > 160 { return false; }
+        self.fetch[..2].copy_from_slice(&port.to_be_bytes());
+        self.fetch[2] = host.len() as u8;
+        self.fetch[3..3 + host.len()].copy_from_slice(host.as_bytes());
+        self.fetch[3 + host.len()..n].copy_from_slice(path.as_bytes());
+        self.fetch_len = n;
+        true
+    }
+}
+
 fn chaos_launch(
     ctx: &ShellCtx,
     target: &str,
@@ -21392,6 +21441,7 @@ fn chaos_launch(
     // `seed <n>`: the random storm's seed, to replay a reported run's draws. None lets chaos draw one,
     // which it prints.
     seed: Option<u64>,
+    work: &ChaosWork,
 ) -> Result<(), ShellError> {
     // Loud pre-flight warning + confirm, TAILORED to the target in three cases. all-services storms EVERY
     // driver, so the keyboard dies for sure (serial only). A single USB host driver (xhci/ehci) kills the
@@ -21466,22 +21516,27 @@ fn chaos_launch(
     // comma-list). Best-effort: chaos waits briefly for it; if it never arrives chaos runs a safe no-op
     // (0 rounds). Reclaim the cap (no leak).
     if let Ok(cap) = gs::cap::acquire(ctx, "chaos") {
-        // rounds(4) + has_seed(1) + seed(8) + target string. The target may be a comma-separated list
+        // rounds(4) + has_seed(1) + seed(8) + verify(1) + pace(2) + fetch_len(1) + fetch + target string. The target may be a comma-separated list
         // (e.g. "nic-driver,net-stack"), so the buffer is sized for a bounded list, not one name.
-        let mut buf = [0u8; 13 + 128];
+        let mut buf = [0u8; 17 + 255 + 128];
         buf[..4].copy_from_slice(&rounds.to_le_bytes());
         if let Some(s) = seed {
             buf[4] = seed_from;
             buf[5..13].copy_from_slice(&s.to_le_bytes());
         }
         let tb = target.as_bytes(); let n = tb.len().min(128);
-        buf[13..13 + n].copy_from_slice(&tb[..n]);
+        buf[13] = work.verify as u8;
+        buf[14..16].copy_from_slice(&work.pace_ms.to_le_bytes());
+        buf[16] = work.fetch_len as u8;
+        let at = 17 + work.fetch_len;
+        buf[17..at].copy_from_slice(&work.fetch[..work.fetch_len]);
+        buf[at..at + n].copy_from_slice(&tb[..n]);
         // TRY_SEND from the SHELL, because the shell is the user's only way back in. A blocking send
         // here hands `chaos` the power to hang the prompt just by having a full queue, which is the one
         // thing nothing above the kernel may do. A refused send is reported and the bounded wait below
         // then reports the real symptom - chaos never took the foreground - instead of the shell simply
         // never returning (§8.9, §26.7).
-        if gs::ipc::try_send_to(ctx, cap, &Message::from_bytes(&buf[..13 + n])).is_err() {
+        if gs::ipc::try_send_to(ctx, cap, &Message::from_bytes(&buf[..at + n])).is_err() {
             gs::io::println(ctx, "chaos: could not be reached (its queue is full or it is restarting)");
         }
         gs::cap::remove(ctx, cap);
