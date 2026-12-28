@@ -1,13 +1,27 @@
 # 13. EHCI holds a core while a device is unplugged, and xHCI `Enable Slot` timeouts
 
-**Status: OPEN, cosmetic-to-minor.** Unchanged. Neither half costs a test failure on any machine
-and both predate the single-core work.
+**Status: OPEN, cosmetic-to-minor.** A is fixed and proven on the T630 (2026-12-28).
+B, on the Wyse, is unchanged.
 
 **Severity:** cosmetic-to-minor. Neither costs a test failure on any machine; both are pre-existing and
 predate the single-core work.
 **Observed:** 2026-09-07, HP T630 and Wyse 5070, both booted single-core.
 
 ## A. `ehci` burns a core for a few seconds after a device is unplugged
+
+**Fixed 2026-12-28.** With no keyboard or mouse, `ehci` asked its hub about every port over and over, and waited for each answer
+by yielding, which keeps the core. Now it waits on the hub's status-change endpoint, as it does beside a working keyboard, and
+asks only when the hub says that a port changed. Measured with `observe` on the T630, the keyboard switched off with `hardware`:
+
+| | `ehci` CPU, no keyboard |
+|---|---|
+| before | 100%, in every frame |
+| after | 0 to 1% |
+
+Pulled out by hand and plugged into another older socket, the keyboard was bound again in 2 seconds and types normally.
+
+A hub that names no such endpoint, or whose endpoint cannot be read, is still asked over and over, at the old cost. What
+follows is the record from before the fix.
 
 `observe` reports `ehci` at 100% for as long as the device stays unplugged, and 0% the moment it is
 plugged back in. The core total agrees frame for frame, so this is real CPU:

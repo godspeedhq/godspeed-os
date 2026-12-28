@@ -695,7 +695,13 @@ fn enumerate_hub(
             }
             host.settle(ctx);
             ctx.log("ehci: no boot keyboard/mouse attached - waiting for a connection");
-            wait_for_connection(ctx, mmio, &dma, op, said, mps0, nports, host);
+            // The hub says when a port changes, so nothing is asked meanwhile. Only a hub that cannot say is asked over and
+            // over, which holds a core (`backlog/13`).
+            if host.hub_ep != 0 {
+                let _ = poll_devices(ctx, mmio, &dma, op, said, mps0, nports, &[], host);
+            } else {
+                wait_for_connection(ctx, mmio, &dma, op, said, mps0, nports, host);
+            }
             announce = true; // whatever connects after a wait is a real plug event
             failed_rescans = 0; // a real plug event starts a fresh episode
             continue;
@@ -1106,7 +1112,7 @@ fn arm_int(dma: &Parts, qh: usize, toggle: u32, len: u32) {
 /// unplugged its split transactions error (the hub TT gets no downstream response)
 /// instead of NAK'ing, so a run of errored completions means it's gone. The
 /// hot-plug loop announces the drop and re-scans. `None` when it is to re-scan with nothing gone: `hardware`
-/// switched a device, or one was plugged into another port.
+/// switched a device, or one was plugged into another port. With no device at all it waits for that, on the hub alone.
 ///
 /// Each device gets its own QH; the QHs are linked into one async ring (so the
 /// controller services them all every pass) with the first marked head of the
@@ -1127,8 +1133,10 @@ fn poll_devices(
     // The hub said that something changed on a port, and has not been asked what yet.
     let mut changed = false;
     let n = devs.len();
-    ctx.log_fmt(format_args!(
-        "ehci: polling {} device(s) - type at the gsh> prompt; mouse events log here", n));
+    if n > 0 {
+        ctx.log_fmt(format_args!(
+            "ehci: polling {} device(s) - type at the gsh> prompt; mouse events log here", n));
+    }
 
     // Build a ring of one QH per device, each with an interrupt-IN qTD armed.
     let slots = n + (host.hub_ep != 0) as usize;
@@ -1154,7 +1162,8 @@ fn poll_devices(
     let mut hub_err = 0u32;
     if host.hub_ep != 0 {
         dma.poll.write32(hub_qh, (dma.poll.phys() as u32 & !0x1F) | (1 << 1));
-        dma.poll.write32(hub_qh + 0x04, 1 | ((host.hub_ep as u32) << 8) | (2 << 12) | (1 << 14) | ((host.hub_mps as u32) << 16));
+        dma.poll.write32(hub_qh + 0x04, 1 | ((host.hub_ep as u32) << 8) | (2 << 12) | (1 << 14)
+            | if n == 0 { 1 << 15 } else { 0 } | ((host.hub_mps as u32) << 16)); // head of the list when it is alone in it
         dma.poll.write32(hub_qh + 0x08, 1 << 30);
         dma.poll.write32(hub_qh + 0x0C, 0);
         arm_int(dma, hub_qh, host.hub_toggle, hub_len);
@@ -1270,7 +1279,7 @@ fn poll_devices(
             arm_int(dma, qh, toggle[i], 8);  // re-arm (on success or error alike)
         }
         // The hub's own slot. Armed again only once its ports have been read (below), or it would say the same at once.
-        if host.hub_ep != 0 && !changed && hub_err < HUB_ERR_MAX {
+        if host.hub_ep != 0 && !changed {
             let tok = dma.poll.read32(hub_qh + 0x48);
             if tok & QTD_ACTIVE == 0 {
                 if tok & (QTD_HALTED | QTD_ERRMASK) == 0 {
@@ -1282,7 +1291,9 @@ fn poll_devices(
                     if hub_err < HUB_ERR_MAX {
                         arm_int(dma, hub_qh, host.hub_toggle, hub_len);
                     } else {
-                        ctx.log_fmt(format_args!("ehci: the hub's status changes cannot be read (token {:#010x}) - a device plugged in beside the keyboard is not noticed until the keyboard leaves", tok));
+                        ctx.log_fmt(format_args!("ehci: the hub's status changes cannot be read (token {:#010x}) - a device plugged in beside a keyboard is not noticed until the keyboard leaves", tok));
+                        host.hub_ep = 0;
+                        if n == 0 { return None; }
                     }
                 }
             }
