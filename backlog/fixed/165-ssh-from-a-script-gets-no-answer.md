@@ -1,6 +1,6 @@
 # 165. `ssh` from a script gets no answer, and never learns the result
 
-**Status: OPEN (2026-12-28).** Fixed in the code and in a trial on a PC. Owed: the QEMU test and the VisionFive.
+**Status: FIXED (2026-12-28), carded on the VisionFive 2** at `e82f5fcb`.
 
 ## What was wrong
 
@@ -34,6 +34,15 @@ Its author has fixed both and not released it, so `services/remote/Cargo.toml` n
 - **A shell whose caller has closed their input** ends when it next waits for a key, which could never come.
 - **The setting that keeps the ciphers off the vector registers** has another name in the next release of one of them. Both
   names are in `.cargo/config.toml`, and the x86 build was read for such instructions: none.
+
+## The proof
+
+- **QEMU:** `osdev test remote-shell` 51 of 51, with 4 KB typed into one session.
+- **VisionFive 2**, called from a PC: 5 of 5 commands answered with the input closed and 5 of 5 with it open, each ending with 0 in
+  0.4 to 1.0 s. A command that fails ends with 1, `exit` with 0, and a stranger's key is refused.
+- **Window size**, from a real terminal: `help` filled 40, then 30, then 50 rows as the window changed.
+
+A shell whose caller has closed their input ends with 255, since it has no result to give.
 
 ## What is not shown
 

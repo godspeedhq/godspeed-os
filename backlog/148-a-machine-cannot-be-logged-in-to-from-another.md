@@ -202,4 +202,4 @@ The image at `53c7034e`, booted from the network, and OpenSSH 10.3 on a PC. Thre
 
 **Its author has fixed both since, unreleased**: `mkj/sunset` at `5f433a7ab7f44a17cef61fe96c06edee25513e59` (2026-12-07) no longer
 sends the end of its output there, and adds a close, a command's result and the caller's window size, at
-login and when it changes. That would also end asking the terminal for its size. `remote` is now built with a commit a little before that one (`backlog/165`).
+login and when it changes. That would also end asking the terminal for its size. `remote` is now built with a commit a little before that one (`backlog/fixed/165`).
