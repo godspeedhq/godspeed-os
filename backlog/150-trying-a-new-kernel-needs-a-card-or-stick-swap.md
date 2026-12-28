@@ -47,7 +47,7 @@ a running kernel. `scripts/README.md` has the three lines.
 
 **The Pi 2 does it (2026-12-28), a v1.1 board, whose chip cannot.** `bootcode.bin`, the first file its chip reads from the card,
 can fetch the rest over the network. It does when the card holds neither `config.txt` nor `start.elf`: with `config.txt` there and
-`start.elf` not, it stopped and asked nothing. Nothing in the chip is changed: `program_usb_boot_mode`, which some guides give, is
+`start.elf` not, it stopped and asked nothing. Nothing in the chip is changed: the setting some guides give, which turns on USB boot in the chip itself, is
 permanent and is for later boards.
 
 - `py scripts/pi_netboot.py` reboots the board, answers it beside the router's own DHCP, sends the files and waits for `gsh>`:
