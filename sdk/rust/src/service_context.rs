@@ -3987,7 +3987,7 @@ impl ServiceContext {
     ///
     /// A RESTARTED SINK IS REACQUIRED HERE TOO, as `metric` and `trace_emit` do (14.3). It was left to those two until
     /// 2026-12-28, and a service that uses neither, the supervisor, sent every later line to the first sink it ever knew
-    /// (`backlog/86`). Only a dead sink is reacquired; a full one loses the line.
+    /// (`backlog/fixed/86`). Only a dead sink is reacquired; a full one loses the line.
     ///
     /// NOT FROM INSIDE ITSELF. A reacquire that has to drop another peer's capability logs that, and the log comes back
     /// here. A second reacquire then would remove the capability the first is about to use, so the inner line is let go.

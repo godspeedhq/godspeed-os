@@ -50,7 +50,7 @@ long as the dongle is absent.
   sixteenth probe; the probe itself is the documented recovery (a respawned radio is noticed within a
   second).
 - **Not established: that `nic-driver` is the sender.** The kernel's line names the resource and the
-  two generations, not the task that used the cap (the same gap as `backlog/86`). The rate and the
+  two generations, not the task that used the cap (the same gap as `backlog/fixed/86`). The rate and the
   start time match `nic-driver`'s probes, and no other service sends to `wifi-usb` periodically, but it
   is an inference.
 - **Not established: that resource 127 is `wifi-usb`'s endpoint.** Inferred from the line starting
@@ -65,7 +65,7 @@ capability known to be dead, so the kernel has nothing to log. Verifying it need
 dongle (`wifi-usb` does not run in QEMU): unplug the dongle and the mismatch line must not appear,
 replug it and the bridge must reach the new instance.
 
-Naming the sender in the kernel's mismatch line would settle the inference here and in `backlog/86`
+Naming the sender in the kernel's mismatch line would settle the inference here and in `backlog/fixed/86`
 with one change; that is a kernel change and is recorded there rather than proposed twice.
 
 ## The fix (built 2026-10-13, not yet seen on hardware)

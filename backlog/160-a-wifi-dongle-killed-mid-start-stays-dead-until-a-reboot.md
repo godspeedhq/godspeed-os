@@ -79,6 +79,14 @@ The 60-kill storm on `xhci` hung the dongle here too. `xhci` switched its socket
 `hardware 0bda:8176 on`, `restart xhci` and a cut of the hub's port power did not bring it back. **A replug by hand did:** it was
 seen at once and was on its network 3 seconds later, with nothing typed. So the recovery decided for the Pi 2 holds here.
 
+An all-services storm hung it again: 229 kills, no panic, 14 file checks and none wrong, and one fault, that `wifi-usb` did not
+come back.
+
+**A hung dongle costs the others time.** The controller holds each try to address it for about 1.8 s, and `xhci` tries three
+times in a pass, so each start of `xhci` keeps the disk and the keyboard waiting for about 6 s, twice. In that storm the disk's
+longest gap was 86 s. In every log kept, of 1,254 tries that got no answer, one was followed by a try that did, so most of that
+time is wasted. Not changed yet.
+
 ## What is left
 
 On the Pi 2, all-services storms on the finished driver, until `wifi-usb` asks for its port to be switched off or enough have

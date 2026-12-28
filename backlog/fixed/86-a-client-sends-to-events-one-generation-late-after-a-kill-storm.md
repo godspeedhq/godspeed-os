@@ -1,6 +1,6 @@
 # 86. Some client sends to `events` one generation late for about 30 s after a kill storm
 
-**Status: OPEN, 2026-10-13: cause found and fix built 2026-12-28 (the last section), owed the Pi 4.** Moved out of `backlog/fixed/73` when that entry was closed: it was the
+**Status: FIXED (2026-12-28), proven on the Pi 4 (the last section).** Opened 2026-10-13. Moved out of `backlog/fixed/73` when that entry was closed: it was the
 residual recorded there as "not this bug", and recorded nowhere else.
 
 ## Evidence
@@ -65,4 +65,13 @@ of each line it logs (`log_copy` in the SDK), for `events log`. That path did no
 trace paths, which share its slot, soon would. The supervisor uses neither. So after the first restart of `events`, no line of
 the supervisor's was in `events log` again, and nothing said so. The lines on serial and in the kernel's ring were never affected.
 
-**The fix:** `log_copy` reacquires `events` by name when it finds it dead, and offers the line once more.
+**The fix:** `log_copy` reacquires `events` by name when it finds it dead, and offers the line once more. Not from inside
+itself: a reacquire that has to drop another peer's capability logs that, which comes back into `log_copy`, and a second
+reacquire there would have removed the capability the first was about to use. A review found that before it ran on a board.
+
+**The proof:** the same storm on the Pi 4 at `9f8d2aac`. The supervisor misses once for each restart and each time with the
+capability of the restart before it (`cap=3 rec=39`, `cap=39 rec=43`, ... `cap=71 rec=75`), and its lines are in `events log`.
+The same in QEMU.
+
+**Found on the way:** those lines had no owner, because the supervisor never told the trace code its name, so
+`events log | where owner=supervisor` found nothing. It does now.

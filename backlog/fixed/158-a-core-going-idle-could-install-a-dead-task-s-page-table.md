@@ -1,6 +1,6 @@
 # 158: a core going idle could install a dead task's page table, and the kernel panicked
 
-**Status: FIXED (2026-12-27): proven on the VisionFive 2. The Pi 2 ran four storms without a panic (2026-12-28, `backlog/155`). The Pi 4 and the x86 machines have not run it.**
+**Status: FIXED (2026-12-27): proven on the VisionFive 2. The Pi 2 ran four storms without a panic (2026-12-28, `backlog/155`). The Pi 4 ran one of 229 kills without a panic (`ae926a7c`, 2026-12-28). The x86 machines have not run it.**
 
 Under `chaos` (`backlog/155`) the VisionFive panicked three times. One core went silent as it left a task for its idle
 loop, and ten seconds later the others stopped the machine, as they should.
