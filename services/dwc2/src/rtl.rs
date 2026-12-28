@@ -56,7 +56,7 @@
 use godspeed::driver::Registers;
 use crate::parts::Parts;
 use godspeed::{ipc::Message, ServiceContext};
-use godspeed_usb::usbdev;
+use godspeed_usb::{devlist, usbdev};
 use godspeed as gs;
 use gs::cap::Cap;
 use gs::driver::{delay, wait::{self, Budget}};
@@ -646,6 +646,19 @@ pub fn report_storage(ctx: &ServiceContext, present: bool) {
         ctx.log_fmt(format_args!(
             "dwc2-svc: could not report the USB disk ({}) to the supervisor - block-driver is not rewired until the next report",
             if present { "bound" } else { "gone" }));
+    }
+}
+
+/// Every device on this host's sockets, to the supervisor, for `hardware usb` (`devlist`). As the reports above, but
+/// what is lost with it is only what the shell shows.
+pub fn report_list(ctx: &ServiceContext, list: &devlist::List) {
+    let mut b = [0u8; devlist::LEN_MAX];
+    let n = list.encode(usbdev::HOST_DWC2, &mut b);
+    let msg = Message::from_bytes(&b[..n]);
+    let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()
+        || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
+    if !sent {
+        ctx.log("dwc2-svc: could not send the supervisor the list of USB devices - `hardware usb` shows the last one until the next");
     }
 }
 

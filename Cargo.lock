@@ -2346,6 +2346,7 @@ dependencies = [
  "godspeed-churn",
  "godspeed-remotecmd",
  "godspeed-supcmd",
+ "godspeed-usb",
  "godspeed-wifi",
 ]
 

@@ -37,7 +37,7 @@ use godspeed as gs;
 use godspeed_sdk::{ServiceContext, CapHandle, ipc::Message};
 use godspeed_sdk::service_context::DeadlineOutcomeInto;
 use godspeed_sdk::service_context::{death, supcmd, LastRecv};
-use godspeed_usb::usbdev;
+use godspeed_usb::{devlist, usbdev};
 
 // The probe parameter table is ONE file, shared by source with the other principal that spawns probes
 // (a probe respawns its own victim): `mod probes`, included from `probe/src/table.rs` below. A second
@@ -120,7 +120,8 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
     // A PACKAGE is narrower: its install, uninstall and handover are also done for a sender that held
     // PACKAGE_CONTROL, which no syscall checks and so cannot `Kill` anything. `godspeed-pm` holds that one, not
     // SERVICE_CONTROL (narrowed 2026-12-13). Restarting or starting a built-in service still needs SERVICE_CONTROL.
-    let services = payload.len() > 1 && matches!(payload[1], supcmd::RESTART | supcmd::SPAWN | supcmd::REPLACE | supcmd::BUILTIN);
+    let services = payload.len() > 1 && matches!(payload[1], supcmd::RESTART | supcmd::SPAWN | supcmd::REPLACE | supcmd::BUILTIN
+        | supcmd::SWITCH);
     let packages = payload.len() > 1 && matches!(payload[1], supcmd::INSTALL | supcmd::UNINSTALL | supcmd::HANDOVER);
     let refused: Option<&[u8]> = if services && !sender.sender_controls {
         Some(b"refused: the sender does not hold service_control (CLAUDE.md 14.4)")
@@ -154,6 +155,16 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
     } else if payload.len() == 2 && payload[1] == supcmd::DEVICES {
         body_len = devices_answer(usb, ctx.soc() != godspeed_sdk::service_context::soc::NONE, &mut body);
         supcmd::OK
+    } else if payload.len() > 2 && payload[1] == supcmd::SWITCH {
+        match switch_device(ctx, map, usb, &payload[2..]) {
+            Ok(()) => supcmd::OK,
+            Err(why) => {
+                body[0] = supcmd::FAILED;
+                body[1..1 + why.len()].copy_from_slice(why.as_bytes());
+                body_len = 1 + why.len();
+                supcmd::FAILED
+            }
+        }
     } else if payload.len() == 2 && payload[1] == supcmd::EVENTS {
         body_len = events.answer(&mut body);
         supcmd::OK
@@ -2310,6 +2321,9 @@ struct UsbState {
     /// Whether each host (`usbdev::HOST_*`) last reported a USB DISK bound (`usbdev::STORAGE`). False until a host
     /// says otherwise, as `by_host` is.
     storage: [bool; usbdev::HOSTS],
+    /// Every device on each host's sockets, as it last said (`devlist`). For `hardware usb` alone: nothing is started,
+    /// stopped or granted from it.
+    devices: [devlist::List; usbdev::HOSTS],
     /// A storage driver was started, or a disk report weighed, while `hw-enumerator` could not say whether this
     /// machine has the driver's PCI disk controller ([`pci_class_absent`] gave `None`). While set, the main loop
     /// wakes on a bound and [`storage_recheck`] asks again. A `Cell` because the spawn paths hold `&UsbState`.
@@ -2330,6 +2344,7 @@ impl UsbState {
     const fn new() -> Self {
         UsbState { present: [false; USB_MATCH_MAX], by_host: [None; usbdev::HOSTS], reported: [false; usbdev::HOSTS],
                    heard: false, ready: false, storage: [false; usbdev::HOSTS],
+                   devices: [devlist::List::new(); usbdev::HOSTS],
                    storage_unsure: core::cell::Cell::new(false),
                    given: [const { core::cell::Cell::new(None) }; BUILTIN_MAX],
                    #[cfg(feature = "report-lost-test")]
@@ -2374,6 +2389,21 @@ impl UsbState {
     }
 }
 
+/// `supcmd::SWITCH`: tell a USB host to switch one of its devices off or on. The caller's authority was checked already.
+/// Only passed on, never waited for: the host says what came of it in its next list (`devlist`).
+fn switch_device(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, p: &[u8]) -> Result<(), &'static str> {
+    let &[host, on, port, v0, v1, p0, p1] = p else { return Err("the request was not understood") };
+    let s = devlist::Switch { on: on == 1, port, vid: u16::from_le_bytes([v0, v1]), pid: u16::from_le_bytes([p0, p1]) };
+    let dev = usb.devices.get(host as usize).and_then(|l| l.get(s.port, s.vid, s.pid)).ok_or("it is no longer there")?;
+    if dev.kind == devlist::SOLDERED { return Err("it is soldered to the board, so it has no socket to switch"); }
+    if (dev.state == devlist::ON) == s.on { return Err(if s.on { "it is already on" } else { "it is already off" }); }
+    let slot = usbdev::host_name(host).and_then(|h| map.get(h)).ok_or("its USB host is not running")?;
+    if !try_send_slot(ctx, CapHandle(slot), &Message::from_bytes(&devlist::encode_switch(&s))) {
+        return Err("its USB host did not take the request - try again");
+    }
+    Ok(())
+}
+
 /// The longest `supcmd::DEVICES` answer: room for every spawn row with a device and every USB match.
 const DEVICES_REPLY_MAX: usize = 1024;
 
@@ -2413,6 +2443,15 @@ fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX
         if put(&[b"U", &m.vid.to_le_bytes(), &m.pid.to_le_bytes(), &[attached],
                  &[host.len() as u8], host.as_bytes(), &[m.driver.len() as u8], m.driver.as_bytes()], out, &mut n) {
             count += 1;
+        }
+    }
+    for (h, list) in usb.devices.iter().enumerate() {
+        let Some(host) = usbdev::host_name(h as u8) else { continue };
+        for d in list.iter() {
+            if put(&[b"P", &[d.port, d.kind, d.state], &d.vid.to_le_bytes(), &d.pid.to_le_bytes(),
+                     &[host.len() as u8], host.as_bytes()], out, &mut n) {
+                count += 1;
+            }
         }
     }
     out[1] = count;
@@ -3316,6 +3355,11 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
             return;
         }
         storage_report(ctx, usb, present, host);
+        return;
+    }
+    // ...and the list of what is on its sockets (`devlist`), kept for `hardware usb`.
+    if let Some((host, list)) = devlist::decode(msg.payload_bytes()) {
+        if let Some(kept) = usb.devices.get_mut(host as usize) { *kept = list; }
         return;
     }
     // A command, or a death notification? The first byte decides (see supcmd::MARKER).

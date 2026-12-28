@@ -1,34 +1,29 @@
-# 168: a USB device cannot be turned off, or a stick safely removed, from the shell
+# 168: a USB device cannot be turned off from the shell
 
-**Status: OPEN (2026-12-28).** Agreed as two verbs on `hardware`, not a utility of its own. Nothing is built. It follows
-`backlog/160`.
+**Status: OPEN (2026-12-28).** Built for the Pi 2 and not yet run there. `xhci` and `ehci` are to follow. It follows `backlog/160`.
 
-## What is wanted
+## What it is for
 
-- `hardware <device> off` switches off the socket one USB device is in. The others carry on.
-- `hardware <device> on` switches it back on and binds the device afresh.
-- For a stick, `off` is the safe removal Godspeed does not have: what is owed is written first, and only then is it off.
+A dodgy peripheral. One that floods the bus, types on its own or slows the others down can be shut out without unplugging it,
+and without losing the rest of the bus.
 
-Turning a whole USB host off is not part of it. It would take the keyboard away, and with it the way to undo it.
-`kill` and `restart` already serve a driver that misbehaves.
+It is **not** for removing a stick safely, which was the first reason written here. Godspeed needs no safe state before a
+device is pulled out: everything that uses one recovers from losing it. So `off` waits for nothing, asks `fs` nothing, and
+is the same event as a device pulled out.
 
-## What it builds on
+## What is built
 
-- `dwc2` can switch off one hub port (`hub::disable_port`, `backlog/160`), seen on the Pi 2 with a stick and a dongle.
-- The kernel says of every message whether its sender held `service_control` (`Message::sender_controls`), which is how the
-  supervisor refuses a restart from a program that may not ask. A USB host can ask the same question, so no kernel change
-  is expected.
+- **`hardware usb` lists everything plugged in**, whoever drives it. Each USB host sends the supervisor its whole list when it
+  changes and when it is asked (`lib/usb/src/devlist.rs`).
+- **`hardware <device> off`** goes from the shell to the supervisor to the host, which drops the device and switches its
+  socket off. **`hardware <device> on`** resets it and binds it afresh.
+- **Who may:** the supervisor obeys only a sender the kernel says held `service_control`, and the host asks the same of the
+  supervisor. No kernel change.
+- **What is refused:** a chip soldered to the board, and anything that is not in a USB socket. The keyboard is not refused,
+  since a replug undoes it.
+- A socket the driver switched off itself (`backlog/160`) shows as `off` too, so `on` can be tried before a replug.
 
-## What has to be settled or built
+## Left
 
-1. **The devices have to be listed first.** `hardware usb` shows only devices a separate driver serves, such as the WiFi
-   dongle. A keyboard or a stick is not reported by its host, so there is no name to type.
-2. **`hardware` is documented as read only, always** (`utilities/58_hardware.md`). That changes, and its page must say so.
-3. **What a stick needs before it is off.** `fs` has to write what it holds and stop using the disk, and say when it has. If it
-   cannot, `off` fails and the stick stays on.
-4. **What it refuses.** The keyboard, when it is what the command would be undone with. A chip soldered to the board, which
-   has no socket. A stick with the system's own files asks first.
-5. **How long off lasts.** Until `on`, a replug, a restart of the host, or a reboot; the page says so.
-6. **`on` may not revive a dongle on the Pi 2,** where resetting the port has never brought a stuck one back. It says when it did not.
-
-Order: list the devices, then `dwc2`, then `xhci` and `ehci`, each proven on its own board.
+1. Run it on the Pi 2: the keyboard, the stick and the dongle, each off and on.
+2. The same for `xhci` (the Pi 4, the VisionFive and x86) and `ehci`.

@@ -40,7 +40,8 @@ are not right - and it adds the thing Device Manager cannot show: who holds auth
 
 ## Principles
 
-1. **Read only, always.** Nothing here enables, disables, rebinds or writes a register. `restart
+1. **Read only, with one exception decided on 2026-12-28:** `hardware <device> off` and `on` switch a USB device that
+   misbehaves (`utilities/58_hardware.md` 6). Nothing else here enables, disables, rebinds or writes a register. `restart
    <service>` already covers the one useful action, and a utility that only reads can be trusted at a
    glance, which is when it is wanted - while the machine is misbehaving. A read with side effects (a
    status register that clears when read) is left out or marked.
@@ -274,7 +275,7 @@ its raw hex ID, never a guess.
 | which service drives which device, restarts | the supervisor (its spawn rows, `MANAGED`) | yes - `supcmd::DEVICES`, step 1 |
 | CPU cores, memory | the kernel, `InspectKernel` | yes - behind `cores` and `mem` |
 | USB devices with a driver here | the host drivers' `usbdev` reports | yes |
-| USB devices with NO driver here | the host drivers | **no** - the hosts report only what they bound |
+| USB devices with NO driver here | the host drivers | on the Pi 2 since 2026-12-28 (`devlist`); `xhci` and `ehci` report only what they bound |
 | fixed SoC blocks (the Pis, the VisionFive) | the supervisor's spawn rows, by device kind | yes - `supcmd::DEVICES`, step 1 |
 | controller registers (`debug`) | the driver, over its own protocol | per driver; `wifi debug transport` is the pattern |
 | per-device grant, IOMMU domain and faults, timer state | the kernel | **no**, and not shown - section 10 |
@@ -445,6 +446,6 @@ run: ran 5, failed 1, skipped 0
 
 ## 15. Out of scope
 
-Anything that changes hardware - enable, disable, rebind, write a register, update firmware. A host
+Anything that changes hardware beyond a USB device's `off` and `on` - enable, disable, rebind, write a register, update firmware. A host
 listing USB devices it has no driver for (section 9) is new plumbing in each host and is part of step 1's
 `usb` section only as far as the hosts already report; a full inventory is its own change.

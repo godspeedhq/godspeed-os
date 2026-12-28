@@ -48,6 +48,8 @@ FILES = [
     # USB boot-protocol keyboard and mouse: decoding, key repeat, the chords a keyboard signals. Moved from
     # the SDK to the USB domain library on 2026-12-08, and on no automatic path before it.
     "lib/usb/src/hid.rs",
+    # Every device on a USB host's sockets, as `hardware usb` shows them (backlog/168).
+    "lib/usb/src/devlist.rs",
     # `ask`'s vocabulary and every truthfulness rule: what a question is read as, and what each answer
     # must and must not say for fixtures of source replies (docs/ask-design.md 8).
     "services/ask/src/know.rs",

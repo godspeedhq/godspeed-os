@@ -1614,6 +1614,7 @@ const SUBCMD_TRAILING: &[(&str, &[&str])] = &[
     ("copy",   &["recursive"]),
     ("delete", &["recursive"]),
     ("dir",     &["bytes"]),
+    ("hardware", &["debug", "off", "on"]),
 ];
 
 /// Complete the current token (`tok_start..end`) as a subcommand keyword of its segment's command.
@@ -6466,6 +6467,8 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("hardware <device>", "one device in full, as `hardware` names it: its registers, interrupt and authority", "hardware 00:10.0"),
             ("hardware <device> debug", "the device as the hardware sees it, read now: configuration space decoded and raw", "hardware 00:10.0 debug"),
             ("hardware <section> debug", "debug for every device in the section; `cpu debug` is each core's ticks", "hardware cpu debug"),
+            ("hardware <device> off", "stop using a USB device that misbehaves, as if it were pulled out", "hardware 0bda:8176 off"),
+            ("hardware <device> on", "use it again; a replug, a restart of its USB host or a reboot does the same", "hardware 0bda:8176 on"),
             ("hardware interrupts", "how each PCI device interrupts, and the service that drives it", "hardware interrupts"),
             ("hardware why <device>", "why a device is handled as it is: who drives it, and the reason recorded", "hardware why 00:12.0"),
             ("hardware report", "everything, for a bug report", "hardware report | write /hw.txt"),
@@ -7000,7 +7003,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("hardware display", "this section; on a machine without it, says so", "hardware display"),
             ("hardware display | where <col><op><val>", "a report is records: section, device, kind, driver, state, detail", "hardware display | count"),
         ], false),
-        ("hardware", "usb") => help_block(ctx, "hardware usb", "USB devices the supervisor starts a driver for, while attached", &[
+        ("hardware", "usb") => help_block(ctx, "hardware usb", "what is plugged in to the USB sockets, and who drives it", &[
             ("hardware usb", "this section; on a machine without it, says so", "hardware usb"),
             ("hardware usb | where <col><op><val>", "a report is records: section, device, kind, driver, state, detail", "hardware usb | count"),
         ], false),
@@ -9020,12 +9023,14 @@ struct HwRow {
     takes: HwText<20>,
     /// For a USB device: the host that bound it (`hardware tree` hangs it there).
     host: HwText<12>,
+    /// ...and its place on that host, when the host lists its sockets: what `hardware <device> off` switches.
+    usb: Option<godspeed_usb::devlist::Dev>,
 }
 
 impl HwRow {
     const EMPTY: Self = HwRow {
         section: "", device: HwText::EMPTY, kind: HwText::EMPTY, driver: HwText::EMPTY,
-        state: "", detail: HwText::EMPTY, pci: None, hw: 0, takes: HwText::EMPTY, host: HwText::EMPTY,
+        state: "", detail: HwText::EMPTY, pci: None, hw: 0, takes: HwText::EMPTY, host: HwText::EMPTY, usb: None,
     };
 }
 
@@ -9177,6 +9182,100 @@ fn hw_ask(ctx: &ShellCtx, peer: &str, body: &[u8]) -> Option<Message> {
     gs::call::request_watched(ctx, peer, &Message::from_bytes(body), ANSWER_SECS, ctx).ok()
 }
 
+/// Devices on the sockets of every USB host, kept for one gathering.
+const HW_LISTED: usize = 16;
+
+/// The devices on USB sockets in a `supcmd::DEVICES` answer (its `b'P'` entries), each with its host's name.
+fn hw_usb_list(p: &[u8], out: &mut [Option<(HwText<12>, godspeed_usb::devlist::Dev)>; HW_LISTED]) -> usize {
+    let mut i = 2usize;
+    let mut n = 0usize;
+    // A length byte and the text after it, stepped over.
+    fn text<'a>(p: &'a [u8], i: &mut usize) -> Option<&'a str> {
+        let l = *p.get(*i)? as usize;
+        let s = core::str::from_utf8(p.get(*i + 1..*i + 1 + l)?).ok()?;
+        *i += 1 + l;
+        Some(s)
+    }
+    while n < out.len() {
+        let Some(kind) = p.get(i) else { break };
+        // The fixed part of each entry, then its names: one, but two for `b'U'`.
+        let (fixed, names) = match kind { b'H' => (5, 1), b'U' => (6, 2), b'P' => (8, 1), _ => break };
+        let Some(e) = p.get(i..i + fixed) else { break };
+        i += fixed;
+        let Some(host) = text(p, &mut i) else { break };
+        if names == 2 && text(p, &mut i).is_none() { break; }
+        if *kind == b'P' {
+            out[n] = Some((HwText::of(format_args!("{}", host)), godspeed_usb::devlist::Dev {
+                port: e[1], kind: e[2], state: e[3],
+                vid: u16::from_le_bytes([e[4], e[5]]), pid: u16::from_le_bytes([e[6], e[7]]),
+            }));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// `hardware <device> off` and `on`: switch the socket one USB device is in, through the supervisor and its USB host.
+///
+/// For a peripheral that misbehaves: from `off` it is a device that was pulled out, whatever it was doing, and `on` binds
+/// it afresh. Nothing is asked to finish first, because everything that uses a USB device already recovers from losing it.
+fn hw_switch(ctx: &ShellCtx, out: &mut Out, r: &HwRow, on: bool) -> Result<(), ShellError> {
+    use godspeed_supcmd::supcmd;
+    use godspeed_usb::{devlist, usbdev};
+    /// Long enough for `on` to reset the device and read what it is, and to give up on one that does not answer.
+    const DONE_SECS: i64 = 20;
+    let dev = r.device.as_str();
+    let word = if on { "on" } else { "off" };
+    let Some(d) = r.usb else {
+        out.line_fmt(ctx, format_args!("hardware: {} cannot be switched {} - {}", dev, word, if r.section == "usb" {
+            "its USB host cannot switch its sockets"
+        } else {
+            "only a device in a USB socket can"
+        }));
+        return Err(ShellError::Unknown);
+    };
+    let host = r.host.as_str();
+    let h = (0..usbdev::HOSTS as u8).find(|&h| usbdev::host_name(h) == Some(host)).unwrap_or(u8::MAX);
+    let (v, p) = (d.vid.to_le_bytes(), d.pid.to_le_bytes());
+    let why = match hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::SWITCH, h, on as u8, d.port, v[0], v[1], p[0], p[1]]) {
+        Some(m) if m.payload_bytes().first() == Some(&supcmd::OK) => None,
+        Some(m) => Some(HwText::<96>::of(format_args!("{}",
+            m.payload_bytes().get(1..).and_then(|w| core::str::from_utf8(w).ok()).unwrap_or("the supervisor refused")))),
+        None => Some(HwText::of(format_args!("the supervisor did not answer"))),
+    };
+    if let Some(why) = why {
+        out.line_fmt(ctx, format_args!("hardware: {} is not switched {} - {}", dev, word, why.as_str()));
+        return Err(ShellError::Unknown);
+    }
+    // The host was told; its next list says what came of it.
+    let want = if on { devlist::ON } else { devlist::OFF };
+    let start = gs::task::epoch_secs_monotonic(ctx);
+    while gs::task::epoch_secs_monotonic(ctx) - start < DONE_SECS {
+        if let Some(m) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::DEVICES]) {
+            let mut list = [None; HW_LISTED];
+            let n = hw_usb_list(m.payload_bytes(), &mut list);
+            if list[..n].iter().flatten().any(|(at, x)| at.as_str() == host
+                && (x.port, x.vid, x.pid, x.state) == (d.port, d.vid, d.pid, want)) {
+                if on {
+                    out.line_fmt(ctx, format_args!("{} is on, in port {} of {}", dev, d.port, host));
+                } else {
+                    out.line_fmt(ctx, format_args!(
+                        "{} is off. `hardware {} on` brings it back, and so does unplugging it and plugging it in", dev, dev));
+                }
+                return Ok(());
+            }
+        }
+        if gs::call::Watch::stopped(ctx) {
+            out.line_fmt(ctx, format_args!("hardware: stopped waiting - {} was told to switch {} {}", host, dev, word));
+            return Err(ShellError::Unknown);
+        }
+        gs::task::sleep_ms(ctx, 200);
+    }
+    out.line_fmt(ctx, format_args!("hardware: {} is still {} after {} s{}", dev, if on { "off" } else { "on" }, DONE_SECS,
+        if on { " - unplug it and plug it back in" } else { "" }));
+    Err(ShellError::Unknown)
+}
+
 /// Gather every row from its owner. `#[inline(never)]`: the facts are a few KiB, kept off every other
 /// command's frame.
 #[inline(never)]
@@ -9223,11 +9322,14 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
     let mut usb_host = [HwText::<12>::EMPTY; HW_USB];
     let mut usb_drv = [HwText::<20>::EMPTY; HW_USB];
     let mut nu = 0usize;
+    let mut listed = [None; HW_LISTED];
+    let mut nl = 0usize;
     f.drivers_known = false;
     if let Some(m) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::DEVICES]) {
         let p = m.payload_bytes();
         if p.len() >= 2 && p[0] == supcmd::OK {
             f.drivers_known = true;
+            nl = hw_usb_list(p, &mut listed);
             let mut i = 2usize;
             fn text<'a>(p: &'a [u8], i: &mut usize) -> Option<&'a str> {
                 let l = *p.get(*i)? as usize;
@@ -9262,6 +9364,7 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                             nu += 1;
                         }
                     }
+                    // The USB hosts' lists come last, and `hw_usb_list` has read them.
                     _ => break,
                 }
             }
@@ -9394,11 +9497,49 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
         f.push(r);
     }
 
-    // usb: the devices the supervisor starts a driver for, while they are attached. A device with no
-    // driver here is not reported by its host yet (`docs/hardware-design.md` 9).
+    // usb: every device on the sockets of a host that lists them (`devlist`), whoever drives it.
+    use godspeed_usb::devlist;
+    for (host, d) in listed[..nl].iter().flatten() {
+        let mut r = HwRow::EMPTY;
+        r.section = "usb";
+        // Two alike are told apart by the port each is in.
+        let twin = listed[..nl].iter().flatten().any(|(h, o)|
+            (o.vid, o.pid) == (d.vid, d.pid) && (h.as_str(), o.port) != (host.as_str(), d.port));
+        r.device = if twin {
+            HwText::of(format_args!("{:04x}:{:04x}@{}", d.vid, d.pid, d.port))
+        } else {
+            HwText::of(format_args!("{:04x}:{:04x}", d.vid, d.pid))
+        };
+        r.kind = HwText::of(format_args!("{}", hw_usb_name(d.vid, d.pid).unwrap_or(match d.kind {
+            devlist::KEYBOARD => "keyboard",
+            devlist::STORAGE => "storage",
+            devlist::NETWORK | devlist::SOLDERED => "ethernet",
+            _ => "USB device",
+        })));
+        // A device bound for a driver of its own names that driver; the rest are the host's own work.
+        r.driver = match d.kind {
+            devlist::OTHER => HwText::of(format_args!("-")),
+            devlist::FUNCTION => (0..nu).find(|&u| (usb_ids[u].0, usb_ids[u].1) == (d.vid, d.pid))
+                .map_or(HwText::of(format_args!("-")), |u| usb_drv[u]),
+            _ => {
+                r.hw = (0..nd).find(|&k| drv_name[k].as_str() == host.as_str()).map_or(0, |k| drv_hw[k]);
+                HwText::of(format_args!("{}", host.as_str()))
+            }
+        };
+        r.state = if d.state == devlist::OFF { "off" }
+            else if r.driver.as_str() == "-" { "no driver" }
+            else { hw_running(ctx, r.driver.as_str()) };
+        let v = hw_vendor(d.vid).unwrap_or("");
+        r.detail = HwText::of(format_args!("{}{}on {}, port {}{}", v, if v.is_empty() { "" } else { ", " },
+            host.as_str(), d.port, if d.kind == devlist::SOLDERED { ", on the board" } else { "" }));
+        r.host = *host;
+        r.usb = Some(*d);
+        f.push(r);
+    }
+    // ...and, on a host that does not list its sockets yet, the devices the supervisor starts a driver for.
     for u in 0..nu {
         let (vid, pid, attached) = usb_ids[u];
-        if !attached { continue; }
+        if !attached || listed[..nl].iter().flatten().any(|(h, _)| h.as_str() == usb_host[u].as_str()) { continue; }
         let name = usb_drv[u].as_str();
         let mut r = HwRow::EMPTY;
         r.section = "usb";
@@ -9498,6 +9639,17 @@ fn cmd_hardware(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(
                 None => hw_unknown(ctx, out, name),
             };
         }
+        (_, "on" | "off") => {
+            let what = arg[..arg.len() - last.len()].trim();
+            return match hw_find(&f, what) {
+                Some(r) => hw_switch(ctx, out, r, last == "on"),
+                None if what.is_empty() => {
+                    out.line_fmt(ctx, format_args!("usage: hardware <device> {}   ('hardware usb' names them)", last));
+                    Err(ShellError::Unknown)
+                }
+                None => hw_unknown(ctx, out, what),
+            };
+        }
         (_, "debug") if first != last => {
             let what = arg[..arg.len() - "debug".len()].trim();
             if let Some(mask) = hw_sections(what) {
@@ -9552,7 +9704,7 @@ fn hw_print(ctx: &ShellCtx, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool
         let rows = f.rows[..f.n].iter().filter(|r| r.section == *sec);
         if rows.clone().count() == 0 {
             out.line(ctx, if *sec == "usb" {
-                "  (no device with a driver here attached)"
+                "  (nothing plugged in)"
             } else {
                 "  (no devices found)"
             });
@@ -9898,7 +10050,10 @@ fn hw_why(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
         }
         return;
     }
-    if r.section == "usb" {
+    if r.section == "usb" && r.host.as_str() == name {
+        out.line_fmt(ctx, format_args!(
+            "{} is driven by {}: the USB host it is plugged into drives this kind of device itself", dev, name));
+    } else if r.section == "usb" {
         out.line_fmt(ctx, format_args!(
             "{} is driven by {}: its USB host bound it by vendor and product and reported it attached, and the supervisor starts {} for it",
             dev, name, name));

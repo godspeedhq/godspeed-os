@@ -21,5 +21,7 @@ godspeed-supcmd = { path = "../../lib/supcmd" }
 godspeed-remotecmd = { path = "../../lib/remotecmd" }
 godspeed-churn = { path = "../../lib/churn" }
 godspeed-wifi = { path = "../../lib/wifi" }
+# `godspeed_usb::devlist`: what `hardware usb` lists and `hardware <device> off` switches.
+godspeed-usb = { path = "../../lib/usb" }
 godspeed-audio = { path = "../../lib/audio" }
 godspeed = { path = "../../stdlib/rust" }

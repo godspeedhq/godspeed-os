@@ -66,7 +66,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [150](150-trying-a-new-kernel-needs-a-card-or-stick-swap.md) Trying a new kernel or supervisor needs a card or stick swap
 - [153](153-tab-stops-completing-deeper-in-a-command.md) Tab stops completing deeper in a command, file paths above all (very low priority)
 - [160](160-a-wifi-dongle-killed-mid-start-stays-dead-until-a-reboot.md) A WiFi dongle whose driver is killed while starting it stays dead until a reboot
-- [168](168-a-usb-device-cannot-be-turned-off-from-the-shell.md) A USB device cannot be turned off, or a stick safely removed, from the shell: `hardware <device> off` and `on`
+- [168](168-a-usb-device-cannot-be-turned-off-from-the-shell.md) A USB device cannot be turned off from the shell: `hardware <device> off` and `on`
 - [155](155-chaos-proves-only-that-the-kernel-survived.md) `chaos` proves only that the kernel survived: no work under the storm, no verdict, no stuck service
 
 ## Fixed
