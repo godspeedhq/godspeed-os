@@ -634,7 +634,7 @@ const EXTRA_CHECKS: &[&str] = &[
     // licence is a violation in git history rather than an oversight - and a binary with no
     // recorded origin is one nobody can check. See `docs/wifi.md` 8.
     "scripts/nonfree_check.py",
-    // WHAT AN IMAGE IS MADE OF (backlog/163): the table `about sbom` shows is what the lock file, the supervisor's
+    // WHAT AN IMAGE IS MADE OF (backlog/fixed/163): the table `about sbom` shows is what the lock file, the supervisor's
     // roster and `nonfree/` make now. A crate added without it would leave the machine naming the wrong parts.
     "scripts/sbom.py",
 

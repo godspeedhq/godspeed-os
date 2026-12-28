@@ -55,7 +55,10 @@ after three such restarts in a row the dongle did get stuck. Now, when `wifi-usb
 
 - Checked with a trial `dwc2` that switches the port off on a timer: the hub reported the port disabled, `drives check` was
   clean and the cable stayed up.
-- Not yet seen: the replug by hand after it, and the port being switched off because `wifi-usb` asked.
+- **The replug by hand works (2026-12-28).** With the ports of both the dongle and the stick switched off for an hour, both were
+  pulled out and put back. The dongle was bound within half a second of being seen and joined its network 4 seconds after; the
+  stick was mounted again 0.1 seconds after it was seen, and `drives check` was clean. Nothing was typed.
+- Not yet seen: the port being switched off because `wifi-usb` asked.
 
 **Every device `dwc2` serves has a limit now.** One that can be pulled out is switched off; one that cannot, or that is needed to
 put things right, is tried rarely instead.
@@ -72,7 +75,9 @@ put things right, is tried rarely instead.
 
 ## What is left
 
-The replug by hand on the Pi 2, of the dongle and of the stick. Then the VisionFive, where only a reboot helps:
+On the Pi 2, all-services storms on the finished driver, until `wifi-usb` asks for its port to be switched off or enough have
+passed without. The first (2026-12-28) passed: both devices worked after it and no port was switched off. Then the VisionFive,
+where only a reboot helps:
 
 Nothing tried in software revives it, so what remains is not to hang it. A bring-up killed after the firmware starts is the
 case to look at. A normal boot is not affected: it takes a second kill while the driver is still starting.

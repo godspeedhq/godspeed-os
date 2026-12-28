@@ -1,6 +1,6 @@
 # 163: the machine cannot say what it is made of, or under which licences
 
-**Status: OPEN (built 2026-12-28; a board is still to show it).**
+**Status: CLOSED (2026-12-28).** Built, and seen on the Pi 2.
 
 A release carries a licence folder (`scripts/licence_bundle.py`, `build/licences`). The machine itself cannot answer: `about`
 gives the name, the build and the copyright, and stops there.
@@ -39,3 +39,10 @@ gives the name, the build and the copyright, and stops there.
   `remote` adds 44 or 45.
 - **The record table was too small.** It held 64 rows, so a pipe would have cut every one of these lists. It holds 160 now.
   `dir` and `find` in a pipe gain the same room, up to the table's 4 KiB of text.
+
+## How it was checked (2026-12-28)
+
+- The shell suite in QEMU: 290 passed, 0 failed, 4 skipped for want of a USB controller; seven of its checks are new. The
+  most stack a pipe used was 47%.
+- On the Pi 2, an image with `remote` in it: 140 components, 96 and 44, whole in a pipe. The licence filter named the kernel,
+  `dwc2`, the supervisor and `wifi-usb`; `limine` was refused, since that board has no such bootloader.
