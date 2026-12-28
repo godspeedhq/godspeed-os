@@ -1,7 +1,7 @@
 # 137. The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
 
-**Status: FIXED (2026-12-28)**, measured on the Pi 2. Typing on its keyboard, and a held key, checked by hand. **Not checked:**
-unplugging a device and plugging it back, now that the hub is asked every 100 ms.
+**Status: FIXED (2026-12-28)**, measured on the Pi 2. Checked by hand: typing, a held key, and the keyboard and the USB stick
+unplugged and put back in each other's sockets, both found again at once.
 
 ## The result (2026-12-28, `088a164a`)
 

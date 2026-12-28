@@ -42,14 +42,17 @@ killed while `wifi-usb` was starting. The new one bound the dongle and the efuse
 six times on the bus.
 
 - `wifi-usb` asked for a replug, and `dwc2` reset the port. The dongle did not answer after it.
-- **That was the only try.** `dwc2` may reset the port three times (`REPLUG_MAX`), but a reset that fails leaves no driver to ask
-  for the next one.
-- **The next start of `dwc2` brought it back,** 86 seconds later, by itself: it joined the network. So on this board it is not
-  dead until a reboot, as it is on the VisionFive, and `restart dwc2` is a way out.
+- **More resets of the port do not help.** The next storm that killed it was given all three `dwc2` may do, two seconds apart
+  (`4eba2b80`). Each time the hub said the port was up, and the dongle did not answer. Taken out again.
+- **A restart of `dwc2` brings it back,** both times: once in the next storm, 86 seconds later, and once by `restart dwc2` with
+  nothing else touched, on the network again in four seconds. So here it is not dead until a reboot, as it is on the VisionFive.
+  What differs from a port reset is that the whole hub is reset. That this cuts the power to its sockets is a guess.
+- The message now names `restart dwc2`.
 
 ## What is left
 
-On the Pi 2, trying the port again when a reset fails, with a pause between. Not built.
+On the Pi 2, `dwc2` could start itself again when the dongle dies. It would take the disk, the cable and the keyboard away for about
+two seconds, for the sake of the dongle, and needs a bound for a dongle that is broken for good. Not decided.
 
 
 Nothing tried in software revives it, so what remains is not to hang it. A bring-up killed after the firmware starts is the

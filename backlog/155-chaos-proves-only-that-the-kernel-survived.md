@@ -100,3 +100,6 @@ At `088a164a` and `d808ad9b`, cable, keyboard, stick and dongle in, `pace 1000` 
 
 No panic in any. Memory came back in each. The endpoints rose from 29 to 31 to 33 and no further: at 33 the kernel gives out no more
 reply mailboxes, so this is the late-started services getting theirs, not a leak.
+
+Three more at `4eba2b80`: 8, 14 and 23 files checked, none wrong, all PASS, no panic. **The last PASS missed a dead dongle:** the
+services were counted as the storm ended, and `wifi-usb` was stopped later, while the files were being checked.
