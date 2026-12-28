@@ -34,5 +34,5 @@ Each device was switched off and on once, with the others listed as running thro
 - **The WiFi dongle.** The network stayed up on the cable, `wifi-usb` was stopped, and after `on` it joined again by itself.
 - **The stick**, straight after a file was written to it. While it was off, `read` said that storage was unavailable. After
   `on`, `fs` mounted it again and the file was there.
-- **The keyboard.** It was bound again in under two seconds.
+- **The keyboard.** It was bound again in under two seconds, and typed.
 - **The ethernet chip** was refused, as soldered to the board.
