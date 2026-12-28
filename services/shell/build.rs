@@ -47,6 +47,7 @@ fn main() {
     // everywhere else - 95 boot lines in `kernel/src/arch/arm/` print `arm32:`, plus
     // `docs/multi-arch.md`, `docs/arm32-status.md` and the README.
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "unknown".into());
+    let target = arch.clone();
     let arch = if arch == "arm" { "arm32".to_string() } else { arch };
     println!("cargo:rustc-env=GODSPEED_ARCH={arch}");
 
@@ -68,7 +69,6 @@ fn main() {
     println!("cargo:rerun-if-changed=sbom.txt");
     println!("cargo:rerun-if-env-changed=GODSPEED_REMOTE");
     let remote = std::env::var("GODSPEED_REMOTE").is_ok_and(|v| !v.is_empty());
-    let target = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let mut parts = String::new();
     for line in std::fs::read_to_string("sbom.txt").expect("services/shell/sbom.txt").lines() {
         if line.starts_with('#') { continue; }

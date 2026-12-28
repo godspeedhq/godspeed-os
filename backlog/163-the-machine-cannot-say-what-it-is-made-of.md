@@ -1,6 +1,6 @@
 # 163: the machine cannot say what it is made of, or under which licences
 
-**Status: OPEN (2026-12-27).** Nothing built. To be done after the SSH trial (`backlog/148`).
+**Status: OPEN (built 2026-12-28; a board is still to show it).**
 
 A release carries a licence folder (`scripts/licence_bundle.py`, `build/licences`). The machine itself cannot answer: `about`
 gives the name, the build and the copyright, and stops there.
@@ -20,10 +20,22 @@ gives the name, the build and the copyright, and stops there.
 - **More than crates:** Godspeed's own parts, the WiFi firmware files, and Limine on x86. Each port lists what its
   own image holds.
 
-## To decide
+## What was decided
 
-- **Where the full texts live.** The crates' licence texts alone are over 500 KB (56 crates on 2026-12-27), so they are not
-  built into the shell. Either they stay in the release's folder and `about sbom <name>` shows the notice, or they go on
-  `/system`.
-- **Installed packages:** whether they are listed too, and whether a package must state its own components.
-- **A standard file beside the release** for other people's tools: SPDX or CycloneDX.
+- **The full texts stay in the release's folder.** `about sbom <name>` shows the copyright lines from them.
+- **Installed packages are not listed.** `godspeed list installed` names those. The image is one thing, and what the operator
+  added to it is another. Asking a package to state its own components is not done.
+- **SPDX 2.3 beside the release:** `sbom.spdx.json`, in the licence folder.
+- **Crates that only ran in the compiler are listed too,** with the kind `build`, because the release's folder carries their
+  notices.
+
+## What was built (2026-12-28)
+
+- `scripts/sbom.py` makes `services/shell/sbom.txt`: 151 components over the four architectures. It reads the crates and their
+  notices through `licence_bundle.py`, the services from the supervisor's roster, and `nonfree/`. The bootloader's version is
+  the one the release workflow pins.
+- Every build runs it as a check. Shown to fail: one version changed by hand was named, with the exit code 1.
+- The shell keeps its own architecture's rows: x86-64 101, the Pi 2 96, the Pi 4 100, the VisionFive 98. An image that holds
+  `remote` adds 44 or 45.
+- **The record table was too small.** It held 64 rows, so a pipe would have cut every one of these lists. It holds 160 now.
+  `dir` and `find` in a pipe gain the same room, up to the table's 4 KiB of text.
