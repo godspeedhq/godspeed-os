@@ -603,6 +603,7 @@ gs net impl impl<'n,'a:'n>Drop for Listener<'n,'a>
 gs net impl impl<'n,'a:'n>Drop for Socket<'n,'a>
 gs net impl impl<'n,'a:'n>Drop for Stream<'n,'a>
 gs net method Conn::fn close(mut self)->Result<(),Error>
+gs net method Conn::fn close_held(mut self,_:impl FnMut(crate::ipc::Request))->Result<(),Error>
 gs net method Conn::fn is_closed(&self)->bool
 gs net method Conn::fn peer_done(&mut self)->Result<bool,Error>
 gs net method Conn::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
@@ -610,6 +611,7 @@ gs net method Conn::fn send(&mut self,_:&[u8])->Result<usize,Error>
 gs net method Conn::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net method Listener::fn accept(&mut self)->Result<Option<Conn<'_,'n,'a>>,Error>
 gs net method Listener::fn close(mut self)->Result<(),Error>
+gs net method Listener::fn close_held(mut self,_:impl FnMut(crate::ipc::Request))->Result<(),Error>
 gs net method Listener::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net method Net::fn arp(&mut self,_:Ipv4)->Result<Option<[u8;6]>,Error>
 gs net method Net::fn connect<'n>(&'n mut self,_:Ipv4,_:u16)->Result<Stream<'n,'a>,Error>

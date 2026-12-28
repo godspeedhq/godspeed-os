@@ -19,17 +19,23 @@ after was thrown away. And it closed the connection with no goodbye and no resul
 
 ## The fix
 
-Its author has fixed both and not released it, so `services/remote/Cargo.toml` names one commit, `5f433a7a`.
+Its author has fixed both and not released it, so `services/remote/Cargo.toml` names one commit, `a1e07b5f` (2026-11-29).
 
 - **The proof before the change:** one small server on a PC, built with each version and called by OpenSSH 10.3, 10 times a
   case. 0.6.0 failed as the board did, 20 of 20. The commit answered and gave the result the server sent, 20 of 20.
+- **Not the newest, `5f433a7a`, which was tried first.** It answered too, and `osdev test remote-shell` then saw a session
+  die in the middle of typing. A change of 2026-12-01 (`1c165511`) takes the larger of two numbers where it needs the smaller, so once
+  500 or so bytes have been typed the caller is told there is room for four billion more, and `ssh` gives up. The correction is
+  offered to the author (pull request 96) and not taken yet. The commit used is the one just before it.
+- **A command given while a session closes is answered.** `remote keys add` typed as a session ended was put aside with the
+  connection and dropped with it, a fault of our own that the same run found. `close_held` in `gs::net` hands such messages back.
 - **A command's result** is sent: 0 when it succeeded, 1 when it failed. `exit` gives 0.
 - **The window's size** comes from the library, at login and when it changes, so the caller's terminal is no longer asked.
 - **A shell whose caller has closed their input** ends when it next waits for a key, which could never come.
-- **The ciphers' own packages moved too**, and one renamed the setting that keeps it off the vector registers. The new
+- **The setting that keeps the ciphers off the vector registers** has another name in the next release of one of them. Both
   names are in `.cargo/config.toml`, and the x86 build was read for such instructions: none.
 
 ## What is not shown
 
-The commit is about 1,600 lines on from 0.6.0, some of it in the login and key code, and has not been reviewed here. Go back to a
+The commit adds about 570 lines to 0.6.0 and has not been reviewed here line by line. Go back to a
 release when one has both fixes.

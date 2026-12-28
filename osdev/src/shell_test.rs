@@ -14513,6 +14513,10 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
         let r = far.run("dir /system/scratch", 20);
         check!(r.contains("remote-shell") && r.lines().any(|l| l.contains("shell") && !l.contains("remote-shell")),
                "each shell has its own scratch folder", r);
+        // More typing than the caller may send before it is told there is room for more, several times over.
+        let line = format!("echo {}", "x".repeat(60));
+        let all = (0..60).all(|_| far.run(&line, 20).matches(&line[5..]).count() == 2);
+        check!(all, "4 KB of typing arrives", far.all());
         // Leaving: `exit` ends the caller's own `ssh`, and the next caller gets a new shell.
         let _ = far.run("cd /system", 20);
         send(&mut far.out, b"exit\r");

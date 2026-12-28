@@ -636,6 +636,14 @@ impl<'n, 'a: 'n> Listener<'n, 'a> {
         self.close_inner()
     }
 
+    /// Close as [`Listener::close`] does, and give `each` every message put aside for you, those that came during the
+    /// close among them. A program that answers clients closes with this: a plain `close` drops them unanswered.
+    pub fn close_held(mut self, mut each: impl FnMut(crate::ipc::Request)) -> Result<(), Error> {
+        let r = self.close_inner();
+        while let Some(req) = self.take_held() { each(req); }
+        r
+    }
+
     fn close_inner(&mut self) -> Result<(), Error> {
         if self.closed {
             return Ok(());
@@ -751,6 +759,14 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
     /// Consumes the handle. Dropping also closes, and cannot report the outcome.
     pub fn close(mut self) -> Result<(), Error> {
         self.close_inner()
+    }
+
+    /// Close as [`Conn::close`] does, and give `each` every message put aside for you, those that came during the
+    /// close among them. A program that answers clients closes with this: a plain `close` drops them unanswered.
+    pub fn close_held(mut self, mut each: impl FnMut(crate::ipc::Request)) -> Result<(), Error> {
+        let r = self.close_inner();
+        while let Some(req) = self.take_held() { each(req); }
+        r
     }
 
     fn close_inner(&mut self) -> Result<(), Error> {

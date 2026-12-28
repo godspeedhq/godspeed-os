@@ -84,7 +84,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 let mut net = Net::new(&ctx);
                 let got = net.listen(port);
                 match got {
-                    Ok(mut lis) => { r.failed = None; r.listening(&mut lis, port); }
+                    Ok(mut lis) => { r.failed = None; r.listening(&mut lis, port); let _ = lis.close_held(|req| r.nobody(req)); }
                     Err(e) => {
                         r.say_failed(e.as_str());
                         // `net-stack` may have been restarted: the port and the capability went with the old one.
@@ -332,7 +332,8 @@ impl Remote<'_> {
             ctx.log_fmt(format_args!("remote: refused a key that is not trusted, {}", keys::fingerprint(&raw)));
         }
         ctx.log_fmt(format_args!("remote: a caller has gone - {}", why));
-        let _ = conn.close();
+        // A command given while it closes is answered too.
+        let _ = conn.close_held(|req| self.nobody(req));
     }
 
     /// Serve one logged-in caller to the shell. Returns why it ended.
