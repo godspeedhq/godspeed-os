@@ -1,6 +1,6 @@
 # 168: a USB device cannot be turned off from the shell
 
-**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci` and proven on the Pi 4, the VisionFive and the T630; `ehci` is to follow. It follows `backlog/160`.
+**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci` and proven on the Pi 4, the VisionFive and the T630. Built in `ehci`, tested in QEMU, and switched off and on in one of the T630's older sockets. It follows `backlog/160`.
 
 ## What it is for
 
@@ -25,12 +25,12 @@ is the same event as a device pulled out.
 
 ## Left
 
-- The same for `ehci`.
+- In an older socket of the T630, by hand: typing on the keyboard after `on`, and after it is pulled out and plugged back.
 
 ## In `xhci`
 
 `xhci` builds everything again on each change, so a device that is off is one every pass steps over
-(`services/xhci/src/sockets.rs`): it gets no slot, no endpoint and no transfer. Its port is not reset, which leaves a USB 2
+(`lib/usb/src/sockets.rs`, which `ehci` shares): it gets no slot, no endpoint and no transfer. Its port is not reset, which leaves a USB 2
 port disabled. A SuperSpeed port trains itself and its link is left up on purpose: shut, the device would come back as a USB 2
 one on the port beside it.
 
@@ -39,11 +39,24 @@ one on the port beside it.
 - A dongle the driver gives up on (`backlog/fixed/83`) shows as `off` too, and `on` retries it.
 - `osdev test usb-off` drives it: a stick on a root port, and a keyboard and a mouse with the same IDs behind a hub.
 
+## In `ehci`
+
+- **Off** leaves the device's port disabled, so it hears nothing: a hub's port by a request to the hub, a root port in the
+  controller. **On** resets the port and reads the device afresh, as for one just plugged in.
+- **Every device in an older socket is now listed,** one that nothing drives too. Before, `hardware usb` showed none of them.
+- **A device plugged in beside a working keyboard is now noticed,** because the hub says that a port changed (its status-change endpoint). Before,
+  `ehci` looked at the other ports only when a keyboard or mouse left.
+- The first version asked the hub instead, once a second, and typing on the T630 lagged. Each question takes the schedule from
+  the keyboard, and one that got no answer held it for a second. It read the keyboard 5,603 times a minute, and now does 6,000.
+- A second device for a driver of its own is moved off the default address, where it could have answered for the next one.
+- `osdev test usb-off` switches two devices on root ports, and `osdev test driver-packages` one that a package drives.
+
 ## On the T630 (2026-12-28, `23f29660`)
 
 - **The dongle:** `wifi-usb` was stopped, and started again after `on`.
 - **The keyboard** was bound again and types. It left the dongle dead beside it, which is `backlog/fixed/170`, fixed the same day.
 - Its disk is not on USB, so no stick was tried.
+- **The keyboard in an older socket,** behind that controller's own hub: listed as off, then on, bound again in half a second.
 
 ## On the VisionFive (2026-12-28, `1bda3d5a`)
 

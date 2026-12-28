@@ -20,6 +20,7 @@ use godspeed::driver::delay;
 use godspeed::driver::irq::{Irq, Woke};
 use godspeed::driver::wait::{self, Budget};
 use godspeed::driver::{Arena, Part, Registers};
+use godspeed_usb::sockets;
 use gs::ServiceContext;
 
 /// USB mass storage (Bulk-Only Transport + SCSI). Split out because it is a self-contained protocol
@@ -30,7 +31,6 @@ mod msc;
 mod radio;
 
 /// Shadow topology model - observation only, see docs/xhci-topology.md.
-mod sockets;
 mod topo;
 
 // Capability registers (BAR + 0).
@@ -4341,13 +4341,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // `msc::settle_before_rescan`): carried to the disk bound next, whose first FLUSH then fails (Audit 20).
     let mut disk_lost_carry = false;
     // What is in each socket, and what the operator switched off: above the loop, because `off` outlives a pass.
-    let mut socks = sockets::Sockets::new();
+    let mut socks = sockets::Sockets::new(godspeed_usb::usbdev::HOST_XHCI);
     'reenum: loop {
         reenums += 1;
         // Act on `hardware <device> off` or `on`. From here a device that is off is one that was pulled out, whatever it
         // was in the middle of: everything that uses one already recovers from that, so nothing is asked to finish first.
-        let (back, off) = socks.begin();
-        if let Some(p) = back { poisoned &= !(1u64 << p); }
+        let (back, off) = socks.take();
+        socks.forget();
+        if let Some(d) = back { poisoned &= !(1u64 << (d.port >> 4)); }
         if let Some(s) = off {
             ctx.log_fmt(format_args!("xhci: {:04x}:{:04x} switched off (`hardware`)", s.vid, s.pid));
             notify(&ctx, "a USB device is switched off (xhci)");

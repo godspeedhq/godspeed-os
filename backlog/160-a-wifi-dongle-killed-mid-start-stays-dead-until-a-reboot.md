@@ -92,6 +92,7 @@ time is wasted. Not changed yet.
 An all-services storm hung the dongle here too, in a socket of its own on the root hub: 20 rounds, 298 kills, no panic, 294 file
 checks and none wrong. The one fault it left was that `wifi-usb` did not come back. Each try to address it failed at once here
 (completion code 4, a transaction error) where the Pi 4 waits 1.8 s, so the disk's longest gap was 2.2 s and the network's 3.8.
+**A replug by hand brought it back** at once, joined to its network with nothing typed, as on the Pi 4.
 
 ## What is left
 

@@ -92,6 +92,7 @@ The run that passed was the image of `16faae9f` with the shell replaced by one c
 a device only QEMU has.
 
 The VisionFive 2, which also has a radio of its own, passed as well (`1bda3d5a`): 691 ran, 0 failed, 1 skipped.
+So did the T630 (`23f29660`, `xhci` replaced by the one of `backlog/fixed/170`): 677 ran, 0 failed, 1 skipped.
 
 ## What is not closed
 

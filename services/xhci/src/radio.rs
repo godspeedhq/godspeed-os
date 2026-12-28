@@ -30,7 +30,7 @@ use godspeed as gs;
 use godspeed::driver::{Part, Registers};
 use crate::Parts;
 use godspeed::{ipc::Message, ServiceContext};
-use godspeed_usb::{devlist, usbdev};
+use godspeed_usb::usbdev;
 use godspeed_wifi::usbfn;
 use gs::driver::wait::{self, Budget};
 
@@ -777,19 +777,6 @@ pub fn report_storage(ctx: &ServiceContext, present: bool) -> bool {
         ctx.log("xhci: could not report the USB disk to the supervisor - block-driver is not given it until the next report");
     }
     sent
-}
-
-/// Every device on this host's sockets, to the supervisor, for `hardware usb` (`devlist`). As the reports above, but
-/// what is lost with it is only what the shell shows.
-pub fn report_list(ctx: &ServiceContext, list: &devlist::List) {
-    let mut b = [0u8; devlist::LEN_MAX];
-    let n = list.encode(usbdev::HOST_XHCI, &mut b);
-    let msg = Message::from_bytes(&b[..n]);
-    let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()
-        || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
-    if !sent {
-        ctx.log("xhci: could not send the supervisor the list of USB devices - `hardware usb` shows the last one until the next");
-    }
 }
 
 /// Where the reports go: the supervisor decides which driver a device gets.

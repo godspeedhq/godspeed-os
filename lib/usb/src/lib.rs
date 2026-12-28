@@ -5,9 +5,10 @@
 //! - [`usbdev`]: a host's report to the supervisor about a device it binds for a driver of its own, and
 //!   about the disk it serves.
 //! - [`devlist`]: every device on a host's sockets, for `hardware usb`.
+//! - [`sockets`]: a host's record of them, and of which are switched off.
 //!
 //! The function protocol a host serves an installed driver is `gs::driver::bus::wire`, already in the
-//! standard library because a contributor's driver speaks it. Everything here is pure: no syscalls, no I/O.
+//! standard library because a contributor's driver speaks it. All of it is pure but [`sockets`], which tells the supervisor.
 #![deny(unsafe_code)]
 #![no_std]
 
@@ -16,6 +17,7 @@ extern crate godspeed as gs;
 
 pub mod devlist;
 pub mod hid;
+pub mod sockets;
 pub mod usbdev;
 
 const _: () = assert!(devlist::MARKER == godspeed_supcmd::supcmd::MARKER, "a device list begins as every supervisor message does");

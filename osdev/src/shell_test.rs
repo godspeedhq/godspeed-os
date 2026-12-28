@@ -13238,6 +13238,23 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "the supervisor starts it at once, with the host that has the stick as its peer");
     check!(log.contains("kind-stick: drove 46f4:0001 through ehci - INQUIRY 36 bytes: vendor \"QEMU\", product \"QEMU HARDDISK\"; status 0"),
            "the package reads the stick's INQUIRY through ehci: a bulk OUT and two bulk INs, through gs::driver::bus");
+    // OFF AND ON (`backlog/168`): `off` is the stick pulled out, `on` is it plugged back, so its package drives it anew.
+    let drove = |buf: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&buf.lock().unwrap()).matches("QEMU HARDDISK\"; status 0").count();
+    let before = drove(&buf);
+    let _ = run!(b"hardware 46f4:0001 off\r", 40);
+    thread::sleep(Duration::from_secs(3));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(log.contains("ehci: the USB device 46f4:0001 bound for a driver of its own is gone") && drove(&buf) == before,
+           "switched off, the stick is gone from its package");
+    let _ = run!(b"hardware 46f4:0001 on\r", 40);
+    for _ in 0..30 {
+        if drove(&buf) > before { break; }
+        thread::sleep(Duration::from_secs(1));
+    }
+    check!(drove(&buf) > before, "switched on, its package drives it again");
+    // The host's notice drew a prompt of its own: what follows is read from here.
+    thread::sleep(Duration::from_secs(1));
+    cursor = buf.lock().unwrap().len();
     let out = run!(b"godspeed uninstall godspeed/kind-stick yes\r", 120);
     check!(out.contains("uninstalled"), "kind-stick uninstalls");
     // A DISK FROM ANOTHER MACHINE: the fetched copy stays after the uninstall, holding this machine's binary alone.
@@ -13823,7 +13840,8 @@ pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
 }
 
 /// `osdev test usb-off` (backlog/168): `hardware <device> off` and `on` on `xhci`. A stick on a root port, and a keyboard
-/// and a mouse, alike by their IDs, behind a hub: each is out of use while it is off, stays so when another device is
+/// and a mouse, alike by their IDs, behind a hub; then `ehci`'s, two straight on root ports: QEMU has no high-speed hub, so the
+/// hub of a real machine's older sockets is tested on one. Each is out of use while it is off, stays so when another device is
 /// switched, comes back by `on`, and comes back by being pulled out and plugged in.
 pub fn run_usb_off(image_path: &Path, persist_path: &str, smp: u32) {
     let qemu      = crate::qemu::qemu_binary();
@@ -13845,6 +13863,9 @@ pub fn run_usb_off(image_path: &Path, persist_path: &str, smp: u32) {
         "-device",  "usb-hub,bus=xhci.0,port=2,id=hub",
         "-device",  "usb-kbd,bus=xhci.0,port=2.1,id=kbd",
         "-device",  "usb-mouse,bus=xhci.0,port=2.3,id=mse",
+        "-device",  "usb-ehci,id=ehci",
+        "-device",  "usb-uas,bus=ehci.0,port=1,id=uas",
+        "-device",  "usb-mouse,bus=ehci.0,port=2,id=mse2",
         "-monitor", &format!("tcp:127.0.0.1:{mon_port},server=on,wait=off"),
         "-smp",     &smp.to_string(), "-m", "512M",
         "-serial",  &format!("tcp::{port},server"),
@@ -13963,6 +13984,35 @@ pub fn run_usb_off(image_path: &Path, persist_path: &str, smp: u32) {
     check!(row(&list, "keyboard").1 == "on", "and plugged back in, it is on");
     check!(typed!(), "and types");
     check!(row(&list, "mouse").1 == "off", "while the mouse, never touched, is still off");
+
+    // The same on `ehci`: nothing here drives its two devices, so what is tested is the socket.
+    const UAS: &str = "46f4:0003";
+    let mouse2 = list.lines().find(|l| l.contains("ehci") && l.contains("0627:0001"))
+        .and_then(|l| l.split_whitespace().find(|w| w.starts_with("0627:0001"))).unwrap_or("").to_string();
+    check!(!row(&list, UAS).0.is_empty() && !mouse2.is_empty(), "`ehci` lists its devices, each on a root port of its own");
+    let r = switch!(UAS, "off");
+    check!(r.contains("is off."), "a device on `ehci` is switched off");
+    let r = switch!(&mouse2, "off");
+    check!(r.contains("is off."), "and so is the other");
+    thread::sleep(Duration::from_secs(3));
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, UAS).1 == "off" && row(&list, &mouse2).1 == "off", "and both stay off");
+    let r = switch!(UAS, "on");
+    check!(r.contains("is on, in port"), "one is switched on, read again from a reset");
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, UAS).1 == "on" && row(&list, &mouse2).1 == "off", "and the other stays off through it");
+    let r = switch!(UAS, "off");
+    check!(r.contains("is off."), "it is switched off once more");
+    monitor("device_del uas");
+    thread::sleep(Duration::from_secs(4));
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, UAS).0.is_empty(), "pulled out while off, it leaves the list");
+    monitor("device_add usb-uas,bus=ehci.0,port=1,id=uas2");
+    // QEMU holds this one back when it is plugged in later, until it is told to attach.
+    monitor("qom-set uas2 attached true");
+    thread::sleep(Duration::from_secs(5));
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, UAS).1 == "on" && row(&list, &mouse2).1 == "off", "and plugged back in, it is on, the other still off");
     check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
     let _ = child.kill();
     let _ = child.wait();
