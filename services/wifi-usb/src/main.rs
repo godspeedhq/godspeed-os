@@ -378,12 +378,13 @@ const FIRST_CHANNEL: u8 = 1;
 
 /// A chip that took no firmware in `DOWNLOAD_TRIES` has stopped answering, and only a replug has brought one
 /// back (Pi 2, 2026-10-22: the first block failed on the bus at boot, and every control read after it was
-/// NAKed): ask the host to do one (`usbfn::OP_REPLUG`). On `ST_OK` the host reports the dongle gone and bound
-/// again, and this driver is stopped and a fresh one started; anything else is said, and the radio stays down.
+/// NAKed): tell the host (`usbfn::OP_REPLUG`). On `ST_OK` the host switches its socket off and says so; this
+/// driver is stopped, and a fresh one started once the dongle is replugged. Anything else is said, and the radio
+/// stays down.
 fn replug(ctx: &ServiceContext) {
     match dev(ctx).map(|d| d.replug()) {
-        Ok(Ok(())) => ctx.log("wifi-usb: the chip is not answering - its host is resetting the dongle's port, as a replug would"),
-        Ok(Err(UsbError::Failed)) => ctx.log("wifi-usb: the chip is not answering, and its host has reset the dongle as often as it may - unplug it and plug it back"),
+        Ok(Ok(())) => ctx.log("wifi-usb: the chip is not answering - its host is switching its socket off; unplug it and plug it back"),
+        Ok(Err(UsbError::Failed)) => ctx.log("wifi-usb: the chip is not answering, and its host can do no more - unplug it and plug it back"),
         Ok(Err(UsbError::Host(_))) | Err(_) => ctx.log("wifi-usb: the chip is not answering, and its host did not answer a request to reset it - unplug it and plug it back"),
         Ok(Err(_)) => ctx.log("wifi-usb: the chip is not answering, and this USB host cannot reset the dongle - unplug it and plug it back"),
     }

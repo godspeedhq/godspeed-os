@@ -47,13 +47,19 @@ six times on the bus.
 - **A restart of `dwc2` brings it back,** both times: once in the next storm, 86 seconds later, and once by `restart dwc2` with
   nothing else touched, on the network again in four seconds. So here it is not dead until a reboot, as it is on the VisionFive.
   What differs from a port reset is that the whole hub is reset. That this cuts the power to its sockets is a guess.
-- The message now names `restart dwc2`.
+
+**Decided for the Pi 2: a stuck dongle is switched off, loudly, and a replug by hand brings it back.** A trial that had `dwc2`
+restart itself worked, and was dropped: it takes the disk, the cable and the keyboard away for the sake of one dongle, and
+after three such restarts in a row the dongle did get stuck. Now, when `wifi-usb` says the dongle has stopped answering,
+`dwc2` disables that one hub port, says so on the console, and does nothing more by itself.
+
+- Checked with a trial `dwc2` that switches the port off on a timer: the hub reported the port disabled, `drives check` was
+  clean and the cable stayed up.
+- Not yet seen: the replug by hand after it, and the port being switched off because `wifi-usb` asked.
 
 ## What is left
 
-On the Pi 2, `dwc2` could start itself again when the dongle dies. It would take the disk, the cable and the keyboard away for about
-two seconds, for the sake of the dongle, and needs a bound for a dongle that is broken for good. Not decided.
-
+The replug by hand on the Pi 2. Then the VisionFive, where only a reboot helps:
 
 Nothing tried in software revives it, so what remains is not to hang it. A bring-up killed after the firmware starts is the
 case to look at. A normal boot is not affected: it takes a second kill while the driver is still starting.

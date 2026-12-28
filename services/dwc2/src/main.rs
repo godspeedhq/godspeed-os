@@ -78,10 +78,6 @@ const REARM_SERVICED_MS: u64 = 1;
 const HUB_ASK_MS: u64 = 100;
 /// Receive harvests per interrupt. Bounded so a talkative link cannot hold the serve loop.
 const IRQ_RX_ROUNDS: u32 = 8;
-/// Replugs of the radio its driver may ask for (`usbfn::OP_REPLUG`) within `REPLUG_WINDOW_MS` of the last:
-/// a chip that a port reset does not bring back is not reset forever, and the operator is told to replug it.
-const REPLUG_MAX: u32 = 3;
-const REPLUG_WINDOW_MS: u64 = 600_000;
 // The USB controller's interrupt arrives as the kernel's one-byte notice of the vector it routed at spawn
 // (`hwclass::DWC2` -> `DWC2_VECTORS`, 0x29 on arm), and `gs::driver::irq` tells it from a request: `Irq::take`
 // in the drains, `Irq::wait` at the end of a pass (2026-10-22). It is told apart BEFORE `dispatch`, which
@@ -367,9 +363,6 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // (`usbdev`) and `OP_INFO`'s: different from the last bind, and from any earlier instance's, because
     // it carries this instance's number (`ctx.instance()`).
     let mut radio_binds: u32 = 0;
-    // The replugs its driver asked for, and when the last was (`REPLUG_MAX`).
-    let mut radio_replugs: u32 = 0;
-    let mut radio_replug_at: Option<wait::Since> = None;
     if let Some(m) = godspeed::driver::registers(&ctx) {
         if core::identify(&ctx, &m).is_some() {
             let ok = core::reset_and_host_mode(&ctx, &m);
@@ -927,42 +920,20 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 }
             }
 
-            // --- A REPLUG THE RADIO'S DRIVER ASKED FOR (`usbfn::OP_REPLUG`) -------------------------
+            // --- THE RADIO HAS STOPPED ANSWERING ITS DRIVER (`usbfn::OP_REPLUG`) ---------------------
             //
-            // The software half of unplugging the dongle and plugging it back: its hub port reset and the
-            // device bound afresh, reported gone and then bound, so the supervisor stops its driver and
-            // starts a fresh one. The Pi 2's ports share one power switch, so this is a reset and not a
-            // power cycle; whether it clears a chip that has stopped answering is what the card shows.
-            // Bounded (`REPLUG_MAX`): past it the radio's driver is answered `ST_FAILED`, and it says so.
+            // Its socket is switched off and the operator is told, and that is all: resetting the port never brought
+            // one back, and what does - starting the whole bus again - takes the disk, the cable and the keyboard
+            // away, which is not this driver's to decide (`backlog/160`). Off, it cannot disturb the others. The hub
+            // still sees it pulled out and put back, and the hot-plug above binds it afresh.
             if radio.as_ref().is_some_and(|r| r.replug_asked) {
-                if radio_replug_at.is_some_and(|at| at.passed(&ctx, Budget::ms(REPLUG_WINDOW_MS))) {
-                    radio_replugs = 0;
-                }
-                radio_replugs += 1;
-                radio_replug_at = Some(wait::Since::now(&ctx));
-                let port = radio_port;
-                let mut addr = radio.as_ref().map_or(next_addr, |r| r.t.addr);
                 rtl::stop(&ctx, &m);
                 radio = None;
                 rtl::announce(&ctx, None);
+                let off = hub_target.is_some_and(|ht| hub::disable_port(&ctx, &m, &d, &ht, radio_port));
                 notify(&ctx, format_args!(
-                    "usb: WiFi dongle stopped answering its driver - resetting port {} as a replug would ({} of {})",
-                    port, radio_replugs, REPLUG_MAX));
-                match hub_target.and_then(|ht| hub::enumerate_downstream(&ctx, &m, &d, &ht, port, &mut addr)) {
-                    Some((v, p, _, dt, _)) if v == rtl::VID && p == rtl::PID => {
-                        radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
-                        let mut r = rtl::bind(&ctx, &m, &d, &dt, v, p, radio_binds);
-                        r.replug_allowed = radio_replugs < REPLUG_MAX;
-                        radio = Some(r);
-                        rtl::announce(&ctx, radio.as_ref());
-                        notify(&ctx, format_args!("usb: WiFi dongle bound again after its port reset (port {})", port));
-                    }
-                    Some((v, p, _, _, _)) => ctx.log_fmt(format_args!(
-                        "dwc2-svc: port {} answered its reset as {:04x}:{:04x}, not the radio - nothing bound as the radio",
-                        port, v, p)),
-                    None => notify(&ctx, format_args!(
-                        "usb: the WiFi dongle's port {} did not come back from its reset - `restart dwc2` brings it back, as does unplugging it", port)),
-                }
+                    "usb: the WiFi dongle has stopped answering - its socket (port {}) {}. Unplug it and plug it back to use it again",
+                    radio_port, if off { "is switched off" } else { "could not be switched off" }));
             }
 
             seg_serve = seg_serve.wrapping_add(t_pass.elapsed_ticks(&ctx));

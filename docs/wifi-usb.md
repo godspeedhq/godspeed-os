@@ -44,7 +44,7 @@ is due when a scan exists, not before.
 | `OP_BULK_IN` 0x23 | `[op]` | `[op, status, transfer...]` - the held bulk IN transfer, or none; the host's IN armed again (`ehci` holds none: it runs one IN of up to 20 ms when asked) |
 | `OP_BULK_OUT` 0x24 | `[op, out, transfer...]` - `out` the OUT endpoint's position in the configuration descriptor | `[op, status]` |
 | `OP_SYNC` 0x25 | `[op, notice]` - never answered: names a notice the driver took in place of an answer (section 19) | none |
-| `OP_REPLUG` 0x27 | `[op]` | `[op, status]` - `dwc2` resets the device's port and binds it afresh; `xhci` and `ehci` answer `ST_BAD_REQUEST` |
+| `OP_REPLUG` 0x27 | `[op]` | `[op, status]` - `dwc2` switches the dongle's socket off and says so, until it is unplugged and plugged back; `xhci` and `ehci` answer `ST_BAD_REQUEST` |
 | `NOTE_BULK_IN` 0x2E | sent by the HOST to the driver, `[note]`, no reply cap: a transfer is held | none |
 | `NOTE_RADIO` 0x2F | sent by the HOST to the driver, `[note]`, no reply cap | none |
 
