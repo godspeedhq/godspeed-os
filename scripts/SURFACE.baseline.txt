@@ -256,10 +256,12 @@ gs driver::arena method Part::fn read16(&self,_:usize)->u16
 gs driver::arena method Part::fn read32(&self,_:usize)->u32
 gs driver::arena method Part::fn read64(&self,_:usize)->u64
 gs driver::arena method Part::fn read8(&self,_:usize)->u8
+gs driver::arena method Part::fn read_into(&self,_:usize,_:&mut[u8])
 gs driver::arena method Part::fn write16(&self,_:usize,_:u16)
 gs driver::arena method Part::fn write32(&self,_:usize,_:u32)
 gs driver::arena method Part::fn write64(&self,_:usize,_:u64)
 gs driver::arena method Part::fn write8(&self,_:usize,_:u8)
+gs driver::arena method Part::fn write_from(&self,_:usize,_:&[u8])
 gs driver::arena method Part::fn zero(&self)
 gs driver::arena struct Arena
 gs driver::arena struct Layout

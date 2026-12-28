@@ -589,16 +589,13 @@ pub fn write_blocks(
     ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, disk: &mut Disk, lba: u32, count: u16,
 ) -> bool {
     let mut first = [0u8; 512];
-    for (k, b) in first.iter_mut().enumerate() {
-        *b = dma.disk.read8(k);
-    }
+    dma.disk.read_into(0, &mut first);
     let mut ok = true;
     for i in 0..count as usize {
         if i > 0 {
-            for k in 0..512 {
-                let b = dma.disk.read8(i * 512 + k);
-                dma.disk.write8(k, b);
-            }
+            let mut block = [0u8; 512];
+            dma.disk.read_into(i * 512, &mut block);
+            dma.disk.write_from(0, &block);
         }
         let l = lba + i as u32;
         let cdb = [0x2Au8, 0, (l >> 24) as u8, (l >> 16) as u8, (l >> 8) as u8, l as u8, 0, 0, 1, 0];
@@ -607,9 +604,7 @@ pub fn write_blocks(
             break;
         }
     }
-    for (k, b) in first.iter().enumerate() {
-        dma.disk.write8(k, *b);
-    }
+    dma.disk.write_from(0, &first);
     ok
 }
 
@@ -720,9 +715,7 @@ pub fn serve(
             // reported I/O error.
             if with_busy_retry(ctx, 30_000, || read_block(ctx, mmio, dma, t, disk, lba, 512)) {
                 out[0] = STATUS_OK;
-                for i in 0..512 {
-                    out[1 + i] = dma.disk.read8(i);
-                }
+                dma.disk.read_into(0, &mut out[1..513]);
                 513
             } else {
                 // STATUS_ERR and NOTHING else. A short reply carrying STATUS_OK would have the
@@ -742,9 +735,7 @@ pub fn serve(
                 && (lba as u64).saturating_add(count as u64) <= sectors
                 && with_busy_retry(ctx, 30_000, || read_blocks(ctx, mmio, dma, t, disk, lba, count as u16, 512));
             if ok {
-                for i in 0..count * 512 {
-                    out[1 + i] = dma.disk.read8(i);
-                }
+                dma.disk.read_into(0, &mut out[1..1 + count * 512]);
             }
             if ok {
                 out[0] = STATUS_OK;
@@ -755,9 +746,7 @@ pub fn serve(
             }
         }
         OP_WRITE_BLOCK if p.len() >= 521 => {
-            for i in 0..512 {
-                dma.disk.write8(i, p[9 + i]);
-            }
+            dma.disk.write_from(0, &p[9..521]);
             let lba = u64::from_le_bytes([p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]]) as u32;
             out[0] = if with_busy_retry(ctx, 30_000, || write_blocks(ctx, mmio, dma, t, disk, lba, 1)) {
                 STATUS_OK
@@ -783,9 +772,7 @@ pub fn serve(
                     disk.gather_lba = lba;
                 }
                 let at = disk.gather_n as usize * 512;
-                for i in 0..count * 512 {
-                    dma.disk.write8(at + i, p[10 + i]);
-                }
+                dma.disk.write_from(at, &p[10..10 + count * 512]);
                 disk.gather_n += count as u32;
                 disk.gather_at = Some(wait::Since::now(ctx));
                 // Full enough that the next run would not fit: written now rather than on the next request.

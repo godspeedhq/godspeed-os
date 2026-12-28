@@ -74,6 +74,8 @@ const REARM_MS: u64 = 1_000;
 /// Re-unmask delay when an interrupt arrived that this driver did NOT service. Short, but still a
 /// BLOCK: the task must not spin, so the core stays free and the rate stays bounded by construction.
 const REARM_SERVICED_MS: u64 = 1;
+/// How often the hub is asked whether a port changed. A person plugging something in does not notice 100 ms.
+const HUB_ASK_MS: u64 = 100;
 /// Receive harvests per interrupt. Bounded so a talkative link cannot hold the serve loop.
 const IRQ_RX_ROUNDS: u32 = 8;
 /// Replugs of the radio its driver may ask for (`usbfn::OP_REPLUG`) within `REPLUG_WINDOW_MS` of the last:
@@ -89,14 +91,14 @@ const REPLUG_WINDOW_MS: u64 = 600_000;
 
 /// THE INTERRUPT, HANDLED WHERE THE HARDWARE IS: harvest the NIC's receive (bounded by `IRQ_RX_ROUNDS`)
 /// and retire the radio's IN (`rtl::service`), then unmask. Serviced: the line is deasserted, so at once.
-/// Serviced nothing: not ours to clear, so block briefly first rather than risk the wedge an immediate
+/// Serviced nothing with a channel still asking: block briefly first rather than risk the wedge an immediate
 /// unmask on a still-asserted level line caused before (see the fallback arm). One function for the three
 /// places an interrupt can be received, so none of them can forget it again.
 #[allow(clippy::too_many_arguments)]
 fn usb_irq(
     ctx: &ServiceContext, irq: &Irq, m: &godspeed::driver::Registers, d: &Parts,
     nic: Option<&mut (net::Nic, chan::Target)>, radio: Option<&mut rtl::Radio>,
-    irq_count: &mut u64, irq_frames: &mut u64,
+    irq_count: &mut u64, irq_frames: &mut u64, irq_slept: &mut u64,
 ) {
     *irq_count = irq_count.saturating_add(1);
     let mut got = 0u32;
@@ -109,7 +111,12 @@ fn usb_irq(
     }
     *irq_frames = irq_frames.saturating_add(got as u64);
     let radio_halted = radio.map(|r| rtl::service(ctx, m, d, r)).unwrap_or(false);
-    if got == 0 && !radio_halted {
+    // Nothing done, and a channel still asks: the line is up, and only then is the sleep needed. Usually none
+    // does - a request had collected the data before this interrupt was read - and this is the thread that
+    // answers requests, so sleeping then cost each of them a millisecond (backlog/137).
+    let asking = m.read32(regs::HAINT) & m.read32(regs::HAINTMSK) != 0;
+    if got == 0 && !radio_halted && asking {
+        *irq_slept = irq_slept.saturating_add(1);
         gs::task::sleep_ms(ctx, REARM_SERVICED_MS);
     }
     irq.rearm(ctx);
@@ -651,6 +658,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // interrupt-CAPABLE is the difference between a driver and a poller, and only these say so.
         let mut irq_count: u64 = 0;
         let mut irq_frames: u64 = 0;
+        // Interrupts nothing could be done for while a channel still asked: each slept (`usb_irq`).
+        let mut irq_slept: u64 = 0;
 
         // ARM THE USB LINE, from the loop that can actually service it.
         //
@@ -674,6 +683,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // 0x29. `rearm` unmasks it.
         irq.rearm(&ctx);
         ctx.log("dwc2-svc: USB vector armed - see the 'USB IRQ' counters for whether it fires");
+
+        // When the keyboard and the hub were last asked. Each question waits for its turn on the bus, and this
+        // thread answers every request: asking on each pass cost each of them 0.6 ms in a download (backlog/137).
+        let mut kbd_asked: Option<wait::Since> = None;
+        let mut hub_asked: Option<wait::Since> = None;
 
         loop {
             passes = passes.wrapping_add(1);
@@ -699,7 +713,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         Some(Woke::Request(msg)) => msg,
                         Some(_) => {
                             drained += 1;
-                            usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames);
+                            usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames, &mut irq_slept);
                             continue;
                         }
                         None => break,
@@ -752,7 +766,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         Some(_) => {
                             drained += 1;
                             // The interrupt: see below.
-                            usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames);
+                            usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames, &mut irq_slept);
                             continue;
                         }
                         None => break,
@@ -794,7 +808,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // This is the whole reason the driver was blind: `hub::survey` ran once during boot
             // enumeration and nothing ever asked again, so a device plugged in afterwards did not
             // exist and one unplugged was still being driven.
-            if let (Some(ht), Some((sep, smps))) = (hub_target, hub_status_ep) {
+            if let (Some(ht), Some((sep, smps)), true) =
+                (hub_target, hub_status_ep, hub_asked.is_none_or(|at| at.passed(&ctx, Budget::ms(HUB_ASK_MS))))
+            {
+                hub_asked = Some(wait::Since::now(&ctx));
                 if let Some(bits) = hub::status_change(&ctx, &m, &d, &ht, sep, smps, &mut hub_status_pid) {
                     // Bit 0 is the hub itself (over-current and the like); ports start at bit 1.
                     // Bounded to the ports this hub actually has, so a garbled bitmap cannot send us
@@ -950,7 +967,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 
             seg_serve = seg_serve.wrapping_add(t_pass.elapsed_ticks(&ctx));
             let t_kbd = wait::Since::now(&ctx);
-            if let Some((k, kt, ksplt)) = kbd.as_ref() {
+            if let (Some((k, kt, ksplt)), true) =
+                (kbd.as_ref(), kbd_asked.is_none_or(|at| at.passed(&ctx, Budget::ms(period_ms))))
+            {
+            kbd_asked = Some(t_kbd);
             // AN ENDPOINT STUCK IN XACTERR IS RE-ENUMERATED, not polled forever.
             //
             // Measured at the moment the keyboard died: 1512 consecutive XACTERR, zero data, zero
@@ -1262,8 +1282,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // The four reasons are the NIC's, asked on every interrupt whoever raised it.
                 let r0 = nic.as_ref().map(|(n, _)| n.rx0).unwrap_or([0; 4]);
                 ctx.log_fmt(format_args!(
-                    "dwc2-svc: USB IRQ - {} interrupts (one vector, the NIC's and the radio's), {} net frames harvested; net receive empty because: {} not armed, {} still in flight, {} stalled, {} zero-length",
-                    irq_count, irq_frames, r0[0], r0[1], r0[2], r0[3]));
+                    "dwc2-svc: USB IRQ - {} interrupts (one vector, the NIC's and the radio's), {} slept on, {} net frames harvested; net receive empty because: {} not armed, {} still in flight, {} stalled, {} zero-length",
+                    irq_count, irq_slept, irq_frames, r0[0], r0[1], r0[2], r0[3]));
                 if let Some(r) = radio.as_ref() {
                     rtl::report(&ctx, r);
                 }
@@ -1316,7 +1336,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 match irq.wait(&ctx, Budget::ms(period_ms)) {
                     Woke::Timeout => {}
                     Woke::Interrupt => {
-                        usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames);
+                        usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames, &mut irq_slept);
                     }
                     Woke::Request(msg) => if let Some(bound_disk) = disk.as_mut() {
                         if dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &msg, &mut capless) {

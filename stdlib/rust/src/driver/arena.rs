@@ -274,6 +274,48 @@ mod granted {
             }
         }
 
+        /// Copy `out.len()` bytes from `off` within the part, eight at a time where they are aligned. For a frame
+        /// or a sector: on a board whose arena is not cached, each read is a trip to RAM, whatever its size.
+        pub fn read_into(&self, off: usize, out: &mut [u8]) {
+            self.check(off, out.len());
+            let at = self.off + off;
+            let lead = (at.wrapping_neg() % 8).min(out.len());
+            let (head, body) = out.split_at_mut(lead);
+            for (i, b) in head.iter_mut().enumerate() {
+                *b = self.dma.read8(at + i);
+            }
+            let mut o = at + lead;
+            let mut words = body.chunks_exact_mut(8);
+            for w in &mut words {
+                w.copy_from_slice(&self.dma.read64(o).to_le_bytes());
+                o += 8;
+            }
+            for (i, b) in words.into_remainder().iter_mut().enumerate() {
+                *b = self.dma.read8(o + i);
+            }
+        }
+
+        /// Copy `data` to `off` within the part, eight bytes at a time where they are aligned (`read_into`).
+        pub fn write_from(&self, off: usize, data: &[u8]) {
+            self.check(off, data.len());
+            let at = self.off + off;
+            let lead = (at.wrapping_neg() % 8).min(data.len());
+            let (head, body) = data.split_at(lead);
+            for (i, &b) in head.iter().enumerate() {
+                self.dma.write8(at + i, b);
+            }
+            let mut o = at + lead;
+            let words = body.chunks_exact(8);
+            let rest = words.remainder();
+            for w in words {
+                self.dma.write64(o, u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
+                o += 8;
+            }
+            for (i, &b) in rest.iter().enumerate() {
+                self.dma.write8(o + i, b);
+            }
+        }
+
         /// Read 8 bits at `off` within the part.
         pub fn read8(&self, off: usize) -> u8 { self.check(off, 1); self.dma.read8(self.off + off) }
         /// Read 16 bits at `off` within the part.

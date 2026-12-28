@@ -475,9 +475,7 @@ fn bulk_in_request(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, r: &mut 
                 r.stats.held_ms = r.stats.held_ms.saturating_add(ms);
                 r.stats.held_max_ms = r.stats.held_max_ms.max(ms);
             }
-            for (i, b) in out[2..2 + len].iter_mut().enumerate() {
-                *b = dma.radio_rx.read8(slot * RX_SLOT + i);
-            }
+            dma.radio_rx.read_into(slot * RX_SLOT, &mut out[2..2 + len]);
             n = len;
             r.ring_head = (slot + 1) % RX_SLOTS;
             r.ring_n -= 1;
@@ -511,9 +509,7 @@ fn bulk_out(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, r: &mut Radio, 
     if idx >= r.n_out || data.is_empty() || data.len() > usbfn::BULK_OUT_MAX {
         return usbfn::ST_BAD_REQUEST;
     }
-    for (i, &b) in data.iter().enumerate() {
-        dma.radio_tx.write8(i, b);
-    }
+    dma.radio_tx.write_from(0, data);
     let sent = crate::msc::bulk_xfer(ctx, mmio, &r.t, r.out_mps, false, r.outs[idx],
                                      dma.radio_tx.phys() as u32, data.len() as u32, RADIO_TX_BUDGET_MS,
                                      &mut r.pid_out[idx]);
