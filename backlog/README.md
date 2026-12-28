@@ -65,6 +65,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [153](153-tab-stops-completing-deeper-in-a-command.md) Tab stops completing deeper in a command, file paths above all (very low priority)
 - [160](160-a-wifi-dongle-killed-mid-start-stays-dead-until-a-reboot.md) A WiFi dongle whose driver is killed while starting it stays dead until a reboot
 - [155](155-chaos-proves-only-that-the-kernel-survived.md) `chaos` proves only that the kernel survived: no work under the storm, no verdict, no stuck service
+- [171](171-a-quiet-cable-loses-the-frame-that-breaks-the-silence.md) A quiet cable loses the frame that breaks the silence: `nic-driver` restarted a working receiver
 
 ## Fixed
 

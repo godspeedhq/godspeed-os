@@ -88,7 +88,7 @@ HP T630, 2026-12-16, image `df08321e` built clean (`board.py x86`), cable in:
   said "'shell' asked for 120 s; one is already pending (in 296 s) and is kept". `shutdown cancel` cleared it.
 - Not changed here, and already recorded: `ehci` polls input at the 10 ms tick because the legacy INTx does not
   reach the kernel on this board (`backlog/fixed/11`), and the RTL8168's idle receiver restarts after 1 s
-  without a frame (`nic-driver`, `RTL_STALE_RX_MS`).
+  without a frame (`nic-driver`, since replaced, `backlog/171`).
 
 The other three boards, 2026-12-17, image `0ba68d1e` (which contains `df08321e`):
 
