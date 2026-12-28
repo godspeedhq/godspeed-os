@@ -64,6 +64,23 @@ The shell waited its whole 120 s for a package manager that was dead, and again 
 stall. It now looks every 5 s whether the program is still running. On the Pi 4, with the package manager still crashing,
 `godspeed search selfcheck` was answered 5.4 s after the crash: `pipe: 'godspeed-pm' ended before it finished answering`.
 
+## The third, found by counting every command
+
+At `7d7f63af` the search passed and the packages part ran on to `godspeed install <file>.gsp`, where the shell ran off its stack
+again. So the deepest path of every command was totalled from the binary on the board, by adding up the frames along its calls,
+and the worst were all the same thing: reading an answer into a table took 70 KiB of stack to make a 25 KiB table, at the
+deepest point, under callers that already held two to four of them. A table is now read into the one its caller has
+(`Table::decode_into`), and one answer has one table.
+
+| The deepest path below the command | Before | After |
+|---|---|---|
+| `godspeed cleanup` | 261,152 | 105,696 |
+| installing a package with what it needs | 226,272 | 170,048 |
+| installing a package file | 212,608 | 107,216 |
+| a `godspeed` report | 161,840 | 105,616 |
+
+`selfcheck` itself uses about 58,000 above a command.
+
 ## What is not closed
 
 `scripts/stack_fit_check.py` bounds one frame, not a path, as it says itself, so it could not see this. By the same count the

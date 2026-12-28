@@ -683,6 +683,7 @@ gs record method Table::fn cell_bytes(&self,_:usize,_:usize)->&[u8]
 gs record method Table::fn cell_int(&self,_:usize,_:usize)->Option<u64>
 gs record method Table::fn col_name(&self,_:usize)->&[u8]
 gs record method Table::fn decode(_:&[u8])->Result<Table,&'static str>
+gs record method Table::fn decode_into(&mut self,_:&[u8])->Result<(),&'static str>
 gs record method Table::fn encode(&self,_:&mut impl RecordSink)
 gs record method Table::fn filter(&mut self,_:&str,_:&str,_:&str)->bool
 gs record method Table::fn from_json(_:&[u8])->Result<Table,&'static str>

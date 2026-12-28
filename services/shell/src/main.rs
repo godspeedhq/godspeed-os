@@ -16919,6 +16919,15 @@ const PROGRESS_FRAME: &[u8] = b"\x01GSPROG1";
 /// FOREGROUND PROGRAM: started for one command, its answer read, then ended. Its peers are its supervisor
 /// row's (`fs`, `net-stack`, `time`, and this shell), never passed from here.
 fn build_godspeed_table(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>) -> Option<Table> {
+    let mut t = Some(Table::new(&[]));
+    if !t.as_mut().is_some_and(|t| godspeed_fill(ctx, arg, show, t)) { t = None; }
+    t
+}
+
+/// The package manager's answer to `arg`, read into `t`; false when none came, which has been said. The caller's table is
+/// filled where it lies, because these commands run deep and a table is 25 KiB (`backlog/169`).
+#[inline(never)]
+fn godspeed_fill(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>, t: &mut Table) -> bool {
     let line = arg.trim();
     let mut cap = Cap::new();
     let keep = |b: u8| ctx.keep_key(b);
@@ -16926,11 +16935,11 @@ fn build_godspeed_table(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>)
     let quiet = |_: &[u8]| {};
     let progress: &dyn Fn(&[u8]) = show.unwrap_or(&quiet);
     match drain_service_with(ctx, "godspeed-pm", &[], Some(line.as_bytes()), &mut cap, GODSPEED_WAIT_SECS, Some(&keep), Some(progress)) {
-        Drained::Failed | Drained::Aborted => return None,
+        Drained::Failed | Drained::Aborted => return false,
         Drained::Eot | Drained::Overflow | Drained::NoEot => {}
     }
-    match Table::decode(cap.bytes()) {
-        Ok(t) => Some(t),
+    match t.decode_into(cap.bytes()) {
+        Ok(()) => true,
         Err(why) => {
             // Which way it failed to read, and how much came: an answer that does not decode is a defect in one of
             // the two sides, and the reason is the first thing anybody chasing it needs.
@@ -16940,7 +16949,7 @@ fn build_godspeed_table(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>)
                 term::println_fmt(ctx, format_args!("godspeed: what came back does not read as an answer ({}, {} bytes{})",
                     why, cap.bytes().len(), if cap.overflow { ", more than the shell holds" } else { "" }));
             }
-            None
+            false
         }
     }
 }
@@ -17177,7 +17186,7 @@ fn build_net_speed_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
     };
     let mut t = build_godspeed_table(ctx, line, None)?;
     if (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed") {
-        let _ = godspeed_present(ctx, t);
+        let _ = godspeed_present(ctx, &mut t);
         return None;
     }
     let first = String8L::from(t.col_name(0));
@@ -17399,6 +17408,18 @@ fn table_lookup(t: &Option<Table>, key: &str, field: &[u8]) -> Option<String8L> 
     Some(out)
 }
 
+/// What `godspeed cleanup` would delete, shown: how many, and whether the asking failed. Its table is gone before the
+/// deleting starts.
+#[inline(never)]
+fn cleanup_list(ctx: &ShellCtx) -> Result<(usize, bool), ShellError> {
+    let mut t = Table::new(&[]);
+    if !godspeed_answer(ctx, "cleanup", &mut t) { return Err(ShellError::Unknown); }
+    let found = (0..t.nrows()).filter(|&r| t.cell_bytes(r, 0) != b"status").count();
+    let failed = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed");
+    godspeed_present(ctx, &mut t)?;
+    Ok((found, failed))
+}
+
 /// `godspeed cleanup [yes]`: the listing, then the question, then the delete. Its own frame, so the answer table it
 /// reads is on the stack only while it does (SHELL STACK, below).
 #[inline(never)]
@@ -17408,13 +17429,7 @@ fn godspeed_cleanup(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> {
         term::println(ctx, "usage: godspeed cleanup [yes]");
         return Err(ShellError::Unknown);
     }
-    let (found, failed) = {
-        let t = godspeed_answer(ctx, "cleanup").ok_or(ShellError::Unknown)?;
-        let found = (0..t.nrows()).filter(|&r| t.cell_bytes(r, 0) != b"status").count();
-        let failed = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed");
-        godspeed_present(ctx, t)?;
-        (found, failed)
-    };
+    let (found, failed) = cleanup_list(ctx)?;
     if found == 0 || failed { return Ok(()); }
     if !confirm(ctx, yes, format_args!("Delete them? [y/N]: ")) {
         term::println(ctx, "godspeed: nothing was deleted");
@@ -17466,8 +17481,10 @@ fn godspeed_install_file(ctx: &ShellCtx, cwd: &Cwd, words: &[&str]) -> Result<()
 #[inline(never)]
 fn unpack_file(ctx: &ShellCtx, path: &str, shown: &str, yes: bool, accept: bool) -> Result<Option<String8L>, ShellError> {
     let mut q = [0u8; 512];
-    let mut t = godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {}{}", path, if accept { " accept-old" } else { "" })))
-        .ok_or(ShellError::Unknown)?;
+    let mut t = Table::new(&[]);
+    if !godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {}{}", path, if accept { " accept-old" } else { "" })), &mut t) {
+        return Err(ShellError::Unknown);
+    }
     let row = |t: &Table, key: &[u8], col: usize| (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == key)
         .map(|r| { let mut c = String8L::new(); c.set(t.cell_bytes(r, col)); c });
     if let Some(question) = row(&t, b"question", 2) {
@@ -17479,11 +17496,13 @@ fn unpack_file(ctx: &ShellCtx, path: &str, shown: &str, yes: bool, accept: bool)
             term::println_fmt(ctx, format_args!("godspeed: {} not installed - nothing of it was kept", shown));
             return Ok(None);
         }
-        t = godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {} accept-old", path))).ok_or(ShellError::Unknown)?;
+        if !godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {} accept-old", path)), &mut t) {
+            return Err(ShellError::Unknown);
+        }
     }
     // The release it unpacked, from the card's title: `<publisher/name> <version>`.
     let title = row(&t, b"title", 1).unwrap_or_else(String8L::new);
-    godspeed_present(ctx, t)?;
+    godspeed_present(ctx, &mut t)?;
     Ok(Some(title))
 }
 
@@ -17603,10 +17622,10 @@ fn copy_cell(dst: &mut [u8], src: &[u8]) -> usize {
 /// answer already shown.
 #[inline(never)]
 fn read_plan(ctx: &ShellCtx, spec: &str, rows: &mut [PlanRow; PLAN_ROWS], q: &mut [u8; 512]) -> Option<usize> {
-    let t = build_godspeed_table(ctx, fmt_into(q, format_args!("plan {}", spec)), None)?;
+    let mut t = build_godspeed_table(ctx, fmt_into(q, format_args!("plan {}", spec)), None)?;
     let status = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"status");
     if status.is_some_and(|s| t.cell_bytes(s, 1) == b"failed") {
-        let _ = godspeed_present(ctx, t);
+        let _ = godspeed_present(ctx, &mut t);
         return None;
     }
     let mut n = 0usize;
@@ -17641,12 +17660,12 @@ fn fetch_in_range(ctx: &ShellCtx, pkg: &str, range: &str, from: &str, q: &mut [u
     let ol = if from.is_empty() { 0 } else { 6 + copy_cell(&mut ob[6..], from.as_bytes()) };
     ob[..6].copy_from_slice(b" from ");
     let on = core::str::from_utf8(&ob[..ol]).unwrap_or("");
-    let Some(t) = build_godspeed_table(ctx, fmt_into(q, format_args!("resolve {} {}{}", pkg, range, on)), None) else {
+    let Some(mut t) = build_godspeed_table(ctx, fmt_into(q, format_args!("resolve {} {}{}", pkg, range, on)), None) else {
         term::println(ctx, "godspeed: the package manager did not answer");
         return false;
     };
     let Some(row) = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"version") else {
-        let _ = godspeed_present(ctx, t);
+        let _ = godspeed_present(ctx, &mut t);
         return false;
     };
     let mut ver = [0u8; 24];
@@ -17748,15 +17767,13 @@ fn fmt_into<'b>(buf: &'b mut [u8; 512], args: core::fmt::Arguments<'_>) -> &'b s
 /// Run one `godspeed` command and show its answer: progress while it works, then the card or the list.
 #[inline(never)]
 fn godspeed_show(ctx: &ShellCtx, line: &str) -> Result<(), ShellError> {
-    match godspeed_answer(ctx, line) {
-        Some(t) => godspeed_present(ctx, t),
-        None => Err(ShellError::Unknown),
-    }
+    let mut t = Table::new(&[]);
+    if godspeed_answer(ctx, line, &mut t) { godspeed_present(ctx, &mut t) } else { Err(ShellError::Unknown) }
 }
 
 /// One `godspeed` command's answer, its progress drawn in place until it comes, then cleared.
 #[inline(never)]
-fn godspeed_answer(ctx: &ShellCtx, line: &str) -> Option<Table> {
+fn godspeed_answer(ctx: &ShellCtx, line: &str, t: &mut Table) -> bool {
     // PROGRESS, drawn in place until the answer comes, then cleared: the words, and the bar under them.
     // How many lines the last frame drew, 0, 1 or 2: the words, and the bar under them when it had one.
     let drawn = core::cell::Cell::new(0u8);
@@ -17796,7 +17813,7 @@ fn godspeed_answer(ctx: &ShellCtx, line: &str) -> Option<Table> {
         // cut the offer off, when the watch's own notice is what tells the reader.
         if !already && text.contains("[q] quit") { ctx.quit_shown(); }
     };
-    let built = build_godspeed_table(ctx, line, Some(&show));
+    let built = godspeed_fill(ctx, line, Some(&show), t);
     unwind_progress(ctx, drawn.get());
     built
 }
@@ -17812,7 +17829,7 @@ fn unwind_progress(ctx: &ShellCtx, lines: u8) {
 
 /// An answer shown: the card or the list, then its status note. Err when it failed.
 #[inline(never)]
-fn godspeed_present(ctx: &ShellCtx, mut t: Table) -> Result<(), ShellError> {
+fn godspeed_present(ctx: &ShellCtx, t: &mut Table) -> Result<(), ShellError> {
     let failed = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed");
     let answered = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status");
     // The status row's note is what a list's rows do not say about themselves (the chain it was verified
@@ -17826,7 +17843,7 @@ fn godspeed_present(ctx: &ShellCtx, mut t: Table) -> Result<(), ShellError> {
     }
     let first = String8L::from(t.col_name(0));
     t.filter(core::str::from_utf8(first.as_bytes()).unwrap_or("item"), "!=", "status");
-    godspeed_render(ctx, &t, failed);
+    godspeed_render(ctx, t, failed);
     if nl > 0 && &note[..nl] != b"-" {
         term::println_fmt(ctx, format_args!("  {}", core::str::from_utf8(&note[..nl]).unwrap_or("")));
     }

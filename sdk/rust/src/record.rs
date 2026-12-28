@@ -134,7 +134,8 @@ impl Table {
         // More values than columns is a row that does not fit, and says so like every other
         // bound here; the extras were dropped silently until 2026-10-10 (`backlog/fixed/80` S7).
         if vals.len() > self.ncols { self.overflow = true; }
-        for (i, v) in vals.iter().take(self.ncols).enumerate() { self.rows[self.nrows][i] = *v; }
+        // Every column, a missing value included: the row may hold a cell from before a `clear`.
+        for i in 0..self.ncols { self.rows[self.nrows][i] = vals.get(i).copied().unwrap_or(Value::Empty); }
         self.nrows += 1;
     }
 
@@ -545,14 +546,37 @@ impl Table {
     /// is a loud `Err`, never a misparse (§3.12). Strings intern into the new table's arena.
     #[inline(never)]
     pub fn decode(bytes: &[u8]) -> Result<Table, &'static str> {
-        let b = bytes;
+        let mut t = Table::new(&[]);
+        t.decode_into(bytes)?;
+        Ok(t)
+    }
+
+    /// [`decode`](Table::decode) into this table, whatever it held. A table is 25 KiB and a user stack is 256, so a
+    /// caller deep in a command decodes into the one it has. On an `Err` the table is empty.
+    #[inline(never)]
+    pub fn decode_into(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        self.clear();
+        let done = self.decode_rows(bytes);
+        if done.is_err() { self.clear(); }
+        done
+    }
+
+    /// No columns, no rows and an empty arena. Nothing past a count is ever read, so the old cells can stay.
+    fn clear(&mut self) {
+        self.ncols = 0;
+        self.nrows = 0;
+        self.alen = 0;
+        self.overflow = false;
+    }
+
+    fn decode_rows(&mut self, b: &[u8]) -> Result<(), &'static str> {
+        let t = self;
         if b.len() < 6 || &b[..4] != &REC_WIRE_MAGIC[..] { return Err("not a record stream (bad magic)"); }
         let mut p = 4usize;
         let ncols = b[p] as usize; p += 1;
         let nrows = b[p] as usize; p += 1;
         if ncols > REC_MAX_COLS { return Err("record has too many columns"); }
         if nrows > REC_MAX_ROWS { return Err("record has too many rows"); }
-        let mut t = Table::new(&[]);
         for _ in 0..ncols {
             if p >= b.len() { return Err("truncated record (column count)"); }
             let nl = b[p] as usize; p += 1;
@@ -596,7 +620,7 @@ impl Table {
             // rows. Found by `ask`, the first record service whose pipe a test read closely.
             t.add_row(&row[..ncols]);
         }
-        Ok(t)
+        Ok(())
     }
 }
 
