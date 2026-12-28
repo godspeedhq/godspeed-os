@@ -1,6 +1,6 @@
 # 168: a USB device cannot be turned off from the shell
 
-**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci` and proven on the Pi 4; `ehci` is to follow. It follows `backlog/160`.
+**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci` and proven on the Pi 4 and the VisionFive; `ehci` is to follow. It follows `backlog/160`.
 
 ## What it is for
 
@@ -25,7 +25,7 @@ is the same event as a device pulled out.
 
 ## Left
 
-- `xhci` on the VisionFive and an x86 machine.
+- `xhci` on an x86 machine.
 - The same for `ehci`.
 
 ## In `xhci`
@@ -39,6 +39,16 @@ one on the port beside it.
 - Two empty reads in a row are needed before a device that is off counts as pulled out.
 - A dongle the driver gives up on (`backlog/fixed/83`) shows as `off` too, and `on` retries it.
 - `osdev test usb-off` drives it: a stick on a root port, and a keyboard and a mouse with the same IDs behind a hub.
+
+## On the VisionFive (2026-12-28, `1bda3d5a`)
+
+The dongle, the stick and the keyboard, each off and on, with the others listed as running once each had settled:
+
+- **The dongle:** `wifi-usb` was stopped, and after `on` it was back on its network.
+- **The stick:** `read` said that storage was unavailable, and after `on` the file written before it read back.
+- **All three off at once:** the cable stayed up. The keyboard came back alone, and `restart xhci` brought back the rest.
+- With all of them off, `xhci` looks behind the hub again every 2 s and says so each time, as it does for a hub with nothing
+  plugged in. It stops when one is on.
 
 ## On the Pi 4 (2026-12-28, `ae926a7c`)
 

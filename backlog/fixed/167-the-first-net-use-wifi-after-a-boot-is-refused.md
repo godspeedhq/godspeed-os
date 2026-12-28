@@ -24,4 +24,5 @@ The choice looks the radio up by name before it asks. All four network drivers s
 ## The proof
 
 The Pi 2 at `d808ad9b` and the Pi 4 at `89b5277f`, both network-booted, cable in: the first `net use wifi` after the boot was
-accepted. The VisionFive 2 and the x86 machines share the code and have not run it.
+accepted. The VisionFive 2 accepted it too
+(`1bda3d5a`). The x86 machines share the code and have not run it.

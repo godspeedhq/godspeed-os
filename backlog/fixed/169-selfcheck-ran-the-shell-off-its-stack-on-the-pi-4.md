@@ -91,6 +91,8 @@ The part now waits for its scrub to end, up to 180 tries a second apart, and the
 The run that passed was the image of `16faae9f` with the shell replaced by one carrying that script. The skip is a driver for
 a device only QEMU has.
 
+The VisionFive 2, which also has a radio of its own, passed as well (`1bda3d5a`): 691 ran, 0 failed, 1 skipped.
+
 ## What is not closed
 
 While a check, a scrub or a recursive delete runs, `fs` answers nobody else, and a command that waits 5 s says `storage
