@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-27): the VisionFive boots an image over the network, in one command. The rest is an idea to refine.**
+**Status: OPEN (2026-12-28): the VisionFive and the Pi 2 boot an image over the network, in one command each. The rest is an idea to refine.**
 
 ## What is true today
 
@@ -45,15 +45,30 @@ has `dhcp`, `tftpboot` and `booti`. Over the serial line, on the home network an
 own. It reboots the board, stops U-Boot, serves the image itself and stops when the board has it: 32 s from `reboot` to
 a running kernel. `scripts/README.md` has the three lines.
 
+**The Pi 2 does it (2026-12-28), a v1.1 board, whose chip cannot.** `bootcode.bin`, the first file its chip reads from the card,
+can fetch the rest over the network. It does when the card holds neither `config.txt` nor `start.elf`: with `config.txt` there and
+`start.elf` not, it stopped and asked nothing. Nothing in the chip is changed: `program_usb_boot_mode`, which some guides give, is
+permanent and is for later boards.
+
+- `py scripts/pi_netboot.py` reboots the board, answers it beside the router's own DHCP, sends the files and waits for `gsh>`:
+  47 s at `0d49442e`, with the USB disk and the dongle plugged in. `docs/pi2-deploy.md` has how to make the card.
+- It asks for each file twice, once for its size and once for its bytes. The first try sent the kernel's size, took that for the
+  whole, and stopped serving; the board sat at the rainbow screen.
+- **37 s of the 47 are the two large files.** The board asks for 512 bytes at a time and waits for each, 2.2 ms from a PC on
+  WiFi: 16.6 s for `start.elf`, 20.4 s for the kernel, nothing lost. The rainbow screen is the kernel's part.
+- **Do not send blocks ahead of its answers.** Four ahead brought `start.elf` in 4.8 s, but the board kept 353,280 of its
+  3,029,888 bytes, reported it read, ran it and hung. It does not check the size it was told.
+- **The card does not boot without the PC.** The board's two renamed files are put back by hand.
+
 **To find out, from each board's documents and then on the board:**
 
 1. Whether the T630's firmware can network boot as the Wyse's does.
 2. Whether the VisionFive's U-Boot, whose environment is the compiled-in default, can be made to fetch over the
    network from the card's own boot menu file, without changing its flash. (By serial it can: above.)
-3. Whether the Pi 4 and the Pi 2 can, and what each needs on the card or in its firmware settings.
+3. Whether the Pi 4 can, and what it needs on the card or in its firmware settings. (The Pi 2 can: above.)
 4. Whether x86 can do it on the home network, beside the router's DHCP, instead of on a separate switch. The
    VisionFive can, because its U-Boot is told the server's address and does not need DHCP to name it.
-5. What each board does when the PC does not answer. It should boot its card or stick as it does now.
+5. What each board does when the PC does not answer. It should boot its card or stick as it does now. (The Pi 2 cannot: above.)
 
 **A thing to weigh:** a plain network boot checks no signature, so whatever answers first on that network supplies the
 kernel. That is a development arrangement only.

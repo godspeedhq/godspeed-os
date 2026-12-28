@@ -70,7 +70,7 @@ about 1 ms on the VisionFive, and without it OpenSSH warns at every login, so it
 - **Stack: about 50 KiB** at the deepest, by adding the largest frames (the session with its two 4 KiB buffers, then ML-KEM's
   20 KiB). A service has 256 KiB.
 
-Not run on the Pi 2, the Pi 4 or a real x86 machine. It builds for all of them.
+Run on the Pi 2 since (below). Not run on the Pi 4 or a real x86 machine.
 
 ## What the trial says about the design
 
@@ -170,7 +170,7 @@ What the first version does not do, each refused by name:
   end (`release_unheld` in `services/net-stack/src/tcp.rs`), so the caller's terminal waits until its own side gives up. To be
   settled with SSH, which can ask whether the other end is alive.
 
-To settle: the memory of a second shell on the Pi 2, and one program used by both shells at the same moment (the second is told it
+To settle: one program used by both shells at the same moment (the second is told it
 could not be started).
 
 ## The next step
@@ -187,6 +187,28 @@ The order, each step tested before the next:
    in QEMU (62 of 62) and on the VisionFive 2 at `71892474` (21 of 21). The
    question is asked by a command, `remote keys wait <name>`, and not by `remote on` as first agreed: an unknown caller then
    never puts a question over what somebody is typing.
+
+## `remote` on the Pi 2 (2026-12-28)
+
+At `0d49442e`, by cable, `py scripts/board.py pi2 --development --remote`. Approving a key at the screen: 21 of 21, as on the
+VisionFive. Logging in from OpenSSH: every check passed.
+
+| Measured on the Pi 2 | |
+|---|---|
+| One command, connection to end | 570 to 910 ms, ten times |
+| A typed key coming back, on average | 59 ms |
+| 33,290 bytes of output | 0.8 s |
+| Memory of `remote-shell`, idle and during a login | 1,191,936 bytes |
+| Memory of `remote` | 536,576 bytes |
+
+**Memory is not the limit there; the size of the image is.** The board has about 913 MiB free. But everything in the kernel's
+file must end below 0x3ff000 (`kernel/kernel-arm.ld`), the ordinary development image had about 140 KiB left, and `remote` is
+260 KiB. It did not link. The supervisor now carries each service's segments packed, without the page gaps a linker leaves in a
+file (`osdev/src/trim_elf.rs`), and the image with `remote` is 3,906,880 bytes, about 245 KiB under the limit. `osdev test
+identity` passed 25 of 25 and `osdev test remote-shell` 62 of 62 on images packed this way. What is added to the Pi 2 next should
+be weighed against that figure.
+
+Also found: no Pi image had built since `chaos-work` was added, which neither Pi's build list named.
 
 ## `remote` on the VisionFive 2 (2026-12-28)
 

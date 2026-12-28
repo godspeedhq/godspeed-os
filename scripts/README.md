@@ -21,6 +21,13 @@ py scripts/board.py visionfive --development
 py scripts/visionfive_netboot.py
 ```
 
+The Pi 2 the same way, from a card made for it once (`docs/pi2-deploy.md`):
+
+```
+py scripts/board.py pi2 --development
+py scripts/pi_netboot.py
+```
+
 `net speed <this PC's address>:8080` on the board:
 
 ```

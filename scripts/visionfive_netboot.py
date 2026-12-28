@@ -58,7 +58,8 @@ def send(peer, opts, data):
         return
     for n, off in enumerate(range(0, len(data) + 1, size), 1):
         if not go(struct.pack("!HH", 3, n & 0xFFFF) + data[off:off + size], n & 0xFFFF):
-            print(f"  the board stopped taking the image at byte {off}")
+            if off:                       # at 0 it asked only for the size, as a Pi does
+                print(f"  the board stopped taking the image at byte {off}")
             return
 
 
