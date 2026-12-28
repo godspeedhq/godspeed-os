@@ -39,6 +39,7 @@ WHAT THIS FIXES, as rules rather than habits:
 The per-port scripts stay, and stay callable - this owns the POLICY, not the work.
 """
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -92,7 +93,8 @@ BOARDS = {
         # stale on the first x86 build through this script - caught by the freshness check below,
         # which is the trap `feedback_stale_image_trap` records costing a false "verified in QEMU".
         "artifacts": ["build/os-usb.img"],
-        "deploy": ["write build/os-usb.img to a USB stick (Rufus DD mode, or dd), boot it UEFI"],
+        "deploy": ["write build/os-usb.img to a USB stick (Rufus DD mode, or dd), boot it UEFI",
+                   "or, on a machine set to boot from the network: py scripts/x86_netboot.py"],
     },
 }
 
@@ -177,6 +179,11 @@ def main():
     rc = subprocess.call(cmd, cwd=ROOT)
     if rc != 0:
         fail("the %s build FAILED (exit %d). Nothing was flashed; fix the build first." % (board, rc))
+    if board == "x86":
+        # The kernel that went into the stick's image, for `x86_netboot.py`: the one under target/ is replaced by the
+        # next test suite's build.
+        shutil.copyfile(os.path.join(ROOT, "target", "x86_64-unknown-none", "release", "kernel"),
+                        os.path.join(ROOT, "build", "kernel-x86.elf"))
 
     # THE ARTIFACT MUST BE NEWER THAN THIS RUN. A build that exits 0 having left the previous image
     # in place is how a "verified" hardware result tests code nobody changed.

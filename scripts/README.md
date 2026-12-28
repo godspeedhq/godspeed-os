@@ -28,6 +28,13 @@ py scripts/board.py pi2 --development
 py scripts/pi_netboot.py
 ```
 
+An x86 machine whose firmware tries the network first (it needs Limine 12.12.0 in `build/x86-net`, and says so):
+
+```
+py scripts/board.py x86 --development
+py scripts/x86_netboot.py
+```
+
 `net speed <this PC's address>:8080` on the board:
 
 ```

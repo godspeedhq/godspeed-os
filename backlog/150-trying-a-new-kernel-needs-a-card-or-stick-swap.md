@@ -70,6 +70,16 @@ tries things in, and the shipped order leaves the network out. The order was cha
   goes by the request now, in which a Pi 4 names itself (`4iPR`).
 - With nobody answering, the board goes round its order about every 40 s until somebody does.
 
+**An x86 machine does it in QEMU (2026-12-28), and has not been tried on hardware.** `scripts/x86_netboot.py`, on UEFI firmware
+with another DHCP server on the wire: the firmware asks, the router gives it an address, and the script says where the files are.
+
+- It answers one machine, by its network card's address: any PC in the house would ask in the same words.
+- **The Limine on the stick, 12.3.1, crashes this way.** It fetched the kernel and then faulted, before the kernel ran. Limine
+  gives 12.3.3 as the release that fixed network boot. 12.12.0 reached `gsh>` with the same kernel and settings, so the script
+  serves that one, held to its checksum. The stick and the releases stay at 12.3.1.
+- `board.py x86` keeps the kernel it put in the stick's image, since a test suite's build replaces the one under `target/`.
+- The machine's firmware must be set, once, to try the network before its stick.
+
 **To find out, from each board's documents and then on the board:**
 
 1. Whether the T630's firmware can network boot as the Wyse's does.
