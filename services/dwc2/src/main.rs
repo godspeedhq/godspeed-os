@@ -231,7 +231,10 @@ fn host_message(ctx: &ServiceContext, msg: &gs::ipc::Message, listed: &mut Optio
     let p = msg.payload_bytes();
     if p == [usbdev::ASK] { *listed = None; }
     let Some(s) = devlist::decode_switch(p) else { return false };
-    if gs::ipc::Request::of(ctx, gs::ipc::Message::from_bytes(p)).controls {
+    let from = gs::ipc::Request::of(ctx, gs::ipc::Message::from_bytes(p));
+    // The supervisor sends none; one that came all the same is given back, or each would keep a slot of this task's table.
+    if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
+    if from.controls {
         *switch = Some(s);
     } else {
         ctx.log("dwc2-svc: refused to switch a device - the sender does not hold service_control");
@@ -240,7 +243,12 @@ fn host_message(ctx: &ServiceContext, msg: &gs::ipc::Message, listed: &mut Optio
 }
 
 /// What a device is used as (`devlist`), from which of the four bindings its port holds.
-fn device_kind(keyboard: bool, disk: bool, nic: bool, radio: bool, soldered: bool) -> u8 {
+///
+/// The LAN9514's own ethernet is soldered on, so it is not switched. Its IDs alone do not say so, since any device can
+/// claim them: it must also be in the port the chip wires it to, and be bound as the network adapter.
+fn device_kind(keyboard: bool, disk: bool, nic: bool, radio: bool, port: u8, vid: u16, pid: u16) -> u8 {
+    const LAN9514_NET_PORT: u8 = 1;
+    let soldered = nic && port == LAN9514_NET_PORT && (vid, pid) == (0x0424, 0xec00);
     use godspeed_usb::devlist::{FUNCTION, KEYBOARD, NETWORK, OTHER, SOLDERED, STORAGE};
     if soldered { SOLDERED } else if keyboard { KEYBOARD } else if disk { STORAGE } else if nic { NETWORK } else if radio { FUNCTION } else { OTHER }
 }
@@ -591,7 +599,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                                 port: p, vid: dvid, pid: dpid, state: godspeed_usb::devlist::ON,
                                                 kind: device_kind(
                                                     kbd.is_some() && kbd_port == p, disk.is_some() && disk_port == p,
-                                                    nic.is_some() && nic_port == p, radio.is_some() && radio_port == p, dvid == 0x0424 && dpid == 0xec00),
+                                                    nic.is_some() && nic_port == p, radio.is_some() && radio_port == p, p, dvid, dpid),
                                             });
                                         }
                                     }
@@ -932,7 +940,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                     port: port, vid: hvid, pid: hpid, state: godspeed_usb::devlist::ON,
                                     kind: device_kind(
                                         kbd.is_some() && kbd_port == port, disk.is_some() && disk_port == port,
-                                        nic.is_some() && nic_port == port, radio.is_some() && radio_port == port, hvid == 0x0424 && hpid == 0xec00),
+                                        nic.is_some() && nic_port == port, radio.is_some() && radio_port == port, port, hvid, hpid),
                                 });
                             } else {
                                 ctx.log_fmt(format_args!(

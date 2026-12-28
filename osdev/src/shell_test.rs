@@ -1039,6 +1039,16 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains("no section or device 'banana'"), "hardware: an unknown name says so"),
         None => { println!("shell-test: FAIL - timed out after `hardware banana`"); fail += 1; }
     }
+    send(&mut write_half, b"hardware 00:03.0 off\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
+        Some(r) => check!(r.contains("only a device in a USB socket can"), "hardware off: a device in no USB socket is refused, with the reason"),
+        None => { println!("shell-test: FAIL - timed out after `hardware 00:03.0 off`"); fail += 1; }
+    }
+    send(&mut write_half, b"hardware off\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
+        Some(r) => check!(r.contains("usage: hardware <device> off"), "hardware off: with no device named, it says how to name one"),
+        None => { println!("shell-test: FAIL - timed out after `hardware off`"); fail += 1; }
+    }
     send(&mut write_half, b"hardware power\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
         Some(r) => check!(r.contains("designed, not built yet"), "hardware: a word not built yet says so"),

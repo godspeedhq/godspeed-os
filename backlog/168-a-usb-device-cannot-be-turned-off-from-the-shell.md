@@ -1,6 +1,6 @@
 # 168: a USB device cannot be turned off from the shell
 
-**Status: OPEN (2026-12-28).** Built for the Pi 2 and not yet run there. `xhci` and `ehci` are to follow. It follows `backlog/160`.
+**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. `xhci` and `ehci` are to follow. It follows `backlog/160`.
 
 ## What it is for
 
@@ -25,5 +25,14 @@ is the same event as a device pulled out.
 
 ## Left
 
-1. Run it on the Pi 2: the keyboard, the stick and the dongle, each off and on.
-2. The same for `xhci` (the Pi 4, the VisionFive and x86) and `ehci`.
+The same for `xhci` (the Pi 4, the VisionFive and x86) and `ehci`.
+
+## On the Pi 2 (2026-12-28)
+
+Each device was switched off and on once, with the others listed as running throughout:
+
+- **The WiFi dongle.** The network stayed up on the cable, `wifi-usb` was stopped, and after `on` it joined again by itself.
+- **The stick**, straight after a file was written to it. While it was off, `read` said that storage was unavailable. After
+  `on`, `fs` mounted it again and the file was there.
+- **The keyboard.** It was bound again in under two seconds.
+- **The ethernet chip** was refused, as soldered to the board.
