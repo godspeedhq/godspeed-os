@@ -126,6 +126,8 @@ def main():
         feats = ["--features", ",".join(want)]
 
     gates()
+    # Set either way: the shell lists `remote`'s crates only in an image that holds them (`about sbom`).
+    os.environ["GODSPEED_REMOTE"] = "1" if "--remote" in sys.argv else ""
 
     # Userspace FIRST, and in dependency order: every service, then the supervisor that embeds them,
     # then the kernel that embeds the supervisor. Building the other way round embeds whatever was

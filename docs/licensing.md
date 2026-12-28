@@ -208,10 +208,13 @@ back is welcome, and a choice.
   has drifted. It proves each rule against a planted defect every time it runs.
 - **Release artefacts.** Every board image's build writes a licence bundle beside it
   (`scripts/licence_bundle.py`, into `build/licences/`): `NOTICE`, `THIRD-PARTY-NOTICES.md`, `LICENSES/`, the
-  licence and notice files of every third-party crate linked into the OS, Limine's terms, and the commit the
-  image was built from. The release workflow builds it with `--strict`, so a missing notice or a modified
+  licence and notice files of every third-party crate linked into the OS, Limine's terms, the commit the
+  image was built from, and the components as an SPDX 2.3 document (`sbom.spdx.json`). The release workflow builds it with `--strict`, so a missing notice or a modified
   tree fails the release, and publishes it, and the source archive of the released commit, beside the
   images.
+- **The machine itself.** `about sbom` lists every component of the running image with its licence, and
+  `about sbom <name>` its copyright notice (`utilities/5_about.md`). `scripts/sbom.py` makes that list and the
+  SPDX document from what the bundle reads, and every build checks it.
 
 ## 8. Independent distributions and package repositories
 

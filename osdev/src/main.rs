@@ -634,6 +634,9 @@ const EXTRA_CHECKS: &[&str] = &[
     // licence is a violation in git history rather than an oversight - and a binary with no
     // recorded origin is one nobody can check. See `docs/wifi.md` 8.
     "scripts/nonfree_check.py",
+    // WHAT AN IMAGE IS MADE OF (backlog/163): the table `about sbom` shows is what the lock file, the supervisor's
+    // roster and `nonfree/` make now. A crate added without it would leave the machine naming the wrong parts.
+    "scripts/sbom.py",
 
     // The declared Python floor must be the TRUE one. `README.md` tells a contributor they need 3.8,
     // and a hand-measured number is right on the day it is taken and silently wrong afterwards - the
@@ -3089,6 +3092,8 @@ fn run_adopt_storm_test() {
 /// The connection is plain TCP with no login, so `remote` is built and embedded for this test alone.
 fn run_remote_shell_test() {
     println!("\n=== remote-shell: a shell for a caller on another machine ===");
+    // This image holds `remote`, so its shell lists what `remote` links (`about sbom`).
+    std::env::set_var("GODSPEED_REMOTE", "1");
     let ok = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "remote", "--target", "x86_64-unknown-none"])
         .status().is_ok_and(|s| s.success());

@@ -154,7 +154,7 @@ fn clip(s: &str, n: usize) -> Cell {
 }
 
 /// One page of a listing: the packages it describes (latest version, description), two requests each, and an
-/// answer holds 64 rows. The next page is `from` the end of this one, and the note says the command.
+/// answer holds `REC_MAX_ROWS` rows. The next page is `from` the end of this one, and the note says the command.
 pub const PAGE: usize = 40;
 
 /// A listing's page across every registry searched (backlog/fixed/115): each registry's matches follow the last's, and

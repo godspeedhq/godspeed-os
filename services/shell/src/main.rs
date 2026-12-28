@@ -1385,6 +1385,7 @@ const SELFCHECK_WORDS: [&str; SELFCHECK_PARTS.len() + 3] = {
 const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("selfcheck", &SELFCHECK_WORDS),
     ("observe", &["now"]),
+    ("about",   &["sbom"]),
     ("session", &["forget", "clear"]),
     ("ask",     &["evidence"]),
     ("godspeed", &["search", "info", "inspect", "fetch", "list", "verify", "remove", "install", "plan", "resolve", "uninstall", "upgrade", "cleanup", "trust", "registry", "config", "check"]),
@@ -1455,6 +1456,7 @@ const PRODUCER_COLS: &[(&str, &[&str])] = &[
     // columns `examples/roster` and `build_uptime_table` build.
     ("roster",  &["name", "role", "seat"]),
     ("uptime",  &["uptime", "seconds"]),
+    ("about",   &["name", "version", "licence", "kind"]),
 ];
 
 /// Pipe stages whose first argument is a COLUMN of the row flowing into them.
@@ -2573,7 +2575,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "clear"   => cmd_clear(ctx),
         "echo"    => cmd_echo(ctx, strip_quotes(s["echo".len()..].trim()), out),
         "input"   => { run_input(ctx, s["input".len()..].trim(), out); Ok(()) }
-        "about"   => cmd_about(ctx, out),
+        "about"   => cmd_about(ctx, s["about".len()..].trim(), out),
         "version" => cmd_version_os(ctx, out),
         "mem"     => cmd_mem(ctx, out),
         "cores"   => cmd_cores(ctx, if argc >= 2 { args[1] } else { "" }, out),
@@ -6312,6 +6314,8 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "about" => help_block(ctx, "about", "system identity + credits", &[
             ("about", "name, version + arch, core count, creator", "about"),
+            ("about sbom", "every component of this image: name version licence kind (records in a pipe)", "about sbom | where licence contains GPL"),
+            ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
         ], true),
         "version" => help_block(ctx, "version", "the GodspeedOS version + architecture + build stamp", &[
             ("version", "GodspeedOS <version> <arch> (<git-sha>)", "version"),
@@ -7040,6 +7044,12 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("remote", "off") => help_block(ctx, "remote off", "let nobody log in", &[
             ("remote off", "off now and after a reboot; a session is ended, yours too if you typed this in one", "remote off"),
         ], false),
+        ("about", "sbom") => help_block(ctx, "about sbom", "what this image is made of, and under which licences", &[
+            ("about sbom", "one row a component: name version licence kind", "about sbom | paginate"),
+            ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
+            ("", "kinds: kernel service library crate build font firmware bootloader - `build` ran in the compiler only", ""),
+            ("", "the full licence texts are in the release's licences folder; installed packages: `godspeed list installed`", ""),
+        ], true),
         ("remote", "keys") => help_block(ctx, "remote keys", "the keys that may log in", &[
             ("remote keys", "one row each: its name and fingerprint, as `ssh-keygen -l` shows it", "remote keys"),
             ("remote keys add <file or key>", "trust the key in a .pub file, or its line pasted; named by the last word of its line; Ed25519 only, not RSA", "remote keys add laptop.pub"),
@@ -7266,7 +7276,7 @@ static HELP: &[HelpRow] = &[
     Row("assert ok|fails <cmd>", "verify success/failure (also: … | assert contains X)"),
     Gap,
     Sec("System"),
-    Row("about", "identity: version + arch, cores, credits"),
+    Row("about [sbom [name]]", "identity: version + arch, cores, credits; `sbom` lists what the image is made of"),
     Row("version", "GodspeedOS version + architecture + build stamp"),
     Row("cores", "CPU core count"),
     Row("mem", "physical memory usage"),
@@ -8391,7 +8401,15 @@ fn cmd_echo(ctx: &ShellCtx, text: &str, out: &mut Out) -> Result<(), ShellError>
 
 /// One-line identity for the system. A pipe source (`about | write /about.txt`): renders through
 /// `Out`, so it captures to a file as readily as it prints.
-fn cmd_about(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
+fn cmd_about(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
+    match split_first(arg) {
+        ("", _) => {}
+        ("sbom", name) => return about_sbom(ctx, name.trim(), out),
+        (other, _) => {
+            term::println_fmt(ctx, format_args!("about: takes `sbom` or nothing, not '{}' (see: about help)", other));
+            return Err(ShellError::Unknown);
+        }
+    }
     out.line(ctx, "GodspeedOS: a capability-based microkernel");
     out.line(ctx, "  Small enough to understand. Rigorous enough to trust.");
     // Same facts as `version` (and the same ARCH const), so a single `about` gives the whole identity -
@@ -8401,6 +8419,60 @@ fn cmd_about(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     out.line_fmt(ctx, format_args!("  Running on {} core(s).", CoreCount(ctx.inspect_core_count())));
     out.line(ctx, "  Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors.");
     Ok(())
+}
+
+/// What this image is made of, a line each: `name|version|licence|kind|notice` (`build.rs`, from `scripts/sbom.py`).
+const SBOM: &str = include_str!(concat!(env!("OUT_DIR"), "/sbom.txt"));
+
+/// Each component: name, version, licence, kind, notice.
+fn sbom_rows() -> impl Iterator<Item = [&'static str; 5]> {
+    SBOM.lines().filter_map(|l| {
+        let mut f = l.splitn(5, '|');
+        Some([f.next()?, f.next()?, f.next()?, f.next()?, f.next()?])
+    })
+}
+
+/// `about sbom`: every component. `about sbom <name>`: those of that name, with their notices.
+#[inline(never)]
+fn about_sbom(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellError> {
+    if name.is_empty() {
+        build_sbom_table().to_grid(&mut OutSink { ctx, out });
+        out.line_fmt(ctx, format_args!("{} components - `about sbom <name>` shows one's copyright notice", sbom_rows().count()));
+        return Ok(());
+    }
+    let mut found = false;
+    for [n, version, licence, kind, notice] in sbom_rows().filter(|r| r[0] == name) {
+        found = true;
+        out.line_fmt(ctx, format_args!("{} {}", n, version));
+        out.line_fmt(ctx, format_args!("  kind     {}", kind));
+        out.line_fmt(ctx, format_args!("  licence  {}", licence));
+        out.line_fmt(ctx, format_args!("  notice   {}", notice));
+    }
+    if found { return Ok(()); }
+    term::println_fmt(ctx, format_args!("about: this image has no component '{}' (try: about sbom | where name contains {})", name, name));
+    Err(ShellError::Unknown)
+}
+
+/// `about sbom` in a pipe: `name`, `version`, `licence`, `kind`. A version nobody states is empty.
+#[inline(never)]
+fn build_sbom_table() -> Table {
+    let mut t = Table::new(&["name", "version", "licence", "kind"]);
+    // The licences and kinds repeat, so each is kept once: the table's strings have 4 KiB between them.
+    let mut kept = [("", Value::Empty); 32];
+    let mut nkept = 0usize;
+    for [name, version, licence, kind, _] in sbom_rows() {
+        let mut once = |t: &mut Table, s: &'static str| {
+            if let Some((_, v)) = kept[..nkept].iter().find(|(k, _)| *k == s) { return *v; }
+            let v = t.intern(s.as_bytes());
+            if nkept < kept.len() { kept[nkept] = (s, v); nkept += 1; }
+            v
+        };
+        let (licence, kind) = (once(&mut t, licence), once(&mut t, kind));
+        let name = t.intern(name.as_bytes());
+        let version = if version == "-" { Value::Empty } else { t.intern(version.as_bytes()) };
+        t.add_row(&[name, version, licence, kind]);
+    }
+    t
 }
 
 /// The architecture this build targets, named the way the project names it (`docs/multi-arch.md`)
@@ -15658,7 +15730,7 @@ fn build_dir_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
         let sz = if e.is_dir { Value::Empty } else { Value::Int(e.size) };
         let sl = t.intern(if e.sealed { b"true" } else { b"false" });
         t.add_row(&[name, kind, sz, sl]);
-        // The table is full (64 rows, or the string arena). Further entries have nowhere to go, and
+        // The table is full (`REC_MAX_ROWS`, or the string arena). Further entries have nowhere to go, and
         // `t.overflow()` already tells the reader the answer is short - so stop paying for them.
         !t.overflow()
     });
@@ -15926,6 +15998,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
     let net_speed_records = c0 == "net" && split_first(split_first(stages[0]).1.trim()).0 == "speed";
     // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
     // device in full are labelled lines.
+    let sbom_records = c0 == "about" && split_first(stages[0]).1.trim() == "sbom";
     let remote_records = c0 == "remote" && split_first(stages[0]).1.trim() == "keys";
     let audio_records = c0 == "audio" && matches!(split_first(stages[0]).1.trim(), "outputs" | "hardware");
     // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
@@ -15947,7 +16020,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         }
         if cap.overflow { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
         Stream::Bytes(cap)
-    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || remote_records || net_speed_records || net_list_records {
+    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || remote_records || net_speed_records || net_list_records || sbom_records {
         let arg = split_first(stages[0]).1;
         // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
         // a report, which is the one thing a refusal exists to prevent.
@@ -15964,6 +16037,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
             "find"    => match build_find_table(ctx, cwd, arg)  { Some(t) => t, None => return Err(ShellError::Unknown) },
             "observe" => match build_observe_table(ctx, arg)    { Some(t) => t, None => return Err(ShellError::Unknown) },
             "uptime"  => build_uptime_table(ctx),
+            "about"   => build_sbom_table(),
             "jobs"    => build_jobs_table(ctx),
             // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
             // SHOWING an answer, so in a pipe it is the same table.
@@ -17868,15 +17942,15 @@ fn cmd_trace(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 /// (`events ipc | where peer=fs`, `| to json`, `| to yaml`, `| count`). One producer, three uses -
 /// the alternative was a printer plus a separate serialiser that would drift apart.
 fn build_trace_table(ctx: &ShellCtx, failures_only: bool) -> Option<Table> {
-    // Ask for exactly what a record `Table` can hold - not a screenful, and not the whole ring.
+    // Ask for the newest 64 - not a screenful, and not the whole ring.
     //
     // The ring keeps 192 events and one reply carries at most 110 of them (`events` caps a dump to fit
-    // one 4 KiB message), but `REC_MAX_ROWS` is
-    // 64, so asking for more only produced a loud "result exceeded the record bound - truncated" on
+    // one 4 KiB message), but a `Table`'s
+    // strings have 4 KiB between them, so asking for more only produced a loud "result exceeded the record bound - truncated" on
     // every single run. A bound announced once in `events status` is information; the same bound
     // announced on every command is noise that trains you to ignore it. So the newest 64 are what a
     // dump shows, and `events status` remains the place that says how much history exists.
-    let req = [gs::trace::wire::TRACE_OP_DUMP, REC_MAX_ROWS as u8];
+    let req = [gs::trace::wire::TRACE_OP_DUMP, 64];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
@@ -19566,7 +19640,7 @@ fn trace_metrics(ctx: &ShellCtx) -> Result<(), ShellError> {
         term::println(ctx, "trace: no metrics published (a service publishes with gs::trace::metric, and needs ipc_send=[\"events\"])");
         return Ok(());
     }
-    // ONE FRAME. The table is at most 64 rows, so it never needs the pager `events ipc` uses - but it
+    // ONE FRAME. The `events` service holds few metrics, so it never needs the pager `events ipc` uses - but it
     // does need the same batching: a row written straight to the console is two syscalls against a
     // 16-deep queue, and that is what once made the keyboard look dead while the machine was fine.
     let w = t.grid_widths();
@@ -20736,7 +20810,7 @@ fn run_producer(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool
         "tree"         => { let _ = cmd_tree(ctx, cwd, arg, out); }
         "pwd"          => out.line(ctx, cwd.as_str()),
         // Info/display commands - text emitters, capturable to a file.
-        "about"        => { let _ = cmd_about(ctx, out); }
+        "about"        => return cmd_about(ctx, arg, out).is_ok(),
         "version"      => { let _ = cmd_version_os(ctx, out); }
         "whatis"       => { let _ = cmd_whatis(ctx, arg, out); }
         "mem"          => { let _ = cmd_mem(ctx, out); }

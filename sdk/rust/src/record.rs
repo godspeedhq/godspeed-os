@@ -38,8 +38,9 @@ use core::cmp::Ordering;
 
 /// Maximum columns in a table.
 pub const REC_MAX_COLS: usize = 8;
-/// Maximum rows in a table.
-pub const REC_MAX_ROWS: usize = 64;
+/// Maximum rows in a table. 160 holds every component of an image (`about sbom`, 146 at most today); it was 64.
+/// At most 255: the wire form counts rows in one byte ([`Table::encode`]).
+pub const REC_MAX_ROWS: usize = 160;
 /// Backing store (bytes) for interned `Str` cell values.
 pub const REC_ARENA: usize = 4 * 1024;
 /// Maximum column-name length (bytes).

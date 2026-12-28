@@ -62,6 +62,24 @@ fn main() {
         _ => String::new(),
     };
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("card.gsh"), card).unwrap();
+
+    // WHAT THIS IMAGE IS MADE OF (`about sbom`): this architecture's lines of `sbom.txt`, which `scripts/sbom.py` makes
+    // and every build checks. What only a `--remote` image holds is kept only in one.
+    println!("cargo:rerun-if-changed=sbom.txt");
+    println!("cargo:rerun-if-env-changed=GODSPEED_REMOTE");
+    let remote = std::env::var("GODSPEED_REMOTE").is_ok_and(|v| !v.is_empty());
+    let target = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let mut parts = String::new();
+    for line in std::fs::read_to_string("sbom.txt").expect("services/shell/sbom.txt").lines() {
+        if line.starts_with('#') { continue; }
+        let f: Vec<&str> = line.splitn(6, '|').collect();
+        let [name, version, licence, kind, arches, notice] = f[..] else { panic!("sbom.txt: not six fields: {line}") };
+        let (arches, only_remote) = match arches.strip_suffix("+remote") { Some(a) => (a, true), None => (arches, false) };
+        if arches.split(',').any(|a| a == target) && (remote || !only_remote) {
+            parts.push_str(&format!("{name}|{version}|{licence}|{kind}|{notice}\n"));
+        }
+    }
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("sbom.txt"), parts).unwrap();
     let git_log = workspace.join(".git").join("logs").join("HEAD");
     if git_log.exists() {
         println!("cargo:rerun-if-changed={}", git_log.display());

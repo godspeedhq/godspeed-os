@@ -1543,6 +1543,29 @@ pub fn run(image_path: &Path, smp: u32) {
         }
         None => { println!("shell-test: FAIL - timed out after about  [×2]"); fail += 2; }
     }
+    // about sbom: this image's components, whole, and as records.
+    let mut say = |cmd: &str| {
+        send(&mut write_half, format!("{cmd}\r").as_bytes());
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default()
+    };
+    let r = say("about sbom");
+    let rows = r.lines().filter(|l| ["kernel", "service", "library", "crate", "build", "font", "firmware", "bootloader"]
+        .iter().any(|k| l.trim_end().ends_with(&format!("  {k}")))).count();
+    check!(rows > 90 && r.contains(&format!("{rows} components")), "about sbom: every component, and the count it gives");
+    check!(r.lines().any(|l| l.starts_with("limine") && l.contains("BSD-2-Clause")) && !r.contains("brcm43455"),
+           "about sbom: the x86 bootloader is listed and the Pi 4's firmware is not");
+    let r = say("about sbom | count");
+    check!(r.lines().any(|l| l.trim() == rows.to_string()) && !r.contains("truncated"),
+           "about sbom: in a pipe, every row and nothing cut");
+    let r = say("about sbom | where licence contains GPL | select name");
+    check!(r.lines().any(|l| l.trim() == "supervisor") && !r.lines().any(|l| l.trim() == "shell"),
+           "about sbom: filters by licence");
+    let r = say("about sbom kernel");
+    check!(r.contains("GPL-2.0-only") && r.contains("Copyright (C)"), "about sbom <name>: its licence and its notice");
+    let r = say("about sbom nothere");
+    check!(r.contains("no component 'nothere'"), "about sbom <name>: an unknown name is refused");
+    let r = say("about nonsense");
+    check!(r.contains("takes `sbom` or nothing"), "about: an unknown word is refused");
 
     send(&mut write_half, b"mem\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
@@ -4641,7 +4664,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         Some(r) => check!(r.contains("45 entries"), "many: the copy has all 45 files on disk"),
         None    => { println!("files-test: FAIL - dir /manycopy timeout"); fail += 1; }
     }
-    // The records pipe reads the same listing. It is capped at 64 rows by `REC_MAX_ROWS`, which 45
+    // The records pipe reads the same listing. It is capped at `REC_MAX_ROWS` (160), which 45
     // is comfortably under, so a short answer here would be the cursor and not the table bound.
     match run!(b"dir /many | count\r", 30) {
         Some(r) => check!(r.contains("45"), "many: the records pipe sees all 45 rows"),
@@ -4657,7 +4680,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // waiting on the start of the report line would leave the counts and the path outside the
     // captured text - which is exactly how the first version of this case failed.
     // WRITTEN INTO /docs, NOT ROOT. The first version saved to `/sb.txt` and tipped `dir /` over the
-    // record bound (64 rows / 4096 bytes), which broke the tab-completion cases below - they
+    // record bound (then 64 rows / 4096 bytes), which broke the tab-completion cases below - they
     // enumerate root. A test that changes the tree other tests read is a test with side effects.
     send(&mut write_half, b"scrollback save /docs/sb.txt\r");
     let sv = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(25)).unwrap_or_default();

@@ -1012,6 +1012,10 @@ record services/shell/src/main.rs:build_persist_status_table rotations
 record services/shell/src/main.rs:build_persist_status_table state
 record services/shell/src/main.rs:build_remote_keys_table fingerprint
 record services/shell/src/main.rs:build_remote_keys_table name
+record services/shell/src/main.rs:build_sbom_table kind
+record services/shell/src/main.rs:build_sbom_table licence
+record services/shell/src/main.rs:build_sbom_table name
+record services/shell/src/main.rs:build_sbom_table version
 record services/shell/src/main.rs:build_status_table core
 record services/shell/src/main.rs:build_status_table mem
 record services/shell/src/main.rs:build_status_table name
@@ -1142,6 +1146,7 @@ util name whatis
 util name where
 util name wifi
 util name write
+util sub about sbom
 util sub ask evidence
 util sub assert fails
 util sub assert fails-with

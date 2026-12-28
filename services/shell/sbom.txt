@@ -1,0 +1,153 @@
+# What each image holds. Made by `py scripts/sbom.py --write`; never edited by hand.
+# name|version|licence|kind|architectures|notice
+kernel|0.34.0|GPL-2.0-only|kernel|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+ask|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+asker|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+audio-driver|0.1.0|Apache-2.0|service|x86_64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+block-driver|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+chaos|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+chaos-work|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+console|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+control|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+copier|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+counter|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+dwc2|0.1.0|GPL-2.0-only|service|arm|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+ehci|0.1.0|Apache-2.0|service|x86_64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+events|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+fs|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-pm|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+greet|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+holder|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+hw-enumerator|0.1.0|Apache-2.0|service|x86_64,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+mem-pressure|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+net-stack|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+nic-driver|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+observe|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+ping|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+pong|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+power|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+pwm-audio|0.1.0|Apache-2.0|service|arm,aarch64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+recorder|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+remote|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64+remote|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+reply-server|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+resource-server|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+roster|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+shell|0.34.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+supervisor|0.1.0|GPL-2.0-only|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+time|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+upper|0.1.0|Apache-2.0|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+wifi-driver|0.1.0|GPL-2.0-only|service|aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+wifi-usb|0.1.0|GPL-2.0-only|service|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+xhci|0.1.0|Apache-2.0|service|x86_64,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed|0.34.0|MIT OR Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-audio|0.1.0|MIT OR Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-churn|0.1.0|MIT OR Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-remotecmd|0.1.0|Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-sdk|0.34.0|MIT OR Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-supcmd|0.1.0|MIT OR Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-tls|0.1.0|MIT OR Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-usb|0.1.0|MIT OR Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+godspeed-wifi|0.1.0|MIT OR Apache-2.0|library|x86_64,arm,aarch64,riscv64|Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors
+aead|0.5.2|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2019 The RustCrypto Project Developers; Copyright (c) 2019 MobileCoin, LLC
+aes|0.8.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2018 Artyom Pavlov
+aes|0.9.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2018-2024 The RustCrypto Project Developers; Copyright (c) 2018 Artyom Pavlov
+aes-gcm|0.10.3|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2019 The RustCrypto Project Developers
+ascii|1.1.0|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2017 Thomas Bahn and contributors; Copyright (c) 2014 The Rust Project Developers
+base16ct|0.2.0|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com); Copyright (c) 2022 The RustCrypto Project Developers
+bitflags|2.11.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2014 The Rust Project Developers
+block-buffer|0.10.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2018-2019 The RustCrypto Project Developers
+block-buffer|0.12.3|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2018-2025 The RustCrypto Project Developers
+byteorder|1.5.0|Unlicense OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2015 Andrew Gallant
+cfg-if|1.0.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2014 Alex Crichton
+chacha20|0.9.1|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2019-2023 The RustCrypto Project Developers
+cipher|0.4.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2016-2020 RustCrypto Developers
+cipher|0.5.3|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2016-2025 RustCrypto Developers
+cmov|0.5.4|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2022-2026 The RustCrypto Project Developers
+const-oid|0.9.6|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2020-2022 The RustCrypto Project Developers
+cpubits|0.1.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2023-2026 The RustCrypto Project Developers
+cpufeatures|0.2.17|MIT OR Apache-2.0|crate|x86_64,aarch64|Copyright (c) 2020-2025 The RustCrypto Project Developers
+cpufeatures|0.3.2|MIT OR Apache-2.0|crate|x86_64,aarch64+remote|Copyright (c) 2020-2026 The RustCrypto Project Developers
+crypto-bigint|0.5.5|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2021 The RustCrypto Project Developers
+crypto-common|0.1.7|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2021 RustCrypto Developers
+crypto-common|0.2.2|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2021-2026 RustCrypto Developers
+ctr|0.10.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2018-2022 RustCrypto Developers; Copyright (c) 2018 Artyom Pavlov
+ctr|0.9.2|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2018-2022 RustCrypto Developers; Copyright (c) 2018 Artyom Pavlov
+ctutils|0.4.9|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2025-2026 The RustCrypto Project Developers
+curve25519-dalek|4.1.3|BSD-3-Clause|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.; Copyright (c) 2016-2021 Henry de Valence. All rights reserved.; Copyright (c) 2012 The Go Authors. All rights reserved.
+curve25519-dalek|5.1.1|BSD-3-Clause|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.; Copyright (c) 2016-2021 Henry de Valence. All rights reserved.; Copyright (c) 2022-2026 Tony Arcieri. All rights reserved.; Copy ...
+der|0.7.10|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2020-2023 The RustCrypto Project Developers
+digest|0.10.7|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2017 Artyom Pavlov
+digest|0.11.3|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2017-2025 RustCrypto Developers; Copyright (c) 2017 Artyom Pavlov
+ecdsa|0.16.9|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2022 RustCrypto Developers
+ed25519|2.2.3|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2023 RustCrypto Developers
+ed25519|3.0.0|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2026 RustCrypto Developers
+ed25519-dalek|2.2.0|BSD-3-Clause|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2017-2019 isis agora lovecruft. All rights reserved.
+ed25519-dalek|3.0.0|BSD-3-Clause|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2017-2019 isis agora lovecruft. All rights reserved.
+elliptic-curve|0.13.8|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2020-2022 RustCrypto Developers
+ff|0.13.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2017 Sean Bowe
+generic-array|0.14.7|MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2015 Bartomiej Kaminski
+getrandom|0.4.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2018-2026 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers
+ghash|0.5.1|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2019 RustCrypto Developers
+godspeed-package|0.1.0|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2026 Bankole Ogundero
+group|0.13.0|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|its source states no copyright line
+hash32|0.3.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2018 Jorge Aparicio
+heapless|0.9.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2017 Jorge Aparicio
+hkdf|0.12.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2015-2018 Vlad Filippov; Copyright (c) 2018-2021 RustCrypto Developers
+hmac|0.12.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2017 Artyom Pavlov
+hmac|0.13.0|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2017 Artyom Pavlov
+hybrid-array|0.4.16|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2022-2026 The RustCrypto Project Developers
+inout|0.1.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2022 The RustCrypto Project Developers; Copyright (c) 2022 Artyom Pavlov
+inout|0.2.6|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2022-2025 The RustCrypto Project Developers; Copyright (c) 2022 Artyom Pavlov
+keccak|0.2.4|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2018-2026 The RustCrypto Project Developers
+kem|0.3.0|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright 2021 RustCrypto Developers; Copyright (c) 2021-2026 RustCrypto Developers
+limine|0.6.5|MIT OR Apache-2.0|crate|x86_64|Copyright 2026 Julian Scheffers; Copyright (c) 2026 Julian Scheffers
+log|0.4.29|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2014 The Rust Project Developers
+ml-kem|0.3.8|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2024-2026 RustCrypto Developers
+module-lattice|0.2.7|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2024-2026 RustCrypto Developers
+noto-sans-mono-bitmap|0.3.2|MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2022 Philipp Schuster
+num-traits|0.2.19|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2014 The Rust Project Developers
+opaque-debug|0.3.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2018-2024 The RustCrypto Project Developers
+p256|0.13.2|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2020-2023 RustCrypto Developers
+p384|0.13.1|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2020-2021 RustCrypto Developers
+poly1305|0.9.1|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2015-2026 The RustCrypto Project Developers
+polyval|0.6.2|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2019-2023 RustCrypto Developers
+portable-atomic|1.13.1|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|its source states no copyright line
+primeorder|0.13.6|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2020-2023 RustCrypto Developers
+rand_core|0.10.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2018-2026 The Rand Project Developers
+rand_core|0.6.4|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright 2018 Developers of the Rand project; Copyright (c) 2014 The Rust Project Developers
+rfc6979|0.4.0|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2022 RustCrypto Developers
+rustls-pki-types|1.15.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright 2023 Dirkjan Ochtman; Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl>
+rustls-webpki|0.103.15|ISC|crate|x86_64,arm,aarch64,riscv64|Copyright 2015 Brian Smith.
+sec1|0.7.3|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2021-2022 The RustCrypto Project Developers
+sha2|0.10.9|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2006-2009 Graydon Hoare; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2016 Artyom Pavlov
+sha2|0.11.3|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare
+sha3|0.12.0|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2020-2026 The RustCrypto Project Developers; Copyright (c) 2016-2023 Artyom Pavlov, Marek Kotewicz; Copyright (c) 2014 Sebastien Martini; Copyright (c) 2009-2013 Mozilla Foundation; ...
+shake|0.1.0|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2026 The RustCrypto Project Developers
+signature|2.2.0|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2018-2023 RustCrypto Developers
+signature|3.0.0|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2018-2026 RustCrypto Developers
+snafu|0.9.2|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright 2019- Jake Goulding; Copyright (c) 2019- Jake Goulding
+sponge-cursor|0.1.0|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2026 The RustCrypto Project Developers
+stable_deref_trait|1.2.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2017 Robert Grosse
+subtle|2.6.1|BSD-3-Clause|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.; Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
+sunset|0.6.0|0BSD|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2019-2022 Embassy project contributors; Copyright (c) 2018 Jonathan 'theJPster' Pallant
+typenum|1.20.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright 2014 Paho Lurie-Gregg; Copyright (c) 2014 Paho Lurie-Gregg
+universal-hash|0.5.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2019-2020 RustCrypto Developers
+universal-hash|0.6.1|MIT OR Apache-2.0|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2019-2025 RustCrypto Developers
+untrusted|0.9.0|ISC|crate|x86_64,arm,aarch64,riscv64|Copyright 2015-2016 Brian Smith.
+x25519-dalek|2.0.1|BSD-3-Clause|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2017-2021 isis agora lovecruft. All rights reserved.; Copyright (c) 2019-2021 DebugSteven. All rights reserved.
+x25519-dalek|3.0.0|BSD-3-Clause|crate|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2017-2021 isis agora lovecruft. All rights reserved.; Copyright (c) 2019-2021 DebugSteven. All rights reserved.
+zeroize|1.9.1|Apache-2.0 OR MIT|crate|x86_64,arm,aarch64,riscv64|Copyright (c) 2018-2026 The RustCrypto Project Developers
+heck|0.5.0|MIT OR Apache-2.0|build|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2015 The Rust Project Developers
+proc-macro2|1.0.106|MIT OR Apache-2.0|build|x86_64,arm,aarch64,riscv64|its source states no copyright line
+quote|1.0.45|MIT OR Apache-2.0|build|x86_64,arm,aarch64,riscv64|its source states no copyright line
+snafu-derive|0.9.2|MIT OR Apache-2.0|build|x86_64,arm,aarch64,riscv64+remote|Copyright 2019- Jake Goulding; Copyright (c) 2019- Jake Goulding
+sunset-sshwire-derive|0.3.0|0BSD|build|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2019-2022 Embassy project contributors; Copyright (c) 2018 Jonathan 'theJPster' Pallant
+syn|2.0.117|MIT OR Apache-2.0|build|x86_64,arm,aarch64,riscv64|its source states no copyright line
+unicode-ident|1.0.24|(MIT OR Apache-2.0) AND Unicode-3.0|build|x86_64,arm,aarch64,riscv64|Copyright (c) 1991-2023 Unicode, Inc.
+virtue|0.0.17|MIT|build|x86_64,arm,aarch64,riscv64+remote|Copyright (c) 2021 Victor Koenders
+zeroize_derive|1.5.0|Apache-2.0 OR MIT|build|x86_64,arm,aarch64,riscv64|Copyright (c) 2019-2026 The RustCrypto Project Developers
+noto-sans-mono|-|OFL-1.1|font|x86_64,arm,aarch64,riscv64|Copyright 2022 The Noto Project Authors
+aic8800d80|-|LicenseRef-AICSemi-AIC8800D80-firmware|firmware|riscv64|AICSemi has published no licence for it (docs/licensing.md 5a)
+brcm43455|-|LicenseRef-Broadcom-CYW43455-firmware|firmware|aarch64|Broadcom Corporation, under its software licence agreement
+rtl8192cu|-|LicenseRef-Realtek-RTL8192CU-firmware|firmware|x86_64,arm,aarch64,riscv64|Copyright (c) 2010, Realtek Semiconductor Corporation
+limine|12.3.1|BSD-2-Clause|bootloader|x86_64|Copyright (C) 2019-2026 Mintsuki and contributors

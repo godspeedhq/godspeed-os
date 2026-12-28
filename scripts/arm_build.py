@@ -233,6 +233,8 @@ def main():
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import build_gates
     build_gates.run_all()
+    # Set either way: the shell lists `remote`'s crates only in an image that holds them (`about sbom`).
+    os.environ["GODSPEED_REMOTE"] = "1" if args.remote else ""
 
     # 1. Cross-compile every ARM-ported service to armv7 so build.rs can embed them.
     #    The Pi 2 is a bare-metal target (no QEMU control port), so the supervisor is built with its
