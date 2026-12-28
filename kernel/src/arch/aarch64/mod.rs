@@ -3106,8 +3106,7 @@ pub mod interrupts {
     /// echo every three seconds - the x86 "slow filesystem" of August, on this board, one core over.
     ///
     /// So this port says YES now, by the arm64 idiom rather than x86's: mask, re-check, `wfi` (which
-    /// wakes on a pending interrupt even under the mask), unmask - see `wait_for_interrupt`. The Pi 2
-    /// (`arch/arm`) still polls its UART in the halt and keeps its own answer.
+    /// wakes on a pending interrupt even under the mask), unmask - see `wait_for_interrupt`.
     pub fn idle_mask_before_halt() -> bool { true }
 
     /// The idle loop may `wfi`: the generic timer keeps ticking through it, so a halted core is woken

@@ -2053,8 +2053,7 @@ pub fn run(core_id: u32) -> ! {
                 // raised after the re-check is latched while masked and delivered the instant the
                 // halt unmasks, so it cannot be slept through. Whether that is sound is a property
                 // of the silicon, so the arch is asked rather than assumed - see
-                // `idle_mask_before_halt`, which ARM answers NO because its idle path does real
-                // work that needs interrupts enabled.
+                // `idle_mask_before_halt`.
                 if crate::arch::imp::interrupts::idle_mask_before_halt() {
                     crate::arch::imp::disable_interrupts();
                     if pick_next(cid).is_some() {
