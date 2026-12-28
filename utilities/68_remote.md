@@ -1,6 +1,7 @@
 # Utility: `remote` - let other machines log in to this one
 
-**Status:** Being built (`backlog/148`), QEMU-verified (`osdev test remote-shell`) and in no released image yet.
+**Status:** Being built (`backlog/148`), verified in QEMU (`osdev test remote-shell`) and on the VisionFive 2, and in
+no released image yet.
 
     remote status
     remote on [port <number>]

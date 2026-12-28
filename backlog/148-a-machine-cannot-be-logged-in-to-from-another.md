@@ -183,7 +183,8 @@ The order, each step tested before the next:
 2. `remote-shell` against a plain test service in place of `remote`, in QEMU. **Built 2026-12-27.**
 3. `remote` with `sunset`, one trusted key from a file, then `remote on`, `off`, `keys` and `config`. **Built 2026-12-28**
    (`utilities/68_remote.md`): `osdev test remote-shell` 47 of 47 in QEMU, and the VisionFive below.
-4. Approving a key at the screen, and coming back after a reboot. **Built 2026-12-28**, and tested in QEMU alone so far. The
+4. Approving a key at the screen, and coming back after a reboot. **Built 2026-12-28**, and passed
+   in QEMU (62 of 62) and on the VisionFive 2 at `71892474` (21 of 21). The
    question is asked by a command, `remote keys wait <name>`, and not by `remote on` as first agreed: an unknown caller then
    never puts a question over what somebody is typing.
 

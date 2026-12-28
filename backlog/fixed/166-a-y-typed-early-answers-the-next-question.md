@@ -1,6 +1,6 @@
 # 166. A `y` typed early answers the next question
 
-**Status: FIXED (2026-12-28)** at `3e137498`, in QEMU. The shell is the same program on every port.
+**Status: FIXED (2026-12-28)** at `3e137498`, in QEMU, and for `remote keys wait` on the VisionFive 2. The shell is the same program on every port.
 
 ## What was wrong
 
@@ -31,7 +31,7 @@ minutes for a computer to call, and an early `y` would have trusted a key whose 
 | With the fix | dropped; `n` was the answer | 12 passed |
 
 `osdev test remote-shell` types a `y` before the computer calls, and the computer is still left out when the answer is `n`:
-62 of 62.
+62 of 62. The same was done on the VisionFive 2 at `71892474`, twice, and the early `y` was dropped both times.
 
 ## What it does not do
 
