@@ -57,9 +57,22 @@ after three such restarts in a row the dongle did get stuck. Now, when `wifi-usb
   clean and the cable stayed up.
 - Not yet seen: the replug by hand after it, and the port being switched off because `wifi-usb` asked.
 
+**Every device `dwc2` serves has a limit now.** One that can be pulled out is switched off; one that cannot, or that is needed to
+put things right, is tried rarely instead.
+
+- **The disk had none:** each request to a dead stick was retried for up to 30 seconds, on the thread that also serves the
+  keyboard and the network. Five failures in a row over at least two seconds, in which it answers none of its own recovery
+  either, switch its port off (`Disk::given_up`). A stick that is only slow or busy is never counted, so one that says "not
+  yet" for ever still costs 30 seconds a request.
+- **The cable's chip had none:** after four set-ups in a row that did not help, one a minute (`REINIT_RUN`). It is soldered on.
+- The keyboard had one already: four resets, then one every ten seconds.
+- Checked on the Pi 2 with a trial that sent the stick's commands to an address nothing answers, and called the chip dead: the
+  stick was off about two seconds after its first failure; the set-ups slowed after the fourth; the cable stayed up.
+- The dongle also got stuck twice that day after a plain `restart dwc2`, with no storm running.
+
 ## What is left
 
-The replug by hand on the Pi 2. Then the VisionFive, where only a reboot helps:
+The replug by hand on the Pi 2, of the dongle and of the stick. Then the VisionFive, where only a reboot helps:
 
 Nothing tried in software revives it, so what remains is not to hang it. A bring-up killed after the firmware starts is the
 case to look at. A normal boot is not affected: it takes a second kill while the driver is still starting.

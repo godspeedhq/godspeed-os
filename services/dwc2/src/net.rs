@@ -199,6 +199,9 @@ pub struct Nic {
     /// again, and a single success clears it.
     pub tx_fail_run: u32,
     pub tx_backoff_at: Option<wait::Since>,
+    /// Set-ups in a row that did not make the chip answer for itself, and when the last was (`REINIT_RUN`).
+    reinit_run: u32,
+    reinit_at: Option<wait::Since>,
     /// HCINT from the last failed transmit, and whether the channel simply never halted.
     ///
     /// TX passed `None` for this while RX recorded it, so the log could say a transmit failed but
@@ -234,6 +237,10 @@ pub struct Nic {
 const TX_FAIL_RUN: u32 = 8;
 /// How long to decline transmits before letting one probe through.
 const TX_BACKOFF_MS: u64 = 500;
+/// Set-ups of a chip that does not answer for itself before they slow to one every `REINIT_BACKOFF_MS`. Never none: the
+/// chip is soldered to the board, so there is nothing to unplug, and a try that rare costs the other devices little.
+const REINIT_RUN: u32 = 4;
+const REINIT_BACKOFF_MS: u64 = 60_000;
 
 /// How long a cached link answer is trusted before it is read again.
 const LINK_TTL_MS: u64 = 500;
@@ -387,7 +394,7 @@ pub fn bind(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target) -> 
                in_armed: false, rx_held: 0, rx_parked: false, carry: [0u8; CARRY_MAX], carry_len: 0,
                pid_in: chan::PID_DATA0, pid_out: chan::PID_DATA0,
                link_up: false, link_at: None,
-               tx_fail_run: 0, tx_backoff_at: None, tx_hcint: 0, tx_nohalt: 0, tx_nptxsts: 0,
+               tx_fail_run: 0, tx_backoff_at: None, reinit_run: 0, reinit_at: None, tx_hcint: 0, tx_nohalt: 0, tx_nptxsts: 0,
                ping_out: false, tx_fifo_free: 0 })
 }
 
@@ -757,6 +764,9 @@ fn mii_read(ctx: &ServiceContext, m: &Registers, d: &Parts, t: &Target, reg: u32
 /// Cheap: two control transfers, only on the periodic status poll, and only acted on when both come
 /// back zero. A chip that is genuinely working answers non-zero and this costs nothing else.
 pub fn health_check(ctx: &ServiceContext, m: &Registers, d: &Parts, t: &Target, nic: &mut Nic) {
+    if nic.reinit_run >= REINIT_RUN && nic.reinit_at.is_some_and(|at| !at.passed(ctx, Budget::ms(REINIT_BACKOFF_MS))) {
+        return;
+    }
     // A read that FAILED is not a register that is zero (`smsc_read_for_log`'s warning, applied). Only
     // a successful read of zero counts as evidence here; `None` means "ask again later".
     let (Some(hw), Some(mac_cr)) = (
@@ -778,6 +788,10 @@ pub fn health_check(ctx: &ServiceContext, m: &Registers, d: &Parts, t: &Target, 
     let chip_dead = hw == 0 && mac_cr == 0;
     if !phy_dead && !chip_dead {
         nic.stats.chip_reset_reported = false;   // healthy again - re-arm the report
+        if nic.reinit_run >= REINIT_RUN {
+            ctx.log_fmt(format_args!("dwc2-svc: the NIC answers for itself again after {} set-ups", nic.reinit_run));
+        }
+        nic.reinit_run = 0;
         return;
     }
 
@@ -792,6 +806,13 @@ pub fn health_check(ctx: &ServiceContext, m: &Registers, d: &Parts, t: &Target, 
             hw, mac_cr, bmsr.unwrap_or(0xFFFF)));
     }
     nic.stats.chip_reinits = nic.stats.chip_reinits.saturating_add(1);
+    nic.reinit_run = nic.reinit_run.saturating_add(1);
+    nic.reinit_at = Some(wait::Since::now(ctx));
+    if nic.reinit_run == REINIT_RUN {
+        ctx.log_fmt(format_args!(
+            "dwc2-svc: the NIC was set up {} times in a row and still does not answer - trying once every {} s from here. The other devices are unaffected",
+            REINIT_RUN, REINIT_BACKOFF_MS / 1000));
+    }
 
     match smsc_bring_up(ctx, m, d, t) {
         Some(mac) => {

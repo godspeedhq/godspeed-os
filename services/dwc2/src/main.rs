@@ -936,6 +936,20 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     radio_port, if off { "is switched off" } else { "could not be switched off" }));
             }
 
+            // --- THE DISK HAS STOPPED ANSWERING (`msc::Disk::given_up`) --------------------------------
+            //
+            // The same remedy, for the same reason: every command to it costs the one thread that also polls the
+            // keyboard and serves the network. From here it is a stick that was pulled out.
+            if disk.as_ref().is_some_and(|(dk, _, _)| dk.given_up(&ctx)) {
+                if let Some((dk, _, _)) = disk.as_ref() { msc::note_drop(&ctx, dk); }
+                disk = None;
+                rtl::report_storage(&ctx, false);
+                let off = hub_target.is_some_and(|ht| hub::disable_port(&ctx, &m, &d, &ht, disk_port));
+                notify(&ctx, format_args!(
+                    "usb: the storage has stopped answering - its socket (port {}) {}. What was still being written to it is lost. Unplug it and plug it back to use it again",
+                    disk_port, if off { "is switched off" } else { "could not be switched off" }));
+            }
+
             seg_serve = seg_serve.wrapping_add(t_pass.elapsed_ticks(&ctx));
             let t_kbd = wait::Since::now(&ctx);
             if let (Some((k, kt, ksplt)), true) =
