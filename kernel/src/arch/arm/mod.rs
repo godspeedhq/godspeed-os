@@ -2675,7 +2675,7 @@ pub mod interrupts {
     /// It closes a lost wake: the loop finds nothing to run, a wake arrives and its handler consumes it, and
     /// the halt sleeps through it to the next tick - 10 ms on core 0, about a second on the others. This port
     /// answered no while the kernel drove USB from its idle path, which needed interrupts on. That driver is a
-    /// service now, and the answer was not looked at again until 2026-12-28 (backlog/137): a program on the
+    /// service now, and the answer was not looked at again until 2026-12-28 (backlog/fixed/137): a program on the
     /// USB driver's core took a download at half speed.
     pub fn idle_mask_before_halt() -> bool { true }
 

@@ -91,7 +91,7 @@ pub const RCV_BIG: usize = 256 * 1024;
 pub const RCV_RADIO: usize = 64 * 1024;
 /// The most a connection over a USB DONGLE's radio offers: 32 KiB, unscaled, half of [`RCV_RADIO`].
 ///
-/// **Measured on the Pi 2 with the RTL8188CUS, 2026-12-22 (backlog/137).** At 64 KiB a download ran at 89, 66, 25 and
+/// **Measured on the Pi 2 with the RTL8188CUS, 2026-12-22 (backlog/fixed/137).** At 64 KiB a download ran at 89, 66, 25 and
 /// 17 KiB/s, with up to half its segments arriving ahead of a gap and one gap open 18 s; at 32 KiB, the same image
 /// otherwise, 146, 166 and 157. Why the larger window loses frames there was not looked into.
 pub const RCV_DONGLE: usize = 32 * 1024;

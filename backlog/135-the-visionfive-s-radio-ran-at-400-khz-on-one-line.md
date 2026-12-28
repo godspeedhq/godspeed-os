@@ -91,7 +91,7 @@ The release card at `ff40e0a3`, the first time this board ran it. `net speed` ag
 | AIC8800 radio | 1.0, 1.0, 1.0 MiB/s (815, 784 KiB/s before) | 504, 479, 479 KiB/s (494, 475 before) |
 | cable (DWMAC) | 3.5, 3.5, 3.3 MiB/s | 1.0, 1.1, 1.0 MiB/s, as before |
 
-The window was part of the radio's limit here too, and what it costs a USB dongle (`backlog/137`) it does not cost
+The window was part of the radio's limit here too, and what it costs a USB dongle (`backlog/fixed/137`) it does not cost
 this chip: 61, 4 and 8 segments came again of about 18,000 a run.
 
 ## The clock was four times what the driver said, and the 4-bit bus works, 2026-12-27

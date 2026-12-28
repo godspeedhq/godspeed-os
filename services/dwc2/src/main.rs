@@ -113,7 +113,7 @@ fn usb_irq(
     let radio_halted = radio.map(|r| rtl::service(ctx, m, d, r)).unwrap_or(false);
     // Nothing done, and a channel still asks: the line is up, and only then is the sleep needed. Usually none
     // does - a request had collected the data before this interrupt was read - and this is the thread that
-    // answers requests, so sleeping then cost each of them a millisecond (backlog/137).
+    // answers requests, so sleeping then cost each of them a millisecond (backlog/fixed/137).
     let asking = m.read32(regs::HAINT) & m.read32(regs::HAINTMSK) != 0;
     if got == 0 && !radio_halted && asking {
         *irq_slept = irq_slept.saturating_add(1);
@@ -685,7 +685,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         ctx.log("dwc2-svc: USB vector armed - see the 'USB IRQ' counters for whether it fires");
 
         // When the keyboard and the hub were last asked. Each question waits for its turn on the bus, and this
-        // thread answers every request: asking on each pass cost each of them 0.6 ms in a download (backlog/137).
+        // thread answers every request: asking on each pass cost each of them 0.6 ms in a download (backlog/fixed/137).
         let mut kbd_asked: Option<wait::Since> = None;
         let mut hub_asked: Option<wait::Since> = None;
 

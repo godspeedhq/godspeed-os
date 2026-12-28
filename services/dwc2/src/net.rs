@@ -1463,7 +1463,7 @@ fn arm_in(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, nic: 
 
 /// No room for the burst that is waiting: the channel stops asking until there is. Left asking, it raised its
 /// interrupt again the moment each was finished with, and the driver slept a millisecond on every one instead
-/// of answering the request that would have made the room (backlog/137). `arm_in` lets it ask again.
+/// of answering the request that would have made the room (backlog/fixed/137). `arm_in` lets it ask again.
 fn park(mmio: &Registers, nic: &mut Nic) {
     nic.rx_parked = true;
     mmio.write32(crate::regs::HAINTMSK,
