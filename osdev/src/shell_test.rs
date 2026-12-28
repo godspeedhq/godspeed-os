@@ -2424,6 +2424,21 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         None    => { println!("drives-test: FAIL - timed out after `drives` (3)"); fail += 1; }
     }
 
+    // 4b. An answer typed before its question is not one. Both lines are typed while `wait` runs, so the shell holds the
+    //     `y` before it asks; it used to take it, and erase the drive.
+    send(&mut write_half, b"wait 3\rdrives reset\ry\r");
+    match collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(15)) {
+        Some(_) => {
+            send(&mut write_half, b"n\r");
+            match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
+                Some(r) => check!(r.contains("drives: aborted") && !r.contains("reset to raw"),
+                                  "confirm: a `y` typed before the question does not answer it"),
+                None    => { println!("drives-test: FAIL - timed out after an early `y`"); fail += 1; }
+            }
+        }
+        None => { println!("drives-test: FAIL - early `y`: no [y/N] confirm"); fail += 1; }
+    }
+
     // 5. `drives reset` - un-format back to raw (confirm [y/N]), then list shows raw.
     send(&mut write_half, b"drives reset\r");
     match collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)) {

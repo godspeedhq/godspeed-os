@@ -12142,13 +12142,6 @@ fn remote_how(ctx: &ShellCtx, port: &str, out: &mut Out) {
     }
 }
 
-/// Drop every key typed so far: those kept while a command waited, then those the console still holds. Bounded, so a key
-/// held down cannot keep it here.
-fn forget_keys(ctx: &ShellCtx) {
-    while ctx.typeahead.borrow_mut().pop().is_some() {}
-    for _ in 0..4096 { if ctx.raw_key().is_none() { break; } }
-}
-
 /// `remote keys wait <name>`: take the next computer that calls, once somebody here has compared its fingerprint. The
 /// question is asked by the command they typed and at no other time, so an unknown caller cannot put one on the screen.
 #[inline(never)]
@@ -12165,10 +12158,7 @@ fn remote_wait(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellErr
         let print = remote_text(&r);
         if !print.is_empty() {
             term::println_fmt(ctx, format_args!("a computer is calling with the key\n  {}\nThere, `ssh-keygen -l -f <its .pub file>` shows the same line if it is yours.", print));
-            term::print_fmt(ctx, format_args!("Trust it as {}? Whoever holds it can do everything you can here. [y/N]: ", name));
-            // Keys typed while it waited were not typed at this question: a kept `y` would trust a key nobody compared.
-            forget_keys(ctx);
-            if !read_confirm(ctx) { term::println(ctx, "not trusted"); return Err(ShellError::Unknown); }
+            if !confirm(ctx, false, format_args!("Trust it as {}? Whoever holds it can do everything you can here. [y/N]: ", name)) { term::println(ctx, "not trusted"); return Err(ShellError::Unknown); }
             let Some(r) = remote_ask(ctx, format_args!("approve {} {}", print, name)) else { return Err(ShellError::Unknown) };
             out.line_fmt(ctx, format_args!("{} - call again from it", remote_text(&r)));
             return Ok(());
@@ -16691,8 +16681,7 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
             "anything signed by {} will be trusted as coming from {}/, with no registry vouching for it.", words[3], words[2]));
         term::println(ctx, "  Nothing tells this machine if that key leaks; only `godspeed trust remove` ends it.");
         if !yes {
-            term::print(ctx, " Trust this key? [y/N]: ");
-            if !read_confirm(ctx) {
+            if !confirm(ctx, false, format_args!(" Trust this key? [y/N]: ")) {
                 term::println(ctx, "godspeed: cancelled - nothing was trusted");
                 return Ok(());
             }
@@ -16717,8 +16706,7 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
         term::println_fmt(ctx, format_args!(
             "forget what this machine accepted from {} - its next command trusts the root 1 that matches its pin again.", words[2]));
         if !yes {
-            term::print(ctx, " Forget it? [y/N]: ");
-            if !read_confirm(ctx) {
+            if !confirm(ctx, false, format_args!(" Forget it? [y/N]: ")) {
                 term::println(ctx, "godspeed: cancelled - nothing was forgotten");
                 return Ok(());
             }
@@ -16965,13 +16953,12 @@ fn godspeed_lifecycle(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> 
                 if !install_one(ctx, spec, Some(have), yes, &mut q) { failed = true; }
             }
             _ => {
-                if purge {
-                    term::print_fmt(ctx, format_args!("uninstall {} and delete it? It stops, no longer starts at boot or runs when typed, and every fetched version of it is deleted; a package file you keep is not touched. [y/N]: ", pkg));
+                let agreed = if purge {
+                    confirm(ctx, yes, format_args!("uninstall {} and delete it? It stops, no longer starts at boot or runs when typed, and every fetched version of it is deleted; a package file you keep is not touched. [y/N]: ", pkg))
                 } else {
-                    term::print_fmt(ctx, format_args!("uninstall {}? It stops, and no longer starts at boot or runs when typed; its fetched copy stays. [y/N]: ", pkg));
-                }
-                if yes { term::println(ctx, "yes (given on the command line)"); }
-                else if !read_confirm(ctx) {
+                    confirm(ctx, yes, format_args!("uninstall {}? It stops, and no longer starts at boot or runs when typed; its fetched copy stays. [y/N]: ", pkg))
+                };
+                if !agreed {
                     term::println_fmt(ctx, format_args!("godspeed: {} left installed", pkg));
                     continue;
                 }
@@ -17071,9 +17058,7 @@ fn godspeed_cleanup(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> {
         (found, failed)
     };
     if found == 0 || failed { return Ok(()); }
-    term::print(ctx, "Delete them? [y/N]: ");
-    if yes { term::println(ctx, "yes (given on the command line)"); }
-    else if !read_confirm(ctx) {
+    if !confirm(ctx, yes, format_args!("Delete them? [y/N]: ")) {
         term::println(ctx, "godspeed: nothing was deleted");
         return Ok(());
     }
@@ -17131,9 +17116,8 @@ fn unpack_file(ctx: &ShellCtx, path: &str, shown: &str, yes: bool, accept: bool)
         let title = row(&t, b"title", 1).unwrap_or_else(String8L::new);
         // Said BEFORE the question, so the answer is the next thing on its line.
         if yes { term::println(ctx, "  (`yes` on the line does not answer the question below; `accept-old` does)"); }
-        term::print_fmt(ctx, format_args!("{} {}. Install it anyway? [y/N]: ",
-            core::str::from_utf8(title.as_bytes()).unwrap_or(""), core::str::from_utf8(question.as_bytes()).unwrap_or("")));
-        if !read_confirm(ctx) {
+        if !confirm(ctx, false, format_args!("{} {}. Install it anyway? [y/N]: ",
+            core::str::from_utf8(title.as_bytes()).unwrap_or(""), core::str::from_utf8(question.as_bytes()).unwrap_or(""))) {
             term::println_fmt(ctx, format_args!("godspeed: {} not installed - nothing of it was kept", shown));
             return Ok(None);
         }
@@ -17202,14 +17186,13 @@ fn install_one(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &mu
         None => fmt_into(&mut head, format_args!("{}", release)),
     };
     let act = if from.is_some() { "Upgrade it" } else { "Install it" };
-    if peers.is_empty() {
-        term::print_fmt(ctx, format_args!("{} asks for nothing (no peers, no privilege) and {}. {}? [y/N]: ", head, when, act));
+    let agreed = if peers.is_empty() {
+        confirm(ctx, yes, format_args!("{} asks for nothing (no peers, no privilege) and {}. {}? [y/N]: ", head, when, act))
     } else {
-        term::print_fmt(ctx, format_args!("{} asks for: {} (no privilege) and {}. {} and grant them? [y/N]: ",
-            head, Commas(peers), when, act));
-    }
-    if yes { term::println(ctx, "yes (given on the command line)"); }
-    else if !read_confirm(ctx) {
+        confirm(ctx, yes, format_args!("{} asks for: {} (no privilege) and {}. {} and grant them? [y/N]: ",
+            head, Commas(peers), when, act))
+    };
+    if !agreed {
         term::println_fmt(ctx, format_args!("godspeed: {} not {}", spec, if from.is_some() { "upgraded" } else { "installed" }));
         return true;
     }
@@ -17231,9 +17214,7 @@ fn confirm_dma(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
     term::println_fmt(ctx, format_args!("{} also asks for DMA memory: its device reads and writes memory by itself.", who));
     term::println(ctx, "Where no IOMMU confines the device - every Raspberry Pi and the VisionFive, an Intel PC, and");
     term::println(ctx, "any device the kernel leaves unconfined - its driver can then read and write all of this");
-    term::print(ctx, "machine's memory. Grant it DMA memory? [y/N]: ");
-    if yes { term::println(ctx, "yes (given on the command line)"); return true; }
-    read_confirm(ctx)
+    confirm(ctx, yes, format_args!("machine's memory. Grant it DMA memory? [y/N]: "))
 }
 
 /// The most packages one plan installs, its own included (the package manager's `PLAN_MAX` and the package).
@@ -17351,9 +17332,7 @@ fn install_plan(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &m
         term::print_fmt(ctx, format_args!("  {:<28} {:<9} {:<10} asks for: {}", r.pkg(), r.ver(), r.kind(), r.asks()));
         if r.bl > 0 { term::println_fmt(ctx, format_args!("   (needed by {})", r.by())); } else { term::println(ctx, ""); }
     }
-    term::print_fmt(ctx, format_args!("Install all {} and grant them? (no privilege) [y/N]: ", n));
-    if yes { term::println(ctx, "yes (given on the command line)"); }
-    else if !read_confirm(ctx) {
+    if !confirm(ctx, yes, format_args!("Install all {} and grant them? (no privilege) [y/N]: ", n)) {
         term::println_fmt(ctx, format_args!("godspeed: {} not installed, nor what it needs", spec));
         return Some(true);
     }
@@ -21744,10 +21723,9 @@ fn chaos_launch(
         // about - and this is the line that explains, later, why a destructive run started unattended.
         term::println(ctx, " Start maximum carnage? [y/N]: yes (given on the command line)");
     } else {
-        term::print(ctx, " Start maximum carnage? [y/N]: ");
-        // Line-edited confirm (read_confirm): the operator can BACKSPACE a typo before Enter, and the
+        // Line-edited confirm: the operator can BACKSPACE a typo before Enter, and the
         // decision is the FINAL line - a mistyped `y` corrected to `n` cancels, not proceeds.
-        if !read_confirm(ctx) {
+        if !confirm(ctx, false, format_args!(" Start maximum carnage? [y/N]: ")) {
             term::println(ctx, "max-carnage: cancelled.");
             return Ok(());
         }
@@ -24033,11 +24011,10 @@ fn cmd_seal(ctx: &ShellCtx, cwd: &Cwd, arg: &str, yes: bool) -> Result<(), Shell
     // the same reason: a confirm reads the CONSOLE, so a script cannot answer one. The warning above
     // still prints either way - what `yes` buys is not silence, it is the ability to be automated.
     if !yes {
-        term::print(ctx, " Seal it? [y/N]: ");
-        // `read_confirm`, the same line-edited prompt `drives flash` and `max-carnage` use: the
+        // The same line-edited prompt `drives flash` and `max-carnage` use: the
         // operator can backspace a typo, and the decision is the FINAL line - a mistyped `y`
         // corrected to `n` cancels rather than proceeds.
-        if !read_confirm(ctx) {
+        if !confirm(ctx, false, format_args!(" Seal it? [y/N]: ")) {
             term::println(ctx, "seal: cancelled");
             return Ok(());
         }
@@ -28144,8 +28121,7 @@ fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(
     if yes {
         term::println(ctx, "This ERASES the drive. Continue? [y/N] yes (given on the command line)");
     } else {
-        term::print(ctx, "This ERASES the drive. Continue? [y/N] ");
-        if !read_confirm(ctx) {
+        if !confirm(ctx, false, format_args!("This ERASES the drive. Continue? [y/N] ")) {
             term::println(ctx, "drives: aborted");
             return Err(ShellError::Unknown); // the requested format did not happen
         }
@@ -28185,8 +28161,7 @@ fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(
 /// `drives reset` - un-format the drive back to raw (zero the superblock). Destructive;
 /// a quick clean slate for re-testing the raw→flash path. NOT a secure wipe.
 fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
-    term::print(ctx, "This un-formats the drive back to raw (ERASES). Continue? [y/N] ");
-    if !read_confirm(ctx) {
+    if !confirm(ctx, false, format_args!("This un-formats the drive back to raw (ERASES). Continue? [y/N] ")) {
         term::println(ctx, "drives: aborted");
         return Err(ShellError::Unknown);
     }
@@ -28346,6 +28321,22 @@ fn drives_label(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
         Some(_) => { term::println(ctx, "drives: label FAILED (no filesystem? run 'drives flash' first)"); Err(ShellError::Unknown) }
         None    => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
     }
+}
+
+/// Ask a `[y/N]` question; `yes` answers it from the command line. The one way the shell asks one.
+///
+/// Every key typed before the question is dropped, so that only somebody who has seen it can answer: a kept `y` once
+/// could erase a drive or trust a key. Dropped BEFORE it is printed and not after, or the answer of a program that
+/// replies the moment it reads the question would be lost.
+fn confirm(ctx: &ShellCtx, yes: bool, question: core::fmt::Arguments) -> bool {
+    if !yes {
+        while ctx.typeahead.borrow_mut().pop().is_some() {}
+        // Bounded, so a key held down cannot keep it here.
+        for _ in 0..4096 { if ctx.raw_key().is_none() { break; } }
+    }
+    term::print_fmt(ctx, question);
+    if yes { term::println(ctx, "yes (given on the command line)"); return true; }
+    read_confirm(ctx)
 }
 
 /// Read one line from the console and return true iff it begins with y/Y. This function echoes

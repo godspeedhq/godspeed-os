@@ -131,6 +131,10 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
     already running they run in the shell and offer `[q]` alone. Waits on the person (a confirm,
     `input`, a full-screen program with its own quit key) are exempt.
 
+    **A `[y/N]` is answered only by a key typed after it is asked.** What was typed before is dropped, so a stray `y` cannot
+    erase a drive or trust a key. The shell asks through one function, `confirm`. A script answers with `yes` on the line,
+    where the command takes it.
+
     **The shell is the observer.** It starts a COMMAND clock at Enter, and every wait the command makes
     reads it through `gs::call::Watch` - a `gs::fs` handle lent `.watching(ctx)` (the shell's `ctx.fs()`),
     `gs::call::request_watched`, `recv_quittable` - so the notice is per command, a command
