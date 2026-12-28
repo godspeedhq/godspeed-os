@@ -193,14 +193,14 @@ The image at `53c7034e`, booted from the network, and OpenSSH 10.3 on a PC. Thre
 - **Works:** a prompt, `status`, 33 KB of the boot record in 0.2 s, a pipe, `edit`, `exit`; a typed key comes back in 53 ms on average.
 - **Refused:** a key that is not trusted.
 - **After a reboot:** still on, with the same key of its own, and it logs in.
-- **Fails: one command with the caller's input closed**, which is how a script runs `ssh`. 8 of 8 printed nothing; with the
+- **Fails: one command with the caller's input closed**, which is how a script runs `ssh`. 11 of 11 printed nothing; with the
   input open, 6 of 6 printed the answer. The QEMU test keeps the input open, so it did not see this.
 - **Fails: `ssh` ends with 255** in every case, "closed by remote host".
 
 **Both are `sunset` 0.6.0's**, read in its source. It answers the end of the caller's input with the end of its own output
-(`handle_eof` in its `channel.rs`), so everything after that is thrown away by the caller, and `channel_done` sends no close.
+(in its `channel.rs`), so everything after that is thrown away by the caller, and `channel_done` sends no close.
 
 **Its author has fixed both since, unreleased**: `mkj/sunset` at `5f433a7ab7f44a17cef61fe96c06edee25513e59` (2026-12-07) no longer
-sends the end of its output there, and adds a close, a command's result (`channel_exit_status`) and the caller's window size, at
+sends the end of its output there, and adds a close, a command's result and the caller's window size, at
 login and when it changes. That would also end asking the terminal for its size. Read, not built. The choice is to pin that
 commit or to wait for a release.
