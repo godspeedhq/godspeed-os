@@ -188,6 +188,8 @@ def main():
                     help="TEST IMAGE (backlog/fixed/144): the supervisor that starts the storage driver never hears "
                          "of the USB disk, so there is no storage until that supervisor is killed "
                          "(`chaos kill-storm supervisor 1`) and the next one adopts the driver")
+    ap.add_argument("--remote", action="store_true",
+                    help="TEST IMAGE (backlog/148): also embed `remote` and `remote-shell`, logging in over SSH")
     ap.add_argument("--qemu", action="store_true",
                     help="target QEMU emulation (identity DWC2 DMA in services/dwc2); "
                          "default is real-Pi hardware (VideoCore bus alias)")
@@ -237,6 +239,10 @@ def main():
     if args.examples:
         for ex in ["hello", "stdlib-hello", "cap-grant", "e1000", "driver-skeleton"]:
             run(["cargo", "build", "-p", ex, "--target", TARGET] + rel)
+    # `remote` and `remote-shell` (backlog/148), in no ordinary image yet.
+    if args.remote:
+        run(["cargo", "build", "-p", "remote", "--target", TARGET] + rel)
+    built = ARM_SERVICES + (["remote"] if args.remote else [])
     ordered = [s for s in ARM_SERVICES if s != "supervisor"] +               (["supervisor"] if "supervisor" in ARM_SERVICES else [])
     for svc in ordered:
         feats = []
@@ -245,7 +251,8 @@ def main():
             # `osdev test examples` uses, so what is proven here is the same thing proven there.
             feats = ["--features",
                      "bare-metal" + (",examples-test" if args.examples else "")
-                                  + (",report-lost-test" if args.report_lost else "")]
+                                  + (",report-lost-test" if args.report_lost else "")
+                                  + (",remote-test" if args.remote else "")]
         elif svc == "dwc2" and args.qemu:
             feats = ["--features", "qemu"]
         elif svc == "fs" and args.crash_window:
@@ -272,7 +279,7 @@ def main():
     # 1a2. THE SUPERVISOR MUST BE NEWER THAN EVERYTHING IT EMBEDS - ordering made enforceable.
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import embed_order_check
-    embed_order_check.enforce(ROOT, TARGET, profile, ARM_SERVICES)
+    embed_order_check.enforce(ROOT, TARGET, profile, built)
 
     # 1b. EVERY SERVICE MUST FIT ITS OWN STACK.
     #
@@ -300,7 +307,7 @@ def main():
     # frame, only the one somebody thought to look at.
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import stack_fit_check
-    stack_fit_check.enforce(objdump, ROOT, TARGET, profile, ARM_SERVICES, stack_limit)
+    stack_fit_check.enforce(objdump, ROOT, TARGET, profile, built, stack_limit)
 
     # 2. Build the kernel (embeds the service ELFs) with the chosen boot path.
     #

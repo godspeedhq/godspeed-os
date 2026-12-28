@@ -150,11 +150,11 @@ def main():
     extra = [a for a in extra if a != "--development"]
     os.environ["GODSPEED_DEVELOPMENT_KEY"] = development_key() if development else ""
     for a in extra:
-        if a == "--remote" and board == "visionfive":
+        if a == "--remote" and board in ("visionfive", "pi2"):
             continue
         if a not in ("--crash-window",):
             fail("unknown flag %r. The flags are --crash-window, --card <script>, --development and, on\n"
-                 "        the visionfive, --remote (logging in over SSH, backlog/148).\n"
+                 "        the visionfive and the pi2, --remote (logging in over SSH, backlog/148).\n"
                  "        A board image is ALWAYS release - there is deliberately no way to ask\n"
                  "        for debug, because a debug kernel has faulted a board." % a)
 
