@@ -9319,7 +9319,7 @@ fn hw_switch(ctx: &ShellCtx, out: &mut Out, r: &HwRow, on: bool) -> Result<(), S
             if list[..n].iter().flatten().any(|(at, x)| at.as_str() == host
                 && (x.port, x.vid, x.pid, x.state) == (d.port, d.vid, d.pid, want)) {
                 if on {
-                    out.line_fmt(ctx, format_args!("{} is on, in port {} of {}", dev, d.port, host));
+                    out.line_fmt(ctx, format_args!("{} is on, in port {} of {}", dev, d.socket(), host));
                 } else {
                     out.line_fmt(ctx, format_args!(
                         "{} is off. `hardware {} on` brings it back, and so does unplugging it and plugging it in", dev, dev));
@@ -9568,12 +9568,13 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
         let twin = listed[..nl].iter().flatten().any(|(h, o)|
             (o.vid, o.pid) == (d.vid, d.pid) && (h.as_str(), o.port) != (host.as_str(), d.port));
         r.device = if twin {
-            HwText::of(format_args!("{:04x}:{:04x}@{}", d.vid, d.pid, d.port))
+            HwText::of(format_args!("{:04x}:{:04x}@{}", d.vid, d.pid, d.socket()))
         } else {
             HwText::of(format_args!("{:04x}:{:04x}", d.vid, d.pid))
         };
         r.kind = HwText::of(format_args!("{}", hw_usb_name(d.vid, d.pid).unwrap_or(match d.kind {
             devlist::KEYBOARD => "keyboard",
+            devlist::MOUSE => "mouse",
             devlist::STORAGE => "storage",
             devlist::NETWORK | devlist::SOLDERED => "ethernet",
             _ => "USB device",
@@ -9593,7 +9594,7 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
             else { hw_running(ctx, r.driver.as_str()) };
         let v = hw_vendor(d.vid).unwrap_or("");
         r.detail = HwText::of(format_args!("{}{}on {}, port {}{}", v, if v.is_empty() { "" } else { ", " },
-            host.as_str(), d.port, if d.kind == devlist::SOLDERED { ", on the board" } else { "" }));
+            host.as_str(), d.socket(), if d.kind == devlist::SOLDERED { ", on the board" } else { "" }));
         r.host = *host;
         r.usb = Some(*d);
         f.push(r);

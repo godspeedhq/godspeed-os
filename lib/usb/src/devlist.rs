@@ -29,12 +29,16 @@ pub const OTHER: u8 = 5;
 /// The network chip soldered to the board. It has no socket to pull it out of, so it is not switched.
 pub const SOLDERED: u8 = 6;
 
+/// A mouse.
+pub const MOUSE: u8 = 7;
+
 /// Its socket is on and the device is in use.
 pub const ON: u8 = 0;
 /// Its socket is switched off.
 pub const OFF: u8 = 1;
 
-/// One device, by the hub port it is in.
+/// One device, by the socket it is in: a hub's port, 1 to 15, on a host with the one hub. On a host with root ports of
+/// its own, the root port in the high half and the port of the hub behind it, or 0, in the low.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Dev {
     pub port: u8,
@@ -42,6 +46,22 @@ pub struct Dev {
     pub state: u8,
     pub vid: u16,
     pub pid: u16,
+}
+
+/// A socket's number as it is shown: `4`, or `1.4` for port 4 of the hub on root port 1.
+pub struct Socket(u8);
+
+impl core::fmt::Display for Socket {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match (self.0 >> 4, self.0 & 15) {
+            (0, p) | (p, 0) => write!(f, "{}", p),
+            (r, p) => write!(f, "{}.{}", r, p),
+        }
+    }
+}
+
+impl Dev {
+    pub fn socket(&self) -> Socket { Socket(self.port) }
 }
 
 /// One host's devices, at most one to a port.
@@ -115,7 +135,7 @@ pub fn decode(p: &[u8]) -> Option<(u8, List)> {
     for e in p[HEAD..].chunks_exact(ENTRY) {
         let d = Dev { port: e[0], kind: e[1], state: e[2],
                       vid: u16::from_le_bytes([e[3], e[4]]), pid: u16::from_le_bytes([e[5], e[6]]) };
-        if !(KEYBOARD..=SOLDERED).contains(&d.kind) || d.state > OFF { return None; }
+        if !(KEYBOARD..=MOUSE).contains(&d.kind) || d.state > OFF { return None; }
         if list.iter().any(|x| x.port == d.port) { return None; }
         let _ = list.set(d);
     }
@@ -165,6 +185,15 @@ mod tests {
         let n = l.encode(2, &mut b);
         assert_eq!(n, LEN_MAX);
         assert_eq!(decode(&b[..n]), Some((2, l)));
+    }
+
+    #[test]
+    fn a_socket_is_shown_by_its_ports() {
+        extern crate std;
+        use std::string::ToString;
+        for (n, s) in [(4, "4"), (0x10, "1"), (0x14, "1.4"), (0xF0, "15"), (0xFF, "15.15")] {
+            assert_eq!(dev(n, OTHER).socket().to_string(), s);
+        }
     }
 
     #[test]
@@ -221,7 +250,7 @@ mod tests {
         assert!(decode(&b[..n]).is_some());
         for cut in 0..n { assert_eq!(decode(&b[..cut]), None); }
         assert_eq!(decode(&b[..n + 1]), None);
-        for (at, v) in [(0, 0), (1, b'U'), (3, 1), (3, 200), (5, 0), (5, 7), (6, 2), (11, 1)] {
+        for (at, v) in [(0, 0), (1, b'U'), (3, 1), (3, 200), (5, 0), (5, 8), (6, 2), (11, 1)] {
             let mut c = b;
             c[at] = v;
             assert_eq!(decode(&c[..n]), None, "byte {} as {}", at, v);

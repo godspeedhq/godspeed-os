@@ -191,15 +191,19 @@ gsh> hardware 0bda:8176 off
 0bda:8176 is off. `hardware 0bda:8176 on` brings it back, and so does unplugging it and plugging it in
 ```
 
-- **`off` is the same as pulling it out.** Its socket is switched off and nothing here talks to it again. Nothing is asked
+- **`off` is the same as pulling it out.** Nothing here talks to it again. Nothing is asked
   to finish first, a stick being written to included: everything that uses a USB device already recovers from losing it. It
   is not a way to remove a stick safely, because a stick needs none.
-- **The rest of the bus carries on**, and the socket keeps its power: the ports share one switch.
-- **It stays off** until `on`, a replug, a restart of its USB host (`restart dwc2`), or a reboot.
+- **The socket keeps its power**, so a light on the device stays lit.
+- **The rest of the bus carries on.** On the Pi 2 nothing else notices. Under `xhci` the whole bus is read again, as it is for
+  every plug and unplug, so the others are out for a moment and come back by themselves.
+- **It stays off** until `on`, a replug, a restart of its USB host (`restart dwc2`, `restart xhci`), or a reboot.
 - **`on` resets the device and binds it afresh.** One that does not answer is said to be still off, and needs a replug. On
   the Pi 2, resetting its socket has never revived a WiFi dongle that had stopped answering.
 - **The keyboard can be switched off too**, since a replug undoes it. A chip soldered to the board, such as the Pi 2's
   ethernet, is refused: it has no socket.
-- **Only the Pi 2's USB host does this so far.** Elsewhere it says that the host cannot switch its sockets.
+- **A port is shown as `4`, or as `1.4`** for port 4 of the hub on the controller's own port 1. Two devices with the same IDs
+  are named with it: `0627:0001@1.4`.
+- **`ehci` does not do this yet**, and says that it cannot switch its sockets. `dwc2` (the Pi 2) and `xhci` do.
 
 It goes through the supervisor, which obeys only a sender holding `service_control`, the authority a restart needs.

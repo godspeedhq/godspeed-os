@@ -275,7 +275,7 @@ its raw hex ID, never a guess.
 | which service drives which device, restarts | the supervisor (its spawn rows, `MANAGED`) | yes - `supcmd::DEVICES`, step 1 |
 | CPU cores, memory | the kernel, `InspectKernel` | yes - behind `cores` and `mem` |
 | USB devices with a driver here | the host drivers' `usbdev` reports | yes |
-| USB devices with NO driver here | the host drivers | on the Pi 2 since 2026-12-28 (`devlist`); `xhci` and `ehci` report only what they bound |
+| USB devices with NO driver here | the host drivers | `dwc2` and `xhci` since 2026-12-28 (`devlist`); `ehci` reports only what it bound |
 | fixed SoC blocks (the Pis, the VisionFive) | the supervisor's spawn rows, by device kind | yes - `supcmd::DEVICES`, step 1 |
 | controller registers (`debug`) | the driver, over its own protocol | per driver; `wifi debug transport` is the pattern |
 | per-device grant, IOMMU domain and faults, timer state | the kernel | **no**, and not shown - section 10 |

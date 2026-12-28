@@ -1831,6 +1831,7 @@ fn cmd_test(suite: &str) {
         "fs-lostreq"     => run_fs_lostreq_test(),
         "fs-lostlookup"  => run_fs_lostlookup_test(),
         "fs-heldlost" => run_fs_heldlost_test(),
+        "usb-off" => run_usb_off_test(),
         "fs-twoclient"   => run_fs_twoclient_test(),
         "fs-rtear"       => run_fs_rtear_test(),
         "fs-reuse"       => run_fs_reuse_test(),
@@ -3206,6 +3207,25 @@ fn run_fs_heldlost_test() {
     gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
     gsfs_layout(persist);
     crate::shell_test::run_fs_heldlost(&image_path, persist, 4);
+}
+
+/// `osdev test usb-off` (backlog/168): `hardware <device> off` and `on` on `xhci` - a stick on a root port, and a keyboard
+/// and a mouse behind a hub.
+fn run_usb_off_test() {
+    println!("\n=== usb-off: USB devices switched off, on, and pulled out ===");
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_usb_off.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
+    gsfs_layout(persist);
+    crate::shell_test::run_usb_off(&image_path, persist, 4);
 }
 
 fn run_storage_adopt_test() {

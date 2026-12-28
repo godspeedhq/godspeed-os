@@ -30,6 +30,7 @@ mod msc;
 mod radio;
 
 /// Shadow topology model - observation only, see docs/xhci-topology.md.
+mod sockets;
 mod topo;
 
 // Capability registers (BAR + 0).
@@ -719,6 +720,13 @@ struct Hid {
     hub_nports: u32, // parent hub's downstream port count (0 = root device); for the new-device re-scan
 }
 
+impl Hid {
+    /// What `hardware usb` calls it.
+    fn kind(&self) -> u8 {
+        if self.is_mouse { godspeed_usb::devlist::MOUSE } else { godspeed_usb::devlist::KEYBOARD }
+    }
+}
+
 /// A hub this enumeration pass configured: its slot, its DMA slice (its EP0 ring) and its port count.
 ///
 /// Kept so the poll loop can ask EVERY hub about its empty ports, whatever is bound behind it
@@ -729,6 +737,8 @@ struct Hid {
 #[derive(Clone, Copy)]
 struct KeptHub {
     slot: u32,
+    /// The root port it is on, for the number its sockets go by (`sockets`).
+    root: u32,
     dev: usize,
     nports: u32,
     /// The ports this pass's walk did NOT reach because this driver ran out of room - its device slices,
@@ -738,11 +748,16 @@ struct KeptHub {
     /// disconnected loses its bit (`unstarve`), so a device plugged in there later is still seen.
     starved: u64,
 }
-const KEPT_HUB_NONE: KeptHub = KeptHub { slot: 0, dev: 0, nports: 0, starved: 0 };
+const KEPT_HUB_NONE: KeptHub = KeptHub { slot: 0, root: 0, dev: 0, nports: 0, starved: 0 };
 
 /// Whether port `port` of the hub on `slot` was left unwalked for want of room (`KeptHub::starved`).
 fn starved(hubs: &[KeptHub], slot: u32, port: u32) -> bool {
     port < 64 && hubs.iter().any(|h| h.slot == slot && h.starved & (1u64 << port) != 0)
+}
+
+/// The root port the hub on `slot` is on, 0 for one not kept.
+fn root_of(hubs: &[KeptHub], slot: u32) -> u32 {
+    hubs.iter().find(|h| h.slot == slot).map_or(0, |h| h.root)
 }
 
 /// The port reads disconnected: what was left unwalked there is gone, so its next connection is an arrival.
@@ -1036,7 +1051,7 @@ const IDLE_WAIT_MS: u64 = 5;
 /// that was NOT connected becomes connected - otherwise an always-present non-HID
 /// device would make the hot-plug loop spin (re-scan → not a keyboard → wait →
 /// still connected → re-scan …).
-fn wait_for_port(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u32) {
+fn wait_for_port(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u32, socks: &mut sockets::Sockets) {
     let connected =
         |p: u32| mmio.read32(op + OP_PORTSC_BASE + (p as usize - 1) * 0x10) & PORT_CCS != 0;
     let mut base = 0u32;
@@ -1048,6 +1063,7 @@ fn wait_for_port(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u
     loop {
         for p in 1..=max_ports {
             let c = connected(p);
+            socks.seen(ctx, p, 0, Some(c));
             if c && base & (1 << p) == 0 {
                 return; // a new device appeared on port p
             }
@@ -1064,7 +1080,7 @@ fn wait_for_port(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u
             let mut drained = 0u32;
             while let Some(m) = gs::ipc::try_recv(&ctx) {
                 // A radio request is answered "no device" - nothing is enumerated here (U2a).
-                radio::answer_absent(ctx, &m);
+                if !socks.message(ctx, &m) { radio::answer_absent(ctx, &m); }
                 drained += 1;
                 if drained >= MSG_DRAIN_MAX {
                     ctx.log("xhci: message drain hit its bound - a sender is enqueuing as fast as we retire (storm?)");
@@ -1072,6 +1088,8 @@ fn wait_for_port(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u
                 }
             }
         }
+        if socks.pending() { return; } // `hardware <device> on`, with nothing else in use
+        socks.report(ctx);
         gs::task::sleep_ms(ctx, IDLE_WAIT_MS);
     }
 }
@@ -1094,15 +1112,16 @@ fn wait_for_port(ctx: &ServiceContext, mmio: &Registers, op: usize, max_ports: u
 ///   still-connected dongle for a new arrival; it reading empty, an unplug, clears that as for any port.
 /// - Reported gone, as an unplug is: the supervisor stops its driver, and `wifi-usb` is told.
 ///
-/// Retried by unplugging it and plugging it in again, which the watchdog sees as an arrival, or by
-/// `kill xhci`.
+/// Retried by unplugging it and plugging it in again, which the watchdog sees as an arrival, by
+/// `hardware <device> on`, or by `kill xhci`.
 #[allow(clippy::too_many_arguments)]
 fn contain_radio(
     ctx: &ServiceContext, dma: &Parts, mmio: &Registers, op: usize, dboff: usize, ir0: usize,
-    radio: &mut Option<radio::Radio>, hub_tried: &mut u64,
+    radio: &mut Option<radio::Radio>, hub_tried: &mut u64, socks: &mut sockets::Sockets,
     ev_idx: &mut usize, ev_cycle: &mut u32, cmd_idx: &mut usize,
 ) {
     let Some(r) = radio.take() else { return };
+    socks.give_up(r.port, r.hub_port);
     disable_slot(ctx, dma, mmio, dboff, ir0, r.slot, ev_idx, ev_cycle, cmd_idx);
     if r.hub_slot == 0 {
         let off = op + OP_PORTSC_BASE + (r.port as usize - 1) * 0x10;
@@ -3051,6 +3070,8 @@ fn enumerate_one(
     // Every hub this pass keeps (`KeptHub`), for the poll loop's arrival watch.
     hubs: &mut [KeptHub; MAX_HUBS],
     nhubs: &mut usize,
+    // What is in each socket, and which are switched off (`sockets`).
+    socks: &mut sockets::Sockets,
 ) {
     *hc_wedged = false;
     *enum_failed = false;
@@ -3058,6 +3079,10 @@ fn enumerate_one(
     let psc = mmio.read32(portsc_off);
     if psc & PORT_CCS == 0 {
         return; // nothing connected on this port
+    }
+    if socks.is_off(port, 0) {
+        ctx.log_fmt(format_args!("xhci: port {}: its device is switched off - left alone", port));
+        return;
     }
     // A per-device DMA slice for this root-port device (freed below unless it's a kept HID or a hub
     // with a HID behind it). Out of slices = stop cleanly (bounded arena, no heap - Commandment on
@@ -3282,6 +3307,8 @@ fn enumerate_one(
     // The WiFi dongle keeps its slice and its slot, as the disk does. One per host for now: a second
     // is released and said (`utilities/56_wifi.md` 11 - more than one dongle is named, not yet built).
     if let Some(r) = found_radio {
+        let kind = if radio.is_none() { godspeed_usb::devlist::FUNCTION } else { godspeed_usb::devlist::OTHER };
+        socks.found(ctx, port, 0, ids, kind);
         if radio.is_none() {
             *radio = Some(r);
         } else {
@@ -3298,6 +3325,7 @@ fn enumerate_one(
         *disk = found_disk;
     }
     if let Some(hid) = bound {
+        socks.found(ctx, port, 0, ids, if *ndev < MAX_HID { hid.kind() } else { godspeed_usb::devlist::OTHER });
         if *ndev < MAX_HID {
             devs[*ndev] = hid;
             *ndev += 1;
@@ -3314,9 +3342,11 @@ fn enumerate_one(
     // capacity and then answer nothing, which reads as a broken device rather than a driver that
     // threw it away.
     if disk.as_ref().is_some_and(|d| d.slot == slot) {
+        socks.found(ctx, port, 0, ids, godspeed_usb::devlist::STORAGE);
         return;
     }
     if dclass != 0x09 {
+        socks.found(ctx, port, 0, ids, godspeed_usb::devlist::OTHER);
         // Not a HID, not a hub, and not a disk - release the slice + slot so neither leaks.
         ctx.log_fmt(format_args!(
             "xhci: port {} device is not a keyboard, mouse, hub or disk - releasing it",
@@ -3587,8 +3617,13 @@ fn enumerate_one(
             inconclusive = true;
         }
         let st = if ok { dma.data_buf.read16(0) } else { 0 };
+        socks.seen(ctx, port, dp as u32, ok.then_some(st & 1 != 0));
         if st & 1 == 0 {
             continue; // nothing connected on this downstream port
+        }
+        if socks.is_off(port, dp as u32) {
+            ctx.log_fmt(format_args!("xhci: hub port {}: its device is switched off - left alone", dp));
+            continue;
         }
         // Reset the port, hold, clear the reset-change, re-read status for the device speed.
         let _ = control(
@@ -3793,7 +3828,10 @@ fn enumerate_one(
                     cmd_idx,
                 );
                 // The WiFi dongle behind a hub keeps its slice and slot (U2a); a second is released.
+                let d_ids = vid as u32 | (pid as u32) << 16;
                 if let Some(mut r) = d_radio {
+                    let kind = if radio.is_none() { godspeed_usb::devlist::FUNCTION } else { godspeed_usb::devlist::OTHER };
+                    socks.found(ctx, port, dp as u32, d_ids, kind);
                     if radio.is_none() {
                         r.hub_slot = slot;
                         r.hub_port = dp as u32;
@@ -3826,6 +3864,7 @@ fn enumerate_one(
                         ));
                         // Record the parent hub so the poll loop can GET_STATUS this hub port to notice
                         // the device unplugged (no root PORTSC reflects a device leaving behind a hub).
+                        socks.found(ctx, port, dp as u32, d_ids, hid.kind());
                         hid.hub_slot = slot;
                         hid.hub_dev = dev_idx as u32;
                         hid.hub_port = dp as u32;
@@ -3834,6 +3873,7 @@ fn enumerate_one(
                         *ndev += 1;
                     }
                     None if disk.as_ref().is_some_and(|d| d.slot == dslot) => {
+                        socks.found(ctx, port, dp as u32, d_ids, godspeed_usb::devlist::STORAGE);
                         // It IS the disk. "Not a HID" is not "not usable", and tearing this down
                         // would disable the endpoints just configured - which is exactly what
                         // happened on the Pi 4: the stick reported 15267 MiB and then its first
@@ -3843,6 +3883,7 @@ fn enumerate_one(
                             "xhci: hub port {} is the USB disk (slot {}) - keeping it bound", dp, dslot));
                     }
                     None => {
+                        socks.found(ctx, port, dp as u32, d_ids, godspeed_usb::devlist::OTHER);
                         // Connected but not a boot HID or a disk (or bind failed) - release its
                         // slice + slot so neither leaks.
                         sa.free(d_idx);
@@ -3978,7 +4019,7 @@ fn enumerate_one(
     // and goes, and the pool exists to bound growth rather than to reclaim the machine's own wiring.
     // Recorded, whatever is behind it: the poll loop watches each kept hub's empty ports (`KeptHub`).
     if *nhubs < MAX_HUBS {
-        hubs[*nhubs] = KeptHub { slot, dev: dev_idx, nports: nports as u32, starved: starved_ports };
+        hubs[*nhubs] = KeptHub { slot, root: port, dev: dev_idx, nports: nports as u32, starved: starved_ports };
         *nhubs += 1;
     }
     if *ndev == ndev_before && disk.is_some() == disk_before {
@@ -4299,8 +4340,18 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Something answered as written that a re-scan or a drop lost (`msc::note_drop`,
     // `msc::settle_before_rescan`): carried to the disk bound next, whose first FLUSH then fails (Audit 20).
     let mut disk_lost_carry = false;
+    // What is in each socket, and what the operator switched off: above the loop, because `off` outlives a pass.
+    let mut socks = sockets::Sockets::new();
     'reenum: loop {
         reenums += 1;
+        // Act on `hardware <device> off` or `on`. From here a device that is off is one that was pulled out, whatever it
+        // was in the middle of: everything that uses one already recovers from that, so nothing is asked to finish first.
+        let (back, off) = socks.begin();
+        if let Some(p) = back { poisoned &= !(1u64 << p); }
+        if let Some(s) = off {
+            ctx.log_fmt(format_args!("xhci: {:04x}:{:04x} switched off (`hardware`)", s.vid, s.pid));
+            notify(&ctx, "a USB device is switched off (xhci)");
+        }
         // Stop + reset the controller. The Wyse `chaos max-carnage` all-core freeze lands
         // DETERMINISTICALLY in this sequence (the log dies right after the "v..." line above), so bracket
         // every step with a log: the last line printed before a freeze is then the exact MMIO that hung.
@@ -4483,6 +4534,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 poisoned &= !(1u64 << p);
             }
             topo.note(&ctx, 0, p, Some(psc & PORT_CCS != 0));
+            socks.seen(&ctx, p, 0, Some(psc & PORT_CCS != 0));
             ctx.log_fmt(format_args!(
                 "xhci: port census {}/{}: PORTSC={:#010x} connected={} enabled={} speed={}",
                 p,
@@ -4586,6 +4638,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     &mut diag_hint_said,
                     &mut hubs,
                     &mut nhubs,
+                    &mut socks,
                 );
                 // BOUND THE RETRY, AND SPEND THE ATTEMPTS IN THIS PASS.
                 //
@@ -4611,7 +4664,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             &ctx, &dma, &mmio, dboff, ir0, op, ctx_size, p, &mut sa, &mut devs,
                             &mut ndev, &mut saw_hub, &mut disk, &mut radio, &mut ev_idx, &mut ev_cycle,
                             &mut cmd_idx, &mut hc_wedged, &mut diag_dumped, &mut enum_failed, &mut hub_cut,
-                            &mut diag_hint_said, &mut hubs, &mut nhubs,
+                            &mut diag_hint_said, &mut hubs, &mut nhubs, &mut socks,
                         );
                         if !enum_failed { break; }
                         strikes += 1;
@@ -4664,6 +4717,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             notify(&ctx, "storage connected (xhci)");
         }
         disk_was_bound = disk.is_some();
+        if let Some(d) = socks.end() {
+            ctx.log_fmt(format_args!("xhci: {:04x}:{:04x} (port {}) did not answer, so it stays off", d.vid, d.pid, d.socket()));
+            notify(&ctx, "the USB device did not answer, so it stays off. Unplug it and plug it back (xhci)");
+        }
+        socks.report(&ctx);
         // The disk's report, on a change of what was last said (`usbdev::STORAGE`). After the sector-0 read above, so
         // a disk this pass could not read from is still reported bound - as it is served - and its errors are
         // `block-driver`'s to report.
@@ -4774,7 +4832,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         let mut drained = 0u32;
                         while let Some(m) = gs::ipc::try_recv(&ctx) {
                 // A radio request is answered "no device" - nothing is enumerated here (U2a).
-                radio::answer_absent(&ctx, &m);
+                if !socks.message(&ctx, &m) { radio::answer_absent(&ctx, &m); }
                             drained += 1;
                             if drained >= MSG_DRAIN_MAX {
                                 ctx.log("xhci: message drain hit its bound - a sender is enqueuing as fast as we retire (storm?)");
@@ -4782,6 +4840,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             }
                         }
                     }
+                    if socks.pending() { break; }
+                    socks.report(&ctx);
                     let mut new_root = false;
                     for p in 1..=max_ports {
                         let c = mmio.read32(op + OP_PORTSC_BASE + (p as usize - 1) * 0x10)
@@ -4829,7 +4889,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 poisoned = 0;
             }
             ctx.log("xhci: no HID keyboard/mouse on any port - waiting for a connection");
-            wait_for_port(&ctx, &mmio, op, max_ports);
+            wait_for_port(&ctx, &mmio, op, max_ports, &mut socks);
             announce = true; // whatever connects now is a real plug event
             continue 'reenum;
         }
@@ -5205,6 +5265,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             for rp in 1..=max_ports {
                 let c = mmio.read32(op + OP_PORTSC_BASE + (rp as usize - 1) * 0x10) & PORT_CCS != 0;
                 topo.note(&ctx, 0, rp, Some(c));
+                socks.seen(&ctx, rp, 0, Some(c));
             }
             // (Re-)arm each device's interrupt ring as needed, BEFORE blocking - so a fresh
             // HID report can post a transfer event (→ MSI-X) that wakes us.
@@ -5455,10 +5516,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // The radio's requests first (U2a): they carry their own op range, and anything else is
                 // the block server's to judge.
                 let hc = radio::Hc { dma: &dma, mmio: &mmio, dboff, ir0, ctx_size };
-                match radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some()) {
+                match if socks.message(&ctx, &m) { radio::Served::Done } else {
+                    radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some())
+                } {
                     radio::Served::Reenumerate => {
                         // Contained to its port, not a re-scan (`contain_radio`).
-                        contain_radio(&ctx, &dma, &mmio, op, dboff, ir0, &mut radio, &mut hub_tried,
+                        contain_radio(&ctx, &dma, &mmio, op, dboff, ir0, &mut radio, &mut hub_tried, &mut socks,
                                       &mut ev_idx, &mut ev_cycle, &mut cmd_idx);
                         radio_was_bound = Some(None);
                         radio_absent_seen = 0;
@@ -5531,10 +5594,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                 };
                 let hc = radio::Hc { dma: &dma, mmio: &mmio, dboff, ir0, ctx_size };
-                match radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some()) {
+                match if socks.message(&ctx, &m) { radio::Served::Done } else {
+                    radio::serve(&ctx, &hc, radio.as_mut(), &m, &mut ev_idx, &mut ev_cycle, &mut cmd_idx, &mut eaten, disk.is_some())
+                } {
                     radio::Served::Reenumerate => {
                         // Contained to its port, not a re-scan (`contain_radio`).
-                        contain_radio(&ctx, &dma, &mmio, op, dboff, ir0, &mut radio, &mut hub_tried,
+                        contain_radio(&ctx, &dma, &mmio, op, dboff, ir0, &mut radio, &mut hub_tried, &mut socks,
                                       &mut ev_idx, &mut ev_cycle, &mut cmd_idx);
                         radio_was_bound = Some(None);
                         radio_absent_seen = 0;
@@ -5545,6 +5610,16 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     }
                 }
             }
+            // A switch asked for (`sockets`): the pass that starts now acts on it.
+            if socks.pending() {
+                if disk.as_ref().is_some_and(|d| socks.leaving(d.port, d.hub_port)) {
+                    disk_lost_carry |= msc::note_drop(&ctx, &disk);
+                    disk = None;
+                }
+                announce = true;
+                break 'poll;
+            }
+            socks.report(&ctx);
             msc::flush_gather_if_idle(&ctx, &dma, &mmio, dboff, ir0, &mut disk, &mut ev_idx, &mut ev_cycle, &mut eaten);
             if !disk_alive {
                 ctx.log("xhci: the USB disk stopped answering - dropping it and re-scanning (unplugged?)");
@@ -6030,6 +6105,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             hub_ok = hub_ok.wrapping_add(1);
                         }
                         topo.note(&ctx, hub_slot, hp, st);
+                        let root = root_of(&hubs[..nhubs], hub_slot);
+                        if !abandoned { socks.seen(&ctx, root, hp, st); }
                         hub_cur[owner] = cur;
                         hub_pcs[owner] = pcs;
                         // WEDGE DETECTION BELONGS HERE TOO - this is where the failures actually are.
@@ -6094,6 +6171,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                 radio_absent_seen = 0;
                             }
                             // A port the walk had no room to reach (`KeptHub::starved`): connected, and not an arrival.
+                            // Switched off (`hardware <device> off`): there, and not an arrival.
+                            Some(true) if socks.is_off(root, hp) => {}
                             Some(true) if starved(&hubs[..nhubs], hub_slot, hp as u32) => {}
                             // The bind guard lives HERE now (see the scan gate above): only a free
                             // HID slice makes an arrival actionable. A full table still watches.
@@ -6191,6 +6270,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             hub_ok = hub_ok.wrapping_add(1);
                         }
                         topo.note(&ctx, hs, hp, st);
+                        let root = root_of(&hubs[..nhubs], hs);
+                        if !abandoned { socks.seen(&ctx, root, hp, st); }
                         match st {
                             // The disk's own port answering "disconnected" is a REMOVAL. Two
                             // consecutive reads, the same two-strike rule the HID-driven scan uses,
@@ -6220,6 +6301,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                 radio_absent_seen = 0;
                             }
                             // A port the walk had no room to reach (`KeptHub::starved`): connected, and not an arrival.
+                            Some(true) if socks.is_off(root, hp) => {}
                             Some(true) if starved(&hubs[..nhubs], hs, hp as u32) => {}
                             // Connected AND not already tried, on two consecutive reads: a real arrival.
                             // The same confirmation the HID-driven scan has (`hub_seen`) - one connected
@@ -6290,6 +6372,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             hub_ok = hub_ok.wrapping_add(1);
                         }
                         topo.note(&ctx, hs, hp, st);
+                        let root = root_of(&hubs[..nhubs], hs);
+                        if !abandoned { socks.seen(&ctx, root, hp, st); }
                         // Each connected read on an untried port is said, as the disk's port says each
                         // disconnected one: an arrival that never confirms is then visible, not silent.
                         if st == Some(true) && hp < 64 && kh_tried[h] & (1u64 << hp) == 0 {
@@ -6304,6 +6388,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         }
                         match st {
                             // A port the walk had no room to reach (`KeptHub::starved`): connected, and not an arrival.
+                            Some(true) if socks.is_off(root, hp) => {}
                             Some(true) if starved(&hubs[..nhubs], hs, hp as u32) => {}
                             Some(true) if hp < 64 && kh_tried[h] & (1u64 << hp) == 0
                                 && { kh_seen[h][hp as usize] = kh_seen[h][hp as usize].saturating_add(1);

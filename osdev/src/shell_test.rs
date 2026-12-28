@@ -13822,6 +13822,144 @@ pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// `osdev test usb-off` (backlog/168): `hardware <device> off` and `on` on `xhci`. A stick on a root port, and a keyboard
+/// and a mouse, alike by their IDs, behind a hub: each is out of use while it is off, stays so when another device is
+/// switched, comes back by `on`, and comes back by being pulled out and plugged in.
+pub fn run_usb_off(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("usb-off: PASS - {}", $label); pass += 1; }
+        else { println!("usb-off: FAIL - {}", $label); fail += 1; }
+    }; }
+    let port = pick_free_port();
+    let mon_port = pick_free_port();
+    let mut child = std::process::Command::new(&qemu).args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "qemu-xhci,id=xhci",
+        "-drive",   &format!("id=stick,format=raw,file={disk_str},if=none"),
+        "-device",  "usb-storage,bus=xhci.0,drive=stick,id=stk",
+        "-device",  "usb-hub,bus=xhci.0,port=2,id=hub",
+        "-device",  "usb-kbd,bus=xhci.0,port=2.1,id=kbd",
+        "-device",  "usb-mouse,bus=xhci.0,port=2.3,id=mse",
+        "-monitor", &format!("tcp:127.0.0.1:{mon_port},server=on,wait=off"),
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+      .spawn().unwrap_or_else(|e| { eprintln!("usb-off: QEMU launch failed: {e}"); std::process::exit(1); });
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("usb-off: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    // Each device's row in `hardware usb`: its name, and its state.
+    let row = |list: &str, kind: &str| -> (String, String) {
+        let Some(l) = list.lines().find(|l| l.contains(kind) && l.contains(':')) else { return Default::default() };
+        let name = l.split_whitespace().find(|w| w.len() >= 9 && w.as_bytes()[4] == b':').unwrap_or("").to_string();
+        (name, if l.split_whitespace().any(|w| w == "off") { "off".into() } else { "on".into() })
+    };
+    let monitor = |line: &str| {
+        if let Some(mut s) = retry_tcp_connect(mon_port, Duration::from_secs(5)) {
+            let _ = s.write_all(format!("{line}\n").as_bytes());
+            thread::sleep(Duration::from_millis(400));
+        }
+    };
+    let mut list = String::new();
+    for _ in 0..10 {
+        list = run!(b"hardware usb\r", 40);
+        if ["storage", "keyboard", "mouse"].iter().all(|k| !row(&list, k).0.is_empty()) { break; }
+        thread::sleep(Duration::from_secs(2));
+    }
+    println!("usb-off: {}", list.replace('\r', ""));
+    let (stick, _) = row(&list, "storage");
+    let (kbd, _) = row(&list, "keyboard");
+    let (mouse, _) = row(&list, "mouse");
+    check!(!stick.is_empty() && !kbd.is_empty() && !mouse.is_empty(), "`hardware usb` lists the stick, the keyboard and the mouse");
+    check!(kbd.contains('@') && kbd.contains('.') && kbd != mouse, "two alike behind a hub are told apart by root port and hub port");
+    check!(run!(b"read /t.txt\r", 40).contains("the-disk-came-back"), "the USB disk is up");
+    // A key pressed on the USB keyboard, seen by the shell as a command it does not know.
+    macro_rules! typed { () => {{
+        for k in ["z", "q", "z", "ret"] { monitor(&format!("sendkey {k}")); }
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)).is_some_and(|r| r.contains("zqz"))
+    }}; }
+    macro_rules! switch { ($dev:expr, $to:expr) => {
+        run!(format!("hardware {} {}\r", $dev, $to).as_bytes(), 60)
+    }; }
+    check!(typed!(), "the USB keyboard types");
+
+    // The keyboard, behind the hub: off, still off after another device's switch, and on again.
+    let r = switch!(kbd, "off");
+    check!(r.contains("is off."), "the keyboard is switched off");
+    check!(!typed!(), "and types nothing");
+    let r = switch!(mouse, "off");
+    check!(r.contains("is off."), "the mouse is switched off too");
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, "keyboard").1 == "off" && row(&list, "mouse").1 == "off" && row(&list, "storage").1 == "on",
+           "a device stays off through the pass that switches another");
+    check!(run!(b"read /t.txt\r", 60).contains("the-disk-came-back"), "and the stick still answers");
+    let r = switch!(kbd, "off");
+    check!(r.contains("already off"), "switching it off twice is refused, with the reason");
+    let r = switch!(kbd, "on");
+    check!(r.contains("is on, in port"), "the keyboard is switched on");
+    check!(typed!(), "and types again");
+
+    // The stick, on a root port: gone while off, whole when it is back.
+    let r = switch!(stick, "off");
+    check!(r.contains("is off."), "the stick is switched off");
+    check!(!run!(b"read /t.txt\r", 60).contains("the-disk-came-back"), "and its files are out of reach");
+    // Nothing is in use now but the keyboard; then nothing at all.
+    let r = switch!(kbd, "off");
+    check!(r.contains("is off."), "everything can be off at once");
+    thread::sleep(Duration::from_secs(5));
+    let list = run!(b"hardware usb\r", 40);
+    check!(["storage", "keyboard", "mouse"].iter().all(|k| row(&list, k).1 == "off"), "and stays off with nothing left in use");
+    let r = switch!(stick, "on");
+    check!(r.contains("is on, in port"), "the stick is switched on");
+    let mut back = false;
+    for _ in 0..8 {
+        if run!(b"read /t.txt\r", 60).contains("the-disk-came-back") { back = true; break; }
+        thread::sleep(Duration::from_secs(2));
+    }
+    check!(back, "and its file reads back");
+
+    // Pulled out while off, and plugged back: a new device, so it is on.
+    monitor("device_del kbd");
+    thread::sleep(Duration::from_secs(4));
+    let list = run!(b"hardware usb\r", 40);
+    check!(!list.contains("keyboard"), "a device pulled out while off leaves the list");
+    monitor("device_add usb-kbd,bus=xhci.0,port=2.1,id=kbd2");
+    thread::sleep(Duration::from_secs(6));
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, "keyboard").1 == "on", "and plugged back in, it is on");
+    check!(typed!(), "and types");
+    check!(row(&list, "mouse").1 == "off", "while the mouse, never touched, is still off");
+    check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::write("build/tests/usb_off_serial.log", &*buf.lock().unwrap());
+    println!("\nusb-off: {pass} passed, {fail} failed (serial: build/tests/usb_off_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `osdev test fs-heldlost` (`backlog/fixed/159`): the disk is a USB stick, whose driver answers a piece of a file when it
 /// holds it, and the driver is killed in the middle of files, again and again. No file may end up made of two writes,
 /// and at least one writer must have been told that the disk lost part of its file - or nothing here was tested.

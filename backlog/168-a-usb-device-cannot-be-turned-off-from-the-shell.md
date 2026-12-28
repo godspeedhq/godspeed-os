@@ -1,6 +1,6 @@
 # 168: a USB device cannot be turned off from the shell
 
-**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. `xhci` and `ehci` are to follow. It follows `backlog/160`.
+**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci`, which owes its boards; `ehci` is to follow. It follows `backlog/160`.
 
 ## What it is for
 
@@ -25,7 +25,20 @@ is the same event as a device pulled out.
 
 ## Left
 
-The same for `xhci` (the Pi 4, the VisionFive and x86) and `ehci`.
+- `xhci` on the Pi 4, the VisionFive and an x86 machine.
+- The same for `ehci`.
+
+## In `xhci`
+
+`xhci` builds everything again on each change, so a device that is off is one every pass steps over
+(`services/xhci/src/sockets.rs`): it gets no slot, no endpoint and no transfer. Its port is not reset, which leaves a USB 2
+port disabled. A SuperSpeed port trains itself and its link is left up on purpose: shut, the device would come back as a USB 2
+one on the port beside it.
+
+- Its other devices go through a rebuild, as they do for an unplug.
+- Two empty reads in a row are needed before a device that is off counts as pulled out.
+- A dongle the driver gives up on (`backlog/fixed/83`) shows as `off` too, and `on` retries it.
+- `osdev test usb-off` drives it: a stick on a root port, and a keyboard and a mouse with the same IDs behind a hub.
 
 ## On the Pi 2 (2026-12-28)
 
