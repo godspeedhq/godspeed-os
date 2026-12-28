@@ -14477,10 +14477,10 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
         println!("remote-shell: {} bytes of it", r.len());
         // The two full-screen programs that are part of the shell itself, on the 40 rows this terminal said it has.
         send(&mut far.out, b"help\r");
-        let drawn = far.until("\x1b[40;", 20).is_some();
+        let drawn = far.until("[ 1-38 of", 20).is_some();
         thread::sleep(Duration::from_secs(1));
         send(&mut far.out, b"q");
-        check!(drawn && far.until("gsh>", 20).is_some(), "`help` draws to the terminal's last row, and `q` leaves it", far.all());
+        check!(drawn && far.until("gsh>", 20).is_some(), "`help` fills the terminal's 40 rows, and `q` leaves it", far.all());
         send(&mut far.out, b"edit /far-edit.txt\r");
         let drawn = far.until("Ctrl-S save", 20).is_some();
         send(&mut far.out, b"typed far away\x13");
@@ -14525,6 +14525,7 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
     // Nobody else gets in.
     let mut f = Far::ssh(port, Some(&bad), None);
     check!(f.ended(40) && f.all().contains("Permission denied"), "a key that is not trusted is refused", f.all());
+    let _ = local.until("remote: refused a key", 20);
     let r = local.run("remote status", 30);
     check!(r.contains(&bad_print) && r.contains("nobody"), "and `remote status` gives its fingerprint", r);
     for (key, what) in [(Some(rsa.as_path()), "an RSA key"), (None, "no key")] {

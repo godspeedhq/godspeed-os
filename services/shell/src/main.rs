@@ -12152,9 +12152,10 @@ fn cmd_remote(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(),
             ("add", file) if !file.trim().is_empty() => {
                 let mut pbuf = [0u8; PATH_MAX];
                 let Some(path) = resolve_or_err(ctx, cwd, file.trim(), &mut pbuf) else { return Err(ShellError::Unknown) };
-                let mut b = [0u8; 240];
+                // Room for an RSA key of 4096 bits, so that it is refused for what it is and not for its length.
+                let mut b = [0u8; 1024];
                 let Some(n) = fs_read_file(ctx, path, &mut b, 10) else {
-                    term::println_fmt(ctx, format_args!("remote: cannot read {} - a .pub file with an Ed25519 key is one short line", file.trim()));
+                    term::println_fmt(ctx, format_args!("remote: cannot read {} - it should be a .pub file, which is one line", file.trim()));
                     return Err(ShellError::FileNotFound);
                 };
                 let line = core::str::from_utf8(&b[..n]).unwrap_or("").lines().next().unwrap_or("");
