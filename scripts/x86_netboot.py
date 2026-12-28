@@ -137,6 +137,11 @@ def main():
                 if reply and (s is boot or options(packet).get(53) == b"\x01"):
                     s.sendto(reply, who if s is boot else ("255.255.255.255", 68))
                     print("it asked where to boot from; answered", flush=True)
+                elif packet[28:34] == mac:
+                    # Said, because a machine that asks in a way this does not serve looks the same as one that never asked.
+                    o = options(packet)
+                    print("it sent a request of type %s as %r; left to the router" % (o.get(53, b"").hex(), o.get(60, b"")[:40]),
+                          flush=True)
                 continue
             if packet[:2] != b"\0\1":
                 continue
