@@ -187,7 +187,7 @@ fn main() {
     // (x86-only fault module).
     let arm_built: &[&str] = &[
         "events", "recorder", "copier", "ask", "godspeed-pm", "console", "ping", "pong", "supervisor", "shell",
-        "observe", "chaos", "mem-pressure",
+        "observe", "chaos", "mem-pressure", "chaos-work",
         "counter", "greet", "upper", "roster",
         "reply-server", "asker", "resource-server", "holder",
         // The userspace USB host driver (arm32 Phase 2, since completed): the whole Pi 2 USB stack -
@@ -258,7 +258,7 @@ fn main() {
     // console, and is embedded so the service set does not differ per arch without a reason.
     let aarch64_built: &[&str] = if aarch64_demo {
         &["events", "recorder", "copier", "ask", "godspeed-pm", "console", "time", "control", "ping", "pong", "supervisor", "shell",
-          "chaos", "observe", "mem-pressure",
+          "chaos", "observe", "mem-pressure", "chaos-work",
           "block-driver", "fs", "nic-driver", "net-stack", "xhci", "hw-enumerator",
           // The Pi 4's onboard radio, over SDIO: on aarch64, the board with a WiFi part soldered to an SD
           // host controller (the VisionFive's is in its own list), and the Pi 2's dongle is a different problem
@@ -276,7 +276,7 @@ fn main() {
         // `chaos` and `observe` are not demo services: chaos is how the port is proven to survive
         // carnage, and observe is how it is watched while it does. Both are arch-neutral.
         &["events", "recorder", "copier", "ask", "godspeed-pm", "console", "time", "control", "supervisor", "shell",
-          "chaos", "observe", "mem-pressure",
+          "chaos", "observe", "mem-pressure", "chaos-work",
           "block-driver", "fs", "nic-driver", "net-stack", "xhci", "hw-enumerator",
           // See the demo arm above. Present in BOTH arms because both can ship, which is the trap
           // `service_embed_check.embedded_arms` refuses to union away.
