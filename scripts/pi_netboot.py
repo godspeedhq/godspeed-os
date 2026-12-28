@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Boot the Pi 2 on a new image over the network, without moving its card (backlog/150).
+"""Boot a Pi 2 or a Pi 4 on a new image over the network, without moving its card (backlog/150).
 
     py scripts/board_console.py open --allow-danger          # in a window of its own, first
     py scripts/board.py pi2 --development                    # build the image
-    py scripts/pi_netboot.py                                 # boot it: about a minute
+    py scripts/pi_netboot.py                                 # boot it: about a minute (`--board pi4` for that one)
 
 It asks the Pi to reboot, answers its boot loader, sends it the files and waits for `gsh>`. `--power` when the Pi is off
 or not answering: switch it on by hand once this says it is ready.
 
 The Pi 2 cannot do this by itself. `bootcode.bin` can, when the card holds it and neither `config.txt` nor `start.elf`:
-it looks for a USB disk to boot, then asks the network. docs/pi2-deploy.md says how to make a card that does. This
+it looks for a USB disk to boot, then asks the network. docs/pi2-deploy.md says how to make a card that does. The Pi 4
+can, with no card in it, once its boot order names the network: docs/pi4-netboot.md. This
 program answers beside the router: the router gives the Pi its address, and this says where the files are. It answers
-only a Raspberry Pi of that age, by its network chip's number, and hands out only the files named in BUILD and FILES.
+only a Raspberry Pi of that model, by its network chip's number, and hands out only the files named in BOARDS.
 The firmware comes from a copy of the card in build/pi-card. Nothing checks who asks, so it is for a network you trust.
 """
 import argparse
@@ -30,9 +31,17 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from visionfive_netboot import board, send  # noqa: E402
 
 CARD = os.path.join(ROOT, "build", "pi-card")
-BUILD = {"kernel7.img": "kernel7.img", "config.txt": "config-pi2.txt"}
-FILES = re.compile(r"(start\.elf|fixup\.dat|cmdline\.txt|bcm27\d\d-rpi-2-b\.dtb)$")
-PI_MAC = b"\xb8\x27\xeb"
+# For each board: its kernel's name, what is served from build/ and under which name there, what from the copy of the
+# card, how its network chip's number begins, and what is seen when it has taken the reboot.
+BOARDS = {
+    "pi2": ("kernel7.img", {"kernel7.img": "kernel7.img", "config.txt": "config-pi2.txt"},
+            re.compile(r"(start\.elf|fixup\.dat|cmdline\.txt|bcm27\d\d-rpi-2-b\.dtb)$"),
+            (b"\xb8\x27\xeb",), "Found SD card"),
+    "pi4": ("godspeed8.img", {"godspeed8.img": "kernel8.img", "config.txt": "config-pi4.txt"},
+            re.compile(r"(start4\.elf|fixup4\.dat|cmdline\.txt|bcm2711-rpi-4-b\.dtb|overlays/(overlay_map\.dtb|disable-bt\.dtbo))$"),
+            (b"\xdc\xa6\x32", b"\xe4\x5f\x01", b"\xd8\x3a\xdd", b"\x2c\xcf\x67"), "rebooting"),
+}
+KERNEL, BUILD, FILES, PI_MACS, RESTARTED = BOARDS["pi2"]
 MAGIC = b"\x63\x82\x53\x63"
 
 
@@ -63,7 +72,7 @@ def options(packet):
 
 def offer(packet, ip):
     """The answer to one DISCOVER from a Pi's boot loader, or None if it is not one. It offers no address."""
-    if len(packet) < 244 or packet[0] != 1 or packet[236:240] != MAGIC or packet[28:31] != PI_MAC:
+    if len(packet) < 244 or packet[0] != 1 or packet[236:240] != MAGIC or packet[28:31] not in PI_MACS:
         return None
     o = options(packet)
     if o.get(53) != b"\x01" or not o.get(60, b"").startswith(b"PXEClient"):
@@ -79,18 +88,21 @@ def offer(packet, ip):
 
 
 def main():
+    global KERNEL, BUILD, FILES, PI_MACS, RESTARTED
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--board", choices=sorted(BOARDS), default="pi2")
     ap.add_argument("--ip", help="this PC's address on the Pi's network")
     ap.add_argument("--power", action="store_true", help="the Pi will be switched on by hand; do not ask it to reboot")
     ap.add_argument("--secs", type=int, default=300, help="how long to wait for the Pi")
     a = ap.parse_args()
+    KERNEL, BUILD, FILES, PI_MACS, RESTARTED = BOARDS[a.board]
     ip = a.ip
     if not ip:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("192.0.2.1", 9))           # sends nothing: it only asks which address would be used
         ip = s.getsockname()[0]
         s.close()
-    for need in ("start.elf", "fixup.dat", "config.txt", "kernel7.img"):
+    for need in ("start.elf" if a.board == "pi2" else "start4.elf", "config.txt", KERNEL):
         if find(need) is None:
             sys.exit("pi_netboot: no %s to serve" % need)
     dhcp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -106,7 +118,7 @@ def main():
         sys.exit("pi_netboot: cannot serve on %s port 69 (%s) - is another TFTP server running?" % (ip, e))
     print("pi_netboot: at %s, for %d s.%s" % (ip, a.secs, " Switch the Pi on now." if a.power else ""), flush=True)
     if not a.power:
-        board("reboot now", "Found SD card", 60)
+        board("reboot now", RESTARTED, 60)
     end, sending, quiet = time.time() + a.secs, [], time.time()
     while time.time() < end:
         for s in select.select([dhcp, tftp], [], [], 0.5)[0]:
@@ -119,7 +131,7 @@ def main():
                 if answer:
                     dhcp.sendto(answer, ("255.255.255.255", 68))
                     print("the Pi asked where to boot from; answered", flush=True)
-                elif packet[28:31] == PI_MAC:
+                elif packet[28:31] in PI_MACS:
                     print("a Pi asked for an address only (type %s); left to the router" % options(packet).get(53), flush=True)
                 continue
             if packet[:2] != b"\0\1":
@@ -140,7 +152,7 @@ def main():
         # transfer of the kernel ending proves nothing; it has what it wants when it has asked for nothing for a while.
         if any(t.is_alive() for _, t in sending):
             quiet = time.time()
-        if sum(n == "kernel7.img" for n, _ in sending) > 1 and time.time() - quiet > 5:
+        if sum(n == KERNEL for n, _ in sending) > 1 and time.time() - quiet > 5:
             board("", "gsh>", 60)
             print("pi_netboot: the Pi has it, and is at gsh>")
             return 0
