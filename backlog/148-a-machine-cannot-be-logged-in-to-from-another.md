@@ -1,7 +1,7 @@
 # 148. A machine cannot be logged in to from another: `remote`, over SSH
 
 **Status: OPEN (2026-12-26).** The library is tried and chosen (2026-12-27, below): an ordinary `ssh` client logs in by key.
-`remote` is built and logs in on the VisionFive 2 (2026-12-28), in test images only.
+`remote` is built and logs in on the VisionFive 2, the Pi 2 and the T630 (2026-12-28), in test images only. The Pi 4 is owed.
 
 ## What is missing
 
@@ -70,7 +70,7 @@ about 1 ms on the VisionFive, and without it OpenSSH warns at every login, so it
 - **Stack: about 50 KiB** at the deepest, by adding the largest frames (the session with its two 4 KiB buffers, then ML-KEM's
   20 KiB). A service has 256 KiB.
 
-Run on the Pi 2 since (below). Not run on the Pi 4 or a real x86 machine.
+Run on the Pi 2 and the T630 since (below). Not run on the Pi 4.
 
 ## What the trial says about the design
 
@@ -187,6 +187,21 @@ The order, each step tested before the next:
    in QEMU (62 of 62) and on the VisionFive 2 at `71892474` (21 of 21). The
    question is asked by a command, `remote keys wait <name>`, and not by `remote on` as first agreed: an unknown caller then
    never puts a question over what somebody is typing.
+
+## `remote` on the T630 (2026-12-28)
+
+The image of `7ffd944c` with `remote` in it, booted from the network, by cable: `py scripts/board.py x86 --development --remote`,
+a flag the x86 build did not have until now. Approving a key at the screen: 21 of 21. Logging in from OpenSSH: every check
+passed, `edit`, a pipe, a stranger refused and a window that changes size among them. After a reboot it was still on and let the
+same key in. The key was then removed and `remote` turned off.
+
+| Measured on the T630 | |
+|---|---|
+| One command, connection to end | 360 to 982 ms, ten times |
+| A typed key coming back, on average | 42 ms |
+| 29,965 bytes of output | 0.1 s |
+| Memory of `remote-shell` | 1,253,376 bytes |
+| Memory of `remote` | 491,520 bytes |
 
 ## `remote` on the Pi 2 (2026-12-28)
 

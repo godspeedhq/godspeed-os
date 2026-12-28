@@ -1617,7 +1617,13 @@ fn cmd_image(mode: &str) {
             if std::env::var("GODSPEED_DEVELOPMENT_KEY").is_ok_and(|k| !k.is_empty()) {
                 println!("image: GODSPEED_DEVELOPMENT_KEY is set - a DEVELOPMENT IMAGE, never to be released");
             }
-            cmd_build_bare_metal()
+            // `board.py x86 --remote`, as `arm_build.py` and `riscv_build.py` read the same flag.
+            if std::env::var("GODSPEED_REMOTE").is_ok_and(|r| !r.is_empty()) {
+                println!("image: GODSPEED_REMOTE is set - a TEST IMAGE that can be logged in to (backlog/148)");
+                cmd_build_remote()
+            } else {
+                cmd_build_bare_metal()
+            }
         }
         "iommu-fault" => cmd_build_iommu_fault(),
         "blockdev"    => cmd_build_blockdev(),
@@ -3089,17 +3095,22 @@ fn run_adopt_storm_test() {
     crate::shell_test::run_adopt_storm(&image_path, persist, 4);
 }
 
+/// The bare-metal set plus `remote` and `remote-shell`, logging in over SSH (backlog/148). In no ordinary image yet.
+fn cmd_build_remote() {
+    let ok = std::process::Command::new("cargo")
+        .args(["build", "--release", "-p", "remote", "--target", "x86_64-unknown-none"])
+        .status().is_ok_and(|s| s.success());
+    if !ok { eprintln!("build: remote FAILED"); std::process::exit(1); }
+    cmd_build_bare_metal_with("remote-test");
+}
+
 /// `osdev test remote-shell` (backlog/148): the shell serving a caller on another machine while the local shell goes on.
 /// The connection is plain TCP with no login, so `remote` is built and embedded for this test alone.
 fn run_remote_shell_test() {
     println!("\n=== remote-shell: a shell for a caller on another machine ===");
     // This image holds `remote`, so its shell lists what `remote` links (`about sbom`).
     std::env::set_var("GODSPEED_REMOTE", "1");
-    let ok = std::process::Command::new("cargo")
-        .args(["build", "--release", "-p", "remote", "--target", "x86_64-unknown-none"])
-        .status().is_ok_and(|s| s.success());
-    if !ok { eprintln!("build: remote FAILED"); std::process::exit(1); }
-    cmd_build_bare_metal_with("remote-test");
+    cmd_build_remote();
     let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
     if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
     let limine_dir = std::path::Path::new("tools/limine");

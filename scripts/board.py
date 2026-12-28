@@ -151,12 +151,15 @@ def main():
     development = "--development" in extra
     extra = [a for a in extra if a != "--development"]
     os.environ["GODSPEED_DEVELOPMENT_KEY"] = development_key() if development else ""
+    if board == "x86":
+        # `osdev` reads it from the environment, as it does the key above; the other two take the flag themselves.
+        os.environ["GODSPEED_REMOTE"] = "1" if "--remote" in extra else ""
     for a in extra:
-        if a == "--remote" and board in ("visionfive", "pi2"):
+        if a == "--remote" and board in ("visionfive", "pi2", "x86"):
             continue
         if a not in ("--crash-window",):
             fail("unknown flag %r. The flags are --crash-window, --card <script>, --development and, on\n"
-                 "        the visionfive and the pi2, --remote (logging in over SSH, backlog/148).\n"
+                 "        the visionfive, the pi2 and x86, --remote (logging in over SSH, backlog/148).\n"
                  "        A board image is ALWAYS release - there is deliberately no way to ask\n"
                  "        for debug, because a debug kernel has faulted a board." % a)
 
@@ -219,6 +222,9 @@ def main():
     if development:
         print("")
         print("  *** DEVELOPMENT IMAGE - built-in services can be replaced from a file. Never release it. ***")
+    if "--remote" in extra:
+        print("")
+        print("  *** TEST IMAGE - it can be logged in to over SSH once `remote on` is typed (backlog/148) ***")
     if "--crash-window" in extra:
         print("")
         print("  *** CRASH-WINDOW IMAGE - NOT A NORMAL ONE ***")
