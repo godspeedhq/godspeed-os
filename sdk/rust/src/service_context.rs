@@ -3985,12 +3985,10 @@ impl ServiceContext {
     /// with no `events` cap does nothing here; `events` itself holds no cap to itself, so its own
     /// logging cannot recurse into the sink.
     ///
-    /// NO REACQUIRE ON FAILURE, deliberately, unlike `metric` and `trace_emit`. The cap slot is shared
-    /// between all three, and those two already refresh it after a sink restart - `count_recv`
-    /// publishes every 64 messages, so the slot heals on its own. Reacquiring from inside the LOGGING
-    /// path is the one place it could bite: a reacquire that itself wanted to report something would
-    /// re-enter here. Dropping a copy costs a line of queryable scrollback and nothing else, because
-    /// serial already has it.
+    /// A RESTARTED SINK IS REACQUIRED HERE TOO, as `metric` and `trace_emit` do (14.3). It was left to those two until
+    /// 2026-12-28, and a service that uses neither, the supervisor, sent every later line to the first sink it ever knew
+    /// (`backlog/86`). Only a dead sink is reacquired; a full one loses the line. A reacquire logs only when it has to drop
+    /// another peer's capability, and the copy of that line finds `events` in the cache, so this cannot go round twice.
     #[inline]
     fn log_copy(&self, text: &[u8]) {
         let slot = crate::trace::sink_slot();
@@ -3999,7 +3997,14 @@ impl ServiceContext {
         }
         let mut buf = [0u8; 1 + crate::trace::PEER_LEN + crate::trace::LOG_TEXT_MAX];
         let n = crate::trace::encode_log(text, &mut buf);
-        let _ = self.try_send_by_handle(CapHandle(slot), &crate::ipc::Message::from_bytes(&buf[..n]));
+        let copy = crate::ipc::Message::from_bytes(&buf[..n]);
+        if !matches!(self.try_send_by_handle(CapHandle(slot), &copy), Err(IpcError::EndpointDead | IpcError::CapError(crate::capability::CapError::CapRevoked))) {
+            return;
+        }
+        if let Ok(fresh) = self.reacquire_cap_detail(crate::trace::SINK_NAME) {
+            crate::trace::set_sink_slot(fresh.0);
+            let _ = self.try_send_by_handle(fresh, &copy);
+        }
     }
 
     /// Log a string via the kernel ring buffer and serial (syscall 5, requires the log_write cap).

@@ -27,7 +27,7 @@ EHCI_MMIO_BASE
 EMMC_DATA
 ETH_P_8021Q
 FB_READBACK_CHEAP
-FEATURE_SDIO_CLOCK_V3              # AICSemi aic8800 bsp (StarFive's linux JH7110_VisionFive2_6.12.y_devel, drivers/net/wireless/aic8800D80): 5 MHz there, 150 MHz in radxa-pkg/aic8800; the bus clock aic.rs takes (backlog/135) - external, 26.14
+FEATURE_SDIO_CLOCK_V3              # AICSemi aic8800 bsp (StarFive's linux JH7110_VisionFive2_6.12.y_devel, drivers/net/wireless/aic8800D80): 5 MHz there, 150 MHz in radxa-pkg/aic8800; the bus clock aic.rs takes (backlog/fixed/135) - external, 26.14
 GET_BOARD_MAC_ADDRESS
 GMAC0_RMII_RTX
 GMAC_CONFIG_ACS
@@ -427,8 +427,8 @@ dw_mci_probe                       # Linux dw_mmc.c, whose FIFO-depth warning dw
 dw_mci_ctrl_reset                  # Linux drivers/mmc/host/dw_mmc.c, the controller reset services/wifi-driver/src/dwmmc.rs copies - external, 26.14
 dw_mci_prepare_command             # Linux dw_mmc.c, the command-flag rules dwmmc.rs copies (STOP for CMD0 and the CCCR abort, HOLD_REG) - external, 26.14
 dw_mci_setup_bus                   # Linux dw_mmc.c, the clock-change sequence dwmmc.rs copies - external, 26.14
-dw_mci_set_ios                     # Linux dw_mmc.c, where the host's bus width (CTYPE) is set; dwmmc.rs set_bus_width_4 follows it (backlog/135) - external, 26.14
-SDMMC_CTYPE_4BIT                   # Linux dw_mmc.h, the CTYPE bit for a 4-bit bus that dwmmc.rs's CTYPE_4BIT names (backlog/135) - external, 26.14
+dw_mci_set_ios                     # Linux dw_mmc.c, where the host's bus width (CTYPE) is set; dwmmc.rs set_bus_width_4 follows it (backlog/fixed/135) - external, 26.14
+SDMMC_CTYPE_4BIT                   # Linux dw_mmc.h, the CTYPE bit for a 4-bit bus that dwmmc.rs's CTYPE_4BIT names (backlog/fixed/135) - external, 26.14
 dw_mci_start_command               # Linux dw_mmc.c, how dwmmc.rs issues a command - external, 26.14
 mci_send_cmd                       # Linux dw_mmc.c, the controller-only (clock update) command dwmmc.rs copies - external, 26.14
 DW_MMC_CARD_NEED_INIT              # Linux dw_mmc.h flag, cited for the INIT bit on a card's first command (dwmmc.rs) - external, 26.14

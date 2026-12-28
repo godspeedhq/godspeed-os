@@ -122,7 +122,7 @@ const IDENT_HZ: u32 = 400_000;
 /// It is NOT the 49.5 MHz the vendor kernel's log gives, which this constant said until 2026-12-27: the device tree
 /// asks Linux for 50 MHz, so Linux sets that same divider to 8. Believing it made every card clock four times the
 /// one written down. MEASURED on the board: with the divider that figure called 4.95 MHz, 1000 reads moved
-/// 10,856,448 bytes in 4.53 s on ONE data line, 19.2 Mbit/s, which only 19.8 MHz carries (`backlog/135`).
+/// 10,856,448 bytes in 4.53 s on ONE data line, 19.2 Mbit/s, which only 19.8 MHz carries (`backlog/fixed/135`).
 pub const CIU_HZ: u32 = 198_000_000;
 
 const CONTROL_WAIT: Budget = Budget::ms(500);

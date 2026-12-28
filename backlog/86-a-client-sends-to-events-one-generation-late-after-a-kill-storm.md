@@ -1,6 +1,6 @@
 # 86. Some client sends to `events` one generation late for about 30 s after a kill storm
 
-**Status: OPEN, 2026-10-13; the caller is NAMED on the kernel's line since 2026-12-11 (below), the repeating sender not yet reproduced.** Moved out of `backlog/fixed/73` when that entry was closed: it was the
+**Status: OPEN, 2026-10-13: cause found and fix built 2026-12-28 (the last section), owed the Pi 4.** Moved out of `backlog/fixed/73` when that entry was closed: it was the
 residual recorded there as "not this bug", and recorded nowhere else.
 
 ## Evidence
@@ -53,3 +53,16 @@ happen in QEMU.
 **Next step:** the Pi 4, `selfcheck` (whose `40-persist.gsh` storms `events`), and read `by=` on the
 repeating line. If it is the supervisor, read where it sends to `events` and whether that path
 reacquires (14.3).
+
+## 2026-12-28: it is the supervisor, and it never stopped
+
+`chaos kill-storm events 10` on the Pi 4 (`ae926a7c`): 30 lines from the supervisor, three for each kill, every one with the
+capability of the very first `events` (`cap=3`) while the record went from 336 to past 370. Every other sender missed once or
+twice and moved on.
+
+The three are the supervisor's own log lines ("died, restarting", "name-map +", "restarted"). A service offers `events` a copy
+of each line it logs (`log_copy` in the SDK), for `events log`. That path did not reacquire, on the reasoning that the metric and
+trace paths, which share its slot, soon would. The supervisor uses neither. So after the first restart of `events`, no line of
+the supervisor's was in `events log` again, and nothing said so. The lines on serial and in the kernel's ring were never affected.
+
+**The fix:** `log_copy` reacquires `events` by name when it finds it dead, and offers the line once more.

@@ -1,6 +1,6 @@
 # 135. The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
 
-**Status: OPEN (2026-12-17). Step 1 (the vendor's 4.95 MHz) carded at `18303cd8`: the radio about 8 times faster,
+**Status: CLOSED (2026-12-28), the Pi 4 and the dongle run too (the last section). Opened 2026-12-17. Step 1 (the vendor's 4.95 MHz) carded at `18303cd8`: the radio about 8 times faster,
 and kept. Step 2 (the 4-bit bus) carded and taken back, then KEPT on 2026-12-27 once the clock was understood: the
 radio about twice as fast down and four times up (the last section).** Taken up from `backlog/93` on the operator's word, after the
 card round at `0ba68d1e`: "wifi on the vision5 is dog slow".
@@ -125,4 +125,13 @@ On 2026-12-22 Cloudflare gave 1.0 down and about 0.48 up.
 **Tried and not kept: a 128 KiB window.** 0.7, 0.7, 1.0 MiB/s down from Cloudflare with the radio's queue turning frames
 away, and 0.9, 1.0, 1.2 with a queue of 128 slots, against 1.8 to 2.1 at 64 KiB before and after.
 
-**Owed:** a card for the Pi 4 and for a dongle. The batch reaches their radios too, and neither has run it.
+## The Pi 4 and the dongle, 2026-12-28
+
+Both radios of the Pi 4 at `89b5277f`, which take the same batch, in MiB/s:
+
+| | local, down | local, up | Cloudflare, down | Cloudflare, up |
+|---|---|---|---|---|
+| its own radio (CYW43455) | 2.9 | 2.0 | 2.1 | 1.4 |
+| the USB dongle | 1.0, 1.2 | 1.2, 1.3 | 0.9 | 1.0 |
+
+Nothing failed, and neither driver restarted. That was the last thing owed.

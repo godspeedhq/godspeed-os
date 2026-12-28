@@ -486,7 +486,7 @@ impl Radio {
     /// What the radio has waiting, in ONE exchange (op 0x13), written into `out` as this driver's own batch reply:
     /// `[count, (len u16 LE, frame) x count]`. Returns `(count, bytes of out)`, and `(0, 1)` when it has nothing or
     /// did not answer. A frame at a time cost an exchange each and one more to find nothing, which was most of a
-    /// download over the VisionFive's radio (`backlog/135`).
+    /// download over the VisionFive's radio (`backlog/fixed/135`).
     pub(crate) fn rx_batch(&mut self, ctx: &ServiceContext, out: &mut [u8]) -> (u8, usize) {
         out[0] = 0;
         let Some(r) = self.rpc(ctx, &Message::from_bytes(&[0x13])) else { return (0, 1) };

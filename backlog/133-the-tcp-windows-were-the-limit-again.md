@@ -154,7 +154,7 @@ under the old copies. Tried again over the cable, three runs each, back to back:
 | 64 KiB | 1.7, 1.7, 1.7 MiB/s | 3.8, 5.0, 3.9 |
 | 256 KiB | 4.1, 3.6, 2.6 | 3.7, 4.9, 5.3 |
 
-256 KiB is kept: the radio's upload was no lower with it (`backlog/135`). Not tried over a USB dongle, where it was slower
+256 KiB is kept: the radio's upload was no lower with it (`backlog/fixed/135`). Not tried over a USB dongle, where it was slower
 in December.
 
 ## Evidence owed

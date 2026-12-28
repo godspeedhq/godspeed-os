@@ -86,7 +86,7 @@ pub const RCV_BIG: usize = 256 * 1024;
 /// [`RCV_SMALL`], 8 KiB, before 32: a 10 MB download over the Pi 4's radio came down at 208 KiB/s, 25 s of
 /// its 46 waiting for data (backlog/93, 2026-10-21).
 ///
-/// **128 was tried on the VisionFive, 2026-12-27, and is slower** (`backlog/135`): the radio's queue turned frames
+/// **128 was tried on the VisionFive, 2026-12-27, and is slower** (`backlog/fixed/135`): the radio's queue turned frames
 /// away, and with a queue made to hold them the download was still about half as fast, with more gaps.
 pub const RCV_RADIO: usize = 64 * 1024;
 /// The most a connection over a USB DONGLE's radio offers: 32 KiB, unscaled, half of [`RCV_RADIO`].

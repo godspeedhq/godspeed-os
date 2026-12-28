@@ -89,7 +89,7 @@ fn wr(h: &dyn SdioHost, func: u8, reg: u32, v: u8) -> bool {
 /// StarFive's build of the vendor driver runs it at 4.95 MHz on this board (`FEATURE_SDIO_CLOCK_V3` is 5 MHz in
 /// its `aic8800D80_bsp/aic_bsp_driver.h`; Radxa's says 150 MHz), and until 2026-12-27 this driver believed it did
 /// the same, with the input clock written down four times too low. 19.8 MHz is what every run since `18303cd8`
-/// really used, so it is what is proven here. "Two cards at 25 MHz left the radio down" (`backlog/135`) were cards
+/// really used, so it is what is proven here. "Two cards at 25 MHz left the radio down" (`backlog/fixed/135`) were cards
 /// at 99 MHz, by the same mistake.
 ///
 /// Set at the vendor's point, straight after CCCR `0xF2` and before any firmware (`aicwf_sdiov3_func_init`).

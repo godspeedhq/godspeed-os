@@ -393,10 +393,10 @@ firmware, the clock is set to that, and nothing raises it again (the runtime dri
 image this radio runs on 4 data lines at 4.95 MHz, about 2.5 MB/s of bus, where this driver ran 1 line at
 400 kHz, about 50 KB/s.
 
-That is also why the two 25 MHz cards failed (`backlog/135`): nothing on this board runs the chip that fast.
+That is also why the two 25 MHz cards failed (`backlog/fixed/135`): nothing on this board runs the chip that fast.
 The driver now does the vendor's step at the vendor's point (`aic::setup`, `BUS_HZ`), still on one
 data line: that took the radio from 103 to about 800 KiB/s down. A 4-bit bus was carded and taken back; it
-was no faster and the upload fell to a quarter, unexplained (`backlog/135`).
+was no faster and the upload fell to a quarter, unexplained (`backlog/fixed/135`).
 
 **The clocks above that are ours, corrected (2026-12-27).** The controller's input clock here is 198 MHz, not 49.5. The
 vendor's figure is right for Linux, which sets the generator's divider to 8 when the device tree asks it for 50 MHz;
@@ -407,7 +407,7 @@ identification runs at a true 400 kHz, and the bus at the 19.8 MHz every card si
 default speed.
 
 **And it runs on four data lines.** Tried again with the clock right, the same 1000 reads take 1.04 s for 9,493,504
-bytes, 4.4 times faster, and this time the upload rose too (`backlog/135`).
+bytes, 4.4 times faster, and this time the upload rose too (`backlog/fixed/135`).
 
 ## 6. Talking to the firmware
 

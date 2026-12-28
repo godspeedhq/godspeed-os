@@ -1,6 +1,6 @@
 # 154: the USB WiFi dongle is slow, and all but stops on a busy channel
 
-**Status: FIXED (2026-12-27): proven on the VisionFive and the Pi 2 (2026-12-28, 760 KiB/s down: `backlog/fixed/137`). The Pi 4 and the x86 machines have not run it.**
+**Status: FIXED (2026-12-27): proven on the VisionFive and the Pi 2 (2026-12-28, 760 KiB/s down: `backlog/fixed/137`). The Pi 4 at `89b5277f` (2026-12-28): 1.0 and 1.2 MiB/s down, 1.2 and 1.3 up. The x86 machines have not run it.**
 
 The dongle is an RTL8188CUS: 2.4 GHz, one antenna.
 
