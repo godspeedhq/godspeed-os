@@ -39,4 +39,5 @@ Nothing in the kernel. The writer asks.
   checked, none wrong. All 25 filesystem suites pass.
 - **The cost:** 10 MB copied on a USB stick in 18.0, 18.0 and 20.6 s before, and 20.7, 17.7 and 19.6 s after.
 
-Still owed a run on hardware: the Pi 2, the Pi 4 and the x86 boards.
+The Pi 2 has run it (2026-12-28): `dwc2` killed 60 times and three all-services storms, 68 file checks, none wrong. Still owed a
+run on hardware: the Pi 4 and the x86 boards.

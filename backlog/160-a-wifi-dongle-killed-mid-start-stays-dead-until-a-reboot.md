@@ -35,7 +35,22 @@ runs, in three minutes.
   address 0 (reg 0x0003 = 0x50, `MCU_FW_DL` = 0), reset the port and gave the address again; then the same with the 8051
   restarted. Every write succeeded and read back as written, and each time the address was still not answered.
 
+## The Pi 2 (2026-12-28)
+
+One of three all-services storms (`chaos max-carnage all-services 30 yes verify pace 1000`) left the dongle dead. `dwc2` was
+killed while `wifi-usb` was starting. The new one bound the dongle and the efuse read back, then the firmware download failed
+six times on the bus.
+
+- `wifi-usb` asked for a replug, and `dwc2` reset the port. The dongle did not answer after it.
+- **That was the only try.** `dwc2` may reset the port three times (`REPLUG_MAX`), but a reset that fails leaves no driver to ask
+  for the next one.
+- **The next start of `dwc2` brought it back,** 86 seconds later, by itself: it joined the network. So on this board it is not
+  dead until a reboot, as it is on the VisionFive, and `restart dwc2` is a way out.
+
 ## What is left
+
+On the Pi 2, trying the port again when a reset fails, with a pause between. Not built.
+
 
 Nothing tried in software revives it, so what remains is not to hang it. A bring-up killed after the firmware starts is the
 case to look at. A normal boot is not affected: it takes a second kill while the driver is still starting.

@@ -86,3 +86,17 @@ journal has no test yet.
   answered" about a delete as "deleted", and later called the old file, still there, wrong. A question without an answer
   now stays open, and is settled before the file is touched again.
 - **The dongle was real.** Killed in the middle of its bring-up it stops answering until a reboot: `backlog/160`.
+
+## The Pi 2 (2026-12-28)
+
+At `088a164a` and `d808ad9b`, cable, keyboard, stick and dongle in, `pace 1000` (`dwc2` alone at 1500):
+
+| Storm | Files checked | Wrong | Verdict |
+|---|---|---|---|
+| `dwc2`, 60 rounds | 22 | 0 | PASS |
+| all services, 30 rounds | 13 | 0 | PASS |
+| all services, 30 rounds, on a fresh boot | 17 | 0 | FAIL: `wifi-usb` not back (`backlog/160`) |
+| the same again, straight after | 16 | 0 | PASS |
+
+No panic in any. Memory came back in each. The endpoints rose from 29 to 31 to 33 and no further: at 33 the kernel gives out no more
+reply mailboxes, so this is the late-started services getting theirs, not a leak.

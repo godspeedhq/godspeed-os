@@ -1,7 +1,39 @@
 # 137. The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
 
-**Status: OPEN (2026-12-17). Not started; queued behind `backlog/135` and `backlog/fixed/136`, on the operator's word:
-"do you think the pi2 and pi4 need network bandwidth update like we're doing for the visionfive?" - yes.**
+**Status: OPEN (2026-12-28): built and measured on the Pi 2. Left: typing on its keyboard and replugging a device, by hand.**
+
+## The result (2026-12-28, `088a164a`)
+
+`net speed` against Cloudflare, in KiB/s, the same image and machine either side of the change:
+
+| Link | Download before | after | Upload before | after |
+|---|---|---|---|---|
+| Cable | 1,600 | 2,100 | 800 | 940 to 1,000 |
+| USB dongle | 400 | 760 | 345 | 605 to 625 |
+
+Against a computer on the same network the cable takes 2.6 to 2.7 MiB/s on a fresh boot, and 2.0 to 2.2 after storms.
+
+**The burst size named in the title was not the limit.** Linux's shape (37 packets, 18,944 bytes, a delay of 0x2000) was tried
+in place of ours, the driver restarted the same way for both, four runs each: 2.0 to 2.2 MiB/s with it, 1.8 to 2.2 without. It
+is not kept. The bursts did grow, to 6 KB each, with nothing lost.
+
+What was:
+
+- **A full queue kept its interrupt up,** and the driver slept a millisecond each time in place of answering the request that
+  would have emptied it: 12,255 sleeps in one run. The channel now stops asking until there is room: 3.
+- **The keyboard and the hub were asked on every pass,** 0.6 ms each. They are asked at their own intervals.
+- **A sleeping core missed its wake.** A program on the USB driver's core took the download at half speed (1.0 MiB/s), and
+  waited 14 of 25 seconds to be heard. The kernel now looks again with interrupts masked before it halts, as it does on the
+  Pi 4: 1.5 MiB/s, 7 seconds. `osdev test identity` passes, and storms on the board did not panic.
+- **Copying eight bytes at a time** helped neither the disk (79.8 s for 10 MB both ways) nor the cable by itself. It is kept: it
+  is fewer trips to memory the processor does not cache.
+
+## What limits it now
+
+- **One question brings at most two frames,** what a 4 KiB message holds, and takes 0.9 ms. That is about 3 MiB/s at best.
+- **The core shared with the USB driver is still the slow one.** The Pi 2's wake from another core ends a halt, and does not
+  interrupt a program that is running, which goes on to its next 10 ms tick. The reason is recorded in `arch/arm/irq.rs`.
+- **Upload is half the download,** and why is not known.
 
 ## What was seen
 
