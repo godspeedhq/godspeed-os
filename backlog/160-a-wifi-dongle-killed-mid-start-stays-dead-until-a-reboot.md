@@ -87,6 +87,12 @@ times in a pass, so each start of `xhci` keeps the disk and the keyboard waiting
 longest gap was 86 s. In every log kept, of 1,254 tries that got no answer, one was followed by a try that did, so most of that
 time is wasted. Not changed yet.
 
+## The T630 (2026-12-28)
+
+An all-services storm hung the dongle here too, in a socket of its own on the root hub: 20 rounds, 298 kills, no panic, 294 file
+checks and none wrong. The one fault it left was that `wifi-usb` did not come back. Each try to address it failed at once here
+(completion code 4, a transaction error) where the Pi 4 waits 1.8 s, so the disk's longest gap was 2.2 s and the network's 3.8.
+
 ## What is left
 
 On the Pi 2, all-services storms on the finished driver, until `wifi-usb` asks for its port to be switched off or enough have

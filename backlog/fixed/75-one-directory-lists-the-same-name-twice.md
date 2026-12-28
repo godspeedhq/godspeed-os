@@ -4,6 +4,10 @@
 the Pi 2. Seen twice on the Pi 2's USB stick, 2026-10-06 and 2026-12-24. The cause below produces exactly that listing. That it is what happened on that stick is likely and
 not shown.
 
+**The T630's disk had it too (2026-12-28):** four entries named `system` in `/`, the spares empty, the dated two from 2026-10-23
+and 2026-10-25, before the fix. The way out below cleared the three spares, and `drives check` then said the filesystem is
+consistent.
+
 ## The cause found (2026-12-24)
 
 `fs` looks a name up before it makes an entry (`dir_find`, `services/fs/src/main.rs`), and a directory block that could

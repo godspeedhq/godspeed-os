@@ -1,6 +1,6 @@
 # 168: a USB device cannot be turned off from the shell
 
-**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci` and proven on the Pi 4 and the VisionFive; `ehci` is to follow. It follows `backlog/160`.
+**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci` and proven on the Pi 4, the VisionFive and the T630; `ehci` is to follow. It follows `backlog/160`.
 
 ## What it is for
 
@@ -25,7 +25,6 @@ is the same event as a device pulled out.
 
 ## Left
 
-- `xhci` on an x86 machine.
 - The same for `ehci`.
 
 ## In `xhci`
@@ -39,6 +38,12 @@ one on the port beside it.
 - Two empty reads in a row are needed before a device that is off counts as pulled out.
 - A dongle the driver gives up on (`backlog/fixed/83`) shows as `off` too, and `on` retries it.
 - `osdev test usb-off` drives it: a stick on a root port, and a keyboard and a mouse with the same IDs behind a hub.
+
+## On the T630 (2026-12-28, `23f29660`)
+
+- **The dongle:** `wifi-usb` was stopped, and started again after `on`.
+- **The keyboard** was bound again and types. It left the dongle dead beside it, which is `backlog/fixed/170`, fixed the same day.
+- Its disk is not on USB, so no stick was tried.
 
 ## On the VisionFive (2026-12-28, `1bda3d5a`)
 
