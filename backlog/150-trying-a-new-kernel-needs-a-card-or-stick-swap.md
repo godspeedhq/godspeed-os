@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-28): the VisionFive, the Pi 2 and the Pi 4 boot an image over the network, in one command each. The rest is an idea to refine.**
+**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4 and the T630 boot an image over the network, in one command each. The rest is an idea to refine.**
 
 ## What is true today
 
@@ -70,23 +70,27 @@ tries things in, and the shipped order leaves the network out. The order was cha
   goes by the request now, in which a Pi 4 names itself (`4iPR`).
 - With nobody answering, the board goes round its order about every 40 s until somebody does.
 
-**An x86 machine does it in QEMU (2026-12-28), and has not been tried on hardware.** `scripts/x86_netboot.py`, on UEFI firmware
-with another DHCP server on the wire: the firmware asks, the router gives it an address, and the script says where the files are.
+**The T630 does it (2026-12-28), on the home network beside the router's DHCP.** `scripts/x86_netboot.py`: the firmware asks, the
+router gives it an address, and the script says where the files are. It reached `gsh>` with its USB stick out.
+
+- **The T630 asked as an old BIOS does, not as UEFI**, so it is served Limine's BIOS loader. The script serves both, and both reach
+  `gsh>` in QEMU. UEFI has not been tried on hardware.
+- **With the stick in, the T630 booted the stick**, though it had been set to boot from the network. Its boot order is still to be
+  looked at.
 
 - It answers one machine, by its network card's address: any PC in the house would ask in the same words.
 - **The Limine on the stick, 12.3.1, crashes this way.** It fetched the kernel and then faulted, before the kernel ran. Limine
   gives 12.3.3 as the release that fixed network boot. 12.12.0 reached `gsh>` with the same kernel and settings, so the script
   serves that one, held to its checksum. The stick and the releases stay at 12.3.1.
 - `board.py x86` keeps the kernel it put in the stick's image, since a test suite's build replaces the one under `target/`.
-- The machine's firmware must be set, once, to try the network before its stick.
 
 **To find out, from each board's documents and then on the board:**
 
-1. Whether the T630's firmware can network boot as the Wyse's does.
+1. Whether the T630's firmware can network boot as the Wyse's does. (It can: above.)
 2. Whether the VisionFive's U-Boot, whose environment is the compiled-in default, can be made to fetch over the
    network from the card's own boot menu file, without changing its flash. (By serial it can: above.)
 3. Whether the Pi 4 can. (It can: below.)
-4. Whether x86 can do it on the home network, beside the router's DHCP, instead of on a separate switch. The
+4. Whether x86 can do it on the home network, beside the router's DHCP, instead of on a separate switch. (It can: above.) The
    VisionFive can, because its U-Boot is told the server's address and does not need DHCP to name it.
 5. What each board does when the PC does not answer. It should boot its card or stick as it does now. (The Pi 2 cannot: above.)
 

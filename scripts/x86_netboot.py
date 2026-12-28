@@ -31,17 +31,22 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from pi_netboot import MAGIC, options  # noqa: E402
 from visionfive_netboot import board, send  # noqa: E402
 
-LOADER = "BOOTX64.EFI"
 KERNEL = "kernel.elf"
 CONF = b"timeout: 0\n\n/GodspeedOS\n    protocol: limine\n    kernel_path: boot():/kernel.elf\n"
 # A LIMINE OF ITS OWN, newer than the 12.3.1 on the stick, which crashes in a UEFI network boot as soon as it has the kernel
 # (Limine's own notes give 12.3.3 as the release that fixed it). Held to its checksum, since it is fetched by hand.
 LIMINE = "12.12.0"
-LOADER_SHA256 = "b44200c2eea9016fbe4df96b532a2f76dcd46401ea41c381cb9e9b965052b75c"
+LOADERS = {
+    "BOOTX64.EFI": "b44200c2eea9016fbe4df96b532a2f76dcd46401ea41c381cb9e9b965052b75c",
+    "limine-bios-pxe.bin": "33f630e288fca9ce1bc341ca904f3d2986f89a2e9937f908f0e39fa0ad257953",
+    "limine-bios.sys": "b1bba82bcb9088ea9d0b6089598aaa0c5fff0f26b0820b9babeb50146b408e55",
+}
 # What `board.py x86` leaves: the kernel that went into the stick's image. Not the one under target/, which a test
 # suite's build replaces.
-FILES = {LOADER: ("build", "x86-net", "BOOTX64.EFI"), KERNEL: ("build", "kernel-x86.elf")}
-UEFI_X64 = (7, 9)                         # the two numbers UEFI firmware on x86-64 gives itself (RFC 4578)
+FILES = {n: ("build", "x86-net", n) for n in LOADERS} | {KERNEL: ("build", "kernel-x86.elf")}
+# What a machine calls itself (RFC 4578), and the file it is told to fetch: 0 is the old BIOS way, which is how the T630
+# asks, and 7 and 9 are UEFI on x86-64. The BIOS one then asks for limine-bios.sys itself.
+FIRST = {0: "limine-bios-pxe.bin", 7: "BOOTX64.EFI", 9: "BOOTX64.EFI"}
 
 
 def find(name):
@@ -65,11 +70,12 @@ def answer(packet, ip, mac):
     o = options(packet)
     if not o.get(60, b"").startswith(b"PXEClient") or o.get(53) not in (b"\x01", b"\x03"):
         return None
-    if len(o.get(93, b"")) < 2 or struct.unpack("!H", o[93][:2])[0] not in UEFI_X64:
+    first = FIRST.get(struct.unpack("!H", o[93][:2])[0]) if len(o.get(93, b"")) >= 2 else None
+    if first is None:
         return None
     me = socket.inet_aton(ip)
     out = struct.pack("!BBBB", 2, 1, 6, 0) + packet[4:8] + b"\0\0" + packet[10:12] + packet[12:16] + bytes(4) + me
-    out += bytes(4) + packet[28:44] + bytes(64) + LOADER.encode().ljust(128, b"\0") + MAGIC
+    out += bytes(4) + packet[28:44] + bytes(64) + first.encode().ljust(128, b"\0") + MAGIC
     # Option 43, "discovery control" 8: take the file named here, and look for no other boot server.
     for tag, value in ((53, b"\x02" if o[53] == b"\x01" else b"\x05"), (54, me), (60, b"PXEClient"),
                        (97, o.get(97)), (43, b"\x06\x01\x08\xff")):
@@ -98,9 +104,10 @@ def main():
     a = ap.parse_args()
     if find(KERNEL) is None:
         sys.exit("x86_netboot: no %s to serve - run `py scripts/board.py x86 --development`" % KERNEL)
-    if hashlib.sha256(find(LOADER) or b"").hexdigest() != LOADER_SHA256:
-        sys.exit("x86_netboot: build/x86-net/BOOTX64.EFI is not Limine %s's. Take it from\n  https://github.com/"
-                 "limine-bootloader/limine/releases/download/v%s/limine-binary.tar.xz" % (LIMINE, LIMINE))
+    for name, want in LOADERS.items():
+        if hashlib.sha256(find(name) or b"").hexdigest() != want:
+            sys.exit("x86_netboot: build/x86-net/%s is not Limine %s's. Take it from\n  https://github.com/limine-bootloader/"
+                     "limine/releases/download/v%s/limine-binary.tar.xz" % (name, LIMINE, LIMINE))
     if not a.mac:
         if a.power:
             sys.exit("x86_netboot: --power needs --mac, since nothing is there to ask")
