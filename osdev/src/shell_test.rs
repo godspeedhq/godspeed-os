@@ -14394,6 +14394,7 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
     let (good, good_pub, good_print) = test_key(&dir, "ed25519", "laptop");
     let (bad, _, bad_print) = test_key(&dir, "ed25519", "stranger");
     let (rsa, rsa_pub, _) = test_key(&dir, "rsa", "old");
+    let (tablet, _, tablet_print) = test_key(&dir, "ed25519", "tablet");
     bake("laptop.pub", good_pub.as_bytes());
     bake("old.pub", rsa_pub.as_bytes());
     bake("cut.pub", &good_pub.as_bytes()[..60]);
@@ -14448,6 +14449,22 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
     check!(r.contains("damaged or cut short"), "a key cut short is refused", r);
     let r = local.run("remote on port 2323", 30);
     check!(r.contains("once a key is trusted"), "on with no key says it is not listening yet", r);
+    // A computer nobody has met: it calls, the question is on this screen alone, and `n` leaves it out.
+    for (answer, trusted) in [("n", false), ("y", true)] {
+        send(&mut local.out, b"remote keys wait tablet\r");
+        let _ = local.until("waiting for it to call", 30);
+        let mut f = Far::ssh(port, Some(&tablet), None);
+        check!(f.ended(40) && f.all().contains("Permission denied"), "an unknown computer is refused while it is asked about", f.all());
+        let seen = local.until("[y/N]: ", 30).unwrap_or_default();
+        check!(seen.contains(&tablet_print), "its fingerprint is on the screen, as `ssh-keygen` gives it", seen);
+        let r = local.run(answer, 30);
+        check!(r.contains(&format!("trusted tablet, {tablet_print}")) == trusted, format!("`{answer}` {}", if trusted { "trusts it" } else { "does not" }), r);
+    }
+    let mut f = Far::ssh(port, Some(&tablet), Some("echo let-in"));
+    check!(f.ended(40) && f.all().contains("let-in"), "called again, it is let in", f.all());
+    check!(local.until("remote: tablet runs `echo let-in`", 20).is_some(), "and the screen says what it ran", local.all());
+    let r = local.run("remote keys remove tablet", 30);
+    check!(r.contains("no longer trusted"), "it is taken out again", r);
     let r = local.run("remote keys add /laptop.pub", 30);
     check!(r.contains(&format!("trusted laptop, {good_print}")), "a key is trusted, with the fingerprint `ssh-keygen` gives", r);
     let r = local.run("remote keys add /laptop.pub", 30);
@@ -14469,6 +14486,9 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
         check!(seen.contains("GodspeedOS - type 'help'"), "a caller is greeted", seen);
         let r = local.run("remote status", 30);
         check!(r.contains("logged in: laptop"), "the local shell says who is logged in", r);
+        check!(local.all().contains("remote: laptop has logged in"), "and the screen said so when it happened", local.all());
+        let r = far.run("remote keys wait phone", 20);
+        check!(r.contains("one computer is served at a time"), "waiting for another computer is refused in a session, and why", r);
         let r = far.run("echo far-marker", 20);
         check!(r.matches("far-marker").count() >= 2 && r.contains("far-marker\r\n"), "a command typed there answers there, each line ended for a terminal", r);
         let r = far.run("read /t.txt | count", 30);

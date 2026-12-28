@@ -1486,7 +1486,7 @@ const SUBCMD_SECOND: &[(&str, &str, &[&str])] = &[
     ("wifi",   "hardware",     &["onboard", "usb", "use"]),
     ("audio",  "off",          &["hard"]),
     ("remote", "on",           &["port"]),
-    ("remote", "keys",         &["add", "remove"]),
+    ("remote", "keys",         &["add", "wait", "remove"]),
     ("remote", "config",       &["edit"]),
     ("audio",  "debug",        &audio_wire::DEBUG_VIEWS),
     ("audio",  "system",       &["sounds"]),
@@ -6401,6 +6401,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("remote off", "stop, and end any session", "remote off"),
             ("remote keys", "the keys that may log in, by name", "remote keys"),
             ("remote keys add <file or key>", "trust the Ed25519 key in a .pub file, or pasted: whoever holds its other half can do everything you can here", "remote keys add laptop.pub"),
+            ("remote keys wait <name>", "wait for a computer to call, show its key and ask whether to trust it", "remote keys wait laptop"),
             ("remote keys remove <name>", "stop trusting that key, and end its session", "remote keys remove laptop"),
             ("remote config [edit]", "the settings file, shown or opened in the editor", "remote config edit"),
             ("from the other machine", "ssh <this machine's address>; the user name is not looked at, and there are no passwords", ""),
@@ -7042,6 +7043,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("remote", "keys") => help_block(ctx, "remote keys", "the keys that may log in", &[
             ("remote keys", "one row each: its name and fingerprint, as `ssh-keygen -l` shows it", "remote keys"),
             ("remote keys add <file or key>", "trust the key in a .pub file, or its line pasted; named by the last word of its line; Ed25519 only, not RSA", "remote keys add laptop.pub"),
+            ("remote keys wait <name>", "for up to 5 minutes: call from the other computer, compare the fingerprint shown here, answer y, and call again", "remote keys wait laptop"),
             ("remote keys remove <name>", "stop trusting it, and end its session", "remote keys remove laptop"),
         ], false),
         ("remote", "config") => help_block(ctx, "remote config", "its settings file", &[
@@ -12129,6 +12131,45 @@ fn build_remote_keys_table(ctx: &ShellCtx) -> Option<Table> {
     Some(t)
 }
 
+/// What to type on the other computer.
+fn remote_how(ctx: &ShellCtx, port: &str, out: &mut Out) {
+    // The answer begins with our address, all zeroes until there is one.
+    let ip = net_status_reply(ctx).and_then(|m| match *m.payload_bytes() { [a, b, c, d, ..] if a != 0 => Some([a, b, c, d]), _ => None });
+    match ip {
+        Some([a, b, c, d]) if port == "22" => out.line_fmt(ctx, format_args!("log in with: ssh {}.{}.{}.{}", a, b, c, d)),
+        Some([a, b, c, d]) => out.line_fmt(ctx, format_args!("log in with: ssh -p {} {}.{}.{}.{}", port, a, b, c, d)),
+        None => out.line(ctx, "log in with: nothing yet - this machine has no address (`net`)"),
+    }
+}
+
+/// `remote keys wait <name>`: take the next computer that calls, once somebody here has compared its fingerprint. The
+/// question is asked by the command they typed and at no other time, so an unknown caller cannot put one on the screen.
+#[inline(never)]
+fn remote_wait(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellError> {
+    if ctx.remote.is_some() {
+        term::println(ctx, "remote: one computer is served at a time, so no other can call while you are logged in - `remote keys add` takes a pasted key");
+        return Err(ShellError::Unknown);
+    }
+    let Some(r) = remote_ask(ctx, format_args!("wait {}", name)) else { return Err(ShellError::Unknown) };
+    remote_how(ctx, remote_text(&r).strip_prefix("port: ").unwrap_or("22"), out);
+    term::println(ctx, "waiting for it to call, for 5 minutes");
+    for _ in 0..300 {
+        let Some(r) = remote_ask(ctx, format_args!("offer")) else { return Err(ShellError::Unknown) };
+        let print = remote_text(&r);
+        if !print.is_empty() {
+            term::println_fmt(ctx, format_args!("a computer is calling with the key\n  {}\nThere, `ssh-keygen -l -f <its .pub file>` shows the same line if it is yours.", print));
+            term::print_fmt(ctx, format_args!("Trust it as {}? Whoever holds it can do everything you can here. [y/N]: ", name));
+            if !read_confirm(ctx) { term::println(ctx, "not trusted"); return Err(ShellError::Unknown); }
+            let Some(r) = remote_ask(ctx, format_args!("approve {} {}", print, name)) else { return Err(ShellError::Unknown) };
+            out.line_fmt(ctx, format_args!("{} - call again from it", remote_text(&r)));
+            return Ok(());
+        }
+        if !pause_quittable(ctx, 1) { return Err(ShellError::Unknown); }
+    }
+    term::println(ctx, "remote: nobody called");
+    Err(ShellError::Unknown)
+}
+
 /// `remote` (utilities/68_remote.md): let other machines log in to this one. The `remote` service owns the settings
 /// and the keys; this asks it.
 #[inline(never)]
@@ -12142,7 +12183,7 @@ fn cmd_remote(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(),
         ("on", port) => remote_ask(ctx, format_args!("on {}", port)),
         ("keys", "") => {
             let Some(t) = build_remote_keys_table(ctx) else { return Err(ShellError::Unknown) };
-            hw_grid(ctx, out, &t, "no key is trusted - `remote keys add <file.pub>`");
+            hw_grid(ctx, out, &t, "no key is trusted - `remote keys wait <name>` or `remote keys add <file.pub>`");
             return Ok(());
         }
         ("keys", rest) => match split_first(rest) {
@@ -12160,8 +12201,9 @@ fn cmd_remote(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(),
                 let line = core::str::from_utf8(&b[..n]).unwrap_or("").lines().next().unwrap_or("");
                 remote_ask(ctx, format_args!("add {}", line.trim()))
             }
+            ("wait", name) if !name.trim().is_empty() => return remote_wait(ctx, name.trim(), out),
             ("remove", name) if !name.trim().is_empty() => remote_ask(ctx, format_args!("remove {}", name.trim())),
-            _ => { term::println(ctx, "usage: remote keys | remote keys add <file> | remote keys remove <name>"); return Err(ShellError::Unknown); }
+            _ => { term::println(ctx, "usage: remote keys | remote keys add <file> | remote keys wait <name> | remote keys remove <name>"); return Err(ShellError::Unknown); }
         },
         ("config", "") => {
             let mut b = [0u8; 1024];
@@ -12190,13 +12232,7 @@ fn cmd_remote(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(),
         let port = remote_text(&r).lines().find_map(|l| l.strip_prefix("port: ").or_else(|| l.strip_prefix("on, port ")?.split(',').next()));
         let on = remote_text(&r).lines().next().is_some_and(|l| l == "state: on" || l.starts_with("on, port "));
         if let (true, Some(port)) = (on, port) {
-            // The answer begins with our address, all zeroes until there is one.
-            let ip = net_status_reply(ctx).and_then(|m| match *m.payload_bytes() { [a, b, c, d, ..] if a != 0 => Some([a, b, c, d]), _ => None });
-            match ip {
-                Some([a, b, c, d]) if port == "22" => out.line_fmt(ctx, format_args!("log in with: ssh {}.{}.{}.{}", a, b, c, d)),
-                Some([a, b, c, d]) => out.line_fmt(ctx, format_args!("log in with: ssh -p {} {}.{}.{}.{}", port, a, b, c, d)),
-                None => out.line(ctx, "log in with: nothing yet - this machine has no address (`net`)"),
-            }
+            remote_how(ctx, port, out);
         }
     }
     Ok(())

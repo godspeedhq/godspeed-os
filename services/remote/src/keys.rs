@@ -53,21 +53,35 @@ impl core::fmt::Display for Print {
     }
 }
 
-pub fn fingerprint(raw: &[u8; 32]) -> Print {
-    let mut h = Sha256::new();
-    h.update([0, 0, 0, 11]);
-    h.update(KIND.as_bytes());
-    h.update([0, 0, 0, 32]);
-    h.update(raw);
-    let d = h.finalize();
+fn blob(raw: &[u8; 32]) -> [u8; BLOB] {
+    let mut b = [0u8; BLOB];
+    b[3] = 11;
+    b[4..15].copy_from_slice(KIND.as_bytes());
+    b[18] = 32;
+    b[19..].copy_from_slice(raw);
+    b
+}
+
+/// Whether a key may be kept under this name.
+pub fn name_fits(name: &str) -> bool { !name.is_empty() && name.len() <= NAME_MAX && name.bytes().all(|b| b.is_ascii_graphic()) }
+
+/// The line a key is kept as, for one that was offered and not read from a file.
+pub fn write_line(raw: &[u8; 32], name: &str, to: &mut dyn core::fmt::Write) -> core::fmt::Result {
+    write!(to, "{} {} {}", KIND, core::str::from_utf8(&base64::<{ BLOB.div_ceil(3) * 4 }>(&blob(raw))).unwrap_or(""), name)
+}
+
+pub fn fingerprint(raw: &[u8; 32]) -> Print { Print(base64(&Sha256::digest(blob(raw)))) }
+
+/// The first `N` characters of `d` in base64.
+fn base64<const N: usize>(d: &[u8]) -> [u8; N] {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = [0u8; 43];
+    let mut out = [0u8; N];
     for (i, o) in out.iter_mut().enumerate() {
         let bit = i * 6;
-        let two = ((d[bit / 8] as u16) << 8) | d.get(bit / 8 + 1).copied().unwrap_or(0) as u16;
+        let two = ((d.get(bit / 8).copied().unwrap_or(0) as u16) << 8) | d.get(bit / 8 + 1).copied().unwrap_or(0) as u16;
         *o = A[(two >> (10 - bit % 8)) as usize & 63];
     }
-    Print(out)
+    out
 }
 
 /// Decode exactly `out.len()` bytes.

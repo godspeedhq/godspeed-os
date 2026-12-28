@@ -47,6 +47,9 @@ const SHELL_COMES: Budget = Budget::ms(20_000);
 /// everybody else out.
 const IDLE: Budget = Budget::ms(3600_000);
 
+/// How long an unknown key is kept for the operator after they last asked for one (`remote keys wait`, which asks every second).
+const ASKING: Budget = Budget::ms(10_000);
+
 struct Settings { on: bool, port: u16 }
 
 /// The shell's `START`, kept until somebody has logged in.
@@ -63,6 +66,10 @@ struct Remote<'c> {
     changed: bool,
     /// Who is logged in, and since when.
     inside: Option<([u8; 32], Since)>,
+    /// When the operator last asked who is calling: until `ASKING` later it listens with no key trusted.
+    asking: Option<Since>,
+    /// The first unknown key offered since they began. It stays while the question is on their screen.
+    offered: Option<[u8; 32]>,
     /// The last key offered that is not trusted.
     refused: Option<[u8; 32]>,
     /// The last reason it could not listen, so it is said once.
@@ -74,7 +81,7 @@ struct Remote<'c> {
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     gs::trace::as_name(&ctx, "remote");
     let mut r = Remote { ctx: &ctx, set: None, keys: Keys::none(), host: None, waiting: None, changed: false,
-                         inside: None, refused: None, failed: None };
+                         inside: None, asking: None, offered: None, refused: None, failed: None };
     loop {
         if r.set.is_none() { r.load(); }
         r.changed = false;
@@ -100,8 +107,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 impl Remote<'_> {
     /// The port to listen on, when it is on and somebody could log in.
     fn port(&self) -> Option<u16> {
-        match &self.set { Some(s) if s.on && self.keys.len() > 0 && self.host.is_some() => Some(s.port), _ => None }
+        match &self.set { Some(s) if s.on && (self.keys.len() > 0 || self.asking()) && self.host.is_some() => Some(s.port), _ => None }
     }
+
+    /// Whether the operator is waiting at the machine for somebody to call.
+    fn asking(&self) -> bool { self.asking.as_ref().is_some_and(|a| !a.passed(self.ctx, ASKING)) }
+
+    /// Say it on the machine's own screen, over whatever is being typed there: who comes and goes is shown, not only logged.
+    fn show(&self, what: core::fmt::Arguments) { gs::io::println_fmt(self.ctx, format_args!("\r\x1b[2Kremote: {}", what)); }
 
     fn say_failed(&mut self, why: &'static str) {
         if self.failed != Some(why) { self.ctx.log_fmt(format_args!("remote: cannot listen - {}", why)); }
@@ -248,7 +261,7 @@ impl Remote<'_> {
                 let port = s.port;
                 if let Err(why) = self.need_host(&mut fs) { if let Some(s) = &mut self.set { s.on = false; } let _ = write!(t, "{}", why); return false; }
                 if let Err(e) = self.save_settings(&mut fs) { let _ = write!(t, "on until the next reboot: the setting could not be saved ({})", e.as_str()); return false; }
-                if self.keys.len() == 0 { let _ = write!(t, "on, and it listens once a key is trusted: `remote keys add <file.pub>`. It takes Ed25519 keys."); }
+                if self.keys.len() == 0 { let _ = write!(t, "on, and it listens once a key is trusted: `remote keys wait <name>` takes the computer that calls next, `remote keys add <file.pub>` a key file. Ed25519 keys only."); }
                 else { let _ = write!(t, "on, port {}, {} trusted key(s)", port, self.keys.len()); }
                 true
             }
@@ -262,16 +275,41 @@ impl Remote<'_> {
                 }
             }
             ("keys", "") => { for k in self.keys.iter() { let _ = writeln!(t, "{} {}", k.name(), k.fingerprint()); } true }
-            ("add", line) => match Key::parse(line) {
-                Err(why) => { let _ = write!(t, "{}", why); false }
-                Ok(k) if self.keys.named(k.name()).is_some() => { let _ = write!(t, "a key named {} is already trusted", k.name()); false }
-                Ok(k) if self.keys.find(&k.raw).is_some() => { let _ = write!(t, "that key is already trusted"); false }
-                Ok(_) if self.keys.len() == keys::MAX => { let _ = write!(t, "{} keys are trusted, which is the most", keys::MAX); false }
-                Ok(k) => match rewrite(&mut fs, None, Some(line)) {
-                    Ok(()) => { let _ = write!(t, "trusted {}, {}", k.name(), k.fingerprint()); self.again(); true }
-                    Err(e) => { let _ = write!(t, "not saved ({})", e.as_str()); false }
-                },
-            },
+            ("add", line) => self.trust(&mut fs, line, t),
+            // `remote keys wait <name>`: `wait` begins, `offer` asks every second, `approve` ends it.
+            ("wait", name) => {
+                let Some(s) = &self.set else { let _ = write!(t, "its settings cannot be read - is there a formatted disk?"); return false };
+                if !s.on { let _ = write!(t, "it is off - `remote on` first"); return false; }
+                if !keys::name_fits(name) { let _ = write!(t, "a name is one word of up to {} plain characters", keys::NAME_MAX); return false; }
+                if self.keys.named(name).is_some() { let _ = write!(t, "a key named {} is already trusted", name); return false; }
+                let port = s.port;
+                if let Err(why) = self.need_host(&mut fs) { let _ = write!(t, "{}", why); return false; }
+                (self.asking, self.offered, self.failed) = (Some(Since::now(ctx)), None, None);
+                let _ = write!(t, "port: {}", port);
+                true
+            }
+            ("offer", "") => {
+                if let Some((who, _)) = &self.inside {
+                    let _ = write!(t, "{} is logged in, and one computer is served at a time", self.keys.find(who).map_or("somebody", |k| k.name()));
+                    return false;
+                }
+                if let Some(why) = self.failed { let _ = write!(t, "cannot listen - {}", why); return false; }
+                self.asking = Some(Since::now(ctx));
+                if let Some(raw) = &self.offered { let _ = write!(t, "{}", keys::fingerprint(raw)); }
+                true
+            }
+            // By fingerprint, so what is trusted is what was on the screen.
+            ("approve", what) => {
+                let (print, name) = what.split_once(' ').unwrap_or((what, ""));
+                let mut line = Text::new();
+                match self.offered.take() {
+                    Some(raw) if same(print, &raw) && keys::write_line(&raw, name, &mut line).is_ok() => {
+                        self.asking = None;
+                        self.trust(&mut fs, text(line.bytes()), t)
+                    }
+                    _ => { let _ = write!(t, "that key is no longer being offered - `remote keys wait` again"); false }
+                }
+            }
             ("remove", name) => {
                 if self.keys.named(name).is_none() { let _ = write!(t, "no trusted key is named {}", name); return false; }
                 match rewrite(&mut fs, Some(name), None) {
@@ -284,6 +322,20 @@ impl Remote<'_> {
         }
     }
 
+    #[inline(never)]
+    fn trust(&mut self, fs: &mut gs::fs::Fs, line: &str, t: &mut Text) -> bool {
+        match Key::parse(line) {
+            Err(why) => { let _ = write!(t, "{}", why); false }
+            Ok(k) if self.keys.named(k.name()).is_some() => { let _ = write!(t, "a key named {} is already trusted", k.name()); false }
+            Ok(k) if self.keys.find(&k.raw).is_some() => { let _ = write!(t, "that key is already trusted"); false }
+            Ok(_) if self.keys.len() == keys::MAX => { let _ = write!(t, "{} keys are trusted, which is the most", keys::MAX); false }
+            Ok(k) => match rewrite(fs, None, Some(line)) {
+                Ok(()) => { let _ = write!(t, "trusted {}, {}", k.name(), k.fingerprint()); self.again(); true }
+                Err(e) => { let _ = write!(t, "not saved ({})", e.as_str()); false }
+            },
+        }
+    }
+
     /// Read the files again after a change.
     fn again(&mut self) { self.set = None; self.load(); self.changed = true; }
 
@@ -292,7 +344,7 @@ impl Remote<'_> {
     /// Wait for callers and serve each, until the settings change or the listener is lost.
     fn listening(&mut self, lis: &mut Listener, port: u16) {
         self.ctx.log_fmt(format_args!("remote: listening on port {}", port));
-        while !self.changed {
+        while !self.changed && self.port() == Some(port) {
             while let Some(req) = lis.take_held() { self.nobody(req); }
             match lis.accept() {
                 Ok(Some(conn)) => self.caller(conn),
@@ -318,7 +370,16 @@ impl Remote<'_> {
                     self.inside = Some((ssh.who, Since::now(ctx)));
                     let name = self.keys.find(&ssh.who).map_or("?", |k| k.name());
                     ctx.log_fmt(format_args!("remote: {} logged in, {} ms after calling", name, since.elapsed_ms(ctx)));
+                    if ssh.want == Some(Want::Command) {
+                        // One line for the whole visit, with nothing in it that could draw on the screen.
+                        let mut c = ssh.command;
+                        for b in &mut c[..ssh.command_len] { if !(b' '..=b'~').contains(b) { *b = b'?'; } }
+                        self.show(format_args!("{} runs `{}`{}", name, text(&c[..ssh.command_len.min(80)]), if ssh.command_len > 80 { ".." } else { "" }));
+                    } else { self.show(format_args!("{} has logged in", name)); }
+                    let mut left = Text::new();
+                    let _ = write!(left, "{} has left", name);
                     let why = self.session(&mut conn, &mut ssh);
+                    if ssh.want == Some(Want::Shell) { self.show(format_args!("{}", text(left.bytes()))); }
                     self.inside = None;
                     break why;
                 }
@@ -329,6 +390,7 @@ impl Remote<'_> {
         };
         if let Some(raw) = ssh.refused.filter(|_| !ssh.authed) {
             self.refused = Some(raw);
+            if self.asking() && self.offered.is_none() { self.offered = Some(raw); }
             ctx.log_fmt(format_args!("remote: refused a key that is not trusted, {}", keys::fingerprint(&raw)));
         }
         ctx.log_fmt(format_args!("remote: a caller has gone - {}", why));
@@ -420,6 +482,12 @@ impl Remote<'_> {
         if let Some(w) = asked { let _ = gs::ipc::reply(ctx, w.cap, &Message::from_bytes(&[wire::OVER])); }
         why
     }
+}
+
+/// Whether this text is that key's fingerprint.
+fn same(print: &str, raw: &[u8; 32]) -> bool {
+    let mut t = Text::new();
+    write!(t, "{}", keys::fingerprint(raw)).is_ok() && t.bytes() == print.as_bytes()
 }
 
 /// Add a line to the file of keys, or take a named key's line out. The rest of the file is kept as it is.
