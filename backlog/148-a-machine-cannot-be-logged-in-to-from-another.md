@@ -1,7 +1,7 @@
 # 148. A machine cannot be logged in to from another: `remote`, over SSH
 
 **Status: OPEN (2026-12-26).** The library is tried and chosen (2026-12-27, below): an ordinary `ssh` client logs in by key.
-`remote` itself is not built.
+`remote` is built and logs in on the VisionFive 2 (2026-12-28), in test images only.
 
 ## What is missing
 
@@ -180,6 +180,27 @@ The order, each step tested before the next:
 1. The layer in the shell, with nothing else changed: the whole shell suite must pass as before. **Built 2026-12-27**
    (`services/shell/src/term.rs`): 1105 prints and every key read go through it, and `scripts/quit_wait_check.py` refuses one that
    does not.
-2. `remote-shell` against a plain test service in place of `remote`, in QEMU.
-3. `remote` with `sunset`, one trusted key from a file, then `remote on`, `off`, `keys` and `config`.
+2. `remote-shell` against a plain test service in place of `remote`, in QEMU. **Built 2026-12-27.**
+3. `remote` with `sunset`, one trusted key from a file, then `remote on`, `off`, `keys` and `config`. **Built 2026-12-28**
+   (`utilities/68_remote.md`): `osdev test remote-shell` 47 of 47 in QEMU, and the VisionFive below.
 4. Approving a key at the screen, and coming back after a reboot.
+
+## `remote` on the VisionFive 2 (2026-12-28)
+
+The image at `53c7034e`, booted from the network, and OpenSSH 10.3 on a PC. Three logins read in the log took 89, 97 and
+281 ms from the call to being logged in; a whole one-command `ssh` takes about a second.
+
+- **Works:** a prompt, `status`, 33 KB of the boot record in 0.2 s, a pipe, `edit`, `exit`; a typed key comes back in 53 ms on average.
+- **Refused:** a key that is not trusted.
+- **After a reboot:** still on, with the same key of its own, and it logs in.
+- **Fails: one command with the caller's input closed**, which is how a script runs `ssh`. 8 of 8 printed nothing; with the
+  input open, 6 of 6 printed the answer. The QEMU test keeps the input open, so it did not see this.
+- **Fails: `ssh` ends with 255** in every case, "closed by remote host".
+
+**Both are `sunset` 0.6.0's**, read in its source. It answers the end of the caller's input with the end of its own output
+(`handle_eof` in its `channel.rs`), so everything after that is thrown away by the caller, and `channel_done` sends no close.
+
+**Its author has fixed both since, unreleased**: `mkj/sunset` at `5f433a7ab7f44a17cef61fe96c06edee25513e59` (2026-12-07) no longer
+sends the end of its output there, and adds a close, a command's result (`channel_exit_status`) and the caller's window size, at
+login and when it changes. That would also end asking the terminal for its size. Read, not built. The choice is to pin that
+commit or to wait for a release.
