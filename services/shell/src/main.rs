@@ -6133,6 +6133,7 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     ("man",   "help"),
     ("which", "whatis"),
     ("watch", "repeat"),    // names one reason to run a command again; this names what it does
+    ("sleep", "wait"),
     // Sound (utilities/57_audio.md).
     ("aplay", "audio play"),
     ("beep",  "audio tone"),
