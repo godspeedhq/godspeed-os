@@ -13867,10 +13867,18 @@ pub fn run_usb_off(image_path: &Path, persist_path: &str, smp: u32) {
     }
     let mut cursor = 0usize;
     check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
-    macro_rules! run { ($c:expr, $secs:expr) => {{
+    // A notice (`storage disconnected`) draws the prompt again, so a prompt is not the end of a command here. Each one is
+    // read from where the output stood when it was typed, to a second after `$end`.
+    macro_rules! until { ($c:expr, $end:expr, $secs:expr) => {{
+        thread::sleep(Duration::from_secs(1));
+        let from = buf.lock().unwrap().len();
+        cursor = from;
         send(&mut write_half, $c);
-        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+        let _ = collect_until(&buf, &mut cursor, $end, Duration::from_secs($secs));
+        thread::sleep(Duration::from_secs(1));
+        String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string()
     }}; }
+    macro_rules! run { ($c:expr, $secs:expr) => { until!($c, b"gsh>", $secs) }; }
     // Each device's row in `hardware usb`: its name, and its state.
     let row = |list: &str, kind: &str| -> (String, String) {
         let Some(l) = list.lines().find(|l| l.contains(kind) && l.contains(':')) else { return Default::default() };
@@ -13898,11 +13906,14 @@ pub fn run_usb_off(image_path: &Path, persist_path: &str, smp: u32) {
     check!(run!(b"read /t.txt\r", 40).contains("the-disk-came-back"), "the USB disk is up");
     // A key pressed on the USB keyboard, seen by the shell as a command it does not know.
     macro_rules! typed { () => {{
+        thread::sleep(Duration::from_secs(1));
+        let from = buf.lock().unwrap().len();
         for k in ["z", "q", "z", "ret"] { monitor(&format!("sendkey {k}")); }
-        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)).is_some_and(|r| r.contains("zqz"))
+        thread::sleep(Duration::from_secs(2));
+        String::from_utf8_lossy(&buf.lock().unwrap()[from..]).contains("zqz")
     }}; }
     macro_rules! switch { ($dev:expr, $to:expr) => {
-        run!(format!("hardware {} {}\r", $dev, $to).as_bytes(), 60)
+        until!(format!("hardware {} {}\r", $dev, $to).as_bytes(), if $to == "on" { &b"is on, in port"[..] } else { &b"plugging it in"[..] }, 25)
     }; }
     check!(typed!(), "the USB keyboard types");
 
