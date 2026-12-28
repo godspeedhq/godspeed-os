@@ -121,3 +121,63 @@ pub fn cmd(service: &str, board: &str, stuck: Option<&str>) -> PathBuf {
     println!("  on the board:  restart {service} with {file}");
     to
 }
+
+#[cfg(test)]
+mod trim_tests {
+    use super::trim_elf;
+
+    /// A linked program's shape, in the class asked for: two loaded segments, each on a page of the file, a loaded one
+    /// with no bytes (BSS), a note about the second one's middle, and a stack marker about nothing.
+    fn sample(wide: bool) -> Vec<u8> {
+        let (ehdr, phdr) = if wide { (64usize, 56usize) } else { (52, 32) };
+        let mut b = vec![0u8; 0x2000 + 700];
+        b[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', if wide { 2 } else { 1 }, 1]);
+        let word = |b: &mut Vec<u8>, at: usize, v: u64| { let n = if wide { 8 } else { 4 }; b[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]); };
+        word(&mut b, if wide { 0x20 } else { 0x1C }, ehdr as u64);
+        word(&mut b, if wide { 0x28 } else { 0x20 }, 0x2222);
+        let sizes = if wide { 0x36 } else { 0x2A };
+        b[sizes] = phdr as u8;
+        b[sizes + 2] = 5;
+        for (i, (kind, off, size)) in [(1u8, 0x1000u64, 900u64), (1, 0x2000, 600), (1, 0x2258, 0), (4, 0x2010, 16), (7, 0x9000, 0)].into_iter().enumerate() {
+            let ph = ehdr + i * phdr;
+            b[ph] = kind;
+            word(&mut b, ph + if wide { 8 } else { 4 }, off);
+            word(&mut b, ph + if wide { 0x20 } else { 0x10 }, size);
+            word(&mut b, ph + if wide { 0x30 } else { 0x1C }, 0x1000);
+        }
+        for i in 0..900 { b[0x1000 + i] = (i % 251) as u8; }
+        for i in 0..600 { b[0x2000 + i] = (i % 241) as u8 ^ 0x80; }
+        b
+    }
+
+    fn segments(b: &[u8], wide: bool) -> Vec<Vec<u8>> {
+        let (ehdr, phdr) = if wide { (64usize, 56usize) } else { (52, 32) };
+        let word = |at: usize| { let n = if wide { 8 } else { 4 }; let mut v = [0u8; 8]; v[..n].copy_from_slice(&b[at..at + n]); u64::from_le_bytes(v) as usize };
+        (0..5).map(|i| {
+            let ph = ehdr + i * phdr;
+            let (off, size) = (word(ph + if wide { 8 } else { 4 }), word(ph + if wide { 0x20 } else { 0x10 }));
+            if size == 0 { Vec::new() } else { b[off..off + size].to_vec() }
+        }).collect()
+    }
+
+    #[test]
+    fn every_segment_keeps_its_bytes_and_the_gaps_go() {
+        for wide in [false, true] {
+            let whole = sample(wide);
+            let slim = trim_elf(&whole).unwrap();
+            assert_eq!(segments(&slim, wide), segments(&whole, wide));
+            let headers = if wide { 64 + 5 * 56 } else { 52 + 5 * 32 };
+            assert_eq!(slim.len(), headers + 900 + 600);
+            assert_eq!(trim_elf(&slim).unwrap(), slim, "trimming twice changes nothing");
+        }
+    }
+
+    #[test]
+    fn a_segment_past_the_end_is_refused() {
+        for wide in [false, true] {
+            let whole = sample(wide);
+            assert!(trim_elf(&whole[..0x2100]).is_err());
+            assert!(trim_elf(&whole[..80]).is_err());
+        }
+    }
+}

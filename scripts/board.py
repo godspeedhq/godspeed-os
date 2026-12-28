@@ -192,6 +192,8 @@ def main():
         print("  %-42s %9d bytes" % (rel, os.path.getsize(p)))
         # Read from the artifact itself: an ordinary image must not carry the command that replaces a built-in, and a
         # development image that lacks it is not one. Each direction keeps the other honest about the marker.
+        if not p.endswith(".img"):
+            continue                    # the Pi 2's config file, which holds no program
         with open(p, "rb") as f:
             if (DEVELOPMENT_MARK in f.read()) != development:
                 fail("%s %s. Do not use this image." % (rel, "was built for development and has no `restart ... with`"
