@@ -81,7 +81,7 @@ event record afresh before the hardware checks run. Where each comes from:
 **Not built**, answering `designed, not built yet` rather than being mistaken for a device: `power`.
 
 A USB device is named by its IDs (`0bda:8176`), and two alike by the port as well (`0bda:8176@3`). On the Pi 2
-the `usb` section lists everything plugged in, whoever drives it (`backlog/168`). On `xhci` and `ehci` it still lists
+the `usb` section lists everything plugged in, whoever drives it (`backlog/fixed/168`). On `xhci` and `ehci` it still lists
 only the devices the supervisor starts a driver for, such as the USB WiFi dongle.
 
 ## 1. Verbs

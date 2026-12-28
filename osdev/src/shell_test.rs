@@ -13238,7 +13238,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "the supervisor starts it at once, with the host that has the stick as its peer");
     check!(log.contains("kind-stick: drove 46f4:0001 through ehci - INQUIRY 36 bytes: vendor \"QEMU\", product \"QEMU HARDDISK\"; status 0"),
            "the package reads the stick's INQUIRY through ehci: a bulk OUT and two bulk INs, through gs::driver::bus");
-    // OFF AND ON (`backlog/168`): `off` is the stick pulled out, `on` is it plugged back, so its package drives it anew.
+    // OFF AND ON (`backlog/fixed/168`): `off` is the stick pulled out, `on` is it plugged back, so its package drives it anew.
     let drove = |buf: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&buf.lock().unwrap()).matches("QEMU HARDDISK\"; status 0").count();
     let before = drove(&buf);
     let _ = run!(b"hardware 46f4:0001 off\r", 40);
@@ -13839,7 +13839,7 @@ pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
-/// `osdev test usb-off` (backlog/168): `hardware <device> off` and `on` on `xhci`. A stick on a root port, and a keyboard
+/// `osdev test usb-off` (backlog/fixed/168): `hardware <device> off` and `on` on `xhci`. A stick on a root port, and a keyboard
 /// and a mouse, alike by their IDs, behind a hub; then `ehci`'s, two straight on root ports: QEMU has no high-speed hub, so the
 /// hub of a real machine's older sockets is tested on one. Each is out of use while it is off, stays so when another device is
 /// switched, comes back by `on`, and comes back by being pulled out and plugged in.

@@ -1,6 +1,7 @@
 # 168: a USB device cannot be turned off from the shell
 
-**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci` and proven on the Pi 4, the VisionFive and the T630. Built in `ehci`, tested in QEMU, and switched off and on in one of the T630's older sockets. It follows `backlog/160`.
+**Status: FIXED (2026-12-28).** Built in `dwc2`, `xhci` and `ehci`, and proven on the Pi 2, the Pi 4, the VisionFive and the T630.
+It follows `backlog/160`.
 
 ## What it is for
 
@@ -22,10 +23,6 @@ is the same event as a device pulled out.
 - **What is refused:** a chip soldered to the board, and anything that is not in a USB socket. The keyboard is not refused,
   since a replug undoes it.
 - A socket the driver switched off itself (`backlog/160`) shows as `off` too, so `on` can be tried before a replug.
-
-## Left
-
-- In an older socket of the T630, by hand: typing on the keyboard after `on`, and after it is pulled out and plugged back.
 
 ## In `xhci`
 
@@ -57,6 +54,7 @@ one on the port beside it.
 - **The keyboard** was bound again and types. It left the dongle dead beside it, which is `backlog/fixed/170`, fixed the same day.
 - Its disk is not on USB, so no stick was tried.
 - **The keyboard in an older socket,** behind that controller's own hub: listed as off, then on, bound again in half a second.
+  Pulled out and plugged back by hand it came up again, and it types with no lag.
 
 ## On the VisionFive (2026-12-28, `1bda3d5a`)
 

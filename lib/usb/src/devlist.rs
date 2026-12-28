@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Every device on a USB host's sockets, as the host tells the supervisor: `hardware usb` shows it
-//! (`backlog/168`). Apart from [`usbdev`](crate::usbdev)'s two reports, which start and stop drivers: this one
+//! (`backlog/fixed/168`). Apart from [`usbdev`](crate::usbdev)'s two reports, which start and stop drivers: this one
 //! changes nothing, and is only what is there.
 //!
 //! The whole list each time, never a change, so a lost one is put right by the next. Sent with `try_send` and

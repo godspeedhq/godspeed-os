@@ -1,6 +1,6 @@
 # 170. Turning the keyboard off left the WiFi dongle dead
 
-**Status: FIXED (2026-12-28), proven on the T630.** Found while testing `backlog/168` there.
+**Status: FIXED (2026-12-28), proven on the T630.** Found while testing `backlog/fixed/168` there.
 
 ## What was seen
 

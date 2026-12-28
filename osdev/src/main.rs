@@ -3209,7 +3209,7 @@ fn run_fs_heldlost_test() {
     crate::shell_test::run_fs_heldlost(&image_path, persist, 4);
 }
 
-/// `osdev test usb-off` (backlog/168): `hardware <device> off` and `on` on `xhci` - a stick on a root port, and a keyboard
+/// `osdev test usb-off` (backlog/fixed/168): `hardware <device> off` and `on` on `xhci` - a stick on a root port, and a keyboard
 /// and a mouse behind a hub.
 fn run_usb_off_test() {
     println!("\n=== usb-off: USB devices switched off, on, and pulled out ===");

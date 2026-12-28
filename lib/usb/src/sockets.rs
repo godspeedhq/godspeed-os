@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Which device is in which socket, and which of them the operator has switched off (`hardware <device> off`,
-//! `backlog/168`).
+//! `backlog/fixed/168`).
 //!
 //! What `xhci` and `ehci` share: the list of what is in each socket, the switch the supervisor asks for, and telling the
 //! supervisor. How a device is kept out of use is each host's own.

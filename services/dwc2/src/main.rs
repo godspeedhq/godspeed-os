@@ -988,7 +988,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 }
             }
 
-            // --- SWITCHED OFF BY THE OPERATOR (`hardware <device> off`, `backlog/168`) --------------------
+            // --- SWITCHED OFF BY THE OPERATOR (`hardware <device> off`, `backlog/fixed/168`) --------------------
             //
             // From here the device is one that was pulled out, whatever it was in the middle of: recovering from that is
             // what every client of this host already does, so nothing is asked to finish first. It comes back by `on`, by
