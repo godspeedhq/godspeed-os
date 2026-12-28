@@ -11,7 +11,7 @@ use core::fmt::Write;
 
 use godspeed_remotecmd as wire;
 
-use crate::{gs, ShellCtx, TypeAhead};
+use crate::{gs, ShellCtx, TypeAhead, CAP_MAX};
 
 /// The mode the supervisor starts `remote-shell` in (its row in the spawn table).
 pub const MODE_REMOTE: u32 = 1;
@@ -120,23 +120,76 @@ fn far(ctx: &ShellCtx, args: core::fmt::Arguments, end: &str) {
     g.flush();
 }
 
+/// Where a report's lines go while it is the start of a pipe (`run_tapped`): kept here instead of printed. The
+/// buffer is asked for once, at the first such report, and used again after that; it is not on the stack because a
+/// pipeline already holds one its size there.
+pub struct Tap { mem: RefCell<Option<gs::memory::Region>>, len: Cell<usize>, on: Cell<bool>, cut: Cell<bool> }
+
+impl Tap {
+    pub const fn new() -> Tap {
+        Tap { mem: RefCell::new(None), len: Cell::new(0), on: Cell::new(false), cut: Cell::new(false) }
+    }
+    /// Begin keeping what is printed. False when there is no memory for it, and then nothing is kept.
+    pub fn start(&self, ctx: &ShellCtx) -> bool {
+        let mut mem = self.mem.borrow_mut();
+        if mem.is_none() { *mem = gs::memory::Region::alloc(ctx, CAP_MAX).ok(); }
+        self.len.set(0);
+        self.cut.set(false);
+        self.on.set(mem.is_some());
+        mem.is_some()
+    }
+    /// Stop, and hand over what was kept. True when some of it did not fit.
+    pub fn stop(&self, take: &mut dyn FnMut(&[u8])) -> bool {
+        self.on.set(false);
+        if let Some(m) = &*self.mem.borrow() { take(&m.bytes()[..self.len.get()]); }
+        self.cut.get()
+    }
+    fn keep(&self, args: core::fmt::Arguments, end: &str) {
+        let mut w = self;
+        let _ = w.write_fmt(args);
+        let _ = w.write_str(end);
+    }
+}
+
+impl Write for &Tap {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        if let Some(m) = &mut *self.mem.borrow_mut() {
+            let at = self.len.get();
+            let n = s.len().min(CAP_MAX - at);
+            m.bytes_mut()[at..at + n].copy_from_slice(&s.as_bytes()[..n]);
+            self.len.set(at + n);
+            if n < s.len() { self.cut.set(true); }
+        }
+        Ok(())
+    }
+}
+
+/// Write a line to the person, even while a report's lines are being kept for a pipe: `[q] quit` is not data.
+pub fn notice(ctx: &ShellCtx, s: &str) {
+    if ctx.remote.is_some() { far(ctx, format_args!("{}", s), "\n") } else { gs::io::println(ctx, s) }
+}
+
 /// Write a line.
 pub fn println(ctx: &ShellCtx, s: &str) {
+    if ctx.tap.on.get() { return ctx.tap.keep(format_args!("{}", s), "\n"); }
     if ctx.remote.is_some() { far(ctx, format_args!("{}", s), "\n") } else { gs::io::println(ctx, s) }
 }
 
 /// Write without a newline.
 pub fn print(ctx: &ShellCtx, s: &str) {
+    if ctx.tap.on.get() { return ctx.tap.keep(format_args!("{}", s), ""); }
     if ctx.remote.is_some() { far(ctx, format_args!("{}", s), "") } else { gs::io::print(ctx, s) }
 }
 
 /// Write a formatted line.
 pub fn println_fmt(ctx: &ShellCtx, args: core::fmt::Arguments) {
+    if ctx.tap.on.get() { return ctx.tap.keep(args, "\n"); }
     if ctx.remote.is_some() { far(ctx, args, "\n") } else { gs::io::println_fmt(ctx, args) }
 }
 
 /// Write formatted text without a newline.
 pub fn print_fmt(ctx: &ShellCtx, args: core::fmt::Arguments) {
+    if ctx.tap.on.get() { return ctx.tap.keep(args, ""); }
     if ctx.remote.is_some() { far(ctx, args, "") } else { gs::io::print_fmt(ctx, args) }
 }
 

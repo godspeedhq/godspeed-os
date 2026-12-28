@@ -512,6 +512,8 @@ pub struct ShellCtx {
     copier_owed_at: core::cell::Cell<i64>,
     /// What the prompt keeps between lines: its `let` bindings and its functions (`backlog/fixed/105`).
     session: core::cell::RefCell<Session>,
+    /// Keeps what a report prints while it is the start of a pipe (`run_tapped`).
+    tap: term::Tap,
     /// The session with another machine this shell serves (`remote-shell`), or `None` on this machine's console.
     remote: Option<term::Session>,
 }
@@ -660,7 +662,7 @@ impl gs::call::Watch for ShellCtx {
     fn notice(&self) {
         if !self.cmd_noticed.replace(true) {
             // `[b]` only where the key works: a command running as a job the console is attached to.
-            term::println(self, if self.offer_b.get() { "  [q] quit   [b] background" } else { "  [q] quit" });
+            term::notice(self, if self.offer_b.get() { "  [q] quit   [b] background" } else { "  [q] quit" });
         }
     }
     fn key(&self, _: &ServiceContext) -> Option<u8> { self.raw_key() }
@@ -673,7 +675,7 @@ impl gs::call::Watch for ShellCtx {
 /// operator found on `date sync` and `ping` (2026-10-17). Between commands there is no command clock, and
 /// it is printed here as before.
 fn say_quit(ctx: &ShellCtx) {
-    if ctx.cmd_active.get() { gs::call::Watch::notice(ctx); } else { term::println(ctx, "  [q] quit"); }
+    if ctx.cmd_active.get() { gs::call::Watch::notice(ctx); } else { term::notice(ctx, "  [q] quit"); }
 }
 
 impl core::ops::Deref for ShellCtx {
@@ -698,6 +700,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // coercion lets it pass to anything expecting the SDK type. The tag now has an owner with the same
     // lifetime as the shell, instead of being a `static` that outlives nothing and belongs to no one.
     let ctx = ShellCtx {
+        tap: term::Tap::new(),
         fs_tag: core::cell::Cell::new(0),
         scratch_ready: core::cell::Cell::new(false),
         net_tag: core::cell::Cell::new(0),
@@ -1272,8 +1275,15 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
     // filesystem (which wrongly surfaced /users/default/history, e.g. `chaos max-carnage all-services <tab>`
     // landing on the rounds arg). Computed here while `bytes` is borrowed, before any mutating call.
     let seg_cmd = bytes[seg_start..].split(|&b| b == b' ').find(|w| !w.is_empty());
-    let is_no_path = seg_cmd.map(|c| NO_PATH_CMDS.iter().any(|k| k.as_bytes() == c)).unwrap_or(false)
-        && !is_restart_file(&bytes[seg_start..tok_start]);
+    let is_no_path = seg_cmd.map(|c| NO_PATH_CMDS.iter().any(|k| k.as_bytes() == c)).unwrap_or(false);
+    let file = file_here(&bytes[seg_start..tok_start], seg_start > 0 && bytes[seg_start - 1] == b'|');
+    // `delete a,b,c`: the name being typed is the one after the last comma.
+    let name_start = match (file, seg_cmd) {
+        (Some(_), Some(b"delete" | b"mkdir" | b"fmt")) =>
+            bytes[tok_start..].iter().rposition(|&b| b == b',').map_or(tok_start, |i| tok_start + i + 1),
+        _ => tok_start,
+    };
+    let folders = seg_cmd == Some(b"cd".as_slice());
 
     if is_command {
         // Command names = built-in utilities + system-library scripts (both are typed by name).
@@ -1282,8 +1292,12 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
         for &u in UTILS { if n < names.len() { names[n] = u; n += 1; } }
         for &(lib, _) in LIBRARY { if n < names.len() { names[n] = lib; n += 1; } }
         complete_from_list(ctx, line, tok_start, &names[..n]);     // command name (after a `|` too)
+    } else if let Some(words) = file {
+        // A file belongs here: files, and the words that may stand in the same place. Neither fits what was typed
+        // (`dir hel`) → the keywords every command answers.
+        if !complete_path(ctx, line, cwd, name_start, words, folders) { complete_keyword(ctx, line, seg_start, tok_start); }
     } else if !complete_keyword(ctx, line, seg_start, tok_start) && !is_no_path {
-        complete_path(ctx, line, cwd, tok_start);                 // not a keyword and takes paths → file path
+        complete_path(ctx, line, cwd, tok_start, &[], false);     // not a keyword and takes paths → file path
     }
 }
 
@@ -1313,11 +1327,46 @@ fn repeated_command(bytes: &[u8], seg_start: usize, tok_start: usize) -> usize {
     seg_start
 }
 
-/// Is a FILE what comes next: `restart <service> with `? The one place `restart`, which is otherwise in
-/// `NO_PATH_CMDS`, takes a path.
-fn is_restart_file(before: &[u8]) -> bool {
+/// Does a FILE belong at the position being typed? `Some` with the words that may stand there instead (none, for
+/// most), `None` when no file does or the command's own tables decide. `before` is the command and the words already
+/// typed after it; `piped` says its input comes from a `|`, where a filter takes no file.
+///
+/// One row for each PLACE, because a command that takes a file in one place takes a number or a service in another:
+/// `chaos max-carnage all-services ` wants a number, `chaos kill-storm fs save ` wants a file (`backlog/153`).
+fn file_here(before: &[u8], piped: bool) -> Option<&'static [&'static str]> {
     let mut w = before.split(|&b| b == b' ').filter(|w| !w.is_empty());
-    w.next() == Some(b"restart") && w.next().is_some() && w.next() == Some(b"with") && w.next().is_none()
+    let cmd = w.next()?;
+    let mut a: [&[u8]; 4] = [b""; 4];
+    let mut n = 0usize;
+    let mut last: &[u8] = b"";
+    for x in w {
+        if n < a.len() { a[n] = x; }
+        n += 1;
+        last = x;
+    }
+    match (cmd, n) {
+        // The report of a long run, wherever its `save` comes.
+        (b"chaos" | b"selfcheck" | b"run" | b"scrollback", _) if last == b"save" => Some(&[]),
+        (b"dir", 0) => Some(&["bytes"]),
+        (b"write", 0) => Some(&["append", "prepend"]),
+        (b"write", 1) if a[0] == b"append" || a[0] == b"prepend" => Some(&[]),
+        (b"fmt", 0) => Some(&["check"]),
+        (b"fmt", 1) if a[0] == b"check" => Some(&[]),
+        (b"sort", 0) if !piped => Some(&["reverse"]),
+        (b"sort", 1) if !piped && a[0] == b"reverse" => Some(&[]),
+        (b"fcap", 0) => Some(&["reuse", "gsreuse", "abandon"]),
+        (b"copy" | b"move", 0 | 1) => Some(&[]),
+        (b"cd" | b"mkdir" | b"delete" | b"seal" | b"upload", 0) => Some(&[]),
+        (b"run", 1) => Some(&["save"]),
+        (b"find", 1) => Some(&[]),
+        (b"download", 2) if a[1] == b"to" => Some(&[]),
+        (b"hardware", 1) if a[0] == b"compare" => Some(&[]),
+        (b"godspeed", 1) if a[0] == b"install" || a[0] == b"inspect" => Some(&[]),
+        (b"events", 2) if a[0] == b"persist" && a[1] == b"start" => Some(&[]),
+        (b"remote", 2) if a[0] == b"keys" && a[1] == b"add" => Some(&[]),
+        (b"restart", 2) if a[1] == b"with" => Some(&[]),
+        _ => None,
+    }
 }
 
 /// Commands whose arguments are service names, numbers, or fixed keywords - NEVER file paths. Tab at
@@ -1613,6 +1662,9 @@ const SUBCMD_TRAILING: &[(&str, &[&str])] = &[
     ("mkdir",  &["parents"]),
     ("copy",   &["recursive"]),
     ("delete", &["recursive"]),
+    ("seal",   &["yes"]),
+    ("upload", &["to", "post"]),
+    ("download", &["to"]),
     ("dir",     &["bytes"]),
     ("hardware", &["debug", "off", "on"]),
 ];
@@ -1828,9 +1880,8 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
         }
     }
 
-    if let Some((_, cands)) = SUBCMD_FIRST.iter().find(|(c, _)| c.as_bytes() == cmd) {
-        // First-argument keyword only: a later arg is a path/value (e.g. `write append /f`), not a key.
-        if prior != 0 { return false; }
+    // First-argument keyword only: a later arg is a path/value (e.g. `write append /f`) or a trailing word (below).
+    if let Some((_, cands)) = SUBCMD_FIRST.iter().find(|(c, _)| prior == 0 && c.as_bytes() == cmd) {
         // Append the universal `version` + `help` subcommands (deduped) so every utility completes
         // them, not just its specific keywords. A dual command (write/sort/match) whose token matches
         // no keyword returns false here and falls through to path completion.
@@ -1934,7 +1985,10 @@ struct PathHit { off: usize, len: usize, is_dir: bool }
 /// dir, ` ` for a file); several → fill the common prefix, print a numbered menu, then **digit**
 /// selects or **Tab** cycles to the next candidate (any other key keeps the line). No new authority
 /// - the shell already holds the `fs` LIST_DIR cap (the same `dir` uses).
-fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
+///
+/// `words` are offered beside the files, first (`write ` takes `append` or a file); `folders` leaves files out (`cd`).
+/// True when there was something to offer.
+fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize, words: &[&str], folders: bool) -> bool {
     let bytes = line.bytes();
     let token = &bytes[tok_start..];
     // dir part (everything up to and including the last '/') and the leaf being typed.
@@ -1949,7 +2003,7 @@ fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
     } else {
         match resolve_path(cwd.as_str(), core::str::from_utf8(dir_in_tok).unwrap_or("/"), &mut dirbuf) {
             Some(n) => &dirbuf[..n],
-            None => return,
+            None => return false,
         }
     };
     // `rbuf` holds the MATCHED NAMES, packed - not a copy of the reply block.
@@ -1962,13 +2016,21 @@ fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
     let mut w = 0usize;
     let mut hits = [PathHit { off: 0, len: 0, is_dir: false }; 32];
     let mut n = 0usize;
+    for k in words {
+        if dir_in_tok.is_empty() && k.as_bytes().starts_with(leaf) {
+            rbuf[w..w + k.len()].copy_from_slice(k.as_bytes());
+            hits[n] = PathHit { off: w, len: k.len(), is_dir: false };
+            w += k.len();
+            n += 1;
+        }
+    }
     // `list_dir` walks the pages and decodes the entries; completion keeps only the decision about
     // which names it can offer. A failed listing means no menu - there is nothing useful to say at a
     // half-typed prompt, and a completion that interrupts to complain is worse than one that does
     // nothing.
     let mut g = ctx.fs();
     let walked = g.list_dir(dirpath, |e| {
-        if e.name.starts_with(leaf) && n < hits.len() && w + e.name.len() <= rbuf.len() {
+        if e.name.starts_with(leaf) && (e.is_dir || !folders) && n < hits.len() && w + e.name.len() <= rbuf.len() {
             rbuf[w..w + e.name.len()].copy_from_slice(e.name);
             hits[n] = PathHit { off: w, len: e.name.len(), is_dir: e.is_dir };
             w += e.name.len();
@@ -1979,14 +2041,13 @@ fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
         n < hits.len()
     });
     ctx.fs_tag.set(g.tag());
-    if walked.is_err() { return; }
-    if n == 0 { return; }
+    if n == 0 || (walked.is_err() && words.is_empty()) { return false; }
     let base_len = tok_start + dir_in_tok.len();      // the line is fixed up to here
 
     if n == 1 {
         let h = hits[0];
         fill_path(ctx, line, base_len, &rbuf[h.off..h.off + h.len], Some(h.is_dir));
-        return;
+        return true;
     }
     // Several: fill the longest common prefix first (often resolves enough on its own).
     let lcp = path_lcp(&rbuf, &hits[..n]);
@@ -1995,6 +2056,7 @@ fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
         fill_path(ctx, line, base_len, &rbuf[h.off..h.off + lcp], None); // no sep - still ambiguous
     }
     path_menu(ctx, line, base_len, &rbuf, &hits[..n]);
+    true
 }
 
 /// Length of the longest common prefix shared by all matched names.
@@ -16168,7 +16230,14 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         let mut w = split_first(stages[0]).1.split_whitespace();
         w.next() == Some("log") && w.next() == Some("boot") && w.next().is_none()
     };
-    let mut s = if events_boot {
+    let mut s = if is_tapped(stages[0]) {
+        let mut cap = Cap::new();
+        if !run_tapped(ctx, cwd, stages[0], &mut Out::Capture(&mut cap)) {
+            Out::Console.put_bytes(ctx, cap.bytes());
+            return Err(ShellError::Unknown);
+        }
+        Stream::Bytes(cap)
+    } else if events_boot {
         let mut cap = Cap::new();
         if events_log_boot(ctx, &mut Out::Capture(&mut cap)).is_err() {
             return Err(ShellError::Unknown);
@@ -16179,7 +16248,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         let arg = split_first(stages[0]).1;
         // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
         // a report, which is the one thing a refusal exists to prevent.
-        if c0 == "godspeed" {
+        if c0 == "godspeed" || c0 == "drives" {
             if let Some(why) = producer_refusal(c0, arg) {
                 term::println(ctx, why);
                 return Err(ShellError::Unknown);
@@ -20925,12 +20994,78 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
             (Some("inspect"), _) => Some("pipe: in a pipe, name the package file by its full path, as in godspeed inspect /users/default/hello-0.3.0.gsp"),
             _ => Some("pipe: pipe a report: godspeed search, info, inspect, list, plan, resolve, registry, config or check"),
         },
+        "drives" if arg.trim().is_empty() => None,
+        "drives" => Some("pipe: pipe a report: drives, drives check or drives scrub"),
         "churn" if arg.split_whitespace().next() == Some("verify") => None,
         "session" if arg.trim().is_empty() => None,
         "session" => Some("pipe: 'session forget' and 'session clear' are actions - the listing is the report: session | match <name>"),
         "churn" => Some("pipe: only 'churn verify' is a report - 'churn <seconds>', 'tear' and 'reset' are actions and cannot start a pipe"),
         _ => None,
     }
+}
+
+/// A report that prints straight to the console, and so starts a pipe by having its lines kept (`run_tapped`): every
+/// command's `help` and `version`, the reports of commands that mostly act, and a filter given its own file.
+fn is_tapped(cmdline: &str) -> bool {
+    let (cmd, arg) = split_first(cmdline.trim());
+    let (sub, rest) = split_first(arg.trim());
+    // `echo help` and `input help` are the word itself in a pipe, as they always were.
+    if is_util(cmd) && cmd != "echo" && cmd != "input" {
+        if rest.is_empty() && (sub == "help" || sub == "version") { return true; }
+        if rest.trim() == "help" && SUBCMD_FIRST.iter().any(|(c, ws)| *c == cmd && ws.contains(&sub)) { return true; }
+    }
+    match cmd {
+        "drives" => matches!(sub, "check" | "scrub"),
+        "events" => sub == "status",
+        "trace" => matches!(sub, "blocked" | "chain" | "endpoint"),
+        "shutdown" | "reboot" => sub == "status",
+        "gpio" => sub == "read",
+        "fmt" => sub == "check",
+        "match" | "count" | "sort" | "first" | "last" => !sub.is_empty(),
+        _ => false,
+    }
+}
+
+/// Run a report `is_tapped` names with its lines going to `out`. False when it failed, and then what it said is in
+/// `out` for the caller to show: an error is not data.
+#[inline(never)]
+fn run_tapped(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool {
+    if !ctx.tap.start(ctx) {
+        term::println(ctx, "pipe: no memory for this report");
+        return false;
+    }
+    let ok = tapped_report(ctx, cwd, cmdline.trim());
+    let cut = ctx.tap.stop(&mut |b| out.put_bytes(ctx, b));
+    if cut { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
+    ok
+}
+
+#[inline(never)]
+fn tapped_report(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str) -> bool {
+    let mut args = [""; MAX_ARGS];
+    let argc = tokenize(cmdline, &mut args);
+    let (cmd, arg) = split_first(cmdline);
+    match (cmd, args[1], argc) {
+        (_, "help", 2) => return util_help(ctx, cmd),
+        (_, "version", 2) => { util_version(ctx, cmd); return true; }
+        (_, sub, 3) if args[2] == "help" && is_util(cmd) && sub_help(ctx, cmd, sub) => return true,
+        _ => {}
+    }
+    match cmd {
+        "drives" => cmd_drives(ctx, &args, argc),
+        "events" => cmd_events(ctx, arg),
+        "trace" => cmd_trace(ctx, arg),
+        "shutdown" => cmd_power(ctx, PowerAct::SHUTDOWN, args[1]),
+        "reboot" => cmd_power(ctx, PowerAct::REBOOT, args[1]),
+        "gpio" => cmd_gpio(ctx, args[1], args[2]),
+        "fmt" => cmd_fmt(ctx, cwd, arg),
+        "match" => cmd_match(ctx, cwd, &args, argc),
+        "count" => cmd_count(ctx, cwd, &args, argc),
+        "sort" => cmd_sort(ctx, cwd, &args, argc),
+        "first" => cmd_take(ctx, cwd, &args, argc, false),
+        "last" => cmd_take(ctx, cwd, &args, argc, true),
+        _ => Err(ShellError::Unknown),
+    }.is_ok()
 }
 
 /// Producer SERVICES that emit without needing input, so they can start a pipe (and follow the
@@ -21011,6 +21146,7 @@ fn run_captured(ctx: &ShellCtx, cwd: &Cwd, inner: &str, out: &mut Out) -> bool {
         term::println(ctx, "gsh: $( ) cannot capture a pipeline (bounded stack). Stage it: 'greet | count | write /t.txt' then 'let n = $(read /t.txt)'");
         return false;
     }
+    if is_tapped(inner) { return run_tapped(ctx, cwd, inner, out); }
     let (c0, rest) = split_first(inner);
     if is_producer_builtin(c0) {
         if let Some(why) = producer_refusal(c0, rest) {

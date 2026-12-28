@@ -1049,6 +1049,31 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains("usage: hardware <device> off"), "hardware off: with no device named, it says how to name one"),
         None => { println!("shell-test: FAIL - timed out after `hardware off`"); fail += 1; }
     }
+    send(&mut write_half, b"chaos help | match kill-storm\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("chaos kill-storm") && !r.contains("not a pipe source"), "pipe: a help page goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `chaos help | match kill-storm`"); fail += 1; }
+    }
+    send(&mut write_half, b"chaos kill-storm help | count\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("lines") && !r.contains("not a pipe source"), "pipe: a subcommand's help goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `chaos kill-storm help | count`"); fail += 1; }
+    }
+    send(&mut write_half, b"shutdown status | match pending\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("no shutdown is pending") && !r.contains("not a pipe source"), "pipe: shutdown status goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `shutdown status | match pending`"); fail += 1; }
+    }
+    send(&mut write_half, b"trace chain fs | count\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("byte") && !r.contains("not a pipe source"), "pipe: trace chain goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `trace chain fs | count`"); fail += 1; }
+    }
+    send(&mut write_half, b"events status | count\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("byte") && !r.contains("not a pipe source"), "pipe: events status goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `events status | count`"); fail += 1; }
+    }
     send(&mut write_half, b"hardware power\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
         Some(r) => check!(r.contains("designed, not built yet"), "hardware: a word not built yet says so"),
@@ -3258,9 +3283,70 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         Some(r) => check!(r.contains("hello world"), "tab: relative n<Tab> completes to note.txt + runs"),
         None    => { println!("files-test: FAIL - tab rel-path timeout"); fail += 1; }
     }
+    match run!(b"hardware compare i\t\x03", 10) {
+        Some(r) => check!(r.contains("hardware compare inside.txt"), "tab: a report's file completes after `hardware compare`"),
+        None    => { println!("files-test: FAIL - tab timeout: hardware compare i"); fail += 1; }
+    }
+    match run!(b"fcap i\t\x03", 10) {
+        Some(r) => check!(r.contains("fcap inside.txt"), "tab: fcap's file completes"),
+        None    => { println!("files-test: FAIL - tab timeout: fcap i"); fail += 1; }
+    }
+    match run!(b"chaos kill-storm fs 1 save i\t\x03", 10) {
+        Some(r) => check!(r.contains("save inside.txt"), "tab: a file completes after `save`"),
+        None    => { println!("files-test: FAIL - tab timeout: chaos kill-storm fs 1 save i"); fail += 1; }
+    }
+    match run!(b"events persist start i\t\x03", 10) {
+        Some(r) => check!(r.contains("persist start inside.txt"), "tab: the capture file completes"),
+        None    => { println!("files-test: FAIL - tab timeout: events persist start i"); fail += 1; }
+    }
+    match run!(b"godspeed install i\t\x03", 10) {
+        Some(r) => check!(r.contains("install inside.txt"), "tab: a package file completes"),
+        None    => { println!("files-test: FAIL - tab timeout: godspeed install i"); fail += 1; }
+    }
+    match run!(b"delete gone.txt,i\t\x03", 10) {
+        Some(r) => check!(r.contains("delete gone.txt,inside.txt"), "tab: the name after a comma completes, and the one before it is kept"),
+        None    => { println!("files-test: FAIL - tab timeout: delete gone.txt,i"); fail += 1; }
+    }
+    match run!(b"copy note.txt i\t\x03", 10) {
+        Some(r) => check!(r.contains("copy note.txt inside.txt"), "tab: copy's second path completes"),
+        None    => { println!("files-test: FAIL - tab timeout: copy note.txt i"); fail += 1; }
+    }
+    match run!(b"sort i\t\x03", 10) {
+        Some(r) => check!(r.contains("sort inside.txt"), "tab: sort's own file completes"),
+        None    => { println!("files-test: FAIL - tab timeout: sort i"); fail += 1; }
+    }
+    match run!(b"dir note.txt b\t\x03", 10) {
+        Some(r) => check!(r.contains("dir note.txt bytes"), "tab: a trailing word completes for a command that has first words too"),
+        None    => { println!("files-test: FAIL - tab timeout: dir note.txt b"); fail += 1; }
+    }
+    match run!(b"dir hel\t\x03", 10) {
+        Some(r) => check!(r.contains("dir help"), "tab: help still completes where a file may stand"),
+        None    => { println!("files-test: FAIL - tab timeout: dir hel"); fail += 1; }
+    }
+    match run!(b"count /docs/note.txt | match line\r", 30) {
+        Some(r) => check!(r.contains("1 line"), "pipe: a filter given its own file starts a pipe"),
+        None    => { println!("files-test: FAIL - pipe timeout: count /docs/note.txt | match line"); fail += 1; }
+    }
+    match run!(b"drives check | match consistent\r", 30) {
+        Some(r) => check!(r.contains("filesystem is consistent"), "pipe: drives check is what is piped, not the drive list"),
+        None    => { println!("files-test: FAIL - pipe timeout: drives check | match consistent"); fail += 1; }
+    }
+    match run!(b"drives label x | count\r", 30) {
+        Some(r) => check!(r.contains("pipe a report: drives"), "pipe: a drives action is refused in a pipe"),
+        None    => { println!("files-test: FAIL - pipe timeout: drives label x | count"); fail += 1; }
+    }
     match run!(b"mkdir sub\r", 10) {
         Some(r) => check!(r.contains("created /docs/sub"), "mkdir relative → /docs/sub"),
         None    => { println!("files-test: FAIL - mkdir relative timeout"); fail += 1; }
+    }
+    // `cd` offers folders alone: `s` is the one folder, and a file is not somewhere to go.
+    match run!(b"cd s\t\x03", 10) {
+        Some(r) => check!(r.contains("cd sub/"), "tab: cd completes a folder"),
+        None    => { println!("files-test: FAIL - tab cd timeout"); fail += 1; }
+    }
+    match run!(b"cd i\t\x03", 10) {
+        Some(r) => check!(!r.contains("inside"), "tab: cd does not offer a file"),
+        None    => { println!("files-test: FAIL - tab cd-file timeout"); fail += 1; }
     }
     match run!(b"cd ..\r", 10) {
         Some(r) => check!(r.contains('/') && !r.contains("/docs"), "cd .. → root"),

@@ -69,7 +69,8 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
    (`SUBCMD_FIRST` / the per-command case) the same commit that adds the subcommand.
 
    **Declare whether your arguments are file paths (same commit).** When a token is *not* a
-   recognized keyword, Tab falls through to **file-path** completion - it lists the current
+   recognized keyword, Tab falls through to **file-path** completion (and `file_here` names each PLACE a file belongs,
+   such as after `hardware compare` or after `save`, whatever the command's other places take) - it lists the current
    directory (`dir /x<tab>`, `read /doc<tab>`). That is correct only for utilities whose
    arguments *are* paths. A utility whose arguments are **service names, numbers, or fixed
    keywords - never paths** (`chaos`, `kill`, `spawn`, `restart`, `ping`, `net`, `drives`,
@@ -247,7 +248,13 @@ Each utility has its own numbered doc in this folder (`1_observe.md`,
     | `wifi scan`, `join`, `leave`, `forget`, `radio ...` | Actions; `join` also reads a passphrase from the console, and piped its prompt would vanish. Refused with a sentence naming the reports |
     | `churn <seconds>`, `churn tear`, `churn reset` | Actions; `churn verify` is the report and pipes |
     | `chaos`, `fcap` | Exercisers whose value is what they prove while running; `chaos` writes its report with `save` |
-    | `net listen`, `gpio` | `net listen` runs until stopped; `gpio` drives pins - the one read it offers is a single line on the Pi 2 only |
+    | `net listen`, `gpio` | `net listen` runs until stopped; `gpio` drives pins, and `gpio read` pipes |
+
+    *(Since 2026-12-28 four kinds that printed straight to the console start a pipe too, `is_tapped`: every command's
+    `help` and `version` (`chaos help | paginate`); the reports of commands that mostly act or were refused (`drives
+    check`, `drives scrub`, `events status`, `trace blocked`, `trace chain`, `trace endpoint`, `shutdown status`, `reboot
+    status`, `gpio read`, `fmt check`); and a filter given its own file (`match error /log | count`). In a pipe,
+    `echo help` is still the word.)*
 
     *(Note 2026-10-09: the count above is dated. `audio` and `hardware` have since joined `UTILS` and
     both are in `is_producer_builtin`, so `UTILS` now holds 68 names and 29 of them start a pipe; the
