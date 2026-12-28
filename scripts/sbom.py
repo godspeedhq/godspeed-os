@@ -55,8 +55,8 @@ NOTICE_MAX = 200
 def ascii_line(text):
     """One line the console can draw, and no field separator."""
     text = text.replace("\u00a9", "(c)")
-    for dash in ("\u2013", "\u2014"):
-        text = text.replace(dash, "-")
+    for dash in (0x2013, 0x2014):
+        text = text.replace(chr(dash), "-")
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     return re.sub(r"\s+", " ", text.replace("|", "/")).strip()
 
