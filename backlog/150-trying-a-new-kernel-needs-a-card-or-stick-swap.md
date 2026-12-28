@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-28): the VisionFive and the Pi 2 boot an image over the network, in one command each. The rest is an idea to refine.**
+**Status: OPEN (2026-12-28): the VisionFive, the Pi 2 and the Pi 4 boot an image over the network, in one command each. The rest is an idea to refine.**
 
 ## What is true today
 
@@ -60,12 +60,22 @@ permanent and is for later boards.
   3,029,888 bytes, reported it read, ran it and hung. It does not check the size it was told.
 - **The card does not boot without the PC.** The board's two renamed files are put back by hand.
 
+**The Pi 4 does it (2026-12-28), with no card in it.** Its boot loader is in a chip on the board, which also holds the order it
+tries things in, and the shipped order leaves the network out. The order was changed once, from a card, to card, network, USB:
+`docs/pi4-netboot.md`. A board with a bootable card in it starts as before.
+
+- `py scripts/pi_netboot.py --board pi4`: 16 s from the first answer to the kernel running (`89b5277f`), and 20 s to
+  `gsh>`. It asks for a folder named after its serial number, is told no, and then asks for the plain names.
+- The first two tries went unanswered. The program knew a Pi 4 by a list of network chip numbers that this one was not on. It
+  goes by the request now, in which a Pi 4 names itself (`4iPR`).
+- With nobody answering, the board goes round its order about every 40 s until somebody does.
+
 **To find out, from each board's documents and then on the board:**
 
 1. Whether the T630's firmware can network boot as the Wyse's does.
 2. Whether the VisionFive's U-Boot, whose environment is the compiled-in default, can be made to fetch over the
    network from the card's own boot menu file, without changing its flash. (By serial it can: above.)
-3. Whether the Pi 4 can, and what it needs on the card or in its firmware settings. (The Pi 2 can: above.)
+3. Whether the Pi 4 can. (It can: below.)
 4. Whether x86 can do it on the home network, beside the router's DHCP, instead of on a separate switch. The
    VisionFive can, because its U-Boot is told the server's address and does not need DHCP to name it.
 5. What each board does when the PC does not answer. It should boot its card or stick as it does now. (The Pi 2 cannot: above.)

@@ -13,7 +13,7 @@ The Pi 2 cannot do this by itself. `bootcode.bin` can, when the card holds it an
 it looks for a USB disk to boot, then asks the network. docs/pi2-deploy.md says how to make a card that does. The Pi 4
 can, with no card in it, once its boot order names the network: docs/pi4-netboot.md. This
 program answers beside the router: the router gives the Pi its address, and this says where the files are. It answers
-only a Raspberry Pi of that model, by its network chip's number, and hands out only the files named in BOARDS.
+only a Raspberry Pi of that model, by what its request says, and hands out only the files named in BOARDS.
 The firmware comes from a copy of the card in build/pi-card. Nothing checks who asks, so it is for a network you trust.
 """
 import argparse
@@ -32,16 +32,16 @@ from visionfive_netboot import board, send  # noqa: E402
 
 CARD = os.path.join(ROOT, "build", "pi-card")
 # For each board: its kernel's name, what is served from build/ and under which name there, what from the copy of the
-# card, how its network chip's number begins, and what is seen when it has taken the reboot.
+# card, what tells its request from any other machine's, and what is seen when it has taken the reboot.
 BOARDS = {
     "pi2": ("kernel7.img", {"kernel7.img": "kernel7.img", "config.txt": "config-pi2.txt"},
             re.compile(r"(start\.elf|fixup\.dat|cmdline\.txt|bcm27\d\d-rpi-2-b\.dtb)$"),
-            (b"\xb8\x27\xeb",), "Found SD card"),
+            lambda p, o: p[28:31] == b"\xb8\x27\xeb", "Found SD card"),
     "pi4": ("godspeed8.img", {"godspeed8.img": "kernel8.img", "config.txt": "config-pi4.txt"},
             re.compile(r"(start4\.elf|fixup4\.dat|cmdline\.txt|bcm2711-rpi-4-b\.dtb|overlays/(overlay_map\.dtb|disable-bt\.dtbo))$"),
-            (b"\xdc\xa6\x32", b"\xe4\x5f\x01", b"\xd8\x3a\xdd", b"\x2c\xcf\x67"), "rebooting"),
+            lambda p, o: o.get(97, b"")[1:5] == b"4iPR", "rebooting"),
 }
-KERNEL, BUILD, FILES, PI_MACS, RESTARTED = BOARDS["pi2"]
+KERNEL, BUILD, FILES, IS_IT, RESTARTED = BOARDS["pi2"]
 MAGIC = b"\x63\x82\x53\x63"
 
 
@@ -72,9 +72,11 @@ def options(packet):
 
 def offer(packet, ip):
     """The answer to one DISCOVER from a Pi's boot loader, or None if it is not one. It offers no address."""
-    if len(packet) < 244 or packet[0] != 1 or packet[236:240] != MAGIC or packet[28:31] not in PI_MACS:
+    if len(packet) < 244 or packet[0] != 1 or packet[236:240] != MAGIC:
         return None
     o = options(packet)
+    if not IS_IT(packet, o):
+        return None
     if o.get(53) != b"\x01" or not o.get(60, b"").startswith(b"PXEClient"):
         return None
     me = socket.inet_aton(ip)
@@ -88,14 +90,14 @@ def offer(packet, ip):
 
 
 def main():
-    global KERNEL, BUILD, FILES, PI_MACS, RESTARTED
+    global KERNEL, BUILD, FILES, IS_IT, RESTARTED
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--board", choices=sorted(BOARDS), default="pi2")
     ap.add_argument("--ip", help="this PC's address on the Pi's network")
     ap.add_argument("--power", action="store_true", help="the Pi will be switched on by hand; do not ask it to reboot")
     ap.add_argument("--secs", type=int, default=300, help="how long to wait for the Pi")
     a = ap.parse_args()
-    KERNEL, BUILD, FILES, PI_MACS, RESTARTED = BOARDS[a.board]
+    KERNEL, BUILD, FILES, IS_IT, RESTARTED = BOARDS[a.board]
     ip = a.ip
     if not ip:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -131,8 +133,11 @@ def main():
                 if answer:
                     dhcp.sendto(answer, ("255.255.255.255", 68))
                     print("the Pi asked where to boot from; answered", flush=True)
-                elif packet[28:31] in PI_MACS:
+                elif IS_IT(packet, options(packet)):
                     print("a Pi asked for an address only (type %s); left to the router" % options(packet).get(53), flush=True)
+                elif options(packet).get(60, b"").startswith(b"PXEClient"):
+                    print("something else asked where to boot from; not answered, since it is not a %s (it calls itself %r)"
+                          % (a.board, options(packet).get(97, b"")[1:5]), flush=True)
                 continue
             if packet[:2] != b"\0\1":
                 continue
@@ -148,11 +153,11 @@ def main():
             t.start()
             sending.append((name, t))
             quiet = time.time()
-        # The firmware asks for each file twice: once for its size, dropping the transfer, and then for its bytes. So one
+        # The Pi 2's firmware asks for each file twice: once for its size, dropping the transfer, and then for its bytes. So one
         # transfer of the kernel ending proves nothing; it has what it wants when it has asked for nothing for a while.
         if any(t.is_alive() for _, t in sending):
             quiet = time.time()
-        if sum(n == KERNEL for n, _ in sending) > 1 and time.time() - quiet > 5:
+        if sum(n == KERNEL for n, _ in sending) >= (2 if a.board == "pi2" else 1) and time.time() - quiet > 5:
             board("", "gsh>", 60)
             print("pi_netboot: the Pi has it, and is at gsh>")
             return 0
