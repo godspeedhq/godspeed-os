@@ -2431,8 +2431,11 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         Some(_) => {
             send(&mut write_half, b"n\r");
             match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
-                Some(r) => check!(r.contains("drives: aborted") && !r.contains("reset to raw"),
-                                  "confirm: a `y` typed before the question does not answer it"),
+                Some(r) => {
+                    let kept = r.contains("drives: aborted") && !r.contains("reset to raw");
+                    if !kept { println!("drives-test: it said: {r}"); }
+                    check!(kept, "confirm: a `y` typed before the question does not answer it");
+                }
                 None    => { println!("drives-test: FAIL - timed out after an early `y`"); fail += 1; }
             }
         }
