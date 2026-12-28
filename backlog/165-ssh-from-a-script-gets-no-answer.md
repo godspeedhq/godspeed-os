@@ -8,7 +8,7 @@ Found by logging in to the VisionFive 2 (`backlog/148`), with `remote` on `sunse
 
 | | Input left open | Input closed, as in a script |
 |---|---|---|
-| `ssh <machine> <command>` | answers, ends with 255 | **prints nothing**, ends with 255 |
+| One command after the address | answers, ends with 255 | **prints nothing**, ends with 255 |
 
 Closed: 11 of 11 logins printed nothing. `osdev test remote-shell` kept the input open, so it passed.
 
