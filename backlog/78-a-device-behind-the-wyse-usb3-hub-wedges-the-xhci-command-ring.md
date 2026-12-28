@@ -128,4 +128,5 @@ behind the SAME hub, the Pi 4's shape, which the disk scan is meant to cover - d
 either, with and without the watch (`HEAD` and the change both: "keyboard found again: False"). The watch leaves
 that hub to the disk scan, as it must (two cursors on one EP0 ring desync it), so the fault is in the disk scan's
 arrival arm, not yet located. The Pi 4 card of 2026-08 that showed hot-plug both ways predates the current
-scans; whether it still holds there is not known.
+scans; it does still hold there (`ae926a7c`, 2026-12-28): with the stick and the dongle on the keyboard's hub, the
+keyboard was pulled out and put back, was seen, and typed.

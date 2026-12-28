@@ -73,6 +73,12 @@ put things right, is tried rarely instead.
   stick was off about two seconds after its first failure; the set-ups slowed after the fourth; the cable stayed up.
 - The dongle also got stuck twice that day after a plain `restart dwc2`, with no storm running.
 
+## The Pi 4 (2026-12-28)
+
+The 60-kill storm on `xhci` hung the dongle here too. `xhci` switched its socket off, said so, and served everything else.
+`hardware 0bda:8176 on`, `restart xhci` and a cut of the hub's port power did not bring it back. **A replug by hand did:** it was
+seen at once and was on its network 3 seconds later, with nothing typed. So the recovery decided for the Pi 2 holds here.
+
 ## What is left
 
 On the Pi 2, all-services storms on the finished driver, until `wifi-usb` asks for its port to be switched off or enough have

@@ -3987,8 +3987,10 @@ impl ServiceContext {
     ///
     /// A RESTARTED SINK IS REACQUIRED HERE TOO, as `metric` and `trace_emit` do (14.3). It was left to those two until
     /// 2026-12-28, and a service that uses neither, the supervisor, sent every later line to the first sink it ever knew
-    /// (`backlog/86`). Only a dead sink is reacquired; a full one loses the line. A reacquire logs only when it has to drop
-    /// another peer's capability, and the copy of that line finds `events` in the cache, so this cannot go round twice.
+    /// (`backlog/86`). Only a dead sink is reacquired; a full one loses the line.
+    ///
+    /// NOT FROM INSIDE ITSELF. A reacquire that has to drop another peer's capability logs that, and the log comes back
+    /// here. A second reacquire then would remove the capability the first is about to use, so the inner line is let go.
     #[inline]
     fn log_copy(&self, text: &[u8]) {
         let slot = crate::trace::sink_slot();
@@ -4001,10 +4003,17 @@ impl ServiceContext {
         if !matches!(self.try_send_by_handle(CapHandle(slot), &copy), Err(IpcError::EndpointDead | IpcError::CapError(crate::capability::CapError::CapRevoked))) {
             return;
         }
-        if let Ok(fresh) = self.reacquire_cap_detail(crate::trace::SINK_NAME) {
-            crate::trace::set_sink_slot(fresh.0);
-            let _ = self.try_send_by_handle(fresh, &copy);
+        static REACQUIRING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if REACQUIRING.swap(true, core::sync::atomic::Ordering::Relaxed) {
+            return;
         }
+        if self.reacquire_by_name(crate::trace::SINK_NAME) {
+            if let Some(fresh) = self.find_send_slot(crate::trace::SINK_NAME) {
+                crate::trace::set_sink_slot(fresh);
+                let _ = self.try_send_by_handle(CapHandle(fresh), &copy);
+            }
+        }
+        REACQUIRING.store(false, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Log a string via the kernel ring buffer and serial (syscall 5, requires the log_write cap).

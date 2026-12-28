@@ -1,6 +1,6 @@
 # 168: a USB device cannot be turned off from the shell
 
-**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci`, which owes its boards; `ehci` is to follow. It follows `backlog/160`.
+**Status: OPEN (2026-12-28).** Built and proven on the Pi 2. Built in `xhci` and proven on the Pi 4; `ehci` is to follow. It follows `backlog/160`.
 
 ## What it is for
 
@@ -25,7 +25,7 @@ is the same event as a device pulled out.
 
 ## Left
 
-- `xhci` on the Pi 4, the VisionFive and an x86 machine.
+- `xhci` on the VisionFive and an x86 machine.
 - The same for `ehci`.
 
 ## In `xhci`
@@ -39,6 +39,19 @@ one on the port beside it.
 - Two empty reads in a row are needed before a device that is off counts as pulled out.
 - A dongle the driver gives up on (`backlog/fixed/83`) shows as `off` too, and `on` retries it.
 - `osdev test usb-off` drives it: a stick on a root port, and a keyboard and a mouse with the same IDs behind a hub.
+
+## On the Pi 4 (2026-12-28, `ae926a7c`)
+
+- **The stick** was switched off after a file was written to it. `read` said that storage was unavailable, and the cable stayed
+  up. After `on` the file read back.
+- **The dongle:** `wifi-usb` was stopped. After `on` it was back on its network in 4 seconds.
+- **The keyboard,** and all three off at once. One came back alone, and `restart xhci` brought back the rest. It types.
+- `chaos max-carnage xhci 60 yes verify pace 1500` hung the dongle (`backlog/160`). `xhci` switched off that one socket and
+  said so, `on` answered that the dongle did not reply, and it stayed off. The storm's verdict was PASS.
+- **A silent device is slow to give up on.** The controller holds each try for about 1.8 s, and it is tried three times, so
+  each pass keeps the disk and the keyboard waiting for about 6 s. It is bounded: two passes, and one more if the socket is
+  seen to change. A shorter limit on the command was tried and gained nothing, because the abort then waits instead.
+- **After `restart xhci` such a device is not listed,** since nothing has read what it is. The log names its port.
 
 ## On the Pi 2 (2026-12-28)
 
