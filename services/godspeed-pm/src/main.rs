@@ -345,7 +345,7 @@ impl Rows {
     }
 
     /// By reference: taken by value, `service_main` held a second copy of the table (25 KiB) under every command
-    /// (`backlog/169`).
+    /// (`backlog/fixed/169`).
     #[inline(never)]
     fn send(&mut self, ctx: &ServiceContext) {
         let st = if self.failed { "failed" } else { "ok" };

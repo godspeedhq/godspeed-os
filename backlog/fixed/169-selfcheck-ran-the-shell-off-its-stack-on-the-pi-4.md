@@ -1,6 +1,6 @@
 # 169. `selfcheck` ran the shell off its stack on the Pi 4
 
-**Status: OPEN, 2026-12-28. The shell's part has passed on the Pi 4; the package manager's is owed it.**
+**Status: FIXED, 2026-12-28, on the Pi 4: `selfcheck` runs to its end, 693 ran, 0 failed, 1 skipped.**
 
 ## What happened
 
@@ -81,7 +81,21 @@ deepest point, under callers that already held two to four of them. A table is n
 
 `selfcheck` itself uses about 58,000 above a command.
 
+## The last failure was the script's
+
+At `16faae9f` nothing crashed: 684 ran and one failed, a `mkdir /sc`. The part before it starts `background drives scrub`, and a
+scrub is one request to `fs` for its whole length, by design. The card has 27,530 blocks to verify, which took 5.4 s; the next
+part's `dir /sc` gave up after 5 s, so the folder it should have cleared was still there. QEMU's disk is too small to show it.
+The part now waits for its scrub to end, up to 180 tries a second apart, and then checks that it is `done`.
+
+The run that passed was the image of `16faae9f` with the shell replaced by one carrying that script. The skip is a driver for
+a device only QEMU has.
+
 ## What is not closed
+
+While a check, a scrub or a recursive delete runs, `fs` answers nobody else, and a command that waits 5 s says `storage
+unavailable` when the disk is only busy.
+
 
 `scripts/stack_fit_check.py` bounds one frame, not a path, as it says itself, so it could not see this. By the same count the
 deepest path left is `hardware compare` inside a script, about 257,000 bytes if everything on it goes wrong at once.

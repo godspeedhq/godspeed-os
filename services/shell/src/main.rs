@@ -10389,7 +10389,7 @@ fn build_hw_tree(ctx: &ShellCtx, f: &HwFacts) -> Table {
 /// Records: `device`, `driver`, `chip`, `firmware`.
 ///
 /// The radios are asked BEFORE the table exists. Asking one is the deepest thing the shell does, and with the table
-/// already on the stack `hardware report | write` ran off the end of it on the Pi 4 (`backlog/169`).
+/// already on the stack `hardware report | write` ran off the end of it on the Pi 4 (`backlog/fixed/169`).
 #[inline(never)]
 fn hw_firmware_records(ctx: &ShellCtx) -> Table {
     let mut said = [None; RADIOS.len()];
@@ -16432,7 +16432,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
 
     // Stage 1 - produce into the ONE stream this pipe holds. The producer writes into it where it lies: it used to
     // build its own and hand it back, which put 72 KiB of copies on this frame, under every producer
-    // (`backlog/169`).
+    // (`backlog/fixed/169`).
     let mut s = Stream::Bytes(Cap::new());
     pipe_produce(ctx, cwd, stages[0], &mut s)?;
 
@@ -16925,7 +16925,7 @@ fn build_godspeed_table(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>)
 }
 
 /// The package manager's answer to `arg`, read into `t`; false when none came, which has been said. The caller's table is
-/// filled where it lies, because these commands run deep and a table is 25 KiB (`backlog/169`).
+/// filled where it lies, because these commands run deep and a table is 25 KiB (`backlog/fixed/169`).
 #[inline(never)]
 fn godspeed_fill(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>, t: &mut Table) -> bool {
     let line = arg.trim();
@@ -20791,7 +20791,7 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     for _ in 0..512 {
         // A STAGE THAT DIED IS NOT WAITED FOR. This waited the whole bound for a program that could no longer answer:
         // two minutes for each `godspeed` command whose package manager had crashed, which reads as a hang
-        // (`backlog/169`). What it sent before it died is in the queue already, so one look after seeing it gone is
+        // (`backlog/fixed/169`). What it sent before it died is in the queue already, so one look after seeing it gone is
         // enough.
         let mut left = wait_secs;
         let mut gone = false;
