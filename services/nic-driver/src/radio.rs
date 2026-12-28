@@ -439,8 +439,13 @@ impl Radio {
     /// change.
     pub(crate) fn choose(&mut self, ctx: &ServiceContext, req: &[u8], cable_in: bool) -> [u8; 5] {
         self.cable_in = cable_in;
-        // Asked twice before it counts as silent: the first question after the radio's service restarted fails on
-        // the old address, and finds the new one.
+        // Looked up by name first: this driver starts before a dongle's service, and holds no address for it until
+        // it has asked - so the first choice after a boot was refused (`backlog/fixed/167`). Then asked twice before
+        // it counts as silent, as a busy radio misses one.
+        if godspeed::cap::reacquire(ctx, self.name) {
+            self.gone = false;
+            self.down_until = 0;
+        }
         let said = match self.info(ctx) { Some(i) => Some(i), None => self.info(ctx) };
         let up = matches!(said, Some((_, true, _)));
         let mut refused = 0u8;
