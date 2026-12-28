@@ -20,6 +20,16 @@ funding justify it.
 
 ## 2. The proposed certification boundary
 
+There are three cases, kept apart (2026-12-28, `backlog/104` Phase 1S):
+
+| Case | What it covers | What it may assume |
+|------|----------------|--------------------|
+| **A. MISCIS** | The kernel, as drawn below | Nothing about the supervisor: its claims hold for a hostile one |
+| **B. The supervisor** | Its policy: what it starts, from which bytes, with which authority, how often, and whom it obeys (`verification/supervisor/discovery.md`) | Case A |
+| **C. The two together** | The claims that need both, on one named machine | Whatever else that machine must trust, each named: its unconfined drivers first |
+
+A is the one that could stand alone, so it is never widened to make B or C easier. The rest of this section draws A.
+
 **Inside** (the target of evaluation): the code in `kernel/`, which is what MISCIS is (CLAUDE.md 4.3).
 
 | In scope | Where it is |
@@ -73,7 +83,7 @@ The four kinds of assurance are different questions and are not interchangeable:
 | Pathway | What it assesses | Fits a standalone kernel? | Cost and shape | Fit for MISCIS today |
 |---------|------------------|---------------------------|----------------|----------------------|
 | **Independent formal verification review** (academic or community) | Whether the proofs prove what they claim, and how far the model matches the code | Yes, directly | Low money, high effort; needs reviewers | **The first realistic step.** The Lean model, its limitations and the refinement table exist to be challenged |
-| **Common Criteria / ISO 15408** | Security functions against a Security Target, usually conformant to a Protection Profile, at an assurance level | A kernel can be a TOE, but evaluation needs a sponsor, an accredited lab and a national scheme; protection profiles for separation kernels have existed (to confirm which are current) | High: lab fees, months to years, a sponsor | Not before an assurance case and a sponsor exist (Phase 4) |
+| **Common Criteria / ISO 15408** | Security functions against a Security Target, usually conformant to a Protection Profile, at an assurance level | A kernel can be a TOE, but evaluation needs a sponsor, an accredited lab and a national scheme; the one written for separation kernels (SKPP, version 1.03, 2007) was withdrawn in 2011 and is a benchmark, not a route. The current edition is CC:2022 | High: lab fees, months to years, a sponsor | Not before an assurance case and a sponsor exist (Phase 4) |
 | **IEC 61508** (functional safety) | A safety-related system's development and techniques against a target SIL | Only in the context of a safety function. Part 3 gives routes for pre-existing software (compliant development, proven in use, or assessment of non-compliant development; to confirm against the text). A kernel is assessed as a compliant item for reuse, not "certified" on its own | High: a certification body, process evidence across the lifecycle | Long term; the development process (section 7) would need to grow first |
 | **ISO 26262 Safety Element out of Context**, and similar reuse routes | A component developed against assumed requirements, for later integration | The route was made for components like this | High, and domain-specific (automotive) | Only with an automotive partner |
 | **IEC 62443-4-1 / 4-2** (industrial security, process and component) | A component's security capabilities and its supplier's development process | Component-level by design | Medium-high, certification bodies | A plausible security route for an OEM partner; to investigate |
