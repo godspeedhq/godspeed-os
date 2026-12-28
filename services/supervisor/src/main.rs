@@ -2802,7 +2802,7 @@ fn converge(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState) {
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // So that `events log | where owner=supervisor` finds its lines.
-    ctx.trace_as("supervisor");
+    gs::trace::as_name(&ctx, "supervisor");
     // Naming migration (docs/naming-design.md): `name → cap` map, built as we spawn the real
     // services. The supervisor wires dependents from it; clients resolve/reacquire names via the
     // kernel name-directory (Path C, §3.7).
