@@ -14327,7 +14327,8 @@ impl Far {
         Far { out: Box::new(stream), buf, cursor: 0, ssh: None }
     }
     /// Run the computer's own `ssh`, asking for a terminal unless there is a `command`.
-    fn ssh(port: u16, key: Option<&Path>, command: Option<&str>) -> Far {
+    fn ssh(port: u16, key: Option<&Path>, command: Option<&str>) -> Far { Self::ssh_from(port, key, command, Stdio::piped()) }
+    fn ssh_from(port: u16, key: Option<&Path>, command: Option<&str>, input: Stdio) -> Far {
         let mut c = std::process::Command::new("ssh");
         c.args(["-F", "none", "-p", &port.to_string(), "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
                 "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=20",
@@ -14335,11 +14336,12 @@ impl Far {
         match key { Some(k) => { c.arg("-i").arg(k); } None => { c.args(["-o", "PubkeyAuthentication=no"]); } }
         if command.is_none() { c.arg("-tt"); }
         c.arg("anybody@127.0.0.1").args(command);
-        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("an `ssh` on this computer");
+        let mut p = c.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("an `ssh` on this computer");
         let buf = Arc::new(Mutex::new(Vec::new()));
         Self::listen(&buf, p.stdout.take().unwrap());
         Self::listen(&buf, p.stderr.take().unwrap());
-        Far { out: Box::new(p.stdin.take().unwrap()), buf, cursor: 0, ssh: Some(p) }
+        let out: Box<dyn Write> = match p.stdin.take() { Some(i) => Box::new(i), None => Box::new(std::io::sink()) };
+        Far { out, buf, cursor: 0, ssh: Some(p) }
     }
     fn until(&mut self, what: &str, secs: u64) -> Option<String> {
         collect_until(&self.buf, &mut self.cursor, what.as_bytes(), Duration::from_secs(secs))
@@ -14359,6 +14361,8 @@ impl Far {
         }
         false
     }
+    /// What an `ssh` that has ended ended with.
+    fn status(&mut self) -> Option<i32> { self.ssh.as_mut()?.try_wait().ok()??.code() }
     /// The computer's end goes without a goodbye.
     fn cut(&mut self) { if let Some(p) = &mut self.ssh { let _ = p.kill(); let _ = p.wait(); } }
 }
@@ -14426,15 +14430,12 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
             else { println!("remote-shell: FAIL - {}\n--- saw:\n{}\n---", $label, $seen); fail += 1; }
         };
     }
-    // A caller is asked for the size of their terminal, and answers as a terminal does.
+    // Its input is a pipe and not a terminal, so `ssh` gives no size and the shell keeps to 24 rows.
     let login = |port: u16, secs: u64| {
         let until = Instant::now() + Duration::from_secs(secs);
         loop {
             let mut f = Far::ssh(port, Some(&good), None);
-            if f.until("\x1b[6n", 25).is_some() {
-                send(&mut f.out, b"\x1b[40;100R");
-                if f.until("gsh>", 25).is_some() { return Ok(f); }
-            }
+            if f.until("gsh>", 25).is_some() { return Ok(f); }
             if Instant::now() > until { return Err(f.all()); }
         }
     };
@@ -14477,10 +14478,10 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
         println!("remote-shell: {} bytes of it", r.len());
         // The two full-screen programs that are part of the shell itself, on the 40 rows this terminal said it has.
         send(&mut far.out, b"help\r");
-        let drawn = far.until("[ 1-38 of", 20).is_some();
+        let drawn = far.until("[ 1-22 of", 20).is_some();
         thread::sleep(Duration::from_secs(1));
         send(&mut far.out, b"q");
-        check!(drawn && far.until("gsh>", 20).is_some(), "`help` fills the terminal's 40 rows, and `q` leaves it", far.all());
+        check!(drawn && far.until("gsh>", 20).is_some(), "`help` fills 24 rows, and `q` leaves it", far.all());
         send(&mut far.out, b"edit /far-edit.txt\r");
         let drawn = far.until("Ctrl-S save", 20).is_some();
         send(&mut far.out, b"typed far away\x13");
@@ -14515,13 +14516,20 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
         // Leaving: `exit` ends the caller's own `ssh`, and the next caller gets a new shell.
         let _ = far.run("cd /system", 20);
         send(&mut far.out, b"exit\r");
-        check!(far.ended(15), "`exit` ends the caller's `ssh`", far.all());
+        check!(far.ended(15) && far.status() == Some(0), "`exit` ends the caller's `ssh`, with 0", far.all());
         check!(local.until("remote: a caller has gone", 30).is_some(), "and is noticed", local.all());
         }
     }
     // One command and leave. What it prints is all that comes back.
     let mut one = Far::ssh(port, Some(&good), Some("read /t.txt"));
     check!(one.ended(60) && one.all().contains("one\ntwo\nthree\n"), "`ssh <machine> read /t.txt` prints the file and leaves", one.all());
+    // As a script runs it, and what it ended with.
+    let mut one = Far::ssh_from(port, Some(&good), Some("read /t.txt"), Stdio::null());
+    check!(one.ended(60) && one.all().contains("one\ntwo\nthree\n") && one.status() == Some(0), "and with its input closed, ending with 0", format!("{:?} {}", one.status(), one.all()));
+    let mut one = Far::ssh_from(port, Some(&good), Some("read /not-here.txt"), Stdio::null());
+    check!(one.ended(60) && one.status() == Some(1), "a command that fails ends with 1", format!("{:?} {}", one.status(), one.all()));
+    let mut one = Far::ssh_from(port, Some(&good), None, Stdio::null());
+    check!(one.ended(60), "a shell whose input is closed ends", one.all());
     // Nobody else gets in.
     let mut f = Far::ssh(port, Some(&bad), None);
     check!(f.ended(40) && f.all().contains("Permission denied"), "a key that is not trusted is refused", f.all());
@@ -14566,7 +14574,7 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
         Err(seen) => check!(false, "the key added again is taken", seen),
     }
     let mut f = Far::ssh(port, Some(&good), None);
-    check!(f.until("\x1b[6n", 15).is_none(), "and nobody gets in after it", f.all());
+    check!(f.until("gsh>", 15).is_none(), "and nobody gets in after it", f.all());
     let r = local.run("echo still-here", 20);
     check!(r.contains("still-here") && !local.all().contains("KERNEL PANIC"), "the local shell is well at the end", r);
     child.kill().ok();

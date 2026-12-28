@@ -46,8 +46,6 @@ const SHELL_COMES: Budget = Budget::ms(20_000);
 /// A session nobody has typed in for this long is ended: a machine that vanished leaves no word, and would keep
 /// everybody else out.
 const IDLE: Budget = Budget::ms(3600_000);
-/// How long the caller's terminal has to say how large it is.
-const SIZE_WAIT: Budget = Budget::ms(1500);
 
 struct Settings { on: bool, port: u16 }
 
@@ -343,11 +341,12 @@ impl Remote<'_> {
         let mut out = Out { buf: [0; 2 * wire::WRITE_MAX], at: 0, end: 0, last: 0 };
         // The shell's `KEYS`, kept until something is typed or its wait has passed.
         let mut asked: Option<Waiting> = None;
-        let mut keys = [0u8; 1 + wire::KEYS_MAX];
-        let mut size = Size { sent: false, known: !ssh.terminal, since: Since::now(ctx), rows: 24, cols: 80, buf: [0; 32], n: 0 };
+        let mut keys = [0u8; 5 + wire::KEYS_MAX];
         let mut open = false;
         // The shell has finished: let the last of its output go, then end.
         let mut closing: Option<Since> = None;
+        // What it finished with. None when the session was ended from here.
+        let mut result: Option<u8> = None;
         let mut typed = Since::now(ctx);
         let since = Since::now(ctx);
         let why = 'session: loop {
@@ -357,18 +356,12 @@ impl Remote<'_> {
             if self.changed && self.keys.find(&ssh.who).is_none() { break "its key is no longer trusted"; }
             if self.changed && self.port().is_none() && closing.is_none() { closing = Some(Since::now(ctx)); }
             if let Some(c) = &closing {
-                if out.empty() || c.passed(ctx, Budget::ms(5_000)) { break "the session ended"; }
+                if (out.empty() && result.is_none_or(|r| ssh.result(r))) || c.passed(ctx, Budget::ms(5_000)) { break "the session ended"; }
             }
-            // How large the caller's terminal is: the library does not say, so the terminal is asked.
-            if !size.known {
-                if !size.sent { size.sent = ssh.write(Size::ASK) == Size::ASK.len(); }
-                size.n += ssh.read(&mut size.buf[size.n..]);
-                size.known = size.read() || size.n == size.buf.len() || size.since.passed(ctx, SIZE_WAIT);
-            }
-            if size.known && !open {
+            let ([r0, r1], [c0, c1]) = (ssh.size.0.to_le_bytes(), ssh.size.1.to_le_bytes());
+            if !open {
                 match self.waiting.take() {
                     Some(w) => {
-                        let ([r0, r1], [c0, c1]) = (size.rows.to_le_bytes(), size.cols.to_le_bytes());
                         let mut m = [0u8; 5 + wire::COMMAND_MAX];
                         m[..5].copy_from_slice(&[wire::OPEN, r0, r1, c0, c1]);
                         let n = if ssh.want == Some(Want::Command) { ssh.command_len } else { 0 };
@@ -382,15 +375,13 @@ impl Remote<'_> {
             // A second START: the shell this session was with has gone. The next one gets the next caller.
             if open && self.waiting.is_some() { break "its shell ended"; }
             if let Some(w) = &asked {
-                // What was typed while the size was being asked goes first.
-                let mut n = size.n.min(wire::KEYS_MAX);
-                keys[1..1 + n].copy_from_slice(&size.buf[..n]);
-                size.n = 0;
-                n += ssh.read(&mut keys[1 + n..]);
+                let n = ssh.read(&mut keys[5..]);
+                // Waiting for a key that cannot come. A command that only looks for one (no wait) runs on.
+                if n == 0 && w.wait != Budget::ms(0) && out.empty() && ssh.input_ended() { break "the caller's input ended"; }
                 if n > 0 || w.since.passed(ctx, w.wait) {
                     if n > 0 { typed = Since::now(ctx); }
-                    keys[0] = wire::OPEN;
-                    if let Some(w) = asked.take() { let _ = gs::ipc::reply(ctx, w.cap, &Message::from_bytes(&keys[..1 + n])); }
+                    keys[..5].copy_from_slice(&[wire::OPEN, r0, r1, c0, c1]);
+                    if let Some(w) = asked.take() { let _ = gs::ipc::reply(ctx, w.cap, &Message::from_bytes(&keys[..5 + n])); }
                     busy = true;
                 }
             }
@@ -414,7 +405,7 @@ impl Remote<'_> {
                 }
                 (wire::WRITE, text) if out.empty() => { out.take(text, ssh.terminal); &[wire::OPEN, 1] }
                 (wire::WRITE, _) => &[wire::OPEN, 0],
-                (wire::DONE, _) => { closing = Some(Since::now(ctx)); &[wire::OPEN] }
+                (wire::DONE, [status, ..]) => { result = Some(*status); closing = Some(Since::now(ctx)); &[wire::OPEN] }
                 _ => &[wire::OVER],
             };
             let _ = gs::ipc::reply(ctx, cap, &Message::from_bytes(answer));
@@ -459,23 +450,6 @@ impl Write for Text {
         to.copy_from_slice(s.as_bytes());
         self.n += s.len();
         Ok(())
-    }
-}
-
-/// The question a terminal answers with its size: go to the far corner, and say where that is.
-struct Size { sent: bool, known: bool, since: Since, rows: u16, cols: u16, buf: [u8; 32], n: usize }
-impl Size {
-    const ASK: &'static [u8] = b"\x1b7\x1b[999;999H\x1b[6n\x1b8";
-    /// Find the answer, `ESC [ rows ; cols R`, and take it out of what was typed.
-    fn read(&mut self) -> bool {
-        let b = &self.buf[..self.n];
-        let Some(at) = b.windows(2).position(|w| w == b"\x1b[") else { return false };
-        let Some(len) = b[at..].iter().position(|&c| c == b'R') else { return false };
-        let size = text(&b[at + 2..at + len]).split_once(';').and_then(|(r, c)| Some((r.parse::<u16>().ok()?, c.parse::<u16>().ok()?)));
-        if let Some((r, c)) = size { if r >= 5 && c >= 20 { (self.rows, self.cols) = (r, c); } }
-        self.buf.copy_within(at + len + 1..self.n, at);
-        self.n -= len + 1;
-        true
     }
 }
 

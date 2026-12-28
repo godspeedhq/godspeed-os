@@ -62,10 +62,6 @@ def image_crates(meta):
     return sorted((pkgs[i] for i in seen if i not in members), key=lambda p: (p["name"], p["version"]))
 
 
-# A crate that ships no licence file, and the crate from the same repository and author whose file is its own too.
-SAME_NOTICE = {"sunset-sshwire-derive": "sunset"}
-
-
 def crate_notices(pkg):
     d = os.path.dirname(pkg["manifest_path"])
     found = []
@@ -111,10 +107,6 @@ def main():
         lines.append("## %s %s - `%s`" % (p["name"], p["version"], p.get("license") or "NO LICENCE FIELD"))
         lines.append("")
         notices = crate_notices(p)
-        if not notices and p["name"] in SAME_NOTICE:
-            other = next((q for q in image_crates(meta) if q["name"] == SAME_NOTICE[p["name"]]
-                          and q.get("repository") == p.get("repository") and q.get("license") == p.get("license")), None)
-            notices = [("%s, from %s" % (n, other["name"]), t) for n, t in crate_notices(other)] if other else []
         if not notices:
             problems.append("crate %s %s ships no licence file in its source; its notice must be found "
                             "by hand" % (p["name"], p["version"]))

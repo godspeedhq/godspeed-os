@@ -55,11 +55,7 @@ key is skipped, and the log names it and says why) and `host-key`, this machine'
   That is to be narrowed when there are users.
 - **One caller at a time.** The next one waits to be answered until the first has left.
 - **`observe`, `chaos`, `ask`, `godspeed` and installed apps are refused in a session.** They answer on this machine's own screen.
-- **One command given after the address needs its input left open.** Run from a script with its input closed
-  (`< /dev/null`), it prints nothing: the SSH library ends the output when the caller's input ends.
-- **`ssh` always ends with 255**, and says the connection was closed. The library sends neither a command's result nor a
-  proper goodbye, so read what the command printed.
-- **The size of the caller's window is read once**, at login. Making it larger or smaller afterwards is not noticed.
+- **A window made larger or smaller is noticed at the next key typed**, not the moment it changes.
 - **A caller is not told if the `remote` service dies.** Their `ssh` waits until it gives up by itself.
 - Copying files (`scp`, `sftp`) and forwarding ports are not supported.
 

@@ -43,6 +43,8 @@ pub struct Ssh<'a> {
     pub want: Option<Want>,
     /// Whether the caller has a terminal, which needs each line's end as two bytes.
     pub terminal: bool,
+    /// Rows and columns of that terminal, as it is now.
+    pub size: (u16, u16),
     pub command: [u8; wire::COMMAND_MAX],
     pub command_len: usize,
     /// The last trusted key offered: the one a login was made with, once `authed`.
@@ -56,9 +58,14 @@ pub struct Ssh<'a> {
     moved: Since,
 }
 
+/// A terminal that gives no size, or one nothing can be drawn in, leaves it as it was.
+fn fit(size: &mut (u16, u16), rows: u32, cols: u32) {
+    if let (Ok(r @ 5..), Ok(c @ 20..)) = (u16::try_from(rows), u16::try_from(cols)) { *size = (r, c); }
+}
+
 impl<'a> Ssh<'a> {
     pub fn new(ctx: &ServiceContext, i: &'a mut [u8], o: &'a mut [u8]) -> Self {
-        Ssh { run: Runner::new_server(i, o), chan: None, inb: [0; PIECE], have: 0, want: None, terminal: false,
+        Ssh { run: Runner::new_server(i, o), chan: None, inb: [0; PIECE], have: 0, want: None, terminal: false, size: (24, 80),
               command: [0; wire::COMMAND_MAX], command_len: 0, who: [0; 32], authed: false, refused: None, over: false,
               asked: Since::now(ctx), moved: Since::now(ctx) }
     }
@@ -82,7 +89,8 @@ impl<'a> Ssh<'a> {
                 Event::Serv(ServEvent::OpenSession(s)) => {
                     if self.chan.is_none() { self.chan = Some(s.accept()?) } else { s.reject(ChanFail::SSH_OPEN_RESOURCE_SHORTAGE)? }
                 }
-                Event::Serv(ServEvent::SessionPty(p)) => { self.terminal = true; p.succeed()? }
+                Event::Serv(ServEvent::SessionPty(p)) => { self.terminal = true; let s = p.size()?; fit(&mut self.size, s.rows, s.cols); p.succeed()? }
+                Event::Serv(ServEvent::SessionWinChange(w)) => { let s = w.size()?; fit(&mut self.size, s.rows, s.cols) }
                 Event::Serv(ServEvent::SessionShell(s)) => {
                     if self.want.is_none() { self.want = Some(Want::Shell); s.succeed()? } else { s.fail()? }
                 }
@@ -151,6 +159,16 @@ impl<'a> Ssh<'a> {
     /// What the caller has typed.
     pub fn read(&mut self, b: &mut [u8]) -> usize {
         match &self.chan { Some(c) => self.run.read_channel(c, ChanData::Normal, b).unwrap_or(0), None => 0 }
+    }
+
+    /// Whether the caller has closed their input and all of it has been read.
+    pub fn input_ended(&self) -> bool {
+        self.chan.as_ref().is_some_and(|c| self.run.is_channel_eof(c)) && self.run.read_channel_ready().is_none()
+    }
+
+    /// Give the caller the result. `false` when there was no room yet.
+    pub fn result(&mut self, status: u8) -> bool {
+        match &self.chan { Some(c) => self.run.channel_exit_status(c, status as u32).is_ok(), None => true }
     }
 
     /// End the caller's session from this side.

@@ -985,7 +985,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 }
                 let entry: &[u8] = if block { pending.bytes() } else { line.bytes() };
                 // Only a caller from another machine has somewhere to go back to.
-                if ctx.remote.is_some() && trim_bytes(entry) == b"exit" { term::finish(ctx); }
+                if ctx.remote.is_some() && trim_bytes(entry) == b"exit" { term::finish(ctx, 0); }
                 if !trim_bytes(entry).is_empty() {
                     // Enter, before anything waits: the command clock runs from here (below).
                     let entered = gs::task::epoch_secs_monotonic(&ctx);
@@ -3436,8 +3436,7 @@ fn classify_typed(ctx: &ShellCtx, line: &[u8], sess: &Session) -> Typed {
     Typed::Command
 }
 
-/// `ssh <machine> <command>`: run that and leave. What it printed is all the caller gets: the library this machine
-/// speaks SSH with cannot send whether it succeeded, so a failure is known by what it said.
+/// `ssh <machine> <command>`: run that and leave, with 0 when it succeeded and 1 when it did not.
 #[inline(never)]
 fn one_command(ctx: &ShellCtx, line: &[u8]) -> ! {
     let mut cwd = Cwd::home();
@@ -3445,14 +3444,14 @@ fn one_command(ctx: &ShellCtx, line: &[u8]) -> ! {
     // The answer may be going to a file, so no `[q] quit` is put in it; Ctrl-C at the other end leaves.
     ctx.quit_shown();
     let kind = classify_typed(ctx, line, &ctx.session.borrow());
-    let _ = match kind {
+    let ran = match kind {
         Typed::Command => execute(ctx, line, &mut cwd, Ok(()), 0, &mut Out::Console),
         Typed::Language => run_typed(ctx, &mut cwd, line),
         Typed::Refuse(why) => { term::println(ctx, why); Err(ShellError::Unknown) }
     };
     ctx.end_command();
     tidy_helpers(ctx);
-    term::finish(ctx)
+    term::finish(ctx, ran.is_err() as u8)
 }
 
 /// Run a typed line or block as a one-line script over the prompt's session (`backlog/fixed/105`).

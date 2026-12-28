@@ -65,9 +65,9 @@ pub fn start(ctx: &ShellCtx, s: &Session, cmd: &mut [u8; wire::COMMAND_MAX]) -> 
     }
 }
 
-/// End the session from this side: what was written is sent first, then the caller is let go.
-pub fn finish(ctx: &ShellCtx) -> ! {
-    ask(ctx, &[wire::DONE], 0);
+/// End the session from this side: what was written is sent first, then the caller is let go with `status`, 0 for done.
+pub fn finish(ctx: &ShellCtx, status: u8) -> ! {
+    ask(ctx, &[wire::DONE, status], 0);
     gs::program::exit(ctx, 0)
 }
 
@@ -76,7 +76,10 @@ fn fetch(ctx: &ShellCtx, s: &Session, wait_ms: u16) {
     let m = ask(ctx, &[wire::KEYS, lo, hi], wait_ms);
     let mut keys = s.keys.borrow_mut();
     // The buffer is empty when this is called and holds more than one answer can carry.
-    for &b in &m.payload_bytes()[1..] { keys.push(b); }
+    if let [_, r0, r1, c0, c1, ref typed @ ..] = *m.payload_bytes() {
+        s.size.set((u16::from_le_bytes([r0, r1]), u16::from_le_bytes([c0, c1])));
+        for &b in typed { keys.push(b); }
+    }
 }
 
 fn send(ctx: &ShellCtx, b: &[u8]) {

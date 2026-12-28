@@ -7,12 +7,12 @@
 //! ```text
 //! [START, wait_ms:u16]   ->  [OPEN, rows:u16, cols:u16]   somebody has logged in
 //!                            [NOT_YET]                    nobody came; ask again
-//! [KEYS,  wait_ms:u16]   ->  [OPEN, key..]                what was typed, none when nothing came in time
+//! [KEYS,  wait_ms:u16]   ->  [OPEN, rows:u16, cols:u16, key..]   what was typed, none when nothing came in time
 //! [WRITE, byte..]        ->  [OPEN, taken]                1 when the bytes were taken, 0 to offer them again
-//! [DONE]                 ->  [OPEN]                       the shell has finished: end the session
+//! [DONE, status]         ->  [OPEN]                       the shell has finished: end the session, with this result
 //! ```
 //!
-//! `START`'s answer ends with a command when the caller asked for one command and not a shell. Any of them answers
+//! Both sizes are the caller's terminal as it is then. `START`'s answer ends with a command when the caller asked for one command and not a shell. Any of them answers
 //! `[OVER]` when the session has ended. Numbers are little-endian.
 //!
 //! The `remote` command asks with `[ASK, words..]` and is answered `[OPEN, text..]`, or `[REFUSED, why..]`.
