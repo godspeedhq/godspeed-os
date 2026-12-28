@@ -237,7 +237,17 @@ class ComPort:
                 raise OSError(f"{name} is in use by another program (close Tera Term)")
             raise OSError(f"{name}: {ctypes.FormatError(err).strip()}")
         try:
-            self._check(k.SetCommState(self.h, ctypes.byref(self.dcb())), "SetCommState")
+            # 9600 FIRST, THEN 115200, as Tera Term does it. A CH340 adapter here refuses 115200 ("a device attached to the
+            # system is not functioning") unless 9600 was set just before: the same order gave the same answers three times
+            # running, 2026-12-28. Tried again, since one refusal can leave it refusing the next.
+            slow, fast = self.dcb(), self.dcb()
+            slow.baud = 9600
+            for _ in range(4):
+                k.SetCommState(self.h, ctypes.byref(slow))
+                done = k.SetCommState(self.h, ctypes.byref(fast))
+                if done:
+                    break
+            self._check(done, "SetCommState")
             # Return at once with whatever is there, or after 10 ms with nothing.
             limits = (w.DWORD * 5)(0xFFFFFFFF, 0xFFFFFFFF, 10, 0, 1000)
             self._check(k.SetCommTimeouts(self.h, ctypes.byref(limits)), "SetCommTimeouts")

@@ -104,7 +104,10 @@ def main():
     if not a.mac:
         if a.power:
             sys.exit("x86_netboot: --power needs --mac, since nothing is there to ask")
-        said = re.search(r"nic-mac\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})", board("net", "dns ", 20))
+        net = board("net", "dns ", 20)
+        if "via wifi" in net:                 # then `nic-mac` is the radio's, and the firmware boots from the cable
+            sys.exit("x86_netboot: the machine is on wifi. Plug the cable in, or give its card's address with --mac")
+        said = re.search(r"nic-mac\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})", net)
         if not said:
             sys.exit("x86_netboot: `net` did not say the card's address; give it with --mac")
         a.mac = said[1]
