@@ -4728,8 +4728,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         if storage_said != Some(disk.is_some()) && radio::report_storage(&ctx, disk.is_some()) {
             storage_said = Some(disk.is_some());
         }
-        // The radio's binding changed: tell `wifi-usb`, which asks `OP_INFO` (U2a). Compared with the
-        // previous pass, as the disk's announce is, so a pass that rebinds the same dongle says nothing.
+        // TELL `wifi-usb` OF EVERY BIND, THE SAME DONGLE'S TOO: a pass resets the controller and then the dongle's port,
+        // so the chip has lost its firmware and its association whatever the pass was for. Said only when the IDs changed,
+        // a keyboard turned off and on (`hardware`) left `wifi-usb` "still joined" over a cold chip (the T630, 2026-12-28).
+        // The driver compares the gen, and the supervisor takes a repeated report as one. The person is told of a change only.
         // A gen this instance's successor cannot repeat (`usbfn::next_gen`): a count from 1 started over on
         // every restart, so `wifi-usb` could not tell a fresh binding from the one it was serving.
         if let Some(r) = radio.as_mut() {
@@ -4737,9 +4739,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             r.gen = radio_binds;
         }
         let radio_now = radio.as_ref().map(|r| r.ids);
-        if Some(radio_now) != radio_was_bound {
+        let changed = Some(radio_now) != radio_was_bound;
+        if changed || radio_now.is_some() {
             radio::announce(&ctx, radio.as_ref());
-            if announce && radio_was_bound.is_some() {
+            if changed && announce && radio_was_bound.is_some() {
                 // Which device, from this pass's binding or, for a removal, the last pass's: by then `radio`
                 // is already `None`, so it cannot say what left.
                 let dongle = radio_now.or(radio_was_bound.flatten()).is_some_and(radio::is_radio);
