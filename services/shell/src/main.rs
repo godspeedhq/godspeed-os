@@ -20772,8 +20772,26 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     // magic (2026-10-19). Set aside and counted, never shown as the answer.
     let mut stray = 0u32;
     for _ in 0..512 {
-        let got = recv_quittable(ctx, wait_secs, &noticed, keep.unwrap_or(&|_| {}));
+        // A STAGE THAT DIED IS NOT WAITED FOR. This waited the whole bound for a program that could no longer answer:
+        // two minutes for each `godspeed` command whose package manager had crashed, which reads as a hang
+        // (`backlog/169`). What it sent before it died is in the queue already, so one look after seeing it gone is
+        // enough.
+        let mut left = wait_secs;
+        let mut gone = false;
+        let got = loop {
+            let slice = left.min(STAGE_LOOK_SECS);
+            match recv_quittable(ctx, slice, &noticed, keep.unwrap_or(&|_| {})) {
+                ReqOutcome::Timeout if gone => break ReqOutcome::Timeout,
+                ReqOutcome::Timeout if !task_running(ctx, svc) => { gone = true; left = 1; }
+                ReqOutcome::Timeout if left > slice => left -= slice,
+                other => break other,
+            }
+        };
         match got {
+            ReqOutcome::Timeout if gone => {
+                term::println_fmt(ctx, format_args!("pipe: '{}' ended before it finished answering", svc));
+                break;
+            }
             ReqOutcome::Reply(msg) => {
                 let p = msg.payload_bytes();
                 if p == [PIPE_EOT] { how = Drained::Eot; break; }
@@ -21500,6 +21518,8 @@ fn lookup_sink(ctx: &ShellCtx, sink: &str, noticed: &core::cell::Cell<bool>, kee
 /// register its input endpoint. ~5 s - comfortably over the observed worst-case first-run latency
 /// (~1 s) on the T630 under selfcheck load, with margin.
 const FILTER_WAIT_SECS: i64 = 5;
+/// How often a wait for a stage's output looks whether the stage is still running.
+const STAGE_LOOK_SECS: i64 = 5;
 
 /// Does this line READ a secret (`input secret ...`, incl. `$(input secret ...)`)? Such a line is never
 /// saved to the recall ring or /users/default/history (§8 secret taint) - a password recovered on up-arrow would

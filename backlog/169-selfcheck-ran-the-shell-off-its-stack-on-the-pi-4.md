@@ -1,6 +1,6 @@
 # 169. `selfcheck` ran the shell off its stack on the Pi 4
 
-**Status: OPEN, 2026-12-28. The fix is built, owed the Pi 4.**
+**Status: OPEN, 2026-12-28. The shell's part has passed on the Pi 4; the package manager's is owed it.**
 
 ## What happened
 
@@ -40,6 +40,29 @@ Two things were wrong in the same way, a large value handed back by copy:
 |---|---|---|
 | A text pipe | 75,104 | 25,808 |
 | A pipe of records | 75,104 | 50,896 |
+
+## The second one, in the package manager
+
+With that fix (`c8cc3f66`) the same line wrote its 6,684 bytes, and the shell's own measure when a pipe begins fell from 132,945
+to 82,945. `selfcheck` went on to its last part and stopped again, this time in `godspeed-pm`: `godspeed search selfcheck` ran
+that program off its stack while it set up a secure connection, at the same address each time. The shell waited its 120 s for an
+answer and went on.
+
+Again large values held for longer than they were used:
+
+- `service_main` kept a second copy of the answer's table under every command, because sending the answer took it by value.
+- `search` and `list available` made their table in the frame that then opened the connection, and its spare copy stayed there.
+
+| Frame | Before | After |
+|---|---|---|
+| `service_main` | 62,992 | 32,624 |
+| the listing | 24,880 | 64 |
+
+## The wait that made it look like a hang
+
+The shell waited its whole 120 s for a package manager that was dead, and again for the next command, so `selfcheck` seemed to
+stall. It now looks every 5 s whether the program is still running. On the Pi 4, with the package manager still crashing,
+`godspeed search selfcheck` was answered 5.4 s after the crash: `pipe: 'godspeed-pm' ended before it finished answering`.
 
 ## What is not closed
 
