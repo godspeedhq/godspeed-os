@@ -14340,7 +14340,7 @@ impl Far {
         let buf = Arc::new(Mutex::new(Vec::new()));
         Self::listen(&buf, p.stdout.take().unwrap());
         Self::listen(&buf, p.stderr.take().unwrap());
-        let out: Box<dyn Write> = match p.stdin.take() { Some(i) => Box::new(i), None => Box::new(std::io::sink()) };
+        let out: Box<dyn Write + Send> = match p.stdin.take() { Some(i) => Box::new(i), None => Box::new(std::io::sink()) };
         Far { out, buf, cursor: 0, ssh: Some(p) }
     }
     fn until(&mut self, what: &str, secs: u64) -> Option<String> {
