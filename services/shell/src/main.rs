@@ -10387,49 +10387,69 @@ fn build_hw_tree(ctx: &ShellCtx, f: &HwFacts) -> Table {
 /// `hardware firmware`: the firmware this OS loads, as the driver that loaded it reports it - today the
 /// radios (`OP_HARDWARE_DETAIL`'s `chip` and `firmware` facts). A controller's own ROM is not read.
 /// Records: `device`, `driver`, `chip`, `firmware`.
+///
+/// The radios are asked BEFORE the table exists. Asking one is the deepest thing the shell does, and with the table
+/// already on the stack `hardware report | write` ran off the end of it on the Pi 4 (`backlog/169`).
 #[inline(never)]
-fn build_hw_firmware(ctx: &ShellCtx) -> Table {
-    use wifi_wire::*;
-    let mut t = Table::new(&["device", "driver", "chip", "firmware"]);
+fn hw_firmware_records(ctx: &ShellCtx) -> Table {
+    let mut said = [None; RADIOS.len()];
     let was = ctx.wifi_radio.get();
     for (i, &svc) in RADIOS.iter().enumerate() {
         if slot_of(ctx, svc).is_none() { continue; }
         ctx.wifi_radio.set(svc);
-        let reply = wifi_ask(ctx, &[OP_HARDWARE_DETAIL], 3000);
-        let mut chip: &[u8] = b"-";
-        let mut fw: &[u8] = b"(the driver did not answer)";
-        let p = reply.as_ref().map(|m| m.payload_bytes()).unwrap_or(&[]);
-        if p.first() == Some(&OK) {
-            fw = b"(not reported)";
-            let count = p.get(1).copied().unwrap_or(0) as usize;
-            let mut at = 2;
-            for _ in 0..count {
-                let Some(&ll) = p.get(at) else { break };
-                let ll = ll as usize;
-                let Some(&vl) = p.get(at + 1 + ll) else { break };
-                let vl = vl as usize;
-                if at + 2 + ll + vl > p.len() { break; }
-                let label = &p[at + 1..at + 1 + ll];
-                let value = &p[at + 2 + ll..at + 2 + ll + vl];
-                if label == b"chip" { chip = value; }
-                if label == b"firmware" { fw = value; }
-                at += 2 + ll + vl;
-            }
+        said[i] = Some(hw_firmware_ask(ctx));
+    }
+    ctx.wifi_radio.set(was);
+    build_hw_firmware(&said)
+}
+
+/// The `chip` and `firmware` facts of the radio `wifi_ask` is pointed at.
+#[inline(never)]
+fn hw_firmware_ask(ctx: &ShellCtx) -> (HwText<48>, HwText<96>) {
+    use wifi_wire::*;
+    let reply = wifi_ask(ctx, &[OP_HARDWARE_DETAIL], 3000);
+    let text = |b: &[u8]| HwText::<96>::of(format_args!("{}", core::str::from_utf8(b).unwrap_or("?")));
+    let mut chip = HwText::<48>::of(format_args!("-"));
+    let mut fw = text(b"(the driver did not answer)");
+    let p = reply.as_ref().map(|m| m.payload_bytes()).unwrap_or(&[]);
+    if p.first() == Some(&OK) {
+        fw = text(b"(not reported)");
+        let count = p.get(1).copied().unwrap_or(0) as usize;
+        let mut at = 2;
+        for _ in 0..count {
+            let Some(&ll) = p.get(at) else { break };
+            let ll = ll as usize;
+            let Some(&vl) = p.get(at + 1 + ll) else { break };
+            let vl = vl as usize;
+            if at + 2 + ll + vl > p.len() { break; }
+            let label = &p[at + 1..at + 1 + ll];
+            let value = &p[at + 2 + ll..at + 2 + ll + vl];
+            if label == b"chip" { chip = HwText::of(format_args!("{}", core::str::from_utf8(value).unwrap_or("?"))); }
+            if label == b"firmware" { fw = text(value); }
+            at += 2 + ll + vl;
         }
+    }
+    (chip, fw)
+}
+
+#[inline(never)]
+fn build_hw_firmware(said: &[Option<(HwText<48>, HwText<96>)>; RADIOS.len()]) -> Table {
+    let mut t = Table::new(&["device", "driver", "chip", "firmware"]);
+    for (i, &svc) in RADIOS.iter().enumerate() {
+        let Some((chip, fw)) = &said[i] else { continue };
         let row = [
             t.intern(if i == 0 { b"onboard" } else { b"usb" }),
             t.intern(svc.as_bytes()),
-            t.intern(chip),
-            t.intern(fw),
+            t.intern(chip.as_str().as_bytes()),
+            t.intern(fw.as_str().as_bytes()),
         ];
         t.add_row(&row);
     }
-    ctx.wifi_radio.set(was);
     t
 }
 
 fn hw_firmware(ctx: &ShellCtx, out: &mut Out) {
-    let t = build_hw_firmware(ctx);
+    let t = hw_firmware_records(ctx);
     hw_grid(ctx, out, &t, "(no radio on this machine - nothing here loads firmware this OS supplies)");
     out.line(ctx, "only the firmware this OS loads is listed; a controller's own ROM is not read");
 }
@@ -10608,7 +10628,7 @@ fn hw_events(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) -> Result<(), ShellErro
 fn build_hardware_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
     match arg.trim() {
         "interrupts" => return build_hw_interrupts_table(ctx),
-        "firmware" => return Some(build_hw_firmware(ctx)),
+        "firmware" => return Some(hw_firmware_records(ctx)),
         a @ ("problems" | "tree" | "events") => {
             let mut f = HwFacts {
                 rows: [HwRow::EMPTY; HW_ROWS], n: 0, cores: 0, total_frames: 0, free_frames: 0,
@@ -11679,6 +11699,7 @@ fn audio_outputs(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 }
 
 /// `audio outputs` as records, for a pipe: `output`, `plugged`, `in_use`.
+#[inline(never)]
 fn build_audio_outputs_table(ctx: &ShellCtx) -> Option<Table> {
     let mut t = Table::new(&["output", "plugged", "in_use"]);
     let (rows, _) = audio_outputs_fetch(ctx, &mut Out::Console).ok()?;
@@ -13760,6 +13781,7 @@ fn wifi_hardware_one(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), Sh
 
 /// `wifi hardware` in a pipe: the same rows as records - `radio`, `chip`, `bus`, `state`, `network`,
 /// `in_use` (`yes`, or empty). No radio is no rows, with the reason on the console.
+#[inline(never)]
 fn build_wifi_hardware_table(ctx: &ShellCtx) -> Table {
     let mut t = Table::new(&["radio", "chip", "bus", "state", "network", "in_use"]);
     let rows = wifi_hardware_rows(ctx);
@@ -16166,14 +16188,215 @@ enum Stream {
     Table(Table),
 }
 
+/// `Some` of a table from a builder that always has one. Its own frame, because wrapping the answer costs a copy of it.
+#[inline(never)]
+fn table_of(build: impl FnOnce() -> Table) -> Option<Table> { Some(build()) }
+
+/// Make the stream this table, once the producer has finished with the stack; false when there is none. The copies are
+/// in this frame, so they are not under the producer.
+#[inline(never)]
+fn stream_put(s: &mut Stream, made: Option<Table>) -> bool {
+    let Some(t) = made else { return false };
+    *s = Stream::Table(t);
+    true
+}
+
+/// The table a record producer makes. Each builder's answer is returned as it is made, so this adds no copy of its own.
+#[inline(never)]
+fn pipe_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: bool) -> Option<Table> {
+    match c0 {
+        "dir"      => build_dir_table(ctx, cwd, arg),
+        "caps"    => build_caps_table(ctx, arg),
+        "drives"  => build_drives_table(ctx),
+        "find"    => build_find_table(ctx, cwd, arg),
+        "observe" => build_observe_table(ctx, arg),
+        "uptime"  => table_of(|| build_uptime_table(ctx)),
+        "about"   => table_of(|| build_sbom_table()),
+        "jobs"    => table_of(|| build_jobs_table(ctx)),
+        // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
+        // SHOWING an answer, so in a pipe it is the same table.
+        "ask"     => {
+            let q = match split_first(arg) { ("evidence", rest) if !rest.is_empty() => rest, _ => arg };
+            build_ask_table(ctx, q)
+        }
+        // `godspeed config | where note=file`: the reports as records. An action is refused before here
+        // (`producer_refusal`): its value is its effect.
+        "godspeed" => build_godspeed_table(ctx, arg, None),
+        "net" if net_list_records => build_net_list_table(ctx),
+        "net" => build_net_speed_table(ctx, split_first(arg.trim()).1.trim()),
+        "wifi" if arg.trim() == "hardware" => table_of(|| build_wifi_hardware_table(ctx)),
+        "audio" if arg.trim() == "hardware" => table_of(|| build_audio_hardware_table(ctx)),
+        "remote" => build_remote_keys_table(ctx),
+        "audio" => build_audio_outputs_table(ctx),
+        "hardware" => build_hardware_table(ctx, cwd, arg),
+        "wifi"    => build_wifi_table(ctx),
+        // `events ipc` / `events failures` are record sources; the other subcommands are readers
+        // of live kernel state that print a tree, and a tree is not a table. Piping one of those
+        // is refused loudly rather than quietly yielding the wrong thing.
+        // Two commands, two sources: `trace` walks live kernel state, `events` reads the sink.
+        "trace" => match split_first(arg).0 {
+            "deps"      => build_deps_table(ctx, split_first(arg).1.trim()),
+            "endpoints" => table_of(|| build_endpoints_table(ctx)),
+            other       => {
+                term::println_fmt(ctx, format_args!(
+                    "trace: '{}' is not a record source - pipe 'trace deps' or 'trace endpoints'", other));
+                return None;
+            }
+        },
+        "events" => match split_first(arg).0 {
+            "ipc"      => build_trace_table(ctx, false),
+            "failures" => build_trace_table(ctx, true),
+            "metrics"  => build_trace_metrics_table(ctx),
+            "persist"  => match split_first(split_first(arg).1.trim()).0 {
+                "" | "status" => build_persist_status_table(ctx),
+                _ => { term::println(ctx, "events persist: only `status` is a record source"); return None; }
+            },
+            "log"      => build_events_log_table(ctx),
+            other      => {
+                term::println_fmt(ctx, format_args!(
+                    "events: '{}' is not a record source - pipe 'events ipc', 'events failures', 'events metrics' or 'events log'", other));
+                return None;
+            }
+        },
+        _         => table_of(|| build_status_table(ctx)),
+    }
+}
+
+/// Stage 1 of a pipe that starts with records: build the table, then put it in the pipe's stream.
+#[inline(never)]
+fn pipe_produce_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: bool, s: &mut Stream) -> Result<(), ShellError> {
+    let made = pipe_table(ctx, cwd, c0, arg, net_list_records);
+    // Loud on the record bound (§3.12/§26.6): a producer that overran rows/arena is reported,
+    // never silently truncated - the same bar the text pipe buffer holds.
+    if made.as_ref().is_some_and(|t| t.overflow()) {
+        term::println_fmt(ctx, format_args!(
+            "{}: result exceeded the record bound ({} rows / {} bytes) - truncated",
+            c0, REC_MAX_ROWS, REC_ARENA));
+    }
+    if stream_put(s, made) { Ok(()) } else { Err(ShellError::Unknown) }
+}
+
+/// Records a service sent as bytes, decoded in place of those bytes.
+#[inline(never)]
+fn pipe_decode(ctx: &ShellCtx, c0: &str, s: &mut Stream) -> Result<(), ShellError> {
+    let Stream::Bytes(cap) = &*s else { return Err(ShellError::Unknown); };
+    match Table::decode(cap.bytes()) {
+        Ok(t) => { stream_put(s, Some(t)); Ok(()) }
+        Err(why) => { term::println_fmt(ctx, format_args!("{}: bad record stream - {}", c0, why)); Err(ShellError::Unknown) }
+    }
+}
+
+/// The last stage's `write` of a table: its grid, as text.
+#[inline(never)]
+fn pipe_write_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str, t: &Table) {
+    let mut c = Cap::new();
+    { let mut o = Out::Capture(&mut c); t.to_grid(&mut OutSink { ctx, out: &mut o }); }
+    pipe_write(ctx, cwd, arg, c.bytes());
+}
+
+/// Stage 1 of a pipe: run the producer INTO `s`, which starts as an empty text stream. It holds no stream of its own, so a
+/// deep producer (`hardware report`, which asks the radio) runs with one stream above it and not four.
+#[inline(never)]
+fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Result<(), ShellError> {
+    let (c0, _) = split_first(stage);
+    // `wifi list` and `wifi hardware` are the `wifi` verbs that are tables; `status`, `info` and the rest are labelled lines.
+    let wifi_records = c0 == "wifi" && matches!(split_first(stage).1.trim(), "list" | "hardware");
+    // `net speed`, `net speed config` and `net list` are tables; bare `net` is labelled lines.
+    let net_list_records = c0 == "net" && split_first(stage).1.trim() == "list";
+    let net_speed_records = c0 == "net" && split_first(split_first(stage).1.trim()).0 == "speed";
+    // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
+    // device in full are labelled lines.
+    let sbom_records = c0 == "about" && split_first(stage).1.trim() == "sbom";
+    let remote_records = c0 == "remote" && split_first(stage).1.trim() == "keys";
+    let audio_records = c0 == "audio" && matches!(split_first(stage).1.trim(), "outputs" | "hardware");
+    // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
+    let hardware_records = c0 == "hardware" && {
+        let a = split_first(stage).1.trim();
+        a.is_empty() || matches!(a, "interrupts" | "problems" | "tree" | "firmware" | "events")
+            || a.starts_with("compare ") || hw_sections(a).is_some()
+    };
+    // `events log boot` is text, not records: the boot record is 32 KiB and a table's string arena
+    // holds 4 KiB (`REC_ARENA`).
+    let events_boot = c0 == "events" && {
+        let mut w = split_first(stage).1.split_whitespace();
+        w.next() == Some("log") && w.next() == Some("boot") && w.next().is_none()
+    };
+    let Stream::Bytes(cap) = &mut *s else { return Err(ShellError::Unknown); };
+    if is_tapped(stage) {
+        if !run_tapped(ctx, cwd, stage, &mut Out::Capture(&mut *cap)) {
+            Out::Console.put_bytes(ctx, cap.bytes());
+            return Err(ShellError::Unknown);
+        }
+    } else if events_boot {
+        if events_log_boot(ctx, &mut Out::Capture(&mut *cap)).is_err() {
+            return Err(ShellError::Unknown);
+        }
+        if cap.overflow { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
+    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || remote_records || net_speed_records || net_list_records || sbom_records {
+        let arg = split_first(stage).1;
+        // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
+        // a report, which is the one thing a refusal exists to prevent.
+        if c0 == "godspeed" || c0 == "drives" {
+            if let Some(why) = producer_refusal(c0, arg) {
+                term::println(ctx, why);
+                return Err(ShellError::Unknown);
+            }
+        }
+        return pipe_produce_table(ctx, cwd, c0, arg, net_list_records, s);
+    } else if is_record_producer_service(c0) {
+        // A SERVICE that emits records: drain its binary wire encoding (Table::encode, §
+        // docs/records.md) and decode it back into a Table - no JSON round-trip. The transport
+        // is the same byte drain as a text service; the bytes are records, decoded here.
+        if !drain_service(ctx, c0, None, &mut *cap) { return Err(ShellError::Unknown); }
+        return pipe_decode(ctx, c0, s);
+    } else if is_producer_builtin(c0) {
+        if let Some(why) = producer_refusal(c0, split_first(stage).1) {
+            term::println(ctx, why);
+            return Err(ShellError::Unknown);
+        }
+        if !run_producer(ctx, cwd, stage, &mut Out::Capture(&mut *cap)) {
+            // What the producer said goes to the CONSOLE, where the person is, and the pipe stops:
+            // an error is not a row.
+            Out::Console.put_bytes(ctx, cap.bytes());
+            return Err(ShellError::Unknown);
+        }
+        if cap.overflow { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
+    } else if is_pipe_producer_service(c0) {
+        if !drain_service(ctx, c0, None, &mut *cap) { return Err(ShellError::Unknown); }
+    } else if let Some((task, app)) = installed_utility(ctx, c0) {
+        // An INSTALLED UTILITY starts a pipe as any producer does: what it writes is the stream. A failure goes to
+        // the console and stops the pipe, as a built-in producer's does. An APP owns the screen, so it has no stream.
+        if app {
+            term::println_fmt(ctx, format_args!("pipe: '{}' is an app - it has the screen while it runs, so it cannot start a pipe", c0));
+            return Err(ShellError::Unknown);
+        }
+        let ran = run_utility(ctx, core::str::from_utf8(task.as_bytes()).unwrap_or(""), split_first(stage).1,
+                              &mut Out::Capture(&mut *cap));
+        if ran.is_err() {
+            Out::Console.put_bytes(ctx, cap.bytes());
+            return Err(ShellError::Unknown);
+        }
+    } else if c0 == "result" || c0 == "assert" {
+        // The classic mix-up: piping into the *outcome* channel. `result`/`assert` read a
+        // command's Ok/Err, not its piped output. Point at the right idiom instead of the
+        // generic "not a pipe source".
+        term::println_fmt(ctx, format_args!(
+            "pipe: '{}' checks a command's outcome, not piped output. Run the command, then 'result', or use 'assert ok <command>'", c0));
+        return Err(ShellError::Unknown);
+    } else {
+        term::println_fmt(ctx, format_args!("pipe: '{}' cannot start a pipe because it's not a pipe source", c0));
+        return Err(ShellError::Unknown);
+    }
+    Ok(())
+}
+
 /// The unified pipe dispatcher: `A | B | C …`, threading a `Stream` that may transition between
 /// bytes and records via `from`/`to`. Stage 1 produces; middle stages transform; the last stage
 /// sinks (`write`) or, if it isn't a sink, the final stream is rendered to the console. Replaces
 /// the separate byte and record pipelines. (docs/pipes.md, docs/records.md)
 ///
-/// `#[inline(never)]`: holds a 16 KiB `Stream` on its frame, so it must never be inlined into
-/// `execute` (which would carry that 16 KiB into every command's frame, and via a nested
-/// `run → execute` chain overflow the user stack).
+/// `#[inline(never)]`: holds one `Stream` (up to 24 KiB), so it must never be inlined into `execute`, which would carry it
+/// into every command's frame and, through a nested `run` or `execute`, off the end of the user stack.
 #[inline(never)]
 fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> Result<(), ShellError> {
     // HIGH-WATER MARK, reported only when it moves. This file's own header says the user stack is
@@ -16207,172 +16430,11 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
     }
     if n < 2 { term::println(ctx, "usage: <producer> | <stage> [| …]"); return Err(ShellError::Unknown); }
 
-    // Stage 1 - produce a Stream.
-    let (c0, _) = split_first(stages[0]);
-    // `wifi list` and `wifi hardware` are the `wifi` verbs that are tables; `status`, `info` and the rest are labelled lines.
-    let wifi_records = c0 == "wifi" && matches!(split_first(stages[0]).1.trim(), "list" | "hardware");
-    // `net speed`, `net speed config` and `net list` are tables; bare `net` is labelled lines.
-    let net_list_records = c0 == "net" && split_first(stages[0]).1.trim() == "list";
-    let net_speed_records = c0 == "net" && split_first(split_first(stages[0]).1.trim()).0 == "speed";
-    // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
-    // device in full are labelled lines.
-    let sbom_records = c0 == "about" && split_first(stages[0]).1.trim() == "sbom";
-    let remote_records = c0 == "remote" && split_first(stages[0]).1.trim() == "keys";
-    let audio_records = c0 == "audio" && matches!(split_first(stages[0]).1.trim(), "outputs" | "hardware");
-    // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
-    let hardware_records = c0 == "hardware" && {
-        let a = split_first(stages[0]).1.trim();
-        a.is_empty() || matches!(a, "interrupts" | "problems" | "tree" | "firmware" | "events")
-            || a.starts_with("compare ") || hw_sections(a).is_some()
-    };
-    // `events log boot` is text, not records: the boot record is 32 KiB and a table's string arena
-    // holds 4 KiB (`REC_ARENA`).
-    let events_boot = c0 == "events" && {
-        let mut w = split_first(stages[0]).1.split_whitespace();
-        w.next() == Some("log") && w.next() == Some("boot") && w.next().is_none()
-    };
-    let mut s = if is_tapped(stages[0]) {
-        let mut cap = Cap::new();
-        if !run_tapped(ctx, cwd, stages[0], &mut Out::Capture(&mut cap)) {
-            Out::Console.put_bytes(ctx, cap.bytes());
-            return Err(ShellError::Unknown);
-        }
-        Stream::Bytes(cap)
-    } else if events_boot {
-        let mut cap = Cap::new();
-        if events_log_boot(ctx, &mut Out::Capture(&mut cap)).is_err() {
-            return Err(ShellError::Unknown);
-        }
-        if cap.overflow { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
-        Stream::Bytes(cap)
-    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || remote_records || net_speed_records || net_list_records || sbom_records {
-        let arg = split_first(stages[0]).1;
-        // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
-        // a report, which is the one thing a refusal exists to prevent.
-        if c0 == "godspeed" || c0 == "drives" {
-            if let Some(why) = producer_refusal(c0, arg) {
-                term::println(ctx, why);
-                return Err(ShellError::Unknown);
-            }
-        }
-        let t = match c0 {
-            "dir"      => match build_dir_table(ctx, cwd, arg)    { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "caps"    => match build_caps_table(ctx, arg)       { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "drives"  => match build_drives_table(ctx)          { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "find"    => match build_find_table(ctx, cwd, arg)  { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "observe" => match build_observe_table(ctx, arg)    { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "uptime"  => build_uptime_table(ctx),
-            "about"   => build_sbom_table(),
-            "jobs"    => build_jobs_table(ctx),
-            // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
-            // SHOWING an answer, so in a pipe it is the same table.
-            "ask"     => {
-                let q = match split_first(arg) { ("evidence", rest) if !rest.is_empty() => rest, _ => arg };
-                match build_ask_table(ctx, q) { Some(t) => t, None => return Err(ShellError::Unknown) }
-            }
-            // `godspeed config | where note=file`: the reports as records. An action is refused before here
-            // (`producer_refusal`): its value is its effect.
-            "godspeed" => match build_godspeed_table(ctx, arg, None) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "net" if net_list_records => match build_net_list_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "net" => match build_net_speed_table(ctx, split_first(arg.trim()).1.trim()) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "wifi" if arg.trim() == "hardware" => build_wifi_hardware_table(ctx),
-            "audio" if arg.trim() == "hardware" => build_audio_hardware_table(ctx),
-            "remote" => match build_remote_keys_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "audio" => match build_audio_outputs_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "hardware" => match build_hardware_table(ctx, cwd, arg) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "wifi"    => match build_wifi_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            // `events ipc` / `events failures` are record sources; the other subcommands are readers
-            // of live kernel state that print a tree, and a tree is not a table. Piping one of those
-            // is refused loudly rather than quietly yielding the wrong thing.
-            // Two commands, two sources: `trace` walks live kernel state, `events` reads the sink.
-            "trace" => match split_first(arg).0 {
-                "deps"      => match build_deps_table(ctx, split_first(arg).1.trim()) { Some(t) => t, None => return Err(ShellError::Unknown) },
-                "endpoints" => build_endpoints_table(ctx),
-                other       => {
-                    term::println_fmt(ctx, format_args!(
-                        "trace: '{}' is not a record source - pipe 'trace deps' or 'trace endpoints'", other));
-                    return Err(ShellError::Unknown);
-                }
-            },
-            "events" => match split_first(arg).0 {
-                "ipc"      => match build_trace_table(ctx, false) { Some(t) => t, None => return Err(ShellError::Unknown) },
-                "failures" => match build_trace_table(ctx, true)  { Some(t) => t, None => return Err(ShellError::Unknown) },
-                "metrics"  => match build_trace_metrics_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-                "persist"  => match split_first(split_first(arg).1.trim()).0 {
-                    "" | "status" => match build_persist_status_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-                    _ => { term::println(ctx, "events persist: only `status` is a record source"); return Err(ShellError::Unknown); }
-                },
-                "log"      => match build_events_log_table(ctx)    { Some(t) => t, None => return Err(ShellError::Unknown) },
-                other      => {
-                    term::println_fmt(ctx, format_args!(
-                        "events: '{}' is not a record source - pipe 'events ipc', 'events failures', 'events metrics' or 'events log'", other));
-                    return Err(ShellError::Unknown);
-                }
-            },
-            _         => build_status_table(ctx),
-        };
-        // Loud on the record bound (§3.12/§26.6): a producer that overran rows/arena is reported,
-        // never silently truncated - the same bar the text pipe buffer holds.
-        if t.overflow() {
-            term::println_fmt(ctx, format_args!(
-                "{}: result exceeded the record bound ({} rows / {} bytes) - truncated",
-                c0, REC_MAX_ROWS, REC_ARENA));
-        }
-        Stream::Table(t)
-    } else if is_record_producer_service(c0) {
-        // A SERVICE that emits records: drain its binary wire encoding (Table::encode, §
-        // docs/records.md) and decode it back into a Table - no JSON round-trip. The transport
-        // is the same byte drain as a text service; the bytes are records, decoded here.
-        let mut cap = Cap::new();
-        if !drain_service(ctx, c0, None, &mut cap) { return Err(ShellError::Unknown); }
-        match Table::decode(cap.bytes()) {
-            Ok(t) => Stream::Table(t),
-            Err(why) => { term::println_fmt(ctx, format_args!("{}: bad record stream - {}", c0, why)); return Err(ShellError::Unknown); }
-        }
-    } else if is_producer_builtin(c0) {
-        if let Some(why) = producer_refusal(c0, split_first(stages[0]).1) {
-            term::println(ctx, why);
-            return Err(ShellError::Unknown);
-        }
-        let mut cap = Cap::new();
-        if !run_producer(ctx, cwd, stages[0], &mut Out::Capture(&mut cap)) {
-            // What the producer said goes to the CONSOLE, where the person is, and the pipe stops:
-            // an error is not a row.
-            Out::Console.put_bytes(ctx, cap.bytes());
-            return Err(ShellError::Unknown);
-        }
-        if cap.overflow { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
-        Stream::Bytes(cap)
-    } else if is_pipe_producer_service(c0) {
-        let mut cap = Cap::new();
-        if !drain_service(ctx, c0, None, &mut cap) { return Err(ShellError::Unknown); }
-        Stream::Bytes(cap)
-    } else if let Some((task, app)) = installed_utility(ctx, c0) {
-        // An INSTALLED UTILITY starts a pipe as any producer does: what it writes is the stream. A failure goes to
-        // the console and stops the pipe, as a built-in producer's does. An APP owns the screen, so it has no stream.
-        if app {
-            term::println_fmt(ctx, format_args!("pipe: '{}' is an app - it has the screen while it runs, so it cannot start a pipe", c0));
-            return Err(ShellError::Unknown);
-        }
-        let mut cap = Cap::new();
-        let ran = run_utility(ctx, core::str::from_utf8(task.as_bytes()).unwrap_or(""), split_first(stages[0]).1,
-                              &mut Out::Capture(&mut cap));
-        if ran.is_err() {
-            Out::Console.put_bytes(ctx, cap.bytes());
-            return Err(ShellError::Unknown);
-        }
-        Stream::Bytes(cap)
-    } else if c0 == "result" || c0 == "assert" {
-        // The classic mix-up: piping into the *outcome* channel. `result`/`assert` read a
-        // command's Ok/Err, not its piped output. Point at the right idiom instead of the
-        // generic "not a pipe source".
-        term::println_fmt(ctx, format_args!(
-            "pipe: '{}' checks a command's outcome, not piped output. Run the command, then 'result', or use 'assert ok <command>'", c0));
-        return Err(ShellError::Unknown);
-    } else {
-        term::println_fmt(ctx, format_args!("pipe: '{}' cannot start a pipe because it's not a pipe source", c0));
-        return Err(ShellError::Unknown);
-    };
+    // Stage 1 - produce into the ONE stream this pipe holds. The producer writes into it where it lies: it used to
+    // build its own and hand it back, which put 72 KiB of copies on this frame, under every producer
+    // (`backlog/169`).
+    let mut s = Stream::Bytes(Cap::new());
+    pipe_produce(ctx, cwd, stages[0], &mut s)?;
 
     // Stages 2..n - transform, with the last optionally a sink (`write` or `assert`).
     for i in 1..n {
@@ -16382,11 +16444,7 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
             if !last { term::println(ctx, "pipe: write must be the last stage"); return Err(ShellError::Unknown); }
             match &s {
                 Stream::Bytes(c) => pipe_write(ctx, cwd, arg, c.bytes()),
-                Stream::Table(t) => {
-                    let mut c = Cap::new();
-                    { let mut o = Out::Capture(&mut c); t.to_grid(&mut OutSink { ctx, out: &mut o }); }
-                    pipe_write(ctx, cwd, arg, c.bytes());
-                }
+                Stream::Table(t) => pipe_write_table(ctx, cwd, arg, t),
             }
             return Ok(());
         }
@@ -16550,6 +16608,7 @@ fn console_write_chunked(ctx: &ShellCtx, bytes: &[u8]) {
 /// Apply one non-sink stage to the stream in place. Dispatches by command AND by whether the
 /// stream is currently Bytes or a Table; a mismatch is a loud error (false). `from`/`to` flip
 /// between the two worlds.
+#[inline(never)]
 fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> bool {
     match cmd {
         // text → records
@@ -17433,7 +17492,6 @@ fn unpack_file(ctx: &ShellCtx, path: &str, shown: &str, yes: bool, accept: bool)
 #[inline(never)]
 /// What a release asks for, read from the package manager's answer: its status note and the peers its contract
 /// requests. `None` when the answer failed or did not come. The table is in this frame alone.
-#[inline(never)]
 fn install_asks(ctx: &ShellCtx, spec: &str, q: &mut [u8; 512]) -> Option<([u8; 512], usize, [u8; 256], usize)> {
     let t = build_godspeed_table(ctx, fmt_into(q, format_args!("install {}", spec)), None)?;
     let status = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"status")?;

@@ -66,6 +66,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [160](160-a-wifi-dongle-killed-mid-start-stays-dead-until-a-reboot.md) A WiFi dongle whose driver is killed while starting it stays dead until a reboot
 - [168](168-a-usb-device-cannot-be-turned-off-from-the-shell.md) A USB device cannot be turned off from the shell: `hardware <device> off` and `on`
 - [155](155-chaos-proves-only-that-the-kernel-survived.md) `chaos` proves only that the kernel survived: no work under the storm, no verdict, no stuck service
+- [169](169-selfcheck-ran-the-shell-off-its-stack-on-the-pi-4.md) - `selfcheck` ran the shell off its stack on the Pi 4
 
 ## Fixed
 
