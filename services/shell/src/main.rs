@@ -12142,6 +12142,13 @@ fn remote_how(ctx: &ShellCtx, port: &str, out: &mut Out) {
     }
 }
 
+/// Drop every key typed so far: those kept while a command waited, then those the console still holds. Bounded, so a key
+/// held down cannot keep it here.
+fn forget_keys(ctx: &ShellCtx) {
+    while ctx.typeahead.borrow_mut().pop().is_some() {}
+    for _ in 0..4096 { if ctx.raw_key().is_none() { break; } }
+}
+
 /// `remote keys wait <name>`: take the next computer that calls, once somebody here has compared its fingerprint. The
 /// question is asked by the command they typed and at no other time, so an unknown caller cannot put one on the screen.
 #[inline(never)]
@@ -12159,6 +12166,8 @@ fn remote_wait(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellErr
         if !print.is_empty() {
             term::println_fmt(ctx, format_args!("a computer is calling with the key\n  {}\nThere, `ssh-keygen -l -f <its .pub file>` shows the same line if it is yours.", print));
             term::print_fmt(ctx, format_args!("Trust it as {}? Whoever holds it can do everything you can here. [y/N]: ", name));
+            // Keys typed while it waited were not typed at this question: a kept `y` would trust a key nobody compared.
+            forget_keys(ctx);
             if !read_confirm(ctx) { term::println(ctx, "not trusted"); return Err(ShellError::Unknown); }
             let Some(r) = remote_ask(ctx, format_args!("approve {} {}", print, name)) else { return Err(ShellError::Unknown) };
             out.line_fmt(ctx, format_args!("{} - call again from it", remote_text(&r)));

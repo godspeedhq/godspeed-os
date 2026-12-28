@@ -14453,6 +14453,8 @@ pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &
     for (answer, trusted) in [("n", false), ("y", true)] {
         send(&mut local.out, b"remote keys wait tablet\r");
         let _ = local.until("waiting for it to call", 30);
+        // An answer typed before there is a question: it must not be taken for one. The `n` round would trust the key.
+        send(&mut local.out, b"y\r");
         let mut f = Far::ssh(port, Some(&tablet), None);
         check!(f.ended(40) && f.all().contains("Permission denied"), "an unknown computer is refused while it is asked about", f.all());
         let seen = local.until("[y/N]: ", 30).unwrap_or_default();
