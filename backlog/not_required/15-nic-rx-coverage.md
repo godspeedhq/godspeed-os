@@ -1,6 +1,8 @@
 # 15. The NIC receive ring is only drained when somebody asks
 
-**Status: OPEN**, recorded rather than closed (§26.7). Not a regression - it was always true, and it
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** The premise is gone. `net-stack` now asks for frames every 100 ms however quiet or busy it is (`POLL_MS`), and the RTL8168 and VisionFive receive rings hold 256 frames where the VisionFive's held 24. The 162 frames lost here arrived while nobody asked at all. Reopen if a board's `Miss` or `RBU` count rises on a quiet machine.
+
+**Status before 2026-12-29: OPEN**, recorded rather than closed (§26.7). Not a regression - it was always true, and it
 became visible only once the packet loss ahead of it was fixed.
 
 ## What happens

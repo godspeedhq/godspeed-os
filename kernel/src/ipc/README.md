@@ -14,7 +14,7 @@ Synchronous message passing (CLAUDE.md 8): the routing table of endpoints and th
 - **Death (8.6):** `kill_endpoint` marks the entry dead, bumps its generation and drains it; the kill path
   wakes blocked senders with `EndpointDead` and awaiting callers with `ReplyDead`.
 - **Reply mailboxes** (`try_register_optional`) are refused once free slots fall to a reserve kept for primary
-  endpoints; on board images the last services spawned may get none (`backlog/74`, open).
+  endpoints; on board images the last services spawned may get none (`backlog/not_required/74`).
 
 ## Before changing it
 

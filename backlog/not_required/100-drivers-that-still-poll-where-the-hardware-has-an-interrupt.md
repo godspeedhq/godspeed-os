@@ -1,6 +1,8 @@
 # 100. Drivers that still poll where the hardware has an interrupt
 
-**Status: OPEN, 2026-12-11; item 1, the VisionFive's USB, is done (2026-12-27).** Recorded at the operator's request after a survey of what still polls. The
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** Item 1, the one with a cost, is done and on the board. Item 2 is `backlog/not_required/15`. Items 3 and 4 were waiting for a measurement that asks for them, and none has. Reopen for a machine that runs on a battery.
+
+**Status before 2026-12-29: OPEN, 2026-12-11; item 1, the VisionFive's USB, is done (2026-12-27).** Recorded at the operator's request after a survey of what still polls. The
 scheduler tick is not on this list: it is the 10 ms preemption quantum (CLAUDE.md 9.1) and polls by
 design. Neither are the slow watchdog wakes inside interrupt-driven drivers (`docs/power.md` 6) nor the
 bounded waits that keep every wait from hanging (CLAUDE.md 26.6). Everything below is a device whose
@@ -14,7 +16,7 @@ Pi 4 and x86 (MSI, 4,530 in 121 s on the Pi 4), `ehci`, all through `gs::driver:
 
 1. **`xhci` on the VisionFive (keyboard, stick, WiFi dongle). DONE 2026-12-27**, below.
 2. **Wired Ethernet receive** (`dwmac` on the VisionFive, GENET on the Pi 4, e1000 and RTL8168 on x86).
-   Already its own item: `backlog/15`, the receive ring drained only when `net-stack` asks. That item says
+   Already its own item: `backlog/not_required/15`, the receive ring drained only when `net-stack` asks. That item says
    what the fix needs (a bounded software queue in `nic-driver`, filled from a timed receive or the device
    interrupt) and that the Pi 2 took 85% loss to 4% with interrupt-driven receive. Counted here so the list
    is whole; the work is tracked there.
@@ -59,4 +61,4 @@ code: x86 and the Pi 4 are to be seen with it.
 
 ## What is left
 
-Item 2 is `backlog/15`. Items 3 and 4 wait for a measurement that asks for them.
+Item 2 is `backlog/not_required/15`. Items 3 and 4 wait for a measurement that asks for them.

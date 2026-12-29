@@ -1,6 +1,8 @@
 # 27. A wait bounded by a clock that may not exist, and the absence is handled by not waiting
 
-**Status: OPEN - option 1 BUILT 2026-10-28 (`1ea97c14`):** `duration_cycles` says once per service when the clock is uncalibrated, value unchanged; no shipping board reaches it, and the cards on all five boards (`02a9d3ed`, 2026-10-28) show the line nowhere and nothing regressed. **Still open, by this entry's own test:** it closes when `duration_cycles` stops returning a value it did not measure (option 2, an `Option`), and option 1 only makes the guess loud.
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** What was silent is said: a service with no calibrated clock logs it once (`1ea97c14`), and no board answers 0. The rest, a `duration_cycles` that returns an `Option`, would change working code for a machine nobody has. A new port meets the line on its first boot.
+
+**Status before 2026-12-29: OPEN - option 1 BUILT 2026-10-28 (`1ea97c14`):** `duration_cycles` says once per service when the clock is uncalibrated, value unchanged; no shipping board reaches it, and the cards on all five boards (`02a9d3ed`, 2026-10-28) show the line nowhere and nothing regressed. **Still open, by this entry's own test:** it closes when `duration_cycles` stops returning a value it did not measure (option 2, an `Option`), and option 1 only makes the guess loud.
 
 **Severity:** correctness, latent. Nothing is known to be broken on the five machines; what is
 recorded is a shape that turns a three-second wait into no wait at all, silently, and then reports a

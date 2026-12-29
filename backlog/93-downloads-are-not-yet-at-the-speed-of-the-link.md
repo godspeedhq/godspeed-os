@@ -275,7 +275,7 @@ On 2026-10-19 (item 12 has the figures since):
    for frames left unacknowledged (reason 34). What is left, in the order to try:
    1. The chip's IQ calibration (rtl8xxxu's gen-1 IQ calibration), the last of `rtl8xxxu_init_device` not
       done: it sets the transmitter's quality, which the access point hearing our acknowledgements turns on.
-   2. `wifi-usb`'s reply mailbox (`backlog/74`, a kernel change, the operator's to decide): about 10,000 of the
+   2. `wifi-usb`'s reply mailbox (`backlog/not_required/74`, a kernel change, the operator's to decide): about 10,000 of the
       host's notices taken in place of answers in three minutes, each resynchronised (`usbfn::OP_SYNC`).
    3. Receive aggregation (off by default in `rtl8xxxu`): several frames to a USB transfer.
    4. A 32 KiB window over a radio (`net-stack`), once the losses are gone.
@@ -374,7 +374,7 @@ so the figures above stay with the work they explain. In this order:
 5. **The send path** (item 7): the send arena was 2 KiB and a send waited for the scheduled poll. Taken up as
    backlog/fixed/132, with its own card.
 6. **The USB radio (RTL8188CUS, `wifi-usb`)**, from the Pi 2's list above, in order: receive aggregation (several
-   frames to a USB transfer, as `rtl8xxxu` can), the gen-1 IQ calibration, then the reply mailbox (backlog/74, a
+   frames to a USB transfer, as `rtl8xxxu` can), the gen-1 IQ calibration, then the reply mailbox (backlog/not_required/74, a
    kernel change and the operator's to decide). Measured on the x86 boards too, where `xhci` is not the limit the
    Pi 2's `dwc2` is.
 

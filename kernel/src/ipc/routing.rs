@@ -504,7 +504,7 @@ const OPTIONAL_RESERVE: usize = MAX_ENDPOINTS * 3 / 4;
 /// refusal happens, so the count cannot disagree with the decision.
 static REFUSED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// Reply mailboxes released by WATCHED tasks that died holding one, not yet taken back (`backlog/74`).
+/// Reply mailboxes released by WATCHED tasks that died holding one, not yet taken back (`backlog/not_required/74`).
 ///
 /// A watched task is one the supervisor restarts (`SPAWN_FLAG_WATCHED`). Its boot instance is spawned
 /// early and gets a mailbox above the reserve; its respawn comes when the table is past the reserve and
@@ -573,7 +573,7 @@ pub struct OptionalRefusal {
 /// it refused - the table holds ids, not tasks - and printed only the first three and then every 64th.
 /// On a board image that hid exactly the fact worth knowing: the refusals land on the LAST services
 /// spawned, which on the radio boards are `nic-driver` and `net-stack`, and a service respawned after a
-/// chaos storm could lose its reply mailbox with nothing in the log naming it (`backlog/74`). The spawn
+/// chaos storm could lose its reply mailbox with nothing in the log naming it (`backlog/not_required/74`). The spawn
 /// path prints every refusal with the task's name instead; it is one line per spawn at most, bounded by
 /// the spawn rate exactly like the `spawned OK` line beside it.
 /// `watched`: the task is one that is restarted - by the supervisor, or the supervisor itself by the
@@ -609,7 +609,7 @@ pub fn try_register_optional(
         //
         // IT FIRES, on every board image: two or three times at boot on the VisionFive and the Pi 4,
         // three during `selfcheck` on a bare-metal T630, more in the probe-heavy builds. The threshold
-        // is unchanged, deliberately: whether those services lose anything measurable is `backlog/74`'s
+        // is unchanged, deliberately: whether those services lose anything measurable is `backlog/not_required/74`'s
         // next step, and changing the reserve is a real change with its own measurement, not a reflex.
         let count = REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
         return Err(OptionalRefusal { free, total: MAX_ENDPOINTS, reserve: OPTIONAL_RESERVE, count });

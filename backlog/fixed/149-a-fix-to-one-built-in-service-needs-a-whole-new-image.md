@@ -32,7 +32,7 @@ row (privileges, peers, memory, core, device) stays the built-in's. Only the ima
 2. **`godspeed-pm` unpacks and checks it**, as it does for a package; the supervisor reads no `.gsp` itself.
 3. **The supervisor reads the image whole into its own memory and checks it there, before it stops anything.**
 4. **It restarts the service from that memory**, then and at every later death.
-5. **Clients reacquire by name**, as after any restart (14.3). A driver is a cold restart (`backlog/91`).
+5. **Clients reacquire by name**, as after any restart (14.3). A driver is a cold restart (`backlog/not_required/91`).
 
 **So `fs`, `block-driver` and the USB host can be replaced too**, though the file is on the disk they serve: by the
 time one is stopped, the supervisor needs the disk for nothing. The built-in it would fall back to is in memory also.

@@ -1,6 +1,8 @@
 # 92. An app cannot be sent to the background, so nothing can tell it a newer version is installed
 
-**Status: OPEN, 2026-10-17.** A design recorded at the operator's request, not a defect.
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** Nothing needs it yet: the only app published is the example `hello-app`. `background` and `foreground` work for the shell's long jobs (`utilities/55_background.md`), not for an installed app. Reopen with the first app somebody wants to leave running.
+
+**Status before 2026-12-29: OPEN, 2026-10-17.** A design recorded at the operator's request, not a defect.
 
 ## What is true today
 

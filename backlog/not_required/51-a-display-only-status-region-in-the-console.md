@@ -1,7 +1,9 @@
 # 51 - a display-only status region in the console, for any long-running command
 
 **Opened:** 2026-09-24
-**Status:** OPEN - designed, not built. Deliberately not started before the branch closes.
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** Not needed, by decision. Long commands say what they are doing in their own lines, and the slow ones run as jobs with a percentage in `jobs`. The design stays readable.
+
+**Status before 2026-12-29:** OPEN - designed, not built. Deliberately not started before the branch closes.
 **Raised by:** the operator, after three attempts to give `selfcheck` a progress display failed for
 the same reason each time.
 

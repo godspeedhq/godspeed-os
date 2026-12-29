@@ -3213,7 +3213,7 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
                 crate::capability::cap::ResourceId::from(rep_id));
             TASK_REPLY_ENDPOINT[slot].store(0, Ordering::Relaxed);
             // A watched task's mailbox is owed back to its respawn (`routing::MAILBOX_CREDITS`,
-            // `backlog/74`): the reserve would refuse it, and the respawn needs it as much as the boot
+            // `backlog/not_required/74`): the reserve would refuse it, and the respawn needs it as much as the boot
             // instance did. `TASK_WATCHED` still holds this task's value - it is only set by a spawn.
             // The supervisor too: the kernel respawns it, so it is not watched, and its respawn needs its
             // mailbox back like any other (the spawn side says the same, `task::spawn`).

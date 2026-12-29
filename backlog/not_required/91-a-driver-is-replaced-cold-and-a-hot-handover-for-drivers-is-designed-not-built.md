@@ -1,6 +1,8 @@
 # 91. A driver is replaced cold; a hot handover for drivers is designed, not built
 
-**Status: OPEN, 2026-10-17.** A decision recorded, not a defect: the operator asked for the design to be kept.
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** A deferral by decision (26.2), kept for its design. Nothing has asked for it: a driver's cold restart is seen on a board and recovers by itself.
+
+**Status before 2026-12-29: OPEN, 2026-10-17.** A decision recorded, not a defect: the operator asked for the design to be kept.
 
 ## What is true today
 

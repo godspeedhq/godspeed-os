@@ -1,6 +1,8 @@
 # 39. `hardware_reset` is a spin loop on a non-Pi4 aarch64 build, and prints that it reset the machine
 
-**Status: OPEN, unreachable in any shipping build, fix known.** The aarch64 port has two
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** A deferral nothing has pulled (26.2). No build we make selects this path, and it cannot be tested without a second aarch64 board. Reopen with that board: the fix is written below.
+
+**Status before 2026-12-29: OPEN, unreachable in any shipping build, fix known.** The aarch64 port has two
 `hardware_reset` definitions and the one selected without the `pi4` feature is
 `loop { spin_loop() }`. No build we ship selects it, so nothing is broken today; what is recorded is
 a trap that is one build flag away and has already cost a hardware debugging session on the sister

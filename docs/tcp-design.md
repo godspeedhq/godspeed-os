@@ -151,7 +151,7 @@ resets - instead of a mock that agrees with us.
 
 ## The one hazard this inherits
 
-`backlog/27`: `ctx.duration_cycles(ms)` returns **1** when the TSC is uncalibrated, so any deadline
+`backlog/not_required/27`: `ctx.duration_cycles(ms)` returns **1** when the TSC is uncalibrated, so any deadline
 built from it collapses to now. A TCP poll loop paced that way would spin at 100%, and an RTO computed
 that way would be meaningless.
 
@@ -436,7 +436,7 @@ rather than the frame, so the ethernet minimum padding is not echoed back as ext
   blocks exactly as it did before. Verified: on arm32 under QEMU, which has no NIC, the poll never
   ran and the driver saw the same three messages as the pre-poll baseline.
 - **No calibrated clock**: `duration_cycles` floors to one quantum when the counter is uncalibrated
-  (`backlog/27`), so a bounded wait silently becomes a SPIN and this loop would ask the driver for
+  (`backlog/not_required/27`), so a bounded wait silently becomes a SPIN and this loop would ask the driver for
   frames as fast as it is scheduled. A missing clock means no poll, not a fast one.
 
 ### And one landmine defused on the way

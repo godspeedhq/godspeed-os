@@ -1,6 +1,10 @@
 # 28. A listener's port is released by the CLIENT, and sometimes is not
 
-**Status: OPEN.** Intermittent, measured, diagnosable, and not fixed. The workaround is a bounded
+**Status: OPEN for one half (2026-12-29): `net-stack` still serves nobody while it asks for its address (DHCP and ARP).**
+The half in the title is fixed: since `ef5e3c96` (2026-12-23) a refused listen first frees every port whose program is gone,
+which `net-stack` learns by asking the kernel whether anybody still holds the listener (`release_unheld`, `backlog/fixed/142`).
+
+**Status before 2026-12-29: OPEN.** Intermittent, measured, diagnosable, and not fixed. The workaround is a bounded
 retry that did not measurably help; the real fix is a design change, described below.
 
 ## What happens
@@ -176,7 +180,7 @@ help here, because no plausible client deadline survives a 79 second block.** Th
 of that work, and it is why the incremental dance remains the real fix rather than a nicety.
 
 **Two caveats, so the numbers are not over-read.** The duration is computed from the cycle counter, and
-an uncalibrated one under-reports `duration_cycles`, which would INFLATE the figure (`backlog/27`);
+an uncalibrated one under-reports `duration_cycles`, which would INFLATE the figure (`backlog/not_required/27`);
 the run's wall-clock length is consistent with these being roughly right, but they are not independently
 confirmed. And this is the NO-LINK path specifically - a configured stack does not take it. The three
 configured x86 boards show 1.5 to 4 s blocks, which is the same defect at the scale this item already

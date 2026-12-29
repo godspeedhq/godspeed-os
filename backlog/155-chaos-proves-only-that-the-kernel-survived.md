@@ -78,7 +78,7 @@ journal has no test yet.
 - **A file held two writes** (2026-12-27). A USB driver that died took pieces of the file with it: `backlog/fixed/159`.
 - **7090 pages that did not come back were `chaos`'s own.** Its last request for a `mem-pressure` waited with a supervisor
   that had just been killed, which started it two seconds after `chaos` had tidied up.
-- **The endpoint was not a leak.** A service started late in a boot gets no reply mailbox (`backlog/74`) and may get one
+- **The endpoint was not a leak.** A service started late in a boot gets no reply mailbox (`backlog/not_required/74`) and may get one
   when it is restarted. The check now allows one for each service.
 - **The unheard word was `verify`'s fault.** `chaos` said it once, and a program with no reply mailbox can lose a message
   while it waits for an answer. It is now said until the work answers.

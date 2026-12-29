@@ -13,7 +13,7 @@
 //! **What it routes, and what it does not.** PCI INTx, for a device on the root bus whose pin the
 //! bridge's map names. Not a device behind a bridge (its pin would need swizzling, which this does not
 //! do and says so), and not MSI. Of the SoC's own peripherals it routes one, the VisionFive's USB
-//! controller (`route_usb`, backlog/100): its driver is granted by kind, with the fixed vector every port
+//! controller (`route_usb`, backlog/not_required/100): its driver is granted by kind, with the fixed vector every port
 //! gives an xHCI. No other peripheral's driver asks.
 //!
 //! **Everything the PLIC needs is read from the device tree**: its base, its source count, and which of
@@ -29,7 +29,7 @@
 //! ignores a completion for a source that is not enabled in the context (the RISC-V PLIC specification,
 //! Interrupt Completion), and then forwards that source never again. Until 2026-12-27 this file completed
 //! right after the mask. QEMU took it; on the VisionFive 2 a line gave one interrupt and no more
-//! (backlog/100).
+//! (backlog/not_required/100).
 
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 

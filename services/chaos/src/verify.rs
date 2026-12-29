@@ -254,7 +254,7 @@ impl Verify {
             (Some(was), Some(is)) => {
                 gs::io::println_fmt(ctx, format_args!("endpoints: {} before, {} after", was, is));
                 // One more for each service is not a leak: a service started late in a boot is given no reply mailbox of
-                // its own (`backlog/74`), and may be given one when it is restarted. A leak grows with the kills.
+                // its own (`backlog/not_required/74`), and may be given one when it is restarted. A leak grows with the kills.
                 if is > was + self.nbase as u32 { fault(format_args!("{} endpoint(s) were left behind", is - was)); }
             }
             _ => fault(format_args!("the kernel did not say how many endpoints there are")),

@@ -1258,7 +1258,7 @@ request after it.
 recovered this way: `1044 transfers ... 987 taken as answers (OP_SYNC)`. Each costs an extra call to the
 host and a re-sent notice after 5 ms of quiet. Beacons and pings do not show it; sustained receive would.
 The instance with a mailbox showed 0. The real fix is the mailbox for a respawn, a kernel change, recorded
-in `backlog/74` with this evidence.
+in `backlog/not_required/74` with this evidence.
 
 **Also seen:** `dwc2` counted 309 receive errors (`HCINT=0x92`) across the powered-down windows: its bulk
 IN polling a suspended chip. They stopped when the chip came back, and no transfer was lost to them.
@@ -1268,7 +1268,7 @@ IN polling a suspended chip. They stopped when the chip came back, and no transf
 **With the operator's go-ahead, the fix section 19 pointed at.** When a watched task, or the supervisor, dies
 holding a reply mailbox, the kernel banks a credit; such a spawn the reserve would refuse may spend one.
 Credits are pooled, not tied to the task that banked them
-(`routing::MAILBOX_CREDITS`, `backlog/74` option 4). A respawned `wifi-usb` therefore gets back the mailbox
+(`routing::MAILBOX_CREDITS`, `backlog/not_required/74` option 4). A respawned `wifi-usb` therefore gets back the mailbox
 its boot instance had. Its replies come only there, and `dwc2`'s notices can no longer be taken as answers.
 
 **`OP_SYNC` stays.** It is now the fallback for a respawn that still finds no credit (a table that has
@@ -1301,7 +1301,7 @@ watched task released - 71 of 96 routing slots free, reserve 72`. At the same co
 - The pings that failed were sent with the radio off, soft and hard, and were answered `link not
   confirmed`. One `Request timed out` was the first echo after a power cycle, while ARP resolved again.
 
-`backlog/74` has what the run showed about pooling and about the supervisor.
+`backlog/not_required/74` has what the run showed about pooling and about the supervisor.
 
 ## 21. R11 (2026-10-06): transmit power from the dongle's own calibration - hardware-verified on the Pi 2
 
@@ -1614,7 +1614,7 @@ attached` twice - `dwc2`'s boot report and its answer to the ask - and `wifi-usb
 
 **Expected and not a refutation: the first instance without a reply mailbox.** On the Pi 2 `wifi-usb` no
 longer spawns at boot after `fs`; it spawns from the main loop, after `net-stack`, past the reply-mailbox
-reserve with no credit banked yet (`backlog/74`). So the first instance is likely to log `spawn[ipc]:
+reserve with no credit banked yet (`backlog/not_required/74`). So the first instance is likely to log `spawn[ipc]:
 'wifi-usb' gets no reply mailbox` and to run on the `OP_SYNC` fallback (section 19), with `syncs` above 0.
 Found by the documentation audit from the spawn order. (This paragraph first said an unplug's stop
 banks a credit for the next instance. It cannot: an instance with no mailbox has none to release. The
@@ -1640,7 +1640,7 @@ report the WiFi dongle to the supervisor`; a second `wifi-usb` after the supervi
 **Every one of the five `wifi-usb` instances ran without a reply mailbox** (`gets no reply mailbox - 70
 of 96 routing slots free, reserve 72`), as the audit expected - and none ever took one back, which is the
 part of the prediction the card refuted (above). Each still joined in 5 to 6 s on the `OP_SYNC`
-fallback, so this costs nothing visible today; giving an on-demand driver a mailbox is `backlog/74`'s.
+fallback, so this costs nothing visible today; giving an on-demand driver a mailbox is `backlog/not_required/74`'s.
 
 ## 27. `xhci` reports the dongle too, and the Pi 4 and VisionFive carry `wifi-usb` beside their onboard radio (2026-10-06) - hardware-verified on the Pi 4: the reports, the unplug, and U2a's bring-up through its `xhci`
 
@@ -2003,7 +2003,7 @@ exists for - and ignored any other. U2b added `NOTE_BULK_IN` and did not touch i
 still said `NOTE_RADIO` was the only notice.
 
 **Why it matters on the Pi 4 in particular.** An instance the supervisor starts on demand has no reply
-mailbox (`backlog/74`), and since section 27 that is the only way `wifi-usb` starts on the Pi 4. So a
+mailbox (`backlog/not_required/74`), and since section 27 that is the only way `wifi-usb` starts on the Pi 4. So a
 `NOTE_BULK_IN` arriving while `wifi-usb` is in a call - a sweep retuning, a register read - is the
 ordinary case, not the respawn corner section 19 met. Dropped, it stops receive for good: nothing is
 armed until the held transfer is collected, and the notice had been delivered, so nothing was owed.

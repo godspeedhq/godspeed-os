@@ -43,7 +43,7 @@ hw_pci_irq = true
 # ...and by KIND on a system-on-chip (the Pi 4's VL805 behind its own PCIe bridge, the VisionFive's Cadence core):
 # the supervisor gives the kind there and the class elsewhere, asking the board (`installed::DeviceGrant::on`,
 # InspectKernel query 30). The kind's interrupt is the kernel's for that board: the VL805's MSI to its fixed vector
-# on the Pi 4, and the controller's own line through the PLIC on the VisionFive (backlog/100).
+# on the Pi 4, and the controller's own line through the PLIC on the VisionFive (backlog/not_required/100).
 hw_device = "xhci"
 # 1376 KiB: 48 pages of control structures (command and event rings, DCBAA, ERST, ten per-device slices so a hub
 # and what is behind it can be addressed at once - six until 2026-10-25, which the Wyse's two USB3 hubs, a keyboard,

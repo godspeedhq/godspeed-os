@@ -807,7 +807,7 @@ pub enum AllocError {
 // test suite (identity and fs-restart are all cross-core), so a change here cannot be validated by
 // those suites. If blocking is attempted again, it needs a same-core request/reply test first.
 
-/// Whether this service has said that its clock is uncalibrated (`duration_cycles`, backlog/27). One flag in
+/// Whether this service has said that its clock is uncalibrated (`duration_cycles`, backlog/not_required/27). One flag in
 /// each service's own address space, set once; it decides only whether a line is printed.
 static UNCALIBRATED_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
@@ -1210,7 +1210,7 @@ impl ServiceContext {
     /// Measured rather than assumed: an arm32 Pi 2 run logged ZERO refusals, so `fs` had its mailbox
     /// and the repair was live on that port. `spawn[ipc]: '<name>' gets no reply mailbox` in a log
     /// names each service in the other case (it read `routing: reply endpoint refused`, unnamed, until
-    /// `backlog/74`).
+    /// `backlog/not_required/74`).
     pub fn drain_stale_replies(&self) -> usize {
         let Some((recv, _)) = self.reply_mailbox() else { return 0 };
         let mut n = 0usize;
@@ -3258,7 +3258,7 @@ impl ServiceContext {
     /// conversion. An uncalibrated machine (query 16 reads 0) also lands on the floor, which is exactly
     /// the one-quantum behaviour those platforms had before any of this existed.
     ///
-    /// **And the floor is said, once per service** (backlog/27). Every timed wait in a service is built on
+    /// **And the floor is said, once per service** (backlog/not_required/27). Every timed wait in a service is built on
     /// this, so a 0 from query 16 turns every one of them - a 3 s deadline, a 1 s pace - into a single
     /// tick, and what fails afterwards reports some other cause. The value returned is unchanged; the
     /// line is what makes a degraded clock visible where it happens (invariant 12). No shipping board

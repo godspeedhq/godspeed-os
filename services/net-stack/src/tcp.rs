@@ -893,7 +893,7 @@ pub struct Tcp {
     pub listeners: [Listener; MAX_LISTEN],
     /// Ephemeral port allocator. Starts high to stay clear of anything well known.
     next_port: u16,
-    /// Cycles per millisecond, or 0 when the clock is not calibrated. `backlog/27`: a deadline built
+    /// Cycles per millisecond, or 0 when the clock is not calibrated. `backlog/not_required/27`: a deadline built
     /// from an uncalibrated clock collapses to now, so this is read ONCE, explicitly, and its absence
     /// is reported rather than silently turned into a plausible number.
     cyc_per_ms: u64,
@@ -1046,7 +1046,7 @@ impl Tcp {
     /// Milliseconds since this table was created, or `None` when there is no usable clock.
     ///
     /// `None` rather than 0: a zero here would make every deadline appear permanently due, which is
-    /// the same silent-plausible-value defect `backlog/27` records one layer down.
+    /// the same silent-plausible-value defect `backlog/not_required/27` records one layer down.
     pub fn now_ms(&self, ctx: &ServiceContext) -> Option<u64> {
         if self.cyc_per_ms == 0 { return None; }
         Some(godspeed::driver::wait::ticks(ctx).wrapping_sub(self.base_tsc) / self.cyc_per_ms)
@@ -2645,14 +2645,14 @@ impl Tcp {
                 c.local_port, c.remote_port, c.iss, 0, SYN, w, Some(ws), &[])
     }
 
-    /// Say once, loudly, that timers are inert. `backlog/27`: without a calibrated clock a deadline
+    /// Say once, loudly, that timers are inert. `backlog/not_required/27`: without a calibrated clock a deadline
     /// collapses to now, so rather than pretend to a retransmission schedule this reports the
     /// limitation and keeps going with what still works (in-order delivery driven by the peer).
     pub fn warn_if_no_clock(&mut self, ctx: &ServiceContext) {
         if self.cyc_per_ms == 0 && !self.warned_no_clock {
             self.warned_no_clock = true;
             ctx.log("net-stack: tcp - NO CALIBRATED CLOCK, so retransmission and connect timeouts \
-                     are INERT on this port (backlog/27). Connections still work while the peer is \
+                     are INERT on this port (backlog/not_required/27). Connections still work while the peer is \
                      answering; a lost segment will not be resent.");
         }
     }

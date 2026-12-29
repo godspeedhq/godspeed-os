@@ -1425,7 +1425,7 @@ having and touches neither.
   zero-diff here, so this branch neither causes it nor worsens it.
 - `backlog/50` - `nic-driver` read 100% on the T630. One sighting, one machine, not root-caused;
   `services/nic-driver/` is byte-identical to main.
-- `backlog/51` - the display-only console status region. Designed, deliberately not built: it changes
+- `backlog/not_required/51` - the display-only console status region. Designed, deliberately not built: it changes
   the terminal every port renders through.
 
 ### Both x86 machines, and why their selfcheck counts DIFFER (2026-09-25)

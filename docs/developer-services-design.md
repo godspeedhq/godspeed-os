@@ -1403,7 +1403,7 @@ A restart is never side by side: two instances of a service not written for it c
 declaring `handover` is how a service says it can overlap with its successor.
 
 **Only a service is replaced live.** A driver never is: a handover runs two instances for a moment, and two drivers
-would both program one device (`backlog/91` records how a driver could be, if it is ever needed). A utility runs for one
+would both program one device (`backlog/not_required/91` records how a driver could be, if it is ever needed). A utility runs for one
 command, so its next run is simply the new version. An app is reloaded by its user, since a new version may bring a new
 interface. So `handover` is the one key a contributor sets, and only on a service: `godspeed check` in the CLI refuses it
 on any other kind before it is built, and the shared check refuses it at every start, so such a package is never started

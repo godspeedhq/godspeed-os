@@ -1,6 +1,8 @@
 # 74. On every board image the last services spawned get no reply mailbox, and `net-stack` is always one of them
 
-**Status: OPEN, low priority - found 2026-10-04 from a VisionFive boot, confirmed in a Pi 4 log. Measured on both radio boards the same day: the mailboxes make no measurable difference (below). Options 3 and 4 are DONE
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** The hazard is gone. A call now takes only the reply carrying its own number (CLAUDE.md 8.2, `d6f1cf6b`, 2026-12-08), so a notice can no longer be taken for an answer on a shared endpoint, and a reply has a place of its own when the queue is full. The mailboxes themselves were measured to make no difference on both radio boards. `OP_SYNC`, the repair for that hazard, is still in the USB drivers and should now have nothing to do; no board was looked at for it.
+
+**Status before 2026-12-29: OPEN, low priority - found 2026-10-04 from a VisionFive boot, confirmed in a Pi 4 log. Measured on both radio boards the same day: the mailboxes make no measurable difference (below). Options 3 and 4 are DONE
 (refusals named; a watched task's or the supervisor's respawn takes back a released mailbox,
 hardware-verified on the Pi 2 2026-10-06); the reserve stays at 72.**
 

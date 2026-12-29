@@ -586,7 +586,7 @@ const HELD_BYTES: usize = gs::ipc::MAX_BYTES;
 /// trip against a client that is actively holding the capability, not a long transaction.
 ///
 /// On a board whose cycle counter is not calibrated, `ticks_ms` floors to one quantum
-/// (`backlog/27`), so the budget collapses and every held request expires at once - the stack then
+/// (`backlog/not_required/27`), so the budget collapses and every held request expires at once - the stack then
 /// behaves as it did before the stash existed, which is the right way for it to fail.
 const HOLD_MS: u64 = 1_500;
 
@@ -3116,7 +3116,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
     // state (Commandment VI). This struct IS the memory cost of TCP in this service, and its bounds
     // are the constants at the top of `tcp.rs`.
     //
-    // The clock is read ONCE, here, and its absence is reported once. `backlog/27`: a deadline built
+    // The clock is read ONCE, here, and its absence is reported once. `backlog/not_required/27`: a deadline built
     // from an uncalibrated clock collapses to now, so a stack that asked per-timer would silently
     // retransmit instantly and forever on a port without calibration.
     // The displaced-request counter, owned here for the same reason the TCP table is: a service holds
@@ -3322,7 +3322,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                 // to answer, so blocking is both correct and free.
                 //
                 // NO CALIBRATED CLOCK. `ticks_ms` floors to ONE QUANTUM when the counter is
-                // uncalibrated (`backlog/27`), so a bounded wait silently becomes a spin and this
+                // uncalibrated (`backlog/not_required/27`), so a bounded wait silently becomes a spin and this
                 // loop would ask the driver for frames as fast as it can be scheduled - saturating
                 // `nic-driver` and, behind it, the USB stack. That is the silent-clock trap the
                 // backlog item is about, and the honest response to a missing clock is to not use it.
@@ -3350,7 +3350,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                             slow_passes = slow_passes.saturating_add(1);
                             // BOUNDED BY RATE. Unbounded, this is one line per pass on any board
                             // where `ticks_ms` under-reports - an uncalibrated counter floors
-                            // to a quantum (`backlog/27`), which would make every pass look slow and
+                            // to a quantum (`backlog/not_required/27`), which would make every pass look slow and
                             // bury the console in its own report. The same shape as the drop reports,
                             // and for the same reason: never a latch (which hides the twentieth
                             // occurrence), never unbounded (which hides everything else).

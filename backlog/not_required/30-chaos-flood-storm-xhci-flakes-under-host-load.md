@@ -1,6 +1,8 @@
 # 30. `chaos: flood-storm xhci` fails intermittently in `osdev test shell`
 
-**Status: OPEN, observed and not diagnosed.** Recorded because it was seen repeatedly in one day and
+**Status: CLOSED - NO LONGER REQUIRED, 2026-12-29.** The premise is gone. The case flooded an `xhci` with no controller, and since `backlog/fixed/129` that is never started, so the case is skipped. A running `xhci` is flooded by `chaos` on the boards. The two failures of 2026-09-16 were never explained.
+
+**Status before 2026-12-29: OPEN, observed and not diagnosed.** Recorded because it was seen repeatedly in one day and
 dismissed as host load each time, which is exactly how a real intermittent bug stays invisible.
 
 ## What happens

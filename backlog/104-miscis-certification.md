@@ -43,7 +43,7 @@ a status.
 **Reuse before adding.** Where the repository already does part of an item, the item says what and builds on
 it. Items already tracked elsewhere are referenced, not duplicated: `backlog/24` (adversarial faults on one
 port), `backlog/34` (no non-x86 storage in QEMU), `backlog/90` (adversarial verification and its programme),
-`backlog/39` (a reset that is a spin loop).
+`backlog/not_required/39` (a reset that is a spin loop).
 
 ---
 
