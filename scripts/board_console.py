@@ -750,16 +750,22 @@ def cmd_put(args):
     20 KB through Intel AMT: 31 s one line at a time, 17 s with two on their way, 10 s with four, 6 s with eight."""
     sys.stdout.reconfigure(errors="replace")
     with open(args.file, "rb") as f:
-        data = f.read()
+        whole = f.read()
+    # Packed where that is less to send. 4 KiB (2**12) is as far back as the board's unpacker reaches (`inflate.rs`).
+    packer = zlib.compressobj(9, zlib.DEFLATED, -12)
+    data = packer.compress(whole) + packer.flush()
+    unpack = f" unpack {len(whole)}"
+    if len(data) >= len(whole):
+        data, unpack = whole, ""
     name = args.to or "/users/default/" + os.path.basename(args.file)
-    if not data:
+    if not whole:
         sys.exit("board_console: the file is empty")
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+", name):
         sys.exit(f"board_console: name it with --to, by a full path of plain letters, digits and . _ - (it was {name}; Git Bash turns /a into C:/...)")
     conn, token = connect()
     if conn is None:
         sys.exit("board_console: no console is open")
-    line = f"download serial {len(data)} to {name}"
+    line = f"download serial {len(data)} to {name}{unpack}"
     conn.sendall(json.dumps({"op": "send", "text": line, "feed": True, "token": token}).encode() + b"\n")
     head = b""
     while not head.endswith(b"\n"):

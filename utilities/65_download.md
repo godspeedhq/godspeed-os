@@ -4,7 +4,7 @@
 
     download <link>
     download <link> to <file>
-    download serial <bytes> to <file>
+    download serial <bytes> to <file> [unpack <bytes>]
 
 Fetch one file over `https://` or plain `http://` and save it to this machine's disk. With no `to`, it is saved
 in the current folder, named from the link's last part (`https://example.com/a/file.zip` becomes `file.zip`); a
@@ -56,6 +56,11 @@ each. A line that arrives damaged is not answered, and one that comes after a ga
 back to it. The file is `<file>.partial` until its last byte is on the disk, and `q`, or
 30 seconds of silence, leaves nothing. Lines still on their way then are dropped, not run at the prompt. The checksums find damage on the wire; who made the file is another question,
 which a package's signature answers.
+
+**Packed on the way.** The script packs the file first (DEFLATE, the packing inside `gzip`) when that makes it smaller, and adds
+`unpack <bytes>`, its real size. A driver package is about two fifths of its size packed. The machine keeps what comes in the
+`.partial`, then unpacks it through 11 KiB of memory whatever the size, and keeps the result only if it is exactly the size that was
+said. A repeat may reach back 4 KiB (`zlib`'s window bits 12); a file packed to reach further is refused.
 
 A machine that a program types at by itself needs nothing from this repository: the lines are all there is to it.
 

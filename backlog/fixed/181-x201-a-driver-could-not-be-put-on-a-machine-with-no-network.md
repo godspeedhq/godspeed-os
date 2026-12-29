@@ -31,3 +31,13 @@ damaged or lost is sent again. It is in the shell: no change to the kernel, and 
   the file is deleted, and if it cannot be, that is said.
 
 `osdev test upload` has a case for each. On the X201 46328 bytes went in 13 s with no line sent again, and one stopped with `q` left no file.
+
+## Packed on the way (2026-12-29)
+
+- `put` packs the file before it goes (DEFLATE, from Python's own `zlib`), and `download serial ... unpack <bytes>` unpacks it from the
+  disk (`services/shell/src/inflate.rs`), in 11 KiB of memory whatever its size. A repeat reaches back 4 KiB at most: 39% of the keyboard
+  driver's size, against 38% with the format's whole 32 KiB.
+- On the X201 the driver's 46328 bytes went as 17912, in 6 s where they took 13. A text file read back over the same console was the same.
+- What limits it now is the console: 8, 12 or 16 lines ahead, with or without the pause at each disk write, all took 6 s, so those stay as they were.
+- The unpacker on a PC: 144 files packed every way `zlib` can came back the same, and 57,600 damaged ones each gave an answer, never more bytes
+  than were said. `osdev test upload` sends one packed and compares its digest, and one whose size is wrong is not kept.

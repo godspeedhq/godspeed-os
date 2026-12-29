@@ -14421,6 +14421,39 @@ pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u3
         }
         let end = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
         check!(ok && end.contains("saved /users/default/q.bin, 3900 bytes"), "a `q` in the file does not stop the disk write under way");
+        // Sent packed, by the packer `board_console.py put` uses, and unpacked here: what is on the disk is the file.
+        let packed = std::process::Command::new("python")
+            .args(["-c", "import base64,hashlib,sys,zlib\n\
+                d=b''.join(b'%d squared is %d\\n'%(i,i*i) for i in range(2500))\n\
+                c=zlib.compressobj(9,zlib.DEFLATED,-12); p=c.compress(d)+c.flush()\n\
+                print(hashlib.sha256(d).hexdigest(),len(d),len(p))\n\
+                for i in range(0,len(p),96):\n b='%d %s'%(i,base64.b64encode(p[i:i+96]).decode()); print(b,'%08x'%zlib.crc32(b.encode()))"])
+            .output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let mut rows = packed.lines();
+        let head: Vec<String> = rows.next().unwrap_or("").split(' ').map(|w| w.to_string()).collect();
+        let rows: Vec<&str> = rows.collect();
+        let (digest, whole, size) = match &head[..] {
+            [d, w, s] => (d.clone(), w.parse().unwrap_or(0usize), s.parse().unwrap_or(0usize)),
+            _ => { eprintln!("upload: python did not pack the file: {packed}"); std::process::exit(1); }
+        };
+        let mut send_packed = |name: &str, whole: usize| {
+            send(&mut write_half, format!("download serial {size} to /users/default/{name} unpack {whole}\r").as_bytes());
+            let mut ok = collect_until(&buf, &mut cursor, format!("+0 of {size}").as_bytes(), Duration::from_secs(20)).is_some();
+            for (i, row) in rows.iter().enumerate() {
+                send(&mut write_half, format!("{row}\r").as_bytes());
+                ok = ok && collect_until(&buf, &mut cursor, format!("+{} of {size}", ((i + 1) * 96).min(size)).as_bytes(), Duration::from_secs(10)).is_some();
+            }
+            (ok, collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)).unwrap_or_default())
+        };
+        let (ok, end) = send_packed("squares.txt", whole);
+        let (all, wrong) = send_packed("wrong.txt", whole + 1);
+        check!(ok && end.contains(&format!("saved /users/default/squares.txt, {whole} bytes from {size} sent")), "a file sent packed is unpacked");
+        let sent = run!(format!("upload /users/default/squares.txt to http://10.0.2.2:{sport}/squares.txt\r").as_bytes(), 60);
+        thread::sleep(Duration::from_millis(300));
+        check!(digest.len() == 64 && saw(&digest) && !sent.contains("error"), "and is the file that was packed, by its digest");
+        let left = run!(b"dir /users/default\r", 20);
+        check!(all && wrong.contains("was not kept: it unpacks to less than was said") && !left.contains("wrong.txt") && !left.contains("squares.txt."),
+               "one that unpacks to another size than was said is not kept, and nothing is left beside either");
     }
 
     // A PUT, the default: the card, then the server's own count and digest of what arrived.

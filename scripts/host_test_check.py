@@ -64,6 +64,8 @@ FILES = [
     "services/shell/src/fit.rs",
     # A file over the serial console, a line at a time: what a damaged line is (backlog/fixed/181).
     "services/shell/src/serial_lines.rs",
+    # What `download serial ... unpack` unpacks: DEFLATE in fixed memory.
+    "services/shell/src/inflate.rs",
 ]
 
 

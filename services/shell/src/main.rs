@@ -75,6 +75,7 @@ impl Utf8In {
 mod ask_know;
 mod fit;
 mod serial_lines;
+mod inflate;
 mod term;
 use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
 use gs::record::{Table, Value, RecordSink, parse_predicate, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
@@ -6848,6 +6849,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("download", "serial") => help_block(ctx, "download serial", "a file over the serial console, with no network", &[
             ("download serial <bytes> to <file>", "the PC types this and sends the file: `board_console.py put <file>`", ""),
+            ("... unpack <bytes>", "it is sent packed (DEFLATE), and is this many bytes when it is unpacked here", ""),
             ("while it runs", "each line is checked, and sent again if it was damaged; q, or 30 s of silence, ends it and keeps nothing", ""),
         ], false),
         ("assert", "ok") => help_block(ctx, "assert ok", "the command must succeed", &[
@@ -17023,9 +17025,16 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     if words.clone().next() == Some("serial") {
         words.next();
         return match (words.next().and_then(|n| n.parse::<u64>().ok()), words.next(), words.next(), words.next()) {
-            (Some(size), Some("to"), Some(file), None) if size > 0 => download_serial(ctx, cwd, size, file),
+            (Some(size), Some("to"), Some(file), None) if size > 0 => download_serial(ctx, cwd, size, file, None),
+            (Some(size), Some("to"), Some(file), Some("unpack")) if size > 0 => match (words.next().and_then(|n| n.parse::<u64>().ok()), words.next()) {
+                (Some(whole), None) if whole > 0 => download_serial(ctx, cwd, size, file, Some(whole)),
+                _ => {
+                    term::println(ctx, "usage: download serial <bytes> to <file> unpack <bytes> - the second is its size unpacked");
+                    Err(ShellError::Unknown)
+                }
+            },
             _ => {
-                term::println(ctx, "usage: download serial <bytes> to <file> - the PC types it: `board_console.py put <file>`");
+                term::println(ctx, "usage: download serial <bytes> to <file> [unpack <bytes>] - the PC types it: `board_console.py put <file>`");
                 Err(ShellError::Unknown)
             }
         };
@@ -17060,11 +17069,11 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     godspeed_show(ctx, fmt_into(&mut q, format_args!("download {} {}", link, path)))
 }
 
-/// `download serial <bytes> to <file>` (`utilities/65_download.md`): a file from the PC at the other end of the serial
+/// `download serial <bytes> to <file> [unpack <bytes>]` (`utilities/65_download.md`): a file from the PC at the other end of the serial
 /// console, for a machine with no network. The PC sends a line (`serial_lines`) and waits for `+<n> of <bytes>`, which says
 /// that everything before byte `n` is here; a line that was damaged or lost is not answered, and the PC sends it again.
 #[inline(never)]
-fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(), ShellError> {
+fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str, whole: Option<u64>) -> Result<(), ShellError> {
     /// With no good line for this long, the other end has gone.
     const SILENT_SECS: i64 = 30;
     if ctx.needs_screen("download serial") { return Err(ShellError::Denied); }
@@ -17169,6 +17178,20 @@ fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(
         return Err(ShellError::Unknown);
     }
     ctx.file_coming.set(false);
+    if let Some(whole) = whole {
+        let mut ubuf = [0u8; 512];
+        let open = fmt_into(&mut ubuf, format_args!("{}.unpack", shown)).as_bytes();
+        let _ = sh_delete(ctx, open);
+        let done = serial_unpack(ctx, part, open, whole).and_then(|()| if sh_rename(ctx, open, name.as_bytes()) { Ok(()) } else { Err("the disk") });
+        let _ = sh_delete(ctx, part);
+        if let Err(why) = done {
+            let _ = sh_delete(ctx, open);
+            term::println_fmt(ctx, format_args!("download: {} was not kept: {}", shown, why));
+            return Err(ShellError::Unknown);
+        }
+        term::println_fmt(ctx, format_args!("  saved {}, {} bytes from {} sent, each line checked as it came", shown, whole, size));
+        return Ok(());
+    }
     if fs_write_done(ctx, mark).is_err() || !sh_rename(ctx, part, name.as_bytes()) {
         said(ctx);
         let _ = sh_delete(ctx, part);
@@ -17176,6 +17199,24 @@ fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(
     }
     term::println_fmt(ctx, format_args!("  saved {}, {} bytes, each line checked as it came", shown, size));
     Ok(())
+}
+
+/// Unpack `from`, all of it on the disk already, into the new file `to` of `size` bytes, a piece at a time.
+#[inline(never)]
+fn serial_unpack(ctx: &ShellCtx, from: &[u8], to: &[u8], size: u64) -> Result<(), &'static str> {
+    const _: () = assert!(inflate::PIECE == IO_CHUNK);
+    let mark = fs_write_new(ctx, to, size).ok_or("the disk would not take it unpacked")?;
+    let (mut read, mut wrote) = (0u64, 0u64);
+    inflate::unpack(&mut inflate::Room::new(), size, &mut |piece| {
+        let n = fs_read_at(ctx, from, read, piece)?;
+        read += n as u64;
+        Some(n)
+    }, &mut |piece| {
+        let ok = fs_write_at(ctx, to, wrote, piece);
+        wrote += piece.len() as u64;
+        ok
+    })?;
+    fs_write_done(ctx, mark).map_err(|_| "the disk did not keep it")
 }
 
 /// One frame of `download serial`, two lines as `download` draws them: what has come, which the sender reads as its answer

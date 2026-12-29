@@ -1980,7 +1980,8 @@ fn run_blockdev_test() {
     let _ = child.wait();
 
     let log = std::fs::read_to_string(serial).unwrap_or_default().replace('\r', "");
-    let pci_found  = log.contains("pci: AHCI at");
+    // The kernel's table of every PCI device: it knows no device class by name.
+    let pci_found  = log.contains("class 0x010601");
     let identify   = log.contains("IDENTIFY OK");
     let serving    = log.contains("AHCI serving block I/O");
     let fs_mounted = log.contains("fs: mounted GSFS");            // step C: AHCI ReadBlock
