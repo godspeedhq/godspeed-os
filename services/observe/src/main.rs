@@ -21,12 +21,11 @@ use godspeed::ServiceContext;
 const MAX_SLOTS:      u32 = 224;
 const YIELD_INTERVAL: u32 = 500;
 const FRAME_SIZE:     u64 = 4096;
-/// Width of the TASK NAME column.
-///
-/// Sized to the longest service name in the tree (`resource-server` / `driver-skeleton`, 15). It is
-/// a DISPLAY width, not a limit: the kernel allows a 32-byte name, and a longer one is truncated with
-/// a visible `+` rather than being allowed to break the row's alignment.
-const NAME_COL: usize = 15;
+/// The narrowest and widest the NAME column gets. It is as wide as the longest name on the machine: 15 holds every service
+/// of the system itself, and a package has its publisher's name too. With 28 a row is 102 characters, what a 1024-wide
+/// screen shows. A longer name is cut and marked with a `+`, so that it does not push its row out of line.
+const NAME_MIN: usize = 15;
+const NAME_MOST: usize = 28;
 
 const QUEUE_MAX:      u8  = 16;
 const MAX_CORES:      u32 = 16;
@@ -317,8 +316,10 @@ fn print_state(
     }
 
     // --- Task table ---
+    let name_col = (0..MAX_SLOTS).map(|slot| ctx.task_stat(slot)).filter(|t| t.valid)
+        .map(|t| t.name_str().chars().count()).fold(NAME_MIN, usize::max).min(NAME_MOST);
     ctx.console_line_fmt(live, format_args!(
-        "{}TASK NAME             CORE STATE      MEM_USED/LIMIT/%      RESTARTS  QUEUE  CPU%  UPTIME", p));
+        "{}TASK {:<w$}  CORE STATE      MEM_USED/LIMIT/%      RESTARTS  QUEUE  CPU%  UPTIME", p, "NAME", w = name_col));
     // ROWS ARE IN SLOT ORDER, and that is the operator's decision rather than an accident.
     //
     // This briefly collected every row, sorted by name and printed - on the reasoning that slot order is
@@ -364,12 +365,10 @@ fn print_state(
         // A name too long for the column is MARKED, not allowed to shove the rest of the row right.
         // `hw-enumerator` (13) did exactly that when the field was 12 wide: every column after it
         // shifted on that one line, which reads as a rendering glitch rather than as information.
-        // The field now fits the longest service name in the tree (15) and anything longer is
-        // truncated with a `+`, so the table stays a table and the truncation is visible rather than
-        // silent (invariant 12). Task names can be up to 32 bytes, so this cannot be solved by
-        // picking a bigger number - only by saying when it did not fit.
+        // The column fits the longest name here, up to what a screen has room for, and one longer still
+        // is cut with a `+`, so the table stays a table and the cut is seen (invariant 12).
         let nm = stat.name_str();
-        let over = if nm.chars().count() > NAME_COL { "+" } else { " " };
+        let over = if nm.chars().count() > name_col { "+" } else { " " };
 
         // The used value is FOUR wide: `bytes_fmt` reports KiB up to 1023, and a service sitting at
         // 1004 KiB (wifi-driver, on the Pi 4) printed four digits into a three-wide field, shoving
@@ -389,7 +388,7 @@ fn print_state(
             stat.queue_depth, QUEUE_MAX, full_mark,
             task_pct,
             up_val, up_unit,
-            w = NAME_COL,
+            w = name_col,
         ));
     }
 

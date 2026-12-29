@@ -12927,6 +12927,21 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     let listed = run!(b"godspeed list installed\r", 60);
     check!(absent.contains("restart failed") && listed.contains("running"), "a core this machine has not got is refused, and the package runs on where its contract says");
 
+    // A PACKAGE'S NAME IS LONG, with its publisher in it: whole in both tables, and its row in line with the others.
+    let seen = run!(b"observe now\r", 60);
+    let rows: Vec<&str> = seen.lines().map(|l| l.trim_end()).collect();
+    let core = rows.iter().find(|l| l.starts_with("TASK NAME")).and_then(|l| l.find("CORE"));
+    let row = rows.iter().find(|l| l.contains("godspeed/kind-driver ")).copied().unwrap_or("");
+    check!(core.is_some() && core == row.find(" C").map(|at| at + 1), "`observe` shows a package's whole name, in line with the header");
+    send(&mut write_half, b"chaos max-carnage godspeed/kind-driver,events 1 yes\r");
+    // To its last line: a service that comes back in the middle prints a prompt.
+    let storm = collect_until(&buf, &mut cursor, b"chaos: done", Duration::from_secs(90)).unwrap_or_default();
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20));
+    let ends = |start: &str| storm.lines().find(|l| l.trim_start().starts_with(start) && !l.contains("target"))
+        .map(|l| l.split("\x1b[K").next().unwrap_or(l).trim_end().len());
+    check!(ends("service ").is_some() && ends("service ") == ends("godspeed/kind-driver ") && ends("service ") == ends("events "),
+           "and `chaos` keeps its counts in line under a package's name");
+
     // CLEANUP: all four uninstalled, and the key withdrawn.
     for k in KINDS {
         let out = run!(format!("godspeed uninstall godspeed/kind-{k} yes\r").as_bytes(), 120);

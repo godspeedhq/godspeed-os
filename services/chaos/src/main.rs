@@ -44,7 +44,7 @@ use core::fmt::Write as _;
 const RECOVER_SECS: i64 = 8;        // wall-clock bound (RTC, portable) for the handoff's shell-wait
 const POLL_EVERY: u32 = 64;         // yields between clock polls in the handoff wait
 const MAX_CAND: usize = 32;         // bounded snapshot of live killable tasks per round
-const MAX_SVC: usize = 16;          // distinct services in the aggregate tally (~6-8 real)
+const MAX_SVC: usize = 32;          // distinct services in the aggregate tally: a laptop runs 15, and each package is one more
 const SETTLE_SECS: i64 = 1;            // the console hand-back beat (clock-bounded, see PACE_SECS)
 const SHELL_SETTLE_YIELDS: u32 = 200_000; // hard cap on that beat if the clock never advances
 // Iteration backstops for the two loops whose only escape was a WALL-CLOCK deadline. The Pi 2 has no
@@ -152,9 +152,9 @@ fn slot_of(ctx: &ServiceContext, name: &str) -> Option<u32> {
 /// never split a CSI escape / line across two writes. NOTE: do NOT collapse this to one whole-panel write to "stop flicker" - the
 /// per-round redraw showing the counters change IS the intended feedback, not a rendering bug, and a
 /// >256B write is silently dropped by the SDK cap so the panel vanishes (tried 2026-06-27, reverted).
-struct FrameBuf { buf: [u8; 2048], len: usize }
+struct FrameBuf { buf: [u8; 4096], len: usize }
 impl FrameBuf {
-    fn new() -> Self { Self { buf: [0; 2048], len: 0 } }
+    fn new() -> Self { Self { buf: [0; 4096], len: 0 } }
     fn flush(&self, ctx: &ServiceContext) {
         let mut s = 0;
         while s < self.len {
@@ -556,7 +556,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 sv_name[nsv][..nl].copy_from_slice(&nbuf[..nl]); sv_nlen[nsv] = nl;
                 idx = Some(nsv); nsv += 1;
             }
-            let s = match idx { Some(s) => s, None => continue }; // tally full (won't happen at ~8 services)
+            let Some(s) = idx else {
+                ctx.log_fmt(format_args!("chaos: {} is LEFT ALONE - the table holds {} services and is full", name, MAX_SVC));
+                continue;
+            };
 
             if name == "shell" || name == "fs" {
                 // Reply-style: KILL every sweep. The kill bumps the endpoint generation, so reclaim any
@@ -645,19 +648,21 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             let _ = write!(f, "  |  remains n/a");
         }
         let _ = write!(f, "\x1b[K\r\n");
-        let _ = write!(f, "  ----------------------------------------------------\x1b[K\r\n");
-        let _ = write!(f, "  {:<16} {:>10} {:>11}\x1b[K\r\n", "service", "kill-storm", "flood-storm");
+        // The first column is as wide as the longest name: a package's has its publisher in it.
+        let w = sv_nlen[..nsv].iter().copied().fold(16, usize::max);
+        let _ = write!(f, "  {:-<r$}\x1b[K\r\n", "", r = w + 36);
+        let _ = write!(f, "  {:<w$} {:>10} {:>11}\x1b[K\r\n", "service", "kill-storm", "flood-storm");
         for s in 0..nsv {
             let nm = str_of(&sv_name[s][..sv_nlen[s]]);
             // flood cell: a LOUD N/A (with the reason) where flooding does not apply, else the count. A
             // bare 0 reads as "tried, got nothing"; this says "not applicable, and why".
             match sv_flood_na[s] {
-                1 => { let _ = write!(f, "  {:<16} {:>10} {:>11}\x1b[K\r\n", nm, sv_killed[s], "N/A (reply)"); }
-                2 => { let _ = write!(f, "  {:<16} {:>10} {:>11}\x1b[K\r\n", nm, sv_killed[s], "N/A (no-ep)"); }
-                _ => { let _ = write!(f, "  {:<16} {:>10} {:>11}\x1b[K\r\n", nm, sv_killed[s], sv_flooded[s]); }
+                1 => { let _ = write!(f, "  {:<w$} {:>10} {:>11}\x1b[K\r\n", nm, sv_killed[s], "N/A (reply)"); }
+                2 => { let _ = write!(f, "  {:<w$} {:>10} {:>11}\x1b[K\r\n", nm, sv_killed[s], "N/A (no-ep)"); }
+                _ => { let _ = write!(f, "  {:<w$} {:>10} {:>11}\x1b[K\r\n", nm, sv_killed[s], sv_flooded[s]); }
             }
         }
-        let _ = write!(f, "  ----------------------------------------------------\x1b[K\r\n");
+        let _ = write!(f, "  {:-<r$}\x1b[K\r\n", "", r = w + 36);
         let _ = write!(f, "  flood N/A: reply = killed instead (reply-style); no-ep = no send endpoint\x1b[K\r\n");
         let _ = write!(f, "  system:  mem-pressure {}   spawn-storm {}\x1b[K\r\n", mempr, spawns);
         if target_all || target_random {

@@ -2054,18 +2054,9 @@ fn build_blockdev_fs_with(fs_features: &str, bd_features: &str, ehci_features: &
         let _ = std::process::Command::new("cargo")
             .args(["clean", "--release", "-p", "block-driver", "--target", "x86_64-unknown-none"]).status();
     }
-    let non_supervisor = ["events", "console", "control", "time", "hw-enumerator", "ping", "pong", "greet", "upper", "roster", "probe", "observe", "shell", "xhci", "ehci", "block-driver", "nic-driver", "net-stack", "counter", "reply-server", "asker", "resource-server", "holder", "audio-driver",
-        // `copier` and `recorder` too: `osdev test quit` builds them with `slow-replies`, and a suite run after it
-        // embedded that slow `copier` (2.5 s a reply) because nothing here rebuilt it plain - `osdev test jobs`
-        // failed 7 checks on it, none of them real.
-        "copier", "recorder",
-        // `power`, so this path never embeds a stale build of it: it holds a shutdown's tidy-up, and an image
-        // with a power from an older tree would warn and tidy by older rules.
-        "power",
-        // `godspeed-pm`, the package manager the supervisor embeds: absent here, this path would embed
-        // whatever an older build left, or fail to link on a fresh tree.
-        "godspeed-pm"];
-    for crate_name in &non_supervisor {
+    // Every service, or the image carries what an older build left of the one that is missing: a slow `copier`, and a `chaos`
+    // from before the change under test, each embedded without a word. `fs` is built below, with its feature.
+    for crate_name in SERVICE_CRATES.iter().filter(|c| **c != "fs") {
         let mut args = vec!["build", "--release", "-p", crate_name, "--target", "x86_64-unknown-none"];
         if *crate_name == "block-driver" && !bd_features.is_empty() {
             args.push("--features");
