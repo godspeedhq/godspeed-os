@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "godspeed"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "godspeed-sdk",
 ]
@@ -1023,7 +1023,7 @@ version = "0.1.0"
 
 [[package]]
 name = "godspeed-sdk"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "godspeed-supcmd",
 ]
@@ -1500,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "bitflags 2.11.1",
  "limine",
@@ -1748,7 +1748,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "osdev"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "clap",
  "fatfs",
@@ -2339,7 +2339,7 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "godspeed",
  "godspeed-audio",
