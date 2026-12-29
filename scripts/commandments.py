@@ -146,6 +146,13 @@ def scope_entries_empty(check):
     return empty
 
 
+def matching_lines(text, pattern, skip):
+    """The 1-based (number, line) of each line the pattern matches. It depends on its arguments alone, so
+    `commandments_redteam.py` can keep the answer for a file no case has touched."""
+    rx, sk = re.compile(pattern), re.compile(skip) if skip else None
+    return [(i, ln) for i, ln in enumerate(text.split("\n"), 1) if matches_line(ln, rx, sk)]
+
+
 def scan_source(check, pins):
     """Report each line matching the check's pattern, ignoring comments.
 
@@ -153,8 +160,6 @@ def scan_source(check, pins):
     explaining why `unwrap` is forbidden must not itself be a violation, or the checker punishes the
     documentation that makes it understandable.
     """
-    rx = re.compile(check["pattern"])
-    sk = re.compile(check["skip"]) if check.get("skip") else None
     out = []
     for d in scope_entries_empty(check):
         out.append(Violation(d, 0, "this scope entry contributes no file to the check - the path is missing, "
@@ -169,17 +174,17 @@ def scan_source(check, pins):
     for f in inc:
         rel = os.path.relpath(f, ROOT).replace(os.sep, "/")
         body = read(f)
-        not_run = compile_time_and_test_lines(body) if check.get("runtime_only") else set()
-        for i, ln in enumerate(body.split("\n"), 1):
+        found = matching_lines(body, check["pattern"], check.get("skip"))
+        not_run = compile_time_and_test_lines(body) if found and check.get("runtime_only") else set()
+        for i, ln in found:
             if i in not_run:
                 continue
-            if matches_line(ln, rx, sk):
-                m = dk.search(ln) if dk else None
-                key = f"{rel}:{m.group(1)}" if m else None
-                if key and key in debt:
-                    seen.add(key)
-                    continue
-                out.append(Violation(os.path.relpath(f, ROOT), i, check["fix"]))
+            m = dk.search(ln) if dk else None
+            key = f"{rel}:{m.group(1)}" if m else None
+            if key and key in debt:
+                seen.add(key)
+                continue
+            out.append(Violation(os.path.relpath(f, ROOT), i, check["fix"]))
     for stale in sorted(debt - seen):
         out.append(Violation("COMMANDMENTS.baseline.toml", 0,
                              f"{check['debt_pin']} lists '{stale}', which matches nothing now. Delete the entry - "
@@ -193,9 +198,8 @@ def matches_line(ln, rx, sk):
     # `*` as a comment, so a deref assignment - `*slot = x.unwrap();` - was skipped (backlog/90 E2).
     if s.startswith("//") or s == "*" or s.startswith("* ") or s.startswith("*/") or s.startswith("#["):
         return False
-    if sk and sk.search(ln):
-        return False
-    return bool(rx.search(ln))
+    # The pattern before the exception to it: nearly every line fails the pattern, and then nothing else has to be asked.
+    return bool(rx.search(ln)) and not (sk and sk.search(ln))
 
 
 # --------------------------------------------------------------------------------------------------

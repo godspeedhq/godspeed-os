@@ -809,20 +809,28 @@ def main():
             + help_philosophy_problems()
             + limine_version_problems()
             + lean_constant_problems())
+    # Each document read once, and only the lines that hold a digit: every pattern below captures a number, so no other
+    # line can match. Reading them again for each fact made this the slowest check of the build (26 s).
+    numbered = []
+    for rel in sorted(set(docs)):
+        lines = []
+        for line_no, line in enumerate(read(rel).split("\n"), 1):
+            if HISTORICAL.search(line) and not STATUS_CLAIM.search(line):
+                continue
+            line = SECTION_REF.sub(" ", line)
+            if re.search(r"\d", line):
+                lines.append((line_no, line))
+        numbered.append((rel, lines))
+
     for name, truth, source, pats in facts():
         if not pats:
             bad.append((name, source, "", "", ""))
             continue
-        for rel in sorted(set(docs)):
-            text = read(rel)
-            if not text:
-                continue
-            for line_no, line in enumerate(text.split("\n"), 1):
-                if HISTORICAL.search(line) and not STATUS_CLAIM.search(line):
-                    continue
-                line = SECTION_REF.sub(" ", line)
+        pats = [re.compile(pat, re.I) for pat in pats]
+        for rel, lines in numbered:
+            for line_no, line in lines:
                 for pat in pats:
-                    for m in re.finditer(pat, line, re.I):
+                    for m in pat.finditer(line):
                         checked += 1
                         got = int(m.group(1))
                         if got != truth:

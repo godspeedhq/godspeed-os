@@ -20,6 +20,7 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OSDEV_MAIN = os.path.join(ROOT, "osdev", "src", "main.rs")
@@ -39,18 +40,27 @@ def extra_checks():
 
 def run_all():
     """Every gate `osdev build` runs, in the same order: EXTRA_CHECKS, then the commandments
-    self-test and the commandments. Stops the build at the first that fails, with its output."""
+    self-test and the commandments. Side by side, as `osdev` runs them; every one that fails is shown, in
+    the list's order, and any one stops the build."""
     gates = [[c] for c in extra_checks()]
     gates += [["scripts/commandments.py", "--selftest"], ["scripts/commandments.py"]]
-    for g in gates:
-        r = subprocess.run([sys.executable, os.path.join(ROOT, g[0])] + g[1:],
-                           cwd=ROOT, capture_output=True, text=True)
-        if r.returncode != 0:
-            sys.stdout.write(r.stdout)
-            sys.stderr.write(r.stderr)
-            raise SystemExit(
-                "\nBUILD REFUSED: %s failed. Fix the violation, or amend CLAUDE.md and cite\n"
-                "the amendment - those are the only two ways past this, by design." % " ".join(g))
+
+    def run(g):
+        return subprocess.run([sys.executable, os.path.join(ROOT, g[0])] + g[1:],
+                              cwd=ROOT, capture_output=True, text=True)
+
+    # The last first: `commandments_redteam.py` is the longest by far and near the end of the list.
+    with ThreadPoolExecutor(max(2, min(8, (os.cpu_count() or 2) - 2))) as pool:
+        results = list(pool.map(run, reversed(gates)))[::-1]
+    failed = [(g, r) for g, r in zip(gates, results) if r.returncode != 0]
+    for _, r in failed:
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+    if failed:
+        raise SystemExit(
+            "\nBUILD REFUSED: %s failed. Fix the violation, or amend CLAUDE.md and cite\n"
+            "the amendment - those are the only two ways past this, by design."
+            % ", ".join(" ".join(g) for g, _ in failed))
     print("build gates: all %d pass - the same list `osdev build` runs (EXTRA_CHECKS + commandments)"
           % len(gates))
     return len(gates)

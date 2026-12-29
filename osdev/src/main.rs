@@ -33,6 +33,7 @@
 //!   osdev test chaos-brutal - run brutal chaos tests BC1-BC7 (Milestone 21)
 //!   osdev test shell        - scripted shell suite (help, cores, status, unknown, and much more)
 //!   osdev test <other>      - many more suites; `cmd_test` below is the full list
+//!   osdev test kinds shell  - several suites, one after another, with the rule checks run once
 //!   osdev image [--mode M]  - build + create bootable USB image (build/os-usb.img); M=bare-metal|perf|perf-brutal|identity|stress|adv|chaos|fuzz|s8 and more (`cmd_image`)
 //!   osdev conform           - the enforcement layer's front door (`docs/conformance.md`)
 //!   osdev validate | mkfs | script-disk | shell
@@ -81,7 +82,8 @@ enum Commands {
     /// Show capabilities held by a service.
     Caps { service: String },
     /// Run a test suite by name (`identity`, `fs-all`, `shell`, ...; see `cmd_test`).
-    Test { suite: String },
+    /// Several run one after another, each to its end whatever the others do, and the checks once.
+    Test { #[arg(required = true)] suites: Vec<String> },
     /// Build + create the bootable USB image at build/os-usb.img without launching QEMU.
     /// (Distinct from `osdev run`, which writes the QEMU/BIOS image at build/os.img.)
     /// Flash to USB with Rufus (DD mode) or `dd`.
@@ -161,7 +163,10 @@ fn main() {
         Commands::Logs { service }   => cmd_logs(&service),
         Commands::Status { service } => cmd_status(&service),
         Commands::Caps { service }   => cmd_caps(&service),
-        Commands::Test { suite }     => cmd_test(&suite),
+        Commands::Test { suites }    => match &suites[..] {
+            [one] => cmd_test(one),
+            many => run_each("test", "", &many.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
+        },
         Commands::Image { mode }     => cmd_image(&mode),
         Commands::Shell { smp, cmd, secs } => cmd_shell(smp, &cmd, secs),
         Commands::Validate           => cmd_validate(),
@@ -702,31 +707,66 @@ fn commandment_check() {
     // gates again. The checks take seconds and their answer cannot change within one invocation.
     static CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
-    for extra in EXTRA_CHECKS {
-        match std::process::Command::new("python").arg(extra).status() {
-            Ok(st) if st.success() => {}
-            Ok(_) => std::process::exit(1),
-            Err(e) => {
-                eprintln!("osdev: cannot run {extra} ({e}). Refusing to build - a checker that cannot run is not a checker that passed.");
-                std::process::exit(1);
+    // `run_each` ran them, on these very files.
+    if let (Ok(passed), Some(now)) = (std::env::var(PASSED_ON), tree_digest()) {
+        if passed == now { println!("checks: passed on these same files at the start of this run"); return; }
+        println!("checks: a file changed since the start of this run, so they run again");
+    }
+    let mut gates: Vec<Vec<&str>> = EXTRA_CHECKS.iter().map(|c| vec![*c]).collect();
+    gates.push(vec!["scripts/commandments.py", "--selftest"]);
+    gates.push(vec!["scripts/commandments.py"]);
+    // SIDE BY SIDE. None of them writes in the tree: the ones that plant a fault do it in a copy. Each one's words are kept and
+    // printed in the list's order, and every one that fails is shown, not the first alone.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let said: Vec<std::sync::Mutex<Option<std::io::Result<std::process::Output>>>> = gates.iter().map(|_| Default::default()).collect();
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(2).clamp(2, 8);
+    std::thread::scope(|s| for _ in 0..workers {
+        s.spawn(|| loop {
+            // The last first: `commandments_redteam.py` is the longest by far and near the end of the list.
+            let taken = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(i) = gates.len().checked_sub(taken + 1) else { break };
+            *said[i].lock().unwrap() = Some(std::process::Command::new("python").args(&gates[i]).output());
+        });
+    });
+    let mut refused = Vec::new();
+    for (gate, said) in gates.iter().zip(said) {
+        let gate = gate.join(" ");
+        match said.into_inner().unwrap() {
+            Some(Ok(out)) => {
+                use std::io::Write as _;
+                let _ = std::io::stdout().write_all(&out.stdout);
+                let _ = std::io::stderr().write_all(&out.stderr);
+                if !out.status.success() { refused.push(gate); }
             }
+            // A checker that cannot RUN is not a checker that passed: the alternative to refusing is a green build whose
+            // guarantees were never tested.
+            Some(Err(e)) => { eprintln!("osdev: cannot run {gate} ({e})"); refused.push(gate); }
+            None => { eprintln!("osdev: {gate} was never run"); refused.push(gate); }
         }
     }
-    for args in [["scripts/commandments.py", "--selftest"], ["scripts/commandments.py", ""]] {
-        let mut cmd = std::process::Command::new("python");
-        cmd.arg(args[0]);
-        if !args[1].is_empty() { cmd.arg(args[1]); }
-        match cmd.status() {
-            Ok(st) if st.success() => {}
-            Ok(_) => std::process::exit(1),
-            // A checker that cannot RUN is not a checker that passed. Refusing to build is the only
-            // honest response: the alternative is a green build whose guarantees were never tested.
-            Err(e) => {
-                eprintln!("osdev: cannot run the Commandment checks ({e}). Refusing to build - an                            unverifiable build is not a passing one.");
-                std::process::exit(1);
-            }
-        }
+    if !refused.is_empty() {
+        eprintln!("osdev: BUILD REFUSED - {} of {} checks did not pass: {}", refused.len(), gates.len(), refused.join(", "));
+        std::process::exit(1);
     }
+}
+
+/// Which files the checks passed on, told by `run_each` to the suites it starts.
+const PASSED_ON: &str = "OSDEV_CHECKS_PASSED_ON";
+
+/// A number for every file git tracks or would, as it is now: the commit, what differs from it, and the new files whole.
+/// `None` when git cannot say, and then the checks run.
+fn tree_digest() -> Option<String> {
+    use std::hash::Hasher as _;
+    let git = |args: &[&str]| std::process::Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    h.write(&git(&["rev-parse", "HEAD"])?);
+    h.write(&git(&["diff", "HEAD", "--binary"])?);
+    let new = git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    h.write(&new);
+    for path in new.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        h.write(&std::fs::read(std::str::from_utf8(path).ok()?).ok()?);
+    }
+    Some(format!("{:016x}", h.finish()))
 }
 
 pub fn cmd_build() {
@@ -747,25 +787,16 @@ pub fn cmd_build() {
     // it survived: it was found by the embed-order gate refusing to write a property image, not by
     // anything failing.
     //
-    // `cmd_build_bare_metal` had this right already (a `non_supervisor` list, supervisor built after).
+    // `cmd_build_bare_metal` had this right already (the services, then the supervisor).
     // `SERVICE_CRATES` plus the supervisor LAST, because it embeds every name before it.
     //
     // This used to be its own literal, and it had silently lost `console`, `control`, `time` and
     // `hw-enumerator` - so `osdev build` relinked the supervisor around whatever stale copies of
     // those were lying in the target directory. An edit to the console never reached the image, and
     // nothing said so: a stale binary is not a missing one, so the embed guard stayed quiet.
-    for crate_name in SERVICE_CRATES.iter().chain(core::iter::once(&"supervisor")) {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
+    // On its own and after them: it embeds what they built.
+    build_services(&["supervisor"]);
     stack_fit_check(SERVICE_CRATES);
 
     let status = std::process::Command::new("cargo")
@@ -866,23 +897,22 @@ const SERVICE_CRATES: &[&str] = &[
     "resource-server", "holder", "power", "audio-driver", "wifi-usb",
 ];
 
+/// Build these services, each with its default features, in ONE run of cargo. One run each took 46 s for the 34 of them when
+/// nothing had changed, against 1 s, and gives the same bytes. A service that needs a feature is built by itself.
+fn build_services(crates: &[&str]) {
+    let mut cargo = std::process::Command::new("cargo");
+    cargo.args(["build", "--release", "--target", "x86_64-unknown-none"]);
+    for c in crates { cargo.args(["-p", c]); }
+    let status = cargo.status().unwrap_or_else(|e| panic!("failed to run cargo build: {}", e));
+    if !status.success() { eprintln!("build: a service FAILED, cargo says which above"); std::process::exit(1); }
+    println!("build: {} OK", crates.join(", "));
+}
+
 /// Build for bare-metal USB: supervisor with `--features bare-metal` (the daily-driver set, no
 /// ping/pong and no probe services that require the QEMU harness control port to complete).
 pub fn cmd_build_bare_metal() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -915,25 +945,9 @@ pub fn cmd_build_bare_metal() {
 /// `supervisor/build.rs` panics rather than embedding a stale binary, so they must exist first.
 pub fn cmd_build_examples() {
     clean_supervisor();
-    for crate_name in SERVICE_CRATES {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() { eprintln!("build: {} FAILED", crate_name); std::process::exit(1); }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     // The five examples themselves.
-    for crate_name in ["hello", "stdlib-hello", "cap-grant", "e1000", "driver-skeleton"] {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() { eprintln!("build: {} FAILED", crate_name); std::process::exit(1); }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(&["hello", "stdlib-hello", "cap-grant", "e1000", "driver-skeleton"]);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -968,19 +982,7 @@ pub fn cmd_build_counter() {
 /// The bare-metal set with the supervisor given one more `feature`, for a suite that needs it.
 fn cmd_build_bare_metal_with(feature: &str) {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1013,19 +1015,7 @@ fn cmd_build_bare_metal_with(feature: &str) {
 /// round-trip. Kept out of the daily-driver image (plain `bare-metal`) so the per-tick RPC is test-only.
 pub fn cmd_build_reply() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1059,19 +1049,7 @@ pub fn cmd_build_reply() {
 /// Kept out of the daily-driver image (plain `bare-metal`) so the per-boot mint/grant is test-only.
 pub fn cmd_build_resource() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1103,19 +1081,7 @@ pub fn cmd_build_resource() {
 /// Bar: no panic, no resource leak after 24 hours.
 pub fn cmd_build_idle() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1147,19 +1113,7 @@ pub fn cmd_build_idle() {
 pub fn cmd_build_identity() {
     clean_supervisor();
     // Build every service crate except supervisor first.
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     // Build supervisor with identity-only feature so only the 15 identity
     // probe services are spawned; supervisor: ready appears in < 10 s on TCG.
     let status = std::process::Command::new("cargo")
@@ -1195,19 +1149,7 @@ pub fn cmd_build_identity() {
 /// maximum headroom before its timeout fires.
 pub fn cmd_build_perf() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1238,19 +1180,7 @@ pub fn cmd_build_perf() {
 /// internally - no QEMU control port required.
 pub fn cmd_build_stress() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1284,19 +1214,7 @@ pub fn cmd_build_stress() {
 /// "fuzz: F* pass" line and never "KERNEL PANIC".
 pub fn cmd_build_fuzz() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1326,19 +1244,7 @@ pub fn cmd_build_fuzz() {
 /// hardware chaos run (C2-C7). C1 and C4 use bare-metal + hardware reconfiguration.
 pub fn cmd_build_chaos() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1369,19 +1275,7 @@ pub fn cmd_build_chaos() {
 /// that triggers the Goldmont+ BSP IPI delivery quirk on the blocking round-trip.
 pub fn cmd_build_b2_only() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1412,19 +1306,7 @@ pub fn cmd_build_b2_only() {
 /// probes - for clean, uncontended per-op latency on hardware. `feature` is the
 /// supervisor sub-feature, e.g. "iso-bp5".
 pub fn cmd_build_perf_iso(feature: &str) {
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     clean_supervisor();
     let sup_feature = format!("supervisor/{}", feature);
     let status = std::process::Command::new("cargo")
@@ -1457,19 +1339,7 @@ pub fn cmd_build_perf_iso(feature: &str) {
 /// Brutal equivalent of b2-only - 1000-sample iteration count, same isolation rationale.
 pub fn cmd_build_bp2_only() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1500,19 +1370,7 @@ pub fn cmd_build_bp2_only() {
 /// no QEMU control port required.
 pub fn cmd_build_adv() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1542,19 +1400,7 @@ pub fn cmd_build_adv() {
 /// benchmark suite (BP1-BP10).
 pub fn cmd_build_brutal_perf() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name,
-                   "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() {
-            eprintln!("build: {} FAILED", crate_name);
-            std::process::exit(1);
-        }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor",
                "--target", "x86_64-unknown-none",
@@ -1915,15 +1761,7 @@ fn cmd_shell(smp: u32, cmds: &[String], secs: u64) {
 /// §22 Test 12 / H1 §6.4.
 fn cmd_build_iommu_fault() {
     clean_supervisor();
-    let non_supervisor = SERVICE_CRATES;
-    for crate_name in non_supervisor {
-        let status = std::process::Command::new("cargo")
-            .args(["build", "--release", "-p", crate_name, "--target", "x86_64-unknown-none"])
-            .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() { eprintln!("build: {} FAILED", crate_name); std::process::exit(1); }
-        println!("build: {} OK", crate_name);
-    }
+    build_services(SERVICE_CRATES);
     let status = std::process::Command::new("cargo")
         .args(["build", "--release", "-p", "supervisor", "--target", "x86_64-unknown-none",
                "--features", "supervisor/bare-metal"])
@@ -2056,23 +1894,18 @@ fn build_blockdev_fs_with(fs_features: &str, bd_features: &str, ehci_features: &
     }
     // Every service, or the image carries what an older build left of the one that is missing: a slow `copier`, and a `chaos`
     // from before the change under test, each embedded without a word. `fs` is built below, with its feature.
-    for crate_name in SERVICE_CRATES.iter().filter(|c| **c != "fs") {
-        let mut args = vec!["build", "--release", "-p", crate_name, "--target", "x86_64-unknown-none"];
-        if *crate_name == "block-driver" && !bd_features.is_empty() {
-            args.push("--features");
-            args.push(bd_features);
-        }
-        if *crate_name == "ehci" && !ehci_features.is_empty() {
-            args.push("--features");
-            args.push(ehci_features);
-        }
+    let mut plain: Vec<&str> = SERVICE_CRATES.iter().copied().filter(|c| *c != "fs").collect();
+    for (name, features) in [("block-driver", bd_features), ("ehci", ehci_features)] {
+        if features.is_empty() { continue; }
+        plain.retain(|c| *c != name);
         let status = std::process::Command::new("cargo")
-            .args(&args)
+            .args(["build", "--release", "-p", name, "--target", "x86_64-unknown-none", "--features", features])
             .status()
-            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", crate_name, e));
-        if !status.success() { eprintln!("build: {} FAILED", crate_name); std::process::exit(1); }
-        println!("build: {} OK", crate_name);
+            .unwrap_or_else(|e| panic!("failed to run cargo build for {}: {}", name, e));
+        if !status.success() { eprintln!("build: {} FAILED", name); std::process::exit(1); }
+        println!("build: {} ({}) OK", name, features);
     }
+    build_services(&plain);
     // fs WITH the requested test feature - the blockdev tests assert its self-test log lines.
     // (Production `osdev image` builds fs without it, so it never writes to a real disk.)
     let status = std::process::Command::new("cargo")
@@ -3648,21 +3481,33 @@ fn run_fs_all_tests() {
     ];
     println!("\n=== fs: EVERY storage suite, one tally (backlog/32) ===");
     println!("fs-all: {} suites, each in its own process\n", SUITES.len());
+    run_each("fs-all", "fs_all_", SUITES);
+    println!("fs-all: the storage stack is green");
+}
 
+/// Run each suite in its own process, one at a time, and tally them. The checks run once, here: a suite is told which files
+/// they passed on, and runs them itself if one has changed since. `osdev test fs-all` ran them 35 times over.
+fn run_each(who: &str, log_prefix: &str, suites: &[&str]) {
+    commandment_check();
     let exe = match std::env::current_exe() {
         Ok(p) => p,
-        Err(e) => { eprintln!("fs-all: cannot find my own binary: {e}"); std::process::exit(1); }
+        Err(e) => { eprintln!("{who}: cannot find my own binary: {e}"); std::process::exit(1); }
     };
+    let _ = std::fs::create_dir_all("build/tests");
+    let passed_on = tree_digest();
     let started = std::time::Instant::now();
     let mut failed: Vec<&str> = Vec::new();
 
-    for (i, name) in SUITES.iter().enumerate() {
-        print!("fs-all: [{:>2}/{}] {:<12} ", i + 1, SUITES.len(), name);
+    for (i, name) in suites.iter().enumerate() {
+        print!("{who}: [{:>2}/{}] {:<12} ", i + 1, suites.len(), name);
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
         let t0 = std::time::Instant::now();
-        let log = format!("build/tests/fs_all_{name}.log");
-        let out = std::process::Command::new(&exe).args(["test", name]).output();
+        let log = format!("build/tests/{log_prefix}{name}.log");
+        let mut run = std::process::Command::new(&exe);
+        run.args(["test", name]);
+        if let Some(d) = &passed_on { run.env(PASSED_ON, d); }
+        let out = run.output();
         let secs = t0.elapsed().as_secs();
         match out {
             Ok(o) => {
@@ -3689,14 +3534,13 @@ fn run_fs_all_tests() {
     }
 
     let mins = started.elapsed().as_secs() / 60;
-    println!("\nfs-all: {} of {} suites passed in ~{} min",
-             SUITES.len() - failed.len(), SUITES.len(), mins);
+    println!("\n{who}: {} of {} suites passed in ~{} min",
+             suites.len() - failed.len(), suites.len(), mins);
     if !failed.is_empty() {
-        println!("fs-all: FAILED - {}", failed.join(", "));
-        println!("fs-all: each failing suite's full output is in build/tests/fs_all_<name>.log");
+        println!("{who}: FAILED - {}", failed.join(", "));
+        println!("{who}: each failing suite's full output is in build/tests/{log_prefix}<name>.log");
         std::process::exit(1);
     }
-    println!("fs-all: the storage stack is green");
 }
 
 fn run_fs_hostile_test() {

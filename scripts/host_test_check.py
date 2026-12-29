@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 # Each entry: a dependency-free Rust source file with a `#[cfg(test)] mod tests`.
 FILES = [
@@ -69,16 +70,27 @@ FILES = [
 def main() -> int:
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     failed = 0
-    with tempfile.TemporaryDirectory() as tmp:
-        for rel in FILES:
-            src = os.path.join(root, rel)
-            if not os.path.exists(src):
+
+    def cargo_test(args, cwd):
+        return subprocess.run(["cargo", "test", "-q"] + args, cwd=cwd, capture_output=True, text=True)
+
+    # Everything starts at the same time, four at once, and is read below in this file's order.
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
+        kernel = pool.submit(cargo_test, ["-p", "kernel", "--lib"], root)
+        ipc = pool.submit(cargo_test, ["--no-fail-fast"], os.path.join(root, "tests", "host-ipc"))
+
+        def build(n_rel):
+            n, rel = n_rel
+            exe = os.path.join(tmp, "%d%s" % (n, ".exe" if os.name == "nt" else ""))
+            return exe, subprocess.run(["rustc", "--edition", "2021", "--test", os.path.join(root, rel), "-o", exe],
+                                       capture_output=True, text=True)
+        built = pool.map(build, enumerate(FILES))
+        tls = pool.submit(cargo_test, ["--release", "-p", "godspeed-tls", "--lib"], root)
+        for rel, (exe, c) in zip(FILES, built):
+            if not os.path.exists(os.path.join(root, rel)):
                 print(f"host tests: {rel} is listed and does not exist")
                 failed += 1
                 continue
-            exe = os.path.join(tmp, os.path.basename(rel).replace(".rs", "") + (".exe" if os.name == "nt" else ""))
-            c = subprocess.run(["rustc", "--edition", "2021", "--test", src, "-o", exe],
-                               capture_output=True, text=True)
             if c.returncode != 0:
                 print(f"host tests: {rel} does not compile on its own (it must name nothing outside core):")
                 print(c.stderr)
@@ -96,8 +108,7 @@ def main() -> int:
     # the kernel for the host - the capability table, the rights, the routing and naming models, the clock
     # deglitch - and its unit and property tests ran on no automatic path at all: written, green, and run
     # only when someone remembered. A test nobody runs is not evidence. About 35 s cold, a few warm.
-    r = subprocess.run(["cargo", "test", "-q", "-p", "kernel", "--lib"], cwd=root,
-                       capture_output=True, text=True)
+    r = kernel.result()
     summary = [l for l in r.stdout.splitlines() if l.startswith("test result:")]
     if r.returncode != 0 or not summary:
         print("host tests: cargo test -p kernel --lib FAILED")
@@ -110,8 +121,7 @@ def main() -> int:
     # machine fetches from, and its tests (the RFC 8448 handshake, the registry's real chain, the test PKI)
     # ran on no automatic path, exactly as the kernel's did above. Release, because the curve arithmetic
     # makes a debug run several times slower.
-    r = subprocess.run(["cargo", "test", "-q", "--release", "-p", "godspeed-tls", "--lib"], cwd=root,
-                       capture_output=True, text=True)
+    r = tls.result()
     summary = [l for l in r.stdout.splitlines() if l.startswith("test result:")]
     if r.returncode != 0 or not summary:
         print("host tests: cargo test -p godspeed-tls --lib FAILED")
@@ -120,11 +130,11 @@ def main() -> int:
         failed += 1
     else:
         print(f"host tests: lib/tls - {summary[-1]}")
-    failed += host_ipc(root)
+    failed += host_ipc(root, ipc.result())
     return 1 if failed else 0
 
 
-def host_ipc(root):
+def host_ipc(root, r):
     """tests/host-ipc: the REAL routing code on the host (backlog/90 E4), and its known defects.
 
     Two runs. The ordinary one must pass: positive controls, and the real files' own unit tests. Then
@@ -148,7 +158,6 @@ def host_ipc(root):
             print(f"host tests: tests/host-ipc stubs {const} = {h and h.group(1)}, the kernel has "
                   f"{k and k.group(1)} - they must agree")
             bad += 1
-    r = subprocess.run(["cargo", "test", "-q", "--no-fail-fast"], cwd=crate, capture_output=True, text=True)
     if r.returncode != 0:
         print("host tests: tests/host-ipc FAILED")
         print(r.stdout[-4000:])

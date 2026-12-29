@@ -18,12 +18,13 @@ Only the green checks are exercised. When this was written three checks were fai
 2026-10-09: all three pass now and have no CASES row here except II, which has its own block below; the
 case labels "52nd syscall", "23rd query" and "14th authority" are the counts of that time, not today's.)
 
-It GATES THE BUILD since 2026-12-04: it is in `osdev`'s `EXTRA_CHECKS` (about 40 s, measured, for 36 cases and
-6 Commandment II cases in seven copies). Its EXIT CODE is its verdict since 2026-10-10 (backlog/fixed/80 T8): a
+It GATES THE BUILD since 2026-12-04: it is in `osdev`'s `EXTRA_CHECKS` (about 35 s, measured, for 36 cases and
+6 Commandment II cases in four copies). Its EXIT CODE is its verdict since 2026-10-10 (backlog/fixed/80 T8): a
 MISSED or ANCHOR? row, a WRONG Commandment II case, a worker that dies or a case that did not run, or a copy
 that did not restore to its baseline exits 1.
 """
-import io, json, os, re, shutil, subprocess, sys, tempfile
+import contextlib, functools, io, json, os, re, shutil, subprocess, sys, tempfile, traceback
+from concurrent.futures import ThreadPoolExecutor
 
 ANSI = re.compile(chr(27) + r'\[[0-9;]*m')
 
@@ -33,9 +34,35 @@ ANSI = re.compile(chr(27) + r'\[[0-9;]*m')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 
-def run():
+def run_apart():
+    """The checker as a build runs it: a process of its own."""
     p = subprocess.run([sys.executable, "scripts/commandments.py"], capture_output=True, text=True)
     return ANSI.sub('', p.stdout + p.stderr)
+
+@functools.lru_cache(None)
+def checker():
+    """This tree's own `commandments.py`, with the three functions that take a file's TEXT remembering their
+    answers. Every file is still found and read again on each run; a changed one is new text, so it is worked
+    out again. A process for each of some 56 runs scanned the whole tree every time, for one changed file."""
+    import commandments
+    for name in ("matching_lines", "compile_time_and_test_lines", "_module_level_consts"):
+        setattr(commandments, name, functools.lru_cache(None)(getattr(commandments, name)))
+    return commandments
+
+def run():
+    said = io.StringIO()
+    argv, sys.argv = sys.argv, ["scripts/commandments.py"]
+    try:
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            try:
+                checker().main()
+            except SystemExit:
+                pass
+            except Exception:
+                traceback.print_exc()
+    finally:
+        sys.argv = argv
+    return ANSI.sub('', said.getvalue())
 
 # Exact bytes of every file this run has touched, captured the FIRST time it is written.
 #
@@ -391,6 +418,9 @@ def run_share(index, k):
     if not os.path.exists(os.path.join(ROOT, MARK)):
         sys.exit("commandments_redteam: --worker runs only inside a copy the parent made, never in a checkout")
     base = run()
+    # One worker holds the remembering runs to a real one: if they ever say different things, nothing below counts.
+    if index == 0 and base != run_apart():
+        sys.exit("commandments_redteam: the checker says something else in a process of its own")
     n_base = base.count("  Commandment")
     base_lines = set(l.strip() for l in base.split(chr(10)))
     base_v = violations(base)
@@ -442,17 +472,19 @@ def make_copy(dst, files):
     io.open(os.path.join(dst, MARK), "w", encoding="utf-8").write("a copy for commandments_redteam.py; delete freely\n")
 
 def main():
-    k = max(1, min(8, (os.cpu_count() or 2) - 1, len(CASES)))
+    k = max(1, min(4, (os.cpu_count() or 2) - 1, len(CASES)))  # a copy costs more than the cases it takes over
     files = tree_files()
     top = tempfile.mkdtemp(prefix="gs-redteam-")
     try:
-        procs = []
-        for w in range(k):
+        def start(w):
             dst = os.path.join(top, "w%d" % w)
             make_copy(dst, files)
-            procs.append(subprocess.Popen([sys.executable, os.path.join(dst, "scripts", "commandments_redteam.py"),
-                                           "--worker", str(w), str(k)], cwd=dst,
-                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+            return subprocess.Popen([sys.executable, os.path.join(dst, "scripts", "commandments_redteam.py"),
+                                     "--worker", str(w), str(k)], cwd=dst,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        # The copies are made at the same time too: one after another, seven took 17 s; together, 6.
+        with ThreadPoolExecutor(k) as pool:
+            procs = list(pool.map(start, range(k)))
         shares, broken = [], []
         for w, p in enumerate(procs):
             out, _ = p.communicate()
