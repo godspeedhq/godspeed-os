@@ -743,7 +743,9 @@ impl Installed {
             let _ = core::fmt::Write::write_fmt(&mut p, format_args!("{}{}/{}/{}/grant", check::DIR, publisher, name, version));
             match gs::fs::Fs::new(ctx).read_into(p.as_str(), &mut grant) {
                 Ok(n) => n,
-                Err(gs::Error::NotFound) => 0,
+                // `install` writes one even for a package that asks for nothing, and a copy that takes another's place has none until it
+                // is agreed to. So none is "not approved", never "approved for nothing" (backlog/fixed/188).
+                Err(gs::Error::NotFound) => return Err(text(format_args!("nobody has approved this copy of it: `godspeed install {}` asks", pkg))),
                 Err(e) => return Err(text(format_args!("its grant could not be read: {:?}", e))),
             }
         };

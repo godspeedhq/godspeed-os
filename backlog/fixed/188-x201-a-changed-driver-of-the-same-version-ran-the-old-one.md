@@ -21,3 +21,13 @@ The manifest that is kept is compared with the one that is asked for. It holds t
 | another, from a registry | refused: two different releases of one version are not settled here |
 
 The same holds when a registry's release is fetched over a file of the operator's.
+
+## The copy that is installed
+
+A review of the change found that it went too far in one case. The copy that is installed is the one the supervisor starts, and replacing it deletes the record
+of what its operator approved. A `no` at the install question, or a registry's release fetched over an installed file of the operator's, then left a driver that would not start at the next boot, and a service that
+asks for nothing would have started without anybody's word. Now:
+
+- An installed copy is not touched until the operator agrees to it: `install` asks, and `yes` on the line answers.
+- A registry's release is refused while the operator's own file of that version is installed: `godspeed uninstall` comes first. This case has no test.
+- The supervisor takes a missing record as not approved, and does not start the package.

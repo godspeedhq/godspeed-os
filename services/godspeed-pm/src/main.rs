@@ -168,14 +168,16 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // A PACKAGE FILE: `unpack` is the shell's first step of `godspeed install <file>.gsp`, which then installs
         // what it unpacked as any fetched package (`docs/developer-services-design.md` 15).
         // A FILE, or a release on the registry: checked as installing would check it, and nothing kept.
-        (Some("inspect"), Some(file)) if words.clone().next().is_none() && file.ends_with(".gsp") => unpack(&ctx, &mut r, file, false, true),
+        (Some("inspect"), Some(file)) if words.clone().next().is_none() && file.ends_with(".gsp") => unpack(&ctx, &mut r, file, false, true, false),
         (Some("inspect"), Some(name)) if words.clone().next().is_none() =>
             with_ready(&ctx, &mut r, Pick::Package(name), &mut |ready, roots, r| packages::inspect(&ctx, r, ready, roots, name)),
         (Some("inspect"), _) => r.fail("usage", "godspeed inspect <publisher/name>[@version] | <file>.gsp",
                                        "a release on the registry, or a package file"),
         (Some("unpack"), Some(file)) => match (words.next(), words.next()) {
-            (None, _) => unpack(&ctx, &mut r, file, false, false),
-            (Some("accept-old"), None) => unpack(&ctx, &mut r, file, true, false),
+            (None, _) => unpack(&ctx, &mut r, file, false, false, false),
+            (Some("accept-old"), None) => unpack(&ctx, &mut r, file, true, false, false),
+            // The operator agreed that it takes the place of the copy that is installed (the shell asked).
+            (Some("replace"), None) => unpack(&ctx, &mut r, file, false, false, true),
             _ => r.fail("usage", "godspeed install <file>.gsp [yes] [accept-old]", "a package file, as the CLI writes one"),
         },
         // `restart <service> with <file>.gsp`, its first half: the shell resolved the path. A development image only.
@@ -233,7 +235,7 @@ fn read_command(ctx: &ServiceContext, line: &mut [u8; COMMAND_MAX]) -> usize {
 /// `unpack <file>`: the settings it needs, and the clock if it is set. Unlike every registry command, a package file
 /// is checked with the clock unset - its chain is checked as of its own date - and then only installs if accepted.
 #[inline(never)]
-fn unpack(ctx: &ServiceContext, r: &mut Rows, file: &str, accept_old: bool, inspect: bool) {
+fn unpack(ctx: &ServiceContext, r: &mut Rows, file: &str, accept_old: bool, inspect: bool, replace: bool) {
     let Some((mut t, c)) = read_settings(ctx, r) else { return };
     // A package file names its registry by the root it carries, not by an address (backlog/fixed/115).
     let mut by_pin = |pin: &str| {
@@ -247,7 +249,7 @@ fn unpack(ctx: &ServiceContext, r: &mut Rows, file: &str, accept_old: bool, insp
     };
     let max_bytes = config::number_of(c.get("max-package-mib")) as u64 * 1024 * 1024;
     let max_age = config::number_of(c.get("offline-max-age-days")) as u64;
-    packages::unpack(ctx, r, &mut by_pin, max_bytes, clock, max_age, file, accept_old, inspect);
+    packages::unpack(ctx, r, &mut by_pin, max_bytes, clock, max_age, file, accept_old, inspect, replace);
 }
 
 /// `[from <n>]` at the end of a listing: where its page starts. Nothing is 0; anything else is a usage error.

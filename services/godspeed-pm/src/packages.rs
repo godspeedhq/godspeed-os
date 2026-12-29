@@ -886,6 +886,10 @@ fn keep(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, how: &Keep<'_>, 
         }
         let kept = if inspect { Kept::No } else { kept_here(ctx, &mut fs, dest, arch, &b.m[..c.ml])? };
         if kept == Kept::Registrys { two_releases(r, which); return Ok(None); }
+        if kept == Kept::Older && installed_as(ctx, name, cell(format_args!("{}", release.version)).as_str()) {
+            r.fail("installed", which, "a file of your own of this version is installed, and this is not the same: `godspeed uninstall` it first");
+            return Ok(None);
+        }
         let already = kept == Kept::Same;
         if !already && !inspect {
             // WHERE IT CAME FROM, whole. This was built in a 200-byte path buffer, which a registry line, a key and
@@ -946,7 +950,7 @@ fn keep(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, how: &Keep<'_>, 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn unpack(ctx: &ServiceContext, r: &mut Rows, by_pin: &mut dyn FnMut(&str) -> Option<config::Reg>, max_bytes: u64,
-              clock: Option<u64>, max_age_days: u64, file: &str, accept_old: bool, inspect: bool) {
+              clock: Option<u64>, max_age_days: u64, file: &str, accept_old: bool, inspect: bool, replace: bool) {
     let Some(arch) = this_arch() else {
         return r.fail("arch", env!("GODSPEED_PM_TARGET"), "no package architecture is named for this machine's target");
     };
@@ -997,7 +1001,7 @@ pub fn unpack(ctx: &ServiceContext, r: &mut Rows, by_pin: &mut dyn FnMut(&str) -
     // UNPUBLISHED: no registry documents at all, so nothing but this machine's operator can vouch for its key.
     if unpublished {
         let none = config::Registry { name: "", url: "", pin: "" };
-        let mut kept = LocalKeep { name: &name, version, arch, file, now, max_bytes, inspect };
+        let mut kept = LocalKeep { name: &name, version, arch, file, now, max_bytes, inspect, replace };
         if let Err(why) = keep_local(ctx, &mut src, r, &mut kept) {
             let (item, text) = match why {
                 Why::Net(_) => ("file", cell(format_args!("it could not be read to the end - copy it again"))),
@@ -1092,6 +1096,13 @@ fn same_bytes(fs: &mut gs::fs::Fs<'_>, file: &str, want: &[u8]) -> Result<bool, 
         if want.get(at..at + n) != Some(&b[..n]) { return Ok(false); }
         at += n;
     }
+}
+
+/// Is this version of the package the installed one?
+fn installed_as(ctx: &ServiceContext, name: &PackageName<'_>, version: &str) -> bool {
+    let mut iv = [0u8; 24];
+    crate::install::installed_version(ctx, cell(format_args!("{}", name)).as_str(), &mut iv)
+        .is_some_and(|n| &iv[..n] == version.as_bytes())
 }
 
 /// The refusal of a second, different release of one version.
@@ -1221,6 +1232,8 @@ struct LocalKeep<'a> {
     now: &'a str,
     max_bytes: u64,
     inspect: bool,
+    /// The operator agreed that it takes the place of an INSTALLED copy.
+    replace: bool,
 }
 
 /// An UNPUBLISHED package file (`godspeed package --gsp`): no registry has vouched for it, so its signature must be by
@@ -1292,6 +1305,15 @@ fn keep_local(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, k: &mut Lo
     let mut fs = gs::fs::Fs::new(ctx);
     let kept = if k.inspect { Kept::No } else { kept_here(ctx, &mut fs, dest, arch, &b.m[..ml])? };
     if kept == Kept::Registrys { two_releases(r, file); return Ok(()); }
+    // THE COPY THAT IS INSTALLED is the one the supervisor starts, with what its operator approved. Another takes its place, and has
+    // no approval yet, only when that is agreed to: nothing is touched before.
+    if kept == Kept::Older && !k.replace && installed_as(ctx, name, vtext.as_str()) {
+        r.columns(&["key", "value", "note"]);
+        r.row("title", cell(format_args!("{} {}", name, version)).as_str(), "is installed, and this file is another program of the same version");
+        r.row("replaces", "yes", "nothing was changed");
+        r.note(format_args!("nothing was kept: the installed copy is replaced only when that is agreed to"));
+        return Ok(());
+    }
     let already = kept == Kept::Same;
     if k.inspect {
         let mut bin = pkg;

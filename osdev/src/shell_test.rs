@@ -13334,8 +13334,30 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let again = run!(b"godspeed install /kind-stick-0.1.0.gsp yes\r", 240);
     check!(again.contains("in place of the one that was here") && again.contains("(installed)"),
            "a file of the same version as a fetched copy, and not the same, takes its place");
-    let same = run!(b"godspeed fetch /kind-stick-0.1.0.gsp\r", 240);
-    check!(same.contains("already fetched, and the same"), "and the very same file is already fetched");
+    let same = run!(b"godspeed install /kind-stick-0.1.0.gsp yes\r", 240);
+    check!(same.contains("already fetched, and the same") && !same.contains("another program"),
+           "and the very same file is already fetched, and nothing is asked about replacing");
+    // THE INSTALLED COPY is not touched until the operator agrees: a replaced one has no approval, so a `no` would leave
+    // a machine whose driver does not start at the next boot.
+    let _ = run!(b"write /system/packages/godspeed/kind-stick/0.1.0/manifest.toml another\r", 30);
+    send(&mut write_half, b"godspeed install /kind-stick-0.1.0.gsp\r");
+    let asked = collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(240)).unwrap_or_default();
+    let no = run!(b"n\r", 60);
+    let kept = run!(b"read /system/packages/godspeed/kind-stick/0.1.0/manifest.toml\r", 30);
+    let approved = run!(b"read /system/packages/godspeed/kind-stick/0.1.0/grant\r", 30);
+    check!(asked.contains("another program of the same version") && no.contains("stays as it is")
+               && kept.contains("another") && approved.contains("device"),
+           "an install asks first, and with `n` the installed copy and its approval stay");
+    let again = run!(b"godspeed install /kind-stick-0.1.0.gsp yes\r", 240);
+    check!(again.contains("in place of the one that was here") && again.contains("(installed)"), "agreed to, it takes the installed copy's place");
+    // NO APPROVAL IS NOT AN APPROVAL OF NOTHING: with its record gone, the supervisor starts nothing.
+    let _ = run!(b"delete /system/packages/godspeed/kind-stick/0.1.0/grant\r", 30);
+    let _ = run!(b"kill godspeed/kind-stick\r", 30);
+    let _ = collect_until(&buf, &mut cursor, b"nobody has approved this copy", Duration::from_secs(20));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(log.contains("nobody has approved this copy of it"), "a package whose approval is gone is not started");
+    thread::sleep(Duration::from_secs(1));
+    cursor = buf.lock().unwrap().len();
     let out = run!(b"godspeed uninstall godspeed/kind-stick yes\r", 120);
     check!(out.contains("uninstalled"), "and that one uninstalls too");
     // EVERY ROOT PORT is watched, not only the one that had a device at boot (Audit 25's finding 5): the stick is

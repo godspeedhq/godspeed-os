@@ -17757,6 +17757,17 @@ fn unpack_file(ctx: &ShellCtx, path: &str, shown: &str, yes: bool, accept: bool)
             return Err(ShellError::Unknown);
         }
     }
+    if row(&t, b"replaces", 1).is_some() {
+        let title = row(&t, b"title", 1).unwrap_or_else(String8L::new);
+        if !confirm(ctx, yes, format_args!("{} is installed, and this file is another program of the same version. Put it in its place? What it asks for is asked next, and it does not start again until that is agreed. [y/N]: ",
+            core::str::from_utf8(title.as_bytes()).unwrap_or(""))) {
+            term::println_fmt(ctx, format_args!("godspeed: {} not installed - the one that is stays as it is", shown));
+            return Ok(None);
+        }
+        if !godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {} replace", path)), &mut t) {
+            return Err(ShellError::Unknown);
+        }
+    }
     // The release it unpacked, from the card's title: `<publisher/name> <version>`.
     let title = row(&t, b"title", 1).unwrap_or_else(String8L::new);
     godspeed_present(ctx, &mut t)?;
