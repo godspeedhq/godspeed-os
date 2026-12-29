@@ -15242,7 +15242,8 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 out.line_fmt(ctx, format_args!(
                     "nic-link {} {} {}  |  tx {} ({} sent)  |  rx {}B ({} recv)",
                     if p[7] != 0 { "UP" } else { "down (no cable/PHY)" }, spd, dup,
-                    if p[8] != 0 { "ok" } else { "TIMEOUT" }, tx_cnt, rx_len, rx_cnt));
+                    // A driver that has sent nothing since it started has not timed out either.
+                    if p[8] != 0 { "ok" } else if tx_cnt == 0 { "idle" } else { "TIMEOUT" }, tx_cnt, rx_len, rx_cnt));
             }
             // Chip hardware tally counters (RTL8168 DTCCR dump) - Layer-1 GROUND TRUTH: the NIC's OWN
             // cumulative counts, read off silicon regardless of net-stack. RxOk climbing between two

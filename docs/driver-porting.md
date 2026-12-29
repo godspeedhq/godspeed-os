@@ -124,9 +124,10 @@ An offset copied from a header is only half the fact; the other half is what the
 
 Order is a hardware fact. Write a reference's sequence in its order, and when ours differs, find out why.
 
-- The RTL8168 is started by enabling the engine FIRST and programming receive and transmit AFTER, as
-  r8169's `rtl_hw_start` does. Ours did the opposite, which works from a cold power-on and fails on a chip
-  restarted underneath itself (section 4).
+- A reference's order can also be wrong for us. r8169's `rtl_hw_start` switches the RTL8168 on FIRST and
+  programs receive AFTER, and ours copied that. On the Wyse the chip then lost most of the first packets after
+  a boot (`backlog/fixed/173`). Ours now programs receive first, and why r8169 gets away with it is not known.
+  When a borrowed order is changed, write down what was measured (section 4).
 - `dwc2` programs a channel as `HCTSIZ`, `HCSPLT`, then `HCCHAR` last, because `HCCHAR` carries the enable
   bit, which is Linux's order (`program_ping` in `services/dwc2/src/chan.rs`).
 - Every ring hands ownership over last: the descriptor's address and length first, then its OWN bit, the
@@ -281,9 +282,9 @@ for five minutes, and only a reboot brought the network back (`backlog/fixed/19`
    has receive and transmit enabled and descriptors in flight. Writing the reset bit into that asks the
    chip to reset underneath its own work. So stop it first: mask interrupts, turn receive and transmit
    off, let a burst retire, clear what latched, and only then reset (steps 5 and 6).
-2. r8169's `rtl_hw_start` enables the engine before programming receive and transmit, and writes the
-   C+ command and maximum transmit size registers on every start rather than trusting a reset's defaults
-   (steps 3 and 5).
+2. r8169's `rtl_hw_start` writes the C+ command and maximum transmit size registers on every start rather
+   than trusting a reset's defaults (step 3). It also enables the engine before programming receive and
+   transmit, which was copied in the same change; which of the changes cured the fault was not separated.
 
 **What we wrote.** The take-down, before the reset:
 
@@ -296,16 +297,15 @@ mmio.write8(R_CR, CR_RST);
 let reset_ok = wait::until(&ctx, RESET_WAIT, || mmio.read8(R_CR) & CR_RST == 0).is_ok();
 ```
 
-And the start, in r8169's order, with the comment that says why:
+And the start. Receive was programmed after the enable here, as r8169 does it, until `backlog/fixed/173`:
 
 ```rust
 mmio.write16(RTL_CPCR, RTL_CPCR_VALUE);
 mmio.write8(RTL_MTPS, RTL_MTPS_VALUE);
 mmio.write8(RTL_9346CR, 0x00);              // lock the config registers before starting the engine
-// ORDER, AND IT IS NOT ARBITRARY. r8169's `rtl_hw_start` enables the engine FIRST and programs the
-// Rx/Tx configuration AFTER: [...] Borrowed as the silicon's requirement, not as their design (§26.14).
+// ORDER, AND IT IS NOT ARBITRARY. The receive configuration goes in BEFORE the receiver is switched on: [...]
+mmio.write32(RTL_RCR, rtl_rcr_for(tcr));
 mmio.write8(RTL_CR, RTL_CR_RE | RTL_CR_TE); // enable receiver + transmitter
-mmio.write32(RTL_RCR, RTL_RCR_VALUE);
 mmio.write32(RTL_TCR, RTL_TCR_VALUE);
 ```
 

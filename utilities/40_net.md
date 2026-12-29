@@ -139,8 +139,8 @@ closed - waiting for the next connection
 - **In the foreground.** It holds the prompt and ends at `q`, or when its time is up, and says how many it answered.
 - **The address is asked of `net-stack`**, so it is the one held now. Bytes that are not printable ASCII show as `.`. A peer has
   10 seconds to send something, or `the peer connected but sent nothing`.
-- **The port is released on every way out.** If the release fails it says so, and the next `net listen` on that port is
-  refused (`backlog/28`).
+- **The port is released on every way out.** If the release fails it says so, and the next `net listen` that needs
+  the port has `net-stack` free it, since nobody holds it any more (`backlog/fixed/142`).
 - **When `net-stack` will not listen** (no address yet, the port is taken, or both listener slots are in use), its log says which.
 - **The listener and each connection are capabilities** `net-stack` mints (CLAUDE.md 7.10): reading needs `READ`, sending and closing
   need `WRITE`, and a stale one gets `CapRevoked` from the kernel.
@@ -178,7 +178,8 @@ dns      192.168.4.1
   the address lines below say so too rather than showing the last address held.
 - **nic-mac** - the MAC read off the chip, and whether the chip reset succeeded (queries
   `nic-driver`; `TIMEOUT` here means MMIO is not reaching the chip).
-- **nic-link** - link up/down, negotiated speed/duplex, and the driver's TX/RX request counts.
+- **nic-link** - link up/down, negotiated speed/duplex, and the driver's TX/RX request counts. `tx idle` means
+  this driver instance has sent nothing yet.
 - **nic-hw** - the **chip's own** cumulative hardware tally counters, read straight off silicon
   (DTCCR dump), independent of net-stack: RxOk, TxOk, RxBcast (broadcasts received), RxErr,
   Miss. **Layer-1 ground truth** - if `RxOk`/`RxBcast` climb between two `net`s, the receiver is

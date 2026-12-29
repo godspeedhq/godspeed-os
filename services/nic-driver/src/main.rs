@@ -292,8 +292,21 @@ const RTL_RX_RES:   u32 = 1 << 21;
 // (unlimited burst), RXFTH=7 (no FIFO threshold - DMA on whole-frame). Promiscuous so a reply lands
 // whatever sender MAC net-stack advertised.
 const RTL_RCR_VALUE: u32 = 0x0F | (7 << 8) | (7 << 13);
+/// The same for the RTL8168G and every later one, from Linux's r8169 driver: bit 15 (128-byte bursts), bit 14
+/// (which it calls multiple descriptors), and bit 11, early receive off. The Wyse's 8168H is one of them, and was run
+/// with an older chip's value until 2026-12-28 (`backlog/fixed/173`).
+const RTL_RCR_VALUE_G: u32 = 0x0F | (7 << 8) | (1 << 11) | (1 << 14) | (1 << 15);
 const RTL_TCR_VALUE: u32 = 7 << 8;      // MXDMA unlimited
 const RTL_RMS_VALUE: u16 = RX_BUF_SIZE as u16; // accept up to one buffer (2 KiB >> a 1518-byte frame)
+/// Which receive settings the chip takes, by the version it keeps in its transmit configuration register: the ones
+/// r8169 numbers 40 to 53 take the G's, any other the ones it always had here.
+fn rtl_rcr_for(tcr: u32) -> u32 {
+    if rtl_is_g(tcr) { RTL_RCR_VALUE_G } else { RTL_RCR_VALUE }
+}
+/// Whether the chip is an RTL8168G or later.
+fn rtl_is_g(tcr: u32) -> bool {
+    matches!((tcr >> 20) & 0x7cf, 0x4c0 | 0x4c1 | 0x500..=0x502 | 0x509 | 0x540 | 0x541 | 0x54a | 0x54b | 0x5c8)
+}
 /// C+ mode with no offloads: no RX VLAN stripping, no RX checksum, no PCI dual-address cycle. A
 /// known value beats whatever the last instance left behind.
 const RTL_CPCR_VALUE: u16 = 0x0000;
@@ -307,7 +320,7 @@ const RTL_QUIESCE_MS: u64 = 10;
 const RTL_RX_QUIESCE_MS: u64 = 1;
 /// How long the cable gives nothing before the chip is asked whether it is still receiving (`rtl_tally`). Silence
 /// alone is no reason to restart it: until 2026-12-28 it was, and on the T630's quiet cable six restarts in nine
-/// threw away a frame that had just arrived (`backlog/171`).
+/// threw away a frame that had just arrived (`backlog/fixed/171`).
 const RTL_RX_ASK_MS: u64 = 1000;
 
 /// Wait, up to `TX_CONFIRM_MS`, for the NIC to say a transmit is done, yielding between looks: a send
@@ -580,25 +593,24 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
 
     mmio.write8(RTL_9346CR, 0x00);              // lock the config registers before starting the engine
 
-    // ORDER, AND IT IS NOT ARBITRARY. r8169's `rtl_hw_start` enables the engine FIRST and programs the
-    // Rx/Tx configuration AFTER:
-    //
-    //     RTL_W8(tp, ChipCmd, CmdTxEnb | CmdRxEnb);
-    //     rtl_init_rxcfg(tp);
-    //     rtl_set_tx_config_registers(tp);
-    //
-    // This driver did the opposite - TCR, RCR, then CR - which works from a cold power-on and is a
-    // different thing from working on a chip being restarted underneath itself. Borrowed as the
-    // silicon's requirement, not as their design (§26.14).
+    // ORDER, AND IT IS NOT ARBITRARY. The receive configuration goes in BEFORE the receiver is switched on: it says how
+    // the chip fetches its descriptors, several at a time. Switched on first, the chip took a batch under the settings its
+    // reset left; it then handed every descriptor back with the right length, but wrote only the first frame of each batch
+    // where the descriptor said. On the Wyse 3 of the first 48 frames after a boot reached their buffers, and the receiver
+    // stopped after one lap (`backlog/fixed/173`). A restart (`rtl_restart_rx`) never showed it: the settings are there by then.
+    // r8169's `rtl_hw_start` switches the receiver on first, as this did; why that does not hurt it is not known.
+    // The transmit configuration goes in after, as there.
+    let tcr = mmio.read32(RTL_TCR);
+    mmio.write32(RTL_RCR, rtl_rcr_for(tcr));
     mmio.write8(RTL_CR, RTL_CR_RE | RTL_CR_TE); // enable receiver + transmitter
-    mmio.write32(RTL_RCR, RTL_RCR_VALUE);
     mmio.write32(RTL_TCR, RTL_TCR_VALUE);
     mmio.write16(RTL_ISR, 0xFFFF);              // clear any latched interrupt status (RDU/FOVW would halt RX)
 
     let link_up = mmio.read8(RTL_PHYSTATUS) & 0x02 != 0;
     ctx.log_fmt(format_args!(
-        "nic-driver: RTL8168 C+ TX/RX rings up (link {}) - serving real frames",
-        if link_up { "UP" } else { "down (no cable?)" }));
+        "nic-driver: RTL8168 C+ TX/RX rings up (link {}, chip version {:03x}, early receive {}) - serving real frames",
+        if link_up { "UP" } else { "down (no cable?)" }, (tcr >> 20) & 0x7cf,
+        if rtl_rcr_for(tcr) == RTL_RCR_VALUE_G { "off" } else { "as the chip has it" }));
 
     let mut rxbuf = [0u8; FRAME_MAX];
     let mut rx_idx = 0usize;   // the single TX descriptor (slot 0) is used directly, no tx index needed

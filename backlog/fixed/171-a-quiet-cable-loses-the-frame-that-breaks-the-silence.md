@@ -1,7 +1,6 @@
 # 171: a quiet cable loses the frame that breaks the silence
 
-**Status: OPEN (2026-12-28).** Fixed in `nic-driver` and proven on the T630. The Wyse, which has the same network chip and is
-where the fault the old rule guarded against was seen, is still to be run.
+**Status: FIXED (2026-12-29).** In `nic-driver`, proven on the T630 and on the Wyse.
 
 ## What was seen
 
@@ -42,6 +41,7 @@ while a ring is full, and the receiver goes on by itself once it has descriptors
 Pings from another machine did not settle anything, before or after: some were lost with no restart near them, and that machine
 was on WiFi.
 
-## Left
+## On the Wyse (2026-12-29)
 
-- The Wyse: a quiet spell with no restarts, and whether its receiver ever stops without saying so now that the ring is 256.
+- No restart in 40 quiet seconds, and 23,545 frames through one driver instance with none.
+- Its receiver did stop without saying so, after 256 frames. That was a fault of its own, `backlog/fixed/173`; this check found it.
