@@ -18,14 +18,18 @@ The hardware list and the findings live in that repository. This entry holds wha
    out trust, so the design comes first.
 2. **A public way to reach and start a machine.** The console and network boot scripts are in `scripts/`, and the console needs Windows
    for a serial port.
-3. **Devices that are neither PCI nor USB.** Whether the laptop needs them is known once its hardware is listed.
+3. **Devices that are neither PCI nor USB.** The built-in keyboard is one, and does nothing today: `docs/ps2-keyboard.md`
+   is its design, waiting for a decision.
+4. **Honest words for a device nothing drives.** `hardware` calls `nic-driver` running on a chip it does not know, and `net`
+   says there is no cable.
+5. **Both EHCI controllers.** One is driven, and the device on it does not answer.
 
 ## Known about the laptop
 
-It boots over the network and is typed on over Intel AMT (`backlog/fixed/175`). Its network chip, Intel `8086:10ea`, says "no cable"
-with one in; its second USB controller is not driven, and the first found no device it could use. Its disk holds Windows and is not
+It boots over the network and is typed on over Intel AMT (`backlog/fixed/175`). Its network chip, an Intel 82577LM (`8086:10ea`), is one
+`nic-driver` does not know; its second USB controller is not driven, and the first found no device it could use. Its disk holds Windows and is not
 written.
 
 ## Next
 
-List the hardware with `hardware`, then design item 1.
+The hardware is listed. The keyboard first, then both USB controllers, then the wired network with item 1.

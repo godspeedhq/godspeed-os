@@ -46,6 +46,7 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `iommu.md` | IOMMU DMA confinement on AMD-Vi (CLAUDE.md 6.4) |
 | `power.md` | Idle and power efficiency, and the `power` service's clock leases |
 | `shutdown.md` | `shutdown` and timed `reboot`: the kernel's one deadline, per-board behaviour |
+| `ps2-keyboard.md` | A laptop's built-in keyboard: the design, not built |
 | **Ports and hardware** | |
 | `porting.md` | Adding an ISA: what you write under `arch/<isa>/` and the checkers |
 | `multi-arch.md` | Evidence that one neutral kernel builds and boots on several ISAs |
