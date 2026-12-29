@@ -12904,6 +12904,21 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     let listed = run!(b"godspeed list installed\r", 60);
     check!(listed.contains("godspeed/kind-driver") && listed.contains("running"), "and it is listed as running");
 
+    // RESTARTED WHERE ASKED (backlog/184): a package on the core named, and a word that is no core refused.
+    for core in ["0", "1"] {
+        let out = run!(format!("restart godspeed/kind-driver {core}\r").as_bytes(), 60);
+        thread::sleep(Duration::from_millis(500));
+        let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+        let on = log.lines().filter(|l| l.contains("'godspeed/kind-driver' spawned OK on core")).last().unwrap_or("").to_string();
+        check!(out.contains("restarted: godspeed/kind-driver") && on.contains(&format!("on core {core} ")), "`restart` puts a package on the core asked for");
+    }
+    let bad = run!(b"restart godspeed/kind-driver --core 2\r", 30);
+    check!(bad.contains("the core is a number") && !bad.contains("restarted"), "and refuses a word that is no core");
+    let absent = run!(b"restart godspeed/kind-driver 60\r", 60);
+    thread::sleep(Duration::from_millis(1500));
+    let listed = run!(b"godspeed list installed\r", 60);
+    check!(absent.contains("restart failed") && listed.contains("running"), "a core this machine has not got is refused, and the package runs on where its contract says");
+
     // CLEANUP: all four uninstalled, and the key withdrawn.
     for k in KINDS {
         let out = run!(format!("godspeed uninstall godspeed/kind-{k} yes\r").as_bytes(), 120);

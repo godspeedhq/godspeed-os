@@ -2733,6 +2733,11 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
                     return cmd_replace(ctx, cwd, args[1], if argc == 4 { args[3] } else { "" });
                 }
                 let core = if argc >= 3 { parse_u32(args[2]) } else { None };
+                // A word that is no core is refused: taken as none given, it restarted the service wherever it liked.
+                if argc >= 3 && (core.is_none() || argc > 3) {
+                    term::println(ctx, "restart: the core is a number after the name - usage: restart <name> [core]");
+                    return Err(ShellError::Unknown);
+                }
                 cmd_restart(ctx, args[1], core)
             }
         }

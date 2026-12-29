@@ -404,7 +404,7 @@ impl Installed {
         if !alive(ctx, pkg) { return cold("it is not running"); }
         // The running one's endpoint, by its name, BEFORE the successor takes the name.
         let Ok(old) = gs::cap::acquire(ctx, pkg) else { return cold("its endpoint could not be found by its name") };
-        let started = self.run_as(ctx, publisher, name, pkg, version, None, true);
+        let started = self.run_as(ctx, publisher, name, pkg, version, None, true, None);
         let (_, successor, can) = match started {
             Ok(x) => x,
             Err(why) => { gs::cap::remove(ctx, old); return Err(why); }
@@ -600,7 +600,7 @@ impl Installed {
         // Listed before it starts, so a device it takes over is recorded against it from the first moment.
         let new = self.e[slot].is_none();
         if new { self.remember(slot, pkg, version, restarts, (false, false)); }
-        let started = self.run_as(ctx, publisher, name, pkg, version, None, false).map(|(k, c, h)| ((k, c), h));
+        let started = self.run_as(ctx, publisher, name, pkg, version, None, false, None).map(|(k, c, h)| ((k, c), h));
         let ((kind, _), handover) = match started {
             Ok(x) => x,
             Err(why) => { if new { self.e[slot] = None; } return Err(why); }
@@ -688,16 +688,32 @@ impl Installed {
     fn run(&mut self, ctx: &ServiceContext, publisher: &str, name: &str, pkg: &str, version: &str,
            first: Option<&[&str]>) -> Result<(bool, bool), Text> {
         // Every start records its handover key, a restart's included: an offer to it must carry the key it runs with.
-        let (kind, _, handover) = self.run_as(ctx, publisher, name, pkg, version, first, false)?;
+        self.run_on(ctx, publisher, name, pkg, version, first, None)
+    }
+
+    /// [`run`](Installed::run), on `core` when one is asked for.
+    #[allow(clippy::too_many_arguments)]
+    fn run_on(&mut self, ctx: &ServiceContext, publisher: &str, name: &str, pkg: &str, version: &str,
+              first: Option<&[&str]>, core: Option<u32>) -> Result<(bool, bool), Text> {
+        let (kind, _, handover) = self.run_as(ctx, publisher, name, pkg, version, first, false, core)?;
         self.note_handover(pkg, handover);
         Ok(kind)
+    }
+
+    /// `restart <package> [core]`: started again now, the caller having killed it. A core asked for is required
+    /// (CLAUDE.md 14.4), so it goes before the contract's. It is no failure, so it is not one of the [`RESTARTS_MAX`].
+    /// Refused, the package's own death notice, which is on its way, starts it where its contract says.
+    pub fn restart(&mut self, ctx: &ServiceContext, task: &str, core: Option<u32>) -> Result<(), Text> {
+        let Some(e) = self.find(task).and_then(|i| self.e[i]) else { return Err(text(format_args!("`{}` is not installed", task))) };
+        let Some((publisher, name)) = split(e.name()) else { return Err(text(format_args!("`{}` is no package's name", task))) };
+        self.run_on(ctx, publisher, name, e.name(), e.version(), None, core).map(|_| ())
     }
 
     /// [`run`](Installed::run), and when `successor` is set, started BESIDE the running version as its successor
     /// (`SPAWN_FLAG_HANDOVER`, the handover spawn mode). The new endpoint's capability comes back for the offer.
     #[allow(clippy::too_many_arguments)]
     fn run_as(&mut self, ctx: &ServiceContext, publisher: &str, name: &str, pkg: &str, version: &str,
-              first: Option<&[&str]>, successor: bool)
+              first: Option<&[&str]>, successor: bool, core: Option<u32>)
         -> Result<((bool, bool), Option<godspeed_sdk::capability::CapHandle>, (bool, u32)), Text> {
         // A package runs under its name and is reached by it, so a name longer than the kernel's directory
         // holds would start and then be unreachable by its own clients. Refused, never truncated.
@@ -887,8 +903,12 @@ impl Installed {
         // Where its contract says, and how: a required core (`core`) is named as it is, so a machine without it refuses
         // the package with `PlacementInvalid` rather than moving it; a preferred one (`prefer_core`) is moved by the
         // supervisor when it is down, loudly ([`crate::place`]).
-        req.core = crate::place(ctx, &self.next_core, pkg, checked.contract.placement.map_or(u32::MAX, |p| p.core()),
-                                checked.contract.placement.is_some_and(|p| p.strict()));
+        // A core the operator asked for goes before either, and is required too.
+        let (wanted, strict) = match core {
+            Some(c) => (c, true),
+            None => (checked.contract.placement.map_or(u32::MAX, |p| p.core()), checked.contract.placement.is_some_and(|p| p.strict())),
+        };
+        req.core = crate::place(ctx, &self.next_core, pkg, wanted, strict);
         // A handover-capable start carries a fresh KEY in its spawn mode, which only this supervisor can set: an offer
         // must carry it, so no client of the service can make it hand its state away (`gs::handover`).
         // No hardware random source, no key, and so no handover for this start: it is recorded as unable, and an upgrade

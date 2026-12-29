@@ -303,6 +303,15 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
                             false
                         }
                     }
+                } else if restart && inst.has(name) {
+                    // An installed package: from the disk, as every start of it.
+                    match inst.restart(ctx, name, (core != u32::MAX).then_some(core)) {
+                        Ok(()) => true,
+                        Err(why) => {
+                            ctx.log_fmt(format_args!("supervisor: installed {} NOT restarted as asked: {}", name, why.as_str()));
+                            false
+                        }
+                    }
                 } else if let Some(r) = probes::row(name) {
                     // A TEST PROBE, asked for by a probe respawning its own victim. Its parameters
                     // come from the shared table here rather than off the wire - the caller sends a
