@@ -165,7 +165,7 @@ from the boot default - you might boot off drive 0 yet work on drive 1.)
 | `drives flash [drive] [label] [force] [yes]` | format the drive as a GSFS data drive (asks `[y/N]` - it ERASES); optional label; usable at once. `fs` REFUSES a disk whose block 0 holds a partition table or boot sector; the word `force` formats it anyway. The word `yes` answers the `[y/N]` in advance (the warning still prints), as for `seal`; like `force` it is recognised anywhere, so neither can be a label | data: yes | **3** |
 | `drives label <drive> <name>` | name / rename a drive - rewrites the superblock (duplicates allowed, §3) | data: yes | **3** |
 | `drives reset [drive] [force]` | un-format a drive back to raw (asks `[y/N]` - it ERASES the GSFS marker); the inverse of `flash`. NOT a secure wipe (data blocks remain) - a quick clean slate, mainly for re-testing the raw→flash path | data: yes | **3** |
-| `drives check [drive]` | verify (fsck): rebuild the bitmap/free count, report CRC failures | data: yes | **3** |
+| `drives check [drive]` | verify (fsck): rebuild the bitmap/free count, report CRC failures and names a folder holds twice (it removes neither) | data: yes | **3** |
 | `drives scrub [drive]` | read-only integrity sweep: verify every block's CRC, change nothing | - | **3** |
 | `drives godspeed install <drive>` | install bootable GodspeedOS onto the drive (Prime) | **yes** | 6 |
 | `drives godspeed update <drive>` | A/B kernel update of an installed drive | **yes** | 6 |
@@ -254,7 +254,7 @@ usage:
   drives flash [drive] [label]  format a drive as GSFS (ERASES)
   drives label [drive] <name>   name / rename a drive
   drives reset [drive]          un-format a drive back to raw
-  drives check [drive]          verify (fsck): rebuild bitmap/free, report CRC failures
+  drives check [drive]          verify (fsck): rebuild bitmap/free, report CRC failures and duplicate names
   drives scrub [drive]          read-only integrity sweep: verify every block's CRC, report (changes nothing)
   drives version                print the version
   drives help                   print this message

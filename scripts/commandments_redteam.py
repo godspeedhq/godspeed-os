@@ -220,8 +220,8 @@ CASES = [
 
     # backlog/90 E2: V-managed-watched tested a SUBSTRING, so an exclusion added to is_watched passed.
     ("V-managed-watched", "is_watched excluding a managed service",
-     lambda: edit("services/supervisor/src/main.rs", '    MANAGED.contains(&name) || name == "counter"\n',
-                  '    MANAGED.contains(&name) && name != "fs" || name == "counter"\n'),
+     lambda: edit("services/supervisor/src/main.rs", '    MANAGED.contains(&name) || name == "counter" || name == "remote" || name == "remote-shell"\n',
+                  '    MANAGED.contains(&name) && name != "fs" || name == "counter" || name == "remote" || name == "remote-shell"\n'),
      ["services/supervisor/src/main.rs"], []),
 
     # backlog/90 E2: the pattern missed a path-qualified type, which is how `fs` wrote its four.

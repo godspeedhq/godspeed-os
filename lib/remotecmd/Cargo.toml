@@ -1,0 +1,10 @@
+[package]
+name = "godspeed-remotecmd"
+license = "Apache-2.0"
+version = "0.1.0"
+edition = "2021"
+
+# What `remote-shell` asks `remote` for. One definition shared by the two; constants only, no dependency.
+[lib]
+name = "godspeed_remotecmd"
+path = "src/lib.rs"

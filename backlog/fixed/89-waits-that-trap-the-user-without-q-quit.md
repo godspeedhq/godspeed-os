@@ -271,7 +271,7 @@ task; here it cannot, and the words say so).
   and `assert fails background selfcheck`.
 - Not exercised on this card: a typed `copy` of a large file with `q`, `delete <dir> recursive` with `b`, and
   `q` on `foreground` of a job still running (job 1 had finished). The `ResourceId(102) gen mismatch ...
-  liveness=Alive` lines after `selfcheck` kills `events` are `backlog/86`, open and not this branch's.
+  liveness=Alive` lines after `selfcheck` kills `events` are `backlog/fixed/86`, open and not this branch's.
 
 **Dell Wyse 5070, 2026-10-14, passed** (`build/serial_output.log`, the same image, `3ed46d5a`, SATA SSD):
 

@@ -103,13 +103,13 @@ def main():
             ok = False
 
     try:
-        # Wait for a prompt, then for the stack to take its DHCP lease - `serve` needs a configured
+        # Wait for a prompt, then for the stack to take its DHCP lease - `net listen` needs a configured
         # stack, and asking before it is up is a different failure from the one being tested.
         booted = read_until(sock, "gsh>", 90, out)
         read_until(sock, "is ours", 40, out)
         time.sleep(1.0)
 
-        sock.sendall(b"serve %d\n" % GUEST_PORT)
+        sock.sendall(b"net listen %d\n" % GUEST_PORT)
         # "listening on <ip>:<port>" when the stack knows its address, "listening on port <n>"
         # when it does not - match the part common to both rather than one spelling of it.
         listening = read_until(sock, "listening on", 20, out)
@@ -133,15 +133,15 @@ def main():
 
         read_until(sock, "waiting for the next connection", 20, out)
 
-        # CONNECT AGAIN TO THE SAME, STILL-RUNNING `serve`. This is the case hardware broke on
+        # CONNECT AGAIN TO THE SAME, STILL-RUNNING `net listen`. This is the case hardware broke on
         # twice: the second connection was accepted, received its bytes, and then failed to echo
         # them - first because the poll step outlasted the client's patience, then because the
         # request sat in net-stack's stash until it expired. Both were invisible until the board
         # was made to say so.
         #
-        # No second `serve` any more: the command keeps serving until `q`, so one invocation covers
+        # No second `net listen` any more: the command keeps serving until `q`, so one invocation covers
         # both connections and the listener is never released in between.
-        out.append("\n---- second connection, same serve ----\n")
+        out.append("\n---- second connection, same listen ----\n")
         got2 = b""
         try:
             c2 = socket.create_connection(("127.0.0.1", fwd_port), timeout=20)
@@ -177,7 +177,7 @@ def main():
               "the guest echoed it back")
         check("tcp selftest PASS" in text, "the startup self-test passed")
         check(again,
-              "ONE `serve` accepted a second connection - it keeps serving, not one-and-done")
+              "ONE `net listen` accepted a second connection - it keeps serving, not one-and-done")
 
         print("tcp-serve: host side, decoded outside the guest")
         check(connected, "the host could connect to the guest's listening port")

@@ -37,7 +37,7 @@ use godspeed as gs;
 use godspeed_sdk::{ServiceContext, CapHandle, ipc::Message};
 use godspeed_sdk::service_context::DeadlineOutcomeInto;
 use godspeed_sdk::service_context::{death, supcmd, LastRecv};
-use godspeed_usb::usbdev;
+use godspeed_usb::{devlist, usbdev};
 
 // The probe parameter table is ONE file, shared by source with the other principal that spawns probes
 // (a probe respawns its own victim): `mod probes`, included from `probe/src/table.rs` below. A second
@@ -67,6 +67,42 @@ use godspeed_usb::usbdev;
 // come through this channel. The reply status is one byte, so a caller can log the truth rather than
 // assume success.
 
+/// `REPLACE` and `BUILTIN` on an image that is not a development one: it can do neither.
+#[cfg(not(development))]
+fn replace_command(_: &ServiceContext, _: &mut NameCapMap, _: &UsbState, _: &installed::Installed, _: bool, _: &str)
+    -> Result<bool, check::Text> { Ok(false) }
+
+/// Start the built-in `name` from its unpacked replacement (`to_file`), or from its own image again (CLAUDE.md 14.1,
+/// backlog/fixed/149). Everything that can refuse is asked before the running service is stopped. `Ok(false)`: asked to put
+/// back one that is not replaced.
+#[cfg(development)]
+#[inline(never)]
+fn replace_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &installed::Installed, to_file: bool, name: &str)
+    -> Result<bool, check::Text> {
+    let say = |args: core::fmt::Arguments<'_>| {
+        let mut t = check::Text::new();
+        let _ = core::fmt::Write::write_fmt(&mut t, args);
+        t
+    };
+    if name == "supervisor" { return Err(say(format_args!("the supervisor cannot be replaced - it needs a new image"))); }
+    if !to_file && !map.replaced.is(name) { return Ok(false); }
+    if inst.holds(name) { return Err(say(format_args!("an installed package drives its device, so {} is not running", name))); }
+    if to_file { map.replaced.load(ctx, name)?; } else { map.replaced.forget(name); }
+    // Recorded while `fs` still serves: it may be the one replaced.
+    map.replaced.record(ctx);
+    ctx.log_fmt(format_args!("supervisor: {} now starts from {}", name, if to_file { "its REPLACEMENT" } else { "the BUILT-IN" }));
+    let running = name_alive(ctx, name);
+    // Not running and not kept running (`copier`, a USB device's driver with no device): its next start is the new one.
+    if !running && !(is_watched(name) && usb.wanted(name)) { return Ok(true); }
+    if running { let _ = ctx.kill(name); }
+    if respawn_retry(ctx, map, usb, name) { return Ok(true); }
+    if !to_file { return Err(say(format_args!("the built-in did not start"))); }
+    map.replaced.forget(name);
+    let back = respawn_retry(ctx, map, usb, name);
+    map.replaced.record(ctx);
+    Err(say(format_args!("it could not be started - {}", if back { "the built-in is running again" } else { "and neither could the built-in" })))
+}
+
 /// Handle a command and answer it. Returns false if this was not a command at all.
 ///
 /// The reply is NON-BLOCKING and the reply cap is reclaimed either way: a caller that has gone away
@@ -84,7 +120,8 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
     // A PACKAGE is narrower: its install, uninstall and handover are also done for a sender that held
     // PACKAGE_CONTROL, which no syscall checks and so cannot `Kill` anything. `godspeed-pm` holds that one, not
     // SERVICE_CONTROL (narrowed 2026-12-13). Restarting or starting a built-in service still needs SERVICE_CONTROL.
-    let services = payload.len() > 1 && matches!(payload[1], supcmd::RESTART | supcmd::SPAWN);
+    let services = payload.len() > 1 && matches!(payload[1], supcmd::RESTART | supcmd::SPAWN | supcmd::REPLACE | supcmd::BUILTIN
+        | supcmd::SWITCH);
     let packages = payload.len() > 1 && matches!(payload[1], supcmd::INSTALL | supcmd::UNINSTALL | supcmd::HANDOVER);
     let refused: Option<&[u8]> = if services && !sender.sender_controls {
         Some(b"refused: the sender does not hold service_control (CLAUDE.md 14.4)")
@@ -118,6 +155,16 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
     } else if payload.len() == 2 && payload[1] == supcmd::DEVICES {
         body_len = devices_answer(usb, ctx.soc() != godspeed_sdk::service_context::soc::NONE, &mut body);
         supcmd::OK
+    } else if payload.len() > 2 && payload[1] == supcmd::SWITCH {
+        match switch_device(ctx, map, usb, &payload[2..]) {
+            Ok(()) => supcmd::OK,
+            Err(why) => {
+                body[0] = supcmd::FAILED;
+                body[1..1 + why.len()].copy_from_slice(why.as_bytes());
+                body_len = 1 + why.len();
+                supcmd::FAILED
+            }
+        }
     } else if payload.len() == 2 && payload[1] == supcmd::EVENTS {
         body_len = events.answer(&mut body);
         supcmd::OK
@@ -180,6 +227,25 @@ fn handle_command(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, ev
         if inst.stop(ctx, pkg) { supcmd::OK } else { supcmd::UNKNOWN }
     } else if payload.len() == 2 && payload[1] == supcmd::INSTALLED {
         body_len = inst.answer(ctx, &mut body);
+        supcmd::OK
+    } else if cfg!(development) && payload.len() > 2 && matches!(payload[1], supcmd::REPLACE | supcmd::BUILTIN) {
+        let name = core::str::from_utf8(&payload[2..]).unwrap_or("");
+        match replace_command(ctx, map, usb, inst, payload[1] == supcmd::REPLACE, name) {
+            Ok(true) => supcmd::OK,
+            Ok(false) => supcmd::UNKNOWN,
+            Err(why) => {
+                ctx.log_fmt(format_args!("supervisor: {} NOT replaced: {}", name, why.as_str()));
+                let w = why.as_str().as_bytes();
+                let len = w.len().min(body.len() - 1);
+                body[0] = supcmd::FAILED;
+                body[1..1 + len].copy_from_slice(&w[..len]);
+                body_len = 1 + len;
+                supcmd::FAILED
+            }
+        }
+    } else if cfg!(development) && payload.len() == 2 && payload[1] == supcmd::REPLACED {
+        #[cfg(development)]
+        { body_len = map.replaced.answer(&mut body); }
         supcmd::OK
     } else if payload.len() == 2 && payload[1] == supcmd::MANAGED {
         body_len = managed_answer(map, usb, inst, &mut body);
@@ -385,6 +451,8 @@ static E1000_ELF: &[u8] = include_bytes!(env!("SVC_E1000_ELF"));
 #[cfg(feature = "examples-test")]
 static DRIVER_SKELETON_ELF: &[u8] = include_bytes!(env!("SVC_DRIVER_SKELETON_ELF"));
 // The deliberate-fault service, present only in the `fault-test` build, for the reason the examples' cfg is.
+#[cfg(feature = "remote-test")]
+static REMOTE_ELF: &[u8] = include_bytes!(env!("SVC_REMOTE_ELF"));
 #[cfg(feature = "fault-test")]
 static FAULT_TEST_ELF: &[u8] = include_bytes!(env!("SVC_FAULT_TEST_ELF"));
 static SHELL_ELF: &[u8] = include_bytes!(env!("SVC_SHELL_ELF"));
@@ -412,6 +480,7 @@ static ASK_ELF: &[u8] = include_bytes!(env!("SVC_ASK_ELF"));
 static GODSPEED_PM_ELF: &[u8] = include_bytes!(env!("SVC_GODSPEED_PM_ELF"));
 static UPPER_ELF: &[u8] = include_bytes!(env!("SVC_UPPER_ELF"));
 static MEM_PRESSURE_ELF: &[u8] = include_bytes!(env!("SVC_MEM_PRESSURE_ELF"));
+static CHAOS_WORK_ELF: &[u8] = include_bytes!(env!("SVC_CHAOS_WORK_ELF"));
 static ROSTER_ELF: &[u8] = include_bytes!(env!("SVC_ROSTER_ELF"));
 static REPLY_SERVER_ELF: &[u8] = include_bytes!(env!("SVC_REPLY_SERVER_ELF"));
 static HOLDER_ELF: &[u8] = include_bytes!(env!("SVC_HOLDER_ELF"));
@@ -700,6 +769,20 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      | godspeed_sdk::service_context::privbits::REBOOT
      | godspeed_sdk::service_context::privbits::POWER_OFF
      | godspeed_sdk::service_context::privbits::GPIO, 0, 0),
+    // The same program serving somebody logged in from another machine (`backlog/148`), in mode 1. The same authority
+    // as the local shell, decided 2026-12-27, until there are users. NOT the keyboard: its keys come from `remote`.
+    #[cfg(feature = "remote-test")]
+    ("remote-shell", SHELL_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV,
+     8 * 1024 * 1024, u32::MAX, &["fs", "block-driver", "time", "events", "supervisor", "remote"],
+     godspeed_sdk::service_context::privbits::SPAWN
+     | godspeed_sdk::service_context::privbits::INTROSPECT
+     | godspeed_sdk::service_context::privbits::SERVICE_CONTROL
+     | godspeed_sdk::service_context::privbits::ACQUIRE_ANY
+     | godspeed_sdk::service_context::privbits::REBOOT
+     | godspeed_sdk::service_context::privbits::POWER_OFF
+     | godspeed_sdk::service_context::privbits::GPIO, 1, 0),
+    #[cfg(feature = "remote-test")]
+    ("remote", REMOTE_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, u32::MAX, &["net-stack", "fs"], 0, 0, 0),
     ("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, &["block-driver", "events"],
      godspeed_sdk::service_context::privbits::RESOURCE_MINT, 0, 0),
     // No `time` peer and no clock authority: the clock left net-stack on 2026-10-01 (`time` asks for its own NTP
@@ -722,6 +805,9 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      64 * 1024 * 1024, 0, &["pong"], 0, 0, 0),
     ("upper", UPPER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     ("mem-pressure", MEM_PRESSURE_ELF, 0, 32 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
+    // The work a `chaos max-carnage ... verify` run storms: an ordinary client, with no privilege, started by `chaos`.
+    ("chaos-work", CHAOS_WORK_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, u32::MAX,
+     &["fs", "net-stack", "time", "chaos"], 0, 0, 0),
     ("roster", ROSTER_ELF, 0, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     ("reply-server", REPLY_SERVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
     ("holder", HOLDER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 64 * 1024 * 1024, u32::MAX, &[], 0, 0, 0),
@@ -1010,6 +1096,8 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
             &contract_peers[..n]
         }
     };
+    #[cfg(development)]
+    let image = state.replaced.image(ctx, name).unwrap_or(image);
     let mut req = godspeed_sdk::service_context::SpawnRequest::new(image, name);
     // An explicit core from the caller wins (a RESTART override, 14.4), and is STRICT. Otherwise the row's, which
     // is what the contract says: STRICT when the contract REQUIRES it (`core`, carried in the row's flags), a
@@ -1054,10 +1142,18 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
         state.owed.set(state.owed.get() | owed_bit(name));
         Some(Err(godspeed_sdk::Error::NotFound))
     };
+    // Nor is a driver started while a running package may hold its device and that is not read yet. Said once.
+    if held_back(state, name, hw) {
+        if state.owed.get() & owed_bit(name) == 0 {
+            ctx.log_fmt(format_args!("supervisor: {} waits - an installed package is running, and which device it holds is not read yet", name));
+        }
+        return owe();
+    }
     state.owed.set(state.owed.get() & !owed_bit(name));
     if hw & godspeed_sdk::service_context::hwclass::PCI != 0 {
         let other_way = usb_class_contract(name).is_some();
-        match pci_device_for(ctx, name, hw & 0x00FF_FFFF, other_way) {
+        let id = match &row.peers { RowPeers::Contract(c) => c.pci_id, _ => None };
+        match pci_device_for(ctx, name, hw & 0x00FF_FFFF, id, other_way) {
             Ok(0) => { req.hw_flags = 0; req.dma_pages = 0; }
             Ok(bdf) => req.bdf = bdf,
             Err(Unnamed::Absent) => return Some(Err(godspeed_sdk::Error::NotFound)),
@@ -1067,7 +1163,7 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
     // The EHCI kind is on PCI, and names its device the same way: the one `hw-enumerator` names for the EHCI class
     // (backlog/fixed/129). The kernel took the first EHCI on the bus until 2026-12-14.
     if hw & !godspeed_sdk::service_context::hwclass::PCI_CONFINE == godspeed_sdk::service_context::hwclass::EHCI {
-        match pci_device_for(ctx, name, EHCI_CLASS, false) {
+        match pci_device_for(ctx, name, EHCI_CLASS, None, false) {
             Ok(bdf) => req.bdf = bdf,
             Err(Unnamed::Absent) => return Some(Err(godspeed_sdk::Error::NotFound)),
             Err(Unnamed::Unanswered) => return owe(),
@@ -1110,6 +1206,8 @@ mod meta;
 #[path = "../../godspeed-pm/src/check.rs"]
 mod check;
 mod installed;
+#[cfg(development)]
+mod replace;
 
 /// The built-in driver of a USB device, by its vendor and product (`usb_matches`), if this image has one - and, given
 /// the host the device is on, only one wired to that host: the dongle bound by `ehci` is not `wifi-usb`'s, whose peer
@@ -1237,6 +1335,41 @@ struct NameCapMap {
     /// they drive ([`Unnamed::Unanswered`]). The next spawn that gets an answer, whichever it is, clears the bit; until
     /// then the main loop wakes on a bound and [`start_owed`] asks again. Kept with the spawn state, as `next_core` is.
     owed: core::cell::Cell<u64>,
+    /// Which built-in drivers wait because a running package may hold their device ([`HeldBack`]).
+    held: core::cell::Cell<HeldBack>,
+    /// Which built-ins start from an image on the disk, on a development image (`replace.rs`).
+    #[cfg(development)]
+    replaced: replace::Replaced,
+}
+
+/// THE BUILT-IN DRIVERS A SUPERVISOR DOES NOT START YET. One that was respawned finds packages already running, and
+/// which devices they hold is on the disk, not in it. Until it has read that, a driver of its own started on a
+/// package's device would reset it, and its death would take the device's bus mastering and its confinement away
+/// (backlog/fixed/147). So its start is owed ([`NameCapMap::owed`]) and [`start_owed`] settles it: started once no package
+/// is found to hold the device, dropped when one is.
+#[derive(Clone, Copy, PartialEq)]
+pub enum HeldBack {
+    /// None: no package was running, or what each holds has been read.
+    Nobody,
+    /// Every driver of a device: `fs` answers, so the reading needs none of them.
+    Drivers,
+    /// Every one but those the disk itself is reached through ([`reaches_the_disk`]), because `fs` does not answer.
+    AllButStorage,
+}
+
+/// Is `name` a driver the system's disk may be reached through: the storage driver, or a USB host that serves disks?
+fn reaches_the_disk(name: &str) -> bool {
+    usb_class_contract(name).is_some() || STORAGE_HOSTS.contains(&name)
+}
+
+/// Does `name`, a built-in given the hardware `hw`, wait now ([`HeldBack`])?
+fn held_back(state: &NameCapMap, name: &str, hw: u32) -> bool {
+    let drives = owed_bit(name) != 0 && (hw != 0 || usb_match_of(name).is_some());
+    match state.held.get() {
+        HeldBack::Nobody => false,
+        HeldBack::Drivers => drives,
+        HeldBack::AllButStorage => drives && !reaches_the_disk(name),
+    }
 }
 /// [`NameCapMap::owed`]'s bit for `name`; 0 for a name that is not a built-in.
 fn owed_bit(name: &str) -> u64 {
@@ -1253,6 +1386,9 @@ impl NameCapMap {
             handoff: u32::MAX,
             next_core: core::cell::Cell::new(0),
             owed: core::cell::Cell::new(0),
+            held: core::cell::Cell::new(HeldBack::Nobody),
+            #[cfg(development)]
+            replaced: replace::Replaced::new(),
         }
     }
     /// Hold `cap` for the caller of the spawn that produced it, freeing any cap held before.
@@ -1453,7 +1589,7 @@ fn pci_class_absent(ctx: &ServiceContext, c: &check::Contract) -> Option<bool> {
     let Some(class) = c.pci_class else { return Some(true) };
     #[cfg(has_hw_enumerator)]
     {
-        ask_bdf_answer(ctx, class).map(|bdf| bdf == 0)
+        ask_bdf_answer(ctx, class, c.pci_id).map(|bdf| bdf == 0)
     }
     #[cfg(not(has_hw_enumerator))]
     {
@@ -1554,20 +1690,36 @@ enum Unnamed {
     Unanswered,
 }
 
-/// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`. An error when it names none, or
+/// A contract's `hw_pci_id` as a log line says it after the class: ` with ID 10ec:8139`, or nothing.
+pub struct WithId(pub Option<(u16, u16)>);
+
+impl core::fmt::Display for WithId {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self.0 { Some((v, d)) => write!(f, " with ID {:04x}:{:04x}", v, d), None => Ok(()) }
+    }
+}
+
+/// The `hw_pci_id` of the built-in driver `name`'s contract, if it names one.
+#[cfg(has_hw_enumerator)]
+fn pci_id_of(name: &str) -> Option<(u16, u16)> {
+    rows().find(|r| r.name == name).and_then(|r| match &r.peers { RowPeers::Contract(c) => c.pci_id, _ => None })
+}
+
+/// The device a PCI driver `name` drives: the one `hw-enumerator` names for `class`, narrowed to the chip `id` when
+/// its contract names one (`hw_pci_id`) - and then never another device of the class (backlog/fixed/127). An error when it names none, or
 /// cannot be asked - and then the driver is not started, and this says which and why (invariant 12). Where there is
 /// no reporter (no PCI on this board) no PCI device can be named.
 ///
 /// `other_way`: its contract names a second device it can do its work through (`hw_usb_class`). Then a device that is
 /// ABSENT is `Ok(0)`, start it with no PCI device, said - never a guess at one, and never on no answer.
-fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool) -> Result<u32, Unnamed> {
+fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, id: Option<(u16, u16)>, other_way: bool) -> Result<u32, Unnamed> {
     #[cfg(has_hw_enumerator)]
-    let why = match ask_bdf_answer(ctx, class) {
+    let why = match ask_bdf_answer(ctx, class, id) {
         Some(0) => "hw-enumerator reports no device of it on this machine",
         Some(bdf) => return Ok(bdf),
         None => {
             ctx.log_fmt(format_args!(
-                "supervisor: {} not started - it drives PCI class {:#08x} and hw-enumerator did not say which device carries it", name, class));
+                "supervisor: {} not started - it drives PCI class {:#08x}{} and hw-enumerator did not say which device carries it", name, class, WithId(id)));
             return Err(Unnamed::Unanswered);
         }
     };
@@ -1575,11 +1727,11 @@ fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool)
     let why = "this board has no hw-enumerator to name a PCI device";
     if other_way {
         ctx.log_fmt(format_args!(
-            "supervisor: {} started with no PCI device of class {:#08x} - {}; its contract's other device (hw_usb_class) is its way to its work", name, class, why));
+            "supervisor: {} started with no PCI device of class {:#08x}{} - {}; its contract's other device (hw_usb_class) is its way to its work", name, class, WithId(id), why));
         Ok(0)
     } else {
         ctx.log_fmt(format_args!(
-            "supervisor: {} not started - it drives PCI class {:#08x} and {}, and a driver is started only on a device the system named", name, class, why));
+            "supervisor: {} not started - it drives PCI class {:#08x}{} and {}, and a driver is started only on a device the system named", name, class, WithId(id), why));
         Err(Unnamed::Absent)
     }
 }
@@ -1587,7 +1739,8 @@ fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, other_way: bool)
 /// START THE DRIVERS THAT ARE OWED IT ([`NameCapMap::owed`]): asked for while `hw-enumerator` could not say which
 /// device they drive. [`reconcile`] does not reach them - one never started has no place in the map, which it reads
 /// as a driver this machine has no hardware for - so nothing did (backlog/fixed/143). A spawn that is answered clears the bit
-/// itself; one still unanswered sets it again, for the next pass. Paced by the main loop's bounded wait, and ended
+/// itself; one still unanswered sets it again, for the next pass. Owed too, and settled here: a driver that waited for
+/// what the running packages hold ([`HeldBack`]). Paced by the main loop's bounded wait, and ended
 /// by an answer: `hw-enumerator` is in `MANAGED`, so it is brought back like any service.
 fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &installed::Installed) {
     let owed = map.owed.get();
@@ -1599,7 +1752,7 @@ fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: 
             continue;
         }
         if respawn_managed(ctx, map, usb, b.0) {
-            ctx.log_fmt(format_args!("supervisor: {} started - hw-enumerator answers now, and it was owed", b.0));
+            ctx.log_fmt(format_args!("supervisor: {} started - it was owed a start, and what it waited for is known now", b.0));
         }
     }
 }
@@ -1611,7 +1764,7 @@ fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: 
 pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u32> {
     #[cfg(has_hw_enumerator)]
     {
-        let answer = ask_bdf_answer(ctx, class);
+        let answer = ask_bdf_answer(ctx, class, None);
         if answer.is_none() {
             ctx.log_fmt(format_args!(
                 "supervisor: {} not started - hw-enumerator did not say whether a device of class {:#08x} is on the bus, so the device it drives cannot be named", name, class));
@@ -1626,7 +1779,7 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
     }
 }
 
-/// Ask `hw-enumerator` which device carries this class code: `Some(bdf)`, `Some(0)` when it has none, `None` when
+/// Ask `hw-enumerator` which device carries this class code, and this vendor and device ID when `id` names them: `Some(bdf)`, `Some(0)` when it has none, `None` when
 /// it gave no answer - and then the driver asking is not started yet ([`pci_device_for`], [`start_owed`]).
 ///
 /// **ASKED AT SPAWN TIME, NOT CACHED, and that is deliberate.** A cached table would be a SNAPSHOT,
@@ -1652,7 +1805,7 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
 /// discarded: the question is asked again, which takes the answer that is now waiting, up to
 /// `TRIES` times. Still no matching answer is `None` - the driver is not started - never a wrong device.
 #[cfg(has_hw_enumerator)]
-fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
+fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>) -> Option<u32> {
     use godspeed_sdk::service_context::hwclass::{BY_CLASS as OP_BY_CLASS, PREFER_OWN};
     // A driver drives a device that stands for itself, not a display's companion function: the T630
     // has two HD Audio controllers, the HDMI one at 00:01.1 beside its GPU and the analog one at
@@ -1669,6 +1822,9 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
         return None;
     }
     let c = class_code.to_le_bytes();
+    let (v, d) = id.unwrap_or((0, 0));
+    let (vb, db) = (v.to_le_bytes(), d.to_le_bytes());
+    let ask = [OP_BY_CLASS, c[0], c[1], c[2], PREFER_OWN, vb[0], vb[1], db[0], db[1]];
     let mut buf = [0u8; 16];
     // A RESTARTED `hw-enumerator` is reached by looking its name up again, once. The request resolves the peer
     // through the SDK's send-cap cache, which still holds the dead instance's cap: every ask after a restart
@@ -1678,17 +1834,18 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
     let mut reacquired = false;
     for _ in 0..TRIES {
         match ctx.request_with_reply_deadline_outcome_into(
-            "hw-enumerator", &[OP_BY_CLASS, c[0], c[1], c[2], PREFER_OWN], &mut buf, ANSWER_SECS)
+            "hw-enumerator", &ask, &mut buf, ANSWER_SECS)
         {
-            DeadlineOutcomeInto::Reply(n) if n >= 8 => {
+            DeadlineOutcomeInto::Reply(n) if n >= 12 => {
                 let bdf = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
                 let answered = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-                if answered == class_code {
+                let which = (u16::from_le_bytes([buf[8], buf[9]]), u16::from_le_bytes([buf[10], buf[11]]));
+                if answered == class_code && which == (v, d) {
                     return Some(bdf);
                 }
                 ctx.log_fmt(format_args!(
-                    "supervisor: hw-enumerator's answer was for class {:#08x}, not {:#08x} (a late answer to an earlier question) - discarded, asking again",
-                    answered, class_code));
+                    "supervisor: hw-enumerator's answer was for class {:#08x}{}, not {:#08x}{} (a late answer to an earlier question) - discarded, asking again",
+                    answered, WithId((which != (0, 0)).then_some(which)), class_code, WithId(id)));
             }
             DeadlineOutcomeInto::Reply(n) => {
                 // Too short to name its question: the device count (4 bytes) or an unknown-op `?` (1).
@@ -1696,7 +1853,7 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32) -> Option<u32> {
                 // reply buffer is 16 bytes, the kernel refuses a reply larger than the buffer it was
                 // told of, and that refusal ends the asking below - no answer, and no driver.)
                 ctx.log_fmt(format_args!(
-                    "supervisor: hw-enumerator answered {} byte(s) where a class answer is 8 (an answer to another question) - discarded, asking again",
+                    "supervisor: hw-enumerator answered {} byte(s) where a class answer is 12 (an answer to another question) - discarded, asking again",
                     n));
             }
             DeadlineOutcomeInto::SendFailed | DeadlineOutcomeInto::PeerDied if !reacquired => {
@@ -1884,7 +2041,7 @@ const MANAGED: [&str; MANAGED_N] =
 /// two copies of it (death notification, restart count) are gone, and with them the drift that cost `time`
 /// and `control` their restarts (`docs/audio.md`, "No service names in the kernel").
 fn is_watched(name: &str) -> bool {
-    MANAGED.contains(&name) || name == "counter"
+    MANAGED.contains(&name) || name == "counter" || name == "remote" || name == "remote-shell"
 }
 
 /// WHAT HAS HAPPENED TO THE DEVICES THIS SUPERVISOR DRIVES - for `hardware events` (`supcmd::EVENTS`).
@@ -2164,6 +2321,9 @@ struct UsbState {
     /// Whether each host (`usbdev::HOST_*`) last reported a USB DISK bound (`usbdev::STORAGE`). False until a host
     /// says otherwise, as `by_host` is.
     storage: [bool; usbdev::HOSTS],
+    /// Every device on each host's sockets, as it last said (`devlist`). For `hardware usb` alone: nothing is started,
+    /// stopped or granted from it.
+    devices: [devlist::List; usbdev::HOSTS],
     /// A storage driver was started, or a disk report weighed, while `hw-enumerator` could not say whether this
     /// machine has the driver's PCI disk controller ([`pci_class_absent`] gave `None`). While set, the main loop
     /// wakes on a bound and [`storage_recheck`] asks again. A `Cell` because the spawn paths hold `&UsbState`.
@@ -2184,6 +2344,7 @@ impl UsbState {
     const fn new() -> Self {
         UsbState { present: [false; USB_MATCH_MAX], by_host: [None; usbdev::HOSTS], reported: [false; usbdev::HOSTS],
                    heard: false, ready: false, storage: [false; usbdev::HOSTS],
+                   devices: [devlist::List::new(); usbdev::HOSTS],
                    storage_unsure: core::cell::Cell::new(false),
                    given: [const { core::cell::Cell::new(None) }; BUILTIN_MAX],
                    #[cfg(feature = "report-lost-test")]
@@ -2228,6 +2389,21 @@ impl UsbState {
     }
 }
 
+/// `supcmd::SWITCH`: tell a USB host to switch one of its devices off or on. The caller's authority was checked already.
+/// Only passed on, never waited for: the host says what came of it in its next list (`devlist`).
+fn switch_device(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, p: &[u8]) -> Result<(), &'static str> {
+    let &[host, on, port, v0, v1, p0, p1] = p else { return Err("the request was not understood") };
+    let s = devlist::Switch { on: on == 1, port, vid: u16::from_le_bytes([v0, v1]), pid: u16::from_le_bytes([p0, p1]) };
+    let dev = usb.devices.get(host as usize).and_then(|l| l.get(s.port, s.vid, s.pid)).ok_or("it is no longer there")?;
+    if dev.kind == devlist::SOLDERED { return Err("it is soldered to the board, so it has no socket to switch"); }
+    if (dev.state == devlist::ON) == s.on { return Err(if s.on { "it is already on" } else { "it is already off" }); }
+    let slot = usbdev::host_name(host).and_then(|h| map.get(h)).ok_or("its USB host is not running")?;
+    if !try_send_slot(ctx, CapHandle(slot), &Message::from_bytes(&devlist::encode_switch(&s))) {
+        return Err("its USB host did not take the request - try again");
+    }
+    Ok(())
+}
+
 /// The longest `supcmd::DEVICES` answer: room for every spawn row with a device and every USB match.
 const DEVICES_REPLY_MAX: usize = 1024;
 
@@ -2267,6 +2443,15 @@ fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX
         if put(&[b"U", &m.vid.to_le_bytes(), &m.pid.to_le_bytes(), &[attached],
                  &[host.len() as u8], host.as_bytes(), &[m.driver.len() as u8], m.driver.as_bytes()], out, &mut n) {
             count += 1;
+        }
+    }
+    for (h, list) in usb.devices.iter().enumerate() {
+        let Some(host) = usbdev::host_name(h as u8) else { continue };
+        for d in list.iter() {
+            if put(&[b"P", &[d.port, d.kind, d.state], &d.vid.to_le_bytes(), &d.pid.to_le_bytes(),
+                     &[host.len() as u8], host.as_bytes()], out, &mut n) {
+                count += 1;
+            }
         }
     }
     out[1] = count;
@@ -2551,7 +2736,10 @@ fn reconcile(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: &
         // "resurrect" a deliberately-skipped driver on the first death notification, undoing the skip.
         // Mirrors converge's `map.get(...).is_none()` guard.
         // A built-in driver an installed package took the device from stays down until the package gives it back.
-        if alive[i] || map.get(MANAGED[i]).is_none() || !usb.wanted(MANAGED[i]) || inst.holds(MANAGED[i]) { continue; }
+        // Given back, it is started even if this supervisor never started it: one respawned while a package held the
+        // device has no place for it in the map (backlog/fixed/147).
+        let unmapped = map.get(MANAGED[i]).is_none() && !inst.gave_back(MANAGED[i]);
+        if alive[i] || unmapped || !usb.wanted(MANAGED[i]) || inst.holds(MANAGED[i]) { continue; }
         // respawn_RETRY, not a single respawn_managed: the reconcile backstop recovers a service whose
         // death NOTIFICATION was dropped (endpoint overflow under a storm), so a transient respawn
         // failure here has no later death to ride - it must retry to satisfaction like the death arms
@@ -2592,6 +2780,8 @@ fn converge(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState) {
         for i in 0..MANAGED_N {
             // Only reconverge a service this build actually manages (`ensure_*` recorded it in the map).
             if given_up[i] || alive[i] || map.get(MANAGED[i]).is_none() || !usb.wanted(MANAGED[i]) { continue; }
+            // Waiting on purpose ([`HeldBack`]): `start_owed`'s to start, not a service that will not come up.
+            if map.held.get() != HeldBack::Nobody && map.owed.get() & owed_bit(MANAGED[i]) != 0 { continue; }
             all_settled = false;
             attempts[i] += 1;
             if attempts[i] > MAX_TRIES {
@@ -2611,6 +2801,8 @@ fn converge(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState) {
 #[allow(unsafe_code)] // the exported entry symbol - see the crate attribute
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
+    // So that `events log | where owner=supervisor` finds its lines.
+    gs::trace::as_name(&ctx, "supervisor");
     // Naming migration (docs/naming-design.md): `name → cap` map, built as we spawn the real
     // services. The supervisor wires dependents from it; clients resolve/reacquire names via the
     // kernel name-directory (Path C, §3.7).
@@ -2620,6 +2812,18 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // A built-in driver whose contract this cannot act on is named now, before anything is started, rather than
     // discovered as a driver that never came up (`BUILTIN`).
     check_builtin(&ctx);
+
+    // PACKAGES ALREADY RUNNING mean this is a respawn, and they may hold devices. Settled before any driver is started.
+    name_map.held.set(installed::held_at_start(&ctx));
+
+    // A service this supervisor keeps already running means the same: what its predecessor had replaced is read back
+    // now, before anything is started, when `fs` can answer, and after the boot set otherwise.
+    #[cfg(development)]
+    {
+        let respawned = managed_alive(&ctx).iter().any(|&a| a);
+        name_map.replaced.at_start(respawned);
+        if respawned && name_alive(&ctx, "fs") { name_map.replaced.settle(&ctx); }
+    }
 
     // Path C / Phase 5: the kernel boots the supervisor directly (init is removed), so the
     // supervisor now spawns `events` - moved here from init. events is not TCB (§11.3): retry
@@ -2848,6 +3052,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // would be disk-write noise in the daily-driver image and identity build. Wired from the map
     // like the shell (its `fs` send peer); on a supervisor respawn ensure_wired adopts the running
     // instance instead of duplicating it. block-driver + fs are spawned above (bare-metal set).
+    #[cfg(feature = "remote-test")]
+    for name in ["remote", "remote-shell"] { ensure_mapped(&ctx, &mut name_map, name, 0xFFFF); }
+
     #[cfg(feature = "counter-test")]
     ensure_wired(&ctx, &mut name_map, "counter", &["fs"]);
 
@@ -3043,6 +3250,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // respawned supervisor adopts the ones still running rather than starting a second (`installed.rs`).
     let mut inst = installed::Installed::new(&ctx);
     inst.boot(&ctx);
+    // The installed list was read, so `fs` answers (or never will): the same moment serves the replacements' record.
+    #[cfg(development)]
+    if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
+    name_map.held.set(inst.held_back(&ctx));
 
     // Death-notification restart loop (H11 ph6; extended for fs + block-driver in Phase D).
     // The kernel enqueues the name of a dead restartable service to our endpoint; we respawn
@@ -3071,6 +3282,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             name_map.release_handoff(&ctx);
         }
         inst.try_boot(&ctx);
+        #[cfg(development)]
+        if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
+        name_map.held.set(inst.held_back(&ctx));
         // DRAIN WHAT IS ALREADY QUEUED, THEN SWEEP. The sweep ran after every single message, so after a
         // multi-kill it found the services whose notifications were still QUEUED behind this one, respawned
         // them, and logged "missed death notification" for each - and then each notification arrived and
@@ -3145,6 +3359,11 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
         storage_report(ctx, usb, present, host);
         return;
     }
+    // ...and the list of what is on its sockets (`devlist`), kept for `hardware usb`.
+    if let Some((host, list)) = devlist::decode(msg.payload_bytes()) {
+        if let Some(kept) = usb.devices.get_mut(host as usize) { *kept = list; }
+        return;
+    }
     // A command, or a death notification? The first byte decides (see supcmd::MARKER).
     if handle_command(ctx, name_map, usb, events, inst, msg.payload_bytes(), sender) { return; }
     // The notice is the name, a NUL, and how the task ended (`death`): the kernel says how; this keeps the
@@ -3201,6 +3420,8 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
     }
     if !name.is_empty() && is_watched(name) {
         ctx.log_fmt(format_args!("supervisor: {} died, restarting{}", name, How(how)));
+        #[cfg(development)]
+        let gave_up = how.first() != Some(&death::KILLED) && name_map.replaced.ended(ctx, name);
         if respawn_retry(ctx, name_map, usb, name) {
             ctx.log_fmt(format_args!("supervisor: {} restarted", name));
             events.note(ctx, supcmd::EV_RESTARTED, name, 0, 0);
@@ -3208,6 +3429,8 @@ fn handle_message(ctx: &ServiceContext, name_map: &mut NameCapMap, usb: &mut Usb
             ctx.log_fmt(format_args!("supervisor: {} restart FAILED", name));
             events.note(ctx, supcmd::EV_RESTART_FAILED, name, 0, 0);
         }
+        #[cfg(development)]
+        if gave_up { name_map.replaced.record(ctx); }
     }
 }
 

@@ -1,7 +1,8 @@
 # Utility: `upload` - a file from here, sent to a web server
 
 **Status:** Built 2026-12-22 (`backlog/fixed/140`), QEMU-verified (`osdev test upload`) and carded on the Pi 4 over plain
-`http://`, by cable and by WiFi. An `https://` upload is QEMU-verified (2026-12-23) and has not been run on a card.
+`http://`, by cable and by WiFi. An `https://` upload is carded on the Pi 2, by cable (2026-12-24): 1 MiB, and
+the server's SHA-256 matched.
 
     upload <file> to <link>
     upload <file> to <link> post

@@ -32,7 +32,7 @@ SPDX-License-Identifier = "GPL-2.0-only"
 # Interfaces and libraries a GPL binary (the supervisor, or a WiFi driver still under review) links or compiles
 # in: they keep a GPL-2.0-compatible option.
 [[annotations]]
-path = ["sdk/rust/**", "stdlib/rust/**", "lib/supcmd/**", "lib/usb/**", "lib/churn/**", "lib/audio/**", "lib/wifi/**", "lib/tls/**", "contracts/**", "services/*/contracts/**", "assets/**", "services/probe/src/table.rs", "services/godspeed-pm/src/toml_lines.rs", "services/godspeed-pm/src/meta.rs", "services/godspeed-pm/src/check.rs"]
+path = ["sdk/rust/**", "stdlib/rust/**", "lib/supcmd/**", "lib/usb/**", "lib/churn/**", "lib/audio/**", "lib/wifi/**", "lib/tls/**", "contracts/**", "services/*/contracts/**", "assets/**", "services/probe/src/table.rs", "services/godspeed-pm/src/toml_lines.rs", "services/godspeed-pm/src/meta.rs", "services/godspeed-pm/src/check.rs", "osdev/src/trim_elf.rs"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Bankole Ogundero and the GodspeedOS contributors"
 SPDX-License-Identifier = "MIT OR Apache-2.0"

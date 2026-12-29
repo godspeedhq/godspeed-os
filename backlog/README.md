@@ -24,48 +24,45 @@ stays in CLAUDE.md and is not a backlog item.
 
 - [4](04-serial-splice.md) The kernel splices one log line into another under load
 - [13](13-ehci-holds-core-when-unplugged.md) EHCI holds a core while a device is unplugged, and xHCI `Enable Slot` timeouts
-- [15](15-nic-rx-coverage.md) The NIC receive ring is only drained when somebody asks
 - [22](22-pi4-display-blanked-while-the-system-stayed-up.md) Pi 4: the display went blank during `selfcheck` while the system stayed fully alive
 - [23](23-recorder-crashed-and-selfcheck-did-not-notice.md) `recorder` jumped to address 0, and four `selfcheck` assertions passed while it was dead
 - [24](24-adversarial-faults-run-on-one-port.md) The adversarial fault tests (CLAUDE.md 22) have only ever run on x86-64, under QEMU
 - [25](25-pci-selector-layout-is-packed-above-the-kernel.md) `hw-enumerator` bit-packs a hardware config selector, which is the kernel's job
-- [27](27-silent-clock-fallback.md) A wait bounded by a clock that may not exist, and the absence is handled by not waiting
 - [28](28-listener-release-is-the-client-s-job.md) A listener's port is released by the CLIENT, and sometimes is not
-- [30](30-chaos-flood-storm-xhci-flakes-under-host-load.md) `chaos: flood-storm xhci` fails intermittently in `osdev test shell`
 - [32](32-the-fs-suites-run-in-no-gate.md) The `fs` suites run in no gate, and two of them were red
 - [34](34-no-non-x86-port-can-reach-a-disk-in-qemu.md) No non-x86 port can reach a disk in QEMU, so storage is testable on one architecture
 - [35](35-six-copies-of-the-service-list-and-no-two-agree.md) Six copies of "the services", and no two of them agree
 - [38](38-tab-completion-of-a-file-path-times-out-about-one-run-in-three.md) Tab completion of a file path times out about one run in three, and takes the next case with it
-- [39](39-a-reset-that-is-a-spin-loop-on-two-more-arch-paths.md) `hardware_reset` is a spin loop on a non-Pi4 aarch64 build, and prints that it reset the machine
 - [43](43-fs-all-is-not-reproducible-on-a-loaded-host.md) `fs-all` is green, and not REPRODUCIBLY green on a loaded host
 - [46](46-resource-invoke-has-no-reply-matched-form.md) Resource capability invocation has no bounded, correlated reply
 - [49](49-five-wedge-detectors-halt-the-machine-on-lateness.md) Five wedge detectors halt the machine on LATENESS, and cannot tell it from a fault
 - [50](50-nic-driver-read-100-percent-on-the-t630.md) `nic-driver` read 100% CPU on the T630
-- [51](51-a-display-only-status-region-in-the-console.md) A display-only status region in the console, for any long-running command
 - [53](53-the-build-workflow-is-four-months-stale.md) `build.yml` is four months stale, and fails to BUILD rather than failing to RUN
 - [61](61-the-process-friction-the-first-dogfood-feature-measured.md) The process friction the first dogfood feature measured
 - [62](62-the-shell-suite-varies-between-zero-and-six-failures.md) `osdev test shell` varies between 0 and 6 failures on the same binary
 - [64](64-the-wifi-driver-does-not-answer-a-group-key-rekey.md) The wifi driver does not answer a group-key rekey, so the link drops at the access point's rekey interval
 - [68](68-after-826-chaos-rounds-and-a-kill-all-services-the-pi4-display-went-black.md) After 826 rounds of chaos and a `kill all-services`, the Pi 4's display went black and the console's paint took 595 ms
 - [71](71-a-v1-compatibility-promise-is-not-credible-yet-and-the-path-to-one.md) A v1 "no breaking changes" promise is not credible yet - and the path to one: reshape, freeze, gate, soak
-- [74](74-on-every-board-image-the-last-services-spawned-get-no-reply-mailbox.md) On every board image the last services spawned get no reply mailbox, and `net-stack` is always one of them
-- [75](75-one-directory-lists-the-same-name-twice.md) One directory lists the same name twice
 - [78](78-a-device-behind-the-wyse-usb3-hub-wedges-the-xhci-command-ring.md) A device behind the Wyse's USB3 hub wedges `xhci`'s command ring, and the keyboard is lost until a root port changes
-- [86](86-a-client-sends-to-events-one-generation-late-after-a-kill-storm.md) Some client sends to `events` one generation late for about 30 s after a kill storm
 - [90](90-adversarial-verification-and-executable-commandments.md) Adversarial verification of the kernel, and the commandments made more executable
-- [91](91-a-driver-is-replaced-cold-and-a-hot-handover-for-drivers-is-designed-not-built.md) A driver is replaced cold; a hot handover for drivers is designed, not built
-- [92](92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md) An app cannot be sent to the background, so nothing can tell it a newer version is installed
 - [93](93-downloads-are-not-yet-at-the-speed-of-the-link.md) Downloads are not yet at the speed of the link: what is left on the radios, the RTL8168 and `download`
-- [100](100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) Drivers that still poll where the hardware has an interrupt: the VisionFive's `xhci` first
-- [104](104-miscis-certification.md) MISCIS certification readiness: make the kernel independently assessable (post-v1, zero-cost first)
+- [104](104-miscis-certification.md) MISCIS and supervisor certification readiness: make the trusted base independently assessable (post-v1, zero-cost first)
 - [112](112-the-package-registry-s-address-cannot-change.md) The package registry's address cannot change, and the default one carries a personal name
 - [125](125-main-does-not-require-the-code-owners-review.md) `main` does not require the code owner's review: `CODEOWNERS` asks, nothing enforces
-- [127](127-a-pci-driver-package-cannot-name-its-device.md) A PCI driver package cannot name its device, only its class: every PCI driver's device is now named by the supervisor (step 3, built); `hw_pci_id` still to build
-- [135](135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) The VisionFive's radio ran at 400 kHz on one data line, where its vendor runs 4.95 MHz on four
-- [137](137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) The Pi 2's cable takes a tenth of its link: the LAN9514 is read in bursts of 8 where Linux reads 37
 - [141](141-a-broken-download-starts-again-from-nothing.md) A broken download starts again from nothing, and is not retried
-- [142](142-a-resource-owner-is-not-told-its-last-capability-is-gone.md) A resource's owner is not told when the last capability to it is gone
 - [133](133-the-tcp-windows-were-the-limit-again.md) The TCP windows were the limit again once the upload was fixed: a 256 KiB send ring and a 1 MiB receive window
+- [148](148-a-machine-cannot-be-logged-in-to-from-another.md) A machine cannot be logged in to from another: `remote`, over SSH (after v1)
+- [150](150-trying-a-new-kernel-needs-a-card-or-stick-swap.md) Trying a new kernel or supervisor needs a card or stick swap
+- [153](153-tab-stops-completing-deeper-in-a-command.md) Tab stops completing deeper in a command, file paths above all (very low priority)
+- [160](160-a-wifi-dongle-killed-mid-start-stays-dead-until-a-reboot.md) A WiFi dongle whose driver is killed while starting it stays dead until a reboot
+- [155](155-chaos-proves-only-that-the-kernel-survived.md) `chaos` proves only that the kernel survived: no work under the storm, no verdict, no stuck service
+- [171](fixed/171-a-quiet-cable-loses-the-frame-that-breaks-the-silence.md) A quiet cable lost the frame that broke the silence: FIXED, the receiver is restarted only when frames arrive and do not land
+- [172](fixed/172-asking-the-time-held-up-every-download-on-x86.md) Asking the time held up every download on x86: FIXED, the kernel gives its last answer again for up to 10 ms
+- [173](fixed/173-the-wyse-s-network-card-lost-most-of-its-first-packets.md) The Wyse's network card lost most of its first packets after a boot: FIXED, the receive settings go in before the receiver is on
+- [177](fixed/177-the-pi-4-s-serial-text-stopped-until-a-key-was-pressed.md) The Pi 4's serial text stopped until a key was pressed, and lost rows: FIXED
+- [176](fixed/176-the-iommu-refused-the-network-card-its-own-memory.md) The IOMMU refused the network card its own memory: FIXED, the kernel no longer switches its coherent bit off
+- [174](174-a-pc-s-processor-stays-at-the-speed-its-firmware-chose.md) A PC's processor stays at the speed its firmware chose: 1.5 GHz on the Wyse, which can do 2.7
+- [175](fixed/175-a-laptop-has-no-com1-and-godspeed-stopped-there.md) A laptop has no COM1, and Godspeed stopped there: FIXED, with the console on Intel AMT's network serial port
 
 ## Fixed
 
@@ -140,10 +137,17 @@ Each file's name says what it was.
 [124](fixed/124-the-tools-were-reviewed-as-gently-as-the-library.md)
 [126](fixed/126-there-is-no-guide-to-porting-a-driver-only-the-rule.md)
 [128](fixed/128-one-core-or-many-the-same-system.md) [129](fixed/129-the-kernel-still-chose-devices-for-drivers.md) [130](fixed/130-the-kernel-still-made-five-small-choices.md) [119](fixed/119-there-is-no-way-to-measure-the-network-s-speed.md) [131](fixed/131-the-t630-xhci-would-not-reset-until-the-dongle-was-pulled.md) [132](fixed/132-an-upload-ran-at-9-kib-s-whatever-the-link.md) [134](fixed/134-the-wyse-double-faulted-half-a-second-into-chaos.md)
-[87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md) [138](fixed/138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) [136](fixed/136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md) [139](fixed/139-what-136-left-open-on-the-pi-4-s-network.md) [140](fixed/140-there-is-no-upload-utility.md) [144](fixed/144-a-storage-driver-adopted-without-its-disk-is-left-without-it.md) [145](fixed/145-an-upload-hands-over-one-kib-at-a-time.md) [143](fixed/143-a-driver-asked-for-while-the-bus-reporter-is-down-is-never-started.md)
+[86](fixed/86-a-client-sends-to-events-one-generation-late-after-a-kill-storm.md) [87](fixed/87-the-wyse-serial-echo-corrupts-what-was-typed.md) [138](fixed/138-godspeed-pm-stays-gpl-for-one-dependency-pin.md) [136](fixed/136-the-pi-4-s-radio-is-held-by-its-window-then-its-one-line-bus.md) [139](fixed/139-what-136-left-open-on-the-pi-4-s-network.md) [140](fixed/140-there-is-no-upload-utility.md) [144](fixed/144-a-storage-driver-adopted-without-its-disk-is-left-without-it.md) [145](fixed/145-an-upload-hands-over-one-kib-at-a-time.md) [142](fixed/142-a-resource-owner-is-not-told-its-last-capability-is-gone.md) [146](fixed/146-the-pi-4-s-cable-driver-restarts-with-its-ring-counts-at-zero.md) [143](fixed/143-a-driver-asked-for-while-the-bus-reporter-is-down-is-never-started.md) [147](fixed/147-a-respawned-supervisor-starts-a-driver-on-a-card-a-package-holds.md) [149](fixed/149-a-fix-to-one-built-in-service-needs-a-whole-new-image.md) [151](fixed/151-restart-says-it-failed-when-it-worked.md) [152](fixed/152-net-list-and-net-use-choose-the-link.md) [154](fixed/154-the-usb-wifi-dongle-is-slow-and-stops-on-a-busy-channel.md) [158](fixed/158-a-core-going-idle-could-install-a-dead-task-s-page-table.md) [157](fixed/157-one-core-and-is-it-fast-enough.md) [159](fixed/159-a-usb-driver-that-died-took-file-writes-with-it.md) [161](fixed/161-the-network-has-only-been-tried-on-a-good-link.md) [162](fixed/162-selfcheck-had-not-run-on-the-visionfive-s-latest-build.md) [165](fixed/165-ssh-from-a-script-gets-no-answer.md) [164](fixed/164-a-slow-wait-between-commands-would-crash-the-shell.md) [166](fixed/166-a-y-typed-early-answers-the-next-question.md)
+[135](fixed/135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) [137](fixed/137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) [169](fixed/169-selfcheck-ran-the-shell-off-its-stack-on-the-pi-4.md) [170](fixed/170-turning-the-keyboard-off-left-the-wifi-dongle-dead.md) [167](fixed/167-the-first-net-use-wifi-after-a-boot-is-refused.md) [156](fixed/156-net-hides-the-choice-while-the-cable-carries.md) [163](fixed/163-the-machine-cannot-say-what-it-is-made-of.md)
+- [168](fixed/168-a-usb-device-cannot-be-turned-off-from-the-shell.md) A USB device cannot be turned off from the shell: `hardware <device> off` and `on`
+[75](fixed/75-one-directory-lists-the-same-name-twice.md) [127](fixed/127-a-pci-driver-package-cannot-name-its-device.md)
 
 ## Not required
 
 [7](not_required/07-events-remote-sink.md) [9](not_required/09-constrained-targets-and-sizing.md)
 [10](not_required/10-ipc-efficiency.md) [44](not_required/44-commandment-viii-has-no-mechanised-check.md)
-[52](not_required/52-the-shell-suite-flakes-on-sock-and-serve.md)
+[52](not_required/52-the-shell-suite-flakes-on-sock-and-serve.md) [51](not_required/51-a-display-only-status-region-in-the-console.md)
+[15](not_required/15-nic-rx-coverage.md) [27](not_required/27-silent-clock-fallback.md)
+[30](not_required/30-chaos-flood-storm-xhci-flakes-under-host-load.md) [39](not_required/39-a-reset-that-is-a-spin-loop-on-two-more-arch-paths.md)
+[74](not_required/74-on-every-board-image-the-last-services-spawned-get-no-reply-mailbox.md) [91](not_required/91-a-driver-is-replaced-cold-and-a-hot-handover-for-drivers-is-designed-not-built.md)
+[100](not_required/100-drivers-that-still-poll-where-the-hardware-has-an-interrupt.md) [92](not_required/92-an-app-cannot-be-backgrounded-and-so-cannot-be-told-of-a-newer-version.md)

@@ -1,11 +1,11 @@
 # 129. The kernel still chose devices, and confinement, for drivers
 
-**Status: CLOSED (2026-12-14), T630 carded 2026-12-16 (see `backlog/fixed/130`, Evidence).** Found by the inventory the operator asked for after `backlog/127` step 3 ("would
+**Status: CLOSED (2026-12-14), T630 carded 2026-12-16 (see `backlog/fixed/130`, Evidence).** Found by the inventory the operator asked for after `backlog/fixed/127` step 3 ("would
 the kernel have any policy left?"), and taken up on the operator's word: "Start fixing them".
 
 ## What is wrong
 
-CLAUDE.md 26.10: the kernel is mechanism, not policy. Step 3 of `backlog/127` stopped the kernel choosing a PCI
+CLAUDE.md 26.10: the kernel is mechanism, not policy. Step 3 of `backlog/fixed/127` stopped the kernel choosing a PCI
 device when a spawn named only a class. Three choices of the same kind remained, each reached by another path:
 
 1. **Which EHCI `ehci` drives (x86).** Its contract names the device KIND `ehci`, not a PCI class, and the kernel

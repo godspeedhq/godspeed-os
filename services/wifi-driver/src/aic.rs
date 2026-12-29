@@ -82,19 +82,27 @@ fn wr(h: &dyn SdioHost, func: u8, reg: u32, v: u8) -> bool {
     sd::write_reg(h, func, reg, v).is_some()
 }
 
-/// The bus clock StarFive's build of the vendor driver runs this chip at on this board, from function setup
-/// to the end: `FEATURE_SDIO_CLOCK_V3` is 5 MHz in StarFive's `aic8800D80_bsp/aic_bsp_driver.h` (Radxa's
-/// says 150 MHz), and its `aicwf_sdiov3_func_init` sets it straight after CCCR `0xF2`, before any firmware;
-/// nothing raises it after (the runtime driver's own setting is compiled out). The board's Debian boot logged
-/// it as 4.95 MHz, which is `dw_mci_setup_bus`'s divider 5 of 49.5 MHz, and so is ours. Two cards at
-/// 25 MHz left the radio down (`backlog/135`), consistent with the vendor never running it faster here.
-pub const VENDOR_BUS_HZ: u32 = 5_000_000;
+/// The bus clock this driver runs the chip at from function setup to the end: 19.8 MHz, divider 5 of the
+/// controller's 198 MHz (`dwmmc::CIU_HZ`), inside SDIO's default speed (25 MHz at most) and so needing no
+/// high-speed negotiation.
+///
+/// StarFive's build of the vendor driver runs it at 4.95 MHz on this board (`FEATURE_SDIO_CLOCK_V3` is 5 MHz in
+/// its `aic8800D80_bsp/aic_bsp_driver.h`; Radxa's says 150 MHz), and until 2026-12-27 this driver believed it did
+/// the same, with the input clock written down four times too low. 19.8 MHz is what every run since `18303cd8`
+/// really used, so it is what is proven here. "Two cards at 25 MHz left the radio down" (`backlog/fixed/135`) were cards
+/// at 99 MHz, by the same mistake.
+///
+/// Set at the vendor's point, straight after CCCR `0xF2` and before any firmware (`aicwf_sdiov3_func_init`).
+pub const BUS_HZ: u32 = 20_000_000;
 
 /// Function 1 as the vendor driver leaves it before its first message: block size 512, enabled and ready,
-/// CCCR `0xF2` = `0x7F`, the bus clock raised to `VENDOR_BUS_HZ` at the vendor's point, block mode only,
+/// CCCR `0xF2` = `0x7F`, the bus clock raised to `BUS_HZ` at the vendor's point, block mode only,
 /// and the chip's interrupt sources enabled at both ends - which this host never takes, but the chip may
 /// gate the status register's reporting on them, so they are set exactly as the reference sets them.
 fn setup(h: &dyn SdioHost, ctx: &ServiceContext) -> bool {
+    // The 4-bit bus first, where Linux's SDIO core makes it, before any function driver runs. A card that
+    // cannot is said and run 1-bit, as before.
+    let _ = sd::enable_4bit_bus(h, ctx);
     if !sd::set_block_size(h, F1, BLOCK_U32 as u16, ctx) || !sd::enable_function(h, F1, ctx) {
         return false;
     }
@@ -103,9 +111,9 @@ fn setup(h: &dyn SdioHost, ctx: &ServiceContext) -> bool {
             "wifi-driver: AIC setup - the write 'CCCR 0xF2 = 0x7f' was refused (INT={:#010x})", h.last_int()));
         return false;
     }
-    if !h.set_operating_clock(VENDOR_BUS_HZ, ctx) {
+    if !h.set_operating_clock(BUS_HZ, ctx) {
         ctx.log_fmt(format_args!(
-            "wifi-driver: AIC setup - the bus clock did not take {} Hz (INT={:#010x})", VENDOR_BUS_HZ, h.last_int()));
+            "wifi-driver: AIC setup - the bus clock did not take {} Hz (INT={:#010x})", BUS_HZ, h.last_int()));
         return false;
     }
     let steps: [(u8, u32, u8, &str); 3] = [
@@ -120,7 +128,7 @@ fn setup(h: &dyn SdioHost, ctx: &ServiceContext) -> bool {
             return false;
         }
     }
-    ctx.log("wifi-driver: AIC function 1 set up as the vendor driver leaves it (block 512, 0xF2, the vendor's bus clock, block mode, interrupt enables)");
+    ctx.log("wifi-driver: AIC function 1 set up as the vendor driver leaves it (block 512, 0xF2, the bus clock, block mode, interrupt enables)");
     true
 }
 

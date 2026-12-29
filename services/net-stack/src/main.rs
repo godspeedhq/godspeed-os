@@ -58,6 +58,8 @@ const GATEWAY_IP:  [u8; 4] = [10, 0, 2, 2];
 /// TCP lives in its own module: `docs/tcp-design.md` explains why, and it keeps the protocol
 /// separable from the request/response services around it.
 mod tcp;
+#[cfg(feature = "bad-network")]
+mod badnet;
 
 /// The 16-bit one's-complement checksum used by IPv4 and ICMP (RFC 1071): sum the 16-bit big-endian
 /// words, fold the carries, invert. The field being covered must be zero when this is computed.
@@ -255,6 +257,10 @@ fn nic_req_inner(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, s
     if pending.nic_absent(ctx) {
         return None;
     }
+    #[cfg(feature = "bad-network")]
+    let spoiled = badnet::sent(ctx, msg);
+    #[cfg(feature = "bad-network")]
+    let msg = spoiled.as_ref().unwrap_or(msg);
     // A plain bounded request (`gs::call::request_once_sifted`, in `sifted_req`), NOT the `Call`
     // primitive. Switching this to `Call`
     // during the x86 work is what stopped Pi 2 networking, and it was isolated by elimination on
@@ -428,7 +434,7 @@ impl Reply {
     ///
     /// Until `e3fcf7ed` the kernel refused a zero-length send on x86, AArch64 and RISC-V
     /// (`backlog/fixed/66`), so the reply never left and the caller waited out its entire deadline. On a
-    /// Pi 4 that was five seconds on every `serve` close, while the close itself had worked (net-stack
+    /// Pi 4 that was five seconds on every `net listen` close, while the close itself had worked (net-stack
     /// reaped the connection 400 ms later). An empty message is delivered on every port now; the
     /// rule stays for the reason below.
     ///
@@ -580,7 +586,7 @@ const HELD_BYTES: usize = gs::ipc::MAX_BYTES;
 /// trip against a client that is actively holding the capability, not a long transaction.
 ///
 /// On a board whose cycle counter is not calibrated, `ticks_ms` floors to one quantum
-/// (`backlog/27`), so the budget collapses and every held request expires at once - the stack then
+/// (`backlog/not_required/27`), so the budget collapses and every held request expires at once - the stack then
 /// behaves as it did before the stash existed, which is the right way for it to fail.
 const HOLD_MS: u64 = 1_500;
 
@@ -1411,10 +1417,9 @@ const LOP_ACCEPT: u8 = 0;
 /// Listener: stop answering on this port and release the slot.
 ///
 /// **This has to be an explicit operation, and its absence was a real leak.** Dropping the client's
-/// capability does NOT tell the owner - the kernel revokes the holder's authority, but net-stack's
-/// listener table is its own state and nothing walks back from a dropped cap to it. So a `serve`
+/// capability does NOT tell the owner, which learns it only by asking (`release_unheld`). So a `net listen`
 /// that finished left the port registered forever, and after `MAX_LISTEN` runs the machine could
-/// never listen again until net-stack restarted. Found on the Pi 2: the second `serve 8080` was
+/// never listen again until net-stack restarted. Found on the Pi 2: the second `net listen 8080` was
 /// refused, which is exactly right and exactly unhelpful.
 ///
 /// The same rule `fs` follows for a file: the holder closes it, and the owner reclaims.
@@ -1431,7 +1436,8 @@ const COP_RECV: u8 = 0;
 const COP_SEND: u8 = 1;
 /// Connection: begin an orderly close.
 const COP_CLOSE: u8 = 2;
-/// Connection: report state, bytes readable, and bytes unacknowledged - without moving any of it.
+/// Connection: report state, bytes readable, bytes unacknowledged, the fault, and whether the peer is done sending
+/// and all of it is read - without moving any of it.
 const COP_STAT: u8 = 3;
 /// Connection: where this service's time has gone since its count began (`tcp::Spent`), and this connection's
 /// unacknowledged bytes, without moving any data: what `net speed` reports as the split between `nic-driver`,
@@ -1580,6 +1586,7 @@ fn tcp_transact(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp,
 
     t.stat_seen = 0; t.stat_matched = 0; t.stat_sent = 0;
     t.tx_n = 0; t.tx_log = [0u8; 24];
+    if !t.has_free_slot() { release_unheld(ctx, t); }
     let i = match t.connect(ctx, 1, dst, dport, net.peer_mac) { Some(i) => i, None => return Err(tcp::Fault::None) };
 
     // The opening SYN. Sent through the same path every other frame uses; the SYN-ACK comes back
@@ -1791,10 +1798,26 @@ const STREAM_BURST_MS: u64 = 4;
 /// here is 2 s, and a FIN exchange is a round trip or two, so 4 s covers both; a client asking for a
 /// connection waits 20 s for its answer.
 const CONNECT_SLOT_WAIT_MS: u64 = 4_000;
-/// How long a connection's client may leave it untouched before a connect that finds the table full may take
-/// its slot (`Tcp::reclaim_idle`). A client reading a download touches its connection many times a second, and
-/// one between two requests for a few seconds at most; fifteen is far past either.
-const RECLAIM_IDLE_MS: u64 = 15_000;
+/// Let go of every connection and listener nobody holds a capability to any more, and of a closed connection whose
+/// peer never lets it end (`tcp::ORPHAN_MS`): a program that is ended closes
+/// nothing, and the kernel knows its capabilities went with it (`gs::resource::held`, backlog/fixed/142). Asked only when
+/// something is refused for want of room, so a machine with room asks nothing.
+fn release_unheld(ctx: &ServiceContext, t: &mut tcp::Tcp) {
+    // An id this service does not own any more (`Err`) is one nobody can use either.
+    let held = |rid: u64| gs::resource::held(ctx, rid) == Ok(true);
+    while let Some((rid, idle, closed)) = t.release_unheld(ctx, held) {
+        let _ = gs::resource::revoke(ctx, rid);
+        ctx.log_fmt(format_args!(
+            "net-stack: released a connection {}, last used {} ms ago",
+            if closed { "closed by its program, whose peer never let it end" }
+            else { "nobody holds any more (its program ended without closing it)" }, idle));
+    }
+    while let Some((rid, port)) = t.unlisten_unheld(held) {
+        let _ = gs::resource::revoke(ctx, rid);
+        ctx.log_fmt(format_args!(
+            "net-stack: port {} is free again - nobody holds its listener any more (its program ended without closing it)", port));
+    }
+}
 
 /// How long ONE frame the poll step sends may wait on the driver.
 ///
@@ -1837,7 +1860,7 @@ const _: () = assert!(SLOW_PASS_MS > POLL_MS + POLL_BUDGET_MS,
 // **These collided, and hardware paid for it twice.** `HOLD_MS` (how long a displaced client
 // request is kept) and `POLL_BUDGET_MS` (how long a poll step may run) were both 500 ms, set an
 // hour apart and never compared: a request stashed at the START of a poll expired at exactly the
-// moment that poll finished. On a Pi 2 that ate the echo of a `serve` session - the board logged
+// moment that poll finished. On a Pi 2 that ate the echo of a `net listen` session - the board logged
 // `received 14 byte(s)`, held the reply request, dropped it, and the client timed out against a
 // connection that was working perfectly.
 //
@@ -1993,6 +2016,9 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
             report_spent(ctx, &mut t.spent);
         }
     }
+
+    // A PEER WAS REFUSED FOR WANT OF A SLOT: let go of what nobody holds, and its next SYN finds the room.
+    if t.wants_room(ctx) { release_unheld(ctx, t); }
 
     // Now let every live connection make its own progress: an acknowledgement owed, a retransmission
     // due, a window probe, a FIN to answer. This is the half that makes a connection able to outlive
@@ -2853,12 +2879,16 @@ fn link_notify(ctx: &ServiceContext, msg: &str) {
 ///
 /// **A poll that blocks longer than a client's patience is worse than a poll that is skipped.** On a
 /// Pi 2 the shell asked net-stack to send ten bytes, net-stack was inside a poll, and the client's
-/// five-second budget expired before it was answered: `serve: the echo was not accepted`, on a
+/// five-second budget expired before it was answered: `net listen: the echo was not accepted`, on a
 /// connection that was working perfectly. Bounded in work is not bounded in time (§26.6).
 fn nic_req_ms(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, ms: u64) -> Option<Message> {
     if pending.nic_absent(ctx) {
         return None;
     }
+    #[cfg(feature = "bad-network")]
+    let spoiled = badnet::sent(ctx, msg);
+    #[cfg(feature = "bad-network")]
+    let msg = spoiled.as_ref().unwrap_or(msg);
     let r = ctx.request_with_reply_ms_sifted("nic-driver", msg, ms, |m| {
         let badge = gs::resource::last_badge(ctx);
         match gs::ipc::take_sent_cap(ctx) {
@@ -2942,6 +2972,8 @@ fn nic_drain_ms(ctx: &ServiceContext, pending: &mut Displaced, ms: u64) -> Optio
             None => true,
         }
     });
+    #[cfg(feature = "bad-network")]
+    let r = r.map(|m| badnet::heard(ctx, m));
     reacquire_after(ctx, pending, r)
 }
 
@@ -2959,6 +2991,8 @@ fn nic_drain_ms(ctx: &ServiceContext, pending: &mut Displaced, ms: u64) -> Optio
 /// BLOCK instead of ask, which needs a protocol addition and is real work rather than a constant.
 fn nic_drain(ctx: &ServiceContext, pending: &mut Displaced) -> Option<Message> {
     let r = nic_req(ctx, pending, &Message::from_bytes(&[9u8]), LINK_SECS);
+    #[cfg(feature = "bad-network")]
+    let r = r.map(|m| badnet::heard(ctx, m));
     let empty = match r.as_ref() {
         Some(m) => { let p = m.payload_bytes(); p.is_empty() || p[0] == 0 }
         None    => true,
@@ -3082,7 +3116,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
     // state (Commandment VI). This struct IS the memory cost of TCP in this service, and its bounds
     // are the constants at the top of `tcp.rs`.
     //
-    // The clock is read ONCE, here, and its absence is reported once. `backlog/27`: a deadline built
+    // The clock is read ONCE, here, and its absence is reported once. `backlog/not_required/27`: a deadline built
     // from an uncalibrated clock collapses to now, so a stack that asked per-timer would silently
     // retransmit instantly and forever on a port without calibration.
     // The displaced-request counter, owned here for the same reason the TCP table is: a service holds
@@ -3288,7 +3322,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                 // to answer, so blocking is both correct and free.
                 //
                 // NO CALIBRATED CLOCK. `ticks_ms` floors to ONE QUANTUM when the counter is
-                // uncalibrated (`backlog/27`), so a bounded wait silently becomes a spin and this
+                // uncalibrated (`backlog/not_required/27`), so a bounded wait silently becomes a spin and this
                 // loop would ask the driver for frames as fast as it can be scheduled - saturating
                 // `nic-driver` and, behind it, the USB stack. That is the silent-clock trap the
                 // backlog item is about, and the honest response to a missing clock is to not use it.
@@ -3316,7 +3350,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                             slow_passes = slow_passes.saturating_add(1);
                             // BOUNDED BY RATE. Unbounded, this is one line per pass on any board
                             // where `ticks_ms` under-reports - an uncalibrated counter floors
-                            // to a quantum (`backlog/27`), which would make every pass look slow and
+                            // to a quantum (`backlog/not_required/27`), which would make every pass look slow and
                             // bury the console in its own report. The same shape as the drop reports,
                             // and for the same reason: never a latch (which hides the twentieth
                             // occurrence), never unbounded (which hides everything else).
@@ -3345,7 +3379,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     // `POLL_MS` no matter how busy this service is.
                     //
                     // **It used to run only when the timed receive EXPIRED, and hardware found what
-                    // that costs.** `serve` polls accept about ten times a second, which is roughly
+                    // that costs.** `net listen` polls accept about ten times a second, which is roughly
                     // the poll interval - so the timeout almost never fired, the poll almost never
                     // ran, and the machine stopped answering ARP while it was waiting to be
                     // connected to. The accept polling starved the very poll step that makes accept
@@ -3476,7 +3510,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
         //
         // It does. `pending.note` runs for EVERY message, and it had an explicit arm handing a badged
         // one the `HOLD_MS` constant - so `accept`, whose client waits twenty seconds, was put aside
-        // for 1500 ms and then dropped, and `serve` never saw a connection that had already arrived.
+        // for 1500 ms and then dropped, and `net listen` never saw a connection that had already arrived.
         // `HOLD_MS`'s own comment had diagnosed exactly this for the named path and stopped one path
         // short: "a constant cannot know a client's deadline, so it stopped guessing and the client
         // now says." Now both say.
@@ -3498,10 +3532,10 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                 _ => (pl_raw, Reply { cap: reply_cap, tag: None }),
             },
         };
-        // ARRIVAL RECEIPT for the ops a person waits on, and ONLY those: `tcp`, `serve`'s listen, and a
+        // ARRIVAL RECEIPT for the ops a person waits on, and ONLY those: `tcp`, `net listen`'s listen, and a
         // connect (op 23), which opens one connection per conversation.
         //
-        // `tcp` and `serve`'s listen are typed by hand and answered in one round trip, so one line
+        // `tcp` and `net listen`'s listen are typed by hand and answered in one round trip, so one line
         // each is no flood - unlike the status and accept polls, which run ten times a second and are
         // deliberately left silent. Its whole job is to separate "the request never reached dispatch"
         // from "it reached dispatch and the work went wrong", which on a Wyse could not be told apart:
@@ -3834,7 +3868,8 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                         resp[1..3].copy_from_slice(&rd.to_le_bytes());
                         resp[3..5].copy_from_slice(&un.to_le_bytes());
                         resp[5] = c.fault as u8;
-                        6
+                        resp[6] = c.peer_done() as u8;
+                        7
                     }
                     // Sixteen little-endian u32s, in the order `gs::net::Spent` reads them: milliseconds and
                     // counts, never ticks, so the client needs no clock of this service's. A first byte of 1
@@ -3933,7 +3968,13 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
             } else { None };
             let mut granted = false;
             if let Some((rid, cap)) = minted {
-                if tcpst.listen(port, rid) {
+                // Refused, the port or the slot may be a program's that ended without closing it: let those go and
+                // ask once more.
+                let listening = tcpst.listen(port, rid) || {
+                    release_unheld(&ctx, &mut tcpst);
+                    tcpst.listen(port, rid)
+                };
+                if listening {
                     granted = gs::cap::duplicate(&ctx, cap).ok()
                         .map(|c| reply.send_with_cap(&ctx, c, &[1]))
                         .unwrap_or(false);
@@ -4114,6 +4155,8 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     else if by_mask == Some(false) { "off the subnet, via the gateway" }
                     else { "via the gateway" }));
                 let net = tcp::Net { our_mac, peer_mac, our_ip };
+                // A FULL TABLE MAY HOLD WHAT NOBODY OWNS: connections of programs that were ended without closing them.
+                if !tcpst.has_free_slot() { release_unheld(&ctx, &mut tcpst); }
                 // A FULL TABLE THAT IS EMPTYING IS WAITED FOR, briefly. The connection before this one is
                 // often still closing when its client's next command asks for a new one - a client that
                 // ran `godspeed check` and then `godspeed list available` found both slots held by
@@ -4134,16 +4177,6 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     ctx.log_fmt(format_args!("net-stack: connect waited {} ms for a closing connection's slot - {}", waited,
                         if tcpst.has_free_slot() { "freed" } else { "still full" }));
                     if !tcpst.has_free_slot() { tcpst.log_slots(&ctx); }
-                }
-                // STILL FULL: a connection whose client has not used it in RECLAIM_IDLE_MS was abandoned - its program
-                // was ended without closing it - and its slot is taken for this one. Said, with how long it sat.
-                if !tcpst.has_free_slot() {
-                    if let Some((rid, idle)) = tcpst.reclaim_idle(&ctx, RECLAIM_IDLE_MS) {
-                        let _ = gs::resource::revoke(&ctx, rid);
-                        ctx.log_fmt(format_args!(
-                            "net-stack: the connection table was full - released one its client had not used for {} s (a program ended without closing it)",
-                            idle / 1000));
-                    }
                 }
                 match gs::resource::mint(&ctx, RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT) {
                     Ok((crid, cap)) => {

@@ -138,11 +138,39 @@ consecutive clean `selfcheck` runs on a good stick is the bar.
 
 ---
 
+## Booting over the network, for development
+
+A new image without moving the card: build it, then one command, about a minute. For a network you trust: nothing checks who
+answers.
+
+**Make the card, once.** It is an ordinary boot card (Part 1) with two files renamed.
+
+1. Copy the whole card into `build/pi-card` on the PC. The firmware is sent from there.
+2. On the card, rename `config.txt` to `config.txt.off` and `start.elf` to `start.elf.off`. Leave `bootcode.bin`.
+3. Add an empty file named `UART`, and the boot loader prints on the serial line.
+
+**Boot it.** The network cable must be in, and the PC on the same network.
+
+```
+py scripts/board_console.py open --allow-danger
+py scripts/board.py pi2 --development
+py scripts/pi_netboot.py
+```
+
+The first line stays open in a window of its own. Add `--power` to the last when the board is off or not answering, and switch it
+on when told to.
+
+**To undo it,** give the two files their names back. Until then the card boots nothing without the PC, on a Pi 4 either if it is
+a card for both, because `config.txt` is the switch.
+
+---
+
 ## Troubleshooting the boot
 
 | Symptom | Meaning |
 |---------|---------|
 | Red LED on, green LED doing nothing, **no serial output** | The firmware cannot read the card - bad FAT partition, or missing/incompatible firmware files. Re-image the card (Part 1). |
+| Rainbow screen on a card made for network boot | The firmware arrived and the kernel did not. Run `py scripts/pi_netboot.py --power` and switch the board off and on. |
 | Serial prints `_start reached` then stops | Our kernel faulted early - a real kernel bug, not a media problem. |
 | `gsh>` prompt but `storage-unavailable` / no `drives` | No USB stick, or it is not enumerating. Check it is attached; try Part 2 on a known-good stick. |
 | Green + red LEDs, nothing on screen or serial, card won't mount in the PC either | The SD card itself has failed or corrupted. Re-image it (Part 1); if it will not take an image, use a different card. |

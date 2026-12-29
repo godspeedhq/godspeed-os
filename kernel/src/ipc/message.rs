@@ -67,7 +67,89 @@ impl core::fmt::Debug for Message {
     }
 }
 
+#[cfg(creusot)]
+use creusot_std::macros::logic;
+
 impl Message {
+    /// Says no more than it can hold. Compiled only for the proofs (`tests/creusot`), as [`Message::same`] is.
+    #[cfg(creusot)]
+    #[logic(open)]
+    pub fn sound(self) -> bool {
+        pearlite! { self.payload_len@ <= MAX_MESSAGE_SIZE@ }
+    }
+
+    /// The same message: every field, and every payload byte within the length. The bytes past it are no part of a
+    /// message, and nothing reads them.
+    #[cfg(creusot)]
+    #[logic(open)]
+    pub fn same(self, o: Message) -> bool {
+        pearlite! {
+            self.payload_len == o.payload_len
+                && (forall<i> 0 <= i && i < o.payload_len@ ==> self.payload@[i] == o.payload@[i])
+                && self.caps == o.caps && self.cap_count == o.cap_count
+                && self.badge_id == o.badge_id && self.badge_right == o.badge_right
+                && self.sender_controls == o.sender_controls && self.sender_packages == o.sender_packages
+                && self.sender_ep == o.sender_ep && self.sender_gen == o.sender_gen && self.call == o.call
+        }
+    }
+
+    /// A message holding nothing. What a queue place, a reply place and a receiver's buffer start as.
+    pub const fn empty() -> Self {
+        Self {
+            payload: [0u8; MAX_MESSAGE_SIZE], payload_len: 0, caps: [None; MAX_EMBEDDED_CAPS], cap_count: 0,
+            badge_id: 0, badge_right: 0, sender_controls: false, sender_packages: false, sender_ep: 0, sender_gen: 0, call: 0,
+        }
+    }
+
+    /// Become a copy of `src`, copying only the bytes it SAYS it carries.
+    ///
+    /// **Why not assignment.** `*self = *src` moves all 4 KiB whatever the length, and a message was moved that
+    /// way five or six times between a sender and a receiver: a ONE-byte message cost about 45 us to send and
+    /// receive on the VisionFive, against 4 us to find a queue empty. What is left behind past `payload_len` is
+    /// never read: `payload_bytes` is the only way to a payload, and it stops there.
+    ///
+    /// Every field is named, so a new one that is not copied is a compile error.
+    ///
+    /// Proved by Creusot (`tests/creusot`): the copy never says it holds more than it can, and is the same message.
+    #[cfg_attr(creusot, creusot_std::macros::ensures((^self).sound()))]
+    #[cfg_attr(creusot, creusot_std::macros::ensures(src.sound() ==> (^self).same(*src)))]
+    pub fn copy_from(&mut self, src: &Message) {
+        let Message { payload, payload_len, caps, cap_count, badge_id, badge_right, sender_controls, sender_packages,
+                      sender_ep, sender_gen, call } = src;
+        let n = if *payload_len < MAX_MESSAGE_SIZE { *payload_len } else { MAX_MESSAGE_SIZE };
+        let (to, from): (&mut [u8], &[u8]) = (&mut self.payload, payload);
+        to[..n].copy_from_slice(&from[..n]);
+        self.payload_len = n;
+        self.caps = *caps;
+        self.cap_count = *cap_count;
+        self.badge_id = *badge_id;
+        self.badge_right = *badge_right;
+        self.sender_controls = *sender_controls;
+        self.sender_packages = *sender_packages;
+        self.sender_ep = *sender_ep;
+        self.sender_gen = *sender_gen;
+        self.call = *call;
+    }
+
+    /// Hold `bytes` and nothing else: no capability, badge, sender or call.
+    pub fn set_payload(&mut self, bytes: &[u8]) -> Result<(), IpcError> {
+        if bytes.len() > MAX_MESSAGE_SIZE {
+            return Err(IpcError::MessageTooLarge);
+        }
+        self.payload[..bytes.len()].copy_from_slice(bytes);
+        self.payload_len = bytes.len();
+        self.caps = [None; MAX_EMBEDDED_CAPS];
+        self.cap_count = 0;
+        self.badge_id = 0;
+        self.badge_right = 0;
+        self.sender_controls = false;
+        self.sender_packages = false;
+        self.sender_ep = 0;
+        self.sender_gen = 0;
+        self.call = 0;
+        Ok(())
+    }
+
     pub fn new(payload: &[u8]) -> Result<Self, IpcError> {
         if payload.len() > MAX_MESSAGE_SIZE {
             return Err(IpcError::MessageTooLarge);
@@ -87,6 +169,11 @@ impl Message {
         };
         msg.payload[..payload.len()].copy_from_slice(payload);
         Ok(msg)
+    }
+
+    /// Does this message carry a capability to the resource `id` in its life `gen`? (`ResourceHeld`, CLAUDE.md 7.10)
+    pub fn carries(&self, id: crate::capability::cap::ResourceId, gen: crate::capability::generation::Generation) -> bool {
+        self.caps.iter().flatten().any(|c| c.names(id, gen))
     }
 
     pub fn payload_bytes(&self) -> &[u8] {
@@ -174,6 +261,61 @@ mod tests {
         let s = format!("{:?}", m);
         assert_eq!(s, "Message { payload_len: 14, cap_count: 0 }");
         assert!(!s.contains("SECRET"));
+    }
+
+    /// A message with something in every field, none of it another's.
+    fn full(byte: u8, len: usize) -> Message {
+        use crate::capability::{cap::{Capability, ResourceId}, generation::Generation, rights::Rights};
+        let mut m = Message::new(&vec![byte; len]).unwrap();
+        let b = byte as u64;
+        m.caps[0] = Some(Capability { resource_id: ResourceId(b), rights: Rights::SEND, generation: Generation(b as u32), call: 0 });
+        m.cap_count = 1;
+        m.badge_id = b + 1;
+        m.badge_right = byte;
+        m.sender_controls = true;
+        m.sender_packages = true;
+        m.sender_ep = b + 2;
+        m.sender_gen = b as u32 + 3;
+        m.call = b as u32 + 4;
+        m
+    }
+
+    fn fields(m: &Message) -> (Vec<u8>, bool, usize, u64, u8, bool, bool, u64, u32, u32) {
+        (m.payload_bytes().to_vec(), m.caps[0].is_some(), m.cap_count, m.badge_id, m.badge_right, m.sender_controls,
+         m.sender_packages, m.sender_ep, m.sender_gen, m.call)
+    }
+
+    /// A long message's place taken by a short one: the short one is all there is to read, and nothing of the
+    /// long one - a byte, a capability, a badge, a sender - comes with it.
+    #[test]
+    fn copy_from_leaves_nothing_of_what_was_there() {
+        let mut place = Message::empty();
+        place.copy_from(&full(7, MAX_MESSAGE_SIZE));
+        assert_eq!(fields(&place), fields(&full(7, MAX_MESSAGE_SIZE)));
+        let short = Message::new(b"ab").unwrap();
+        place.copy_from(&short);
+        assert_eq!(fields(&place), fields(&short));
+        place.copy_from(&full(9, 3));
+        place.copy_from(&Message::empty());
+        assert_eq!(fields(&place), fields(&Message::empty()));
+    }
+
+    /// `set_payload` is a fresh message, and a refused one changes nothing.
+    #[test]
+    fn set_payload_holds_the_bytes_and_nothing_else() {
+        let mut m = full(7, 100);
+        assert_eq!(m.set_payload(&vec![0; MAX_MESSAGE_SIZE + 1]), Err(IpcError::MessageTooLarge));
+        assert_eq!(fields(&m), fields(&full(7, 100)));
+        m.set_payload(b"xyz").unwrap();
+        assert_eq!(fields(&m), fields(&Message::new(b"xyz").unwrap()));
+    }
+
+    /// The largest message there is arrives whole, its last byte too.
+    #[test]
+    fn copy_from_copies_the_last_byte() {
+        let mut m = Message::empty();
+        m.copy_from(&full(5, MAX_MESSAGE_SIZE));
+        assert_eq!(m.payload_bytes()[MAX_MESSAGE_SIZE - 1], 5);
     }
 
     // --- property tests (§8.5 size enforcement) -----------------------------

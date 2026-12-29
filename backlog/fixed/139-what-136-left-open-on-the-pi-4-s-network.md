@@ -1,6 +1,6 @@
 # 139. What 136 left open on the Pi 4's network: a panic at quit, a link change, empty event frames, a dead holder
 
-**Status: CLOSED (2026-12-22).** Items 1 to 3 fixed and carded; item 4 moved to `backlog/142`, the
+**Status: CLOSED (2026-12-22).** Items 1 to 3 fixed and carded; item 4 moved to `backlog/fixed/142`, the
 operator's choice of the kernel. Opened 2026-12-21. Opened on the operator's word, when `backlog/fixed/136` closed with these four
 recorded in it: "Do the 4 as a new backlog (you can link it to 136) and lets close it entirely." Each was seen on
 the Pi 4 cards of 2026-12-21; the evidence below is quoted from `backlog/fixed/136`, where each was first written
@@ -43,6 +43,15 @@ one quit in three showed it before. At each quit `kill_task ... 'godspeed-pm' fr
 **Recorded, not changed here:** the 32-bit ARM port's doorbell has the same shape (`arch/arm/irq.rs`, "a
 core that is running a task picks it up at its next tick"), deliberately, after a wedge; RISC-V not yet
 checked. Those are ports this item did not see fail.
+
+**Closed on both since (`f382a6a7`, 2026-12-24), in the neutral kernel:** a receive that fails in a task already killed
+no longer returns to it. In QEMU 39 such lines became 0 on the Pi 2 image and 87 became 0 on RISC-V. **Carded on the
+Pi 2:** 20 rounds of `chaos max-carnage all-services`, 144 kills, no `PANIC in service` line. **And on the VisionFive (2026-12-26,
+image built from `94470896`):** 20 rounds, 145 kills, no such line, where the image before the fix printed 5 in 10
+rounds and 64 kills. Afterwards all 14 services were up, 3 of 3 pings answered by cable, and `drives check` found the
+disk consistent.
+The image without the card script (`4d01837a`), same day: `selfcheck` 678 passed and 0 failed, then 20 rounds and 141
+kills with no such line, then the same checks passed.
 
 ## 2. A link that changes mid-connection is not followed
 
@@ -166,7 +175,7 @@ cause. **Two ways, both touching authority (CLAUDE.md 7.10, 4.4), so the operato
 a delegated resource's last capability is gone, or the supervisor tells net-stack a client died. Designed and
 put to the operator before anything is built.
 
-**Chosen 2026-12-22, and moved to `backlog/142`.** The operator: "Between 1 and 3, lets apply first principles
+**Chosen 2026-12-22, and moved to `backlog/fixed/142`.** The operator: "Between 1 and 3, lets apply first principles
 to the spirit of Godspeed", then "Lets go for the kernel". The kernel is the only part of the system that
 knows a capability's end; reporting it is mechanism, and the owner learns which resource, not who held it.
 The supervisor's route was set aside because it needs identity. The shell asking a program to quit before

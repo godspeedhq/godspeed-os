@@ -8,6 +8,7 @@
      table afterwards, and authorises nothing - a stale capability on arrival (`flight_stale_never_valid`).
 -/
 import Tests.Capabilities
+import MISCIS.Proofs.Held
 
 namespace MISCIS.Tests.Flight
 open MISCIS MISCIS.Tests Rights
@@ -88,5 +89,14 @@ theorem stale_on_arrival : (k6.c.tasks T0).caps S3 = some copy ∧ ¬ Live k6.c 
   refine ⟨by decide, ?_⟩
   have hr : k5.c.res copy.rid = some ⟨3, .dead⟩ := by decide
   exact flight_stale_never_valid reach_k5 (FStar.tail (FStar.refl _) step6) hr (by decide)
+
+/-! ## What `Gone` sees (`ResourceHeld`, Proofs/Held.lean): a capability in a table, and one in no table at all -/
+
+theorem held_in_a_table : ¬ Gone f3 101 st1.counter := by
+  intro h; exact h.1 T0 S3 copy (by decide) (by decide) rfl rfl (by unfold Usable; decide)
+
+/-- The case a look at the tables alone would miss: `copy` has left the sender's slot and is in no table yet. -/
+theorem held_in_flight : ¬ Gone f4 101 st1.counter := by
+  intro h; exact h.2 copy (by simp [f4]) rfl rfl (by unfold Usable; decide)
 
 end MISCIS.Tests.Flight

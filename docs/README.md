@@ -52,7 +52,9 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `aarch64.md` | The Raspberry Pi 4 (AArch64) port |
 | `arm32-status.md` | The Raspberry Pi 2 (ARMv7) port: build, boot, gotchas |
 | `arm32-usb-userspace.md` | Moving the DWC2 USB stack out of the arm32 kernel into `services/dwc2` |
+| `connecting.md` | Every machine here: its cable, how to see and type on it, and the commands that start it on a new build |
 | `pi2-deploy.md` | Preparing the Pi 2's boot card and storage stick |
+| `pi4-netboot.md` | Booting a Pi 4 over the network: the one change to its boot loader, and the command |
 | `hw-bare-metal-freeze-j5005.md` | The Wyse 5070 (J5005) boot freeze. Resolved |
 | `hardware-design.md` | The `hardware` utility (`utilities/58_hardware.md`) |
 | **Drivers** | |

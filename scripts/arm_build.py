@@ -89,8 +89,8 @@ def _has_alias(elf):
 
 def trim_elf(b):
     """The copy of a service ELF the supervisor embeds (`services/supervisor/build.rs`, `trim_elf`): the header,
-    the program headers and every segment's bytes, cut after the last of them, with the section header table's
-    offset, count and name index zeroed. Computed here the same way, so the check below still compares the
+    the program headers and the bytes of each loaded segment packed one after another, with the section header
+    table's offset, count and name index zeroed. Computed here the same way, so the check below still compares the
     image against the artifact this build produced."""
     import struct
     if b[:4] != b"ELF" or b[5] != 1:
@@ -98,21 +98,35 @@ def trim_elf(b):
     if b[4] == 1:
         phoff, = struct.unpack_from("<I", b, 0x1C)
         phentsize, phnum = struct.unpack_from("<HH", b, 0x2A)
-        shoff_at, shnum_at, shstrndx_at, wide = 0x20, 0x30, 0x32, False
+        shoff_at, shnum_at, shstrndx_at, off_at, size_at, align_at, word = 0x20, 0x30, 0x32, 4, 0x10, 0x1C, "<I"
     else:
         phoff, = struct.unpack_from("<Q", b, 0x20)
         phentsize, phnum = struct.unpack_from("<HH", b, 0x36)
-        shoff_at, shnum_at, shstrndx_at, wide = 0x28, 0x3C, 0x3E, True
-    end = phoff + phentsize * phnum
+        shoff_at, shnum_at, shstrndx_at, off_at, size_at, align_at, word = 0x28, 0x3C, 0x3E, 8, 0x20, 0x30, "<Q"
+    out = bytearray(b[:phoff + phentsize * phnum])
+    segments = []
     for i in range(phnum):
         ph = phoff + i * phentsize
-        if wide:
-            off, = struct.unpack_from("<Q", b, ph + 8); size, = struct.unpack_from("<Q", b, ph + 0x20)
-        else:
-            off, = struct.unpack_from("<I", b, ph + 4); size, = struct.unpack_from("<I", b, ph + 0x10)
-        end = max(end, off + size)
-    out = bytearray(b[:end])
-    out[shoff_at:shoff_at + (8 if wide else 4)] = bytes(8 if wide else 4)
+        kind, = struct.unpack_from("<I", b, ph)
+        off, = struct.unpack_from(word, b, ph + off_at)
+        size, = struct.unpack_from(word, b, ph + size_at)
+        segments.append((ph, kind, off, size))
+    moved = []
+    for ph, kind, off, size in segments:
+        if kind != 1:                               # PT_LOAD
+            continue
+        moved.append((off, size, len(out)))
+        struct.pack_into(word, out, ph + off_at, len(out))
+        struct.pack_into(word, out, ph + align_at, 1)
+        out += b[off:off + size]
+    for ph, kind, off, size in segments:
+        if kind == 1:
+            continue
+        now = next((n + off - o for o, s, n in moved if size > 0 and o <= off and off + size <= o + s), None)
+        struct.pack_into(word, out, ph + off_at, now or 0)
+        if now is None:
+            struct.pack_into(word, out, ph + size_at, 0)
+    out[shoff_at:shoff_at + struct.calcsize(word)] = bytes(struct.calcsize(word))
     out[shnum_at:shnum_at + 2] = bytes(2)
     out[shstrndx_at:shstrndx_at + 2] = bytes(2)
     return bytes(out)
@@ -188,6 +202,8 @@ def main():
                     help="TEST IMAGE (backlog/fixed/144): the supervisor that starts the storage driver never hears "
                          "of the USB disk, so there is no storage until that supervisor is killed "
                          "(`chaos kill-storm supervisor 1`) and the next one adopts the driver")
+    ap.add_argument("--remote", action="store_true",
+                    help="TEST IMAGE (backlog/148): also embed `remote` and `remote-shell`, logging in over SSH")
     ap.add_argument("--qemu", action="store_true",
                     help="target QEMU emulation (identity DWC2 DMA in services/dwc2); "
                          "default is real-Pi hardware (VideoCore bus alias)")
@@ -217,6 +233,8 @@ def main():
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import build_gates
     build_gates.run_all()
+    # Set either way: the shell lists `remote`'s crates only in an image that holds them (`about sbom`).
+    os.environ["GODSPEED_REMOTE"] = "1" if args.remote else ""
 
     # 1. Cross-compile every ARM-ported service to armv7 so build.rs can embed them.
     #    The Pi 2 is a bare-metal target (no QEMU control port), so the supervisor is built with its
@@ -237,6 +255,10 @@ def main():
     if args.examples:
         for ex in ["hello", "stdlib-hello", "cap-grant", "e1000", "driver-skeleton"]:
             run(["cargo", "build", "-p", ex, "--target", TARGET] + rel)
+    # `remote` and `remote-shell` (backlog/148), in no ordinary image yet.
+    if args.remote:
+        run(["cargo", "build", "-p", "remote", "--target", TARGET] + rel)
+    built = ARM_SERVICES + (["remote"] if args.remote else [])
     ordered = [s for s in ARM_SERVICES if s != "supervisor"] +               (["supervisor"] if "supervisor" in ARM_SERVICES else [])
     for svc in ordered:
         feats = []
@@ -245,7 +267,8 @@ def main():
             # `osdev test examples` uses, so what is proven here is the same thing proven there.
             feats = ["--features",
                      "bare-metal" + (",examples-test" if args.examples else "")
-                                  + (",report-lost-test" if args.report_lost else "")]
+                                  + (",report-lost-test" if args.report_lost else "")
+                                  + (",remote-test" if args.remote else "")]
         elif svc == "dwc2" and args.qemu:
             feats = ["--features", "qemu"]
         elif svc == "fs" and args.crash_window:
@@ -272,7 +295,7 @@ def main():
     # 1a2. THE SUPERVISOR MUST BE NEWER THAN EVERYTHING IT EMBEDS - ordering made enforceable.
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import embed_order_check
-    embed_order_check.enforce(ROOT, TARGET, profile, ARM_SERVICES)
+    embed_order_check.enforce(ROOT, TARGET, profile, built)
 
     # 1b. EVERY SERVICE MUST FIT ITS OWN STACK.
     #
@@ -300,7 +323,7 @@ def main():
     # frame, only the one somebody thought to look at.
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import stack_fit_check
-    stack_fit_check.enforce(objdump, ROOT, TARGET, profile, ARM_SERVICES, stack_limit)
+    stack_fit_check.enforce(objdump, ROOT, TARGET, profile, built, stack_limit)
 
     # 2. Build the kernel (embeds the service ELFs) with the chosen boot path.
     #

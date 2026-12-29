@@ -83,6 +83,7 @@ const FC_AUTH: u8 = 0xB0;
 const FC_ASSOC_REQ: u8 = 0x00;
 const FC_ASSOC_RESP: u8 = 0x10;
 const FC_DEAUTH: u8 = 0xC0;
+const FC_DISASSOC: u8 = 0xA0;
 /// Element ID of the RSN element (WPA2), and the OUI and suite type of CCMP in it.
 const EID_RSN: u8 = 48;
 const SUITE_CCMP: [u8; 4] = [0x00, 0x0F, 0xAC, 4];
@@ -256,6 +257,15 @@ pub fn assoc_request(
     at += rsn.len();
     out[at..at + extra.len()].copy_from_slice(extra);
     Some(at + extra.len())
+}
+
+/// The access point `bssid` ending the association with `us`, or with everyone: a deauthentication or a disassociation,
+/// as its first byte (0xC0 or 0xA0) and its reason. Anything else, or one cut short, is `None`.
+pub fn ended_by(f: &[u8], bssid: &[u8; 6], us: &[u8; 6]) -> Option<(u8, u16)> {
+    if f.len() < DEAUTH_LEN || (f[0] != FC_DEAUTH && f[0] != FC_DISASSOC) || f[10..16] != *bssid {
+        return None;
+    }
+    (f[4..10] == *us || f[4..10] == [0xFF; 6]).then(|| (f[0], u16::from_le_bytes([f[24], f[25]])))
 }
 
 /// A deauthentication (9.3.3.13) with `reason` - 3, "leaving", for a station that is going.
@@ -476,6 +486,13 @@ mod tests {
         let mut d = [0u8; DEAUTH_LEN];
         assert_eq!(deauth(&us, &ap, 7, 3, &mut d), 26);
         assert_eq!((d[0], d[24], d[25]), (0xC0, 3, 0));
+        // The same frame the other way is the access point ending it; ours, or another station's, is not.
+        assert_eq!(ended_by(&d, &ap, &us), None);
+        deauth(&ap, &us, 7, 4, &mut d);
+        d[16..22].copy_from_slice(&ap);
+        assert_eq!(ended_by(&d, &ap, &us), Some((0xC0, 4)));
+        assert_eq!(ended_by(&d, &ap, &[9; 6]), None);
+        assert_eq!(ended_by(&d[..25], &ap, &us), None);
     }
 
     #[test]

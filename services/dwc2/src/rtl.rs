@@ -56,7 +56,7 @@
 use godspeed::driver::Registers;
 use crate::parts::Parts;
 use godspeed::{ipc::Message, ServiceContext};
-use godspeed_usb::usbdev;
+use godspeed_usb::{devlist, usbdev};
 use godspeed as gs;
 use gs::cap::Cap;
 use gs::driver::{delay, wait::{self, Budget}};
@@ -107,11 +107,8 @@ pub struct Radio {
     ring_n: usize,
     /// When the ring last filled, for `RxStats::full_ms`.
     full_at: Option<wait::Since>,
-    /// The driver asked for a replug (`usbfn::OP_REPLUG`); the main loop does it once the answer is sent.
+    /// Its driver says it has stopped answering (`usbfn::OP_REPLUG`); the main loop acts once the answer is sent.
     pub replug_asked: bool,
-    /// Whether one may be done now: true at a bind, and false on the bind after a replug once the main
-    /// loop's bound (`REPLUG_MAX`) is spent.
-    pub replug_allowed: bool,
     /// Consecutive transaction errors on the IN, for `RX_ERROR_TRIES`.
     errs_run: u32,
     pub stats: RxStats,
@@ -226,7 +223,7 @@ pub fn bind(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, vid
     Radio {
         t: *t, vid, pid, gen, ep_in: e.ep_in, in_mps: e.in_mps, rx: Rx::Off, pid_in: chan::PID_DATA0, note_owed: false, driver_gone: false,
         sync_bulk: false, sync_radio: false, last_req: None, ring_len: [0; RX_SLOTS], ring_at: [None; RX_SLOTS], ring_head: 0, ring_n: 0, full_at: None,
-        replug_asked: false, replug_allowed: true,
+        replug_asked: false,
         errs_run: 0, stats: RxStats::default(),
         outs: e.outs, n_out: e.n_out, out_mps: e.out_mps, pid_out: [chan::PID_DATA0; MAX_OUT],
         tx: TxStats::default(),
@@ -475,9 +472,7 @@ fn bulk_in_request(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, r: &mut 
                 r.stats.held_ms = r.stats.held_ms.saturating_add(ms);
                 r.stats.held_max_ms = r.stats.held_max_ms.max(ms);
             }
-            for (i, b) in out[2..2 + len].iter_mut().enumerate() {
-                *b = dma.radio_rx.read8(slot * RX_SLOT + i);
-            }
+            dma.radio_rx.read_into(slot * RX_SLOT, &mut out[2..2 + len]);
             n = len;
             r.ring_head = (slot + 1) % RX_SLOTS;
             r.ring_n -= 1;
@@ -511,9 +506,7 @@ fn bulk_out(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, r: &mut Radio, 
     if idx >= r.n_out || data.is_empty() || data.len() > usbfn::BULK_OUT_MAX {
         return usbfn::ST_BAD_REQUEST;
     }
-    for (i, &b) in data.iter().enumerate() {
-        dma.radio_tx.write8(i, b);
-    }
+    dma.radio_tx.write_from(0, data);
     let sent = crate::msc::bulk_xfer(ctx, mmio, &r.t, r.out_mps, false, r.outs[idx],
                                      dma.radio_tx.phys() as u32, data.len() as u32, RADIO_TX_BUDGET_MS,
                                      &mut r.pid_out[idx]);
@@ -656,6 +649,19 @@ pub fn report_storage(ctx: &ServiceContext, present: bool) {
     }
 }
 
+/// Every device on this host's sockets, to the supervisor, for `hardware usb` (`devlist`). As the reports above, but
+/// what is lost with it is only what the shell shows.
+pub fn report_list(ctx: &ServiceContext, list: &devlist::List) {
+    let mut b = [0u8; devlist::LEN_MAX];
+    let n = list.encode(usbdev::HOST_DWC2, &mut b);
+    let msg = Message::from_bytes(&b[..n]);
+    let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()
+        || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
+    if !sent {
+        ctx.log("dwc2-svc: could not send the supervisor the list of USB devices - `hardware usb` shows the last one until the next");
+    }
+}
+
 /// Where the reports go: the supervisor decides which driver a device gets.
 const SUPERVISOR: &str = "supervisor";
 
@@ -738,12 +744,8 @@ pub fn serve(
         (usbfn::OP_CONTROL, Some(r)) => control(ctx, mmio, dma, &r.t, p, CONTROL_TRIES, &mut out),
         (usbfn::OP_CONTROL_ONCE, Some(r)) => control(ctx, mmio, dma, &r.t, p, 1, &mut out),
         (usbfn::OP_REPLUG, Some(r)) => {
-            out[1] = if r.replug_allowed {
-                r.replug_asked = true;
-                usbfn::ST_OK
-            } else {
-                usbfn::ST_FAILED
-            };
+            r.replug_asked = true;
+            out[1] = usbfn::ST_OK;
             2
         }
         _ => {

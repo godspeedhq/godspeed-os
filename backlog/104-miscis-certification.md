@@ -1,6 +1,6 @@
-# 104. MISCIS certification readiness: make the kernel independently assessable
+# 104. MISCIS and supervisor certification readiness: make the trusted base independently assessable
 
-**Status: OPEN (2026-12-12).** A long-term programme, opened at the operator's request. Post-v1 in aim, and it
+**Status: OPEN (2026-12-12; the supervisor and the two together added 2026-12-28).** A long-term programme, opened at the operator's request. Post-v1 in aim, and it
 must never delay v1: Phase 0 is the only part that runs before v1, and only because it costs nothing and blocks
 nothing. MISCIS is not certified or assessed against anything, and no item here may be cited as if it were.
 
@@ -8,9 +8,18 @@ The reasoning (the boundary, the pathways, the evidence that exists, the gap ana
 strategy and the register of external dependencies) is `docs/miscis-certification.md`. This entry holds the
 work items and their status. The brief, as given, is recorded at the end.
 
-## Scope, in one paragraph
+## Scope
 
-The kernel only: `kernel/`, every port's `arch/<isa>`, its `unsafe` and assembly, MISCIS-Lean and the other
+**Three cases, kept apart** (`docs/miscis-certification.md` section 2):
+
+- **A. MISCIS**, the kernel, for ANY supervisor, a hostile one included.
+- **B. The supervisor**, the policy the kernel cannot vouch for.
+- **C. The two together**, on one named machine.
+
+Case A is the first, and is described next; B and C are the items of Phase 1S. A finding against B never lowers what A
+claims, and a claim that needs B is not written as one of A's.
+
+**Case A.** The kernel only: `kernel/`, every port's `arch/<isa>`, its `unsafe` and assembly, MISCIS-Lean and the other
 kernel verification artefacts, and the hardware and compiler assumptions they rest on. Not the supervisor's
 implementation, drivers, `fs`, networking, the package manager, applications or any other service. Where one
 of those matters to a kernel guarantee, the guarantee names it as an assumption or an interface obligation.
@@ -34,7 +43,7 @@ a status.
 **Reuse before adding.** Where the repository already does part of an item, the item says what and builds on
 it. Items already tracked elsewhere are referenced, not duplicated: `backlog/24` (adversarial faults on one
 port), `backlog/34` (no non-x86 storage in QEMU), `backlog/90` (adversarial verification and its programme),
-`backlog/39` (a reset that is a spin loop).
+`backlog/not_required/39` (a reset that is a spin loop).
 
 ---
 
@@ -210,6 +219,69 @@ OPEN.
 
 ---
 
+## Phase 1S: the supervisor, and the two together (post-v1; the same rules)
+
+Added 2026-12-28. The supervisor is in the trusted base (CLAUDE.md 6.1): it holds restart and name authority and supplies the
+image of every service. Leaving it out made the kernel's claims clean, and left the question a user has unanswered.
+
+**MC-1S.1 The supervisor's assurance case.**
+Objective: the obligations `SV-*` of `verification/supervisor/discovery.md` as claims with evidence: what is granted, under
+which name, from which bytes, how often, and to whom the supervisor listens. Its decisions are first separated from its calls
+where the discovery report says they are mixed. Priority P1. Depends on MC-1.1. Acceptance: each obligation is proved, tested or
+recorded as neither. Evidence: the claims and what backs them. Effort XL. Cost C0. Objective FC, SA. Status PARTIAL: the
+obligations are written, and who may command the supervisor is fixed and pinned (`backlog/fixed/118`, A18). Nothing is proved.
+
+**MC-1S.2 What survives a bad supervisor.**
+Objective: one table: for each security property, whether the kernel holds it alone, or it needs a correct supervisor, another
+component, or the hardware; and what remains when the supervisor is compromised, broken, restarting or out of resources.
+Priority P1, and first, since it is reading and not building. Depends on nothing. Acceptance: every property of the registry has
+a row, and each "survives" names its theorem or test. Evidence: the table. Effort M. Cost C0. Objective SA. Status OPEN.
+
+**MC-1S.3 The composed case, on one machine.**
+Objective: the claims that need both, for the profile MC-1.8 chooses. Two correct parts are not taken to make a correct whole.
+Priority P2. Depends on MC-1S.1, MC-1S.2, MC-1.8. Acceptance: every claim names everything it trusts, including the components in
+"What the composed case has to admit" below. Evidence: the case. Effort L. Cost C0. Objective SA. Status OPEN.
+
+**MC-1S.4 Component identities.**
+Objective: a digest each for the kernel's own code, the supervisor, each `arch/<isa>` and each embedded image, beside the boot
+image's, so that an unchanged kernel inside a changed image can be shown to be one. Priority P2. Depends on MC-0.4, MC-1.9.
+Acceptance: a build writes them, and changing one service changes only its own and the image's. Evidence: the list, per release.
+Effort M. Cost C0. Objective PR. Status OPEN.
+
+### What the composed case has to admit
+
+- **No supported machine confines every driver that can reach memory.** On the Pis and the VisionFive none is confined. On the
+  T630 `ehci` and `block-driver` are not (CLAUDE.md 6.4). So on every board today, at least one driver is in the trusted base of
+  any isolation claim. The composed case says so, or leaves those drivers out of the assessed configuration.
+- **`fs` is trusted for packages.** The trust record and each package's grant are on `/system`, which every holder of `fs` can
+  write (CLAUDE.md 14.1). Who published a package is therefore not a claim about the kernel and the supervisor alone.
+- **The supervisor can run any bytes under any name.** That is its job, and no proof about the kernel limits it.
+
+### Decided against, with the reason
+
+A fuller programme was proposed on 2026-12-28. Its principles and its three cases are taken above. These parts are not:
+
+| Proposed | Not taken because | Instead |
+|---|---|---|
+| Assess all four architectures at once | A result on one port says nothing of another, so it is four programmes, none finished | One machine first (MC-1.8). The others are listed as not assessed |
+| Twenty-three documents | They would be kept by hand, and go stale one at a time | The registry, the two or three cases, and lists a script writes from them (MC-2.2) |
+| A matrix of every requirement of every standard | Common Criteria's requirements apply once a security target selects them. Without one, most rows would be guesses | A short comparison by class now, and the matrix for the pathway chosen (MC-2.3) |
+| Freeze the code during the assessment | It would stop v1's work, and leave a known defect in place | An assessment names a commit. A finding gets a backlog entry and is fixed there, on its own |
+| Work as an independent evaluator | Nobody who wrote the code, or had it written, can be one | It is called internal everywhere. Independence is Phase 3 |
+| The status SATISFIED | It reads as an evaluator's verdict | SUPPORTED, PARTLY SUPPORTED, NOT SHOWN, FAILS, NOT APPLICABLE (with why), NOT ASSESSED |
+| The Separation Kernel Protection Profile as a target | It was withdrawn in 2011, and nothing is certified against it now | A technical benchmark only, never named as a route |
+| Keep every log in the repository | They are large, and most are of runs that passed | A digest and a summary there, the log with the release |
+
+### Taken as proposed
+
+- Failed results are kept beside the later ones that passed.
+- Every check is shown to catch a planted fault, as the gates here already are.
+- An unchanged digest does not by itself keep old evidence valid: the compiler, the firmware or an assumption may have changed.
+- A change to an unrelated service does not void the kernel's evidence.
+- Nothing is called certified, and no assurance level is claimed. Until the assessment is done, nothing says that it was.
+
+---
+
 ## Phase 2: internal certification readiness
 
 **MC-2.1 The assurance case.**
@@ -311,14 +383,14 @@ MC-4.2. Effort continuous. Cost C0 to C2. Objective PR. Status DEFERRED.
 ## Engineering constraints (from the brief)
 
 No change to kernel behaviour, no new kernel responsibility (CLAUDE.md 4.3), no new runtime dependency, no
-weakened invariant, the supervisor outside the scope, no delay to v1, no expenditure, and no claim of
+weakened invariant, the supervisor outside case A (cases B and C are Phase 1S), no delay to v1, no expenditure, and no claim of
 certification or compliance that has not been independently established. MISCIS is not redesigned for a
 speculative certification requirement.
 
 ## Next step
 
 MC-0.1, MC-0.2 and MC-0.7: the boundary file, the evidence capture convention, and the stale-citation check.
-All three are zero-cost scripts, and the rest of Phase 0 builds on them.
+All three are zero-cost scripts, and the rest of Phase 0 builds on them. After v1, MC-1S.2 is the first of the supervisor's.
 
 ---
 

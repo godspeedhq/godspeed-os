@@ -26,6 +26,7 @@ identity tests; `chaos` lets an operator reproduce the *between* cases live on r
 | `chaos kill-storm <svc> [n] save <path>` | Same, and also write the report to a file at the end. |
 | `chaos flood-storm <svc> [rounds]` | **Saturate** `<svc>`'s IPC queue with a `try_send` burst until `QueueFull`, then verify it drains and stays alive. The *other* axis: "overwhelmed", not "gone". |
 | `chaos max-carnage <target> <rounds> [yes] [seed <n>]` | **The chaos monkey:** each round, `all-services` picks a random subset of the live services - the shell and the supervisor included - floods each one it can and kills every one it picked (5b). Runs exactly the count you type; a live progress line ticks `%`/ETA; `q` aborts. A `[y/N]` confirm precedes the run; a 4th word **`yes`** skips it for unattended runs, and the warning still prints in full. `seed <n>` gives the random storm its seed; every random run prints the one it used (5b). |
+| `chaos max-carnage ... verify` | The same storm over real work, ending `verdict: PASS` or `FAIL` (5c). `pace <ms>` sets the beat between rounds (25 to 60000, 250 when not given); `from <host[:port]/path>` also fetches that over HTTP, again and again, and compares it. |
 | `chaos mem-pressure [rounds]` | Spawn a `mem-pressure` task that allocates to its limit, kill it, and confirm the memory is reclaimed. |
 | `chaos spawn-storm [count]` | Spawn `mem-pressure` tasks until the task pool or memory ceiling REFUSES one (a loud `Err`, no panic), then kill them all and confirm full reclaim. |
 | `chaos link-flap [n]` | Simulate a cable unplug/replug `n` times (default 1); `net-stack` reconfigures itself. Needs a live `nic-driver`. |
@@ -227,6 +228,36 @@ panel) and `[q] quit` matches the rest of the shell (`observe`, `paginate`).
 > **Corrected 2026-10-08:** `events`, `xhci` and `ehci` are watched now - every service in the
 > supervisor's `MANAGED` set is respawned on its own death (`services/README.md`) - so the tree no
 > longer waits for a supervisor kill to regrow. The T630 run above is from when it did.
+
+## 5c. `verify` - real work under the storm, and a verdict
+
+A plain storm kills an idle machine and proves that the kernel is alive. `verify` adds what that leaves out. The storm
+is unchanged, and a seed picks the same services with it as without.
+
+**The work** is a second program, `chaos-work`, which `chaos` starts and ends. It is an ordinary client with no
+privilege, so it sees what any program sees. Over and over it writes a 56 KiB file in 16 pieces, deletes the one it
+replaces and renames it into place, and reads it back; asks the gateway for its address; asks `time` the time; and, with
+`from`, fetches a file. Before the storm it does each once: what does not work then (a machine with no disk) is said and
+not judged.
+
+**What a file is held to.** After each step only certain contents are possible: one, when `fs` answered, or one of two,
+when it died before saying. Bytes of two writes, a file gone that nobody deleted, or an old one back is `wrong`, and one
+`wrong` fails the run. An operation that fails because its service is dead is not a fault. It is counted, with the
+longest time that kind of work was unusable.
+
+**Aimed kills**, in an `all-services` run: `fs` or `block-driver` when a file is half written, and any service that came
+back less than a second ago.
+
+**The verdict** needs all of these: every service that ran before, and that the supervisor restarts, runs again and none is still restarting; every kind of
+work that worked before works again; nothing was wrong; `drives check` finds no fault; free memory is back to within 4
+MiB of where it began; and there are no more endpoints than before, but for one a service. A USB device that hangs and
+needs unplugging is a FAIL too: its driver does not come back until its device does.
+
+**At the plain beat almost nothing gets done**, since half the services die four times a second. `pace 3000` gives work
+time to be under way when the next kill lands.
+
+It writes only in `/system/utilities/chaos/work`, and removes its files when it is done. A run stopped with `q` is judged
+too; `q` again skips the wait.
 
 ## 6. Capabilities
 

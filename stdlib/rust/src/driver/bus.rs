@@ -174,10 +174,10 @@ impl<'a> UsbDevice<'a> {
         status(r.payload_bytes(), op)
     }
 
-    /// Ask the host to reset the device's port and bind it afresh, as unplugging it would (`wire::OP_REPLUG`): for a
-    /// device that has stopped answering. On `Ok` the host reports the device gone and then bound again, so this
-    /// driver is stopped and a fresh one started. `Failed` is a host that has reset it as often as it may;
-    /// `BadRequest` one that cannot reset a port (`xhci`, `ehci`).
+    /// Tell the host this device has stopped answering and needs unplugging and plugging back (`wire::OP_REPLUG`). On
+    /// `Ok` the host does what it can and reports the device gone, so this driver is stopped, and a fresh one is started
+    /// when the device is bound again. `Failed` is a host that has done what it may; `BadRequest` one that does not take
+    /// it (`xhci`, `ehci`).
     pub fn replug(&self) -> Result<(), UsbError> {
         let r = self.ask(&[wire::OP_REPLUG])?;
         status(r.payload_bytes(), wire::OP_REPLUG)

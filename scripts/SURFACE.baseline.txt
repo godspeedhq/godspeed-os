@@ -10,6 +10,7 @@ contract constraint $.capabilities.hw_mmio[] pattern="^0x[0-9a-fA-F]+\\+0x[0-9a-
 contract constraint $.capabilities.hw_pci_bar maximum=5
 contract constraint $.capabilities.hw_pci_bar minimum=0
 contract constraint $.capabilities.hw_pci_class pattern="^[0-9a-fA-F]{6}$"
+contract constraint $.capabilities.hw_pci_id pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
 contract constraint $.capabilities.hw_pio[] pattern="^0x[0-9a-fA-F]+\\+0x[0-9a-fA-F]+$"
 contract constraint $.capabilities.hw_usb pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
 contract constraint $.capabilities.ipc_receive[] pattern="^[a-z][a-z0-9-]*$"
@@ -37,6 +38,7 @@ contract key $.capabilities.hw_interrupt
 contract key $.capabilities.hw_mmio
 contract key $.capabilities.hw_pci_bar
 contract key $.capabilities.hw_pci_class
+contract key $.capabilities.hw_pci_id
 contract key $.capabilities.hw_pci_irq
 contract key $.capabilities.hw_pio
 contract key $.capabilities.hw_usb
@@ -59,6 +61,7 @@ contract key $.resources.memory.limit
 contract key $.resources.memory.request
 contract key $.version
 contract required $.capabilities
+contract required $.capabilities.hw_pci_class
 contract required $.name
 contract required $.resources
 contract required $.resources.memory
@@ -81,6 +84,7 @@ contract type $.capabilities.hw_mmio[] string
 contract type $.capabilities.hw_pci_bar integer
 contract type $.capabilities.hw_pci_bar string
 contract type $.capabilities.hw_pci_class string
+contract type $.capabilities.hw_pci_id string
 contract type $.capabilities.hw_pci_irq boolean
 contract type $.capabilities.hw_pio array
 contract type $.capabilities.hw_pio[] string
@@ -142,6 +146,7 @@ gs call fn request_within_notice(_:&ServiceContext,_:&str,_:&Message,_:i64,_:Opt
 gs call trait Watch
 gs call trait-item Watch::fn active(&self)->bool
 gs call trait-item Watch::fn keep(&self,_:u8)
+gs call trait-item Watch::fn key(&self,_:&ServiceContext)->Option<u8>
 gs call trait-item Watch::fn notice(&self)
 gs call trait-item Watch::fn notice_due_in(&self)->i64
 gs call trait-item Watch::fn quit(&self)
@@ -251,10 +256,12 @@ gs driver::arena method Part::fn read16(&self,_:usize)->u16
 gs driver::arena method Part::fn read32(&self,_:usize)->u32
 gs driver::arena method Part::fn read64(&self,_:usize)->u64
 gs driver::arena method Part::fn read8(&self,_:usize)->u8
+gs driver::arena method Part::fn read_into(&self,_:usize,_:&mut[u8])
 gs driver::arena method Part::fn write16(&self,_:usize,_:u16)
 gs driver::arena method Part::fn write32(&self,_:usize,_:u32)
 gs driver::arena method Part::fn write64(&self,_:usize,_:u64)
 gs driver::arena method Part::fn write8(&self,_:usize,_:u8)
+gs driver::arena method Part::fn write_from(&self,_:usize,_:&[u8])
 gs driver::arena method Part::fn zero(&self)
 gs driver::arena struct Arena
 gs driver::arena struct Layout
@@ -375,6 +382,7 @@ gs error variant Error::Damaged
 gs error variant Error::Failed
 gs error variant Error::Foreign
 gs error variant Error::InvalidInput
+gs error variant Error::Lost
 gs error variant Error::Malformed
 gs error variant Error::NoFilesystem
 gs error variant Error::NotFound
@@ -391,7 +399,7 @@ gs file method File::fn close(mut self)->Result<(),Error>
 gs file method File::fn read_at(&mut self,_:u64,_:&mut[u8])->Result<usize,Error>
 gs file method File::fn rights(&self)->u8
 gs file method File::fn size(&mut self)->Result<u64,Error>
-gs file method File::fn take_held(&mut self)->Option<Message>
+gs file method File::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs file method File::fn write_at(&mut self,_:u64,_:&[u8])->Result<(),Error>
 gs file struct File<'f,'a:'f>
 gs fs const DIR_PAGE_MAX: u16
@@ -401,6 +409,7 @@ gs fs const REASON_MAX: usize
 gs fs const SWEEP_SECS: i64
 gs fs field Check.bad:u32
 gs fs field Check.dirs:u32
+gs fs field Check.duplicates:u32
 gs fs field Check.files:u32
 gs fs field Check.free:u64
 gs fs field Check.free_before:u64
@@ -422,6 +431,7 @@ gs fs field Scrub.files:u32
 gs fs field Scrub.scanned:u64
 gs fs field Stat.is_dir:bool
 gs fs field Stat.size:u64
+gs fs method Check::fn duplicate(&self)->&[u8]
 gs fs method DirEntry::fn name_str(&self)->Option<&'n str>
 gs fs method Drive::fn label(&self)->&[u8]
 gs fs method Fs::fn check(&mut self)->Result<Check,Error>
@@ -435,6 +445,7 @@ gs fs method Fs::fn exists(&mut self,_:impl AsRef<[u8]>)->Result<bool,Error>
 gs fs method Fs::fn from_tag(_:&'a ServiceContext,_:u8)->Fs<'a>
 gs fs method Fs::fn keeping(mut self,_:&'a dyn Fn(u8))->Fs<'a>
 gs fs method Fs::fn list_dir<F>(&mut self,_:impl AsRef<[u8]>,_:F)->Result<Listing,Error>where F:FnMut(DirEntry<'_>)->bool
+gs fs method Fs::fn mark(&mut self)->Result<Mark,Error>
 gs fs method Fs::fn move_to(&mut self,_:impl AsRef<[u8]>,_:impl AsRef<[u8]>)->Result<(),Error>
 gs fs method Fs::fn new(_:&'a ServiceContext)->Fs<'a>
 gs fs method Fs::fn noticing(mut self,_:&'a dyn Fn())->Fs<'a>
@@ -448,6 +459,7 @@ gs fs method Fs::fn rename(&mut self,_:impl AsRef<[u8]>,_:impl AsRef<[u8]>)->Res
 gs fs method Fs::fn resume(&mut self)->Result<(),Error>
 gs fs method Fs::fn scrub(&mut self)->Result<Scrub,Error>
 gs fs method Fs::fn seal(&mut self,_:impl AsRef<[u8]>)->Result<(),Error>
+gs fs method Fs::fn settle(&mut self,_:Mark)->Result<(),Error>
 gs fs method Fs::fn stat(&mut self,_:impl AsRef<[u8]>)->Result<Stat,Error>
 gs fs method Fs::fn tag(&self)->u8
 gs fs method Fs::fn watching(mut self,_:&'a dyn call::Watch)->Fs<'a>
@@ -459,6 +471,7 @@ gs fs struct DirEntry<'n> derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Drive derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Fs<'a>
 gs fs struct Listing derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+gs fs struct Mark derive(Clone,Copy,Debug,Eq,PartialEq)
 gs fs struct Scrub derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs fs struct Stat derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
 gs handover const EARLY_MAX: usize
@@ -502,6 +515,9 @@ gs ipc field Message.cap_count:usize
 gs ipc field Message.caps:[Option<CapHandle>;4]
 gs ipc field Message.payload:[u8;MAX_PAYLOAD]
 gs ipc field Message.payload_len:usize
+gs ipc field Request.controls:bool
+gs ipc field Request.msg:Message
+gs ipc field Request.reply:Option<Cap>
 gs ipc fn park(_:&ServiceContext)->!
 gs ipc fn peer(_:&ServiceContext,_:&str)->Option<Cap>
 gs ipc fn peer_at(_:&ServiceContext,_:usize)->Option<Cap>
@@ -518,8 +534,10 @@ gs ipc fn try_send(_:&ServiceContext,_:&str,_:&Message)->Result<(),Error>
 gs ipc fn try_send_to(_:&ServiceContext,_:Cap,_:&Message)->Result<(),Error>
 gs ipc method Message::fn from_bytes(_:&[u8])->Self
 gs ipc method Message::fn payload_bytes(&self)->&[u8]
+gs ipc method Request::fn of(_:&ServiceContext,_:Message)->Request
 gs ipc mod exact
 gs ipc struct Message
+gs ipc struct Request
 gs ipc use godspeed_sdk::ipc::Message
 gs ipc::exact enum CapError derive(Clone,Copy,Debug,Eq,PartialEq)
 gs ipc::exact enum IpcError derive(Clone,Copy,Debug,Eq,PartialEq)
@@ -587,12 +605,16 @@ gs net impl impl<'n,'a:'n>Drop for Listener<'n,'a>
 gs net impl impl<'n,'a:'n>Drop for Socket<'n,'a>
 gs net impl impl<'n,'a:'n>Drop for Stream<'n,'a>
 gs net method Conn::fn close(mut self)->Result<(),Error>
+gs net method Conn::fn close_held(mut self,_:impl FnMut(crate::ipc::Request))->Result<(),Error>
 gs net method Conn::fn is_closed(&self)->bool
+gs net method Conn::fn peer_done(&mut self)->Result<bool,Error>
 gs net method Conn::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
 gs net method Conn::fn send(&mut self,_:&[u8])->Result<usize,Error>
+gs net method Conn::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net method Listener::fn accept(&mut self)->Result<Option<Conn<'_,'n,'a>>,Error>
 gs net method Listener::fn close(mut self)->Result<(),Error>
-gs net method Listener::fn take_held(&mut self)->Option<Message>
+gs net method Listener::fn close_held(mut self,_:impl FnMut(crate::ipc::Request))->Result<(),Error>
+gs net method Listener::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net method Net::fn arp(&mut self,_:Ipv4)->Result<Option<[u8;6]>,Error>
 gs net method Net::fn connect<'n>(&'n mut self,_:Ipv4,_:u16)->Result<Stream<'n,'a>,Error>
 gs net method Net::fn keeping(mut self,_:&'a dyn Fn(u8))->Net<'a>
@@ -607,14 +629,15 @@ gs net method Net::fn tcp(&mut self,_:Ipv4,_:u16,_:&[u8],_:&mut[u8])->Result<usi
 gs net method Net::fn watching(mut self,_:&'a dyn call::Watch)->Net<'a>
 gs net method Net::fn with_notice(_:&'a ServiceContext,_:&'a dyn Fn())->Net<'a>
 gs net method Socket::fn send_to(&mut self,_:Ipv4,_:u16,_:&[u8],_:&mut[u8])->Result<usize,Error>
-gs net method Socket::fn take_held(&mut self)->Option<Message>
+gs net method Socket::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net method Status::fn usable(&self)->bool
 gs net method Stream::fn close(mut self)->Result<(),Error>
 gs net method Stream::fn link(&self)->Option<Link>
+gs net method Stream::fn peer_done(&mut self)->Result<bool,Error>
 gs net method Stream::fn recv(&mut self,_:&mut[u8])->Result<usize,Error>
 gs net method Stream::fn send(&mut self,_:&[u8])->Result<usize,Error>
 gs net method Stream::fn spent(&mut self)->Result<Spent,Error>
-gs net method Stream::fn take_held(&mut self)->Option<Message>
+gs net method Stream::fn take_held(&mut self)->Option<crate::ipc::Request>
 gs net struct Conn<'c,'n:'c,'a:'n>
 gs net struct Listener<'n,'a:'n>
 gs net struct Net<'a>
@@ -660,6 +683,7 @@ gs record method Table::fn cell_bytes(&self,_:usize,_:usize)->&[u8]
 gs record method Table::fn cell_int(&self,_:usize,_:usize)->Option<u64>
 gs record method Table::fn col_name(&self,_:usize)->&[u8]
 gs record method Table::fn decode(_:&[u8])->Result<Table,&'static str>
+gs record method Table::fn decode_into(&mut self,_:&[u8])->Result<(),&'static str>
 gs record method Table::fn encode(&self,_:&mut impl RecordSink)
 gs record method Table::fn filter(&mut self,_:&str,_:&str,_:&str)->bool
 gs record method Table::fn from_json(_:&[u8])->Result<Table,&'static str>
@@ -701,6 +725,7 @@ gs record variant Value::Int(u64)
 gs record variant Value::Signed(i64)
 gs record variant Value::Str{off:u32,len:u32}
 gs resource const HELD_MAX: usize
+gs resource fn held(_:&ServiceContext,_:u64)->Result<bool,Error>
 gs resource fn last_badge(_:&ServiceContext)->Option<(u64,u8)>
 gs resource fn mint(_:&ServiceContext,_:u8)->Result<(u64,Cap),Error>
 gs resource fn revoke(_:&ServiceContext,_:u64)->bool
@@ -720,6 +745,7 @@ gs task fn datetime(_:&ServiceContext)->Datetime
 gs task fn epoch_secs_monotonic(_:&ServiceContext)->i64
 gs task fn hw_random(_:&ServiceContext)->Option<u32>
 gs task fn kill(_:&ServiceContext,_:&str)->Result<(),crate::Error>
+gs task fn random_word()->Option<u32>
 gs task fn sleep_ms(_:&ServiceContext,_:u64)
 gs task fn sleep_quantum(_:&ServiceContext)
 gs task fn sleep_ticks(_:&ServiceContext,_:u64)
@@ -965,6 +991,10 @@ record services/shell/src/main.rs:build_jobs_table percent
 record services/shell/src/main.rs:build_jobs_table src
 record services/shell/src/main.rs:build_jobs_table state
 record services/shell/src/main.rs:build_jobs_table total
+record services/shell/src/main.rs:build_net_list_table in_use
+record services/shell/src/main.rs:build_net_list_table link
+record services/shell/src/main.rs:build_net_list_table network
+record services/shell/src/main.rs:build_net_list_table state
 record services/shell/src/main.rs:build_observe_table core
 record services/shell/src/main.rs:build_observe_table mem
 record services/shell/src/main.rs:build_observe_table name
@@ -981,6 +1011,12 @@ record services/shell/src/main.rs:build_persist_status_table lost
 record services/shell/src/main.rs:build_persist_status_table path
 record services/shell/src/main.rs:build_persist_status_table rotations
 record services/shell/src/main.rs:build_persist_status_table state
+record services/shell/src/main.rs:build_remote_keys_table fingerprint
+record services/shell/src/main.rs:build_remote_keys_table name
+record services/shell/src/main.rs:build_sbom_table kind
+record services/shell/src/main.rs:build_sbom_table licence
+record services/shell/src/main.rs:build_sbom_table name
+record services/shell/src/main.rs:build_sbom_table version
 record services/shell/src/main.rs:build_status_table core
 record services/shell/src/main.rs:build_status_table mem
 record services/shell/src/main.rs:build_status_table name
@@ -1081,6 +1117,7 @@ util name pwd
 util name random
 util name read
 util name reboot
+util name remote
 util name rename
 util name repeat
 util name restart
@@ -1091,7 +1128,6 @@ util name scrollback
 util name seal
 util name select
 util name selfcheck
-util name serve
 util name session
 util name shutdown
 util name sock
@@ -1111,6 +1147,7 @@ util name whatis
 util name where
 util name wifi
 util name write
+util sub about sbom
 util sub ask evidence
 util sub assert fails
 util sub assert fails-with
@@ -1194,14 +1231,22 @@ util sub match except
 util sub net arp
 util sub net dns
 util sub net lease
+util sub net list
+util sub net listen
 util sub net renew
 util sub net scan
 util sub net speed
 util sub net stats
+util sub net use
 util sub observe now
 util sub reboot cancel
 util sub reboot now
 util sub reboot status
+util sub remote config
+util sub remote keys
+util sub remote off
+util sub remote on
+util sub remote status
 util sub scrollback save
 util sub session clear
 util sub session forget

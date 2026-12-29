@@ -63,7 +63,7 @@ theorem not_minted : ¬ Minted st2 imageCap := by
   | directory hd _ _ =>
     have := congrArg Cap.rid hc; simp only [imageCap] at this; subst this
     exact image_spawn_not_endpoint ((inv_reachable reach2).dirAlive _ _ hd).1
-  | resource hdel _ _ =>
+  | resource hdel _ _ _ =>
     have := congrArg Cap.rid hc; simp only [imageCap] at this; subst this
     exact image_spawn_not_delegated hdel
   | catalogue hnone _ _ =>

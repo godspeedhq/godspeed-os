@@ -124,9 +124,10 @@ An offset copied from a header is only half the fact; the other half is what the
 
 Order is a hardware fact. Write a reference's sequence in its order, and when ours differs, find out why.
 
-- The RTL8168 is started by enabling the engine FIRST and programming receive and transmit AFTER, as
-  r8169's `rtl_hw_start` does. Ours did the opposite, which works from a cold power-on and fails on a chip
-  restarted underneath itself (section 4).
+- A reference's order can also be wrong for us. r8169's `rtl_hw_start` switches the RTL8168 on FIRST and
+  programs receive AFTER, and ours copied that. On the Wyse the chip then lost most of the first packets after
+  a boot (`backlog/fixed/173`). Ours now programs receive first, and why r8169 gets away with it is not known.
+  When a borrowed order is changed, write down what was measured (section 4).
 - `dwc2` programs a channel as `HCTSIZ`, `HCSPLT`, then `HCCHAR` last, because `HCCHAR` carries the enable
   bit, which is Linux's order (`program_ping` in `services/dwc2/src/chan.rs`).
 - Every ring hands ownership over last: the descriptor's address and length first, then its OWN bit, the
@@ -206,7 +207,7 @@ spawn.
 
 | In a Linux driver | In a Godspeed driver |
 |---|---|
-| a PCI or platform match table, `probe` | the contract: `hw_pci_class` and `hw_pci_bar`, or `hw_device` for an SoC block |
+| a PCI or platform match table, `probe` | the contract: `hw_pci_class`, `hw_pci_id` for one chip, and `hw_pci_bar`, or `hw_device` for an SoC block |
 | `ioremap`, `readl`, `writel` | `gs::driver::registers`: offsets within the granted window, never an address |
 | `dma_alloc_coherent`, `kmalloc` for DMA | `gs::driver::arena`: one granted region laid out by name and alignment |
 | `request_irq` and a handler | `gs::driver::irq`: the service waits on its interrupt and re-arms it |
@@ -248,14 +249,13 @@ Three things the contract does NOT do for you, each raised by a stranger followi
   one you want. `hw_pci_bar = "auto"` asks for the first memory BAR, which is what `nic-driver`'s contract
   does. Today a contract that names an I/O BAR is given NO registers and nothing says why:
   `gs::driver::registers` returns `None`, so check it and say so in your log.
-- **It does not check that the device is yours.** A contract asks by class, so a driver for one ethernet
-  chip is given whichever ethernet controller the kernel found, and on a machine with two of a class it is
-  given the first: GDCS's machine always has an e1000, and an RTL8139 driver run there was handed it.
-  Confirm the identity before writing a register: for a network card,
-  `gs::driver::device::nic_vendor_device` returns `vendor | device << 16`. A driver without that check
-  wrote its registers into the e1000 (`docs/stranger-test.md`, run 6). A PCI contract cannot yet name the
-  device it wants by vendor and product, as a USB one can with `hw_usb`, so where the first of the class
-  is not yours, say so and stop: the check makes a wrong grant loud, it cannot make it right (`backlog/127`).
+- **A class alone does not say which device.** A driver for one ethernet chip that names only the class is given
+  the first ethernet controller on the bus, whichever chip it is: GDCS's machine always has an e1000, and an RTL8139
+  driver run there was handed it and wrote its registers into it (`docs/stranger-test.md`, run 6). A driver for one
+  chip names the chip: `hw_pci_id = "10ec:8139"`, vendor and device, beside `hw_pci_class`. It is then started on that
+  device or not at all. A driver for a standard interface (xHCI, HD Audio) names only the class and drives any of it.
+  One that drives several chips of a class reads which it was given: for a network card,
+  `gs::driver::device::nic_vendor_device` returns `vendor | device << 16` for the driver's own device.
 - **It is not where bus mastering is turned on.** A driver cannot write PCI configuration space. The
   kernel enables the device's bus mastering and memory decoding when it starts a driver it grants DMA (on
   x86 the boot log says `bus-master + memory-space ENABLED for DMA driver spawn`).
@@ -282,9 +282,9 @@ for five minutes, and only a reboot brought the network back (`backlog/fixed/19`
    has receive and transmit enabled and descriptors in flight. Writing the reset bit into that asks the
    chip to reset underneath its own work. So stop it first: mask interrupts, turn receive and transmit
    off, let a burst retire, clear what latched, and only then reset (steps 5 and 6).
-2. r8169's `rtl_hw_start` enables the engine before programming receive and transmit, and writes the
-   C+ command and maximum transmit size registers on every start rather than trusting a reset's defaults
-   (steps 3 and 5).
+2. r8169's `rtl_hw_start` writes the C+ command and maximum transmit size registers on every start rather
+   than trusting a reset's defaults (step 3). It also enables the engine before programming receive and
+   transmit, which was copied in the same change; which of the changes cured the fault was not separated.
 
 **What we wrote.** The take-down, before the reset:
 
@@ -297,16 +297,15 @@ mmio.write8(R_CR, CR_RST);
 let reset_ok = wait::until(&ctx, RESET_WAIT, || mmio.read8(R_CR) & CR_RST == 0).is_ok();
 ```
 
-And the start, in r8169's order, with the comment that says why:
+And the start. Receive was programmed after the enable here, as r8169 does it, until `backlog/fixed/173`:
 
 ```rust
 mmio.write16(RTL_CPCR, RTL_CPCR_VALUE);
 mmio.write8(RTL_MTPS, RTL_MTPS_VALUE);
 mmio.write8(RTL_9346CR, 0x00);              // lock the config registers before starting the engine
-// ORDER, AND IT IS NOT ARBITRARY. r8169's `rtl_hw_start` enables the engine FIRST and programs the
-// Rx/Tx configuration AFTER: [...] Borrowed as the silicon's requirement, not as their design (§26.14).
+// ORDER, AND IT IS NOT ARBITRARY. The receive configuration goes in BEFORE the receiver is switched on: [...]
+mmio.write32(RTL_RCR, rtl_rcr_for(tcr));
 mmio.write8(RTL_CR, RTL_CR_RE | RTL_CR_TE); // enable receiver + transmitter
-mmio.write32(RTL_RCR, RTL_RCR_VALUE);
 mmio.write32(RTL_TCR, RTL_TCR_VALUE);
 ```
 

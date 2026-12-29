@@ -65,6 +65,7 @@ fn tt_windex(port: u8, multi_tt: bool) -> u8 {
 }
 
 // Port features.
+const FEAT_PORT_ENABLE: u16 = 1;
 const FEAT_PORT_RESET: u16 = 4;
 const FEAT_PORT_POWER: u16 = 8;
 const FEAT_C_PORT_CONNECTION: u16 = 16;
@@ -330,6 +331,13 @@ pub fn power_all(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target
     // value and this runs once. A device is not detectable before its port's power is good, so
     // surveying early reports an empty hub on a populated one.
     gs::task::sleep_ms(ctx, 100);
+}
+
+/// Switch one downstream port off: the hub passes it no more traffic, and the other ports are untouched. Its power stays
+/// on, as all the ports share one switch. A device pulled out of it and put back is seen as on any port.
+pub fn disable_port(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, port: u8) -> bool {
+    port_feature(ctx, mmio, dma, t, false, FEAT_PORT_ENABLE, port)
+        && port_status(ctx, mmio, dma, t, port).is_some_and(|st| !st.enabled())
 }
 
 /// Reset a downstream port so its device is addressable, and report the speed the hub then sees.

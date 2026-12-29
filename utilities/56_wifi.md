@@ -631,7 +631,7 @@ channel selection, no joining a hidden network in the first version (the join re
 SSID, so neither the picker nor `wifi join <ssid>` can reach one), and no signal-strength monitor - `observe` is where live views
 live, and a second one here would be the duplication rule 7 exists to prevent.
 
-## 10. Which link carries the frames: the cable always wins
+## 10. Which link carries the frames: the cable always wins, unless you choose WiFi
 
 Decided by the operator on 2026-09-29, after the first joined boot: *"cable always wins. unplug the
 cable, switch to wifi automatically."*
@@ -639,9 +639,11 @@ cable, switch to wifi automatically."*
 - **`wifi join` makes the radio available; the cable decides.** While the ethernet cable reports a link,
   every frame goes over it. Pull the cable and, within about a second, the frames go over the radio - if
   it is joined. Plug it back and they return to the cable. Nothing is typed for either switch.
+- **`net use wifi` chooses the radio with the cable in**, until `net use auto` or a reboot (`40_net.md` 2b).
 - **`wifi leave` and `radio off` take the radio out of that choice**; with the cable out too, the link is
   down and `net` says so.
-- **`net` names the carrier**: `link     up via the cable`, `link     up via wifi (the cable is out)`,
+- **`net` names the carrier**: `link     up via the cable`, `link     up via wifi (the cable is out)`, `link     up
+  via wifi, chosen with `net use wifi` ...`,
   or `link     down - no cable, and the radio is not joined`. `wifi status` says whether the radio is JOINED,
   which is a different fact: a joined radio with the cable in is standing by.
 - **A switch re-configures the network.** The radio has its own address, so the stack sees a different

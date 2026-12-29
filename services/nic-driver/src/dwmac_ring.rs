@@ -796,10 +796,12 @@ impl Dwmac {
         if Self::desc_read(&self.a.tx_ring, off, 3) & TDES3_OWN != 0 {
             return false;
         }
-        // Byte at a time, as the GENET backend does: the arena is an uncached device mapping on
-        // this port, so there is no wide-copy helper that is safe to reach for here.
-        for (k, b) in frame.iter().enumerate() {
-            self.a.tx_bufs.write8(buf_off + k, *b);
+        // Eight bytes a write, as `receive` reads them. The last word is filled out with zeroes, inside the
+        // buffer and past the length the descriptor names, so they are never sent.
+        for (k, part) in frame.chunks(8).enumerate() {
+            let mut word = [0u8; 8];
+            word[..part.len()].copy_from_slice(part);
+            self.a.tx_bufs.write64(buf_off + 8 * k, u64::from_le_bytes(word));
         }
         let buf = self.a.tx_bufs.phys_at(buf_off);
         let len = frame.len() as u32;
@@ -874,8 +876,15 @@ impl Dwmac {
             n = len.min(out.len()).min(BUF_BYTES);
             if n > 0 {
                 let base = i * BUF_BYTES;
-                for (k, b) in out[..n].iter_mut().enumerate() {
-                    *b = self.a.rx_bufs.read8(base + k);
+                // EIGHT BYTES A READ, as GENET's `receive` does (`backlog/fixed/136` step 3): the arena is
+                // uncached here too, so a read costs the same whatever its width. The last word stays inside
+                // the buffer, because `n <= BUF_BYTES`, a multiple of 8; its spare bytes are not copied.
+                let mut k = 0;
+                while k < n {
+                    let word = self.a.rx_bufs.read64(base + k).to_le_bytes();
+                    let take = (n - k).min(8);
+                    out[k..k + take].copy_from_slice(&word[..take]);
+                    k += 8;
                 }
             }
         }

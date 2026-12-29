@@ -11,7 +11,7 @@
 
 use godspeed as gs;
 use godspeed::driver::wait::{self, Budget};
-use godspeed::driver::Registers;
+use godspeed::driver::{Part, Registers};
 use crate::parts::Parts;
 use godspeed::ServiceContext;
 
@@ -145,6 +145,9 @@ pub struct Nic {
     pub in_armed: bool,
     /// Bytes a transmit's stand-down found in the receive buffer (`tx`), not yet taken (`resume`).
     pub rx_held: usize,
+    /// A received burst is waiting in its DMA buffer because the queue has no room for it, and its channel has
+    /// been told to stop asking (`park`). The next request that makes room takes it (`unpark`).
+    pub rx_parked: bool,
     /// The start of a frame the last transfer cut off, finished by the next one (`take`).
     pub carry: [u8; CARRY_MAX],
     pub carry_len: usize,
@@ -196,6 +199,9 @@ pub struct Nic {
     /// again, and a single success clears it.
     pub tx_fail_run: u32,
     pub tx_backoff_at: Option<wait::Since>,
+    /// Set-ups in a row that did not make the chip answer for itself, and when the last was (`REINIT_RUN`).
+    reinit_run: u32,
+    reinit_at: Option<wait::Since>,
     /// HCINT from the last failed transmit, and whether the channel simply never halted.
     ///
     /// TX passed `None` for this while RX recorded it, so the log could say a transmit failed but
@@ -231,6 +237,10 @@ pub struct Nic {
 const TX_FAIL_RUN: u32 = 8;
 /// How long to decline transmits before letting one probe through.
 const TX_BACKOFF_MS: u64 = 500;
+/// Set-ups of a chip that does not answer for itself before they slow to one every `REINIT_BACKOFF_MS`. Never none: the
+/// chip is soldered to the board, so there is nothing to unplug, and a try that rare costs the other devices little.
+const REINIT_RUN: u32 = 4;
+const REINIT_BACKOFF_MS: u64 = 60_000;
 
 /// How long a cached link answer is trusted before it is read again.
 const LINK_TTL_MS: u64 = 500;
@@ -381,10 +391,10 @@ pub fn bind(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target) -> 
     // cable is there. Assuming UP is how a driver spends a full budget per frame proving otherwise.
     Some(Nic { ep_in, ep_out, mps, mac, stats: Stats::default(),
                rxbuf: [0u8; RXQ_BYTES], rxbuf_fill: 0, rxbuf_pos: 0, rxq_count: 0, irq_enabled: false, rx0: [0; 4], last_bmsr: 0, bmsr_changes: 0,
-               in_armed: false, rx_held: 0, carry: [0u8; CARRY_MAX], carry_len: 0,
+               in_armed: false, rx_held: 0, rx_parked: false, carry: [0u8; CARRY_MAX], carry_len: 0,
                pid_in: chan::PID_DATA0, pid_out: chan::PID_DATA0,
                link_up: false, link_at: None,
-               tx_fail_run: 0, tx_backoff_at: None, tx_hcint: 0, tx_nohalt: 0, tx_nptxsts: 0,
+               tx_fail_run: 0, tx_backoff_at: None, reinit_run: 0, reinit_at: None, tx_hcint: 0, tx_nohalt: 0, tx_nptxsts: 0,
                ping_out: false, tx_fifo_free: 0 })
 }
 
@@ -754,6 +764,9 @@ fn mii_read(ctx: &ServiceContext, m: &Registers, d: &Parts, t: &Target, reg: u32
 /// Cheap: two control transfers, only on the periodic status poll, and only acted on when both come
 /// back zero. A chip that is genuinely working answers non-zero and this costs nothing else.
 pub fn health_check(ctx: &ServiceContext, m: &Registers, d: &Parts, t: &Target, nic: &mut Nic) {
+    if nic.reinit_run >= REINIT_RUN && nic.reinit_at.is_some_and(|at| !at.passed(ctx, Budget::ms(REINIT_BACKOFF_MS))) {
+        return;
+    }
     // A read that FAILED is not a register that is zero (`smsc_read_for_log`'s warning, applied). Only
     // a successful read of zero counts as evidence here; `None` means "ask again later".
     let (Some(hw), Some(mac_cr)) = (
@@ -775,6 +788,10 @@ pub fn health_check(ctx: &ServiceContext, m: &Registers, d: &Parts, t: &Target, 
     let chip_dead = hw == 0 && mac_cr == 0;
     if !phy_dead && !chip_dead {
         nic.stats.chip_reset_reported = false;   // healthy again - re-arm the report
+        if nic.reinit_run >= REINIT_RUN {
+            ctx.log_fmt(format_args!("dwc2-svc: the NIC answers for itself again after {} set-ups", nic.reinit_run));
+        }
+        nic.reinit_run = 0;
         return;
     }
 
@@ -789,6 +806,13 @@ pub fn health_check(ctx: &ServiceContext, m: &Registers, d: &Parts, t: &Target, 
             hw, mac_cr, bmsr.unwrap_or(0xFFFF)));
     }
     nic.stats.chip_reinits = nic.stats.chip_reinits.saturating_add(1);
+    nic.reinit_run = nic.reinit_run.saturating_add(1);
+    nic.reinit_at = Some(wait::Since::now(ctx));
+    if nic.reinit_run == REINIT_RUN {
+        ctx.log_fmt(format_args!(
+            "dwc2-svc: the NIC was set up {} times in a row and still does not answer - trying once every {} s from here. The other devices are unaffected",
+            REINIT_RUN, REINIT_BACKOFF_MS / 1000));
+    }
 
     match smsc_bring_up(ctx, m, d, t) {
         Some(mac) => {
@@ -1209,9 +1233,7 @@ pub fn tx(
     for (i, b) in (n as u32).to_le_bytes().iter().enumerate() {
         dma.tx.write8(4 + i, *b);
     }
-    for i in 0..given {
-        dma.tx.write8(8 + i, frame[i]);
-    }
+    dma.tx.write_from(8, &frame[..given]);
     // The pad itself must be written, not merely counted. The DMA arena is reused between transmits, so
     // whatever the previous frame left in these bytes would otherwise go out on the wire as the tail of
     // this one - a leak of the last frame's contents, and not the zeros the padding is supposed to be.
@@ -1457,6 +1479,27 @@ fn arm_in(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, nic: 
         nic.irq_enabled = true;
     }
     nic.in_armed = true;
+    nic.rx_parked = false;
+}
+
+/// No room for the burst that is waiting: the channel stops asking until there is. Left asking, it raised its
+/// interrupt again the moment each was finished with, and the driver slept a millisecond on every one instead
+/// of answering the request that would have made the room (backlog/fixed/137). `arm_in` lets it ask again.
+fn park(mmio: &Registers, nic: &mut Nic) {
+    nic.rx_parked = true;
+    mmio.write32(crate::regs::HAINTMSK,
+                 mmio.read32(crate::regs::HAINTMSK) & !(1 << CH_NET_RX));
+}
+
+/// Take a parked burst once the queue has room for it, and arm the next.
+fn unpark(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, nic: &mut Nic) {
+    if nic.rx_parked && nic.rx_room() {
+        // Once to take what is there, once to arm: `rx` does one or the other.
+        rx(ctx, mmio, dma, t, nic);
+        if !nic.in_armed {
+            rx(ctx, mmio, dma, t, nic);
+        }
+    }
 }
 
 /// Harvest one completed bulk-IN burst into the receive queue (`rxq_push`) when a whole one fits
@@ -1490,6 +1533,7 @@ pub fn rx(
     // the client has collected enough to take all of it (`RXQ_BURSTS`). Harvesting into a full queue
     // is what threw frames away.
     if !nic.rx_room() {
+        park(mmio, nic);
         return 0;
     }
     // COMPLETION IS ChEna GOING CLEAR, not an HCINT bit.
@@ -1572,7 +1616,7 @@ fn take(ctx: &ServiceContext, dma: &Parts, nic: &mut Nic, got: usize, may_contin
         if pos + 4 > total {
             // The status word itself was cut off.
             if may_continue {
-                keep_tail(nic, &at, pos, total);
+                keep_tail(nic, &carry[..cl], &dma.rx, pos, total);
             }
             break;
         }
@@ -1605,15 +1649,13 @@ fn take(ctx: &ServiceContext, dma: &Parts, nic: &mut Nic, got: usize, may_contin
         if pos + 4 + flen > total {
             // The frame goes on in the next transfer.
             if may_continue {
-                keep_tail(nic, &at, pos, total);
+                keep_tail(nic, &carry[..cl], &dma.rx, pos, total);
             }
             break;
         }
         pos += 4;
         let n = flen - 4; // strip the FCS; the stack does not want it
-        for i in 0..n.min(FRAME_MAX) {
-            buf[i] = at(pos + i);
-        }
+        copy_stream(&carry[..cl], &dma.rx, pos, &mut buf[..n.min(FRAME_MAX)]);
         if pos < cl {
             nic.stats.rx_joined += 1;
         }
@@ -1648,16 +1690,22 @@ fn take(ctx: &ServiceContext, dma: &Parts, nic: &mut Nic, got: usize, may_contin
 
 /// Keep the bytes from `from` to `total` - a frame, or its status word, the next transfer finishes - in
 /// `carry`. A tail longer than any frame cannot be one, and is counted as unparsed instead.
-fn keep_tail(nic: &mut Nic, at: &impl Fn(usize) -> u8, from: usize, total: usize) {
+fn keep_tail(nic: &mut Nic, carry: &[u8], rx: &Part, from: usize, total: usize) {
     let n = total - from;
     if n > CARRY_MAX {
         nic.stats.rx_bad += 1;
         return;
     }
-    for i in 0..n {
-        nic.carry[i] = at(from + i);
-    }
+    copy_stream(carry, rx, from, &mut nic.carry[..n]);
     nic.carry_len = n;
+}
+
+/// `out.len()` bytes from `from` of the device's stream: what the last transfer carried over, then this
+/// transfer's buffer.
+fn copy_stream(carry: &[u8], rx: &Part, from: usize, out: &mut [u8]) {
+    let k = carry.len().saturating_sub(from).min(out.len());
+    out[..k].copy_from_slice(&carry[from.min(carry.len())..][..k]);
+    rx.read_into((from + k).saturating_sub(carry.len()), &mut out[k..]);
 }
 
 /// Take what a stood-down receive left in its buffer (`rx_held`, set by `tx`), then arm the IN again.
@@ -1667,6 +1715,7 @@ fn resume(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, nic: 
     let mut frames = 0;
     if nic.rx_held > 0 {
         if !nic.rx_room() {
+            park(mmio, nic);
             return 0;
         }
         let got = nic.rx_held;
@@ -1956,5 +2005,7 @@ pub fn serve(
         }
         nic.stats.reply_fails = nic.stats.reply_fails.saturating_add(1);
     }
+    // After the answer has gone, so nobody waits for it.
+    unpark(ctx, mmio, dma, t, nic);
     true
 }

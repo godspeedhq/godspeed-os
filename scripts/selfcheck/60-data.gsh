@@ -138,3 +138,16 @@ assert fails foreground 99
 assert fails jobs quit 99
 background drives scrub
 jobs | assert contains 'drives scrub'
+# The scrub is ONE request to `fs` for its whole length (`utilities/55_background.md`), and until it ends nothing else is
+# served. The next part uses the disk at once: on a Pi 4 with 27,530 blocks to verify the scrub took 5.4 s, `dir` gave up
+# after 5, and the part failed over a folder it had not been able to look at. QEMU's disk is too small to show it. So wait
+# for the job to end, bounded, and then hold it to having ended well.
+let mut scrub_tries = 0
+loop {
+    if jobs | where state=running | assert lacks scrub { break }
+    scrub_tries = $scrub_tries + 1
+    if $scrub_tries > 180 { break }
+    wait 1
+}
+jobs | where state=running | assert lacks scrub
+jobs | where state=done | assert contains scrub

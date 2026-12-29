@@ -44,7 +44,7 @@ is due when a scan exists, not before.
 | `OP_BULK_IN` 0x23 | `[op]` | `[op, status, transfer...]` - the held bulk IN transfer, or none; the host's IN armed again (`ehci` holds none: it runs one IN of up to 20 ms when asked) |
 | `OP_BULK_OUT` 0x24 | `[op, out, transfer...]` - `out` the OUT endpoint's position in the configuration descriptor | `[op, status]` |
 | `OP_SYNC` 0x25 | `[op, notice]` - never answered: names a notice the driver took in place of an answer (section 19) | none |
-| `OP_REPLUG` 0x27 | `[op]` | `[op, status]` - `dwc2` resets the device's port and binds it afresh; `xhci` and `ehci` answer `ST_BAD_REQUEST` |
+| `OP_REPLUG` 0x27 | `[op]` | `[op, status]` - `dwc2` switches the dongle's socket off and says so, until it is unplugged and plugged back; `xhci` and `ehci` answer `ST_BAD_REQUEST` |
 | `NOTE_BULK_IN` 0x2E | sent by the HOST to the driver, `[note]`, no reply cap: a transfer is held | none |
 | `NOTE_RADIO` 0x2F | sent by the HOST to the driver, `[note]`, no reply cap | none |
 
@@ -642,7 +642,7 @@ at boot, and once more after a replug - one per bind, as predicted, where R4 gav
 radio on, not associated, the last scan's age and count. `wifi scan`: 16 networks in 2 s; after the replug,
 22 in 3 s (a replug starts a new loop, so `wifi status` between the two said "last scan none": the cache is the loop's, and a new bind is a new radio). `wifi list` printed the cache, the saved network marked `saved`. After the replug the dongle came
 back to `R3b done` with no STATUS-stage error, and the join stayed refused naming R5. `dir` worked, and
-turned up something that is not WiFi's: two entries with one name in `/` (`backlog/75`).
+turned up something that is not WiFi's: two entries with one name in `/` (`backlog/fixed/75`).
 
 R4 is done on the Pi 2. Owed elsewhere: the Pi 4 and the VisionFive check card for the shared loop (above).
 *(Both ran on 2026-10-06 and passed - above in this section; the VisionFive's chaos run found a `nic-driver`
@@ -1258,7 +1258,7 @@ request after it.
 recovered this way: `1044 transfers ... 987 taken as answers (OP_SYNC)`. Each costs an extra call to the
 host and a re-sent notice after 5 ms of quiet. Beacons and pings do not show it; sustained receive would.
 The instance with a mailbox showed 0. The real fix is the mailbox for a respawn, a kernel change, recorded
-in `backlog/74` with this evidence.
+in `backlog/not_required/74` with this evidence.
 
 **Also seen:** `dwc2` counted 309 receive errors (`HCINT=0x92`) across the powered-down windows: its bulk
 IN polling a suspended chip. They stopped when the chip came back, and no transfer was lost to them.
@@ -1268,7 +1268,7 @@ IN polling a suspended chip. They stopped when the chip came back, and no transf
 **With the operator's go-ahead, the fix section 19 pointed at.** When a watched task, or the supervisor, dies
 holding a reply mailbox, the kernel banks a credit; such a spawn the reserve would refuse may spend one.
 Credits are pooled, not tied to the task that banked them
-(`routing::MAILBOX_CREDITS`, `backlog/74` option 4). A respawned `wifi-usb` therefore gets back the mailbox
+(`routing::MAILBOX_CREDITS`, `backlog/not_required/74` option 4). A respawned `wifi-usb` therefore gets back the mailbox
 its boot instance had. Its replies come only there, and `dwc2`'s notices can no longer be taken as answers.
 
 **`OP_SYNC` stays.** It is now the fallback for a respawn that still finds no credit (a table that has
@@ -1301,7 +1301,7 @@ watched task released - 71 of 96 routing slots free, reserve 72`. At the same co
 - The pings that failed were sent with the radio off, soft and hard, and were answered `link not
   confirmed`. One `Request timed out` was the first echo after a power cycle, while ARP resolved again.
 
-`backlog/74` has what the run showed about pooling and about the supervisor.
+`backlog/not_required/74` has what the run showed about pooling and about the supervisor.
 
 ## 21. R11 (2026-10-06): transmit power from the dongle's own calibration - hardware-verified on the Pi 2
 
@@ -1614,7 +1614,7 @@ attached` twice - `dwc2`'s boot report and its answer to the ask - and `wifi-usb
 
 **Expected and not a refutation: the first instance without a reply mailbox.** On the Pi 2 `wifi-usb` no
 longer spawns at boot after `fs`; it spawns from the main loop, after `net-stack`, past the reply-mailbox
-reserve with no credit banked yet (`backlog/74`). So the first instance is likely to log `spawn[ipc]:
+reserve with no credit banked yet (`backlog/not_required/74`). So the first instance is likely to log `spawn[ipc]:
 'wifi-usb' gets no reply mailbox` and to run on the `OP_SYNC` fallback (section 19), with `syncs` above 0.
 Found by the documentation audit from the spawn order. (This paragraph first said an unplug's stop
 banks a credit for the next instance. It cannot: an instance with no mailbox has none to release. The
@@ -1640,7 +1640,7 @@ report the WiFi dongle to the supervisor`; a second `wifi-usb` after the supervi
 **Every one of the five `wifi-usb` instances ran without a reply mailbox** (`gets no reply mailbox - 70
 of 96 routing slots free, reserve 72`), as the audit expected - and none ever took one back, which is the
 part of the prediction the card refuted (above). Each still joined in 5 to 6 s on the `OP_SYNC`
-fallback, so this costs nothing visible today; giving an on-demand driver a mailbox is `backlog/74`'s.
+fallback, so this costs nothing visible today; giving an on-demand driver a mailbox is `backlog/not_required/74`'s.
 
 ## 27. `xhci` reports the dongle too, and the Pi 4 and VisionFive carry `wifi-usb` beside their onboard radio (2026-10-06) - hardware-verified on the Pi 4: the reports, the unplug, and U2a's bring-up through its `xhci`
 
@@ -1858,7 +1858,7 @@ Received frames, through the Pi 4's `xhci` first (the operator's test board; the
 **Telling a slot's two endpoints apart.** The dongle's EP0 and its armed bulk IN share one slot, and a
 completion for one must never be taken as the other's. `next_event_at` now returns the transfer event's
 endpoint ID (bits 20:16) and residual (bits 23:0) beside what it already did, and `EvMail` files a
-completion that another consumer dequeued by endpoint as well as by slot (`take_ep0`, `take_bulk`;
+completion that another consumer dequeued by endpoint as well as by slot (`take_ep0`, and `take_radio`, a queue in order since the IN became a ring on 2026-12-27;
 `take` and `have` keep their meaning for the keyboard and the hub probes). Every consumer that files one -
 the disk's wait, the hub probe, the poll drain, the dongle's control transfer - passes the endpoint.
 
@@ -1868,6 +1868,9 @@ same command; built as `bind_msc` builds the disk's). Its ring is the second hal
 is EP0's data stage; its 3584-byte buffer (`usbfn::BULK_IN_MAX`, seven packets) is the slice's
 interrupt-ring page. That keeps every RING away from the page after the EP0 ring, which the VL805 reads
 into (section 27); a data buffer there does no harm. The Link is written eagerly, as EP0's is.
+
+*(Since 2026-12-27 the IN is a ring of eight buffers in pages of its own, with every free one armed; the next
+paragraph is how it was built. Section 54.)*
 
 **The protocol, as `dwc2` answers it:** one transfer kept armed, Interrupt On Completion and On Short
 Packet, so every frame completes at once; a completion held, `NOTE_BULK_IN` told (sent again each pass
@@ -2000,7 +2003,7 @@ exists for - and ignored any other. U2b added `NOTE_BULK_IN` and did not touch i
 still said `NOTE_RADIO` was the only notice.
 
 **Why it matters on the Pi 4 in particular.** An instance the supervisor starts on demand has no reply
-mailbox (`backlog/74`), and since section 27 that is the only way `wifi-usb` starts on the Pi 4. So a
+mailbox (`backlog/not_required/74`), and since section 27 that is the only way `wifi-usb` starts on the Pi 4. So a
 `NOTE_BULK_IN` arriving while `wifi-usb` is in a call - a sweep retuning, a register read - is the
 ordinary case, not the respawn corner section 19 met. Dropped, it stops receive for good: nothing is
 armed until the held transfer is collected, and the notice had been delivered, so nothing was owed.
@@ -3214,3 +3217,22 @@ for the afresh binding (section 52).
 13.1) `wifi-usb` on `gs::driver::bus` joined on the VisionFive and the Pi 2 - on the Pi 2 with `selfcheck` 659 run,
 0 failed, on the dongle and on the cable - and on the Pi 4 it stood down for a driver package and was given the
 dongle back. The T630 and the Wyse cards are still owed.)*
+
+## 54. The dongle's speed, and a busy channel (2026-12-27) - hardware-verified on the VisionFive
+
+The figures are in `backlog/fixed/154`. What the driver and `xhci` do now:
+
+- **The receiver's gain follows the noise** (`rtl_gain.rs`). Once a second while joined, the driver reads how many times
+  the receiver started on something that was not a frame, and turns the gain down or back up. The gain stays below the
+  access point's own strength, turns back if the access point goes unheard, and is at its most eager for a sweep and a
+  join. Linux's `rtlwifi` does the same with slower steps.
+- **`xhci` keeps eight receive buffers armed**, as `dwc2` does, and repairs both ends of a halted endpoint.
+- **The link queue holds 64 frames.** At 8 it lost frames the chip had already acknowledged.
+- **The radio is quieted before the chip is powered down.** Without it, about one restart in four after a busy run never
+  joined.
+- **Acknowledgement rates and the IQ calibration** are set as Linux sets them. Neither changed this dongle's speed.
+- **An access point ending the association is noticed** (`mgmt::ended_by`), and the driver joins again. Not yet seen to
+  happen on hardware.
+
+`wifi hardware usb` writes the gain, the noise and the access point's frames by rate to the log. An access point that is
+close and still sends at 1 and 2 Mb/s is not hearing acknowledgements.

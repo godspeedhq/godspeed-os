@@ -1,6 +1,6 @@
 # GSFS maximum carnage - the guarantees, written down, then attacked
 
-**Status, as of 2026-09-22.** `osdev test fs-all` runs **33 suites**, all passing together (~60 min, each in its own process). That sweep is the point: two of them were sitting RED with nothing watching, and BOTH were faults in the TEST rather than the filesystem - `fs-tear-detect` assumed a precondition instead of establishing it, and `fs-tear`'s probe did not recognise one of the two answers its own oracle calls legal. A suite that rots quietly is what `backlog/32` exists to prevent.
+**Status, as of 2026-09-22.** `osdev test fs-all` runs **35 suites** (~60 min, each in its own process). The 33 there were on that date all passed together; `fs-lostlookup` was added 2026-12-24 (3.7). That sweep is the point: two of them were sitting RED with nothing watching, and BOTH were faults in the TEST rather than the filesystem - `fs-tear-detect` assumed a precondition instead of establishing it, and `fs-tear`'s probe did not recognise one of the two answers its own oracle calls legal. A suite that rots quietly is what `backlog/32` exists to prevent.
 
 Built and passing in QEMU: torn writes (`fs-tear`, nine operations and 220 tear points, §3.1),
 resource exhaustion (`fs-full` 14/0, `fs-metafull`), power cuts aimed and random (`fs-window` 8/0,
@@ -55,7 +55,7 @@ before `fs-tear` joined and roughly doubles with it, because `fs-tear` boots QEM
 | `fs-restart` | `fs` killed and respawned; the volume re-mounts and the data is there |
 | `fs-time` | a full machine REBOOT, then the bytes and the dates are re-read from disk |
 | `fs-fuzz` | hostile arguments through the shell (83 checks, §3.9); the 599 malformed protocol requests are `fs`'s boot-time protocol selftest (`docs/gsfs-next.md` 1c), not this suite |
-| `fs-check` / `fs-scrub` | the bitmap rebuilt from the tree; a read-only CRC sweep that repairs nothing |
+| `fs-check` / `fs-scrub` | the bitmap rebuilt from the tree; duplicate names reported (`backlog/fixed/75`); a read-only CRC sweep that repairs nothing |
 | `fs-compat` | unknown `compat` / `ro_compat` / `incompat` bits drive mount, mount-read-only, refuse |
 | `fs-frag` / `fs-large` / `file-cap` | extent lists, multi-megabyte streaming, the capability surface |
 
@@ -666,6 +666,21 @@ test: a MISSING completion costs the caller its full 30 s deadline **by design**
 retries a busy device that long), so nine injections starved the verification phase of clock and
 `drives check` reported nothing - indistinguishable from corruption at a glance. And the warm-up is
 measured, not guessed: a boot consumes ~795 completions.
+
+- **One directory read lost, the next one good - BUILT (`fs-lostlookup`, 2026-12-24), and it found a real gap.** Every
+  write asks first whether its name is taken, and a block that could not be read answered "no". When the read after
+  it worked, `write`, `mkdir`, `rename` and `move` each put a second entry of the same name beside the first, said
+  they had worked, and `read` went on returning the old file. Fixed: the lookup says "could not look" apart from
+  "not there", and the write is refused with nothing changed (`backlog/fixed/75`).
+- **A USB driver dead with pieces of a file in its hands - BUILT (`fs-heldlost`, 2026-12-27), and it mixed two writes.**
+  `xhci` and `dwc2` answer a piece of a file when they hold it. One killed in that moment took the pieces with it, and
+  the blocks kept an older file's data, whose checksum is good. Fixed: a new driver's first flush says it cannot vouch
+  for the last one's writes, and a program asks whether its file was kept before it trusts it (`backlog/fixed/159`).
+- **One checkpoint block lost, the driver back a moment later - BUILT (the same suite, 2026-12-27), and it lost files.** The
+  volume stayed mounted, as it does when the driver and not the disk failed, so the next commit wrote over the journal
+  record that still held the missing blocks. The directory failed its CRC and its files were gone. Fixed: while a
+  committed write is not wholly in place nothing else is committed, and `fs` re-mounts, which finishes it from the
+  journal, before the next request (`backlog/155`).
 
 ### 3.8a Power cuts, deliberately and at random - BUILT (`fs-window` 8/0, `fs-churn` 8/0)
 

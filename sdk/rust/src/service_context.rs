@@ -807,7 +807,7 @@ pub enum AllocError {
 // test suite (identity and fs-restart are all cross-core), so a change here cannot be validated by
 // those suites. If blocking is attempted again, it needs a same-core request/reply test first.
 
-/// Whether this service has said that its clock is uncalibrated (`duration_cycles`, backlog/27). One flag in
+/// Whether this service has said that its clock is uncalibrated (`duration_cycles`, backlog/not_required/27). One flag in
 /// each service's own address space, set once; it decides only whether a line is printed.
 static UNCALIBRATED_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
@@ -1210,7 +1210,7 @@ impl ServiceContext {
     /// Measured rather than assumed: an arm32 Pi 2 run logged ZERO refusals, so `fs` had its mailbox
     /// and the repair was live on that port. `spawn[ipc]: '<name>' gets no reply mailbox` in a log
     /// names each service in the other case (it read `routing: reply endpoint refused`, unnamed, until
-    /// `backlog/74`).
+    /// `backlog/not_required/74`).
     pub fn drain_stale_replies(&self) -> usize {
         let Some((recv, _)) = self.reply_mailbox() else { return 0 };
         let mut n = 0usize;
@@ -1832,7 +1832,7 @@ impl ServiceContext {
     ) -> ReqOutcome {
         let op = self.trace_in(peer, msg);
         let out = self.request_with_reply_qhint_inner(
-            peer, msg, hint_after_secs, max_secs, Self::QUIT_KEYS, on_linger, |_| true, Some(keep));
+            peer, msg, hint_after_secs, max_secs, Self::QUIT_KEYS, on_linger, |_| true, &|| self.try_console_read(), Some(keep));
         self.trace_out(peer, op, match &out {
             ReqOutcome::Reply(_) => crate::trace::KIND_REPLY,
             ReqOutcome::Aborted  => crate::trace::KIND_ABORTED,
@@ -1855,7 +1855,7 @@ impl ServiceContext {
         leave_keys: &[u8], on_linger: impl FnOnce(),
     ) -> ReqOutcome {
         let op = self.trace_in(peer, msg);
-        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, |_| true, None);
+        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, |_| true, &|| self.try_console_read(), None);
         self.trace_out(peer, op, match &out {
             ReqOutcome::Reply(_) => crate::trace::KIND_REPLY,
             ReqOutcome::Aborted  => crate::trace::KIND_ABORTED,
@@ -1874,31 +1874,18 @@ impl ServiceContext {
     /// For a peer whose replies the caller can recognise (a correlation tag) on an endpoint that also
     /// takes other traffic: the unsifted form returns the first message whatever it is, so a late
     /// answer to a request this caller already gave up on is read as the answer to this one.
-    pub fn request_with_reply_keyhint_sifted(
-        &self, peer: &str, msg: &crate::ipc::Message, hint_after_secs: i64, max_secs: i64,
-        leave_keys: &[u8], on_linger: impl FnOnce(),
-        mine: impl FnMut(&crate::ipc::Message) -> bool,
-    ) -> ReqOutcome {
-        let op = self.trace_in(peer, msg);
-        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, mine, None);
-        self.trace_out(peer, op, match &out {
-            ReqOutcome::Reply(_) => crate::trace::KIND_REPLY,
-            ReqOutcome::Aborted  => crate::trace::KIND_ABORTED,
-            ReqOutcome::Timeout  => crate::trace::KIND_TIMEOUT,
-        });
-        out
-    }
-
-    /// [`Self::request_with_reply_keyhint_sifted`] that HANDS BACK every key it reads that is not a leave
-    /// key, in order, as [`Self::request_with_reply_qhint_keeping`] does for the unsifted request. For a
-    /// caller whose waits must say `[q] quit` and must not lose what the operator types meanwhile.
+    ///
+    /// It HANDS BACK every key it reads that is not a leave key, in order, as
+    /// [`Self::request_with_reply_qhint_keeping`] does for the unsifted request. `read` is where the keys come
+    /// from: the console, or for a shell serving another machine, that machine (`backlog/148`).
     pub fn request_with_reply_keyhint_sifted_keeping(
         &self, peer: &str, msg: &crate::ipc::Message, hint_after_secs: i64, max_secs: i64,
         leave_keys: &[u8], on_linger: impl FnOnce(),
-        mine: impl FnMut(&crate::ipc::Message) -> bool, keep: &dyn Fn(u8),
+        mine: impl FnMut(&crate::ipc::Message) -> bool,
+        read: &dyn Fn() -> Option<u8>, keep: &dyn Fn(u8),
     ) -> ReqOutcome {
         let op = self.trace_in(peer, msg);
-        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, mine, Some(keep));
+        let out = self.request_with_reply_qhint_inner(peer, msg, hint_after_secs, max_secs, leave_keys, on_linger, mine, read, Some(keep));
         self.trace_out(peer, op, match &out {
             ReqOutcome::Reply(_) => crate::trace::KIND_REPLY,
             ReqOutcome::Aborted  => crate::trace::KIND_ABORTED,
@@ -2544,6 +2531,7 @@ impl ServiceContext {
         leave_keys: &[u8],
         on_linger: impl FnOnce(),
         mut mine: impl FnMut(&crate::ipc::Message) -> bool,
+        read: &dyn Fn() -> Option<u8>,
         keep: Option<&dyn Fn(u8)>,
     ) -> ReqOutcome {
         // Drain any stale reply a prior INSTANT-abort left in our endpoint (see the abortable variant).
@@ -2596,7 +2584,7 @@ impl ServiceContext {
                 }
             }
             if noticed {
-                while let Some(b) = self.try_console_read() {
+                while let Some(b) = read() {
                     if leave_keys.contains(&b) { return ReqOutcome::Aborted; }
                     // Not a leave key: the operator's typing, handed back when the caller can keep it.
                     if let Some(k) = keep { k(b); }
@@ -2636,22 +2624,23 @@ impl ServiceContext {
     /// ran was lost: `ask`'s answer takes seconds, and the next command typed during it vanished in QEMU
     /// (the receive-side half of `backlog/fixed/80` H16).
     pub fn recv_abortable_deadline_keeping(&self, max_secs: i64, keep: &dyn Fn(u8)) -> ReqOutcome {
-        self.recv_abortable_deadline_noticing(max_secs, i64::MAX, &|| {}, keep)
+        self.recv_abortable_deadline_noticing(max_secs, i64::MAX, &|| {}, &|| self.try_console_read(), keep)
     }
 
     /// [`Self::recv_abortable_deadline_keeping`] that calls `on_linger` ONCE when no message has come
     /// after `hint_after_secs` - the receive-side twin of [`Self::request_with_reply_qhint`]. The SDK
     /// supplies the timing and the caller the words, as there: a task with no prompt has nothing to
-    /// print, so this never writes to the console itself.
+    /// print, so this never writes to the console itself. `read` is where the keys come from.
     pub fn recv_abortable_deadline_noticing(
-        &self, max_secs: i64, hint_after_secs: i64, on_linger: &dyn Fn(), keep: &dyn Fn(u8),
+        &self, max_secs: i64, hint_after_secs: i64, on_linger: &dyn Fn(),
+        read: &dyn Fn() -> Option<u8>, keep: &dyn Fn(u8),
     ) -> ReqOutcome {
         let t0 = self.epoch_secs_monotonic();
         let mut lingered = false;
         loop {
             // Block, do not spin - see `await_slice`.
             if let Some(r) = self.await_slice(Self::AWAIT_SLICE_MS) { return ReqOutcome::Reply(r); }
-            while let Some(b) = self.try_console_read() {
+            while let Some(b) = read() {
                 if b == b'q' || b == b'Q' || b == 0x1b { return ReqOutcome::Aborted; }
                 keep(b);
             }
@@ -3269,7 +3258,7 @@ impl ServiceContext {
     /// conversion. An uncalibrated machine (query 16 reads 0) also lands on the floor, which is exactly
     /// the one-quantum behaviour those platforms had before any of this existed.
     ///
-    /// **And the floor is said, once per service** (backlog/27). Every timed wait in a service is built on
+    /// **And the floor is said, once per service** (backlog/not_required/27). Every timed wait in a service is built on
     /// this, so a 0 from query 16 turns every one of them - a 3 s deadline, a 1 s pace - into a single
     /// tick, and what fails afterwards reports some other cause. The value returned is unchanged; the
     /// line is what makes a degraded clock visible where it happens (invariant 12). No shipping board
@@ -3317,6 +3306,11 @@ impl ServiceContext {
     /// A hardware-random u32 from the SoC RNG (the BCM2835 RNG on the Pi 2), or None if this build exposes
     /// no hardware RNG. Ungated (entropy confers no authority). The `random` shell utility consumes it.
     pub fn hw_random(&self) -> Option<u32> {
+        Self::random_word()
+    }
+
+    /// `hw_random` for a library that asks with no context in hand. It reaches no authority, so it needs none.
+    pub fn random_word() -> Option<u32> {
         // SAFETY: syscall(13) = InspectKernel; query 19 = a hardware-random u32 (-1 if unavailable).
         let r = unsafe { raw_syscall(13, 19, 0, 0) };
         if r < 0 { None } else { Some(r as u32) }
@@ -3550,6 +3544,17 @@ impl ServiceContext {
     pub fn resource_revoke(&self, resource_id: u64) -> bool {
         // SAFETY: syscall(32) = ResourceRevoke; the kernel checks this task owns the resource.
         unsafe { raw_syscall(32, resource_id, 0, 0) == 0 }
+    }
+
+    /// Whether any capability to a resource this service owns still exists (§7.10): in a message on its way, or in a
+    /// live task's table, this service's own copy included. `Some(false)` is final - only the owner can make
+    /// another; `Some(true)` may be a moment old. `None` if this service does not own it. Syscall 58.
+    pub fn resource_held(&self, resource_id: u64) -> Option<bool> {
+        match crate::syscall::resource_held(resource_id) {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
     }
 
     /// Inject one byte into the console input ring (syscall 20). Only effective
@@ -3980,12 +3985,12 @@ impl ServiceContext {
     /// with no `events` cap does nothing here; `events` itself holds no cap to itself, so its own
     /// logging cannot recurse into the sink.
     ///
-    /// NO REACQUIRE ON FAILURE, deliberately, unlike `metric` and `trace_emit`. The cap slot is shared
-    /// between all three, and those two already refresh it after a sink restart - `count_recv`
-    /// publishes every 64 messages, so the slot heals on its own. Reacquiring from inside the LOGGING
-    /// path is the one place it could bite: a reacquire that itself wanted to report something would
-    /// re-enter here. Dropping a copy costs a line of queryable scrollback and nothing else, because
-    /// serial already has it.
+    /// A RESTARTED SINK IS REACQUIRED HERE TOO, as `metric` and `trace_emit` do (14.3). It was left to those two until
+    /// 2026-12-28, and a service that uses neither, the supervisor, sent every later line to the first sink it ever knew
+    /// (`backlog/fixed/86`). Only a dead sink is reacquired; a full one loses the line.
+    ///
+    /// NOT FROM INSIDE ITSELF. A reacquire that has to drop another peer's capability logs that, and the log comes back
+    /// here. A second reacquire then would remove the capability the first is about to use, so the inner line is let go.
     #[inline]
     fn log_copy(&self, text: &[u8]) {
         let slot = crate::trace::sink_slot();
@@ -3994,7 +3999,21 @@ impl ServiceContext {
         }
         let mut buf = [0u8; 1 + crate::trace::PEER_LEN + crate::trace::LOG_TEXT_MAX];
         let n = crate::trace::encode_log(text, &mut buf);
-        let _ = self.try_send_by_handle(CapHandle(slot), &crate::ipc::Message::from_bytes(&buf[..n]));
+        let copy = crate::ipc::Message::from_bytes(&buf[..n]);
+        if !matches!(self.try_send_by_handle(CapHandle(slot), &copy), Err(IpcError::EndpointDead | IpcError::CapError(crate::capability::CapError::CapRevoked))) {
+            return;
+        }
+        static REACQUIRING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if REACQUIRING.swap(true, core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if self.reacquire_by_name(crate::trace::SINK_NAME) {
+            if let Some(fresh) = self.find_send_slot(crate::trace::SINK_NAME) {
+                crate::trace::set_sink_slot(fresh);
+                let _ = self.try_send_by_handle(CapHandle(fresh), &copy);
+            }
+        }
+        REACQUIRING.store(false, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Log a string via the kernel ring buffer and serial (syscall 5, requires the log_write cap).
@@ -4188,8 +4207,15 @@ impl ServiceContext {
     pub fn spawn_via_supervisor(&self, name: &str, core: u32, peers: &[&str])
         -> Result<Option<CapHandle>, crate::Error>
     {
+        self.ask_supervisor(supcmd::SPAWN, name, core, peers)
+    }
+
+    /// `op` is [`supcmd::SPAWN`] or [`supcmd::RESTART`]; the rest is [`Self::spawn_via_supervisor`]'s.
+    fn ask_supervisor(&self, op: u8, name: &str, core: u32, peers: &[&str])
+        -> Result<Option<CapHandle>, crate::Error>
+    {
         let mut buf = [0u8; supcmd::MAX];
-        let n = supcmd::encode(&mut buf, supcmd::SPAWN, core, name, peers)
+        let n = supcmd::encode(&mut buf, op, core, name, peers)
             .ok_or(crate::Error::InvalidArgument)?;
         let msg = crate::ipc::Message::from_bytes(&buf[..n]);
         for attempt in 0..2 {
@@ -4200,6 +4226,10 @@ impl ServiceContext {
                     if ok { return Ok(cap); }
                     // Answered "no". Reclaim any cap that rode along, or it leaks a table slot.
                     if let Some(c) = cap { self.remove_cap(c); }
+                    // Refused for the authority this caller lacks (14.4), said as the kernel's `Kill` says it.
+                    if reply.payload_bytes().get(1..).is_some_and(|why| why.starts_with(b"refused:")) {
+                        return Err(crate::Error::Cap(CapError::CapNotHeld));
+                    }
                     return Err(crate::Error::InvalidArgument);
                 }
                 Ok(None) => return Err(crate::Error::InvalidArgument),
@@ -4282,17 +4312,19 @@ impl ServiceContext {
 
     /// Kill then respawn a service with optional core override (§14.4).
     ///
-    /// A service that is not running is simply started - that is `NotFound` from the kill, and the
-    /// one kill failure that is passed over. A refusal (no `SERVICE_CONTROL`) is returned, and
-    /// nothing is spawned: until 2026-10-10 the kill's result was discarded, so a caller without the
-    /// authority to kill went on to spawn a second copy (`backlog/fixed/80` S4, CLAUDE.md 13.6).
+    /// ONE command, which the supervisor carries out whole. This killed the service and then asked for a spawn,
+    /// and the supervisor could read the death first and restart the service itself: the spawn was then refused as
+    /// already running, so a restart that had worked was reported as failed, and a core that was asked for was
+    /// ignored (backlog/fixed/151).
+    ///
+    /// A service that is not running is simply started. A caller without `SERVICE_CONTROL` is refused with
+    /// `CapNotHeld`, and nothing is killed or started (CLAUDE.md 14.4).
     pub fn restart(&self, name: &str, core_override: Option<u32>) -> Result<(), crate::Error> {
-        match self.kill(name) {
-            Ok(()) | Err(crate::Error::NotFound) => {}
-            Err(e) => return Err(e),
-        }
-        let core = core_override.unwrap_or(0xFFFF);
-        self.spawn_on(name, core)
+        if self.find_send_slot("supervisor").is_none() { return Err(crate::Error::NotFound); }
+        // The new service's endpoint cap comes back with the answer and is not kept, as in `spawn_on`.
+        self.ask_supervisor(supcmd::RESTART, name, core_override.unwrap_or(u32::MAX), &[]).map(|cap| {
+            if let Some(c) = cap { self.remove_cap(c); }
+        })
     }
 
     // ---------------------------------------------------------------------------

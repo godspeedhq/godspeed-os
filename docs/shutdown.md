@@ -49,7 +49,7 @@ is waited on, and nothing is retried. A step that does not answer is said in one
 | `shutdown status` | whether one is pending, and how long is left |
 | `shutdown cancel` | stop a pending shutdown |
 
-The duration words are the shell's `parse_duration`, which `wait` and `serve` already use. A delay over 24 h is
+The duration words are the shell's `parse_duration`, which `wait` and `net listen` already use. A delay over 24 h is
 refused with a sentence: a shutdown a day away is a calendar's job.
 
 ## 4. Who does what

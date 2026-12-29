@@ -42,7 +42,7 @@ pci_cfg_write                      # backlog/25-pci-selector-layout-is-packed-ab
 reacquire_via_registry             # docs/naming-design.md
 recover_or_revive                  # docs/arm32-usb-userspace.md
 registry_lookup                    # docs/naming-design.md
-sdio_enable_4bit_bus               # Linux drivers/mmc/core/sdio.c, how the SDIO core makes the bus 4-bit (CCCR 0x07, then the host); backlog/135 step 2 follows it - external, 26.14
+sdio_enable_4bit_bus               # Linux drivers/mmc/core/sdio.c, how the SDIO core makes the bus 4-bit (CCCR 0x07, then the host); backlog/fixed/135 step 2 follows it - external, 26.14
 size_bytes                         # docs/persistence.md
 spawn_pong                         # docs/service-ownership.md
 write_hfnum                        # docs/arm32-usb-userspace.md
@@ -117,7 +117,7 @@ spawn_pipe                         # backlog/fixed/80 K14 - DELETED 2026-10-10, 
 spawn_pipe_on                      # backlog/fixed/80 K14 - DELETED 2026-10-10, the per-core SDK wrapper for SpawnPipe (19); syscall retired; a record of a removal must name what was removed
 CAP_SYS_BOOT                       # docs/shutdown.md - Linux capability gating reboot(2), EXTERNAL; how other systems gate shutdown
 zx_system_powerctl                 # docs/shutdown.md - Fuchsia syscall, EXTERNAL; how other systems gate shutdown
-ZX_CHANNEL_PEER_CLOSED             # backlog/142-a-resource-owner-is-not-told-its-last-capability-is-gone.md - Fuchsia signal, EXTERNAL; the precedent for telling an owner its last holder is gone
+ZX_CHANNEL_PEER_CLOSED             # backlog/fixed/142-a-resource-owner-is-not-told-its-last-capability-is-gone.md - Fuchsia signal, EXTERNAL; the precedent for telling an owner its last holder is gone
 RASPBERRYPI_FREQ_INTERVAL          # docs/power.md 15.7 - Linux raspberrypi-cpufreq.c, EXTERNAL; the 100 MHz step the governor's design was read from
 cpufreq_policy_transition_delay_us # docs/power.md 15.7 - Linux cpufreq.c, EXTERNAL; caps ondemand's default interval at 10 ms on the Pi 4
 cpumask_setall                     # docs/power.md 15.7 - Linux cpufreq-dt.c, EXTERNAL; every core in one policy
@@ -148,4 +148,10 @@ amdvi_translation_result           # docs/driver-library.md - QEMU amd-iommu tra
 dma_alloc_coherent                 # docs/driver-porting.md - Linux DMA API, EXTERNAL; the 'in a Linux driver' column of the table mapping a C driver's kernel calls to gs::driver (26.14)
 request_irq                        # docs/driver-porting.md - Linux interrupt API, EXTERNAL; same table, mapped to gs::driver::irq
 dev_err                            # docs/driver-porting.md - Linux device logging, EXTERNAL; same table, mapped to ctx.log_fmt
-hw_pci_id                          # backlog/127 - the contract key it designs; not built yet, leaves when it is
+hw_pci_id                          # backlog/fixed/127 - the contract key it designs; not built yet, leaves when it is
+RECLAIM_IDLE_MS                 # net-stack's 15 s guess that a client was gone, removed 2026-12-23 (backlog/fixed/142); its history says so
+aes_backend                        # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+chacha20_force_soft                # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+extern_impl                        # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+poly1305_backend                   # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external
+sha2_backend                       # a build switch or backend of a RustCrypto or getrandom crate, named by the SSH trial (backlog/148) - external

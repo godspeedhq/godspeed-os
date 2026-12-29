@@ -3,7 +3,7 @@
 
 Implementation shape: **shell built-in**, asking each device's owner - the kernel's introspection for
 the cores and memory, `hw-enumerator` for the PCI bus, and the supervisor (`supcmd::DEVICES`) for which
-service it runs for which device. Read only, always. The design, including everything not built yet,
+service it runs for which device. Read only but for one pair of verbs, `off` and `on` (section 6). The design, including everything not built yet,
 is `docs/hardware-design.md`.
 
 ## Status, as built and honest (2026-10-08)
@@ -80,10 +80,9 @@ event record afresh before the hardware checks run. Where each comes from:
 
 **Not built**, answering `designed, not built yet` rather than being mistaken for a device: `power`.
 
-Two limits of step 1, stated: the `usb` section lists only the devices the supervisor starts a driver
-for (today the USB WiFi dongle) - a keyboard or a stick a host drives itself, or a device nothing
-drives, is not reported by its host yet; and a USB device is named by its IDs (`0bda:8176`), not by
-its host and port.
+A USB device is named by its IDs (`0bda:8176`), and two alike by the port as well (`0bda:8176@3`). On the Pi 2
+the `usb` section lists everything plugged in, whoever drives it (`backlog/fixed/168`). On `xhci` and `ehci` it still lists
+only the devices the supervisor starts a driver for, such as the USB WiFi dongle.
 
 ## 1. Verbs
 
@@ -102,6 +101,8 @@ its host and port.
 | `hardware firmware` | report, pipes | each radio's chip and firmware, as its driver reports them; records `device`, `driver`, `chip`, `firmware` |
 | `hardware compare <report>` | report, pipes | what changed since a saved report; records `change`, `device`, `was`, `now` |
 | `hardware events` | report, pipes | what happened to the devices, as the supervisor saw it; records `time`, `device`, `event`, `detail` |
+| `hardware <device> off` | verb | stop using a USB device that misbehaves, as if it were pulled out (section 6) |
+| `hardware <device> on` | verb | use it again |
 | `hardware help` / `hardware version` | | the house conventions |
 
 ## 2. Sections, and a section that is not there
@@ -114,7 +115,7 @@ its host and port.
 - **A section asked for by name is always answered**: `pci: none on this machine (no PCI bus the OS
   can read)`. Asking is not an error. In a pipe it is no rows, and the sentence goes to the console.
 - **A section that is there but empty shows its heading and says so**: `usb` with nothing attached
-  prints `(no device with a driver here attached)`. "The bus is not there" and "the bus is there with
+  prints `(nothing plugged in)`. "The bus is not there" and "the bus is there with
   nothing on it" are different facts.
 
 ```
@@ -180,3 +181,29 @@ fails, so `if hardware problems` cannot be read as an answer.
 
 The built sections and the words `interrupts`, `report`, `why`, `problems`, `tree`, `firmware`,
 `compare` and `events` complete; a device name is the machine's, typed. No word completes to a path.
+
+## 6. Switching a USB device off and on
+
+For a peripheral that misbehaves: one that floods the bus, types on its own, or slows the others down.
+
+```
+gsh> hardware 0bda:8176 off
+0bda:8176 is off. `hardware 0bda:8176 on` brings it back, and so does unplugging it and plugging it in
+```
+
+- **`off` is the same as pulling it out.** Nothing here talks to it again. Nothing is asked
+  to finish first, a stick being written to included: everything that uses a USB device already recovers from losing it. It
+  is not a way to remove a stick safely, because a stick needs none.
+- **The socket keeps its power**, so a light on the device stays lit.
+- **The rest of the bus carries on.** On the Pi 2 nothing else notices. Under `xhci` the whole bus is read again, as it is for
+  every plug and unplug, so the others are out for a moment and come back by themselves.
+- **It stays off** until `on`, a replug, a restart of its USB host (`restart dwc2`, `restart xhci`), or a reboot.
+- **`on` resets the device and binds it afresh.** One that does not answer is said to be still off, and needs a replug. On
+  the Pi 2, resetting its socket has never revived a WiFi dongle that had stopped answering.
+- **The keyboard can be switched off too**, since a replug undoes it. A chip soldered to the board, such as the Pi 2's
+  ethernet, is refused: it has no socket.
+- **A port is shown as `4`, or as `1.4`** for port 4 of the hub on the controller's own port 1. Two devices with the same IDs
+  are named with it: `0627:0001@1.4`.
+- **`ehci` does not do this yet**, and says that it cannot switch its sockets. `dwc2` (the Pi 2) and `xhci` do.
+
+It goes through the supervisor, which obeys only a sender holding `service_control`, the authority a restart needs.

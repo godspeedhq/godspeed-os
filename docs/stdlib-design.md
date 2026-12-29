@@ -1202,7 +1202,7 @@ open a TCP socket and be the client. One line:
 
 ### The test, before the feature
 
-`osdev test shell` now runs `serve 8080`, connects from the HOST, sends bytes and requires them back.
+`osdev test shell` now runs `serve 8080` (`net listen` since 2026-12-27), connects from the HOST, sends bytes and requires them back.
 Three assertions in increasing strength: the guest is listening, **a host client's bytes make the
 round trip**, and the guest accepted through ACCEPT's embedded capability.
 
@@ -1232,7 +1232,7 @@ listener borrow when the next `accept()` wanted it. The loop now has one job and
 
 ### The sixth migration
 
-`cmd_serve` runs on it. What stayed is what `serve` MEANS: the address banner (asked of net-stack
+The command runs on it. What stayed is what `serve` MEANS: the address banner (asked of net-stack
 rather than remembered, so a changed lease cannot go stale), the ten-second live sign, `q`, the
 printable-only rendering of a peer's bytes, and the 250 ms poll with its reasoning. What went is the
 wire format - the shell's socket-invoke helper, its listener-release helper and three opcode
@@ -1425,7 +1425,7 @@ having and touches neither.
   zero-diff here, so this branch neither causes it nor worsens it.
 - `backlog/50` - `nic-driver` read 100% on the T630. One sighting, one machine, not root-caused;
   `services/nic-driver/` is byte-identical to main.
-- `backlog/51` - the display-only console status region. Designed, deliberately not built: it changes
+- `backlog/not_required/51` - the display-only console status region. Designed, deliberately not built: it changes
   the terminal every port renders through.
 
 ### Both x86 machines, and why their selfcheck counts DIFFER (2026-09-25)

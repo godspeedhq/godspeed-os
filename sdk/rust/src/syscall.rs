@@ -206,3 +206,12 @@ pub(crate) unsafe fn raw_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> i64 {
     }
     ret
 }
+
+/// `ResourceHeld` (58), CLAUDE.md 7.10: 1 if any capability to the caller's own resource exists, 0 if none does,
+/// negative if the caller does not own it. Safe to call with any number, so it is a safe function here, in the file
+/// the syscall ABI's `unsafe` belongs to (18.1), rather than one more block in a grandfathered one (18.5).
+pub(crate) fn resource_held(resource_id: u64) -> i64 {
+    // SAFETY: the one argument is a plain integer the kernel checks against the caller's ownership; the call reads
+    // no caller memory and writes none.
+    unsafe { raw_syscall(58, resource_id, 0, 0) }
+}

@@ -785,6 +785,12 @@ PowerOff                 = 56
 # to tell - is the supervisor's (26.10). It is the self-kill path the `kill` syscall already takes, with a
 # different cause. CLAUDE.md 14.5 amendment, 2026-10-17.
 Exit                     = 57
+# RESOURCE HELD - tell the owner of a delegated resource (7.10) whether any capability to it still exists. Why isn't
+# this a service? Only the kernel holds the fact: it destroys a dead task's capabilities and tells nobody, so every
+# service above it could only guess (`net-stack` guessed at 15 s of silence). It looks, in the messages on their way
+# and then the tables; it keeps no count, wakes nobody, and answers yes or no, never who. Gated by ownership, as
+# ResourceRevoke is. What to do with the answer is the owner's (26.10). CLAUDE.md 4.4 and 7.10, 2026-12-23.
+ResourceHeld             = 58
 Gpio                     = 45
 # Step C (docs/service-ownership.md). The pin asks "why isn't this a service?" - and here the honest
 # answer is that it CANNOT be: loading an ELF into a fresh address space is memory isolation, which is
@@ -890,6 +896,10 @@ SpawnImage               = 52
 # flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
 # kernel mint CONSOLE_READ, the keyboard. chaos owns the console foreground while a storm runs, so it reads its own quit key.
 "chaos" = ["flag:REQ_CONSOLE", "peer:supervisor", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
+# chaos-work (2026-12-27, backlog/155): the work a `chaos max-carnage ... verify` run storms. An ordinary client with no
+# privilege: `fs`, `net-stack` and `time` are what it uses while they are killed, and `chaos` is told, by `try_send`,
+# what it is in the middle of and what it found. Started and ended by `chaos`, and in no boot set.
+"chaos-work" = ["peer:chaos", "peer:fs", "peer:net-stack", "peer:time"]
 "console" = ["hw:FRAMEBUFFER", "peer:events"]
 "control" = ["peer:events", "peer:supervisor", "priv:FIRE_IRQ", "priv:INTROSPECT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 # copier: peer:audio-driver and peer:pwm-audio (2026-10-09) - the "done" system sound when a background job
@@ -934,6 +944,13 @@ SpawnImage               = 52
 # (docs/power.md 15.7). Read only: the counters `observe` shows.
 "power" = ["peer:copier", "peer:fs", "priv:CPU_CLOCK", "priv:INTROSPECT"]
 "recorder" = ["peer:events", "peer:fs"]
+# remote and remote-shell (2026-12-27, operator approved, backlog/148; test builds only so far). `remote` holds the
+# connection of somebody logged in from another machine and no authority. `remote-shell` is the shell's own program
+# serving them: the local shell's privileges and peers, so it is a second holder of POWER_OFF and REBOOT (CLAUDE.md
+# 12.3). Neither the keyboard nor `console`: its keys come from `remote` and its output goes there. `fs` for `remote`
+# is its settings, the trusted keys and the machine's own key, in /system/services/remote/.
+"remote" = ["peer:fs", "peer:net-stack"]
+"remote-shell" = ["peer:block-driver", "peer:events", "peer:fs", "peer:remote", "peer:supervisor", "peer:time", "priv:ACQUIRE_ANY", "priv:GPIO", "priv:INTROSPECT", "priv:POWER_OFF", "priv:REBOOT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 "resource-server" = ["peer:holder", "priv:RESOURCE_MINT"]
 # flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
 # kernel mint CONSOLE_READ, the keyboard. The shell IS the keyboard's reader.
@@ -1013,6 +1030,7 @@ log_write = "the kernel mints it to every task, in slot 0 (task/mod.rs); contrac
 handover = "a declaration, not a grant (2.5 amendment 2026-10-17): it asks the kernel for nothing"
 hw_device = "a device class, not a privilege: contract_check.py reconciles it against the spawn row's hwclass"
 hw_pci_class = "a device class, not a privilege: contract_check.py reconciles it against the spawn row"
+hw_pci_id = "which device of the class, not a privilege: it only narrows hw_pci_class, and the supervisor reads it from the contract itself, so there is no second declaration to drift (backlog/fixed/127)"
 hw_pci_bar = "part of the device class: contract_check.py reconciles it with hw_pci_class"
 hw_pci_irq = "part of the device class: contract_check.py reconciles it against the row's vector request"
 hw_interrupt = "review-only by the schema's own description: the kernel refuses raw vectors (14.1), nothing grants from it"

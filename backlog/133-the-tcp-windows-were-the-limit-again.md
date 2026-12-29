@@ -1,6 +1,6 @@
 # 133. The TCP windows were the limit again, once the upload was fixed
 
-**Status: OPEN (2026-12-17). The 1 MiB receive window, the 256 KiB send arena and the send ring each made the T630 worse and are all taken back; the per-ask time is measured and is not the driver's. Open: why a same-core ask costs about 230 us.** Asked for by the operator after the `backlog/fixed/132` card:
+**Status: OPEN (2026-12-17). The 1 MiB receive window, the 256 KiB send arena and the send ring each made the T630 worse and are all taken back; the per-ask time is measured and is not the driver's. Why a same-core ask costs what it does is answered and fixed, 2026-12-27 (the VisionFive, below). Open: the upload to a far server, and the T630 on that kernel.** Asked for by the operator after the `backlog/fixed/132` card:
 "Are you sure that's the best speed we can get? Can we eek out more for my internet's quite quick." Steps 1 and 3 of
 the plan agreed then; step 2 (the RTL8168's receive batching) is `backlog/93` step 3, next.
 
@@ -105,6 +105,57 @@ runs do not show the ring's going either helped or hurt it.
 - **The ring is taken out** and the copy is back, with why beside `SND_BIG`. It was there to avoid copying up to
   256 KiB per acknowledgement; at 64 KiB that copy costs less than whatever the ring cost, which is not measured.
   `net-stack`'s self-test is 77 checks again.
+
+## The VisionFive, 2026-12-27: why a same-core ask costs what it does
+
+Measured on the VisionFive 2 Lite over its cable, on a development image, a change at a time. The fastest of 60 batches
+of one task sending to itself:
+
+| | cost |
+|---|---|
+| a system call that does nothing (`ticks`) | 0.7 us |
+| `try_recv` on an empty queue | 3.8 us |
+| send ONE byte | 15.9 us |
+| receive ONE byte | 29.2 us |
+| send 3,000 bytes, receive 3,000 bytes | 21.3 us, 31.3 us |
+
+One byte costs nearly what 3,000 do, so the cost was not the bytes a message carries. It was the message: the kernel passed the
+whole 4 KiB `Message` by value, five or six times between a sender and a receiver, whatever its length.
+
+**The change (kernel):** a message is passed by reference and copied by its length, once into its place and once out
+(`Message::copy_from`). No system call, right or rule changes: same queue, same order, same checks, and still a copy from
+sender to receiver.
+
+**The changes in the driver and `net-stack`:** the ring's frames are copied eight bytes at a time, as GENET's are;
+a batch reply is a whole 4,096-byte message, so it holds two full frames where 3,072 held one; and a connection with a
+large receive arena sends a window update an acknowledgement's worth apart, not at every read.
+
+`net speed` against a server on the local network (a PC on WiFi, so its radio is in these figures too), MiB/s:
+
+| | download | upload |
+|---|---|---|
+| before | 4.0, 3.9, 4.3 | 2.6, 2.9, 2.8 |
+| wide copies | 4.2, 4.6 | 3.3, 3.7 |
+| and two frames a batch | 6.2, 7.1 | 3.4, 3.8 |
+| and fewer window updates | 6.1, 7.3 | 3.3, 3.6 |
+| and the kernel's copy | 7.4, 8.7, 10.3, 10.2, 7.7, 8.9, 9.9, 10.1, 7.9 | 3.4, 5.0, 5.0, 5.1, 3.8, 4.4, 4.8, 4.2, 3.5 |
+
+Against Cloudflare: 7.8 down, where it was 3.9 and 4.3; 2.2 up, where it was 2.4 and 1.3. The slower runs of the last row
+are ones where a batch brought one frame and the time between asks grew: the board was waiting for the sender.
+
+**Proof.** The queue's Creusot contracts were rewritten for the new form and hold, and the copy itself is now proved to be the
+same message; five deliberate breaks of the code each failed the proof (`tests/creusot/README.md`).
+
+**The upload to a far server was the send buffer.** 64 KiB a round trip, and the 256 KiB tried in December had been slower
+under the old copies. Tried again over the cable, three runs each, back to back:
+
+| `SND_BIG` | upload to Cloudflare | upload on the local network |
+|---|---|---|
+| 64 KiB | 1.7, 1.7, 1.7 MiB/s | 3.8, 5.0, 3.9 |
+| 256 KiB | 4.1, 3.6, 2.6 | 3.7, 4.9, 5.3 |
+
+256 KiB is kept: the radio's upload was no lower with it (`backlog/fixed/135`). Not tried over a USB dongle, where it was slower
+in December.
 
 ## Evidence owed
 

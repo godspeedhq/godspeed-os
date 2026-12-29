@@ -38,6 +38,8 @@ FILES = [
     "services/wifi-usb/src/rtl_rx.rs",
     # Its transmit descriptor, for a management frame, signed (R5a).
     "services/wifi-usb/src/rtl_tx.rs",
+    "services/wifi-usb/src/rtl_gain.rs",
+    "services/wifi-usb/src/rtl_iq.rs",
     "services/wifi-usb/src/rtl_power.rs",
     # A beacon or probe response read from the raw frame, for every radio that forwards frames.
     "lib/wifi/src/mgmt.rs",
@@ -46,6 +48,8 @@ FILES = [
     # USB boot-protocol keyboard and mouse: decoding, key repeat, the chords a keyboard signals. Moved from
     # the SDK to the USB domain library on 2026-12-08, and on no automatic path before it.
     "lib/usb/src/hid.rs",
+    # Every device on a USB host's sockets, as `hardware usb` shows them (backlog/fixed/168).
+    "lib/usb/src/devlist.rs",
     # `ask`'s vocabulary and every truthfulness rule: what a question is read as, and what each answer
     # must and must not say for fixtures of source replies (docs/ask-design.md 8).
     "services/ask/src/know.rs",
@@ -134,8 +138,7 @@ def host_ipc(root):
         stubs = f.read()
     with open(os.path.join(crate, "src", "capability", "mod.rs"), encoding="utf-8") as f:
         stubs += f.read()
-    for const, home, ty in (("MAX_TASKS", "task/scheduler.rs", "usize"), ("PEER_NAME_BYTES", "task/limits.rs", "usize"),
-                            ("DELEGATED_BASE", "capability/delegated.rs", "u64")):
+    for const, home, ty in (("MAX_TASKS", "task/scheduler.rs", "usize"), ("PEER_NAME_BYTES", "task/limits.rs", "usize")):
         with open(os.path.join(root, "kernel", "src", *home.split("/")), encoding="utf-8") as f:
             k = re.search(r"pub const %s: %s = (\d+);" % (const, ty), f.read())
         h = re.search(r"pub const %s: %s = (\d+);" % (const, ty), stubs)

@@ -2647,98 +2647,37 @@ pub mod interrupts {
         }
     }
 
-    /// Wait for an interrupt - the idle primitive. **Enables IRQs, then `wfi`**, the ARM twin of x86's
-    /// `sti; hlt`. This is load-bearing: the scheduler reaches here from a task that BLOCKED inside a
-    /// syscall (the shell in `console_read`), and syscall entry masked IRQs (`cpsid i`). A bare `wfi`
-    /// would idle with IRQs still masked, so the timer ISR could never fire - nothing would drain the
-    /// UART RX or reschedule the woken task, and serial input would hang forever (exactly the bug this
-    /// fixes). `cpsie i` unmasks so the timer wakes the core and runs the tick; the woken task's own
-    /// saved CPSR is restored by `switch_context`, so it resumes with the IRQ state it had.
+    /// Wait for an interrupt - the idle primitive. Called with IRQs MASKED (`idle_mask_before_halt` answers
+    /// yes), and returns with them enabled.
+    ///
+    /// `wfi` under the mask, then unmask, as the Pi 4 and Linux do: WFI returns on an interrupt that is
+    /// PENDING whether or not CPSR.I masks it, so a wake that landed after the scheduler found nothing to
+    /// run is still pending here and ends the halt at once. Unmasking first let the handler consume it, and
+    /// the core then slept through it to its next tick.
+    ///
+    /// Every caller must re-check its condition: a return does not mean there is work.
     pub fn wait_for_interrupt() {
-        // Poll serial input from the idle loop and wake a blocked reader. The scheduler reaches here
-        // when the shell has blocked in `console_read` with nothing else to run. The timer tick that
-        // normally drains the UART does NOT fire while the core idles (WFI quiesces it under QEMU, and
-        // even on hardware the tick is the only other drainer), so draining here is what lets a
-        // keystroke actually arrive and reschedule the shell. Then `cpsie i; wfi` (the x86 `sti; hlt`
-        // twin) unmasks IRQs so a timer/IPI can also wake us instead of busy-spinning forever.
+        // Serial input, which nothing announces: taken here as well as on core 0's tick. Bounded and short,
+        // and the tick runs it with IRQs masked too. If it took a byte it may have woken the reader, on this
+        // very core and with no interrupt to say so - so go round and look, rather than halt.
+        let before = super::RX_TAIL.load(core::sync::atomic::Ordering::Acquire);
         super::uart_rx_poll();
-        // (Note 2026-10-09: everything from here to the empty `if` below is HISTORY. The hub and
-        // cable polls it describes went with the in-kernel DWC2 driver in slice 5; hot-plug and the
-        // cable watch now live in `services/dwc2`. The `if` has an empty body and does nothing.)
-        //
-        // Watch the hub's ports so a replugged keyboard works without a reboot.
-        //
-        // This path is NOT atomic - the scheduler re-enables interrupts after every switch-back, so code
-        // here is interruptible and preemptible. That was fatal for the first version of this, which
-        // assumed otherwise: the timer's keyboard poll, the USB IRQ's net-RX re-arm and a preempting
-        // storage command all rewrite the shared device selection a control transfer depends on.
-        //
-        // Masking here would be worse, not better: an enumeration runs ~100 ms, and suppressing the tick
-        // that long stops core 0's liveness stamp and lets another core panic the machine. So the
-        // exclusion was a PROTOCOL instead - the hot-plug poll took an exclusion token and every other
-        // shared-selection path stood aside for the duration (storage answers BUSY and re-asks, which it
-        // already knows how to do). Interrupts stay on, the tick keeps running, and nothing races.
-        // (The two names this cited, `dwc2::hotplug_poll` and `UsbExclusive`, went with the in-kernel
-        // driver in slice 5. The REASONING is why masking is still the wrong answer here, which is what
-        // this paragraph is for; the mechanism now lives in `services/dwc2`.)
-        // NOTE: handing the vector back does NOT restore USB. Reboot to get the devices back.
-        // (2026-10-09: superseded. There is no in-kernel driver to hand it back to; releasing the
-        // route on death MASKS the line (`route::unregister_endpoint`), and USB returns when the
-        // supervisor respawns `dwc2`. The paragraphs below are the pre-slice-5 reasoning.)
-        //
-        // Releasing the route on death unmasks the line, but it cannot hand back DEVICE
-        // STATE: while the service held the vector, the keyboard's completions went to a driver that
-        // ignores them, so the in-kernel driver's channel sits mid-transfer waiting on an event it
-        // never saw resolve, and the periodic hooks resume polling a channel that is already stuck.
-        //
-        // A re-init on the ownership edge was tried here and REMOVED. It never fired: this is
-        // `wait_for_interrupt`, the idle primitive, and core 0 does not reach idle in that window. The
-        // fix would be real work - somewhere that reliably runs, plus a ~600 ms bring-up that cannot
-        // happen in a tick handler - spent on a recovery path for a driver that Slice 5 deletes.
-        // Rebooting costs twenty seconds and no code. Left as a documented limitation rather than
-        // dead code implying a capability that does not exist.
-        // Both of the calls that were here stood down for a userspace owner, for the reason above:
-        // one controller, one driver. The hub poll in particular took the exclusive bulk claim and
-        // rewrote the shared device selection, which is precisely what must not happen underneath
-        // another driver. Slice 5 deleted both with the in-kernel DWC2 driver, which is why the block
-        // below is gone too (it was an empty `if` that still did a route lookup on every idle pass,
-        // removed 2026-10-10, `backlog/fixed/80` K25); `services/dwc2` owns the controller now.
-        //
-        // The ethernet cable was watched here for the same reason, on the same terms. The PHY read was
-        // already written and already correct - but nothing CALLED it unless a service asked (`net`,
-        // `ping`), so unplugging the cable on an idle machine was silent while unplugging the keyboard
-        // was not. Polling it here made the cable report itself live, like every other plug. It was a
-        // separate call rather than folded into the hub poll because it had to run OUTSIDE that
-        // function's exclusive section: it takes the same bulk claim, and nesting would make it stand
-        // aside from itself. Both were individually rate-limited to ~1 s and both yielded to storage,
-        // so idle stayed cheap.
-        // SAFETY: unmasking IRQs is always valid (vectors + handlers installed); WFI then waits for one.
-        unsafe { core::arch::asm!("cpsie i", "wfi", options(nostack)) }
+        if super::RX_TAIL.load(core::sync::atomic::Ordering::Acquire) == before {
+            // SAFETY: WFI is always valid at PL1. DSB completes this core's writes before it halts.
+            unsafe { core::arch::asm!("dsb sy", "wfi", options(nostack)) }
+        }
+        enable_interrupts();
     }
 
-/// May the idle loop MASK interrupts, re-check for runnable work, and then halt - relying on the
-/// halt to unmask and halt in one indivisible step?
-///
-/// This exists to close a lost-wakeup window, and the answer is a property of the silicon, so each
-/// arch answers for itself rather than inheriting x86's. The window: the idle loop asks `pick_next`
-/// for work, is told there is none, and halts. With interrupts ENABLED across that gap, a wake
-/// landing in it is taken and consumed BEFORE the halt - and the halt then sleeps through the very
-/// event it was told about, until the next timer tick. An idle core's tick is deliberately slowed to
-/// about a second, so the cost of losing one is about a second.
-///
-/// x86 says yes: `sti; hlt` is architecturally atomic, so masking first, re-checking, and then
-/// executing it cannot lose an interrupt raised in between - it is latched while masked and taken
-/// the instant `sti` retires.
-///
-/// ARM says NO, and this is the reason the guard is a question rather than a rule: both ARM ports do
-/// real work inside `wait_for_interrupt` (draining the UART so a keystroke can wake a blocked shell,
-/// watching hub ports so a replug is noticed) and that work REQUIRES interrupts enabled - their own
-/// comments say masking there would freeze the machine for the ~100 ms an enumeration takes. Masking
-/// them to fix an x86 race would be importing our answer into their design (26.14). They keep the
-/// narrower window; it is recorded here rather than silently left (26.7). **Since 2026-09-30 only the
-/// Pi 2 (`arch/arm`) answers NO:** the Pi 4 (`arch/aarch64`) masks, `wfi`s and unmasks, its USB stack and
-/// terminal being services now.
-    pub fn idle_mask_before_halt() -> bool { false }
+    /// May the idle loop MASK interrupts, re-check for runnable work, and then halt? Yes, by the sequence
+    /// `wait_for_interrupt` explains.
+    ///
+    /// It closes a lost wake: the loop finds nothing to run, a wake arrives and its handler consumes it, and
+    /// the halt sleeps through it to the next tick - 10 ms on core 0, about a second on the others. This port
+    /// answered no while the kernel drove USB from its idle path, which needed interrupts on. That driver is a
+    /// service now, and the answer was not looked at again until 2026-12-28 (backlog/fixed/137): a program on the
+    /// USB driver's core took a download at half speed.
+    pub fn idle_mask_before_halt() -> bool { true }
 
     pub fn idle_can_halt() -> bool { true } // ARM WFI wakes on the generic-timer IRQ; halting is safe
     pub fn send_eoi() {}                    // BCM2836 timer has no separate EOI (TVAL re-arm clears it)

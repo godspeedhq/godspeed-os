@@ -17,11 +17,12 @@ use godspeed::driver::wait::{self, Budget};
 /// Which link carries `net-stack`'s frames.
 ///
 /// **THE CABLE ALWAYS WINS.** While the PHY reports a link, frames go over the cable; the moment it does
-/// not, they go to the radio's service (`wifi-driver` or `wifi-usb`, `Radio::new`) over the frame ops 0x10 to 0x12, the three `dwc2` answers on the Pi 2 (`docs/wifi.md` 2) - if
+/// not, they go to the radio's service (`wifi-driver` or `wifi-usb`, `Radio::new`) over the frame ops 0x10 to 0x13, the four `dwc2` answers on the Pi 2 (`docs/wifi.md` 2) - if
 /// the radio is joined - and come back to the cable the moment it returns. Decided by the operator on
 /// 2026-09-29, in these words: "cable always wins. unplug the cable, switch to wifi automatically." One
-/// link at a time, chosen by the cable rather than by a command, and the choice lives here because this
-/// service is the link front end: `net-stack` asks one name and never learns there are two links.
+/// link at a time, and the choice lives here because this service is the link front end: `net-stack` asks one
+/// name and never learns there are two links. The one exception is the operator's: `net use wifi` sends the
+/// frames to a joined radio with the cable in (`Radio::carries_cable`, `backlog/fixed/152`).
 ///
 /// The cost of the switch is the link's ADDRESS: the radio has its own MAC, so the frames' source changes
 /// under the stack. `net-stack` notices that (its status query carries the address) and re-configures,
@@ -105,6 +106,16 @@ pub(crate) struct Radio {
     other: Option<&'static str>,
     /// When the other radio was last asked whether it is the one in use: at most every `OTHER_EVERY_MS`.
     other_asked: Option<wait::Since>,
+    /// The operator chose the radio although the cable is in (`net use wifi`, `backlog/fixed/152`). Not remembered
+    /// over a restart of this driver or a reboot: every start is `auto`.
+    chosen: bool,
+    /// Whether the cable reports a link, as last given to `carries_cable`.
+    cable_in: bool,
+    /// Whether the chosen radio was joined at the last look, how many looks running it gave no answer, and when
+    /// that look was. Looked at only while the radio is chosen.
+    joined: bool,
+    unanswered: u32,
+    looked: Option<wait::Since>,
     /// The radio the default order picks when no choice is recorded (`wire::USE_DEFAULT`: the onboard radio,
     /// else the dongle) - the first one this bridge was built with. `name` and `other` swap as the bridge
     /// follows the choice; this does not.
@@ -124,6 +135,11 @@ const INFO_USE_AT: usize = 15;
 /// How many client requests the radio wait can keep for the serve loop. See `Radio::held`.
 const RADIO_HELD_MAX: usize = 2;
 
+/// How often a radio the operator chose is asked whether it is still joined, and how many looks may go
+/// unanswered before the cable takes the frames back.
+const CHOICE_RECHECK_MS: u64 = 1_000;
+const CHOICE_MISSES: u32 = 3;
+
 impl Radio {
     pub(crate) fn new(name: &'static str) -> Self {
         Radio {
@@ -132,6 +148,7 @@ impl Radio {
             down_until: 0, backoffs: 0, gone: false,
             held: [None, None], rescued: 0, held_dropped: 0,
             other: None, other_asked: None, default: name,
+            chosen: false, cable_in: false, joined: false, unanswered: 0, looked: None,
         }
     }
 
@@ -389,6 +406,69 @@ impl Radio {
         Some((mac, p[8] != 0, peer))
     }
 
+    /// Do the frames go over the cable? Every backend asks this wherever it reads its cable, so the rule is here
+    /// once: the cable, while it is in - unless the operator chose the radio, and it is joined.
+    ///
+    /// A chosen radio that leaves its network hands the frames back to the cable, and takes them again when it
+    /// rejoins: a choice must not leave the machine with no network beside a cable that works.
+    pub(crate) fn carries_cable(&mut self, ctx: &ServiceContext, cable_in: bool) -> bool {
+        self.cable_in = cable_in;
+        if !self.chosen || !cable_in {
+            return cable_in;
+        }
+        if self.looked.as_ref().map_or(true, |t| t.passed(ctx, Budget::ms(CHOICE_RECHECK_MS))) {
+            self.looked = Some(wait::Since::now(ctx));
+            let joined = match self.info(ctx) {
+                Some((_, up, _)) => { self.unanswered = 0; up }
+                // One missed answer is a busy radio, not one that left: moving the link changes its address, and
+                // every connection ends with it.
+                None => { self.unanswered = self.unanswered.saturating_add(1); self.joined && self.unanswered < CHOICE_MISSES }
+            };
+            if joined != self.joined {
+                ctx.log(if joined { "nic-driver: the chosen radio has joined again - it carries the frames" }
+                        else { "nic-driver: the chosen radio is not joined - the cable carries the frames until it is" });
+                self.joined = joined;
+            }
+        }
+        !self.joined
+    }
+
+    /// `[11]` which link, `[11, 1]` the radio (`net use wifi`), `[11, 0]` the machine chooses (`net use auto`).
+    /// Answers `[11, chosen, cable in, carrier, refused]`, the carrier as STATUS names it. The radio is refused
+    /// (1) while it is not joined, and (2) when it gives no answer. The caller asks `carries_cable` again after a
+    /// change.
+    pub(crate) fn choose(&mut self, ctx: &ServiceContext, req: &[u8], cable_in: bool) -> [u8; 5] {
+        self.cable_in = cable_in;
+        // Looked up by name first: this driver starts before a dongle's service, and holds no address for it until
+        // it has asked - so the first choice after a boot was refused (`backlog/fixed/167`). Then asked twice before
+        // it counts as silent, as a busy radio misses one.
+        if godspeed::cap::reacquire(ctx, self.name) {
+            self.gone = false;
+            self.down_until = 0;
+        }
+        let said = match self.info(ctx) { Some(i) => Some(i), None => self.info(ctx) };
+        let up = matches!(said, Some((_, true, _)));
+        let mut refused = 0u8;
+        match req.get(1) {
+            Some(1) if !up => refused = if said.is_none() { 2 } else { 1 },
+            Some(1) => {
+                if !self.chosen { ctx.log("nic-driver: the radio was chosen (`net use wifi`) - it carries the frames, cable or not"); }
+                self.chosen = true;
+                self.joined = true;
+                self.unanswered = 0;
+                self.looked = Some(wait::Since::now(ctx));
+            }
+            Some(_) => {
+                if self.chosen { ctx.log("nic-driver: back to `auto` - the cable carries the frames while it is in"); }
+                self.chosen = false;
+            }
+            None => {}
+        }
+        let radio = if self.name == "wifi-usb" { 3 } else { 2 };
+        let carrier = if cable_in && !(self.chosen && up) { 1 } else if up { radio } else { 0 };
+        [11, self.chosen as u8, cable_in as u8, carrier, refused]
+    }
+
     pub(crate) fn tx(&mut self, ctx: &ServiceContext, frame: &[u8]) -> bool {
         let mut req = [0u8; 1 + crate::FRAME_MAX];
         let n = frame.len().min(crate::FRAME_MAX);
@@ -401,6 +481,31 @@ impl Radio {
             }
             None => false,
         }
+    }
+
+    /// What the radio has waiting, in ONE exchange (op 0x13), written into `out` as this driver's own batch reply:
+    /// `[count, (len u16 LE, frame) x count]`. Returns `(count, bytes of out)`, and `(0, 1)` when it has nothing or
+    /// did not answer. A frame at a time cost an exchange each and one more to find nothing, which was most of a
+    /// download over the VisionFive's radio (`backlog/fixed/135`).
+    pub(crate) fn rx_batch(&mut self, ctx: &ServiceContext, out: &mut [u8]) -> (u8, usize) {
+        out[0] = 0;
+        let Some(r) = self.rpc(ctx, &Message::from_bytes(&[0x13])) else { return (0, 1) };
+        let p = r.payload_bytes();
+        // Whole frames only, and no more than fit: a length that runs past the reply ends the batch.
+        let (count, mut at) = (p.get(1).copied().unwrap_or(0), 2usize);
+        for i in 0..count {
+            let end = match p.get(at..at + 2) {
+                Some(l) => at + 2 + u16::from_le_bytes([l[0], l[1]]) as usize,
+                None => return (i, at - 1),
+            };
+            if end > p.len() || end - 1 > out.len() {
+                return (i, at - 1);
+            }
+            out[at - 1..end - 1].copy_from_slice(&p[at..end]);
+            at = end;
+            out[0] = i + 1;
+        }
+        (count, at - 1)
     }
 
     pub(crate) fn rx(&mut self, ctx: &ServiceContext, buf: &mut [u8]) -> usize {
@@ -458,7 +563,8 @@ pub(crate) fn status(ctx: &ServiceContext, radio: &mut Radio, cable: bool, mac: 
         match next {
             Carrier::Cable => ctx.log("nic-driver: the cable carries the link; the radio stands by"),
             Carrier::Radio => ctx.log_fmt(format_args!(
-                "nic-driver: the cable is out - the radio carries the link (MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x})",
+                "nic-driver: {} - the radio carries the link (MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x})",
+                if radio.cable_in { "the radio is chosen" } else { "the cable is out" },
                 out[1], out[2], out[3], out[4], out[5], out[6])),
             Carrier::None => ctx.log("nic-driver: the cable is out and the radio is not joined - no link"),
         }

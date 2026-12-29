@@ -76,7 +76,7 @@ pub fn run(image_path: &Path, smp: u32) {
         "-device",  "e1000,netdev=n0",
         // HOSTFWD, so the harness can be a TCP CLIENT of the guest. SLIRP only restricts the
         // guest reaching OUTWARD (its only peer is the gateway); inbound is exactly what this is
-        // for, and it is what makes `serve` - and ACCEPT's embedded connection capability - testable
+        // for, and it is what makes `net listen` - and ACCEPT's embedded connection capability - testable
         // at all.
         "-netdev",  "user,id=n0,hostfwd=tcp:127.0.0.1:18080-:8080",
         // Phase 1 step 3: dump every frame on the NIC backend to a pcap, so we can confirm
@@ -432,6 +432,27 @@ pub fn run(image_path: &Path, smp: u32) {
     check!(renew_out.contains("network up") || renew_out.contains("still no gateway"),
            "net renew: re-runs the dance in place and reports (recover a link, no reboot - op 8)");
 
+    // net list / net use (nic-driver op 11): which link carries the frames, and the choice of the radio. This
+    // machine has a cable and no radio, so choosing one must be refused and change nothing; the switch itself is
+    // a board's (backlog/fixed/152).
+    send(&mut write_half, b"net list\r");
+    let links = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(links.lines().any(|l| l.starts_with("cable") && l.contains("up") && l.trim_end().ends_with("yes")),
+           "net list: the cable, up and in use");
+    send(&mut write_half, b"net list | where in_use=yes | count\r");
+    let links = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(links.lines().any(|l| l.trim() == "1"), "net list: pipes as records, one of them in use");
+    send(&mut write_half, b"net use wifi\r");
+    let use_wifi = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(use_wifi.contains("no radio is joined") && use_wifi.contains("nothing was changed"),
+           "net use wifi: refused with no radio joined, and says nothing changed");
+    send(&mut write_half, b"net use auto\r");
+    let use_auto = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(use_auto.contains("the cable - auto"), "net use auto: the cable, chosen by the machine");
+    send(&mut write_half, b"net use cable\r");
+    let use_cable = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+    check!(use_cable.contains("net use auto"), "net use cable: refused, naming the command that does it");
+
     // net scan (op 7) is deliberately NOT tested here: it broadcasts an ARP to all 254 /24 hosts, and on
     // QEMU's quiet slirp (only the gateway answers, no broadcast chatter) each non-responding host burns
     // nic-driver's full RX_POLL_MAX wait, so the sweep runs ~100s - unfair to gate on. It is fast on a
@@ -475,17 +496,17 @@ pub fn run(image_path: &Path, smp: u32) {
     check!(sock_out.contains("sock: UDP socket cap - sent"),
            "sock: opened + invoked a UDP socket capability (socket = capability, §7.10)");
 
-    // serve (utilities/42_serve.md): a TCP LISTENER as a capability, exercised by a real client.
+    // net listen (utilities/40_net.md 2c): a TCP LISTENER as a capability, exercised by a real client.
     //
     // The strongest test of the socket-capability path in this repository, because ACCEPT returns an
     // EMBEDDED CONNECTION CAPABILITY - the one part of the tagging on this branch that nothing else
     // reaches. A reply believed on a mismatched tag would hand the shell a capability to the wrong
     // connection; here the bytes have to come back to the host or the test fails.
-    send(&mut write_half, b"serve 8080 25s\r");
+    send(&mut write_half, b"net listen 8080 25s\r");
     let listening = collect_until(&buf, &mut cursor, b"answering connections",
                                   Duration::from_secs(20)).unwrap_or_default();
     check!(listening.contains("listening on"),
-           "serve: the guest is listening on a TCP port (listener = capability, §7.10)");
+           "net listen: the guest is listening on a TCP port (listener = capability, §7.10)");
 
     // Now be the client. Retry briefly: the guest has printed that it is listening, but the
     // forwarded port is the HOST's view and may take a moment to accept.
@@ -504,13 +525,21 @@ pub fn run(image_path: &Path, smp: u32) {
     }
     let echoed_s = String::from_utf8_lossy(&echoed).into_owned();
     check!(echoed_s.contains("stranger-knocks"),
-           "serve: a HOST TCP client sent bytes into the guest and got them back");
+           "net listen: a HOST TCP client sent bytes into the guest and got them back");
+
+    // A caller that leaves without a word is noticed when it leaves, not when its 10 seconds are up.
+    let first = collect_until(&buf, &mut cursor, b"waiting for the next connection", Duration::from_secs(10)).unwrap_or_default();
+    drop(TcpStream::connect("127.0.0.1:18080"));
+    let left = std::time::Instant::now();
+    let gone = collect_until(&buf, &mut cursor, b"waiting for the next connection", Duration::from_secs(20)).unwrap_or_default();
+    check!(gone.contains("connected but sent nothing") && left.elapsed() < Duration::from_secs(6),
+           "net listen: a caller that hung up is seen to have gone (gs::net peer_done)");
 
     // Stop it rather than waiting out the 25s, then let the prompt come back.
     send(&mut write_half, b"q");
-    let served = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).unwrap_or_default();
-    check!(served.contains("accepted a connection"),
-           "serve: the guest accepted the connection through ACCEPT's embedded capability");
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40));
+    check!(first.contains("accepted a connection"),
+           "net listen: the guest accepted the connection through ACCEPT's embedded capability");
 
     // tcp to a CLOSED host port: the peer resets, and the transaction must be ANSWERED as failed.
     // `net-stack` answered a failed op 21 with an EMPTY message until 2026-10-10, which this x86
@@ -945,6 +974,17 @@ pub fn run(image_path: &Path, smp: u32) {
         let killed = ask(b"ask \"why did time restart?\"\r", 40);
         check!(killed.contains("`time` WAS KILLED BY `shell`") && killed.contains("not a failure of `time` itself"),
                "ask: a kill is named from the kernel's death notice - who called it, and that it was no failure");
+        // `restart` IS ONE COMMAND to the supervisor (backlog/fixed/151). As a kill and then a spawn it could lose to the
+        // supervisor's own restart of the dead service, and say "restart failed" of one that had worked.
+        let mut said = 0;
+        for _ in 0..10 {
+            if ask(b"restart time\r", 20).contains("restarted: time") { said += 1; }
+        }
+        check!(said == 10, "restart: ten in a row, and every one says it restarted");
+        let placed = ask(b"restart time 1\r", 20);
+        std::thread::sleep(Duration::from_secs(1));
+        let row = ask(b"status | where name=time | select core\r", 20);
+        check!(placed.contains("restarted: time") && row.lines().any(|l| l.trim() == "1"), "restart: a core that is asked for is used");
         // Curly quotes, as a phone types them. Their middle byte is 0x80, the keyboard's Ctrl+Alt+Del
         // signal, and this line used to REBOOT the machine.
         let curly = ask("ask \u{201c}tell me a joke\u{201d}\r".as_bytes(), 40);
@@ -998,6 +1038,41 @@ pub fn run(image_path: &Path, smp: u32) {
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
         Some(r) => check!(r.contains("no section or device 'banana'"), "hardware: an unknown name says so"),
         None => { println!("shell-test: FAIL - timed out after `hardware banana`"); fail += 1; }
+    }
+    send(&mut write_half, b"hardware 00:03.0 off\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
+        Some(r) => check!(r.contains("only a device in a USB socket can"), "hardware off: a device in no USB socket is refused, with the reason"),
+        None => { println!("shell-test: FAIL - timed out after `hardware 00:03.0 off`"); fail += 1; }
+    }
+    send(&mut write_half, b"hardware off\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
+        Some(r) => check!(r.contains("usage: hardware <device> off"), "hardware off: with no device named, it says how to name one"),
+        None => { println!("shell-test: FAIL - timed out after `hardware off`"); fail += 1; }
+    }
+    send(&mut write_half, b"chaos help | match kill-storm\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("chaos kill-storm") && !r.contains("not a pipe source"), "pipe: a help page goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `chaos help | match kill-storm`"); fail += 1; }
+    }
+    send(&mut write_half, b"chaos kill-storm help | count\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("lines") && !r.contains("not a pipe source"), "pipe: a subcommand's help goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `chaos kill-storm help | count`"); fail += 1; }
+    }
+    send(&mut write_half, b"shutdown status | match pending\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("no shutdown is pending") && !r.contains("not a pipe source"), "pipe: shutdown status goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `shutdown status | match pending`"); fail += 1; }
+    }
+    send(&mut write_half, b"trace chain fs | count\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("byte") && !r.contains("not a pipe source"), "pipe: trace chain goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `trace chain fs | count`"); fail += 1; }
+    }
+    send(&mut write_half, b"events status | count\r");
+    match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(8)) {
+        Some(r) => check!(r.contains("byte") && !r.contains("not a pipe source"), "pipe: events status goes down a pipe"),
+        None => { println!("shell-test: FAIL - timed out after `events status | count`"); fail += 1; }
     }
     send(&mut write_half, b"hardware power\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
@@ -1503,6 +1578,29 @@ pub fn run(image_path: &Path, smp: u32) {
         }
         None => { println!("shell-test: FAIL - timed out after about  [×2]"); fail += 2; }
     }
+    // about sbom: this image's components, whole, and as records.
+    let mut say = |cmd: &str| {
+        send(&mut write_half, format!("{cmd}\r").as_bytes());
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default()
+    };
+    let r = say("about sbom");
+    let rows = r.lines().filter(|l| ["kernel", "service", "library", "crate", "build", "font", "firmware", "bootloader"]
+        .iter().any(|k| l.trim_end().ends_with(&format!("  {k}")))).count();
+    check!(rows > 90 && r.contains(&format!("{rows} components")), "about sbom: every component, and the count it gives");
+    check!(r.lines().any(|l| l.starts_with("limine") && l.contains("BSD-2-Clause")) && !r.contains("brcm43455"),
+           "about sbom: the x86 bootloader is listed and the Pi 4's firmware is not");
+    let r = say("about sbom | count");
+    check!(r.lines().any(|l| l.trim() == rows.to_string()) && !r.contains("truncated"),
+           "about sbom: in a pipe, every row and nothing cut");
+    let r = say("about sbom | where licence contains GPL | select name");
+    check!(r.lines().any(|l| l.trim() == "supervisor") && !r.lines().any(|l| l.trim() == "shell"),
+           "about sbom: filters by licence");
+    let r = say("about sbom kernel");
+    check!(r.contains("GPL-2.0-only") && r.contains("Copyright (C)"), "about sbom <name>: its licence and its notice");
+    let r = say("about sbom nothere");
+    check!(r.contains("no component 'nothere'"), "about sbom <name>: an unknown name is refused");
+    let r = say("about nonsense");
+    check!(r.contains("takes `sbom` or nothing"), "about: an unknown word is refused");
 
     send(&mut write_half, b"mem\r");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
@@ -2384,6 +2482,24 @@ pub fn run_drives(image_path: &Path, persist_path: &str, smp: u32) {
         None    => { println!("drives-test: FAIL - timed out after `drives` (3)"); fail += 1; }
     }
 
+    // 4b. An answer typed before its question is not one. Both lines are typed while `wait` runs, so the shell holds the
+    //     `y` before it asks; it used to take it, and erase the drive.
+    send(&mut write_half, b"wait 3\rdrives reset\ry\r");
+    match collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(15)) {
+        Some(_) => {
+            send(&mut write_half, b"n\r");
+            match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(15)) {
+                Some(r) => {
+                    let kept = r.contains("drives: aborted") && !r.contains("reset to raw");
+                    if !kept { println!("drives-test: it said: {r}"); }
+                    check!(kept, "confirm: a `y` typed before the question does not answer it");
+                }
+                None    => { println!("drives-test: FAIL - timed out after an early `y`"); fail += 1; }
+            }
+        }
+        None => { println!("drives-test: FAIL - early `y`: no [y/N] confirm"); fail += 1; }
+    }
+
     // 5. `drives reset` - un-format back to raw (confirm [y/N]), then list shows raw.
     send(&mut write_half, b"drives reset\r");
     match collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(10)) {
@@ -3157,14 +3273,80 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         Some(r) => check!(r.contains("nested-content"), "tab: /docs/i<Tab> completes to inside.txt + runs"),
         None    => { println!("files-test: FAIL - tab abs-path timeout"); fail += 1; }
     }
+    // The command `repeat` runs is completed as that command's, options or none (backlog/153).
+    match run!(b"repeat count 1 read /docs/i\t\r", 10) {
+        Some(r) => check!(r.contains("nested-content"), "tab: a path completes inside `repeat count 1 read ...` + runs"),
+        None    => { println!("files-test: FAIL - tab repeat-path timeout"); fail += 1; }
+    }
     // Relative path (cwd is /docs): `read n<Tab>` → `read note.txt ` → runs → note.txt's content.
     match run!(b"read n\t\r", 10) {
         Some(r) => check!(r.contains("hello world"), "tab: relative n<Tab> completes to note.txt + runs"),
         None    => { println!("files-test: FAIL - tab rel-path timeout"); fail += 1; }
     }
+    match run!(b"hardware compare i\t\x03", 10) {
+        Some(r) => check!(r.contains("hardware compare inside.txt"), "tab: a report's file completes after `hardware compare`"),
+        None    => { println!("files-test: FAIL - tab timeout: hardware compare i"); fail += 1; }
+    }
+    match run!(b"fcap i\t\x03", 10) {
+        Some(r) => check!(r.contains("fcap inside.txt"), "tab: fcap's file completes"),
+        None    => { println!("files-test: FAIL - tab timeout: fcap i"); fail += 1; }
+    }
+    match run!(b"chaos kill-storm fs 1 save i\t\x03", 10) {
+        Some(r) => check!(r.contains("save inside.txt"), "tab: a file completes after `save`"),
+        None    => { println!("files-test: FAIL - tab timeout: chaos kill-storm fs 1 save i"); fail += 1; }
+    }
+    match run!(b"events persist start i\t\x03", 10) {
+        Some(r) => check!(r.contains("persist start inside.txt"), "tab: the capture file completes"),
+        None    => { println!("files-test: FAIL - tab timeout: events persist start i"); fail += 1; }
+    }
+    match run!(b"godspeed install i\t\x03", 10) {
+        Some(r) => check!(r.contains("install inside.txt"), "tab: a package file completes"),
+        None    => { println!("files-test: FAIL - tab timeout: godspeed install i"); fail += 1; }
+    }
+    match run!(b"delete gone.txt,i\t\x03", 10) {
+        Some(r) => check!(r.contains("delete gone.txt,inside.txt"), "tab: the name after a comma completes, and the one before it is kept"),
+        None    => { println!("files-test: FAIL - tab timeout: delete gone.txt,i"); fail += 1; }
+    }
+    match run!(b"copy note.txt i\t\x03", 10) {
+        Some(r) => check!(r.contains("copy note.txt inside.txt"), "tab: copy's second path completes"),
+        None    => { println!("files-test: FAIL - tab timeout: copy note.txt i"); fail += 1; }
+    }
+    match run!(b"sort i\t\x03", 10) {
+        Some(r) => check!(r.contains("sort inside.txt"), "tab: sort's own file completes"),
+        None    => { println!("files-test: FAIL - tab timeout: sort i"); fail += 1; }
+    }
+    match run!(b"dir note.txt b\t\x03", 10) {
+        Some(r) => check!(r.contains("dir note.txt bytes"), "tab: a trailing word completes for a command that has first words too"),
+        None    => { println!("files-test: FAIL - tab timeout: dir note.txt b"); fail += 1; }
+    }
+    match run!(b"dir hel\t\x03", 10) {
+        Some(r) => check!(r.contains("dir help"), "tab: help still completes where a file may stand"),
+        None    => { println!("files-test: FAIL - tab timeout: dir hel"); fail += 1; }
+    }
+    match run!(b"count /docs/note.txt | match line\r", 30) {
+        Some(r) => check!(r.contains("1 line"), "pipe: a filter given its own file starts a pipe"),
+        None    => { println!("files-test: FAIL - pipe timeout: count /docs/note.txt | match line"); fail += 1; }
+    }
+    match run!(b"drives check | match consistent\r", 30) {
+        Some(r) => check!(r.contains("filesystem is consistent"), "pipe: drives check is what is piped, not the drive list"),
+        None    => { println!("files-test: FAIL - pipe timeout: drives check | match consistent"); fail += 1; }
+    }
+    match run!(b"drives label x | count\r", 30) {
+        Some(r) => check!(r.contains("pipe a report: drives"), "pipe: a drives action is refused in a pipe"),
+        None    => { println!("files-test: FAIL - pipe timeout: drives label x | count"); fail += 1; }
+    }
     match run!(b"mkdir sub\r", 10) {
         Some(r) => check!(r.contains("created /docs/sub"), "mkdir relative → /docs/sub"),
         None    => { println!("files-test: FAIL - mkdir relative timeout"); fail += 1; }
+    }
+    // `cd` offers folders alone: `s` is the one folder, and a file is not somewhere to go.
+    match run!(b"cd s\t\x03", 10) {
+        Some(r) => check!(r.contains("cd sub/"), "tab: cd completes a folder"),
+        None    => { println!("files-test: FAIL - tab cd timeout"); fail += 1; }
+    }
+    match run!(b"cd i\t\x03", 10) {
+        Some(r) => check!(!r.contains("inside"), "tab: cd does not offer a file"),
+        None    => { println!("files-test: FAIL - tab cd-file timeout"); fail += 1; }
     }
     match run!(b"cd ..\r", 10) {
         Some(r) => check!(r.contains('/') && !r.contains("/docs"), "cd .. → root"),
@@ -4578,7 +4760,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         Some(r) => check!(r.contains("45 entries"), "many: the copy has all 45 files on disk"),
         None    => { println!("files-test: FAIL - dir /manycopy timeout"); fail += 1; }
     }
-    // The records pipe reads the same listing. It is capped at 64 rows by `REC_MAX_ROWS`, which 45
+    // The records pipe reads the same listing. It is capped at `REC_MAX_ROWS` (160), which 45
     // is comfortably under, so a short answer here would be the cursor and not the table bound.
     match run!(b"dir /many | count\r", 30) {
         Some(r) => check!(r.contains("45"), "many: the records pipe sees all 45 rows"),
@@ -4594,7 +4776,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // waiting on the start of the report line would leave the counts and the path outside the
     // captured text - which is exactly how the first version of this case failed.
     // WRITTEN INTO /docs, NOT ROOT. The first version saved to `/sb.txt` and tipped `dir /` over the
-    // record bound (64 rows / 4096 bytes), which broke the tab-completion cases below - they
+    // record bound (then 64 rows / 4096 bytes), which broke the tab-completion cases below - they
     // enumerate root. A test that changes the tree other tests read is a test with side effects.
     send(&mut write_half, b"scrollback save /docs/sb.txt\r");
     let sv = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(25)).unwrap_or_default();
@@ -4697,6 +4879,22 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     check!(!recorded.is_empty() && rec.contains(&format!("seed {}", recorded))
                && rec.contains(&format!("replay chaos max-carnage all-services 3 seed {}", recorded)),
            "chaos: last-run holds the seed and the command that replays it");
+
+    // `verify` (backlog/155): real work under the storm and a verdict. Paced so that work is under way when a kill
+    // lands; at the plain beat half the services die four times a second and nothing is ever half done.
+    send(&mut write_half, b"chaos max-carnage all-services 1 from x\r");
+    // Waited for by its own words: a prompt an earlier, retried command left behind would answer a wait for `gsh>`.
+    let bad = collect_until(&buf, &mut cursor, b"`from` takes an http address", Duration::from_secs(20));
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20));
+    check!(bad.is_some(), "chaos: verify's `from` refuses what is not an address");
+    send(&mut write_half, b"chaos max-carnage all-services 12 yes verify pace 2000 seed 4242\r");
+    let judged = collect_until(&buf, &mut cursor, b"verdict: ", Duration::from_secs(420)).unwrap_or_default();
+    let verdict = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).unwrap_or_default();
+    let line = |k: &str| judged.lines().find(|l| l.contains(k)).unwrap_or("").trim().to_string();
+    println!("files-test: verify said - {} | {} | {}", line("services: "), line("disk: "), line("aimed kills: "));
+    check!(line("disk: ").contains("done") && line("files: ").contains(" 0 wrong"),
+           "chaos: verify wrote and read files through the storm, and none was wrong");
+    check!(verdict.trim_start().starts_with("PASS"), "chaos: verify ends with a verdict, PASS");
 
     // Save the whole transcript. A check that fails here used to leave NOTHING to look at - the
     // harness printed a label and threw the serial away, so the first move on any failure was to
@@ -5668,6 +5866,7 @@ pub fn run_resource_server(image_path: &Path, smp: u32) {
         None => { eprintln!("resource-server: could not connect to serial {shell_port}"); child.kill().ok(); std::process::exit(1); }
     };
     let mut read_half = stream.try_clone().expect("clone tcp stream");
+    let mut write_half = stream;
     let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     {
         let buf2 = Arc::clone(&buf);
@@ -5701,8 +5900,22 @@ pub fn run_resource_server(image_path: &Path, smp: u32) {
     check!(collect_until(&buf, &mut cursor, b"holder: revoked (CapRevoked)", Duration::from_secs(30 * sc)).is_some(),
            "REVOCABLE: after the owner revoked, the next use returned CapRevoked (§7.5)");
 
+    // PROOF 4 - HELD (`ResourceHeld`, 7.10; backlog/fixed/142): only the owner may ask, the answer is yes while the client
+    // lives, and no soon after it is killed holding the capability, which it never closed.
+    check!(collect_until(&buf, &mut cursor, b"holder: refused an answer about a resource it does not own", Duration::from_secs(30 * sc)).is_some(),
+           "HELD: a task that is not the owner is refused an answer");
+    check!(collect_until(&buf, &mut cursor, b"is still held (the kernel says so, not who)", Duration::from_secs(30 * sc)).is_some(),
+           "HELD: the owner is told its client still holds the capability");
+    std::thread::sleep(Duration::from_secs(5));
+    check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("nobody holds resource"),
+           "HELD: and goes on being told so while the client lives, idle");
+    let _ = collect_until(&buf, &mut Default::default(), b"gsh>", Duration::from_secs(60 * sc));
+    send(&mut write_half, b"kill holder\r");
+    check!(collect_until(&buf, &mut cursor, b"any more - its client ended without closing it; released: true", Duration::from_secs(20 * sc)).is_some(),
+           "HELD: the client is killed, and the owner learns nobody holds it");
+
     let whole = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
-    check!(!whole.contains("KERNEL PANIC"), "no kernel panic across mint / use / revoke");
+    check!(!whole.contains("KERNEL PANIC"), "no kernel panic across mint / use / revoke / held");
     let _ = std::fs::write("build/tests/resource_server_serial.log", whole.as_bytes());
 
     child.kill().ok(); child.wait().ok();
@@ -5792,7 +6005,13 @@ pub fn run_fs_filecap(image_path: &Path, persist_path: &str, smp: u32) {
         }
         None => { println!("file-cap: FAIL - fcap timed out"); fail += 1; }
     }
+    // Files whose holder went away (backlog/fixed/142): twice, so the second starts on the first one's leftovers.
+    for _ in 0..2 {
+        let r = run!(b"fcap abandon\r", 60).unwrap_or_default();
+        check!(r.contains("fcap abandon: ok"), "fs lets go of open files nobody holds, and of none that somebody does");
+    }
     let whole = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    check!(whole.contains("open files were taken - released"), "and it was the full table that made it ask");
     check!(!whole.contains("KERNEL PANIC"), "no kernel panic");
     // SAVE THE SERIAL. Without it a failure here says only that some property did not hold, and the
     // one line that says WHICH is inside the guest.
@@ -5911,6 +6130,106 @@ pub fn run_fs_check(image_path: &Path, persist_path: &str, expect_free: u64, smp
 
     child.kill().ok(); child.wait().ok();
     println!("\nfs-check: {pass} passed, {fail} failed");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// backlog/fixed/75: `drives check` on a tree where a folder holds two entries of one name, which nothing in `fs`
+/// makes any more and a disk from before may hold. Three boots of one disk: make folders with every name
+/// different, one of them longer than a directory block; give entries the name of another host-side, CRC
+/// re-stamped; then check, take the way out the report gives, and check again.
+pub fn run_fs_check_names(image_path: &Path, persist_path: &str, smp: u32) {
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("fs-check: PASS - {}", $label); pass += 1; } else { println!("fs-check: FAIL - {}", $label); fail += 1; }
+    }; }
+    let boot = |cmds: &[String]| -> (Vec<String>, String) {
+        let (mut child, buf, mut w) = boot_shell(image_path, persist_path, smp, "fs-check");
+        let mut cursor = 0usize;
+        let mut outs = Vec::new();
+        if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(40)).is_some() {
+            for c in cmds {
+                send(&mut w, format!("{c}\r").as_bytes());
+                outs.push(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30)).unwrap_or_default());
+            }
+        }
+        outs.resize(cmds.len(), String::new());
+        let whole = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+        child.kill().ok(); child.wait().ok();
+        (outs, whole)
+    };
+    let ok = "check: ok - filesystem is consistent";
+    let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+
+    // Ten names in `/many`, so the last three are in its second block; two in a folder two levels down.
+    let mut cmds = own(&["mkdir /many", "mkdir /many/deep/er parents"]);
+    for i in 0..9 { cmds.push(format!("write /many/name-{i} content-{i}")); }
+    cmds.push("write /many/deep/er/twin-a content-a".into());
+    cmds.push("write /many/deep/er/twin-b content-b".into());
+    cmds.extend(own(&["write /many/deep/er/esc-a1 x", "write /many/deep/er/esc-b1 x"]));
+    cmds.extend(own(&["mkdir /systex", "mkdir /systez", "drives check"]));
+    let (outs, _) = boot(&cmds);
+    let clean = outs.last().cloned().unwrap_or_default();
+    check!(clean.contains(ok) && !clean.contains("duplicate"), "a folder of ten different names is consistent");
+
+    // `name-7` and `name-8` become second and third entries of `name-0`; `twin-b` a second `twin-a`;
+    // the two empty folders become a second and a third `system`, which is what the Pi 2's stick held.
+    let give = |names: &[(&[u8], &[u8])]| -> usize {
+    let mut data = std::fs::read(persist_path).expect("read disk");
+    let data_start = u64::from_le_bytes(data[40..48].try_into().unwrap()) as usize; // past the journal's old copies
+    let mut renamed = 0usize;
+    for &(old, new) in names {
+        for b in (data_start * 512..data.len()).step_by(512) {
+            // A directory block is one whose record region verifies. A block a folder grew out of still holds
+            // its old records and may be changed too: nothing reads it, so the count is a floor.
+            let crc = crate::crc32::crc32(&data[b..b + 448]);
+            if data[b + 448..b + 452] != crc.to_le_bytes() { continue; }
+            for r in (b..b + 448).step_by(64) {
+                if data[r] != 0 && data[r + 1] as usize == old.len() && &data[r + 2..r + 2 + old.len()] == old {
+                    data[r + 2..r + 2 + new.len()].copy_from_slice(new);
+                    renamed += 1;
+                }
+            }
+            let crc = crate::crc32::crc32(&data[b..b + 448]);
+            data[b + 448..b + 452].copy_from_slice(&crc.to_le_bytes());
+        }
+    }
+    std::fs::write(persist_path, &data).expect("write disk");
+    renamed
+    };
+    let renamed = give(&[(b"name-7", b"name-0"), (b"name-8", b"name-0"), (b"twin-b", b"twin-a"),
+                         (b"systex", b"system"), (b"systez", b"system")]);
+    check!(renamed >= 5, format!("the disk was given its duplicate names ({renamed} records)"));
+
+    let (o, whole) = boot(&own(&[
+        "drives check", "dir /many", "assert fails drives check",
+        "rename /many/name-0 kept-0", "rename /many/name-0 kept-7", "read /many/kept-0", "read /many/kept-7", "read /many/name-0",
+        "drives check",
+        "rename /many/deep/er/twin-a kept-a", "drives check",
+        "rename /system system-live", "delete /system", "delete /system", "rename /system-live system", "drives check", "dir /system",
+    ]));
+    let _ = std::fs::write("build/tests/fs_check_names_serial.log", &whole);
+    check!(o[0].contains("5 duplicate name(s), the first "), "all five duplicates are counted, across blocks and in a folder below");
+    check!(!o[0].contains(ok), "and the volume is not called consistent");
+    check!(whole.contains("/many/name-0 is there more than once") && whole.contains("/many/deep/er/twin-a is there more than once"),
+           "each is named in the log by its path");
+    check!(o[1].lines().filter(|l| l.split_whitespace().next() == Some("name-0")).count() == 3,
+           "it removed none of them");
+    check!(o[2].contains("ok") && !o[2].contains("FAILED"), "a script sees the check fail");
+    check!(o[5].contains("content-0") && o[6].contains("content-7") && o[7].contains("content-8"),
+           "`rename` on the first makes the next one answer, and every file still holds its own content");
+    check!(o[8].contains("3 duplicate name(s), the first /many/deep/er/twin-a"), "the first that is left is named on the screen");
+    check!(o[10].contains("2 duplicate name(s), the first /system"), "one in the top folder is named by its path");
+    check!(o[16].contains("services"), "two empty folders named `system` go, and the one in use stays");
+    check!(o[15].contains(ok), "with every name different the volume is consistent again");
+    // A disk prepared elsewhere: the shared name clears the screen when it is printed as it is.
+    let evil = &b"e\x1b[2J1"[..];
+    give(&[(b"esc-a1", evil), (b"esc-b1", evil)]);
+    let (o, hostile) = boot(&own(&["drives check", "assert fails drives check"]));
+    check!(o[0].contains("the first /many/deep/er/e.[2J1:") && o[1].contains("the first /many/deep/er/e.[2J1:")
+           && !hostile.contains("e\x1b[2J1"),
+           "a name holding an escape sequence is shown with a `.` for it, on the screen and in the log");
+    check!(!whole.contains("KERNEL PANIC") && !hostile.contains("KERNEL PANIC"), "no kernel panic");
+    println!("\nfs-check (names): {pass} passed, {fail} failed  (serial -> build/tests/fs_check_names_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }
 
@@ -9469,6 +9788,117 @@ pub fn run_fs_twoclient(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// backlog/fixed/75: a directory block that cannot be read ONCE, while a write asks whether its name is taken.
+///
+/// The `lost-lookup-test` build fails every such lookup of a name beginning `flaky` that is already there, and
+/// the read after it works, which is what a USB stick that drops one read does. "Could not look" is not "the
+/// name is free": each of these must be REFUSED. Taken for free, it puts a second entry of the same name beside
+/// the first, and `dir` shows the name twice, as it did on the Pi 2's stick.
+///
+/// The same build drops one block of the checkpoint of any commit under a path beginning `/torn`, which is what a
+/// driver dying there does. The journal is then the only whole copy, and the next commit must not write over it.
+pub fn run_fs_lostlookup(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("fs-lostlookup: PASS - {}", $label); pass += 1; }
+        else { println!("fs-lostlookup: FAIL - {}", $label); fail += 1; }
+    }; }
+
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => { eprintln!("fs-lostlookup: QEMU launch failed: {e}"); std::process::exit(1); } };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("fs-lostlookup: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); eprintln!("fs-lostlookup: never reached a prompt"); std::process::exit(1);
+    }
+
+    let mut ask = |cmd: &str| -> String {
+        send(&mut write_half, format!("{cmd}\r").as_bytes());
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(90)).unwrap_or_default()
+    };
+    ask("write /flaky.txt first-content");
+    ask("write /plain.txt plain-content");
+    ask("mkdir /flakydir");
+    let wrote   = ask("write /flaky.txt second-content");
+    let made    = ask("mkdir /flakydir");
+    let made_p  = ask("mkdir /flakydir parents");
+    let renamed = ask("rename /plain.txt flaky.txt");
+    ask("mkdir /sub");
+    ask("write /sub/mover.txt mover-content");
+    let moved   = ask("move /sub/mover.txt /flaky.txt");
+    let listing = ask("dir /");
+    let content = ask("read /flaky.txt");
+    let fsck    = ask("drives check");
+    // Outside a write the wrong answer is "no such file" (backlog/155): these are there, and could not be looked for.
+    ask("write /shaky.txt there-all-along");
+    ask("mkdir /shakydir");
+    let unread  = [ask("read /shaky.txt"), ask("size /shaky.txt"), ask("dir /shakydir")];
+    // A commit whose checkpoint lost a block is finished from the journal BEFORE another commit writes over it.
+    let torn    = ask("mkdir /torndir");
+    let after   = ask("mkdir /after");
+    let both    = ask("dir /");
+    let sound   = ask("drives check");
+
+    let w = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    child.kill().ok(); child.wait().ok();
+    let _ = std::fs::write("build/tests/fs_lostlookup_serial.log", &w);
+    for u in &unread { println!("fs-lostlookup: said - {}", u.replace(['\r', '\n'], " | ")); }
+    check!(unread.iter().all(|u| u.contains("[lost-lookup-test]")), "the read was lost under each command that only looks");
+    check!(!unread.iter().any(|u| { let u = u.to_lowercase(); u.contains("no such") || u.contains("not found") || u.contains("no file") }),
+           "a file that could not be looked for is never said to be missing");
+
+    let injected = |s: &str| s.contains("[lost-lookup-test]");
+    let listed = |name: &str| both.lines().filter(|l| l.split_whitespace().next()
+        .is_some_and(|n| n.trim_end_matches('/') == name)).count();
+    println!("fs-lostlookup: after the torn commit - {}", sound.replace(['\r', '\n'], " | "));
+    check!(injected(&torn) && !torn.contains("created "), "a commit that lost a block of its checkpoint is not said to have worked");
+    check!(after.contains("journal recovered"), "it is finished from the journal before the next commit");
+    check!(listed("torndir") == 1 && listed("after") == 1, "both directories are there, once each");
+    check!(sound.contains("0 bad"), "and drives check finds no bad block");
+    let entries = |name: &str| listing.lines().filter(|l| l.split_whitespace().next() == Some(name)).count();
+    check!(injected(&wrote) && injected(&made) && injected(&made_p) && injected(&renamed) && injected(&moved),
+           "the read was lost under each of write, mkdir, mkdir parents, rename and move");
+    check!(entries("flaky.txt") == 1, format!("flaky.txt is listed once (listed {} times)", entries("flaky.txt")));
+    check!(entries("flakydir") == 1 || entries("flakydir/") == 1,
+           format!("flakydir is listed once (listed {} times)", entries("flakydir") + entries("flakydir/")));
+    check!(entries("plain.txt") == 1, "the file whose rename was refused keeps its name");
+    check!(content.contains("first-content"), "the file that was there still holds what it held");
+    check!(!wrote.contains("wrote "), "the write is not said to have worked");
+    check!(!made.contains("created ") && !made_p.contains("created "), "neither mkdir is said to have worked");
+    check!(fsck.contains("0 bad"), "drives check finds no bad block");
+
+    println!("\nfs-lostlookup: {pass} passed, {fail} failed  (serial -> build/tests/fs_lostlookup_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// Carnage §3.5, second bullet: a client timeout on the OTHER side of the commit.
 ///
 /// `fs-dupop` loses the reply to a move that ALREADY RAN. This discards the request BEFORE it runs,
@@ -12527,6 +12957,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         "-serial",  "null",
         "-display", "none", "-no-reboot", "-no-shutdown",
         "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+        // A SECOND network card, after the e1000 on the bus and of the same class: `kind-chip` names it by its ID.
+        "-device", "rtl8139,netdev=n1,mac=52:54:00:12:34:99", "-netdev", "user,id=n1",
         // The driver template's device: QEMU's teaching device, which no GodspeedOS driver claims.
         "-device", "edu",
         // The USB driver package's device: an FTDI serial adapter (0403:6001) behind an xHCI, which no GodspeedOS
@@ -12598,7 +13030,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(log.contains("kind-nic: took the ethernet device over - e1000 (8086:100e), status ") && log.contains("MAC 52:54:00:12:34:56"),
            "and the package drives the e1000 nic-driver had: it reads its status and its MAC");
     // Kept down: give the reconcile sweep time to run, then nic-driver must still not be running.
-    let _ = run!(b"sleep 3\r", 60);
+    let _ = run!(b"wait 3\r", 60);
     let tasks = run!(b"status\r", 60);
     let after = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     check!(!after.contains("reconcile respawned nic-driver") && !tasks.lines().any(|l| l.split_whitespace().nth(1) == Some("nic-driver"))
@@ -12619,6 +13051,85 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let held = &held[..held.find("nic-driver started again").unwrap_or(held.len())];
     let refused = held.matches("gen mismatch").count();
     check!(refused < 5, format!("while the package held the NIC, nothing kept sending to nic-driver ({refused} refused)"));
+
+    // A DRIVER THAT NAMES ITS CHIP (backlog/fixed/127). The machine has two network cards and the e1000 is first, so by class
+    // alone this package was handed the e1000 and `nic-driver` was stopped for it. Naming `10ec:8139` it gets the
+    // RTL8139, and `nic-driver` keeps the e1000.
+    let from = buf.lock().unwrap().len();
+    let chip = run!(b"godspeed install /users/default/kind-chip-0.1.0.gsp yes\r", 240);
+    check!(chip.contains("asks for: device"), "a driver that names its chip installs");
+    let _ = collect_until(&buf, &mut cursor, b"kind-chip: drives", Duration::from_secs(10));
+    thread::sleep(Duration::from_secs(1));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("kind-chip: drives 10ec:8139, MAC 52:54:00:12:34:99"), "it is given the chip it names, the second card on the bus");
+    check!(log.contains("supervisor: nic-driver keeps its device") && !log.contains("nic-driver stood down"),
+           "and nic-driver, which drives the other card, is not stopped");
+    let running = |out: &str, name: &str| out.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+    // A RESPAWNED SUPERVISOR reads the package's device again, and must not stop nic-driver for it either.
+    let from = buf.lock().unwrap().len();
+    let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
+    check!(storm.contains("recovered: 1/1"), "the supervisor is killed while kind-chip runs, and comes back");
+    let _ = run!(b"wait 5\r", 60);
+    let tasks = run!(b"status\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(running(&tasks, "nic-driver") && tasks.contains("godspeed/kind-chip") && !log.contains("nic-driver stood down"),
+           "after it both still run: the new supervisor knows the package holds the other card");
+    // TWO PACKAGES OF ONE CLASS, on two devices: allowed, where one holder per class refused the second.
+    let from = buf.lock().unwrap().len();
+    let both = run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r", 240);
+    let _ = collect_until(&buf, &mut cursor, b"kind-nic: took", Duration::from_secs(10));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(!both.contains("driven already") && log.contains("nic-driver stood down - the installed godspeed/kind-nic"),
+           "a second package of the class is given the first card, and nic-driver is stopped for that one");
+    // The one that took nothing gives nothing back: uninstalling it must not start nic-driver beside kind-nic.
+    let from = buf.lock().unwrap().len();
+    let out = run!(b"godspeed uninstall godspeed/kind-chip yes\r", 120);
+    let _ = run!(b"wait 3\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(out.contains("uninstalled") && !log.contains("nic-driver started again") && !log.contains("goes back to nic-driver"),
+           "kind-chip uninstalls, and nic-driver is not started while kind-nic still holds its card");
+    let out = run!(b"godspeed uninstall godspeed/kind-nic yes\r", 120);
+    let _ = collect_until(&buf, &mut cursor, b"gave its device back", Duration::from_secs(30));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(out.contains("uninstalled") && log.contains("nic-driver started again"), "and starts again when kind-nic gives its card back");
+    // THE CHIP IS NOT HERE: not started, on any card, and nothing is stopped for it.
+    let from = buf.lock().unwrap().len();
+    let none = run!(b"godspeed install /users/default/kind-nochip-0.1.0.gsp yes\r", 240);
+    let tasks = run!(b"status\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(none.contains("020000 with ID 10ec:8168") && !log.contains("kind-nochip: drives"),
+           "a driver whose chip this machine has not got is refused, and the refusal names the chip");
+    check!(!log.contains("nic-driver stood down") && running(&tasks, "nic-driver"), "and nothing is stopped for it");
+
+    // ONE HOLDER PER DEVICE, THROUGH A SUPERVISOR'S RESTART AND HOWEVER IT WAS ASKED FOR. `kind-bykind` asks by kind
+    // (`nic`) and is given the e1000 by its address. A respawned supervisor recorded it with no address, so `kind-nic`,
+    // which asks by class, was given the same card: two drivers on one device (found by the commit's security review).
+    let from = buf.lock().unwrap().len();
+    let _ = run!(b"godspeed install /users/default/kind-bykind-0.1.0.gsp yes\r", 240);
+    let _ = collect_until(&buf, &mut cursor, b"kind-bykind: given", Duration::from_secs(10));
+    thread::sleep(Duration::from_secs(1));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("kind-bykind: given 8086:100e"), "a package that asks by kind is given the first network card");
+    let from = buf.lock().unwrap().len();
+    let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
+    let _ = run!(b"wait 5\r", 60);
+    // AND NEVER TWO, EVEN FOR A MOMENT (backlog/fixed/147). The new supervisor started nic-driver on the card first, and read
+    // that a package held it only afterwards: the card was reset under the package, and lost its bus mastering and its
+    // confinement when nic-driver was stopped again.
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("supervisor: ready") && !log.contains("nic-driver stood down again") && !log.contains("name-map + nic-driver"),
+           "a respawned supervisor does not start nic-driver on the card the package holds");
+    let second = run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r", 240);
+    let tasks = run!(b"status\r", 60);
+    check!(storm.contains("recovered: 1/1") && second.contains("driven already by the installed godspeed/kind-bykind")
+               && !tasks.contains("godspeed/kind-nic"),
+           "after the supervisor restarts, a second package is still refused the card the first one holds");
+    let from = buf.lock().unwrap().len();
+    let _ = run!(b"godspeed uninstall godspeed/kind-nic yes\r", 120);
+    let _ = run!(b"godspeed uninstall godspeed/kind-bykind yes\r", 120);
+    let _ = run!(b"wait 3\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("nic-driver started again"), "and nic-driver starts again when that card is given back");
 
     // A DRIVER OF A USB DEVICE: no registers of its own. `xhci` bound the adapter at boot and reported it, so the
     // package starts when it is installed, with `xhci` as its peer, and drives the device through it.
@@ -12648,7 +13159,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     // device again (`adopt_device`), or the unplug would not stop it; and the replug must start it again.
     let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
     check!(storm.contains("recovered: 1/1"), "the supervisor is killed while kind-usb runs, and comes back");
-    let _ = run!(b"sleep 5\r", 60);
+    let _ = run!(b"wait 5\r", 60);
     let monitor_cmd = |cmd: &str| {
         if let Some(mut m) = retry_tcp_connect(mon_port, Duration::from_secs(5)) {
             thread::sleep(Duration::from_millis(500));
@@ -12697,7 +13208,9 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(log.matches("kind-usb: drove").count() > drove_before,
            "plugged back in, it is started again and drives the adapter again");
     // And the network came back with `nic-driver`: no send on a dead capability once it was given its NIC again.
-    let back = log.find("nic-driver started again").unwrap_or(log.len());
+    // Counted from the LAST time it was given back: each death before that costs every client one refused send, which is
+    // how a client learns of it (14.3), and `kind-chip`'s part above adds a supervisor restart and a second stand-down.
+    let back = log.rfind("nic-driver started again").unwrap_or(log.len());
     let after = &log[back..];
     let stale = after.matches("gen mismatch").count();
     check!(stale < 5, format!("after nic-driver is given its NIC back, nothing keeps sending on its old capability ({stale} refused)"));
@@ -12725,6 +13238,23 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "the supervisor starts it at once, with the host that has the stick as its peer");
     check!(log.contains("kind-stick: drove 46f4:0001 through ehci - INQUIRY 36 bytes: vendor \"QEMU\", product \"QEMU HARDDISK\"; status 0"),
            "the package reads the stick's INQUIRY through ehci: a bulk OUT and two bulk INs, through gs::driver::bus");
+    // OFF AND ON (`backlog/fixed/168`): `off` is the stick pulled out, `on` is it plugged back, so its package drives it anew.
+    let drove = |buf: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&buf.lock().unwrap()).matches("QEMU HARDDISK\"; status 0").count();
+    let before = drove(&buf);
+    let _ = run!(b"hardware 46f4:0001 off\r", 40);
+    thread::sleep(Duration::from_secs(3));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(log.contains("ehci: the USB device 46f4:0001 bound for a driver of its own is gone") && drove(&buf) == before,
+           "switched off, the stick is gone from its package");
+    let _ = run!(b"hardware 46f4:0001 on\r", 40);
+    for _ in 0..30 {
+        if drove(&buf) > before { break; }
+        thread::sleep(Duration::from_secs(1));
+    }
+    check!(drove(&buf) > before, "switched on, its package drives it again");
+    // The host's notice drew a prompt of its own: what follows is read from here.
+    thread::sleep(Duration::from_secs(1));
+    cursor = buf.lock().unwrap().len();
     let out = run!(b"godspeed uninstall godspeed/kind-stick yes\r", 120);
     check!(out.contains("uninstalled"), "kind-stick uninstalls");
     // A DISK FROM ANOTHER MACHINE: the fetched copy stays after the uninstall, holding this machine's binary alone.
@@ -12746,6 +13276,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     monitor_cmd(&format!("drive_add 0 if=none,id=stick2,format=raw,file={stick_str}\n"));
     monitor_cmd("device_add usb-storage,bus=ehci.0,port=3,drive=stick2,id=stick_dev2\n");
     let _ = collect_until(&buf, &mut cursor, b"on root port 3 bound", Duration::from_secs(30));
+    // The supervisor's report of it is a later line, which the check below reads too.
+    let _ = collect_until(&buf, &mut cursor, b"46f4:0001 attached on ehci", Duration::from_secs(30));
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     let moved = log.rfind("ehci: root port 1 is empty").map(|i| &log[i..]).unwrap_or("");
     check!(moved.contains("ehci: USB device 46f4:0001 on root port 3 bound for a driver of its own")
@@ -12974,6 +13506,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     let port = pick_free_port();
     // THE SERVER a contributor runs on their own PC, on loopback here: QEMU's user network brings 10.0.2.2 to it.
     let sport = pick_free_port();
+    let inbound = pick_free_port();      // this host's way in to the machine's port 8080
     let mut server = match std::process::Command::new("python")
         .args(["scripts/speed_server.py", "--bind", "127.0.0.1", "--port", &sport.to_string()])
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
@@ -12996,7 +13529,7 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
         "-serial",  &format!("tcp::{port},server"),
         "-serial",  "null",
         "-display", "none", "-no-reboot", "-no-shutdown",
-        "-device", "e1000,netdev=n0", "-netdev", "user,id=n0",
+        "-device", "e1000,netdev=n0", "-netdev", &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{inbound}-:8080"),
     ]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = match cmd.spawn() {
@@ -13050,6 +13583,28 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(lines.iter().any(|l| l.contains("download")) && lines.iter().any(|l| l.contains("upload")),
            "speed_server.py saw a download and an upload");
 
+    // QUIT FOUR TIMES, then a whole run at once (backlog/fixed/142): each quit leaves its connection held by nobody, four
+    // fill the table, and the next connect must ask the kernel and release them, not wait for them to look idle.
+    let quits_at = buf.lock().unwrap().len();
+    for _ in 0..4 {
+        send(&mut write_half, format!("net speed 10.0.2.2:{sport}\r").as_bytes());
+        thread::sleep(Duration::from_millis(2500));
+        send(&mut write_half, b"q");
+        let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30));
+    }
+    let after = run!(format!("net speed 10.0.2.2:{sport}\r").as_bytes(), 120);
+    println!("net-speed: after four quits, it said:\n{}", shown(&after));
+    let since = String::from_utf8_lossy(&buf.lock().unwrap()[quits_at..]).into_owned();
+    let freed = since.matches("released a connection nobody holds any more").count();
+    println!("net-speed: {freed} connection(s) of quit runs were released");
+    check!(after.contains("download") && after.contains("upload") && !card_failed(&after),
+           "four runs quit mid-download, and the next one still has room for both its connections");
+    check!(freed > 0 && !since.contains("connection table is full"), "because net-stack released the ones nobody holds, and refused nobody");
+
+    let booted = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    check!(booted.contains("tcp selftest PASS") && !booted.contains("tcp selftest: FAIL"),
+           "net-stack's own TCP self-test passed");
+
     // PIPED, a table of numbers with no status row.
     let piped = run!(format!("net speed 10.0.2.2:{sport} | select test kib_per_s mbit_per_s\r").as_bytes(), 120);
     println!("net-speed: piped it said:\n{}", shown(&piped));
@@ -13079,6 +13634,35 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     check!(again.contains("http://speed.cloudflare.com") && again.contains("written"), "deleted, the image's targets are written again");
     let hint = run!(b"speedtest\r", 30);
     check!(hint.contains("net speed"), "`speedtest` answers with the Godspeed word");
+
+    // THE SAME FULL TABLE, MET FROM OUTSIDE (backlog/fixed/142): a machine that only listens opens nothing itself, so it is
+    // the refused PEER that must make net-stack look. The peer sends its SYN again and finds the room.
+    for _ in 0..4 {
+        send(&mut write_half, format!("net speed 10.0.2.2:{sport}\r").as_bytes());
+        thread::sleep(Duration::from_millis(2500));
+        send(&mut write_half, b"q");
+        let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30));
+    }
+    let serve_at = buf.lock().unwrap().len();
+    send(&mut write_half, b"net listen 8080 40s\r");
+    thread::sleep(Duration::from_secs(3));
+    let mut echoed = Vec::new();
+    if let Some(mut s) = retry_tcp_connect(inbound, Duration::from_secs(5)) {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+        let _ = s.write_all(b"anybody there");
+        let mut tmp = [0u8; 256];
+        while !echoed.windows(13).any(|w| w == b"anybody there") {
+            match s.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => echoed.extend_from_slice(&tmp[..n]) }
+        }
+    }
+    let inb = String::from_utf8_lossy(&buf.lock().unwrap()[serve_at..]).into_owned();
+    println!("net-speed: a peer dialling in to a full table was answered {:?}; the console said:\n{}",
+             String::from_utf8_lossy(&echoed), shown(&inb));
+    check!(inb.contains("refused a connection from") && inb.contains("released a connection nobody holds any more"),
+           "a peer refused by a table of dead programs' connections makes net-stack release them");
+    check!(echoed.windows(13).any(|w| w == b"anybody there"), "and its next try is answered");
+    send(&mut write_half, b"q");
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60));
     check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
 
     for l in served.lock().unwrap().iter() { println!("net-speed: the server saw: {}", l.trim()); }
@@ -13252,6 +13836,390 @@ pub fn run_storage_adopt(image_path: &Path, persist_path: &str, smp: u32) {
     let _ = child.wait();
     let _ = std::fs::write("build/tests/storage_adopt_serial.log", &*buf.lock().unwrap());
     println!("\nstorage-adopt: {pass} passed, {fail} failed (serial: build/tests/storage_adopt_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// `osdev test usb-off` (backlog/fixed/168): `hardware <device> off` and `on` on `xhci`. A stick on a root port, and a keyboard
+/// and a mouse, alike by their IDs, behind a hub; then `ehci`'s, two straight on root ports: QEMU has no high-speed hub, so the
+/// hub of a real machine's older sockets is tested on one. Each is out of use while it is off, stays so when another device is
+/// switched, comes back by `on`, and comes back by being pulled out and plugged in.
+pub fn run_usb_off(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("usb-off: PASS - {}", $label); pass += 1; }
+        else { println!("usb-off: FAIL - {}", $label); fail += 1; }
+    }; }
+    let port = pick_free_port();
+    let mon_port = pick_free_port();
+    let mut child = std::process::Command::new(&qemu).args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "qemu-xhci,id=xhci",
+        "-drive",   &format!("id=stick,format=raw,file={disk_str},if=none"),
+        "-device",  "usb-storage,bus=xhci.0,drive=stick,id=stk",
+        "-device",  "usb-hub,bus=xhci.0,port=2,id=hub",
+        "-device",  "usb-kbd,bus=xhci.0,port=2.1,id=kbd",
+        "-device",  "usb-mouse,bus=xhci.0,port=2.3,id=mse",
+        "-device",  "usb-ehci,id=ehci",
+        "-device",  "usb-uas,bus=ehci.0,port=1,id=uas",
+        "-device",  "usb-mouse,bus=ehci.0,port=2,id=mse2",
+        "-monitor", &format!("tcp:127.0.0.1:{mon_port},server=on,wait=off"),
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+      .spawn().unwrap_or_else(|e| { eprintln!("usb-off: QEMU launch failed: {e}"); std::process::exit(1); });
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("usb-off: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
+    // A notice (`storage disconnected`) draws the prompt again, so a prompt is not the end of a command here. Each one is
+    // read from where the output stood when it was typed, to a second after `$end`.
+    macro_rules! until { ($c:expr, $end:expr, $secs:expr) => {{
+        thread::sleep(Duration::from_secs(1));
+        let from = buf.lock().unwrap().len();
+        cursor = from;
+        send(&mut write_half, $c);
+        let _ = collect_until(&buf, &mut cursor, $end, Duration::from_secs($secs));
+        thread::sleep(Duration::from_secs(1));
+        String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string()
+    }}; }
+    macro_rules! run { ($c:expr, $secs:expr) => { until!($c, b"gsh>", $secs) }; }
+    // Each device's row in `hardware usb`: its name, and its state.
+    let row = |list: &str, kind: &str| -> (String, String) {
+        let Some(l) = list.lines().find(|l| l.contains(kind) && l.contains(':')) else { return Default::default() };
+        let name = l.split_whitespace().find(|w| w.len() >= 9 && w.as_bytes()[4] == b':').unwrap_or("").to_string();
+        (name, if l.split_whitespace().any(|w| w == "off") { "off".into() } else { "on".into() })
+    };
+    let monitor = |line: &str| {
+        if let Some(mut s) = retry_tcp_connect(mon_port, Duration::from_secs(5)) {
+            let _ = s.write_all(format!("{line}\n").as_bytes());
+            thread::sleep(Duration::from_millis(400));
+        }
+    };
+    let mut list = String::new();
+    for _ in 0..10 {
+        list = run!(b"hardware usb\r", 40);
+        if ["storage", "keyboard", "mouse"].iter().all(|k| !row(&list, k).0.is_empty()) { break; }
+        thread::sleep(Duration::from_secs(2));
+    }
+    println!("usb-off: {}", list.replace('\r', ""));
+    let (stick, _) = row(&list, "storage");
+    let (kbd, _) = row(&list, "keyboard");
+    let (mouse, _) = row(&list, "mouse");
+    check!(!stick.is_empty() && !kbd.is_empty() && !mouse.is_empty(), "`hardware usb` lists the stick, the keyboard and the mouse");
+    check!(kbd.contains('@') && kbd.contains('.') && kbd != mouse, "two alike behind a hub are told apart by root port and hub port");
+    check!(run!(b"read /t.txt\r", 40).contains("the-disk-came-back"), "the USB disk is up");
+    // A key pressed on the USB keyboard, seen by the shell as a command it does not know.
+    macro_rules! typed { () => {{
+        thread::sleep(Duration::from_secs(1));
+        let from = buf.lock().unwrap().len();
+        for k in ["z", "q", "z", "ret"] { monitor(&format!("sendkey {k}")); }
+        thread::sleep(Duration::from_secs(2));
+        String::from_utf8_lossy(&buf.lock().unwrap()[from..]).contains("zqz")
+    }}; }
+    macro_rules! switch { ($dev:expr, $to:expr) => {
+        until!(format!("hardware {} {}\r", $dev, $to).as_bytes(), if $to == "on" { &b"is on, in port"[..] } else { &b"plugging it in"[..] }, 25)
+    }; }
+    check!(typed!(), "the USB keyboard types");
+
+    // The keyboard, behind the hub: off, still off after another device's switch, and on again.
+    let r = switch!(kbd, "off");
+    check!(r.contains("is off."), "the keyboard is switched off");
+    check!(!typed!(), "and types nothing");
+    let r = switch!(mouse, "off");
+    check!(r.contains("is off."), "the mouse is switched off too");
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, "keyboard").1 == "off" && row(&list, "mouse").1 == "off" && row(&list, "storage").1 == "on",
+           "a device stays off through the pass that switches another");
+    check!(run!(b"read /t.txt\r", 60).contains("the-disk-came-back"), "and the stick still answers");
+    let r = switch!(kbd, "off");
+    check!(r.contains("already off"), "switching it off twice is refused, with the reason");
+    let r = switch!(kbd, "on");
+    check!(r.contains("is on, in port"), "the keyboard is switched on");
+    check!(typed!(), "and types again");
+
+    // The stick, on a root port: gone while off, whole when it is back.
+    let r = switch!(stick, "off");
+    check!(r.contains("is off."), "the stick is switched off");
+    check!(!run!(b"read /t.txt\r", 60).contains("the-disk-came-back"), "and its files are out of reach");
+    // Nothing is in use now but the keyboard; then nothing at all.
+    let r = switch!(kbd, "off");
+    check!(r.contains("is off."), "everything can be off at once");
+    thread::sleep(Duration::from_secs(5));
+    let list = run!(b"hardware usb\r", 40);
+    check!(["storage", "keyboard", "mouse"].iter().all(|k| row(&list, k).1 == "off"), "and stays off with nothing left in use");
+    let r = switch!(stick, "on");
+    check!(r.contains("is on, in port"), "the stick is switched on");
+    let mut back = false;
+    for _ in 0..8 {
+        if run!(b"read /t.txt\r", 60).contains("the-disk-came-back") { back = true; break; }
+        thread::sleep(Duration::from_secs(2));
+    }
+    check!(back, "and its file reads back");
+
+    // Pulled out while off, and plugged back: a new device, so it is on.
+    monitor("device_del kbd");
+    thread::sleep(Duration::from_secs(4));
+    let list = run!(b"hardware usb\r", 40);
+    check!(!list.contains("keyboard"), "a device pulled out while off leaves the list");
+    monitor("device_add usb-kbd,bus=xhci.0,port=2.1,id=kbd2");
+    thread::sleep(Duration::from_secs(6));
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, "keyboard").1 == "on", "and plugged back in, it is on");
+    check!(typed!(), "and types");
+    check!(row(&list, "mouse").1 == "off", "while the mouse, never touched, is still off");
+
+    // The same on `ehci`: nothing here drives its two devices, so what is tested is the socket.
+    const UAS: &str = "46f4:0003";
+    let mouse2 = list.lines().find(|l| l.contains("ehci") && l.contains("0627:0001"))
+        .and_then(|l| l.split_whitespace().find(|w| w.starts_with("0627:0001"))).unwrap_or("").to_string();
+    check!(!row(&list, UAS).0.is_empty() && !mouse2.is_empty(), "`ehci` lists its devices, each on a root port of its own");
+    let r = switch!(UAS, "off");
+    check!(r.contains("is off."), "a device on `ehci` is switched off");
+    let r = switch!(&mouse2, "off");
+    check!(r.contains("is off."), "and so is the other");
+    thread::sleep(Duration::from_secs(3));
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, UAS).1 == "off" && row(&list, &mouse2).1 == "off", "and both stay off");
+    let r = switch!(UAS, "on");
+    check!(r.contains("is on, in port"), "one is switched on, read again from a reset");
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, UAS).1 == "on" && row(&list, &mouse2).1 == "off", "and the other stays off through it");
+    let r = switch!(UAS, "off");
+    check!(r.contains("is off."), "it is switched off once more");
+    monitor("device_del uas");
+    thread::sleep(Duration::from_secs(4));
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, UAS).0.is_empty(), "pulled out while off, it leaves the list");
+    monitor("device_add usb-uas,bus=ehci.0,port=1,id=uas2");
+    // QEMU holds this one back when it is plugged in later, until it is told to attach.
+    monitor("qom-set uas2 attached true");
+    thread::sleep(Duration::from_secs(5));
+    let list = run!(b"hardware usb\r", 40);
+    check!(row(&list, UAS).1 == "on" && row(&list, &mouse2).1 == "off", "and plugged back in, it is on, the other still off");
+    check!(!String::from_utf8_lossy(&buf.lock().unwrap()).contains("KERNEL PANIC"), "and the kernel did not panic");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::write("build/tests/usb_off_serial.log", &*buf.lock().unwrap());
+    println!("\nusb-off: {pass} passed, {fail} failed (serial: build/tests/usb_off_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// `osdev test fs-heldlost` (`backlog/fixed/159`): the disk is a USB stick, whose driver answers a piece of a file when it
+/// holds it, and the driver is killed in the middle of files, again and again. No file may end up made of two writes,
+/// and at least one writer must have been told that the disk lost part of its file - or nothing here was tested.
+pub fn run_fs_heldlost(image_path: &Path, persist_path: &str, smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("fs-heldlost: PASS - {}", $label); pass += 1; }
+        else { println!("fs-heldlost: FAIL - {}", $label); fail += 1; }
+    }; }
+    let port = pick_free_port();
+    let mut child = std::process::Command::new(&qemu).args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "qemu-xhci,id=xhci",
+        "-drive",   &format!("id=stick,format=raw,file={disk_str},if=none"),
+        "-device",  "usb-storage,bus=xhci.0,drive=stick",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-display", "none", "-no-reboot", "-no-shutdown",
+    ]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+      .spawn().unwrap_or_else(|e| { eprintln!("fs-heldlost: QEMU launch failed: {e}"); std::process::exit(1); });
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("fs-heldlost: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    let read = run!(b"read /t.txt\r", 40);
+    check!(read.contains("the-disk-came-back"), "the USB disk is up");
+    send(&mut write_half, b"chaos max-carnage xhci 40 yes verify pace 1500\r");
+    let said = collect_until(&buf, &mut cursor, b"verdict:", Duration::from_secs(240)).is_some();
+    check!(said, "the storm ends with a verdict");
+    let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(30));
+    let all = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    let lost = all.matches("the disk lost part of a write and said so").count();
+    println!("fs-heldlost: {lost} write(s) reported lost");
+    check!(lost > 0, "a writer was told that the disk lost part of its file");
+    check!(!all.contains("is not one write"), "no file is made of two writes");
+    let checked = all.lines().find(|l| l.contains("files: checked")).unwrap_or("").trim().to_string();
+    println!("fs-heldlost: {checked}");
+    check!(checked.contains(", 0 wrong") && !checked.contains("checked 0 times"), "files were read back, none wrong");
+    check!(!all.contains("KERNEL PANIC"), "and the kernel did not panic");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::write("build/tests/fs_heldlost_serial.log", &*buf.lock().unwrap());
+    println!("\nfs-heldlost: {pass} passed, {fail} failed (serial: build/tests/fs_heldlost_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// `osdev test replace` (backlog/fixed/149): `restart <service> with <file>.gsp` on `time`, `block-driver` and the shell, what
+/// is refused, the fall back from a build that crashes, a supervisor's own death, and a reboot.
+pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("replace: PASS - {}", $label); pass += 1; }
+        else { println!("replace: FAIL - {}", $label); fail += 1; }
+    }; }
+    let mut whole: Vec<u8> = Vec::new();
+    {
+        let (mut child, buf, mut w) = boot_shell(image_path, persist_path, smp, "replace");
+        let mut cursor = 0usize;
+        macro_rules! run { ($c:expr, $secs:expr) => {{
+            send(&mut w, concat!($c, "\r").as_bytes());
+            collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+        }}; }
+        let count = |what: &str| String::from_utf8_lossy(&buf.lock().unwrap()).matches(what).count();
+        let wait = |what: &str, n: usize, secs: u64| {
+            let end = std::time::Instant::now() + Duration::from_secs(secs);
+            while std::time::Instant::now() < end {
+                if count(what) >= n { return true; }
+                thread::sleep(Duration::from_millis(200));
+            }
+            false
+        };
+        check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "the prompt comes up");
+        thread::sleep(Duration::from_secs(5));
+        check!(run!("status", 20).contains("every service is this image's own"), "a boot starts the image's own services");
+
+        // Tab completes `with`, and a file after it (backlog/153). Ctrl-C clears the line: nothing is restarted.
+        send(&mut w, b"restart time wi\t/users/default/da\t\x03");
+        let out = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+        check!(out.contains("restart time with /users/default/damaged.gsp"), "Tab completes `with` and the file after it");
+
+        // Refused, and the running service left alone.
+        let starts = count("time: starting");
+        for (cmd, why) in [
+            ("restart time with /users/default/other-key.gsp", "not signed by the development key"),
+            ("restart time with /users/default/contract.gsp", "its contract is not the one"),
+            ("restart time with /users/default/damaged.gsp", "not the one the manifest names"),
+            ("restart events with /users/default/time.gsp", "not a build of the built-in events"),
+            ("restart supervisor with /users/default/time.gsp", "cannot be replaced"),
+        ] {
+            send(&mut w, format!("{cmd}\r").as_bytes());
+            let out = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).unwrap_or_default();
+            check!(out.contains(why), format!("refused: {why}"));
+        }
+        check!(run!("godspeed install /users/default/time.gsp", 60).contains("does not trust"), "installing one as a package is refused");
+        check!(count("time: starting") == starts, "and nothing was stopped by any of them");
+
+        // time: replaced, killed, and the new bytes come back.
+        check!(run!("restart time with /users/default/time.gsp", 60).contains("restarted: time - from the file"), "time is replaced");
+        check!(wait("time: REPLACED", 1, 10), "the file's bytes are running");
+        check!(run!("status", 20).contains("REPLACED: time"), "status says so");
+        check!(run!("version", 20).contains("REPLACED: time"), "version says so");
+        let _ = run!("kill time", 20);
+        check!(wait("time: REPLACED", 2, 20), "killed, it comes back from the file's bytes");
+        let own = count("time: starting");
+        check!(run!("restart time", 40).contains("the image's own again"), "a plain restart puts the built-in back");
+        check!(wait("time: starting", own + 1, 10), "and its bytes are running");
+        let _ = run!("restart time with /users/default/time.gsp", 60);
+        check!(wait("time: REPLACED", 3, 20), "and it can be replaced again");
+
+        // The supervisor dies: the next one reads the file again.
+        let _ = run!("kill supervisor", 30);
+        check!(wait("time still runs from its replacement, read again", 1, 40), "a respawned supervisor reads it back");
+        let _ = run!("kill time", 20);
+        check!(wait("time: REPLACED", 4, 30), "and restarts from it");
+
+        // A build that crashes.
+        let own = count("time: starting");
+        let _ = run!("restart time with /users/default/crash.gsp", 60);
+        check!(wait("going back to the BUILT-IN", 1, 40), "a build that keeps crashing is given up");
+        check!(wait("time: starting", own + 1, 20), "and the built-in runs again");
+        thread::sleep(Duration::from_secs(2));
+        check!(run!("status", 20).contains("every service is this image's own"), "and status says so");
+
+        // block-driver: the file is on the disk it serves.
+        check!(run!("restart block-driver with /disk.gsp", 60).contains("restarted: block-driver - from the file"), "block-driver is replaced");
+        check!(wait("BLOCK-REPLACED", 1, 20), "the file's bytes are running");
+        let mut read = String::new();
+        for _ in 0..5 {
+            read = run!("read /t.txt", 40);
+            if read.contains("the-disk-came-back") { break; }
+            thread::sleep(Duration::from_secs(2));
+        }
+        check!(read.contains("the-disk-came-back"), "and the disk is served through it");
+        let n = count("BLOCK-REPLACED");
+        let _ = run!("kill block-driver", 20);
+        check!(wait("BLOCK-REPLACED", n + 1, 20), "killed, it comes back with the disk away");
+        check!(run!("restart block-driver", 40).contains("the image's own again"), "and goes back when asked");
+
+        // The shell, from inside itself.
+        send(&mut w, b"restart shell with /shell.gsp\r");
+        check!(wait("supervisor: shell now starts from its REPLACEMENT", 1, 60), "the shell is replaced");
+        thread::sleep(Duration::from_secs(6));
+        cursor = buf.lock().unwrap().len();
+        check!(run!("restart", 20).contains("usage: RESTART"), "the new prompt is the file's shell");
+        check!(run!("status", 20).contains("REPLACED: shell"), "and it says so of itself");
+        send(&mut w, b"restart shell\r");
+        check!(wait("supervisor: shell now starts from the BUILT-IN", 1, 60), "a plain restart puts the shell back");
+        thread::sleep(Duration::from_secs(6));
+        cursor = buf.lock().unwrap().len();
+        check!(run!("restart", 20).contains("usage: restart"), "and the prompt is the image's own");
+        check!(run!("restart shell", 20).contains("shell"), "a shell that is not replaced is still refused, and answers");
+        check!(count("KERNEL PANIC") == 0, "the kernel did not panic");
+        let _ = child.kill();
+        let _ = child.wait();
+        whole.extend_from_slice(&buf.lock().unwrap());
+    }
+    // The same disk, booted again.
+    thread::sleep(Duration::from_millis(500));
+    {
+        let (mut child, buf, mut w) = boot_shell(image_path, persist_path, smp, "replace");
+        let mut cursor = 0usize;
+        check!(collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_some(), "it boots again");
+        thread::sleep(Duration::from_secs(8));
+        send(&mut w, b"status\r");
+        let st = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+        check!(st.contains("every service is this image's own"), "after a reboot every service is the image's own");
+        send(&mut w, b"kill supervisor\r");
+        thread::sleep(Duration::from_secs(10));
+        send(&mut w, b"status\r");
+        thread::sleep(Duration::from_secs(4));
+        let all = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+        check!(!all.contains("read again") && !all.contains("REPLACED"), "and a supervisor killed then finds nothing left from before");
+        check!(!all.contains("KERNEL PANIC"), "the kernel did not panic");
+        let _ = child.kill();
+        let _ = child.wait();
+        whole.extend_from_slice(&buf.lock().unwrap());
+    }
+    let _ = std::fs::write("build/tests/replace_serial.log", &whole);
+    println!("\nreplace: {pass} passed, {fail} failed (serial: build/tests/replace_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }
 
@@ -13672,5 +14640,310 @@ pub fn run_self_hosted_registry(image_path: &Path, persist_path: &str, smp: u32,
     let _ = server.wait();
     let _ = std::fs::write("build/tests/self_hosted_serial.log", &*buf.lock().unwrap());
     println!("\nself-hosted-registry: {pass} passed, {fail} failed (serial: build/tests/self_hosted_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
+/// One end of a session, the local console over its serial line or a caller over `ssh`, with all it has said.
+struct Far { out: Box<dyn Write + Send>, buf: Arc<Mutex<Vec<u8>>>, cursor: usize, ssh: Option<std::process::Child> }
+
+impl Far {
+    fn listen(buf: &Arc<Mutex<Vec<u8>>>, mut from: impl Read + Send + 'static) {
+        let b = Arc::clone(buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 1024];
+            while let Ok(n) = from.read(&mut tmp) {
+                if n == 0 { break; }
+                b.lock().unwrap().extend_from_slice(&tmp[..n]);
+            }
+        });
+    }
+    fn over(stream: TcpStream) -> Far {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        Self::listen(&buf, stream.try_clone().expect("clone tcp stream"));
+        Far { out: Box::new(stream), buf, cursor: 0, ssh: None }
+    }
+    /// Run the computer's own `ssh`, asking for a terminal unless there is a `command`.
+    fn ssh(port: u16, key: Option<&Path>, command: Option<&str>) -> Far { Self::ssh_from(port, key, command, Stdio::piped()) }
+    fn ssh_from(port: u16, key: Option<&Path>, command: Option<&str>, input: Stdio) -> Far {
+        let mut c = std::process::Command::new("ssh");
+        c.args(["-F", "none", "-p", &port.to_string(), "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
+                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=20",
+                "-o", "PreferredAuthentications=publickey", "-v"]);
+        match key { Some(k) => { c.arg("-i").arg(k); } None => { c.args(["-o", "PubkeyAuthentication=no"]); } }
+        if command.is_none() { c.arg("-tt"); }
+        c.arg("anybody@127.0.0.1").args(command);
+        let mut p = c.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("an `ssh` on this computer");
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        Self::listen(&buf, p.stdout.take().unwrap());
+        Self::listen(&buf, p.stderr.take().unwrap());
+        let out: Box<dyn Write + Send> = match p.stdin.take() { Some(i) => Box::new(i), None => Box::new(std::io::sink()) };
+        Far { out, buf, cursor: 0, ssh: Some(p) }
+    }
+    fn until(&mut self, what: &str, secs: u64) -> Option<String> {
+        collect_until(&self.buf, &mut self.cursor, what.as_bytes(), Duration::from_secs(secs))
+    }
+    /// Type a line and take everything to the next prompt.
+    fn run(&mut self, line: &str, secs: u64) -> String {
+        send(&mut self.out, format!("{line}\r").as_bytes());
+        self.until("gsh>", secs).unwrap_or_default()
+    }
+    fn all(&self) -> String { String::from_utf8_lossy(&self.buf.lock().unwrap()).into_owned() }
+    /// Whether `ssh` has ended by itself within `secs`.
+    fn ended(&mut self, secs: u64) -> bool {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            if self.ssh.as_mut().is_none_or(|p| !matches!(p.try_wait(), Ok(None))) { return true; }
+            thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+    /// What an `ssh` that has ended ended with.
+    fn status(&mut self) -> Option<i32> { self.ssh.as_mut()?.try_wait().ok()??.code() }
+    /// The computer's end goes without a goodbye.
+    fn cut(&mut self) { if let Some(p) = &mut self.ssh { let _ = p.kill(); let _ = p.wait(); } }
+}
+impl Drop for Far { fn drop(&mut self) { self.cut(); } }
+
+/// A key pair for the test, made by the computer's own `ssh-keygen`: the private file, the public line, the fingerprint.
+fn test_key(dir: &Path, kind: &str, name: &str) -> (std::path::PathBuf, String, String) {
+    let file = dir.join(name);
+    let keygen = |args: &[&str]| {
+        let o = std::process::Command::new("ssh-keygen").args(args).stdin(Stdio::null()).output().expect("an `ssh-keygen` on this computer");
+        assert!(o.status.success(), "ssh-keygen {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let path = file.to_string_lossy().into_owned();
+    keygen(&["-q", "-t", kind, "-N", "", "-C", name, "-f", &path]);
+    let print = keygen(&["-l", "-f", &path]).split_whitespace().nth(1).unwrap_or("?").to_string();
+    let line = std::fs::read_to_string(format!("{path}.pub")).expect("the public half");
+    (file, line, print)
+}
+
+/// `osdev test remote-shell` (`backlog/148`): let a computer's own `ssh` in by key and nobody else, and check that the
+/// caller has a whole shell, that neither shell's output or keys reach the other, and that a session's end leaves nothing.
+/// `bake` puts a file on the disk before it starts.
+pub fn run_remote_shell(image_path: &Path, persist_path: &str, smp: u32, bake: &dyn Fn(&str, &[u8])) {
+    // In the user's own temporary folder: `ssh` refuses a private key others can read.
+    let dir = std::env::temp_dir().join(format!("godspeed-remote-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let (good, good_pub, good_print) = test_key(&dir, "ed25519", "laptop");
+    let (bad, _, bad_print) = test_key(&dir, "ed25519", "stranger");
+    let (rsa, rsa_pub, _) = test_key(&dir, "rsa", "old");
+    let (tablet, _, tablet_print) = test_key(&dir, "ed25519", "tablet");
+    bake("laptop.pub", good_pub.as_bytes());
+    bake("old.pub", rsa_pub.as_bytes());
+    bake("cut.pub", &good_pub.as_bytes()[..60]);
+
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let boot = || {
+        let (serial_port, port) = (pick_free_port(), pick_free_port());
+        let mut child = std::process::Command::new(crate::qemu::qemu_binary()).args([
+            "-drive",   &format!("format=raw,file={image_str},if=ide"),
+            "-device",  "ich9-ahci,id=ahci",
+            "-drive",   &format!("id=data,format=raw,file={persist_path},if=none"),
+            "-device",  "ide-hd,drive=data,bus=ahci.0",
+            "-cpu",     "qemu64,+rdrand",
+            "-smp",     &smp.to_string(),
+            "-m",       "512M",
+            "-serial",  &format!("tcp::{serial_port},server"),
+            "-serial",  "null",
+            "-device",  "e1000,netdev=n0",
+            "-netdev",  &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:2323"),
+            "-display", "none", "-no-reboot", "-no-shutdown",
+        ])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().unwrap_or_else(|e| { eprintln!("remote-shell: QEMU launch failed: {e}"); std::process::exit(1); });
+        let Some(serial) = retry_tcp_connect(serial_port, Duration::from_secs(10)) else {
+            eprintln!("remote-shell: no serial"); child.kill().ok(); std::process::exit(1);
+        };
+        (child, Far::over(serial), port)
+    };
+    let (mut child, mut local, mut port) = boot();
+    let (mut pass, mut fail) = (0usize, 0usize);
+    macro_rules! check {
+        ($ok:expr, $label:expr, $seen:expr) => {
+            if $ok { println!("remote-shell: PASS - {}", $label); pass += 1; }
+            else { println!("remote-shell: FAIL - {}\n--- saw:\n{}\n---", $label, $seen); fail += 1; }
+        };
+    }
+    // Its input is a pipe and not a terminal, so `ssh` gives no size and the shell keeps to 24 rows.
+    let login = |port: u16, secs: u64| {
+        let until = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let mut f = Far::ssh(port, Some(&good), None);
+            if f.until("gsh>", 25).is_some() { return Ok(f); }
+            if Instant::now() > until { return Err(f.all()); }
+        }
+    };
+    check!(local.until("gsh>", 60).is_some(), "the local prompt is up", local.all());
+    let r = local.run("remote status", 40);
+    check!(r.contains("state: off") && r.contains("trusted keys: 0"), "it is off until told otherwise", r);
+    let r = local.run("remote keys add /old.pub", 30);
+    check!(r.contains("only Ed25519"), "an RSA key is refused, and why", r);
+    let r = local.run("remote keys add /cut.pub", 30);
+    check!(r.contains("damaged or cut short"), "a key cut short is refused", r);
+    let r = local.run("remote on port 2323", 30);
+    check!(r.contains("once a key is trusted"), "on with no key says it is not listening yet", r);
+    // A computer nobody has met: it calls, the question is on this screen alone, and `n` leaves it out.
+    for (answer, trusted) in [("n", false), ("y", true)] {
+        send(&mut local.out, b"remote keys wait tablet\r");
+        let _ = local.until("waiting for it to call", 30);
+        // An answer typed before there is a question: it must not be taken for one. The `n` round would trust the key.
+        send(&mut local.out, b"y\r");
+        let mut f = Far::ssh(port, Some(&tablet), None);
+        check!(f.ended(40) && f.all().contains("Permission denied"), "an unknown computer is refused while it is asked about", f.all());
+        let seen = local.until("[y/N]: ", 30).unwrap_or_default();
+        check!(seen.contains(&tablet_print), "its fingerprint is on the screen, as `ssh-keygen` gives it", seen);
+        let r = local.run(answer, 30);
+        check!(r.contains(&format!("trusted tablet, {tablet_print}")) == trusted, format!("`{answer}` {}", if trusted { "trusts it" } else { "does not" }), r);
+    }
+    let mut f = Far::ssh(port, Some(&tablet), Some("echo let-in"));
+    check!(f.ended(40) && f.all().contains("let-in"), "called again, it is let in", f.all());
+    check!(local.until("remote: tablet runs `echo let-in`", 20).is_some(), "and the screen says what it ran", local.all());
+    let r = local.run("remote keys remove tablet", 30);
+    check!(r.contains("no longer trusted"), "it is taken out again", r);
+    let r = local.run("remote keys add /laptop.pub", 30);
+    check!(r.contains(&format!("trusted laptop, {good_print}")), "a key is trusted, with the fingerprint `ssh-keygen` gives", r);
+    let r = local.run("remote keys add /laptop.pub", 30);
+    check!(r.contains("already trusted"), "the same key twice is refused", r);
+    let r = local.run("remote keys | where name=laptop", 30);
+    check!(r.contains(&good_print), "the keys are records", r);
+    let r = local.run("ssh", 20);
+    check!(r.contains("remote"), "`ssh` names `remote`", r);
+    let status = local.run("remote status", 30);
+    let machine = status.lines().find_map(|l| l.split_once("this machine: ")).map(|(_, p)| p.trim().to_string()).unwrap_or_default();
+    check!(status.contains("state: on") && machine.starts_with("SHA256:"), "it is on, and names its own key", status);
+
+    match login(port, 60) {
+        Err(seen) => check!(false, "a caller with the trusted key reaches a prompt", format!("{seen}\n--- serial:\n{}", local.all())),
+        Ok(mut far) => {
+        let seen = far.all();
+        check!(seen.contains(&machine), "the machine's fingerprint is the one `remote status` gave", seen);
+        check!(seen.contains("kex: algorithm: mlkem768x25519"), "the exchange is the post-quantum one", seen);
+        check!(seen.contains("GodspeedOS - type 'help'"), "a caller is greeted", seen);
+        let r = local.run("remote status", 30);
+        check!(r.contains("logged in: laptop"), "the local shell says who is logged in", r);
+        check!(local.all().contains("remote: laptop has logged in"), "and the screen said so when it happened", local.all());
+        let r = far.run("remote keys wait phone", 20);
+        check!(r.contains("one computer is served at a time"), "waiting for another computer is refused in a session, and why", r);
+        let r = far.run("echo far-marker", 20);
+        check!(r.matches("far-marker").count() >= 2 && r.contains("far-marker\r\n"), "a command typed there answers there, each line ended for a terminal", r);
+        let r = far.run("read /t.txt | count", 30);
+        check!(r.contains('3') && !r.contains("failed"), "a pipe through a program answers the shell that started it", r);
+        let r = far.run("events log boot", 60);
+        check!(r.len() > 4000, "a long answer arrives, prompt and all", r.len());
+        println!("remote-shell: {} bytes of it", r.len());
+        // The two full-screen programs that are part of the shell itself, on the 40 rows this terminal said it has.
+        send(&mut far.out, b"help\r");
+        let drawn = far.until("[ 1-22 of", 20).is_some();
+        thread::sleep(Duration::from_secs(1));
+        send(&mut far.out, b"q");
+        check!(drawn && far.until("gsh>", 20).is_some(), "`help` fills 24 rows, and `q` leaves it", far.all());
+        send(&mut far.out, b"edit /far-edit.txt\r");
+        let drawn = far.until("Ctrl-S save", 20).is_some();
+        send(&mut far.out, b"typed far away\x13");
+        thread::sleep(Duration::from_secs(1));
+        send(&mut far.out, b"\x11");
+        let _ = far.until("gsh>", 20);
+        let r = far.run("read /far-edit.txt", 20);
+        check!(drawn && r.contains("typed far away"), "`edit` edits and saves there", r);
+        for cmd in ["observe", "observe now", "chaos max-carnage", "ask \"is the disk well\"", "godspeed list"] {
+            let r = far.run(cmd, 20);
+            check!(r.contains("not in a remote session yet"), format!("`{cmd}` is refused by name"), r);
+        }
+        // Both at once: the caller waits, the local shell works, and neither sees the other.
+        send(&mut far.out, b"wait 30\r");
+        let _ = far.until("quit", 10);
+        let r = local.run("echo near-marker", 20);
+        check!(r.contains("near-marker"), "the local shell answers while the caller's command runs", r);
+        let t = Instant::now();
+        send(&mut far.out, b"q");
+        let back = far.until("gsh>", 10);
+        check!(back.is_some() && t.elapsed() < Duration::from_secs(3), "`q` typed there quits the command there", format!("{:?} {back:?}", t.elapsed()));
+        check!(!far.all().contains("near-marker"), "the local shell's output did not reach the caller", far.all());
+        check!(!local.all().contains("far-marker"), "the caller's output did not reach the local console", "far-marker on serial");
+        // Scratch: a staging file made by each, in its own folder.
+        let _ = far.run("write /far.txt a", 20);
+        let _ = far.run("write append /far.txt b", 20);
+        let _ = local.run("write /near.txt c", 20);
+        let _ = local.run("write append /near.txt d", 20);
+        let r = far.run("dir /system/scratch", 20);
+        check!(r.contains("remote-shell") && r.lines().any(|l| l.contains("shell") && !l.contains("remote-shell")),
+               "each shell has its own scratch folder", r);
+        // More typing than the caller may send before it is told there is room for more, several times over.
+        let line = format!("echo {}", "x".repeat(60));
+        let all = (0..60).all(|_| far.run(&line, 20).matches(&line[5..]).count() == 2);
+        check!(all, "4 KB of typing arrives", far.all());
+        // Leaving: `exit` ends the caller's own `ssh`, and the next caller gets a new shell.
+        let _ = far.run("cd /system", 20);
+        send(&mut far.out, b"exit\r");
+        check!(far.ended(15) && far.status() == Some(0), "`exit` ends the caller's `ssh`, with 0", far.all());
+        check!(local.until("remote: a caller has gone", 30).is_some(), "and is noticed", local.all());
+        }
+    }
+    // One command and leave. What it prints is all that comes back.
+    let mut one = Far::ssh(port, Some(&good), Some("read /t.txt"));
+    check!(one.ended(60) && one.all().contains("one\ntwo\nthree\n"), "`ssh <machine> read /t.txt` prints the file and leaves", one.all());
+    // As a script runs it, and what it ended with.
+    let mut one = Far::ssh_from(port, Some(&good), Some("read /t.txt"), Stdio::null());
+    check!(one.ended(60) && one.all().contains("one\ntwo\nthree\n") && one.status() == Some(0), "and with its input closed, ending with 0", format!("{:?} {}", one.status(), one.all()));
+    let mut one = Far::ssh_from(port, Some(&good), Some("read /not-here.txt"), Stdio::null());
+    check!(one.ended(60) && one.status() == Some(1), "a command that fails ends with 1", format!("{:?} {}", one.status(), one.all()));
+    let mut one = Far::ssh_from(port, Some(&good), None, Stdio::null());
+    check!(one.ended(60), "a shell whose input is closed ends", one.all());
+    // Nobody else gets in.
+    let mut f = Far::ssh(port, Some(&bad), None);
+    check!(f.ended(40) && f.all().contains("Permission denied"), "a key that is not trusted is refused", f.all());
+    let _ = local.until("remote: refused a key", 20);
+    let r = local.run("remote status", 30);
+    check!(r.contains(&bad_print) && r.contains("nobody"), "and `remote status` gives its fingerprint", r);
+    for (key, what) in [(Some(rsa.as_path()), "an RSA key"), (None, "no key")] {
+        let mut f = Far::ssh(port, key, None);
+        check!(f.ended(40) && f.all().contains("Permission denied"), format!("{what} is refused"), f.all());
+    }
+    for (how, what) in [("", "after the last one left"), ("cut", "after a caller vanished"), ("kill remote", "after `remote` was killed"), ("kill remote-shell", "after `remote-shell` was killed")] {
+        if how == "cut" {
+            if let Ok(mut f) = login(port, 60) { f.cut(); }
+        } else if !how.is_empty() { let _ = local.run(how, 20); }
+        match login(port, 90) {
+            Ok(mut f) => { let r = f.run("pwd", 20); check!(r.contains("/users/default"), format!("a new caller {what} starts clean"), r); }
+            Err(seen) => check!(false, format!("a new caller {what} starts clean"), format!("{seen}\n--- serial:\n{}", local.all())),
+        }
+    }
+    // The next boot: the same settings, the same key trusted, and the same machine as far as the caller can tell.
+    let _ = local.run("echo still-here", 20);
+    check!(!local.all().contains("KERNEL PANIC"), "the local shell is well", local.all());
+    let mut serial = local.all();
+    child.kill().ok();
+    child.wait().ok();
+    (child, local, port) = boot();
+    check!(local.until("gsh>", 60).is_some(), "it boots again", local.all());
+    match login(port, 60) {
+        Ok(mut f) => {
+            check!(f.all().contains(&machine), "after a reboot it is on, with the same key of its own", f.all());
+            let _ = local.run("remote keys remove laptop", 30);
+            check!(f.ended(20), "a session ends when its key is removed", f.all());
+        }
+        Err(seen) => check!(false, "after a reboot it is on", format!("{seen}\n--- serial:\n{}", local.all())),
+    }
+    let _ = local.run("remote keys add /laptop.pub", 30);
+    match login(port, 60) {
+        Ok(mut f) => {
+            let r = local.run("remote off", 30);
+            check!(r.contains("off, and it stays off") && f.ended(20), "`remote off` ends the session", format!("{r}\n{}", f.all()));
+        }
+        Err(seen) => check!(false, "the key added again is taken", seen),
+    }
+    let mut f = Far::ssh(port, Some(&good), None);
+    check!(f.until("gsh>", 15).is_none(), "and nobody gets in after it", f.all());
+    let r = local.run("echo still-here", 20);
+    check!(r.contains("still-here") && !local.all().contains("KERNEL PANIC"), "the local shell is well at the end", r);
+    child.kill().ok();
+    child.wait().ok();
+    serial.push_str(&local.all());
+    let _ = std::fs::write("build/tests/remote_shell_serial.log", serial);
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("\nremote-shell: {pass} passed, {fail} failed (serial: build/tests/remote_shell_serial.log)");
     if fail > 0 { std::process::exit(1); }
 }

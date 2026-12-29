@@ -99,6 +99,13 @@ impl<S: Slots> RxQueue<S> {
         self.count == 0
     }
 
+    /// The length of the oldest frame, without taking it, so a caller filling one message with several stops
+    /// before a frame that does not fit rather than losing it.
+    pub fn next_len(&self) -> Option<usize> {
+        let slot = &self.store.store()[self.head * SLOT..];
+        (self.count > 0).then(|| u16::from_le_bytes([slot[0], slot[1]]) as usize)
+    }
+
     pub fn has_room(&self) -> bool {
         self.count < self.cap
     }

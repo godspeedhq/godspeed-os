@@ -93,6 +93,7 @@ REPLACEMENT = {
     "trace_as": "gs::trace::as_name",
     "metric": "gs::trace::metric",
     "resource_revoke": "gs::resource::revoke",
+    "resource_held": "gs::resource::held",
     "resource_mint": "gs::resource::mint",
     "last_recv_badge": "gs::resource::last_badge",
     "send_peer_handle": "gs::ipc::peer",

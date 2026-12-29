@@ -12,7 +12,9 @@
 //!
 //! **What it routes, and what it does not.** PCI INTx, for a device on the root bus whose pin the
 //! bridge's map names. Not a device behind a bridge (its pin would need swizzling, which this does not
-//! do and says so), not the SoC's own peripherals (none of their drivers asks), and not MSI.
+//! do and says so), and not MSI. Of the SoC's own peripherals it routes one, the VisionFive's USB
+//! controller (`route_usb`, backlog/not_required/100): its driver is granted by kind, with the fixed vector every port
+//! gives an xHCI. No other peripheral's driver asks.
 //!
 //! **Everything the PLIC needs is read from the device tree**: its base, its source count, and which of
 //! its contexts is which hart's SUPERVISOR context. That last is the one that differs between the two
@@ -23,8 +25,11 @@
 //! **Level-triggered, so masked between delivery and the driver's ack.** INTx stays asserted until the
 //! driver clears the cause in its device, so the source is DISABLED in its context when it is delivered
 //! (`mask_vector`, called by `interrupt::route::deliver`) and enabled again by the driver's `IrqUnmask`
-//! (`unmask_vector`). The claim is completed at once, which is safe precisely because the source is off
-//! until the driver says so.
+//! (`unmask_vector`). THE CLAIM IS COMPLETED THERE TOO, after the enable and not before: the PLIC silently
+//! ignores a completion for a source that is not enabled in the context (the RISC-V PLIC specification,
+//! Interrupt Completion), and then forwards that source never again. Until 2026-12-27 this file completed
+//! right after the mask. QEMU took it; on the VisionFive 2 a line gave one interrupt and no more
+//! (backlog/not_required/100).
 
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -35,6 +40,11 @@ use crate::smp::SpinLock;
 /// fixed xHCI/EHCI numbers (0x28, 0x29) so neither can be confused with a route made here.
 pub const POOL_BASE: u8 = 0x30;
 pub const POOL_LEN: usize = 8;
+
+/// The routes there can be: the pool, and after it the USB controller's fixed vector.
+const SLOTS: usize = POOL_LEN + 1;
+const USB_SLOT: usize = POOL_LEN;
+use super::interrupts::XHCI_MSI_VECTOR as USB_VECTOR;
 
 /// How many harts this file can name a context for - the same bound as `HART_TO_CORE`.
 const MAX_HART: usize = 8;
@@ -47,9 +57,9 @@ static NDEV: AtomicU32 = AtomicU32::new(0);
 /// Each hart's SUPERVISOR context, from `interrupts-extended`. `NONE` for a hart with none.
 static S_CTX: [AtomicU32; MAX_HART] = [const { AtomicU32::new(NONE) }; MAX_HART];
 
-/// Each pool vector's route: the PLIC source and the context it is enabled in. `NONE` = not routed.
-static SLOT_SOURCE: [AtomicU32; POOL_LEN] = [const { AtomicU32::new(NONE) }; POOL_LEN];
-static SLOT_CTX: [AtomicU32; POOL_LEN] = [const { AtomicU32::new(NONE) }; POOL_LEN];
+/// Each vector's route: the PLIC source and the context it is enabled in. `NONE` = not routed.
+static SLOT_SOURCE: [AtomicU32; SLOTS] = [const { AtomicU32::new(NONE) }; SLOTS];
+static SLOT_CTX: [AtomicU32; SLOTS] = [const { AtomicU32::new(NONE) }; SLOTS];
 
 /// The PCI host bridge's `interrupt-map`, kept as (unit-address high cell, pin, PLIC source), with the
 /// `interrupt-map-mask` applied when looking up. QEMU `virt` has 16 entries (4 slots x 4 pins).
@@ -80,6 +90,13 @@ fn wr(off: usize, val: u32) {
     // SAFETY: as `rd`. Writes are the specification's own interface: a priority, an enable word, a
     // threshold, or a completion of a source this hart claimed.
     unsafe { ((base + off) as *mut u32).write_volatile(val) };
+}
+
+/// This hart, and its supervisor context if it has one.
+fn here() -> Option<(usize, u32)> {
+    // SAFETY: reading this hart's own id; architecturally side-effect free (see `get_lapic_id`).
+    let hart = unsafe { super::boot::get_lapic_id() } as usize;
+    S_CTX.get(hart).map(|c| c.load(Ordering::Acquire)).filter(|&c| c != NONE).map(|c| (hart, c))
 }
 
 const fn priority(src: u32) -> usize { 4 * src as usize }
@@ -133,6 +150,8 @@ pub fn init(tree: &Fdt) {
     super::print_dec(harts as u64);
     super::print_str(" hart(s)\n");
 
+    route_usb(tree, ndev);
+
     // The PCI host bridge's map: each entry is <unit address 3 cells><pin 1><parent phandle 1>
     // <parent unit address: the PLIC's #address-cells><parent interrupt 1>.
     let Some(map) = tree.find_compatible_prop("pci-host-ecam-generic", "interrupt-map") else { return };
@@ -160,6 +179,28 @@ pub fn init(tree: &Fdt) {
     super::print_str(" interrupt-map entries\n");
 }
 
+/// Route the SoC's USB host interrupt, where the tree describes one, to the vector an `xhci` grant carries. To the
+/// BOOT hart, as the Pi 4's xHCI is: the vector is fixed and made here, once, before it is known which core the
+/// driver will be on, and the delivery wakes it there. Left disabled, as `route_intx` leaves one, until the driver
+/// holds the route.
+fn route_usb(tree: &Fdt, ndev: u32) {
+    let (Some(names), Some(list)) = (tree.find_compatible_prop("cdns,usb3", "interrupt-names"),
+                                     tree.find_compatible_prop("cdns,usb3", "interrupts")) else { return };
+    // The controller has three, one per role it can play. The driver plays the host.
+    let Some(src) = names.split(|&b| b == 0).position(|n| n == b"host").and_then(|i| be32(list, i))
+        .filter(|&s| s != 0 && s <= ndev) else {
+        super::print_str("riscv64: plic - the USB controller names no host interrupt; xhci polls\n");
+        return;
+    };
+    let Some((_, ctx)) = here() else { return };
+    wr(priority(src), 1);
+    SLOT_SOURCE[USB_SLOT].store(src, Ordering::Relaxed);
+    SLOT_CTX[USB_SLOT].store(ctx, Ordering::Release);
+    super::print_str("riscv64: usb host interrupt - plic source ");
+    super::print_dec(src as u64);
+    super::print_str(" to the boot hart\n");
+}
+
 /// Ready THIS hart's supervisor context: threshold 0 and every source off. Called by each hart on
 /// arrival, just before it admits external interrupts - not once by the boot hart for all of them,
 /// because the firmware resets a hart's PLIC contexts when it starts that hart: OpenSBI's warm init
@@ -170,9 +211,7 @@ pub fn this_hart() {
     if BASE.load(Ordering::Acquire) == 0 {
         return;
     }
-    // SAFETY: reading this hart's own id; architecturally side-effect free (see `get_lapic_id`).
-    let hart = unsafe { super::boot::get_lapic_id() } as usize;
-    let Some(ctx) = S_CTX.get(hart).map(|c| c.load(Ordering::Acquire)).filter(|&c| c != NONE) else { return };
+    let Some((_, ctx)) = here() else { return };
     let ndev = NDEV.load(Ordering::Relaxed);
     let mut w = 0;
     while w * 32 <= ndev {
@@ -192,6 +231,7 @@ fn source_of(bdf: u32, pin: u32) -> Option<u32> {
 }
 
 fn slot_of(vector: u8) -> Option<usize> {
+    if vector == USB_VECTOR { return Some(USB_SLOT); }
     let s = vector.checked_sub(POOL_BASE)? as usize;
     (s < POOL_LEN).then_some(s)
 }
@@ -210,7 +250,7 @@ fn set_enable(ctx: u32, src: u32, on: bool) {
 /// same vector (a respawn, possibly on another core) moves it. `false`, with the reason printed, when
 /// there is nothing to route to.
 pub fn route_intx(bdf: u32, vector: u8, core: u32) -> bool {
-    let Some(slot) = slot_of(vector) else { return false };
+    let Some(slot) = slot_of(vector).filter(|&s| s < POOL_LEN) else { return false };
     if BASE.load(Ordering::Acquire) == 0 {
         crate::kprintln!("pci-intx: BDF {:#06x} - no PLIC on this machine, so no interrupt", bdf);
         return false;
@@ -245,36 +285,37 @@ pub fn route_intx(bdf: u32, vector: u8, core: u32) -> bool {
     true
 }
 
-/// Mask (`on == false`) or unmask a pool vector's source. Not a pool vector, or not routed: nothing.
+/// Mask (`on == false`) or unmask a vector's source. Not one of this file's, or not routed: nothing.
 pub fn set_vector(vector: u8, on: bool) {
     let Some(slot) = slot_of(vector) else { return };
     let ctx = SLOT_CTX[slot].load(Ordering::Acquire);
     if ctx != NONE {
-        set_enable(ctx, SLOT_SOURCE[slot].load(Ordering::Relaxed), on);
+        let src = SLOT_SOURCE[slot].load(Ordering::Relaxed);
+        set_enable(ctx, src, on);
+        // The completion `handle` left owing. With none owed it can cost one extra notice, never lose one.
+        if on { wr(claim(ctx), src); }
     }
 }
 
-/// A supervisor external interrupt on this hart: claim each pending source, deliver its vector, and
-/// complete it. Bounded, so a source that re-asserts without end cannot hold the hart here: what is
-/// left is taken on the next trap. A source no route names is switched off and said once.
+/// A supervisor external interrupt on this hart: claim each pending source and deliver its vector. It is
+/// completed when its driver opens the line again (`set_vector`). Bounded, so a source that re-asserts
+/// without end cannot hold the hart here: what is left is taken on the next trap. A source no route names
+/// is switched off and said once, and is not completed, so it does not come back.
 pub fn handle() {
-    // SAFETY: reading this hart's own id; architecturally side-effect free (see `get_lapic_id`).
-    let hart = unsafe { super::boot::get_lapic_id() } as usize;
-    let Some(ctx) = S_CTX.get(hart).map(|c| c.load(Ordering::Relaxed)).filter(|&c| c != NONE) else { return };
+    let Some((hart, ctx)) = here() else { return };
     for _ in 0..16 {
         let src = rd(claim(ctx));
         if src == 0 {
             return;
         }
-        match (0..POOL_LEN).find(|&s| SLOT_SOURCE[s].load(Ordering::Relaxed) == src && SLOT_CTX[s].load(Ordering::Relaxed) == ctx) {
+        match (0..SLOTS).find(|&s| SLOT_SOURCE[s].load(Ordering::Relaxed) == src && SLOT_CTX[s].load(Ordering::Relaxed) == ctx) {
             // SAFETY: the trap handler, with `sstatus.SIE` clear for the whole of it - the calling
-            // convention `deliver` names. It masks the source before the completion below.
-            Some(s) => unsafe { crate::interrupt::route::deliver(POOL_BASE + s as u8) },
+            // convention `deliver` names.
+            Some(s) => unsafe { crate::interrupt::route::deliver(if s == USB_SLOT { USB_VECTOR } else { POOL_BASE + s as u8 }) },
             None => {
                 set_enable(ctx, src, false);
                 crate::kprintln!("plic: source {} claimed on hart {} with no route - switched off", src, hart);
             }
         }
-        wr(claim(ctx), src);
     }
 }

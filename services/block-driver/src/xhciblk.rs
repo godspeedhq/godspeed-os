@@ -370,6 +370,10 @@ pub enum Flush {
     /// No device was reached - the USB host service did not answer, or had no disk bound. Evidence
     /// about nothing; six chaos sightings of "the drive refused the flush" were this (`backlog/fixed/57`).
     Unreachable,
+    /// The USB host answered that something it had said was written may not be on the disk: a held write
+    /// failed, or the host is a new instance and the one before it may have died holding some. Nothing was
+    /// flushed. `fs` tells the programs that are writing, and asks again.
+    Lost,
 }
 
 /// SYNCHRONIZE CACHE. Its result is RETURNED, because a stick acknowledges a write into its own
@@ -381,6 +385,8 @@ pub fn flush(ctx: &ServiceContext) -> Flush {
         Some(&STATUS_OK) => Flush::Durable,
         // The USB host's "no mass-storage device is bound" (`msc::STATUS_NO_DISK` in xhci and dwc2).
         Some(&2) => Flush::Unreachable,
+        // `msc::STATUS_LOST` in xhci and dwc2.
+        Some(&3) => Flush::Lost,
         _ => Flush::Refused,
     }
 }

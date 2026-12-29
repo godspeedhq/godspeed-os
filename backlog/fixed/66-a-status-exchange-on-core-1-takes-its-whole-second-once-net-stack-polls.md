@@ -14,7 +14,7 @@ and 711 ms, against 890-990 before - and none landed on the one-second grid. The
 67 is fixed in the SDK since, and the Pi 4 boot after the fix logged no such line through a 50-round chaos run. What changed the timing is not shown; the clock leaving
 `net-stack`'s serve loop is the obvious candidate and is a guess. Left parked, with the new numbers.
 
-**2026-10-04, gone on the current tree, and the mailboxes are not why.** `backlog/74` found that
+**2026-10-04, gone on the current tree, and the mailboxes are not why.** `backlog/not_required/74` found that
 `nic-driver` and `net-stack` never had reply mailboxes on the radio boards and tested it as a cause: two
 Pi 4 boots over the radio (cable pulled), 20 echoes to 8.8.8.8 each, one with the mailboxes granted by a
 test image and one on the committed build (`5f501775`) without them. Both 20/20, and NEITHER logged a

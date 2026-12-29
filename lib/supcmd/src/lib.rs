@@ -32,8 +32,9 @@
 /// what its own bus scan found - a CLASS rather than an address, because the kernel keeps a permanent
 /// physical DMA reservation per device that a respawned driver must get back.
 pub mod hwclass {
-    /// `hw-enumerator`'s which-device question: `[BY_CLASS, class (3 bytes LE), PREFER_OWN]`, answered
-    /// `[bdf u32, class u32]`. The supervisor asks it to choose a PCI driver's device, which the kernel
+    /// `hw-enumerator`'s which-device question: `[BY_CLASS, class (3 bytes LE), PREFER_OWN]`, with `vendor u16,
+    /// device u16` after it to ask for one chip of the class, answered `[bdf u32, class u32, vendor u16, device u16]`
+    /// (the last two 0 when none was asked for). The supervisor asks it to choose a PCI driver's device, which the kernel
     /// then grants by that BDF; `hardware` asks it again to say which device that driver holds. One
     /// definition, so the two cannot disagree. `PREFER_OWN`: the first device of the class that is not
     /// a display's companion function, if there is one (the T630's HDMI audio, `docs/audio.md`).
@@ -151,7 +152,8 @@ pub mod supcmd {
     /// `[OK, count, entries...]` - per entry `b'H'`, the spawn row's device word (u32 LE, `hwclass`),
     /// the service's name (length byte, bytes); or `b'U'`, a USB device it starts a driver for (vid
     /// u16 LE, pid u16 LE, attached 0/1, the reporting host's name, the driver's name, each a length
-    /// byte and bytes). The `hardware` utility's DRIVER column (`docs/hardware-design.md`).
+    /// byte and bytes); or `b'P'`, a device on a USB host's sockets, whoever drives it (port, kind and state as
+    /// `godspeed_usb::devlist` has them, vid u16 LE, pid u16 LE, the host's name). The `hardware` utility's DRIVER column (`docs/hardware-design.md`).
     pub const DEVICES: u8 = b'D';
     /// Why is this driver's device handled as it is? Read only: `[MARKER, WHY, name...]`, answered
     /// with `[OK, text...]` - the reason the supervisor keeps beside the spawn rows - or `[UNKNOWN]`
@@ -193,6 +195,21 @@ pub mod supcmd {
     /// `handover` - it stops the old and starts the new, as INSTALL after UNINSTALL would. Answered `[OK, how]`, `how`
     /// `b'H'` handed over live or `b'R'` restarted, or `[FAILED, reason...]`.
     pub const HANDOVER: u8 = b'H';
+    /// Restart a BUILT-IN service from an image unpacked on the disk, in place of the one it was built with:
+    /// `[MARKER, REPLACE, name...]` (CLAUDE.md 14.1, backlog/fixed/149). A development image only; any other answers
+    /// `[UNKNOWN]`. The supervisor reads and checks the whole image before it stops the running service. Answered
+    /// `[OK]`, or `[FAILED, reason...]`, and after a failure the service is as it was.
+    pub const REPLACE: u8 = b'P';
+    /// Put a replaced built-in back on the image's own: `[MARKER, BUILTIN, name...]`. `[OK]`, `[FAILED, reason...]`,
+    /// or `[UNKNOWN]` when it was not replaced.
+    pub const BUILTIN: u8 = b'B';
+    /// Which built-ins run from an image on the disk? Read only: `[MARKER, REPLACED]`, answered with
+    /// `[OK, count, (len, name)*]`, or `[UNKNOWN]` on an image that cannot replace any.
+    pub const REPLACED: u8 = b'Q';
+    /// Switch one USB device off or on: `[MARKER, SWITCH, host, on 0/1, port, vid u16 LE, pid u16 LE]`, host, port and IDs
+    /// as `DEVICES` gave them. For a sender that holds `service_control`. `[OK]`: its host was told, and `DEVICES` shows
+    /// when it is done; or `[FAILED, reason...]`. `hardware <device> off`.
+    pub const SWITCH: u8 = b'T';
     /// A device's driver died and was restarted.
     pub const EV_RESTARTED: u8 = 1;
     /// A device's driver died and its restart failed.

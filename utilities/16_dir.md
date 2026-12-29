@@ -166,8 +166,8 @@ renderer was changed to pad explicitly. A column of ragged numbers is not a colu
 the text listing above, but **in a pipe** it emits a typed **table** with columns
 **`name` / `type` / `size` / `sealed`** (`type` is `file`/`dir`; `size` is the byte count for files
 and empty for directories; `sealed` is `true`/`false`, so a sealed file stays `type=file` in a query
-rather than reading `seal` as the text listing does). The table holds at most 64 rows
-(`REC_MAX_ROWS`). So the structured verbs operate on real fields instead of re-parsing text:
+rather than reading `seal` as the text listing does). The table holds at most 160 rows
+(`REC_MAX_ROWS`) and 4 KiB of names. So the structured verbs operate on real fields instead of re-parsing text:
 
 ```
 dir | where type=file               only files

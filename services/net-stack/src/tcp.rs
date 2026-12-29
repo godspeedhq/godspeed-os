@@ -24,12 +24,11 @@ use godspeed::ServiceContext;
 /// Connections held at once: FOUR, since 2026-12-21 (`backlog/fixed/136`). Each costs its small arenas in
 /// `service_main`'s frame (about 10 KiB) and two regions beside it ([`RCV_BIG`], [`SND_BIG`]), 320 KiB.
 ///
-/// **Why four, pulled by a failure.** A program ended with `q` does not close its connection, and net-stack is
-/// not told its client died: the slot is held until the protocol ends or the connection sits unused for
-/// `RECLAIM_IDLE_MS` (15 s, `Tcp::reclaim_idle`). With two, `net speed` quit mid-download and run again at once
-/// was one slot short: its download took the second, and its upload was refused as "the connection table is
-/// full" (the Pi 4, 2026-12-21). Four holds one abandoned connection and a whole run beside it. It does not
-/// remove the cause, which is recorded in `backlog/fixed/136`.
+/// **Why four, pulled by a failure.** A program ended with `q` does not close its connection. With two, `net speed`
+/// quit mid-download and run again at once was one slot short: its download took the second, and its upload was
+/// refused as "the connection table is full" (the Pi 4, 2026-12-21, `backlog/fixed/136`). The cause went with
+/// backlog/fixed/142: a connect that finds the table full asks the kernel which connections nobody holds
+/// ([`Tcp::release_unheld`]). Four stays, for programs that are all alive.
 ///
 /// FOUR overflowed the 256 KiB stack at start once already (2026-10-18, a crash loop in QEMU), and as first built
 /// on 2026-12-21 it would have again: the self-test ran on top of the live table's frame, 116 + 120 + 40 KiB
@@ -44,13 +43,16 @@ pub const SND_SMALL: usize = 2048;
 /// Per-connection send arena, the LARGE one: a region asked of the kernel once per slot, beside [`RCV_BIG`]
 /// ([`Tcp::give_buffers`]). It is the most this machine can have on the wire unacknowledged, so with the small
 /// arena an upload moved 2 KiB a round trip: 9 KiB/s on the T630's cable and its USB radio alike (2026-12-17,
-/// backlog/fixed/132). 64 KiB took the T630's cable upload to 1.8 MiB/s. 256 KiB was tried (backlog/133) and the
-/// upload was lower in all three runs (cable 1.5 MiB/s, the USB radio 529 and 642 KiB/s against 767), so it is
-/// back to 64 KiB until what limits an upload is measured. `cwnd` and the peer's window still decide how much of
+/// backlog/fixed/132). 64 KiB took the T630's cable upload to 1.8 MiB/s.
+///
+/// **256 KiB since 2026-12-27 (backlog/133).** 64 KiB over a far server's round trip was the limit: on the
+/// VisionFive's cable an upload to Cloudflare ran at 1.7 MiB/s in all three runs with 64, and 4.1, 3.6 and 2.6 with
+/// 256, the local network's unchanged and the radio's no lower. It had been tried ten days before on the T630 and
+/// was slower, when every message cost the kernel five or six 4 KiB copies. `cwnd` and the peer's window still decide how much of
 /// it goes out. An acknowledgement copies what is left down to the front. A ring that moved a head instead was
 /// tried (backlog/133) and the T630's cable upload was 1.3 MiB/s in both runs with it, 1.6 to 1.9 in three
 /// without it, so the copy stays.
-pub const SND_BIG: usize = 64 * 1024;
+pub const SND_BIG: usize = 256 * 1024;
 /// Per-connection receive arena, the SMALL one: inside the connection, in `service_main`'s frame. Its FREE
 /// SPACE is what we advertise as the window, so it is the most un-read data a peer can push at this machine,
 /// and so how much a download moves per round trip. It is what a connection has when the large one below
@@ -83,10 +85,13 @@ pub const RCV_BIG: usize = 256 * 1024;
 /// one read: a superframe's length is the hardware header's 16 bits, whatever the window. It was
 /// [`RCV_SMALL`], 8 KiB, before 32: a 10 MB download over the Pi 4's radio came down at 208 KiB/s, 25 s of
 /// its 46 waiting for data (backlog/93, 2026-10-21).
+///
+/// **128 was tried on the VisionFive, 2026-12-27, and is slower** (`backlog/fixed/135`): the radio's queue turned frames
+/// away, and with a queue made to hold them the download was still about half as fast, with more gaps.
 pub const RCV_RADIO: usize = 64 * 1024;
 /// The most a connection over a USB DONGLE's radio offers: 32 KiB, unscaled, half of [`RCV_RADIO`].
 ///
-/// **Measured on the Pi 2 with the RTL8188CUS, 2026-12-22 (backlog/137).** At 64 KiB a download ran at 89, 66, 25 and
+/// **Measured on the Pi 2 with the RTL8188CUS, 2026-12-22 (backlog/fixed/137).** At 64 KiB a download ran at 89, 66, 25 and
 /// 17 KiB/s, with up to half its segments arriving ahead of a gap and one gap open 18 s; at 32 KiB, the same image
 /// otherwise, 146, 166 and 157. Why the larger window loses frames there was not looked into.
 pub const RCV_DONGLE: usize = 32 * 1024;
@@ -150,6 +155,10 @@ pub const MAX_RETX: u8 = 6;
 /// How long a fin-wait-2 whose client has closed it waits for the peer's FIN before its slot is let go. As
 /// long as TIME_WAIT here, and inside the 4 s a connect waits for a closing slot.
 pub const FIN_WAIT_2_MS: u64 = 2_000;
+/// How long a connection its client CLOSED may go on sending before a connect that finds the table full takes its
+/// slot. The peer decides how fast the last data goes, and every byte it accepts restarts the retransmission count,
+/// so without a bound a server that reads a byte at a time holds the slot for as long as it likes (26.6).
+pub const ORPHAN_MS: u64 = 15_000;
 // ── Wire constants ─────────────────────────────────────────────────────────────────────────────
 
 pub const FIN: u8 = 0x01;
@@ -330,8 +339,8 @@ pub struct Conn {
     close_pending: bool,
     /// The client CLOSED it: it will read nothing more, so what is unread, or arrives after, is no one's.
     reader_gone: bool,
-    /// When its client last used it (any invocation), in this table's milliseconds: what says a connection
-    /// whose program was ended without closing it has been abandoned ([`Tcp::reclaim_idle`]).
+    /// When its client last used it (any invocation), in this table's milliseconds: said in the log beside a slot
+    /// that was released or could not be. Decides only for a connection its client closed ([`ORPHAN_MS`]).
     used_ms: u64,
     /// An acknowledgement is owed to the peer, to be sent by `poll_one` on its next pass.
     ///
@@ -425,6 +434,11 @@ impl Conn {
     }
 
     pub fn in_use(&self) -> bool { self.state != State::Closed || self.rid != 0 }
+
+    /// Whether the peer has said it will send no more, and all it sent has been read.
+    pub fn peer_done(&self) -> bool {
+        self.rcv_len == 0 && matches!(self.state, State::CloseWait | State::LastAck | State::TimeWait | State::Closed)
+    }
 
     /// The smoothed round trip (RFC 6298), 0 before any sample: the SYN and the first data sent are timed.
     pub fn srtt_ms(&self) -> u64 { self.srtt_ms }
@@ -879,7 +893,7 @@ pub struct Tcp {
     pub listeners: [Listener; MAX_LISTEN],
     /// Ephemeral port allocator. Starts high to stay clear of anything well known.
     next_port: u16,
-    /// Cycles per millisecond, or 0 when the clock is not calibrated. `backlog/27`: a deadline built
+    /// Cycles per millisecond, or 0 when the clock is not calibrated. `backlog/not_required/27`: a deadline built
     /// from an uncalibrated clock collapses to now, so this is read ONCE, explicitly, and its absence
     /// is reported rather than silently turned into a plausible number.
     cyc_per_ms: u64,
@@ -937,6 +951,10 @@ pub struct Tcp {
     pub tx_n: usize,
     /// Where this service's time went while a connection was read (`Spent`), said when it is released.
     pub spent: Spent,
+    /// A peer's connection was refused because the table was full, and nobody has looked for a slot since
+    /// ([`Tcp::wants_room`]); and when it was last looked for, in this table's milliseconds.
+    refused: bool,
+    looked_ms: u64,
 }
 
 /// Where `net-stack`'s time goes while a connection is being read, in counter ticks, from its first read
@@ -1007,6 +1025,7 @@ impl Tcp {
             stat_seen: 0, stat_matched: 0, stat_sent: 0, bad_checksum: 0, fragments: 0,
             damaged: None, damaged_len: 0, damaged_seq: 0, damaged_from: ([0; 4], 0), damaged_at: 0, damaged_n: 0,
             tx_log: [0u8; 24], tx_n: 0,
+            refused: false, looked_ms: 0,
             spent: Spent { since: 0, reads: 0, read_bytes: 0, read_ticks: 0, read_polls: 0, stashed: 0, polls: 0,
                            poll_ticks: 0, drains: 0, drain_ticks: 0, frames: 0, empty: 0, sends: 0, send_ticks: 0,
                            seg_next: 0, seg_ahead: 0, seg_past: 0, seg_old: 0, gaps: 0, gap_ms: 0, gap_max_ms: 0,
@@ -1027,7 +1046,7 @@ impl Tcp {
     /// Milliseconds since this table was created, or `None` when there is no usable clock.
     ///
     /// `None` rather than 0: a zero here would make every deadline appear permanently due, which is
-    /// the same silent-plausible-value defect `backlog/27` records one layer down.
+    /// the same silent-plausible-value defect `backlog/not_required/27` records one layer down.
     pub fn now_ms(&self, ctx: &ServiceContext) -> Option<u64> {
         if self.cyc_per_ms == 0 { return None; }
         Some(godspeed::driver::wait::ticks(ctx).wrapping_sub(self.base_tsc) / self.cyc_per_ms)
@@ -1290,24 +1309,45 @@ impl Tcp {
         if let Some(c) = self.conns.get_mut(i) { c.used_ms = now; }
     }
 
-    /// A connection its client has not used for `idle_ms`, released to make room: the longest idle first. Its
-    /// resource id, for the caller to revoke, or `None` when every connection is in use.
+    /// Release one connection nobody holds any more, or one its client closed [`ORPHAN_MS`] ago that has still not
+    /// ended: its resource id, for the caller to revoke, how long since it was used, and whether it was closed.
+    /// `None` when there is neither. `held` asks the kernel about one id.
     ///
-    /// **Why a connection can be abandoned at all.** A client that is ENDED - `q` on a download, a killed task -
-    /// never closes what it held, and nothing tells this service: the capability went with the task. Its
-    /// connection stays in the table, owned, until the peer gives up, which can be minutes. Only asked when a
-    /// connect finds the table full, so an idle connection that is still wanted keeps its slot while there is
-    /// room. Nothing is sent to the peer; its next segment finds no connection and it times out on its own.
-    pub fn reclaim_idle(&mut self, ctx: &ServiceContext, idle_ms: u64) -> Option<(u64, u64)> {
-        let now = self.now_ms(ctx)?;
-        let (i, idle) = (0..MAX_CONNS)
-            .filter(|&i| self.conns[i].rid != 0)
-            .map(|i| (i, now.saturating_sub(self.conns[i].used_ms)))
-            .filter(|&(_, idle)| idle >= idle_ms)
-            .max_by_key(|&(_, idle)| idle)?;
-        let rid = self.conns[i].rid;
-        self.conns[i].reset();
-        Some((rid, idle))
+    /// **Why one can be left.** A client that is ENDED - `q` on a download, a killed task - never closes what it
+    /// held, and its capability goes with it. The kernel says so when asked (`gs::resource::held`), so a connection
+    /// whose client is alive and quiet is kept however long it is quiet, and one whose client is gone is released at
+    /// once. (It was a guess until backlog/fixed/142: released after 15 s unused.) A connection its client CLOSED may still
+    /// be sending the last of its data, and is given that long to; closing was its last use. Nothing is sent to the peer; its
+    /// next segment finds no connection and it times out on its own.
+    pub fn release_unheld(&mut self, ctx: &ServiceContext, held: impl Fn(u64) -> bool) -> Option<(u64, u64, bool)> {
+        let now = self.now_ms(ctx).unwrap_or(0);
+        let i = (0..MAX_CONNS).find(|&i| {
+            let c = &self.conns[i];
+            c.rid != 0 && if c.reader_gone { now.saturating_sub(c.used_ms) >= ORPHAN_MS } else { !held(c.rid) }
+        })?;
+        let c = &mut self.conns[i];
+        let was = (c.rid, now.saturating_sub(c.used_ms), c.reader_gone);
+        c.reset();
+        Some(was)
+    }
+
+    /// Was a peer refused for want of a slot since this was last asked? Then the caller releases what nobody holds,
+    /// and the peer's next SYN finds the room: a machine that only LISTENS opens nothing itself, so no connect of its
+    /// own would ever look. At most once a second, since a peer decides how often it is refused.
+    pub fn wants_room(&mut self, ctx: &ServiceContext) -> bool {
+        let now = self.now_ms(ctx).unwrap_or(0);
+        if !self.refused || (self.looked_ms != 0 && now.saturating_sub(self.looked_ms) < 1_000) { return false; }
+        self.refused = false;
+        self.looked_ms = now.max(1);
+        true
+    }
+
+    /// The same for a listener: its port is free again. Its resource id and its port.
+    pub fn unlisten_unheld(&mut self, held: impl Fn(u64) -> bool) -> Option<(u64, u16)> {
+        let l = self.listeners.iter_mut().find(|l| l.port != 0 && !held(l.rid))?;
+        let was = (l.rid, l.port);
+        *l = Listener::free();
+        Some(was)
     }
 
     /// Each slot, for a log line when the table stays full: its state, whether it is owned, its unread and
@@ -1616,6 +1656,15 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         check(lst.conns[k].state == State::Established,
               "closing the listener leaves connections already accepted from it running",
               &mut pass, &mut fail);
+
+        // A peer refused for want of a slot has one looked for, once.
+        check(!lst.wants_room(ctx), "with nobody refused, no slot is looked for", &mut pass, &mut fail);
+        for c in lst.conns.iter_mut() { c.state = State::Established; }
+        let n = emit(&mut buf, &net.our_mac, &their_mac, &their_ip, &net.our_ip,
+                     55002, 9090, their_seq, 0, SYN, 4096, &[]);
+        lst.on_frame(ctx, &net, &buf[..n], &mut sink);
+        check(lst.wants_room(ctx) && !lst.wants_room(ctx),
+              "a peer refused because the table is full has a slot looked for, once", &mut pass, &mut fail);
     }
 
     // ---- the persist timer arms when the peer shuts its window ----
@@ -1677,18 +1726,31 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         check(t.conns[0].ack_owed == 0, "a segment that tells the window acknowledges what was owed", &mut pass, &mut fail);
     }
 
-    // ---- a connection its client abandoned (ended without closing it) is released when the table is full ----
+    // ---- a connection nobody holds is released, and a quiet one that is held is kept ----
     // A clock of one tick per millisecond, so the counter itself is the time and a connection last used at 0
-    // has been idle as long as the machine has been up.
+    // has been idle as long as the machine has been up. Slot 0 is just used and its holder is gone; slot 1 has been
+    // quiet since boot and is held; slot 2's client closed it and it is still sending.
     t.reset(1000, 0);
     t.conns[0].state = State::Established;
     t.conns[0].rid = 5;
     t.touch(ctx, 0);
     t.conns[1].state = State::Established;
     t.conns[1].rid = 6;
-    let r = t.reclaim_idle(ctx, 1);
-    check(matches!(r, Some((6, _))) && t.conns[1].rid == 0 && t.conns[0].rid == 5,
-          "the connection nobody has used is released, and the one just used is kept", &mut pass, &mut fail);
+    t.conns[2].state = State::FinWait1;
+    t.conns[2].rid = 7;
+    t.conns[2].reader_gone = true;
+    t.conns[2].used_ms = u64::MAX;     // used this instant, on a clock that runs 15 "seconds" in microseconds
+    let r = t.release_unheld(ctx, |rid| rid == 6);
+    check(matches!(r, Some((5, _, false))) && t.conns[0].rid == 0 && t.conns[1].rid == 6,
+          "the connection nobody holds is released, and the quiet one with a holder is kept", &mut pass, &mut fail);
+    check(t.release_unheld(ctx, |rid| rid == 6).is_none() && t.conns[2].rid == 7,
+          "a connection its client just closed is left to finish sending", &mut pass, &mut fail);
+    t.conns[2].used_ms = 0;
+    check(matches!(t.release_unheld(ctx, |_| true), Some((7, _, true))) && t.conns[2].rid == 0 && t.conns[1].rid == 6,
+          "one closed long ago whose peer never lets it end is released", &mut pass, &mut fail);
+    check(t.listen(8080, 8) && t.unlisten_unheld(|_| true).is_none() && t.unlisten_unheld(|_| false) == Some((8, 8080)) && t.listen(8080, 9),
+          "a port nobody holds the listener of is free again, and one that is held is not", &mut pass, &mut fail);
+    t.unlisten(9);
 
     // ---- the receive arena is a ring: bytes come out in order across its end ----
     let mut pat = [0u8; 6000];
@@ -2001,6 +2063,7 @@ impl Tcp {
                 // that is not there look identical, and from this side it is the difference between
                 // "nobody called" and "somebody called and we had no room" (§26.7).
                 None => {
+                    self.refused = true;
                     ctx.log_fmt(format_args!(
                         "net-stack: refused a connection from {}.{}.{}.{}:{} on port {} - the connection table is full",
                         rip[0], rip[1], rip[2], rip[3], rp, lp));
@@ -2471,7 +2534,11 @@ impl Tcp {
             // network does not), the field stops at 64 KiB of a 256 KiB arena: comparing the free space sent
             // an update on every poll, forever, and since this comes before new data the TLS ClientHello was
             // never sent at all (2026-10-18, read off the capture).
-            let step = (MSS as u32).min(c.rcv_cap() as u32 / 2);
+            // A LARGE ARENA WAITS FOR AN ACKNOWLEDGEMENT'S WORTH (`ACK_EVERY`). A client reads 4 KiB at a time, so
+            // at one MSS every read sent an update of its own: three quarters of the frames a 25 MiB download sent
+            // on the VisionFive, about 200 us each. A small arena keeps the rule above, where waiting would stall it.
+            let cap = c.rcv_cap() as u32;
+            let step = if cap >= 8 * ACK_EVERY { ACK_EVERY } else { (MSS as u32).min(cap / 2) };
             if c.advertisable().saturating_sub(c.last_adv) >= step {
                 let w = c.adv(false);
                 return emit(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
@@ -2578,14 +2645,14 @@ impl Tcp {
                 c.local_port, c.remote_port, c.iss, 0, SYN, w, Some(ws), &[])
     }
 
-    /// Say once, loudly, that timers are inert. `backlog/27`: without a calibrated clock a deadline
+    /// Say once, loudly, that timers are inert. `backlog/not_required/27`: without a calibrated clock a deadline
     /// collapses to now, so rather than pretend to a retransmission schedule this reports the
     /// limitation and keeps going with what still works (in-order delivery driven by the peer).
     pub fn warn_if_no_clock(&mut self, ctx: &ServiceContext) {
         if self.cyc_per_ms == 0 && !self.warned_no_clock {
             self.warned_no_clock = true;
             ctx.log("net-stack: tcp - NO CALIBRATED CLOCK, so retransmission and connect timeouts \
-                     are INERT on this port (backlog/27). Connections still work while the peer is \
+                     are INERT on this port (backlog/not_required/27). Connections still work while the peer is \
                      answering; a lost segment will not be resent.");
         }
     }

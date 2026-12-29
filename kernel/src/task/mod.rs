@@ -1831,7 +1831,7 @@ fn spawn_service_with_image(
                     true
                 }
                 Err(r) => {
-                    // EVERY refusal, NAMED: who runs without a reply mailbox is the fact `backlog/74`
+                    // EVERY refusal, NAMED: who runs without a reply mailbox is the fact `backlog/not_required/74`
                     // turns on, and the routing table cannot say it because it holds ids, not tasks.
                     crate::kprintln!(
                         "spawn[ipc]: '{}' gets no reply mailbox - {} of {} routing slots free, reserve {} ({} refused since boot); it awaits replies on its own endpoint",

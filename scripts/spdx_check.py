@@ -93,6 +93,8 @@ POLICY = [
     ("services/godspeed-pm/src/toml_lines.rs", DUAL),
     ("services/godspeed-pm/src/meta.rs", DUAL),
     ("services/godspeed-pm/src/check.rs", DUAL),
+    # Its build script includes this one, and so does `osdev`.
+    ("osdev/src/trim_elf.rs", DUAL),
     # Not yet cleared, so not relicensed (`audits/2026-12-12-licensing-audit.md` F5).
     ("services/wifi-usb/", GPL),
     ("services/wifi-driver/", GPL),

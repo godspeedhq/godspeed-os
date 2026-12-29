@@ -2,7 +2,7 @@
 
 **Status: OPEN, mechanism measured.** Two full sweeps on 2026-09-23 both returned 31 of 33, and
 **they failed different suites each time.** Every failing suite passes when re-run alone. That is the
-signature `backlog/30` warns about - "dismissed as host load each time, which is exactly how a real
+signature `backlog/not_required/30` warns about - "dismissed as host load each time, which is exactly how a real
 intermittent bug stays invisible" - so this one is written down with the measurement that entry
 lacked.
 
@@ -71,5 +71,5 @@ speculative work 26.2 forbids.
 ## Do NOT
 
 Do not re-run until green and record that. Two sweeps, different failures, both explainable is not
-the same as a passing gate, and a tally that only counts the run you liked is how `backlog/30`
+the same as a passing gate, and a tally that only counts the run you liked is how `backlog/not_required/30`
 started.

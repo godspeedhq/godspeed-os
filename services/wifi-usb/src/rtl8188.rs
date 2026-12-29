@@ -15,6 +15,7 @@ use godspeed_wifi::usbfn;
 
 use crate::{dev, said};
 use godspeed::driver::bus::UsbError;
+use crate::rtl_iq::{self, Matrix, Reading};
 use crate::rtl_power::{self, TxPower};
 use crate::rtl_queues::{self, TxQueues};
 use crate::rtl_tables;
@@ -505,6 +506,161 @@ fn lc_calibrate(ctx: &ServiceContext) -> Result<(), &'static str> {
     write8(ctx, REG_TXPAUSE, 0x00)
 }
 
+// What the IQ calibration writes and reads beside the registers named above (`rtl8xxxu`'s `regs.h`).
+const REG_BEACON_CTRL: u16 = 0x0550;
+const REG_FPGA0_XB_HSSI_PARM1: u16 = 0x0828;
+const REG_FPGA0_XB_RF_INT_OE: u16 = 0x0864;
+const REG_FPGA0_XCD_RF_SW_CTRL: u16 = 0x0874;
+const REG_CONFIG_ANT_A: u16 = 0x0B68;
+const REG_CONFIG_ANT_B: u16 = 0x0B6C;
+const REG_OFDM0_TR_MUX_PAR: u16 = 0x0C08;
+const REG_OFDM0_XA_RX_IQ_IMBALANCE: u16 = 0x0C14;
+const REG_OFDM0_ENERGY_CCA_THRES: u16 = 0x0C4C;
+const REG_OFDM0_XA_TX_IQ_IMBALANCE: u16 = 0x0C80;
+const REG_OFDM0_XC_TX_AFE: u16 = 0x0C94;
+const REG_OFDM0_RX_IQ_EXT_ANTA: u16 = 0x0CA0;
+const REG_FPGA0_IQK: u16 = 0x0E28;
+const REG_TX_IQK_TONE_A: u16 = 0x0E30;
+const REG_RX_IQK_TONE_A: u16 = 0x0E34;
+const REG_TX_IQK_PI_A: u16 = 0x0E38;
+const REG_RX_IQK_PI_A: u16 = 0x0E3C;
+const REG_TX_IQK: u16 = 0x0E40;
+const REG_RX_IQK: u16 = 0x0E44;
+const REG_IQK_AGC_PTS: u16 = 0x0E48;
+const REG_IQK_AGC_RSP: u16 = 0x0E4C;
+const REG_TX_POWER_BEFORE_IQK_A: u16 = 0x0E94;
+const REG_TX_POWER_AFTER_IQK_A: u16 = 0x0E9C;
+const REG_RX_POWER_BEFORE_IQK_A_2: u16 = 0x0EA4;
+const REG_RX_POWER_AFTER_IQK_A_2: u16 = 0x0EAC;
+/// The converters' power switches: the first takes the one-path chip's start value, the rest its on value.
+const ADDA_REGS: [u16; 16] = [
+    0x085C, 0x0E6C, 0x0E70, 0x0E74, 0x0E78, 0x0E7C, 0x0E80, 0x0E84, 0x0E88, 0x0E8C, 0x0ED0, 0x0ED4, 0x0ED8, 0x0EDC,
+    0x0EE0, 0x0EEC,
+];
+/// The MAC's, a byte each and the last a word: transmit paused, the two beacon ports, the pins.
+const IQK_MAC_REGS: [(u16, u8); 4] = [(REG_TXPAUSE, 1), (REG_BEACON_CTRL, 1), (REG_BEACON_CTRL + 1, 1), (REG_GPIO_MUXCFG, 4)];
+/// The baseband's.
+const IQK_BB_REGS: [u16; 9] = [
+    REG_OFDM0_TRX_PATH_ENABLE, REG_OFDM0_TR_MUX_PAR, REG_FPGA0_XCD_RF_SW_CTRL, REG_CONFIG_ANT_A, REG_CONFIG_ANT_B,
+    REG_FPGA0_XA_RF_SW_CTRL, REG_FPGA0_XA_RF_INT_OE, REG_FPGA0_XB_RF_INT_OE, REG_FPGA0_RF_MODE,
+];
+
+/// `rtl8xxxu_gen1_phy_iq_calibrate` for a one-path chip: up to three measurements, two of which must agree, and the
+/// correction they give written to the baseband (`rtl_iq`). What it used, or `None` when nothing agreed, which leaves
+/// the table's values. Every register it borrows is put back after each measurement but the first, as Linux does.
+/// Only for one path: a two-path chip has a second half to this that is not written here.
+fn iq_calibrate(ctx: &ServiceContext) -> Result<Option<Reading>, &'static str> {
+    let mut adda = [0u32; ADDA_REGS.len()];
+    for (v, &reg) in adda.iter_mut().zip(&ADDA_REGS) {
+        *v = read32(ctx, reg)?;
+    }
+    let mut mac = [0u32; IQK_MAC_REGS.len()];
+    for (v, &(reg, width)) in mac.iter_mut().zip(&IQK_MAC_REGS) {
+        *v = read(ctx, reg, width)?;
+    }
+    let mut bb = [0u32; IQK_BB_REGS.len()];
+    for (v, &reg) in bb.iter_mut().zip(&IQK_BB_REGS) {
+        *v = read32(ctx, reg)?;
+    }
+    let pi = read32(ctx, REG_FPGA0_XA_HSSI_PARM1)? & (1 << 8) != 0;
+
+    let mut taken = [[0u32; 4]; 3];
+    let mut best: Reading = [0; 4];
+    let mut used = None;
+    for t in 0..taken.len() {
+        taken[t] = iq_measure(ctx, &mac, pi)?;
+        write32(ctx, REG_FPGA0_IQK, 0)?;
+        if t > 0 {
+            if !pi {
+                write32(ctx, REG_FPGA0_XA_HSSI_PARM1, 0x0100_0000)?;
+                write32(ctx, REG_FPGA0_XB_HSSI_PARM1, 0x0100_0000)?;
+            }
+            for (&v, &reg) in adda.iter().zip(&ADDA_REGS) {
+                write32(ctx, reg, v)?;
+            }
+            for (&v, &(reg, width)) in mac.iter().zip(&IQK_MAC_REGS) {
+                write(ctx, reg, width, v)?;
+            }
+            for (&v, &reg) in bb.iter().zip(&IQK_BB_REGS) {
+                write32(ctx, reg, v)?;
+            }
+            // The receive gain and the tones back to what the tables left.
+            write32(ctx, REG_FPGA0_XA_LSSI_PARM, 0x0003_2ED3)?;
+            write32(ctx, REG_TX_IQK_TONE_A, 0x0100_8C00)?;
+            write32(ctx, REG_RX_IQK_TONE_A, 0x0100_8C00)?;
+        }
+        used = rtl_iq::choose(&taken[..=t], &mut best);
+        if used.is_some() {
+            break;
+        }
+    }
+    let Some(m) = used else { return Ok(None) };
+    let was = Matrix {
+        tx: read32(ctx, REG_OFDM0_XA_TX_IQ_IMBALANCE)?,
+        cca: read32(ctx, REG_OFDM0_ENERGY_CCA_THRES)?,
+        afe: read32(ctx, REG_OFDM0_XC_TX_AFE)?,
+        rx: read32(ctx, REG_OFDM0_XA_RX_IQ_IMBALANCE)?,
+        rx_ext: read32(ctx, REG_OFDM0_RX_IQ_EXT_ANTA)?,
+    };
+    let now = was.with(&m);
+    write32(ctx, REG_OFDM0_XA_TX_IQ_IMBALANCE, now.tx)?;
+    write32(ctx, REG_OFDM0_ENERGY_CCA_THRES, now.cca)?;
+    write32(ctx, REG_OFDM0_XC_TX_AFE, now.afe)?;
+    write32(ctx, REG_OFDM0_XA_RX_IQ_IMBALANCE, now.rx)?;
+    write32(ctx, REG_OFDM0_RX_IQ_EXT_ANTA, now.rx_ext)?;
+    Ok(Some(m))
+}
+
+/// One measurement (`rtl8xxxu_phy_iqcalibrate` and `rtl8xxxu_iqk_path_a`): the converters on, the baseband and MAC set
+/// for it, the tone sent, and the answer read, tried twice. All zero when the transmit half failed both times.
+fn iq_measure(ctx: &ServiceContext, mac: &[u32; IQK_MAC_REGS.len()], pi: bool) -> Result<Reading, &'static str> {
+    for (i, &reg) in ADDA_REGS.iter().enumerate() {
+        write32(ctx, reg, if i == 0 { 0x0B1B_25A0 } else { 0x0BDB_25A0 })?;
+    }
+    if !pi {
+        write32(ctx, REG_FPGA0_XA_HSSI_PARM1, 0x0100_0100)?;
+        write32(ctx, REG_FPGA0_XB_HSSI_PARM1, 0x0100_0100)?;
+    }
+    set32(ctx, REG_FPGA0_RF_MODE, 0, 1 << 24)?;
+    write32(ctx, REG_OFDM0_TRX_PATH_ENABLE, 0x03A0_5600)?;
+    write32(ctx, REG_OFDM0_TR_MUX_PAR, 0x0008_00E4)?;
+    write32(ctx, REG_FPGA0_XCD_RF_SW_CTRL, 0x2220_4000)?;
+    set32(ctx, REG_FPGA0_XA_RF_SW_CTRL, (1 << 10) | (1 << 26), 0)?;
+    set32(ctx, REG_FPGA0_XA_RF_INT_OE, 0, 1 << 10)?;
+    set32(ctx, REG_FPGA0_XB_RF_INT_OE, 0, 1 << 10)?;
+    write8(ctx, IQK_MAC_REGS[0].0, 0x3F)?;
+    write8(ctx, IQK_MAC_REGS[1].0, mac[1] as u8 & !(1 << 3))?;
+    write8(ctx, IQK_MAC_REGS[2].0, mac[2] as u8 & !(1 << 3))?;
+    write8(ctx, IQK_MAC_REGS[3].0, mac[3] as u8 & !(1 << 5))?;
+    write32(ctx, REG_CONFIG_ANT_A, 0x0008_0000)?;
+    write32(ctx, REG_FPGA0_IQK, 0x8080_0000)?;
+    write32(ctx, REG_TX_IQK, 0x0100_7C00)?;
+    write32(ctx, REG_RX_IQK, 0x0100_4800)?;
+
+    let mut got = [0; 4];
+    for _ in 0..2 {
+        write32(ctx, REG_TX_IQK_TONE_A, 0x1000_8C1F)?;
+        write32(ctx, REG_RX_IQK_TONE_A, 0x1000_8C1F)?;
+        write32(ctx, REG_TX_IQK_PI_A, 0x8214_0102)?;
+        write32(ctx, REG_RX_IQK_PI_A, 0x2816_0502)?;
+        write32(ctx, REG_IQK_AGC_RSP, 0x0010_28D1)?;
+        write32(ctx, REG_IQK_AGC_PTS, 0xF900_0000)?;
+        write32(ctx, REG_IQK_AGC_PTS, 0xF800_0000)?;
+        delay::hold(ctx, Budget::ms(1));
+        let eac = read32(ctx, REG_RX_POWER_AFTER_IQK_A_2)?;
+        let e94 = read32(ctx, REG_TX_POWER_BEFORE_IQK_A)?;
+        let e9c = read32(ctx, REG_TX_POWER_AFTER_IQK_A)?;
+        let ea4 = read32(ctx, REG_RX_POWER_BEFORE_IQK_A_2)?;
+        if let Some((r, both)) = rtl_iq::reading(eac, e94, e9c, ea4) {
+            got = r;
+            if both {
+                break;
+            }
+        }
+    }
+    Ok(got)
+}
+
 /// `wifi radio off` (R6b): `rtl8xxxu_stop`'s writes to the chip - transmit paused, the management and data
 /// receive filters closed - then `rtl8xxxu_gen1_disable_rf` for its one path. The host's bulk IN stays
 /// armed; with the filters closed the chip hands it nothing.
@@ -816,6 +972,53 @@ pub fn joined(ctx: &ServiceContext, mbox: &mut u8, mask: u32, sgi: bool, aid: u1
     h2c(ctx, mbox, &[H2C_JOIN_BSS_REPORT, 1, 0, 0, 0, 0], 2)
 }
 
+/// The rates the chip may acknowledge at, once joined (`rtl8xxxu_set_basic_rates`): 24 Mb/s and under, and what the
+/// access point marks basic (`rtl_tx::basic_rates`). Left out until 2026-12-27, so the chip acknowledged at up to 54,
+/// and an acknowledgement the access point does not hear is a frame it sends again.
+const RESPONSE_RATE_RRSR_INIT_2G: u32 = 0x0_015F;
+const REG_INIRTS_RATE_SEL: u16 = 0x0480;
+pub fn ack_rates(ctx: &ServiceContext, basic: u32) -> Result<(), &'static str> {
+    let basic = basic & RESPONSE_RATE_BITMAP_ALL;
+    let rates = RESPONSE_RATE_RRSR_CCK_ONLY_1M & RESPONSE_RATE_RRSR_INIT_2G | basic;
+    set32(ctx, REG_RESPONSE_RATE_SET, rates, RESPONSE_RATE_BITMAP_ALL)?;
+    write8(ctx, REG_INIRTS_RATE_SEL, basic.checked_ilog2().unwrap_or(0) as u8)
+}
+
+/// The rate the firmware sends this station's data at now (`REG_INIDATA_RATE_SEL`, the byte for MAC ID 0): its number
+/// in the low six bits (`rtl_rx::RATES`), and bit 6 for the short guard interval, as rtlwifi reads it.
+const REG_INIDATA_RATE_SEL: u16 = 0x0484;
+pub fn sending_rate(ctx: &ServiceContext) -> Result<u8, &'static str> {
+    read8(ctx, REG_INIDATA_RATE_SEL)
+}
+
+/// The false-start counters (rtlwifi's `ROFDM_PHYCOUNTER1` to `3`, `RCCK0_FACOUNTERLOWER` and the top byte of
+/// `RCCK0_FACOUNTERUPPER`), and the CCK report register that holds and restarts them.
+const REG_OFDM_FALSE_STARTS: u16 = 0x0DA0;
+const REG_CCK_FALSE_STARTS_LOW: u16 = 0x0A5C;
+const REG_CCK_FALSE_STARTS_HIGH: u16 = 0x0A5B;
+const REG_CCK_FALSE_START_REPORT: u16 = 0x0A2C;
+
+/// How many times the receiver started on something that was not a frame since this was last called, and the count
+/// started again: `rtl92c_dm_false_alarm_counter_statistics`, in its order.
+pub fn false_starts(ctx: &ServiceContext) -> Result<u32, &'static str> {
+    let halves = |v: u32| (v >> 16, v & 0xFFFF);
+    let (parity, _) = halves(read32(ctx, REG_OFDM_FALSE_STARTS)?);
+    let (crc, rate) = halves(read32(ctx, REG_OFDM_FALSE_STARTS + 4)?);
+    let (_, mcs) = halves(read32(ctx, REG_OFDM_FALSE_STARTS + 8)?);
+    set32(ctx, REG_CCK_FALSE_START_REPORT, 1 << 14, 0)?;
+    let cck = read8(ctx, REG_CCK_FALSE_STARTS_LOW)? as u32 | (read8(ctx, REG_CCK_FALSE_STARTS_HIGH)? as u32) << 8;
+    set32(ctx, REG_OFDM1_LSTF, 1 << 27, 0)?;
+    set32(ctx, REG_OFDM1_LSTF, 0, 1 << 27)?;
+    set32(ctx, REG_CCK_FALSE_START_REPORT, 0, 0xC000)?;
+    set32(ctx, REG_CCK_FALSE_START_REPORT, 0x8000, 0x4000)?;
+    Ok(parity + crc + rate + mcs + cck)
+}
+
+/// The receiver's gain (`rtl_gain`), in the low seven bits of path A's register.
+pub fn set_gain(ctx: &ServiceContext, gain: u8) -> Result<(), &'static str> {
+    set32(ctx, REG_OFDM0_XA_AGC_CORE1, gain as u32 & 0x7F, 0x7F)
+}
+
 /// The connect report's other half, on leaving (`report_connect(..., false)`).
 pub fn left(ctx: &ServiceContext, mbox: &mut u8) -> Result<(), &'static str> {
     h2c(ctx, mbox, &[H2C_JOIN_BSS_REPORT, 0, 0, 0, 0, 0], 2)
@@ -933,8 +1136,8 @@ fn transmit_side(ctx: &ServiceContext) -> Result<(), &'static str> {
 
 /// R3a: everything `rtl8xxxu_init_device` does after the firmware that bears on RECEIVING, its transmit side
 /// (`transmit_side`, since 2026-10-22), then `rtl8xxxu_start`'s RF enable, filters and gain, then `channel`.
-/// Still left out, and recorded in `docs/wifi-usb.md`: the beacon timings, the IQ calibration and the thermal
-/// meter.
+/// Still left out, and recorded in `docs/wifi-usb.md`: the beacon timings, the thermal meter, and the IQ
+/// calibration of a two-path chip.
 /// `RF_MODE_AG` read back after the channel is set, for the caller to check.
 pub fn init_radio(ctx: &ServiceContext, cold: bool, channel: u8, power: &TxPower) -> Result<(usize, u32), &'static str> {
     for (reg, val) in rtl_tables::MAC_INIT.iter() {
@@ -977,10 +1180,18 @@ pub fn init_radio(ctx: &ServiceContext, cold: bool, channel: u8, power: &TxPower
     write32(ctx, REG_BAR_MODE_CTRL, 0x0201_FFFF)?;
     write16(ctx, REG_FAST_EDCA_CTRL, 0)?;
     lc_calibrate(ctx)?;
+    if power.tx_paths == 1 {
+        match iq_calibrate(ctx)? {
+            Some([tx_x, tx_y, rx_x, rx_y]) => ctx.log_fmt(format_args!(
+                "wifi-usb: the radio measured its own error and corrects it - transmit {:#05x} {:#05x}, receive {:#05x} {:#05x}{}",
+                tx_x, tx_y, rx_x, rx_y, if rx_x == 0 { " (its receive half failed, so receive is not corrected)" } else { "" })),
+            None => ctx.log("wifi-usb: the radio's own measurements did not agree - it runs uncorrected, and the higher rates suffer first"),
+        }
+    }
     enable_rf(ctx)?;
     write16(ctx, REG_RXFLTMAP2, 0xFFFF)?;
     write16(ctx, REG_RXFLTMAP0, 0xFFFF)?;
-    set32(ctx, REG_OFDM0_XA_AGC_CORE1, 0x1E, 0x7F)?;
+    set_gain(ctx, crate::rtl_gain::MIN)?;
     set_channel(ctx, channel, power)?;
     Ok((rf, read_rf(ctx, RF_MODE_AG)?))
 }

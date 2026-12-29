@@ -22,7 +22,7 @@ fn t5a_timed_out_call_is_withdrawn() {
     let s = ep(180); let rc = ep(181);
     routing::register(s, 0, g(5));
     routing::register(rc, 0, g(6));
-    assert!(matches!(routing::call_dequeue(rc, g(6), s, g(5), 60), Err(IpcError::QueueEmpty)));
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 60), Err(IpcError::QueueEmpty)));
     timed_out(rc, 60);
     // ... deadline passes, RECV_TIMED_OUT returned to user space, task 60 goes on with other work.
     assert_eq!(routing::call_await_endpoint(60), 0,
@@ -34,7 +34,7 @@ fn t5b_later_death_of_old_target_wakes_no_one() {
     let s = ep(182); let rc = ep(183);
     routing::register(s, 0, g(5));
     routing::register(rc, 0, g(6));
-    let _ = routing::call_dequeue(rc, g(6), s, g(5), 61);
+    let _ = host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 61);
     timed_out(rc, 61);
     routing::kill_endpoint(s);
     // The kill path (scheduler.rs ~2635-2637) will wake_by_slot(61, -12) for every waiter returned.
@@ -47,8 +47,8 @@ fn t5c_late_reply_does_not_wake_the_timed_out_caller() {
     let s = ep(184); let rc = ep(185);
     routing::register(s, 0, g(5));
     routing::register(rc, 0, g(6));
-    let _ = routing::call_dequeue(rc, g(6), s, g(5), 62);
+    let _ = host_ipc::by_value::call_dequeue(rc, g(6), s, g(5), 62);
     timed_out(rc, 62);
-    let w = routing::enqueue(rc, msg(0x01, 184), g(6), None).unwrap();
+    let w = host_ipc::by_value::enqueue(rc, msg(0x01, 184), g(6), None).unwrap();
     assert_eq!(w, None, "late reply requests a wake of slot {:?}, which is no longer receiving on this mailbox", w);
 }

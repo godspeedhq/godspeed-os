@@ -108,6 +108,8 @@ pub const WHY_WRITE: u8 = 4;
 /// the disk when the truth was that a `drives check` held `fs` for six seconds. Measured, not
 /// theorised: it is what the first `jobs` suite run produced.
 pub const WHY_UNANSWERED: u8 = 5;
+/// `drives check` found two entries of one name in a directory (backlog/fixed/75).
+pub const WHY_SAME_NAME: u8 = 6;
 
 const FS_OK: u8 = 0;
 
@@ -132,6 +134,8 @@ const IDLE_MS: u64 = 500;
 /// filesystem that has genuinely stopped ends the job rather than wedging it - six tries at five
 /// seconds is half a minute of patience and then a loud, accurate failure.
 const CHUNK_TRIES: u32 = 6;
+/// How many times one copy is written, first try included, when the disk loses part of it.
+const COPY_TRIES: u32 = 3;
 
 
 /// THE TRANSCRIPT: a fixed ring holding what a job had to say, replayed by `foreground`.
@@ -194,6 +198,10 @@ struct Job {
     sounded: bool,
     why: u8,
     kind: u8,
+    /// Taken before the destination was made, and asked about after its last chunk.
+    mark: Option<gs::fs::Mark>,
+    /// Times this copy has been started again because the disk lost part of it.
+    again: u32,
     out: Transcript,
     /// Churn only: the iteration counter, and what it has managed so far. Reported at the end
     /// because a load generator that says only "it ran" hides the case where it exercised one
@@ -220,6 +228,8 @@ impl Job {
             state: ST_IDLE,
             sounded: false,
             why: WHY_NONE,
+            mark: None,
+            again: 0,
             kind: KIND_COPY,
             out: Transcript::new(),
             step: 0,
@@ -414,7 +424,7 @@ fn finish_copy(ctx: &ServiceContext, job: &mut Job) {
 /// Copy one chunk. Returns when the job's state has been advanced.
 fn copy_chunk(ctx: &ServiceContext, fs: &mut gs::fs::Fs, job: &mut Job) {
     if job.copied >= job.total {
-        finish_copy(ctx, job);
+        settle_copy(ctx, fs, job);
         return;
     }
     let mut chunk = [0u8; IO_CHUNK];
@@ -476,8 +486,33 @@ fn copy_chunk(ctx: &ServiceContext, fs: &mut gs::fs::Fs, job: &mut Job) {
     }
     job.copied += got as u64;
     if job.copied >= job.total {
-        finish_copy(ctx, job);
+        settle_copy(ctx, fs, job);
     }
+}
+
+/// Every chunk was accepted: is it on the disk? A driver that died holding some of it says so here, and the
+/// copy starts again from the first byte, `COPY_TRIES` times at most.
+fn settle_copy(ctx: &ServiceContext, fs: &mut gs::fs::Fs, job: &mut Job) {
+    let kept = match job.mark { Some(m) => fs.settle(m), None => Ok(()) };
+    match kept {
+        Ok(()) => return finish_copy(ctx, job),
+        Err(gs::Error::Lost) if job.again + 1 < COPY_TRIES => {
+            ctx.log("copier: the disk lost part of what was written - copying it again");
+            job.again += 1;
+            job.mark = fs.mark().ok();
+            let (dst, dlen, total) = (job.dst, job.dlen, job.total);
+            // Sizing it afresh replaces the damaged one, so this may follow a create that worked.
+            if job.mark.is_some() && matches!(fs_write_new(ctx, fs, &dst[..dlen], total), Fs::Ok(_)) {
+                job.copied = 0;
+                return;
+            }
+        }
+        Err(e) => ctx.log_fmt(format_args!("copier: the copy is not known to be on the disk - {}", e.as_str())),
+    }
+    job.state = ST_FAILED;
+    job.why = WHY_WRITE;
+    job.ended_at = gs::task::epoch_secs_monotonic(ctx) as u64;
+    discard_partial(ctx, fs, job);
 }
 
 /// Where churn writes: a scratch folder of its own (`docs/filesystem-layout.md`), not the shell's,
@@ -729,10 +764,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         // since 2026-10-14 a `drives check` typed at the prompt RUNS as this job, so `[b]` can
                         // detach it (`backlog/fixed/89`), and what it prints must not change with where it ran.
                         use core::fmt::Write as _;
+                        let mut same: Option<gs::fs::Check> = None; // a check that found duplicate names
                         let outcome = if kind == KIND_SCRUB {
                             gfs.scrub().map(|v| { (v.files, v.dirs, v.bad, v.scanned, 0u64, 0u64) })
                         } else {
-                            gfs.check().map(|v| { (v.files, v.dirs, v.bad, v.used, v.free, v.free_before) })
+                            gfs.check().map(|v| { same = Some(v).filter(|v| v.duplicates > 0); (v.files, v.dirs, v.bad, v.used, v.free, v.free_before) })
                         };
                         job.ended_at = gs::task::epoch_secs_monotonic(&ctx) as u64;
                         match fsr(&ctx, if kind == KIND_SCRUB { "scrub" } else { "check" }, outcome.map(|_| 0)) {
@@ -765,7 +801,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                     if bad > 0 {
                                         let _ = write!(job.out,
                                             "check: WARNING - {} file(s)/dir(s) had unreadable (CRC-failed) blocks; see the log\n", bad);
-                                    } else {
+                                    }
+                                    if let Some(v) = &same {
+                                        let _ = write!(job.out,
+                                            "check: WARNING - {} duplicate name(s), the first {}: only the first entry of a name can be reached. Nothing was removed; `rename` that one and the next answers to the name\n",
+                                            v.duplicates, core::str::from_utf8(v.duplicate()).unwrap_or("?"));
+                                    }
+                                    if bad == 0 && same.is_none() {
                                         job.out.write(b"check: ok - filesystem is consistent\n");
                                     }
                                 }
@@ -773,6 +815,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                 if bad > 0 {
                                     job.state = ST_FAILED;
                                     job.why = WHY_READ;
+                                } else if same.is_some() {
+                                    job.state = ST_FAILED;
+                                    job.why = WHY_SAME_NAME;
                                 } else {
                                     job.state = ST_DONE;
                                 }
@@ -864,7 +909,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     let mut sink = [0u8; 8];
                     // NOT idempotent: a second `OP_WRITE_NEW` for the same path fails because the
                     // first one succeeded, so it does not go through `fs_idempotent`.
-                    if !matches!(fs_write_new(&ctx, &mut gfs, &fresh.dst[..dlen], size), Fs::Ok(_)) {
+                    fresh.mark = gfs.mark().ok();
+                    if fresh.mark.is_none() || !matches!(fs_write_new(&ctx, &mut gfs, &fresh.dst[..dlen], size), Fs::Ok(_)) {
                         fresh.state = ST_FAILED;
                         fresh.why = WHY_NO_DEST;
                         job = fresh;

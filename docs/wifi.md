@@ -4028,7 +4028,7 @@ answer and is counted off what is owed, and anything else is dropped with any ca
 The owed count is therefore exact, and a request held back while answers are owed says so: `wifi: not
 sent - the radio driver still owes 1 answer(s) to earlier requests`. Tab completion uses tag 0, which the
 shell's counter never hands out. No kernel change; the SDK gained the sifted form of its key-abortable
-wait (`request_with_reply_keyhint_sifted`), for the join and the power verbs.
+wait (`request_with_reply_keyhint_sifted_keeping`), for the join and the power verbs.
 
 **QEMU** (`raspi4b`, a test-only driver answering `wifi status` 8 s late): the first request timed out and
 was owed, the second was held back with the `not sent` line, the third cleared the late answer by its tag

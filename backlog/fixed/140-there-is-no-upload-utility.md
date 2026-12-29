@@ -153,8 +153,10 @@ says `cable` on QEMU's e1000, and `osdev test net-speed` still passes 16 of 16.
 
 ## What is not shown
 
-- **An `https://` upload on a card.** In QEMU since 2026-12-23 (`osdev test upload`): PUT and POST arrive whole over
+- **An `https://` upload on a card: shown since, on the Pi 2 by cable (2026-12-24).** 1 MiB, answered HTTP 201, the
+  server's SHA-256 the file's; before its root was trusted the same server was refused and sent nothing. 272 KiB/s, half
+  of it reading the stick. In QEMU since 2026-12-23 (`osdev test upload`): PUT and POST arrive whole over
   TLS 1.3 with matching SHA-256s, and a server whose certificate reaches no trusted root, or is for another name, is
   sent nothing.
-- **The digest on a card.** The SHA-256 match is QEMU's; the server's own lines were not kept from the card runs.
+- **The digest on this entry's cards.** The SHA-256 match is QEMU's; the server's own lines were not kept from them.
 - **The disk is still half of a cable upload**: one `read_at` at a time, each waited for.

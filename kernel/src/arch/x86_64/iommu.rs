@@ -230,6 +230,7 @@ mod reg {
 /// Control register (offset 0x18) enable bits - AMD-Vi spec / Linux amd_iommu.
 const CTRL_IOMMU_EN:  u64 = 1 << 0;  // master translation enable
 const CTRL_EVT_LOG_EN: u64 = 1 << 2; // event logging enable
+const CTRL_COHERENT_EN: u64 = 1 << 10; // reads of its tables see what the processor's cache still holds
 const CTRL_CMD_BUF_EN: u64 = 1 << 12; // command buffer enable
 
 /// Kernel virtual address the IOMMU MMIO block is mapped at (HHDM alias,
@@ -414,9 +415,13 @@ fn enable_passthrough(mmio_va: u64) {
     unsafe {
         // Enable command buffer + event log, then the master enable. A short
         // read-back between writes orders them on the device side.
-        mmio_write64(mmio_va, reg::CONTROL, CTRL_CMD_BUF_EN | CTRL_EVT_LOG_EN);
+        //
+        // ADDED to what the firmware set, and the coherent bit set whatever it left, as Linux does. This wrote the
+        // three bits alone until 2026-12-29, which switched the T630's coherent bit OFF (`backlog/fixed/176`).
+        let kept = mmio_read64(mmio_va, reg::CONTROL) | CTRL_COHERENT_EN | CTRL_CMD_BUF_EN | CTRL_EVT_LOG_EN;
+        mmio_write64(mmio_va, reg::CONTROL, kept);
         let _ = mmio_read64(mmio_va, reg::CONTROL);
-        mmio_write64(mmio_va, reg::CONTROL, CTRL_CMD_BUF_EN | CTRL_EVT_LOG_EN | CTRL_IOMMU_EN);
+        mmio_write64(mmio_va, reg::CONTROL, kept | CTRL_IOMMU_EN);
     }
 
     // SAFETY: registers valid; read back to confirm the enable took.
@@ -646,8 +651,10 @@ unsafe fn invalidate_device(mmio_va: u64, cmd_buf_va: u64, bdf: u32, domain: u64
         core::ptr::write_volatile(sem_va as *mut u64, 0);
         // INVALIDATE_DEVTAB_ENTRY (opcode 0x2): dw0 = DeviceID.
         let inval_dte = [(bdf & 0xFFFF) as u32, 0x2 << 28, 0, 0];
-        // INVALIDATE_IOMMU_PAGES (opcode 0x3), entire address space for THIS device's domain.
-        let inval_pages = [0u32, ((domain as u32) & 0xFFFF) | (0x3 << 28), 0xFFFF_F003, 0xFFFF_FFFF];
+        // INVALIDATE_IOMMU_PAGES (opcode 0x3), entire address space for THIS device's domain. With the size bit
+        // set, the FIRST ZERO BIT of the address, from bit 12 up, says how much: bit 63 is that zero, as Linux
+        // and Xen send it. The address was all ones until 2026-12-29, which names no size at all (`backlog/fixed/176`).
+        let inval_pages = [0u32, ((domain as u32) & 0xFFFF) | (0x3 << 28), 0xFFFF_F003, 0x7FFF_FFFF];
         // COMPLETION_WAIT (opcode 0x1) with the store bit: `seq` lands in the semaphore once both
         // commands above have completed.
         let wait = [

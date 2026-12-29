@@ -30,6 +30,8 @@ const DW_CLKSRC: usize = 0x00c;
 const DW_CLKENA: usize = 0x010;
 const DW_TMOUT: usize = 0x014;
 const DW_CTYPE: usize = 0x018;
+/// `SDMMC_CTYPE_4BIT`: bit 0 for card 0 (the only card on this host), a 4-bit data bus.
+const CTYPE_4BIT: u32 = 1;
 const DW_BLKSIZ: usize = 0x01c;
 const DW_BYTCNT: usize = 0x020;
 const DW_INTMASK: usize = 0x024;
@@ -114,12 +116,14 @@ const DATA_WAIT: Budget = Budget::ms(1_000);
 
 /// The identification clock: at most 400 kHz, as the SD specification requires before a card is known.
 const IDENT_HZ: u32 = 400_000;
-/// The controller's input clock (`ciu`), in Hz. The device tree assigns the card clock 50 MHz, the
-/// generator divides its parent by 2 (the census reads `0x80000002`), and the vendor kernel's log on this
-/// board reports `div 62 -> 399193 Hz` for the identification clock - which is 49.5 MHz exactly, by
-/// `dw_mci_setup_bus`'s own arithmetic. So 49.5 MHz is MEASURED on this board, not assumed from the
-/// device tree's round number.
-pub const CIU_HZ: u32 = 49_500_000;
+/// The controller's input clock (`ciu`), in Hz: 198 MHz, a 396 MHz parent through the generator's divider of 2,
+/// which is what the census reads (`0x80000002`) and nothing on this system's way up changes.
+///
+/// It is NOT the 49.5 MHz the vendor kernel's log gives, which this constant said until 2026-12-27: the device tree
+/// asks Linux for 50 MHz, so Linux sets that same divider to 8. Believing it made every card clock four times the
+/// one written down. MEASURED on the board: with the divider that figure called 4.95 MHz, 1000 reads moved
+/// 10,856,448 bytes in 4.53 s on ONE data line, 19.2 Mbit/s, which only 19.8 MHz carries (`backlog/fixed/135`).
+pub const CIU_HZ: u32 = 198_000_000;
 
 const CONTROL_WAIT: Budget = Budget::ms(500);
 const CARD_WAIT: Budget = Budget::ms(1_000);
@@ -133,6 +137,9 @@ pub struct Host<'a> {
     /// The FIRST command after the card's power-up carries `INIT` (80 clocks before it), which a card
     /// needs to finish its own power-up. Linux keys it on `DW_MMC_CARD_NEED_INIT`, set at power-on.
     need_init: Cell<bool>,
+    /// The data bus width `CTYPE` is set to on every bus setup: 4-bit once `set_bus_width_4` says so, back
+    /// to 1-bit on a reset (the card's own reset returns it to 1-bit).
+    wide: Cell<bool>,
     last_int: Cell<u32>,
     last_cmd: Cell<u32>,
     /// `(BLKSIZ, BYTCNT)` packed as `BLKSIZ << 16 | BYTCNT` for the last data command, for `last_setup`.
@@ -155,6 +162,7 @@ impl<'a> Host<'a> {
             ctx,
             m,
             need_init: Cell::new(true),
+            wide: Cell::new(false),
             last_int: Cell::new(0),
             last_cmd: Cell::new(0),
             last_blk: Cell::new(0),
@@ -203,7 +211,8 @@ impl<'a> Host<'a> {
         wait::until(self.ctx, CONTROL_WAIT, || self.rd(DW_CMD) & CMD_START == 0).is_ok()
     }
 
-    /// `dw_mci_setup_bus`: clock off, update; divider, update; clock on (never low-power), update; 1-bit.
+    /// `dw_mci_setup_bus`: clock off, update; divider, update; clock on (never low-power), update; the bus
+    /// width (`wide`).
     /// `hz == 0` stops the clock. Returns false if the CIU never took an update.
     fn setup_bus(&self, hz: u32) -> bool {
         let upd = CMD_UPD_CLK | CMD_PRV_DAT_WAIT;
@@ -229,10 +238,11 @@ impl<'a> Host<'a> {
         if !self.send_ciu(upd) {
             return false;
         }
-        self.wr(DW_CTYPE, 0);
+        self.wr(DW_CTYPE, if self.wide.get() { CTYPE_4BIT } else { 0 });
         let actual = if div == 0 { CIU_HZ } else { CIU_HZ / div / 2 };
         self.ctx.log_fmt(format_args!(
-            "wifi-driver: dw_mmc card clock {} Hz (asked {} Hz, ciu {} Hz, div {})", actual, hz, CIU_HZ, div));
+            "wifi-driver: dw_mmc card clock {} Hz (asked {} Hz, ciu {} Hz, div {}), {}-bit bus",
+            actual, hz, CIU_HZ, div, if self.wide.get() { 4 } else { 1 }));
         true
     }
 
@@ -259,6 +269,7 @@ impl<'a> Host<'a> {
             "wifi-driver: dw_mmc reset, FIFO depth {} words (the device tree's; FIFOTH held a watermark implying {})",
             depth, held));
         self.need_init.set(true);
+        self.wide.set(false);
         self.setup_bus(IDENT_HZ)
     }
 
@@ -457,13 +468,11 @@ impl SdioHost for Host<'_> {
     fn set_operating_clock(&self, hz: u32, _ctx: &ServiceContext) -> bool {
         self.setup_bus(hz)
     }
-    /// Not on this host: its 4-bit bus was carded and taken back (`backlog/135` step 2: no faster, and the
-    /// upload fell to a quarter, unexplained), so it stays 1-bit and says so if asked.
-    fn set_bus_width_4(&self, four: bool, ctx: &ServiceContext) -> bool {
-        if four {
-            ctx.log("wifi-driver: 4-bit bus - taken back on the dw_mmc host (backlog/135 step 2); staying 1-bit");
-        }
-        !four
+    /// `dw_mci_set_ios`'s bus width: `CTYPE` alone, nothing waits on it.
+    fn set_bus_width_4(&self, four: bool, _ctx: &ServiceContext) -> bool {
+        self.wide.set(four);
+        self.wr(DW_CTYPE, if four { CTYPE_4BIT } else { 0 });
+        true
     }
     fn cmd(&self, c: Cmd, arg: u32) -> Option<u32> {
         self.cmd_inner(c, arg, 0)

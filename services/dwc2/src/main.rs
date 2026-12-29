@@ -74,12 +74,10 @@ const REARM_MS: u64 = 1_000;
 /// Re-unmask delay when an interrupt arrived that this driver did NOT service. Short, but still a
 /// BLOCK: the task must not spin, so the core stays free and the rate stays bounded by construction.
 const REARM_SERVICED_MS: u64 = 1;
+/// How often the hub is asked whether a port changed. A person plugging something in does not notice 100 ms.
+const HUB_ASK_MS: u64 = 100;
 /// Receive harvests per interrupt. Bounded so a talkative link cannot hold the serve loop.
 const IRQ_RX_ROUNDS: u32 = 8;
-/// Replugs of the radio its driver may ask for (`usbfn::OP_REPLUG`) within `REPLUG_WINDOW_MS` of the last:
-/// a chip that a port reset does not bring back is not reset forever, and the operator is told to replug it.
-const REPLUG_MAX: u32 = 3;
-const REPLUG_WINDOW_MS: u64 = 600_000;
 // The USB controller's interrupt arrives as the kernel's one-byte notice of the vector it routed at spawn
 // (`hwclass::DWC2` -> `DWC2_VECTORS`, 0x29 on arm), and `gs::driver::irq` tells it from a request: `Irq::take`
 // in the drains, `Irq::wait` at the end of a pass (2026-10-22). It is told apart BEFORE `dispatch`, which
@@ -89,14 +87,14 @@ const REPLUG_WINDOW_MS: u64 = 600_000;
 
 /// THE INTERRUPT, HANDLED WHERE THE HARDWARE IS: harvest the NIC's receive (bounded by `IRQ_RX_ROUNDS`)
 /// and retire the radio's IN (`rtl::service`), then unmask. Serviced: the line is deasserted, so at once.
-/// Serviced nothing: not ours to clear, so block briefly first rather than risk the wedge an immediate
+/// Serviced nothing with a channel still asking: block briefly first rather than risk the wedge an immediate
 /// unmask on a still-asserted level line caused before (see the fallback arm). One function for the three
 /// places an interrupt can be received, so none of them can forget it again.
 #[allow(clippy::too_many_arguments)]
 fn usb_irq(
     ctx: &ServiceContext, irq: &Irq, m: &godspeed::driver::Registers, d: &Parts,
     nic: Option<&mut (net::Nic, chan::Target)>, radio: Option<&mut rtl::Radio>,
-    irq_count: &mut u64, irq_frames: &mut u64,
+    irq_count: &mut u64, irq_frames: &mut u64, irq_slept: &mut u64,
 ) {
     *irq_count = irq_count.saturating_add(1);
     let mut got = 0u32;
@@ -109,7 +107,12 @@ fn usb_irq(
     }
     *irq_frames = irq_frames.saturating_add(got as u64);
     let radio_halted = radio.map(|r| rtl::service(ctx, m, d, r)).unwrap_or(false);
-    if got == 0 && !radio_halted {
+    // Nothing done, and a channel still asks: the line is up, and only then is the sleep needed. Usually none
+    // does - a request had collected the data before this interrupt was read - and this is the thread that
+    // answers requests, so sleeping then cost each of them a millisecond (backlog/fixed/137).
+    let asking = m.read32(regs::HAINT) & m.read32(regs::HAINTMSK) != 0;
+    if got == 0 && !radio_halted && asking {
+        *irq_slept = irq_slept.saturating_add(1);
         gs::task::sleep_ms(ctx, REARM_SERVICED_MS);
     }
     irq.rearm(ctx);
@@ -215,6 +218,39 @@ fn answer_ungranted(ctx: &ServiceContext, msg: &gs::ipc::Message, capless: &mut 
     } else {
         let _ = gs::ipc::reply(ctx, reply, &gs::ipc::Message::from_bytes(&[crate::msc::STATUS_NO_DISK]));
     }
+}
+
+/// The supervisor's two messages to this host that carry no request to answer. True when `msg` was one and is dealt with.
+///
+/// `usbdev::ASK` also owes the device list again (`listed`), and still goes to `dispatch`, which sends the other two
+/// reports. `devlist::SWITCH` is put in `switch` for the main loop, and only for a sender the kernel says held
+/// `service_control`: the storage, network and radio clients of this endpoint may not switch each other's devices off.
+fn host_message(ctx: &ServiceContext, msg: &gs::ipc::Message, listed: &mut Option<godspeed_usb::devlist::List>,
+                switch: &mut Option<godspeed_usb::devlist::Switch>) -> bool {
+    use godspeed_usb::{devlist, usbdev};
+    let p = msg.payload_bytes();
+    if p == [usbdev::ASK] { *listed = None; }
+    let Some(s) = devlist::decode_switch(p) else { return false };
+    let from = gs::ipc::Request::of(ctx, gs::ipc::Message::from_bytes(p));
+    // The supervisor sends none; one that came all the same is given back, or each would keep a slot of this task's table.
+    if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
+    if from.controls {
+        *switch = Some(s);
+    } else {
+        ctx.log("dwc2-svc: refused to switch a device - the sender does not hold service_control");
+    }
+    true
+}
+
+/// What a device is used as (`devlist`), from which of the four bindings its port holds.
+///
+/// The LAN9514's own ethernet is soldered on, so it is not switched. Its IDs alone do not say so, since any device can
+/// claim them: it must also be in the port the chip wires it to, and be bound as the network adapter.
+fn device_kind(keyboard: bool, disk: bool, nic: bool, radio: bool, port: u8, vid: u16, pid: u16) -> u8 {
+    const LAN9514_NET_PORT: u8 = 1;
+    let soldered = nic && port == LAN9514_NET_PORT && (vid, pid) == (0x0424, 0xec00);
+    use godspeed_usb::devlist::{FUNCTION, KEYBOARD, NETWORK, OTHER, SOLDERED, STORAGE};
+    if soldered { SOLDERED } else if keyboard { KEYBOARD } else if disk { STORAGE } else if nic { NETWORK } else if radio { FUNCTION } else { OTHER }
 }
 
 /// Route one request to the radio, frame or block server.
@@ -356,13 +392,16 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // and its receive, and the port it came from so a removal can drop it.
     let mut radio: Option<rtl::Radio> = None;
     let mut radio_port: u8 = 0;
+    // Every device on the sockets, whoever drives it, for `hardware usb` (`devlist`); and the list as last sent, `None`
+    // when it is owed.
+    let mut devices = godspeed_usb::devlist::List::new();
+    let mut listed: Option<godspeed_usb::devlist::List> = None;
+    // `hardware <device> off` or `on`, as it arrived, for the main loop to act on.
+    let mut switch: Option<godspeed_usb::devlist::Switch> = None;
     // The gen of the dongle's last bind on this host (`usbfn::next_gen`): the report's generation
     // (`usbdev`) and `OP_INFO`'s: different from the last bind, and from any earlier instance's, because
     // it carries this instance's number (`ctx.instance()`).
     let mut radio_binds: u32 = 0;
-    // The replugs its driver asked for, and when the last was (`REPLUG_MAX`).
-    let mut radio_replugs: u32 = 0;
-    let mut radio_replug_at: Option<wait::Since> = None;
     if let Some(m) = godspeed::driver::registers(&ctx) {
         if core::identify(&ctx, &m).is_some() {
             let ok = core::reset_and_host_mode(&ctx, &m);
@@ -556,6 +595,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                                     None => ctx.log("dwc2-svc: READ CAPACITY FAILED"),
                                                 }
                                             }
+                                            let _ = devices.set(godspeed_usb::devlist::Dev {
+                                                port: p, vid: dvid, pid: dpid, state: godspeed_usb::devlist::ON,
+                                                kind: device_kind(
+                                                    kbd.is_some() && kbd_port == p, disk.is_some() && disk_port == p,
+                                                    nic.is_some() && nic_port == p, radio.is_some() && radio_port == p, p, dvid, dpid),
+                                            });
                                         }
                                     }
                                 }
@@ -651,6 +696,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // interrupt-CAPABLE is the difference between a driver and a poller, and only these say so.
         let mut irq_count: u64 = 0;
         let mut irq_frames: u64 = 0;
+        // Interrupts nothing could be done for while a channel still asked: each slept (`usb_irq`).
+        let mut irq_slept: u64 = 0;
 
         // ARM THE USB LINE, from the loop that can actually service it.
         //
@@ -674,6 +721,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // 0x29. `rearm` unmasks it.
         irq.rearm(&ctx);
         ctx.log("dwc2-svc: USB vector armed - see the 'USB IRQ' counters for whether it fires");
+
+        // When the keyboard and the hub were last asked. Each question waits for its turn on the bus, and this
+        // thread answers every request: asking on each pass cost each of them 0.6 ms in a download (backlog/fixed/137).
+        let mut kbd_asked: Option<wait::Since> = None;
+        let mut hub_asked: Option<wait::Since> = None;
 
         loop {
             passes = passes.wrapping_add(1);
@@ -699,7 +751,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         Some(Woke::Request(msg)) => msg,
                         Some(_) => {
                             drained += 1;
-                            usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames);
+                            usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames, &mut irq_slept);
                             continue;
                         }
                         None => break,
@@ -707,7 +759,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     drained += 1;
                     // Routed by op, not answered as a block request: net and radio requests do not
                     // need a disk (see `dispatch`).
-                    if !dispatch(&ctx, &m, &d, None, nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
+                    if !host_message(&ctx, &msg, &mut listed, &mut switch)
+                        && !dispatch(&ctx, &m, &d, None, nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
                         answer_no_disk(&ctx, &mut capless);
                     }
                 }
@@ -752,7 +805,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         Some(_) => {
                             drained += 1;
                             // The interrupt: see below.
-                            usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames);
+                            usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames, &mut irq_slept);
                             continue;
                         }
                         None => break,
@@ -775,7 +828,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     // Bounded: at most IRQ_RX_ROUNDS harvests, stopping early on an empty round. The radio's
                     // IN is retired there too (`usb_irq`). It is taken out by `Irq::take` above, before the
                     // request is.
-                    if dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
+                    if !host_message(&ctx, &msg, &mut listed, &mut switch)
+                        && dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
                         served = served.wrapping_add(1);
                         served_this_pass += 1;
                     }
@@ -794,8 +848,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // This is the whole reason the driver was blind: `hub::survey` ran once during boot
             // enumeration and nothing ever asked again, so a device plugged in afterwards did not
             // exist and one unplugged was still being driven.
-            if let (Some(ht), Some((sep, smps))) = (hub_target, hub_status_ep) {
-                if let Some(bits) = hub::status_change(&ctx, &m, &d, &ht, sep, smps, &mut hub_status_pid) {
+            //
+            // `hardware <device> on` (`devlist::SWITCH`) is the same path for a port the hub has nothing to say about:
+            // its device is reset and bound as if it had just been plugged in.
+            let switched_on = switch.take_if(|s| s.on)
+                .filter(|s| devices.get(s.port, s.vid, s.pid).is_some_and(|d| d.state == godspeed_usb::devlist::OFF))
+                .map_or(0, |s| s.port);
+            if let (Some(ht), Some((sep, smps)), true) =
+                (hub_target, hub_status_ep, switched_on != 0 || hub_asked.is_none_or(|at| at.passed(&ctx, Budget::ms(HUB_ASK_MS))))
+            {
+                hub_asked = Some(wait::Since::now(&ctx));
+                let changed = hub::status_change(&ctx, &m, &d, &ht, sep, smps, &mut hub_status_pid);
+                let asked = if switched_on != 0 { 1u32 << (switched_on & 7) } else { 0 };
+                if let Some(bits) = changed.or((asked != 0).then_some(0)).map(|b| b | asked) {
                     // Bit 0 is the hub itself (over-current and the like); ports start at bit 1.
                     // Bounded to the ports this hub actually has, so a garbled bitmap cannot send us
                     // walking ports that do not exist.
@@ -871,15 +936,28 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                     ctx.log_fmt(format_args!(
                                         "dwc2-svc: port {} - device is none of keyboard, disk or NIC", port));
                                 }
+                                let _ = devices.set(godspeed_usb::devlist::Dev {
+                                    port: port, vid: hvid, pid: hpid, state: godspeed_usb::devlist::ON,
+                                    kind: device_kind(
+                                        kbd.is_some() && kbd_port == port, disk.is_some() && disk_port == port,
+                                        nic.is_some() && nic_port == port, radio.is_some() && radio_port == port, port, hvid, hpid),
+                                });
                             } else {
                                 ctx.log_fmt(format_args!(
                                     "dwc2-svc: port {} - enumeration FAILED; nothing bound", port));
+                                if port == switched_on {
+                                    // The reset switched the port on; nothing answered in it, so it goes back off.
+                                    let _ = hub::disable_port(&ctx, &m, &d, &ht, port);
+                                    notify(&ctx, format_args!(
+                                        "usb: the device in port {} did not answer, so it stays off. Unplug it and plug it back", port));
+                                }
                             }
                         } else {
                             // REMOVED. Drop the binding so requests are ANSWERED rather than sent to a
                             // device that is not there: `dispatch` answers a block request `STATUS_NO_DISK`
                             // and a net request empty, so a client hears "unavailable" (§26.7).
                             ctx.log_fmt(format_args!("dwc2-svc: port {} - device REMOVED", port));
+                            devices.remove(port);
                             if kbd.is_some() && kbd_port == port {
                                 kbd = None;
                                 notify(&ctx, format_args!(
@@ -910,47 +988,79 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 }
             }
 
-            // --- A REPLUG THE RADIO'S DRIVER ASKED FOR (`usbfn::OP_REPLUG`) -------------------------
+            // --- SWITCHED OFF BY THE OPERATOR (`hardware <device> off`, `backlog/fixed/168`) --------------------
             //
-            // The software half of unplugging the dongle and plugging it back: its hub port reset and the
-            // device bound afresh, reported gone and then bound, so the supervisor stops its driver and
-            // starts a fresh one. The Pi 2's ports share one power switch, so this is a reset and not a
-            // power cycle; whether it clears a chip that has stopped answering is what the card shows.
-            // Bounded (`REPLUG_MAX`): past it the radio's driver is answered `ST_FAILED`, and it says so.
-            if radio.as_ref().is_some_and(|r| r.replug_asked) {
-                if radio_replug_at.is_some_and(|at| at.passed(&ctx, Budget::ms(REPLUG_WINDOW_MS))) {
-                    radio_replugs = 0;
+            // From here the device is one that was pulled out, whatever it was in the middle of: recovering from that is
+            // what every client of this host already does, so nothing is asked to finish first. It comes back by `on`, by
+            // a replug, or when this host starts again.
+            if let Some(s) = switch.take_if(|s| !s.on) {
+                let known = devices.get(s.port, s.vid, s.pid).is_some_and(
+                    |d| d.state == godspeed_usb::devlist::ON && d.kind != godspeed_usb::devlist::SOLDERED);
+                if let (true, Some(ht)) = (known, hub_target) {
+                    if kbd_port == s.port { kbd = None; }
+                    if nic_port == s.port { nic = None; }
+                    if radio.is_some() && radio_port == s.port {
+                        rtl::stop(&ctx, &m);
+                        radio = None;
+                        rtl::announce(&ctx, None);
+                    }
+                    if disk_port == s.port {
+                        if let Some((dk, _, _)) = disk.take() {
+                            msc::note_drop(&ctx, &dk);
+                            rtl::report_storage(&ctx, false);
+                        }
+                    }
+                    let off = hub::disable_port(&ctx, &m, &d, &ht, s.port);
+                    devices.set_state(s.port, godspeed_usb::devlist::OFF);
+                    notify(&ctx, format_args!("usb: {:04x}:{:04x} (port {}) {}", s.vid, s.pid, s.port,
+                        if off { "is switched off" } else { "is no longer used, but its socket could not be switched off" }));
                 }
-                radio_replugs += 1;
-                radio_replug_at = Some(wait::Since::now(&ctx));
-                let port = radio_port;
-                let mut addr = radio.as_ref().map_or(next_addr, |r| r.t.addr);
+            }
+
+            // --- THE RADIO HAS STOPPED ANSWERING ITS DRIVER (`usbfn::OP_REPLUG`) ---------------------
+            //
+            // Its socket is switched off and the operator is told, and that is all: resetting the port never brought
+            // one back, and what does - starting the whole bus again - takes the disk, the cable and the keyboard
+            // away, which is not this driver's to decide (`backlog/160`). Off, it cannot disturb the others. The hub
+            // still sees it pulled out and put back, and the hot-plug above binds it afresh.
+            if radio.as_ref().is_some_and(|r| r.replug_asked) {
                 rtl::stop(&ctx, &m);
                 radio = None;
                 rtl::announce(&ctx, None);
+                let off = hub_target.is_some_and(|ht| hub::disable_port(&ctx, &m, &d, &ht, radio_port));
+                devices.set_state(radio_port, godspeed_usb::devlist::OFF);
                 notify(&ctx, format_args!(
-                    "usb: WiFi dongle stopped answering its driver - resetting port {} as a replug would ({} of {})",
-                    port, radio_replugs, REPLUG_MAX));
-                match hub_target.and_then(|ht| hub::enumerate_downstream(&ctx, &m, &d, &ht, port, &mut addr)) {
-                    Some((v, p, _, dt, _)) if v == rtl::VID && p == rtl::PID => {
-                        radio_binds = godspeed_wifi::usbfn::next_gen(ctx.instance(), radio_binds);
-                        let mut r = rtl::bind(&ctx, &m, &d, &dt, v, p, radio_binds);
-                        r.replug_allowed = radio_replugs < REPLUG_MAX;
-                        radio = Some(r);
-                        rtl::announce(&ctx, radio.as_ref());
-                        notify(&ctx, format_args!("usb: WiFi dongle bound again after its port reset (port {})", port));
-                    }
-                    Some((v, p, _, _, _)) => ctx.log_fmt(format_args!(
-                        "dwc2-svc: port {} answered its reset as {:04x}:{:04x}, not the radio - nothing bound as the radio",
-                        port, v, p)),
-                    None => notify(&ctx, format_args!(
-                        "usb: the WiFi dongle's port {} did not come back from its reset - unplug it and plug it back", port)),
-                }
+                    "usb: the WiFi dongle has stopped answering - its socket (port {}) {}. Unplug it and plug it back to use it again",
+                    radio_port, if off { "is switched off" } else { "could not be switched off" }));
+            }
+
+            // --- THE DISK HAS STOPPED ANSWERING (`msc::Disk::given_up`) --------------------------------
+            //
+            // The same remedy, for the same reason: every command to it costs the one thread that also polls the
+            // keyboard and serves the network. From here it is a stick that was pulled out.
+            if disk.as_ref().is_some_and(|(dk, _, _)| dk.given_up(&ctx)) {
+                if let Some((dk, _, _)) = disk.as_ref() { msc::note_drop(&ctx, dk); }
+                disk = None;
+                rtl::report_storage(&ctx, false);
+                let off = hub_target.is_some_and(|ht| hub::disable_port(&ctx, &m, &d, &ht, disk_port));
+                devices.set_state(disk_port, godspeed_usb::devlist::OFF);
+                notify(&ctx, format_args!(
+                    "usb: the storage has stopped answering - its socket (port {}) {}. What was still being written to it is lost. Unplug it and plug it back to use it again",
+                    disk_port, if off { "is switched off" } else { "could not be switched off" }));
+            }
+
+            // What is on the sockets, when it has changed or the supervisor asked.
+            if listed != Some(devices) {
+                listed = Some(devices);
+                rtl::report_list(&ctx, &devices);
             }
 
             seg_serve = seg_serve.wrapping_add(t_pass.elapsed_ticks(&ctx));
             let t_kbd = wait::Since::now(&ctx);
-            if let Some((k, kt, ksplt)) = kbd.as_ref() {
+            if let (Some((k, kt, ksplt)), true) =
+                (kbd.as_ref(), kbd_asked.is_none_or(|at| at.passed(&ctx, Budget::ms(period_ms))))
+            {
+            kbd_asked = Some(t_kbd);
             // AN ENDPOINT STUCK IN XACTERR IS RE-ENUMERATED, not polled forever.
             //
             // Measured at the moment the keyboard died: 1512 consecutive XACTERR, zero data, zero
@@ -1262,8 +1372,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 // The four reasons are the NIC's, asked on every interrupt whoever raised it.
                 let r0 = nic.as_ref().map(|(n, _)| n.rx0).unwrap_or([0; 4]);
                 ctx.log_fmt(format_args!(
-                    "dwc2-svc: USB IRQ - {} interrupts (one vector, the NIC's and the radio's), {} net frames harvested; net receive empty because: {} not armed, {} still in flight, {} stalled, {} zero-length",
-                    irq_count, irq_frames, r0[0], r0[1], r0[2], r0[3]));
+                    "dwc2-svc: USB IRQ - {} interrupts (one vector, the NIC's and the radio's), {} slept on, {} net frames harvested; net receive empty because: {} not armed, {} still in flight, {} stalled, {} zero-length",
+                    irq_count, irq_slept, irq_frames, r0[0], r0[1], r0[2], r0[3]));
                 if let Some(r) = radio.as_ref() {
                     rtl::report(&ctx, r);
                 }
@@ -1316,17 +1426,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 match irq.wait(&ctx, Budget::ms(period_ms)) {
                     Woke::Timeout => {}
                     Woke::Interrupt => {
-                        usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames);
+                        usb_irq(&ctx, &irq, &m, &d, nic.as_mut(), radio.as_mut(), &mut irq_count, &mut irq_frames, &mut irq_slept);
                     }
                     Woke::Request(msg) => if let Some(bound_disk) = disk.as_mut() {
-                        if dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
+                        if !host_message(&ctx, &msg, &mut listed, &mut switch)
+                        && dispatch(&ctx, &m, &d, Some(&mut *bound_disk), nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
                             served = served.wrapping_add(1);
                         }
                     } else {
                         // No disk: ANSWER anyway. Dropping it here is what hung `block-driver` before
                         // its first log line, and `fs` behind it. Routed by op, so a net or radio
                         // request gets its own answer and only a block request the no-disk one.
-                        if !dispatch(&ctx, &m, &d, None, nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
+                        if !host_message(&ctx, &msg, &mut listed, &mut switch)
+                        && !dispatch(&ctx, &m, &d, None, nic.as_mut(), radio.as_mut(), &msg, &mut capless) {
                             answer_no_disk(&ctx, &mut capless);
                         }
                     }

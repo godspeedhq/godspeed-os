@@ -262,6 +262,7 @@ owns it:
 | `CpuClock` (55) | set the Arm clock to the firmware's minimum or maximum | §12.3 |
 | `PowerOff` (56) | power off or reboot, now or at the one pending deadline | §12.3 |
 | `Exit` (57) | a task ends itself with a status | §14.5 |
+| `ResourceHeld` (58) | tell a resource's owner whether any capability to it still exists | §7.10 |
 | `InspectKernel` queries 27-31 | the boot record, the pending deadline, `soc_nic`, `soc`, the k-th ready core | §11.4, §12.3, §18.5, §9.2 |
 | The name directory (`ipc::names`) | the recovery anchor for names | §6.1, §6.2 |
 
@@ -287,7 +288,7 @@ given more than the kernel now does?
 The rule: **a kernel mechanism that narrows an all-powerful channel is smaller than the service that would
 own the channel instead.** Count authority, not lines.
 
-History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14).
+History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14, 2026-12-23).
 
 ---
 
@@ -332,7 +333,7 @@ os/
   stdlib/rust/             # `gs`, the one way to write a program: no unsafe, built on the SDK, its public
                            #   items promised (scripts/surface_check.py)
   lib/                     # the libraries beside them, none of them the SDK or under gs's promise:
-                           #   usb, wifi, audio (built on gs); tls, churn, supcmd (depend on nothing)
+                           #   usb, wifi, audio (built on gs); tls, churn, supcmd, remotecmd (depend on nothing)
 
   osdev/
     src/main.rs
@@ -771,11 +772,12 @@ A delegated resource capability lets a service own a resource's *meaning* while 
 - **Mint.** A service asks the kernel (`resource_mint`) to allocate a fresh `ResourceId` in its band, register it (generation 0, Alive), record the service's endpoint as its **owner**, and mint a cap with chosen `Rights` (READ/WRITE/GRANT). The service hands a narrowed copy to a client by ordinary embedded-cap transfer (§8.5). `fs` does this on `Open`, recording `ResourceId → file`.
 - **Use = send.** A holder uses the cap by invoking it. The kernel validates it (generation + required right) and routes the message to the **owning service's endpoint, badged with the `ResourceId`**, so the owner knows which resource without the kernel knowing what it means. A file read or write is thereby validated, denied or revoked by the same code path as any cap. A right byte that names nothing, or names `ONCE`, is refused; an invocation spends a `ONCE` cap like any send.
 - **Revoke = generation bump (§7.5).** The owner revokes a resource it owns (`resource_revoke`); every outstanding cap to it goes stale and the next use returns `CapRevoked`. `fs` revokes on delete/close.
+- **Held = look.** The owner may ask whether any capability to a resource it owns still exists (`ResourceHeld`, syscall 58, gated by ownership exactly as `resource_revoke` is). The kernel looks, in messages in flight and then in the live tasks' tables, and answers yes or no, never who. It keeps no count, so there is nothing to drift, and it wakes nobody. "No" is final: a holder can neither copy nor pass on a delegated capability, so only the owner can make another. "Yes" may be a moment old. The owner's own copy counts. What to do with the answer is the owner's (§26.10): `net-stack` frees a dead client's connection, `fs` its open files.
 - **Minting is gated (§3.1).** `resource_mint` requires the `RESOURCE_MINT` authority, granted only to services that legitimately issue resources (e.g. `fs`). Delegated minting is explicit authority, never ambient.
 
 Every §7.3 property holds for a delegated resource cap exactly as for an endpoint cap. The kernel learns nothing about files; it routes opaque resources. Pinned by §22 Test 14.
 
-History: docs/constitution-history.md (7.10: 2026-06-18, 2026-11-01).
+History: docs/constitution-history.md (7.10: 2026-06-18, 2026-11-01, 2026-12-23).
 
 ---
 
@@ -1196,11 +1198,11 @@ setting a grant carries), refusing the grant when no integer divider of the boar
 
 1. **`DevicePower` (syscall 54).** Cuts and restores the power of the caller's granted device. `DEVICE_POWER` is minted at spawn only to the one holder of a fixed peripheral window whose device the arch layer can power (`device_power_control`), never by privilege bit. The pin is the one the arch layer names for the granted kind (`device_power`); success means the pin read back at the level asked for. Answered on the Pi 4 (`WL_ON`, through the firmware's GPIO expander) and the VisionFive 2 Lite (the AIC8800's power pin, kind `WIFI_SDIO`); every other port answers `false`, and the syscall says so. The kernel does not know what the device is or when to cut it; hold-off and settle times live in the driver. It is shown to recover a stopped radio firmware, not shown to be the only thing that would.
 2. **`CpuClock` (syscall 55).** Sets the Arm clock to the firmware's own minimum or maximum (the caller cannot name a rate) and returns what it reads back. Gated by `CPU_CLOCK` (resource 18), delegated by the supervisor to `power` alone, because the clock is one machine-wide setting. The policy is `power`'s: the clock is at its maximum while any lease is open and its minimum otherwise, and a lease (at most 30 s) nobody releases expires on its own, so a holder that dies cannot pin the machine fast (`docs/power.md`). Only the Pi 4 answers; every other port returns `None`.
-3. **`PowerOff` (syscall 56).** Op 0 turns the machine off now; ops 1 and 3 set the machine's ONE pending action, a power-off or a reboot, 1 s to 24 h ahead; ops 2 and 4 cancel it. Power-off ops are gated by `POWER_OFF` (resource 19), reboot ops by `REBOOT`; both are held by the shell alone, since ending the session is the operator's, and a second holder is a recorded decision in the Commandments baseline. The kernel holds the deadline on the scheduler's existing tick and fires it whether or not any service is alive, so a shutdown cannot be lost with a service. It is monotonic time, not the wall clock; one is pending at a time, and a second is refused while it is, so moving one is a cancel and a set (the kernel does not choose between two requests); any holder may cancel; while one kind is pending the other is refused; every change is logged with the caller; a reboot clears it. InspectKernel query 28 answers `secs * 2 + kind` (1 for a reboot), or -1, **ungated**, so a deadline planted by a compromised holder can never be hidden; it discloses no task's state and confers no authority. A due reboot resets through `hardware_reset`, as `Reboot` (18) does; `reboot now` and Ctrl+Alt+Del use `Reboot`. Each port answers the seam member `power_off` (ACPI S5 on x86 from the FADT and `\_S5`, the Pis' power-management watchdog, RISC-V SRST), which returns only with the reason the hardware did not turn off; then `halt_all_cores`, and the last line says it is safe to switch off. A halt asked for is not a crash and is not printed as one. `power` holds no shutdown authority; it reads the deadline, warns, and does a bounded tidy-up three seconds before it. A holder never offers shutdown-on-request to other services. SEC-2's keyboard residual applies: anything that can type can type `shutdown` (§6.4).
+3. **`PowerOff` (syscall 56).** Op 0 turns the machine off now; ops 1 and 3 set the machine's ONE pending action, a power-off or a reboot, 1 s to 24 h ahead; ops 2 and 4 cancel it. Power-off ops are gated by `POWER_OFF` (resource 19), reboot ops by `REBOOT`; both are held by the shell's program alone, since ending the session is the operator's: as `shell`, and as `remote-shell`, the same program serving somebody logged in from another machine (test builds only so far). Another holder is a recorded decision in the Commandments baseline. The kernel holds the deadline on the scheduler's existing tick and fires it whether or not any service is alive, so a shutdown cannot be lost with a service. It is monotonic time, not the wall clock; one is pending at a time, and a second is refused while it is, so moving one is a cancel and a set (the kernel does not choose between two requests); any holder may cancel; while one kind is pending the other is refused; every change is logged with the caller; a reboot clears it. InspectKernel query 28 answers `secs * 2 + kind` (1 for a reboot), or -1, **ungated**, so a deadline planted by a compromised holder can never be hidden; it discloses no task's state and confers no authority. A due reboot resets through `hardware_reset`, as `Reboot` (18) does; `reboot now` and Ctrl+Alt+Del use `Reboot`. Each port answers the seam member `power_off` (ACPI S5 on x86 from the FADT and `\_S5`, the Pis' power-management watchdog, RISC-V SRST), which returns only with the reason the hardware did not turn off; then `halt_all_cores`, and the last line says it is safe to switch off. A halt asked for is not a crash and is not printed as one. `power` holds no shutdown authority; it reads the deadline, warns, and does a bounded tidy-up three seconds before it. A holder never offers shutdown-on-request to other services. SEC-2's keyboard residual applies: anything that can type can type `shutdown` (§6.4).
 
 **What `PowerOff` cannot do (recorded, §26.7).** The kernel does not interpret ACPI bytecode, so a machine that gates S5 on the firmware's `\_PTS` method (the HP T630) halts instead of powering off, and says so. The Pi 2 cannot cut its own 5 V and halts. The Pi 4's firmware cuts its rails only where its EEPROM sets `POWER_OFF_ON_HALT=1`. The VisionFive's firmware cannot reach its power chip and stops inside the call, so the kernel says what to do before making it. Of the five boards, the Wyse powers off and the rest halt, each saying which (`docs/shutdown.md`).
 
-History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, three times).
+History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, three times; 2026-12-27).
 
 ---
 
@@ -1336,7 +1338,7 @@ consequence of that compromise is larger. Signature checking over each image
 (`docs/service-ownership.md`, step 2) is what closes it, and today it covers installed packages only.
 
 **Installed packages** (`godspeed install`, `utilities/61_godspeed.md`) are the one case where the image
-comes from the disk. The supervisor reads the package from `/system/packages/`, checks the publisher's
+comes from the disk, but for a built-in replaced on a development image (below). The supervisor reads the package from `/system/packages/`, checks the publisher's
 signature over its manifest, the signing key's standing in this machine's trust record, and the contract
 and binary against the manifest's digests, then hands the kernel the very bytes it hashed through
 `SpawnImage` (`services/supervisor/src/installed.rs`). It does so at install, at every boot and at every
@@ -1346,8 +1348,8 @@ restart, with nothing cached between. An installed package:
 2. Runs under its package name, `publisher/name`, which no built-in service can hold, so it can never stand in for one when a client reacquires a name.
 3. Is restarted at most five times in one supervisor's lifetime (`RESTARTS_MAX`), then left down, loudly (6.2).
 4. If its kind is `app` (`gs::app`), is started with `SPAWN_FLAG_REQ_CONSOLE` only when its grant names `console`, which install asks about by name; an app whose grant does not is refused. The console is a spawn flag, not a privilege bit, and a service or a utility is never given it. The kernel takes the console back when the app dies.
-5. If its kind is `driver`, is given one device, each part named in its signed contract and approved by the operator: a PCI device by class (`hw_pci_class`), the device `hw-enumerator` names for the class and the kernel checks, exactly as for a built-in driver (§12.3), with its register window, its interrupt when asked (`hw_pci_irq`, vector allocated by the kernel) and a DMA arena of the size asked (`hw_dma`, at most 2 MiB, never an address); or a USB device by vendor and product (`hw_usb`), with no hardware authority of its own - its host (`xhci`, `dwc2`, `ehci`) serves its transfers to it (`gs::driver::bus`). Confinement is requested; whether it happens is the kernel's, per device (§6.4).
-6. Takes over, rather than shares, a device an in-tree driver drives: the supervisor stops that driver while the package is installed and restarts it when the package is uninstalled, ends, or is left down. The kernel does not enforce one holder per PCI device; the supervisor does.
+5. If its kind is `driver`, is given one device, each part named in its signed contract and approved by the operator: a PCI device by class (`hw_pci_class`), optionally narrowed to one chip by vendor and device ID (`hw_pci_id`), the device `hw-enumerator` names for them and the kernel checks against the class, exactly as for a built-in driver (§12.3), with its register window, its interrupt when asked (`hw_pci_irq`, vector allocated by the kernel) and a DMA arena of the size asked (`hw_dma`, at most 2 MiB, never an address); or a USB device by vendor and product (`hw_usb`), with no hardware authority of its own - its host (`xhci`, `dwc2`, `ehci`) serves its transfers to it (`gs::driver::bus`). Confinement is requested; whether it happens is the kernel's, per device (§6.4).
+6. Takes over, rather than shares, a device an in-tree driver drives: the supervisor stops that driver, and only when it drives that same device, not another of its class, while the package is installed and restarts it when the package is uninstalled, ends, or is left down. The kernel does not enforce one holder per PCI device; the supervisor does.
 
 **Recorded limitations of installed packages (26.7):**
 
@@ -1358,7 +1360,25 @@ restart, with nothing cached between. An installed package:
 None of this adds a syscall, a privilege bit or a kernel responsibility: the supervisor already starts
 images and already decides with what.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice).
+**Replacing a built-in on a development image.** `restart <service> with <file>.gsp` has the supervisor restart a
+built-in service from an image read from the disk, in place of the one it was built with, so a fix can be tried
+without a new image.
+
+1. The service keeps the built-in's own privileges, peers, memory limit, core and device. A file whose contract
+   differs is refused.
+2. The file must be signed by the development key, which is used for nothing else: a developer's own, whose public
+   half was built into that image. The supervisor reads the whole image into its own memory and checks it there before
+   it stops the running service.
+3. A boot always starts the image's own services. A replacement that keeps dying is given up for the built-in,
+   loudly, and `status` shows every service that is replaced.
+4. The kernel and the supervisor cannot be replaced.
+5. A release image has neither the key nor the command.
+
+**Recorded limitation (26.7):** on a development image, whoever holds the development key and can use the shell can
+run any code with a built-in service's authority. A faulty `fs` or `block-driver` can also damage the disk, and a
+reboot does not undo that. `godspeed-pm` has no contract to match, so it cannot be replaced either.
+
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24; 2026-12-27).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 
@@ -1474,7 +1494,7 @@ running address space (§2.5). This is the path for installed packages (`godspee
 `utilities/61_godspeed.md`): the signature and trust checks of §14.1, the contract, and the operator's
 approval, then a restart with the new binary - or, for a service whose running and new versions both declare `handover`,
 the new version started beside the old, which hands over its state and ends (§2.5, `gs::handover`). Built-in
-services are updated by building a new image.
+services are updated by building a new image; on a development image one can be tried first, until the next boot (§14.1).
 
 ---
 

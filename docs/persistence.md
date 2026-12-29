@@ -565,6 +565,9 @@ it is completed. There is no third outcome **on a backend that attests durabilit
 *(2026-10-09: recovery also re-reads the staged blocks and checks them against the payload CRC
 before applying any of them. A mismatch applies nothing and leaves the journal intact for the next
 mount, with a loud log saying the tree is not known consistent - `Fs::recover`.)*
+*(2026-12-27: the replay is not only for a restart. If a checkpoint write fails while `fs` stays up, or a mount could
+not read the journal or finish a replay, the journal still holds the only whole copy. `commit_txn` then refuses every
+commit, and `fs` re-mounts before the next request, which replays it - `replay_owed`.)*
 
 **Backends that cannot be ordered (2026-07-25, corrected 2026-09-23).** The rule is BACKEND-specific
 rather than architectural: a device that refuses or lies about a flush cannot enforce the journal-data
@@ -712,7 +715,8 @@ byte in its data block, boot: `fs` logs a "data block CRC mismatch" and the read
   the bitmap is rebuildable from the tree, checksumming it is redundant (§6.10's deferred
   bitmap-CRC is folded into fsck, not built separately). Verified by `osdev test fs-check` (5/0):
   drift the free count host-side (both copies, CRC re-stamped), boot, `drives check` rebuilds the
-  correct value, 0 bad, the file survives. the selfcheck suite also runs `assert ok drives check` on
+  correct value, 0 bad, the file survives. It also counts entries that share a name in one directory, and reports
+  them without removing any (`backlog/fixed/75`). the selfcheck suite also runs `assert ok drives check` on
   a populated tree (in the script test). No regression (files 130/0).
 - **Phase H - block I/O error handling. ✅ Built + verified 2026-06-17.** A failed block
   read/write just failed the op. Now `block-driver` issues every read/write/zero through
@@ -841,6 +845,10 @@ Phase J makes that recoverable, **opt-in per write**:
   journal, lands the checksummed commit record (the atomic point), checkpoints it home, and
   invalidates. A crash before the commit record discards the chunk; after it, the next mount's
   `recover` replays it home. The chunk is applied **whole or not at all** - never torn.
+- **"Accepted" is not "on the disk".** A USB host driver answers a chunk when it holds it, so one that dies takes it
+  along. `OP_SETTLE` has the device finish every write and answers a number that changes when something accepted may be
+  lost. A program compares it with the one it took before the file (`gs::fs::Fs::mark` and `settle`) and writes the file
+  again if it moved (`backlog/fixed/159`).
 - **Default `WRITE_AT` stays direct** - the fast streaming path is unchanged. The caller chooses the
   guarantee: pay the double-write (journal + home) for atomicity, or take the fast path and rely on
   the read-time CRC. The durability contract is explicit, not hidden (§26.5/§26.7).
@@ -1227,6 +1235,9 @@ table, and returns it. `is_delegated(id)`, `owner_of(id)`, `revoke_owned(id, cal
   `revoke_owned` only proceeds if the calling task's endpoint owns the id). Bumps the generation
   (Revoked) so every outstanding file cap to it goes stale → next `ResourceInvoke` returns
   `CapRevoked` (§7.5). Frees the owner slot. `fs` calls this on delete/close.
+- **`ResourceHeld(resource_id) -> i64`** (syscall 58, 2026-12-23, backlog/fixed/142) - owner-gated the same way. Says whether
+  any capability to it still exists, never who holds it. A client that is killed closes nothing, so when all 64 open
+  files are taken `fs` asks about each and lets go of the ones nobody holds.
 
 **Why a dedicated `ResourceInvoke` rather than overloading `send`:** a file cap carries `READ`/
 `WRITE`/`GRANT`, not `SEND`, and `handle_send` requires `SEND`. Overloading would force file caps to

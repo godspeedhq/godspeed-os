@@ -46,6 +46,8 @@ mod http;
 mod https;
 mod meta;
 mod packages;
+#[cfg(development)]
+mod replace;
 mod source;
 mod speed;
 mod speed_lines;
@@ -71,15 +73,7 @@ const ROOT_MAX: usize = 2048;
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     gs::trace::as_name(&ctx, "godspeed-pm");
     let mut line = [0u8; COMMAND_MAX];
-    let mut len = 0usize;
-    loop {
-        let m = gs::ipc::recv(&ctx);
-        let p = m.payload_bytes();
-        if p == [EOT] { break; }
-        let take = p.len().min(line.len() - len);
-        line[len..len + take].copy_from_slice(&p[..take]);
-        len += take;
-    }
+    let len = read_command(&ctx, &mut line);
     let text = core::str::from_utf8(&line[..len]).unwrap_or("");
     let mut words = text.split_whitespace();
     let mut r = Rows::new(&["item", "value", "note"]);
@@ -184,6 +178,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             (Some("accept-old"), None) => unpack(&ctx, &mut r, file, true, false),
             _ => r.fail("usage", "godspeed install <file>.gsp [yes] [accept-old]", "a package file, as the CLI writes one"),
         },
+        // `restart <service> with <file>.gsp`, its first half: the shell resolved the path. A development image only.
+        #[cfg(development)]
+        (Some("replace"), Some(service)) => match (words.next(), words.next()) {
+            (Some(file), None) => replace::unpack(&ctx, &mut r, service, file),
+            _ => r.fail("usage", "restart <service> with <file>.gsp", "one built-in service, and one package file"),
+        },
         (Some("install"), None) => r.fail("usage", "godspeed install <publisher/name>[@version]", "a fetched package to install"),
         // What installing a package takes: its requirements, resolved, in the order to install them (`install.rs`).
         (Some("plan"), Some(name)) if words.clone().next().is_none() => install::plan(&ctx, &mut r, name),
@@ -214,6 +214,20 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     r.send(&ctx);
     // DONE. The shell ends this program once it has the end-of-stream byte.
     gs::ipc::park(&ctx);
+}
+
+/// The command, from the shell: every message up to the end-of-stream byte.
+#[inline(never)]
+fn read_command(ctx: &ServiceContext, line: &mut [u8; COMMAND_MAX]) -> usize {
+    let mut len = 0usize;
+    loop {
+        let m = gs::ipc::recv(ctx);
+        let p = m.payload_bytes();
+        if p == [EOT] { return len; }
+        let take = p.len().min(line.len() - len);
+        line[len..len + take].copy_from_slice(&p[..take]);
+        len += take;
+    }
 }
 
 /// `unpack <file>`: the settings it needs, and the clock if it is set. Unlike every registry command, a package file
@@ -272,6 +286,10 @@ impl Rows {
     /// The answer's columns, for a command whose rows are not `item value note`: a LIST names what it lists
     /// (`package version from size state`), and a CARD about one thing is `key value note`. Called before
     /// any row. A failure afterwards still answers in `item value note` (see [`fail`](Rows::fail)).
+    ///
+    /// Its own frame, as in `fail`: folded into a caller, the new table stays on the stack under everything the
+    /// caller does next, a TLS session included.
+    #[inline(never)]
     pub(crate) fn columns(&mut self, cols: &[&str]) {
         self.t = Table::new(cols);
         self.triple = cols == ["item", "value", "note"];
@@ -316,6 +334,7 @@ impl Rows {
 
     /// A failure, always as `item value note`: a list or a card that fails part way is not shown half made,
     /// and the failure reads the same whatever the command was.
+    #[inline(never)]
     pub(crate) fn fail(&mut self, item: &str, value: &str, note: &str) {
         if !self.triple {
             self.t = Table::new(&["item", "value", "note"]);
@@ -325,7 +344,10 @@ impl Rows {
         self.failed = true;
     }
 
-    fn send(mut self, ctx: &ServiceContext) {
+    /// By reference: taken by value, `service_main` held a second copy of the table (25 KiB) under every command
+    /// (`backlog/fixed/169`).
+    #[inline(never)]
+    fn send(&mut self, ctx: &ServiceContext) {
         let st = if self.failed { "failed" } else { "ok" };
         let mut note = Long::new();
         for w in &self.warns[..self.nwarn] {

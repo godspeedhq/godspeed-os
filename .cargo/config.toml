@@ -9,7 +9,7 @@
 [target.x86_64-unknown-none]
 rustflags = [
     "-C", "relocation-model=static",
-    "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\"",
+    "--cfg", "getrandom_backend=\"extern_impl\"", "--cfg", "aes_backend=\"soft\"", "--cfg", "poly1305_backend=\"soft\"", "--cfg", "sha2_backend=\"soft\"", "--cfg", "keccak_backend=\"soft\"", "--cfg", "chacha20_backend=\"soft\"", "--cfg", "chacha20_force_soft", "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\"",
 ]
 
 # AArch64 variant (QEMU `virt`) - the arch-boundary demarcation test (docs/aarch64.md). The neutral
@@ -19,7 +19,7 @@ rustflags = [
 rustflags = [
     "-C", "relocation-model=static",
     # Portable crypto: see the note above the x86 section.
-    "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\"",
+    "--cfg", "getrandom_backend=\"extern_impl\"", "--cfg", "aes_backend=\"soft\"", "--cfg", "poly1305_backend=\"soft\"", "--cfg", "sha2_backend=\"soft\"", "--cfg", "keccak_backend=\"soft\"", "--cfg", "chacha20_backend=\"soft\"", "--cfg", "chacha20_force_soft", "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\"",
 ]
 
 # Build the kernel and services with:
@@ -36,7 +36,7 @@ rustflags = [
 rustflags = [
     "-C", "relocation-model=static",
     # Portable crypto: see the note above the x86 section.
-    "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\"",
+    "--cfg", "getrandom_backend=\"extern_impl\"", "--cfg", "aes_backend=\"soft\"", "--cfg", "poly1305_backend=\"soft\"", "--cfg", "sha2_backend=\"soft\"", "--cfg", "keccak_backend=\"soft\"", "--cfg", "chacha20_backend=\"soft\"", "--cfg", "chacha20_force_soft", "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\"",
 ]
 
 # LoongArch64 variant (QEMU `virt`) - the FOURTH arch. softfloat = no FP-enable step.
@@ -67,4 +67,4 @@ rustflags = ["-C", "relocation-model=static"]
 [target.armv7a-none-eabi]
 rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-z", "-C", "link-arg=max-page-size=0x1000",
     # Portable crypto: see the note above the x86 section.
-    "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\""]
+    "--cfg", "getrandom_backend=\"extern_impl\"", "--cfg", "aes_backend=\"soft\"", "--cfg", "poly1305_backend=\"soft\"", "--cfg", "sha2_backend=\"soft\"", "--cfg", "keccak_backend=\"soft\"", "--cfg", "chacha20_backend=\"soft\"", "--cfg", "chacha20_force_soft", "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\""]

@@ -19,6 +19,14 @@ pub fn deglitch_epoch(raw: i64, last: i64) -> i64 {
     raw
 }
 
+/// Whether the second last read from the clock chip may be given again, without asking the chip: under one quantum
+/// has passed by the cycle counter AND by the scheduler's ticks. Both, because each has stood still on some machine
+/// (a cycle counter in a deep sleep, the ticks while core 0 slept), and a second believed too long would stretch
+/// every deadline measured in seconds. A counter that ran BACKWARDS (`wrapping_sub` makes it huge) is not fresh.
+pub fn second_is_fresh(cycles_since: u64, ticks_since: u64, cycles_per_quantum: u64) -> bool {
+    ticks_since == 0 && cycles_since < cycles_per_quantum
+}
+
 /// Seconds since the Unix epoch for a `read_datetime`/`boot_datetime`-packed value (leap-year correct,
 /// Howard Hinnant's days_from_civil - matches the SDK's `Datetime::epoch_secs`). Pure bit-unpack + civil
 /// date math, so it lives here (host-testable) and is re-exported by `arch/x86_64/rtc.rs`. Packed layout
@@ -47,9 +55,19 @@ pub const CLOCK_MAX_PLAUSIBLE: i64 = 4_102_444_800;
 
 #[cfg(test)]
 mod tests {
-    use super::deglitch_epoch;
+    use super::{deglitch_epoch, second_is_fresh};
     const DAY: i64 = 86_400;
     const T: i64 = 1_800_000_000; // a plausible ~2027 epoch (seconds)
+
+    #[test]
+    fn a_second_is_given_again_only_within_one_quantum_by_both_clocks() {
+        assert!(second_is_fresh(0, 0, 100));
+        assert!(second_is_fresh(99, 0, 100));
+        assert!(!second_is_fresh(100, 0, 100));
+        assert!(!second_is_fresh(0, 1, 100), "the ticks moved: the cycle counter may have stood still");
+        assert!(!second_is_fresh(5u64.wrapping_sub(6), 0, 100), "another core's counter is behind");
+        assert!(!second_is_fresh(0, 0, 0), "a machine whose quantum is not known always asks the chip");
+    }
 
     #[test]
     fn first_read_is_taken_as_is() {

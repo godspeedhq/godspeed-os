@@ -23,6 +23,7 @@ version of the protected core, keep that core open.
 | **The SDK, `gs` and the libraries** (`sdk/rust`, `stdlib/rust`, `lib/*`) | **MIT OR Apache-2.0** | Every program links them. A GPL binary (the supervisor, or a driver still under review) links some of them too, and Apache-2.0 alone cannot be linked into GPL-2.0-only code; the MIT option can. Everyone else may take them under Apache-2.0 and its patent grant. |
 | **Public interfaces** (`contracts/`, every service's `contracts/*.toml`, the banner in `assets/`) | **MIT OR Apache-2.0** | The contract format is how any program, from anyone, declares what it needs; the supervisor compiles each contract in. |
 | **Four files the supervisor compiles in** (`services/probe/src/table.rs`, `services/godspeed-pm/src/{toml_lines,meta,check}.rs`) | **MIT OR Apache-2.0** | They are compiled into the GPL supervisor by `#[path]`. |
+| `osdev/src/trim_elf.rs` | **MIT OR Apache-2.0** | The GPL supervisor's build script and the Apache-2.0 `osdev` both include it. |
 | **System services and drivers** (`events`, `fs`, `console`, `shell`, `net-stack`, `block-driver`, `xhci`, `nic-driver`, ...) | **Apache-2.0** | Separate programs over IPC. Permissive, so a company may modify one and keep its changes. |
 | **Tools, scripts, examples** (`osdev/`, `scripts/`, `editors/`, `examples/`) | **Apache-2.0** | Build and deployment tooling, and the reference programs people copy to start their own. |
 | **Documentation** (`docs/`, `website/`, `utilities/`, top-level `.md`) | **Apache-2.0** | Original prose and public specifications, permissive so that anyone may implement them. Code a page includes keeps its own licence (section 10). |
@@ -207,10 +208,13 @@ back is welcome, and a choice.
   has drifted. It proves each rule against a planted defect every time it runs.
 - **Release artefacts.** Every board image's build writes a licence bundle beside it
   (`scripts/licence_bundle.py`, into `build/licences/`): `NOTICE`, `THIRD-PARTY-NOTICES.md`, `LICENSES/`, the
-  licence and notice files of every third-party crate linked into the OS, Limine's terms, and the commit the
-  image was built from. The release workflow builds it with `--strict`, so a missing notice or a modified
+  licence and notice files of every third-party crate linked into the OS, Limine's terms, the commit the
+  image was built from, and the components as an SPDX 2.3 document (`sbom.spdx.json`). The release workflow builds it with `--strict`, so a missing notice or a modified
   tree fails the release, and publishes it, and the source archive of the released commit, beside the
   images.
+- **The machine itself.** `about sbom` lists every component of the running image with its licence, and
+  `about sbom <name>` its copyright notice (`utilities/5_about.md`). `scripts/sbom.py` makes that list and the
+  SPDX document from what the bundle reads, and every build checks it.
 
 ## 8. Independent distributions and package repositories
 

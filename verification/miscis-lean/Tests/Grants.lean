@@ -91,7 +91,7 @@ theorem gstep2 : GStep g1 g2 := by
 theorem reach_shell : GReach g2 := GReach.step (GReach.step (GReach.init _) gstep1) gstep2
 
 /-- The shell holds POWER_OFF with WRITE in a reachable state, and the theorem names its row. -/
-example : g2.row T1 = .shell :=
+example : g2.row T1 ∈ [.shell, .remote_shell] :=
   only_shell_powers_off (t := T1) reach_shell ⟨by decide, S1, ⟨POWER_OFF, WRITE, 0⟩, by decide, rfl, by decide⟩
 
 /-- The restriction bites: a spawn from `observe`'s row may not name POWER_OFF. -/

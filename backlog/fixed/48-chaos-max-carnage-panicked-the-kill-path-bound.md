@@ -333,7 +333,7 @@ changes that, and five green soaks should not be read as though it did.
 | HP T630 | x86-64 (AMD) | 1000 | 6485 | 0 | 0 | 0 |
 | **total** | **4 ISAs, 5 boards** | **6000** | **35,748** | **0** | **0** | **0** |
 
-The T630 was run on a PREDICTION THAT WAS WRONG, and the wrongness is worth keeping. `backlog/27`
+The T630 was run on a PREDICTION THAT WAS WRONG, and the wrongness is worth keeping. `backlog/not_required/27`
 records that board's TSC as "roughly 1000x too small", which would make the kill-path budget
 (`tsc_ticks_per_quantum * 75`) ~0.75 ms instead of ~0.75 s and make it by far the likeliest board to
 exercise the abandon path. It exercised nothing. Its boot log says why:

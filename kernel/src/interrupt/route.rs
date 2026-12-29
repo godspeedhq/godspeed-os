@@ -201,7 +201,7 @@ fn try_notify(irq: u8, ep: EndpointId) -> bool {
         return false;
     }
     let msg = crate::ipc::message::Message::interrupt_event(irq);
-    match crate::ipc::routing::enqueue_from_interrupt(ep, msg) {
+    match crate::ipc::routing::enqueue_from_interrupt(ep, &msg) {
         // wake_by_slot marks the receiver Ready and sends a WAKE_RECEIVER IPI
         // to its core if it lives on a different core than the one handling
         // this IRQ (§12.2 cross-core delivery path).

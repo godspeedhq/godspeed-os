@@ -11,3 +11,4 @@ path = "src/main.rs"
 
 [dependencies]
 godspeed = { path = "../../stdlib/rust" }
+godspeed-supcmd = { path = "../../lib/supcmd" }

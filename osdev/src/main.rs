@@ -38,6 +38,7 @@
 //!   osdev validate | mkfs | script-disk | shell
 
 mod crc32;
+mod service_file;
 mod disk_image;
 mod qemu;
 mod fs_model;
@@ -134,6 +135,18 @@ enum Commands {
     Mkfs { image: String },
     /// Build a flashable GSFS data disk with a `.gsh` script baked in (run it on hardware).
     ScriptDisk { out: String, script: String },
+    /// Build one built-in service and pack it as a signed `.gsp`, for `restart <service> with <file>.gsp` on a
+    /// development image (backlog/fixed/149). Signed with the development key, never the package key.
+    ServiceFile {
+        service: String,
+        /// The board it is for: x86, pi2, pi4 or visionfive.
+        #[arg(long, default_value = "x86")]
+        board: String,
+        /// Pack a stand-in that misbehaves in the service's place (`tests/stuck`): deaf, mute, wrong or late;
+        /// or, for net-stack, `bad-network`: itself, with frames lost, repeated, reordered and damaged.
+        #[arg(long)]
+        stuck: Option<String>,
+    },
 }
 
 fn main() {
@@ -156,6 +169,7 @@ fn main() {
             cmd_conform(check, selftest, list, explain.as_deref()),
         Commands::Mkfs { image }     => cmd_mkfs(&image),
         Commands::ScriptDisk { out, script } => cmd_script_disk(&out, &script),
+        Commands::ServiceFile { service, board, stuck } => { service_file::cmd(&service, &board, stuck.as_deref()); }
     }
 }
 
@@ -347,6 +361,12 @@ fn gsfs_layout(path: &str) {
 /// `file_record`, and updates the free count. Intended right after `format_superblock` (minimal,
 /// unfragmented layout). `name` ≤ 38 bytes; fits in the single root directory block (7 entries).
 fn gsfs_add_file(path: &str, name: &str, content: &[u8]) {
+    gsfs_add_file_in(path, "", name, content)
+}
+
+/// [`gsfs_add_file`] into the directory `dir` (`users/default`; empty for the root), which `gsfs_layout` has made: a
+/// directory block holds seven entries, and the root spends two on the standard tree.
+fn gsfs_add_file_in(path: &str, dir: &str, name: &str, content: &[u8]) {
     let mut data = std::fs::read(path)
         .unwrap_or_else(|e| { eprintln!("bake: cannot read {}: {}", path, e); std::process::exit(1); });
     if data.len() < 512 || &data[0..8] != FS_SB_MAGIC {
@@ -404,8 +424,14 @@ fn gsfs_add_file(path: &str, name: &str, content: &[u8]) {
         let crc = crc32::crc32(&data[blk_off..blk_off + FS_DATA_PAYLOAD]);
         data[blk_off + FS_DATA_PAYLOAD..blk_off + FS_DATA_PAYLOAD + 4].copy_from_slice(&crc.to_le_bytes());
     }
-    // Add a root file_record into the first free 64-byte slot (type 0 = free).
-    let rd = root_first * 512;
+    // Add a file_record to the directory's block, in the first free 64-byte slot (type 0 = free).
+    let mut rd = root_first * 512;
+    for comp in dir.split('/').filter(|c| !c.is_empty()) {
+        rd = (0..FS_RECS_PER_BLOCK).map(|slot| rd + slot * 64)
+            .find(|&r| data[r] == FS_ITYPE_DIR && &data[r + 2..r + 2 + data[r + 1] as usize] == comp.as_bytes())
+            .map(|r| rdu(&data, r + 48) as usize * 512)
+            .unwrap_or_else(|| { eprintln!("bake: no directory /{} in {}", dir, path); std::process::exit(1); });
+    }
     let mut placed = false;
     for slot in 0..FS_RECS_PER_BLOCK {
         let r = rd + slot * 64;
@@ -420,12 +446,12 @@ fn gsfs_add_file(path: &str, name: &str, content: &[u8]) {
             break;
         }
     }
-    if !placed { eprintln!("bake: root directory is full"); std::process::exit(1); }
-    // Re-stamp the root directory block's CRC trailer after mutating its records.
+    if !placed { eprintln!("bake: directory /{} is full", dir); std::process::exit(1); }
+    // Re-stamp the directory block's CRC trailer after mutating its records.
     fs_dir_stamp_crc(&mut data[rd..rd + 512]);
     std::fs::write(path, &data)
         .unwrap_or_else(|e| { eprintln!("bake: cannot write {}: {}", path, e); std::process::exit(1); });
-    println!("bake: wrote /{} ({} bytes, {} block(s) at {}) into {}", name, content.len(), nblocks, first, path);
+    println!("bake: wrote /{}{}{} ({} bytes, {} block(s) at {}) into {}", dir, if dir.is_empty() { "" } else { "/" }, name, content.len(), nblocks, first, path);
 }
 
 /// `osdev script-disk <out> <script>` - produce a flashable GSFS data disk with `<script>` baked
@@ -608,6 +634,9 @@ const EXTRA_CHECKS: &[&str] = &[
     // licence is a violation in git history rather than an oversight - and a binary with no
     // recorded origin is one nobody can check. See `docs/wifi.md` 8.
     "scripts/nonfree_check.py",
+    // WHAT AN IMAGE IS MADE OF (backlog/fixed/163): the table `about sbom` shows is what the lock file, the supervisor's
+    // roster and `nonfree/` make now. A crate added without it would leave the machine naming the wrong parts.
+    "scripts/sbom.py",
 
     // The declared Python floor must be the TRUE one. `README.md` tells a contributor they need 3.8,
     // and a hand-measured number is right on the day it is taken and silently wrong afterwards - the
@@ -831,7 +860,7 @@ fn stack_fit_check(services: &[&str]) {
 /// records: a MISSING binary is caught by a guard, and a STALE one is not, because a stale file is
 /// not missing. `scripts/embed_order_check.py` catches the ordering; nothing caught the omission.
 const SERVICE_CRATES: &[&str] = &[
-    "events", "recorder", "copier", "ask", "godspeed-pm", "console", "control", "time", "hw-enumerator", "mem-pressure", "chaos",
+    "events", "recorder", "copier", "ask", "godspeed-pm", "console", "control", "time", "hw-enumerator", "mem-pressure", "chaos-work", "chaos",
     "ping", "pong", "greet", "upper", "roster", "probe", "observe", "shell", "xhci", "ehci",
     "block-driver", "nic-driver", "net-stack", "fs", "counter", "reply-server", "asker",
     "resource-server", "holder", "power", "audio-driver", "wifi-usb",
@@ -1584,7 +1613,18 @@ fn cmd_image(mode: &str) {
     // the kernel to re-embed the supervisor this mode built (see that helper for
     // the stale-embed rationale). So no clean is needed here.
     match mode {
-        "bare-metal"  => cmd_build_bare_metal(),
+        "bare-metal"  => {
+            if std::env::var("GODSPEED_DEVELOPMENT_KEY").is_ok_and(|k| !k.is_empty()) {
+                println!("image: GODSPEED_DEVELOPMENT_KEY is set - a DEVELOPMENT IMAGE, never to be released");
+            }
+            // `board.py x86 --remote`, as `arm_build.py` and `riscv_build.py` read the same flag.
+            if std::env::var("GODSPEED_REMOTE").is_ok_and(|r| !r.is_empty()) {
+                println!("image: GODSPEED_REMOTE is set - a TEST IMAGE that can be logged in to (backlog/148)");
+                cmd_build_remote()
+            } else {
+                cmd_build_bare_metal()
+            }
+        }
         "iommu-fault" => cmd_build_iommu_fault(),
         "blockdev"    => cmd_build_blockdev(),
         "perf"        => cmd_build_perf(),
@@ -1770,6 +1810,7 @@ fn cmd_test(suite: &str) {
         "adopt-storm"  => run_adopt_storm_test(),
         "bus-unanswered" => run_bus_unanswered_test(),
         "storage-adopt" => run_storage_adopt_test(),
+        "replace" => run_replace_test(),
         "counter"      => run_counter_test(),
         "examples"     => run_examples_test(),
         "reply-server" => run_reply_server_test(),
@@ -1794,6 +1835,9 @@ fn cmd_test(suite: &str) {
         "fs-blockdeath"  => run_fs_blockdeath_test(),
         "fs-dupop"       => run_fs_dupop_test(),
         "fs-lostreq"     => run_fs_lostreq_test(),
+        "fs-lostlookup"  => run_fs_lostlookup_test(),
+        "fs-heldlost" => run_fs_heldlost_test(),
+        "usb-off" => run_usb_off_test(),
         "fs-twoclient"   => run_fs_twoclient_test(),
         "fs-rtear"       => run_fs_rtear_test(),
         "fs-reuse"       => run_fs_reuse_test(),
@@ -1822,6 +1866,7 @@ fn cmd_test(suite: &str) {
         "drives"       => run_drives_scripted_test(),
         "files"        => run_files_test(),
         "quit"         => run_quit_test(),
+        "remote-shell" => run_remote_shell_test(),
         "shutdown"     => run_shutdown_test(),
         "sticky"       => run_sticky_test(),
         "edit"         => run_edit_test(),
@@ -3050,6 +3095,36 @@ fn run_adopt_storm_test() {
     crate::shell_test::run_adopt_storm(&image_path, persist, 4);
 }
 
+/// The bare-metal set plus `remote` and `remote-shell`, logging in over SSH (backlog/148). In no ordinary image yet.
+fn cmd_build_remote() {
+    let ok = std::process::Command::new("cargo")
+        .args(["build", "--release", "-p", "remote", "--target", "x86_64-unknown-none"])
+        .status().is_ok_and(|s| s.success());
+    if !ok { eprintln!("build: remote FAILED"); std::process::exit(1); }
+    cmd_build_bare_metal_with("remote-test");
+}
+
+/// `osdev test remote-shell` (backlog/148): the shell serving a caller on another machine while the local shell goes on.
+/// The connection is plain TCP with no login, so `remote` is built and embedded for this test alone.
+fn run_remote_shell_test() {
+    println!("\n=== remote-shell: a shell for a caller on another machine ===");
+    // This image holds `remote`, so its shell lists what `remote` links (`about sbom`).
+    std::env::set_var("GODSPEED_REMOTE", "1");
+    cmd_build_remote();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_remote_shell.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_add_file(persist, "t.txt", b"one\ntwo\nthree\n");
+    gsfs_layout(persist);
+    crate::shell_test::run_remote_shell(&image_path, persist, 4, &|name, bytes| gsfs_add_file(persist, name, bytes));
+}
+
 /// `osdev test bus-unanswered` (backlog/fixed/143): `hw-enumerator` cannot be asked for the first 20 s, so no driver's
 /// device can be named at boot. Every one of them, the disk's included, must be started once it can.
 fn run_bus_unanswered_test() {
@@ -3069,8 +3144,101 @@ fn run_bus_unanswered_test() {
     crate::shell_test::run_bus_unanswered(&image_path, persist, 4);
 }
 
+/// `osdev test replace` (backlog/fixed/149): a development image, signed for with a key of this test's own, whose built-ins
+/// are replaced from files. Each good file is the service's own binary with one string changed, so the serial log says
+/// whose bytes are running.
+fn run_replace_test() {
+    println!("\n=== replace: a built-in service restarted from a file ===");
+    const SEED: [u8; 32] = [7; 32];
+    // Every cargo this starts inherits it; no developer's key is read.
+    std::env::set_var("GODSPEED_DEVELOPMENT_KEY", godspeed_package::ManifestSignature::public_key(&SEED).to_string());
+    // Before the supervisor, which `embed_order_check.py` wants newest.
+    let ok = std::process::Command::new("cargo")
+        .args(["build", "--release", "-p", "fault-test", "--target", "x86_64-unknown-none"])
+        .status().is_ok_and(|s| s.success());
+    if !ok { eprintln!("build: fault-test FAILED"); std::process::exit(1); }
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let elf = |name: &str| service_file::trim_elf(&std::fs::read(format!("target/x86_64-unknown-none/release/{name}")).expect("service ELF"))
+        .expect("trim");
+    // The same length, so nothing in the binary moves.
+    let changed = |name: &str, from: &str, to: &str| {
+        let mut b = elf(name);
+        assert_eq!(from.len(), to.len());
+        let at = b.windows(from.len()).position(|w| w == from.as_bytes()).unwrap_or_else(|| panic!("{name} holds no `{from}`"));
+        b[at..at + to.len()].copy_from_slice(to.as_bytes());
+        b
+    };
+    let pack = |seed: &[u8; 32], name: &str, image: &[u8], extra: &str| {
+        let c = std::fs::read_to_string(format!("services/{name}/contracts/{name}.toml")).expect("contract") + extra;
+        service_file::pack(seed, name, "0.1.0", c.as_bytes(), godspeed_package::Arch::X86_64, image)
+    };
+    let time = changed("time", "time: starting", "time: REPLACED");
+    let good = pack(&SEED, "time", &time, "");
+    let mut damaged = good.clone();
+    let mid = damaged.len() / 2;
+    damaged[mid] ^= 0x55;
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_replace.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_layout(persist);
+    gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
+    gsfs_add_file(persist, "disk.gsp", &pack(&SEED, "block-driver", &changed("block-driver", "block-driver: AHCI HBA v", "BLOCK-REPLACEDAHCI HBA v"), ""));
+    gsfs_add_file(persist, "shell.gsp", &pack(&SEED, "shell", &changed("shell", "usage: restart <name>", "usage: RESTART <name>"), ""));
+    for (name, bytes) in [
+        ("time.gsp", good),
+        ("crash.gsp", pack(&SEED, "time", &elf("fault-test"), "")),
+        ("other-key.gsp", pack(&[9; 32], "time", &time, "")),
+        ("contract.gsp", pack(&SEED, "time", &time, "\n[placement]\ncore = 0\n")),
+        ("damaged.gsp", damaged),
+    ] {
+        gsfs_add_file_in(persist, "users/default", name, &bytes);
+    }
+    crate::shell_test::run_replace(&image_path, persist, 4);
+}
+
 /// `osdev test storage-adopt` (backlog/fixed/144): a storage driver started with no USB host, whose supervisor died before
 /// the host reported its disk. The next supervisor must give it the disk, and one after that must leave it alone.
+fn run_fs_heldlost_test() {
+    println!("\n=== fs-heldlost: a USB driver that dies holding pieces of a file ===");
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_fs_heldlost.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
+    gsfs_layout(persist);
+    crate::shell_test::run_fs_heldlost(&image_path, persist, 4);
+}
+
+/// `osdev test usb-off` (backlog/fixed/168): `hardware <device> off` and `on` on `xhci` - a stick on a root port, and a keyboard
+/// and a mouse behind a hub.
+fn run_usb_off_test() {
+    println!("\n=== usb-off: USB devices switched off, on, and pulled out ===");
+    cmd_build_bare_metal();
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_usb_off.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("failed to create raw disk");
+    format_superblock(persist);
+    gsfs_add_file(persist, "t.txt", b"the-disk-came-back");
+    gsfs_layout(persist);
+    crate::shell_test::run_usb_off(&image_path, persist, 4);
+}
+
 fn run_storage_adopt_test() {
     println!("\n=== storage-adopt: a storage driver adopted without its disk ===");
     cmd_build_bare_metal_with("report-lost-test");
@@ -3327,6 +3495,7 @@ fn run_fs_check_test() {
     println!("fs-check: drifted free count {} -> {} (both copies), correct value is {}", correct_free, bogus, correct_free);
 
     crate::shell_test::run_fs_check(&image_path, persist, correct_free, 4);
+    crate::shell_test::run_fs_check_names(&image_path, persist, 4);
 }
 
 /// Phase M - the adversarial suite. `fs` takes client-supplied paths, offsets, sizes and names over
@@ -3459,6 +3628,11 @@ fn run_fs_all_tests() {
         // is why both exist - one proves the conservative answer is necessary, this one proves it
         // stays honest when nothing happened, and that an abandoned request leaves no partial state.
         "fs-lostreq",
+        // One directory read fails and the next works: the write must be refused, not make a second
+        // entry of the same name (backlog/fixed/75).
+        "fs-lostlookup",
+        // A USB driver answers a piece of a file while it still holds it, and dies (backlog/fixed/159).
+        "fs-heldlost",
         // §3.5, the third bullet: TWO REAL CLIENTS on one directory. `recorder` writes a capture
         // through `fs` on its own schedule while the shell churns a path beside it, so the
         // contention is on a shared directory block rather than simulated. Pins the guarantee
@@ -4235,6 +4409,12 @@ fn run_driver_packages_test() {
         gsfs_add_file(persist, f, &bytes);
     }
     gsfs_layout(persist);
+    // The root's one block is full with those, so these are in a directory.
+    for f in ["kind-chip-0.1.0.gsp", "kind-nochip-0.1.0.gsp", "kind-bykind-0.1.0.gsp"] {
+        let path = format!("osdev/fixtures/{f}");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        gsfs_add_file_in(persist, "users/default", f, &bytes);
+    }
     crate::shell_test::run_driver_packages(&image_path, persist, 2);
 }
 
@@ -4490,6 +4670,22 @@ fn run_fs_lostreq_test() {
     std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("create disk");
     format_superblock(persist);
     crate::shell_test::run_fs_lostreq(&image_path, persist, 4);
+}
+
+/// A directory block that cannot be read ONCE, while a write asks whether its name is taken (backlog/fixed/75).
+fn run_fs_lostlookup_test() {
+    println!("\n=== fs: one lost directory read must not make a name twice (backlog/fixed/75) ===");
+    build_blockdev_fs("lost-lookup-test", "");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_fs_lostlookup.img";
+    std::fs::write(persist, vec![0u8; 16 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    crate::shell_test::run_fs_lostlookup(&image_path, persist, 4);
 }
 
 /// Carnage §3.5: a destructive op whose reply is lost, and the retry that follows.

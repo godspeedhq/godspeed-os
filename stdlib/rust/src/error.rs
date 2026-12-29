@@ -63,6 +63,10 @@ pub enum Error {
     Damaged,
     /// The service tried and failed, and said so. A real failure with a real answer behind it.
     Failed,
+    /// Part of a file written in chunks may not be on the disk, though every chunk was accepted: the
+    /// driver holding it failed or was replaced. **Write the whole file again.** From
+    /// [`Fs::settle`](crate::fs::Fs::settle).
+    Lost,
 
     // ---- no answer came, and the four are NOT interchangeable ---------------------------------
     /// The request never left this task: the peer's capability is stale because it restarted
@@ -153,7 +157,7 @@ impl Error {
     pub fn service_answered(self) -> bool {
         matches!(self,
             Error::NotFound | Error::PermissionDenied | Error::NoFilesystem
-            | Error::Unavailable | Error::Foreign | Error::Damaged | Error::Failed)
+            | Error::Unavailable | Error::Foreign | Error::Damaged | Error::Failed | Error::Lost)
     }
 
     /// A short, stable, human-readable phrase. Present tense, no trailing punctuation, no leading
@@ -167,6 +171,7 @@ impl Error {
             Error::Foreign          => "the disk holds a foreign partition table",
             Error::Damaged          => "the file is damaged - a block failed its checksum (it is not missing)",
             Error::Failed           => "the operation failed",
+            Error::Lost             => "the disk lost part of what was written - write it again",
             Error::Unreachable      => "the service could not be reached (nothing happened)",
             Error::Busy             => "the service is busy (nothing happened)",
             Error::OutcomeUnknown   => "no answer before the deadline - THE OUTCOME IS UNKNOWN",

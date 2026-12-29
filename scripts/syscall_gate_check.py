@@ -59,7 +59,8 @@ change to this list, never a silent pass):
   HOLD   `if !scheduler::current_task_holds_resource(X, Rights::R) { .. return .. }`, also through a
          `let v = ..holds_resource(..)` then `if !v ..`, and through a resource chosen by `if`.
   OWNER  `registered_endpoint(irq) != my_ep` with a return, or `delegated::revoke_owned(id, owner)`
-         (check-and-act inside the callee; NOT verified here).
+         (check-and-act inside the callee; NOT verified here), or `match delegated::owned_life(id, owner)`
+         whose `None` arm returns.
 
 WHAT THIS DOES NOT ESTABLISH, said next to every result:
   - that the gate checks the RIGHT resource for the action (S9 only pins it), or that the object the
@@ -209,6 +210,7 @@ GATE_PIN = {
     "ResourceMint": "HOLD(RESOURCE_MINT_RESOURCE,WRITE)",
     "ResourceInvoke": "SLOT(<runtime>)+SLOT(GRANT)",
     "ResourceRevoke": "OWNER(delegated)",
+    "ResourceHeld": "OWNER(delegated)",
     "LastRecvBadge": "UNGATED",
     "TryRecv": "SLOT(RECV)",
     "RecvTimeout": "SLOT(RECV)",
@@ -749,6 +751,12 @@ def find_gates(t, a, b):
         pc = match_close(t, a + m.end() - 1)
         gates.append(Gate("OWNER", "OWNER(delegated)", ss, pc, True, True, line_of(t, cs),
                           "check and act are one callee; not verified here"))
+    # OWNER: a read of a delegated resource (`ResourceHeld`): the life comes back only to its owner, and `None` returns.
+    for m in re.finditer(r"match\s+delegated::owned_life\s*\(\s*id\s*,\s*owner\s*\)\s*\{", t[a:b]):
+        cs = a + m.start()
+        end = match_close(t, a + m.end() - 1)
+        r = re.search(r"None\s*=>\s*return\s+-1", t[cs:end]) is not None
+        gates.append(Gate("OWNER", "OWNER(delegated)", stmt_start(t, cs, a), end, True, r, line_of(t, cs)))
     gates.sort(key=lambda g: g.start)
     return gates
 
@@ -1104,6 +1112,11 @@ REBOOT_GATE = """    if !scheduler::current_task_holds_resource(crate::capabilit
     crate::kprintln!("reboot: hardware reset");"""
 
 MUTANTS = [
+    dict(id="M0", what="ResourceHeld answers a task that does not own the resource", expect="catch", rules=["S2", "S9"],
+         edits=[("""    let life = match delegated::owned_life(id, owner) {
+        Some(g) => g,
+        None    => return -1,
+    };""", """    let life = crate::capability::get_resource_generation(id).unwrap();""")]),
     dict(id="M1", what="remove the REBOOT gate from handle_reboot", expect="catch", rules=["S2", "S9"],
          edits=[(REBOOT_GATE, """    crate::kprintln!("reboot: hardware reset");""")]),
     dict(id="M2", what="move ConsolePush's side effect above its gate", expect="catch", rules=["S3"],
@@ -1120,11 +1133,11 @@ MUTANTS = [
     }
     0
 }""")]),
-    dict(id="M3", what="add a new ungated syscall arm (DebugPoke = 58) that pushes a console byte",
+    dict(id="M3", what="add a new ungated syscall arm (DebugPoke = 59) that pushes a console byte",
          expect="catch", rules=["S2", "S9"],
-         edits=[("""    Exit                   = 57,
-}""", """    Exit                   = 57,
-    DebugPoke              = 58,
+         edits=[("""    ResourceHeld           = 58,
+}""", """    ResourceHeld           = 58,
+    DebugPoke              = 59,
 }"""), ("""        n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
 """, """        n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
         n if n == SyscallNumber::DebugPoke as u64 => handle_debug_poke(arg0),

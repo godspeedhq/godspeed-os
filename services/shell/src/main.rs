@@ -74,6 +74,7 @@ impl Utf8In {
 #[path = "../../ask/src/know.rs"]
 mod ask_know;
 mod fit;
+mod term;
 use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
 use gs::record::{Table, Value, RecordSink, parse_predicate, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
 
@@ -319,7 +320,7 @@ enum Out<'a> {
 }
 impl Out<'_> {
     /// Write a string, no trailing newline.
-    fn put(&mut self, ctx: &ServiceContext, s: &str) {
+    fn put(&mut self, ctx: &ShellCtx, s: &str) {
         match self {
             Out::Console => console_write_chunked(ctx, s.as_bytes()),
             Out::Capture(c) => c.push(s.as_bytes()),
@@ -328,7 +329,7 @@ impl Out<'_> {
         }
     }
     /// Write raw bytes, no trailing newline (file content may not be clean UTF-8).
-    fn put_bytes(&mut self, ctx: &ServiceContext, b: &[u8]) {
+    fn put_bytes(&mut self, ctx: &ShellCtx, b: &[u8]) {
         match self {
             Out::Console => console_write_chunked(ctx, b),
             Out::Capture(c) => c.push(b),
@@ -337,14 +338,14 @@ impl Out<'_> {
         }
     }
     /// Write a string followed by a newline.
-    fn line(&mut self, ctx: &ServiceContext, s: &str) {
+    fn line(&mut self, ctx: &ShellCtx, s: &str) {
         self.put(ctx, s);
         self.put(ctx, "\n");
     }
     /// Write formatted args followed by a newline.
-    fn line_fmt(&mut self, ctx: &ServiceContext, args: core::fmt::Arguments) {
+    fn line_fmt(&mut self, ctx: &ShellCtx, args: core::fmt::Arguments) {
         match self {
-            Out::Console => gs::io::println_fmt(ctx, args),
+            Out::Console => term::println_fmt(ctx, args),
             Out::Capture(c) => { let _ = core::fmt::write(c, args); c.push(b"\n"); }
             Out::File(r) => { let _ = core::fmt::write(r, args); r.push(b"\n"); }
             Out::FnCap(c) => { let _ = core::fmt::write(c, args); c.push(b"\n"); }
@@ -511,6 +512,10 @@ pub struct ShellCtx {
     copier_owed_at: core::cell::Cell<i64>,
     /// What the prompt keeps between lines: its `let` bindings and its functions (`backlog/fixed/105`).
     session: core::cell::RefCell<Session>,
+    /// Keeps what a report prints while it is the start of a pipe (`run_tapped`).
+    tap: term::Tap,
+    /// The session with another machine this shell serves (`remote-shell`), or `None` on this machine's console.
+    remote: Option<term::Session>,
 }
 
 /// The shell's bounded type-ahead (see `ShellCtx::typeahead`): a FIFO of keys, and whether a key has
@@ -535,7 +540,28 @@ impl TypeAhead {
     }
 }
 
+/// The shell's scratch folder: disposable, emptied by the shell the first time a session needs it.
+/// `remote-shell` has its own: each empties its folder, and would take the other's files with it.
+macro_rules! scratch {
+    ($ctx:expr, $file:literal) => {
+        if $ctx.remote.is_some() { concat!("/system/scratch/remote-shell", $file) } else { concat!("/system/scratch/shell", $file) }
+    };
+}
+
 impl ShellCtx {
+    /// The name this shell runs under: what a program it starts is wired to answer.
+    fn name(&self) -> &'static str { if self.remote.is_some() { "remote-shell" } else { "shell" } }
+    /// Whether a program of this machine's has taken the console from this shell. A remote shell's terminal is its own.
+    fn is_console_foreground(&self) -> bool { self.remote.is_some() || self.inner.is_console_foreground() }
+    /// Rows and columns of the terminal this shell writes to.
+    fn console_dims(&self) -> (u16, u16) { self.remote.as_ref().map_or_else(|| self.inner.console_dims(), |s| s.size()) }
+    /// True, having said so, when `what` draws on this machine's own screen and this shell serves another.
+    fn needs_screen(&self, what: &str) -> bool {
+        if self.remote.is_some() {
+            term::println_fmt(self, format_args!("{}: not in a remote session yet - it answers on this machine's own screen", what));
+        }
+        self.remote.is_some()
+    }
     /// Keep a key a waiting request read and did not want - the `keep` a noticing `Fs`/`Net`/request
     /// is given. A full buffer drops the key and says so ONCE until it has emptied.
     fn keep_key(&self, b: u8) {
@@ -544,14 +570,14 @@ impl ShellCtx {
             if t.push(b) { false } else { let first = !t.dropped; t.dropped = true; first }
         };
         if first_drop {
-            gs::io::println(self, "shell: typed-ahead keys dropped - more were typed during a wait than the shell holds");
+            term::println(self, "shell: typed-ahead keys dropped - more were typed during a wait than the shell holds");
         }
     }
     /// The next key: a kept type-ahead key first, then the console (blocking). Shadows the SDK's
     /// method of the same name for every `ctx: &ShellCtx`, so no reader can skip the buffer.
     fn console_read(&self) -> u8 {
         if let Some(b) = self.typeahead.borrow_mut().pop() { return b; }
-        self.inner.console_read()
+        term::key(self)
     }
     /// An `fs` handle for a command that may WAIT on `fs`: the `[q] quit` notice and the type-ahead
     /// keep (`backlog/fixed/80` H16), for a wait between commands; inside a command the command's watch
@@ -604,8 +630,10 @@ impl ShellCtx {
     /// The next key if one is waiting: a kept type-ahead key first, then the console.
     fn try_console_read(&self) -> Option<u8> {
         if let Some(b) = self.typeahead.borrow_mut().pop() { return Some(b); }
-        self.inner.try_console_read()
+        self.raw_key()
     }
+    /// The next key the person has just typed, past the type-ahead: for a wait looking for `q`.
+    fn raw_key(&self) -> Option<u8> { term::try_key(self) }
 }
 
 /// The shell is the observer of every wait a command makes (`audits/2026-10-13-quit-audit.md` 7a).
@@ -617,7 +645,7 @@ impl gs::call::Watch for ShellCtx {
         self.notice();
         // BETWEEN requests, once `[q] quit` has been offered: a command made of many fast requests never sits
         // in one long enough for the wait to read a key, so the key is read here, before the next is sent.
-        while let Some(b) = self.inner.try_console_read() {
+        while let Some(b) = self.raw_key() {
             if ServiceContext::QUIT_KEYS.contains(&b) {
                 self.quit.set(true);
                 return true;
@@ -634,9 +662,10 @@ impl gs::call::Watch for ShellCtx {
     fn notice(&self) {
         if !self.cmd_noticed.replace(true) {
             // `[b]` only where the key works: a command running as a job the console is attached to.
-            gs::io::println(self, if self.offer_b.get() { "  [q] quit   [b] background" } else { "  [q] quit" });
+            term::notice(self, if self.offer_b.get() { "  [q] quit   [b] background" } else { "  [q] quit" });
         }
     }
+    fn key(&self, _: &ServiceContext) -> Option<u8> { self.raw_key() }
     fn keep(&self, key: u8) { self.keep_key(key); }
     fn quit(&self) { self.quit.set(true); }
 }
@@ -646,7 +675,7 @@ impl gs::call::Watch for ShellCtx {
 /// operator found on `date sync` and `ping` (2026-10-17). Between commands there is no command clock, and
 /// it is printed here as before.
 fn say_quit(ctx: &ShellCtx) {
-    if ctx.cmd_active.get() { gs::call::Watch::notice(ctx); } else { say_quit(ctx); }
+    if ctx.cmd_active.get() { gs::call::Watch::notice(ctx); } else { term::notice(ctx, "  [q] quit"); }
 }
 
 impl core::ops::Deref for ShellCtx {
@@ -659,7 +688,8 @@ impl core::ops::Deref for ShellCtx {
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // Name this service in the trace ring. It cannot ask what it is called (identity is not ambient),
     // so a traced service says - see `sdk::trace` for why that costs nothing in trust.
-    gs::trace::as_name(&ctx, "shell");
+    let ctx_name = if gs::program::mode(&ctx) == term::MODE_REMOTE { "remote-shell" } else { "shell" };
+    gs::trace::as_name(&ctx, ctx_name);
     // `fs` requests carry a correlation tag at byte 0 (`req[0] = tag`), so the opcode is at byte 1.
     ctx.trace_op_at("fs", 1);
     // Same for net-stack, which now carries a tag at byte 0 too - without this the trace ring would
@@ -670,7 +700,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // coercion lets it pass to anything expecting the SDK type. The tag now has an owner with the same
     // lifetime as the shell, instead of being a `static` that outlives nothing and belongs to no one.
     let ctx = ShellCtx {
-        inner: ctx,
+        tap: term::Tap::new(),
         fs_tag: core::cell::Cell::new(0),
         scratch_ready: core::cell::Cell::new(false),
         net_tag: core::cell::Cell::new(0),
@@ -696,6 +726,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         copier_owed: core::cell::Cell::new(false),
         copier_owed_at: core::cell::Cell::new(0),
         session: core::cell::RefCell::new(Session::new()),
+        remote: (gs::program::mode(&ctx) == term::MODE_REMOTE).then(term::Session::new),
+        inner: ctx,
     };
     let ctx = &ctx;
     // The boot sequence (kernel + every service's logs, the xHCI enumeration) is
@@ -706,9 +738,16 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     for _ in 0..256 {
         gs::task::yield_now(ctx);
     }
+    // A REMOTE SHELL waits here for somebody to log in. The boot screen and the capture below are the machine's own.
+    if let Some(s) = &ctx.remote {
+        let mut cmd = [0u8; godspeed_remotecmd::COMMAND_MAX];
+        let n = term::start(ctx, s, &mut cmd);
+        if n > 0 { one_command(ctx, &cmd[..n]); }
+        term::print(ctx, "GodspeedOS - type 'help', and 'exit' to leave\n");
+    } else {
     // One atomic console write (text + newline together) so a concurrent driver boot-log
     // can't slip between the message and its newline on the serial console.
-    gs::io::print(ctx, "shell: ready (type 'help')\n");
+    term::print(ctx, "shell: ready (type 'help')\n");
 
     // The clock FLOOR is deliberately NOT read here any more. Doing fs I/O during startup was a mistake:
     // fs is at its slowest right then (mounting, replaying its journal), so the read timed out, and an
@@ -734,6 +773,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // giving up on one slow answer - a capture missed because storage was half a second late is
     // exactly the unattended failure sticky exists to prevent.
     sticky_resume(ctx);
+    }
 
     // The shell owns echo from here on. The kernel's auto-echo (console_push_byte)
     // can only echo single bytes blindly, so it prints the `[` and `A` of an arrow
@@ -750,7 +790,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // (`docs/filesystem-layout.md` 6). Set without asking `fs` anything: the prompt must come up at
     // once, and a home that is missing is said by the first command that uses it.
     let mut cwd = Cwd::home();
-    gs::io::print(ctx, "(F1=help or type 'help')\ngsh> ");
+    term::print(ctx, "(F1=help or type 'help')\ngsh> ");
 
     let mut line = Line::new();
     // A block typed over several lines, until its braces balance (`backlog/fixed/105`).
@@ -817,7 +857,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     break;
                 }
             }
-            gs::io::print(ctx, line.prompt);
+            term::print(ctx, line.prompt);
             muted = false;
         }
 
@@ -888,7 +928,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // no typed key produces it ALONE - inside a UTF-8 character it is a continuation byte, and
             // `Utf8In` above consumes those whole - and the chord is a deliberate three-key combination.
             gs::io::keys::CTRL_ALT_DEL_SIGNAL => {
-                gs::io::print(ctx, "\r\n");
+                term::print(ctx, "\r\n");
                 reboot_now(&ctx);
             }
             // The audio shortcuts (`docs/audio.md`, "Keyboard shortcuts"): the keyboard driver only
@@ -900,11 +940,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 | gs::io::keys::MUTE_TOGGLE_SIGNAL => {
                 let notice = audio_shortcut(&ctx, b);
                 if notice_above {
-                    gs::io::print(ctx, "\r\x1b[2K\x1b[A\x1b[2K");
+                    term::print(ctx, "\r\x1b[2K\x1b[A\x1b[2K");
                 } else {
-                    gs::io::print(ctx, "\r\x1b[2K");
+                    term::print(ctx, "\r\x1b[2K");
                 }
-                gs::io::println(ctx, notice.as_str());
+                term::println(ctx, notice.as_str());
                 line.reprint(&ctx);
                 notice_above = true;
             }
@@ -912,20 +952,20 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // line and draw the prompt again under it, with what was being typed. The hosts sent an Enter for
             // this until 2026-10-24, which RAN a half-typed line here, and answered a `[y/N]` waiting elsewhere.
             gs::io::keys::NOTICE_SIGNAL => {
-                gs::io::print(ctx, "\r\n");
+                term::print(ctx, "\r\n");
                 line.reprint(&ctx);
             }
             b'\r' | b'\n' => {
                 notice_above = false;
                 // We own echo now, so move to a fresh line ourselves (the kernel used
                 // to echo the Enter as "\r\n").
-                gs::io::print(ctx, "\r\n");
+                term::print(ctx, "\r\n");
                 // A BLOCK STILL OPEN (`backlog/fixed/105`): Enter runs the input once its braces balance, and until
                 // then keeps each line and reads on under `...> `. There is no terminator to type.
                 let block = pending.len > 0 || brace_depth(line.bytes()).0 > 0;
                 if block {
                     if !pending.push_line(line.bytes()) {
-                        gs::io::println_fmt(ctx, format_args!(
+                        term::println_fmt(ctx, format_args!(
                             "gsh: a typed block is limited to {} bytes - this one was abandoned and nothing ran (a longer one belongs in a script: run <path>)",
                             BLOCK_MAX));
                         pending.len = 0;
@@ -933,7 +973,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         line.cur = 0;
                         line.prompt = PROMPT;
                         nav = hist.len();
-                        gs::io::print(ctx, PROMPT);
+                        term::print(ctx, PROMPT);
                         continue;
                     }
                     line.len = 0;
@@ -942,11 +982,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     if open > 0 && !under {
                         line.prompt = CONT_PROMPT;
                         nav = hist.len();
-                        gs::io::print(ctx, CONT_PROMPT);
+                        term::print(ctx, CONT_PROMPT);
                         continue;
                     }
                 }
                 let entry: &[u8] = if block { pending.bytes() } else { line.bytes() };
+                // Only a caller from another machine has somewhere to go back to.
+                if ctx.remote.is_some() && trim_bytes(entry) == b"exit" { term::finish(ctx, 0); }
                 if !trim_bytes(entry).is_empty() {
                     // Enter, before anything waits: the command clock runs from here (below).
                     let entered = gs::task::epoch_secs_monotonic(&ctx);
@@ -961,7 +1003,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         match history_form(entry, &mut hb) { Some(n) => Some(&hb[..n]), None => None }
                     };
                     if block && keep.is_none() && !line_reads_secret(entry) {
-                        gs::io::println_fmt(ctx, format_args!(
+                        term::println_fmt(ctx, format_args!(
                             "(not kept in history: longer than {} characters as one line)", MAX_LINE));
                     }
                     if let (false, Some(h)) = (line_reads_secret(entry), keep) {
@@ -991,7 +1033,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     last_result = match kind {
                         Typed::Command => execute(&ctx, entry, &mut cwd, last_result, 0, &mut Out::Console),
                         Typed::Language => run_typed(&ctx, &mut cwd, entry),
-                        Typed::Refuse(why) => { gs::io::println(ctx, why); Err(ShellError::Unknown) }
+                        Typed::Refuse(why) => { term::println(ctx, why); Err(ShellError::Unknown) }
                     };
                     ctx.end_command();
                     // A typed command that failed makes a system sound - only here, at the prompt, never
@@ -1013,7 +1055,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 line.cur = 0;
                 line.prompt = PROMPT;
                 nav = hist.len();
-                gs::io::print(ctx, PROMPT);
+                term::print(ctx, PROMPT);
             }
             0x1B => {
                 // Escape: either a bare ESC (the Escape key → clear the line) or the start
@@ -1028,8 +1070,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             // Esc on an empty `...>` line abandons the block (`backlog/fixed/105`): none of it runs.
                             pending.len = 0;
                             line.prompt = PROMPT;
-                            gs::io::print(ctx, "\r\ngsh: block abandoned - nothing ran\r\n");
-                            gs::io::print(ctx, PROMPT);
+                            term::print(ctx, "\r\ngsh: block abandoned - nothing ran\r\n");
+                            term::print(ctx, PROMPT);
                         } else {
                             line.clear(&ctx); // bare ESC → clear line
                         }
@@ -1054,14 +1096,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             }
             0x03 => {
                 // Ctrl-C - clear line
-                gs::io::println(ctx, "^C");
+                term::println(ctx, "^C");
                 line.len = 0;
                 line.cur = 0;
                 // ... and a block being typed is abandoned with it (`backlog/fixed/105`).
                 pending.len = 0;
                 line.prompt = PROMPT;
                 nav = hist.len();
-                gs::io::print(ctx, PROMPT);
+                term::print(ctx, PROMPT);
             }
             b if b >= 0x20 && b < 0x7f => line.insert(&ctx, b),
             _ => {}
@@ -1078,14 +1120,14 @@ fn run_help_key(
     last_result: &mut Result<(), ShellError>,
     line: &mut Line,
 ) {
-    gs::io::print(ctx, "\r\n");
+    term::print(ctx, "\r\n");
     ctx.begin_command();
     *last_result = execute(ctx, b"help", cwd, *last_result, 0, &mut Out::Console);
     ctx.end_command();
-    gs::io::print(ctx, line.prompt);
+    term::print(ctx, line.prompt);
     line.cur = line.len; // cursor at end after the reprint
     if line.len > 0 {
-        gs::io::print(ctx, core::str::from_utf8(line.bytes()).unwrap_or(""));
+        term::print(ctx, core::str::from_utf8(line.bytes()).unwrap_or(""));
     }
 }
 
@@ -1224,6 +1266,8 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
     let bytes = line.bytes();
     let tok_start = bytes.iter().rposition(|&b| b == b' ').map(|s| s + 1).unwrap_or(0);
     let seg_start = bytes[..tok_start].iter().rposition(|&b| b == b'|').map(|i| i + 1).unwrap_or(0);
+    // `repeat count 3 read /pa<Tab>`: what is being typed belongs to `read`, so it is completed as `read`'s.
+    let seg_start = repeated_command(bytes, seg_start, tok_start);
     // The token is the segment's COMMAND if only spaces sit between the segment start and it.
     let is_command = bytes[seg_start..tok_start].iter().all(|&b| b == b' ');
     // Does this segment's command take FILE PATHS as arguments? A service-name / number / keyword
@@ -1232,6 +1276,14 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
     // landing on the rounds arg). Computed here while `bytes` is borrowed, before any mutating call.
     let seg_cmd = bytes[seg_start..].split(|&b| b == b' ').find(|w| !w.is_empty());
     let is_no_path = seg_cmd.map(|c| NO_PATH_CMDS.iter().any(|k| k.as_bytes() == c)).unwrap_or(false);
+    let file = file_here(&bytes[seg_start..tok_start], seg_start > 0 && bytes[seg_start - 1] == b'|');
+    // `delete a,b,c`: the name being typed is the one after the last comma.
+    let name_start = match (file, seg_cmd) {
+        (Some(_), Some(b"delete" | b"mkdir" | b"fmt")) =>
+            bytes[tok_start..].iter().rposition(|&b| b == b',').map_or(tok_start, |i| tok_start + i + 1),
+        _ => tok_start,
+    };
+    let folders = seg_cmd == Some(b"cd".as_slice());
 
     if is_command {
         // Command names = built-in utilities + system-library scripts (both are typed by name).
@@ -1240,8 +1292,80 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
         for &u in UTILS { if n < names.len() { names[n] = u; n += 1; } }
         for &(lib, _) in LIBRARY { if n < names.len() { names[n] = lib; n += 1; } }
         complete_from_list(ctx, line, tok_start, &names[..n]);     // command name (after a `|` too)
+    } else if let Some(words) = file {
+        // A file belongs here: files, and the words that may stand in the same place. Neither fits what was typed
+        // (`dir hel`) → the keywords every command answers.
+        if !complete_path(ctx, line, cwd, name_start, words, folders) { complete_keyword(ctx, line, seg_start, tok_start); }
     } else if !complete_keyword(ctx, line, seg_start, tok_start) && !is_no_path {
-        complete_path(ctx, line, cwd, tok_start);                 // not a keyword and takes paths → file path
+        complete_path(ctx, line, cwd, tok_start, &[], false);     // not a keyword and takes paths → file path
+    }
+}
+
+/// Where the command `repeat` runs begins, when the token being typed is past `repeat`'s own words
+/// (`repeat [count N] [wait S] <command ...>`); otherwise `seg_start`, and `repeat` completes as itself.
+fn repeated_command(bytes: &[u8], seg_start: usize, tok_start: usize) -> usize {
+    // The word at or after `from`, among those finished before the token, and where it starts.
+    let word = |from: usize| -> (usize, &[u8]) {
+        let at = (from..tok_start).find(|&i| bytes[i] != b' ').unwrap_or(tok_start);
+        let end = (at..tok_start).find(|&i| bytes[i] == b' ').unwrap_or(tok_start);
+        (at, &bytes[at..end])
+    };
+    let (at, first) = word(seg_start);
+    if first != b"repeat" { return seg_start; }
+    let mut from = at + first.len();
+    let mut own = false;                                  // has `repeat` been given `count N` or `wait S`?
+    // `count` and `wait`, once each: a third pass finds the command.
+    for _ in 0..3 {
+        let (at, w) = word(from);
+        if w.is_empty() { return if own { tok_start } else { seg_start }; }
+        if w != b"count" && w != b"wait" { return at; }
+        let (n_at, n) = word(at + w.len());
+        if n.is_empty() { return seg_start; }             // its number is what is being typed
+        from = n_at + n.len();
+        own = true;
+    }
+    seg_start
+}
+
+/// Does a FILE belong at the position being typed? `Some` with the words that may stand there instead (none, for
+/// most), `None` when no file does or the command's own tables decide. `before` is the command and the words already
+/// typed after it; `piped` says its input comes from a `|`, where a filter takes no file.
+///
+/// One row for each PLACE, because a command that takes a file in one place takes a number or a service in another:
+/// `chaos max-carnage all-services ` wants a number, `chaos kill-storm fs save ` wants a file (`backlog/153`).
+fn file_here(before: &[u8], piped: bool) -> Option<&'static [&'static str]> {
+    let mut w = before.split(|&b| b == b' ').filter(|w| !w.is_empty());
+    let cmd = w.next()?;
+    let mut a: [&[u8]; 4] = [b""; 4];
+    let mut n = 0usize;
+    let mut last: &[u8] = b"";
+    for x in w {
+        if n < a.len() { a[n] = x; }
+        n += 1;
+        last = x;
+    }
+    match (cmd, n) {
+        // The report of a long run, wherever its `save` comes.
+        (b"chaos" | b"selfcheck" | b"run" | b"scrollback", _) if last == b"save" => Some(&[]),
+        (b"dir", 0) => Some(&["bytes"]),
+        (b"write", 0) => Some(&["append", "prepend"]),
+        (b"write", 1) if a[0] == b"append" || a[0] == b"prepend" => Some(&[]),
+        (b"fmt", 0) => Some(&["check"]),
+        (b"fmt", 1) if a[0] == b"check" => Some(&[]),
+        (b"sort", 0) if !piped => Some(&["reverse"]),
+        (b"sort", 1) if !piped && a[0] == b"reverse" => Some(&[]),
+        (b"fcap", 0) => Some(&["reuse", "gsreuse", "abandon"]),
+        (b"copy" | b"move", 0 | 1) => Some(&[]),
+        (b"cd" | b"mkdir" | b"delete" | b"seal" | b"upload", 0) => Some(&[]),
+        (b"run", 1) => Some(&["save"]),
+        (b"find", 1) => Some(&[]),
+        (b"download", 2) if a[1] == b"to" => Some(&[]),
+        (b"hardware", 1) if a[0] == b"compare" => Some(&[]),
+        (b"godspeed", 1) if a[0] == b"install" || a[0] == b"inspect" => Some(&[]),
+        (b"events", 2) if a[0] == b"persist" && a[1] == b"start" => Some(&[]),
+        (b"remote", 2) if a[0] == b"keys" && a[1] == b"add" => Some(&[]),
+        (b"restart", 2) if a[1] == b"with" => Some(&[]),
+        _ => None,
     }
 }
 
@@ -1255,7 +1379,7 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
 /// same commit; a path-taking utility is left out. Opting out of path completion is explicit + per-command.
 const NO_PATH_CMDS: &[&str] = &[
     "chaos", "kill", "spawn", "restart", "ping", "net", "drives", "observe", "date", "uptime",
-    "wait", "repeat", "whatis", "busiest", "random", "gpio", "events", "trace", "tcp", "serve", "cores", "fcap",
+    "wait", "repeat", "whatis", "busiest", "random", "gpio", "events", "trace", "tcp", "cores", "fcap",
     // A binding's name is not a path (`backlog/fixed/105`).
     "session",
     // Take no argument at all, so nothing to complete.
@@ -1310,17 +1434,18 @@ const SELFCHECK_WORDS: [&str; SELFCHECK_PARTS.len() + 3] = {
 const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("selfcheck", &SELFCHECK_WORDS),
     ("observe", &["now"]),
+    ("about",   &["sbom"]),
     ("session", &["forget", "clear"]),
     ("ask",     &["evidence"]),
     ("godspeed", &["search", "info", "inspect", "fetch", "list", "verify", "remove", "install", "plan", "resolve", "uninstall", "upgrade", "cleanup", "trust", "registry", "config", "check"]),
     // `cores ticks` and `fcap reuse`/`gsreuse` were in no completion table (`backlog/fixed/80` H21).
     ("cores",   &["ticks"]),
-    ("fcap",    &["reuse", "gsreuse"]),
+    ("fcap",    &["reuse", "gsreuse", "abandon"]),
     ("events",  &["failures", "ipc", "log", "metrics", "persist", "status"]),
     ("trace",   &["blocked", "chain", "deps", "endpoint", "endpoints"]),
     ("busiest", &["mem", "restarts", "queue"]),
     ("date",    &["epoch", "sync"]),
-    ("net",     &["dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
+    ("net",     &["list", "listen", "use", "dns", "stats", "arp", "scan", "renew", "lease", "speed"]),
     ("drives",  &["flash", "label", "reset", "check", "scrub"]),
     ("wifi",    &["scan", "list", "join", "leave", "status", "info", "debug", "forget", "stored", "radio", "hardware"]),
     // Only the verbs that are BUILT: completing one that answers "not built yet" would teach a word
@@ -1346,6 +1471,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     // fails a help row whose literal first word Tab does not reach, so the next one cannot drift in.
     ("shutdown", &["now", "status", "cancel"]),
     ("reboot",  &["now", "status", "cancel"]),
+    ("remote",  &["status", "on", "off", "keys", "config"]),
     ("assert",  &["ok", "fails", "fails-with"]),
     ("background", &["copy", "delete", "drives", "churn"]),
     ("fmt",     &["check"]),
@@ -1379,6 +1505,7 @@ const PRODUCER_COLS: &[(&str, &[&str])] = &[
     // columns `examples/roster` and `build_uptime_table` build.
     ("roster",  &["name", "role", "seat"]),
     ("uptime",  &["uptime", "seconds"]),
+    ("about",   &["name", "version", "licence", "kind"]),
 ];
 
 /// Pipe stages whose first argument is a COLUMN of the row flowing into them.
@@ -1395,6 +1522,7 @@ const COLUMN_STAGES: &[&str] = &["where", "select", "sort", "sum", "min", "max",
 /// completion table that carries its own copy of the service names is one more place for them to
 /// drift - the exact complaint `CHAOS_RESTARTABLE`'s own comment makes about the other three copies.
 const SUBCMD_SECOND: &[(&str, &str, &[&str])] = &[
+    ("net", "use", &["wifi", "auto"]),
     ("events", "persist",      &["start", "stop", "status"]),
     ("events", "log",          &["boot"]),
     // The storms take a SERVICE, and a misspelt service name is refused with a list - so completing
@@ -1408,6 +1536,9 @@ const SUBCMD_SECOND: &[(&str, &str, &[&str])] = &[
     // The radios by name (`wifi_radio_service`), and `use` to choose between them.
     ("wifi",   "hardware",     &["onboard", "usb", "use"]),
     ("audio",  "off",          &["hard"]),
+    ("remote", "on",           &["port"]),
+    ("remote", "keys",         &["add", "wait", "remove"]),
+    ("remote", "config",       &["edit"]),
     ("audio",  "debug",        &audio_wire::DEBUG_VIEWS),
     ("audio",  "system",       &["sounds"]),
     ("wifi",   "debug",        &["events", "stats", "firmware", "transport", "trace"]),
@@ -1531,7 +1662,11 @@ const SUBCMD_TRAILING: &[(&str, &[&str])] = &[
     ("mkdir",  &["parents"]),
     ("copy",   &["recursive"]),
     ("delete", &["recursive"]),
+    ("seal",   &["yes"]),
+    ("upload", &["to", "post"]),
+    ("download", &["to"]),
     ("dir",     &["bytes"]),
+    ("hardware", &["debug", "off", "on"]),
 ];
 
 /// Complete the current token (`tok_start..end`) as a subcommand keyword of its segment's command.
@@ -1560,8 +1695,8 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
     // `chaos max-carnage <target> <rounds> <tab>`: complete the optional confirm-skip word. Per
     // utilities/0_conventions.md 5, a subcommand that does not complete is one the operator has to
     // already know about - which is what makes typing words as cheap as flags.
-    if "chaos".as_bytes() == cmd && prior == 3 && words.clone().next() == Some("max-carnage".as_bytes()) {
-        return complete_from_list(ctx, line, tok_start, &["yes"]);
+    if "chaos".as_bytes() == cmd && prior >= 3 && words.clone().next() == Some("max-carnage".as_bytes()) {
+        return complete_from_list(ctx, line, tok_start, &["yes", "verify", "pace", "from", "seed"]);
     }
 
     // `kill <svc>[,svc,...]`: complete a service name plus the `all-services` keyword. kill takes a
@@ -1620,6 +1755,11 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
 
     // `ping [count N] [bytes N] <ip>`: the option keywords may appear in either order before the IP, so
     // complete them at ANY position where the token prefix-matches one not already used (not just first).
+    // `restart <name> with <file>`, which only a development image has (CLAUDE.md 14.1).
+    if cfg!(development) && "restart".as_bytes() == cmd && prior == 1 {
+        return complete_from_list(ctx, line, tok_start, &["with"]);
+    }
+
     if "ping".as_bytes() == cmd {
         const PING_OPTS: &[&str] = &["count", "bytes", "version", "help"];
         // Room for every option: a 2-slot array dropped `version` and `help` (`backlog/fixed/80` H14).
@@ -1740,9 +1880,8 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
         }
     }
 
-    if let Some((_, cands)) = SUBCMD_FIRST.iter().find(|(c, _)| c.as_bytes() == cmd) {
-        // First-argument keyword only: a later arg is a path/value (e.g. `write append /f`), not a key.
-        if prior != 0 { return false; }
+    // First-argument keyword only: a later arg is a path/value (e.g. `write append /f`) or a trailing word (below).
+    if let Some((_, cands)) = SUBCMD_FIRST.iter().find(|(c, _)| prior == 0 && c.as_bytes() == cmd) {
         // Append the universal `version` + `help` subcommands (deduped) so every utility completes
         // them, not just its specific keywords. A dual command (write/sort/match) whose token matches
         // no keyword returns false here and falls through to path completion.
@@ -1804,7 +1943,7 @@ fn fill_keyword(ctx: &ShellCtx, line: &mut Line, tok_start: usize, name: &str, c
 fn keyword_menu(ctx: &ShellCtx, line: &mut Line, tok_start: usize, cands: &[&str]) {
     let n = cands.len();
     let shown = n.min(9);
-    gs::io::print(ctx, "\r\n");
+    term::print(ctx, "\r\n");
     for k in 0..shown {
         let mut row = [0u8; 48];
         let mut p = 0usize;
@@ -1813,12 +1952,12 @@ fn keyword_menu(ctx: &ShellCtx, line: &mut Line, tok_start: usize, cands: &[&str
         let take = name.len().min(row.len() - p - 3);
         row[p..p + take].copy_from_slice(&name[..take]); p += take;
         row[p] = b' '; p += 1; row[p] = b' '; p += 1;
-        gs::io::print(ctx, core::str::from_utf8(&row[..p]).unwrap_or(""));
+        term::print(ctx, core::str::from_utf8(&row[..p]).unwrap_or(""));
     }
-    if n > shown { gs::io::print(ctx, "(type more to narrow) "); }
-    gs::io::print(ctx, "\r\n");
-    gs::io::print(ctx, line.prompt);
-    gs::io::print(ctx, str_of(line.bytes()));
+    if n > shown { term::print(ctx, "(type more to narrow) "); }
+    term::print(ctx, "\r\n");
+    term::print(ctx, line.prompt);
+    term::print(ctx, str_of(line.bytes()));
     let mut idx = usize::MAX;
     loop {
         let key = ctx.console_read();
@@ -1846,7 +1985,10 @@ struct PathHit { off: usize, len: usize, is_dir: bool }
 /// dir, ` ` for a file); several → fill the common prefix, print a numbered menu, then **digit**
 /// selects or **Tab** cycles to the next candidate (any other key keeps the line). No new authority
 /// - the shell already holds the `fs` LIST_DIR cap (the same `dir` uses).
-fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
+///
+/// `words` are offered beside the files, first (`write ` takes `append` or a file); `folders` leaves files out (`cd`).
+/// True when there was something to offer.
+fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize, words: &[&str], folders: bool) -> bool {
     let bytes = line.bytes();
     let token = &bytes[tok_start..];
     // dir part (everything up to and including the last '/') and the leaf being typed.
@@ -1861,7 +2003,7 @@ fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
     } else {
         match resolve_path(cwd.as_str(), core::str::from_utf8(dir_in_tok).unwrap_or("/"), &mut dirbuf) {
             Some(n) => &dirbuf[..n],
-            None => return,
+            None => return false,
         }
     };
     // `rbuf` holds the MATCHED NAMES, packed - not a copy of the reply block.
@@ -1874,13 +2016,21 @@ fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
     let mut w = 0usize;
     let mut hits = [PathHit { off: 0, len: 0, is_dir: false }; 32];
     let mut n = 0usize;
+    for k in words {
+        if dir_in_tok.is_empty() && k.as_bytes().starts_with(leaf) {
+            rbuf[w..w + k.len()].copy_from_slice(k.as_bytes());
+            hits[n] = PathHit { off: w, len: k.len(), is_dir: false };
+            w += k.len();
+            n += 1;
+        }
+    }
     // `list_dir` walks the pages and decodes the entries; completion keeps only the decision about
     // which names it can offer. A failed listing means no menu - there is nothing useful to say at a
     // half-typed prompt, and a completion that interrupts to complain is worse than one that does
     // nothing.
     let mut g = ctx.fs();
     let walked = g.list_dir(dirpath, |e| {
-        if e.name.starts_with(leaf) && n < hits.len() && w + e.name.len() <= rbuf.len() {
+        if e.name.starts_with(leaf) && (e.is_dir || !folders) && n < hits.len() && w + e.name.len() <= rbuf.len() {
             rbuf[w..w + e.name.len()].copy_from_slice(e.name);
             hits[n] = PathHit { off: w, len: e.name.len(), is_dir: e.is_dir };
             w += e.name.len();
@@ -1891,14 +2041,13 @@ fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
         n < hits.len()
     });
     ctx.fs_tag.set(g.tag());
-    if walked.is_err() { return; }
-    if n == 0 { return; }
+    if n == 0 || (walked.is_err() && words.is_empty()) { return false; }
     let base_len = tok_start + dir_in_tok.len();      // the line is fixed up to here
 
     if n == 1 {
         let h = hits[0];
         fill_path(ctx, line, base_len, &rbuf[h.off..h.off + h.len], Some(h.is_dir));
-        return;
+        return true;
     }
     // Several: fill the longest common prefix first (often resolves enough on its own).
     let lcp = path_lcp(&rbuf, &hits[..n]);
@@ -1907,6 +2056,7 @@ fn complete_path(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd, tok_start: usize) {
         fill_path(ctx, line, base_len, &rbuf[h.off..h.off + lcp], None); // no sep - still ambiguous
     }
     path_menu(ctx, line, base_len, &rbuf, &hits[..n]);
+    true
 }
 
 /// Length of the longest common prefix shared by all matched names.
@@ -1940,7 +2090,7 @@ fn fill_path(ctx: &ShellCtx, line: &mut Line, base_len: usize, name: &[u8], sep:
 fn path_menu(ctx: &ShellCtx, line: &mut Line, base_len: usize, rbuf: &[u8; 512], hits: &[PathHit]) {
     let n = hits.len();
     let shown = n.min(9);
-    gs::io::print(ctx, "\r\n");
+    term::print(ctx, "\r\n");
     for k in 0..shown {
         let h = hits[k];
         let mut row = [0u8; 48];
@@ -1950,12 +2100,12 @@ fn path_menu(ctx: &ShellCtx, line: &mut Line, base_len: usize, rbuf: &[u8; 512],
         row[p..p + take].copy_from_slice(&rbuf[h.off..h.off + take]); p += take;
         if h.is_dir && p < row.len() { row[p] = b'/'; p += 1; } // dir cue
         row[p] = b' '; p += 1; row[p] = b' '; p += 1;
-        gs::io::print(ctx, core::str::from_utf8(&row[..p]).unwrap_or(""));
+        term::print(ctx, core::str::from_utf8(&row[..p]).unwrap_or(""));
     }
-    if n > shown { gs::io::print(ctx, "(type more to narrow) "); }
-    gs::io::print(ctx, "\r\n");
-    gs::io::print(ctx, line.prompt);
-    gs::io::print(ctx, str_of(line.bytes()));
+    if n > shown { term::print(ctx, "(type more to narrow) "); }
+    term::print(ctx, "\r\n");
+    term::print(ctx, line.prompt);
+    term::print(ctx, str_of(line.bytes()));
 
     let mut idx = usize::MAX; // MAX = no candidate filled yet (showing the common-prefix)
     loop {
@@ -2140,7 +2290,7 @@ impl Line {
     /// `erase` is passed only when the line SHRANK (backspace, delete), which is the only case that
     /// leaves a stale cell to the right of the reprinted tail. An insert grows the line, so the erase
     /// is pure cost there - and it was being paid on every single character typed.
-    fn echo_edit(&self, ctx: &ServiceContext, lead: &[u8], erase: bool) {
+    fn echo_edit(&self, ctx: &ShellCtx, lead: &[u8], erase: bool) {
         let t = self.len - self.cur;
         // `console_write` caps a message at 256 bytes, so a tail too long to batch falls back to the
         // unbatched path below - correct, just chattier, and only reachable when editing near the
@@ -2160,24 +2310,24 @@ impl Line {
                 b[n] = 0x08;
                 n += 1;
             }
-            if n > 0 { gs::io::print(ctx, core::str::from_utf8(&b[..n]).unwrap_or("")); }
+            if n > 0 { term::print(ctx, core::str::from_utf8(&b[..n]).unwrap_or("")); }
             return;
         }
-        if !lead.is_empty() { gs::io::print(ctx, core::str::from_utf8(lead).unwrap_or("")); }
-        if t > 0 { gs::io::print(ctx, core::str::from_utf8(&self.buf[self.cur..self.len]).unwrap_or("")); }
-        if erase { gs::io::print(ctx, "\x1b[K"); }
-        for _ in 0..t { gs::io::print(ctx, "\x08"); }
+        if !lead.is_empty() { term::print(ctx, core::str::from_utf8(lead).unwrap_or("")); }
+        if t > 0 { term::print(ctx, core::str::from_utf8(&self.buf[self.cur..self.len]).unwrap_or("")); }
+        if erase { term::print(ctx, "\x1b[K"); }
+        for _ in 0..t { term::print(ctx, "\x08"); }
     }
 
     /// Insert a printable byte at the cursor.
-    fn insert(&mut self, ctx: &ServiceContext, b: u8) {
+    fn insert(&mut self, ctx: &ShellCtx, b: u8) {
         if self.len >= MAX_LINE {
             // The line is full. Say so instead of swallowing the keystroke: a limit that drops input
             // with no sign of it reads as a broken keyboard ("there seems to be a typing boundary"),
             // and a ceiling reached LOUDLY is the point of having a fixed one at all (§26.6/§26.7).
             // BEL is what a terminal expects here - serial rings it, the framebuffer console ignores
             // it - so the line being edited is never disturbed.
-            gs::io::print(ctx, "\x07");
+            term::print(ctx, "\x07");
             return;
         }
         let mut i = self.len;
@@ -2191,7 +2341,7 @@ impl Line {
     }
 
     /// Delete the character before the cursor (Backspace).
-    fn backspace(&mut self, ctx: &ServiceContext) {
+    fn backspace(&mut self, ctx: &ShellCtx) {
         if self.cur == 0 { return; }
         for i in self.cur..self.len { self.buf[i - 1] = self.buf[i]; }
         self.len -= 1;
@@ -2202,29 +2352,29 @@ impl Line {
     }
 
     /// Delete the character at the cursor (the Delete key - forward delete).
-    fn delete(&mut self, ctx: &ServiceContext) {
+    fn delete(&mut self, ctx: &ShellCtx) {
         if self.cur >= self.len { return; }
         for i in (self.cur + 1)..self.len { self.buf[i - 1] = self.buf[i]; }
         self.len -= 1;
         self.echo_edit(ctx, b"", true);
     }
 
-    fn left(&mut self, ctx: &ServiceContext) {
-        if self.cur > 0 { self.cur -= 1; gs::io::print(ctx, "\x08"); }
+    fn left(&mut self, ctx: &ShellCtx) {
+        if self.cur > 0 { self.cur -= 1; term::print(ctx, "\x08"); }
     }
-    fn right(&mut self, ctx: &ServiceContext) {
+    fn right(&mut self, ctx: &ShellCtx) {
         if self.cur < self.len {
             let s = [self.buf[self.cur]];
-            gs::io::print(ctx, core::str::from_utf8(&s).unwrap_or("")); // reprint = move right
+            term::print(ctx, core::str::from_utf8(&s).unwrap_or("")); // reprint = move right
             self.cur += 1;
         }
     }
-    fn home(&mut self, ctx: &ServiceContext) {
-        while self.cur > 0 { self.cur -= 1; gs::io::print(ctx, "\x08"); }
+    fn home(&mut self, ctx: &ShellCtx) {
+        while self.cur > 0 { self.cur -= 1; term::print(ctx, "\x08"); }
     }
-    fn end(&mut self, ctx: &ServiceContext) {
+    fn end(&mut self, ctx: &ShellCtx) {
         if self.cur < self.len {
-            gs::io::print(ctx, core::str::from_utf8(&self.buf[self.cur..self.len]).unwrap_or(""));
+            term::print(ctx, core::str::from_utf8(&self.buf[self.cur..self.len]).unwrap_or(""));
             self.cur = self.len;
         }
     }
@@ -2246,13 +2396,13 @@ impl Line {
         // CHA cannot drift: it names the column outright, so the erase always starts at the true
         // start of the typed text and the prompt itself is preserved (which is why this is not a
         // carriage return + reprint - a second prompt is indistinguishable from a real one).
-        gs::io::print(ctx, REDRAW);
+        term::print(ctx, REDRAW);
         self.cur = 0;
         let n = new.len().min(MAX_LINE);
         self.buf[..n].copy_from_slice(&new[..n]);
         self.len = n;
         self.cur = n;
-        if n > 0 { gs::io::print(ctx, core::str::from_utf8(&self.buf[..n]).unwrap_or("")); }
+        if n > 0 { term::print(ctx, core::str::from_utf8(&self.buf[..n]).unwrap_or("")); }
     }
 
     /// Clear to an empty line (cursor at 0), erasing what was shown.
@@ -2264,12 +2414,12 @@ impl Line {
     /// assumes the prompt is still on the screen. It is not - `scrollback` clears on the way out,
     /// the same as `help` and `edit` - so the prompt has to be printed, not jumped to.
     fn reprint(&self, ctx: &ShellCtx) {
-        gs::io::print(ctx, self.prompt);
+        term::print(ctx, self.prompt);
         if self.len > 0 {
-            gs::io::print(ctx, core::str::from_utf8(&self.buf[..self.len]).unwrap_or(""));
+            term::print(ctx, core::str::from_utf8(&self.buf[..self.len]).unwrap_or(""));
         }
         // Back to where the cursor actually was, not to the end of the text.
-        for _ in self.cur..self.len { gs::io::print(ctx, "\x08"); }
+        for _ in self.cur..self.len { term::print(ctx, "\x08"); }
     }
 }
 
@@ -2291,7 +2441,7 @@ impl Line {
 /// The prompt is the user's interface and must exist from the moment the shell runs. Everything else -
 /// USB enumeration, the disk, the clock - comes up behind it, and the prompt simply works when it
 /// does.
-fn input_driver_announced(ctx: &ServiceContext) -> bool {
+fn input_driver_announced(ctx: &ShellCtx) -> bool {
     ctx.input_ready()
 }
 
@@ -2383,7 +2533,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
     // script's `drives check` stays in the shell, because detaching it would let the script run on past it.
     let typed = ctx.typed.replace(false) && depth == 0 && matches!(*out, Out::Console);
     let Ok(s) = core::str::from_utf8(line) else {
-        gs::io::println(ctx, "shell: invalid input");
+        term::println(ctx, "shell: invalid input");
         return Err(ShellError::Unknown);
     };
     let s = s.trim();
@@ -2414,7 +2564,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         // gate that is added can also be skipped.
         if args[1] == "help" {
             if !util_help(ctx, args[0]) {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "{}: no help block - this is a bug, not a command without help", args[0]));
                 return Err(ShellError::Unknown);
             }
@@ -2436,7 +2586,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
     // Commands on the Ok/Err Result model (converted incrementally). These `return` their result.
     match args[0] {
         "read" => return if argc < 2 {
-            gs::io::println(ctx, "usage: read <path>");
+            term::println(ctx, "usage: read <path>");
             Err(ShellError::Unknown)
         } else {
             cmd_read(ctx, cwd, args[1], out)
@@ -2452,11 +2602,11 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "session" => return cmd_session(ctx, s["session".len()..].trim(), out),
         "run" => {
             if depth > 0 {
-                gs::io::println(ctx, "run: a script cannot run another script, and neither can `repeat` or `assert` (no nesting)");
+                term::println(ctx, "run: a script cannot run another script, and neither can `repeat` or `assert` (no nesting)");
                 return Err(ShellError::Unknown);
             }
             if argc < 2 {
-                gs::io::println(ctx, "usage: run <path> [args...]  |  run <path> save <path>");
+                term::println(ctx, "usage: run <path> [args...]  |  run <path> save <path>");
                 return Err(ShellError::Unknown);
             }
             // Optional `save <path>` streams the run REPORT to a file (the utility writes its own
@@ -2488,7 +2638,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "clear"   => cmd_clear(ctx),
         "echo"    => cmd_echo(ctx, strip_quotes(s["echo".len()..].trim()), out),
         "input"   => { run_input(ctx, s["input".len()..].trim(), out); Ok(()) }
-        "about"   => cmd_about(ctx, out),
+        "about"   => cmd_about(ctx, s["about".len()..].trim(), out),
         "version" => cmd_version_os(ctx, out),
         "mem"     => cmd_mem(ctx, out),
         "cores"   => cmd_cores(ctx, if argc >= 2 { args[1] } else { "" }, out),
@@ -2503,9 +2653,11 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         // `net speed` takes the folder this was typed in, for `net speed config edit`'s editor.
         "net" if split_first(s["net".len()..].trim()).0 == "speed" =>
             net_speed(ctx, cwd, split_first(s["net".len()..].trim()).1.trim()),
+        "net" if argc >= 2 && args[1] == "listen" => net_listen(ctx, &args[1..argc], out),
         "net"     => cmd_net(ctx, s["net".len()..].trim(), out),
         "wifi"    => cmd_wifi(ctx, s["wifi".len()..].trim(), out),
         "audio"   => cmd_audio(ctx, cwd, s["audio".len()..].trim(), out),
+        "remote"  => cmd_remote(ctx, cwd, s["remote".len()..].trim(), out),
         "hardware" => cmd_hardware(ctx, cwd, s["hardware".len()..].trim(), out),
         "ask"     => cmd_ask(ctx, s["ask".len()..].trim()),
         "godspeed" => cmd_godspeed(ctx, cwd, s["godspeed".len()..].trim()),
@@ -2514,7 +2666,6 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "ping"    => cmd_ping(ctx, s["ping".len()..].trim(), out),
         "sock"    => cmd_sock(ctx, out),
         "tcp"     => cmd_tcp(ctx, &args[..argc], out),
-        "serve"   => cmd_serve(ctx, &args[..argc], out),
         "uptime"  => cmd_uptime(ctx),
         "random"  => cmd_random(ctx, if argc >= 2 { args[1] } else { "" }, out),
         "gpio"    => cmd_gpio(ctx, if argc >= 2 { args[1] } else { "" }, if argc >= 3 { args[2] } else { "" }),
@@ -2526,26 +2677,30 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "roster"  => cmd_roster(ctx),
         // No argument → show the shell's OWN capabilities (authority is explicit; the shell can
         // inspect itself like any other service). `caps <bogus>` → Err(FileNotFound).
-        "caps"    => if argc < 2 { cmd_caps(ctx, "shell") } else { cmd_caps(ctx, args[1]) },
+        "caps"    => if argc < 2 { cmd_caps(ctx, ctx.name()) } else { cmd_caps(ctx, args[1]) },
         // service-control - on the Result model: `assert fails spawn supervisor` holds (a
         // protected core service is `Err(Denied)`); a missing arg is a usage `Err`.
         "spawn"   => {
-            if argc < 2 { gs::io::println(ctx, "usage: spawn <svc> | <svc>,<svc>,...   (e.g. spawn ping,pong)"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: spawn <svc> | <svc>,<svc>,...   (e.g. spawn ping,pong)"); Err(ShellError::Unknown) }
             else { cmd_spawn(ctx, args[1]) }
         }
         // Phase-0 naming-migration diagnostics (docs/naming-design.md).
         "spawncap" => {
-            if argc < 2 { gs::io::println(ctx, "usage: spawncap <name>"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: spawncap <name>"); Err(ShellError::Unknown) }
             else { cmd_spawncap(ctx, args[1]) }
         }
         "spawnwired" => cmd_spawnwired(ctx),
         "kill"    => {
-            if argc < 2 { gs::io::println(ctx, "usage: kill <svc> | <svc>,<svc>,... | all-services   ('help kill' for detail)"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: kill <svc> | <svc>,<svc>,... | all-services   ('help kill' for detail)"); Err(ShellError::Unknown) }
             else { cmd_kill(ctx, args[1]) }
         }
         "restart" => {
-            if argc < 2 { gs::io::println(ctx, "usage: restart <name> [core]"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: restart <name> [core]"); Err(ShellError::Unknown) }
             else {
+                #[cfg(development)]
+                if argc >= 3 && args[2] == "with" {
+                    return cmd_replace(ctx, cwd, args[1], if argc == 4 { args[3] } else { "" });
+                }
                 let core = if argc >= 3 { parse_u32(args[2]) } else { None };
                 cmd_restart(ctx, args[1], core)
             }
@@ -2566,27 +2721,27 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "write"   => cmd_write(ctx, cwd, s["write".len()..].trim()),
         "fmt"     => cmd_fmt(ctx, cwd, s["fmt".len()..].trim()),
         "mkdir"   => {
-            if argc < 2 { gs::io::println(ctx, "usage: mkdir <path> [parents]"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: mkdir <path> [parents]"); Err(ShellError::Unknown) }
             else { cmd_mkdir(ctx, cwd, args[1], argc >= 3 && args[2] == "parents") }
         }
         "cd"      => cmd_cd(ctx, cwd, if argc >= 2 { args[1] } else { HOME }),
         // `home`: the plain word for what a bare `cd` does. Bare `cd` means "go home" on Unix and "say where
         // I am" on Windows, so a word that cannot be read two ways is the one help advertises.
         "home"    => if argc > 1 {
-            gs::io::println(ctx, "home: takes no argument - it goes to your home folder, /users/default");
+            term::println(ctx, "home: takes no argument - it goes to your home folder, /users/default");
             Err(ShellError::Unknown)
         } else {
             cmd_cd(ctx, cwd, HOME)
         },
         "pwd"     => if argc > 1 {
-            gs::io::println(ctx, "pwd: takes no argument - it prints the folder you are in");
+            term::println(ctx, "pwd: takes no argument - it prints the folder you are in");
             Err(ShellError::Unknown)
         } else {
-            gs::io::println(ctx, cwd.as_str());
+            term::println(ctx, cwd.as_str());
             Ok(())
         },
         "copy"    => {
-            if argc < 3 { gs::io::println(ctx, "usage: copy <src> <dst> [recursive]"); Err(ShellError::Unknown) }
+            if argc < 3 { term::println(ctx, "usage: copy <src> <dst> [recursive]"); Err(ShellError::Unknown) }
             else if argc >= 4 && args[3] == "recursive" { cmd_copy_tree(ctx, cwd, args[1], args[2]) }
             else if typed { copy_typed(ctx, cwd, args[1], args[2]) }
             else { cmd_copy(ctx, cwd, args[1], args[2]) }
@@ -2594,40 +2749,40 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "background" => cmd_background(ctx, cwd, &args, argc),
         "jobs"    => {
             if argc >= 2 && args[1] == "quit" {
-                if argc < 3 { gs::io::println(ctx, "usage: jobs quit <job>"); Err(ShellError::Unknown) }
+                if argc < 3 { term::println(ctx, "usage: jobs quit <job>"); Err(ShellError::Unknown) }
                 else { cmd_jobs_quit(ctx, args[2]) }
             } else { cmd_jobs(ctx, out) }
         }
         "foreground" => {
-            if argc < 2 { gs::io::println(ctx, "usage: foreground <job>"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: foreground <job>"); Err(ShellError::Unknown) }
             else { cmd_foreground(ctx, args[1]) }
         }
         "churn"   => {
-            if argc < 2 { gs::io::println(ctx, "usage: churn <seconds> | churn verify | churn tear | churn reset"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: churn <seconds> | churn verify | churn tear | churn reset"); Err(ShellError::Unknown) }
             else if args[1] == "verify" { cmd_churn_verify(ctx, out) }
             else if args[1] == "tear"   { cmd_churn_tear(ctx, out) }
             else if args[1] == "reset"  { cmd_churn_reset(ctx, out) }
             else { cmd_churn(ctx, args[1], out) }
         }
         "seal"    => {
-            if argc < 2 { gs::io::println(ctx, "usage: seal <path> [yes]"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: seal <path> [yes]"); Err(ShellError::Unknown) }
             else { cmd_seal(ctx, cwd, args[1], argc >= 3 && args[2] == "yes") }
         }
         "rename"  => {
-            if argc < 3 { gs::io::println(ctx, "usage: rename <path> <newname>"); Err(ShellError::Unknown) }
+            if argc < 3 { term::println(ctx, "usage: rename <path> <newname>"); Err(ShellError::Unknown) }
             else { cmd_rename(ctx, cwd, args[1], args[2]) }
         }
         "delete"  => {
-            if argc < 2 { gs::io::println(ctx, "usage: delete <path> [recursive]"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: delete <path> [recursive]"); Err(ShellError::Unknown) }
             else if typed && argc >= 3 && args[2] == "recursive" && !args[1].contains(',') { delete_typed(ctx, cwd, args[1]) }
             else { cmd_delete(ctx, cwd, args[1], argc >= 3 && args[2] == "recursive") }
         }
         "move"    => {
-            if argc < 3 { gs::io::println(ctx, "usage: move <src> <dst>"); Err(ShellError::Unknown) }
+            if argc < 3 { term::println(ctx, "usage: move <src> <dst>"); Err(ShellError::Unknown) }
             else { cmd_move(ctx, cwd, args[1], args[2]) }
         }
         "find"    => {
-            if argc < 2 { gs::io::println(ctx, "usage: find <name> [path]"); Err(ShellError::Unknown) }
+            if argc < 2 { term::println(ctx, "usage: find <name> [path]"); Err(ShellError::Unknown) }
             else { cmd_find(ctx, cwd, args[1], if argc >= 3 { args[2] } else { "/" }, out) }
         }
         "tree"    => cmd_tree(ctx, cwd, if argc >= 2 { args[1] } else { "" }, out),
@@ -2650,7 +2805,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
             }
             if let Some(src) = library_script(other) {
                 if depth > 0 {
-                    gs::io::println_fmt(ctx, format_args!(
+                    term::println_fmt(ctx, format_args!(
                         "{}: a library command runs a script - not available inside another script, `repeat` or `assert`", other));
                     return Err(ShellError::Unknown);
                 }
@@ -2661,12 +2816,12 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
             let mut pos = 0usize;
             write_bytes(&mut buf, &mut pos, b"unknown: ");
             write_bytes(&mut buf, &mut pos, other.as_bytes());
-            gs::io::println(ctx, core::str::from_utf8(&buf[..pos]).unwrap_or("unknown cmd"));
+            term::println(ctx, core::str::from_utf8(&buf[..pos]).unwrap_or("unknown cmd"));
             // If they reached for a POSIX or DOS name, name the word we use - once, and without
             // running anything. See `FOREIGN_HINTS`: a hint, never an alias, and it states no rule
             // about the vocabulary because every such rule here has exceptions.
             if let Some(ours) = foreign_hint(other) {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "  try `{}` - see `help` for every command.", ours));
             }
             Err(ShellError::Unknown) // an unknown command is a failure (so `assert fails …` holds)
@@ -2677,10 +2832,10 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
 /// `result` - print the previous command's result in Rust's `Result` shape: `Ok` on success,
 /// `Err(<Variant>)` on failure (the specific reason was already printed by that command). The
 /// common use is just eyeballing `Ok` vs not; a future `assert`/`run` reads the same value.
-fn cmd_result(ctx: &ServiceContext, prev: Result<(), ShellError>) {
+fn cmd_result(ctx: &ShellCtx, prev: Result<(), ShellError>) {
     match prev {
-        Ok(()) => gs::io::println(ctx, "Ok"),
-        Err(e) => gs::io::println_fmt(ctx, format_args!("Err({})", e.name())),
+        Ok(()) => term::println(ctx, "Ok"),
+        Err(e) => term::println_fmt(ctx, format_args!("Err({})", e.name())),
     }
 }
 
@@ -2804,18 +2959,18 @@ fn cmd_run(ctx: &ShellCtx, cwd: &mut Cwd, arg: &str, depth: u8, save: Option<&st
     if unread && code > 0 {
         // A read that failed part way is NOT the end of the file. It used to be taken as one, so a
         // storage error ran the first part of a script as if it were the whole (`backlog/fixed/80` H11).
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "run: could not read all of {} - storage failed part way, so none of it was run", str_of(path)));
         return Err(ShellError::Unknown);
     }
     if code == 0 {
-        gs::io::println_fmt(ctx, format_args!("run: not found or empty: {}", str_of(path)));
+        term::println_fmt(ctx, format_args!("run: not found or empty: {}", str_of(path)));
         return Err(ShellError::FileNotFound);
     }
     if truncated {
         // Refused, not run: the code past the cut would be missing, and a script that stops part
         // way through can leave a half-done job - the same reason an unreadable one is refused.
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "run: script CODE exceeds {} bytes - refused, none of it was run (a huge script is a program)", SCRIPT_MAX));
         return Err(ShellError::Unknown);
     }
@@ -2892,7 +3047,7 @@ fn resolve_one_import(ctx: &ShellCtx, stmt: &[u8], is_from: bool, script: &mut [
     let mut toks = [""; 40];
     let mut nt = 0usize;
     for t in s.split_ascii_whitespace() { if nt < toks.len() { toks[nt] = t; nt += 1; } }
-    if nt < 2 { gs::io::println(ctx, "import: missing path"); return; }
+    if nt < 2 { term::println(ctx, "import: missing path"); return; }
     let mut path = [0u8; PATH_MAX];
     let pb = toks[1].as_bytes();
     let plen = pb.len().min(PATH_MAX);
@@ -2904,13 +3059,13 @@ fn resolve_one_import(ctx: &ShellCtx, stmt: &[u8], is_from: bool, script: &mut [
     let mut alen = [0u8; IMPORT_MAX];
     let mut nreq = 0usize;
     if is_from {
-        if nt < 4 || toks[2] != "import" { gs::io::println(ctx, "import: expected 'from <path> import <name> …'"); return; }
+        if nt < 4 || toks[2] != "import" { term::println(ctx, "import: expected 'from <path> import <name> …'"); return; }
         let mut i = 3;
         while i < nt && nreq < IMPORT_MAX {
             let name = toks[i]; i += 1;
             let mut alias = name;
             if i < nt && toks[i] == "as" {
-                if i + 1 >= nt { gs::io::println(ctx, "import: 'as' needs an alias"); return; }
+                if i + 1 >= nt { term::println(ctx, "import: 'as' needs an alias"); return; }
                 alias = toks[i + 1]; i += 2;
             }
             let nb = name.as_bytes(); let nl = nb.len().min(VAR_NAME_MAX);
@@ -2919,16 +3074,16 @@ fn resolve_one_import(ctx: &ShellCtx, stmt: &[u8], is_from: bool, script: &mut [
             aliases[nreq][..al].copy_from_slice(&ab[..al]); alen[nreq] = al as u8;
             nreq += 1;
         }
-        if nreq == 0 { gs::io::println(ctx, "import: 'from <path> import' needs at least one name"); return; }
+        if nreq == 0 { term::println(ctx, "import: 'from <path> import' needs at least one name"); return; }
     }
     // Load the lib (minified) into the tail, pre-scan it, extract the wanted functions after it.
     let libstart = *code;
     let (liblen, lib_truncated, lib_unread) = stream_minify(ctx, &path[..plen], &mut script[libstart..]);
-    if liblen == 0 { gs::io::println_fmt(ctx, format_args!("import: cannot load '{}'", str_of(&path[..plen]))); return; }
+    if liblen == 0 { term::println_fmt(ctx, format_args!("import: cannot load '{}'", str_of(&path[..plen]))); return; }
     // A library that did not load WHOLE is not imported: a function cut off at the end of the buffer,
     // or past a failed read, would be imported broken. The truncation flag was ignored (`backlog/fixed/80` H11).
     if lib_truncated || lib_unread {
-        gs::io::println_fmt(ctx, format_args!("import: '{}' {} - not imported", str_of(&path[..plen]),
+        term::println_fmt(ctx, format_args!("import: '{}' {} - not imported", str_of(&path[..plen]),
             if lib_unread { "could not be read whole (storage failed part way)" } else { "does not fit the script buffer whole" }));
         return;
     }
@@ -2957,8 +3112,8 @@ fn resolve_one_import(ctx: &ShellCtx, stmt: &[u8], is_from: bool, script: &mut [
         };
         if !want { continue; }
         let dl = build_fn_def(&mut scratch, &abuf[..al], script, libstart, &lib_ft, fi);
-        if dl == 0 { gs::io::println(ctx, "import: a function is too large to import"); continue; }
-        if w + dl + 1 > script.len() { gs::io::println(ctx, "import: buffer full"); break; }
+        if dl == 0 { term::println(ctx, "import: a function is too large to import"); continue; }
+        if w + dl + 1 > script.len() { term::println(ctx, "import: buffer full"); break; }
         script[w..w + dl].copy_from_slice(&scratch[..dl]);
         w += dl;
         script[w] = b'\n'; w += 1;
@@ -3210,13 +3365,13 @@ impl Vars {
     }
     /// Forget every secret-tainted global (`input secret`), saying which: at the prompt a secret lives for
     /// the line that read it and no longer (`backlog/fixed/105`, item 4).
-    fn wipe_secrets(&mut self, ctx: &ServiceContext) {
+    fn wipe_secrets(&mut self, ctx: &ShellCtx) {
         while let Some(i) = (0..self.count).find(|&i| self.secret[i]) {
             let mut nb = [0u8; VAR_NAME_MAX];
             let nl = self.name_len[i] as usize;
             nb[..nl].copy_from_slice(&self.names[i][..nl]);
             if !self.forget(&nb[..nl]) { break; }
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "gsh: '{}' held a secret - wiped, it is not kept past the line that read it", str_of(&nb[..nl])));
         }
     }
@@ -3311,7 +3466,7 @@ enum Typed {
 /// (`x = ...`, the second token exactly `=`, the rule `run_stmt` reads), calls a function the session
 /// holds, opens or closes a block, or holds a `$` reference outside single quotes - which a command never
 /// meant: at the prompt a `$name` used to be passed on as the text `$name`. Everything else is a command.
-fn classify_typed(ctx: &ServiceContext, line: &[u8], sess: &Session) -> Typed {
+fn classify_typed(ctx: &ShellCtx, line: &[u8], sess: &Session) -> Typed {
     let s = str_of(trim_bytes(line));
     let b = s.as_bytes();
     if b.first().map_or(false, |&c| c == b'{' || c == b'}') { return Typed::Language; }
@@ -3346,6 +3501,24 @@ fn classify_typed(ctx: &ServiceContext, line: &[u8], sess: &Session) -> Typed {
     Typed::Command
 }
 
+/// `ssh <machine> <command>`: run that and leave, with 0 when it succeeded and 1 when it did not.
+#[inline(never)]
+fn one_command(ctx: &ShellCtx, line: &[u8]) -> ! {
+    let mut cwd = Cwd::home();
+    ctx.begin_command_at(gs::task::epoch_secs_monotonic(ctx));
+    // The answer may be going to a file, so no `[q] quit` is put in it; Ctrl-C at the other end leaves.
+    ctx.quit_shown();
+    let kind = classify_typed(ctx, line, &ctx.session.borrow());
+    let ran = match kind {
+        Typed::Command => execute(ctx, line, &mut cwd, Ok(()), 0, &mut Out::Console),
+        Typed::Language => run_typed(ctx, &mut cwd, line),
+        Typed::Refuse(why) => { term::println(ctx, why); Err(ShellError::Unknown) }
+    };
+    ctx.end_command();
+    tidy_helpers(ctx);
+    term::finish(ctx, ran.is_err() as u8)
+}
+
 /// Run a typed line or block as a one-line script over the prompt's session (`backlog/fixed/105`).
 ///
 /// The session's functions are written in front of the text, except those the text defines again, which
@@ -3361,7 +3534,7 @@ fn classify_typed(ctx: &ServiceContext, line: &[u8], sess: &Session) -> Typed {
 #[inline(never)]
 fn run_typed(ctx: &ShellCtx, cwd: &mut Cwd, text: &[u8]) -> Result<(), ShellError> {
     let Ok(mut sess) = ctx.session.try_borrow_mut() else {
-        gs::io::println(ctx, "gsh: a typed line is already running");
+        term::println(ctx, "gsh: a typed line is already running");
         return Err(ShellError::Unknown);
     };
     let mut script = [0u8; SCRIPT_MAX];
@@ -3380,7 +3553,7 @@ fn run_typed(ctx: &ShellCtx, cwd: &mut Cwd, text: &[u8]) -> Result<(), ShellErro
     }
     let prefix = w;
     if prefix + text.len() + 1 > script.len() {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "gsh: this line and the session's functions do not fit the {}-byte script buffer - nothing was run", SCRIPT_MAX));
         return Err(ShellError::Unknown);
     }
@@ -3388,7 +3561,7 @@ fn run_typed(ctx: &ShellCtx, cwd: &mut Cwd, text: &[u8]) -> Result<(), ShellErro
     let (mut code, _) = compact_step(&mut script, prefix, prefix + text.len(), true);
     let (open, under) = brace_depth(&script[prefix..code]);
     if under || open != 0 {
-        gs::io::println(ctx, if under { "gsh: a '}' with no '{' to close - nothing was run" }
+        term::println(ctx, if under { "gsh: a '}' with no '{' to close - nothing was run" }
                              else { "gsh: unbalanced braces - nothing was run" });
         return Err(ShellError::Unknown);
     }
@@ -3404,7 +3577,7 @@ fn run_typed(ctx: &ShellCtx, cwd: &mut Cwd, text: &[u8]) -> Result<(), ShellErro
         let name = &script[no..no + ft.name_len[fi] as usize];
         let dl = build_fn_def(&mut nf[n..], name, &script, 0, &ft, fi);
         if dl == 0 || n + dl + 1 > SESSION_FN_MAX {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "gsh: no room to keep function '{}' for the session ({} bytes of functions at most) - `session forget` one",
                 str_of(name), SESSION_FN_MAX));
             continue;
@@ -3448,7 +3621,7 @@ fn history_form(block: &[u8], out: &mut [u8; MAX_LINE]) -> Option<usize> {
 /// removes one, zeroing its bytes; `clear` removes all.
 fn cmd_session(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     let Ok(mut s) = ctx.session.try_borrow_mut() else {
-        gs::io::println(ctx, "session: run it on a line of its own - a typed line that is running holds the session");
+        term::println(ctx, "session: run it on a line of its own - a typed line that is running holds the session");
         return Err(ShellError::Unknown);
     };
     let (verb, rest) = split_first(arg.trim());
@@ -3457,16 +3630,16 @@ fn cmd_session(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellErro
         "forget" => {
             let name = rest.trim();
             if name.is_empty() || name.contains(char::is_whitespace) {
-                gs::io::println(ctx, "usage: session forget <name>   (one binding or function; `session` lists them)");
+                term::println(ctx, "usage: session forget <name>   (one binding or function; `session` lists them)");
                 return Err(ShellError::Unknown);
             }
             let var = s.vars.forget(name.as_bytes());
             let func = session_forget_fn(ctx, &mut s, name.as_bytes());
             if var || func {
-                gs::io::println_fmt(ctx, format_args!("session: forgot {}{}", if func { "fn " } else { "" }, name));
+                term::println_fmt(ctx, format_args!("session: forgot {}{}", if func { "fn " } else { "" }, name));
                 Ok(())
             } else {
-                gs::io::println_fmt(ctx, format_args!("session: nothing called '{}' is set", name));
+                term::println_fmt(ctx, format_args!("session: nothing called '{}' is set", name));
                 Err(ShellError::FileNotFound)
             }
         }
@@ -3477,11 +3650,11 @@ fn cmd_session(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellErro
             s.vars = Vars::new();
             s.fns = [0u8; SESSION_FN_MAX];
             s.fns_len = 0;
-            gs::io::println_fmt(ctx, format_args!("session: cleared {} binding(s) and {} function(s)", nv, nfn));
+            term::println_fmt(ctx, format_args!("session: cleared {} binding(s) and {} function(s)", nv, nfn));
             Ok(())
         }
         _ => {
-            gs::io::println(ctx, "usage: session | session forget <name> | session clear   (session help)");
+            term::println(ctx, "usage: session | session forget <name> | session clear   (session help)");
             Err(ShellError::Unknown)
         }
     }
@@ -3532,16 +3705,16 @@ fn session_forget_fn(ctx: &ShellCtx, s: &mut Session, name: &[u8]) -> bool {
 }
 
 /// Print the loud message for a variable error (`name` is the offending binding).
-fn var_err_msg(ctx: &ServiceContext, name: &str, e: VarErr) {
+fn var_err_msg(ctx: &ShellCtx, name: &str, e: VarErr) {
     match e {
-        VarErr::TableFull => gs::io::println_fmt(ctx, format_args!("gsh: too many variables (max {}) at '{}'", VAR_MAX, name)),
-        VarErr::ArenaFull => gs::io::println_fmt(ctx, format_args!("gsh: variable storage full at '{}'", name)),
-        VarErr::NameTooLong => gs::io::println_fmt(ctx, format_args!("gsh: variable name too long (max {}): '{}'", VAR_NAME_MAX, name)),
-        VarErr::Redeclare => gs::io::println_fmt(ctx, format_args!("gsh: '{}' already declared (mutate with 'let mut' + '{} = ...')", name, name)),
-        VarErr::Undeclared => gs::io::println_fmt(ctx, format_args!("gsh: cannot reassign undeclared '{}'", name)),
-        VarErr::Immutable => gs::io::println_fmt(ctx, format_args!("gsh: cannot reassign immutable '{}' (declare it 'let mut')", name)),
-        VarErr::ValueTooLong => gs::io::println_fmt(ctx, format_args!("gsh: value for mutable '{}' too long (max {} bytes)", name, MUT_SLOT)),
-        VarErr::Reserved => gs::io::println_fmt(ctx, format_args!("gsh: '{}' is a reserved parameter word ($arg1..$arg9/$args/$argcount/$self) - cannot be a variable, loop var, or fn param", name)),
+        VarErr::TableFull => term::println_fmt(ctx, format_args!("gsh: too many variables (max {}) at '{}'", VAR_MAX, name)),
+        VarErr::ArenaFull => term::println_fmt(ctx, format_args!("gsh: variable storage full at '{}'", name)),
+        VarErr::NameTooLong => term::println_fmt(ctx, format_args!("gsh: variable name too long (max {}): '{}'", VAR_NAME_MAX, name)),
+        VarErr::Redeclare => term::println_fmt(ctx, format_args!("gsh: '{}' already declared (mutate with 'let mut' + '{} = ...')", name, name)),
+        VarErr::Undeclared => term::println_fmt(ctx, format_args!("gsh: cannot reassign undeclared '{}'", name)),
+        VarErr::Immutable => term::println_fmt(ctx, format_args!("gsh: cannot reassign immutable '{}' (declare it 'let mut')", name)),
+        VarErr::ValueTooLong => term::println_fmt(ctx, format_args!("gsh: value for mutable '{}' too long (max {} bytes)", name, MUT_SLOT)),
+        VarErr::Reserved => term::println_fmt(ctx, format_args!("gsh: '{}' is a reserved parameter word ($arg1..$arg9/$args/$argcount/$self) - cannot be a variable, loop var, or fn param", name)),
     }
 }
 
@@ -3572,7 +3745,7 @@ fn scan_word(b: &[u8], mut i: usize) -> (usize, usize, usize) {
 
 /// Parse script params from a raw `run` line: skip `skip` leading words (the `run` verb + the path),
 /// then collect up to `PARAM_MAX` quote-aware tokens. `name` becomes `$self`.
-fn parse_params<'a>(ctx: &ServiceContext, line: &'a str, name: &'a str, skip: usize) -> Params<'a> {
+fn parse_params<'a>(ctx: &ShellCtx, line: &'a str, name: &'a str, skip: usize) -> Params<'a> {
     let b = line.as_bytes();
     let mut i = 0usize;
     let mut p = Params::empty(name);
@@ -3591,7 +3764,7 @@ fn parse_params<'a>(ctx: &ServiceContext, line: &'a str, name: &'a str, skip: us
     // $args/$argcount - say so rather than silently swallowing them.
     while i < b.len() && b[i].is_ascii_whitespace() { i += 1; }
     if i < b.len() {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "gsh: only the first {} arguments are available ($arg1..$arg{}); the rest were dropped", PARAM_MAX, PARAM_MAX));
     }
     p
@@ -3622,20 +3795,20 @@ impl ExpBuf {
 
 /// Resolve one `$...` reference at `b[i]` (`b[i] == b'$'`) and push its value into `out`. Returns
 /// the index just past the reference, or `Err` (loud) on an undefined var/param or unsupported `$(`.
-fn push_ref(ctx: &ServiceContext, b: &[u8], i: usize, vars: &Vars, params: &Params, out: &mut ExpBuf) -> Result<usize, ()> {
+fn push_ref(ctx: &ShellCtx, b: &[u8], i: usize, vars: &Vars, params: &Params, out: &mut ExpBuf) -> Result<usize, ()> {
     let j = i + 1; // past '$'
-    if j >= b.len() { gs::io::println(ctx, "gsh: lone '$'"); return Err(()); }
-    if b[j] == b'(' { gs::io::println(ctx, "gsh: $( ) capture works as a whole value (let x = $(cmd)), not embedded"); return Err(()); }
+    if j >= b.len() { term::println(ctx, "gsh: lone '$'"); return Err(()); }
+    if b[j] == b'(' { term::println(ctx, "gsh: $( ) capture works as a whole value (let x = $(cmd)), not embedded"); return Err(()); }
     // The POSIX cipher forms are RETIRED (they said nothing about their purpose); the error
     // teaches the words that replaced them rather than reporting a puzzling "undefined variable".
     if matches!(b[j], b'@' | b'#') || b[j].is_ascii_digit() {
-        gs::io::println(ctx, "gsh: $1/$@/$#/$0 are retired - use $arg1..$arg9, $args, $argcount, $self");
+        term::println(ctx, "gsh: $1/$@/$#/$0 are retired - use $arg1..$arg9, $args, $argcount, $self");
         return Err(());
     }
     let start = j;
     let mut k = j;
     while k < b.len() && (b[k] == b'_' || b[k].is_ascii_alphanumeric()) { k += 1; }
-    if k == start { gs::io::println(ctx, "gsh: '$' must be followed by a name"); return Err(()); }
+    if k == start { term::println(ctx, "gsh: '$' must be followed by a name"); return Err(()); }
     let name = &b[start..k];
     // Reserved parameter words resolve BEFORE variables, so they can never be shadowed
     // (`let` refuses these names outright): $args (all arguments, space-joined),
@@ -3650,7 +3823,7 @@ fn push_ref(ctx: &ServiceContext, b: &[u8], i: usize, vars: &Vars, params: &Para
     if name.len() == 4 && &name[..3] == b"arg" && (b'1'..=b'9').contains(&name[3]) {
         let idx = (name[3] - b'1') as usize;
         if idx >= params.argc {
-            gs::io::println_fmt(ctx, format_args!("gsh: $arg{} not provided ($argcount = {})", (name[3] - b'0') as u32, params.argc));
+            term::println_fmt(ctx, format_args!("gsh: $arg{} not provided ($argcount = {})", (name[3] - b'0') as u32, params.argc));
             return Err(());
         }
         out.push_bytes(params.argv[idx].as_bytes());
@@ -3658,14 +3831,14 @@ fn push_ref(ctx: &ServiceContext, b: &[u8], i: usize, vars: &Vars, params: &Para
     }
     match vars.lookup(name) {
         Some(vi) => { out.push_bytes(vars.value(vi)); Ok(k) }
-        None => { gs::io::println_fmt(ctx, format_args!("gsh: undefined variable '${}'", str_of(name))); Err(()) }
+        None => { term::println_fmt(ctx, format_args!("gsh: undefined variable '${}'", str_of(name))); Err(()) }
     }
 }
 
 /// Expand `$...` refs in a COMMAND line, PRESERVING quotes so `execute`'s tokenizer still works.
 /// Single-quoted spans copy literally (no expansion); double-quoted spans keep their quotes and
 /// expand `$` inside; a bare `$` expands. Loud on undefined refs / overflow.
-fn expand_cmd(ctx: &ServiceContext, s: &str, vars: &Vars, params: &Params, out: &mut ExpBuf) -> Result<(), ()> {
+fn expand_cmd(ctx: &ShellCtx, s: &str, vars: &Vars, params: &Params, out: &mut ExpBuf) -> Result<(), ()> {
     let b = s.as_bytes();
     let mut i = 0usize;
     while i < b.len() {
@@ -3682,14 +3855,14 @@ fn expand_cmd(ctx: &ServiceContext, s: &str, vars: &Vars, params: &Params, out: 
             c => { out.push(c); i += 1; }
         }
     }
-    if out.overflow { gs::io::println(ctx, "gsh: expanded line too long"); return Err(()); }
+    if out.overflow { term::println(ctx, "gsh: expanded line too long"); return Err(()); }
     Ok(())
 }
 
 /// Expand a VALUE (the RHS of `let`/reassignment, or a `fail` message): a `'literal'`, an
 /// interpolated `"..."`, or a bare word (whole, spaces kept) with `$` expanded. Quotes are consumed
 /// (the value is their content). Loud on undefined refs / overflow.
-fn expand_val(ctx: &ServiceContext, s: &str, vars: &Vars, params: &Params, out: &mut ExpBuf) -> Result<(), ()> {
+fn expand_val(ctx: &ShellCtx, s: &str, vars: &Vars, params: &Params, out: &mut ExpBuf) -> Result<(), ()> {
     let s = s.trim();
     let b = s.as_bytes();
     if b.len() >= 2 && b[0] == b'\'' && b[b.len() - 1] == b'\'' {
@@ -3704,7 +3877,7 @@ fn expand_val(ctx: &ServiceContext, s: &str, vars: &Vars, params: &Params, out: 
         let mut i = 0;
         while i < b.len() { if b[i] == b'$' { i = push_ref(ctx, b, i, vars, params, out)?; } else { out.push(b[i]); i += 1; } }
     }
-    if out.overflow { gs::io::println(ctx, "gsh: value too long"); return Err(()); }
+    if out.overflow { term::println(ctx, "gsh: value too long"); return Err(()); }
     Ok(())
 }
 
@@ -3733,9 +3906,9 @@ fn stmt_let(ctx: &ShellCtx, cwd: &Cwd, rest: &str, vars: &mut Vars, params: &Par
     let after = after.trim_start();
     let value = match after.strip_prefix('=') {
         Some(v) => v.trim_start(),
-        None => { gs::io::println(ctx, "gsh: let: expected '=' (let [mut] <name> = <value>)"); return Err(ShellError::Unknown); }
+        None => { term::println(ctx, "gsh: let: expected '=' (let [mut] <name> = <value>)"); return Err(ShellError::Unknown); }
     };
-    if !valid_var_name(name) { gs::io::println_fmt(ctx, format_args!("gsh: invalid variable name '{}'", name)); return Err(ShellError::Unknown); }
+    if !valid_var_name(name) { term::println_fmt(ctx, format_args!("gsh: invalid variable name '{}'", name)); return Err(ShellError::Unknown); }
     // `let x = $( cmd )` - capture command output as the value.
     if let Some(inner) = capture_form(value) {
         return capture_define(ctx, cwd, name, inner, mutable, vars);
@@ -3785,9 +3958,9 @@ fn run_stmt(ctx: &ShellCtx, cwd: &mut Cwd, stmt: &str, prev: Result<(), ShellErr
     if head == "fail" {
         let mut exp = ExpBuf::new();
         if expand_val(ctx, rest, vars, params, &mut exp).is_ok() {
-            gs::io::println_fmt(ctx, format_args!("fail: {}", str_of(exp.as_bytes())));
+            term::println_fmt(ctx, format_args!("fail: {}", str_of(exp.as_bytes())));
         } else {
-            gs::io::println(ctx, "fail");
+            term::println(ctx, "fail");
         }
         return StmtOutcome::Stop(Err(ShellError::Unknown));
     }
@@ -3803,9 +3976,9 @@ fn run_stmt(ctx: &ShellCtx, cwd: &mut Cwd, stmt: &str, prev: Result<(), ShellErr
     if head == "skip" {
         let mut exp = ExpBuf::new();
         if expand_val(ctx, rest, vars, params, &mut exp).is_ok() {
-            gs::io::println_fmt(ctx, format_args!("SKIP  {}", str_of(exp.as_bytes())));
+            term::println_fmt(ctx, format_args!("SKIP  {}", str_of(exp.as_bytes())));
         } else {
-            gs::io::println(ctx, "SKIP");
+            term::println(ctx, "SKIP");
         }
         return StmtOutcome::Skip;
     }
@@ -3822,7 +3995,7 @@ fn run_stmt(ctx: &ShellCtx, cwd: &mut Cwd, stmt: &str, prev: Result<(), ShellErr
     // never reaches expansion, so it cannot print. (write/assign/use are allowed - it is a guard rail
     // against the accidental echo, not a vault.)
     if head == "echo" && refs_secret(rest, vars) {
-        gs::io::println(ctx, "gsh: refusing to echo a secret value - it stays off the console");
+        term::println(ctx, "gsh: refusing to echo a secret value - it stays off the console");
         return StmtOutcome::Cont(Err(ShellError::Unknown));
     }
     // a plain command: `$`-expand, then run it exactly as the flat runner did.
@@ -3917,7 +4090,7 @@ fn raw_token(s: &str, from: usize) -> (&str, usize) {
 }
 
 /// `$x in w1 w2 ...` - true if the expanded `lhs` equals any expanded word in `words`.
-fn membership(ctx: &ServiceContext, lhs: &[u8], words: &str, vars: &Vars, params: &Params) -> bool {
+fn membership(ctx: &ShellCtx, lhs: &[u8], words: &str, vars: &Vars, params: &Params) -> bool {
     let b = words.as_bytes();
     let mut i = 0usize;
     while i < b.len() {
@@ -3954,21 +4127,21 @@ fn arith_apply(a: i64, b: i64, op: u8) -> Option<i64> {
 
 /// Resolve an operand token (an integer literal, or a `$var`/`$param` that expands to an integer) to
 /// an `i64`. A non-integer operand is a loud error (`None`).
-fn arith_operand(ctx: &ServiceContext, tok: &str, vars: &Vars, params: &Params) -> Option<i64> {
+fn arith_operand(ctx: &ShellCtx, tok: &str, vars: &Vars, params: &Params) -> Option<i64> {
     let bytes = if tok.as_bytes().first() == Some(&b'$') {
         let mut eb = ExpBuf::new();
         if expand_val(ctx, tok, vars, params, &mut eb).is_err() { return None; }
         // parse from a copy (eb borrows can't outlive), so read into a small stack buffer
         return match parse_i64(eb.as_bytes()) {
             Some(v) => Some(v),
-            None => { gs::io::println_fmt(ctx, format_args!("gsh: '{}' is not an integer", tok)); None }
+            None => { term::println_fmt(ctx, format_args!("gsh: '{}' is not an integer", tok)); None }
         };
     } else {
         tok.as_bytes()
     };
     match parse_i64(bytes) {
         Some(v) => Some(v),
-        None => { gs::io::println_fmt(ctx, format_args!("gsh: '{}' is not an integer", tok)); None }
+        None => { term::println_fmt(ctx, format_args!("gsh: '{}' is not an integer", tok)); None }
     }
 }
 
@@ -3976,27 +4149,27 @@ fn arith_operand(ctx: &ServiceContext, tok: &str, vars: &Vars, params: &Params) 
 /// left-associative), checked. Shunting-yard over fixed operand/operator stacks - iterative, no
 /// native recursion (§9). Loud (`None`) on overflow, divide-by-zero, a non-integer operand, an
 /// unbalanced paren, or too-complex an expression.
-fn eval_arith(ctx: &ServiceContext, expr: &str, vars: &Vars, params: &Params) -> Option<i64> {
+fn eval_arith(ctx: &ShellCtx, expr: &str, vars: &Vars, params: &Params) -> Option<i64> {
     const AST: usize = 32;
     let mut nums = [0i64; AST]; let mut ns = 0usize;
     let mut ops = [0u8; AST]; let mut os = 0usize;
     // pop one operator and apply it to the top two operands.
-    fn reduce(nums: &mut [i64], ns: &mut usize, op: u8, ctx: &ServiceContext) -> bool {
-        if *ns < 2 { gs::io::println(ctx, "gsh: malformed arithmetic"); return false; }
+    fn reduce(nums: &mut [i64], ns: &mut usize, op: u8, ctx: &ShellCtx) -> bool {
+        if *ns < 2 { term::println(ctx, "gsh: malformed arithmetic"); return false; }
         let b = nums[*ns - 1]; let a = nums[*ns - 2]; *ns -= 2;
         match arith_apply(a, b, op) {
             Some(v) => { nums[*ns] = v; *ns += 1; true }
-            None => { gs::io::println(ctx, "gsh: arithmetic overflow or divide by zero"); false }
+            None => { term::println(ctx, "gsh: arithmetic overflow or divide by zero"); false }
         }
     }
     for tok in expr.split_ascii_whitespace() {
         let tb = tok.as_bytes();
         if tok == "(" {
-            if os >= AST { gs::io::println(ctx, "gsh: expression too complex"); return None; }
+            if os >= AST { term::println(ctx, "gsh: expression too complex"); return None; }
             ops[os] = b'('; os += 1;
         } else if tok == ")" {
             loop {
-                if os == 0 { gs::io::println(ctx, "gsh: unbalanced ')'"); return None; }
+                if os == 0 { term::println(ctx, "gsh: unbalanced ')'"); return None; }
                 os -= 1;
                 let op = ops[os];
                 if op == b'(' { break; }
@@ -4009,21 +4182,21 @@ fn eval_arith(ctx: &ServiceContext, expr: &str, vars: &Vars, params: &Params) ->
                 let o = ops[os];
                 if !reduce(&mut nums, &mut ns, o, ctx) { return None; }
             }
-            if os >= AST { gs::io::println(ctx, "gsh: expression too complex"); return None; }
+            if os >= AST { term::println(ctx, "gsh: expression too complex"); return None; }
             ops[os] = op; os += 1;
         } else {
             let v = arith_operand(ctx, tok, vars, params)?;
-            if ns >= AST { gs::io::println(ctx, "gsh: expression too long"); return None; }
+            if ns >= AST { term::println(ctx, "gsh: expression too long"); return None; }
             nums[ns] = v; ns += 1;
         }
     }
     while os > 0 {
         os -= 1;
         let op = ops[os];
-        if op == b'(' { gs::io::println(ctx, "gsh: unbalanced '('"); return None; }
+        if op == b'(' { term::println(ctx, "gsh: unbalanced '('"); return None; }
         if !reduce(&mut nums, &mut ns, op, ctx) { return None; }
     }
-    if ns != 1 { gs::io::println(ctx, "gsh: malformed arithmetic"); return None; }
+    if ns != 1 { term::println(ctx, "gsh: malformed arithmetic"); return None; }
     Some(nums[0])
 }
 
@@ -4042,7 +4215,7 @@ fn eval_cond(ctx: &ShellCtx, cwd: &mut Cwd, cond: &str, vars: &Vars, params: &Pa
 
 /// Evaluate a condition that has had any leading `!` already stripped (see `eval_cond`). `cond` is trimmed.
 fn eval_cond_bare(ctx: &ShellCtx, cwd: &mut Cwd, cond: &str, vars: &Vars, params: &Params, prev: Result<(), ShellError>, depth: u8) -> bool {
-    if cond.is_empty() { gs::io::println(ctx, "gsh: empty condition"); return false; }
+    if cond.is_empty() { term::println(ctx, "gsh: empty condition"); return false; }
     // Scan tokens for `in` (membership) or a comparison operator, so either side may be a multi-token
     // arithmetic expression (`$i + 1 > $max`), not just a single token (docs/scripting.md §3-§4).
     let cb = cond.as_bytes();
@@ -4075,9 +4248,9 @@ fn eval_cond_bare(ctx: &ShellCtx, cwd: &mut Cwd, cond: &str, vars: &Vars, params
                 Some(m) => match op {
                     "==" => m,
                     "!=" => !m,
-                    _ => { gs::io::println(ctx, "gsh: result compares only with == / !="); false }
+                    _ => { term::println(ctx, "gsh: result compares only with == / !="); false }
                 },
-                None => { gs::io::println_fmt(ctx, format_args!("gsh: '{}' is not a result kind (Ok/Err/FileNotFound/Denied/AssertFailed/Unknown)", tag)); false }
+                None => { term::println_fmt(ctx, format_args!("gsh: '{}' is not a result kind (Ok/Err/FileNotFound/Denied/AssertFailed/Unknown)", tag)); false }
             };
         }
         let mut lb = ExpBuf::new();
@@ -4086,7 +4259,7 @@ fn eval_cond_bare(ctx: &ShellCtx, cwd: &mut Cwd, cond: &str, vars: &Vars, params
         if expand_val(ctx, rhs, vars, params, &mut rb).is_err() { return false; }
         return match compare(lb.as_bytes(), rb.as_bytes(), op) {
             Some(x) => x,
-            None => { gs::io::println(ctx, "gsh: bad comparison operator"); false }
+            None => { term::println(ctx, "gsh: bad comparison operator"); false }
         };
     }
     // command condition: expand + run, true iff Ok (result is NOT updated by a condition).
@@ -4217,8 +4390,8 @@ enum Step {
 /// present, else returns `Done(next)`.
 fn handle_if(b: &[u8], mut pos: usize, ctx: &ShellCtx, cwd: &mut Cwd, vars: &Vars, params: &Params, prev: Result<(), ShellError>, depth: u8, ft: &FnTable) -> Step {
     loop {
-        let open = match find_open_brace(b, pos) { Some(o) => o, None => { gs::io::println(ctx, "gsh: if: missing '{'"); return Step::Malformed(b.len()); } };
-        let end = match find_matching_brace(b, open) { Some(e) => e, None => { gs::io::println(ctx, "gsh: if: unbalanced braces"); return Step::Malformed(b.len()); } };
+        let open = match find_open_brace(b, pos) { Some(o) => o, None => { term::println(ctx, "gsh: if: missing '{'"); return Step::Malformed(b.len()); } };
+        let end = match find_matching_brace(b, open) { Some(e) => e, None => { term::println(ctx, "gsh: if: unbalanced braces"); return Step::Malformed(b.len()); } };
         let cond = str_of(trim_bytes(&b[pos..open]));
         // A FUNCTION-valued condition: `[!] fnname [args]` with no comparison / `in` operator. The
         // executor must RUN the function (a Call jump) and branch on its result - `eval_cond` can't
@@ -4244,14 +4417,14 @@ fn handle_if(b: &[u8], mut pos: usize, ctx: &ShellCtx, cwd: &mut Cwd, vars: &Var
         let after_else = skip_ws(b, p + 4);
         if matches_kw(b, after_else, b"if") { pos = after_else + 2; continue; } // else if -> re-loop
         // plain `else` -> take it (no prior branch was true).
-        let eopen = match find_open_brace(b, after_else) { Some(o) => o, None => { gs::io::println(ctx, "gsh: else: missing '{'"); return Step::Malformed(b.len()); } };
+        let eopen = match find_open_brace(b, after_else) { Some(o) => o, None => { term::println(ctx, "gsh: else: missing '{'"); return Step::Malformed(b.len()); } };
         return Step::Enter(eopen + 1, BlockKind::If);
     }
 }
 
 /// True if the switch value matches any pattern word in `patterns`: `_` is the default (matches
 /// anything); a `switch result` matches result kinds; otherwise it is expanded-word equality.
-fn arm_matches(ctx: &ServiceContext, patterns: &str, is_result: bool, val: &[u8], prev: Result<(), ShellError>, vars: &Vars, params: &Params) -> bool {
+fn arm_matches(ctx: &ShellCtx, patterns: &str, is_result: bool, val: &[u8], prev: Result<(), ShellError>, vars: &Vars, params: &Params) -> bool {
     let b = patterns.as_bytes();
     let mut i = 0usize;
     while i < b.len() {
@@ -4274,9 +4447,9 @@ fn arm_matches(ctx: &ServiceContext, patterns: &str, is_result: bool, val: &[u8]
 /// keyword (at `pos`). Matches the value against each arm's patterns; the first match's block is
 /// entered (its `}` then jumps past the whole switch). No fallthrough; `_` is the default; a
 /// `switch result` matches by result kind. No native recursion - arm scanning is brace-seeking.
-fn handle_switch(b: &[u8], pos: usize, ctx: &ServiceContext, vars: &Vars, params: &Params, prev: Result<(), ShellError>) -> Step {
-    let body_open = match find_open_brace(b, pos) { Some(o) => o, None => { gs::io::println(ctx, "gsh: switch: missing '{'"); return Step::Malformed(b.len()); } };
-    let switch_end = match find_matching_brace(b, body_open) { Some(e) => e, None => { gs::io::println(ctx, "gsh: switch: unbalanced braces"); return Step::Malformed(b.len()); } };
+fn handle_switch(b: &[u8], pos: usize, ctx: &ShellCtx, vars: &Vars, params: &Params, prev: Result<(), ShellError>) -> Step {
+    let body_open = match find_open_brace(b, pos) { Some(o) => o, None => { term::println(ctx, "gsh: switch: missing '{'"); return Step::Malformed(b.len()); } };
+    let switch_end = match find_matching_brace(b, body_open) { Some(e) => e, None => { term::println(ctx, "gsh: switch: unbalanced braces"); return Step::Malformed(b.len()); } };
     let val_src = str_of(trim_bytes(&b[pos..body_open]));
     let is_result = val_src == "result";
     let mut valbuf = ExpBuf::new();
@@ -4287,7 +4460,7 @@ fn handle_switch(b: &[u8], pos: usize, ctx: &ServiceContext, vars: &Vars, params
     while ap < switch_end {
         ap = skip_seps(b, ap);
         if ap >= switch_end { break; }
-        let arm_open = match find_open_brace(b, ap) { Some(o) if o < switch_end => o, _ => { gs::io::println(ctx, "gsh: switch: arm missing '{'"); break; } };
+        let arm_open = match find_open_brace(b, ap) { Some(o) if o < switch_end => o, _ => { term::println(ctx, "gsh: switch: arm missing '{'"); break; } };
         let patterns = str_of(trim_bytes(&b[ap..arm_open]));
         let arm_end = match find_matching_brace(b, arm_open) { Some(e) => e, None => return Step::Malformed(switch_end + 1) };
         if arm_matches(ctx, patterns, is_result, valbuf.as_bytes(), prev, vars, params) {
@@ -4613,10 +4786,10 @@ fn for_step(ctx: &ShellCtx, b: &[u8], vars: &mut Vars, var: usize, it: ForIter, 
 
 /// The temp-file path for a `for line in (producer)` loop: `fl<id>~` in the shell's scratch folder (id =
 /// the loop's `{` position, unique + stable). Written into `buf`; returns the used slice.
-fn forlines_temp(id: u32, buf: &mut [u8; FL_TEMP_MAX]) -> &[u8] {
-    const PRE: &[u8] = b"/system/scratch/shell/fl";
-    buf[..PRE.len()].copy_from_slice(PRE);
-    let mut n = PRE.len();
+fn forlines_temp<'b>(ctx: &ShellCtx, id: u32, buf: &'b mut [u8; FL_TEMP_MAX]) -> &'b [u8] {
+    let pre = scratch!(ctx, "/fl").as_bytes();
+    buf[..pre.len()].copy_from_slice(pre);
+    let mut n = pre.len();
     let mut d = [0u8; 10];
     let mut di = 0usize;
     let mut v = id;
@@ -4634,14 +4807,14 @@ fn forlines_temp(id: u32, buf: &mut [u8; FL_TEMP_MAX]) -> &[u8] {
 #[inline(never)]
 fn forlines_step(ctx: &ShellCtx, vars: &mut Vars, var: usize, off: u32, id: u32) -> Option<ForIter> {
     let mut tb = [0u8; FL_TEMP_MAX];
-    let temp = forlines_temp(id, &mut tb);
+    let temp = forlines_temp(ctx, id, &mut tb);
     let mut rbuf = [0u8; IO_CHUNK];
     let n = match fs_read_at(ctx, temp, off as u64, &mut rbuf) {
         Some(n) => n,
         None => {
             // Said, not silent: a loop that stops early because a read failed looked exactly like one
             // that ran out of lines.
-            gs::io::println(ctx, "gsh: for: could not read the next captured line - the loop stopped early");
+            term::println(ctx, "gsh: for: could not read the next captured line - the loop stopped early");
             let _ = sh_delete(ctx, temp);
             return None;
         }
@@ -4666,7 +4839,7 @@ fn forlines_step(ctx: &ShellCtx, vars: &mut Vars, var: usize, off: u32, id: u32)
 fn forlines_capture(ctx: &ShellCtx, cwd: &Cwd, inner: &str, temp: &[u8]) -> Result<(), ()> {
     // The temp file lives in the shell's scratch folder, which is made at its first use.
     if !ensure_scratch(ctx) {
-        gs::io::println(ctx, "gsh: for line: the shell's scratch folder could not be made - storage unavailable?");
+        term::println(ctx, "gsh: for line: the shell's scratch folder could not be made - storage unavailable?");
         return Err(());
     }
     let _ = sh_delete(ctx, temp);
@@ -4674,21 +4847,15 @@ fn forlines_capture(ctx: &ShellCtx, cwd: &Cwd, inner: &str, temp: &[u8]) -> Resu
     let ok = { let mut o = Out::File(&mut rb); run_captured(ctx, cwd, inner, &mut o) };
     if !ok { return Err(()); }
     if rb.overflow {
-        gs::io::println_fmt(ctx, format_args!("gsh: for line: producer output too large ({} KiB cap)", REPORT_MAX / 1024));
+        term::println_fmt(ctx, format_args!("gsh: for line: producer output too large ({} KiB cap)", REPORT_MAX / 1024));
         return Err(());
     }
     let data = rb.bytes();
     if data.is_empty() { return Ok(()); } // no file -> forlines_step's first read returns None -> empty loop
-    if !fs_write_new(ctx, temp, data.len() as u64) { gs::io::println(ctx, "gsh: for line: capture write failed"); return Err(()); }
-    let mut w = 0usize;
-    while w < data.len() {
-        let m = (data.len() - w).min(IO_CHUNK); // IO_CHUNK is 508-aligned, so each offset is block-aligned
-        if !fs_write_at(ctx, temp, w as u64, &data[w..w + m]) {
-            let _ = sh_delete(ctx, temp);
-            gs::io::println(ctx, "gsh: for line: capture write failed");
-            return Err(());
-        }
-        w += m;
+    if !fs_write_all(ctx, temp, data) {
+        let _ = sh_delete(ctx, temp);
+        term::println(ctx, "gsh: for line: capture write failed");
+        return Err(());
     }
     Ok(())
 }
@@ -4740,11 +4907,11 @@ impl FnTable {
 
 /// One pass over the buffer, recording every top-level `fn name params { … }`. Skips over the bodies
 /// of `fn`/`if`/`switch` blocks so a `fn` nested in a block is not indexed (functions are top-level).
-fn prescan_fns(ctx: &ServiceContext, b: &[u8]) -> FnTable { prescan_fns_in(ctx, b, true) }
+fn prescan_fns(ctx: &ShellCtx, b: &[u8]) -> FnTable { prescan_fns_in(ctx, b, true) }
 
 /// [`prescan_fns`], silent when `loud` is false: the prompt indexes its session's functions more than
 /// once per line (`backlog/fixed/105`), and only the pass that runs the line may speak.
-fn prescan_fns_in(ctx: &ServiceContext, b: &[u8], loud: bool) -> FnTable {
+fn prescan_fns_in(ctx: &ShellCtx, b: &[u8], loud: bool) -> FnTable {
     let mut t = FnTable::new();
     let mut pos = 0usize;
     while pos < b.len() {
@@ -4755,11 +4922,11 @@ fn prescan_fns_in(ctx: &ServiceContext, b: &[u8], loud: bool) -> FnTable {
             let ns = skip_ws(b, pos + 2);
             let mut ne = ns;
             while ne < b.len() && !b[ne].is_ascii_whitespace() && b[ne] != b'{' { ne += 1; }
-            let open = match find_open_brace(b, ne) { Some(o) => o, None => { if loud { gs::io::println(ctx, "gsh: fn: missing '{'"); } break; } };
-            let end = match find_matching_brace(b, open) { Some(e) => e, None => { if loud { gs::io::println(ctx, "gsh: fn: unbalanced braces"); } break; } };
+            let open = match find_open_brace(b, ne) { Some(o) => o, None => { if loud { term::println(ctx, "gsh: fn: missing '{'"); } break; } };
+            let end = match find_matching_brace(b, open) { Some(e) => e, None => { if loud { term::println(ctx, "gsh: fn: unbalanced braces"); } break; } };
             if ne > ns && t.count < FN_MAX {
                 if t.lookup(b, &b[ns..ne]).is_some() {
-                    if loud { gs::io::println_fmt(ctx, format_args!("gsh: function '{}' already defined (import it 'as' another name)", str_of(&b[ns..ne]))); }
+                    if loud { term::println_fmt(ctx, format_args!("gsh: function '{}' already defined (import it 'as' another name)", str_of(&b[ns..ne]))); }
                 } else {
                     let i = t.count;
                     t.name_off[i] = ns as u16; t.name_len[i] = (ne - ns) as u8;
@@ -4768,7 +4935,7 @@ fn prescan_fns_in(ctx: &ServiceContext, b: &[u8], loud: bool) -> FnTable {
                     t.count += 1;
                 }
             } else if t.count >= FN_MAX && loud {
-                gs::io::println_fmt(ctx, format_args!("gsh: too many functions (max {})", FN_MAX));
+                term::println_fmt(ctx, format_args!("gsh: too many functions (max {})", FN_MAX));
             }
             pos = end + 1;
             continue;
@@ -4789,7 +4956,7 @@ fn prescan_fns_in(ctx: &ServiceContext, b: &[u8], loud: bool) -> FnTable {
 /// args, or call-depth overflow (recursion bound). `#[inline(never)]` - the arg buffer stays off the
 /// executor's hot loop frame.
 #[inline(never)]
-fn dispatch_call(ctx: &ServiceContext, b: &[u8], stmt: &str, ft: &FnTable, fi: usize, vars: &mut Vars, params: &Params) -> bool {
+fn dispatch_call(ctx: &ShellCtx, b: &[u8], stmt: &str, ft: &FnTable, fi: usize, vars: &mut Vars, params: &Params) -> bool {
     // Expand the call's args (everything after the fn name), in the caller's scope, into argbuf.
     let mut argbuf = [0u8; 512];
     let mut aoff = [0u16; PARAM_MAX];
@@ -4807,7 +4974,7 @@ fn dispatch_call(ctx: &ServiceContext, b: &[u8], stmt: &str, ft: &FnTable, fi: u
         let mut eb = ExpBuf::new();
         if expand_val(ctx, raw, vars, params, &mut eb).is_err() { return false; }
         let bytes = eb.as_bytes();
-        if w + bytes.len() > argbuf.len() { gs::io::println(ctx, "gsh: call args too long"); return false; }
+        if w + bytes.len() > argbuf.len() { term::println(ctx, "gsh: call args too long"); return false; }
         aoff[nargs] = w as u16;
         argbuf[w..w + bytes.len()].copy_from_slice(bytes);
         w += bytes.len();
@@ -4815,7 +4982,7 @@ fn dispatch_call(ctx: &ServiceContext, b: &[u8], stmt: &str, ft: &FnTable, fi: u
         nargs += 1;
     }
     // Open the function scope, then bind params positionally.
-    if vars.enter_scope().is_err() { gs::io::println(ctx, "gsh: call depth too deep (unbounded recursion?)"); return false; }
+    if vars.enter_scope().is_err() { term::println(ctx, "gsh: call depth too deep (unbounded recursion?)"); return false; }
     let (ps, pe) = (ft.params_off[fi] as usize, ft.params_end[fi] as usize);
     let mut pi = 0usize;
     let mut j = ps;
@@ -4826,7 +4993,7 @@ fn dispatch_call(ctx: &ServiceContext, b: &[u8], stmt: &str, ft: &FnTable, fi: u
         while j < pe && !b[j].is_ascii_whitespace() { j += 1; }
         let pname = &b[s..j];
         if pi >= nargs {
-            gs::io::println_fmt(ctx, format_args!("gsh: missing argument for parameter '{}'", str_of(pname)));
+            term::println_fmt(ctx, format_args!("gsh: missing argument for parameter '{}'", str_of(pname)));
             vars.exit_scope();
             return false;
         }
@@ -4967,13 +5134,13 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
         ($st:expr) => {
             match $st {
                 Step::Enter(body_, kind_) => {
-                    if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); }
+                    if sp >= IF_DEPTH_MAX { term::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); }
                     else { frames[sp] = kind_; sp += 1; pos = body_; }
                 }
                 Step::Done(next_) => { pos = next_; }
                 Step::Malformed(next_) => { last = Err(ShellError::Unknown); failed += 1; pos = next_; }
                 Step::CallThen { fi: fi_, cond_off: co_, cond_len: cl_, body: bd_, body_end: be_, negate: ng_ } => {
-                    if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); }
+                    if sp >= IF_DEPTH_MAX { term::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); }
                     else {
                         let stmt_ = str_of(&b[co_..co_ + cl_]);
                         if dispatch_call(ctx, b, stmt_, &ft, fi_, &mut *vars, params) {
@@ -4993,7 +5160,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
         if pos >= b.len() { break; }
         // `}` closes the current block.
         if b[pos] == b'}' {
-            if sp == 0 { gs::io::println(ctx, "gsh: unexpected '}'"); failed += 1; break; }
+            if sp == 0 { term::println(ctx, "gsh: unexpected '}'"); failed += 1; break; }
             match frames[sp - 1] {
                 BlockKind::If => { sp -= 1; pos = skip_else_chain(b, pos + 1); }
                 BlockKind::SwitchArm(end) => { sp -= 1; pos = end + 1; }
@@ -5013,7 +5180,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                 BlockKind::Loop { body, body_end, base, abase, iter } => {
                     vars.reset_to(base, abase);
                     if iter + 1 >= LOOP_CAP {
-                        gs::io::println_fmt(ctx, format_args!("gsh: loop hit the {} iteration cap - stopping (needs a break)", LOOP_CAP));
+                        term::println_fmt(ctx, format_args!("gsh: loop hit the {} iteration cap - stopping (needs a break)", LOOP_CAP));
                         sp -= 1; pos = body_end + 1;
                     } else {
                         frames[sp - 1] = BlockKind::Loop { body, body_end, base, abase, iter: iter + 1 };
@@ -5028,7 +5195,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                     vars.exit_scope();
                     if last.is_ok() ^ negate {
                         // true -> enter the if-body via an If frame (its `}` skips the else-chain, as usual).
-                        if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); }
+                        if sp >= IF_DEPTH_MAX { term::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); }
                         else { frames[sp] = BlockKind::If; sp += 1; pos = body; }
                     } else {
                         // false -> take the else-chain just past the if-body, if any (mirrors handle_if).
@@ -5039,8 +5206,8 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                                 process_step!(handle_if(b, ae + 2, ctx, cwd, &*vars, params, last, sdepth, &ft));
                             } else {
                                 match find_open_brace(b, ae) {
-                                    Some(eo) => { if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); } else { frames[sp] = BlockKind::If; sp += 1; pos = eo + 1; } }
-                                    None => { gs::io::println(ctx, "gsh: else: missing '{'"); failed += 1; pos = b.len(); }
+                                    Some(eo) => { if sp >= IF_DEPTH_MAX { term::println(ctx, "gsh: block nesting too deep"); failed += 1; pos = b.len(); } else { frames[sp] = BlockKind::If; sp += 1; pos = eo + 1; } }
+                                    None => { term::println(ctx, "gsh: else: missing '{'"); failed += 1; pos = b.len(); }
                                 }
                             }
                         } else {
@@ -5056,7 +5223,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                     vars.exit_scope();
                     capturing = false;
                     if fncap.overflow {
-                        gs::io::println_fmt(ctx, format_args!("gsh: $(fn) output too large to capture ({} bytes)", FNCAP_MAX));
+                        term::println_fmt(ctx, format_args!("gsh: $(fn) output too large to capture ({} bytes)", FNCAP_MAX));
                         last = Err(ShellError::Unknown); failed += 1;
                     } else {
                         let name = str_of(&b[name_off..name_off + name_len]);
@@ -5074,7 +5241,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
         }
         // a stray `{` outside an `if`/`else`/`switch` is malformed (a literal `{` must be quoted).
         if b[pos] == b'{' {
-            gs::io::println(ctx, "gsh: unexpected '{'");
+            term::println(ctx, "gsh: unexpected '{'");
             pos = find_matching_brace(b, pos).map(|e| e + 1).unwrap_or(b.len());
             last = Err(ShellError::Unknown); failed += 1;
             continue;
@@ -5096,14 +5263,14 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
             while ve < b.len() && !b[ve].is_ascii_whitespace() { ve += 1; }
             let in_pos = skip_ws(b, ve);
             if ve <= vs || !matches_kw(b, in_pos, b"in") {
-                gs::io::println(ctx, "gsh: for: expected 'for <var> in <list> { … }'");
+                term::println(ctx, "gsh: for: expected 'for <var> in <list> { … }'");
                 failed += 1;
                 pos = find_open_brace(b, pos + 3).and_then(|o| find_matching_brace(b, o)).map(|e| e + 1).unwrap_or(b.len());
                 continue;
             }
             let rest_start = skip_ws(b, in_pos + 2);
-            let open = match find_open_brace(b, rest_start) { Some(o) => o, None => { gs::io::println(ctx, "gsh: for: missing '{'"); failed += 1; pos = b.len(); continue; } };
-            let end = match find_matching_brace(b, open) { Some(e) => e, None => { gs::io::println(ctx, "gsh: for: unbalanced braces"); failed += 1; pos = b.len(); continue; } };
+            let open = match find_open_brace(b, rest_start) { Some(o) => o, None => { term::println(ctx, "gsh: for: missing '{'"); failed += 1; pos = b.len(); continue; } };
+            let end = match find_matching_brace(b, open) { Some(e) => e, None => { term::println(ctx, "gsh: for: unbalanced braces"); failed += 1; pos = b.len(); continue; } };
             let var = match vars.set_loop_var(&b[vs..ve], b"") {
                 Ok(i) => i,
                 Err(e) => { var_err_msg(ctx, str_of(&b[vs..ve]), e); failed += 1; pos = end + 1; continue; }
@@ -5117,7 +5284,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
             let it0 = if rest.len() >= 2 && rest[0] == b'(' && rest[rest.len() - 1] == b')' {
                 let inner = trim_bytes(&rest[1..rest.len() - 1]);
                 let mut tb = [0u8; FL_TEMP_MAX];
-                let temp = forlines_temp(open as u32, &mut tb);
+                let temp = forlines_temp(ctx, open as u32, &mut tb);
                 match forlines_capture(ctx, cwd, str_of(inner), temp) {
                     Ok(()) => ForIter::FileLines { off: 0, id: open as u32 },
                     Err(()) => { failed += 1; pos = end + 1; continue; } // loud already; skip the loop
@@ -5127,7 +5294,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
             };
             match for_step(ctx, b, &mut *vars, var, it0, params) {
                 Some(next_it) => {
-                    if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; break; }
+                    if sp >= IF_DEPTH_MAX { term::println(ctx, "gsh: block nesting too deep"); failed += 1; break; }
                     frames[sp] = BlockKind::For { var, body: open + 1, body_end: end, base, abase, it: next_it };
                     sp += 1;
                     pos = open + 1;
@@ -5138,9 +5305,9 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
         }
         // an unbounded `loop { body }` - repeats until `break` (LOOP_CAP is the loud backstop).
         if matches_kw(b, pos, b"loop") {
-            let open = match find_open_brace(b, pos + 4) { Some(o) => o, None => { gs::io::println(ctx, "gsh: loop: missing '{'"); failed += 1; pos = b.len(); continue; } };
-            let end = match find_matching_brace(b, open) { Some(e) => e, None => { gs::io::println(ctx, "gsh: loop: unbalanced braces"); failed += 1; pos = b.len(); continue; } };
-            if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: block nesting too deep"); failed += 1; break; }
+            let open = match find_open_brace(b, pos + 4) { Some(o) => o, None => { term::println(ctx, "gsh: loop: missing '{'"); failed += 1; pos = b.len(); continue; } };
+            let end = match find_matching_brace(b, open) { Some(e) => e, None => { term::println(ctx, "gsh: loop: unbalanced braces"); failed += 1; pos = b.len(); continue; } };
+            if sp >= IF_DEPTH_MAX { term::println(ctx, "gsh: block nesting too deep"); failed += 1; break; }
             frames[sp] = BlockKind::Loop { body: open + 1, body_end: end, base: vars.count, abase: vars.alen, iter: 0 };
             sp += 1;
             pos = open + 1;
@@ -5148,7 +5315,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
         }
         // a stray `else` (its `if` was taken and the chain already skipped) - malformed; skip its block.
         if matches_kw(b, pos, b"else") {
-            gs::io::println(ctx, "gsh: unexpected 'else'");
+            term::println(ctx, "gsh: unexpected 'else'");
             let after = skip_ws(b, pos + 4);
             let cs = if matches_kw(b, after, b"if") { after + 2 } else { after };
             pos = find_open_brace(b, cs).and_then(|o| find_matching_brace(b, o)).map(|e| e + 1).unwrap_or(b.len());
@@ -5201,7 +5368,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                     BlockKind::IfCall { body_end, .. } => {
                         run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                         vars.exit_scope();
-                        gs::io::println(ctx, "gsh: 'return' inside a function used as an 'if' condition is not supported");
+                        term::println(ctx, "gsh: 'return' inside a function used as an 'if' condition is not supported");
                         last = Err(ShellError::Unknown); failed += 1; pos = body_end + 1;
                         found = true;
                         break;
@@ -5210,7 +5377,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                         run_defers(ctx, cwd, b, &mut defers, &mut ndefer, vars.sp, &mut *vars, params, out, sdepth);
                         vars.exit_scope();
                         capturing = false; fncap.reset();
-                        gs::io::println(ctx, "gsh: 'return' inside a captured function is not supported");
+                        term::println(ctx, "gsh: 'return' inside a captured function is not supported");
                         last = Err(ShellError::Unknown); failed += 1; pos = resume;
                         found = true;
                         break;
@@ -5218,7 +5385,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                     _ => {}
                 }
             }
-            if !found { gs::io::println(ctx, "gsh: 'return' outside a function"); }
+            if !found { term::println(ctx, "gsh: 'return' outside a function"); }
             continue;
         }
         // `break` / `continue` - affect the nearest enclosing loop (never across a function boundary).
@@ -5237,7 +5404,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                             // exiting a for-line loop for good -> delete its captured temp file.
                             if let ForIter::FileLines { id, .. } = it {
                                 let mut tb = [0u8; FL_TEMP_MAX];
-                                let t = forlines_temp(id, &mut tb);
+                                let t = forlines_temp(ctx, id, &mut tb);
                                 let _ = sh_delete(ctx, t);
                             }
                             sp = i; pos = body_end + 1;               // pop loop + inner frames, exit past `}`
@@ -5257,15 +5424,15 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
                     _ => {}                       // if/switch - discarded on the way out
                 }
             }
-            if !done { gs::io::println_fmt(ctx, format_args!("gsh: '{}' outside a loop", head)); }
+            if !done { term::println_fmt(ctx, format_args!("gsh: '{}' outside a loop", head)); }
             continue;
         }
         // `defer <command>` - register cleanup to run when this scope exits (LIFO, even on fail, §5).
         if head == "defer" {
             if hrest.is_empty() {
-                gs::io::println(ctx, "gsh: defer needs a command");
+                term::println(ctx, "gsh: defer needs a command");
             } else if ndefer >= DEFER_MAX {
-                gs::io::println_fmt(ctx, format_args!("gsh: too many defers (max {})", DEFER_MAX));
+                term::println_fmt(ctx, format_args!("gsh: too many defers (max {})", DEFER_MAX));
             } else {
                 let off = hrest.as_ptr() as usize - b.as_ptr() as usize;
                 defers[ndefer] = (off, hrest.len(), vars.sp);
@@ -5279,7 +5446,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
         // shadow a piped producer (e.g. defining `fn count` must not break `echo x | count`).
         if !s.contains('|') {
             if let Some(fi) = ft.lookup(b, head.as_bytes()) {
-                if sp >= IF_DEPTH_MAX { gs::io::println(ctx, "gsh: call/block nesting too deep"); failed += 1; break; }
+                if sp >= IF_DEPTH_MAX { term::println(ctx, "gsh: call/block nesting too deep"); failed += 1; break; }
                 if dispatch_call(ctx, b, s, &ft, fi, &mut *vars, params) {
                     frames[sp] = BlockKind::Call(next); // resume after the call when the body returns
                     sp += 1;
@@ -5298,10 +5465,10 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
             let (w0, _) = split_first(inner);
             if let Some(fi) = ft.lookup(b, w0.as_bytes()) {
                 if capturing {
-                    gs::io::println(ctx, "gsh: nested $(fn) capture is not supported");
+                    term::println(ctx, "gsh: nested $(fn) capture is not supported");
                     last = Err(ShellError::Unknown); failed += 1; pos = next;
                 } else if sp >= IF_DEPTH_MAX {
-                    gs::io::println(ctx, "gsh: call/block nesting too deep"); failed += 1; break;
+                    term::println(ctx, "gsh: call/block nesting too deep"); failed += 1; break;
                 } else if dispatch_call(ctx, b, inner, &ft, fi, &mut *vars, params) {
                     let name_off = name.as_ptr() as usize - b.as_ptr() as usize;
                     frames[sp] = BlockKind::CaptureCall { name_off, name_len: name.len(), mutable, resume: next };
@@ -5581,14 +5748,14 @@ fn run_and_save(ctx: &ShellCtx, cwd: &mut Cwd, parts: &[(&str, &[u8])], depth: u
         run_parts(ctx, cwd, parts, depth, &mut out, params, abortable)
     }; // `out` (the &mut rb borrow) ends here, so `rb` is readable below
     if rb.overflow {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "save: report exceeded {} KiB - saved truncated to {}", REPORT_MAX / 1024, str_of(path)));
     }
     if !save_report(ctx, path, rb.bytes()) {
-        gs::io::println_fmt(ctx, format_args!("save: could not write {} (storage, or bad path?)", str_of(path)));
+        term::println_fmt(ctx, format_args!("save: could not write {} (storage, or bad path?)", str_of(path)));
         return Err(ShellError::Unknown);
     }
-    gs::io::println_fmt(ctx, format_args!("saved report ({} bytes) to {}", rb.bytes().len(), str_of(path)));
+    term::println_fmt(ctx, format_args!("saved report ({} bytes) to {}", rb.bytes().len(), str_of(path)));
     result
 }
 
@@ -5603,14 +5770,7 @@ fn save_report(ctx: &ShellCtx, path: &[u8], data: &[u8]) -> bool {
     if data.len() <= IO_CHUNK {
         return sh_write_within(ctx, path, data, SAVE_FS_MAX_SECS);
     }
-    if !fs_write_new(ctx, path, data.len() as u64) { return false; }
-    let mut off = 0usize;
-    while off < data.len() {
-        let end = (off + IO_CHUNK).min(data.len());
-        if !fs_write_at(ctx, path, off as u64, &data[off..end]) { return false; }
-        off = end;
-    }
-    true
+    fs_write_all(ctx, path, data)
 }
 
 /// Cap on per-command summary lines `run` records (the verdict array). Commands past this still
@@ -5698,8 +5858,14 @@ const _: () = {
     }
 };
 
+/// The steps of a hardware test, in an image built with `scripts/board.py <board> --card <script>`; empty, and no
+/// command, in every other (`build.rs`).
+const CARD: &str = include_str!(concat!(env!("OUT_DIR"), "/card.gsh"));
+const _: () = assert!(CARD.len() < 65536, "the --card script exceeds the 64 KiB baked-script ceiling");
+
 /// The baked source of library command `name`, or `None` if `name` is not a library command.
 fn library_script(name: &str) -> Option<&'static str> {
+    if name == "card" && !CARD.is_empty() { return Some(CARD); }
     LIBRARY.iter().find(|(n, _)| *n == name).map(|&(_, src)| src)
 }
 
@@ -5744,12 +5910,12 @@ fn selfcheck_tidy(ctx: &ShellCtx) {
         // A refusal to delete something that IS there is not swallowed: the run is about to make
         // files, and an operator needs that before they read the failures which follow from it.
         if let Err(e) = r {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "selfcheck: could not clear {} - {} (a previous run's files may remain)", path, e.as_str()));
         }
     }
     if removed > 0 {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "selfcheck: cleared {} leftover path(s) from a run that did not finish", removed));
     }
 }
@@ -5773,7 +5939,7 @@ fn cmd_selfcheck(ctx: &ShellCtx, cwd: &mut Cwd, depth: u8, arg: &str) -> Result<
 /// its own files). Refused inside a script (it runs one - no nesting).
 fn cmd_selfcheck_parts(ctx: &ShellCtx, cwd: &mut Cwd, depth: u8, arg: &str) -> Result<(), ShellError> {
     if depth > 0 {
-        gs::io::println(ctx, "selfcheck: not available inside a script, `repeat` or `assert` (it runs one)");
+        term::println(ctx, "selfcheck: not available inside a script, `repeat` or `assert` (it runs one)");
         return Err(ShellError::Unknown);
     }
     // `selfcheck [<part>] [save <path>]`. The part name is checked against the table rather than
@@ -5797,15 +5963,15 @@ fn cmd_selfcheck_parts(ctx: &ShellCtx, cwd: &mut Cwd, depth: u8, arg: &str) -> R
                 // Running the parts that parsed and skipping the typo is how `selfcheck files,dta`
                 // comes back green having never checked what the operator asked about.
                 None => {
-                    gs::io::println_fmt(ctx, format_args!("selfcheck: no part named '{}'", name));
-                    gs::io::print(ctx, "selfcheck: parts are");
-                    for &(n, _) in SELFCHECK_PARTS { gs::io::print_fmt(ctx, format_args!(" {}", n)); }
-                    gs::io::println(ctx, "");
+                    term::println_fmt(ctx, format_args!("selfcheck: no part named '{}'", name));
+                    term::print(ctx, "selfcheck: parts are");
+                    for &(n, _) in SELFCHECK_PARTS { term::print_fmt(ctx, format_args!(" {}", n)); }
+                    term::println(ctx, "");
                     return Err(ShellError::Unknown);
                 }
                 Some(i) => {
                     if nchosen == SELFCHECK_MAX_PARTS {
-                        gs::io::println_fmt(ctx, format_args!(
+                        term::println_fmt(ctx, format_args!(
                             "selfcheck: more than {} parts asked for - there are only {}",
                             SELFCHECK_MAX_PARTS, SELFCHECK_PARTS.len()));
                         return Err(ShellError::Unknown);
@@ -5828,7 +5994,7 @@ fn cmd_selfcheck_parts(ctx: &ShellCtx, cwd: &mut Cwd, depth: u8, arg: &str) -> R
         match tail.strip_prefix("save") {
             Some(r) if r.starts_with(char::is_whitespace) && !r.trim().is_empty() => Some(r.trim()),
             _ => {
-                gs::io::println(ctx, "usage: selfcheck [<part>] [save <path>]");
+                term::println(ctx, "usage: selfcheck [<part>] [save <path>]");
                 return Err(ShellError::Unknown);
             }
         }
@@ -5851,13 +6017,13 @@ fn cmd_selfcheck_parts(ctx: &ShellCtx, cwd: &mut Cwd, depth: u8, arg: &str) -> R
     };
     let bytes: usize = buf[..n].iter().map(|&(_, b)| b.len()).sum();
     if nchosen == 0 {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "selfcheck: running the embedded suite ({} parts, {} bytes, in memory) - needs a flashed drive for the file tests...",
             n, bytes));
     } else {
-        gs::io::print(ctx, "selfcheck: running");
-        for &(name, _) in &buf[..n] { gs::io::print_fmt(ctx, format_args!(" {}", name)); }
-        gs::io::println_fmt(ctx, format_args!(
+        term::print(ctx, "selfcheck: running");
+        for &(name, _) in &buf[..n] { term::print_fmt(ctx, format_args!(" {}", name)); }
+        term::println_fmt(ctx, format_args!(
             " ({} bytes, in memory) - needs a flashed drive for the file tests...", bytes));
     }
     // BEFORE ANYTHING RUNS, and whichever parts were asked for.
@@ -5876,7 +6042,7 @@ fn cmd_assert(ctx: &ShellCtx, cwd: &mut Cwd, rest: &str, depth: u8) -> Result<()
     match verb {
         "ok" | "fails" => {
             if cmd.is_empty() {
-                gs::io::println(ctx, "usage: assert ok <command>  |  assert fails <command>");
+                term::println(ctx, "usage: assert ok <command>  |  assert fails <command>");
                 return Err(ShellError::Unknown);
             }
             // Run the command (its own output/errors print as usual), then judge its Result.
@@ -5888,7 +6054,7 @@ fn cmd_assert(ctx: &ShellCtx, cwd: &mut Cwd, rest: &str, depth: u8) -> Result<()
         "fails-with" => {
             let (variant, inner) = split_first(cmd);
             if variant.is_empty() || inner.is_empty() {
-                gs::io::println(ctx, "usage: assert fails-with <Variant> <command>  (e.g. FileNotFound, Denied)");
+                term::println(ctx, "usage: assert fails-with <Variant> <command>  (e.g. FileNotFound, Denied)");
                 return Err(ShellError::Unknown);
             }
             let r = execute(ctx, inner.as_bytes(), cwd, Ok(()), depth + 1, &mut Out::Console);
@@ -5896,12 +6062,12 @@ fn cmd_assert(ctx: &ShellCtx, cwd: &mut Cwd, rest: &str, depth: u8) -> Result<()
             assert_verdict(ctx, held, "fails-with", variant)
         }
         "contains" | "lacks" | "empty" => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "assert: '{}' checks a pipe - use: <producer> | assert {} …", verb, verb));
             Err(ShellError::Unknown)
         }
         _ => {
-            gs::io::println(ctx, 
+            term::println(ctx, 
                 "usage: assert ok|fails <command>   or   <producer> | assert contains|lacks|empty …");
             Err(ShellError::Unknown)
         }
@@ -5967,6 +6133,7 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     ("man",   "help"),
     ("which", "whatis"),
     ("watch", "repeat"),    // names one reason to run a command again; this names what it does
+    ("sleep", "wait"),
     // Sound (utilities/57_audio.md).
     ("aplay", "audio play"),
     ("beep",  "audio tone"),
@@ -5978,6 +6145,10 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     ("curl",  "download"),
     // How fast the network is (utilities/40_net.md 2a). Another company's word for it; this one says what it reads.
     ("speedtest", "net speed"),
+    // Letting somebody in is `remote` (utilities/68_remote.md); connecting out has no command yet.
+    ("sshd",  "remote"),
+    ("ssh",   "remote - it lets other machines log in here; there is no way to log in to another from here yet"),
+    ("serve", "net listen"),   // its name here until 2026-12-27
     // The POSIX shell's own words (`backlog/fixed/105`): the gsh language runs at the prompt, in its own form.
     ("while", "loop { if !<condition> { break } ... }"),
     ("until", "loop { if <condition> { break } ... }"),
@@ -6004,7 +6175,7 @@ const UTILS: &[&str] = &[
     "spawn", "kill", "restart", "reboot", "shutdown", "chaos", "drives", "dir", "cd", "pwd", "home", "read", "write", "edit", "fcap",
     // Seven that answered a command and not `<cmd> version` / `<cmd> help` (`backlog/fixed/80` H8):
     // `fmt help` read "help" as a path, and `whatis` called all seven unknown.
-    "fmt", "tcp", "serve", "random", "gpio", "spawncap", "spawnwired",
+    "fmt", "tcp", "random", "gpio", "spawncap", "spawnwired",
     // `events` and `trace` were absent, so they alone among the utilities answered neither
     // `<util> version` nor `<util> help` - conventions rule 1, unmet since they shipped. Both already
     // HAD help blocks; nothing referred a reader to them. Safe to add: the intercept fires only on
@@ -6014,6 +6185,7 @@ const UTILS: &[&str] = &[
     "mkdir", "copy", "move", "rename", "delete", "seal", "churn", "find", "tree", "match", "count", "sort",
     "wifi",
     "audio",
+    "remote",
     "hardware",
     "ask",
     "godspeed",
@@ -6031,9 +6203,9 @@ const UTILS: &[&str] = &[
 fn is_util(name: &str) -> bool { UTILS.contains(&name) }
 
 /// `<util> version` - version number, then creator credit.
-fn util_version(ctx: &ServiceContext, util: &str) {
-    gs::io::println_fmt(ctx, format_args!("{} {}", util, UTIL_VERSION));
-    gs::io::println(ctx, "Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors.");
+fn util_version(ctx: &ShellCtx, util: &str) {
+    term::println_fmt(ctx, format_args!("{} {}", util, UTIL_VERSION));
+    term::println(ctx, "Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors.");
 }
 
 /// One usage row: (signature with `<placeholders>`, description, a real example).
@@ -6041,7 +6213,7 @@ type Row = (&'static str, &'static str, &'static str);
 
 /// Render the standard help block: `<title> <ver> - <desc>`, each usage row followed by a
 /// real example, then (for a top-level utility) the version/help footer.
-fn help_block(ctx: &ServiceContext, title: &str, desc: &str, rows: &[Row], footer: bool) {
+fn help_block(ctx: &ShellCtx, title: &str, desc: &str, rows: &[Row], footer: bool) {
     // This once paged a block taller than the screen, because the console had no scrollback.
     // NO PAGER now, for the same reason `cmd_help` no longer has one: the console keeps scrollback
     // now, and `<command> help | paginate` is there when you want to page deliberately. `trace`'s
@@ -6061,28 +6233,28 @@ fn help_block_lines(rows: &[Row], footer: bool) -> usize {
 }
 
 /// Render the header, then the body lines in `from..to` (`help_block` always asks for all of them).
-fn help_block_render(ctx: &ServiceContext, title: &str, desc: &str, rows: &[Row], footer: bool,
+fn help_block_render(ctx: &ShellCtx, title: &str, desc: &str, rows: &[Row], footer: bool,
                      from: usize, to: usize) {
-    gs::io::println_fmt(ctx, format_args!("{} {} - {}", title, UTIL_VERSION, desc));
-    gs::io::println(ctx, "");
-    gs::io::println(ctx, "usage:");
+    term::println_fmt(ctx, format_args!("{} {} - {}", title, UTIL_VERSION, desc));
+    term::println(ctx, "");
+    term::println(ctx, "usage:");
     let mut n = 0usize;
     for (sig, d, ex) in rows {
-        if n >= from && n < to { gs::io::println_fmt(ctx, format_args!("  {:<28}  {}", sig, d)); }
+        if n >= from && n < to { term::println_fmt(ctx, format_args!("  {:<28}  {}", sig, d)); }
         n += 1;
         if !ex.is_empty() {
-            if n >= from && n < to { gs::io::println_fmt(ctx, format_args!("      e.g. {}", ex)); }
+            if n >= from && n < to { term::println_fmt(ctx, format_args!("      e.g. {}", ex)); }
             n += 1;
         }
     }
     if footer {
-        gs::io::println_fmt(ctx, format_args!("  {} version", title));
-        gs::io::println_fmt(ctx, format_args!("  {} help", title));
+        term::println_fmt(ctx, format_args!("  {} version", title));
+        term::println_fmt(ctx, format_args!("  {} help", title));
     }
 }
 
 /// `<util> help` - usage with examples. Returns false for an unknown name.
-fn util_help(ctx: &ServiceContext, util: &str) -> bool {
+fn util_help(ctx: &ShellCtx, util: &str) -> bool {
     match util {
         "help" => help_block(ctx, "help", "list all commands (or get help on one)", &[
             ("help", "the full categorised command list", "help"),
@@ -6146,10 +6318,6 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
         "tcp" => help_block(ctx, "tcp", "one TCP transaction: connect, send, print the reply, close", &[
             ("tcp <ip> <port> [text]", "connect to an IPv4 address (not a name - `net dns` first), send the text, print what comes back; q quits the wait", "tcp 10.0.2.2 8080 hello"),
         ], true),
-        "serve" => help_block(ctx, "serve", "answer TCP connections on a port, echoing each, until q", &[
-            ("serve <port>", "accept, read, echo and close each connection, until q", "serve 8080"),
-            ("serve <port> <for>", "the same, bounded: 30s, 5m, 2h, 1d or plain seconds", "serve 8080 5m"),
-        ], true),
         "random" => help_block(ctx, "random", "words from the hardware random number generator", &[
             ("random", "one 32-bit word, as hex and decimal", "random"),
             ("random <n>", "n words, 1 to 64", "random 4"),
@@ -6178,13 +6346,13 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             // second place the truth lives, and it goes stale the first time a part is added - the
             // drift `facts_check` exists to catch. The refusal path prints this same list from this
             // same source, so help and the error cannot disagree.
-            gs::io::print(ctx, "  parts:");
+            term::print(ctx, "  parts:");
             for &(n, _) in SELFCHECK_PARTS {
-                gs::io::print_fmt(ctx, format_args!(" {}", n));
+                term::print_fmt(ctx, format_args!(" {}", n));
             }
-            gs::io::println(ctx, "");
-            gs::io::println(ctx, "  a name that is not a part is refused, and the real ones are listed - it never");
-            gs::io::println(ctx, "  quietly runs everything instead.");
+            term::println(ctx, "");
+            term::println(ctx, "  a name that is not a part is refused, and the real ones are listed - it never");
+            term::println(ctx, "  quietly runs everything instead.");
         }
         "roster" => help_block(ctx, "roster", "example record-producing service (a typed table you can pipe)", &[
             ("roster", "render the table directly (name / role / seat)", "roster"),
@@ -6210,6 +6378,8 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
         ], true),
         "about" => help_block(ctx, "about", "system identity + credits", &[
             ("about", "name, version + arch, core count, creator", "about"),
+            ("about sbom", "every component of this image: name version licence kind (records in a pipe)", "about sbom | where licence contains GPL"),
+            ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
         ], true),
         "version" => help_block(ctx, "version", "the GodspeedOS version + architecture + build stamp", &[
             ("version", "GodspeedOS <version> <arch> (<git-sha>)", "version"),
@@ -6253,7 +6423,10 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("net arp <ip>", "resolve one host's MAC by ARP", "net arp 192.168.4.1"),
             ("net scan", "ARP-sweep the local /24 for live hosts", "net scan"),
             ("net renew", "re-run DHCP/ARP after plugging in a cable (recover without a reboot)", "net renew"),
+            ("net list", "each link: the cable, wifi, wifi-usb - its state, its network, and which one is in use", "net list"),
+            ("net use wifi|auto", "send frames over wifi with the cable in, or let the machine choose again (the cable first)", "net use wifi"),
             ("net speed [<target>]", "how fast: latency, download and upload, and where the time went", "net speed"),
+            ("net listen <port> [for]", "answer TCP connections, printing and echoing each, until q", "net listen 8080"),
             ("net | write <path>", "snapshot the status to a file", "net | write /netstat.txt"),
         ], true),
         "wifi" => help_block(ctx, "wifi", "join and inspect a wireless network", &[
@@ -6288,6 +6461,18 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("audio debug [view]", "the driver's own account: stats (bare), codec, stream, trace, registers", "audio debug codec"),
             ("audio system sounds on | off", "the short sounds the system makes on its own: an error, a refusal, a finished job, a USB plug", "audio system sounds off"),
             ("audio status | write <path>", "a report is data: pipe status or info", "audio status | write /audio.txt"),
+        ], true),
+        "remote" => help_block(ctx, "remote", "let other machines log in to this one over SSH", &[
+            ("remote", "this usage", "remote"),
+            ("remote status", "on or off, the port, who is logged in, and this machine's fingerprint", "remote status"),
+            ("remote on [port <number>]", "listen for callers, now and after a reboot; port 22 unless told", "remote on"),
+            ("remote off", "stop, and end any session", "remote off"),
+            ("remote keys", "the keys that may log in, by name", "remote keys"),
+            ("remote keys add <file or key>", "trust the Ed25519 key in a .pub file, or pasted: whoever holds its other half can do everything you can here", "remote keys add laptop.pub"),
+            ("remote keys wait <name>", "wait for a computer to call, show its key and ask whether to trust it", "remote keys wait laptop"),
+            ("remote keys remove <name>", "stop trusting that key, and end its session", "remote keys remove laptop"),
+            ("remote config [edit]", "the settings file, shown or opened in the editor", "remote config edit"),
+            ("from the other machine", "ssh <this machine's address>; the user name is not looked at, and there are no passwords", ""),
         ], true),
         "upload" => help_block(ctx, "upload", "a file from here, sent to a web server", &[
             ("upload <file> to <link>", "sent as the body of a PUT to that link; https:// is checked, http:// is sent and said to be unchecked", "upload notes.txt to http://192.168.4.40:8081/notes.txt"),
@@ -6345,6 +6530,8 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("hardware <device>", "one device in full, as `hardware` names it: its registers, interrupt and authority", "hardware 00:10.0"),
             ("hardware <device> debug", "the device as the hardware sees it, read now: configuration space decoded and raw", "hardware 00:10.0 debug"),
             ("hardware <section> debug", "debug for every device in the section; `cpu debug` is each core's ticks", "hardware cpu debug"),
+            ("hardware <device> off", "stop using a USB device that misbehaves, as if it were pulled out", "hardware 0bda:8176 off"),
+            ("hardware <device> on", "use it again; a replug, a restart of its USB host or a reboot does the same", "hardware 0bda:8176 on"),
             ("hardware interrupts", "how each PCI device interrupts, and the service that drives it", "hardware interrupts"),
             ("hardware why <device>", "why a device is handled as it is: who drives it, and the reason recorded", "hardware why 00:12.0"),
             ("hardware report", "everything, for a bug report", "hardware report | write /hw.txt"),
@@ -6395,6 +6582,8 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
         "restart" => help_block(ctx, "restart", "restart a service", &[
             ("restart <name>", "restart (re-placed per contract)", "restart pong"),
             ("restart <name> <core>", "restart on core <core>", "restart pong 2"),
+            #[cfg(development)]
+            ("restart <name> with <file>.gsp", "start it from this file until the next boot", "restart time with time.gsp"),
             ("restart <a>,<b>,...", "restart several, each per its own contract (no core override)", "restart fs,events"),
         ], true),
         "reboot" => help_block(ctx, "reboot", "reset the machine, now or after a delay", &[
@@ -6419,6 +6608,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("chaos mem-pressure [rounds]", "spawn a mem-pressure that allocs to its limit, kill it, confirm the memory is reclaimed (alloc-to-limit + no leak, S7)", "chaos mem-pressure 5"),
             ("chaos spawn-storm [count]", "spawn mem-pressure tasks until the task-pool/memory ceiling REFUSES one (loud Err, no panic), then kill all + confirm full reclaim", "chaos spawn-storm"),
             ("chaos max-carnage <all-services|svc|svc,svc> <n> [yes]", "the chaos monkey: 'all-services' = RANDOM carnage over the whole restartable set each round (supervisor a normal victim, nothing protected-last); or aim at one / a comma-list. A TARGET AND A ROUNDS COUNT ARE REQUIRED - there is no uncapped default (a firehose is a big N; q aborts early). Under system-wide mem-pressure + spawn-storm; proves the system RECOVERS from any kill order. 'q' aborts (via SERIAL if it storms the USB keyboard drivers)", "chaos max-carnage all-services 5000"),
+            ("chaos max-carnage <target> <n> verify", "the same storm over real work: files written and read back, the network and the clock asked, kills aimed at the middle of a file and at services just come back; ends PASS or FAIL. `pace <ms>` sets the beat between rounds (250), `from <host[:port]/path>` also fetches a file over and over and compares it", "chaos max-carnage all-services 100 yes verify pace 3000"),
             ("chaos link-flap [n]", "networking-specific: simulate a cable unplug/replug n times (a report override, no hardware touch); net-stack notices the loss and self-configures on the up edge. tests LINK recovery, not process death. 'q' aborts", "chaos link-flap 3"),
         ], true),
         "drives" => help_block(ctx, "drives", "manage attached disks (records when piped)", &[
@@ -6427,7 +6617,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
             ("drives flash [drive] [label]", "format a drive as GSFS (ERASES)", "drives flash 0 data"),
             ("drives label [drive] <name>", "name / rename a drive", "drives label 0 archive"),
             ("drives reset [drive]", "un-format a drive back to raw", "drives reset 0"),
-            ("drives check [drive]", "verify (fsck): rebuild bitmap/free, report CRC failures", "drives check"),
+            ("drives check [drive]", "verify (fsck): rebuild bitmap/free, report CRC failures and duplicate names", "drives check"),
             ("drives scrub [drive]", "read-only integrity sweep: verify every block's CRC, report (changes nothing)", "drives scrub"),
         ], true),
         "dir" => help_block(ctx, "dir", "list a directory (records when piped)", &[
@@ -6576,7 +6766,7 @@ fn util_help(ctx: &ServiceContext, util: &str) -> bool {
 }
 
 /// `<util> <sub> help` - focused help for a subcommand. Returns false if not a subcommand.
-fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
+fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
     match (util, sub) {
         // Commands with their own per-word help keep it in one place and are reached from here too, so
         // `<util> <word> help` has exactly one answer whichever way it arrives.
@@ -6663,6 +6853,19 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("net speed config edit", "the settings file in the editor, checked by its lines when the editor closes", "net speed config edit"),
             ("piped", "one row per test, every figure a number: test bytes ms kib_per_s mbit_per_s link_pct waited_ms target over", "net speed | select test kib_per_s"),
             ("what it moves", "25 MiB down and 10 MiB up, or 25 s each, whichever ends first; nothing is written to the disk", "net speed"),
+        ], false),
+        ("net", "listen") => help_block(ctx, "net listen", "answer TCP connections on a port, echoing each, until q", &[
+            ("net listen <port>", "accept, read, print, echo and close each connection, until q", "net listen 8080"),
+            ("net listen <port> <for>", "the same, bounded: 30s, 5m, 2h, 1d or plain seconds", "net listen 8080 5m"),
+        ], false),
+        ("net", "list") => help_block(ctx, "net list", "each link this machine has, and which one is in use", &[
+            ("net list", "one row a link: link state network in_use", "net list | where in_use=yes"),
+        ], false),
+        ("net", "use") => help_block(ctx, "net use", "which link the frames go over", &[
+            ("net use", "the link in use, and whether it was chosen", "net use"),
+            ("net use wifi", "wifi, although the cable is in; refused while no radio is joined. Lasts until `net use auto` or a reboot", "net use wifi"),
+            ("net use auto", "the machine chooses: the cable while it is in, wifi when it is out", "net use auto"),
+            ("which radio", "with two, that is `wifi hardware use onboard|usb`", "wifi hardware"),
         ], false),
         ("net", "lease") => help_block(ctx, "net lease", "one word: is there a DHCP lease", &[
             ("net lease", "prints `ok` (DHCP granted an address, or no link so nothing to lease), `none` (link up, on the fallback address), or nothing if net-stack does not answer - built for `selfcheck`", "net lease"),
@@ -6863,7 +7066,7 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
             ("hardware display", "this section; on a machine without it, says so", "hardware display"),
             ("hardware display | where <col><op><val>", "a report is records: section, device, kind, driver, state, detail", "hardware display | count"),
         ], false),
-        ("hardware", "usb") => help_block(ctx, "hardware usb", "USB devices the supervisor starts a driver for, while attached", &[
+        ("hardware", "usb") => help_block(ctx, "hardware usb", "what is plugged in to the USB sockets, and who drives it", &[
             ("hardware usb", "this section; on a machine without it, says so", "hardware usb"),
             ("hardware usb | where <col><op><val>", "a report is records: section, device, kind, driver, state, detail", "hardware usb | count"),
         ], false),
@@ -6896,6 +7099,32 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ], false),
         ("hardware", "why") => help_block(ctx, "hardware why", "why a device is handled the way it is", &[
             ("hardware why <device>", "who drives it, why that service, and the reason the supervisor records beside its spawn row", "hardware why 00:12.0"),
+        ], false),
+        ("remote", "status") => help_block(ctx, "remote status", "whether other machines can log in, and who has", &[
+            ("remote status", "labelled lines; compare `this machine` with what ssh shows the first time it connects", "remote status"),
+        ], false),
+        ("remote", "on") => help_block(ctx, "remote on", "let other machines log in", &[
+            ("remote on", "on now and after a reboot; it listens once a key is trusted", "remote on"),
+            ("remote on port <number>", "on another port", "remote on port 2222"),
+        ], false),
+        ("remote", "off") => help_block(ctx, "remote off", "let nobody log in", &[
+            ("remote off", "off now and after a reboot; a session is ended, yours too if you typed this in one", "remote off"),
+        ], false),
+        ("about", "sbom") => help_block(ctx, "about sbom", "what this image is made of, and under which licences", &[
+            ("about sbom", "one row a component: name version licence kind", "about sbom | paginate"),
+            ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
+            ("", "kinds: kernel service library crate build font firmware bootloader - `build` ran in the compiler only", ""),
+            ("", "the full licence texts are in the release's licences folder; installed packages: `godspeed list installed`", ""),
+        ], true),
+        ("remote", "keys") => help_block(ctx, "remote keys", "the keys that may log in", &[
+            ("remote keys", "one row each: its name and fingerprint, as `ssh-keygen -l` shows it", "remote keys"),
+            ("remote keys add <file or key>", "trust the key in a .pub file, or its line pasted; named by the last word of its line; Ed25519 only, not RSA", "remote keys add laptop.pub"),
+            ("remote keys wait <name>", "for up to 5 minutes: call from the other computer, compare the fingerprint shown here, answer y, and call again", "remote keys wait laptop"),
+            ("remote keys remove <name>", "stop trusting it, and end its session", "remote keys remove laptop"),
+        ], false),
+        ("remote", "config") => help_block(ctx, "remote config", "its settings file", &[
+            ("remote config", "show /system/services/remote/settings: `on` and `port`", "remote config"),
+            ("remote config edit", "open it in the editor; it is read again when the editor closes", "remote config edit"),
         ], false),
         ("audio", "status") => help_block(ctx, "audio status", "what audio is doing now, read live from the driver", &[
             ("audio status", "on or off, volume, muted, output, what is playing and how far, underruns", "audio status"),
@@ -6965,6 +7194,9 @@ fn sub_help(ctx: &ServiceContext, util: &str, sub: &str) -> bool {
         ], false),
         ("fcap", "gsreuse") => help_block(ctx, "fcap gsreuse", "the same question, through the standard library's gs::cap", &[
             ("fcap gsreuse", "as fcap reuse, holding the file through gs::cap", "fcap gsreuse"),
+        ], false),
+        ("fcap", "abandon") => help_block(ctx, "fcap abandon", "does fs let go of open files nobody holds?", &[
+            ("fcap abandon", "open more files than fs has room for, close none, and open one more; a file still held must keep working", "fcap abandon"),
         ], false),
         ("date", "sync") => help_block(ctx, "date sync", "sync the clock from the internet NOW", &[
             ("date sync", "the clock already syncs itself once the network is up - the clock service asks about every 20 s while it is unset; this asks for it immediately instead of waiting", "date sync"),
@@ -7110,7 +7342,7 @@ static HELP: &[HelpRow] = &[
     Row("assert ok|fails <cmd>", "verify success/failure (also: … | assert contains X)"),
     Gap,
     Sec("System"),
-    Row("about", "identity: version + arch, cores, credits"),
+    Row("about [sbom [name]]", "identity: version + arch, cores, credits; `sbom` lists what the image is made of"),
     Row("version", "GodspeedOS version + architecture + build stamp"),
     Row("cores", "CPU core count"),
     Row("mem", "physical memory usage"),
@@ -7118,6 +7350,7 @@ static HELP: &[HelpRow] = &[
     Row("ask \"<question>\"", "plain questions about this machine: health, what failed, why a service restarted"),
     Row("godspeed registry | config | check", "the package manager: its registries, its settings, the registry reached over verified TLS"),
     Row("download <link> [to <file>]", "a file from a web server, saved here: https:// checked, http:// said to be unchecked"),
+    Row("remote status|on|off|keys|config", "let other machines log in to this one over SSH, by key"),
     Row("upload <file> to <link> [post]", "a file from here, sent to a web server: https:// checked, http:// said to be unchecked"),
     Row("date [epoch]", "date + time; 'epoch' = secs since 1970"),
     Row("uptime", "how long the system has been up (records when piped)"),
@@ -7197,7 +7430,7 @@ static HELP: &[HelpRow] = &[
     Sec("Network"),
     Row("sock", "open a UDP socket as a real capability and send through it"),
     Row("tcp <ip> <port> [text]", "one TCP transaction: connect, send, print the reply"),
-    Row("serve <port> [for]", "answer TCP connections, echoing each, until q"),
+    Row("net listen <port> [for]", "answer TCP connections, echoing each, until q"),
     Gap,
     Sec("Power"),
     Row("reboot [<delay>|now]", "reset the machine, in 3 s, after a delay, or now"),
@@ -7234,17 +7467,17 @@ static HELP: &[HelpRow] = &[
 /// width and ends it with `ESC[K` itself (`help_browser`), while this function, the script dump,
 /// never sees a screen and emits plain text. (Note 2026-10-09: an earlier version of this paragraph
 /// described a `width` parameter here; there is none.)
-fn help_render_line(ctx: &ServiceContext, idx: usize) {
+fn help_render_line(ctx: &ShellCtx, idx: usize) {
     help_render_line_of(ctx, HELP, "help", idx)
 }
 
 /// One line of `doc` as a PLAIN dump - a script, `run`, `assert`, `repeat` or `selfcheck` (no screen width).
-fn help_render_line_of(ctx: &ServiceContext, doc: &'static [HelpRow], title: &str, idx: usize) {
+fn help_render_line_of(ctx: &ShellCtx, doc: &'static [HelpRow], title: &str, idx: usize) {
     let mut lb = LineBuf::new();
     help_line_text(doc, title, idx, help_term_width_at(doc, idx), &mut lb);
     let n = lb.n.min(lb.b.len());
-    if let Ok(t) = core::str::from_utf8(&lb.b[..n]) { gs::io::print(ctx, t); }
-    gs::io::println(ctx, "");
+    if let Ok(t) = core::str::from_utf8(&lb.b[..n]) { term::print(ctx, t); }
+    term::println(ctx, "");
 }
 
 /// The command column is measured PER SECTION, and the numbers say it has to be.
@@ -7396,10 +7629,10 @@ fn help_browser(ctx: &ShellCtx, doc: &'static [HelpRow], title: &str, seek: &str
             None => find_hit = false,
         }
     }
-    gs::io::print(ctx, "\x1b[?25l");                     // hide the cursor for the session
+    term::print(ctx, "\x1b[?25l");                     // hide the cursor for the session
     loop {
         let body = rows.saturating_sub(2).max(1);       // one pinned header, one status line
-        gs::io::print(ctx, "\x1b[H");
+        term::print(ctx, "\x1b[H");
         // PINNED: which section you are in. This is the half a scrollback cannot do - scrolled into
         // the middle of a document you would otherwise have no idea which part you are reading.
         // The section the TOP OF THE BODY is in. At line 0 no section has begun yet, but the body
@@ -7407,7 +7640,7 @@ fn help_browser(ctx: &ShellCtx, doc: &'static [HelpRow], title: &str, seek: &str
         // and useless, which is the wrong trade for a line whose whole job is "where am I".
         let mut cur = if nsec > 0 { secs[0].1 } else { "" };
         for i in 0..nsec { if secs[i].0 <= top { cur = secs[i].1; } }
-        gs::io::print_fmt(ctx, format_args!(
+        term::print_fmt(ctx, format_args!(
             "{} {} - GodspeedOS{}{}\x1b[K\n",
             title, UTIL_VERSION,
             if cur.is_empty() { "" } else { "   |   " }, cur));
@@ -7417,9 +7650,9 @@ fn help_browser(ctx: &ShellCtx, doc: &'static [HelpRow], title: &str, seek: &str
         } else if toc {
             for i in 0..body {
                 if i < nsec {
-                    gs::io::print_fmt(ctx, format_args!("  {}. {}\x1b[K\n", i + 1, secs[i].1));
+                    term::print_fmt(ctx, format_args!("  {}. {}\x1b[K\n", i + 1, secs[i].1));
                 } else {
-                    gs::io::print(ctx, "\x1b[K\n");
+                    term::print(ctx, "\x1b[K\n");
                 }
             }
         } else {
@@ -7440,23 +7673,23 @@ fn help_browser(ctx: &ShellCtx, doc: &'static [HelpRow], title: &str, seek: &str
         }
 
         if about {
-            gs::io::print_fmt(ctx, format_args!(
+            term::print_fmt(ctx, format_args!(
                 "[ about: what is running HERE, read from the kernel ]   [a] back  [t] contents  [q] quit"));
         } else if find_len > 0 && !toc {
-            gs::io::print_fmt(ctx, format_args!(
+            term::print_fmt(ctx, format_args!(
                 "[ {}-{} of {} ]  find: {}{}   [n] next  [t] contents  [q] quit",
                 top + 1, (top + body).min(total), total,
                 core::str::from_utf8(&find[..find_len]).unwrap_or("?"),
                 if find_hit { "" } else { " (no match)" }));
         } else if toc {
-            gs::io::print_fmt(ctx, format_args!(
+            term::print_fmt(ctx, format_args!(
                 "[ contents: {} sections ]  press a digit to jump   [t] back  [q] quit", nsec));
         } else {
-            gs::io::print_fmt(ctx, format_args!(
+            term::print_fmt(ctx, format_args!(
                 "[ {}-{} of {} ]  [up/down] line  [PgUp/PgDn] page  [t] contents  [a] about  [/] find  [q] quit",
                 top + 1, (top + body).min(total), total));
         }
-        gs::io::print(ctx, "\x1b[J");
+        term::print(ctx, "\x1b[J");
 
         let c = ctx.console_read();
         // A digit while the contents are open jumps to that section - the "go to a section with a
@@ -7501,7 +7734,7 @@ fn help_browser(ctx: &ShellCtx, doc: &'static [HelpRow], title: &str, seek: &str
             _ => {}
         }
     }
-    gs::io::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
+    term::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
 }
 
 /// `help`'s about view: the banner, and the architecture OF THIS MACHINE.
@@ -7514,50 +7747,50 @@ fn help_browser(ctx: &ShellCtx, doc: &'static [HelpRow], title: &str, seek: &str
 ///
 /// The banner is `include_str!` of the same file the kernel prints at boot. One source: a second
 /// copy of eight lines of ASCII is still a second copy.
-fn help_about(ctx: &ServiceContext, body: usize) {
+fn help_about(ctx: &ShellCtx, body: usize) {
     let mut drawn = 0usize;
     for line in include_str!("../../../assets/godspeed-banner.txt").lines() {
-        if drawn < body { gs::io::print_fmt(ctx, format_args!("{}\x1b[K\n", line)); drawn += 1; }
+        if drawn < body { term::print_fmt(ctx, format_args!("{}\x1b[K\n", line)); drawn += 1; }
     }
-    if drawn < body { gs::io::print(ctx, "\x1b[K\n"); drawn += 1; }
+    if drawn < body { term::print(ctx, "\x1b[K\n"); drawn += 1; }
     if drawn < body {
-        gs::io::print_fmt(ctx, format_args!(
+        term::print_fmt(ctx, format_args!(
             "  kernel   MISCIS: memory isolation, IPC, scheduling, capabilities, interrupts, SMP routing\x1b[K\n"));
         drawn += 1;
     }
     if drawn < body {
-        gs::io::print(ctx, "  ---------------------------------------------------------------------------\x1b[K\n");
+        term::print(ctx, "  ---------------------------------------------------------------------------\x1b[K\n");
         drawn += 1;
     }
     // One row per core, listing what the KERNEL says is there. `cores` is the live count.
     // 0 is "the kernel did not answer" - no rows rather than a made-up core 0 (H20).
     let ncore = ctx.inspect_core_count();
     if ncore == 0 && drawn < body {
-        gs::io::print(ctx, "  cores: unknown - the kernel did not answer\x1b[K\n");
+        term::print(ctx, "  cores: unknown - the kernel did not answer\x1b[K\n");
         drawn += 1;
     }
     for core in 0..ncore {
         if drawn >= body { break; }
-        gs::io::print_fmt(ctx, format_args!("  core {}  ", core));
+        term::print_fmt(ctx, format_args!("  core {}  ", core));
         let mut n = 0usize;
         for slot in 0..64u32 {
             let st = ctx.task_stat(slot);
             if !st.valid || st.state == 4 /* Dead */ || st.core as u32 != core { continue; }
-            if n == 4 { gs::io::print(ctx, " ..."); break; }          // one line per core, bounded
-            gs::io::print_fmt(ctx, format_args!(" {}", st.name_str()));
+            if n == 4 { term::print(ctx, " ..."); break; }          // one line per core, bounded
+            term::print_fmt(ctx, format_args!(" {}", st.name_str()));
             n += 1;
         }
-        gs::io::print(ctx, "\x1b[K\n");
+        term::print(ctx, "\x1b[K\n");
         drawn += 1;
     }
-    while drawn < body { gs::io::print(ctx, "\x1b[K\n"); drawn += 1; }
+    while drawn < body { term::print(ctx, "\x1b[K\n"); drawn += 1; }
 }
 
 /// Read a search term at the bottom of the screen. Backspace edits; Enter accepts; Esc cancels.
 fn help_read_find(ctx: &ShellCtx, buf: &mut [u8; HELP_FIND_MAX]) -> usize {
     let mut n = 0usize;
     loop {
-        gs::io::print_fmt(ctx, format_args!(
+        term::print_fmt(ctx, format_args!(
             "\rfind: {}\x1b[K", core::str::from_utf8(&buf[..n]).unwrap_or("")));
         match ctx.console_read() {
             b'\r' | b'\n' => return n,
@@ -7678,7 +7911,7 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
     let mut lens = [0u16; SB_ROWS];
     let (mut have, mut used, mut i) = (0usize, 0usize, 0usize);
     let total = match ctx.console_history(0, &mut buf) { Some((_, t, _, _)) => t as usize, None => {
-        gs::io::println(ctx, "scrollback: the console did not answer - nothing saved");
+        term::println(ctx, "scrollback: the console did not answer - nothing saved");
         return Err(ShellError::Unknown);
     }};
     while have < SB_ROWS && i < total {
@@ -7701,13 +7934,13 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
         if full_arena { break; }
     }
     if have == 0 {
-        gs::io::println(ctx, "scrollback: nothing has scrolled off the screen yet - nothing saved");
+        term::println(ctx, "scrollback: nothing has scrolled off the screen yet - nothing saved");
         return Ok(());
     }
 
     // One newline per line, which the arena does not store.
     let bytes = (used + have) as u64;
-    if !fs_write_new(ctx, path, bytes) {
+    let Some(mark) = fs_write_new(ctx, path, bytes) else {
         // SAY WHY, AND SAY WHAT TO DO ABOUT IT. This printed "could not create the file" and stopped
         // there, which on a Dell Wyse meant `scrollback save /docs/sb.txt` failed with no hint that
         // `/docs` simply did not exist - the vague failure 26.7 forbids, in the one place an
@@ -7718,14 +7951,14 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
         // and a save that silently builds directory trees is the kind of magic 26.5 rejects - so it
         // names the command instead of guessing that you wanted it.
         match ctx.last_write_err.borrow().get() {
-            Some(why) => gs::io::println_fmt(ctx, format_args!(
+            Some(why) => term::println_fmt(ctx, format_args!(
                 "scrollback: could not create {} - {}", str_of(path), why)),
-            None => gs::io::println_fmt(ctx, format_args!(
+            None => term::println_fmt(ctx, format_args!(
                 "scrollback: could not create {} - is the parent there? (`mkdir <dir> parents`)",
                 str_of(path))),
         }
         return Err(ShellError::Unknown);
-    }
+    };
     let mut chunk = [0u8; IO_CHUNK];
     let (mut at, mut c, mut off) = (0usize, 0usize, 0u64);
     for r in 0..have {
@@ -7737,7 +7970,7 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
             if c == IO_CHUNK {
                 if !fs_write_at(ctx, path, off, &chunk[..c]) {
                     let why = ctx.last_write_err.borrow();
-                    gs::io::println_fmt(ctx, format_args!(
+                    term::println_fmt(ctx, format_args!(
                         "scrollback: the write failed part-way - {} is INCOMPLETE ({})",
                         str_of(path), why.get().unwrap_or("no reason given")));
                     return Err(ShellError::Unknown);
@@ -7748,14 +7981,14 @@ fn scrollback_save(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellErro
         }
         at += n;
     }
-    if c > 0 && !fs_write_at(ctx, path, off, &chunk[..c]) {
+    if (c > 0 && !fs_write_at(ctx, path, off, &chunk[..c])) || fs_write_done(ctx, mark).is_err() {
         let why = ctx.last_write_err.borrow();
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "scrollback: the write failed part-way - {} is INCOMPLETE ({})",
             str_of(path), why.get().unwrap_or("no reason given")));
         return Err(ShellError::Unknown);
     }
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "scrollback: saved {} line(s), {} bytes to {}", have, bytes, str_of(path)));
     Ok(())
 }
@@ -7769,13 +8002,13 @@ fn cmd_scrollback(ctx: &ShellCtx, cwd: &Cwd, depth: u8, arg: &str) -> Result<(),
     if let Some(rest) = arg.strip_prefix("save") {
         let rest = rest.trim();
         if rest.is_empty() {
-            gs::io::println(ctx, "usage: scrollback save <path>");
+            term::println(ctx, "usage: scrollback save <path>");
             return Err(ShellError::Unknown);
         }
         return scrollback_save(ctx, cwd, rest);
     }
     if !arg.is_empty() {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "scrollback: unknown argument `{}` (try `scrollback help`)", arg));
         return Err(ShellError::Unknown);
     }
@@ -7810,14 +8043,14 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
     let (_, total0, aged0, _) = match ctx.console_history(0, &mut buf) {
         Some(v) => v,
         None => {
-            gs::io::println(ctx, "scrollback: the console did not answer - no history to show");
+            term::println(ctx, "scrollback: the console did not answer - no history to show");
             return Err(ShellError::Unknown);
         }
     };
     let mut total = total0 as usize;
     let mut aged = aged0;
     if total == 0 {
-        gs::io::println(ctx, "scrollback: nothing has scrolled off the screen yet");
+        term::println(ctx, "scrollback: nothing has scrolled off the screen yet");
         return Ok(());
     }
 
@@ -7833,7 +8066,7 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
                 if off >= k { break; }
                 let ln = (buf[off] as usize).min(k - off - 1);
                 off += 1;
-                gs::io::println(ctx, core::str::from_utf8(&buf[off..off + ln]).unwrap_or(""));
+                term::println(ctx, core::str::from_utf8(&buf[off..off + ln]).unwrap_or(""));
                 off += ln;
                 i += 1;
             }
@@ -7883,8 +8116,8 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
     let short = have < total;
     let total = have;
     if total == 0 {
-        gs::io::print(ctx, "\x1b[?25h");
-        gs::io::println(ctx, "scrollback: the console did not answer - no history to show");
+        term::print(ctx, "\x1b[?25h");
+        term::println(ctx, "scrollback: the console did not answer - no history to show");
         return Err(ShellError::Unknown);
     }
 
@@ -7893,12 +8126,12 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
     // is the interface forgetting what it was just told.
     let mut top = if page_back { total.saturating_sub(body * 2) } else { total.saturating_sub(body) };
 
-    gs::io::print(ctx, "\x1b[?25l");
+    term::print(ctx, "\x1b[?25l");
     loop {
         let max_top = total.saturating_sub(body);
         if top > max_top { top = max_top; }
-        gs::io::print(ctx, "\x1b[H");
-        gs::io::print_fmt(ctx, format_args!(
+        term::print(ctx, "\x1b[H");
+        term::print_fmt(ctx, format_args!(
             "scrollback {} - what has scrolled off the screen\x1b[K\n", UTIL_VERSION));
 
         // PAINT ONLY. No request is made anywhere in this loop, which is the whole point.
@@ -7917,11 +8150,11 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
         for _ in shown..body { frame.put(ctx, b"\x1b[K\n"); }
         frame.flush(ctx);
 
-        gs::io::print_fmt(ctx, format_args!(
+        term::print_fmt(ctx, format_args!(
             "[ {}-{} of {}{} ]  [up/down] line  [PgUp/PgDn] page  [Home/End] ends  [q] quit",
             top + 1, (top + body).min(total), total,
             if short { ", truncated" } else if aged { ", older lines aged out" } else { "" }));
-        gs::io::print(ctx, "\x1b[J");
+        term::print(ctx, "\x1b[J");
 
         let c = ctx.console_read();
         match c {
@@ -7943,7 +8176,7 @@ fn scrollback_view(ctx: &ShellCtx, depth: u8, page_back: bool) -> Result<(), She
             _ => {}
         }
     }
-    gs::io::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
+    term::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
     Ok(())
 }
 
@@ -7976,7 +8209,7 @@ fn cmd_docs(ctx: &ShellCtx, depth: u8, arg: &str) -> Result<(), ShellError> {
 /// Render the full `help` reference as plain text to `out` - the pipe-producer path
 /// (`help | write /help.txt`). Mirrors `help_render_line`'s content but with no pager, no cursor
 /// escapes, and no `ESC[K`: just the categorised command list, capturable to a file.
-fn help_to_out(ctx: &ServiceContext, out: &mut Out) {
+fn help_to_out(ctx: &ShellCtx, out: &mut Out) {
     out.line_fmt(ctx, format_args!("help {} - GodspeedOS shell commands", UTIL_VERSION));
     for row in HELP {
         match row {
@@ -7996,9 +8229,9 @@ fn help_to_out(ctx: &ServiceContext, out: &mut Out) {
 /// today are `paginate`'s two forms (`paginate_bytes`, `paginate_table`); `help` moved to
 /// `help_browser`.
 fn line_pager(ctx: &ShellCtx, total: usize, rows: usize,
-              pinned: &dyn Fn(&ServiceContext) -> usize,
-              render: &dyn Fn(&ServiceContext, usize),
-              end_frame: &dyn Fn(&ServiceContext)) {
+              pinned: &dyn Fn(&ShellCtx) -> usize,
+              render: &dyn Fn(&ShellCtx, usize),
+              end_frame: &dyn Fn(&ShellCtx)) {
     // A PINNED region, repainted at the top of every frame and never scrolled.
     //
     // The pager homes to row 1 and paints over whatever was there, so anything printed BEFORE it is
@@ -8012,9 +8245,9 @@ fn line_pager(ctx: &ShellCtx, total: usize, rows: usize,
     // longer uses this pager - it has its own browser, `help_browser`.)
     let page = rows.saturating_sub(1).max(1); // leave one row for the status line
     let mut top = 0usize;
-    gs::io::print(ctx, "\x1b[?25l"); // hide the cursor for the whole pager session
+    term::print(ctx, "\x1b[?25l"); // hide the cursor for the whole pager session
     loop {
-        gs::io::print(ctx, "\x1b[H"); // home - repaint over the old frame, no clear-to-black
+        term::print(ctx, "\x1b[H"); // home - repaint over the old frame, no clear-to-black
         let pin_lines = pinned(ctx);
         let page = page.saturating_sub(pin_lines).max(1);
         let max_top = total.saturating_sub(page);
@@ -8027,7 +8260,7 @@ fn line_pager(ctx: &ShellCtx, total: usize, rows: usize,
         // Everything the frame buffered goes out before the status line, so the status line is last
         // on screen as well as last in the code.
         end_frame(ctx);
-        gs::io::print_fmt(ctx, format_args!(
+        term::print_fmt(ctx, format_args!(
             // THE ADVERTISED SET IS THE IMPLEMENTED SET, and it got there by shrinking the second
             // one rather than lengthening the line.
             //
@@ -8048,7 +8281,7 @@ fn line_pager(ctx: &ShellCtx, total: usize, rows: usize,
             // 80-column terminal that is the narrowest anybody uses.
             "[ lines {}-{} of {} ] [up/down] scroll [PgUp/PgDn] page [Home/End] ends [q] quit",
             top + 1, end, total));
-        gs::io::print(ctx, "\x1b[J");
+        term::print(ctx, "\x1b[J");
         // Read one command key (arrows/PageUp/Down arrive as escape sequences).
         let mut down = 0i64; // signed line delta to apply; isize via i64 to allow page jumps
         let mut quit = false;
@@ -8088,7 +8321,7 @@ fn line_pager(ctx: &ShellCtx, total: usize, rows: usize,
         }
     }
     // Restore the cursor and leave a clean screen; the prompt comes from the main loop.
-    gs::io::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
+    term::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
 }
 
 /// Keys the pager recognises from a terminal escape sequence.
@@ -8125,8 +8358,8 @@ fn pager_csi(ctx: &ShellCtx) -> PagerKey {
 /// Clear the screen. Emits ANSI erase-display + cursor-home: the framebuffer
 /// console honours `ESC[2J` (clear + home) and `ESC[H`, and a serial terminal
 /// does too, so both surfaces clear. The shell loop reprints the prompt after.
-fn cmd_clear(ctx: &ServiceContext) -> Result<(), ShellError> {
-    gs::io::print(ctx, "\x1b[2J\x1b[H");
+fn cmd_clear(ctx: &ShellCtx) -> Result<(), ShellError> {
+    term::print(ctx, "\x1b[2J\x1b[H");
     Ok(())
 }
 
@@ -8151,15 +8384,15 @@ fn read_input_line_abortable(ctx: &ShellCtx, secret: bool, buf: &mut [u8]) -> Op
         match c {
             0x1b | 0x11 => {
                 for b in buf.iter_mut().take(len) { *b = 0; }
-                gs::io::print(ctx, "\r\n");
+                term::print(ctx, "\r\n");
                 return None;
             }
-            b'\r' | b'\n' => { gs::io::print(ctx, "\r\n"); break; }
-            0x7f | 0x08 => { if len > 0 { len -= 1; if !secret { gs::io::print(ctx, "\x08 \x08"); } } }
+            b'\r' | b'\n' => { term::print(ctx, "\r\n"); break; }
+            0x7f | 0x08 => { if len > 0 { len -= 1; if !secret { term::print(ctx, "\x08 \x08"); } } }
             b if (0x20..0x7f).contains(&b) => {
                 if len < buf.len() {
                     buf[len] = b; len += 1;
-                    if !secret { let one = [b]; if let Ok(t) = core::str::from_utf8(&one) { gs::io::print(ctx, t); } }
+                    if !secret { let one = [b]; if let Ok(t) = core::str::from_utf8(&one) { term::print(ctx, t); } }
                 }
             }
             _ => {} // ignore other control bytes
@@ -8174,7 +8407,7 @@ fn read_input_line_abortable(ctx: &ShellCtx, secret: bool, buf: &mut [u8]) -> Op
 /// the prompt.
 fn cmd_input(ctx: &ShellCtx, prompt: &str, out: &mut Out, secret: bool) -> Result<(), ShellError> {
     let p = strip_quotes(prompt.trim());
-    if !p.is_empty() { gs::io::print(ctx, p); }
+    if !p.is_empty() { term::print(ctx, p); }
     let mut buf = [0u8; INPUT_MAX];
     let n = read_input_line(ctx, secret, &mut buf);
     out.put_bytes(ctx, &buf[..n]);
@@ -8189,7 +8422,7 @@ fn run_input(ctx: &ShellCtx, arg: &str, out: &mut Out) {
     let (secret, prompt) = if first == "secret" {
         let (second, rest2) = split_first(rest);
         if second == "sealed" {
-            gs::io::println(ctx, "input: 'sealed' is reserved (treated as 'secret' for now)");
+            term::println(ctx, "input: 'sealed' is reserved (treated as 'secret' for now)");
             (true, rest2)
         } else { (true, rest) }
     } else { (false, a) };
@@ -8227,14 +8460,22 @@ fn refs_secret(text: &str, vars: &Vars) -> bool {
 }
 
 /// `echo <text>` - print the rest of the line verbatim (one surrounding quote pair already stripped).
-fn cmd_echo(ctx: &ServiceContext, text: &str, out: &mut Out) -> Result<(), ShellError> {
+fn cmd_echo(ctx: &ShellCtx, text: &str, out: &mut Out) -> Result<(), ShellError> {
     out.line(ctx, text);
     Ok(())
 }
 
 /// One-line identity for the system. A pipe source (`about | write /about.txt`): renders through
 /// `Out`, so it captures to a file as readily as it prints.
-fn cmd_about(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError> {
+fn cmd_about(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
+    match split_first(arg) {
+        ("", _) => {}
+        ("sbom", name) => return about_sbom(ctx, name.trim(), out),
+        (other, _) => {
+            term::println_fmt(ctx, format_args!("about: takes `sbom` or nothing, not '{}' (see: about help)", other));
+            return Err(ShellError::Unknown);
+        }
+    }
     out.line(ctx, "GodspeedOS: a capability-based microkernel");
     out.line(ctx, "  Small enough to understand. Rigorous enough to trust.");
     // Same facts as `version` (and the same ARCH const), so a single `about` gives the whole identity -
@@ -8244,6 +8485,60 @@ fn cmd_about(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError> {
     out.line_fmt(ctx, format_args!("  Running on {} core(s).", CoreCount(ctx.inspect_core_count())));
     out.line(ctx, "  Copyright (C) 2026 Bankole Ogundero and the GodspeedOS contributors.");
     Ok(())
+}
+
+/// What this image is made of, a line each: `name|version|licence|kind|notice` (`build.rs`, from `scripts/sbom.py`).
+const SBOM: &str = include_str!(concat!(env!("OUT_DIR"), "/sbom.txt"));
+
+/// Each component: name, version, licence, kind, notice.
+fn sbom_rows() -> impl Iterator<Item = [&'static str; 5]> {
+    SBOM.lines().filter_map(|l| {
+        let mut f = l.splitn(5, '|');
+        Some([f.next()?, f.next()?, f.next()?, f.next()?, f.next()?])
+    })
+}
+
+/// `about sbom`: every component. `about sbom <name>`: those of that name, with their notices.
+#[inline(never)]
+fn about_sbom(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellError> {
+    if name.is_empty() {
+        build_sbom_table().to_grid(&mut OutSink { ctx, out });
+        out.line_fmt(ctx, format_args!("{} components - `about sbom <name>` shows one's copyright notice", sbom_rows().count()));
+        return Ok(());
+    }
+    let mut found = false;
+    for [n, version, licence, kind, notice] in sbom_rows().filter(|r| r[0] == name) {
+        found = true;
+        out.line_fmt(ctx, format_args!("{} {}", n, version));
+        out.line_fmt(ctx, format_args!("  kind     {}", kind));
+        out.line_fmt(ctx, format_args!("  licence  {}", licence));
+        out.line_fmt(ctx, format_args!("  notice   {}", notice));
+    }
+    if found { return Ok(()); }
+    term::println_fmt(ctx, format_args!("about: this image has no component '{}' (try: about sbom | where name contains {})", name, name));
+    Err(ShellError::Unknown)
+}
+
+/// `about sbom` in a pipe: `name`, `version`, `licence`, `kind`. A version nobody states is empty.
+#[inline(never)]
+fn build_sbom_table() -> Table {
+    let mut t = Table::new(&["name", "version", "licence", "kind"]);
+    // The licences and kinds repeat, so each is kept once: the table's strings have 4 KiB between them.
+    let mut kept = [("", Value::Empty); 32];
+    let mut nkept = 0usize;
+    for [name, version, licence, kind, _] in sbom_rows() {
+        let mut once = |t: &mut Table, s: &'static str| {
+            if let Some((_, v)) = kept[..nkept].iter().find(|(k, _)| *k == s) { return *v; }
+            let v = t.intern(s.as_bytes());
+            if nkept < kept.len() { kept[nkept] = (s, v); nkept += 1; }
+            v
+        };
+        let (licence, kind) = (once(&mut t, licence), once(&mut t, kind));
+        let name = t.intern(name.as_bytes());
+        let version = if version == "-" { Value::Empty } else { t.intern(version.as_bytes()) };
+        t.add_row(&[name, version, licence, kind]);
+    }
+    t
 }
 
 /// The architecture this build targets, named the way the project names it (`docs/multi-arch.md`)
@@ -8271,10 +8566,31 @@ const ARCH: &str = env!("GODSPEED_ARCH");
 /// Pipeable like `about` (`version | write /ver.txt`). The SHA is stamped at build time by `build.rs`;
 /// a build with no git reports `unknown`. The architecture is reported because the same source builds
 /// for several ISAs, so a serial log or bug report must say which one it came from.
-fn cmd_version_os(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError> {
+fn cmd_version_os(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     out.line_fmt(ctx, format_args!("GodspeedOS {} {} ({})",
                                    env!("CARGO_PKG_VERSION"), ARCH, env!("GODSPEED_GIT_SHA")));
+    #[cfg(development)]
+    say_replaced(ctx, out);
     Ok(())
+}
+
+/// Which built-ins run from a file instead of this image, under `status` and `version`, so a result from a patched
+/// machine is never taken for the image's (CLAUDE.md 14.1). A development image only.
+#[cfg(development)]
+fn say_replaced(ctx: &ShellCtx, out: &mut Out) {
+    use godspeed_supcmd::supcmd;
+    let Some(m) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::REPLACED]) else {
+        return out.line_fmt(ctx, format_args!("development image - the supervisor did not say which services are replaced"));
+    };
+    let p = m.payload_bytes();
+    let count = if p.first() == Some(&supcmd::OK) { p.get(1).copied().unwrap_or(0) } else { 0 };
+    if count == 0 { return out.line_fmt(ctx, format_args!("development image - every service is this image's own")); }
+    let mut at = 2usize;
+    for _ in 0..count {
+        let Some(name) = p.get(at).and_then(|&l| p.get(at + 1..at + 1 + l as usize)) else { break };
+        at += 1 + name.len();
+        out.line_fmt(ctx, format_args!("REPLACED: {} - from a file, until the next boot", core::str::from_utf8(name).unwrap_or("?")));
+    }
 }
 
 /// The record-pipe-ONLY stage verbs: names that run inside a pipe and nowhere else. `whatis` reports
@@ -8288,7 +8604,7 @@ const PIPE_ONLY_VERBS: &[&str] = &["where", "select", "to", "from", "sum", "min"
 /// anything) - keep roughly in sync with the supervisor's managed set + the shell's spawn targets.
 const KNOWN_SERVICES: &[&str] = &[
     "supervisor", "block-driver", "fs", "events", "shell", "xhci", "ehci", "nic-driver", "net-stack",
-    "ping", "pong", "greet", "roster", "chaos", "observe", "mem-pressure",
+    "ping", "pong", "greet", "roster", "chaos", "observe", "mem-pressure", "chaos-work",
 ];
 
 /// `whatis <name>` - what runs when this name is typed at the prompt: a shell built-in, a library
@@ -8302,9 +8618,9 @@ const KNOWN_SERVICES: &[&str] = &[
 /// Lens: the answer is about the NAME AT THE PROMPT. `ping` is both a built-in command and a demo
 /// service; typing `ping` runs the built-in, so that is the answer. (`whatis version`/`whatis help`
 /// cannot be asked: the universal `<util> version|help` intercept answers for whatis itself.)
-fn cmd_whatis(ctx: &ServiceContext, name: &str, out: &mut Out) -> Result<(), ShellError> {
+fn cmd_whatis(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellError> {
     if name.is_empty() {
-        gs::io::println(ctx, "usage: whatis <name>   e.g. whatis dir");
+        term::println(ctx, "usage: whatis <name>   e.g. whatis dir");
         return Err(ShellError::Unknown);
     }
     if PIPE_ONLY_VERBS.contains(&name) {
@@ -8336,7 +8652,7 @@ fn cmd_whatis(ctx: &ServiceContext, name: &str, out: &mut Out) -> Result<(), She
 /// the INTROSPECT cap). Frames are 4 KiB pages: KiB = frames*4, MiB = frames/256.
 /// The percentage is computed in hundredths (two decimals, integer math) so the
 /// microkernel's tiny footprint shows as e.g. 0.03% rather than rounding to 0%.
-fn cmd_mem(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError> {
+fn cmd_mem(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     // Refused is said, never drawn as an empty machine (`backlog/fixed/80` K18).
     let (Some(total), Some(free)) = (ctx.inspect_kernel_total_frames(), ctx.inspect_kernel_free_frames()) else {
         out.line(ctx, "mem: unknown - the kernel did not answer (this needs INTROSPECT)");
@@ -8366,7 +8682,7 @@ fn reboot_now(ctx: &ShellCtx) -> ! {
     // What remains is what the user asked for: a line, then the reset. If the SoC fails to reset, the
     // kernel's reset path says so on the console - it is bounded and reports rather than hanging
     // silently.
-    gs::io::println(ctx, "rebooting...");
+    term::println(ctx, "rebooting...");
     ctx.reboot()
 }
 
@@ -8460,44 +8776,44 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
             // Said as it is: `fs`'s journal keeps the filesystem consistent, but a copy cut part-way leaves its
             // destination full-size with an undefined tail, which only a countdown's tidy-up removes.
             if fs_held_by_job(ctx) || job_believed_live(ctx) {
-                gs::io::println(ctx, "shutdown: a job is running and is cut where it stands - a copy in flight leaves a \
+                term::println(ctx, "shutdown: a job is running and is cut where it stands - a copy in flight leaves a \
                                       partial file (a plain `shutdown` cancels it first)");
             }
-            gs::io::println(ctx, "shutting down now");
+            term::println(ctx, "shutting down now");
             let rc = ctx.power_off();
             if rc == -2 {
-                gs::io::println(ctx, "shutdown: refused - this shell does not hold POWER_OFF");
+                term::println(ctx, "shutdown: refused - this shell does not hold POWER_OFF");
             } else {
-                gs::io::println_fmt(ctx, format_args!("shutdown: the kernel did not turn the machine off ({})", rc));
+                term::println_fmt(ctx, format_args!("shutdown: the kernel did not turn the machine off ({})", rc));
             }
             return Err(ShellError::Denied);
         }
         "status" => {
             match ctx.power_pending() {
-                Some(p) if p.reboot == act.reboot => gs::io::println_fmt(ctx, format_args!(
+                Some(p) if p.reboot == act.reboot => term::println_fmt(ctx, format_args!(
                     "a {} is pending, in {} - `{} cancel` stops it", cmd, Delay(p.secs), cmd)),
-                Some(p) => gs::io::println_fmt(ctx, format_args!(
+                Some(p) => term::println_fmt(ctx, format_args!(
                     "no {} is pending; a {} is, in {} - `{} cancel` stops it",
                     cmd, act.other().cmd(), Delay(p.secs), act.other().cmd())),
-                None => gs::io::println_fmt(ctx, format_args!("no {} is pending", cmd)),
+                None => term::println_fmt(ctx, format_args!("no {} is pending", cmd)),
             }
             return Ok(());
         }
         "cancel" => {
             return match act.cancel(ctx) {
-                0 => { gs::io::println_fmt(ctx, format_args!("{}: cancelled", cmd)); shutdown_cue_power(ctx); Ok(()) }
-                1 => { gs::io::println_fmt(ctx, format_args!("{}: none is pending", cmd)); Err(ShellError::Unknown) }
+                0 => { term::println_fmt(ctx, format_args!("{}: cancelled", cmd)); shutdown_cue_power(ctx); Ok(()) }
+                1 => { term::println_fmt(ctx, format_args!("{}: none is pending", cmd)); Err(ShellError::Unknown) }
                 2 => {
-                    gs::io::println_fmt(ctx, format_args!(
+                    term::println_fmt(ctx, format_args!(
                         "{}: none is pending - a {} is, and is kept (`{} cancel` stops it)",
                         cmd, act.other().cmd(), act.other().cmd()));
                     Err(ShellError::Unknown)
                 }
                 -2 => {
-                    gs::io::println_fmt(ctx, format_args!("{}: refused - this shell does not hold {}", cmd, act.right()));
+                    term::println_fmt(ctx, format_args!("{}: refused - this shell does not hold {}", cmd, act.right()));
                     Err(ShellError::Denied)
                 }
-                rc => { gs::io::println_fmt(ctx, format_args!("{}: cancel refused ({})", cmd, rc)); Err(ShellError::Denied) }
+                rc => { term::println_fmt(ctx, format_args!("{}: cancel refused ({})", cmd, rc)); Err(ShellError::Denied) }
             };
         }
         _ => {}
@@ -8508,16 +8824,16 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
         match parse_duration(arg) {
             Some(s) if (1..=SHUTDOWN_MAX_SECS).contains(&s) => s as u64,
             Some(0) => {
-                gs::io::println_fmt(ctx, format_args!("{}: a delay is at least 1s - or `{} now`", cmd, cmd));
+                term::println_fmt(ctx, format_args!("{}: a delay is at least 1s - or `{} now`", cmd, cmd));
                 return Err(ShellError::Unknown);
             }
             Some(_) => {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "{}: at most 24h - a {} further away is a calendar's job", cmd, cmd));
                 return Err(ShellError::Unknown);
             }
             None => {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "usage: {} [<delay> | now | status | cancel]   e.g. {} 5m", cmd, cmd));
                 return Err(ShellError::Unknown);
             }
@@ -8529,7 +8845,7 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
         0 => {}
         1 => {
             let when = act.pending(ctx).unwrap_or(0);
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "{}: refused - one is already pending, in {}, and is kept (`{} cancel` first, then set the new time)",
                 cmd, Delay(when), cmd));
             return Err(ShellError::Unknown);
@@ -8537,22 +8853,22 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
         2 => {
             let other = act.other().cmd();
             let when = act.other().pending(ctx).unwrap_or(0);
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "{}: refused - a {} is pending, in {}, and the machine has one deadline (`{} cancel` first)",
                 cmd, other, Delay(when), other));
             return Err(ShellError::Unknown);
         }
         -2 => {
-            gs::io::println_fmt(ctx, format_args!("{}: refused - this shell does not hold {}", cmd, act.right()));
+            term::println_fmt(ctx, format_args!("{}: refused - this shell does not hold {}", cmd, act.right()));
             return Err(ShellError::Denied);
         }
         rc => {
-            gs::io::println_fmt(ctx, format_args!("{}: refused ({})", cmd, rc));
+            term::println_fmt(ctx, format_args!("{}: refused ({})", cmd, rc));
             return Err(ShellError::Denied);
         }
     }
     if secs >= SHUTDOWN_FOREGROUND_SECS {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "{} in {} - `{} cancel` stops it", cmd, Delay(secs), cmd));
         shutdown_cue_power(ctx);
         return Ok(());
@@ -8565,15 +8881,15 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
         let left = match act.pending(ctx) {
             Some(l) => l,
             None => {
-                gs::io::println(ctx, "");
-                gs::io::println_fmt(ctx, format_args!("{}: cancelled", cmd));
+                term::println(ctx, "");
+                term::println_fmt(ctx, format_args!("{}: cancelled", cmd));
                 return Ok(());
             }
         };
         if left != shown {
             let first = shown == u64::MAX;
             shown = left;
-            gs::io::print_fmt(ctx, format_args!("\r\x1b[2K{} in {}   [q] quit   [b] background",
+            term::print_fmt(ctx, format_args!("\r\x1b[2K{} in {}   [q] quit   [b] background",
                                                  cmd, Delay(left)));
             ctx.quit_shown();
             if first { shutdown_cue_power(ctx); }
@@ -8581,18 +8897,18 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
         let key = if ctx.quit.get() { Some(b'q') } else { ctx.try_console_read() };
         match key {
             Some(b'q') | Some(b'Q') | Some(0x1b) => {
-                gs::io::println(ctx, "");
+                term::println(ctx, "");
                 if act.cancel(ctx) == 0 {
-                    gs::io::println_fmt(ctx, format_args!("{}: cancelled", cmd));
+                    term::println_fmt(ctx, format_args!("{}: cancelled", cmd));
                     shutdown_cue_power(ctx);
                 } else {
-                    gs::io::println_fmt(ctx, format_args!("{}: it had already been cancelled", cmd));
+                    term::println_fmt(ctx, format_args!("{}: it had already been cancelled", cmd));
                 }
                 return Ok(());
             }
             Some(b'b') | Some(b'B') => {
-                gs::io::println(ctx, "");
-                gs::io::println_fmt(ctx, format_args!(
+                term::println(ctx, "");
+                term::println_fmt(ctx, format_args!(
                     "[backgrounded] {} in {} - `{} cancel` stops it", cmd, Delay(left), cmd));
                 return Ok(());
             }
@@ -8632,7 +8948,7 @@ impl core::fmt::Display for CoreCount {
 fn cmd_cores(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     let n = ctx.inspect_core_count();
     if n == 0 {
-        gs::io::println(ctx, "cores: unknown - the kernel did not answer");
+        term::println(ctx, "cores: unknown - the kernel did not answer");
         return Err(ShellError::Unknown);
     }
     match arg {
@@ -8644,7 +8960,7 @@ fn cmd_cores(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         // A word it does not know is refused, not read as "no word" (`backlog/fixed/80` H20 - `cores junk`
         // printed the count).
         other => {
-            gs::io::println_fmt(ctx, format_args!("cores: no view '{}' - the views are: cores, cores ticks", other));
+            term::println_fmt(ctx, format_args!("cores: no view '{}' - the views are: cores, cores ticks", other));
             return Err(ShellError::Unknown);
         }
     }
@@ -8657,7 +8973,7 @@ fn cmd_cores(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         match ctx.inspect_core_total_ticks(c as u32) {
             Some(v) => before[c] = v,
             None => {
-                gs::io::println(ctx, "cores ticks: unknown - the kernel did not answer (this needs INTROSPECT)");
+                term::println(ctx, "cores ticks: unknown - the kernel did not answer (this needs INTROSPECT)");
                 return Err(ShellError::Unknown);
             }
         }
@@ -8669,7 +8985,7 @@ fn cmd_cores(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         // q quits the 5 s wait (conventions rule 10; `backlog/fixed/80` H21 - it had no way out).
         if let Some(b) = ctx.try_console_read() {
             if ServiceContext::QUIT_KEYS.contains(&b) {
-                gs::io::println(ctx, "cores ticks: stopped - no rate measured");
+                term::println(ctx, "cores ticks: stopped - no rate measured");
                 return Ok(());
             }
         }
@@ -8770,12 +9086,14 @@ struct HwRow {
     takes: HwText<20>,
     /// For a USB device: the host that bound it (`hardware tree` hangs it there).
     host: HwText<12>,
+    /// ...and its place on that host, when the host lists its sockets: what `hardware <device> off` switches.
+    usb: Option<godspeed_usb::devlist::Dev>,
 }
 
 impl HwRow {
     const EMPTY: Self = HwRow {
         section: "", device: HwText::EMPTY, kind: HwText::EMPTY, driver: HwText::EMPTY,
-        state: "", detail: HwText::EMPTY, pci: None, hw: 0, takes: HwText::EMPTY, host: HwText::EMPTY,
+        state: "", detail: HwText::EMPTY, pci: None, hw: 0, takes: HwText::EMPTY, host: HwText::EMPTY, usb: None,
     };
 }
 
@@ -8916,7 +9234,7 @@ fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
     })
 }
 
-fn hw_running(ctx: &ServiceContext, name: &str) -> &'static str {
+fn hw_running(ctx: &ShellCtx, name: &str) -> &'static str {
     if slot_of(ctx, name).is_some() { "running" } else { "not running" }
 }
 
@@ -8925,6 +9243,100 @@ fn hw_running(ctx: &ServiceContext, name: &str) -> &'static str {
 fn hw_ask(ctx: &ShellCtx, peer: &str, body: &[u8]) -> Option<Message> {
     const ANSWER_SECS: i64 = 2;
     gs::call::request_watched(ctx, peer, &Message::from_bytes(body), ANSWER_SECS, ctx).ok()
+}
+
+/// Devices on the sockets of every USB host, kept for one gathering.
+const HW_LISTED: usize = 16;
+
+/// The devices on USB sockets in a `supcmd::DEVICES` answer (its `b'P'` entries), each with its host's name.
+fn hw_usb_list(p: &[u8], out: &mut [Option<(HwText<12>, godspeed_usb::devlist::Dev)>; HW_LISTED]) -> usize {
+    let mut i = 2usize;
+    let mut n = 0usize;
+    // A length byte and the text after it, stepped over.
+    fn text<'a>(p: &'a [u8], i: &mut usize) -> Option<&'a str> {
+        let l = *p.get(*i)? as usize;
+        let s = core::str::from_utf8(p.get(*i + 1..*i + 1 + l)?).ok()?;
+        *i += 1 + l;
+        Some(s)
+    }
+    while n < out.len() {
+        let Some(kind) = p.get(i) else { break };
+        // The fixed part of each entry, then its names: one, but two for `b'U'`.
+        let (fixed, names) = match kind { b'H' => (5, 1), b'U' => (6, 2), b'P' => (8, 1), _ => break };
+        let Some(e) = p.get(i..i + fixed) else { break };
+        i += fixed;
+        let Some(host) = text(p, &mut i) else { break };
+        if names == 2 && text(p, &mut i).is_none() { break; }
+        if *kind == b'P' {
+            out[n] = Some((HwText::of(format_args!("{}", host)), godspeed_usb::devlist::Dev {
+                port: e[1], kind: e[2], state: e[3],
+                vid: u16::from_le_bytes([e[4], e[5]]), pid: u16::from_le_bytes([e[6], e[7]]),
+            }));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// `hardware <device> off` and `on`: switch the socket one USB device is in, through the supervisor and its USB host.
+///
+/// For a peripheral that misbehaves: from `off` it is a device that was pulled out, whatever it was doing, and `on` binds
+/// it afresh. Nothing is asked to finish first, because everything that uses a USB device already recovers from losing it.
+fn hw_switch(ctx: &ShellCtx, out: &mut Out, r: &HwRow, on: bool) -> Result<(), ShellError> {
+    use godspeed_supcmd::supcmd;
+    use godspeed_usb::{devlist, usbdev};
+    /// Long enough for `on` to reset the device and read what it is, and to give up on one that does not answer.
+    const DONE_SECS: i64 = 20;
+    let dev = r.device.as_str();
+    let word = if on { "on" } else { "off" };
+    let Some(d) = r.usb else {
+        out.line_fmt(ctx, format_args!("hardware: {} cannot be switched {} - {}", dev, word, if r.section == "usb" {
+            "its USB host cannot switch its sockets"
+        } else {
+            "only a device in a USB socket can"
+        }));
+        return Err(ShellError::Unknown);
+    };
+    let host = r.host.as_str();
+    let h = (0..usbdev::HOSTS as u8).find(|&h| usbdev::host_name(h) == Some(host)).unwrap_or(u8::MAX);
+    let (v, p) = (d.vid.to_le_bytes(), d.pid.to_le_bytes());
+    let why = match hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::SWITCH, h, on as u8, d.port, v[0], v[1], p[0], p[1]]) {
+        Some(m) if m.payload_bytes().first() == Some(&supcmd::OK) => None,
+        Some(m) => Some(HwText::<96>::of(format_args!("{}",
+            m.payload_bytes().get(1..).and_then(|w| core::str::from_utf8(w).ok()).unwrap_or("the supervisor refused")))),
+        None => Some(HwText::of(format_args!("the supervisor did not answer"))),
+    };
+    if let Some(why) = why {
+        out.line_fmt(ctx, format_args!("hardware: {} is not switched {} - {}", dev, word, why.as_str()));
+        return Err(ShellError::Unknown);
+    }
+    // The host was told; its next list says what came of it.
+    let want = if on { devlist::ON } else { devlist::OFF };
+    let start = gs::task::epoch_secs_monotonic(ctx);
+    while gs::task::epoch_secs_monotonic(ctx) - start < DONE_SECS {
+        if let Some(m) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::DEVICES]) {
+            let mut list = [None; HW_LISTED];
+            let n = hw_usb_list(m.payload_bytes(), &mut list);
+            if list[..n].iter().flatten().any(|(at, x)| at.as_str() == host
+                && (x.port, x.vid, x.pid, x.state) == (d.port, d.vid, d.pid, want)) {
+                if on {
+                    out.line_fmt(ctx, format_args!("{} is on, in port {} of {}", dev, d.socket(), host));
+                } else {
+                    out.line_fmt(ctx, format_args!(
+                        "{} is off. `hardware {} on` brings it back, and so does unplugging it and plugging it in", dev, dev));
+                }
+                return Ok(());
+            }
+        }
+        if gs::call::Watch::stopped(ctx) {
+            out.line_fmt(ctx, format_args!("hardware: stopped waiting - {} was told to switch {} {}", host, dev, word));
+            return Err(ShellError::Unknown);
+        }
+        gs::task::sleep_ms(ctx, 200);
+    }
+    out.line_fmt(ctx, format_args!("hardware: {} is still {} after {} s{}", dev, if on { "off" } else { "on" }, DONE_SECS,
+        if on { " - unplug it and plug it back in" } else { "" }));
+    Err(ShellError::Unknown)
 }
 
 /// Gather every row from its owner. `#[inline(never)]`: the facts are a few KiB, kept off every other
@@ -8973,11 +9385,14 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
     let mut usb_host = [HwText::<12>::EMPTY; HW_USB];
     let mut usb_drv = [HwText::<20>::EMPTY; HW_USB];
     let mut nu = 0usize;
+    let mut listed = [None; HW_LISTED];
+    let mut nl = 0usize;
     f.drivers_known = false;
     if let Some(m) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::DEVICES]) {
         let p = m.payload_bytes();
         if p.len() >= 2 && p[0] == supcmd::OK {
             f.drivers_known = true;
+            nl = hw_usb_list(p, &mut listed);
             let mut i = 2usize;
             fn text<'a>(p: &'a [u8], i: &mut usize) -> Option<&'a str> {
                 let l = *p.get(*i)? as usize;
@@ -9012,6 +9427,7 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                             nu += 1;
                         }
                     }
+                    // The USB hosts' lists come last, and `hw_usb_list` has read them.
                     _ => break,
                 }
             }
@@ -9144,11 +9560,50 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
         f.push(r);
     }
 
-    // usb: the devices the supervisor starts a driver for, while they are attached. A device with no
-    // driver here is not reported by its host yet (`docs/hardware-design.md` 9).
+    // usb: every device on the sockets of a host that lists them (`devlist`), whoever drives it.
+    use godspeed_usb::devlist;
+    for (host, d) in listed[..nl].iter().flatten() {
+        let mut r = HwRow::EMPTY;
+        r.section = "usb";
+        // Two alike are told apart by the port each is in.
+        let twin = listed[..nl].iter().flatten().any(|(h, o)|
+            (o.vid, o.pid) == (d.vid, d.pid) && (h.as_str(), o.port) != (host.as_str(), d.port));
+        r.device = if twin {
+            HwText::of(format_args!("{:04x}:{:04x}@{}", d.vid, d.pid, d.socket()))
+        } else {
+            HwText::of(format_args!("{:04x}:{:04x}", d.vid, d.pid))
+        };
+        r.kind = HwText::of(format_args!("{}", hw_usb_name(d.vid, d.pid).unwrap_or(match d.kind {
+            devlist::KEYBOARD => "keyboard",
+            devlist::MOUSE => "mouse",
+            devlist::STORAGE => "storage",
+            devlist::NETWORK | devlist::SOLDERED => "ethernet",
+            _ => "USB device",
+        })));
+        // A device bound for a driver of its own names that driver; the rest are the host's own work.
+        r.driver = match d.kind {
+            devlist::OTHER => HwText::of(format_args!("-")),
+            devlist::FUNCTION => (0..nu).find(|&u| (usb_ids[u].0, usb_ids[u].1) == (d.vid, d.pid))
+                .map_or(HwText::of(format_args!("-")), |u| usb_drv[u]),
+            _ => {
+                r.hw = (0..nd).find(|&k| drv_name[k].as_str() == host.as_str()).map_or(0, |k| drv_hw[k]);
+                HwText::of(format_args!("{}", host.as_str()))
+            }
+        };
+        r.state = if d.state == devlist::OFF { "off" }
+            else if r.driver.as_str() == "-" { "no driver" }
+            else { hw_running(ctx, r.driver.as_str()) };
+        let v = hw_vendor(d.vid).unwrap_or("");
+        r.detail = HwText::of(format_args!("{}{}on {}, port {}{}", v, if v.is_empty() { "" } else { ", " },
+            host.as_str(), d.socket(), if d.kind == devlist::SOLDERED { ", on the board" } else { "" }));
+        r.host = *host;
+        r.usb = Some(*d);
+        f.push(r);
+    }
+    // ...and, on a host that does not list its sockets yet, the devices the supervisor starts a driver for.
     for u in 0..nu {
         let (vid, pid, attached) = usb_ids[u];
-        if !attached { continue; }
+        if !attached || listed[..nl].iter().flatten().any(|(h, _)| h.as_str() == usb_host[u].as_str()) { continue; }
         let name = usb_drv[u].as_str();
         let mut r = HwRow::EMPTY;
         r.section = "usb";
@@ -9248,6 +9703,17 @@ fn cmd_hardware(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(
                 None => hw_unknown(ctx, out, name),
             };
         }
+        (_, "on" | "off") => {
+            let what = arg[..arg.len() - last.len()].trim();
+            return match hw_find(&f, what) {
+                Some(r) => hw_switch(ctx, out, r, last == "on"),
+                None if what.is_empty() => {
+                    out.line_fmt(ctx, format_args!("usage: hardware <device> {}   ('hardware usb' names them)", last));
+                    Err(ShellError::Unknown)
+                }
+                None => hw_unknown(ctx, out, what),
+            };
+        }
         (_, "debug") if first != last => {
             let what = arg[..arg.len() - "debug".len()].trim();
             if let Some(mask) = hw_sections(what) {
@@ -9271,13 +9737,13 @@ fn hw_find<'a>(f: &'a HwFacts, name: &str) -> Option<&'a HwRow> {
     f.rows[..f.n].iter().find(|r| r.device.as_str().eq_ignore_ascii_case(name))
 }
 
-fn hw_unknown(ctx: &ServiceContext, out: &mut Out, name: &str) -> Result<(), ShellError> {
+fn hw_unknown(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), ShellError> {
     out.line_fmt(ctx, format_args!(
         "hardware: no section or device '{}' - the sections are cpu, memory, pci, soc, display, usb; `hardware` lists the devices", name));
     Err(ShellError::Unknown)
 }
 
-fn hw_print(ctx: &ServiceContext, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool) {
+fn hw_print(ctx: &ShellCtx, out: &mut Out, f: &HwFacts, mask: u8, explicit: bool) {
     if !explicit {
         let mib = f.total_frames / 256;
         if mib == 0 {
@@ -9302,7 +9768,7 @@ fn hw_print(ctx: &ServiceContext, out: &mut Out, f: &HwFacts, mask: u8, explicit
         let rows = f.rows[..f.n].iter().filter(|r| r.section == *sec);
         if rows.clone().count() == 0 {
             out.line(ctx, if *sec == "usb" {
-                "  (no device with a driver here attached)"
+                "  (nothing plugged in)"
             } else {
                 "  (no devices found)"
             });
@@ -9375,7 +9841,7 @@ fn hw_device(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
 
 /// What the driver holds, and what its spawn asked for. Two sources a reader can reach; the third - the
 /// kernel's record of the grant's addresses - the kernel does not report, and this says so once.
-fn hw_authority(ctx: &ServiceContext, out: &mut Out, r: &HwRow, name: &str) {
+fn hw_authority(ctx: &ShellCtx, out: &mut Out, r: &HwRow, name: &str) {
     use godspeed_supcmd::hwclass;
     if let Some(slot) = slot_of(ctx, name) {
         let mut caps = [CapInfo::default(); 64];
@@ -9443,7 +9909,7 @@ fn hw_command_text(c: &[u8; 256]) -> HwText<64> {
 
 /// Every BAR the header has, one line each. Sizes are not shown: reading a BAR's size means writing
 /// all ones to it, and this view never writes.
-fn hw_bars(ctx: &ServiceContext, out: &mut Out, c: &[u8; 256]) {
+fn hw_bars(ctx: &ShellCtx, out: &mut Out, c: &[u8; 256]) {
     let count = if c[0x0e] & 0x7f == 0 { 6 } else { 2 };
     let mut i = 0usize;
     let mut any = false;
@@ -9565,7 +10031,7 @@ fn hw_debug(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
 }
 
 /// `hardware cpu debug`: what the kernel already reports per core.
-fn hw_cpu_debug(ctx: &ServiceContext, out: &mut Out) {
+fn hw_cpu_debug(ctx: &ShellCtx, out: &mut Out) {
     let cores = ctx.inspect_core_count();
     out.line_fmt(ctx, format_args!("cores      {} ready", CoreCount(cores)));
     for core in 0..cores {
@@ -9648,7 +10114,10 @@ fn hw_why(ctx: &ShellCtx, out: &mut Out, r: &HwRow) {
         }
         return;
     }
-    if r.section == "usb" {
+    if r.section == "usb" && r.host.as_str() == name {
+        out.line_fmt(ctx, format_args!(
+            "{} is driven by {}: the USB host it is plugged into drives this kind of device itself", dev, name));
+    } else if r.section == "usb" {
         out.line_fmt(ctx, format_args!(
             "{} is driven by {}: its USB host bound it by vendor and product and reported it attached, and the supervisor starts {} for it",
             dev, name, name));
@@ -9707,7 +10176,7 @@ fn hw_report(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) {
 
 /// Print a record table as a grid through `out`, so a view reads the same at the prompt, inside
 /// `hardware report` and in a capture. An empty table prints `empty` instead, indented as rows are.
-fn hw_grid(ctx: &ServiceContext, out: &mut Out, t: &Table, empty: &str) {
+fn hw_grid(ctx: &ShellCtx, out: &mut Out, t: &Table, empty: &str) {
     if t.nrows() == 0 {
         out.line_fmt(ctx, format_args!("  {}", empty));
         return;
@@ -9919,49 +10388,69 @@ fn build_hw_tree(ctx: &ShellCtx, f: &HwFacts) -> Table {
 /// `hardware firmware`: the firmware this OS loads, as the driver that loaded it reports it - today the
 /// radios (`OP_HARDWARE_DETAIL`'s `chip` and `firmware` facts). A controller's own ROM is not read.
 /// Records: `device`, `driver`, `chip`, `firmware`.
+///
+/// The radios are asked BEFORE the table exists. Asking one is the deepest thing the shell does, and with the table
+/// already on the stack `hardware report | write` ran off the end of it on the Pi 4 (`backlog/fixed/169`).
 #[inline(never)]
-fn build_hw_firmware(ctx: &ShellCtx) -> Table {
-    use wifi_wire::*;
-    let mut t = Table::new(&["device", "driver", "chip", "firmware"]);
+fn hw_firmware_records(ctx: &ShellCtx) -> Table {
+    let mut said = [None; RADIOS.len()];
     let was = ctx.wifi_radio.get();
     for (i, &svc) in RADIOS.iter().enumerate() {
         if slot_of(ctx, svc).is_none() { continue; }
         ctx.wifi_radio.set(svc);
-        let reply = wifi_ask(ctx, &[OP_HARDWARE_DETAIL], 3000);
-        let mut chip: &[u8] = b"-";
-        let mut fw: &[u8] = b"(the driver did not answer)";
-        let p = reply.as_ref().map(|m| m.payload_bytes()).unwrap_or(&[]);
-        if p.first() == Some(&OK) {
-            fw = b"(not reported)";
-            let count = p.get(1).copied().unwrap_or(0) as usize;
-            let mut at = 2;
-            for _ in 0..count {
-                let Some(&ll) = p.get(at) else { break };
-                let ll = ll as usize;
-                let Some(&vl) = p.get(at + 1 + ll) else { break };
-                let vl = vl as usize;
-                if at + 2 + ll + vl > p.len() { break; }
-                let label = &p[at + 1..at + 1 + ll];
-                let value = &p[at + 2 + ll..at + 2 + ll + vl];
-                if label == b"chip" { chip = value; }
-                if label == b"firmware" { fw = value; }
-                at += 2 + ll + vl;
-            }
+        said[i] = Some(hw_firmware_ask(ctx));
+    }
+    ctx.wifi_radio.set(was);
+    build_hw_firmware(&said)
+}
+
+/// The `chip` and `firmware` facts of the radio `wifi_ask` is pointed at.
+#[inline(never)]
+fn hw_firmware_ask(ctx: &ShellCtx) -> (HwText<48>, HwText<96>) {
+    use wifi_wire::*;
+    let reply = wifi_ask(ctx, &[OP_HARDWARE_DETAIL], 3000);
+    let text = |b: &[u8]| HwText::<96>::of(format_args!("{}", core::str::from_utf8(b).unwrap_or("?")));
+    let mut chip = HwText::<48>::of(format_args!("-"));
+    let mut fw = text(b"(the driver did not answer)");
+    let p = reply.as_ref().map(|m| m.payload_bytes()).unwrap_or(&[]);
+    if p.first() == Some(&OK) {
+        fw = text(b"(not reported)");
+        let count = p.get(1).copied().unwrap_or(0) as usize;
+        let mut at = 2;
+        for _ in 0..count {
+            let Some(&ll) = p.get(at) else { break };
+            let ll = ll as usize;
+            let Some(&vl) = p.get(at + 1 + ll) else { break };
+            let vl = vl as usize;
+            if at + 2 + ll + vl > p.len() { break; }
+            let label = &p[at + 1..at + 1 + ll];
+            let value = &p[at + 2 + ll..at + 2 + ll + vl];
+            if label == b"chip" { chip = HwText::of(format_args!("{}", core::str::from_utf8(value).unwrap_or("?"))); }
+            if label == b"firmware" { fw = text(value); }
+            at += 2 + ll + vl;
         }
+    }
+    (chip, fw)
+}
+
+#[inline(never)]
+fn build_hw_firmware(said: &[Option<(HwText<48>, HwText<96>)>; RADIOS.len()]) -> Table {
+    let mut t = Table::new(&["device", "driver", "chip", "firmware"]);
+    for (i, &svc) in RADIOS.iter().enumerate() {
+        let Some((chip, fw)) = &said[i] else { continue };
         let row = [
             t.intern(if i == 0 { b"onboard" } else { b"usb" }),
             t.intern(svc.as_bytes()),
-            t.intern(chip),
-            t.intern(fw),
+            t.intern(chip.as_str().as_bytes()),
+            t.intern(fw.as_str().as_bytes()),
         ];
         t.add_row(&row);
     }
-    ctx.wifi_radio.set(was);
     t
 }
 
 fn hw_firmware(ctx: &ShellCtx, out: &mut Out) {
-    let t = build_hw_firmware(ctx);
+    let t = hw_firmware_records(ctx);
     hw_grid(ctx, out, &t, "(no radio on this machine - nothing here loads firmware this OS supplies)");
     out.line(ctx, "only the firmware this OS loads is listed; a controller's own ROM is not read");
 }
@@ -9991,12 +10480,12 @@ fn hw_col(line: &str, from: usize, to: usize) -> &str {
 fn build_hw_compare(ctx: &ShellCtx, cwd: &Cwd, f: &HwFacts, path: &str) -> Option<(Table, usize)> {
     let mut pbuf = [0u8; PATH_MAX];
     let Some(pl) = resolve_path(cwd.as_str(), path, &mut pbuf) else {
-        gs::io::println_fmt(ctx, format_args!("hardware compare: '{}' is not a path", path));
+        term::println_fmt(ctx, format_args!("hardware compare: '{}' is not a path", path));
         return None;
     };
     let mut buf = [0u8; 16 * 1024];
     let Some(n) = fs_read_file(ctx, &pbuf[..pl], &mut buf, 10) else {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "hardware compare: cannot read '{}' - save one first with `hardware report | write {}`", path, path));
         return None;
     };
@@ -10023,7 +10512,7 @@ fn build_hw_compare(ctx: &ShellCtx, cwd: &Cwd, f: &HwFacts, path: &str) -> Optio
         ns += 1;
     }
     if ns == 0 {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "hardware compare: '{}' holds no hardware overview - it should be the output of `hardware` or `hardware report`", path));
         return None;
     }
@@ -10140,7 +10629,7 @@ fn hw_events(ctx: &ShellCtx, out: &mut Out, f: &HwFacts) -> Result<(), ShellErro
 fn build_hardware_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
     match arg.trim() {
         "interrupts" => return build_hw_interrupts_table(ctx),
-        "firmware" => return Some(build_hw_firmware(ctx)),
+        "firmware" => return Some(hw_firmware_records(ctx)),
         a @ ("problems" | "tree" | "events") => {
             let mut f = HwFacts {
                 rows: [HwRow::EMPTY; HW_ROWS], n: 0, cores: 0, total_frames: 0, free_frames: 0,
@@ -10153,7 +10642,7 @@ fn build_hardware_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
                 _ => match build_hw_events(ctx, &f) {
                     Some((t, _, _)) => Some(t),
                     None => {
-                        gs::io::println(ctx, "hardware events: the supervisor did not answer - it keeps the record");
+                        term::println(ctx, "hardware events: the supervisor did not answer - it keeps the record");
                         None
                     }
                 },
@@ -10176,14 +10665,14 @@ fn build_hardware_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
     };
     hw_gather(ctx, &mut f);
     if f.dropped > 0 {
-        gs::io::println_fmt(ctx, format_args!("hardware: {} more row(s) did not fit - the view holds {}", f.dropped, HW_ROWS));
+        term::println_fmt(ctx, format_args!("hardware: {} more row(s) did not fit - the view holds {}", f.dropped, HW_ROWS));
     }
     let mut t = Table::new(&["section", "device", "kind", "driver", "state", "detail"]);
     for (i, sec) in HW_SECTIONS.iter().enumerate() {
         if mask & (1 << i) == 0 { continue; }
         if !hw_section_present(&f, sec) {
             if !arg.trim().is_empty() {
-                gs::io::println_fmt(ctx, format_args!("hardware: {}: {}", sec, hw_absent_reason(sec)));
+                term::println_fmt(ctx, format_args!("hardware: {}: {}", sec, hw_absent_reason(sec)));
             }
             continue;
         }
@@ -10212,7 +10701,7 @@ fn build_hw_interrupts_table(ctx: &ShellCtx) -> Option<Table> {
     hw_gather(ctx, &mut f);
     let mut t = Table::new(&["device", "route", "driver"]);
     if !f.pci_bus {
-        gs::io::println(ctx, "hardware: interrupts: no PCI bus the OS can read");
+        term::println(ctx, "hardware: interrupts: no PCI bus the OS can read");
         return Some(t);
     }
     for r in f.rows[..f.n].iter().filter(|r| r.section == "pci") {
@@ -10356,11 +10845,17 @@ fn cmd_date(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> 
         // it owns the clock, so it owns the clock's state (§3.8).
         // fall through to display the freshly-set time
     }
+    // No answer is not "the clock is not set": that reading blamed the board for a service that was stuck, after
+    // asking it twice more (backlog/155).
+    if time_rpc(ctx, &[1]).is_none() {
+        term::println(ctx, "date: the clock service did not answer");
+        return Err(ShellError::Unknown);
+    }
     let dt = Datetime::from_epoch_secs(time_now(ctx).unwrap_or(0));
     let source = time_source(ctx);
     if arg == "epoch" && source == ClockSource::Unset {
         // No number to give. It printed `0`, a pipeable value that reads as 1970 (`backlog/fixed/80` H20).
-        gs::io::println(ctx, "date: the clock is not set - there is no epoch to give (`date` says why)");
+        term::println(ctx, "date: the clock is not set - there is no epoch to give (`date` says why)");
         return Err(ShellError::Unknown);
     }
     if arg == "epoch" {
@@ -10476,10 +10971,10 @@ fn cmd_wait(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     let secs = match parse_u32(arg) {
         Some(s) if (1..=WAIT_MAX_SECS).contains(&s) => s as i64,
         Some(_) => {
-            gs::io::println_fmt(ctx, format_args!("wait: 1..{} seconds (a longer wait is a typo, not a plan)", WAIT_MAX_SECS));
+            term::println_fmt(ctx, format_args!("wait: 1..{} seconds (a longer wait is a typo, not a plan)", WAIT_MAX_SECS));
             return Err(ShellError::Unknown);
         }
-        None => { gs::io::println(ctx, "usage: wait <seconds>   (q aborts)   e.g. wait 2"); return Err(ShellError::Unknown); }
+        None => { term::println(ctx, "usage: wait <seconds>   (q aborts)   e.g. wait 2"); return Err(ShellError::Unknown); }
     };
     if pause_quittable(ctx, secs) { Ok(()) } else { Err(ShellError::Unknown) } // Err: aborted
 }
@@ -10489,7 +10984,7 @@ fn cmd_wait(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 /// (`backlog/fixed/84` S3). It reads the console itself, not the type-ahead buffer: a key it kept would
 /// otherwise be the next thing it read, on every look.
 fn quit_key_or_keep(ctx: &ShellCtx) -> bool {
-    match ctx.inner.try_console_read() {
+    match ctx.raw_key() {
         Some(b'q') | Some(b'Q') | Some(0x1b) => true,
         Some(b) => { ctx.keep_key(b); false }
         None => false,
@@ -10539,7 +11034,7 @@ fn cmd_repeat(ctx: &ShellCtx, cwd: &mut Cwd, rest: &str, depth: u8, out: &mut Ou
                 match parse_u32(n) {
                     Some(v) if (1..=REPEAT_MAX).contains(&v) => { count = Some(v); cmd = after; }
                     _ => {
-                        gs::io::println_fmt(ctx, format_args!("repeat: count is a number of runs, 1..{}", REPEAT_MAX));
+                        term::println_fmt(ctx, format_args!("repeat: count is a number of runs, 1..{}", REPEAT_MAX));
                         return Err(ShellError::Unknown);
                     }
                 }
@@ -10549,7 +11044,7 @@ fn cmd_repeat(ctx: &ShellCtx, cwd: &mut Cwd, rest: &str, depth: u8, out: &mut Ou
                 match parse_u32(n) {
                     Some(v) if (1..=WAIT_MAX_SECS).contains(&v) => { wait = v; cmd = after; }
                     _ => {
-                        gs::io::println_fmt(ctx, format_args!("repeat: wait is seconds between runs, 1..{}", WAIT_MAX_SECS));
+                        term::println_fmt(ctx, format_args!("repeat: wait is seconds between runs, 1..{}", WAIT_MAX_SECS));
                         return Err(ShellError::Unknown);
                     }
                 }
@@ -10559,11 +11054,11 @@ fn cmd_repeat(ctx: &ShellCtx, cwd: &mut Cwd, rest: &str, depth: u8, out: &mut Ou
     }
     let cmd = cmd.trim();
     if cmd.is_empty() {
-        gs::io::println(ctx, usage);
+        term::println(ctx, usage);
         return Err(ShellError::Unknown);
     }
     if split_first(cmd).0 == "repeat" {
-        gs::io::println(ctx, "repeat: a repeat of a repeat is refused - say the whole count in one: repeat count N <command>");
+        term::println(ctx, "repeat: a repeat of a repeat is refused - say the whole count in one: repeat count N <command>");
         return Err(ShellError::Unknown);
     }
     let (mut ran, mut failed) = (0u32, 0u32);
@@ -10614,16 +11109,16 @@ fn cmd_ping(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> 
             // error and a bad address are refusals, so an Err - they returned Ok (H10).
             "bytes" => match toks.next().and_then(|s| s.parse::<usize>().ok()) {
                 Some(v) => bytes = v,
-                None => { gs::io::println(ctx, usage); return Err(ShellError::Unknown); }
+                None => { term::println(ctx, usage); return Err(ShellError::Unknown); }
             },
             "count" => match toks.next().and_then(|s| s.parse::<u32>().ok()) {
                 Some(v) => count = Some(v),
-                None => { gs::io::println(ctx, usage); return Err(ShellError::Unknown); }
+                None => { term::println(ctx, usage); return Err(ShellError::Unknown); }
             },
             other => ip_str = other,
         }
     }
-    if ip_str.is_empty() { gs::io::println(ctx, usage); return Err(ShellError::Unknown); }
+    if ip_str.is_empty() { term::println(ctx, usage); return Err(ShellError::Unknown); }
     let ip = match parse_ipv4(ip_str) {
         Some(ip) => ip,
         None => { out.line_fmt(ctx, format_args!("ping: '{}' is not an IPv4 address - try a raw IP like 8.8.8.8 (names need DNS)", ip_str)); return Err(ShellError::Unknown); }
@@ -10741,8 +11236,8 @@ fn net_stats_dump(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     let reply = match net_query(ctx, "nic-driver", &req, 3, None) {
         NetQ::Reply(r) => r,
         // Neither is a dump, so neither is a success (`backlog/fixed/80` H10).
-        NetQ::Aborted => { gs::io::println(ctx, "net: aborted"); return Err(ShellError::Unknown); }
-        NetQ::Timeout => { gs::io::println(ctx, "net: nic-driver did not answer the register dump"); return Err(ShellError::Unknown); }
+        NetQ::Aborted => { term::println(ctx, "net: aborted"); return Err(ShellError::Unknown); }
+        NetQ::Timeout => { term::println(ctx, "net: nic-driver did not answer the register dump"); return Err(ShellError::Unknown); }
     };
     let p = reply.payload_bytes();
     if p.first() == Some(&0) && p.len() >= 43 {
@@ -10787,7 +11282,7 @@ fn net_stats_dump(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
         out.line_fmt(ctx, format_args!("  RDH    0x{:08x}", g(17)));
         out.line_fmt(ctx, format_args!("  RDT    0x{:08x}", g(21)));
     } else {
-        gs::io::println(ctx, "net: no register dump available for this NIC");
+        term::println(ctx, "net: no register dump available for this NIC");
         return Err(ShellError::Unknown);
     }
     Ok(())
@@ -10799,13 +11294,13 @@ fn net_stats_dump(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 fn cmd_net(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     let arg = arg.trim();
     if arg == "dns" {
-        gs::io::println(ctx, "net: usage: net dns <hostname>  (e.g. net dns example.com)");
+        term::println(ctx, "net: usage: net dns <hostname>  (e.g. net dns example.com)");
         return Err(ShellError::Unknown);
     }
     if let Some(host) = arg.strip_prefix("dns ") {
         let host = host.trim();
         if host.is_empty() {
-            gs::io::println(ctx, "net: usage: net dns <hostname>  (e.g. net dns example.com)");
+            term::println(ctx, "net: usage: net dns <hostname>  (e.g. net dns example.com)");
             return Err(ShellError::Unknown);
         }
         return net_dns(ctx, host, out);
@@ -10814,7 +11309,7 @@ fn cmd_net(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
         return net_stats_dump(ctx, out);
     }
     if arg == "arp" {
-        gs::io::println(ctx, "net: usage: net arp <ip>   (e.g. net arp 192.168.4.1)");
+        term::println(ctx, "net: usage: net arp <ip>   (e.g. net arp 192.168.4.1)");
         return Err(ShellError::Unknown);
     }
     if let Some(ips) = arg.strip_prefix("arp ") {
@@ -10829,8 +11324,19 @@ fn cmd_net(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     if arg == "lease" {
         return net_lease(ctx, out);
     }
+    if arg == "list" {
+        return net_list(ctx, out);
+    }
+    if split_first(arg).0 == "listen" {
+        // At the prompt `execute` runs it. Here it would be a stage of a pipe or a capture, and it ends only at `q`.
+        term::println(ctx, "net: `net listen` runs until you quit it, so it cannot be piped or captured");
+        return Err(ShellError::Unknown);
+    }
+    if split_first(arg).0 == "use" {
+        return net_use(ctx, split_first(arg).1.trim(), out);
+    }
     if !arg.is_empty() {
-        gs::io::println(ctx, "net: unknown subcommand - try net, net dns <host>, net stats, net arp <ip>, net scan, net renew, or net help");
+        term::println(ctx, "net: unknown subcommand - try net, net list, net listen <port>, net use wifi|auto, net dns <host>, net stats, net arp <ip>, net scan, net renew, or net help");
         return Err(ShellError::Unknown);
     }
     net_status(ctx, out)
@@ -11194,6 +11700,7 @@ fn audio_outputs(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 }
 
 /// `audio outputs` as records, for a pipe: `output`, `plugged`, `in_use`.
+#[inline(never)]
 fn build_audio_outputs_table(ctx: &ShellCtx) -> Option<Table> {
     let mut t = Table::new(&["output", "plugged", "in_use"]);
     let (rows, _) = audio_outputs_fetch(ctx, &mut Out::Console).ok()?;
@@ -11594,7 +12101,7 @@ fn audio_tone(ctx: &ShellCtx, out: &mut Out, rest: &str) -> Result<(), ShellErro
     put_u16(&mut req, 1, hz);
     put_u32(&mut req, 3, ms);
     audio_reply(ctx, out, audio_ask(ctx, &req, AUDIO_REPLY_MS), 1)?;
-    gs::io::println_fmt(ctx, format_args!("playing {} Hz for {}.{} s", hz, ms / 1000, ms % 1000 / 100));
+    term::println_fmt(ctx, format_args!("playing {} Hz for {}.{} s", hz, ms / 1000, ms % 1000 / 100));
     // Watch: a status every 200 ms, the key every 50. Bounded by the tone's length plus five seconds, so a
     // driver that stops answering costs this shell a bounded wait, never the prompt.
     let t0 = gs::driver::wait::Since::now(ctx);
@@ -11613,7 +12120,7 @@ fn audio_tone(ctx: &ShellCtx, out: &mut Out, rest: &str) -> Result<(), ShellErro
             // redraws no status line for the volume to join (the spec's wish; recorded in docs/audio.md).
             if matches!(k, gs::io::keys::VOLUME_UP_SIGNAL | gs::io::keys::VOLUME_DOWN_SIGNAL
                 | gs::io::keys::MUTE_TOGGLE_SIGNAL) {
-                gs::io::println(ctx, audio_shortcut(ctx, k).as_str());
+                term::println(ctx, audio_shortcut(ctx, k).as_str());
             }
         }
         gs::task::sleep_ms(ctx, 50);
@@ -11775,7 +12282,7 @@ fn audio_play(ctx: &ShellCtx, cwd: &Cwd, out: &mut Out, arg: &str) -> Result<(),
     let r = audio_reply(ctx, out, r, 5)?;
     let mut free = get_u32(r.payload_bytes(), 1) as u64;
     let (mm, ss) = audio_clock(length_ms);
-    gs::io::println_fmt(ctx, format_args!("playing {} ({} Hz, 16-bit, {}, {}:{:02})",
+    term::println_fmt(ctx, format_args!("playing {} ({} Hz, 16-bit, {}, {}:{:02})",
         str_of(path), w.rate, if w.channels == 2 { "stereo" } else { "mono" }, mm, ss));
 
     // Send. A chunk is whole frames, at most one file read and one message.
@@ -11796,7 +12303,7 @@ fn audio_play(ctx: &ShellCtx, cwd: &Cwd, out: &mut Out, arg: &str) -> Result<(),
             // An audio shortcut while the file plays: done at once, said on its own line.
             if matches!(k, gs::io::keys::VOLUME_UP_SIGNAL | gs::io::keys::VOLUME_DOWN_SIGNAL
                 | gs::io::keys::MUTE_TOGGLE_SIGNAL) {
-                gs::io::println(ctx, audio_shortcut(ctx, k).as_str());
+                term::println(ctx, audio_shortcut(ctx, k).as_str());
             }
         }
         if t0.passed(ctx, limit) {
@@ -11838,7 +12345,7 @@ fn audio_play(ctx: &ShellCtx, cwd: &Cwd, out: &mut Out, arg: &str) -> Result<(),
             // An audio shortcut while the file plays: done at once, said on its own line.
             if matches!(k, gs::io::keys::VOLUME_UP_SIGNAL | gs::io::keys::VOLUME_DOWN_SIGNAL
                 | gs::io::keys::MUTE_TOGGLE_SIGNAL) {
-                gs::io::println(ctx, audio_shortcut(ctx, k).as_str());
+                term::println(ctx, audio_shortcut(ctx, k).as_str());
             }
         }
         gs::task::sleep_ms(ctx, 100);
@@ -11895,6 +12402,153 @@ fn audio_pipe_refusal(arg: &str) -> Option<&'static str> {
     }
 }
 
+/// `remote`'s settings file (`services/remote`).
+const REMOTE_CONFIG: &str = "/system/services/remote/settings";
+
+/// Ask the `remote` service, and print why when it did not do it. `None` is a failure already said.
+fn remote_ask(ctx: &ShellCtx, words: core::fmt::Arguments) -> Option<Message> {
+    use godspeed_remotecmd as wire;
+    let mut line = [0u8; 512];
+    let line = fmt_into(&mut line, words);
+    let mut m = Message::from_bytes(&[wire::ASK]);
+    let n = line.len().min(m.payload.len() - 1);
+    m.payload[1..1 + n].copy_from_slice(&line.as_bytes()[..n]);
+    m.payload_len = 1 + n;
+    let r = match gs::call::request_watched(ctx, "remote", &m, 30, ctx) {
+        Ok(r) => r,
+        Err(gs::Error::Cancelled) => return None,
+        Err(gs::Error::Unreachable | gs::Error::NotFound) => {
+            term::println(ctx, "remote: its service is not running on this machine");
+            return None;
+        }
+        Err(e) => { term::println_fmt(ctx, format_args!("remote: its service did not answer ({})", e.as_str())); return None; }
+    };
+    if r.payload_bytes().first() == Some(&wire::OPEN) { return Some(r); }
+    term::println_fmt(ctx, format_args!("remote: {}", remote_text(&r)));
+    None
+}
+
+fn remote_text(m: &Message) -> &str { core::str::from_utf8(m.payload_bytes().get(1..).unwrap_or(&[])).unwrap_or("?").trim_end() }
+
+/// The trusted keys as records: `name`, `fingerprint`.
+fn build_remote_keys_table(ctx: &ShellCtx) -> Option<Table> {
+    let r = remote_ask(ctx, format_args!("keys"))?;
+    let mut t = Table::new(&["name", "fingerprint"]);
+    for l in remote_text(&r).lines() {
+        if let Some((name, print)) = l.split_once(' ') {
+            let row = [t.intern(name.as_bytes()), t.intern(print.as_bytes())];
+            t.add_row(&row);
+        }
+    }
+    Some(t)
+}
+
+/// What to type on the other computer.
+fn remote_how(ctx: &ShellCtx, port: &str, out: &mut Out) {
+    // The answer begins with our address, all zeroes until there is one.
+    let ip = net_status_reply(ctx).and_then(|m| match *m.payload_bytes() { [a, b, c, d, ..] if a != 0 => Some([a, b, c, d]), _ => None });
+    match ip {
+        Some([a, b, c, d]) if port == "22" => out.line_fmt(ctx, format_args!("log in with: ssh {}.{}.{}.{}", a, b, c, d)),
+        Some([a, b, c, d]) => out.line_fmt(ctx, format_args!("log in with: ssh -p {} {}.{}.{}.{}", port, a, b, c, d)),
+        None => out.line(ctx, "log in with: nothing yet - this machine has no address (`net`)"),
+    }
+}
+
+/// `remote keys wait <name>`: take the next computer that calls, once somebody here has compared its fingerprint. The
+/// question is asked by the command they typed and at no other time, so an unknown caller cannot put one on the screen.
+#[inline(never)]
+fn remote_wait(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellError> {
+    if ctx.remote.is_some() {
+        term::println(ctx, "remote: one computer is served at a time, so no other can call while you are logged in - `remote keys add` takes a pasted key");
+        return Err(ShellError::Unknown);
+    }
+    let Some(r) = remote_ask(ctx, format_args!("wait {}", name)) else { return Err(ShellError::Unknown) };
+    remote_how(ctx, remote_text(&r).strip_prefix("port: ").unwrap_or("22"), out);
+    term::println(ctx, "waiting for it to call, for 5 minutes");
+    for _ in 0..300 {
+        let Some(r) = remote_ask(ctx, format_args!("offer")) else { return Err(ShellError::Unknown) };
+        let print = remote_text(&r);
+        if !print.is_empty() {
+            term::println_fmt(ctx, format_args!("a computer is calling with the key\n  {}\nThere, `ssh-keygen -l -f <its .pub file>` shows the same line if it is yours.", print));
+            if !confirm(ctx, false, format_args!("Trust it as {}? Whoever holds it can do everything you can here. [y/N]: ", name)) { term::println(ctx, "not trusted"); return Err(ShellError::Unknown); }
+            let Some(r) = remote_ask(ctx, format_args!("approve {} {}", print, name)) else { return Err(ShellError::Unknown) };
+            out.line_fmt(ctx, format_args!("{} - call again from it", remote_text(&r)));
+            return Ok(());
+        }
+        if !pause_quittable(ctx, 1) { return Err(ShellError::Unknown); }
+    }
+    term::println(ctx, "remote: nobody called");
+    Err(ShellError::Unknown)
+}
+
+/// `remote` (utilities/68_remote.md): let other machines log in to this one. The `remote` service owns the settings
+/// and the keys; this asks it.
+#[inline(never)]
+fn cmd_remote(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), ShellError> {
+    let (verb, rest) = split_first(arg.trim());
+    let rest = rest.trim();
+    let r = match (verb, rest) {
+        ("", _) => { util_help(ctx, "remote"); return Ok(()); }
+        ("status", "") => remote_ask(ctx, format_args!("status")),
+        ("off", "") => remote_ask(ctx, format_args!("off")),
+        ("on", port) => remote_ask(ctx, format_args!("on {}", port)),
+        ("keys", "") => {
+            let Some(t) = build_remote_keys_table(ctx) else { return Err(ShellError::Unknown) };
+            hw_grid(ctx, out, &t, "no key is trusted - `remote keys wait <name>` or `remote keys add <file.pub>`");
+            return Ok(());
+        }
+        ("keys", rest) => match split_first(rest) {
+            // The key itself, pasted, or the file it is in.
+            ("add", key) if key.trim().starts_with("ssh-") => remote_ask(ctx, format_args!("add {}", key.trim())),
+            ("add", file) if !file.trim().is_empty() => {
+                let mut pbuf = [0u8; PATH_MAX];
+                let Some(path) = resolve_or_err(ctx, cwd, file.trim(), &mut pbuf) else { return Err(ShellError::Unknown) };
+                // Room for an RSA key of 4096 bits, so that it is refused for what it is and not for its length.
+                let mut b = [0u8; 1024];
+                let Some(n) = fs_read_file(ctx, path, &mut b, 10) else {
+                    term::println_fmt(ctx, format_args!("remote: cannot read {} - it should be a .pub file, which is one line", file.trim()));
+                    return Err(ShellError::FileNotFound);
+                };
+                let line = core::str::from_utf8(&b[..n]).unwrap_or("").lines().next().unwrap_or("");
+                remote_ask(ctx, format_args!("add {}", line.trim()))
+            }
+            ("wait", name) if !name.trim().is_empty() => return remote_wait(ctx, name.trim(), out),
+            ("remove", name) if !name.trim().is_empty() => remote_ask(ctx, format_args!("remove {}", name.trim())),
+            _ => { term::println(ctx, "usage: remote keys | remote keys add <file> | remote keys wait <name> | remote keys remove <name>"); return Err(ShellError::Unknown); }
+        },
+        ("config", "") => {
+            let mut b = [0u8; 1024];
+            match fs_read_file(ctx, REMOTE_CONFIG.as_bytes(), &mut b, 10) {
+                Some(n) => for l in core::str::from_utf8(&b[..n]).unwrap_or("").lines() { out.line(ctx, l); },
+                None => out.line_fmt(ctx, format_args!("no settings yet: it is off, and `remote on` writes them to {}", REMOTE_CONFIG)),
+            }
+            return Ok(());
+        }
+        ("config", "edit") => {
+            // `off` writes the file, and with no file it is off already.
+            if fs_stat_r(ctx, REMOTE_CONFIG.as_bytes()).is_err() && remote_ask(ctx, format_args!("off")).is_none() { return Err(ShellError::Unknown); }
+            cmd_edit(ctx, cwd, REMOTE_CONFIG)?;
+            if remote_ask(ctx, format_args!("reload")).is_none() { return Err(ShellError::Unknown); }
+            remote_ask(ctx, format_args!("status"))
+        }
+        _ => {
+            term::println(ctx, "usage: remote status | on [port <number>] | off | keys | config - `remote help` says what each does");
+            return Err(ShellError::Unknown);
+        }
+    };
+    let Some(r) = r else { return Err(ShellError::Unknown) };
+    for l in remote_text(&r).lines() { out.line(ctx, l); }
+    // What to type on the other machine, once somebody could.
+    if matches!(verb, "status" | "on") {
+        let port = remote_text(&r).lines().find_map(|l| l.strip_prefix("port: ").or_else(|| l.strip_prefix("on, port ")?.split(',').next()));
+        let on = remote_text(&r).lines().next().is_some_and(|l| l == "state: on" || l.starts_with("on, port "));
+        if let (true, Some(port)) = (on, port) {
+            remote_how(ctx, port, out);
+        }
+    }
+    Ok(())
+}
+
 /// The services that can own a radio, in the order they are asked: the onboard radio's driver
 /// (`docs/wifi.md`), then a USB dongle's (`docs/wifi-usb.md`). Each answers the same protocol through the
 /// same serve loop (`godspeed_wifi::serve`), so which one is running is the only thing this shell needs
@@ -11903,7 +12557,7 @@ const RADIOS: [&str; 2] = ["wifi-driver", "wifi-usb"];
 
 /// The first of `RADIOS` with a live task, if any. A walk of every task slot (`slot_of`), so a command
 /// asks once and keeps the answer in `ShellCtx::wifi_radio`.
-fn find_radio(ctx: &ServiceContext) -> Option<&'static str> {
+fn find_radio(ctx: &ShellCtx) -> Option<&'static str> {
     RADIOS.iter().copied().find(|r| slot_of(ctx, r).is_some())
 }
 
@@ -12203,7 +12857,7 @@ fn ask_sifted_quittable(ctx: &ShellCtx, peer: &str, msg: &Message, max_ms: u64,
     let out = ctx.inner.request_with_reply_keyhint_sifted_keeping(peer, msg, hint, secs,
         ServiceContext::QUIT_KEYS,
         || { if !noticed.get() { noticed.set(true); say_quit(ctx); } },
-        mine, &|b| ctx.keep_key(b));
+        mine, &|| ctx.raw_key(), &|b| ctx.keep_key(b));
     match out {
         ReqOutcome::Reply(r) => (Some(r), true),
         ReqOutcome::Aborted => { ctx.quit.set(true); (None, true) }
@@ -12288,7 +12942,7 @@ fn wifi_await_owed(ctx: &ShellCtx, max_ms: u64, noticed: &core::cell::Cell<bool>
             say_quit(ctx);
         }
         if noticed.get() {
-            while let Some(b) = ctx.inner.try_console_read() {
+            while let Some(b) = ctx.raw_key() {
                 if ServiceContext::QUIT_KEYS.contains(&b) { ctx.quit.set(true); return false; }
                 ctx.keep_key(b);
             }
@@ -12315,8 +12969,9 @@ fn wifi_ask_keys(ctx: &ShellCtx, req: &[u8], hint_secs: i64, max_secs: i64, on_l
     let msg = wifi_tagged(req, tag);
     let ask = || {
         let t0 = gs::driver::wait::Since::now(ctx);
-        let out = ctx.request_with_reply_keyhint_sifted(ctx.wifi_radio.get(), &msg, hint_secs, max_secs,
-            ServiceContext::QUIT_KEYS, &on_linger, |m| wifi_sift(ctx, m, Some(tag)));
+        let out = ctx.request_with_reply_keyhint_sifted_keeping(ctx.wifi_radio.get(), &msg, hint_secs, max_secs,
+            ServiceContext::QUIT_KEYS, &on_linger, |m| wifi_sift(ctx, m, Some(tag)),
+            &|| ctx.raw_key(), &|b| ctx.keep_key(b));
         (out, !t0.passed(ctx, gs::driver::wait::Budget::ms(250)))
     };
     let (mut outcome, mut at_once) = ask();
@@ -12635,7 +13290,7 @@ fn wifi_scan(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 
     // ---- The picker. Digits are not text here, so q is free to mean leave (rule 10a). ----
     loop {
-        gs::io::print(ctx, "join: type a number and Enter, [q] quit: ");
+        term::print(ctx, "join: type a number and Enter, [q] quit: ");
         let mut buf = [0u8; 8];
         let n = read_input_line(ctx, false, &mut buf);
         let typed = core::str::from_utf8(&buf[..n]).unwrap_or("").trim();
@@ -12671,7 +13326,7 @@ fn wifi_read_passphrase(ctx: &ShellCtx, out: &mut Out, pass: &mut [u8; INPUT_MAX
     /// A WPA2 passphrase is 8 to 63 characters (IEEE 802.11i). Refused here, before anything is sent.
     const MIN_PASS: usize = 8;
     const MAX_PASS_CHARS: usize = 63;
-    gs::io::print(ctx, "passphrase (not shown): ");
+    term::print(ctx, "passphrase (not shown): ");
     let n = match read_input_line_abortable(ctx, true, pass) {
         Some(n) => n,
         None => {
@@ -13127,11 +13782,12 @@ fn wifi_hardware_one(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), Sh
 
 /// `wifi hardware` in a pipe: the same rows as records - `radio`, `chip`, `bus`, `state`, `network`,
 /// `in_use` (`yes`, or empty). No radio is no rows, with the reason on the console.
+#[inline(never)]
 fn build_wifi_hardware_table(ctx: &ShellCtx) -> Table {
     let mut t = Table::new(&["radio", "chip", "bus", "state", "network", "in_use"]);
     let rows = wifi_hardware_rows(ctx);
     if rows.iter().all(|r| r.is_none()) {
-        gs::io::println(ctx, "wifi: no wireless radio on this machine");
+        term::println(ctx, "wifi: no wireless radio on this machine");
     }
     for r in rows.iter().flatten() {
         let mut shown = [b'.'; wifi_wire::SSID_MAX];
@@ -13161,7 +13817,7 @@ fn wifi_list(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
         // Not a row: `wifi list | count` must say 0. On the console it is the answer; in a pipe it is a note.
         match out {
             Out::Console => out.line_fmt(ctx, format_args!("no networks in range")),
-            _ => gs::io::println(ctx, "wifi: no networks in range"),
+            _ => term::println(ctx, "wifi: no networks in range"),
         }
         return Ok(());
     }
@@ -13213,12 +13869,12 @@ fn build_wifi_table(ctx: &ShellCtx) -> Option<Table> {
     let count = p.get(1).copied().unwrap_or(0) as usize;
     let mut t = Table::new(&["network", "band", "signal", "dbm", "security", "note"]);
     if count == 0 {
-        gs::io::println(ctx, "wifi: no networks in range");
+        term::println(ctx, "wifi: no networks in range");
     }
     for i in 0..count {
         let at = 2 + i * RECORD;
         if at + RECORD > p.len() {
-            gs::io::println_fmt(ctx, format_args!("wifi: the reply ended after {} of {} network(s)", i, count));
+            term::println_fmt(ctx, format_args!("wifi: the reply ended after {} of {} network(s)", i, count));
             break;
         }
         let d = wifi_decode(&p[at..at + RECORD]);
@@ -13235,7 +13891,7 @@ fn build_wifi_table(ctx: &ShellCtx) -> Option<Table> {
         t.add_row(&row);
     }
     if t.overflow() {
-        gs::io::println(ctx, "wifi: the network list did not fit in a record table - rows are missing");
+        term::println(ctx, "wifi: the network list did not fit in a record table - rows are missing");
     }
     Some(t)
 }
@@ -14169,7 +14825,7 @@ fn net_dns(ctx: &ShellCtx, host: &str, out: &mut Out) -> Result<(), ShellError> 
     // udp, timeouts] - status 1 resolved, 2 a server replied with no A record, 0 no reply.
     let hb = host.as_bytes();
     if hb.len() > 255 {
-        gs::io::println(ctx, "net: hostname too long");
+        term::println(ctx, "net: hostname too long");
         return Err(ShellError::Unknown);
     }
     let mut req = [0u8; 256];
@@ -14179,13 +14835,13 @@ fn net_dns(ctx: &ShellCtx, host: &str, out: &mut Out) -> Result<(), ShellError> 
     // `net_query` (not a blocking send), so it is ABORTABLE: net_query polls q each round and advertises "[q] quit"
     // if the reply does not come in the first second - so a slow or wedged resolve is escapable, not a
     // silent hang.
-    gs::io::println(ctx, "net: resolving ...");
+    term::println(ctx, "net: resolving ...");
     let reply = match ns_query(ctx, &req[..1 + hb.len()], NET_RESOLVE_SECS) {
         NetQ::Reply(r)   => r,
         // A q-aborted resolve did NOT succeed, so it is Err (not Ok): a probe's Result is its verdict,
         // and `online`'s `if net dns ...` must not print a false "dns ok" for an aborted probe (audit U4).
-        NetQ::Aborted    => { gs::io::println(ctx, "net: aborted"); return Err(ShellError::Unknown); }
-        NetQ::Timeout    => { gs::io::println(ctx, "net: net-stack did not answer the resolve"); return Err(ShellError::Unknown); }
+        NetQ::Aborted    => { term::println(ctx, "net: aborted"); return Err(ShellError::Unknown); }
+        NetQ::Timeout    => { term::println(ctx, "net: net-stack did not answer the resolve"); return Err(ShellError::Unknown); }
     };
     let p = reply.payload_bytes();
     if p.len() >= 5 && p[0] == 1 {
@@ -14266,7 +14922,7 @@ fn net_query(ctx: &ShellCtx, peer: &str, msg: &Message, max_secs: i64, tag: Opti
         // Only tell the user about q if the reply DIDN'T come in the first second (a stall) - so a fast
         // query stays clean, but a wedged one advertises how to escape it.
         // Inside a command, the command's one notice at 2 s; between commands, this line after the first second.
-        if ctx.cmd_active.get() { ctx.offer_quit(); } else if i == 0 { gs::io::println(ctx, "net: waiting for a reply  [q] quit"); }
+        if ctx.cmd_active.get() { ctx.offer_quit(); } else if i == 0 { term::println(ctx, "net: waiting for a reply  [q] quit"); }
         let _ = gs::cap::reacquire(ctx, peer);   // best-effort: the caller retries regardless
     }
     NetQ::Timeout
@@ -14322,6 +14978,119 @@ fn net_unconfigured_reason(ctx: &ShellCtx) -> Option<&'static str> {
         return Some("no route - the gateway has not answered ARP");
     }
     None
+}
+
+/// `nic-driver`'s answer to op 11: which link carries the frames, and whether an operator chose it.
+struct NetLinks { chosen: bool, cable: bool, carrier: u8, refused: u8 }
+
+/// Ask op 11, or set the choice with it: `[11]` ask, `[11, 1]` wifi, `[11, 0]` auto. Asking again is safe, so
+/// `net_query`'s repeat after a silent second is too. `Err` is why there is no answer, in words.
+fn net_links(ctx: &ShellCtx, req: &[u8]) -> Result<NetLinks, &'static str> {
+    match net_query(ctx, "nic-driver", &Message::from_bytes(req), 3, None) {
+        NetQ::Aborted => Err("stopped"),
+        NetQ::Timeout => Err("nic-driver did not answer"),
+        NetQ::Reply(r) => match *r.payload_bytes() {
+            [11, chosen, cable, carrier, refused] => Ok(NetLinks { chosen: chosen != 0, cable: cable != 0, carrier, refused }),
+            _ => Err("this machine's network driver cannot say"),
+        },
+    }
+}
+
+/// What `net` says while the cable carries the frames. A machine told to use the radio whose radio is not joined yet
+/// is on the cable too, and saying only that reads as if `net use wifi` had not been heard.
+fn cable_words(ctx: &ShellCtx) -> &'static str {
+    match net_links(ctx, &[11]) {
+        Ok(l) if l.chosen => "up via the cable for now - wifi is chosen (`net use wifi`) and takes over once its radio is joined",
+        _ => "up via the cable",
+    }
+}
+
+/// The links as `net list` shows them: `f(link, state, network, in use)` for the cable, then each radio that is
+/// running. The radio's state is its own service's word (`wifi_hardware_rows`), the rest is `nic-driver`'s.
+fn net_list_rows(ctx: &ShellCtx, mut f: impl FnMut(&str, &str, &[u8], bool)) -> Result<NetLinks, &'static str> {
+    let l = net_links(ctx, &[11])?;
+    f("cable", if l.cable { "up" } else { "no cable" }, &[], l.carrier == 1);
+    for (i, r) in wifi_hardware_rows(ctx).iter().enumerate() {
+        // In `RADIOS` order: the board's own, then the dongle.
+        let (name, carrier) = if i == 0 { ("wifi", 2) } else { ("wifi-usb", 3) };
+        if let Some(r) = r { f(name, r.state, &r.network[..r.network_len], l.carrier == carrier); }
+    }
+    Ok(l)
+}
+
+/// `net list` (utilities/40_net.md 2b).
+fn net_list(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
+    out.line_fmt(ctx, format_args!("{:<9}  {:<14}  {:<20}  {}", "LINK", "STATE", "NETWORK", "IN USE"));
+    let l = net_list_rows(ctx, |link, state, network, used| {
+        let mut shown = [b'.'; wifi_wire::SSID_MAX];
+        let network = if network.is_empty() { "-" } else { wifi_ssid_text(network, &mut shown) };
+        out.line_fmt(ctx, format_args!("{:<9}  {:<14}  {:<20}  {}", link, state, network, if used { "yes" } else { "" }));
+    });
+    match l {
+        Ok(l) => { if l.chosen { out.line(ctx, "wifi was chosen with `net use wifi`; `net use auto` lets the machine choose again"); } Ok(()) }
+        Err(why) => { term::println_fmt(ctx, format_args!("net: {}", why)); Err(ShellError::Unknown) }
+    }
+}
+
+/// `net list` in a pipe: `link`, `state`, `network`, `in_use` (`yes`, or empty).
+fn build_net_list_table(ctx: &ShellCtx) -> Option<Table> {
+    let mut t = Table::new(&["link", "state", "network", "in_use"]);
+    let l = net_list_rows(ctx, |link, state, network, used| {
+        let mut shown = [b'.'; wifi_wire::SSID_MAX];
+        let row = [
+            t.intern(link.as_bytes()),
+            t.intern(state.as_bytes()),
+            if network.is_empty() { Value::Empty } else { t.intern(wifi_ssid_text(network, &mut shown).as_bytes()) },
+            if used { t.intern(b"yes") } else { Value::Empty },
+        ];
+        t.add_row(&row);
+    });
+    if let Err(why) = l { term::println_fmt(ctx, format_args!("net: {}", why)); return None; }
+    Some(t)
+}
+
+/// `net use [wifi|auto]` (utilities/40_net.md 2b).
+fn net_use(ctx: &ShellCtx, which: &str, out: &mut Out) -> Result<(), ShellError> {
+    let req: &[u8] = match which {
+        "" => &[11],
+        "wifi" => &[11, 1],
+        "auto" => &[11, 0],
+        "cable" => {
+            term::println(ctx, "net: `net use auto` uses the cable whenever it is in - there is no other way to choose it");
+            return Err(ShellError::Unknown);
+        }
+        "wifi-usb" | "usb" | "onboard" => {
+            term::println(ctx, "net: which radio is `wifi hardware use onboard|usb`; `net use wifi` then sends the frames over it");
+            return Err(ShellError::Unknown);
+        }
+        _ => {
+            term::println(ctx, "net: usage: net use wifi|auto  (net list shows the links)");
+            return Err(ShellError::Unknown);
+        }
+    };
+    let l = match net_links(ctx, req) {
+        Ok(l) => l,
+        Err(why) => { term::println_fmt(ctx, format_args!("net: {}", why)); return Err(ShellError::Unknown); }
+    };
+    if l.refused != 0 {
+        term::println(ctx, if l.refused == 2 {
+            "net: no radio answers, so nothing was changed (`wifi hardware` shows the radios)"
+        } else {
+            "net: no radio is joined to a network, so nothing was changed - `wifi join` first (`net list` shows the links)"
+        });
+        return Err(ShellError::Unknown);
+    }
+    out.line_fmt(ctx, format_args!("{} - {}",
+        match l.carrier { 1 => "the cable", 2 => "wifi", 3 => "wifi-usb", _ => "no link" },
+        match (l.chosen, l.carrier) {
+            (true, 1) => "wifi is chosen, but its radio is not joined, so the cable carries the frames until it is",
+            (true, _) => "chosen; `net use auto`, or a reboot, lets the machine choose again",
+            (false, _) => "auto: the cable while it is in, wifi when it is out",
+        }));
+    if !which.is_empty() {
+        out.line(ctx, "each link has an address of its own, so open connections end and `net` shows the new one in a moment");
+    }
+    Ok(())
 }
 
 /// Link state as the DRIVER reports it, or `None` when the driver could not be reached. Asked of
@@ -14418,7 +15187,7 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     let mut nic_link_up = true;   // the LIVE link (p[7]); ties net-stack's gateway/ping lines to reality
     let nreq = Message::from_bytes(&[3u8]);
     match net_query(ctx, "nic-driver", &nreq, 3, None) {
-        NetQ::Aborted => { gs::io::println(ctx, "net: aborted"); return Ok(()); }
+        NetQ::Aborted => { term::println(ctx, "net: aborted"); return Ok(()); }
         NetQ::Timeout => {} // no nic diagnostic this time - fall through to the net-stack status
         NetQ::Reply(r) => {
             let p = r.payload_bytes();
@@ -14444,8 +15213,12 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 // was not set here, so a radio-bridge board with the cable out and the radio not joined
                 // said `link down` and then printed the old address and `ping ok` as if it were up.
                 nic_link_up = p[7] != 0;
+                // A radio with the cable in was CHOSEN, and nothing else says so: a forgotten choice looks like a
+                // slow cable.
+                let chosen = p[8] >= 2 && matches!(net_links(ctx, &[11]), Ok(l) if l.chosen && l.cable);
                 out.line_fmt(ctx, format_args!("link     {}", match p[8] {
-                    1 => "up via the cable",
+                    1 => cable_words(ctx),
+                    2 | 3 if chosen => "up via wifi, chosen with `net use wifi` (the cable is in; `net use auto` goes back to it)",
                     2 | 3 => "up via wifi (the cable is out)",   // 3: a USB dongle's radio
                     _ => "down - no cable, and the radio is not joined",
                 }));
@@ -14457,7 +15230,7 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 // The carrier in the same words as the eight- and nine-byte answers above. A backend with
                 // a radio answers nine bytes while the cable is out, so a long answer is the cable's; on
                 // the PCs `link up via wifi` and this line are the two halves of one switch.
-                out.line(ctx, if nic_link_up { "link     up via the cable" } else { "link     down - no cable" });
+                out.line_fmt(ctx, format_args!("link     {}", if nic_link_up { cable_words(ctx) } else { "down - no cable" }));
                 let rx_len = u16::from_le_bytes([p[9], p[10]]);
                 let tx_cnt = u16::from_le_bytes([p[11], p[12]]);
                 let rx_cnt = u16::from_le_bytes([p[13], p[14]]);
@@ -14469,7 +15242,8 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
                 out.line_fmt(ctx, format_args!(
                     "nic-link {} {} {}  |  tx {} ({} sent)  |  rx {}B ({} recv)",
                     if p[7] != 0 { "UP" } else { "down (no cable/PHY)" }, spd, dup,
-                    if p[8] != 0 { "ok" } else { "TIMEOUT" }, tx_cnt, rx_len, rx_cnt));
+                    // A driver that has sent nothing since it started has not timed out either.
+                    if p[8] != 0 { "ok" } else if tx_cnt == 0 { "idle" } else { "TIMEOUT" }, tx_cnt, rx_len, rx_cnt));
             }
             // Chip hardware tally counters (RTL8168 DTCCR dump) - Layer-1 GROUND TRUTH: the NIC's OWN
             // cumulative counts, read off silicon regardless of net-stack. RxOk climbing between two
@@ -14494,15 +15268,15 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     // Abortable, bounded (3s): net-stack can wedge (e.g. on a degraded NIC); press q to escape a stall.
     let reply = match ns_query(ctx, &[0u8], 3) {
         NetQ::Reply(r) => r,
-        NetQ::Aborted => { gs::io::println(ctx, "net: aborted"); return Ok(()); }
+        NetQ::Aborted => { term::println(ctx, "net: aborted"); return Ok(()); }
         NetQ::Timeout => {
-            gs::io::println(ctx, "net: net-stack unavailable (no reply within 3s)");
+            term::println(ctx, "net: net-stack unavailable (no reply within 3s)");
             return Err(ShellError::Unknown);
         }
     };
     let p = reply.payload_bytes();
     if p.len() < 15 {
-        gs::io::println(ctx, "net: net-stack gave a short reply");
+        term::println(ctx, "net: net-stack gave a short reply");
         return Err(ShellError::Unknown);
     }
     // 19-byte record: ip[0..4], gateway ip[4..8], gateway mac[8..14], flags[14] (bit0 gw resolved,
@@ -14662,7 +15436,7 @@ fn cmd_tcp(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellErro
 /// of seconds.
 ///
 /// Returns `None` for anything it does not understand, so a typo is refused rather than silently
-/// read as some other number - `serve 8080 5x` must not quietly become five seconds.
+/// read as some other number - `net listen 8080 5x` must not quietly become five seconds.
 fn parse_duration(a: &str) -> Option<i64> {
     let b = a.as_bytes();
     if b.is_empty() { return None; }
@@ -14688,7 +15462,7 @@ fn parse_duration(a: &str) -> Option<i64> {
     Some(secs)
 }
 
-/// `serve <port> [for]` - answer connections on `<port>` until you quit.
+/// `net listen <port> [for]` - answer connections on `<port>` until you quit.
 ///
 /// **This is the machine acting as a host rather than a client**, and it is the first command that
 /// does. Everything networking has done until now dialled out; this answers.
@@ -14702,16 +15476,16 @@ fn parse_duration(a: &str) -> Option<i64> {
 /// Still not a daemon, and the distinction is worth keeping: it runs in the foreground, holds the
 /// prompt, and ends when you press `q`. A server that outlives its shell is a service with a
 /// contract of its own (§26.2).
-fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellError> {
+fn net_listen(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellError> {
     if args.len() < 2 || args[1] == "help" {
-        out.line(ctx, "usage: serve <port> [for]   - accept connections on <port>, echo each, close it");
+        out.line(ctx, "usage: net listen <port> [for]   - accept connections on <port>, echo each, close it");
         out.line(ctx, "       runs until you quit; `for` bounds it: 30s, 5m, 2h, 1d");
-        out.line(ctx, "       e.g. serve 8080        serve 8080 5m");
+        out.line(ctx, "       e.g. net listen 8080        net listen 8080 5m");
         return Ok(());
     }
     let port: u16 = match args[1].parse() {
         Ok(p) if p > 0 => p,
-        _ => { out.line(ctx, "serve: the argument must be a port, 1 to 65535"); return Err(ShellError::Unknown); }
+        _ => { out.line(ctx, "net listen: the argument must be a port, 1 to 65535"); return Err(ShellError::Unknown); }
     };
     // NO DEADLINE BY DEFAULT. A server that stops listening because a timer ran out is a server that
     // was not listening when somebody called, and the first version of this had a 30-second cap that
@@ -14723,7 +15497,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
             Some(n) if n > 0 => Some(n),
             _ => {
                 out.line_fmt(ctx, format_args!(
-                    "serve: `{}` is not a duration - try 30s, 5m, 2h, 1d, or a plain number of seconds", a));
+                    "net listen: `{}` is not a duration - try 30s, 5m, 2h, 1d, or a plain number of seconds", a));
                 return Err(ShellError::Unknown);
             }
         },
@@ -14731,7 +15505,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
 
     // 1. Ask net-stack to listen. The reply carries a LISTENER capability.
     // Through `gs::net`: the opcodes, the capability lifetimes and the correlation tag are the
-    // library's now. What stays here is what `serve` MEANS.
+    // library's now. What stays here is what `net listen` MEANS.
     // A notice, so `q` reaches the `Cancelled` arm below, and a keep, so type-ahead survives (H16).
     let notice = || say_quit(ctx);
     let keep = |b: u8| ctx.keep_key(b);
@@ -14739,10 +15513,10 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
     let mut lis = match gnet.listen(port) {
         Ok(l) => l,
         // The user's own `q` while it was being opened. Nothing was granted, so nothing leaks.
-        Err(gs::Error::Cancelled) => { gs::io::println(ctx, "serve: aborted"); return Ok(()); }
+        Err(gs::Error::Cancelled) => { term::println(ctx, "net listen: aborted"); return Ok(()); }
         Err(e) => {
-            gs::io::println_fmt(ctx, format_args!(
-                "serve: net-stack would not listen on that port - {} (see its log for why)",
+            term::println_fmt(ctx, format_args!(
+                "net listen: net-stack would not listen on that port - {} (see its log for why)",
                 e.as_str()));
             return Err(ShellError::Unknown);
         }
@@ -14801,7 +15575,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
                 // The listener is gone - net-stack restarted, and the port went with it. Say so
                 // rather than polling a capability that can never answer again.
                 Err(e) => {
-                    out.line_fmt(ctx, format_args!("serve: the listener failed - {}", e.as_str()));
+                    out.line_fmt(ctx, format_args!("net listen: the listener failed - {}", e.as_str()));
                     break 'waiting None;
                 }
             }
@@ -14838,13 +15612,13 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
         let t1 = gs::task::epoch_secs_monotonic(ctx);
         while gs::task::epoch_secs_monotonic(ctx) - t1 < 10 {
             match conn.recv(&mut buf) {
-                // Zero is "nothing yet", not end of stream - keep asking until the window closes.
-                Ok(0) => {}
+                // Zero is "nothing yet" unless the peer is done sending; otherwise ask until the window closes.
+                Ok(0) => if matches!(conn.peer_done(), Ok(true)) { break; },
                 Ok(n) => { got = n; break; }
                 // `q` during the read: stop serving after this connection is closed.
                 Err(gs::Error::Cancelled) => { quit = true; break; }
                 Err(e) => {
-                    out.line_fmt(ctx, format_args!("serve: the read failed - {}", e.as_str()));
+                    out.line_fmt(ctx, format_args!("net listen: the read failed - {}", e.as_str()));
                     break;
                 }
             }
@@ -14860,7 +15634,7 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
                                            core::str::from_utf8(&show[..got]).unwrap_or("?")));
             match conn.send(&buf[..got]) {
                 Ok(took) => out.line_fmt(ctx, format_args!("echoed {} byte(s) back", took)),
-                Err(e) => out.line_fmt(ctx, format_args!("serve: the echo was not accepted - {}",
+                Err(e) => out.line_fmt(ctx, format_args!("net listen: the echo was not accepted - {}",
                                                          e.as_str())),
             }
         } else {
@@ -14877,16 +15651,16 @@ fn cmd_serve(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellEr
     }
 
     // One release, on every path out. `close` reports; dropping would also release the port but
-    // could not say whether it worked, and a port that was not released refuses the next `serve`.
+    // could not say whether it worked, and a port that was not released refuses the next `net listen`.
     if let Err(e) = lis.close() {
         out.line_fmt(ctx, format_args!(
-            "serve: the port was NOT released ({}) - the next `serve` on it will be refused",
+            "net listen: the port was NOT released ({}) - the next `net listen` on it will be refused",
             e.as_str()));
     }
     match (quit, limit) {
         (false, Some(n)) => out.line_fmt(ctx, format_args!(
-            "serve: {}s elapsed, {} connection(s) served", n, served)),
-        _ => out.line_fmt(ctx, format_args!("serve: stopped after {} connection(s)", served)),
+            "net listen: {}s elapsed, {} connection(s) served", n, served)),
+        _ => out.line_fmt(ctx, format_args!("net listen: stopped after {} connection(s)", served)),
     }
     Ok(())
 }
@@ -14904,7 +15678,7 @@ fn cmd_sock(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     // WHERE THE RESOLVER ACTUALLY IS. This sent to 10.0.2.3 - QEMU SLIRP's resolver, hardcoded - so
     // on real hardware the datagram went nowhere and the command reported "the peer did not answer",
     // which is true about that address and misleading about the machine. The lease knows; ask it, the
-    // same way `serve` asks for the address it prints.
+    // same way `net listen` asks for the address it prints.
     // status: our_ip(4) gateway(4) gw_mac(6) flags(1) dns(4)
     let dns = match net_status_reply(ctx) {
         Some(r) => {
@@ -14929,7 +15703,7 @@ fn cmd_sock(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     let r = match gnet.socket() {
         Ok(mut s) => s.send_to(gs::net::Ipv4(dns), 53, &query[..qlen], &mut resp),
         Err(e) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "sock: net-stack would not open a socket - {} (no NIC?)", e.as_str()));
             return Err(ShellError::Unknown);
         }
@@ -14964,7 +15738,7 @@ fn cmd_sock(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 /// Bridges the SDK's `RecordSink` (byte-oriented) to the shell's `Out` (console or capture),
 /// carrying the `ctx` the shell's writers need. `t.to_json(&mut OutSink { ctx, out })`.
 struct OutSink<'a, 'o> {
-    ctx: &'a ServiceContext,
+    ctx: &'a ShellCtx,
     out: &'a mut Out<'o>,
 }
 impl RecordSink for OutSink<'_, '_> {
@@ -14974,7 +15748,7 @@ impl RecordSink for OutSink<'_, '_> {
 /// Build the live-task table that `status` produces (columns: slot, name, core, state, mem,
 /// queue, restarts). The structured form of what `status` used to print directly.
 #[inline(never)]
-fn build_status_table(ctx: &ServiceContext) -> Table {
+fn build_status_table(ctx: &ShellCtx) -> Table {
     let mut t = Table::new(&["slot", "name", "core", "state", "mem", "queue", "restarts"]);
     for slot in 0u32..256 {
         let s = ctx.task_stat(slot);
@@ -15053,7 +15827,7 @@ fn job_command(r: &JobRow, out: &mut [u8; 2 * PATH_MAX + 32]) -> usize {
 #[inline(never)] // keep this builder's frame out of pipe_run's 16 KiB Stream frame, like every sibling
                  // record-builder (build_ls/caps/drives/find/observe/status); a byte pipe overflows the
                  // user stack otherwise (the PUSER-PF lesson). Audit L7 - it was the lone omission.
-fn build_uptime_table(ctx: &ServiceContext) -> Table {
+fn build_uptime_table(ctx: &ShellCtx) -> Table {
     let secs = gs::task::uptime_secs(ctx) as u64;
     let (d, h, m, s) = (secs / 86_400, (secs % 86_400) / 3_600, (secs % 3_600) / 60, secs % 60);
     let mut buf = [0u8; 32];
@@ -15068,7 +15842,7 @@ fn build_uptime_table(ctx: &ServiceContext) -> Table {
 
 /// `uptime` - how long the system has been up. Bare renders the one-row grid; pipeable as records
 /// (`uptime | to json|yaml`). See `build_uptime_table` / `utilities/37_uptime.md`.
-fn cmd_uptime(ctx: &ServiceContext) -> Result<(), ShellError> {
+fn cmd_uptime(ctx: &ShellCtx) -> Result<(), ShellError> {
     let t = build_uptime_table(ctx);
     let mut o = Out::Console;
     t.to_grid(&mut OutSink { ctx, out: &mut o });
@@ -15077,7 +15851,7 @@ fn cmd_uptime(ctx: &ServiceContext) -> Result<(), ShellError> {
 
 /// `random [n]` - one (or n, bounded 1..64) hardware-random u32 from the SoC RNG (the BCM2835 RNG on the
 /// Pi 2), printed as hex + decimal. Reports loudly if the machine exposes no hardware RNG.
-fn cmd_random(ctx: &ServiceContext, arg: &str, out: &mut Out) -> Result<(), ShellError> {
+fn cmd_random(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     // Bare `random` = 1; a given count must be a number - reject junk LOUDLY, not silently as 1
     // (userspace-audit Audit 5, A5-U3; matches cmd_gpio's loud rejection).
     let a = arg.trim();
@@ -15099,27 +15873,27 @@ fn cmd_random(ctx: &ServiceContext, arg: &str, out: &mut Out) -> Result<(), Shel
 /// `gpio <input|output|high|low|read> <pin>` - drive a SoC GPIO pin (the Pi 2's BCM2835). WORDS not flags
 /// (utility convention). GPIO pins carry the UART console + SD card, so this is the operator's rope: pin
 /// 0..53, at your own risk. ARM-only; reports loudly elsewhere.
-fn cmd_gpio(ctx: &ServiceContext, verb: &str, pin_s: &str) -> Result<(), ShellError> {
+fn cmd_gpio(ctx: &ShellCtx, verb: &str, pin_s: &str) -> Result<(), ShellError> {
     let op = match verb {
         "input" | "in"        => 0u32,
         "output" | "out"      => 1,
         "high" | "set" | "on" => 2,
         "low" | "clear" | "off" => 3,
         "read" | "get"        => 4,
-        _ => { gs::io::println(ctx, "usage: gpio <input|output|high|low|read> <pin 0..53>"); return Err(ShellError::Unknown); }
+        _ => { term::println(ctx, "usage: gpio <input|output|high|low|read> <pin 0..53>"); return Err(ShellError::Unknown); }
     };
     let pin = match pin_s.trim().parse::<u32>() {
         Ok(p) if p <= 53 => p,
-        _ => { gs::io::println(ctx, "gpio: pin must be 0..53"); return Err(ShellError::Unknown); }
+        _ => { term::println(ctx, "gpio: pin must be 0..53"); return Err(ShellError::Unknown); }
     };
     let r = ctx.gpio(op, pin);
     if r < 0 {
-        gs::io::println(ctx, "gpio: not available on this machine (Pi 2 only)");
+        term::println(ctx, "gpio: not available on this machine (Pi 2 only)");
         return Err(ShellError::Unknown);
     } else if op == 4 {
-        gs::io::println_fmt(ctx, format_args!("gpio {} = {}", pin, r));
+        term::println_fmt(ctx, format_args!("gpio {} = {}", pin, r));
     } else {
-        gs::io::println_fmt(ctx, format_args!("gpio {} {}", pin, verb));
+        term::println_fmt(ctx, format_args!("gpio {} {}", pin, verb));
     }
     Ok(())
 }
@@ -15136,9 +15910,9 @@ fn cmd_gpio(ctx: &ServiceContext, verb: &str, pin_s: &str) -> Result<(), ShellEr
 /// silent hang (the same hazard the stage-1 producer whitelist guards, docs/pipes.md). `#[inline
 /// (never)]`: like the sibling builders, its `Table` must not inflate `pipe_run`'s frame.
 #[inline(never)]
-fn build_observe_table(ctx: &ServiceContext, arg: &str) -> Option<Table> {
+fn build_observe_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
     if split_first(arg).0 != "now" {
-        gs::io::println(ctx, "observe: the live view can't be piped - use 'observe now | …'");
+        term::println(ctx, "observe: the live view can't be piped - use 'observe now | …'");
         return None;
     }
     let mut t = Table::new(&["slot", "name", "core", "state", "mem", "queue", "restarts", "ticks"]);
@@ -15198,7 +15972,7 @@ fn build_dir_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
         let sz = if e.is_dir { Value::Empty } else { Value::Int(e.size) };
         let sl = t.intern(if e.sealed { b"true" } else { b"false" });
         t.add_row(&[name, kind, sz, sl]);
-        // The table is full (64 rows, or the string arena). Further entries have nowhere to go, and
+        // The table is full (`REC_MAX_ROWS`, or the string arena). Further entries have nowhere to go, and
         // `t.overflow()` already tells the reader the answer is short - so stop paying for them.
         !t.overflow()
     });
@@ -15207,14 +15981,14 @@ fn build_dir_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
         Ok(_) => Some(t),
         Err(gs::Error::Cancelled) => None,
         Err(gs::Error::NotFound) => {
-            gs::io::println_fmt(ctx, format_args!("dir: not a directory: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("dir: not a directory: {}", str_of(path)));
             None
         }
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             None
         }
-        Err(_) => { gs::io::println(ctx, "dir: storage unavailable"); None }
+        Err(_) => { term::println(ctx, "dir: storage unavailable"); None }
     }
 }
 
@@ -15222,11 +15996,11 @@ fn build_dir_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
 /// named for stable kernel resources, else `endpoint#N`) and `rights` (the spelled-out
 /// right words). Mirrors `cmd_caps`'s decoding. `name` empty → this shell's own caps.
 #[inline(never)]
-fn build_caps_table(ctx: &ServiceContext, name: &str) -> Option<Table> {
-    let name = if name.is_empty() { "shell" } else { name };
+fn build_caps_table(ctx: &ShellCtx, name: &str) -> Option<Table> {
+    let name = if name.is_empty() { ctx.name() } else { name };
     let slot = match slot_of(ctx, name) {
         Some(s) => s,
-        None => { gs::io::println(ctx, "caps: no such live service"); return None; }
+        None => { term::println(ctx, "caps: no such live service"); return None; }
     };
     let mut caps = [CapInfo::default(); 64];
     let n = ctx.task_caps(slot, &mut caps);
@@ -15294,7 +16068,7 @@ fn build_drives_table(ctx: &ShellCtx) -> Option<Table> {
     drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
     let reply = match fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS) {
         Some(r) => r,
-        None => { gs::io::println(ctx, "drives: storage unavailable (no fs?)"); return None; }
+        None => { term::println(ctx, "drives: storage unavailable (no fs?)"); return None; }
     };
     let p = reply.payload_bytes();
     if p.first() != Some(&FS_OK) || p.len() < 28 {
@@ -15303,7 +16077,7 @@ fn build_drives_table(ctx: &ShellCtx) -> Option<Table> {
         // from an absent disk, and a short reply means the protocol went wrong, not that storage is gone.
         // Reporting the raw shape is the difference between diagnosing this in one boot and guessing at it
         // for several (§26.7 - say what failed, not what you suppose it means).
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "drives: unexpected reply from fs - status {} len {} (want status {}, len >= 28)",
             p.first().copied().unwrap_or(255), p.len(), FS_OK));
         return None;
@@ -15350,7 +16124,7 @@ fn build_drives_table(ctx: &ShellCtx) -> Option<Table> {
 #[inline(never)]
 fn build_find_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
     let (target, start) = split_first(arg);
-    if target.is_empty() { gs::io::println(ctx, "usage: find <name> [path]"); return None; }
+    if target.is_empty() { term::println(ctx, "usage: find <name> [path]"); return None; }
     let start = if start.is_empty() { "/" } else { start };
     let mut sbuf = [0u8; PATH_MAX];
     let start_abs = resolve_or_err(ctx, cwd, start, &mut sbuf)?;
@@ -15396,11 +16170,11 @@ fn build_find_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Option<Table> {
     }
     if cancelled { return None; }
     if stack.overflow {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "find: search truncated - more than {} directories pending (bounded walk)", FIND_QCAP));
     }
     if short {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "find: INCOMPLETE - a directory was too large to read fully ({} pages); some entries were NOT searched", DIR_PAGE_MAX));
     }
     Some(t)
@@ -15416,14 +16190,215 @@ enum Stream {
     Table(Table),
 }
 
+/// `Some` of a table from a builder that always has one. Its own frame, because wrapping the answer costs a copy of it.
+#[inline(never)]
+fn table_of(build: impl FnOnce() -> Table) -> Option<Table> { Some(build()) }
+
+/// Make the stream this table, once the producer has finished with the stack; false when there is none. The copies are
+/// in this frame, so they are not under the producer.
+#[inline(never)]
+fn stream_put(s: &mut Stream, made: Option<Table>) -> bool {
+    let Some(t) = made else { return false };
+    *s = Stream::Table(t);
+    true
+}
+
+/// The table a record producer makes. Each builder's answer is returned as it is made, so this adds no copy of its own.
+#[inline(never)]
+fn pipe_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: bool) -> Option<Table> {
+    match c0 {
+        "dir"      => build_dir_table(ctx, cwd, arg),
+        "caps"    => build_caps_table(ctx, arg),
+        "drives"  => build_drives_table(ctx),
+        "find"    => build_find_table(ctx, cwd, arg),
+        "observe" => build_observe_table(ctx, arg),
+        "uptime"  => table_of(|| build_uptime_table(ctx)),
+        "about"   => table_of(|| build_sbom_table()),
+        "jobs"    => table_of(|| build_jobs_table(ctx)),
+        // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
+        // SHOWING an answer, so in a pipe it is the same table.
+        "ask"     => {
+            let q = match split_first(arg) { ("evidence", rest) if !rest.is_empty() => rest, _ => arg };
+            build_ask_table(ctx, q)
+        }
+        // `godspeed config | where note=file`: the reports as records. An action is refused before here
+        // (`producer_refusal`): its value is its effect.
+        "godspeed" => build_godspeed_table(ctx, arg, None),
+        "net" if net_list_records => build_net_list_table(ctx),
+        "net" => build_net_speed_table(ctx, split_first(arg.trim()).1.trim()),
+        "wifi" if arg.trim() == "hardware" => table_of(|| build_wifi_hardware_table(ctx)),
+        "audio" if arg.trim() == "hardware" => table_of(|| build_audio_hardware_table(ctx)),
+        "remote" => build_remote_keys_table(ctx),
+        "audio" => build_audio_outputs_table(ctx),
+        "hardware" => build_hardware_table(ctx, cwd, arg),
+        "wifi"    => build_wifi_table(ctx),
+        // `events ipc` / `events failures` are record sources; the other subcommands are readers
+        // of live kernel state that print a tree, and a tree is not a table. Piping one of those
+        // is refused loudly rather than quietly yielding the wrong thing.
+        // Two commands, two sources: `trace` walks live kernel state, `events` reads the sink.
+        "trace" => match split_first(arg).0 {
+            "deps"      => build_deps_table(ctx, split_first(arg).1.trim()),
+            "endpoints" => table_of(|| build_endpoints_table(ctx)),
+            other       => {
+                term::println_fmt(ctx, format_args!(
+                    "trace: '{}' is not a record source - pipe 'trace deps' or 'trace endpoints'", other));
+                return None;
+            }
+        },
+        "events" => match split_first(arg).0 {
+            "ipc"      => build_trace_table(ctx, false),
+            "failures" => build_trace_table(ctx, true),
+            "metrics"  => build_trace_metrics_table(ctx),
+            "persist"  => match split_first(split_first(arg).1.trim()).0 {
+                "" | "status" => build_persist_status_table(ctx),
+                _ => { term::println(ctx, "events persist: only `status` is a record source"); return None; }
+            },
+            "log"      => build_events_log_table(ctx),
+            other      => {
+                term::println_fmt(ctx, format_args!(
+                    "events: '{}' is not a record source - pipe 'events ipc', 'events failures', 'events metrics' or 'events log'", other));
+                return None;
+            }
+        },
+        _         => table_of(|| build_status_table(ctx)),
+    }
+}
+
+/// Stage 1 of a pipe that starts with records: build the table, then put it in the pipe's stream.
+#[inline(never)]
+fn pipe_produce_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: bool, s: &mut Stream) -> Result<(), ShellError> {
+    let made = pipe_table(ctx, cwd, c0, arg, net_list_records);
+    // Loud on the record bound (§3.12/§26.6): a producer that overran rows/arena is reported,
+    // never silently truncated - the same bar the text pipe buffer holds.
+    if made.as_ref().is_some_and(|t| t.overflow()) {
+        term::println_fmt(ctx, format_args!(
+            "{}: result exceeded the record bound ({} rows / {} bytes) - truncated",
+            c0, REC_MAX_ROWS, REC_ARENA));
+    }
+    if stream_put(s, made) { Ok(()) } else { Err(ShellError::Unknown) }
+}
+
+/// Records a service sent as bytes, decoded in place of those bytes.
+#[inline(never)]
+fn pipe_decode(ctx: &ShellCtx, c0: &str, s: &mut Stream) -> Result<(), ShellError> {
+    let Stream::Bytes(cap) = &*s else { return Err(ShellError::Unknown); };
+    match Table::decode(cap.bytes()) {
+        Ok(t) => { stream_put(s, Some(t)); Ok(()) }
+        Err(why) => { term::println_fmt(ctx, format_args!("{}: bad record stream - {}", c0, why)); Err(ShellError::Unknown) }
+    }
+}
+
+/// The last stage's `write` of a table: its grid, as text.
+#[inline(never)]
+fn pipe_write_table(ctx: &ShellCtx, cwd: &Cwd, arg: &str, t: &Table) {
+    let mut c = Cap::new();
+    { let mut o = Out::Capture(&mut c); t.to_grid(&mut OutSink { ctx, out: &mut o }); }
+    pipe_write(ctx, cwd, arg, c.bytes());
+}
+
+/// Stage 1 of a pipe: run the producer INTO `s`, which starts as an empty text stream. It holds no stream of its own, so a
+/// deep producer (`hardware report`, which asks the radio) runs with one stream above it and not four.
+#[inline(never)]
+fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Result<(), ShellError> {
+    let (c0, _) = split_first(stage);
+    // `wifi list` and `wifi hardware` are the `wifi` verbs that are tables; `status`, `info` and the rest are labelled lines.
+    let wifi_records = c0 == "wifi" && matches!(split_first(stage).1.trim(), "list" | "hardware");
+    // `net speed`, `net speed config` and `net list` are tables; bare `net` is labelled lines.
+    let net_list_records = c0 == "net" && split_first(stage).1.trim() == "list";
+    let net_speed_records = c0 == "net" && split_first(split_first(stage).1.trim()).0 == "speed";
+    // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
+    // device in full are labelled lines.
+    let sbom_records = c0 == "about" && split_first(stage).1.trim() == "sbom";
+    let remote_records = c0 == "remote" && split_first(stage).1.trim() == "keys";
+    let audio_records = c0 == "audio" && matches!(split_first(stage).1.trim(), "outputs" | "hardware");
+    // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
+    let hardware_records = c0 == "hardware" && {
+        let a = split_first(stage).1.trim();
+        a.is_empty() || matches!(a, "interrupts" | "problems" | "tree" | "firmware" | "events")
+            || a.starts_with("compare ") || hw_sections(a).is_some()
+    };
+    // `events log boot` is text, not records: the boot record is 32 KiB and a table's string arena
+    // holds 4 KiB (`REC_ARENA`).
+    let events_boot = c0 == "events" && {
+        let mut w = split_first(stage).1.split_whitespace();
+        w.next() == Some("log") && w.next() == Some("boot") && w.next().is_none()
+    };
+    let Stream::Bytes(cap) = &mut *s else { return Err(ShellError::Unknown); };
+    if is_tapped(stage) {
+        if !run_tapped(ctx, cwd, stage, &mut Out::Capture(&mut *cap)) {
+            Out::Console.put_bytes(ctx, cap.bytes());
+            return Err(ShellError::Unknown);
+        }
+    } else if events_boot {
+        if events_log_boot(ctx, &mut Out::Capture(&mut *cap)).is_err() {
+            return Err(ShellError::Unknown);
+        }
+        if cap.overflow { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
+    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || remote_records || net_speed_records || net_list_records || sbom_records {
+        let arg = split_first(stage).1;
+        // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
+        // a report, which is the one thing a refusal exists to prevent.
+        if c0 == "godspeed" || c0 == "drives" {
+            if let Some(why) = producer_refusal(c0, arg) {
+                term::println(ctx, why);
+                return Err(ShellError::Unknown);
+            }
+        }
+        return pipe_produce_table(ctx, cwd, c0, arg, net_list_records, s);
+    } else if is_record_producer_service(c0) {
+        // A SERVICE that emits records: drain its binary wire encoding (Table::encode, §
+        // docs/records.md) and decode it back into a Table - no JSON round-trip. The transport
+        // is the same byte drain as a text service; the bytes are records, decoded here.
+        if !drain_service(ctx, c0, None, &mut *cap) { return Err(ShellError::Unknown); }
+        return pipe_decode(ctx, c0, s);
+    } else if is_producer_builtin(c0) {
+        if let Some(why) = producer_refusal(c0, split_first(stage).1) {
+            term::println(ctx, why);
+            return Err(ShellError::Unknown);
+        }
+        if !run_producer(ctx, cwd, stage, &mut Out::Capture(&mut *cap)) {
+            // What the producer said goes to the CONSOLE, where the person is, and the pipe stops:
+            // an error is not a row.
+            Out::Console.put_bytes(ctx, cap.bytes());
+            return Err(ShellError::Unknown);
+        }
+        if cap.overflow { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
+    } else if is_pipe_producer_service(c0) {
+        if !drain_service(ctx, c0, None, &mut *cap) { return Err(ShellError::Unknown); }
+    } else if let Some((task, app)) = installed_utility(ctx, c0) {
+        // An INSTALLED UTILITY starts a pipe as any producer does: what it writes is the stream. A failure goes to
+        // the console and stops the pipe, as a built-in producer's does. An APP owns the screen, so it has no stream.
+        if app {
+            term::println_fmt(ctx, format_args!("pipe: '{}' is an app - it has the screen while it runs, so it cannot start a pipe", c0));
+            return Err(ShellError::Unknown);
+        }
+        let ran = run_utility(ctx, core::str::from_utf8(task.as_bytes()).unwrap_or(""), split_first(stage).1,
+                              &mut Out::Capture(&mut *cap));
+        if ran.is_err() {
+            Out::Console.put_bytes(ctx, cap.bytes());
+            return Err(ShellError::Unknown);
+        }
+    } else if c0 == "result" || c0 == "assert" {
+        // The classic mix-up: piping into the *outcome* channel. `result`/`assert` read a
+        // command's Ok/Err, not its piped output. Point at the right idiom instead of the
+        // generic "not a pipe source".
+        term::println_fmt(ctx, format_args!(
+            "pipe: '{}' checks a command's outcome, not piped output. Run the command, then 'result', or use 'assert ok <command>'", c0));
+        return Err(ShellError::Unknown);
+    } else {
+        term::println_fmt(ctx, format_args!("pipe: '{}' cannot start a pipe because it's not a pipe source", c0));
+        return Err(ShellError::Unknown);
+    }
+    Ok(())
+}
+
 /// The unified pipe dispatcher: `A | B | C …`, threading a `Stream` that may transition between
 /// bytes and records via `from`/`to`. Stage 1 produces; middle stages transform; the last stage
 /// sinks (`write`) or, if it isn't a sink, the final stream is rendered to the console. Replaces
 /// the separate byte and record pipelines. (docs/pipes.md, docs/records.md)
 ///
-/// `#[inline(never)]`: holds a 16 KiB `Stream` on its frame, so it must never be inlined into
-/// `execute` (which would carry that 16 KiB into every command's frame, and via a nested
-/// `run → execute` chain overflow the user stack).
+/// `#[inline(never)]`: holds one `Stream` (up to 24 KiB), so it must never be inlined into `execute`, which would carry it
+/// into every command's frame and, through a nested `run` or `execute`, off the end of the user stack.
 #[inline(never)]
 fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> Result<(), ShellError> {
     // HIGH-WATER MARK, reported only when it moves. This file's own header says the user stack is
@@ -15450,187 +16425,35 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
     let mut n = 0usize;
     for part in line.split('|') {
         let s = part.trim();
-        if s.is_empty() { gs::io::println(ctx, "usage: <producer> | <stage> [| …]"); return Err(ShellError::Unknown); }
-        if n >= MAX_STAGES { gs::io::println_fmt(ctx, format_args!("pipe: too many stages (max {})", MAX_STAGES)); return Err(ShellError::Unknown); }
+        if s.is_empty() { term::println(ctx, "usage: <producer> | <stage> [| …]"); return Err(ShellError::Unknown); }
+        if n >= MAX_STAGES { term::println_fmt(ctx, format_args!("pipe: too many stages (max {})", MAX_STAGES)); return Err(ShellError::Unknown); }
         stages[n] = s;
         n += 1;
     }
-    if n < 2 { gs::io::println(ctx, "usage: <producer> | <stage> [| …]"); return Err(ShellError::Unknown); }
+    if n < 2 { term::println(ctx, "usage: <producer> | <stage> [| …]"); return Err(ShellError::Unknown); }
 
-    // Stage 1 - produce a Stream.
-    let (c0, _) = split_first(stages[0]);
-    // `wifi list` and `wifi hardware` are the `wifi` verbs that are tables; `status`, `info` and the rest are labelled lines.
-    let wifi_records = c0 == "wifi" && matches!(split_first(stages[0]).1.trim(), "list" | "hardware");
-    // `net speed` and `net speed config` are tables; bare `net` is labelled lines.
-    let net_speed_records = c0 == "net" && split_first(split_first(stages[0]).1.trim()).0 == "speed";
-    // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
-    // device in full are labelled lines.
-    let audio_records = c0 == "audio" && matches!(split_first(stages[0]).1.trim(), "outputs" | "hardware");
-    // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
-    let hardware_records = c0 == "hardware" && {
-        let a = split_first(stages[0]).1.trim();
-        a.is_empty() || matches!(a, "interrupts" | "problems" | "tree" | "firmware" | "events")
-            || a.starts_with("compare ") || hw_sections(a).is_some()
-    };
-    // `events log boot` is text, not records: the boot record is 32 KiB and a table's string arena
-    // holds 4 KiB (`REC_ARENA`).
-    let events_boot = c0 == "events" && {
-        let mut w = split_first(stages[0]).1.split_whitespace();
-        w.next() == Some("log") && w.next() == Some("boot") && w.next().is_none()
-    };
-    let mut s = if events_boot {
-        let mut cap = Cap::new();
-        if events_log_boot(ctx, &mut Out::Capture(&mut cap)).is_err() {
-            return Err(ShellError::Unknown);
-        }
-        if cap.overflow { gs::io::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
-        Stream::Bytes(cap)
-    } else if is_record_producer(c0) || wifi_records || hardware_records || audio_records || net_speed_records {
-        let arg = split_first(stages[0]).1;
-        // An ACTION refuses here too: `godspeed install ... | count` would otherwise run it while looking like
-        // a report, which is the one thing a refusal exists to prevent.
-        if c0 == "godspeed" {
-            if let Some(why) = producer_refusal(c0, arg) {
-                gs::io::println(ctx, why);
-                return Err(ShellError::Unknown);
-            }
-        }
-        let t = match c0 {
-            "dir"      => match build_dir_table(ctx, cwd, arg)    { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "caps"    => match build_caps_table(ctx, arg)       { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "drives"  => match build_drives_table(ctx)          { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "find"    => match build_find_table(ctx, cwd, arg)  { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "observe" => match build_observe_table(ctx, arg)    { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "uptime"  => build_uptime_table(ctx),
-            "jobs"    => build_jobs_table(ctx),
-            // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
-            // SHOWING an answer, so in a pipe it is the same table.
-            "ask"     => {
-                let q = match split_first(arg) { ("evidence", rest) if !rest.is_empty() => rest, _ => arg };
-                match build_ask_table(ctx, q) { Some(t) => t, None => return Err(ShellError::Unknown) }
-            }
-            // `godspeed config | where note=file`: the reports as records. An action is refused before here
-            // (`producer_refusal`): its value is its effect.
-            "godspeed" => match build_godspeed_table(ctx, arg, None) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "net" => match build_net_speed_table(ctx, split_first(arg.trim()).1.trim()) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "wifi" if arg.trim() == "hardware" => build_wifi_hardware_table(ctx),
-            "audio" if arg.trim() == "hardware" => build_audio_hardware_table(ctx),
-            "audio" => match build_audio_outputs_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "hardware" => match build_hardware_table(ctx, cwd, arg) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            "wifi"    => match build_wifi_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-            // `events ipc` / `events failures` are record sources; the other subcommands are readers
-            // of live kernel state that print a tree, and a tree is not a table. Piping one of those
-            // is refused loudly rather than quietly yielding the wrong thing.
-            // Two commands, two sources: `trace` walks live kernel state, `events` reads the sink.
-            "trace" => match split_first(arg).0 {
-                "deps"      => match build_deps_table(ctx, split_first(arg).1.trim()) { Some(t) => t, None => return Err(ShellError::Unknown) },
-                "endpoints" => build_endpoints_table(ctx),
-                other       => {
-                    gs::io::println_fmt(ctx, format_args!(
-                        "trace: '{}' is not a record source - pipe 'trace deps' or 'trace endpoints'", other));
-                    return Err(ShellError::Unknown);
-                }
-            },
-            "events" => match split_first(arg).0 {
-                "ipc"      => match build_trace_table(ctx, false) { Some(t) => t, None => return Err(ShellError::Unknown) },
-                "failures" => match build_trace_table(ctx, true)  { Some(t) => t, None => return Err(ShellError::Unknown) },
-                "metrics"  => match build_trace_metrics_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-                "persist"  => match split_first(split_first(arg).1.trim()).0 {
-                    "" | "status" => match build_persist_status_table(ctx) { Some(t) => t, None => return Err(ShellError::Unknown) },
-                    _ => { gs::io::println(ctx, "events persist: only `status` is a record source"); return Err(ShellError::Unknown); }
-                },
-                "log"      => match build_events_log_table(ctx)    { Some(t) => t, None => return Err(ShellError::Unknown) },
-                other      => {
-                    gs::io::println_fmt(ctx, format_args!(
-                        "events: '{}' is not a record source - pipe 'events ipc', 'events failures', 'events metrics' or 'events log'", other));
-                    return Err(ShellError::Unknown);
-                }
-            },
-            _         => build_status_table(ctx),
-        };
-        // Loud on the record bound (§3.12/§26.6): a producer that overran rows/arena is reported,
-        // never silently truncated - the same bar the text pipe buffer holds.
-        if t.overflow() {
-            gs::io::println_fmt(ctx, format_args!(
-                "{}: result exceeded the record bound ({} rows / {} bytes) - truncated",
-                c0, REC_MAX_ROWS, REC_ARENA));
-        }
-        Stream::Table(t)
-    } else if is_record_producer_service(c0) {
-        // A SERVICE that emits records: drain its binary wire encoding (Table::encode, §
-        // docs/records.md) and decode it back into a Table - no JSON round-trip. The transport
-        // is the same byte drain as a text service; the bytes are records, decoded here.
-        let mut cap = Cap::new();
-        if !drain_service(ctx, c0, None, &mut cap) { return Err(ShellError::Unknown); }
-        match Table::decode(cap.bytes()) {
-            Ok(t) => Stream::Table(t),
-            Err(why) => { gs::io::println_fmt(ctx, format_args!("{}: bad record stream - {}", c0, why)); return Err(ShellError::Unknown); }
-        }
-    } else if is_producer_builtin(c0) {
-        if let Some(why) = producer_refusal(c0, split_first(stages[0]).1) {
-            gs::io::println(ctx, why);
-            return Err(ShellError::Unknown);
-        }
-        let mut cap = Cap::new();
-        if !run_producer(ctx, cwd, stages[0], &mut Out::Capture(&mut cap)) {
-            // What the producer said goes to the CONSOLE, where the person is, and the pipe stops:
-            // an error is not a row.
-            Out::Console.put_bytes(ctx, cap.bytes());
-            return Err(ShellError::Unknown);
-        }
-        if cap.overflow { gs::io::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
-        Stream::Bytes(cap)
-    } else if is_pipe_producer_service(c0) {
-        let mut cap = Cap::new();
-        if !drain_service(ctx, c0, None, &mut cap) { return Err(ShellError::Unknown); }
-        Stream::Bytes(cap)
-    } else if let Some((task, app)) = installed_utility(ctx, c0) {
-        // An INSTALLED UTILITY starts a pipe as any producer does: what it writes is the stream. A failure goes to
-        // the console and stops the pipe, as a built-in producer's does. An APP owns the screen, so it has no stream.
-        if app {
-            gs::io::println_fmt(ctx, format_args!("pipe: '{}' is an app - it has the screen while it runs, so it cannot start a pipe", c0));
-            return Err(ShellError::Unknown);
-        }
-        let mut cap = Cap::new();
-        let ran = run_utility(ctx, core::str::from_utf8(task.as_bytes()).unwrap_or(""), split_first(stages[0]).1,
-                              &mut Out::Capture(&mut cap));
-        if ran.is_err() {
-            Out::Console.put_bytes(ctx, cap.bytes());
-            return Err(ShellError::Unknown);
-        }
-        Stream::Bytes(cap)
-    } else if c0 == "result" || c0 == "assert" {
-        // The classic mix-up: piping into the *outcome* channel. `result`/`assert` read a
-        // command's Ok/Err, not its piped output. Point at the right idiom instead of the
-        // generic "not a pipe source".
-        gs::io::println_fmt(ctx, format_args!(
-            "pipe: '{}' checks a command's outcome, not piped output. Run the command, then 'result', or use 'assert ok <command>'", c0));
-        return Err(ShellError::Unknown);
-    } else {
-        gs::io::println_fmt(ctx, format_args!("pipe: '{}' cannot start a pipe because it's not a pipe source", c0));
-        return Err(ShellError::Unknown);
-    };
+    // Stage 1 - produce into the ONE stream this pipe holds. The producer writes into it where it lies: it used to
+    // build its own and hand it back, which put 72 KiB of copies on this frame, under every producer
+    // (`backlog/fixed/169`).
+    let mut s = Stream::Bytes(Cap::new());
+    pipe_produce(ctx, cwd, stages[0], &mut s)?;
 
     // Stages 2..n - transform, with the last optionally a sink (`write` or `assert`).
     for i in 1..n {
         let last = i == n - 1;
         let (cmd, arg) = split_first(stages[i]);
         if cmd == "write" {
-            if !last { gs::io::println(ctx, "pipe: write must be the last stage"); return Err(ShellError::Unknown); }
+            if !last { term::println(ctx, "pipe: write must be the last stage"); return Err(ShellError::Unknown); }
             match &s {
                 Stream::Bytes(c) => pipe_write(ctx, cwd, arg, c.bytes()),
-                Stream::Table(t) => {
-                    let mut c = Cap::new();
-                    { let mut o = Out::Capture(&mut c); t.to_grid(&mut OutSink { ctx, out: &mut o }); }
-                    pipe_write(ctx, cwd, arg, c.bytes());
-                }
+                Stream::Table(t) => pipe_write_table(ctx, cwd, arg, t),
             }
             return Ok(());
         }
         if cmd == "assert" {
             // The verifying sink: judge the stream and return Ok/Err so a script's `run` (and
             // `result`) sees the verdict. Must be last - it consumes the stream.
-            if !last { gs::io::println(ctx, "pipe: assert must be the last stage"); return Err(ShellError::Unknown); }
+            if !last { term::println(ctx, "pipe: assert must be the last stage"); return Err(ShellError::Unknown); }
             return assert_stream(ctx, &s, arg);
         }
         if cmd == "paginate" {
@@ -15645,16 +16468,16 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
             // It also means every producer gets it at once - `find`, `read`, `status`, `caps`,
             // anything added later - instead of a pager wired into each, which is six copies of one
             // fact waiting to disagree.
-            if !last { gs::io::println(ctx, "pipe: paginate must be the last stage - it reads the stream, it does not pass it on"); return Err(ShellError::Unknown); }
+            if !last { term::println(ctx, "pipe: paginate must be the last stage - it reads the stream, it does not pass it on"); return Err(ShellError::Unknown); }
             if !arg.trim().is_empty() {
-                gs::io::println_fmt(ctx, format_args!("paginate: takes no arguments (got '{}')", arg.trim()));
+                term::println_fmt(ctx, format_args!("paginate: takes no arguments (got '{}')", arg.trim()));
                 return Err(ShellError::Unknown);
             }
             return paginate_sink(ctx, &s, out, depth);
         }
         if cmd == "result" {
             // `result` reads the outcome channel, not a stream - same mix-up as `<cmd> | result`.
-            gs::io::println(ctx, "pipe: 'result' checks a command's outcome, not piped output. Run the command, then 'result', or use 'assert ok <command>'");
+            term::println(ctx, "pipe: 'result' checks a command's outcome, not piped output. Run the command, then 'result', or use 'assert ok <command>'");
             return Err(ShellError::Unknown);
         }
         if !pipe_transform(ctx, stages[i], cmd, &mut s) { return Err(ShellError::Unknown); }
@@ -15712,7 +16535,7 @@ fn paginate_sink(ctx: &ShellCtx, s: &Stream, out: &mut Out, depth: u8) -> Result
 /// `#[inline(never)]`: holds a 16 KiB `Cap` (to materialise a `Table`), so it must not fold into
 /// `pipe_run`'s frame (which already carries a 16 KiB `Stream`) - the inline-frame stack rule.
 #[inline(never)]
-fn assert_stream(ctx: &ServiceContext, s: &Stream, arg: &str) -> Result<(), ShellError> {
+fn assert_stream(ctx: &ShellCtx, s: &Stream, arg: &str) -> Result<(), ShellError> {
     let mut tmp = Cap::new();
     let bytes: &[u8] = match s {
         Stream::Bytes(c) => c.bytes(),
@@ -15735,7 +16558,7 @@ fn assert_stream(ctx: &ServiceContext, s: &Stream, arg: &str) -> Result<(), Shel
             Stream::Bytes(_) => trim_bytes(bytes).is_empty(),
         },
         _ => {
-            gs::io::println_fmt(ctx, format_args!("assert: unknown check '{}' (try: contains, lacks, empty)", check));
+            term::println_fmt(ctx, format_args!("assert: unknown check '{}' (try: contains, lacks, empty)", check));
             return Err(ShellError::Unknown);
         }
     };
@@ -15743,15 +16566,15 @@ fn assert_stream(ctx: &ServiceContext, s: &Stream, arg: &str) -> Result<(), Shel
 }
 
 /// Print the verdict (`assert: ok` / `assert: FAILED - …`) and map it to a `Result`.
-fn assert_verdict(ctx: &ServiceContext, held: bool, check: &str, detail: &str) -> Result<(), ShellError> {
+fn assert_verdict(ctx: &ShellCtx, held: bool, check: &str, detail: &str) -> Result<(), ShellError> {
     if held {
-        gs::io::println(ctx, "assert: ok");
+        term::println(ctx, "assert: ok");
         Ok(())
     } else {
         if detail.is_empty() {
-            gs::io::println_fmt(ctx, format_args!("assert: FAILED ({})", check));
+            term::println_fmt(ctx, format_args!("assert: FAILED ({})", check));
         } else {
-            gs::io::println_fmt(ctx, format_args!("assert: FAILED ({} '{}')", check, detail));
+            term::println_fmt(ctx, format_args!("assert: FAILED ({} '{}')", check, detail));
         }
         Err(ShellError::AssertFailed)
     }
@@ -15772,11 +16595,11 @@ const CONSOLE_PACE_YIELDS: u32 = 2;
 /// IF=0, `arch/x86_64`). Yielding lets the host drain between bursts. Only the serial mirror is at
 /// risk (the framebuffer is locked per-string, so the TV is fine); this rescues the serial mirror.
 /// Output ≤ one burst never yields, so the prompt and short lines stay snappy.
-fn console_write_chunked(ctx: &ServiceContext, bytes: &[u8]) {
+fn console_write_chunked(ctx: &ShellCtx, bytes: &[u8]) {
     let mut i = 0;
     while i < bytes.len() {
         let end = (i + CONSOLE_BURST).min(bytes.len());
-        gs::io::print(ctx, str_of(&bytes[i..end]));
+        term::print(ctx, str_of(&bytes[i..end]));
         i = end;
         if i < bytes.len() {
             for _ in 0..CONSOLE_PACE_YIELDS { gs::task::yield_now(ctx); }
@@ -15787,6 +16610,7 @@ fn console_write_chunked(ctx: &ServiceContext, bytes: &[u8]) {
 /// Apply one non-sink stage to the stream in place. Dispatches by command AND by whether the
 /// stream is currently Bytes or a Table; a mismatch is a loud error (false). `from`/`to` flip
 /// between the two worlds.
+#[inline(never)]
 fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> bool {
     match cmd {
         // text → records
@@ -15794,13 +16618,13 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
             let (_, fmt) = split_first(stage);
             let (fmt, _) = split_first(fmt);
             let bytes = match s { Stream::Bytes(c) => c, Stream::Table(_) => {
-                gs::io::println(ctx, "from: input is already records"); return false; } };
+                term::println(ctx, "from: input is already records"); return false; } };
             let t = match fmt {
                 "json" => match Table::from_json(bytes.bytes()) {
                     Ok(t) => t,
-                    Err(why) => { gs::io::println_fmt(ctx, format_args!("from json: {}", why)); return false; }
+                    Err(why) => { term::println_fmt(ctx, format_args!("from json: {}", why)); return false; }
                 },
-                _ => { gs::io::println(ctx, "from: unknown format (try: from json)"); return false; }
+                _ => { term::println(ctx, "from: unknown format (try: from json)"); return false; }
             };
             *s = Stream::Table(t);
             true
@@ -15810,7 +16634,7 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
             let (_, fmt) = split_first(stage);
             let (fmt, _) = split_first(fmt);
             let t = match s { Stream::Table(t) => t, Stream::Bytes(_) => {
-                gs::io::println(ctx, "to: input is text, not records (parse with 'from json' first)"); return false; } };
+                term::println(ctx, "to: input is text, not records (parse with 'from json' first)"); return false; } };
             let mut c = Cap::new();
             {
                 let mut o = Out::Capture(&mut c);
@@ -15823,7 +16647,7 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
                     // the console - `trace deps` draws a tree - had no way to offer the table. One
                     // producer, three renderings, and the choice belongs to the reader.
                     "grid" => t.to_grid(&mut sink),
-                    _ => { gs::io::println(ctx, "to: unknown format (try: to json | to yaml | to grid)"); return false; }
+                    _ => { term::println(ctx, "to: unknown format (try: to json | to yaml | to grid)"); return false; }
                 }
             }
             *s = Stream::Bytes(c);
@@ -15836,23 +16660,23 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
                 // continues (unchanged table) after the loud notice.
                 Some((col, op, val)) => {
                     if !t.filter(col, op, val) {
-                        gs::io::println_fmt(ctx, format_args!("where: no such column '{}'", col));
+                        term::println_fmt(ctx, format_args!("where: no such column '{}'", col));
                     }
                     true
                 }
-                None => { gs::io::println(ctx, "where: need a predicate like name=shell or mem>0"); false }
+                None => { term::println(ctx, "where: need a predicate like name=shell or mem>0"); false }
             },
-            Stream::Bytes(_) => { gs::io::println(ctx, "where: needs records (try 'from json')"); false }
+            Stream::Bytes(_) => { term::println(ctx, "where: needs records (try 'from json')"); false }
         },
         "select" => match s {
             Stream::Table(t) => {
                 let mut sa = [""; MAX_ARGS];
                 let sc = tokenize(stage, &mut sa);
-                if sc < 2 { gs::io::println(ctx, "usage: … | select <col> [col …]"); return false; }
+                if sc < 2 { term::println(ctx, "usage: … | select <col> [col …]"); return false; }
                 if t.select(&sa[1..sc]) { true }
-                else { gs::io::println(ctx, "select: no such column (check the column names)"); false }
+                else { term::println(ctx, "select: no such column (check the column names)"); false }
             }
-            Stream::Bytes(_) => { gs::io::println(ctx, "select: needs records (try 'from json')"); false }
+            Stream::Bytes(_) => { term::println(ctx, "select: needs records (try 'from json')"); false }
         },
         // sort is dual: column-sort on a Table, line-sort on Bytes
         "sort" => match s {
@@ -15861,9 +16685,9 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
                 let sc = tokenize(stage, &mut sa);
                 let (mut col, mut rev) = ("", false);
                 for a in &sa[1..sc] { if *a == "reverse" { rev = true; } else if col.is_empty() { col = a; } }
-                if col.is_empty() { gs::io::println(ctx, "usage: … | sort [reverse] <col>"); return false; }
+                if col.is_empty() { term::println(ctx, "usage: … | sort [reverse] <col>"); return false; }
                 if t.sort(col, rev) { true }
-                else { gs::io::println_fmt(ctx, format_args!("sort: no such column '{}'", col)); false }
+                else { term::println_fmt(ctx, format_args!("sort: no such column '{}'", col)); false }
             }
             Stream::Bytes(_) => byte_filter(ctx, stage, s),
         },
@@ -15882,12 +16706,12 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
             Stream::Table(t) => {
                 let mut sa = [""; MAX_ARGS];
                 let sc = tokenize(stage, &mut sa);
-                if sc < 2 { gs::io::println_fmt(ctx, format_args!("usage: … | {} <col>", cmd)); return false; }
+                if sc < 2 { term::println_fmt(ctx, format_args!("usage: … | {} <col>", cmd)); return false; }
                 let op = match cmd { "sum" => AggOp::Sum, "min" => AggOp::Min, "max" => AggOp::Max, _ => AggOp::Avg };
                 // NO ROWS HAS NO MINIMUM, MAXIMUM OR AVERAGE. They answered 0, which reads as a real
                 // value (`backlog/fixed/80` H20). The sum of no rows IS 0, so `sum` keeps its answer.
                 if t.nrows() == 0 && cmd != "sum" {
-                    gs::io::println_fmt(ctx, format_args!("{}: no rows - there is no {} of nothing", cmd,
+                    term::println_fmt(ctx, format_args!("{}: no rows - there is no {} of nothing", cmd,
                         match cmd { "min" => "minimum", "max" => "maximum", _ => "average" }));
                     return false;
                 }
@@ -15898,16 +16722,16 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
                         *s = Stream::Bytes(c);
                         true
                     }
-                    Err(AggErr::NoColumn) => { gs::io::println_fmt(ctx, format_args!("{}: no such column '{}'", cmd, sa[1])); false }
-                    Err(AggErr::NonNumeric) => { gs::io::println_fmt(ctx, format_args!("{}: column '{}' is not numeric (never a silent 0)", cmd, sa[1])); false }
+                    Err(AggErr::NoColumn) => { term::println_fmt(ctx, format_args!("{}: no such column '{}'", cmd, sa[1])); false }
+                    Err(AggErr::NonNumeric) => { term::println_fmt(ctx, format_args!("{}: column '{}' is not numeric (never a silent 0)", cmd, sa[1])); false }
                 }
             }
-            Stream::Bytes(_) => { gs::io::println_fmt(ctx, format_args!("{}: needs records (a numeric column) - try 'from json'", cmd)); false }
+            Stream::Bytes(_) => { term::println_fmt(ctx, format_args!("{}: needs records (a numeric column) - try 'from json'", cmd)); false }
         },
         // byte filters (Bytes only)
         "match" | "first" | "last" => match s {
             Stream::Bytes(_) => byte_filter(ctx, stage, s),
-            Stream::Table(_) => { gs::io::println_fmt(ctx, format_args!("{}: this is a record stream - use 'where'/'select'/'sort <col>', or 'to json' for text", cmd)); false }
+            Stream::Table(_) => { term::println_fmt(ctx, format_args!("{}: this is a record stream - use 'where'/'select'/'sort <col>', or 'to json' for text", cmd)); false }
         },
         // anything else: a service filter stage (Bytes only)
         _ => match s {
@@ -15917,14 +16741,14 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
                 *s = Stream::Bytes(next);
                 true
             }
-            Stream::Table(_) => { gs::io::println_fmt(ctx, format_args!("pipe: '{}' needs text (render with 'to json' first)", cmd)); false }
+            Stream::Table(_) => { term::println_fmt(ctx, format_args!("pipe: '{}' needs text (render with 'to json' first)", cmd)); false }
         },
     }
 }
 
 /// Run a built-in byte filter (match/count/sort/first/last) over the stream's bytes, replacing
 /// it with the filtered output. Caller guarantees the stream is `Bytes`.
-fn byte_filter(ctx: &ServiceContext, stage: &str, s: &mut Stream) -> bool {
+fn byte_filter(ctx: &ShellCtx, stage: &str, s: &mut Stream) -> bool {
     let mut next = Cap::new();
     if let Stream::Bytes(c) = s {
         run_filter_builtin(ctx, stage, c.bytes(), &mut Out::Capture(&mut next));
@@ -15944,7 +16768,7 @@ fn cmd_roster(ctx: &ShellCtx) -> Result<(), ShellError> {
     match Table::decode(cap.bytes()) {
         Ok(t) => { let mut o = Out::Console; t.to_grid(&mut OutSink { ctx, out: &mut o }); Ok(()) }
         Err(why) => {
-            gs::io::println_fmt(ctx, format_args!("roster: bad record stream - {}", why));
+            term::println_fmt(ctx, format_args!("roster: bad record stream - {}", why));
             Err(ShellError::Unknown)
         }
     }
@@ -15981,7 +16805,7 @@ fn build_ask_table(ctx: &ShellCtx, question: &str) -> Option<Table> {
         .or_else(|| q.strip_prefix('\u{201c}').and_then(|x| x.strip_suffix('\u{201d}'))) {
         Some(inner) => inner,
         None => {
-            gs::io::println_fmt(ctx, format_args!("ask: put the question in quotes: ask \"{}\"",
+            term::println_fmt(ctx, format_args!("ask: put the question in quotes: ask \"{}\"",
                 q.trim_matches(|c| c == '"' || c == '\u{201c}' || c == '\u{201d}')));
             return None;
         }
@@ -16007,14 +16831,14 @@ fn build_ask_table(ctx: &ShellCtx, question: &str) -> Option<Table> {
         Err(_) => {
             let empty = cap.bytes().is_empty();
             match (how, empty) {
-                (Drained::NoEot, true) => gs::io::println_fmt(ctx, format_args!(
+                (Drained::NoEot, true) => term::println_fmt(ctx, format_args!(
                     "ask: no answer - nothing came for ~{}s, so the shell ended `ask`", ASK_WAIT_SECS)),
-                (Drained::NoEot, false) => gs::io::println_fmt(ctx, format_args!(
+                (Drained::NoEot, false) => term::println_fmt(ctx, format_args!(
                     "ask: the answer arrived incomplete - nothing more came for ~{}s, so the shell ended `ask`", ASK_WAIT_SECS)),
-                (Drained::Overflow, _) => gs::io::println(ctx,
+                (Drained::Overflow, _) => term::println(ctx,
                     "ask: the answer was larger than the shell holds, so what arrived does not read as one"),
-                (_, true) => gs::io::println(ctx, "ask: `ask` ended without an answer"),
-                _ => gs::io::println(ctx, "ask: `ask` ended, and what it sent does not read as an answer"),
+                (_, true) => term::println(ctx, "ask: `ask` ended without an answer"),
+                _ => term::println(ctx, "ask: `ask` ended, and what it sent does not read as an answer"),
             }
             None
         }
@@ -16037,9 +16861,10 @@ fn ask_status(t: &Table) -> Option<String8> {
 /// One assessment either way - `evidence` changes how much is SHOWN, not what was asked.
 #[inline(never)]
 fn cmd_ask(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
+    if ctx.needs_screen("ask") { return Err(ShellError::Denied); }
     let arg = arg.trim();
     if arg.is_empty() {
-        gs::io::println(ctx, "usage: ask \"<question>\" | ask evidence \"<question>\" - `ask help` lists what it can answer");
+        term::println(ctx, "usage: ask \"<question>\" | ask evidence \"<question>\" - `ask help` lists what it can answer");
         return Err(ShellError::Unknown);
     }
     let (evidence, question) = match split_first(arg) {
@@ -16052,36 +16877,36 @@ fn cmd_ask(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         let text = str_of(t.cell_bytes(r, 3));
         match label {
             b"status" => {}
-            b"verdict" => gs::io::println(ctx, text),
-            b"note" => gs::io::println_fmt(ctx, format_args!("  {}", text)),
+            b"verdict" => term::println(ctx, text),
+            b"note" => term::println_fmt(ctx, format_args!("  {}", text)),
             // The summary shows the facts as plain sentences - for "what failed?" the facts ARE the
             // answer, and the first cut, which hid them, answered that question with a verdict and two
             // caveats. Only the observation stamp is left to `evidence`, which adds every label, source
             // and rule.
             b"fact" if !evidence => {
-                if !text.starts_with("taken at uptime") { gs::io::println_fmt(ctx, format_args!("  {}", text)); }
+                if !text.starts_with("taken at uptime") { term::println_fmt(ctx, format_args!("  {}", text)); }
             }
             _ if evidence => {
                 let up = match label { b"fact" => "FACT", b"inference" => "INFERENCE", b"unknown" => "UNKNOWN", _ => "" };
                 let src = str_of(t.cell_bytes(r, 1));
                 let rule = str_of(t.cell_bytes(r, 2));
                 if label == b"inference" {
-                    gs::io::println_fmt(ctx, format_args!("  {:<9} {} (rule {})", up, text, rule));
+                    term::println_fmt(ctx, format_args!("  {:<9} {} (rule {})", up, text, rule));
                 } else if src != "-" {
-                    gs::io::println_fmt(ctx, format_args!("  {:<9} {} [{}]", up, text, src));
+                    term::println_fmt(ctx, format_args!("  {:<9} {} [{}]", up, text, src));
                 } else {
-                    gs::io::println_fmt(ctx, format_args!("  {:<9} {}", up, text));
+                    term::println_fmt(ctx, format_args!("  {:<9} {}", up, text));
                 }
             }
-            b"inference" => gs::io::println_fmt(ctx, format_args!("  {}", text)),
-            b"unknown" => gs::io::println_fmt(ctx, format_args!("  unknown: {}", text)),
-            _ => gs::io::println_fmt(ctx, format_args!("  {}", text)),
+            b"inference" => term::println_fmt(ctx, format_args!("  {}", text)),
+            b"unknown" => term::println_fmt(ctx, format_args!("  unknown: {}", text)),
+            _ => term::println_fmt(ctx, format_args!("  {}", text)),
         }
     }
     match ask_status(&t) {
         Some(st) if st.as_bytes() == b"answered" => Ok(()),
         Some(_) => Err(ShellError::Unknown),
-        None => { gs::io::println(ctx, "ask: the answer had no status - treat it as incomplete"); Err(ShellError::Unknown) }
+        None => { term::println(ctx, "ask: the answer had no status - treat it as incomplete"); Err(ShellError::Unknown) }
     }
 }
 
@@ -16096,6 +16921,15 @@ const PROGRESS_FRAME: &[u8] = b"\x01GSPROG1";
 /// FOREGROUND PROGRAM: started for one command, its answer read, then ended. Its peers are its supervisor
 /// row's (`fs`, `net-stack`, `time`, and this shell), never passed from here.
 fn build_godspeed_table(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>) -> Option<Table> {
+    let mut t = Some(Table::new(&[]));
+    if !t.as_mut().is_some_and(|t| godspeed_fill(ctx, arg, show, t)) { t = None; }
+    t
+}
+
+/// The package manager's answer to `arg`, read into `t`; false when none came, which has been said. The caller's table is
+/// filled where it lies, because these commands run deep and a table is 25 KiB (`backlog/fixed/169`).
+#[inline(never)]
+fn godspeed_fill(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>, t: &mut Table) -> bool {
     let line = arg.trim();
     let mut cap = Cap::new();
     let keep = |b: u8| ctx.keep_key(b);
@@ -16103,21 +16937,21 @@ fn build_godspeed_table(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>)
     let quiet = |_: &[u8]| {};
     let progress: &dyn Fn(&[u8]) = show.unwrap_or(&quiet);
     match drain_service_with(ctx, "godspeed-pm", &[], Some(line.as_bytes()), &mut cap, GODSPEED_WAIT_SECS, Some(&keep), Some(progress)) {
-        Drained::Failed | Drained::Aborted => return None,
+        Drained::Failed | Drained::Aborted => return false,
         Drained::Eot | Drained::Overflow | Drained::NoEot => {}
     }
-    match Table::decode(cap.bytes()) {
-        Ok(t) => Some(t),
+    match t.decode_into(cap.bytes()) {
+        Ok(()) => true,
         Err(why) => {
             // Which way it failed to read, and how much came: an answer that does not decode is a defect in one of
             // the two sides, and the reason is the first thing anybody chasing it needs.
             if cap.bytes().is_empty() {
-                gs::io::println(ctx, "godspeed: no answer came, so the shell ended it");
+                term::println(ctx, "godspeed: no answer came, so the shell ended it");
             } else {
-                gs::io::println_fmt(ctx, format_args!("godspeed: what came back does not read as an answer ({}, {} bytes{})",
+                term::println_fmt(ctx, format_args!("godspeed: what came back does not read as an answer ({}, {} bytes{})",
                     why, cap.bytes().len(), if cap.overflow { ", more than the shell holds" } else { "" }));
             }
-            None
+            false
         }
     }
 }
@@ -16132,12 +16966,12 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
         (Some(l), None, None, None) => (l, None),
         (Some(l), Some("to"), Some(f), None) => (l, Some(f)),
         _ => {
-            gs::io::println(ctx, "usage: download <link> [to <file>] - `download help` says more");
+            term::println(ctx, "usage: download <link> [to <file>] - `download help` says more");
             return Err(ShellError::Unknown);
         }
     };
     if !link.starts_with("http://") && !link.starts_with("https://") {
-        gs::io::println(ctx, "download: a link begins http:// or https://");
+        term::println(ctx, "download: a link begins http:// or https://");
         return Err(ShellError::Unknown);
     }
     // Named from the link when no file is: its last path part, without a query; `index.html` for a bare site.
@@ -16167,12 +17001,12 @@ fn cmd_upload(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
         (Some(f), Some("to"), Some(l), None, None) => (f, l, false),
         (Some(f), Some("to"), Some(l), Some("post"), None) => (f, l, true),
         _ => {
-            gs::io::println(ctx, "usage: upload <file> to <link> [post] - `upload help` says more");
+            term::println(ctx, "usage: upload <file> to <link> [post] - `upload help` says more");
             return Err(ShellError::Unknown);
         }
     };
     if !link.starts_with("http://") && !link.starts_with("https://") {
-        gs::io::println(ctx, "upload: a link begins http:// or https://");
+        term::println(ctx, "upload: a link begins http:// or https://");
         return Err(ShellError::Unknown);
     }
     let mut pbuf = [0u8; PATH_MAX];
@@ -16187,8 +17021,9 @@ fn cmd_upload(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
 /// the status says so.
 #[inline(never)]
 fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
+    if ctx.needs_screen("godspeed") { return Err(ShellError::Denied); }
     if arg.trim().is_empty() {
-        gs::io::println(ctx, "usage: godspeed search | info | fetch | install | upgrade | uninstall | list | verify | remove | trust | registry | config | check - `godspeed help` says what each does");
+        term::println(ctx, "usage: godspeed search | info | fetch | install | upgrade | uninstall | list | verify | remove | trust | registry | config | check - `godspeed help` says what each does");
         return Err(ShellError::Unknown);
     }
     // TRUSTING A KEY IS ASKED FIRST, here where the console is: the package manager answers in a table and
@@ -16208,16 +17043,15 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     if nw >= 4 && words[0] == "trust" && words[1] == "add" {
         let yes = nw == 5 && words[4] == "yes";
         if nw > 5 || (nw == 5 && !yes) {
-            gs::io::println(ctx, "usage: godspeed trust add <publisher> <key> [yes]");
+            term::println(ctx, "usage: godspeed trust add <publisher> <key> [yes]");
             return Err(ShellError::Unknown);
         }
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "anything signed by {} will be trusted as coming from {}/, with no registry vouching for it.", words[3], words[2]));
-        gs::io::println(ctx, "  Nothing tells this machine if that key leaks; only `godspeed trust remove` ends it.");
+        term::println(ctx, "  Nothing tells this machine if that key leaks; only `godspeed trust remove` ends it.");
         if !yes {
-            gs::io::print(ctx, " Trust this key? [y/N]: ");
-            if !read_confirm(ctx) {
-                gs::io::println(ctx, "godspeed: cancelled - nothing was trusted");
+            if !confirm(ctx, false, format_args!(" Trust this key? [y/N]: ")) {
+                term::println(ctx, "godspeed: cancelled - nothing was trusted");
                 return Ok(());
             }
         }
@@ -16235,15 +17069,14 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     if nw >= 3 && words[0] == "trust" && words[1] == "reset" {
         let yes = nw == 4 && words[3] == "yes";
         if nw > 4 || (nw == 4 && !yes) {
-            gs::io::println(ctx, "usage: godspeed trust reset <registry> [yes]");
+            term::println(ctx, "usage: godspeed trust reset <registry> [yes]");
             return Err(ShellError::Unknown);
         }
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "forget what this machine accepted from {} - its next command trusts the root 1 that matches its pin again.", words[2]));
         if !yes {
-            gs::io::print(ctx, " Forget it? [y/N]: ");
-            if !read_confirm(ctx) {
-                gs::io::println(ctx, "godspeed: cancelled - nothing was forgotten");
+            if !confirm(ctx, false, format_args!(" Forget it? [y/N]: ")) {
+                term::println(ctx, "godspeed: cancelled - nothing was forgotten");
                 return Ok(());
             }
         }
@@ -16279,7 +17112,7 @@ fn cmd_godspeed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     // the screen, and the file is checked the moment the editor closes rather than at the next command.
     if nw >= 2 && words[0] == "config" && words[1] == "edit" {
         if nw > 2 {
-            gs::io::println(ctx, "usage: godspeed config edit");
+            term::println(ctx, "usage: godspeed config edit");
             return Err(ShellError::Unknown);
         }
         return godspeed_config_edit(ctx, cwd);
@@ -16308,7 +17141,7 @@ fn net_speed(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
         (Some("config"), None, _) => godspeed_show(ctx, "speed config"),
         (Some("config"), Some("edit"), None) => net_speed_config_edit(ctx, cwd),
         (Some("config"), _, _) | (_, Some(_), _) => {
-            gs::io::println(ctx, "usage: net speed [<target>] | net speed config [edit] - `net speed help` says more");
+            term::println(ctx, "usage: net speed [<target>] | net speed config [edit] - `net speed help` says more");
             Err(ShellError::Unknown)
         }
         (target, None, _) => {
@@ -16349,13 +17182,13 @@ fn build_net_speed_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
         (Some("config"), None) => "speed config",
         (target, None) if target != Some("config") && target != Some("help") => net_speed_line(ctx, "table", target, &mut q),
         _ => {
-            gs::io::println(ctx, "net speed: in a pipe, `net speed [<target>]` or `net speed config`");
+            term::println(ctx, "net speed: in a pipe, `net speed [<target>]` or `net speed config`");
             return None;
         }
     };
     let mut t = build_godspeed_table(ctx, line, None)?;
     if (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed") {
-        let _ = godspeed_present(ctx, t);
+        let _ = godspeed_present(ctx, &mut t);
         return None;
     }
     let first = String8L::from(t.col_name(0));
@@ -16369,20 +17202,20 @@ fn build_net_speed_table(ctx: &ShellCtx, arg: &str) -> Option<Table> {
 fn net_speed_config_edit(ctx: &ShellCtx, cwd: &Cwd) -> Result<(), ShellError> {
     match fs_stat_r(ctx, NET_SPEED_FILE.as_bytes()) {
         Ok(st) if st.is_dir => {
-            gs::io::println_fmt(ctx, format_args!("net speed: {} is a folder, not the settings file", NET_SPEED_FILE));
+            term::println_fmt(ctx, format_args!("net speed: {} is a folder, not the settings file", NET_SPEED_FILE));
             return Err(ShellError::Unknown);
         }
         Ok(_) => {}
         Err(gs::Error::NotFound) => godspeed_show(ctx, "speed config")?,
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             return Err(ShellError::Unknown);
         }
-        Err(_) => { gs::io::println(ctx, "net speed: storage unavailable"); return Err(ShellError::Unknown); }
+        Err(_) => { term::println(ctx, "net speed: storage unavailable"); return Err(ShellError::Unknown); }
     }
     cmd_edit(ctx, cwd, NET_SPEED_FILE)?;
-    gs::io::println_fmt(ctx, format_args!("net speed: {} as it is now:", NET_SPEED_FILE));
+    term::println_fmt(ctx, format_args!("net speed: {} as it is now:", NET_SPEED_FILE));
     godspeed_show(ctx, "speed config")
 }
 
@@ -16399,20 +17232,20 @@ const GODSPEED_CONFIG: &str = "/system/services/godspeed/config";
 fn godspeed_config_edit(ctx: &ShellCtx, cwd: &Cwd) -> Result<(), ShellError> {
     match fs_stat_r(ctx, GODSPEED_CONFIG.as_bytes()) {
         Ok(st) if st.is_dir => {
-            gs::io::println_fmt(ctx, format_args!("godspeed: {} is a folder, not the settings file", GODSPEED_CONFIG));
+            term::println_fmt(ctx, format_args!("godspeed: {} is a folder, not the settings file", GODSPEED_CONFIG));
             return Err(ShellError::Unknown);
         }
         Ok(_) => {}
         Err(gs::Error::NotFound) => godspeed_show(ctx, "config")?,
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             return Err(ShellError::Unknown);
         }
-        Err(_) => { gs::io::println(ctx, "godspeed: storage unavailable"); return Err(ShellError::Unknown); }
+        Err(_) => { term::println(ctx, "godspeed: storage unavailable"); return Err(ShellError::Unknown); }
     }
     cmd_edit(ctx, cwd, GODSPEED_CONFIG)?;
-    gs::io::println_fmt(ctx, format_args!("godspeed: {} as it is now:", GODSPEED_CONFIG));
+    term::println_fmt(ctx, format_args!("godspeed: {} as it is now:", GODSPEED_CONFIG));
     godspeed_show(ctx, "registry")
 }
 
@@ -16433,7 +17266,7 @@ fn godspeed_lifecycle(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> 
     let rest = &words[2 + purge as usize..];
     let yes = rest == ["yes"];
     if rest.len() > 1 || (rest.len() == 1 && !yes) {
-        gs::io::println_fmt(ctx, format_args!("usage: godspeed {} <publisher/name>[,<publisher/name>...]{} [yes]", verb,
+        term::println_fmt(ctx, format_args!("usage: godspeed {} <publisher/name>[,<publisher/name>...]{} [yes]", verb,
             if verb == "upgrade" { " | all" } else if verb == "uninstall" { " [purge]" } else { "" }));
         return Err(ShellError::Unknown);
     }
@@ -16446,12 +17279,12 @@ fn godspeed_lifecycle(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> 
         match upgrade_plan(ctx, if all { None } else { Some(words[1]) }) {
             Some(p) => p,
             None => {
-                gs::io::println(ctx, "godspeed: the package manager did not answer");
+                term::println(ctx, "godspeed: the package manager did not answer");
                 return Err(ShellError::Unknown);
             }
         }
     } else { UpgradePlan::EMPTY };
-    if all && plan.n == 0 { gs::io::println(ctx, "  nothing is installed, so nothing to upgrade"); return Ok(()); }
+    if all && plan.n == 0 { term::println(ctx, "  nothing is installed, so nothing to upgrade"); return Ok(()); }
     let listed = if all { None } else { Some(words[1]) };
     let names = listed.into_iter().flat_map(|l| l.split(',')).map(str::trim).filter(|p| !p.is_empty())
         .chain((0..if all { plan.n } else { 0 }).map(|i| plan.pkg(i)));
@@ -16460,7 +17293,7 @@ fn godspeed_lifecycle(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> 
             "install" => { if !install_one(ctx, pkg, None, yes, &mut q) { failed = true; } }
             "upgrade" => {
                 let Some(i) = plan.find(pkg) else {
-                    gs::io::println_fmt(ctx, format_args!("godspeed: {} is not installed: `godspeed install` it", pkg));
+                    term::println_fmt(ctx, format_args!("godspeed: {} is not installed: `godspeed install` it", pkg));
                     failed = true;
                     continue;
                 };
@@ -16468,13 +17301,13 @@ fn godspeed_lifecycle(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> 
                 let latest = plan.latest(i);
                 if latest == "-" || latest.is_empty() {
                     let why = plan.why(i);
-                    gs::io::println_fmt(ctx, format_args!("godspeed: no newer {} can be found: {}", pkg,
+                    term::println_fmt(ctx, format_args!("godspeed: no newer {} can be found: {}", pkg,
                         if why.is_empty() { "the registry did not list it" } else { why }));
                     failed = true;
                     continue;
                 }
                 if semver(latest) <= semver(have) {
-                    gs::io::println_fmt(ctx, format_args!("  {} {} is up to date", pkg, have));
+                    term::println_fmt(ctx, format_args!("  {} {} is up to date", pkg, have));
                     continue;
                 }
                 let mut sb = [0u8; 128];
@@ -16489,14 +17322,13 @@ fn godspeed_lifecycle(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> 
                 if !install_one(ctx, spec, Some(have), yes, &mut q) { failed = true; }
             }
             _ => {
-                if purge {
-                    gs::io::print_fmt(ctx, format_args!("uninstall {} and delete it? It stops, no longer starts at boot or runs when typed, and every fetched version of it is deleted; a package file you keep is not touched. [y/N]: ", pkg));
+                let agreed = if purge {
+                    confirm(ctx, yes, format_args!("uninstall {} and delete it? It stops, no longer starts at boot or runs when typed, and every fetched version of it is deleted; a package file you keep is not touched. [y/N]: ", pkg))
                 } else {
-                    gs::io::print_fmt(ctx, format_args!("uninstall {}? It stops, and no longer starts at boot or runs when typed; its fetched copy stays. [y/N]: ", pkg));
-                }
-                if yes { gs::io::println(ctx, "yes (given on the command line)"); }
-                else if !read_confirm(ctx) {
-                    gs::io::println_fmt(ctx, format_args!("godspeed: {} left installed", pkg));
+                    confirm(ctx, yes, format_args!("uninstall {}? It stops, and no longer starts at boot or runs when typed; its fetched copy stays. [y/N]: ", pkg))
+                };
+                if !agreed {
+                    term::println_fmt(ctx, format_args!("godspeed: {} left installed", pkg));
                     continue;
                 }
                 if godspeed_show(ctx, fmt_into(&mut q, format_args!("uninstall {}{}", pkg, if purge { " purge" } else { "" }))).is_err() { failed = true; }
@@ -16578,27 +17410,31 @@ fn table_lookup(t: &Option<Table>, key: &str, field: &[u8]) -> Option<String8L> 
     Some(out)
 }
 
+/// What `godspeed cleanup` would delete, shown: how many, and whether the asking failed. Its table is gone before the
+/// deleting starts.
+#[inline(never)]
+fn cleanup_list(ctx: &ShellCtx) -> Result<(usize, bool), ShellError> {
+    let mut t = Table::new(&[]);
+    if !godspeed_answer(ctx, "cleanup", &mut t) { return Err(ShellError::Unknown); }
+    let found = (0..t.nrows()).filter(|&r| t.cell_bytes(r, 0) != b"status").count();
+    let failed = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed");
+    godspeed_present(ctx, &mut t)?;
+    Ok((found, failed))
+}
+
 /// `godspeed cleanup [yes]`: the listing, then the question, then the delete. Its own frame, so the answer table it
 /// reads is on the stack only while it does (SHELL STACK, below).
 #[inline(never)]
 fn godspeed_cleanup(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> {
     let yes = words.len() == 2 && words[1] == "yes";
     if words.len() > 2 || (words.len() == 2 && !yes) {
-        gs::io::println(ctx, "usage: godspeed cleanup [yes]");
+        term::println(ctx, "usage: godspeed cleanup [yes]");
         return Err(ShellError::Unknown);
     }
-    let (found, failed) = {
-        let t = godspeed_answer(ctx, "cleanup").ok_or(ShellError::Unknown)?;
-        let found = (0..t.nrows()).filter(|&r| t.cell_bytes(r, 0) != b"status").count();
-        let failed = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed");
-        godspeed_present(ctx, t)?;
-        (found, failed)
-    };
+    let (found, failed) = cleanup_list(ctx)?;
     if found == 0 || failed { return Ok(()); }
-    gs::io::print(ctx, "Delete them? [y/N]: ");
-    if yes { gs::io::println(ctx, "yes (given on the command line)"); }
-    else if !read_confirm(ctx) {
-        gs::io::println(ctx, "godspeed: nothing was deleted");
+    if !confirm(ctx, yes, format_args!("Delete them? [y/N]: ")) {
+        term::println(ctx, "godspeed: nothing was deleted");
         return Ok(());
     }
     godspeed_show(ctx, "cleanup delete")
@@ -16625,7 +17461,7 @@ fn godspeed_install_file(ctx: &ShellCtx, cwd: &Cwd, words: &[&str]) -> Result<()
             "yes" => yes = true,
             "accept-old" => accept = true,
             _ => {
-                gs::io::println(ctx, "usage: godspeed install <file>.gsp [yes] [accept-old]");
+                term::println(ctx, "usage: godspeed install <file>.gsp [yes] [accept-old]");
                 return Err(ShellError::Unknown);
             }
         }
@@ -16647,25 +17483,28 @@ fn godspeed_install_file(ctx: &ShellCtx, cwd: &Cwd, words: &[&str]) -> Result<()
 #[inline(never)]
 fn unpack_file(ctx: &ShellCtx, path: &str, shown: &str, yes: bool, accept: bool) -> Result<Option<String8L>, ShellError> {
     let mut q = [0u8; 512];
-    let mut t = godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {}{}", path, if accept { " accept-old" } else { "" })))
-        .ok_or(ShellError::Unknown)?;
+    let mut t = Table::new(&[]);
+    if !godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {}{}", path, if accept { " accept-old" } else { "" })), &mut t) {
+        return Err(ShellError::Unknown);
+    }
     let row = |t: &Table, key: &[u8], col: usize| (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == key)
         .map(|r| { let mut c = String8L::new(); c.set(t.cell_bytes(r, col)); c });
     if let Some(question) = row(&t, b"question", 2) {
         let title = row(&t, b"title", 1).unwrap_or_else(String8L::new);
         // Said BEFORE the question, so the answer is the next thing on its line.
-        if yes { gs::io::println(ctx, "  (`yes` on the line does not answer the question below; `accept-old` does)"); }
-        gs::io::print_fmt(ctx, format_args!("{} {}. Install it anyway? [y/N]: ",
-            core::str::from_utf8(title.as_bytes()).unwrap_or(""), core::str::from_utf8(question.as_bytes()).unwrap_or("")));
-        if !read_confirm(ctx) {
-            gs::io::println_fmt(ctx, format_args!("godspeed: {} not installed - nothing of it was kept", shown));
+        if yes { term::println(ctx, "  (`yes` on the line does not answer the question below; `accept-old` does)"); }
+        if !confirm(ctx, false, format_args!("{} {}. Install it anyway? [y/N]: ",
+            core::str::from_utf8(title.as_bytes()).unwrap_or(""), core::str::from_utf8(question.as_bytes()).unwrap_or(""))) {
+            term::println_fmt(ctx, format_args!("godspeed: {} not installed - nothing of it was kept", shown));
             return Ok(None);
         }
-        t = godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {} accept-old", path))).ok_or(ShellError::Unknown)?;
+        if !godspeed_answer(ctx, fmt_into(&mut q, format_args!("unpack {} accept-old", path)), &mut t) {
+            return Err(ShellError::Unknown);
+        }
     }
     // The release it unpacked, from the card's title: `<publisher/name> <version>`.
     let title = row(&t, b"title", 1).unwrap_or_else(String8L::new);
-    godspeed_present(ctx, t)?;
+    godspeed_present(ctx, &mut t)?;
     Ok(Some(title))
 }
 
@@ -16674,7 +17513,6 @@ fn unpack_file(ctx: &ShellCtx, path: &str, shown: &str, yes: bool, accept: bool)
 #[inline(never)]
 /// What a release asks for, read from the package manager's answer: its status note and the peers its contract
 /// requests. `None` when the answer failed or did not come. The table is in this frame alone.
-#[inline(never)]
 fn install_asks(ctx: &ShellCtx, spec: &str, q: &mut [u8; 512]) -> Option<([u8; 512], usize, [u8; 256], usize)> {
     let t = build_godspeed_table(ctx, fmt_into(q, format_args!("install {}", spec)), None)?;
     let status = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"status")?;
@@ -16726,19 +17564,18 @@ fn install_one(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &mu
         None => fmt_into(&mut head, format_args!("{}", release)),
     };
     let act = if from.is_some() { "Upgrade it" } else { "Install it" };
-    if peers.is_empty() {
-        gs::io::print_fmt(ctx, format_args!("{} asks for nothing (no peers, no privilege) and {}. {}? [y/N]: ", head, when, act));
+    let agreed = if peers.is_empty() {
+        confirm(ctx, yes, format_args!("{} asks for nothing (no peers, no privilege) and {}. {}? [y/N]: ", head, when, act))
     } else {
-        gs::io::print_fmt(ctx, format_args!("{} asks for: {} (no privilege) and {}. {} and grant them? [y/N]: ",
-            head, Commas(peers), when, act));
-    }
-    if yes { gs::io::println(ctx, "yes (given on the command line)"); }
-    else if !read_confirm(ctx) {
-        gs::io::println_fmt(ctx, format_args!("godspeed: {} not {}", spec, if from.is_some() { "upgraded" } else { "installed" }));
+        confirm(ctx, yes, format_args!("{} asks for: {} (no privilege) and {}. {} and grant them? [y/N]: ",
+            head, Commas(peers), when, act))
+    };
+    if !agreed {
+        term::println_fmt(ctx, format_args!("godspeed: {} not {}", spec, if from.is_some() { "upgraded" } else { "installed" }));
         return true;
     }
     if peers.split(',').any(|p| p == "memory") && !confirm_dma(ctx, release, yes) {
-        gs::io::println_fmt(ctx, format_args!("godspeed: {} not {}", spec, if from.is_some() { "upgraded" } else { "installed" }));
+        term::println_fmt(ctx, format_args!("godspeed: {} not {}", spec, if from.is_some() { "upgraded" } else { "installed" }));
         return true;
     }
     let grant = if peers.is_empty() { "none" } else { peers };
@@ -16752,12 +17589,10 @@ fn install_one(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &mu
 /// VisionFive have no IOMMU at all, an Intel PC has none the kernel uses (it confines with AMD-Vi only,
 /// CLAUDE.md 6.4), and on an AMD PC the kernel confines a device only where it can.
 fn confirm_dma(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
-    gs::io::println_fmt(ctx, format_args!("{} also asks for DMA memory: its device reads and writes memory by itself.", who));
-    gs::io::println(ctx, "Where no IOMMU confines the device - every Raspberry Pi and the VisionFive, an Intel PC, and");
-    gs::io::println(ctx, "any device the kernel leaves unconfined - its driver can then read and write all of this");
-    gs::io::print(ctx, "machine's memory. Grant it DMA memory? [y/N]: ");
-    if yes { gs::io::println(ctx, "yes (given on the command line)"); return true; }
-    read_confirm(ctx)
+    term::println_fmt(ctx, format_args!("{} also asks for DMA memory: its device reads and writes memory by itself.", who));
+    term::println(ctx, "Where no IOMMU confines the device - every Raspberry Pi and the VisionFive, an Intel PC, and");
+    term::println(ctx, "any device the kernel leaves unconfined - its driver can then read and write all of this");
+    confirm(ctx, yes, format_args!("machine's memory. Grant it DMA memory? [y/N]: "))
 }
 
 /// The most packages one plan installs, its own included (the package manager's `PLAN_MAX` and the package).
@@ -16789,10 +17624,10 @@ fn copy_cell(dst: &mut [u8], src: &[u8]) -> usize {
 /// answer already shown.
 #[inline(never)]
 fn read_plan(ctx: &ShellCtx, spec: &str, rows: &mut [PlanRow; PLAN_ROWS], q: &mut [u8; 512]) -> Option<usize> {
-    let t = build_godspeed_table(ctx, fmt_into(q, format_args!("plan {}", spec)), None)?;
+    let mut t = build_godspeed_table(ctx, fmt_into(q, format_args!("plan {}", spec)), None)?;
     let status = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"status");
     if status.is_some_and(|s| t.cell_bytes(s, 1) == b"failed") {
-        let _ = godspeed_present(ctx, t);
+        let _ = godspeed_present(ctx, &mut t);
         return None;
     }
     let mut n = 0usize;
@@ -16827,18 +17662,18 @@ fn fetch_in_range(ctx: &ShellCtx, pkg: &str, range: &str, from: &str, q: &mut [u
     let ol = if from.is_empty() { 0 } else { 6 + copy_cell(&mut ob[6..], from.as_bytes()) };
     ob[..6].copy_from_slice(b" from ");
     let on = core::str::from_utf8(&ob[..ol]).unwrap_or("");
-    let Some(t) = build_godspeed_table(ctx, fmt_into(q, format_args!("resolve {} {}{}", pkg, range, on)), None) else {
-        gs::io::println(ctx, "godspeed: the package manager did not answer");
+    let Some(mut t) = build_godspeed_table(ctx, fmt_into(q, format_args!("resolve {} {}{}", pkg, range, on)), None) else {
+        term::println(ctx, "godspeed: the package manager did not answer");
         return false;
     };
     let Some(row) = (0..t.nrows()).find(|&r| t.cell_bytes(r, 0) == b"version") else {
-        let _ = godspeed_present(ctx, t);
+        let _ = godspeed_present(ctx, &mut t);
         return false;
     };
     let mut ver = [0u8; 24];
     let vl = copy_cell(&mut ver, t.cell_bytes(row, 1));
     let v = core::str::from_utf8(&ver[..vl]).unwrap_or("");
-    gs::io::println_fmt(ctx, format_args!("  {} {} is needed - fetching {} {}{}", pkg, range, pkg, v, on));
+    term::println_fmt(ctx, format_args!("  {} {} is needed - fetching {} {}{}", pkg, range, pkg, v, on));
     godspeed_show(ctx, fmt_into(q, format_args!("fetch {}@{}{}", pkg, v, on))).is_ok()
 }
 
@@ -16863,27 +17698,25 @@ fn install_plan(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &m
         if !fetched_any { break; }
     }
     if rows[..n].iter().any(|r| r.fetch) {
-        gs::io::println_fmt(ctx, format_args!("godspeed: {} needs more than could be fetched - nothing was installed", spec));
+        term::println_fmt(ctx, format_args!("godspeed: {} needs more than could be fetched - nothing was installed", spec));
         return Some(false);
     }
     if n <= 1 { return None; }
     let me = rows[n - 1];
-    gs::io::println_fmt(ctx, format_args!("{} {}{} needs {} more package{}:", me.pkg(), me.ver(),
+    term::println_fmt(ctx, format_args!("{} {}{} needs {} more package{}:", me.pkg(), me.ver(),
         match from { Some(h) => fmt_into(q, format_args!(" (upgrade from {})", h)), None => "" },
         n - 1, if n == 2 { "" } else { "s" }));
     for r in &rows[..n] {
-        gs::io::print_fmt(ctx, format_args!("  {:<28} {:<9} {:<10} asks for: {}", r.pkg(), r.ver(), r.kind(), r.asks()));
-        if r.bl > 0 { gs::io::println_fmt(ctx, format_args!("   (needed by {})", r.by())); } else { gs::io::println(ctx, ""); }
+        term::print_fmt(ctx, format_args!("  {:<28} {:<9} {:<10} asks for: {}", r.pkg(), r.ver(), r.kind(), r.asks()));
+        if r.bl > 0 { term::println_fmt(ctx, format_args!("   (needed by {})", r.by())); } else { term::println(ctx, ""); }
     }
-    gs::io::print_fmt(ctx, format_args!("Install all {} and grant them? (no privilege) [y/N]: ", n));
-    if yes { gs::io::println(ctx, "yes (given on the command line)"); }
-    else if !read_confirm(ctx) {
-        gs::io::println_fmt(ctx, format_args!("godspeed: {} not installed, nor what it needs", spec));
+    if !confirm(ctx, yes, format_args!("Install all {} and grant them? (no privilege) [y/N]: ", n)) {
+        term::println_fmt(ctx, format_args!("godspeed: {} not installed, nor what it needs", spec));
         return Some(true);
     }
     for r in &rows[..n] {
         if r.asks().split(", ").any(|p| p == "memory") && !confirm_dma(ctx, r.pkg(), yes) {
-            gs::io::println_fmt(ctx, format_args!("godspeed: {} not installed, nor what it needs", spec));
+            term::println_fmt(ctx, format_args!("godspeed: {} not installed, nor what it needs", spec));
             return Some(true);
         }
     }
@@ -16900,7 +17733,7 @@ fn install_plan(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &m
         let mut line = [0u8; 512];
         let cmd = fmt_into(&mut line, format_args!("install {}@{} grant {}", r.pkg(), r.ver(), g));
         if godspeed_show(ctx, cmd).is_err() {
-            gs::io::println_fmt(ctx, format_args!("godspeed: stopped at {} - what was installed before it stays installed, and the rest was not", r.pkg()));
+            term::println_fmt(ctx, format_args!("godspeed: stopped at {} - what was installed before it stays installed, and the rest was not", r.pkg()));
             return Some(false);
         }
     }
@@ -16936,15 +17769,13 @@ fn fmt_into<'b>(buf: &'b mut [u8; 512], args: core::fmt::Arguments<'_>) -> &'b s
 /// Run one `godspeed` command and show its answer: progress while it works, then the card or the list.
 #[inline(never)]
 fn godspeed_show(ctx: &ShellCtx, line: &str) -> Result<(), ShellError> {
-    match godspeed_answer(ctx, line) {
-        Some(t) => godspeed_present(ctx, t),
-        None => Err(ShellError::Unknown),
-    }
+    let mut t = Table::new(&[]);
+    if godspeed_answer(ctx, line, &mut t) { godspeed_present(ctx, &mut t) } else { Err(ShellError::Unknown) }
 }
 
 /// One `godspeed` command's answer, its progress drawn in place until it comes, then cleared.
 #[inline(never)]
-fn godspeed_answer(ctx: &ShellCtx, line: &str) -> Option<Table> {
+fn godspeed_answer(ctx: &ShellCtx, line: &str, t: &mut Table) -> bool {
     // PROGRESS, drawn in place until the answer comes, then cleared: the words, and the bar under them.
     // How many lines the last frame drew, 0, 1 or 2: the words, and the bar under them when it had one.
     let drawn = core::cell::Cell::new(0u8);
@@ -16970,12 +17801,12 @@ fn godspeed_answer(ctx: &ShellCtx, line: &str) -> Option<Table> {
         let (text, bar) = fit::split_bar(text, &mut words);
         let text = fit::cut(text, clip);
         unwind_progress(ctx, drawn.get());
-        gs::io::print(ctx, text);
+        term::print(ctx, text);
         match bar {
             Some((filled, cells)) => {
                 let mut row = [0u8; 192];
-                gs::io::print(ctx, "\r\n");
-                gs::io::print(ctx, fit::bar_line(filled, cells, clip, &mut row));
+                term::print(ctx, "\r\n");
+                term::print(ctx, fit::bar_line(filled, cells, clip, &mut row));
                 drawn.set(2);
             }
             None => drawn.set(1),
@@ -16984,7 +17815,7 @@ fn godspeed_answer(ctx: &ShellCtx, line: &str) -> Option<Table> {
         // cut the offer off, when the watch's own notice is what tells the reader.
         if !already && text.contains("[q] quit") { ctx.quit_shown(); }
     };
-    let built = build_godspeed_table(ctx, line, Some(&show));
+    let built = godspeed_fill(ctx, line, Some(&show), t);
     unwind_progress(ctx, drawn.get());
     built
 }
@@ -16993,14 +17824,14 @@ fn godspeed_answer(ctx: &ShellCtx, line: &str) -> Option<Table> {
 fn unwind_progress(ctx: &ShellCtx, lines: u8) {
     match lines {
         0 => {}
-        1 => gs::io::print(ctx, "\r\x1b[2K"),
-        _ => gs::io::print(ctx, "\r\x1b[2K\x1b[A\r\x1b[2K"),
+        1 => term::print(ctx, "\r\x1b[2K"),
+        _ => term::print(ctx, "\r\x1b[2K\x1b[A\r\x1b[2K"),
     }
 }
 
 /// An answer shown: the card or the list, then its status note. Err when it failed.
 #[inline(never)]
-fn godspeed_present(ctx: &ShellCtx, mut t: Table) -> Result<(), ShellError> {
+fn godspeed_present(ctx: &ShellCtx, t: &mut Table) -> Result<(), ShellError> {
     let failed = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status" && t.cell_bytes(r, 1) == b"failed");
     let answered = (0..t.nrows()).any(|r| t.cell_bytes(r, 0) == b"status");
     // The status row's note is what a list's rows do not say about themselves (the chain it was verified
@@ -17014,12 +17845,12 @@ fn godspeed_present(ctx: &ShellCtx, mut t: Table) -> Result<(), ShellError> {
     }
     let first = String8L::from(t.col_name(0));
     t.filter(core::str::from_utf8(first.as_bytes()).unwrap_or("item"), "!=", "status");
-    godspeed_render(ctx, &t, failed);
+    godspeed_render(ctx, t, failed);
     if nl > 0 && &note[..nl] != b"-" {
-        gs::io::println_fmt(ctx, format_args!("  {}", core::str::from_utf8(&note[..nl]).unwrap_or("")));
+        term::println_fmt(ctx, format_args!("  {}", core::str::from_utf8(&note[..nl]).unwrap_or("")));
     }
     if !answered {
-        gs::io::println(ctx, "godspeed: the answer had no status - treat it as incomplete");
+        term::println(ctx, "godspeed: the answer had no status - treat it as incomplete");
         return Err(ShellError::Unknown);
     }
     if failed { Err(ShellError::Unknown) } else { Ok(()) }
@@ -17035,7 +17866,7 @@ fn godspeed_render(ctx: &ShellCtx, t: &Table, failed: bool) {
     let is_card = nc == 3 && t.col_name(0) == b"key" && t.col_name(1) == b"value" && t.col_name(2) == b"note";
     let text = |r: usize, c: usize| core::str::from_utf8(t.cell_bytes(r, c)).unwrap_or("?");
     if t.nrows() == 0 && !failed {
-        gs::io::println(ctx, "  0 packages");
+        term::println(ctx, "  0 packages");
         return;
     }
     if is_card {
@@ -17048,20 +17879,20 @@ fn godspeed_render(ctx: &ShellCtx, t: &Table, failed: bool) {
             let (k, v, n) = (text(r, 0), text(r, 1), text(r, 2));
             match k {
                 "title" => {
-                    if r > 0 { gs::io::println(ctx, ""); }
-                    if n.is_empty() { gs::io::println_fmt(ctx, format_args!("  {}", v)); }
-                    else { gs::io::println_fmt(ctx, format_args!("  {}   ({})", v, n)); }
+                    if r > 0 { term::println(ctx, ""); }
+                    if n.is_empty() { term::println_fmt(ctx, format_args!("  {}", v)); }
+                    else { term::println_fmt(ctx, format_args!("  {}   ({})", v, n)); }
                 }
                 "about" => {
-                    if n.is_empty() { gs::io::println_fmt(ctx, format_args!("  {}", v)); }
-                    else { gs::io::println_fmt(ctx, format_args!("  {}   {}", v, n)); }
-                    gs::io::println(ctx, "");
+                    if n.is_empty() { term::println_fmt(ctx, format_args!("  {}", v)); }
+                    else { term::println_fmt(ctx, format_args!("  {}   {}", v, n)); }
+                    term::println(ctx, "");
                 }
                 _ => {
                     let pad_v = vw.saturating_sub(v.chars().count());
-                    gs::io::print_fmt(ctx, format_args!("    {:<kw$}  {}", k, v, kw = kw));
-                    if n.is_empty() { gs::io::println(ctx, ""); }
-                    else { gs::io::println_fmt(ctx, format_args!("{:pad$}  {}", "", n, pad = pad_v)); }
+                    term::print_fmt(ctx, format_args!("    {:<kw$}  {}", k, v, kw = kw));
+                    if n.is_empty() { term::println(ctx, ""); }
+                    else { term::println_fmt(ctx, format_args!("{:pad$}  {}", "", n, pad = pad_v)); }
                 }
             }
         }
@@ -17092,28 +17923,28 @@ fn godspeed_render(ctx: &ShellCtx, t: &Table, failed: bool) {
     for r in 0..t.nrows() {
         for c in 0..nc { w[c] = w[c].max(core::str::from_utf8(cellv(r, c).as_bytes()).unwrap_or("").chars().count()); }
     }
-    gs::io::print(ctx, " ");
+    term::print(ctx, " ");
     for c in 0..nc {
         let mut up = [0u8; 24];
         let name = t.col_name(c);
         for (i, b) in name.iter().enumerate().take(24) { up[i] = b.to_ascii_uppercase(); }
         let h = core::str::from_utf8(&up[..name.len().min(24)]).unwrap_or("");
-        if c + 1 == nc { gs::io::print_fmt(ctx, format_args!(" {}", h)); }
-        else { gs::io::print_fmt(ctx, format_args!(" {:<w$} ", h, w = w[c])); }
+        if c + 1 == nc { term::print_fmt(ctx, format_args!(" {}", h)); }
+        else { term::print_fmt(ctx, format_args!(" {:<w$} ", h, w = w[c])); }
     }
-    gs::io::println(ctx, "");
+    term::println(ctx, "");
     for r in 0..t.nrows() {
-        gs::io::print(ctx, " ");
+        term::print(ctx, " ");
         for c in 0..nc {
             let v = cellv(r, c);
             let s = core::str::from_utf8(v.as_bytes()).unwrap_or("");
-            if c + 1 == nc { gs::io::print_fmt(ctx, format_args!(" {}", s)); }
-            else { gs::io::print_fmt(ctx, format_args!(" {:<w$} ", s, w = w[c])); }
+            if c + 1 == nc { term::print_fmt(ctx, format_args!(" {}", s)); }
+            else { term::print_fmt(ctx, format_args!(" {:<w$} ", s, w = w[c])); }
         }
-        gs::io::println(ctx, "");
+        term::println(ctx, "");
     }
     if t.overflow() {
-        gs::io::println(ctx, "  (the answer was cut: more than one answer holds)");
+        term::println(ctx, "  (the answer was cut: more than one answer holds)");
     }
 }
 
@@ -17159,7 +17990,7 @@ const TRACE_SLOTS: u32 = 256;
 /// `events <view> help` for the two views `trace_sub_help` does not explain (`log`, `metrics`). Every other
 /// view's help - columns and all - is `trace_sub_help`'s, and both `sub_help` and `cmd_events` try that
 /// first, so the answer is the same whichever path the words take.
-fn events_sub_help(ctx: &ServiceContext, view: &str) -> bool {
+fn events_sub_help(ctx: &ShellCtx, view: &str) -> bool {
     match view {
         "log" => help_block(ctx, "events log", "log lines: the sink's recent window, or the kernel's copy of the boot", &[
             ("events log [n]", "the last n log lines the sink kept", "events log 20"),
@@ -17175,7 +18006,7 @@ fn events_sub_help(ctx: &ServiceContext, view: &str) -> bool {
 
 /// `chaos <mode> help` - one block per mode (conventions rule 2). Four of the six modes had no help at all:
 /// `chaos kill-storm help` read `help` as a service name and refused it with the list.
-fn chaos_sub_help(ctx: &ServiceContext, mode: &str) -> bool {
+fn chaos_sub_help(ctx: &ShellCtx, mode: &str) -> bool {
     match mode {
         "kill-storm" => help_block(ctx, "chaos kill-storm", "kill one service repeatedly and verify it recovers", &[
             ("chaos kill-storm <svc> [n] [save <path>]", "kill <svc> n times (default 20); each round waits for the supervisor's restart; `save` writes the rounds to a file", "chaos kill-storm fs 20"),
@@ -17209,7 +18040,7 @@ fn chaos_sub_help(ctx: &ServiceContext, mode: &str) -> bool {
 /// turned a reference into something you had to page through to find one line. A view's columns are
 /// only interesting once you are looking at that view, so they live with it. `events help` and
 /// `trace help` are now the map; this is the detail, one screen at a time, and neither needs a pager.
-fn trace_sub_help(ctx: &ServiceContext, view: &str) -> bool {
+fn trace_sub_help(ctx: &ShellCtx, view: &str) -> bool {
     match view {
         "blocked" => help_block(ctx, "trace blocked", "every task stuck on ANOTHER task", &[
             ("slot / name", "the blocked task's scheduler slot and service name", ""),
@@ -17315,14 +18146,14 @@ fn cmd_events(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         // The live-state views live under `trace`, and saying so is worth more than a bare "unknown":
         // a reader who typed `trace deps fs` has the right question and the wrong command.
         "blocked" | "chain" | "deps" | "endpoint" | "endpoints" => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "events {}: that reads LIVE kernel state, so it is `trace {}`. `events` shows what the sink RECORDED.",
                 sub, sub
             ));
             Err(ShellError::Unknown)
         }
         _ => {
-            gs::io::println_fmt(ctx, format_args!("unknown: events {}", sub));
+            term::println_fmt(ctx, format_args!("unknown: events {}", sub));
             Err(ShellError::Unknown)
         }
     }
@@ -17372,7 +18203,7 @@ fn cmd_trace(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         // no second verb, and nothing a caller has to remember beyond "chain of what?".
         "chain" => {
             if rest.is_empty() {
-                gs::io::println(ctx, "trace chain: needs a service name or a task slot, e.g. `trace chain fs` or `trace chain 7`");
+                term::println(ctx, "trace chain: needs a service name or a task slot, e.g. `trace chain fs` or `trace chain 7`");
                 return Err(ShellError::Unknown);
             }
             match rest.parse::<u32>() {
@@ -17380,7 +18211,7 @@ fn cmd_trace(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
                 _ => match trace_slot_of_name(ctx, rest) {
                     Some(slot) => trace_chain(ctx, slot),
                     None => {
-                        gs::io::println_fmt(ctx, format_args!("trace chain: no live task named '{}'", rest));
+                        term::println_fmt(ctx, format_args!("trace chain: no live task named '{}'", rest));
                         Err(ShellError::Unknown)
                     }
                 },
@@ -17388,14 +18219,14 @@ fn cmd_trace(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         }
         // The recorded views live under `events`, and the same courtesy applies in this direction.
         "ipc" | "failures" | "log" | "metrics" | "status" | "persist" => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "trace {}: that reads what the sink RECORDED, so it is `events {}`. `trace` shows live kernel state.",
                 sub, sub
             ));
             Err(ShellError::Unknown)
         }
         _ => {
-            gs::io::println_fmt(ctx, format_args!("unknown: trace {}", sub));
+            term::println_fmt(ctx, format_args!("unknown: trace {}", sub));
             Err(ShellError::Unknown)
         }
     }
@@ -17413,29 +18244,29 @@ fn cmd_trace(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 /// (`events ipc | where peer=fs`, `| to json`, `| to yaml`, `| count`). One producer, three uses -
 /// the alternative was a printer plus a separate serialiser that would drift apart.
 fn build_trace_table(ctx: &ShellCtx, failures_only: bool) -> Option<Table> {
-    // Ask for exactly what a record `Table` can hold - not a screenful, and not the whole ring.
+    // Ask for the newest 64 - not a screenful, and not the whole ring.
     //
     // The ring keeps 192 events and one reply carries at most 110 of them (`events` caps a dump to fit
-    // one 4 KiB message), but `REC_MAX_ROWS` is
-    // 64, so asking for more only produced a loud "result exceeded the record bound - truncated" on
+    // one 4 KiB message), but a `Table`'s
+    // strings have 4 KiB between them, so asking for more only produced a loud "result exceeded the record bound - truncated" on
     // every single run. A bound announced once in `events status` is information; the same bound
     // announced on every command is noise that trains you to ignore it. So the newest 64 are what a
     // dump shows, and `events status` remains the place that says how much history exists.
-    let req = [gs::trace::wire::TRACE_OP_DUMP, REC_MAX_ROWS as u8];
+    let req = [gs::trace::wire::TRACE_OP_DUMP, 64];
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
-            gs::io::println(ctx, "trace: aborted");
+            term::println(ctx, "trace: aborted");
             return None;
         }
         ReqOutcome::Timeout => {
-            gs::io::println(ctx, "trace: the `events` service did not answer in 3 attempts (it holds the ring)");
+            term::println(ctx, "trace: the `events` service did not answer in 3 attempts (it holds the ring)");
             return None;
         }
     };
     let b = reply.payload_bytes();
     if b.is_empty() {
-        gs::io::println(ctx, "trace: events returned nothing");
+        term::println(ctx, "trace: events returned nothing");
         return None;
     }
     let n = b[0] as usize;
@@ -17577,7 +18408,7 @@ impl<'a> Lines<'a> {
 /// needs a column model this does not have), everything else becomes `.`, and an over-long line is
 /// cut at the screen width with a trailing `>` to say it was cut. `read` on its own is unchanged -
 /// it does not own the screen, so it has no reason to filter.
-fn paginate_line(ctx: &ServiceContext, f: &mut FrameBuf, line: &[u8], cols: usize) {
+fn paginate_line(ctx: &ShellCtx, f: &mut FrameBuf, line: &[u8], cols: usize) {
     let maxw = cols.max(2) - 1;
     let mut w = 0usize;
     for &c in line {
@@ -17635,7 +18466,7 @@ fn paginate_bytes(ctx: &ShellCtx, b: &[u8]) {
 /// `#[inline(never)]`: same frame argument as `paginate_bytes`.
 #[inline(never)]
 fn paginate_table(ctx: &ShellCtx, t: &Table,
-                  pinned_extra: &dyn Fn(&ServiceContext, &mut FrameBuf) -> usize,
+                  pinned_extra: &dyn Fn(&ShellCtx, &mut FrameBuf) -> usize,
                   extra_hint: usize) {
     let (rows, _cols) = ctx.console_dims();
     let rows = if rows == 0 { 24 } else { rows as usize };
@@ -17693,7 +18524,7 @@ struct FrameBuf {
 }
 impl FrameBuf {
     fn new() -> Self { Self { buf: [0u8; 256], n: 0 } }
-    fn put(&mut self, ctx: &ServiceContext, bytes: &[u8]) {
+    fn put(&mut self, ctx: &ShellCtx, bytes: &[u8]) {
         let mut rest = bytes;
         while !rest.is_empty() {
             let room = self.buf.len() - self.n;
@@ -17704,9 +18535,9 @@ impl FrameBuf {
             if self.n == self.buf.len() { self.flush(ctx); }
         }
     }
-    fn flush(&mut self, ctx: &ServiceContext) {
+    fn flush(&mut self, ctx: &ShellCtx) {
         if self.n == 0 { return; }
-        if let Ok(text) = core::str::from_utf8(&self.buf[..self.n]) { gs::io::print(ctx, text); }
+        if let Ok(text) = core::str::from_utf8(&self.buf[..self.n]) { term::print(ctx, text); }
         self.n = 0;
     }
 }
@@ -17731,7 +18562,7 @@ impl LineBuf {
     /// It used to write straight through, which cost TWO syscalls per row (the text, then the erase).
     /// A screenful is then well over a hundred console messages per keypress against a 16-deep queue,
     /// and holding a scroll key outruns the sink: the keyboard looks dead while the machine is fine.
-    fn flush_into(&mut self, ctx: &ServiceContext, f: &mut FrameBuf) {
+    fn flush_into(&mut self, ctx: &ShellCtx, f: &mut FrameBuf) {
         let end = self.n.min(self.b.len());
         // Trim the newline `grid_row`/`grid_header` appended; we supply our own after the erase.
         let end = if end > 0 && self.b[end - 1] == b'\n' { end - 1 } else { end };
@@ -17826,13 +18657,13 @@ fn trace_op_cell(t: &mut Table, peer: &[u8], op: u8) -> Value {
 #[inline(never)]
 fn build_deps_table(ctx: &ShellCtx, name: &str) -> Option<Table> {
     if name.is_empty() {
-        gs::io::println(ctx, "usage: trace deps <service>");
+        term::println(ctx, "usage: trace deps <service>");
         return None;
     }
     let slot = match slot_of(ctx, name) {
         Some(s) => s,
         None => {
-            gs::io::println_fmt(ctx, format_args!("trace deps: no live service named '{}'", name));
+            term::println_fmt(ctx, format_args!("trace deps: no live service named '{}'", name));
             return None;
         }
     };
@@ -17956,7 +18787,7 @@ fn build_deps_table(ctx: &ShellCtx, name: &str) -> Option<Table> {
 /// level: the observed counts come from a single scan of the event table, which the caller does once
 /// and threads down. A level that finds nothing simply adds no rows.
 #[inline(never)]
-fn deps_level(ctx: &ServiceContext, t: &mut Table, parent: &[u8], depth: u64,
+fn deps_level(ctx: &ShellCtx, t: &mut Table, parent: &[u8], depth: u64,
               path: &mut [[u8; 24]; 8], plens: &mut [usize; 8], pdepth: usize) {
     if depth > DEPS_MAX_DEPTH || t.nrows() >= DEPS_MAX_ROWS { return; }
     let pname = match core::str::from_utf8(parent) { Ok(s) => s, Err(_) => return };
@@ -18062,7 +18893,7 @@ const DEPS_MAX_ROWS: usize = 48;
 /// depends on that number being exact. It was a hand-maintained constant and drifted twice - most
 /// recently to 8 while this function wrote 7, so the pinned region claimed a row it never painted. A
 /// count of lines written belongs to the thing that writes them.
-fn trace_legend(ctx: &ServiceContext, f: &mut FrameBuf, n: usize) -> usize {
+fn trace_legend(ctx: &ShellCtx, f: &mut FrameBuf, n: usize) -> usize {
     f.put(ctx, b"--------------------------------- legend ---------------------------------\x1b[K\n");
     f.put(ctx, b"seq     the caller's own count - a gap is an event that never arrived\x1b[K\n");
     f.put(ctx, b"sec     when the ring recorded it, from the oldest row shown - 1s steps\x1b[K\n");
@@ -18088,7 +18919,7 @@ fn trace_events(ctx: &ShellCtx, failures_only: bool) -> Result<(), ShellError> {
         None    => return Err(ShellError::Unknown),
     };
     if t.nrows() == 0 {
-        gs::io::println(ctx, if failures_only { "trace: no failure events recorded" }
+        term::println(ctx, if failures_only { "trace: no failure events recorded" }
                             else { "trace: no events recorded (is any service granted ipc_send=[\"events\"]?)" });
         return Ok(());
     }
@@ -18163,7 +18994,7 @@ fn trace_ask(ctx: &ShellCtx, req: &[u8]) -> ReqOutcome {
 /// ancestor that was not its parent's last child leaves a `|` continuation so the lines join up.
 /// Bounded by construction: `DEPS_MAX_DEPTH` levels and a fixed prefix buffer, so a cycle in the
 /// data (there cannot be one - `deps_level` guards names) still could not run away here.
-fn deps_draw(ctx: &ServiceContext, t: &Table, parent: &[u8], prefix: &mut [u8; 48],
+fn deps_draw(ctx: &ShellCtx, t: &Table, parent: &[u8], prefix: &mut [u8; 48],
              plen: usize, depth: usize, anc: &mut [[u8; 24]; 8], nanc: usize) {
     if depth as u64 >= DEPS_MAX_DEPTH + 1 { return; }
     // Find this parent's children, so the LAST one can draw the closing connector.
@@ -18199,15 +19030,15 @@ fn deps_draw(ctx: &ServiceContext, t: &Table, parent: &[u8], prefix: &mut [u8; 4
             // records itself fills the ring with its own questions), so without this the line would
             // say "granted and unused" about the one capability that makes tracing work at all - and a
             // reader tidying up unused authority would revoke exactly the wrong thing.
-            gs::io::print_fmt(ctx, format_args!(
+            term::print_fmt(ctx, format_args!(
                 "{}{}{}  (trace sink - its own traffic is never recorded)\x1b[K\n", pre, conn, pname));
         } else if calls == 0 {
-            gs::io::print_fmt(ctx, format_args!("{}{}{}\x1b[K\n", pre, conn, pname));
+            term::print_fmt(ctx, format_args!("{}{}{}\x1b[K\n", pre, conn, pname));
         } else if failed == 0 {
-            gs::io::print_fmt(ctx, format_args!(
+            term::print_fmt(ctx, format_args!(
                 "{}{}{}  {} calls  ({})\x1b[K\n", pre, conn, pname, calls, oname));
         } else {
-            gs::io::print_fmt(ctx, format_args!(
+            term::print_fmt(ctx, format_args!(
                 "{}{}{}  {} calls  {} FAILED  ({})\x1b[K\n", pre, conn, pname, calls, failed, oname));
         }
         // Extend the prefix for this child's own children: a continuation bar when it has siblings
@@ -18249,7 +19080,7 @@ fn deps_draw(ctx: &ServiceContext, t: &Table, parent: &[u8], prefix: &mut [u8; 4
 /// mailbox has no name here - which is precisely why an unresolvable cap shows as `reply#NNN` in a
 /// dependency tree rather than as a service.
 #[inline(never)]
-fn build_endpoints_table(ctx: &ServiceContext) -> Table {
+fn build_endpoints_table(ctx: &ShellCtx) -> Table {
     let mut t = Table::new(&["slot", "name", "endpoint", "state", "queue"]);
     for slot in 0u32..256 {
         let st = ctx.task_stat(slot);
@@ -18266,16 +19097,16 @@ fn build_endpoints_table(ctx: &ServiceContext) -> Table {
 }
 
 /// `trace endpoints` on the console.
-fn trace_endpoints(ctx: &ServiceContext) -> Result<(), ShellError> {
+fn trace_endpoints(ctx: &ShellCtx) -> Result<(), ShellError> {
     let t = build_endpoints_table(ctx);
     if t.nrows() == 0 {
-        gs::io::println(ctx, "trace endpoints: no live task owns an endpoint");
+        term::println(ctx, "trace endpoints: no live task owns an endpoint");
         return Ok(());
     }
-    gs::io::println(ctx, "--------------------------------- legend ---------------------------------");
-    gs::io::println(ctx, "endpoint  the id to pass to `trace endpoint <id>`; queue = messages waiting");
-    gs::io::println(ctx, "only PRIMARY endpoints - a reply mailbox has no name, hence reply#NNN");
-    gs::io::println(ctx, "------------------------------ live endpoints -----------------------------");
+    term::println(ctx, "--------------------------------- legend ---------------------------------");
+    term::println(ctx, "endpoint  the id to pass to `trace endpoint <id>`; queue = messages waiting");
+    term::println(ctx, "only PRIMARY endpoints - a reply mailbox has no name, hence reply#NNN");
+    term::println(ctx, "------------------------------ live endpoints -----------------------------");
     let mut o = Out::Console;
     t.to_grid(&mut OutSink { ctx, out: &mut o });
     Ok(())
@@ -18294,11 +19125,11 @@ fn trace_endpoints(ctx: &ServiceContext) -> Result<(), ShellError> {
 ///
 /// Bounded: a scan of the task table (256 slots, the same bound `status` uses) reading each task's
 /// caps. No allocation, no recursion.
-fn trace_endpoint(ctx: &ServiceContext, arg: &str) -> Result<(), ShellError> {
+fn trace_endpoint(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     let id: u64 = match arg.trim().trim_start_matches('#').parse() {
         Ok(v) => v,
         Err(_) => {
-            gs::io::println(ctx, "trace endpoint: needs an endpoint id, e.g. `trace endpoint 119`");
+            term::println(ctx, "trace endpoint: needs an endpoint id, e.g. `trace endpoint 119`");
             return Err(ShellError::Unknown);
         }
     };
@@ -18309,17 +19140,17 @@ fn trace_endpoint(ctx: &ServiceContext, arg: &str) -> Result<(), ShellError> {
     let rlen = cap_resource_name(id, &mut rb);
     let rname = core::str::from_utf8(&rb[..rlen]).unwrap_or("?");
     if !rname.starts_with("endpoint#") {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "{} (id {}) - a kernel resource, not an endpoint: it has no owning task", rname, id));
         return trace_endpoint_holders(ctx, id);
     }
     match trace_owner_of(ctx, id) {
         Some(o) => {
             let h = ctx.task_stat(o);
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "endpoint {} - owned by task {} \"{}\" ({})", id, o, h.name_str(), h.state_str()));
         }
-        None => gs::io::println_fmt(ctx, format_args!(
+        None => term::println_fmt(ctx, format_args!(
             "endpoint {} - NO LIVE OWNER. Either its task died, or it is a reply-only endpoint (a \
              task's reply mailbox is not its primary one, and only primaries are named here)", id)),
     }
@@ -18328,7 +19159,7 @@ fn trace_endpoint(ctx: &ServiceContext, arg: &str) -> Result<(), ShellError> {
 
 /// Every live task holding a capability to `id`. Split out so the kernel-resource path above can
 /// reuse it - "who can reach this" is the same question whether the target is an endpoint or not.
-fn trace_endpoint_holders(ctx: &ServiceContext, id: u64) -> Result<(), ShellError> {
+fn trace_endpoint_holders(ctx: &ShellCtx, id: u64) -> Result<(), ShellError> {
     let mut t = Table::new(&["holder", "slot", "rights"]);
     for slot in 0u32..256 {
         let st = ctx.task_stat(slot);
@@ -18345,10 +19176,10 @@ fn trace_endpoint_holders(ctx: &ServiceContext, id: u64) -> Result<(), ShellErro
         }
     }
     if t.nrows() == 0 {
-        gs::io::println(ctx, "no live task holds a capability to it");
+        term::println(ctx, "no live task holds a capability to it");
         return Ok(());
     }
-    gs::io::println(ctx, "held by:");
+    term::println(ctx, "held by:");
     let mut o = Out::Console;
     t.to_grid(&mut OutSink { ctx, out: &mut o });
     Ok(())
@@ -18372,14 +19203,14 @@ fn trace_deps(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
         None    => return Err(ShellError::Unknown),
     };
     if t.nrows() == 0 {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "trace deps: '{}' holds no send capability to another service - it calls no one", name));
         return Ok(());
     }
-    gs::io::print(ctx, "--------------------------------- legend ---------------------------------\x1b[K\n");
-    gs::io::print(ctx, "indent  who calls whom: a child is a service its parent holds a SEND cap to\x1b[K\n");
-    gs::io::print(ctx, "calls   how many the ring still holds - a recent window, never a lifetime\x1b[K\n");
-    gs::io::print(ctx, "0 calls authority held but unused here (worth asking why it is granted)\x1b[K\n");
+    term::print(ctx, "--------------------------------- legend ---------------------------------\x1b[K\n");
+    term::print(ctx, "indent  who calls whom: a child is a service its parent holds a SEND cap to\x1b[K\n");
+    term::print(ctx, "calls   how many the ring still holds - a recent window, never a lifetime\x1b[K\n");
+    term::print(ctx, "0 calls authority held but unused here (worth asking why it is granted)\x1b[K\n");
     // THE TREE HIDES ITS OWN COLUMNS. A reader looking at an indented list has no way to know the rows
     // are records, so the filter examples in the footer arrive out of nowhere.
     //
@@ -18387,11 +19218,11 @@ fn trace_deps(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     // and immediately got it wrong: it named five of the seven, dropping `grant` and `failed`, so a
     // reader would never have learned that `where failed>0` works. The grid header IS the list, it
     // cannot drift from itself, and a copy that can drift is a second truth (26.4).
-    gs::io::print(ctx, "as a table (its header names every column you can filter on): | to grid\x1b[K\n");
-    gs::io::print_fmt(ctx, format_args!(
+    term::print(ctx, "as a table (its header names every column you can filter on): | to grid\x1b[K\n");
+    term::print_fmt(ctx, format_args!(
         "------------------------- {} dependencies -------------------------\x1b[K\n", name));
 
-    gs::io::println(ctx, name);
+    term::println(ctx, name);
     let mut anc = [[0u8; 24]; 8];
     let nl = name.len().min(24);
     anc[0][..nl].copy_from_slice(&name.as_bytes()[..nl]);
@@ -18410,13 +19241,13 @@ fn trace_deps(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     let mut replies = 0usize;
     for r in 0..t.nrows() { if t.cell_bytes(r, 2).starts_with(b"reply#") { replies += 1; } }
     if replies > 0 {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "({} reply address(es) hidden - `trace deps {} | where peer contains reply` lists them)",
             replies, name));
     }
     // The walk is bounded (26.6), and a bound reached in silence is a lie about completeness.
     if t.nrows() >= DEPS_MAX_ROWS {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "trace deps: stopped at {} edges - the graph is larger than this view", DEPS_MAX_ROWS));
     }
     Ok(())
@@ -18436,23 +19267,23 @@ fn build_trace_metrics_table(ctx: &ShellCtx) -> Option<Table> {
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
-            gs::io::println(ctx, "trace: aborted");
+            term::println(ctx, "trace: aborted");
             return None;
         }
         ReqOutcome::Timeout => {
-            gs::io::println(ctx, "trace: the `events` service did not answer in 3 attempts (it holds the metrics)");
+            term::println(ctx, "trace: the `events` service did not answer in 3 attempts (it holds the metrics)");
             return None;
         }
     };
     let b = reply.payload_bytes();
     if b.is_empty() {
-        gs::io::println(ctx, "trace: events returned an empty metrics reply");
+        term::println(ctx, "trace: events returned an empty metrics reply");
         return None;
     }
     let n = b[0] as usize;
     let out = MET_LEN + 4;
     if b.len() < 1 + n * out {
-        gs::io::println(ctx, "trace: events returned a short metrics reply");
+        term::println(ctx, "trace: events returned a short metrics reply");
         return None;
     }
     let now = gs::task::epoch_secs_monotonic(ctx) as u32;
@@ -18520,7 +19351,7 @@ fn build_persist_status_table(ctx: &ShellCtx) -> Option<Table> {
         let r = match ask_watched(ctx, "recorder", &Message::from_bytes(&[REC_OP_STATUS]), 8) {
             Some(r) => r,
             None => {
-                gs::io::println(ctx, "events persist: recorder did not answer");
+                term::println(ctx, "events persist: recorder did not answer");
                 return None;
             }
         };
@@ -18530,7 +19361,7 @@ fn build_persist_status_table(ctx: &ShellCtx) -> Option<Table> {
             continue;
         }
         if p.len() < 77 || p[1] != REC_OP_STATUS {
-            gs::io::println(ctx, "events persist: the recorder answered a different request - try again");
+            term::println(ctx, "events persist: the recorder answered a different request - try again");
             return None;
         }
         break r;
@@ -18604,7 +19435,7 @@ fn persist_begin(ctx: &ShellCtx, path: &str, filter: &str, budget: u64) -> Resul
     // of a kernel change (the kernel keeps no list of service names; `services/README.md`).
     let spawned_here = slot_of(ctx, "recorder").is_none();
     if spawned_here && ctx.spawn("recorder").is_err() {
-        gs::io::println(ctx, "events persist: could not spawn `recorder`");
+        term::println(ctx, "events persist: could not spawn `recorder`");
         return Err(ShellError::Unknown);
     }
     // Acquire by NAME, because it was not running when this shell was wired (§14.3).
@@ -18630,21 +19461,21 @@ fn persist_begin(ctx: &ShellCtx, path: &str, filter: &str, budget: u64) -> Resul
         Some(r) if r.payload_bytes().first() == Some(&REC_OK)
             && r.payload_bytes().get(1) == Some(&REC_OP_START) => {
             if filter.is_empty() {
-                gs::io::println_fmt(ctx, format_args!("events persist: capturing everything to {}", path));
+                term::println_fmt(ctx, format_args!("events persist: capturing everything to {}", path));
             } else {
-                gs::io::println_fmt(ctx, format_args!("events persist: capturing {} to {}", filter, path));
+                term::println_fmt(ctx, format_args!("events persist: capturing {} to {}", filter, path));
             }
-            gs::io::println(ctx, "events persist: two files of a FIXED size, rotating - `events persist status` shows how far in it is.");
+            term::println(ctx, "events persist: two files of a FIXED size, rotating - `events persist status` shows how far in it is.");
             Ok(())
         }
         Some(_) => {
-            gs::io::println(ctx, "events persist: recorder refused (no filesystem, or a bad path)");
+            term::println(ctx, "events persist: recorder refused (no filesystem, or a bad path)");
             // Started for this capture and refused it, so it holds nothing.
             if spawned_here { end_helper(ctx, "recorder", "the capture it was started for was refused"); }
             Err(ShellError::Unknown)
         }
         None => {
-            gs::io::println(ctx, "events persist: recorder did not answer");
+            term::println(ctx, "events persist: recorder did not answer");
             // Whether it began is unknown. Ending the one started for this request makes the state
             // KNOWN - nothing recording - instead of leaving a task that may or may not be capturing.
             if spawned_here { end_helper(ctx, "recorder", "it did not answer the start it was spawned for"); }
@@ -18837,7 +19668,7 @@ fn events_persist(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         "start" => {
             let (path, tail) = split_first(rest.trim());
             if path.is_empty() || !path.starts_with('/') {
-                gs::io::println(ctx, "usage: events persist start /path [service] [7d | 12h | 64MiB] [sticky]");
+                term::println(ctx, "usage: events persist start /path [service] [7d | 12h | 64MiB] [sticky]");
                 return Err(ShellError::Unknown);
             }
             let mut filter: &str = "";
@@ -18851,7 +19682,7 @@ fn events_persist(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
                 match parse_budget(tok) {
                     Budget::Bytes(b) => budget = b,
                     Budget::BadUnit => {
-                        gs::io::println_fmt(ctx, format_args!(
+                        term::println_fmt(ctx, format_args!(
                             "events persist: '{}' - use h/d/w for a duration or KiB/MiB/GiB for a size. MB and MiB differ by 4.8%, so this is refused rather than guessed.", tok));
                         return Err(ShellError::Unknown);
                     }
@@ -18862,16 +19693,16 @@ fn events_persist(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
             if sticky {
                 // RECORDED BEFORE IT IS ANNOUNCED, so the message never claims more than is true.
                 if sticky_write(ctx, budget, filter, path) {
-                    gs::io::println(ctx, "events persist: STICKY - this resumes after a reboot. `events persist stop` ends it for good, and /system/services/events/sticky says what will happen.");
+                    term::println(ctx, "events persist: STICKY - this resumes after a reboot. `events persist stop` ends it for good, and /system/services/events/sticky says what will happen.");
                 } else {
-                    gs::io::println(ctx, "events persist: capturing, but STICKY could not be recorded - it will NOT resume after a reboot");
+                    term::println(ctx, "events persist: capturing, but STICKY could not be recorded - it will NOT resume after a reboot");
                 }
             }
             Ok(())
         }
         "stop" => {
             if slot_of(ctx, "recorder").is_none() {
-                gs::io::println(ctx, "events persist: nothing is recording");
+                term::println(ctx, "events persist: nothing is recording");
                 return Ok(());
             }
             let _ = gs::cap::reacquire(ctx, "recorder");
@@ -18884,14 +19715,14 @@ fn events_persist(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
                     // AN EXPLICIT STOP STAYS STOPPED. Leaving the marker would make the one command
                     // that means "enough" the one that did not take.
                     sticky_clear(ctx);
-                    gs::io::println(ctx, "events persist: stopped (the capture file has its footer, so it reads as complete)");
+                    term::println(ctx, "events persist: stopped (the capture file has its footer, so it reads as complete)");
                     // The footer is written, so the recorder holds nothing: `status` answers "not
                     // running" from the task table, which is now the truth rather than an idle task.
                     end_helper(ctx, "recorder", "its capture is closed");
                     Ok(())
                 }
                 None => {
-                    gs::io::println(ctx, "events persist: recorder did not answer");
+                    term::println(ctx, "events persist: recorder did not answer");
                     Err(ShellError::Unknown)
                 }
             }
@@ -18912,19 +19743,19 @@ fn events_persist(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
             }
             f.flush(ctx);
             if sticky_set(ctx) {
-                gs::io::println(ctx, "events persist: STICKY - this resumes after a reboot (/system/services/events/sticky). `events persist stop` ends it for good.");
+                term::println(ctx, "events persist: STICKY - this resumes after a reboot (/system/services/events/sticky). `events persist stop` ends it for good.");
             }
             // A CAPTURE WITH A HOLE MUST SAY SO. The window is 8 KiB; a slow disk lets lines fall out
             // before they are read, and a file that silently skips them reads as complete.
             for r in 0..t.nrows() {
                 if t.cell_bytes(r, 6) != b"0" {
-                    gs::io::println(ctx, "events persist: lines were LOST - the window wrapped faster than the disk could take them");
+                    term::println(ctx, "events persist: lines were LOST - the window wrapped faster than the disk could take them");
                 }
             }
             Ok(())
         }
         other => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "events persist: '{}' is not start, stop or status", other));
             Err(ShellError::Unknown)
         }
@@ -18947,11 +19778,11 @@ fn build_events_log_table(ctx: &ShellCtx) -> Option<Table> {
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
-            gs::io::println(ctx, "events: aborted");
+            term::println(ctx, "events: aborted");
             return None;
         }
         ReqOutcome::Timeout => {
-            gs::io::println(ctx, "events: the `events` service did not answer in 3 attempts (it holds the log)");
+            term::println(ctx, "events: the `events` service did not answer in 3 attempts (it holds the log)");
             return None;
         }
     };
@@ -18960,7 +19791,7 @@ fn build_events_log_table(ctx: &ShellCtx) -> Option<Table> {
     // text; the cursor fields exist for `recorder`, which drains repeatedly and must know both what is
     // new and when the window outran it.
     if b.len() < 25 {
-        gs::io::println(ctx, "events: short log reply");
+        term::println(ctx, "events: short log reply");
         return None;
     }
     let body = &b[25..];
@@ -19024,7 +19855,7 @@ fn events_log(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         match a.parse::<usize>() {
             Ok(n) if n > 0 => n,
             _ => {
-                gs::io::println_fmt(ctx, format_args!("events log: '{}' is not a line count - `events log [n]` or `events log boot`", a));
+                term::println_fmt(ctx, format_args!("events log: '{}' is not a line count - `events log [n]` or `events log boot`", a));
                 return Err(ShellError::Unknown);
             }
         }
@@ -19034,7 +19865,7 @@ fn events_log(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         None => return Err(ShellError::Unknown),
     };
     if t.nrows() == 0 {
-        gs::io::println(ctx, "events: no log lines held yet (a service logs, and the copy arrives here)");
+        term::println(ctx, "events: no log lines held yet (a service logs, and the copy arrives here)");
         return Ok(());
     }
     let first = t.nrows().saturating_sub(want);
@@ -19052,7 +19883,7 @@ fn events_log(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         f.put(ctx, b"\r\n");
     }
     f.flush(ctx);
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "events: {} line(s) held ({} shown). This is a COPY - serial has the authoritative record, including everything printed before `events` started. Filter with `events log | where owner=<service>`.",
         t.nrows(), t.nrows() - first));
     Ok(())
@@ -19065,11 +19896,11 @@ fn events_log(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 /// Text, not records, and by necessity rather than taste: the record is 32 KiB and a table's arena is
 /// 4 KiB. Piped it is lines, to `match`; the pipe holds 16 KiB, and a longer record says it was cut.
 /// The closing sentence goes to the console, never into the pipe, so `| count` counts log lines.
-fn events_log_boot(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError> {
+fn events_log_boot(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     let (held, cap) = match ctx.boot_record_size() {
         Some(s) => s,
         None => {
-            gs::io::println(ctx, "events: the kernel refused the boot record - reading it needs INTROSPECT");
+            term::println(ctx, "events: the kernel refused the boot record - reading it needs INTROSPECT");
             return Err(ShellError::Unknown);
         }
     };
@@ -19083,20 +19914,20 @@ fn events_log_boot(ctx: &ServiceContext, out: &mut Out) -> Result<(), ShellError
                 off += n;
             }
             None => {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "events: the kernel refused the boot record at byte {} of {}", off, held));
                 return Err(ShellError::Unknown);
             }
         }
     }
     if held >= cap {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "events: the boot record is FULL at {} KiB and stopped there - later lines are on serial, and the recent ones in `events log`", cap / 1024));
     } else {
         // Not yet full: it holds EVERYTHING logged since boot, and keeps filling until it is. On the Pi 2
         // it read 29323 bytes, and 29591 bytes a few seconds later; "the whole boot record" read as final
         // when it was still growing.
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "events: the boot record holds everything logged since boot, {} byte(s) - it fills to {} KiB and then stops. It is the KERNEL'S copy and never wraps; `events log` is the sink's recent window", held, cap / 1024));
     }
     Ok(())
@@ -19108,10 +19939,10 @@ fn trace_metrics(ctx: &ShellCtx) -> Result<(), ShellError> {
         None => return Err(ShellError::Unknown),
     };
     if t.nrows() == 0 {
-        gs::io::println(ctx, "trace: no metrics published (a service publishes with gs::trace::metric, and needs ipc_send=[\"events\"])");
+        term::println(ctx, "trace: no metrics published (a service publishes with gs::trace::metric, and needs ipc_send=[\"events\"])");
         return Ok(());
     }
-    // ONE FRAME. The table is at most 64 rows, so it never needs the pager `events ipc` uses - but it
+    // ONE FRAME. The `events` service holds few metrics, so it never needs the pager `events ipc` uses - but it
     // does need the same batching: a row written straight to the console is two syscalls against a
     // 16-deep queue, and that is what once made the keyboard look dead while the machine was fine.
     let w = t.grid_widths();
@@ -19129,9 +19960,9 @@ fn trace_metrics(ctx: &ShellCtx) -> Result<(), ShellError> {
         if t.cell_bytes(r, 0) == b"?" { unnamed = true; }
     }
     if unnamed {
-        gs::io::println(ctx, "trace: a `?` owner is a service that never called gs::trace::as_name - EVERY such service shares that one row, so those numbers are merged and cannot be trusted apart.");
+        term::println(ctx, "trace: a `?` owner is a service that never called gs::trace::as_name - EVERY such service shares that one row, so those numbers are merged and cannot be trusted apart.");
     }
-    gs::io::println(ctx, "trace: a metric is the LAST value its owner published - `events` keeps it after the owner dies, so check age_s.");
+    term::println(ctx, "trace: a metric is the LAST value its owner published - `events` keeps it after the owner dies, so check age_s.");
     Ok(())
 }
 
@@ -19145,31 +19976,31 @@ fn trace_status(ctx: &ShellCtx) -> Result<(), ShellError> {
     let reply = match trace_ask(ctx, &req) {
         ReqOutcome::Reply(r) => r,
         ReqOutcome::Aborted => {
-            gs::io::println(ctx, "trace: aborted");
+            term::println(ctx, "trace: aborted");
             return Err(ShellError::Unknown);
         }
         ReqOutcome::Timeout => {
-            gs::io::println(ctx, "trace: the `events` service did not answer in 3 attempts (it holds the ring)");
+            term::println(ctx, "trace: the `events` service did not answer in 3 attempts (it holds the ring)");
             return Err(ShellError::Unknown);
         }
     };
     let b = reply.payload_bytes();
     if b.len() < 24 {
-        gs::io::println(ctx, "trace: events returned a short status");
+        term::println(ctx, "trace: events returned a short status");
         return Err(ShellError::Unknown);
     }
     let cap = u64::from_le_bytes([b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]]);
     let total = u64::from_le_bytes([b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]]);
     let dropped = u64::from_le_bytes([b[16],b[17],b[18],b[19],b[20],b[21],b[22],b[23]]);
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "trace: ring {} events; {} recorded; {} DROPPED (oldest overwritten before being read)",
         cap, total, dropped));
-    gs::io::println(ctx, "trace: the ring lives in the `events` service - the kernel records nothing.");
+    term::println(ctx, "trace: the ring lives in the `events` service - the kernel records nothing.");
     Ok(())
 }
 
 /// The first live task with this name, or `None`.
-fn trace_slot_of_name(ctx: &ServiceContext, want: &str) -> Option<u32> {
+fn trace_slot_of_name(ctx: &ShellCtx, want: &str) -> Option<u32> {
     for slot in 0..TRACE_SLOTS {
         let s = ctx.task_stat(slot);
         if !s.valid { continue; }
@@ -19180,7 +20011,7 @@ fn trace_slot_of_name(ctx: &ServiceContext, want: &str) -> Option<u32> {
 
 /// The live task owning `endpoint`, or `None` if nothing owns it - which is itself the answer when a
 /// task awaits an endpoint whose service has died and not yet come back.
-fn trace_owner_of(ctx: &ServiceContext, endpoint: u64) -> Option<u32> {
+fn trace_owner_of(ctx: &ShellCtx, endpoint: u64) -> Option<u32> {
     if endpoint == 0 { return None; }
     for slot in 0..TRACE_SLOTS {
         let s = ctx.task_stat(slot);
@@ -19202,7 +20033,7 @@ fn trace_block_kind(state: u8, awaits: u64) -> &'static str {
 }
 
 /// `trace blocked` - every task blocked on another task, as a record table (so it pipes).
-fn trace_blocked(ctx: &ServiceContext) -> Result<(), ShellError> {
+fn trace_blocked(ctx: &ShellCtx) -> Result<(), ShellError> {
     let mut t = Table::new(&["slot", "name", "blocked", "awaiting", "held_by"]);
     let mut n = 0u32;
     for slot in 0..TRACE_SLOTS {
@@ -19227,12 +20058,12 @@ fn trace_blocked(ctx: &ServiceContext) -> Result<(), ShellError> {
         n += 1;
     }
     if n == 0 {
-        gs::io::println(ctx, "no task is blocked on another task.");
+        term::println(ctx, "no task is blocked on another task.");
         return Ok(());
     }
     { let mut o = Out::Console; t.to_grid(&mut OutSink { ctx, out: &mut o }); }
     if t.overflow() {
-        gs::io::println_fmt(ctx, format_args!("trace: more than {} rows shown (bounded)", REC_MAX_ROWS));
+        term::println_fmt(ctx, format_args!("trace: more than {} rows shown (bounded)", REC_MAX_ROWS));
     }
     Ok(())
 }
@@ -19243,10 +20074,10 @@ fn trace_blocked(ctx: &ServiceContext) -> Result<(), ShellError> {
 /// is precisely where an unbounded walk would hang: a depth cap, and a repeat-visit check that names
 /// the cycle. 8.9 says the kernel does not detect deadlock - so a cycle surfacing HERE, in an operator
 /// tool, is exactly where it belongs.
-fn trace_chain(ctx: &ServiceContext, root: u32) -> Result<(), ShellError> {
+fn trace_chain(ctx: &ShellCtx, root: u32) -> Result<(), ShellError> {
     let s = ctx.task_stat(root);
     if !s.valid {
-        gs::io::println_fmt(ctx, format_args!("trace: slot {} holds no live task", root));
+        term::println_fmt(ctx, format_args!("trace: slot {} holds no live task", root));
         return Err(ShellError::Unknown);
     }
     let mut seen = [u32::MAX; 16];
@@ -19261,38 +20092,38 @@ fn trace_chain(ctx: &ServiceContext, root: u32) -> Result<(), ShellError> {
         let pad = [b' '; 48];
         let ind = (depth * 3).min(pad.len());
         let indent = core::str::from_utf8(&pad[..ind]).unwrap_or("");
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "{}{}task {} \"{}\" {} ({})",
             indent, if depth > 0 { "`- " } else { "" }, cur, name, st.state_str(),
             trace_block_kind(st.state, awaits)));
 
         if awaits == 0 {
             let runnable = st.state == 0 || st.state == 1;
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "{}   root: awaits no task - {}", indent,
                 if runnable { "it is runnable, so the chain is not stuck here" }
                 else { "blocked on its own endpoint, waiting for work" }));
             break;
         }
-        gs::io::println_fmt(ctx, format_args!("{}   awaiting endpoint {}", indent, awaits));
+        term::println_fmt(ctx, format_args!("{}   awaiting endpoint {}", indent, awaits));
 
         let next = match trace_owner_of(ctx, awaits) {
             Some(nx) => nx,
             None => {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "{}   root: endpoint {} has NO LIVE OWNER - the peer died; this task wakes with ReplyDead",
                     indent, awaits));
                 break;
             }
         };
         if seen[..nseen].contains(&next) {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "{}   CYCLE: task {} is already in this chain - these tasks await each other (8.9)",
                 indent, next));
             break;
         }
         if nseen < seen.len() { seen[nseen] = cur; nseen += 1; } else {
-            gs::io::println_fmt(ctx, format_args!("{}   (chain longer than {} - stopping)", indent, seen.len()));
+            term::println_fmt(ctx, format_args!("{}   (chain longer than {} - stopping)", indent, seen.len()));
             break;
         }
         cur = next;
@@ -19301,12 +20132,14 @@ fn trace_chain(ctx: &ServiceContext, root: u32) -> Result<(), ShellError> {
     Ok(())
 }
 
-fn cmd_status(ctx: &ServiceContext) -> Result<(), ShellError> {
+fn cmd_status(ctx: &ShellCtx) -> Result<(), ShellError> {
     let t = build_status_table(ctx);
     { let mut o = Out::Console; t.to_grid(&mut OutSink { ctx, out: &mut o }); }
     if t.overflow() {
-        gs::io::println_fmt(ctx, format_args!("status: more than {} rows shown (bounded)", REC_MAX_ROWS));
+        term::println_fmt(ctx, format_args!("status: more than {} rows shown (bounded)", REC_MAX_ROWS));
     }
+    #[cfg(development)]
+    say_replaced(ctx, &mut Out::Console);
     Ok(())
 }
 
@@ -19314,11 +20147,11 @@ fn cmd_status(ctx: &ServiceContext) -> Result<(), ShellError> {
 /// the kernel's `task_caps` introspection (held via the INTROSPECT cap). Makes
 /// authority visible on the box itself (§26.9): for each cap, the resource it
 /// targets and the rights it carries.
-fn cmd_caps(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
+fn cmd_caps(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     let slot = match slot_of(ctx, name) {
         Some(s) => s,
         None => {
-            gs::io::println(ctx, "caps: no such live service");
+            term::println(ctx, "caps: no such live service");
             return Err(ShellError::FileNotFound);
         }
     };
@@ -19330,15 +20163,15 @@ fn cmd_caps(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
     write_bytes(&mut hdr, &mut hp, b"caps for ");
     write_bytes(&mut hdr, &mut hp, name.as_bytes());
     write_bytes(&mut hdr, &mut hp, b":");
-    gs::io::println(ctx, core::str::from_utf8(&hdr[..hp]).unwrap_or("caps:"));
+    term::println(ctx, core::str::from_utf8(&hdr[..hp]).unwrap_or("caps:"));
 
     if n == 0 {
-        gs::io::println(ctx, "  (none)");
+        term::println(ctx, "  (none)");
         return Ok(());
     }
     // Legend: left column is the resource the cap targets, right column the rights it grants (§7.4).
     // A named row is one of the kernel's fixed resources; `endpoint#N` is an IPC endpoint.
-    gs::io::println(ctx, "  RESOURCE (target)  RIGHTS (read/write/send/recv/grant/revoke)");
+    term::println(ctx, "  RESOURCE (target)  RIGHTS (read/write/send/recv/grant/revoke)");
     for cap in caps.iter().take(n) {
         let mut buf = [b' '; 64];
         let mut pos = 0usize;
@@ -19359,14 +20192,14 @@ fn cmd_caps(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
         if r & 0x08 != 0 { write_bytes(&mut buf, &mut pos, b"recv "); }
         if r & 0x10 != 0 { write_bytes(&mut buf, &mut pos, b"grant "); }
         if r & 0x20 != 0 { write_bytes(&mut buf, &mut pos, b"revoke "); }
-        gs::io::println(ctx, core::str::from_utf8(&buf[..pos]).unwrap_or("?"));
+        term::println(ctx, core::str::from_utf8(&buf[..pos]).unwrap_or("?"));
     }
     Ok(())
 }
 
 /// Scheduler slot of a live service by name, scanned once (no wait). `None` if
 /// not found.
-fn slot_of(ctx: &ServiceContext, name: &str) -> Option<u32> {
+fn slot_of(ctx: &ShellCtx, name: &str) -> Option<u32> {
     for slot in 0..256u32 {
         let st = ctx.task_stat(slot);
         if st.valid && st.state != 4 /* Dead */ && st.name_str() == name {
@@ -19390,7 +20223,7 @@ fn slot_of(ctx: &ServiceContext, name: &str) -> Option<u32> {
 /// records what was freed. A helper already gone is the outcome wanted, so `NotFound` is not a failure;
 /// any other refusal is said, because a helper this shell believes it ended and did not would be the
 /// silent kind of leak this exists to stop.
-fn end_helper(ctx: &ServiceContext, name: &str, why: &str) {
+fn end_helper(ctx: &ShellCtx, name: &str, why: &str) {
     match gs::task::kill(ctx, name) {
         Ok(()) => ctx.log_fmt(format_args!("shell: ended `{}` - {}", name, why)),
         Err(gs::Error::NotFound) => {}
@@ -19447,7 +20280,7 @@ fn tidy_helpers(ctx: &ShellCtx) {
 /// The restart count of the live service named `name` (None if not running). A respawn increments it
 /// (a fresh instance reads previous + 1), so a value strictly greater than a pre-kill reading proves a
 /// NEW instance came up - the recovery signal `chaos kill-storm` waits on.
-fn gen_of(ctx: &ServiceContext, name: &str) -> Option<u32> {
+fn gen_of(ctx: &ShellCtx, name: &str) -> Option<u32> {
     for slot in 0..256u32 {
         let st = ctx.task_stat(slot);
         if st.valid && st.state != 4 /* Dead */ && st.name_str() == name {
@@ -19464,9 +20297,10 @@ fn gen_of(ctx: &ServiceContext, name: &str) -> Option<u32> {
 /// via its own caps and parks. Kill any parked prior instance first (one-shot
 /// observe has no graceful self-exit in v1), so at most one lingers.
 fn cmd_observe_now(ctx: &ShellCtx) -> Result<(), ShellError> {
+    if ctx.needs_screen("observe") { return Err(ShellError::Denied); }
     let _ = ctx.kill("observe-now");
     if ctx.spawn("observe-now").is_err() {
-        gs::io::println(ctx, "observe: failed to spawn observe-now");
+        term::println(ctx, "observe: failed to spawn observe-now");
         return Err(ShellError::Unknown);
     }
     // observe-now's frame is serial-bound (~100+ ms) and prints asynchronously, so
@@ -19495,7 +20329,7 @@ fn cmd_observe_now(ctx: &ShellCtx) -> Result<(), ShellError> {
                 say_quit(ctx);
             }
             if noticed {
-                if let Some(b) = ctx.inner.try_console_read() {
+                if let Some(b) = ctx.raw_key() {
                     if ServiceContext::QUIT_KEYS.contains(&b) { quit = true; break; }
                     ctx.keep_key(b);
                 }
@@ -19527,7 +20361,7 @@ fn cmd_observe_now(ctx: &ShellCtx) -> Result<(), ShellError> {
             let _ = ctx.kill("observe-now");
         }
         if quit {
-            gs::io::println(ctx, "observe: stopped by q");
+            term::println(ctx, "observe: stopped by q");
             return Err(ShellError::Unknown);
         }
     }
@@ -19536,10 +20370,10 @@ fn cmd_observe_now(ctx: &ShellCtx) -> Result<(), ShellError> {
 
 /// This shell's own core (slot scan by name; 0 if not found). Used to place the live `observe`
 /// painter on a different core so its repaint can't starve the shell's `q`-poll.
-fn observe_shell_core(ctx: &ServiceContext) -> u32 {
+fn observe_shell_core(ctx: &ShellCtx) -> u32 {
     for slot in 0..256u32 {
         let st = ctx.task_stat(slot);
-        if st.valid && st.name_str() == "shell" { return st.core as u32; }
+        if st.valid && st.name_str() == ctx.name() { return st.core as u32; }
     }
     0
 }
@@ -19558,6 +20392,7 @@ const OBSERVE_QPOLL_MS: u64 = 30;
 /// while `observe` is up - otherwise a busy wait would peg the core and make every task on it
 /// read as ~100% in observe's own display. Then we restore the screen and our read loop resumes.
 fn cmd_observe_live(ctx: &ShellCtx) -> Result<(), ShellError> {
+    if ctx.needs_screen("observe") { return Err(ShellError::Denied); }
     let _ = ctx.kill("observe-live"); // clear any stale instance
     // Pin the painter to a DIFFERENT core than this shell. Its framebuffer-heavy repaint must not
     // share a core with this q-poll loop, or it starves `q` (the "stuck" that showed up once the
@@ -19573,7 +20408,7 @@ fn cmd_observe_live(ctx: &ShellCtx) -> Result<(), ShellError> {
         false
     };
     if !spawned && ctx.spawn("observe-live").is_err() {
-        gs::io::println(ctx, "observe: failed to spawn observe-live");
+        term::println(ctx, "observe: failed to spawn observe-live");
         return Err(ShellError::Unknown);
     }
     if let Some(slot) = find_running_slot(ctx, "observe-live") {
@@ -19610,22 +20445,22 @@ fn cmd_observe_live(ctx: &ShellCtx) -> Result<(), ShellError> {
     // the whole frame, so the prompt lands cleanly under the snapshot - every time, the way you liked it.
     // Echo stays OFF - the shell, not the kernel, owns echo.
     ctx.console_echo(false);
-    gs::io::print(ctx, "\x1b[H");
+    term::print(ctx, "\x1b[H");
     // `observe now` paints only the body; reprint the live view's title bar above it so the exit
     // snapshot is the WHOLE frame - top not cut off, a faithful freeze of what you were watching. These
     // two strings are byte-for-byte the painter's (services/observe title bar); \x1b[K clears whatever
     // the partial frame left on these two rows. (The first said `[q] quit` where the painter says
     // `(q to quit)`, so the frozen frame differed from the one being watched - `backlog/fixed/80` H21.)
-    gs::io::print(ctx, "observe - live                                      (q to quit)\x1b[K\r\n");
-    gs::io::print(ctx, "================================================================\x1b[K\r\n");
+    term::print(ctx, "observe - live                                      (q to quit)\x1b[K\r\n");
+    term::print(ctx, "================================================================\x1b[K\r\n");
     let r = cmd_observe_now(ctx);
-    gs::io::print(ctx, "\x1b[J\x1b[?25h");
+    term::print(ctx, "\x1b[J\x1b[?25h");
     r
 }
 
 /// Slot of a just-spawned, still-live service by name (not a killed/dead one),
 /// waiting briefly for it to appear. `None` if it never shows up.
-fn find_running_slot(ctx: &ServiceContext, name: &str) -> Option<u32> {
+fn find_running_slot(ctx: &ShellCtx, name: &str) -> Option<u32> {
     for _ in 0..2000u32 {
         gs::task::yield_now(ctx);
         for slot in 0..256u32 {
@@ -19681,12 +20516,12 @@ fn session_critical_msg(name: &str) -> Option<&'static str> {
 }
 
 /// Print `prefix` followed by `name` as one console line.
-fn report(ctx: &ServiceContext, prefix: &str, name: &str) {
+fn report(ctx: &ShellCtx, prefix: &str, name: &str) {
     let mut buf = [0u8; 96];
     let mut pos = 0usize;
     write_bytes(&mut buf, &mut pos, prefix.as_bytes());
     write_bytes(&mut buf, &mut pos, name.as_bytes());
-    gs::io::println(ctx, core::str::from_utf8(&buf[..pos]).unwrap_or(prefix));
+    term::println(ctx, core::str::from_utf8(&buf[..pos]).unwrap_or(prefix));
 }
 
 /// The most items one comma list takes (`spawn a,b,c`, `delete /a,/b`, ...).
@@ -19702,12 +20537,12 @@ const ALL_SERVICES_MAX: usize = 34;
 /// item failed. The comma-list forms of `spawn`, `kill`, `restart`, `mkdir`, `delete` and `fmt` each
 /// had their own loop that dropped every item past the sixteenth without a word and returned Ok
 /// whatever happened (`backlog/fixed/80` H10, H20) - so `assert ok delete /a,/b` held for a delete that failed.
-fn run_list<F: FnMut(&str) -> Result<(), ShellError>>(ctx: &ServiceContext, verb: &str, list: &str, mut one: F)
+fn run_list<F: FnMut(&str) -> Result<(), ShellError>>(ctx: &ShellCtx, verb: &str, list: &str, mut one: F)
     -> Result<(), ShellError>
 {
     let items = list.split(',').filter(|s| !s.is_empty()).count();
     if items > LIST_MAX {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "{}: the list has {} items and one command takes at most {} - nothing was done", verb, items, LIST_MAX));
         return Err(ShellError::Unknown);
     }
@@ -19716,13 +20551,13 @@ fn run_list<F: FnMut(&str) -> Result<(), ShellError>>(ctx: &ServiceContext, verb
         if one(s).is_err() { failed += 1; }   // report each; a failure does NOT abort the rest
     }
     if failed > 0 {
-        gs::io::println_fmt(ctx, format_args!("{}: {} of {} failed", verb, failed, items));
+        term::println_fmt(ctx, format_args!("{}: {} of {} failed", verb, failed, items));
         return Err(ShellError::Unknown);
     }
     Ok(())
 }
 
-fn cmd_spawn(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
+fn cmd_spawn(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     // `spawn a,b,c` is a comma list; a single name behaves EXACTLY as before. (No `all-services` for
     // spawn - system services are supervisor-owned; this is for demo/app services like `ping,pong`.)
     if name.contains(',') {
@@ -19733,13 +20568,13 @@ fn cmd_spawn(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
 
 /// Start ONE service, with the observe / core-service / already-running guards. Used directly for a bare
 /// `spawn <svc>` and per-segment by the comma-list path in cmd_spawn.
-fn spawn_one(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
+fn spawn_one(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     if is_observe_variant(name) {
-        gs::io::println(ctx, OBSERVE_HINT);
+        term::println(ctx, OBSERVE_HINT);
         return Err(ShellError::Unknown);
     }
     if is_core_service(name) {
-        gs::io::println(ctx, PROTECTED_MSG);
+        term::println(ctx, PROTECTED_MSG);
         return Err(ShellError::Denied);
     }
     if slot_of(ctx, name).is_some() {
@@ -19761,9 +20596,9 @@ fn spawn_one(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
 /// a probe message through it. Phase 0 did this through the `SpawnReturningEndpoint` syscall, the seam
 /// the supervisor's `name → cap` map was then built on; the diagnostic now goes through the supervisor
 /// (see the comment in the body).
-fn cmd_spawncap(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
+fn cmd_spawncap(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     if is_core_service(name) {
-        gs::io::println(ctx, PROTECTED_MSG);
+        term::println(ctx, PROTECTED_MSG);
         return Err(ShellError::Denied);
     }
     // Through the SUPERVISOR, which is where a grantable cap to a spawned service comes from now:
@@ -19777,17 +20612,17 @@ fn cmd_spawncap(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
             let r = gs::ipc::try_send_to(ctx, h, &Message::from_bytes(&[0x01]));
             gs::cap::remove(ctx, h);   // reclaim the probe endpoint cap (no leak)
             match r {
-                Ok(())  => { gs::io::println_fmt(ctx, format_args!("spawncap: {} - endpoint cap acquired; send Ok", name)); Ok(()) }
-                Err(_)  => { gs::io::println_fmt(ctx, format_args!("spawncap: {} - cap acquired but send failed", name)); Err(ShellError::Unknown) }
+                Ok(())  => { term::println_fmt(ctx, format_args!("spawncap: {} - endpoint cap acquired; send Ok", name)); Ok(()) }
+                Err(_)  => { term::println_fmt(ctx, format_args!("spawncap: {} - cap acquired but send failed", name)); Err(ShellError::Unknown) }
             }
         },
         Ok(None) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "spawncap: {} - spawned, but it has no recv endpoint to hand back", name));
             Err(ShellError::Unknown)
         }
         Err(_) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "spawncap: could not acquire endpoint cap for {} (cap not held / spawn failed / no endpoint)", name));
             Err(ShellError::Unknown)
         }
@@ -19800,7 +20635,7 @@ fn cmd_spawncap(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
 /// "pong: received …". This proves a spawner-supplied cap is installed into the child and the child
 /// uses it - the seam by which the supervisor (not the kernel) owns naming. The installer is the
 /// supervisor now, not this shell (see the comment in the body).
-fn cmd_spawnwired(ctx: &ServiceContext) -> Result<(), ShellError> {
+fn cmd_spawnwired(ctx: &ShellCtx) -> Result<(), ShellError> {
     // The shell installs no cap itself: `pong`'s image belongs to the supervisor, so the supervisor,
     // as its spawner, wires the cap into `greet`.
     // Ask the SUPERVISOR to spawn `greet` wired to `pong`. It installs pong's cap from its name-cap
@@ -19818,8 +20653,8 @@ fn cmd_spawnwired(ctx: &ServiceContext) -> Result<(), ShellError> {
     }
     match ctx.spawn_via_supervisor("greet", 0xFFFF, &["pong"]) {
         Ok(cap)  => {
-            if let Some(c) = cap { gs::cap::remove(ctx, gs::cap::Cap::from(c)); } gs::io::println(ctx, "spawnwired: greet wired to pong via a passed cap (watch for pong: received)"); Ok(()) }
-        Err(_) => { gs::io::println(ctx, "spawnwired: supervisor could not spawn greet wired to pong"); Err(ShellError::Unknown) }
+            if let Some(c) = cap { gs::cap::remove(ctx, gs::cap::Cap::from(c)); } term::println(ctx, "spawnwired: greet wired to pong via a passed cap (watch for pong: received)"); Ok(()) }
+        Err(_) => { term::println(ctx, "spawnwired: supervisor could not spawn greet wired to pong"); Err(ShellError::Unknown) }
     }
 }
 
@@ -19832,7 +20667,7 @@ const MAX_STAGES: usize = 8;
 /// shell's endpoint until the service sends an EOT (0x04), then the service is reaped. Whole-
 /// buffer messaging (≤ one message each way) keeps the bounded queues deadlock-free (§8.9).
 fn drain_service(ctx: &ShellCtx, svc: &str, input: Option<&[u8]>, out: &mut Cap) -> bool {
-    !matches!(drain_service_with(ctx, svc, &["shell"], input, out, FILTER_WAIT_SECS, None, None), Drained::Failed)
+    !matches!(drain_service_with(ctx, svc, &[ctx.name()], input, out, FILTER_WAIT_SECS, None, None), Drained::Failed)
 }
 
 /// How a [`drain_service_with`] ended. Each way but `Eot` has already been said on the console; the
@@ -19873,7 +20708,7 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     // many. Refuse a larger buffer LOUDLY rather than silently clipping it to 4 KiB (§3.12).
     if let Some(inp) = input {
         if inp.len() > PIPE_MSG_MAX {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "pipe: stage too large ({} bytes) for the '{}' filter - max {} KiB until pipe streaming",
                 inp.len(), svc, PIPE_MSG_MAX / 1024));
             return Drained::Failed;
@@ -19898,7 +20733,7 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
         }
     };
     if !spawned {
-        gs::io::println_fmt(ctx, format_args!("pipe: failed to spawn '{}'", svc));
+        term::println_fmt(ctx, format_args!("pipe: failed to spawn '{}'", svc));
         return Drained::Failed;
     }
     // One `[q] quit` for the whole stage: the registration wait below and the drain after it share it.
@@ -19916,14 +20751,14 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
                 // 64-slot cap table, making live services look unreachable ("storage unavailable").
                 gs::cap::remove(ctx, h);
                 if !fed {
-                    gs::io::println_fmt(ctx, format_args!(
+                    term::println_fmt(ctx, format_args!(
                         "pipe: failed to send input to '{}' (it died after registering?)", svc));
                     let _ = ctx.kill(svc);
                     return Drained::Failed;
                 }
             }
             Sink::Aborted => {
-                gs::io::println(ctx, "pipe: aborted");
+                term::println(ctx, "pipe: aborted");
                 let _ = ctx.kill(svc);
                 return Drained::Failed;
             }
@@ -19931,7 +20766,7 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
                 // Distinct, honest wording: a registration TIMEOUT (filter never became ready) is
                 // not "not a filter". The new phrasing also tells stale-image runs apart - if this
                 // text ever changes on hardware, the new shell is running (§26.7 loud failure).
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "pipe: '{}' never registered an input endpoint (waited ~{}s) - not a filter, or it failed to start",
                     svc, FILTER_WAIT_SECS));
                 let _ = ctx.kill(svc);
@@ -19956,8 +20791,26 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     // magic (2026-10-19). Set aside and counted, never shown as the answer.
     let mut stray = 0u32;
     for _ in 0..512 {
-        let got = recv_quittable(ctx, wait_secs, &noticed, keep.unwrap_or(&|_| {}));
+        // A STAGE THAT DIED IS NOT WAITED FOR. This waited the whole bound for a program that could no longer answer:
+        // two minutes for each `godspeed` command whose package manager had crashed, which reads as a hang
+        // (`backlog/fixed/169`). What it sent before it died is in the queue already, so one look after seeing it gone is
+        // enough.
+        let mut left = wait_secs;
+        let mut gone = false;
+        let got = loop {
+            let slice = left.min(STAGE_LOOK_SECS);
+            match recv_quittable(ctx, slice, &noticed, keep.unwrap_or(&|_| {})) {
+                ReqOutcome::Timeout if gone => break ReqOutcome::Timeout,
+                ReqOutcome::Timeout if !task_running(ctx, svc) => { gone = true; left = 1; }
+                ReqOutcome::Timeout if left > slice => left -= slice,
+                other => break other,
+            }
+        };
         match got {
+            ReqOutcome::Timeout if gone => {
+                term::println_fmt(ctx, format_args!("pipe: '{}' ended before it finished answering", svc));
+                break;
+            }
             ReqOutcome::Reply(msg) => {
                 let p = msg.payload_bytes();
                 if p == [PIPE_EOT] { how = Drained::Eot; break; }
@@ -19972,9 +20825,9 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
                 out.push(p);
                 if out.overflow { how = Drained::Overflow; break; }
             }
-            ReqOutcome::Aborted => { gs::io::println(ctx, "pipe: aborted"); how = Drained::Aborted; break; }
+            ReqOutcome::Aborted => { term::println(ctx, "pipe: aborted"); how = Drained::Aborted; break; }
             ReqOutcome::Timeout => {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "pipe: '{}' stopped sending without EOT (waited ~{}s) - it may have failed mid-stream",
                     svc, wait_secs));
                 break;
@@ -19993,7 +20846,7 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
         }
     }
     let _ = ctx.kill(svc);
-    if out.overflow { gs::io::println(ctx, "pipe: pipe output exceeded the buffer (truncated)"); }
+    if out.overflow { term::println(ctx, "pipe: pipe output exceeded the buffer (truncated)"); }
     how
 }
 
@@ -20013,7 +20866,7 @@ fn spawn_watched(ctx: &ShellCtx, svc: &str, peers: &[&str], secs: i64) -> bool {
         Ok(r) => {
             // WHY the supervisor refused an installed program: its check from the disk said, after the status.
             let why = r.payload_bytes().get(1..).and_then(|w| core::str::from_utf8(w).ok()).filter(|w| !w.is_empty());
-            if let Some(why) = why { gs::io::println_fmt(ctx, format_args!("{}: not run - {}", svc, why)); }
+            if let Some(why) = why { term::println_fmt(ctx, format_args!("{}: not run - {}", svc, why)); }
             false
         }
         Err(_) => false,
@@ -20057,7 +20910,7 @@ fn installed_utility(ctx: &ShellCtx, cmd: &str) -> Option<(String8L, bool)> {
         }
     }
     if many {
-        gs::io::println_fmt(ctx, format_args!("{}: two installed utilities have that name - type it as publisher/name", cmd));
+        term::println_fmt(ctx, format_args!("{}: two installed utilities have that name - type it as publisher/name", cmd));
         return None;
     }
     found
@@ -20075,8 +20928,9 @@ mod installed_state {
 /// the app's keys and the next command fought over one ring.
 fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
     use godspeed_supcmd::{death, supcmd};
+    if ctx.needs_screen(task) { return Err(ShellError::Denied); }
     if !spawn_watched(ctx, task, &["shell"], UTILITY_START_SECS) {
-        gs::io::println_fmt(ctx, format_args!("{}: could not be started", task));
+        term::println_fmt(ctx, format_args!("{}: could not be started", task));
         return Err(ShellError::Unknown);
     }
     let noticed = core::cell::Cell::new(false);
@@ -20086,13 +20940,13 @@ fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
                 && gs::ipc::send_to(ctx, h, &Message::from_bytes(&[PIPE_EOT])).is_ok();
             gs::cap::remove(ctx, h);
             if !fed {
-                gs::io::println_fmt(ctx, format_args!("{}: its arguments could not be sent - ended", task));
+                term::println_fmt(ctx, format_args!("{}: its arguments could not be sent - ended", task));
                 let _ = ctx.kill(task);
                 return Err(ShellError::Unknown);
             }
         }
         _ => {
-            gs::io::println_fmt(ctx, format_args!("{}: never became ready - ended", task));
+            term::println_fmt(ctx, format_args!("{}: never became ready - ended", task));
             let _ = ctx.kill(task);
             return Err(ShellError::Unknown);
         }
@@ -20131,11 +20985,11 @@ fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
         if b.len() >= 23 && b[13] == death::EXITED {
             let status = u64::from_le_bytes([b[15], b[16], b[17], b[18], b[19], b[20], b[21], b[22]]);
             if status != 0 {
-                gs::io::println_fmt(ctx, format_args!("{}: ended with status {}", task, status));
+                term::println_fmt(ctx, format_args!("{}: ended with status {}", task, status));
                 return Err(ShellError::Unknown);
             }
         } else if b.len() >= 14 && b[13] == death::FAULT {
-            gs::io::println_fmt(ctx, format_args!("{}: ended by a fault - the console is the shell's again", task));
+            term::println_fmt(ctx, format_args!("{}: ended by a fault - the console is the shell's again", task));
             return Err(ShellError::Unknown);
         }
     }
@@ -20148,7 +21002,7 @@ fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
 fn run_utility(ctx: &ShellCtx, task: &str, args: &str, out: &mut Out) -> Result<(), ShellError> {
     use godspeed_supcmd::{death, supcmd};
     let mut cap = Cap::new();
-    let how = drain_stage(ctx, task, &["shell"], Some(args.as_bytes()), &mut cap, FILTER_WAIT_SECS, None, None, 1000);
+    let how = drain_stage(ctx, task, &[ctx.name()], Some(args.as_bytes()), &mut cap, FILTER_WAIT_SECS, None, None, 1000);
     out.put_bytes(ctx, &cap.buf[..cap.len]);
     if !matches!(how, Drained::Eot) { return Err(ShellError::Unknown); }
     // How it ended: the supervisor keeps the newest death per name (`supcmd::DEATH`).
@@ -20162,11 +21016,11 @@ fn run_utility(ctx: &ShellCtx, task: &str, args: &str, out: &mut Out) -> Result<
     if b.len() >= 23 && b[13] == death::EXITED {
         let status = u64::from_le_bytes([b[15], b[16], b[17], b[18], b[19], b[20], b[21], b[22]]);
         if status == 0 { return Ok(()); }
-        gs::io::println_fmt(ctx, format_args!("{}: ended with status {}", task, status));
+        term::println_fmt(ctx, format_args!("{}: ended with status {}", task, status));
         return Err(ShellError::Unknown);
     }
     // It did not end itself within the grace the drain gave it, so the shell ended it.
-    gs::io::println_fmt(ctx, format_args!("{}: did not end by itself after its output - ended", task));
+    term::println_fmt(ctx, format_args!("{}: did not end by itself after its output - ended", task));
     Err(ShellError::Unknown)
 }
 
@@ -20195,7 +21049,7 @@ fn is_producer_builtin(name: &str) -> bool {
     // a few times: `help | write /big.txt; help | write append /big.txt; …`.
     matches!(name, "read" | "echo" | "tree" | "input"
                  | "about" | "version" | "whatis" | "mem" | "cores" | "date" | "net" | "ping" | "sock" | "help" | "pwd"
-                 | "wifi" | "audio" | "hardware" | "random" | "tcp" | "churn" | "session")
+                 | "wifi" | "audio" | "remote" | "hardware" | "random" | "tcp" | "churn" | "session")
 }
 
 /// Which `wifi` verbs may start a pipe: the REPORTS, whose value is their output (`utilities/56_wifi.md`
@@ -20223,6 +21077,8 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
     match cmd {
         "wifi" => wifi_pipe_refusal(arg),
         "audio" => audio_pipe_refusal(arg),
+        "remote" if matches!(arg.trim(), "status" | "keys" | "config" | "version") => None,
+        "remote" => Some("pipe: pipe a report: remote status, keys or config"),
         "godspeed" => match (arg.split_whitespace().next(), arg.split_whitespace().nth(1)) {
             (Some("fetch" | "remove" | "install" | "uninstall" | "upgrade"), _) | (Some("trust"), Some("reset" | "add" | "remove")) => Some("pipe: 'godspeed fetch', 'remove', 'install', 'uninstall', 'upgrade', 'trust reset', 'trust add' and 'trust remove' are actions, not reports, so they cannot start a pipe - the reports are: godspeed search, info, inspect, list, plan, resolve, verify, trust, registry, config and check"),
             (Some("config"), _) | (Some("check"), None) | (Some("registry"), _) | (Some("search"), _) | (Some("info"), _) | (Some("list"), _)
@@ -20234,12 +21090,78 @@ fn producer_refusal(cmd: &str, arg: &str) -> Option<&'static str> {
             (Some("inspect"), _) => Some("pipe: in a pipe, name the package file by its full path, as in godspeed inspect /users/default/hello-0.3.0.gsp"),
             _ => Some("pipe: pipe a report: godspeed search, info, inspect, list, plan, resolve, registry, config or check"),
         },
+        "drives" if arg.trim().is_empty() => None,
+        "drives" => Some("pipe: pipe a report: drives, drives check or drives scrub"),
         "churn" if arg.split_whitespace().next() == Some("verify") => None,
         "session" if arg.trim().is_empty() => None,
         "session" => Some("pipe: 'session forget' and 'session clear' are actions - the listing is the report: session | match <name>"),
         "churn" => Some("pipe: only 'churn verify' is a report - 'churn <seconds>', 'tear' and 'reset' are actions and cannot start a pipe"),
         _ => None,
     }
+}
+
+/// A report that prints straight to the console, and so starts a pipe by having its lines kept (`run_tapped`): every
+/// command's `help` and `version`, the reports of commands that mostly act, and a filter given its own file.
+fn is_tapped(cmdline: &str) -> bool {
+    let (cmd, arg) = split_first(cmdline.trim());
+    let (sub, rest) = split_first(arg.trim());
+    // `echo help` and `input help` are the word itself in a pipe, as they always were.
+    if is_util(cmd) && cmd != "echo" && cmd != "input" {
+        if rest.is_empty() && (sub == "help" || sub == "version") { return true; }
+        if rest.trim() == "help" && SUBCMD_FIRST.iter().any(|(c, ws)| *c == cmd && ws.contains(&sub)) { return true; }
+    }
+    match cmd {
+        "drives" => matches!(sub, "check" | "scrub"),
+        "events" => sub == "status",
+        "trace" => matches!(sub, "blocked" | "chain" | "endpoint"),
+        "shutdown" | "reboot" => sub == "status",
+        "gpio" => sub == "read",
+        "fmt" => sub == "check",
+        "match" | "count" | "sort" | "first" | "last" => !sub.is_empty(),
+        _ => false,
+    }
+}
+
+/// Run a report `is_tapped` names with its lines going to `out`. False when it failed, and then what it said is in
+/// `out` for the caller to show: an error is not data.
+#[inline(never)]
+fn run_tapped(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool {
+    if !ctx.tap.start(ctx) {
+        term::println(ctx, "pipe: no memory for this report");
+        return false;
+    }
+    let ok = tapped_report(ctx, cwd, cmdline.trim());
+    let cut = ctx.tap.stop(&mut |b| out.put_bytes(ctx, b));
+    if cut { term::println(ctx, "pipe: producer output exceeded the pipe buffer (truncated)"); }
+    ok
+}
+
+#[inline(never)]
+fn tapped_report(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str) -> bool {
+    let mut args = [""; MAX_ARGS];
+    let argc = tokenize(cmdline, &mut args);
+    let (cmd, arg) = split_first(cmdline);
+    match (cmd, args[1], argc) {
+        (_, "help", 2) => return util_help(ctx, cmd),
+        (_, "version", 2) => { util_version(ctx, cmd); return true; }
+        (_, sub, 3) if args[2] == "help" && is_util(cmd) && sub_help(ctx, cmd, sub) => return true,
+        _ => {}
+    }
+    match cmd {
+        "drives" => cmd_drives(ctx, &args, argc),
+        "events" => cmd_events(ctx, arg),
+        "trace" => cmd_trace(ctx, arg),
+        "shutdown" => cmd_power(ctx, PowerAct::SHUTDOWN, args[1]),
+        "reboot" => cmd_power(ctx, PowerAct::REBOOT, args[1]),
+        "gpio" => cmd_gpio(ctx, args[1], args[2]),
+        "fmt" => cmd_fmt(ctx, cwd, arg),
+        "match" => cmd_match(ctx, cwd, &args, argc),
+        "count" => cmd_count(ctx, cwd, &args, argc),
+        "sort" => cmd_sort(ctx, cwd, &args, argc),
+        "first" => cmd_take(ctx, cwd, &args, argc, false),
+        "last" => cmd_take(ctx, cwd, &args, argc, true),
+        _ => Err(ShellError::Unknown),
+    }.is_ok()
 }
 
 /// Producer SERVICES that emit without needing input, so they can start a pipe (and follow the
@@ -20274,7 +21196,7 @@ fn run_producer(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool
         "tree"         => { let _ = cmd_tree(ctx, cwd, arg, out); }
         "pwd"          => out.line(ctx, cwd.as_str()),
         // Info/display commands - text emitters, capturable to a file.
-        "about"        => { let _ = cmd_about(ctx, out); }
+        "about"        => return cmd_about(ctx, arg, out).is_ok(),
         "version"      => { let _ = cmd_version_os(ctx, out); }
         "whatis"       => { let _ = cmd_whatis(ctx, arg, out); }
         "mem"          => { let _ = cmd_mem(ctx, out); }
@@ -20283,6 +21205,7 @@ fn run_producer(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool
         "net"          => { let _ = cmd_net(ctx, arg, out); }
         "wifi"         => return cmd_wifi(ctx, arg, out).is_ok(),
         "audio"        => return cmd_audio(ctx, cwd, arg, out).is_ok(),
+        "remote"       => return cmd_remote(ctx, cwd, arg, out).is_ok(),
         "hardware"     => return cmd_hardware(ctx, cwd, arg, out).is_ok(),
         "random"       => { let _ = cmd_random(ctx, arg, out); }
         "tcp"          => {
@@ -20310,19 +21233,20 @@ fn run_producer(ctx: &ShellCtx, cwd: &Cwd, cmdline: &str, out: &mut Out) -> bool
 /// (the shell pipe stack-overflow lesson, `docs/pipes.md`). Returns true on success.
 fn run_captured(ctx: &ShellCtx, cwd: &Cwd, inner: &str, out: &mut Out) -> bool {
     let inner = inner.trim();
-    if inner.is_empty() { gs::io::println(ctx, "gsh: $( ) needs a command"); return false; }
+    if inner.is_empty() { term::println(ctx, "gsh: $( ) needs a command"); return false; }
     // A PIPELINE capture would stack its 128 KiB of pipe buffers on top of the interpreter's live
     // frame and overflow the bounded 256 KiB user stack (the nested-capture trap,
     // the shell pipe stack-overflow lesson, `docs/pipes.md`). Refuse it loudly and point at the file-staging idiom: run the
     // pipeline to a file, then capture the file with `$(read …)` (materialize, then capture).
     if inner.contains('|') {
-        gs::io::println(ctx, "gsh: $( ) cannot capture a pipeline (bounded stack). Stage it: 'greet | count | write /t.txt' then 'let n = $(read /t.txt)'");
+        term::println(ctx, "gsh: $( ) cannot capture a pipeline (bounded stack). Stage it: 'greet | count | write /t.txt' then 'let n = $(read /t.txt)'");
         return false;
     }
+    if is_tapped(inner) { return run_tapped(ctx, cwd, inner, out); }
     let (c0, rest) = split_first(inner);
     if is_producer_builtin(c0) {
         if let Some(why) = producer_refusal(c0, rest) {
-            gs::io::println(ctx, why);
+            term::println(ctx, why);
             return false;
         }
         return run_producer(ctx, cwd, inner, out);
@@ -20334,7 +21258,7 @@ fn run_captured(ctx: &ShellCtx, cwd: &Cwd, inner: &str, out: &mut Out) -> bool {
         out.put_bytes(ctx, cap.bytes());
         return true;
     }
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "gsh: cannot capture '{}' with $( ) - pipe it (e.g. '{} | count') or use a producer", c0, c0));
     false
 }
@@ -20398,7 +21322,8 @@ fn parse_write_mode(arg: &str) -> (WriteMode, &str) {
     (WriteMode::Overwrite, arg)
 }
 
-const WRITE_TMP: &[u8] = b"/system/scratch/shell/write.tmp"; // append/prepend staging file
+/// The append/prepend staging file.
+fn write_tmp(ctx: &ShellCtx) -> &'static [u8] { scratch!(ctx, "/write.tmp").as_bytes() }
 
 /// Read exactly `out.len()` bytes from `path` at byte `off`, looping `read_at`. False on short read.
 fn read_file_exact(ctx: &ShellCtx, path: &[u8], off: usize, out: &mut [u8]) -> bool {
@@ -20444,49 +21369,42 @@ fn stream_overwrite(ctx: &ShellCtx, p: &[u8], data: &[u8]) {
         let mut g = ctx.fs();
         let r = g.write(p, data);
         match r {
-            Ok(()) => gs::io::println_fmt(ctx, format_args!("piped {} bytes → {}", data.len(), str_of(p))),
+            Ok(()) => term::println_fmt(ctx, format_args!("piped {} bytes → {}", data.len(), str_of(p))),
             // A LOST REPLY IS NOT A FAILED WRITE, and neither is an fs that died holding the request
             // (PeerDied). The bytes may be on the disk; saying the write failed would send the operator
             // to re-run a pipe that already ran.
             Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) =>
-                gs::io::println(ctx, "pipe: OUTCOME UNKNOWN - no answer came back (a lost reply, or fs died holding it); the write MAY HAVE LANDED. Check with `read`"),
-            Err(gs::Error::NoFilesystem) => gs::io::println(ctx, "no filesystem - run 'drives flash' first"),
+                term::println(ctx, "pipe: OUTCOME UNKNOWN - no answer came back (a lost reply, or fs died holding it); the write MAY HAVE LANDED. Check with `read`"),
+            Err(gs::Error::NoFilesystem) => term::println(ctx, "no filesystem - run 'drives flash' first"),
             Err(gs::Error::Unavailable) =>
-                gs::io::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)"),
+                term::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)"),
             Err(_) if said_stopped(ctx, "pipe", "the file may be incomplete") => {}
             Err(_) => {
                 let why = g.reason();
                 if why.is_empty() {
-                    gs::io::println(ctx, "pipe: write failed (bad path, or parent missing?)");
+                    term::println(ctx, "pipe: write failed (bad path, or parent missing?)");
                 } else {
-                    gs::io::println_fmt(ctx, format_args!("pipe: write failed - {}", why));
+                    term::println_fmt(ctx, format_args!("pipe: write failed - {}", why));
                 }
             }
         }
         ctx.fs_tag.set(g.tag());
         return;
     }
-    if !fs_write_new(ctx, p, data.len() as u64) {
-        if !said_stopped(ctx, "pipe", "") {
-            gs::io::println(ctx, "pipe: write failed (bad path, or parent missing?)");
+    if !fs_write_all(ctx, p, data) {
+        if !said_stopped(ctx, "pipe", "the file may be incomplete") {
+            let why = ctx.last_write_err.borrow();
+            term::println_fmt(ctx, format_args!("pipe: write failed - {}",
+                why.get().unwrap_or("bad path, or parent missing?")));
         }
         return;
     }
-    let mut off = 0usize;
-    while off < data.len() {
-        let end = (off + IO_CHUNK).min(data.len());
-        if !fs_write_at(ctx, p, off as u64, &data[off..end]) {
-            gs::io::println(ctx, "pipe: write failed mid-stream");
-            return;
-        }
-        off = end;
-    }
-    gs::io::println_fmt(ctx, format_args!("piped {} bytes → {}", data.len(), str_of(p)));
+    term::println_fmt(ctx, format_args!("piped {} bytes → {}", data.len(), str_of(p)));
 }
 
 /// Append or prepend `new` to file `p`, streaming through a temp file: the original is read (via
 /// `read_at`) while the combined content `[old|new]` (append) or `[new|old]` (prepend) is written
-/// to `WRITE_TMP`, which then atomically replaces the target. Constant memory (one IO_CHUNK
+/// to `write_tmp`, which then atomically replaces the target. Constant memory (one IO_CHUNK
 /// scratch), any file size. `prepend` is a **full-file rewrite** - there is no insert-at-front in
 /// the filesystem - so it costs the same as rewriting the file (honest, §26.7). True on success.
 #[inline(never)]
@@ -20504,7 +21422,7 @@ fn fs_stream_combine(ctx: &ShellCtx, p: &[u8], new: &[u8], prepend: bool) -> boo
         Some((sz, _)) => sz as usize,
         None if sh_fs_answered(ctx, p) => 0,
         None => {
-            gs::io::println(ctx, "write: cannot stat the target - ABORTING, nothing was changed");
+            term::println(ctx, "write: cannot stat the target - ABORTING, nothing was changed");
             return false;
         }
     };
@@ -20512,7 +21430,8 @@ fn fs_stream_combine(ctx: &ShellCtx, p: &[u8], new: &[u8], prepend: bool) -> boo
     if total == 0 {
         return sh_write(ctx, p, &[]);
     }
-    if !ensure_scratch(ctx) || !fs_write_new(ctx, WRITE_TMP, total as u64) { return false; }
+    if !ensure_scratch(ctx) { return false; }
+    let Some(mark) = fs_write_new(ctx, write_tmp(ctx), total as u64) else { return false };
     // Ordered segments: prepend = [new (mem) | old (disk)]; append = [old (disk) | new (mem)].
     let (first_len, first_is_new) = if prepend { (new.len(), true) } else { (old_size, false) };
     let mut off = 0usize;
@@ -20538,11 +21457,13 @@ fn fs_stream_combine(ctx: &ShellCtx, p: &[u8], new: &[u8], prepend: bool) -> boo
             }
             i += take;
         }
-        if !fs_write_at(ctx, WRITE_TMP, off as u64, &chunk[..n]) { return false; }
+        if !fs_write_at(ctx, write_tmp(ctx), off as u64, &chunk[..n]) { return false; }
         off += n;
     }
+    // Before the old file goes: a temp file with a hole in it must not take its place.
+    if fs_write_done(ctx, mark).is_err() { return false; }
     let _ = sh_delete(ctx, p);
-    sh_move(ctx, WRITE_TMP, p)
+    sh_move(ctx, write_tmp(ctx), p)
 }
 
 /// The `write` pipe sink: `… | write [append|prepend] <path>`. Parses the mode (plain overwrites),
@@ -20550,7 +21471,7 @@ fn fs_stream_combine(ctx: &ShellCtx, p: &[u8], new: &[u8], prepend: bool) -> boo
 fn pipe_write(ctx: &ShellCtx, cwd: &Cwd, arg: &str, data: &[u8]) {
     let (mode, parg) = parse_write_mode(arg);
     let (pstr, _) = split_first(parg);
-    if pstr.is_empty() { gs::io::println(ctx, "pipe: write needs a file path"); return; }
+    if pstr.is_empty() { term::println(ctx, "pipe: write needs a file path"); return; }
     let mut buf = [0u8; PATH_MAX];
     let path = match resolve_or_err(ctx, cwd, pstr, &mut buf) { Some(p) => p, None => return };
     let mut pbuf = [0u8; PATH_MAX];
@@ -20562,10 +21483,10 @@ fn pipe_write(ctx: &ShellCtx, cwd: &Cwd, arg: &str, data: &[u8]) {
         WriteMode::Append | WriteMode::Prepend => {
             let prepend = mode == WriteMode::Prepend;
             if fs_stream_combine(ctx, p, data, prepend) {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "{} {} bytes → {}", if prepend { "prepended" } else { "appended" }, data.len(), str_of(p)));
             } else if !said_stopped(ctx, "pipe", "the file is as it was, or holds the whole change - never half (`read` it)") {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "pipe: write {} failed (storage, or bad path?)", if prepend { "prepend" } else { "append" }));
             }
         }
@@ -20581,7 +21502,7 @@ enum Sink { Found(gs::cap::Cap), TimedOut, Aborted }
 /// `gs::call::NOTICE_AFTER_SECS` it prints `[q] quit` (once per `noticed`, which the stage's drain
 /// shares) and from then on reads the console, `q` ending it and any other key going to `keep`. It
 /// reads no key before the notice, so a key typed ahead is not taken from the next command.
-fn lookup_sink(ctx: &ServiceContext, sink: &str, noticed: &core::cell::Cell<bool>, keep: &dyn Fn(u8)) -> Sink {
+fn lookup_sink(ctx: &ShellCtx, sink: &str, noticed: &core::cell::Cell<bool>, keep: &dyn Fn(u8)) -> Sink {
     // A freshly-spawned filter registers its input endpoint only once it actually RUNS - which on
     // real multi-core hardware is up to ~1 s after spawn (it's on another core and hasn't been
     // scheduled yet). Retry until it appears, bounded by REAL wall-clock time (the RTC).
@@ -20599,7 +21520,7 @@ fn lookup_sink(ctx: &ServiceContext, sink: &str, noticed: &core::cell::Cell<bool
         let elapsed = gs::task::epoch_secs_monotonic(ctx) - t0;
         if !noticed.get() && elapsed >= gs::call::NOTICE_AFTER_SECS {
             noticed.set(true);
-            gs::io::println(ctx, "  [q] quit");
+            term::println(ctx, "  [q] quit");
         }
         if noticed.get() {
             while let Some(b) = ctx.try_console_read() {
@@ -20616,6 +21537,8 @@ fn lookup_sink(ctx: &ServiceContext, sink: &str, noticed: &core::cell::Cell<bool
 /// register its input endpoint. ~5 s - comfortably over the observed worst-case first-run latency
 /// (~1 s) on the T630 under selfcheck load, with margin.
 const FILTER_WAIT_SECS: i64 = 5;
+/// How often a wait for a stage's output looks whether the stage is still running.
+const STAGE_LOOK_SECS: i64 = 5;
 
 /// Does this line READ a secret (`input secret ...`, incl. `$(input secret ...)`)? Such a line is never
 /// saved to the recall ring or /users/default/history (§8 secret taint) - a password recovered on up-arrow would
@@ -20652,7 +21575,7 @@ fn kill_list(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     let mut n = 0usize;
     let items = name.split(',').filter(|s| !s.is_empty()).count();
     if name != "all-services" && items > LIST_MAX {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "kill: the list has {} items and one command takes at most {} - nothing was done", items, LIST_MAX));
         return Err(ShellError::Unknown);
     }
@@ -20660,7 +21583,7 @@ fn kill_list(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
         let names = match managed.as_ref().map(|m| m.payload_bytes()) {
             Some(p) if p.first() == Some(&supcmd::OK) => p,
             _ => {
-                gs::io::println(ctx, "kill all-services: the supervisor did not say which services it runs - nothing was done");
+                term::println(ctx, "kill all-services: the supervisor did not say which services it runs - nothing was done");
                 return Err(ShellError::Unknown);
             }
         };
@@ -20678,13 +21601,13 @@ fn kill_list(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
         }
         // A reset of part of the set is not the reset asked for: say so and do nothing.
         if wanted > n {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "kill all-services: the supervisor runs {} services and this command holds {} - nothing was done", wanted, n));
             return Err(ShellError::Unknown);
         }
         segs[n] = "supervisor"; n += 1;   // the second pass below
         segs[n] = "shell"; n += 1;        // and LAST, the third
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "kill all-services: nuking all {} services the supervisor runs, then the supervisor and this shell (a fresh prompt returns)", n - 2));
     } else {
         for s in name.split(',') { if !s.is_empty() && n < segs.len() { segs[n] = s; n += 1; } }
@@ -20695,7 +21618,7 @@ fn kill_list(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     for &s in segs[..n].iter() { if s == "supervisor" && kill_one(ctx, s).is_err() { failed += 1; } }
     for &s in segs[..n].iter() { if s == "shell" && kill_one(ctx, s).is_err() { failed += 1; } } // never returns if it succeeds
     if failed > 0 {
-        gs::io::println_fmt(ctx, format_args!("kill: {} of {} failed", failed, n));
+        term::println_fmt(ctx, format_args!("kill: {} of {} failed", failed, n));
         return Err(ShellError::Unknown);
     }
     Ok(())
@@ -20703,13 +21626,13 @@ fn kill_list(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
 
 /// Kill ONE service, with all the session / authority guards. Used directly for a bare `kill <svc>` and
 /// per-segment by kill_list.
-fn kill_one(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
+fn kill_one(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     // The supervisor is killable from the shell now (the operator's call): the KERNEL respawns it
     // (Phase 6) and it reconciles - adopts the running services by name, respawns any that died. Only
     // `spawn`/`restart` of the supervisor stay refused (a duplicate or a self-restart of the restart
     // authority is nonsensical); a bare `kill` is the clean recycle path.
     if is_core_service(name) && name != "supervisor" {
-        gs::io::println(ctx, PROTECTED_MSG);
+        term::println(ctx, PROTECTED_MSG);
         return Err(ShellError::Denied);
     }
     if name == "shell" {
@@ -20718,18 +21641,18 @@ fn kill_one(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
         // every page fault already kills the running task), and our death notifies the supervisor,
         // which respawns us. The in-flight session is lost - a re-init, not a resume (§14.2/§25). We
         // yield forever after the kill so we never execute again as the dead instance.
-        gs::io::println(ctx, "kill shell: restarting this session - a fresh prompt is coming (in-flight state is lost)…");
+        term::println(ctx, "kill shell: restarting this session - a fresh prompt is coming (in-flight state is lost)…");
         match ctx.kill("shell") {
             Ok(())  => loop { gs::task::yield_now(ctx); },
-            Err(_)  => { gs::io::println(ctx, "kill shell: failed"); return Err(ShellError::Unknown); }
+            Err(_)  => { term::println(ctx, "kill shell: failed"); return Err(ShellError::Unknown); }
         }
     }
     if let Some(msg) = session_critical_msg(name) {
-        gs::io::println(ctx, msg);
+        term::println(ctx, msg);
         return Err(ShellError::Denied);
     }
     if is_observe_variant(name) {
-        gs::io::println(ctx, OBSERVE_HINT);
+        term::println(ctx, OBSERVE_HINT);
         return Err(ShellError::Unknown);
     }
     if slot_of(ctx, name).is_none() {
@@ -20737,7 +21660,7 @@ fn kill_one(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
         return Err(ShellError::Unknown);
     }
     if name == "supervisor" {
-        gs::io::println(ctx, "kill supervisor: the kernel respawns it (Phase 6); it reconciles - adopts the running services, respawns any that died");
+        term::println(ctx, "kill supervisor: the kernel respawns it (Phase 6); it reconciles - adopts the running services, respawns any that died");
     }
     match ctx.kill(name) {
         Ok(())  => { report(ctx, "killed: ", name); Ok(()) }
@@ -20745,7 +21668,7 @@ fn kill_one(ctx: &ServiceContext, name: &str) -> Result<(), ShellError> {
     }
 }
 
-fn cmd_restart(ctx: &ServiceContext, name: &str, core: Option<u32>) -> Result<(), ShellError> {
+fn cmd_restart(ctx: &ShellCtx, name: &str, core: Option<u32>) -> Result<(), ShellError> {
     // `restart a,b,c` restarts each per its OWN contract placement. A single `[core]` override is
     // SINGLE-service only - a list plus one core is ambiguous, so the core arg is ignored for a list.
     if name.contains(',') {
@@ -20754,19 +21677,89 @@ fn cmd_restart(ctx: &ServiceContext, name: &str, core: Option<u32>) -> Result<()
     restart_one(ctx, name, core)
 }
 
-/// Restart ONE service. Used directly for a bare `restart <svc> [core]` and per-segment by the comma-list
-/// path in cmd_restart (which passes core=None, since a list + one core is ambiguous).
-fn restart_one(ctx: &ServiceContext, name: &str, core: Option<u32>) -> Result<(), ShellError> {
+/// `restart <service> with <file>.gsp` (`utilities/12_restart.md` 2.1): the file is unpacked by the package manager's
+/// program, then the supervisor checks it, holds it in memory and restarts the service from it, answering why not when
+/// it will not. A development image only.
+#[cfg(development)]
+#[inline(never)]
+fn cmd_replace(ctx: &ShellCtx, cwd: &Cwd, name: &str, file: &str) -> Result<(), ShellError> {
+    if file.is_empty() || name.contains(',') || name.contains('/') || name.is_empty() {
+        term::println(ctx, "usage: restart <service> with <file>.gsp   (one service; plain `restart <service>` goes back)");
+        return Err(ShellError::Unknown);
+    }
     if is_core_service(name) {
-        gs::io::println(ctx, PROTECTED_MSG);
+        term::println(ctx, "restart: the supervisor cannot be replaced - it needs a new image");
         return Err(ShellError::Denied);
     }
+    if matches!(name, "fs" | "block-driver") {
+        term::println_fmt(ctx, format_args!(
+            "warning: a fault in {} can damage the disk, and neither the built-in nor a reboot mends that.", name));
+    }
+    let mut pbuf = [0u8; PATH_MAX];
+    let Some(path) = resolve_or_err(ctx, cwd, file, &mut pbuf) else { return Err(ShellError::Unknown) };
+    let path = core::str::from_utf8(path).unwrap_or("");
+    let mut q = [0u8; 512];
+    godspeed_show(ctx, fmt_into(&mut q, format_args!("replace {} {}", name, path)))?;
+    if name == "shell" { term::println(ctx, "restarting this shell - a new prompt follows"); }
+    if ask_replace(ctx, godspeed_supcmd::supcmd::REPLACE, name)? {
+        term::println_fmt(ctx, format_args!("restarted: {} - from the file, until the next boot or a plain `restart {}`", name, name));
+        return Ok(());
+    }
+    term::println_fmt(ctx, format_args!("restart: {} not replaced - the supervisor does not know it", name));
+    Err(ShellError::Unknown)
+}
+
+/// Have the supervisor restart `name` from its unpacked file (`REPLACE`) or from the image's own (`BUILTIN`).
+/// `Ok(false)`: there was nothing to do, so for `BUILTIN` the service was not replaced. A refusal is printed here.
+#[cfg(development)]
+fn ask_replace(ctx: &ShellCtx, op: u8, name: &str) -> Result<bool, ShellError> {
+    use godspeed_supcmd::supcmd;
+    /// The supervisor reads up to 1 MiB from the disk and restarts the service before it answers.
+    const SECS: i64 = 60;
+    if name.len() > supcmd::NAME_MAX { return Ok(false); }
+    let mut b = [0u8; 2 + supcmd::NAME_MAX];
+    b[0] = supcmd::MARKER;
+    b[1] = op;
+    b[2..2 + name.len()].copy_from_slice(name.as_bytes());
+    let m = match gs::call::request_watched(ctx, "supervisor", &Message::from_bytes(&b[..2 + name.len()]), SECS, ctx) {
+        Ok(m) => m,
+        Err(e) => {
+            term::println_fmt(ctx, format_args!("restart: the supervisor did not answer ({:?}) - `status` says what runs now", e));
+            return Err(ShellError::Unknown);
+        }
+    };
+    let p = m.payload_bytes();
+    match p.first() {
+        Some(&supcmd::OK) => Ok(true),
+        Some(&supcmd::UNKNOWN) => Ok(false),
+        _ => {
+            let why = p.get(1..).and_then(|w| core::str::from_utf8(w).ok()).filter(|w| !w.is_empty()).unwrap_or("the supervisor gave no reason");
+            term::println_fmt(ctx, format_args!("restart: {} - {}", name, why));
+            Err(ShellError::Unknown)
+        }
+    }
+}
+
+/// Restart ONE service. Used directly for a bare `restart <svc> [core]` and per-segment by the comma-list
+/// path in cmd_restart (which passes core=None, since a list + one core is ambiguous).
+fn restart_one(ctx: &ShellCtx, name: &str, core: Option<u32>) -> Result<(), ShellError> {
+    if is_core_service(name) {
+        term::println(ctx, PROTECTED_MSG);
+        return Err(ShellError::Denied);
+    }
+    // What is typed is what runs: without `with <file>`, a replaced service goes back to the image's own. It comes
+    // before the refusal of the shell below, so a replaced shell has a way back. A `kill` or a crash keeps the file.
+    #[cfg(development)]
+    if ask_replace(ctx, godspeed_supcmd::supcmd::BUILTIN, name)? {
+        term::println_fmt(ctx, format_args!("restarted: {} - the image's own again", name));
+        if core.is_none() { return Ok(()); }
+    }
     if let Some(msg) = session_critical_msg(name) {
-        gs::io::println(ctx, msg);
+        term::println(ctx, msg);
         return Err(ShellError::Denied);
     }
     if is_observe_variant(name) {
-        gs::io::println(ctx, OBSERVE_HINT);
+        term::println(ctx, OBSERVE_HINT);
         return Err(ShellError::Unknown);
     }
     match ctx.restart(name, core) {
@@ -20807,13 +21800,13 @@ fn restart_one(ctx: &ServiceContext, name: &str, core: Option<u32>) -> Result<()
 const CHAOS_RESTARTABLE: &[&str] = &["supervisor", "block-driver", "fs", "xhci", "ehci", "events",
                                      "nic-driver", "net-stack", "time", "control", "dwc2"];
 /// Print `CHAOS_RESTARTABLE` after `prefix`, so a help line cannot drift from the gate it describes.
-fn chaos_print_targets(ctx: &ServiceContext, prefix: &str) {
-    gs::io::print(ctx, prefix);
+fn chaos_print_targets(ctx: &ShellCtx, prefix: &str) {
+    term::print(ctx, prefix);
     for (i, s) in CHAOS_RESTARTABLE.iter().enumerate() {
-        gs::io::print(ctx, if i == 0 { " " } else { " | " });
-        gs::io::print(ctx, s);
+        term::print(ctx, if i == 0 { " " } else { " | " });
+        term::print(ctx, s);
     }
-    gs::io::println(ctx, "");
+    term::println(ctx, "");
 }
 const CHAOS_DEFAULT_ROUNDS: u32 = 20;
 const CHAOS_MAX_ROUNDS: u32 = 100;        // bounded (§26.6) - a deliberate cap, not a firehose
@@ -20895,27 +21888,29 @@ fn chaos_wait_recovery(ctx: &ShellCtx, name: &str, og: u32) -> bool {
 }
 
 fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
+    if ctx.needs_screen("chaos") { return Err(ShellError::Denied); }
     // Tokenize the raw line ourselves - `chaos kill-storm <svc> [rounds] [save <path>]` runs past
     // the shell's MAX_ARGS=4 tokenizer (6 tokens), so we can't rely on the shared `args` array.
-    let mut tok: [&str; 8] = [""; 8];
+    let mut tok: [&str; 12] = [""; 12];
     let mut ntok = 0;
     for t in rest.split_whitespace() {
         if ntok == tok.len() { break; }
         tok[ntok] = t; ntok += 1;
     }
     if ntok == 0 || tok[0] == "help" {
-        gs::io::println(ctx, "chaos - bounded resilience exerciser. modes:");
-        gs::io::println(ctx, "  kill-storm  <svc> [n]   kill a service n times; verify recovery");
-        gs::io::println(ctx, "  flood-storm <svc> [n]   saturate its queue; verify it drains");
-        gs::io::println(ctx, "  mem-pressure      [n]   a mem-pressure allocs to its limit, then reclaim");
-        gs::io::println(ctx, "  spawn-storm       [n]   spawn mem-pressure tasks to the ceiling; loud refusal");
-        gs::io::println(ctx, "  max-carnage <all-services|svc|svc,svc,...> <n>  all-services = RANDOM storm, or aim/list; TARGET + ROUNDS required");
-        gs::io::println(ctx, "                          ('q' aborts; SERIAL only if the run kills the keyboard)");
-        gs::io::println(ctx, "  link-flap         [n]   simulate a cable unplug/replug; net-stack self-configures (net only)");
+        term::println(ctx, "chaos - bounded resilience exerciser. modes:");
+        term::println(ctx, "  kill-storm  <svc> [n]   kill a service n times; verify recovery");
+        term::println(ctx, "  flood-storm <svc> [n]   saturate its queue; verify it drains");
+        term::println(ctx, "  mem-pressure      [n]   a mem-pressure allocs to its limit, then reclaim");
+        term::println(ctx, "  spawn-storm       [n]   spawn mem-pressure tasks to the ceiling; loud refusal");
+        term::println(ctx, "  max-carnage <all-services|svc|svc,svc,...> <n>  all-services = RANDOM storm, or aim/list; TARGET + ROUNDS required");
+        term::println(ctx, "                          ('q' aborts; SERIAL only if the run kills the keyboard)");
+        term::println(ctx, "                          add 'verify' for real work under the storm and a PASS or FAIL");
+        term::println(ctx, "  link-flap         [n]   simulate a cable unplug/replug; net-stack self-configures (net only)");
         // The lists come FROM THE ARRAY (`backlog/fixed/80` H3): this line used to name nine services by hand,
         // `shell` among them, which kill-storm refuses.
         chaos_print_targets(ctx, "  kill-storm / flood-storm svc:");
-        gs::io::println(ctx, "  max-carnage svc: any live service, `shell` included, or all-services");
+        term::println(ctx, "  max-carnage svc: any live service, `shell` included, or all-services");
         return Ok(());
     }
     match tok[0] {
@@ -20936,13 +21931,13 @@ fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
                 let no_target = ntok < 2 || tok[1].bytes().all(|b| b.is_ascii_digit());
                 let rounds = if ntok >= 3 { parse_u32(tok[2]).unwrap_or(0) } else { 0 };
                 if no_target || rounds == 0 {
-                    gs::io::println(ctx, "usage: chaos max-carnage <all-services | svc | svc,svc,...> <rounds>");
-                    gs::io::println(ctx, "  every run needs a target AND a rounds count - there is no uncapped default.");
-                    gs::io::println(ctx, "  e.g. chaos max-carnage all-services 5000   (the firehose - a big N; q aborts early)");
-                    gs::io::println(ctx, "       chaos max-carnage fs 50");
-                    gs::io::println(ctx, "       chaos max-carnage fs,events 100");
-                    gs::io::println(ctx, "  add 'yes' as a 4th word to skip the confirm (unattended runs):");
-                    gs::io::println(ctx, "       chaos max-carnage all-services 100 yes");
+                    term::println(ctx, "usage: chaos max-carnage <all-services | svc | svc,svc,...> <rounds>");
+                    term::println(ctx, "  every run needs a target AND a rounds count - there is no uncapped default.");
+                    term::println(ctx, "  e.g. chaos max-carnage all-services 5000   (the firehose - a big N; q aborts early)");
+                    term::println(ctx, "       chaos max-carnage fs 50");
+                    term::println(ctx, "       chaos max-carnage fs,events 100");
+                    term::println(ctx, "  add 'yes' as a 4th word to skip the confirm (unattended runs):");
+                    term::println(ctx, "       chaos max-carnage all-services 100 yes");
                     // A refusal, so an Err: nothing ran (`backlog/fixed/80` H20 - this returned Ok).
                     return Err(ShellError::Unknown);
                 }
@@ -20954,14 +21949,14 @@ fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
                     for seg in target.split(',') {
                         if seg.is_empty() { continue; }
                         if slot_of(ctx, seg).is_none() {
-                            gs::io::println_fmt(ctx, format_args!("max-carnage: no live service '{}' in the list", seg));
-                            gs::io::println(ctx, "  every comma-separated target must be a live service - `status` lists them");
+                            term::println_fmt(ctx, format_args!("max-carnage: no live service '{}' in the list", seg));
+                            term::println(ctx, "  every comma-separated target must be a live service - `status` lists them");
                             return Err(ShellError::Unknown);
                         }
                     }
                 } else if target != "all-services" && slot_of(ctx, target).is_none() {
-                    gs::io::println_fmt(ctx, format_args!("max-carnage: no live service '{}'.", target));
-                    gs::io::println(ctx, "  target: all-services, one live service, or a comma-separated list - `status` lists them");
+                    term::println_fmt(ctx, format_args!("max-carnage: no live service '{}'.", target));
+                    term::println(ctx, "  target: all-services, one live service, or a comma-separated list - `status` lists them");
                     return Err(ShellError::Unknown);
                 }
                 // Optional words after the rounds, in either order: `yes` skips the confirm, `seed <n>`
@@ -20969,33 +21964,55 @@ fn cmd_chaos(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
                 // "Subcommands are words, never single-letter flags".
                 let mut preconfirmed = false;
                 let mut seed: Option<u64> = None;
+                let mut work = ChaosWork { verify: false, pace_ms: 0, fetch: [0; 255], fetch_len: 0 };
                 let mut i = 3;
                 while i < ntok {
                     match tok[i] {
                         "yes" => preconfirmed = true,
+                        "verify" => work.verify = true,
+                        "pace" => {
+                            match tok[..ntok].get(i + 1).and_then(|t| parse_u32(t)) {
+                                Some(ms @ 25..=60_000) => { work.pace_ms = ms as u16; i += 1; }
+                                _ => {
+                                    term::println(ctx, "max-carnage: `pace` takes the milliseconds between rounds, 25 to 60000, e.g. pace 3000");
+                                    return Err(ShellError::Unknown);
+                                }
+                            }
+                        }
+                        "from" => {
+                            if !tok[..ntok].get(i + 1).is_some_and(|t| work.fetch_from(t)) {
+                                term::println(ctx, "max-carnage: `from` takes an http address, host[:port]/path, e.g. from 192.168.1.10:8080/file");
+                                return Err(ShellError::Unknown);
+                            }
+                            i += 1;
+                        }
                         "seed" => {
                             match tok.get(i + 1).and_then(|t| parse_seed(t)) {
                                 Some(v) if i + 1 < ntok => { seed = Some(v); i += 1; }
                                 _ => {
-                                    gs::io::println(ctx, "max-carnage: `seed` takes a number - the one a run printed, e.g. seed 1234567890");
+                                    term::println(ctx, "max-carnage: `seed` takes a number - the one a run printed, e.g. seed 1234567890");
                                     return Err(ShellError::Unknown);
                                 }
                             }
                         }
                         other => {
-                            gs::io::println_fmt(ctx, format_args!(
-                                "max-carnage: unknown word '{}' - after the rounds: yes, seed <n>", other));
+                            term::println_fmt(ctx, format_args!(
+                                "max-carnage: unknown word '{}' - after the rounds: yes, seed <n>, verify, pace <ms>, from <address>", other));
                             return Err(ShellError::Unknown);
                         }
                     }
                     i += 1;
                 }
-                chaos_launch(ctx, target, rounds, preconfirmed, seed)
+                if work.fetch_len != 0 && !work.verify {
+                    term::println(ctx, "max-carnage: `from` is what a `verify` run fetches - add verify");
+                    return Err(ShellError::Unknown);
+                }
+                chaos_launch(ctx, target, rounds, preconfirmed, seed, &work)
             }
         }
         "link-flap"    => chaos_link_flap(ctx, &tok, ntok),
         other => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "chaos: unknown mode '{}' (try: chaos kill-storm <service> [rounds])", other));
             Err(ShellError::Unknown)
         }
@@ -21032,7 +22049,7 @@ fn chaos_link_flap(ctx: &ShellCtx, tok: &[&str], ntok: usize) -> Result<(), Shel
     }
     let cycles = if ntok >= 2 { parse_u32(tok[1]).unwrap_or(1).max(1) } else { 1 };
     if slot_of(ctx, "nic-driver").is_none() {
-        gs::io::println(ctx, "chaos link-flap: no live nic-driver (is the NIC up?)");
+        term::println(ctx, "chaos link-flap: no live nic-driver (is the NIC up?)");
         return Err(ShellError::Unknown); // nothing was flapped (`backlog/fixed/80` H20)
     }
     // Hold each edge long enough for net-stack's ~1s link poll to catch it - this simulates the duration of
@@ -21043,12 +22060,12 @@ fn chaos_link_flap(ctx: &ShellCtx, tok: &[&str], ntok: usize) -> Result<(), Shel
     let up   = Message::from_bytes(&[7]);
     let clr  = Message::from_bytes(&[8]);
     for cycle in 1..=cycles {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "chaos link-flap: cycle {}/{} - forcing link DOWN", cycle, cycles));
         match net_query(ctx, "nic-driver", &down, 3, None) {
             NetQ::Aborted => {
                 let _ = net_query(ctx, "nic-driver", &clr, 2, None);
-                gs::io::println(ctx, "chaos link-flap: aborted (link override cleared)");
+                term::println(ctx, "chaos link-flap: aborted (link override cleared)");
                 return Ok(());
             }
             // CHECK THE ANSWER. The driver replies `[0]` when its backend has no force-link override -
@@ -21063,30 +22080,30 @@ fn chaos_link_flap(ctx: &ShellCtx, tok: &[&str], ntok: usize) -> Result<(), Shel
                 // easy to lose to a scripted edit, and when it goes the SOURCE INDENTATION becomes part
                 // of the message - which is exactly what shipped: runs of spaces mid-sentence on the
                 // console. Short literals cannot do that.
-                gs::io::println(ctx, 
+                term::println(ctx, 
                     "chaos link-flap: NOT SUPPORTED by this NIC backend - nothing was forced.");
-                gs::io::println(ctx, "  This NIC backend has no link override. Unplug the cable to test link");
-                gs::io::println(ctx, "  recovery for real.");
+                term::println(ctx, "  This NIC backend has no link override. Unplug the cable to test link");
+                term::println(ctx, "  recovery for real.");
                 return Err(ShellError::Unknown); // nothing was forced, so not a success
             }
             _ => {}
         }
         if hold_or_abort(ctx, HOLD_SECS) {
             let _ = net_query(ctx, "nic-driver", &clr, 2, None);
-            gs::io::println(ctx, "chaos link-flap: aborted (link override cleared)");
+            term::println(ctx, "chaos link-flap: aborted (link override cleared)");
             return Ok(());
         }
-        gs::io::println(ctx, "chaos link-flap: forcing link UP - net-stack should self-configure");
+        term::println(ctx, "chaos link-flap: forcing link UP - net-stack should self-configure");
         let _ = net_query(ctx, "nic-driver", &up, 3, None);
         if hold_or_abort(ctx, HOLD_SECS) {
             let _ = net_query(ctx, "nic-driver", &clr, 2, None);
-            gs::io::println(ctx, "chaos link-flap: aborted (link override cleared)");
+            term::println(ctx, "chaos link-flap: aborted (link override cleared)");
             return Ok(());
         }
     }
     // Clear the override so the REAL link state is reported again (a real unplug must not stay masked).
     let _ = net_query(ctx, "nic-driver", &clr, 2, None);
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "chaos link-flap: done ({} cycle(s)); override cleared - net now reflects the real link", cycles));
     Ok(())
 }
@@ -21095,6 +22112,31 @@ fn chaos_link_flap(ctx: &ShellCtx, tok: &[&str], ntok: usize) -> Result<(), Shel
 /// primitive, syscall 40), runs the storm with the SHELL itself a target now, and on `q` hands the
 /// keyboard back + self-terminates. The shell goes "muted" (see the main loop) for the duration. Kill
 /// any prior instance first - one-shot, no graceful self-exit race - exactly like `observe now`.
+/// The words after the rounds that say what `chaos` runs beside the storm, as its launch message carries them.
+struct ChaosWork { verify: bool, pace_ms: u16, fetch: [u8; 255], fetch_len: usize }
+
+impl ChaosWork {
+    /// Take `[http://]host[:port]/path` as `[port_hi, port_lo, host_len, host.., path..]`, which `chaos-work` reads.
+    /// False when it is not one, or is longer than `chaos-work` keeps (64 for the host, 160 for the path).
+    fn fetch_from(&mut self, url: &str) -> bool {
+        let url = url.strip_prefix("http://").unwrap_or(url);
+        let Some(slash) = url.find('/') else { return false };
+        let (at, path) = url.split_at(slash);
+        let (host, port) = match at.split_once(':') {
+            Some((h, p)) => (h, match parse_u32(p) { Some(p @ 1..=65535) => p as u16, _ => return false }),
+            None => (at, 80),
+        };
+        let n = 3 + host.len() + path.len();
+        if host.is_empty() || host.len() > 64 || path.len() > 160 { return false; }
+        self.fetch[..2].copy_from_slice(&port.to_be_bytes());
+        self.fetch[2] = host.len() as u8;
+        self.fetch[3..3 + host.len()].copy_from_slice(host.as_bytes());
+        self.fetch[3 + host.len()..n].copy_from_slice(path.as_bytes());
+        self.fetch_len = n;
+        true
+    }
+}
+
 fn chaos_launch(
     ctx: &ShellCtx,
     target: &str,
@@ -21106,6 +22148,7 @@ fn chaos_launch(
     // `seed <n>`: the random storm's seed, to replay a reported run's draws. None lets chaos draw one,
     // which it prints.
     seed: Option<u64>,
+    work: &ChaosWork,
 ) -> Result<(), ShellError> {
     // Loud pre-flight warning + confirm, TAILORED to the target in three cases. all-services storms EVERY
     // driver, so the keyboard dies for sure (serial only). A single USB host driver (xhci/ehci) kills the
@@ -21114,40 +22157,39 @@ fn chaos_launch(
     let target_all = target == "all-services";
     // USB in a comma-list kills the keyboard too, so warn serial for it as well (not just a bare xhci/ehci).
     let target_usb = target.split(',').any(|s| s == "xhci" || s == "ehci");
-    gs::io::println(ctx, "");
-    gs::io::println(ctx, "============ MAXIMUM CARNAGE - READ THIS ============");
+    term::println(ctx, "");
+    term::println(ctx, "============ MAXIMUM CARNAGE - READ THIS ============");
     if target_all {
-        gs::io::println(ctx, " This storm KILLS the USB keyboard drivers (xhci/");
-        gs::io::println(ctx, " ehci), so your keyboard goes DEAD mid-run and 'q'");
-        gs::io::println(ctx, " on the keyboard will NOT stop the run.");
-        gs::io::println(ctx, "");
-        gs::io::println(ctx, " The ONLY way to abort is 'q' in a SERIAL console");
-        gs::io::println(ctx, " (PuTTY on COM1). Connect serial before continuing.");
+        term::println(ctx, " This storm KILLS the USB keyboard drivers (xhci/");
+        term::println(ctx, " ehci), so your keyboard goes DEAD mid-run and 'q'");
+        term::println(ctx, " on the keyboard will NOT stop the run.");
+        term::println(ctx, "");
+        term::println(ctx, " The ONLY way to abort is 'q' in a SERIAL console");
+        term::println(ctx, " (PuTTY on COM1). Connect serial before continuing.");
     } else if target_usb {
-        gs::io::println_fmt(ctx, format_args!(" This kills the {} USB driver. If that is the", target));
-        gs::io::println(ctx, " controller your keyboard is on, it goes DEAD: abort");
-        gs::io::println(ctx, " with 'q' in a SERIAL console (PuTTY/COM1). If not,");
-        gs::io::println(ctx, " the keyboard stays alive and 'q' there aborts.");
-        gs::io::println(ctx, " Use serial if you are not sure.");
+        term::println_fmt(ctx, format_args!(" This kills the {} USB driver. If that is the", target));
+        term::println(ctx, " controller your keyboard is on, it goes DEAD: abort");
+        term::println(ctx, " with 'q' in a SERIAL console (PuTTY/COM1). If not,");
+        term::println(ctx, " the keyboard stays alive and 'q' there aborts.");
+        term::println(ctx, " Use serial if you are not sure.");
     } else {
-        gs::io::println(ctx, " This storms one service plus system-wide memory +");
-        gs::io::println(ctx, " task-pool pressure, to prove the KERNEL survives.");
-        gs::io::println(ctx, " Your keyboard is NOT a target and stays alive, so");
-        gs::io::println(ctx, " 'q' on the keyboard aborts.");
+        term::println(ctx, " This storms one service plus system-wide memory +");
+        term::println(ctx, " task-pool pressure, to prove the KERNEL survives.");
+        term::println(ctx, " Your keyboard is NOT a target and stays alive, so");
+        term::println(ctx, " 'q' on the keyboard aborts.");
     }
-    gs::io::println(ctx, "");
-    gs::io::println(ctx, "=====================================================");
+    term::println(ctx, "");
+    term::println(ctx, "=====================================================");
     if preconfirmed {
         // Say that the confirm was WAIVED rather than silently skipping it. A log that looks like a
         // prompt was answered when nobody was there is the kind of quiet ambiguity invariant 12 is
         // about - and this is the line that explains, later, why a destructive run started unattended.
-        gs::io::println(ctx, " Start maximum carnage? [y/N]: yes (given on the command line)");
+        term::println(ctx, " Start maximum carnage? [y/N]: yes (given on the command line)");
     } else {
-        gs::io::print(ctx, " Start maximum carnage? [y/N]: ");
-        // Line-edited confirm (read_confirm): the operator can BACKSPACE a typo before Enter, and the
+        // Line-edited confirm: the operator can BACKSPACE a typo before Enter, and the
         // decision is the FINAL line - a mistyped `y` corrected to `n` cancels, not proceeds.
-        if !read_confirm(ctx) {
-            gs::io::println(ctx, "max-carnage: cancelled.");
+        if !confirm(ctx, false, format_args!(" Start maximum carnage? [y/N]: ")) {
+            term::println(ctx, "max-carnage: cancelled.");
             return Ok(());
         }
     }
@@ -21173,30 +22215,35 @@ fn chaos_launch(
     }
     let _ = ctx.kill("chaos");
     if ctx.spawn("chaos").is_err() {
-        gs::io::println(ctx, "chaos: failed to spawn the chaos service");
+        term::println(ctx, "chaos: failed to spawn the chaos service");
         return Err(ShellError::Unknown);
     }
     // Send the round count (always > 0 - the shell requires it) AND the target (all-services | service |
     // comma-list). Best-effort: chaos waits briefly for it; if it never arrives chaos runs a safe no-op
     // (0 rounds). Reclaim the cap (no leak).
     if let Ok(cap) = gs::cap::acquire(ctx, "chaos") {
-        // rounds(4) + has_seed(1) + seed(8) + target string. The target may be a comma-separated list
+        // rounds(4) + has_seed(1) + seed(8) + verify(1) + pace(2) + fetch_len(1) + fetch + target string. The target may be a comma-separated list
         // (e.g. "nic-driver,net-stack"), so the buffer is sized for a bounded list, not one name.
-        let mut buf = [0u8; 13 + 128];
+        let mut buf = [0u8; 17 + 255 + 128];
         buf[..4].copy_from_slice(&rounds.to_le_bytes());
         if let Some(s) = seed {
             buf[4] = seed_from;
             buf[5..13].copy_from_slice(&s.to_le_bytes());
         }
         let tb = target.as_bytes(); let n = tb.len().min(128);
-        buf[13..13 + n].copy_from_slice(&tb[..n]);
+        buf[13] = work.verify as u8;
+        buf[14..16].copy_from_slice(&work.pace_ms.to_le_bytes());
+        buf[16] = work.fetch_len as u8;
+        let at = 17 + work.fetch_len;
+        buf[17..at].copy_from_slice(&work.fetch[..work.fetch_len]);
+        buf[at..at + n].copy_from_slice(&tb[..n]);
         // TRY_SEND from the SHELL, because the shell is the user's only way back in. A blocking send
         // here hands `chaos` the power to hang the prompt just by having a full queue, which is the one
         // thing nothing above the kernel may do. A refused send is reported and the bounded wait below
         // then reports the real symptom - chaos never took the foreground - instead of the shell simply
         // never returning (§8.9, §26.7).
-        if gs::ipc::try_send_to(ctx, cap, &Message::from_bytes(&buf[..13 + n])).is_err() {
-            gs::io::println(ctx, "chaos: could not be reached (its queue is full or it is restarting)");
+        if gs::ipc::try_send_to(ctx, cap, &Message::from_bytes(&buf[..at + n])).is_err() {
+            term::println(ctx, "chaos: could not be reached (its queue is full or it is restarting)");
         }
         gs::cap::remove(ctx, cap);
     }
@@ -21242,9 +22289,9 @@ fn chaos_record_seed(ctx: &ShellCtx, seed: u64, rounds: u32) {
         seed, rounds, rounds, seed);
     let path = str_of(CHAOS_LAST_RUN);
     if sh_mkdir_within(ctx, CHAOS_DIR, CHAOS_RECORD_SECS) && sh_write_within(ctx, CHAOS_LAST_RUN, &rb.b[..rb.n], CHAOS_RECORD_SECS) {
-        gs::io::println_fmt(ctx, format_args!(" Seed {} recorded in {}.", seed, path));
+        term::println_fmt(ctx, format_args!(" Seed {} recorded in {}.", seed, path));
     } else {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             " Seed {} NOT recorded in {} - no filesystem, or it did not answer. The run prints it; note it from there.",
             seed, path));
     }
@@ -21268,24 +22315,24 @@ fn chaos_kill_storm(ctx: &ShellCtx, cwd: &Cwd, tok: &[&str], ntok: usize) -> Res
         // "(service: supervisor | block-driver | fs)" - three names against the eight the gate
         // actually held, so the usage text was wrong the day it was written and drifted further
         // every time the array grew.
-        gs::io::print(ctx, "usage: chaos kill-storm <service> [rounds] [save <path>]   (service:");
+        term::print(ctx, "usage: chaos kill-storm <service> [rounds] [save <path>]   (service:");
         for (i, s) in CHAOS_RESTARTABLE.iter().enumerate() {
-            gs::io::print(ctx, if i == 0 { " " } else { " | " });
-            gs::io::print(ctx, s);
+            term::print(ctx, if i == 0 { " " } else { " | " });
+            term::print(ctx, s);
         }
-        gs::io::println(ctx, ")");
+        term::println(ctx, ")");
         return Err(ShellError::Unknown);
     }
     let svc = tok[1];
     if !CHAOS_RESTARTABLE.contains(&svc) {
         // The list is PRINTED FROM THE ARRAY, as in the usage above. This said "only
         // supervisor/block-driver/fs recover on death" while the array held eleven (`backlog/fixed/80` H2).
-        gs::io::print_fmt(ctx, format_args!("chaos: '{}' is not a kill-storm target - the targets are", svc));
+        term::print_fmt(ctx, format_args!("chaos: '{}' is not a kill-storm target - the targets are", svc));
         for (i, s) in CHAOS_RESTARTABLE.iter().enumerate() {
-            gs::io::print(ctx, if i == 0 { " " } else { ", " });
-            gs::io::print(ctx, s);
+            term::print(ctx, if i == 0 { " " } else { ", " });
+            term::print(ctx, s);
         }
-        gs::io::println(ctx, ". The supervisor respawns the services and the kernel respawns the supervisor; the kernel itself cannot be killed.");
+        term::println(ctx, ". The supervisor respawns the services and the kernel respawns the supervisor; the kernel itself cannot be killed.");
         return Err(ShellError::Unknown);
     }
     // Parse [rounds] and [save <path>] in any order after the service. `rounds` is a bare number;
@@ -21305,16 +22352,16 @@ fn chaos_kill_storm(ctx: &ShellCtx, cwd: &Cwd, tok: &[&str], ntok: usize) -> Res
     // than was asked for is not (invariant 12). The cap is stated WITH ITS REASON, because "why 100?"
     // is the operator's next question and the answer is the array beside it.
     if rounds > CHAOS_MAX_ROUNDS {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "chaos: {} rounds requested, running {} - CHAOS_MAX_ROUNDS, the size of the fixed per-round result arrays (no heap, CLAUDE.md 26.6.1)", rounds, CHAOS_MAX_ROUNDS));
     }
     let rounds = rounds.clamp(1, CHAOS_MAX_ROUNDS);
     if slot_of(ctx, svc).is_none() {
-        gs::io::println_fmt(ctx, format_args!("chaos: '{}' is not running", svc));
+        term::println_fmt(ctx, format_args!("chaos: '{}' is not running", svc));
         return Err(ShellError::Unknown);
     }
 
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "chaos kill-storm {}: {} rounds - kill, then wait for the supervisor to respawn it...", svc, rounds));
 
     // Per-round results, tracked in MEMORY (no fs while we storm). Bounded by CHAOS_MAX_ROUNDS.
@@ -21338,7 +22385,7 @@ fn chaos_kill_storm(ctx: &ShellCtx, cwd: &Cwd, tok: &[&str], ntok: usize) -> Res
     }
     if ran < rounds || ctx.quit.get() {
         const MODE: &str = "kill-storm";
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "chaos {}: STOPPED at your request after {} of {} round(s) - this is not a pass; the supervisor restarts what was killed", MODE, ran, rounds));
         return Ok(());
     }
@@ -21376,9 +22423,9 @@ fn chaos_kill_storm(ctx: &ShellCtx, cwd: &Cwd, tok: &[&str], ntok: usize) -> Res
             let mut ppath = [0u8; PATH_MAX];
             let pl = p.len(); ppath[..pl].copy_from_slice(p);
             if chaos_save_retry(ctx, &ppath[..pl], rb.bytes()) {
-                gs::io::println_fmt(ctx, format_args!("chaos: report saved to {}", str_of(&ppath[..pl])));
+                term::println_fmt(ctx, format_args!("chaos: report saved to {}", str_of(&ppath[..pl])));
             } else {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "chaos: could not save to {} (fs unavailable - it may have been the target; the report above stands)", str_of(&ppath[..pl])));
             }
         }
@@ -21418,7 +22465,7 @@ fn chaos_flood_storm(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> R
     const FLOOD_DRAIN_MS: u64 = 50;
 
     if ntok < 2 {
-        gs::io::println(ctx, "usage: chaos flood-storm <service> [rounds]   (any running service with a recv endpoint, e.g. fs | events | block-driver)");
+        term::println(ctx, "usage: chaos flood-storm <service> [rounds]   (any running service with a recv endpoint, e.g. fs | events | block-driver)");
         return Err(ShellError::Unknown);
     }
     let svc = tok[1];
@@ -21432,13 +22479,13 @@ fn chaos_flood_storm(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> R
     // than was asked for is not (invariant 12). The cap is stated WITH ITS REASON, because "why 100?"
     // is the operator's next question and the answer is the array beside it.
     if rounds > CHAOS_MAX_ROUNDS {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "chaos: {} rounds requested, running {} - CHAOS_MAX_ROUNDS, the size of the fixed per-round result arrays (no heap, CLAUDE.md 26.6.1)", rounds, CHAOS_MAX_ROUNDS));
     }
     let rounds = rounds.clamp(1, CHAOS_MAX_ROUNDS);
 
     if slot_of(ctx, svc).is_none() {
-        gs::io::println_fmt(ctx, format_args!("chaos: '{}' is not running", svc));
+        term::println_fmt(ctx, format_args!("chaos: '{}' is not running", svc));
         return Err(ShellError::Unknown);
     }
     // A SEND cap to the target's recv endpoint, acquired by name. Err = no reachable endpoint
@@ -21446,13 +22493,13 @@ fn chaos_flood_storm(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> R
     let mut handle = match gs::cap::acquire(ctx, svc) {
         Ok(h) => h,
         Err(_) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "chaos: cannot flood '{}' - no reachable recv endpoint (not registered, or a pure sender)", svc));
             return Err(ShellError::Unknown);
         }
     };
 
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "chaos flood-storm {}: {} rounds - saturate its queue (try_send), then confirm it drains + stays alive...", svc, rounds));
 
     let msg = Message::from_bytes(&[0x01]); // minimal benign payload; the target drains + drops it
@@ -21506,7 +22553,7 @@ fn chaos_flood_storm(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> R
     if ran < rounds {
         gs::cap::remove(ctx, handle);   // reclaim the flood handle, as the report path below does
         const MODE: &str = "flood-storm";
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "chaos {}: STOPPED at your request after {} of {} round(s) - this is not a pass; the supervisor restarts what was killed", MODE, ran, rounds));
         return Ok(());
     }
@@ -21579,7 +22626,7 @@ fn chaos_mem_pressure(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> 
     // than was asked for is not (invariant 12). The cap is stated WITH ITS REASON, because "why 100?"
     // is the operator's next question and the answer is the array beside it.
     if rounds > CHAOS_MAX_ROUNDS {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "chaos: {} rounds requested, running {} - CHAOS_MAX_ROUNDS, the size of the fixed per-round result arrays (no heap, CLAUDE.md 26.6.1)", rounds, CHAOS_MAX_ROUNDS));
     }
     let rounds = rounds.clamp(1, CHAOS_MAX_ROUNDS);
@@ -21587,11 +22634,11 @@ fn chaos_mem_pressure(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> 
     // The storm's verdict IS a memory measurement, so without the figures it does not run
     // (`backlog/fixed/80` K18: they read as 0, and "0 below baseline" would have passed).
     let (Some(total), Some(baseline)) = (ctx.inspect_kernel_total_frames(), ctx.inspect_kernel_free_frames()) else {
-        gs::io::println(ctx, "chaos mem-pressure: cannot measure memory - the kernel did not answer (this needs INTROSPECT)");
+        term::println(ctx, "chaos mem-pressure: cannot measure memory - the kernel did not answer (this needs INTROSPECT)");
         return Err(ShellError::Unknown);
     };
 
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "chaos mem-pressure: {} rounds - spawn mem-pressure (allocs to its limit), then kill it and confirm the memory returns...", rounds));
 
     let mut grabbed = [0u32;  CHAOS_MAX_ROUNDS as usize]; // frames the hog held (baseline - low)
@@ -21639,7 +22686,7 @@ fn chaos_mem_pressure(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> 
     if ran < rounds || ctx.quit.get() {
         const MODE: &str = "mem-pressure";
         let ran = ran.min(rounds);
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "chaos {}: STOPPED at your request after {} of {} round(s) - this is not a pass; the supervisor restarts what was killed", MODE, ran, rounds));
         return Ok(());
     }
@@ -21668,7 +22715,7 @@ fn chaos_mem_pressure(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> 
 }
 
 /// Count currently-live, named tasks (valid + not Dead). Bounded scan of the task table.
-fn count_live(ctx: &ServiceContext) -> u32 {
+fn count_live(ctx: &ShellCtx) -> u32 {
     let mut n = 0u32;
     for slot in 0..256u32 {
         let st = ctx.task_stat(slot);
@@ -21678,7 +22725,7 @@ fn count_live(ctx: &ServiceContext) -> u32 {
 }
 
 /// Count currently-live tasks with a given name (there can be many - e.g. a swarm of mem-pressure tasks).
-fn count_named(ctx: &ServiceContext, name: &str) -> u32 {
+fn count_named(ctx: &ShellCtx, name: &str) -> u32 {
     let mut n = 0u32;
     for slot in 0..256u32 {
         let st = ctx.task_stat(slot);
@@ -21714,12 +22761,12 @@ fn chaos_spawn_storm(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> R
     // The storm's verdict IS a memory measurement, so without the figures it does not run
     // (`backlog/fixed/80` K18: they read as 0, and "0 below baseline" would have passed).
     let (Some(total), Some(baseline)) = (ctx.inspect_kernel_total_frames(), ctx.inspect_kernel_free_frames()) else {
-        gs::io::println(ctx, "chaos spawn-storm: cannot measure memory - the kernel did not answer (this needs INTROSPECT)");
+        term::println(ctx, "chaos spawn-storm: cannot measure memory - the kernel did not answer (this needs INTROSPECT)");
         return Err(ShellError::Unknown);
     };
     let live_before = count_live(ctx);
 
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "chaos spawn-storm: spawn up to {} mem-pressure tasks to slam the task-pool + memory ceiling, then kill them all + confirm reclaim. q to quit.", count));
 
     // 1. Spawn until a spawn is REFUSED (the ceiling) or `count` or q.
@@ -21753,7 +22800,7 @@ fn chaos_spawn_storm(ctx: &ShellCtx, _cwd: &Cwd, tok: &[&str], ntok: usize) -> R
     // 2. Kill every hog (loop until none remain, confirmed by the task table). Bounded by a safety cap. NOT stopped
     // by a quit: this is the cleanup, and leaving the hogs would hold the machine's memory.
     if aborted {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "chaos spawn-storm: stopping - removing the {} mem-pressure task(s) it started", spawned));
     }
     let mut killed = 0u32;
@@ -21902,10 +22949,10 @@ fn pop_comp(out: &mut [u8; PATH_MAX], len: &mut usize) {
 }
 
 /// Resolve `input` against `cwd`; on overflow print an error and return None.
-fn resolve_or_err<'a>(ctx: &ServiceContext, cwd: &Cwd, input: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a [u8]> {
+fn resolve_or_err<'a>(ctx: &ShellCtx, cwd: &Cwd, input: &str, out: &'a mut [u8; PATH_MAX]) -> Option<&'a [u8]> {
     match resolve_path(cwd.as_str(), input, out) {
         Some(n) => Some(&out[..n]),
-        None => { gs::io::println(ctx, "path too long"); None }
+        None => { term::println(ctx, "path too long"); None }
     }
 }
 
@@ -21994,23 +23041,22 @@ fn time_synced_secs_ago(ctx: &ShellCtx) -> Option<i64> {
 const HOME: &str = "/users/default";
 /// Command history, in the operator's folder: it is theirs, not the machine's.
 const HISTORY: &[u8] = b"/users/default/history";
-/// The shell's scratch folder: disposable, emptied by the shell the first time a session needs it.
-const SCRATCH: &[u8] = b"/system/scratch/shell";
-/// Room for `SCRATCH`/fl, a u32 and `~`.
+/// Room for the scratch folder/fl, a u32 and `~`.
 const FL_TEMP_MAX: usize = 48;
 
 /// Empty and make the scratch folder, once per instance, before the first file goes in it. Scratch belongs
 /// to its owner, who empties it when it starts (`docs/filesystem-layout.md` 7); the shell does it at the
 /// first use rather than at start because start must not touch `fs`. Safe to repeat, and it touches nothing
-/// outside `SCRATCH`.
+/// outside that folder.
 fn ensure_scratch(ctx: &ShellCtx) -> bool {
     if ctx.scratch_ready.get() { return true; }
+    let folder = scratch!(ctx, "");
     let mut g = ctx.fs();
-    let emptied = match g.delete_all(SCRATCH) {
+    let emptied = match g.delete_all(folder) {
         Ok(()) | Err(gs::Error::NotFound) => true,
         Err(_) => false,
     };
-    let ok = emptied && g.create_dir_all(SCRATCH).is_ok();
+    let ok = emptied && g.create_dir_all(folder).is_ok();
     ctx.fs_tag.set(g.tag());
     if ok { ctx.scratch_ready.set(true); }
     ok
@@ -22164,7 +23210,7 @@ fn fs_take_tagged(ctx: &ShellCtx, tag: u8, first: ReqOutcome, max_secs: i64) -> 
                 let spent = gs::task::epoch_secs_monotonic(ctx).saturating_sub(t0);
                 let left = max_secs.saturating_sub(spent);
                 if left <= 0 {
-                    gs::io::println(ctx, "fs: no reply for this request - the storage protocol is out of step");
+                    term::println(ctx, "fs: no reply for this request - the storage protocol is out of step");
                     return ReqOutcome::Timeout;
                 }
                 // Says `[q] quit` if it lingers, as the first wait did (`backlog/fixed/84` S6).
@@ -22175,7 +23221,7 @@ fn fs_take_tagged(ctx: &ShellCtx, tag: u8, first: ReqOutcome, max_secs: i64) -> 
     }
     // Sixteen stale replies in one wait is not a slow disk, it is a protocol that has lost its place.
     // Say so: the caller reports a failed operation either way, but only this knows WHY.
-    gs::io::println(ctx, "fs: too many out-of-order replies - the storage protocol is out of step");
+    term::println(ctx, "fs: too many out-of-order replies - the storage protocol is out of step");
     ReqOutcome::Timeout
 }
 
@@ -22253,9 +23299,9 @@ fn said_stopped(ctx: &ShellCtx, verb: &str, left: &str) -> bool {
         return false;
     }
     if left.is_empty() {
-        gs::io::println_fmt(ctx, format_args!("{}: stopped", verb));
+        term::println_fmt(ctx, format_args!("{}: stopped", verb));
     } else {
-        gs::io::println_fmt(ctx, format_args!("{}: stopped - {}", verb, left));
+        term::println_fmt(ctx, format_args!("{}: stopped - {}", verb, left));
     }
     true
 }
@@ -22275,11 +23321,11 @@ fn fs_no_answer(ctx: &ShellCtx, verb: &str) {
     }
     if ctx.fs_unknown.get() {
         let why = ctx.last_write_err.borrow();
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "{}: OUTCOME UNKNOWN - {}", verb,
             why.get().unwrap_or("the reply was lost; it MAY HAVE SUCCEEDED - check with `dir`")));
     } else {
-        gs::io::println_fmt(ctx, format_args!("{}: storage unavailable", verb));
+        term::println_fmt(ctx, format_args!("{}: storage unavailable", verb));
     }
 }
 
@@ -22469,7 +23515,7 @@ fn ns_take_tagged(ctx: &ShellCtx, tag: u8, first: ReqOutcome, max_secs: i64) -> 
             other => return other,
         }
     }
-    gs::io::println(ctx, "net: too many out-of-order replies - the network protocol is out of step");
+    term::println(ctx, "net: too many out-of-order replies - the network protocol is out of step");
     ReqOutcome::Timeout
 }
 
@@ -22547,7 +23593,7 @@ const NET_RESOLVE_SECS: i64 = 8;
 /// shell announcing "flash FAILED" for a format that was still running.
 ///
 /// Bounded: at most a handful of discards, so a peer stuck emitting messages cannot spin us here.
-fn drain_stale_fs_replies(ctx: &ServiceContext) {
+fn drain_stale_fs_replies(ctx: &ShellCtx) {
     for _ in 0..8 {
         if gs::ipc::try_recv(ctx).is_none() { return; }
         // SEC-35, client half: a discarded message may carry an EMBEDDED CAP, and the kernel has
@@ -22716,9 +23762,19 @@ impl LastWriteErr {
 }
 
 /// Create/truncate `path` to hold `total` bytes (allocates the whole extent). Pairs with
-/// `fs_write_at` to stream a large file.
-fn fs_write_new(ctx: &ShellCtx, path: &[u8], total: u64) -> bool {
+/// `fs_write_at` to stream a large file, and with `fs_write_done` after the last chunk: hand that the
+/// mark this returns. `None` is a failure, its reason in `last_write_err`.
+fn fs_write_new(ctx: &ShellCtx, path: &[u8], total: u64) -> Option<gs::fs::Mark> {
     let mut g = ctx.fs();
+    // Before the create, so nothing the disk loses falls between.
+    let mark = match g.mark() {
+        Ok(m) => m,
+        Err(e) => {
+            ctx.last_write_err.borrow_mut().set_text(e.as_str());
+            ctx.fs_tag.set(g.tag());
+            return None;
+        }
+    };
     let r = g.create_sized(path, total);
     let ok = r.is_ok();
     if !ok {
@@ -22737,7 +23793,40 @@ fn fs_write_new(ctx: &ShellCtx, path: &[u8], total: u64) -> bool {
         }
     }
     ctx.fs_tag.set(g.tag());
-    ok
+    ok.then_some(mark)
+}
+
+/// Every chunk of a streamed file was accepted: did the disk keep them (`gs::fs::Fs::settle`)? Asked before
+/// anything trusts the file or moves it over another. The reason for an error is in `last_write_err`.
+fn fs_write_done(ctx: &ShellCtx, since: gs::fs::Mark) -> Result<(), gs::Error> {
+    let mut g = ctx.fs();
+    let r = g.settle(since);
+    if let Err(e) = r { ctx.last_write_err.borrow_mut().set_text(e.as_str()); }
+    ctx.fs_tag.set(g.tag());
+    r
+}
+
+/// How often a file is written, first try included, when the disk loses part of it.
+const WRITE_TRIES: u32 = 3;
+
+/// Write `data` as `path` in chunks, whole: written again when the disk lost part of it. `false` leaves the
+/// reason in `last_write_err`.
+fn fs_write_all(ctx: &ShellCtx, path: &[u8], data: &[u8]) -> bool {
+    for _ in 0..WRITE_TRIES {
+        let Some(mark) = fs_write_new(ctx, path, data.len() as u64) else { return false };
+        let mut off = 0usize;
+        while off < data.len() {
+            let end = (off + IO_CHUNK).min(data.len()); // IO_CHUNK is 508-aligned, so each offset is block-aligned
+            if !fs_write_at(ctx, path, off as u64, &data[off..end]) { return false; }
+            off = end;
+        }
+        match fs_write_done(ctx, mark) {
+            Ok(()) => return true,
+            Err(gs::Error::Lost) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Write `chunk` into `path` at block-aligned byte `offset`.
@@ -22764,16 +23853,16 @@ fn fs_write_at(ctx: &ShellCtx, path: &[u8], offset: u64, chunk: &[u8]) -> bool {
 }
 
 /// True if `fs` replied "no filesystem" - print the standard hint and consume it.
-fn no_fs(ctx: &ServiceContext, p: &[u8]) -> bool {
+fn no_fs(ctx: &ShellCtx, p: &[u8]) -> bool {
     match p.first() {
         Some(&FS_NOFS) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             true
         }
         Some(&FS_UNAVAIL) => {
             // Present-but-unreadable disk: the data may still be intact, so flashing would DESTROY it.
             // Deliberately does NOT advise 'drives flash' (the whole point of the FS_UNAVAIL distinction).
-            gs::io::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
+            term::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
             true
         }
         _ => false,
@@ -22961,28 +24050,28 @@ fn cmd_dir(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], out: &mut Out) -> Result<()
         // The operator's own `q`. Not a fault, so not an error line and not a failing exit.
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NotFound) => {
-            gs::io::println_fmt(ctx, format_args!("dir: not a directory: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("dir: not a directory: {}", str_of(path)));
             return Err(ShellError::FileNotFound);
         }
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             return Err(ShellError::Unknown);
         }
         Err(gs::Error::Unavailable) => {
             // Present-but-unreadable disk: the data may still be intact, so flashing would DESTROY
             // it. Deliberately does NOT advise 'drives flash'.
-            gs::io::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
+            term::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
             return Err(ShellError::Unknown);
         }
         Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) => {
-            gs::io::println(ctx, "dir: storage unavailable");
+            term::println(ctx, "dir: storage unavailable");
             return Err(ShellError::Unknown);
         }
         // A read error is NOT "not a directory". Lumping the two together is how a storage I/O
         // error - the stick pulled and replugged - came out as a claim about the path, sending the
         // operator to look at `/` when the problem was the device. Name what happened (26.7).
         Err(_) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "dir: could not read {} - storage error (the device may still be settling after a replug; try again)",
                 str_of(path)));
             return Err(ShellError::Unknown);
@@ -23041,7 +24130,7 @@ const CHURN_DIR: &[u8] = b"/system/scratch/churn";
 fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> {
     let secs: i64 = match arg.parse::<i64>() {
         Ok(n) if n > 0 && n <= 3600 => n,
-        _ => { gs::io::println(ctx, "usage: churn <seconds>   e.g. churn 30   (1 to 3600)"); return Err(ShellError::Unknown); }
+        _ => { term::println(ctx, "usage: churn <seconds>   e.g. churn 30   (1 to 3600)"); return Err(ShellError::Unknown); }
     };
     const DIR: &[u8] = CHURN_DIR;
     const SLOTS: usize = 8;
@@ -23324,14 +24413,14 @@ fn cmd_churn_verify(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     match walked {
         Ok(l) => { if !l.complete && !overfull { truncated = true; } }
         Err(gs::Error::NotFound) => {
-            gs::io::println(ctx, "churn verify: no /system/scratch/churn directory - nothing to check");
+            term::println(ctx, "churn verify: no /system/scratch/churn directory - nothing to check");
             return Ok(());
         }
         Err(gs::Error::Cancelled) => return Ok(()),
         // NAMED, not a bare "storage unavailable": a reply that never came, one that came malformed and
         // a filesystem that is not mounted are different faults, and the jobs suite could not tell them
         // apart when this failed in QEMU after a churn job.
-        Err(e) => { gs::io::println_fmt(ctx, format_args!("churn verify: storage unavailable ({})", e.as_str())); return Err(ShellError::Unknown); }
+        Err(e) => { term::println_fmt(ctx, format_args!("churn verify: storage unavailable ({})", e.as_str())); return Err(ShellError::Unknown); }
     }
 
     for k in 0..nn {
@@ -23379,18 +24468,17 @@ fn cmd_churn_verify(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 fn cmd_seal(ctx: &ShellCtx, cwd: &Cwd, arg: &str, yes: bool) -> Result<(), ShellError> {
     let mut buf = [0u8; PATH_MAX];
     let path = match resolve_or_err(ctx, cwd, arg, &mut buf) { Some(p) => p, None => return Err(ShellError::Unknown) };
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "seal {} - its content can NEVER be changed again, and there is no unseal.", str_of(path)));
     // `yes` as a fourth word skips the prompt, the same escape `chaos max-carnage` offers and for
     // the same reason: a confirm reads the CONSOLE, so a script cannot answer one. The warning above
     // still prints either way - what `yes` buys is not silence, it is the ability to be automated.
     if !yes {
-        gs::io::print(ctx, " Seal it? [y/N]: ");
-        // `read_confirm`, the same line-edited prompt `drives flash` and `max-carnage` use: the
+        // The same line-edited prompt `drives flash` and `max-carnage` use: the
         // operator can backspace a typo, and the decision is the FINAL line - a mistyped `y`
         // corrected to `n` cancels rather than proceeds.
-        if !read_confirm(ctx) {
-            gs::io::println(ctx, "seal: cancelled");
+        if !confirm(ctx, false, format_args!(" Seal it? [y/N]: ")) {
+            term::println(ctx, "seal: cancelled");
             return Ok(());
         }
     }
@@ -23398,11 +24486,11 @@ fn cmd_seal(ctx: &ShellCtx, cwd: &Cwd, arg: &str, yes: bool) -> Result<(), Shell
     let r = gfs.seal(path);
     let out = match r {
         Ok(()) => {
-            gs::io::println_fmt(ctx, format_args!("sealed {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("sealed {}", str_of(path)));
             Ok(())
         }
         Err(gs::Error::NotFound) => {
-            gs::io::println_fmt(ctx, format_args!("seal: not found: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("seal: not found: {}", str_of(path)));
             Err(ShellError::FileNotFound)
         }
         _ => {
@@ -23419,9 +24507,9 @@ fn cmd_seal(ctx: &ShellCtx, cwd: &Cwd, arg: &str, yes: bool) -> Result<(), Shell
             } else {
                 let why = gfs.reason();
                 if why.is_empty() {
-                    gs::io::println(ctx, "seal: failed - see fs's log");
+                    term::println(ctx, "seal: failed - see fs's log");
                 } else {
-                    gs::io::println_fmt(ctx, format_args!("seal: failed - {}", why));
+                    term::println_fmt(ctx, format_args!("seal: failed - {}", why));
                 }
                 Err(ShellError::Unknown)
             }
@@ -23501,7 +24589,7 @@ fn recv_quittable(ctx: &ShellCtx, secs: i64, noticed: &core::cell::Cell<bool>, k
         let out = ctx.recv_abortable_deadline_noticing(secs, after, &|| {
             noticed.set(true);
             gs::call::Watch::notice(ctx);
-        }, keep);
+        }, &|| ctx.raw_key(), keep);
         if let ReqOutcome::Aborted = out { ctx.quit.set(true); }
         return out;
     }
@@ -23509,30 +24597,31 @@ fn recv_quittable(ctx: &ShellCtx, secs: i64, noticed: &core::cell::Cell<bool>, k
     ctx.recv_abortable_deadline_noticing(secs, after, &|| {
         noticed.set(true);
         say_quit(ctx);
-    }, keep)
+    }, &|| ctx.raw_key(), keep)
 }
 
 /// The largest file-cap request the shell builds, plus its tag. Every `fcap` request is a short
 /// header and a small chunk; a caller needing more is refused rather than silently truncated.
 const FC_REQ_MAX: usize = 512;
-const FCAP_TMP: &[u8] = b"/system/scratch/shell/fcap-selftest";
-const FCAP_TMP_RENAMED: &[u8] = b"/system/scratch/shell/fcap-selftest.renamed";
-fn cmd_fcap_help(ctx: &ServiceContext) {
-    gs::io::println_fmt(ctx, format_args!(
+fn fcap_tmp(ctx: &ShellCtx) -> &'static [u8] { scratch!(ctx, "/fcap-selftest").as_bytes() }
+fn fcap_tmp_renamed(ctx: &ShellCtx) -> &'static [u8] { scratch!(ctx, "/fcap-selftest.renamed").as_bytes() }
+fn cmd_fcap_help(ctx: &ShellCtx) {
+    term::println_fmt(ctx, format_args!(
         "fcap {} - file-as-capability self-check (a diagnostic, not a file tool)", UTIL_VERSION));
-    gs::io::println(ctx, "");
-    gs::io::println(ctx, "usage: fcap          run the self-check");
-    gs::io::println(ctx, "       fcap reuse    does a file cap minted before an fs restart reach its old blocks after it? (kills fs)");
-    gs::io::println(ctx, "       fcap gsreuse  the same question asked of the standard library's gs::cap (kills fs)");
-    gs::io::println(ctx, "       fcap help     this message");
-    gs::io::println(ctx, "");
-    gs::io::println(ctx, "It creates its own throwaway file, opens it as a real kernel capability,");
-    gs::io::println(ctx, "and verifies the file-cap model end to end (it then deletes the file):");
-    gs::io::println(ctx, "  - read/write THROUGH the cap (a file IS a capability, not a handle to one)");
-    gs::io::println(ctx, "  - non-escalation: a read-only cap cannot write (kernel AND fs both refuse)");
-    gs::io::println(ctx, "  - unforgeable: a fabricated handle is rejected");
-    gs::io::println(ctx, "  - revocable: the cap goes stale on close and on rename (no silent rebind)");
-    gs::io::println(ctx, "It takes no path and never touches your files. See CLAUDE.md 7.10 / Test 14.");
+    term::println(ctx, "");
+    term::println(ctx, "usage: fcap          run the self-check");
+    term::println(ctx, "       fcap reuse    does a file cap minted before an fs restart reach its old blocks after it? (kills fs)");
+    term::println(ctx, "       fcap gsreuse  the same question asked of the standard library's gs::cap (kills fs)");
+    term::println(ctx, "       fcap abandon  does fs let go of open files nobody holds any more?");
+    term::println(ctx, "       fcap help     this message");
+    term::println(ctx, "");
+    term::println(ctx, "It creates its own throwaway file, opens it as a real kernel capability,");
+    term::println(ctx, "and verifies the file-cap model end to end (it then deletes the file):");
+    term::println(ctx, "  - read/write THROUGH the cap (a file IS a capability, not a handle to one)");
+    term::println(ctx, "  - non-escalation: a read-only cap cannot write (kernel AND fs both refuse)");
+    term::println(ctx, "  - unforgeable: a fabricated handle is rejected");
+    term::println(ctx, "  - revocable: the cap goes stale on close and on rename (no silent rebind)");
+    term::println(ctx, "It takes no path and never touches your files. See CLAUDE.md 7.10 / Test 14.");
 }
 /// `fcap reuse` - THE STALE-HANDLE QUESTION THAT `fcap` CANNOT ASK: does a file capability
 /// minted before an `fs` restart reach whatever occupies its blocks afterwards?
@@ -23563,13 +24652,13 @@ fn cmd_fcap_reuse(ctx: &ShellCtx) -> Result<(), ShellError> {
     let _ = sh_delete(ctx, NEWP);
     if !matches!(fs_request(ctx, OP_WRITE_FILE, OLDP, b"OLDDATA").as_ref()
                    .map(|r| r.payload_bytes().first().copied()), Some(Some(FS_OK))) {
-        gs::io::println(ctx, "fcap reuse: FAIL - could not create the original");
+        term::println(ctx, "fcap reuse: FAIL - could not create the original");
         return Err(ShellError::Unknown);
     }
 
     let held = match fc_open(ctx, OLDP, RIGHT_READ) {
         Some(c) => c,
-        None => { gs::io::println(ctx, "fcap reuse: FAIL - could not open the original as a cap"); return Err(ShellError::Unknown); }
+        None => { term::println(ctx, "fcap reuse: FAIL - could not open the original as a cap"); return Err(ShellError::Unknown); }
     };
     // Prove the cap WORKS before the restart, or a later refusal proves nothing: a handle that was
     // never valid is refused for the wrong reason and the test would pass while testing nothing.
@@ -23578,14 +24667,14 @@ fn cmd_fcap_reuse(ctx: &ShellCtx) -> Result<(), ShellError> {
     rbuf[9..13].copy_from_slice(&7u32.to_le_bytes());
     match fc_invoke(ctx, held, RIGHT_READ, &rbuf) {
         Some(r) if r.payload_bytes().len() >= 12 && &r.payload_bytes()[5..12] == b"OLDDATA" =>
-            gs::io::println(ctx, "fcap reuse: the cap reads the original before the restart"),
-        _ => { gs::io::println(ctx, "fcap reuse: FAIL - the cap did not read the original"); gs::cap::remove(ctx, held); return Err(ShellError::Unknown); }
+            term::println(ctx, "fcap reuse: the cap reads the original before the restart"),
+        _ => { term::println(ctx, "fcap reuse: FAIL - the cap did not read the original"); gs::cap::remove(ctx, held); return Err(ShellError::Unknown); }
     }
 
     // RESTART `fs` UNDER THE HELD CAP.
-    gs::io::println(ctx, "fcap reuse: killing fs with the cap still held");
+    term::println(ctx, "fcap reuse: killing fs with the cap still held");
     if ctx.kill("fs").is_err() {
-        gs::io::println(ctx, "fcap reuse: FAIL - could not kill fs");
+        term::println(ctx, "fcap reuse: FAIL - could not kill fs");
         gs::cap::remove(ctx, held);
         return Err(ShellError::Unknown);
     }
@@ -23597,7 +24686,7 @@ fn cmd_fcap_reuse(ctx: &ShellCtx) -> Result<(), ShellError> {
         gs::task::yield_now(ctx);
     }
     if !back {
-        gs::io::println(ctx, "fcap reuse: FAIL - fs never came back");
+        term::println(ctx, "fcap reuse: FAIL - fs never came back");
         gs::cap::remove(ctx, held);
         return Err(ShellError::Unknown);
     }
@@ -23607,7 +24696,7 @@ fn cmd_fcap_reuse(ctx: &ShellCtx) -> Result<(), ShellError> {
     let _ = sh_delete(ctx, OLDP);
     if !matches!(fs_request(ctx, OP_WRITE_FILE, NEWP, b"NEWDATA").as_ref()
                    .map(|r| r.payload_bytes().first().copied()), Some(Some(FS_OK))) {
-        gs::io::println(ctx, "fcap reuse: FAIL - could not write the replacement");
+        term::println(ctx, "fcap reuse: FAIL - could not write the replacement");
         gs::cap::remove(ctx, held);
         return Err(ShellError::Unknown);
     }
@@ -23615,17 +24704,17 @@ fn cmd_fcap_reuse(ctx: &ShellCtx) -> Result<(), ShellError> {
     // THE QUESTION. The old capability must not resolve to anything - and above all must not
     // return the REPLACEMENT's bytes.
     match fc_invoke(ctx, held, RIGHT_READ, &rbuf) {
-        None => gs::io::println(ctx, "fcap reuse: the stale cap is refused after the restart"),
+        None => term::println(ctx, "fcap reuse: the stale cap is refused after the restart"),
         Some(r) => {
             let p = r.payload_bytes();
             if p.len() >= 12 && &p[5..12] == b"NEWDATA" {
-                gs::io::println(ctx, "fcap reuse: FAIL - THE STALE CAP READ THE REPLACEMENT FILE");
+                term::println(ctx, "fcap reuse: FAIL - THE STALE CAP READ THE REPLACEMENT FILE");
                 ok = false;
             } else if p.first() == Some(&FS_OK) {
-                gs::io::println(ctx, "fcap reuse: FAIL - the stale cap still resolved to something");
+                term::println(ctx, "fcap reuse: FAIL - the stale cap still resolved to something");
                 ok = false;
             } else {
-                gs::io::println(ctx, "fcap reuse: the stale cap was refused by fs after the restart");
+                term::println(ctx, "fcap reuse: the stale cap was refused by fs after the restart");
             }
         }
     }
@@ -23633,11 +24722,71 @@ fn cmd_fcap_reuse(ctx: &ShellCtx) -> Result<(), ShellError> {
     gs::cap::remove(ctx, held);
     let _ = sh_delete(ctx, NEWP);
     if ok {
-        gs::io::println(ctx, "fcap reuse: ok - a capability minted before the restart reaches nothing after it");
+        term::println(ctx, "fcap reuse: ok - a capability minted before the restart reaches nothing after it");
         Ok(())
     } else {
         Err(ShellError::Unknown)
     }
+}
+
+/// More files than `fs` can hold open (its `MAX_OPEN` is 64), so the table must fill whatever else is open.
+const FCAP_ABANDON: usize = 70;
+
+/// `fcap abandon` - does `fs` let go of files whose holder went away without closing them (backlog/fixed/142)?
+///
+/// Each open's capability is dropped with no close, which is what a killed program leaves: a file `fs` holds open that
+/// nobody can reach. More are opened than `fs` has room for, so the last ones succeed only if it asks the kernel and
+/// lets the abandoned ones go. One file is held throughout and must still read at the end: letting go of a file
+/// somebody holds would be the worse bug.
+fn cmd_fcap_abandon(ctx: &ShellCtx) -> Result<(), ShellError> {
+    let path = fcap_tmp(ctx);
+    if !ensure_scratch(ctx) {
+        term::println(ctx, "fcap abandon: FAIL - its scratch folder could not be made (storage unavailable?)");
+        return Err(ShellError::Unknown);
+    }
+    if !matches!(fs_request(ctx, OP_WRITE_FILE, path, b"keepme!").as_ref().map(|r| r.payload_bytes().first().copied()),
+                 Some(Some(FS_OK))) {
+        term::println(ctx, "fcap abandon: FAIL - could not create its temp file (storage unavailable?)");
+        return Err(ShellError::Unknown);
+    }
+    let kept = match fc_open(ctx, path, RIGHT_READ) {
+        Some(c) => c,
+        None => {
+            term::println(ctx, "fcap abandon: FAIL - could not open the file it keeps");
+            let _ = sh_delete(ctx, path);
+            return Err(ShellError::Unknown);
+        }
+    };
+    let mut opened = 0usize;
+    while opened < FCAP_ABANDON {
+        match fc_open(ctx, path, RIGHT_READ) {
+            Some(c) => gs::cap::remove(ctx, c),   // dropped, not closed
+            None => break,
+        }
+        opened += 1;
+    }
+    let mut rbuf = [0u8; 1 + 8 + 4];
+    rbuf[0] = FOP_READ;
+    rbuf[9..13].copy_from_slice(&7u32.to_le_bytes());
+    let reads = fc_invoke(ctx, kept, RIGHT_READ, &rbuf).map_or(false, |r| {
+        let p = r.payload_bytes();
+        p.first() == Some(&FS_OK) && p.ends_with(b"keepme!")
+    });
+    let _ = fc_invoke(ctx, kept, RIGHT_READ, &[FOP_CLOSE]);
+    gs::cap::remove(ctx, kept);
+    let _ = sh_delete(ctx, path);
+    if opened < FCAP_ABANDON {
+        term::println_fmt(ctx, format_args!(
+            "fcap abandon: FAIL - the open after {} abandoned files was refused", opened));
+        return Err(ShellError::Unknown);
+    }
+    if !reads {
+        term::println(ctx, "fcap abandon: FAIL - the file still held stopped working");
+        return Err(ShellError::Unknown);
+    }
+    term::println_fmt(ctx, format_args!(
+        "fcap abandon: ok - {} files opened and abandoned, and the one still held reads", opened));
+    Ok(())
 }
 
 /// `fcap gsreuse` - the same question as `fcap reuse`, asked of the STANDARD LIBRARY.
@@ -23672,8 +24821,8 @@ fn cmd_fcap_gsreuse(ctx: &ShellCtx) -> Result<(), ShellError> {
                     // valid is refused for the wrong reason and the test passes while testing nothing.
                     Err("the cap did not read the original")
                 } else {
-                    gs::io::println(ctx, "fcap gsreuse: the cap reads the original before the restart");
-                    gs::io::println(ctx, "fcap gsreuse: killing fs with the gs::cap file still held");
+                    term::println(ctx, "fcap gsreuse: the cap reads the original before the restart");
+                    term::println(ctx, "fcap gsreuse: killing fs with the gs::cap file still held");
                     if ctx.kill("fs").is_err() {
                         Err("could not kill fs")
                     } else {
@@ -23705,7 +24854,7 @@ fn cmd_fcap_gsreuse(ctx: &ShellCtx) -> Result<(), ShellError> {
                             match f.read_at(0, &mut after) {
                                 Ok(_) => Err("the stale cap still resolved to something"),
                                 Err(e) => {
-                                    gs::io::println_fmt(ctx, format_args!(
+                                    term::println_fmt(ctx, format_args!(
                                         "fcap gsreuse: the stale cap was refused - {}", e.as_str()));
                                     Ok(())
                                 }
@@ -23720,11 +24869,11 @@ fn cmd_fcap_gsreuse(ctx: &ShellCtx) -> Result<(), ShellError> {
 
     match verdict {
         Ok(()) => {
-            gs::io::println(ctx, "fcap gsreuse: ok - a gs::cap file minted before the restart reaches nothing after it");
+            term::println(ctx, "fcap gsreuse: ok - a gs::cap file minted before the restart reaches nothing after it");
             Ok(())
         }
         Err(why) => {
-            gs::io::println_fmt(ctx, format_args!("fcap gsreuse: FAIL - {}", why));
+            term::println_fmt(ctx, format_args!("fcap gsreuse: FAIL - {}", why));
             Err(ShellError::Unknown)
         }
     }
@@ -23737,32 +24886,33 @@ fn cmd_fcap_gsreuse(ctx: &ShellCtx) -> Result<(), ShellError> {
 fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     if arg.trim() == "reuse" { return cmd_fcap_reuse(ctx); }
     if arg.trim() == "gsreuse" { return cmd_fcap_gsreuse(ctx); }
+    if arg.trim() == "abandon" { return cmd_fcap_abandon(ctx); }
     if arg.trim() == "help" { cmd_fcap_help(ctx); return Ok(()); }
     if !arg.trim().is_empty() {
-        gs::io::println(ctx, "fcap: takes no argument (it uses its own throwaway file). Try `fcap help`.");
+        term::println(ctx, "fcap: takes no argument (it uses its own throwaway file). Try `fcap help`.");
         return Err(ShellError::Unknown);
     }
-    let path = FCAP_TMP;
+    let path = fcap_tmp(ctx);
     if !ensure_scratch(ctx) {
-        gs::io::println(ctx, "fcap: FAIL - its scratch folder could not be made (storage unavailable?)");
+        term::println(ctx, "fcap: FAIL - its scratch folder could not be made (storage unavailable?)");
         return Err(ShellError::Unknown);
     }
     let mut ok = true;
-    let fail = |ctx: &ServiceContext, m: &str| { gs::io::println(ctx, m); };
+    let fail = |ctx: &ShellCtx, m: &str| { term::println(ctx, m); };
 
     // 0. Create our own throwaway file so we never touch a user's file. Seed it with >=7 bytes so
     //    the 7-byte "capdata" write-through-cap below fits the allocated extent (file-cap writes
     //    don't grow the file). Overwrites a stale one from an aborted run; deleted again at the end.
     if !matches!(fs_request(ctx, OP_WRITE_FILE, path, b"seeddata").as_ref().map(|r| r.payload_bytes().first().copied()),
                  Some(Some(FS_OK))) {
-        gs::io::println(ctx, "fcap: FAIL create temp file (storage unavailable?)");
+        term::println(ctx, "fcap: FAIL create temp file (storage unavailable?)");
         return Err(ShellError::Unknown);
     }
 
     // 1. Open the file as a capability (fs mints a delegated resource + hands us the cap).
     let rw = match fc_open(ctx, path, RIGHT_READ | RIGHT_WRITE) {
-        Some(c) => { gs::io::println(ctx, "fcap: opened rw (file cap)"); c }
-        None    => { gs::io::println(ctx, "fcap: FAIL open rw"); let _ = sh_delete(ctx, path); return Err(ShellError::Unknown); }
+        Some(c) => { term::println(ctx, "fcap: opened rw (file cap)"); c }
+        None    => { term::println(ctx, "fcap: FAIL open rw"); let _ = sh_delete(ctx, path); return Err(ShellError::Unknown); }
     };
 
     // 2. Write THROUGH the cap (FOP_WRITE needs WRITE, which rw holds).
@@ -23770,7 +24920,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     wbuf[0] = FOP_WRITE; // offset 0 (bytes 1..9 already zero); payload "capdata"
     wbuf[9..16].copy_from_slice(b"capdata");
     match fc_invoke(ctx, rw, RIGHT_WRITE, &wbuf) {
-        Some(r) if r.payload_bytes().first() == Some(&FS_OK) => gs::io::println(ctx, "fcap: write via cap OK"),
+        Some(r) if r.payload_bytes().first() == Some(&FS_OK) => term::println(ctx, "fcap: write via cap OK"),
         _ => { fail(ctx, "fcap: FAIL write via cap"); ok = false; }
     }
 
@@ -23780,7 +24930,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     rbuf[9..13].copy_from_slice(&7u32.to_le_bytes());
     match fc_invoke(ctx, rw, RIGHT_READ, &rbuf) {
         Some(r) if r.payload_bytes().first() == Some(&FS_OK) && r.payload_bytes().len() >= 12
-            && &r.payload_bytes()[5..12] == b"capdata" => gs::io::println(ctx, "fcap: read via cap OK"),
+            && &r.payload_bytes()[5..12] == b"capdata" => term::println(ctx, "fcap: read via cap OK"),
         _ => { fail(ctx, "fcap: FAIL read via cap"); ok = false; }
     }
 
@@ -23793,14 +24943,14 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     // 5. Non-escalation, kernel layer: invoking the RO cap declaring WRITE is rejected by the
     //    KERNEL (the cap lacks WRITE → CapInsufficientRights), so no reply comes back.
     match fc_invoke(ctx, ro, RIGHT_WRITE, &wbuf) {
-        None    => gs::io::println(ctx, "fcap: ro-cap write rejected by kernel (non-escalation)"),
+        None    => term::println(ctx, "fcap: ro-cap write rejected by kernel (non-escalation)"),
         Some(_) => { fail(ctx, "fcap: FAIL ro cap wrote (escalation!)"); ok = false; }
     }
 
     // 6. Non-escalation, fs layer: declare READ (kernel passes) but send a WRITE op - fs refuses
     //    because the op needs more than the badged right (op ≤ right, FS_DENIED).
     match fc_invoke(ctx, ro, RIGHT_READ, &wbuf) {
-        Some(r) if r.payload_bytes().first() == Some(&FS_DENIED) => gs::io::println(ctx, "fcap: fs refused write under read right (op<=right)"),
+        Some(r) if r.payload_bytes().first() == Some(&FS_DENIED) => term::println(ctx, "fcap: fs refused write under read right (op<=right)"),
         _ => { fail(ctx, "fcap: FAIL fs allowed write under read right"); ok = false; }
     }
 
@@ -23816,14 +24966,14 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     // kernel really refuses it. The out-of-range case is the SDK's own concern and is not what this
     // line is for.
     match fc_invoke(ctx, gs::cap::Cap::from(CapHandle(4000)), RIGHT_READ, &rbuf) {
-        None    => gs::io::println(ctx, "fcap: forged handle rejected"),
+        None    => term::println(ctx, "fcap: forged handle rejected"),
         Some(_) => { fail(ctx, "fcap: FAIL forged handle accepted"); ok = false; }
     }
 
     // 8. Revocable: close the rw cap (fs revokes the resource), then a further use is stale.
     let _ = fc_invoke(ctx, rw, RIGHT_READ, &[FOP_CLOSE]);
     match fc_invoke(ctx, rw, RIGHT_READ, &rbuf) {
-        None    => gs::io::println(ctx, "fcap: cap revoked after close"),
+        None    => term::println(ctx, "fcap: cap revoked after close"),
         Some(_) => { fail(ctx, "fcap: FAIL cap usable after close"); ok = false; }
     }
 
@@ -23832,7 +24982,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     //    silently rebind to a different file later created at the old path.
     let _ = fs_request(ctx, OP_RENAME, path, b"fcap-selftest.renamed");
     match fc_invoke(ctx, ro, RIGHT_READ, &rbuf) {
-        None    => gs::io::println(ctx, "fcap: cap revoked after rename"),
+        None    => term::println(ctx, "fcap: cap revoked after rename"),
         Some(_) => { fail(ctx, "fcap: FAIL cap usable after rename"); ok = false; }
     }
 
@@ -23847,17 +24997,17 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     // up front and chunks go in at block-aligned offsets, exactly as `recorder` does it. So the rule
     // is against the resource's own HIGH-WATER MARK, not against end-of-file - the file is its final
     // size from the first moment.
-    const APPEND_PATH: &[u8] = b"/system/scratch/shell/fcap_append";
+    let append_path = scratch!(ctx, "/fcap_append").as_bytes();
     const BLK: u64 = 508;   // DATA_PAYLOAD - `write_at` demands block-aligned offsets
-    let _ = sh_delete(ctx, APPEND_PATH);
+    let _ = sh_delete(ctx, append_path);
     let mut newreq = [0u8; 8];
     newreq[..8].copy_from_slice(&(3 * BLK).to_le_bytes());
-    if !matches!(fs_request(ctx, OP_WRITE_NEW, APPEND_PATH, &newreq).as_ref().map(|r| r.payload_bytes().first().copied()),
+    if !matches!(fs_request(ctx, OP_WRITE_NEW, append_path, &newreq).as_ref().map(|r| r.payload_bytes().first().copied()),
                  Some(Some(FS_OK))) {
         fail(ctx, "fcap: FAIL pre-allocate append test file");
         ok = false;
-    } else if let Some(ap) = fc_open(ctx, APPEND_PATH, RIGHT_READ | OPEN_APPEND_ONLY) {
-        gs::io::println(ctx, "fcap: opened append-only (file cap)");
+    } else if let Some(ap) = fc_open(ctx, append_path, RIGHT_READ | OPEN_APPEND_ONLY) {
+        term::println(ctx, "fcap: opened append-only (file cap)");
         let mut wr = |off: u64, tag: &[u8; 4]| -> Option<u8> {
             let mut w = [0u8; 13];
             w[0] = FOP_WRITE;
@@ -23869,7 +25019,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         let first  = wr(0, b"AAAA");
         let second = wr(BLK, b"BBBB");
         if first == Some(FS_OK) && second == Some(FS_OK) {
-            gs::io::println(ctx, "fcap: append-only writes moving FORWARD accepted");
+            term::println(ctx, "fcap: append-only writes moving FORWARD accepted");
         } else {
             fail(ctx, "fcap: FAIL append-only refused a forward write");
             ok = false;
@@ -23877,12 +25027,12 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         // Going BACK over what it already wrote must be refused. This is the assertion the whole
         // right exists for; a pass here would mean the right is decorative.
         match wr(0, b"XXXX") {
-            Some(FS_DENIED) => gs::io::println(ctx, "fcap: rewriting earlier bytes through an append-only cap DENIED"),
+            Some(FS_DENIED) => term::println(ctx, "fcap: rewriting earlier bytes through an append-only cap DENIED"),
             _ => { fail(ctx, "fcap: FAIL append-only cap could REWRITE what it had already written"); ok = false; }
         }
         // And the mark did not move backwards: a forward write still works afterwards.
         match wr(2 * BLK, b"CCCC") {
-            Some(FS_OK) => gs::io::println(ctx, "fcap: a later forward write still accepted after the refusal"),
+            Some(FS_OK) => term::println(ctx, "fcap: a later forward write still accepted after the refusal"),
             _ => { fail(ctx, "fcap: FAIL a refused write broke the high-water mark"); ok = false; }
         }
         gs::cap::remove(ctx, ap);
@@ -23890,14 +25040,14 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         fail(ctx, "fcap: FAIL open append-only");
         ok = false;
     }
-    let _ = sh_delete(ctx, APPEND_PATH);
+    let _ = sh_delete(ctx, append_path);
 
     // Cleanup so `fcap` is leak-free and re-runnable (e.g. in selfcheck): drop both shell handles
     // (rw revoked at close, ro revoked at rename) and delete the throwaway file (now at the renamed
     // path). Otherwise each run orphans cap-table slots and leaves a stray file behind.
     gs::cap::remove(ctx, ro);
     gs::cap::remove(ctx, rw);
-    let _ = sh_delete(ctx, FCAP_TMP_RENAMED);
+    let _ = sh_delete(ctx, fcap_tmp_renamed(ctx));
 
     // ---- THE SAME PROPERTY, THROUGH THE STANDARD LIBRARY -------------------------------------
     //
@@ -23908,12 +25058,12 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     // counter (the `File` borrows the `Fs` handle precisely so a second counter cannot exist). If
     // the tag is wrong in either direction, or the counters diverge, this read returns somebody
     // else's answer instead of "gsdata".
-    const GSCAP_PATH: &str = "/system/scratch/shell/fcap-gs";
+    let gscap_path = scratch!(ctx, "/fcap-gs");
     {
         let mut gfs = ctx.fs();
         let r = (|| -> Result<(), gs::Error> {
-            gfs.create_sized(GSCAP_PATH, 32)?;
-            let mut f = gfs.open(GSCAP_PATH, gs::cap::READ | gs::cap::WRITE)?;
+            gfs.create_sized(gscap_path, 32)?;
+            let mut f = gfs.open(gscap_path, gs::cap::READ | gs::cap::WRITE)?;
             f.write_at(0, b"gsdata")?;
             let mut buf = [0u8; 32];
             let n = f.read_at(0, &mut buf)?;
@@ -23925,7 +25075,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         })();
         ctx.fs_tag.set(gfs.tag());
         match r {
-            Ok(()) => gs::io::println(ctx, "fcap: gs::cap wrote and read the file THROUGH the capability"),
+            Ok(()) => term::println(ctx, "fcap: gs::cap wrote and read the file THROUGH the capability"),
             Err(e) => {
                 out_fail_gs(ctx, e);
                 ok = false;
@@ -23934,7 +25084,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         // A READ-only capability must be refused its write by the KERNEL, before fs is reached.
         // Same non-escalation assertion as above, made through the library.
         let mut gfs2 = ctx.fs();
-        let denied = match gfs2.open(GSCAP_PATH, gs::cap::READ) {
+        let denied = match gfs2.open(gscap_path, gs::cap::READ) {
             Ok(mut ro2) => {
                 let e = ro2.write_at(0, b"nope");
                 let _ = ro2.close();
@@ -23944,7 +25094,7 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         };
         ctx.fs_tag.set(gfs2.tag());
         if denied {
-            gs::io::println(ctx, "fcap: gs::cap non-escalation holds - a READ cap cannot write");
+            term::println(ctx, "fcap: gs::cap non-escalation holds - a READ cap cannot write");
         } else {
             fail(ctx, "fcap: FAIL gs::cap let a READ-only capability write");
             ok = false;
@@ -23953,29 +25103,29 @@ fn cmd_fcap(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         // report WRITE alone and close under it. It recorded the mask ASKED for until 2026-10-10,
         // and the kernel refused that close - `fs`'s slot stayed taken (`backlog/fixed/80` G2).
         let mut gfs4 = ctx.fs();
-        let appended = match gfs4.open(GSCAP_PATH, gs::cap::WRITE | gs::cap::APPEND) {
+        let appended = match gfs4.open(gscap_path, gs::cap::WRITE | gs::cap::APPEND) {
             Ok(ap) => ap.rights() == gs::cap::WRITE && ap.close().is_ok(),
             Err(_) => false,
         };
         ctx.fs_tag.set(gfs4.tag());
         if appended {
-            gs::io::println(ctx, "fcap: gs::cap an append-only file carries WRITE alone, and closes");
+            term::println(ctx, "fcap: gs::cap an append-only file carries WRITE alone, and closes");
         } else {
             fail(ctx, "fcap: FAIL gs::cap an append-only file did not report WRITE alone, or would not close");
             ok = false;
         }
         let mut gfs3 = ctx.fs();
-        let _ = gfs3.delete(GSCAP_PATH);
+        let _ = gfs3.delete(gscap_path);
         ctx.fs_tag.set(gfs3.tag());
     }
 
-    if ok { gs::io::println(ctx, "fcap: all file-capability checks passed"); Ok(()) }
+    if ok { term::println(ctx, "fcap: all file-capability checks passed"); Ok(()) }
     else { Err(ShellError::Unknown) }
 }
 
 /// Report a `gs::Error` from the `fcap` self-check, naming it rather than saying "failed".
 fn out_fail_gs(ctx: &ShellCtx, e: gs::Error) {
-    gs::io::println_fmt(ctx, format_args!("fcap: FAIL gs::cap round trip - {}", e.as_str()));
+    term::println_fmt(ctx, format_args!("fcap: FAIL gs::cap round trip - {}", e.as_str()));
 }
 
 // ── edit: a full-screen text editor (utilities/36_edit.md) ───────────────────────────────────
@@ -23997,7 +25147,8 @@ const EDIT_TAB: usize = 4;                 // Tab inserts this many spaces
 const EDIT_ADD_MAX: usize = 32 * 1024;     // add-buffer: new typed bytes between saves (save resets)
 const EDIT_MAX_PIECES: usize = 1024;       // span-list size (save resets); each edit adds ≤2 spans
 const EDIT_LINE_MAX: usize = 8192;         // bound on a single line's length for nav/render scans
-const EDIT_TMP: &[u8] = b"/system/scratch/shell/edit.tmp"; // save staging file
+/// The save staging file.
+fn edit_tmp(ctx: &ShellCtx) -> &'static [u8] { scratch!(ctx, "/edit.tmp").as_bytes() }
 
 /// One span of the document: `len` bytes starting at `start` in either the original file on disk
 /// (`add == false`) or the in-memory add buffer (`add == true`). The document is the ordered
@@ -24284,8 +25435,8 @@ impl core::fmt::Write for BarW<'_> {
     }
 }
 
-fn edit_goto(ctx: &ServiceContext, row: usize, col: usize) {
-    gs::io::print_fmt(ctx, format_args!("\x1b[{};{}H", row, col));
+fn edit_goto(ctx: &ShellCtx, row: usize, col: usize) {
+    term::print_fmt(ctx, format_args!("\x1b[{};{}H", row, col));
 }
 
 /// Draw a full-width reverse-video bar: `text` (already formatted) left-justified, space-padded
@@ -24293,14 +25444,14 @@ fn edit_goto(ctx: &ServiceContext, row: usize, col: usize) {
 /// serial terminal AND on the framebuffer console - the `console` SERVICE renders SGR 7 by inverting
 /// the glyph blend ramp, so the bar looks the same on the TV as in a terminal. (It used to be dropped
 /// on x86 and rendered only on ARM; there is one terminal now, and it is a service.)
-fn edit_bar(ctx: &ServiceContext, text: &[u8], width: usize) {
+fn edit_bar(ctx: &ShellCtx, text: &[u8], width: usize) {
     let mut line = [b' '; EDIT_COLS_MAX];
     let w = width.min(EDIT_COLS_MAX);
     let n = text.len().min(w);
     line[..n].copy_from_slice(&text[..n]);
-    gs::io::print(ctx, "\x1b[7m");
-    gs::io::print(ctx, str_of(&line[..w]));
-    gs::io::print(ctx, "\x1b[0m");
+    term::print(ctx, "\x1b[7m");
+    term::print(ctx, str_of(&line[..w]));
+    term::print(ctx, "\x1b[0m");
 }
 
 /// Repaint the whole screen for `ed`. Adjusts scroll so the cursor stays visible (a line at a
@@ -24328,7 +25479,7 @@ fn edit_render(ctx: &ShellCtx, ed: &mut Editor, name: &[u8]) {
     // The cursor's screen row, now guaranteed < textrows.
     let crow = ed.lines_between(ctx, ed.top, cls);
 
-    gs::io::print(ctx, "\x1b[?25l"); // hide cursor while repainting (no flicker trail)
+    term::print(ctx, "\x1b[?25l"); // hide cursor while repainting (no flicker trail)
 
     // Title bar (row 1): name + a dirty marker. Full width (row-1 wrap is harmless).
     edit_goto(ctx, 1, 1);
@@ -24352,12 +25503,12 @@ fn edit_render(ctx: &ShellCtx, ed: &mut Editor, name: &[u8]) {
                 let n = (le - lstart).min(cols).min(EDIT_COLS_MAX);
                 let mut row = [0u8; EDIT_COLS_MAX];
                 let got = ed.read_span(ctx, lstart, n, &mut row);
-                gs::io::print(ctx, str_of(&row[..got]));
+                term::print(ctx, str_of(&row[..got]));
             }
-            gs::io::print(ctx, "\x1b[K"); // erase the rest of the row (no SGR → no wrap)
+            term::print(ctx, "\x1b[K"); // erase the rest of the row (no SGR → no wrap)
             ls = le + 1;
         } else {
-            gs::io::print(ctx, "\x1b[K"); // past end of document → blank row
+            term::print(ctx, "\x1b[K"); // past end of document → blank row
         }
     }
 
@@ -24381,7 +25532,7 @@ fn edit_render(ctx: &ShellCtx, ed: &mut Editor, name: &[u8]) {
 
     // Park the editing cursor (title is row 1, so the cursor line is screen row 2 + crow).
     edit_goto(ctx, 2 + crow, 1 + (col - ed.left));
-    gs::io::print(ctx, "\x1b[?25h"); // show it
+    term::print(ctx, "\x1b[?25h"); // show it
 }
 
 /// Save the document by streaming the piece spans to a temp file and atomically replacing the
@@ -24400,19 +25551,21 @@ fn edit_save(ctx: &ShellCtx, ed: &mut Editor) -> bool {
             return false;
         }
     } else {
-        if !ensure_scratch(ctx) || !fs_write_new(ctx, EDIT_TMP, total as u64) { return false; }
+        if !ensure_scratch(ctx) { return false; }
+        let Some(mark) = fs_write_new(ctx, edit_tmp(ctx), total as u64) else { return false };
         let mut off = 0usize;
         let mut chunk = [0u8; IO_CHUNK];
         while off < total {
             let n = (total - off).min(IO_CHUNK);
             let got = ed.read_span(ctx, off, n, &mut chunk);
             if got == 0 { return false; } // short read of the source → fail loudly, keep `modified`
-            if !fs_write_at(ctx, EDIT_TMP, off as u64, &chunk[..got]) { return false; }
+            if !fs_write_at(ctx, edit_tmp(ctx), off as u64, &chunk[..got]) { return false; }
             off += got;
         }
+        if fs_write_done(ctx, mark).is_err() { return false; }
         // Atomic-ish replace: delete the target (ignore "not found" on a first save), move temp in.
         let _ = sh_delete(ctx, path);
-        if !sh_move(ctx, EDIT_TMP, path) { return false; }
+        if !sh_move(ctx, edit_tmp(ctx), path) { return false; }
     }
 
     // Reset the budget: the saved file is now the original; one Orig span over it, add buffer empty.
@@ -24479,7 +25632,7 @@ fn edit_try_quit(ctx: &ShellCtx, ed: &mut Editor) -> bool {
 fn cmd_edit(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
     let arg = arg.trim();
     if arg.is_empty() {
-        gs::io::println(ctx, "usage: edit <path>     e.g. edit /notes.txt");
+        term::println(ctx, "usage: edit <path>     e.g. edit /notes.txt");
         return Err(ShellError::Unknown);
     }
     let mut pbuf = [0u8; PATH_MAX];
@@ -24493,7 +25646,7 @@ fn cmd_edit(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
     // (created on first save); a file of ANY size opens - it's read in windows, never up front.
     let orig_size = match fs_stat_r(ctx, path) {
         Ok(st) if st.is_dir => {
-            gs::io::println_fmt(ctx, format_args!("edit: {} is a directory", str_of(path)));
+            term::println_fmt(ctx, format_args!("edit: {} is a directory", str_of(path)));
             return Err(ShellError::Unknown);
         }
         Ok(st) => st.size as usize,
@@ -24501,10 +25654,10 @@ fn cmd_edit(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
         Err(gs::Error::NotFound) => 0,
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             return Err(ShellError::Unknown);
         }
-        Err(_) => { gs::io::println(ctx, "edit: storage unavailable"); return Err(ShellError::Unknown); }
+        Err(_) => { term::println(ctx, "edit: storage unavailable"); return Err(ShellError::Unknown); }
     };
 
     let (rd, cd) = ctx.console_dims();
@@ -24515,7 +25668,7 @@ fn cmd_edit(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
     ed.path[..pl].copy_from_slice(path);
 
     let name = basename(path); // borrows pcopy, independent of `ed`
-    gs::io::print(ctx, "\x1b[2J"); // clear the screen once on entry (every later frame repaints)
+    term::print(ctx, "\x1b[2J"); // clear the screen once on entry (every later frame repaints)
 
     loop {
         edit_render(ctx, &mut ed, name);
@@ -24538,7 +25691,7 @@ fn cmd_edit(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
 
     // Restore the screen for the shell prompt: show the cursor and clear+home so `gsh> ` lands
     // cleanly at the top-left. Echo is already off (the shell owns it), so we leave it.
-    gs::io::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
+    term::print(ctx, "\x1b[?25h\x1b[2J\x1b[H");
     Ok(())
 }
 
@@ -24556,19 +25709,19 @@ fn cmd_read(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
         Ok(st) if !st.is_dir => st.size,
         // A directory IS found - saying "not found" about it was false (`backlog/fixed/80` H21).
         Ok(_) => {
-            gs::io::println_fmt(ctx, format_args!("read: {} is a directory - `dir {}` lists it", str_of(path), str_of(path)));
+            term::println_fmt(ctx, format_args!("read: {} is a directory - `dir {}` lists it", str_of(path), str_of(path)));
             return Err(ShellError::Unknown);
         }
         Err(gs::Error::NotFound) => {
-            gs::io::println_fmt(ctx, format_args!("read: not found: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("read: not found: {}", str_of(path)));
             return Err(ShellError::FileNotFound);
         }
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             return Err(ShellError::Unknown);
         }
-        Err(_) => { gs::io::println(ctx, "read: storage unavailable"); return Err(ShellError::Unknown); }
+        Err(_) => { term::println(ctx, "read: storage unavailable"); return Err(ShellError::Unknown); }
     };
     let mut chunk = [0u8; IO_CHUNK];
     let mut off = 0u64;
@@ -24577,7 +25730,7 @@ fn cmd_read(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
         let n = match fs_read_at(ctx, path, off, &mut chunk) {
             Some(n) if n > 0 => n,
             _ if said_stopped(ctx, "read", "") => return Ok(()),
-            _ => { gs::io::println(ctx, "read: storage error"); return Err(ShellError::Unknown); }
+            _ => { term::println(ctx, "read: storage error"); return Err(ShellError::Unknown); }
         };
         out.put_bytes(ctx, &chunk[..n]);
         last = chunk[n - 1];
@@ -24595,7 +25748,7 @@ fn cmd_read(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
 fn cmd_write(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
     let (mode, rest) = parse_write_mode(rest);
     if rest.is_empty() {
-        gs::io::println(ctx, "usage: write [append|prepend] <path> [content]");
+        term::println(ctx, "usage: write [append|prepend] <path> [content]");
         return Err(ShellError::Unknown);
     }
     // Split off the first token (path); the remainder (with spaces) is the content. A
@@ -24614,7 +25767,7 @@ fn cmd_write(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
     if mode != WriteMode::Overwrite {
         let prepend = mode == WriteMode::Prepend;
         if fs_stream_combine(ctx, p, content.as_bytes(), prepend) {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "{} {} bytes to {}", if prepend { "prepended" } else { "appended" }, content.len(), str_of(p)));
             return Ok(());
         }
@@ -24622,7 +25775,7 @@ fn cmd_write(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
         if said_stopped(ctx, "write", "the file is as it was, or holds the whole change - never half (`read` it)") {
             return Ok(());
         }
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "write: {} failed (storage, or bad path?)", if prepend { "prepend" } else { "append" }));
         return Err(ShellError::Unknown);
     }
@@ -24632,7 +25785,7 @@ fn cmd_write(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
     let r = gfs.write(p, content.as_bytes());
     let out = match r {
         Ok(()) => {
-            gs::io::println_fmt(ctx, format_args!("wrote {} ({} bytes)", str_of(p), content.len()));
+            term::println_fmt(ctx, format_args!("wrote {} ({} bytes)", str_of(p), content.len()));
             Ok(())
         }
         // THE DEADLINE PASSED, OR `fs` DIED HOLDING THE REQUEST (PeerDied) - NEITHER IS A FAILURE. The
@@ -24641,26 +25794,26 @@ fn cmd_write(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
         // Said here, not through `fs_no_answer`: that reads `fs_unknown`, which only the raw
         // `fs_request` path sets, so through `gs::fs` it would print "storage unavailable".
         Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "write: OUTCOME UNKNOWN - {} MAY HAVE BEEN written. Not re-sent - check with `read`", str_of(p)));
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             Err(ShellError::Unknown)
         }
         // Present-but-unreadable storage: the data may be intact, so flashing would DESTROY it.
         // Deliberately does NOT advise 'drives flash'.
         Err(gs::Error::Unavailable) => {
-            gs::io::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
+            term::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
             Err(ShellError::Unknown)
         }
         Err(_) => {
             let why = gfs.reason();
             if why.is_empty() {
-                gs::io::println(ctx, "write: failed (bad path, or parent missing?)");
+                term::println(ctx, "write: failed (bad path, or parent missing?)");
             } else {
-                gs::io::println_fmt(ctx, format_args!("write: failed - {}", why));
+                term::println_fmt(ctx, format_args!("write: failed - {}", why));
             }
             Err(ShellError::Unknown)
         }
@@ -24685,7 +25838,7 @@ fn fmt_to_temp(ctx: &ShellCtx, src: &[u8], tmp: &[u8]) -> Result<u64, FmtErr> {
         fmt_stream_pass(ctx, src, &mut count)?; // no temp exists yet - safe to `?`
     }
     let _ = sh_delete(ctx, tmp); // clear any stale temp
-    if !fs_write_new(ctx, tmp, total) { return Err(FmtErr::Write); }
+    let Some(mark) = fs_write_new(ctx, tmp, total) else { return Err(FmtErr::Write) };
     let mut wlen = 0usize;
     let mut woff = 0u64;
     let mut werr = false;
@@ -24709,7 +25862,7 @@ fn fmt_to_temp(ctx: &ShellCtx, src: &[u8], tmp: &[u8]) -> Result<u64, FmtErr> {
         rr
     };
     if let Err(e) = r { let _ = sh_delete(ctx, tmp); return Err(e); }
-    if werr { let _ = sh_delete(ctx, tmp); return Err(FmtErr::Write); }
+    if werr || fs_write_done(ctx, mark).is_err() { let _ = sh_delete(ctx, tmp); return Err(FmtErr::Write); }
     Ok(total)
 }
 
@@ -24723,7 +25876,7 @@ fn fmt_compare_files(ctx: &ShellCtx, a: &[u8], b: &[u8]) -> bool {
         // A read that fails answers "not the same", never "the same": two failed reads were two
         // zero-length tails, which compared equal and called an unread file canonical.
         let (Some(ka), Some(kb)) = (fs_read_at(ctx, a, off, &mut ba), fs_read_at(ctx, b, off, &mut bb)) else {
-            gs::io::println(ctx, "fmt check: could not read both files to compare them");
+            term::println(ctx, "fmt check: could not read both files to compare them");
             return false;
         };
         if ka != kb { return false; }
@@ -24744,7 +25897,7 @@ fn cmd_fmt(ctx: &ShellCtx, cwd: &Cwd, rest: &str) -> Result<(), ShellError> {
         _ => (false, rest),
     };
     if pathstr.is_empty() {
-        gs::io::println(ctx, "usage: fmt <path>   |   fmt check <path>   (see: fmt help)");
+        term::println(ctx, "usage: fmt <path>   |   fmt check <path>   (see: fmt help)");
         return Err(ShellError::Unknown);
     }
     // `fmt a,b` / `fmt check a,b`: process each file SEQUENTIALLY (never concurrently - a concurrent
@@ -24763,7 +25916,7 @@ fn fmt_one(ctx: &ShellCtx, cwd: &Cwd, check: bool, pathstr: &str) -> Result<(), 
     let pl = path.len(); pcopy[..pl].copy_from_slice(path); let p = &pcopy[..pl];
 
     const SUF: &[u8] = b".fmt~";
-    if p.len() + SUF.len() > PATH_MAX { gs::io::println(ctx, "fmt: path too long"); return Err(ShellError::Unknown); }
+    if p.len() + SUF.len() > PATH_MAX { term::println(ctx, "fmt: path too long"); return Err(ShellError::Unknown); }
     let mut tbuf = [0u8; PATH_MAX];
     tbuf[..p.len()].copy_from_slice(p);
     tbuf[p.len()..p.len() + SUF.len()].copy_from_slice(SUF);
@@ -24771,10 +25924,10 @@ fn fmt_one(ctx: &ShellCtx, cwd: &Cwd, check: bool, pathstr: &str) -> Result<(), 
 
     let total = match fmt_to_temp(ctx, p, tmp) {
         Ok(t) => t,
-        Err(FmtErr::Unparseable) => { gs::io::println_fmt(ctx, format_args!("fmt: {} won't parse (unbalanced braces?) - left untouched", str_of(p))); return Err(ShellError::Unknown); }
-        Err(FmtErr::UnitTooLong) => { gs::io::println_fmt(ctx, format_args!("fmt: {} has a statement too long to format - left untouched", str_of(p))); return Err(ShellError::Unknown); }
-        Err(FmtErr::Write)       => { gs::io::println_fmt(ctx, format_args!("fmt: write failed - {} left untouched", str_of(p))); return Err(ShellError::Unknown); }
-        Err(FmtErr::Read)        => { gs::io::println_fmt(ctx, format_args!("fmt: could not read all of {} - left untouched", str_of(p))); return Err(ShellError::Unknown); }
+        Err(FmtErr::Unparseable) => { term::println_fmt(ctx, format_args!("fmt: {} won't parse (unbalanced braces?) - left untouched", str_of(p))); return Err(ShellError::Unknown); }
+        Err(FmtErr::UnitTooLong) => { term::println_fmt(ctx, format_args!("fmt: {} has a statement too long to format - left untouched", str_of(p))); return Err(ShellError::Unknown); }
+        Err(FmtErr::Write)       => { term::println_fmt(ctx, format_args!("fmt: write failed - {} left untouched", str_of(p))); return Err(ShellError::Unknown); }
+        Err(FmtErr::Read)        => { term::println_fmt(ctx, format_args!("fmt: could not read all of {} - left untouched", str_of(p))); return Err(ShellError::Unknown); }
     };
 
     if check {
@@ -24783,7 +25936,7 @@ fn fmt_one(ctx: &ShellCtx, cwd: &Cwd, check: bool, pathstr: &str) -> Result<(), 
         let canonical = fmt_compare_files(ctx, tmp, p);
         let _ = sh_delete(ctx, tmp);
         if canonical { return Ok(()); } // silent Ok
-        gs::io::println_fmt(ctx, format_args!("fmt: {} is not canonical (run: fmt {})", str_of(p), str_of(p)));
+        term::println_fmt(ctx, format_args!("fmt: {} is not canonical (run: fmt {})", str_of(p), str_of(p)));
         return Err(ShellError::Unknown);
     }
 
@@ -24793,10 +25946,10 @@ fn fmt_one(ctx: &ShellCtx, cwd: &Cwd, check: bool, pathstr: &str) -> Result<(), 
     let base = &p[bstart..];
     let _ = sh_delete(ctx, p);
     if sh_rename(ctx, tmp, base) {
-        gs::io::println_fmt(ctx, format_args!("fmt {} ({} bytes)", str_of(p), total));
+        term::println_fmt(ctx, format_args!("fmt {} ({} bytes)", str_of(p), total));
         Ok(())
     } else {
-        gs::io::println_fmt(ctx, format_args!("fmt: rename failed - formatted content is in {}.fmt~", str_of(p)));
+        term::println_fmt(ctx, format_args!("fmt: rename failed - formatted content is in {}.fmt~", str_of(p)));
         Err(ShellError::Unknown)
     }
 }
@@ -24819,7 +25972,7 @@ fn mkdir_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, parents: bool) -> Result<(), 
     let why = g.reason();
     let answer = match r {
         Ok(()) => {
-            gs::io::println_fmt(ctx, format_args!("created {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("created {}", str_of(path)));
             Ok(())
         }
         // A DIRECTORY IS A MUTATION TOO. If the reply was lost, or fs died holding the request
@@ -24827,30 +25980,30 @@ fn mkdir_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, parents: bool) -> Result<(), 
         // operator it failed sends them to create it again - which then fails for real, as already
         // present, and looks like the first failure was a lie.
         Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "mkdir: OUTCOME UNKNOWN - {} MAY HAVE BEEN created. Check with `dir`", str_of(path)));
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::Unavailable) => { fs_no_answer(ctx, "mkdir"); Err(ShellError::Unknown) }
         Err(_) if !why.is_empty() && parents => {
-            gs::io::println_fmt(ctx, format_args!("mkdir: failed - {}", why));
+            term::println_fmt(ctx, format_args!("mkdir: failed - {}", why));
             Err(ShellError::Unknown)
         }
         Err(_) if !why.is_empty() => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "mkdir: failed - {} (a missing parent needs 'mkdir <path> parents')", why));
             Err(ShellError::Unknown)
         }
         Err(_) if parents => {
-            gs::io::println(ctx, "mkdir: failed (a component is in the way as a file?)");
+            term::println(ctx, "mkdir: failed (a component is in the way as a file?)");
             Err(ShellError::Unknown)
         }
         Err(_) => {
-            gs::io::println(ctx, "mkdir: failed (already exists, or parent missing? try 'mkdir <path> parents')");
+            term::println(ctx, "mkdir: failed (already exists, or parent missing? try 'mkdir <path> parents')");
             Err(ShellError::Unknown)
         }
     };
@@ -24873,32 +26026,32 @@ fn cmd_cd(ctx: &ShellCtx, cwd: &mut Cwd, arg: &str) -> Result<(), ShellError> {
     // Root always exists - no need to stat it.
     if path == b"/" {
         cwd.set(b"/");
-        gs::io::println(ctx, "/");
+        term::println(ctx, "/");
         return Ok(());
     }
     match fs_stat_r(ctx, path) {
         Ok(st) if st.is_dir => {
             cwd.set(path);
-            gs::io::println(ctx, cwd.as_str());
+            term::println(ctx, cwd.as_str());
             Ok(())
         }
         Ok(_) => {
-            gs::io::println_fmt(ctx, format_args!("cd: not a directory: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("cd: not a directory: {}", str_of(path)));
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NotFound) => {
-            gs::io::println_fmt(ctx, format_args!("cd: no such directory: {}", str_of(path)));
+            term::println_fmt(ctx, format_args!("cd: no such directory: {}", str_of(path)));
             Err(ShellError::FileNotFound)
         }
         // The operator's own `q`. Nothing failed, so nothing is reported - and the working
         // directory is left where it was.
         Err(gs::Error::Cancelled) => Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             Err(ShellError::Unknown)
         }
         Err(_) => {
-            gs::io::println(ctx, "cd: storage unavailable");
+            term::println(ctx, "cd: storage unavailable");
             Err(ShellError::Unknown)
         }
     }
@@ -24919,7 +26072,7 @@ fn cmd_copy(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
         Err(gs::Error::NotFound) => None,
         Err(gs::Error::Cancelled) => return Ok(()),
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             return Err(ShellError::Unknown);
         }
         Err(_) => { fs_no_answer(ctx, "copy"); return Err(ShellError::Unknown); }
@@ -24927,12 +26080,12 @@ fn cmd_copy(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     let st = match stat_src {
         Some(st) => st,
         None => {
-            gs::io::println_fmt(ctx, format_args!("copy: source not found: {}", str_of(&sp[..sl])));
+            term::println_fmt(ctx, format_args!("copy: source not found: {}", str_of(&sp[..sl])));
             return Err(ShellError::FileNotFound);
         }
     };
     if st.is_dir {
-        gs::io::println(ctx, "copy: source is a directory (use 'copy <src> <dst> recursive')");
+        term::println(ctx, "copy: source is a directory (use 'copy <src> <dst> recursive')");
         return Err(ShellError::Unknown);
     }
 
@@ -24943,16 +26096,16 @@ fn cmd_copy(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     dp[..dl].copy_from_slice(dpath);
     match copy_file_streaming(ctx, &sp[..sl], &dp[..dl]) {
         Some(bytes) => {
-            gs::io::println_fmt(ctx, format_args!("copied {} → {} ({} bytes)", str_of(&sp[..sl]), str_of(&dp[..dl]), bytes));
+            term::println_fmt(ctx, format_args!("copied {} → {} ({} bytes)", str_of(&sp[..sl]), str_of(&dp[..dl]), bytes));
             Ok(())
         }
         None if said_stopped(ctx, "copy", "the destination is incomplete; delete it, or copy again") => Ok(()),
         None => {
             match ctx.last_write_err.borrow().get() {
                 Some(why) if ctx.fs_unknown.get() =>
-                    gs::io::println_fmt(ctx, format_args!("copy: OUTCOME UNKNOWN - {}", why)),
-                Some(why) => gs::io::println_fmt(ctx, format_args!("copy: failed - {}", why)),
-                None      => gs::io::println(ctx, "copy: write failed (parent missing?)"),
+                    term::println_fmt(ctx, format_args!("copy: OUTCOME UNKNOWN - {}", why)),
+                Some(why) => term::println_fmt(ctx, format_args!("copy: failed - {}", why)),
+                None      => term::println(ctx, "copy: write failed (parent missing?)"),
             }
             Err(ShellError::Unknown)
         }
@@ -24970,7 +26123,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
     let mut sp = [0u8; PATH_MAX];
     let sl = src_abs.len();
     sp[..sl].copy_from_slice(src_abs);
-    if &sp[..sl] == b"/" { gs::io::println(ctx, "copy: cannot copy the root directory"); return Err(ShellError::Unknown); }
+    if &sp[..sl] == b"/" { term::println(ctx, "copy: cannot copy the root directory"); return Err(ShellError::Unknown); }
 
     let mut dbuf = [0u8; PATH_MAX];
     let dst_abs = match resolve_or_err(ctx, cwd, dst, &mut dbuf) { Some(p) => p, None => return Err(ShellError::Unknown) };
@@ -24979,7 +26132,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
     dp[..dl].copy_from_slice(dst_abs);
     // Dest inside src (or equal) → the walk would copy what it just created, forever.
     if dp[..dl] == sp[..sl] || (dl > sl && dp[..sl] == sp[..sl] && dp[sl] == b'/') {
-        gs::io::println(ctx, "copy: cannot copy into itself");
+        term::println(ctx, "copy: cannot copy into itself");
         return Err(ShellError::Unknown);
     }
 
@@ -24987,12 +26140,12 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
     match stat_kind(ctx, &sp[..sl]) {
         Some(false) => { return cmd_copy(ctx, cwd, src, dst); }
         Some(true)  => {}
-        None        => { gs::io::println_fmt(ctx, format_args!("copy: source not found: {}", str_of(&sp[..sl]))); return Err(ShellError::FileNotFound); }
+        None        => { term::println_fmt(ctx, format_args!("copy: source not found: {}", str_of(&sp[..sl]))); return Err(ShellError::FileNotFound); }
     }
 
     // Create the destination root, then walk the source depth-first (`PathStack` is a stack).
     if !mkdir_at(ctx, &dp[..dl]) {
-        gs::io::println(ctx, "copy: cannot create destination (already exists?)");
+        term::println(ctx, "copy: cannot create destination (already exists?)");
         return Err(ShellError::Unknown);
     }
     let mut stack = PathStack::new();
@@ -25015,7 +26168,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
         // `break 'pages`, NOT `continue` - see `find`. This is the page loop now. A listing that failed
         // is a directory not copied, and is counted and said.
         if p.first() != Some(&FS_OK) || p.len() < 2 {
-            gs::io::println_fmt(ctx, format_args!("copy: could not list {} - its contents were NOT copied", str_of(&sbuf[..slen])));
+            term::println_fmt(ctx, format_args!("copy: could not list {} - its contents were NOT copied", str_of(&sbuf[..slen])));
             skipped += 1;
             break 'pages;
         }
@@ -25032,12 +26185,12 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
             let mut schild = [0u8; PATH_MAX];
             let clen = match join_path(&sbuf[..slen], name, &mut schild) {
                 Some(c) => c,
-                None => { gs::io::println(ctx, "copy: skipped a name too long to join to its directory"); skipped += 1; continue }
+                None => { term::println(ctx, "copy: skipped a name too long to join to its directory"); skipped += 1; continue }
             };
             let mut dchild = [0u8; PATH_MAX];
             let dclen = match remap(&dp[..dl], &sp[..sl], &schild[..clen], &mut dchild) {
                 Some(c) => c,
-                None => { gs::io::println_fmt(ctx, format_args!("copy: skipped (destination path too long): {}", str_of(&schild[..clen]))); skipped += 1; continue }
+                None => { term::println_fmt(ctx, format_args!("copy: skipped (destination path too long): {}", str_of(&schild[..clen]))); skipped += 1; continue }
             };
             if is_dir {
                 if mkdir_at(ctx, &dchild[..dclen]) {
@@ -25045,7 +26198,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
                     stack.push(&schild[..clen]);
                 } else {
                     // Not walked: its files would have nowhere to go.
-                    gs::io::println_fmt(ctx, format_args!("copy: skipped (could not create {}): {}", str_of(&dchild[..dclen]), str_of(&schild[..clen])));
+                    term::println_fmt(ctx, format_args!("copy: skipped (could not create {}): {}", str_of(&dchild[..dclen]), str_of(&schild[..clen])));
                     skipped += 1;
                 }
             } else if copy_one(ctx, &schild[..clen], &dchild[..dclen]) {
@@ -25058,7 +26211,7 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
         if cur.cut() { short = true; }
     }
     if stack.overflow {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "copy: truncated - tree wider than {} pending directories (bounded walk)", FIND_QCAP));
     }
     // A COPY THAT SKIPPED FILES MUST NOT REPORT SUCCESS. Before the listing gained a cursor this
@@ -25066,14 +26219,14 @@ fn cmd_copy_tree(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), 
     // directory was simply invisible here, and the summary below counted what it had seen and
     // called it a copy of the tree (§26.7).
     if short {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "copy: INCOMPLETE - a directory was too large to read fully ({} pages); some files were NOT copied", DIR_PAGE_MAX));
     }
-    gs::io::println_fmt(ctx, format_args!(
+    term::println_fmt(ctx, format_args!(
         "copied {} → {} ({} dirs, {} files)", str_of(&sp[..sl]), str_of(&dp[..dl]), dirs, files));
     if skipped > 0 || short || stack.overflow {
         if skipped > 0 {
-            gs::io::println_fmt(ctx, format_args!("copy: INCOMPLETE - {} item(s) were NOT copied (each named above)", skipped));
+            term::println_fmt(ctx, format_args!("copy: INCOMPLETE - {} item(s) were NOT copied (each named above)", skipped));
         }
         return Err(ShellError::Unknown);
     }
@@ -25102,7 +26255,20 @@ fn mkdir_at(ctx: &ShellCtx, path: &[u8]) -> bool {
 fn copy_file_streaming(ctx: &ShellCtx, src: &[u8], dst: &[u8]) -> Option<u64> {
     let (size, is_dir) = fs_stat(ctx, src)?;
     if is_dir { return None; }
-    if !fs_write_new(ctx, dst, size) { return None; }
+    for _ in 0..WRITE_TRIES {
+        let mark = fs_write_new(ctx, dst, size)?;
+        copy_chunks(ctx, src, dst, size)?;
+        match fs_write_done(ctx, mark) {
+            Ok(()) => return Some(size),
+            Err(gs::Error::Lost) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// The chunks of `copy_file_streaming`, from the first byte to the last. `None` when any failed.
+fn copy_chunks(ctx: &ShellCtx, src: &[u8], dst: &[u8], size: u64) -> Option<()> {
     let mut chunk = [0u8; IO_CHUNK];
     let mut off = 0u64;
     while off < size {
@@ -25110,14 +26276,14 @@ fn copy_file_streaming(ctx: &ShellCtx, src: &[u8], dst: &[u8]) -> Option<u64> {
         // The source ended before the size it stated. That is a short copy, not a complete one - it
         // used to break here and report `size` bytes copied (`backlog/fixed/80` H18).
         if n == 0 {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "copy: {} ended at byte {} of the {} it stated - the copy is short", str_of(src), off, size));
             return None;
         }
         if !fs_write_at(ctx, dst, off, &chunk[..n]) { return None; }
         off += n as u64;
     }
-    Some(size)
+    Some(())
 }
 
 /// Copy one file `src`→`dst` by streaming. Returns true on success; logs on failure so a
@@ -25125,7 +26291,7 @@ fn copy_file_streaming(ctx: &ShellCtx, src: &[u8], dst: &[u8]) -> Option<u64> {
 fn copy_one(ctx: &ShellCtx, src: &[u8], dst: &[u8]) -> bool {
     match copy_file_streaming(ctx, src, dst) {
         Some(_) => true,
-        None => { gs::io::println_fmt(ctx, format_args!("copy: skipped (copy failed): {}", str_of(src))); false }
+        None => { term::println_fmt(ctx, format_args!("copy: skipped (copy failed): {}", str_of(src))); false }
     }
 }
 
@@ -25222,6 +26388,7 @@ const WHY_NO_DEST: u8 = 2;
 const WHY_READ: u8 = 3;
 const WHY_WRITE: u8 = 4;
 const WHY_UNANSWERED: u8 = 5;
+const WHY_SAME_NAME: u8 = 6;
 
 /// Eight rows, fixed. The table does not GROW and does not QUEUE (§26.6, and §6 of the design
 /// note); a ninth job takes the row of the OLDEST FINISHED one, and is refused outright only when
@@ -25309,6 +26476,7 @@ fn why_words(why: u8) -> &'static str {
         WHY_NO_SOURCE => "the source does not exist, or is a directory",
         WHY_NO_DEST => "the destination could not be created (no space, bad path, or it exists)",
         WHY_READ => "reading the source failed",
+        WHY_SAME_NAME => "a folder holds more than one entry of the same name",
         WHY_WRITE => "writing the destination failed",
         WHY_UNANSWERED => "the filesystem stopped answering (it is slow or stuck, not necessarily broken)",
         _ => "no reason recorded",
@@ -25444,7 +26612,7 @@ fn apply_ask(ctx: &ShellCtx, ask: Ask) {
 /// `background <command...>` - start a job detached and give the prompt straight back.
 fn cmd_background(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Result<(), ShellError> {
     if argc < 2 {
-        gs::io::println(ctx, "usage: background copy <src> <dst> | delete <path> recursive | drives check | drives scrub | churn <seconds>");
+        term::println(ctx, "usage: background copy <src> <dst> | delete <path> recursive | drives check | drives scrub | churn <seconds>");
         return Err(ShellError::Unknown);
     }
     // NOTHING STARTS IN A SHUTDOWN'S OR REBOOT'S LAST MINUTE (`docs/shutdown.md` 4.3): a job begun now would be cut
@@ -25452,7 +26620,7 @@ fn cmd_background(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Resu
     if let Some(p) = ctx.power_pending() {
         if p.secs <= 60 {
             let act = PowerAct { reboot: p.reboot };
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "background: refused - the machine {} in {}, before a job could finish (`{} cancel` stops it)",
                 act.does(), Delay(p.secs), act.cmd()));
             return Err(ShellError::Unknown);
@@ -25479,12 +26647,12 @@ fn cmd_background(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Resu
         // verify`, `tear` and `reset` are one-shot and stay at the prompt.
         "churn" if argc >= 3 && args[2].parse::<u64>().is_ok() => KIND_CHURN,
         other => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "background: `{}` not supported for it runs inside the shell - a job runs as a detachable separate service.",
                 other));
             let mut buf = [0u8; 192];
             let n = detachable_line(&mut buf);
-            gs::io::println_fmt(ctx, format_args!("  detachable services: {}", str_of(&buf[..n])));
+            term::println_fmt(ctx, format_args!("  detachable services: {}", str_of(&buf[..n])));
             return Err(ShellError::Unknown);
         }
     };
@@ -25497,16 +26665,16 @@ fn cmd_background(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Resu
         // Refusing the short form rather than accepting it keeps `jobs` free of rows that were
         // over before they were listed.
         if argc < 4 || args[3] != "recursive" {
-            gs::io::println(ctx, "background: a plain delete is one edit - just run it, or say `recursive`");
+            term::println(ctx, "background: a plain delete is one edit - just run it, or say `recursive`");
             return Err(ShellError::Unknown);
         }
     } else if argc < 4 {
-        gs::io::println(ctx, "usage: background copy <src> <dst>");
+        term::println(ctx, "usage: background copy <src> <dst>");
         return Err(ShellError::Unknown);
     }
     // No nesting: `background background x` is refused, not defined (§7 of the design note).
     if args[2] == "background" {
-        gs::io::println(ctx, "background: cannot nest");
+        term::println(ctx, "background: cannot nest");
         return Err(ShellError::Unknown);
     }
 
@@ -25562,7 +26730,7 @@ fn start_job(ctx: &ShellCtx, kind: u8, src: &[u8], dst: &[u8], secs: u64, say: b
         let t = ctx.jobs.borrow();
         if let Some(r) = t.rows.iter().find(|r| r.used && r.live) {
             if say {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "background: job {} is still running - one at a time", r.id));
             }
             return Err(JobStart::Unavailable);
@@ -25584,7 +26752,7 @@ fn start_job(ctx: &ShellCtx, kind: u8, src: &[u8], dst: &[u8], secs: u64, say: b
                         .map(|(i, _)| i) {
                 Some(i) => i,
                 None => {
-                    if say { gs::io::println(ctx, "background: every job row is live - nothing can be evicted"); }
+                    if say { term::println(ctx, "background: every job row is live - nothing can be evicted"); }
                     return Err(JobStart::Unavailable);
                 }
             }
@@ -25593,7 +26761,7 @@ fn start_job(ctx: &ShellCtx, kind: u8, src: &[u8], dst: &[u8], secs: u64, say: b
 
     // SPAWN ON DEMAND, the `recorder` shape: nothing costs anything until a job is wanted.
     if slot_of(ctx, "copier").is_none() && ctx.spawn("copier").is_err() {
-        if say { gs::io::println(ctx, "background: could not spawn `copier`"); }
+        if say { term::println(ctx, "background: could not spawn `copier`"); }
         return Err(JobStart::Unavailable);
     }
     // From here `tidy_helpers` looks for it after each command, and ends it once its job is over and
@@ -25644,7 +26812,7 @@ fn start_job(ctx: &ShellCtx, kind: u8, src: &[u8], dst: &[u8], secs: u64, say: b
             p.first() == Some(&CP_OK) && p.get(1) == Some(&CP_OP_START)
         }
         None => {
-            gs::io::println(ctx, "background: `copier` did not answer - the job may have started; `jobs` cannot show it");
+            term::println(ctx, "background: `copier` did not answer - the job may have started; `jobs` cannot show it");
             return Err(JobStart::Failed);
         }
     };
@@ -25652,7 +26820,7 @@ fn start_job(ctx: &ShellCtx, kind: u8, src: &[u8], dst: &[u8], secs: u64, say: b
         if say {
             // The service records WHY it refused before it answers, so ask rather than print a shrug.
             let why = match copier_status(ctx) { Ask::Answer(_, w, _, _, _, _, _) => w, _ => 0 };
-            gs::io::println_fmt(ctx, format_args!("background: refused - {}", why_words(why)));
+            term::println_fmt(ctx, format_args!("background: refused - {}", why_words(why)));
         }
         return Err(JobStart::Unavailable);
     }
@@ -25762,7 +26930,7 @@ fn drives_typed(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellE
 /// The line a job gets when it leaves the console, saying the way back to it - all three places a job is
 /// backgrounded (`background`, `b` on a typed command, `b` while in the foreground) say the same.
 fn say_backgrounded(ctx: &ShellCtx, id: u32) {
-    gs::io::println_fmt(ctx, format_args!("[backgrounded] job {} - `foreground {}` brings it back", id, id));
+    term::println_fmt(ctx, format_args!("[backgrounded] job {} - `foreground {}` brings it back", id, id));
 }
 
 /// A typed command's job is going on without the console: from here it is a job like any other, with a
@@ -25888,7 +27056,7 @@ fn attach_job(ctx: &ShellCtx, id: u32, kind: u8, mut start_owed: bool) -> Option
             if gs::task::epoch_secs_monotonic(ctx) - started_at > 12 {
                 let shown = reveal_job(ctx, id);
                 ctx.offer_b.set(false);
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "{}: copier did not answer the start in 12 s - if it began, it is job {} (`jobs` says)",
                     job_verb(kind), shown));
                 return Some(Err(ShellError::Unknown));
@@ -25942,13 +27110,13 @@ fn finish_attached(ctx: &ShellCtx, id: u32, kind: u8, st: u8, why: u8) -> Result
             if st == ST_DONE { return Ok(()); }
             // A check or a scrub that found damage says so in its own lines; the other two say why here.
             if kind == KIND_COPY || kind == KIND_DELETE_TREE {
-                gs::io::println_fmt(ctx, format_args!("{}: failed - {}", verb, why_words(why)));
+                term::println_fmt(ctx, format_args!("{}: failed - {}", verb, why_words(why)));
             }
             Err(ShellError::Unknown)
         }
-        ST_CANCELLED => { gs::io::println_fmt(ctx, format_args!("{}: stopped", verb)); Ok(()) }
+        ST_CANCELLED => { term::println_fmt(ctx, format_args!("{}: stopped", verb)); Ok(()) }
         _ => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "{}: `copier` stopped before the job finished - how far it got is unknown", verb));
             Err(ShellError::Unknown)
         }
@@ -25964,11 +27132,11 @@ fn quit_unstarted(ctx: &ShellCtx, id: u32, kind: u8) -> Result<(), ShellError> {
         // before its first chunk, and removes what it made.
         // quit-ok: after a `q`: one 300 ms look, inside the 3 s rule 10 gives the prompt
         let _ = ctx.request_with_reply_ms("copier", &Message::from_bytes(&[CP_OP_CANCEL]), 300);
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "copy: stopped - copier had not yet answered the start, and the cancel goes in behind it; `jobs` says what job {} did",
             shown));
     } else {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "{}: stopped waiting - copier had not yet answered the start; if it began, it is one request to fs and goes on as job {} (`jobs` says)",
             job_verb(kind), shown));
     }
@@ -25985,7 +27153,7 @@ fn quit_attached(ctx: &ShellCtx, id: u32, kind: u8) -> Result<(), ShellError> {
     // stopped.
     if kind != KIND_COPY {
         let shown = reveal_job(ctx, id);
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "{}: stopped waiting - it is one request to fs, which cannot be stopped part-way; it goes on as job {}, and `foreground {}` shows what it found",
             verb, shown, shown));
         return Ok(());
@@ -26002,10 +27170,10 @@ fn quit_attached(ctx: &ShellCtx, id: u32, kind: u8) -> Result<(), ShellError> {
             r.live = false;
             r.collected = true;   // nothing it said is worth keeping `copier` for
         }
-        gs::io::println(ctx, "copy: stopped - the incomplete destination was removed");
+        term::println(ctx, "copy: stopped - the incomplete destination was removed");
     } else {
         let shown = reveal_job(ctx, id);
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "copy: asked to stop - copier cancels it at its next chunk and removes the incomplete destination; `jobs` says when job {} has",
             shown));
     }
@@ -26035,7 +27203,7 @@ fn is_newest(ctx: &ShellCtx, id: u32) -> bool {
 fn cmd_jobs_quit(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     let want: u32 = match arg.trim().parse() {
         Ok(v) => v,
-        Err(_) => { gs::io::println(ctx, "usage: jobs quit <job>"); return Err(ShellError::Unknown); }
+        Err(_) => { term::println(ctx, "usage: jobs quit <job>"); return Err(ShellError::Unknown); }
     };
     refresh_jobs(ctx);
     let (found, live, state) = {
@@ -26046,25 +27214,25 @@ fn cmd_jobs_quit(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         }
     };
     if !found {
-        gs::io::println_fmt(ctx, format_args!("jobs quit: no job {}", want));
+        term::println_fmt(ctx, format_args!("jobs quit: no job {}", want));
         return Err(ShellError::Unknown);
     }
     if !live {
         // Refused rather than reported as done: asking to stop something that already stopped is
         // worth saying out loud, because the operator believed it was still running.
-        gs::io::println_fmt(ctx, format_args!("jobs quit: job {} is already {}", want, state_word(state)));
+        term::println_fmt(ctx, format_args!("jobs quit: job {} is already {}", want, state_word(state)));
         return Err(ShellError::Unknown);
     }
     match copier_ask_watched(ctx, &[CP_OP_CANCEL], 12) {
         Some(_) => {
             refresh_jobs(ctx);
-            gs::io::println_fmt(ctx, format_args!("job {} stopped", want));
+            term::println_fmt(ctx, format_args!("job {} stopped", want));
             Ok(())
         }
         None => {
             // The cancel did not land. Saying "stopped" here would be the silent-failure this
             // project forbids: the job may well still be running.
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "jobs quit: job {} did not acknowledge - it may still be running; check `jobs`", want));
             Err(ShellError::Unknown)
         }
@@ -26149,7 +27317,7 @@ fn replay_transcript(ctx: &ShellCtx, indent: &str) {
                                                    &mut |m| copier_answers(m, CP_OP_OUTPUT)) {
                 Ok(r) => r,
                 Err(gs::Error::Cancelled) => {
-                    gs::io::println_fmt(ctx, format_args!("{}(stopped reading what it said)", indent));
+                    term::println_fmt(ctx, format_args!("{}(stopped reading what it said)", indent));
                     return;
                 }
                 Err(_) => return,
@@ -26169,7 +27337,7 @@ fn replay_transcript(ctx: &ShellCtx, indent: &str) {
         if !announced {
             announced = true;
             if dropped > 0 {
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "{}... {} earlier byte(s) dropped - the transcript is 4 KiB and this job said more", indent, dropped));
             }
         }
@@ -26179,7 +27347,7 @@ fn replay_transcript(ctx: &ShellCtx, indent: &str) {
         }
         for line in body.split(|&c| c == b'\n') {
             if !line.is_empty() {
-                gs::io::println_fmt(ctx, format_args!("{}{}", indent, str_of(line)));
+                term::println_fmt(ctx, format_args!("{}{}", indent, str_of(line)));
             }
         }
         off += body.len() as u32;
@@ -26193,7 +27361,7 @@ fn replay_transcript(ctx: &ShellCtx, indent: &str) {
 fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
     let want: u32 = match arg.parse() {
         Ok(v) => v,
-        Err(_) => { gs::io::println(ctx, "usage: foreground <job>"); return Err(ShellError::Unknown); }
+        Err(_) => { term::println(ctx, "usage: foreground <job>"); return Err(ShellError::Unknown); }
     };
     refresh_jobs(ctx);
     let (found, live, state, why) = {
@@ -26204,15 +27372,15 @@ fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         }
     };
     if !found {
-        gs::io::println_fmt(ctx, format_args!("foreground: no job {}", want));
+        term::println_fmt(ctx, format_args!("foreground: no job {}", want));
         return Err(ShellError::Unknown);
     }
     if !live {
         // A finished job still answers `foreground` with its outcome rather than an error: the
         // operator asked what happened, and "no such job" would be false.
-        gs::io::println_fmt(ctx, format_args!("job {} is {}", want, state_word(state)));
+        term::println_fmt(ctx, format_args!("job {} is {}", want, state_word(state)));
         if state == ST_FAILED {
-            gs::io::println_fmt(ctx, format_args!("  reason: {}", why_words(why)));
+            term::println_fmt(ctx, format_args!("  reason: {}", why_words(why)));
         }
         // ATTACHING TO A FINISHED JOB MEANS READING WHAT IT SAID. That is what makes a report-
         // producing command detachable at all, and it is why no `jobs output <id>` verb exists:
@@ -26227,13 +27395,13 @@ fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
                 }
             } else if ctx.jobs.borrow().rows.iter().any(|r| r.used && r.id == want && r.collected) {
                 // Said rather than left blank: an empty reply here would read as "it said nothing".
-                gs::io::println(ctx, "  (what it said was shown when it was first read back, and is not kept after that)");
+                term::println(ctx, "  (what it said was shown when it was first read back, and is not kept after that)");
             }
         }
         return Ok(());
     }
 
-    gs::io::println(ctx, "[q] quit   [b] background");
+    term::println(ctx, "[q] quit   [b] background");
     ctx.quit_shown();
     let mut shown = 101u32; // impossible, so the first sample always prints
     loop {
@@ -26250,7 +27418,7 @@ fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
                 // `copier` would read a cancel only after it ended: say that, as `quit_attached` does.
                 let k = ctx.jobs.borrow().rows.iter().find(|r| r.used && !r.hidden && r.id == want).map_or(0, |r| r.kind);
                 if one_request_kind(k) {
-                    gs::io::println_fmt(ctx, format_args!(
+                    term::println_fmt(ctx, format_args!(
                         "{}: stopped waiting - it is one request to fs, which cannot be stopped part-way; it goes on as job {}, and `foreground {}` shows what it found",
                         job_verb(k), want, want));
                     return Ok(());
@@ -26266,9 +27434,9 @@ fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
                 refresh_jobs(ctx);
                 // "stopped" only once copier said so: it printed that for a cancel nobody had answered.
                 if acked {
-                    gs::io::println_fmt(ctx, format_args!("job {} stopped", want));
+                    term::println_fmt(ctx, format_args!("job {} stopped", want));
                 } else {
-                    gs::io::println_fmt(ctx, format_args!(
+                    term::println_fmt(ctx, format_args!(
                         "job {}: asked to stop, and copier did not answer - `jobs` says whether it did", want));
                 }
                 return Ok(());
@@ -26286,14 +27454,14 @@ fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         };
         if st != ST_RUNNING {
             match st {
-                ST_DONE => gs::io::println_fmt(ctx, format_args!("job {} done", want)),
+                ST_DONE => term::println_fmt(ctx, format_args!("job {} done", want)),
                 ST_FAILED => {
-                    gs::io::println_fmt(ctx, format_args!("job {} failed", want));
-                    gs::io::println_fmt(ctx, format_args!("  reason: {}", why_words(why)));
+                    term::println_fmt(ctx, format_args!("job {} failed", want));
+                    term::println_fmt(ctx, format_args!("  reason: {}", why_words(why)));
                 }
-                ST_LOST => gs::io::println_fmt(ctx, format_args!(
+                ST_LOST => term::println_fmt(ctx, format_args!(
                     "job {} lost - `copier` is gone and how far it got is unknown", want)),
-                _ => gs::io::println_fmt(ctx, format_args!("job {} {}", want, state_word(st))),
+                _ => term::println_fmt(ctx, format_args!("job {} {}", want, state_word(st))),
             }
             return Ok(());
         }
@@ -26304,11 +27472,11 @@ fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
             if pct != shown {
                 shown = pct;
                 let verb = if kind == KIND_CHURN { "churning" } else { "copying" };
-                gs::io::println_fmt(ctx, format_args!("{}... {}%", verb, pct));
+                term::println_fmt(ctx, format_args!("{}... {}%", verb, pct));
             }
         } else if shown == 101 {
             shown = 0;
-            gs::io::println(ctx, "running - this kind of job has no measurable progress");
+            term::println(ctx, "running - this kind of job has no measurable progress");
         }
         // One `fs` request: the status is only looked for (`copier_status`), so pace the looks rather than spin.
         if one_request_kind(kind) { gs::task::sleep_ms(ctx, 50); } else { gs::task::yield_now(ctx); }
@@ -26328,21 +27496,21 @@ fn cmd_rename(ctx: &ShellCtx, cwd: &Cwd, path: &str, newname: &str) -> Result<()
     let r = g.rename(&pp[..pl], newname.as_bytes());
     let out = match r {
         Ok(()) => {
-            gs::io::println_fmt(ctx, format_args!("renamed {} → {}", str_of(&pp[..pl]), newname));
+            term::println_fmt(ctx, format_args!("renamed {} → {}", str_of(&pp[..pl]), newname));
             Ok(())
         }
         // A RENAME IS DESTRUCTIVE AND WAS NOT RE-SENT. It may have happened; saying it failed would
         // be a confident wrong answer about a mutation (carnage §3.5).
         Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) => {
-            gs::io::println(ctx, "rename: OUTCOME UNKNOWN - no answer came back (a lost reply, or fs died holding it); it MAY HAVE SUCCEEDED. Not re-sent - check with `dir`");
+            term::println(ctx, "rename: OUTCOME UNKNOWN - no answer came back (a lost reply, or fs died holding it); it MAY HAVE SUCCEEDED. Not re-sent - check with `dir`");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::Unavailable) => {
-            gs::io::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
+            term::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
             Err(ShellError::Unknown)
         }
         Err(_) => {
@@ -26351,9 +27519,9 @@ fn cmd_rename(ctx: &ShellCtx, cwd: &Cwd, path: &str, newname: &str) -> Result<()
             // nobody read. The same shape `seal` carries a comment about.
             let why = g.reason();
             if why.is_empty() {
-                gs::io::println(ctx, "rename: failed - see fs's log");
+                term::println(ctx, "rename: failed - see fs's log");
             } else {
-                gs::io::println_fmt(ctx, format_args!("rename: failed - {}", why));
+                term::println_fmt(ctx, format_args!("rename: failed - {}", why));
             }
             Err(ShellError::Unknown)
         }
@@ -26379,7 +27547,7 @@ fn delete_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, recursive: bool) -> Result<(
     let mut buf = [0u8; PATH_MAX];
     let path = match resolve_or_err(ctx, cwd, arg, &mut buf) { Some(p) => p, None => return Err(ShellError::Unknown) };
     if path == b"/" {
-        gs::io::println(ctx, "delete: cannot delete the root directory");
+        term::println(ctx, "delete: cannot delete the root directory");
         return Err(ShellError::Unknown);
     }
     let mut pp = [0u8; PATH_MAX];
@@ -26393,7 +27561,7 @@ fn delete_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, recursive: bool) -> Result<(
     let answer = match r {
         Ok(()) => {
             let what = if recursive { "deleted (recursive)" } else { "deleted" };
-            gs::io::println_fmt(ctx, format_args!("{} {}", what, str_of(&pp[..pl])));
+            term::println_fmt(ctx, format_args!("{} {}", what, str_of(&pp[..pl])));
             Ok(())
         }
         // THE WORST CASE IN THE SHELL for a lost reply, or an fs that died mid-delete (PeerDied). A
@@ -26401,39 +27569,39 @@ fn delete_one(ctx: &ShellCtx, cwd: &Cwd, arg: &str, recursive: bool) -> Result<(
         // may be wholly gone, partly gone, or untouched, and "delete: failed" asserts the last of
         // the three. Name the command that settles it instead.
         Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) if recursive => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "delete: OUTCOME UNKNOWN - {} may be PARTLY removed. Check with `dir`", str_of(&pp[..pl])));
             Err(ShellError::Unknown)
         }
         Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "delete: OUTCOME UNKNOWN - {} MAY HAVE BEEN removed. Check with `dir`", str_of(&pp[..pl])));
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::Unavailable) => { fs_no_answer(ctx, "delete"); Err(ShellError::Unknown) }
         // The service's sentence REPLACES the guess but not the ADVICE: "directory not empty" is the
         // fact, and "use `delete <path> recursive`" is the thing to do about it.
         Err(_) if !why.is_empty() && recursive => {
-            gs::io::println_fmt(ctx, format_args!("delete: failed - {}", why));
+            term::println_fmt(ctx, format_args!("delete: failed - {}", why));
             Err(ShellError::Unknown)
         }
         Err(_) if !why.is_empty() => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "delete: failed - {} (a non-empty directory needs 'delete <path> recursive')", why));
             Err(ShellError::Unknown)
         }
         // One request removes the whole tree, so a quit leaves `fs` still removing it.
         Err(_) if said_stopped(ctx, "delete", "fs goes on removing the tree; `dir` shows what is left") => Ok(()),
         Err(_) if recursive => {
-            gs::io::println(ctx, "delete: failed (not found, or tree too deep?)");
+            term::println(ctx, "delete: failed (not found, or tree too deep?)");
             Err(ShellError::Unknown)
         }
         Err(_) => {
-            gs::io::println(ctx, "delete: failed (not found, or directory not empty? use 'delete <path> recursive')");
+            term::println(ctx, "delete: failed (not found, or directory not empty? use 'delete <path> recursive')");
             Err(ShellError::Unknown)
         }
     };
@@ -26455,37 +27623,37 @@ fn cmd_move(ctx: &ShellCtx, cwd: &Cwd, src: &str, dst: &str) -> Result<(), Shell
     dp[..dl].copy_from_slice(dpath);
     // Guard against moving a directory into itself or its own subtree (would orphan it).
     if dp[..dl] == sp[..sl] || (dl > sl && dp[..sl] == sp[..sl] && dp[sl] == b'/') {
-        gs::io::println(ctx, "move: cannot move into itself");
+        term::println(ctx, "move: cannot move into itself");
         return Err(ShellError::Unknown);
     }
     let mut g = ctx.fs();
     let r = g.move_to(&sp[..sl], &dp[..dl]);
     let out = match r {
         Ok(()) => {
-            gs::io::println_fmt(ctx, format_args!("moved {} → {}", str_of(&sp[..sl]), str_of(&dp[..dl])));
+            term::println_fmt(ctx, format_args!("moved {} → {}", str_of(&sp[..sl]), str_of(&dp[..dl])));
             Ok(())
         }
         // The distinction this command used to read off `ctx.fs_unknown` arrives IN THE ANSWER now.
         // The flag existed because the old helper returned `None` for both a dead service and a lost
         // reply to a mutation, and had nowhere else to put the difference.
         Err(gs::Error::OutcomeUnknown | gs::Error::PeerDied) => {
-            gs::io::println(ctx, "move: OUTCOME UNKNOWN - no answer came back (a lost reply, or fs died holding it); it MAY HAVE SUCCEEDED. Not re-sent - check with `dir`");
+            term::println(ctx, "move: OUTCOME UNKNOWN - no answer came back (a lost reply, or fs died holding it); it MAY HAVE SUCCEEDED. Not re-sent - check with `dir`");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             Err(ShellError::Unknown)
         }
         Err(gs::Error::Unavailable) => {
-            gs::io::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
+            term::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
             Err(ShellError::Unknown)
         }
         Err(_) => {
             let why = g.reason();
             if why.is_empty() {
-                gs::io::println(ctx, "move: failed (not found, or dest exists?)");
+                term::println(ctx, "move: failed (not found, or dest exists?)");
             } else {
-                gs::io::println_fmt(ctx, format_args!("move: failed - {}", why));
+                term::println_fmt(ctx, format_args!("move: failed - {}", why));
             }
             Err(ShellError::Unknown)
         }
@@ -26547,31 +27715,31 @@ fn cmd_find(ctx: &ShellCtx, cwd: &Cwd, target: &str, start: &str, out: &mut Out)
             // error used to be reported as "a directory was too large", then `0 match(es)` and Ok
             // (`backlog/fixed/80` H19).
             Err(gs::Error::NotFound) if is_start => {
-                gs::io::println_fmt(ctx, format_args!("find: not a directory: {}", str_of(&dir[..dlen])));
+                term::println_fmt(ctx, format_args!("find: not a directory: {}", str_of(&dir[..dlen])));
                 return Err(ShellError::FileNotFound);
             }
             // An unreadable directory ends THIS directory, not the search - and is said as what it is.
             Err(e) => {
                 unreadable += 1;
-                gs::io::println_fmt(ctx, format_args!("find: could not read {} - {}", str_of(&dir[..dlen]), e.as_str()));
+                term::println_fmt(ctx, format_args!("find: could not read {} - {}", str_of(&dir[..dlen]), e.as_str()));
             }
         }
     }
     if cancelled { return Ok(()); }
     if stack.overflow {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "find: search truncated - more than {} directories pending (bounded walk)", FIND_QCAP));
     }
     if short {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "find: INCOMPLETE - a directory was too large to read fully ({} pages); some files were NOT searched", DIR_PAGE_MAX));
     }
-    gs::io::println_fmt(ctx, format_args!("find: {} match(es)", matches));
+    term::println_fmt(ctx, format_args!("find: {} match(es)", matches));
     // A search that finds nothing still succeeded (0 matches is not an error). One that did not
     // search everything it was asked to did not, whatever it found.
     if unreadable > 0 || short || stack.overflow {
         if unreadable > 0 {
-            gs::io::println_fmt(ctx, format_args!("find: {} director(y/ies) could not be read - the answer is incomplete", unreadable));
+            term::println_fmt(ctx, format_args!("find: {} director(y/ies) could not be read - the answer is incomplete", unreadable));
         }
         return Err(ShellError::Unknown);
     }
@@ -26599,7 +27767,7 @@ fn cmd_tree(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
     match stat_kind(ctx, start) {
         Some(true)  => {}
         Some(false) => { out.line(ctx, str_of(start)); out.line(ctx, ""); out.line(ctx, "0 directories, 1 file"); return Ok(()); }
-        None        => { gs::io::println_fmt(ctx, format_args!("tree: not found: {}", str_of(start))); return Err(ShellError::FileNotFound); }
+        None        => { term::println_fmt(ctx, format_args!("tree: not found: {}", str_of(start))); return Err(ShellError::FileNotFound); }
     }
     let mut stack = TreeStack::new();
     stack.push(start, true, 0, true);
@@ -26695,11 +27863,11 @@ fn cmd_tree(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(), S
         stack.mark_last_and_reverse(base);
     }
     if deep {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "tree: stopped early - a LIMIT was reached (path length, {} levels of depth, or a directory larger than {} listing pages), not the end of the tree. Something is nested very deeply, or a directory contains itself.", TREE_MAX_DEPTH, DIR_PAGE_MAX));
     }
     if stack.overflow {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "tree: truncated - more than {} pending entries (bounded walk)", TREE_CAP));
     }
     out.line(ctx, "");
@@ -26862,28 +28030,28 @@ fn filter_read(ctx: &ShellCtx, verb: &str, path: &[u8], buf: &mut [u8]) -> Resul
     match r {
         Ok(n) => Ok(n),
         Err(gs::Error::NotFound) => {
-            gs::io::println_fmt(ctx, format_args!("{}: not found: {}", verb, str_of(path)));
+            term::println_fmt(ctx, format_args!("{}: not found: {}", verb, str_of(path)));
             Err(())
         }
         // THE ANSWER THAT USED TO BE A LIE: the file is there, it does not fit.
         Err(gs::Error::BufferTooSmall) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "{}: {} is larger than {} bytes - too big to filter in one pass",
                 verb, str_of(path), FILTER_READ_MAX));
             Err(())
         }
         Err(gs::Error::NoFilesystem) => {
-            gs::io::println(ctx, "no filesystem - run 'drives flash' first");
+            term::println(ctx, "no filesystem - run 'drives flash' first");
             Err(())
         }
         Err(gs::Error::Unavailable) => {
-            gs::io::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
+            term::println(ctx, "storage unavailable - do NOT run 'drives flash' (data may be intact; awaiting storage recovery)");
             Err(())
         }
         // The operator's own `q`: not a fault, and nothing to report.
         Err(gs::Error::Cancelled) => Err(()),
         Err(_) => {
-            gs::io::println_fmt(ctx, format_args!("{}: storage unavailable", verb));
+            term::println_fmt(ctx, format_args!("{}: storage unavailable", verb));
             Err(())
         }
     }
@@ -26892,7 +28060,7 @@ fn filter_read(ctx: &ShellCtx, verb: &str, path: &[u8], buf: &mut [u8]) -> Resul
 /// Filter `input`'s lines by `pattern`, writing each matching line (with its newline) to `out`.
 /// Substring by default; a pattern with `*`/`?` is an anchored glob (same as `find`). `invert`
 /// keeps the lines that do NOT match (the `except` form). Blank lines are skipped.
-fn match_lines(ctx: &ServiceContext, input: &[u8], pattern: &[u8], invert: bool, out: &mut Out) {
+fn match_lines(ctx: &ShellCtx, input: &[u8], pattern: &[u8], invert: bool, out: &mut Out) {
     let is_glob = pattern.iter().any(|&b| b == b'*' || b == b'?');
     for line in input.split(|&b| b == b'\n') {
         if line.is_empty() { continue; }
@@ -26925,10 +28093,10 @@ fn parse_match<'a>(args: &[&'a str], argc: usize, start: usize) -> Option<(bool,
 fn cmd_match(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Result<(), ShellError> {
     let (invert, pattern, path) = match parse_match(args, argc, 1) {
         Some(t) => t,
-        None => { gs::io::println(ctx, "usage: match [except] <pattern> <path>"); return Err(ShellError::Unknown); }
+        None => { term::println(ctx, "usage: match [except] <pattern> <path>"); return Err(ShellError::Unknown); }
     };
     if path.is_empty() {
-        gs::io::println(ctx, "match: a path is required (or pipe input: <producer> | match <pattern>)");
+        term::println(ctx, "match: a path is required (or pipe input: <producer> | match <pattern>)");
         return Err(ShellError::Unknown);
     }
     let mut buf = [0u8; PATH_MAX];
@@ -26947,7 +28115,7 @@ fn cmd_match(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Result<()
 /// Run a filter built-in (`match`, `count`, `sort`, `first`, `last`) over `input`, writing its output to `out`. Used
 /// when the filter sits **mid-pipe** or as the last stage - it runs in-process, so it is not
 /// subject to the 4 KiB service-boundary cap and can filter a full 16 KiB stage buffer.
-fn run_filter_builtin(ctx: &ServiceContext, stage: &str, input: &[u8], out: &mut Out) -> bool {
+fn run_filter_builtin(ctx: &ShellCtx, stage: &str, input: &[u8], out: &mut Out) -> bool {
     let (cmd, _) = split_first(stage);
     match cmd {
         "count" => { write_count(ctx, input, out); true }
@@ -26974,7 +28142,7 @@ fn run_filter_builtin(ctx: &ServiceContext, stage: &str, input: &[u8], out: &mut
                     match_lines(ctx, input, pattern.as_bytes(), invert, out);
                     true
                 }
-                None => { gs::io::println(ctx, "match: usage: <producer> | match [except] <pattern>"); false }
+                None => { term::println(ctx, "match: usage: <producer> | match [except] <pattern>"); false }
             }
         }
     }
@@ -26990,7 +28158,7 @@ fn plural(n: usize) -> &'static str { if n == 1 { "" } else { "s" } }
 
 /// Count `input`'s lines / words / bytes and write the labelled summary to `out`. Lines = newline
 /// count, plus one for a final unterminated line. Words = runs of non-whitespace bytes.
-fn write_count(ctx: &ServiceContext, input: &[u8], out: &mut Out) {
+fn write_count(ctx: &ShellCtx, input: &[u8], out: &mut Out) {
     let bytes = input.len();
     let mut lines = input.iter().filter(|&&b| b == b'\n').count();
     if !input.is_empty() && input.last() != Some(&b'\n') { lines += 1; }
@@ -27010,7 +28178,7 @@ fn write_count(ctx: &ServiceContext, input: &[u8], out: &mut Out) {
 fn cmd_count(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Result<(), ShellError> {
     let path = if argc >= 2 { args[1] } else { "" };
     if path.is_empty() {
-        gs::io::println(ctx, "count: a path is required (or pipe input: <producer> | count)");
+        term::println(ctx, "count: a path is required (or pipe input: <producer> | count)");
         return Err(ShellError::Unknown);
     }
     let mut buf = [0u8; PATH_MAX];
@@ -27050,7 +28218,7 @@ fn parse_sort<'a>(args: &[&'a str], argc: usize, start: usize) -> (bool, &'a str
 /// Sort `input`'s lines lexicographically (by bytes) and write them to `out`, descending if
 /// `reverse`. Blank lines are dropped; ties keep no defined order (`sort_unstable`). Bounded:
 /// the first `SORT_MAX_LINES` are sorted, with a loud note if there are more.
-fn write_sorted(ctx: &ServiceContext, input: &[u8], reverse: bool, out: &mut Out) {
+fn write_sorted(ctx: &ShellCtx, input: &[u8], reverse: bool, out: &mut Out) {
     let mut lines: [(usize, usize); SORT_MAX_LINES] = [(0, 0); SORT_MAX_LINES];
     let mut n = 0usize;
     let mut overflow = false;
@@ -27073,7 +28241,7 @@ fn write_sorted(ctx: &ServiceContext, input: &[u8], reverse: bool, out: &mut Out
     };
     if reverse { for k in (0..n).rev() { emit(k); } } else { for k in 0..n { emit(k); } }
     if overflow {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "sort: more than {} lines - sorted the first {} (bounded)", SORT_MAX_LINES, SORT_MAX_LINES));
     }
 }
@@ -27083,7 +28251,7 @@ fn write_sorted(ctx: &ServiceContext, input: &[u8], reverse: bool, out: &mut Out
 fn cmd_sort(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Result<(), ShellError> {
     let (reverse, path) = parse_sort(args, argc, 1);
     if path.is_empty() {
-        gs::io::println(ctx, "sort: a path is required (or pipe input: <producer> | sort)");
+        term::println(ctx, "sort: a path is required (or pipe input: <producer> | sort)");
         return Err(ShellError::Unknown);
     }
     let mut buf = [0u8; PATH_MAX];
@@ -27119,7 +28287,7 @@ fn parse_take<'a>(args: &[&'a str], argc: usize, start: usize) -> (usize, &'a st
 }
 
 /// Write the first `n` non-empty lines of `input` to `out` (one pass, no buffer).
-fn write_first(ctx: &ServiceContext, input: &[u8], n: usize, out: &mut Out) {
+fn write_first(ctx: &ShellCtx, input: &[u8], n: usize, out: &mut Out) {
     let mut emitted = 0usize;
     for line in input.split(|&b| b == b'\n') {
         if line.is_empty() { continue; }
@@ -27133,10 +28301,10 @@ fn write_first(ctx: &ServiceContext, input: &[u8], n: usize, out: &mut Out) {
 /// Write the last `n` non-empty lines of `input` to `out`. Keeps the most recent `TAKE_MAX`
 /// line spans in a ring buffer, so it is correct even for input far larger than the ring; `n`
 /// itself is capped at `TAKE_MAX` (loud if more was asked).
-fn write_last(ctx: &ServiceContext, input: &[u8], n: usize, out: &mut Out) {
+fn write_last(ctx: &ShellCtx, input: &[u8], n: usize, out: &mut Out) {
     let capped = n.min(TAKE_MAX);
     if n > TAKE_MAX {
-        gs::io::println_fmt(ctx, format_args!("last: capped at {} lines (asked {})", TAKE_MAX, n));
+        term::println_fmt(ctx, format_args!("last: capped at {} lines (asked {})", TAKE_MAX, n));
     }
     let mut ring: [(usize, usize); TAKE_MAX] = [(0, 0); TAKE_MAX];
     let mut total = 0usize;
@@ -27163,7 +28331,7 @@ fn cmd_take(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize, last: bool) -
     let name = if last { "last" } else { "first" };
     let (n, path) = parse_take(args, argc, 1);
     if path.is_empty() {
-        gs::io::println_fmt(ctx, format_args!("{}: a path is required (or pipe: <producer> | {} [N])", name, name));
+        term::println_fmt(ctx, format_args!("{}: a path is required (or pipe: <producer> | {} [N])", name, name));
         return Err(ShellError::Unknown);
     }
     let mut buf = [0u8; PATH_MAX];
@@ -27248,7 +28416,7 @@ fn cmd_drives(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellErr
         "label"   => {
             // `drives label [drive] <name>` - selector optional; name required.
             let (sel, name) = split_drive_value(args, argc);
-            if name.is_empty() { gs::io::println(ctx, "usage: drives label [drive] <name>"); Err(ShellError::Unknown) }
+            if name.is_empty() { term::println(ctx, "usage: drives label [drive] <name>"); Err(ShellError::Unknown) }
             else if drive_sel_ok(ctx, sel) { drives_label(ctx, name) } else { Err(ShellError::Unknown) }
         }
         "reset"   => {
@@ -27272,7 +28440,7 @@ fn cmd_drives(ctx: &ShellCtx, args: &[&str], argc: usize) -> Result<(), ShellErr
         // `drives help` / `drives version` and `drives <sub> help` are handled by the
         // generic per-utility intercept in `execute` (0_conventions.md).
         other     => {
-            gs::io::println_fmt(ctx, format_args!("drives: unknown subcommand '{}'", other));
+            term::println_fmt(ctx, format_args!("drives: unknown subcommand '{}'", other));
             util_help(ctx, "drives");
             Err(ShellError::Unknown)
         }
@@ -27301,30 +28469,30 @@ fn drive_sel_ok(ctx: &ShellCtx, sel: &str) -> bool {
         return true;
     }
     if sel.bytes().all(|b| b.is_ascii_digit()) {
-        gs::io::println_fmt(ctx, format_args!("drives: no drive {} - only drive 0 is attached", sel));
+        term::println_fmt(ctx, format_args!("drives: no drive {} - only drive 0 is attached", sel));
         return false;
     }
     let mut lbuf = [0u8; LABEL_MAX];
     match drive0_label(ctx, &mut lbuf) {
         Some(Some(n)) if &lbuf[..n] == sel.as_bytes() => true,
         Some(Some(n)) if n > 0 => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "drives: no drive labelled '{}' - drive 0 is labelled '{}' (or select it as 0)",
                 sel, core::str::from_utf8(&lbuf[..n]).unwrap_or("?")));
             false
         }
         Some(Some(_)) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "drives: no drive labelled '{}' - drive 0 has no label (select it as 0)", sel));
             false
         }
         Some(None) => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "drives: no drive labelled '{}' - drive 0 is not formatted, so it has no label (select it as 0)", sel));
             false
         }
         None => {
-            gs::io::println_fmt(ctx, format_args!(
+            term::println_fmt(ctx, format_args!(
                 "drives: cannot check that '{}' is drive 0's label - storage did not answer; nothing was done", sel));
             false
         }
@@ -27356,12 +28524,12 @@ fn drives_list(ctx: &ShellCtx) -> Result<(), ShellError> {
     let reply = match fs_raw(ctx, &[OP_DRIVES_INFO], FS_ANSWER_SECS) {
         Some(r) => r,
         None if said_stopped(ctx, "drives", "") => return Ok(()),
-        None => { gs::io::println(ctx, "drives: storage unavailable (no fs?)"); return Err(ShellError::Unknown); }
+        None => { term::println(ctx, "drives: storage unavailable (no fs?)"); return Err(ShellError::Unknown); }
     };
     let p = reply.payload_bytes();
     if p.first() != Some(&FS_OK) || p.len() < 28 {
         // See build_drives_table: report the reply's actual shape rather than asserting a cause.
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "drives: unexpected reply from fs - status {} len {} (want status {}, len >= 28)",
             p.first().copied().unwrap_or(255), p.len(), FS_OK));
         return Err(ShellError::Unknown);
@@ -27378,12 +28546,12 @@ fn drives_list(ctx: &ShellCtx) -> Result<(), ShellError> {
     // needs no extra peer and no second query, so it holds even when the direct block-driver query
     // cannot be reached (which is exactly what happened on the Pi 4).
     if u64_le(&p[2..10]) == 0 {
-        gs::io::println(ctx, "  #  LABEL        STATUS   SIZE");
-        gs::io::println(ctx, "  (no drive(s) attached)");
+        term::println(ctx, "  #  LABEL        STATUS   SIZE");
+        term::println(ctx, "  (no drive(s) attached)");
         return Ok(());
     }
     let mib = u64_le(&p[2..10]) / 2048;
-    gs::io::println(ctx, "  #  LABEL        STATUS   SIZE");
+    term::println(ctx, "  #  LABEL        STATUS   SIZE");
     if mounted {
         let total = u64_le(&p[10..18]);
         let next = u64_le(&p[18..26]);
@@ -27391,10 +28559,10 @@ fn drives_list(ctx: &ShellCtx) -> Result<(), ShellError> {
         let ll = (p[27] as usize).min(LABEL_MAX);
         let label = core::str::from_utf8(&p[28..28 + ll]).unwrap_or("?");
         let label = if label.is_empty() { "-" } else { label };
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "  0  {:<11}  GSFS     {} MiB ({} MiB free)", label, mib, free_mib));
     } else {
-        gs::io::println_fmt(ctx, format_args!(
+        term::println_fmt(ctx, format_args!(
             "  0  {:<11}  raw      {} MiB  - not formatted -", "-", mib));
     }
     Ok(())
@@ -27410,15 +28578,14 @@ fn drives_list(ctx: &ShellCtx) -> Result<(), ShellError> {
 /// operator has to type.
 fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(), ShellError> {
     if label.len() > LABEL_MAX {
-        gs::io::println_fmt(ctx, format_args!("drives: label too long (max {})", LABEL_MAX));
+        term::println_fmt(ctx, format_args!("drives: label too long (max {})", LABEL_MAX));
         return Err(ShellError::Unknown);
     }
     if yes {
-        gs::io::println(ctx, "This ERASES the drive. Continue? [y/N] yes (given on the command line)");
+        term::println(ctx, "This ERASES the drive. Continue? [y/N] yes (given on the command line)");
     } else {
-        gs::io::print(ctx, "This ERASES the drive. Continue? [y/N] ");
-        if !read_confirm(ctx) {
-            gs::io::println(ctx, "drives: aborted");
+        if !confirm(ctx, false, format_args!("This ERASES the drive. Continue? [y/N] ")) {
+            term::println(ctx, "drives: aborted");
             return Err(ShellError::Unknown); // the requested format did not happen
         }
     }
@@ -27436,30 +28603,29 @@ fn drives_flash(ctx: &ShellCtx, label: &str, force: bool, yes: bool) -> Result<(
     drain_stale_fs_replies(ctx);
     match fs_raw(ctx, &req[..2 + ll], FS_FORMAT_SECS) {
         Some(r) if r.payload_bytes().first() == Some(&FS_OK) => {
-            gs::io::println(ctx, "drives: formatted as GSFS - mounted, ready to use now (no reboot)");
+            term::println(ctx, "drives: formatted as GSFS - mounted, ready to use now (no reboot)");
             Ok(())
         }
         Some(r) if r.payload_bytes().first() == Some(&FS_FOREIGN) => {
-            gs::io::println(ctx, "drives: REFUSED - block 0 holds a partition table or boot sector, so this");
-            gs::io::println(ctx, "  disk is not blank. Formatting replaces whatever is on it, and if a machine");
-            gs::io::println(ctx, "  boots from this disk it will stop booting until it is re-imaged.");
-            gs::io::println(ctx, "  To format it anyway: drives flash [drive] <label> force");
+            term::println(ctx, "drives: REFUSED - block 0 holds a partition table or boot sector, so this");
+            term::println(ctx, "  disk is not blank. Formatting replaces whatever is on it, and if a machine");
+            term::println(ctx, "  boots from this disk it will stop booting until it is re-imaged.");
+            term::println(ctx, "  To format it anyway: drives flash [drive] <label> force");
             Err(ShellError::Unknown)
         }
-        Some(_) => { gs::io::println(ctx, "drives: flash FAILED (no disk, or disk too small)"); Err(ShellError::Unknown) }
+        Some(_) => { term::println(ctx, "drives: flash FAILED (no disk, or disk too small)"); Err(ShellError::Unknown) }
         // One request formats the disk, so a quit leaves `fs` still formatting - it said "storage unavailable"
         // here, a wrong answer about a destructive operation (`backlog/fixed/89` Q6).
         None if said_stopped(ctx, "drives flash", "the format goes on in fs; `drives` says when it is done") => Ok(()),
-        None    => { gs::io::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
+        None    => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
     }
 }
 
 /// `drives reset` - un-format the drive back to raw (zero the superblock). Destructive;
 /// a quick clean slate for re-testing the raw→flash path. NOT a secure wipe.
 fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
-    gs::io::print(ctx, "This un-formats the drive back to raw (ERASES). Continue? [y/N] ");
-    if !read_confirm(ctx) {
-        gs::io::println(ctx, "drives: aborted");
+    if !confirm(ctx, false, format_args!("This un-formats the drive back to raw (ERASES). Continue? [y/N] ")) {
+        term::println(ctx, "drives: aborted");
         return Err(ShellError::Unknown);
     }
     // Reset zeroes block 0, which on a foreign disk is its partition table - same danger as flash.
@@ -27467,18 +28633,18 @@ fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
     drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
     match fs_raw(ctx, &[op], FS_FORMAT_SECS) {
         Some(r) if r.payload_bytes().first() == Some(&FS_OK) => {
-            gs::io::println(ctx, "drives: reset to raw - 'drives flash' to use again");
+            term::println(ctx, "drives: reset to raw - 'drives flash' to use again");
             Ok(())
         }
         Some(r) if r.payload_bytes().first() == Some(&FS_FOREIGN) => {
-            gs::io::println(ctx, "drives: REFUSED - block 0 holds a foreign partition table or boot sector.");
-            gs::io::println(ctx, "  Zeroing it would destroy that disk's boot record. If you are certain:");
-            gs::io::println(ctx, "  drives reset force");
+            term::println(ctx, "drives: REFUSED - block 0 holds a foreign partition table or boot sector.");
+            term::println(ctx, "  Zeroing it would destroy that disk's boot record. If you are certain:");
+            term::println(ctx, "  drives reset force");
             Err(ShellError::Unknown)
         }
-        Some(_) => { gs::io::println(ctx, "drives: reset FAILED (no disk?)"); Err(ShellError::Unknown) }
+        Some(_) => { term::println(ctx, "drives: reset FAILED (no disk?)"); Err(ShellError::Unknown) }
         None if said_stopped(ctx, "drives reset", "the reset goes on in fs; `drives` says when it is done") => Ok(()),
-        None    => { gs::io::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
+        None    => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
     }
 }
 
@@ -27486,29 +28652,31 @@ fn drives_reset(ctx: &ShellCtx, force: bool) -> Result<(), ShellError> {
 /// count from it, and verify every block's CRC. Repairs allocation drift non-destructively;
 /// reports (does not delete) files/dirs whose blocks fail their CRC. No confirmation needed -
 /// it never erases data. Reply: [FS_OK, files:u32, dirs:u32, bad:u32, used:u64, free:u64,
-/// stored_free_before:u64] - the last field is what the SUPERBLOCK claimed before the rebuild, so a
-/// repair that was NEEDED can be reported rather than only its result.
+/// free before:u64, duplicates:u32, path_len:u8, path] - "free before" is what the
+/// SUPERBLOCK claimed before the rebuild, so a repair that was NEEDED can be reported rather than only its
+/// result; "duplicates" counts entries that share a name in their folder, and "path" is the first (backlog/fixed/75).
 fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
     // THE SHELL'S OWN CHECK, which offers only `[q]`: it is the shell parked in ONE `fs` request, with no
     // running state to hand to a service. Typed at the prompt, `drives check` runs as a job instead and its
     // notice offers `[b]` (`run_typed_as_job`); this is the form a script or a pipe runs, or when a job is
     // already running.
-    gs::io::println(ctx, "drives check - walking the tree");
+    term::println(ctx, "drives check - walking the tree");
     // q-abortable: a tree walk on a slow stick takes seconds (bounded by FS_FSCK_SECS), and a shell
     // parked in a request it cannot leave cannot see the keystroke that asks it to stop (conventions rule 9).
     match fs_op_q(ctx, OP_CHECK) {
         ReqOutcome::Aborted => {
-            gs::io::println(ctx, "drives: aborted (the filesystem finishes its pass in the background)");
+            term::println(ctx, "drives: aborted (the filesystem finishes its pass in the background)");
             Err(ShellError::Unknown)
         }
         ReqOutcome::Reply(r) => {
             let p = r.payload_bytes();
             if no_fs(ctx, p) { return Err(ShellError::Unknown); }
-            if p.first() == Some(&FS_OK) && p.len() >= 29 {
+            if p.first() == Some(&FS_OK) && p.len() >= 42 && p.len() >= 42 + p[41] as usize {
                 let u32a = |o: usize| u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
                 let u64a = |o: usize| u64::from_le_bytes([p[o], p[o+1], p[o+2], p[o+3], p[o+4], p[o+5], p[o+6], p[o+7]]);
+                let same = u32a(37);
                 let (files, dirs, bad, used, free) = (u32a(1), u32a(5), u32a(9), u64a(13), u64a(21));
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "check: {} files, {} dirs, {} bad; {} blocks used, {} free (bitmap + free count rebuilt from the tree)",
                     files, dirs, bad, used, free));
                 // SAY WHETHER A REPAIR WAS NEEDED, not just that one ran.
@@ -27516,12 +28684,11 @@ fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
                 // fsck rebuilt the free count from the tree either way, so this line used to look
                 // identical on a healthy volume and on one whose accounting had drifted - and drift
                 // is evidence about something else (an interrupted write, a leaked extent) that was
-                // being repaired away unseen (26.7). The older reply has no such field, so a short
-                // one still prints the line above and simply says nothing more.
-                if p.len() >= 37 {
+                // being repaired away unseen (26.7).
+                {
                     let before = u64a(29);
                     if before == free {
-                        gs::io::println(ctx, "check: the free count already agreed with the tree - nothing was repaired");
+                        term::println(ctx, "check: the free count already agreed with the tree - nothing was repaired");
                     } else {
                         // THE COUNT, and only the count. `check` rebuilds the bitmap from the tree
                         // unconditionally, so this says nothing about whether the bitmap was wrong -
@@ -27530,24 +28697,31 @@ fn drives_check(ctx: &ShellCtx) -> Result<(), ShellError> {
                         // space until the next check and costs nothing else.
                         let (word, by) = if before > free { ("too much", before - free) }
                                          else            { ("too little", free - before) };
-                        gs::io::println_fmt(ctx, format_args!(
+                        term::println_fmt(ctx, format_args!(
                             "check: REPAIRED the FREE COUNT - the superblock claimed {} free, the tree says {} (counted {} free space, off by {}). The bitmap was rebuilt from the tree regardless.",
                             before, free, word, by));
                     }
                 }
                 if bad > 0 {
-                    gs::io::println_fmt(ctx, format_args!(
+                    term::println_fmt(ctx, format_args!(
                         "check: WARNING - {} file(s)/dir(s) had unreadable (CRC-failed) blocks; see the log", bad));
+                }
+                if same > 0 {
+                    term::println_fmt(ctx, format_args!(
+                        "check: WARNING - {} duplicate name(s), the first {}: only the first entry of a name can be reached. Nothing was removed; `rename` that one and the next answers to the name",
+                        same, str_of(&p[42..42 + p[41] as usize])));
+                }
+                if bad > 0 || same > 0 {
                     Err(ShellError::Unknown)
                 } else {
-                    gs::io::println(ctx, "check: ok - filesystem is consistent");
+                    term::println(ctx, "check: ok - filesystem is consistent");
                     Ok(())
                 }
             } else {
-                gs::io::println(ctx, "check: FAILED"); Err(ShellError::Unknown)
+                term::println(ctx, "check: FAILED"); Err(ShellError::Unknown)
             }
         }
-        _ => { gs::io::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
+        _ => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
     }
 }
 
@@ -27560,7 +28734,7 @@ fn drives_scrub(ctx: &ShellCtx) -> Result<(), ShellError> {
     // parked in a request it cannot leave cannot see the keystroke that asks it to stop (conventions rule 9).
     match fs_op_q(ctx, OP_SCRUB) {
         ReqOutcome::Aborted => {
-            gs::io::println(ctx, "drives: aborted (the filesystem finishes its pass in the background)");
+            term::println(ctx, "drives: aborted (the filesystem finishes its pass in the background)");
             Err(ShellError::Unknown)
         }
         ReqOutcome::Reply(r) => {
@@ -27570,22 +28744,22 @@ fn drives_scrub(ctx: &ShellCtx) -> Result<(), ShellError> {
                 let u32a = |o: usize| u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
                 let u64a = |o: usize| u64::from_le_bytes([p[o], p[o+1], p[o+2], p[o+3], p[o+4], p[o+5], p[o+6], p[o+7]]);
                 let (files, dirs, bad, scanned) = (u32a(1), u32a(5), u32a(9), u64a(13));
-                gs::io::println_fmt(ctx, format_args!(
+                term::println_fmt(ctx, format_args!(
                     "scrub: verified {} blocks across {} files, {} dirs; {} bad (read-only, nothing changed)",
                     scanned, files, dirs, bad));
                 if bad > 0 {
-                    gs::io::println_fmt(ctx, format_args!(
+                    term::println_fmt(ctx, format_args!(
                         "scrub: WARNING - {} file(s)/dir(s) had CRC-failed blocks (bit-rot); the data is lost, see the log", bad));
                     Err(ShellError::Unknown)
                 } else {
-                    gs::io::println(ctx, "scrub: ok - every block verified");
+                    term::println(ctx, "scrub: ok - every block verified");
                     Ok(())
                 }
             } else {
-                gs::io::println(ctx, "scrub: FAILED"); Err(ShellError::Unknown)
+                term::println(ctx, "scrub: FAILED"); Err(ShellError::Unknown)
             }
         }
-        _ => { gs::io::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
+        _ => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
     }
 }
 
@@ -27593,7 +28767,7 @@ fn drives_scrub(ctx: &ShellCtx) -> Result<(), ShellError> {
 fn drives_label(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     let nb = name.as_bytes();
     if nb.is_empty() || nb.len() > LABEL_MAX {
-        gs::io::println_fmt(ctx, format_args!("drives: label must be 1..{} chars", LABEL_MAX));
+        term::println_fmt(ctx, format_args!("drives: label must be 1..{} chars", LABEL_MAX));
         return Err(ShellError::Unknown);
     }
     let ll = nb.len();
@@ -27604,12 +28778,28 @@ fn drives_label(ctx: &ShellCtx, name: &str) -> Result<(), ShellError> {
     drain_stale_fs_replies(ctx);   // start from a clean channel (see the fn; `fs_raw` drains again, harmlessly)
     match fs_raw(ctx, &req[..2 + ll], FS_ANSWER_SECS) {
         Some(r) if r.payload_bytes().first() == Some(&FS_OK) => {
-            gs::io::println_fmt(ctx, format_args!("drives: labelled '{}'", name));
+            term::println_fmt(ctx, format_args!("drives: labelled '{}'", name));
             Ok(())
         }
-        Some(_) => { gs::io::println(ctx, "drives: label FAILED (no filesystem? run 'drives flash' first)"); Err(ShellError::Unknown) }
-        None    => { gs::io::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
+        Some(_) => { term::println(ctx, "drives: label FAILED (no filesystem? run 'drives flash' first)"); Err(ShellError::Unknown) }
+        None    => { term::println(ctx, "drives: storage unavailable (no fs?)"); Err(ShellError::Unknown) }
     }
+}
+
+/// Ask a `[y/N]` question; `yes` answers it from the command line. The one way the shell asks one.
+///
+/// Every key typed before the question is dropped, so that only somebody who has seen it can answer: a kept `y` once
+/// could erase a drive or trust a key. Dropped BEFORE it is printed and not after, or the answer of a program that
+/// replies the moment it reads the question would be lost.
+fn confirm(ctx: &ShellCtx, yes: bool, question: core::fmt::Arguments) -> bool {
+    if !yes {
+        while ctx.typeahead.borrow_mut().pop().is_some() {}
+        // Bounded, so a key held down cannot keep it here.
+        for _ in 0..4096 { if ctx.raw_key().is_none() { break; } }
+    }
+    term::print_fmt(ctx, question);
+    if yes { term::println(ctx, "yes (given on the command line)"); return true; }
+    read_confirm(ctx)
 }
 
 /// Read one line from the console and return true iff it begins with y/Y. This function echoes
@@ -27625,25 +28815,25 @@ fn read_confirm(ctx: &ShellCtx) -> bool {
     loop {
         let b = ctx.console_read();
         match b {
-            b'\r' | b'\n' => { gs::io::println(ctx, ""); break; }
+            b'\r' | b'\n' => { term::println(ctx, ""); break; }
             // A USB host's notice printed over the question: not an answer. The question is still open, so
             // the answer so far goes on a fresh line under the notice. A plug used to send an Enter here,
             // which answered N (`godspeed install` on the VisionFive, 2026-10-24).
             gs::io::keys::NOTICE_SIGNAL => {
-                gs::io::print(ctx, "\r\n[y/N]: ");
-                if let Ok(s) = core::str::from_utf8(&buf[..len]) { gs::io::print(ctx, s); }
+                term::print(ctx, "\r\n[y/N]: ");
+                if let Ok(s) = core::str::from_utf8(&buf[..len]) { term::print(ctx, s); }
             }
-            0x08 | 0x7f => { if len > 0 { len -= 1; gs::io::print(ctx, "\x08 \x08"); } }
+            0x08 | 0x7f => { if len > 0 { len -= 1; term::print(ctx, "\x08 \x08"); } }
             0x20..=0x7e => {
                 if len < buf.len() {
                     buf[len] = b; len += 1;
-                    if let Ok(s) = core::str::from_utf8(&[b]) { gs::io::print(ctx, s); }
+                    if let Ok(s) = core::str::from_utf8(&[b]) { term::print(ctx, s); }
                 }
             }
             0x1b => match read_escape_byte(ctx) {
                 // Bare ESC (the Escape key) CANCELS - back to the prompt, like the main line editor's ESC.
                 // read_escape_byte does not hang on a bare ESC (it waits a bounded number of scheduler quanta).
-                None => { gs::io::println(ctx, ""); return false; }
+                None => { term::println(ctx, ""); return false; }
                 // A nav key (arrow / Home: ESC [ ... or ESC O ...) - a confirm does not navigate, so drain
                 // the rest of the sequence (to its final byte, 0x40..=0x7e) and ignore it, so no stray bytes
                 // leak into the answer. The sequence's bytes are already queued (atomic keyboard push).

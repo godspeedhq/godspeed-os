@@ -88,7 +88,7 @@ fn t15_routing_boots_empty() {
     assert_eq!(routing::count_live_endpoints(), 0);
     for id in [0u64, 1, 100, 101, 4095] {
         assert_eq!(routing::endpoint_queue_depth(EndpointId(id)), 0, "endpoint {id} has a queue at boot");
-        assert!(routing::enqueue(EndpointId(id), host_ipc::msg(1, 300), host_ipc::g(0), None).is_err(),
+        assert!(host_ipc::by_value::enqueue(EndpointId(id), host_ipc::msg(1, 300), host_ipc::g(0), None).is_err(),
                 "endpoint {id} took a message at boot");
     }
     for slot in 0..MAX_TASKS {

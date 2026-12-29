@@ -40,6 +40,7 @@ pub const DEVICE_GRANT: &str = "device";
 pub const MEMORY_GRANT: &str = "memory";
 
 use crate::check::{self, Text, MAX_PEERS, PEER_MAX};
+use crate::HeldBack;
 
 /// The installed packages, one per line: `publisher/name version`.
 pub const LIST: &str = "/system/packages/installed";
@@ -104,6 +105,42 @@ pub fn device_key(c: &check::Contract) -> Option<u32> {
     c.pci_class.or(c.device_kind.map(|(k, _)| KIND_KEY | k))
 }
 
+/// The device an installed driver holds.
+#[derive(Clone, Copy)]
+struct Held {
+    /// What its contract names ([`device_key`]).
+    key: u32,
+    /// The PCI class that device is looked for by, whether the contract named it by class or by kind ([`on_bus`]);
+    /// `None` for a device no bus has.
+    class: Option<u32>,
+    /// Which device on the bus that is: `Some(0)` for one on no bus, `None` when a respawned supervisor could not ask.
+    bdf: Option<u32>,
+    /// The built-in driver of THIS device, stood down while the package holds it, and given it back after. `None` when
+    /// no built-in driver drives it - a second card of a class whose first a built-in driver keeps (backlog/fixed/127).
+    from: Option<&'static str>,
+}
+
+impl Held {
+    /// Are these one device? By address where both are known, and by class, or by kind, where one is not: a device that
+    /// could not be asked about is taken to be the same one, since two drivers on one device cost the machine.
+    fn same(&self, o: &Held) -> bool {
+        match (self.bdf, o.bdf) {
+            (Some(a), Some(b)) if a != 0 || b != 0 => a == b,
+            _ => self.class.unwrap_or(self.key) == o.class.unwrap_or(o.key),
+        }
+    }
+}
+
+/// The question whose answer names the device a contract is given for the flags `hw`: a PCI class, and the chip when the
+/// contract names one. `None` for a device no bus has. Asked at a start and again by a respawned supervisor, so both
+/// record the same device.
+fn on_bus(c: &check::Contract, hw: u32) -> Option<(u32, Option<(u16, u16)>)> {
+    use godspeed_sdk::service_context::hwclass;
+    if hw & hwclass::PCI != 0 { return Some((hw & 0x00FF_FFFF, c.pci_id)); }
+    if hw & !hwclass::PCI_CONFINE == hwclass::EHCI { return Some((crate::EHCI_CLASS, None)); }
+    crate::kind_bus_class(hw).map(|class| (class, None))
+}
+
 /// A device key as a person reads it.
 fn device_text(key: u32) -> Text {
     if key & KIND_KEY != 0 {
@@ -163,7 +200,7 @@ pub fn memory_limit(c: &check::Contract) -> u64 {
 }
 
 /// This machine's architecture, in the package format's spelling.
-fn this_arch() -> Option<&'static str> {
+pub fn this_arch() -> Option<&'static str> {
     Arch::ALL.into_iter().find(|a| env!("SUPERVISOR_TARGET").starts_with(a.as_str())).map(|a| a.as_str())
 }
 
@@ -178,9 +215,8 @@ struct Entry {
     utility: bool,
     /// ...and an app: a utility that owns the console while it runs.
     app: bool,
-    /// The device a driver holds, once it has been started with it ([`device_key`]: a PCI class or a device kind):
-    /// one installed driver per device.
-    device: Option<u32>,
+    /// The device a driver holds, once it has been started with it: one installed driver per device.
+    device: Option<Held>,
     /// ...or the USB device (vendor, product) a driver HOLDS, through its host: one installed driver per device. Taken
     /// away when it gives the device back (`give_back`).
     usb: Option<(u16, u16)>,
@@ -191,6 +227,9 @@ struct Entry {
     handover: bool,
     /// The key it was started with (`gs::handover::mode`): an offer must carry it, so nobody else can make it hand over.
     key: u32,
+    /// Found running, and which device it holds could not be read (`adopt_device`): the built-in drivers wait while it
+    /// runs ([`Installed::held_back`]).
+    unread: bool,
 }
 
 impl Entry {
@@ -223,6 +262,21 @@ fn alive(ctx: &ServiceContext, name: &str) -> bool {
     })
 }
 
+/// Is any package running? Only a package's task has a name of the form `publisher/name` (CLAUDE.md 14.1).
+fn package_running(ctx: &ServiceContext) -> bool {
+    (0..256u32).any(|slot| {
+        let st = ctx.task_stat(slot);
+        st.valid && st.state != 4 && split(st.name_str()).is_some()
+    })
+}
+
+/// What a supervisor holds back as it starts (`crate::HeldBack`): nothing on a cold boot, when no package runs yet.
+/// `fs` is asked once whether it answers, because when it does not, the drivers it needs must not wait for it.
+pub fn held_at_start(ctx: &ServiceContext) -> HeldBack {
+    if !package_running(ctx) { return HeldBack::Nobody; }
+    if alive(ctx, "fs") && gs::fs::Fs::new(ctx).exists(LIST).is_ok() { HeldBack::Drivers } else { HeldBack::AllButStorage }
+}
+
 pub struct Installed {
     e: [Option<Entry>; MAX_INSTALLED],
     /// The round-robin cursor for a package whose core is the supervisor's to choose (`crate::place`): the packages
@@ -231,6 +285,8 @@ pub struct Installed {
     image: Option<Region>,
     /// The installed list is still to be read at boot: `fs` has not answered yet (`try_boot`).
     boot_pending: bool,
+    /// The list has not been read, pending or given up on: what a running package holds is not known.
+    boot_unread: bool,
     /// When the boot read was first asked, in seconds of uptime, and whether the wait has been said.
     boot_since: i64,
     boot_said: bool,
@@ -256,10 +312,10 @@ impl Installed {
         // none. Asked of the bus's reporter, not of the kernel, whose query 14 answers only for the device its
         // CALLER was granted (backlog/fixed/129).
         #[cfg(has_hw_enumerator)]
-        let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00).is_some_and(|bdf| bdf != 0);
+        let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
-        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
+        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
     }
 
     /// The built-in driver of the device `key` ([`device_key`]) on this machine: of a PCI class
@@ -269,9 +325,46 @@ impl Installed {
         else { crate::in_tree_driver_of(key, self.nic_on_bus) }
     }
 
+    /// The built-in driver of the device at `bdf`, which a package naming `key` and `id` was given: the driver to stand
+    /// down, or `None` when the built-in driver of the class drives another device and keeps it (backlog/fixed/127). An error
+    /// when `hw-enumerator` does not say which device that driver has: then nothing is stood down on a guess.
+    fn driver_of(&self, ctx: &ServiceContext, key: u32, id: Option<(u16, u16)>, bdf: u32) -> Result<Option<&'static str>, Text> {
+        let Some(driver) = self.in_tree_driver(key) else { return Ok(None) };
+        // The same question has the same answer: a package that names only the class is given the device the built-in is.
+        if id.is_none() { return Ok(Some(driver)); }
+        #[cfg(has_hw_enumerator)]
+        {
+            match crate::ask_bdf_answer(ctx, key, crate::pci_id_of(driver)) {
+                Some(b) if b == bdf => Ok(Some(driver)),
+                Some(b) => {
+                    ctx.log_fmt(format_args!("supervisor: {} keeps its device ({:02x}:{:02x}.{}) - the package's is {:02x}:{:02x}.{}",
+                        driver, b >> 8, (b >> 3) & 0x1f, b & 7, bdf >> 8, (bdf >> 3) & 0x1f, bdf & 7));
+                    Ok(None)
+                }
+                None => Err(text(format_args!("hw-enumerator did not say which device {} drives, so whether to stop it is not known", driver))),
+            }
+        }
+        #[cfg(not(has_hw_enumerator))]
+        {
+            let _ = (ctx, bdf);
+            Ok(Some(driver))
+        }
+    }
+
     /// Is the installed list still to be read (`fs` has not answered yet)? The supervisor's loop then waits
     /// with a bound rather than forever, and asks again (`try_boot`).
     pub fn boot_pending(&self) -> bool { self.boot_pending }
+
+    /// What the supervisor still holds back (`crate::HeldBack`): asked on every pass, so it ends when the packages have
+    /// been read, or when the one that could not be is gone.
+    pub fn held_back(&self, ctx: &ServiceContext) -> HeldBack {
+        let unknown = (self.boot_unread && package_running(ctx))
+            || self.e.iter().flatten().any(|x| x.unread && alive(ctx, x.name()));
+        if unknown { HeldBack::AllButStorage } else { HeldBack::Nobody }
+    }
+
+    /// Was `driver` given its device back, and is not started again yet? [`Installed::returned`] takes the answer.
+    pub fn gave_back(&self, driver: &str) -> bool { self.returned == Some(driver) }
 
     fn find(&self, name: &str) -> Option<usize> {
         self.e.iter().position(|x| x.is_some_and(|x| x.name() == name))
@@ -283,7 +376,7 @@ impl Installed {
     /// Record whether the version of `pkg` now running can hand over, and the key it was started with.
     fn note_handover(&mut self, pkg: &str, (can, key): (bool, u32)) {
         if let Some(i) = self.find(pkg) {
-            if let Some(mut e) = self.e[i] { e.handover = can; e.key = key; self.e[i] = Some(e); }
+            if let Some(mut e) = self.e[i] { e.handover = can; e.key = key; e.unread = false; self.e[i] = Some(e); }
         }
     }
 
@@ -336,7 +429,7 @@ impl Installed {
     /// Is `driver`, a built-in driver, stood down because an installed package holds its device? The death notice,
     /// the reconcile sweep and the startup convergence all ask, so none of them starts it beside the package.
     pub fn holds(&self, driver: &str) -> bool {
-        self.e.iter().flatten().any(|x| x.device.is_some_and(|c| self.in_tree_driver(c) == Some(driver))
+        self.e.iter().flatten().any(|x| x.device.is_some_and(|d| d.from == Some(driver))
             || x.usb.is_some_and(|d| self.in_tree_usb_driver(d) == Some(driver)))
     }
 
@@ -359,7 +452,7 @@ impl Installed {
         let device = e.device.take();
         let usb = e.usb.take();
         self.e[i] = Some(e);
-        if let Some((key, holder)) = device.and_then(|c| self.in_tree_driver(c).map(|h| (c, h))) {
+        if let Some((key, holder)) = device.and_then(|d| d.from.map(|h| (d.key, h))) {
             ctx.log_fmt(format_args!("supervisor: {}'s device ({}) goes back to {}", pkg, device_text(key).as_str(), holder));
             self.returned = Some(holder);
         }
@@ -427,8 +520,8 @@ impl Installed {
         if self.returned == Some(driver) { self.returned = None; true } else { false }
     }
 
-    /// Record the device `pkg` was started with ([`device_key`]).
-    fn class_of(&mut self, pkg: &str, device: Option<u32>) {
+    /// Record the device `pkg` was started with.
+    fn device_of(&mut self, pkg: &str, device: Option<Held>) {
         if let Some(i) = self.find(pkg) {
             if let Some(mut e) = self.e[i] { e.device = device; self.e[i] = Some(e); }
         }
@@ -513,10 +606,38 @@ impl Installed {
     /// A driver package found running by a respawned supervisor: its contract read from the disk again, so the device
     /// it holds is recorded and the built-in driver this supervisor's startup brought back is stood down once more.
     fn adopt_device(&mut self, ctx: &ServiceContext, publisher: &str, name: &str, pkg: &str, version: &str) {
-        let Ok(c) = check::package(ctx, publisher, name, version, this_arch(), &mut |_, _| true) else { return };
+        let c = match check::package(ctx, publisher, name, version, this_arch(), &mut |_, _| true) {
+            Ok(c) => c,
+            Err(_) => {
+                if let Some(i) = self.find(pkg) {
+                    if let Some(mut e) = self.e[i] { e.unread = true; self.e[i] = Some(e); }
+                }
+                ctx.log_fmt(format_args!("supervisor: installed {} runs, and its package could not be read to say which device it holds - no built-in driver is started while it runs", pkg));
+                return;
+            }
+        };
         if c.kind != Kind::Driver { return; }
         let holder = match (device_key(&c.contract), c.contract.usb) {
-            (Some(key), _) => { self.class_of(pkg, Some(key)); self.in_tree_driver(key) }
+            (Some(key), _) => {
+                // WHICH device it holds is asked again, by the question its start asked. Unanswered, the built-in
+                // driver of its class is taken to be the one it displaced, and the device to be any of its class
+                // ([`Held::same`]): a driver kept stopped costs its device, two on one device cost the machine.
+                let hw = device_grant(&c.contract).map(|g| g.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE));
+                let ask = hw.ok().and_then(|hw| on_bus(&c.contract, hw));
+                #[cfg(has_hw_enumerator)]
+                let bdf = match ask { Some((class, id)) => crate::ask_bdf_answer(ctx, class, id), None => Some(0) };
+                #[cfg(not(has_hw_enumerator))]
+                let bdf = Some(0);
+                let from = match bdf.map(|b| self.driver_of(ctx, key, c.contract.pci_id, b)) {
+                    Some(Ok(from)) => from,
+                    _ => {
+                        ctx.log_fmt(format_args!("supervisor: installed {}: which device it holds could not be asked - taken to be its class's built-in driver's", pkg));
+                        self.in_tree_driver(key)
+                    }
+                };
+                self.device_of(pkg, Some(Held { key, class: ask.map(|(class, _)| class), bdf, from }));
+                from
+            }
             (None, Some((v, p))) => { self.usb_of(pkg, Some((v, p))); self.in_tree_usb_driver((v, p)) }
             (None, None) => return,
         };
@@ -533,7 +654,7 @@ impl Installed {
     pub fn run_utility(&mut self, ctx: &ServiceContext, task: &str, peers: &[&str]) -> Result<(), Text> {
         let Some(e) = self.find(task).and_then(|i| self.e[i]) else { return Err(text(format_args!("`{}` is not installed", task))) };
         if !e.utility { return Err(text(format_args!("`{}` is a service, started at boot - not run on demand", task))); }
-        if peers.iter().any(|p| *p != "shell") {
+        if peers.iter().any(|p| *p != "shell" && *p != "remote-shell") {
             return Err(text(format_args!("a utility is started for the shell, with the shell as its peer and nothing else asked")));
         }
         if alive(ctx, task) { return Err(text(format_args!("`{}` is already running", task))); }
@@ -548,7 +669,7 @@ impl Installed {
         let handover = self.e[slot].is_some_and(|x| x.handover);
         let key = self.e[slot].map_or(0, |x| x.key);
         let mut e = Entry { name: [0; NAME_MAX], nl: pkg.len(), version: [0; 24], vl: version.len(), restarts, utility, app, device,
-                            usb, usb_named, handover, key };
+                            usb, usb_named, handover, key, unread: false };
         e.name[..pkg.len()].copy_from_slice(pkg.as_bytes());
         e.version[..version.len()].copy_from_slice(version.as_bytes());
         self.e[slot] = Some(e);
@@ -653,6 +774,8 @@ impl Installed {
         }
         // A built-in driver this package takes a device over from: stood down below, just before the spawn.
         let mut stood_down: Option<&'static str> = None;
+        // The device it drives, for one that is not a USB device.
+        let mut held: Option<Held> = None;
         // A USB driver's host, which it reaches its device through: its peer, beside the ones its grant names.
         let mut usb_host: Option<&'static str> = None;
         if driver && checked.contract.usb.is_some() {
@@ -698,9 +821,6 @@ impl Installed {
                 return Err(text(format_args!("it is a driver, and its contract names no device (hw_pci_class or hw_device)")));
             };
             if !device { return Err(text(format_args!("it is a driver, and its grant does not give it its device"))); }
-            if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.device == Some(key)) {
-                return Err(text(format_args!("its device ({}) is driven already by the installed {}", device_text(key).as_str(), other.name())));
-            }
             let grant = device_grant(&checked.contract)?;
             if grant.dma_pages > 0 && !memory {
                 return Err(text(format_args!("its contract asks for DMA memory, and its grant does not give it - its device could not reach memory")));
@@ -716,12 +836,13 @@ impl Installed {
             req.bdf = 0;
             if req.hw_flags & godspeed_sdk::service_context::hwclass::PCI != 0 {
                 let class = req.hw_flags & 0x00FF_FFFF;
-                req.bdf = crate::pci_device_for(ctx, pkg, class, false).map_err(|_| text(format_args!(
-                    "no device of its class {:06x} was named by hw-enumerator on this machine, so it is given none", class)))?;
+                req.bdf = crate::pci_device_for(ctx, pkg, class, checked.contract.pci_id, false).map_err(|_| text(format_args!(
+                    "no device of its class {:06x}{} was named by hw-enumerator on this machine, so it is given none",
+                    class, crate::WithId(checked.contract.pci_id))))?;
             }
             // The EHCI kind names its device as a class does (backlog/fixed/129).
             if req.hw_flags & !hwclass::PCI_CONFINE == hwclass::EHCI {
-                req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, false).map_err(|_| text(format_args!(
+                req.bdf = crate::pci_device_for(ctx, pkg, crate::EHCI_CLASS, None, false).map_err(|_| text(format_args!(
                     "no EHCI was named by hw-enumerator on this machine, so it is given none")))?;
             }
             // The xHCI and NIC kinds: a card on the bus where there is one, else the SoC's controller (backlog/fixed/130).
@@ -731,7 +852,12 @@ impl Installed {
             }
             req.dma_pages = grant.dma_pages;
             req.hw_clock_hz = checked.contract.clock_hz;
-            stood_down = self.in_tree_driver(key);
+            let mine = Held { key, class: on_bus(&checked.contract, req.hw_flags).map(|(class, _)| class), bdf: Some(req.bdf), from: None };
+            if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.device.is_some_and(|d| d.same(&mine))) {
+                return Err(text(format_args!("its device ({}) is driven already by the installed {}", device_text(key).as_str(), other.name())));
+            }
+            stood_down = self.driver_of(ctx, key, checked.contract.pci_id, req.bdf)?;
+            held = Some(Held { from: stood_down, ..mine });
         }
         req.memory_limit = memory_limit(&checked.contract);
         // Where its contract says, and how: a required core (`core`) is named as it is, so a machine without it refuses
@@ -765,12 +891,12 @@ impl Installed {
             // TAKEN OVER, never shared: the built-in driver is stopped and kept stopped while this package holds its
             // device. The device is recorded FIRST, so the death notice and the reconcile sweep both find it held and
             // leave its driver down; it is given back when the package is uninstalled, ends, or is left down (`holds`).
-            if usb_host.is_none() { self.class_of(pkg, device_key(&checked.contract)); }
+            if usb_host.is_none() { self.device_of(pkg, held); }
             if alive(ctx, holder) {
                 let _ = ctx.kill(holder);
                 let budget = godspeed::driver::wait::Budget::ms(STAND_DOWN_MS);
                 if godspeed::driver::wait::until(ctx, budget, || !alive(ctx, holder)).is_err() {
-                    if usb_host.is_none() { self.class_of(pkg, None); } else { self.usb_of(pkg, None); }
+                    if usb_host.is_none() { self.device_of(pkg, None); } else { self.usb_of(pkg, None); }
                     return Err(text(format_args!("`{}` drives its device and did not stop within {} ms", holder, STAND_DOWN_MS)));
                 }
                 ctx.log_fmt(format_args!("supervisor: {} stood down - the installed {} drives its device until it is uninstalled",
@@ -791,13 +917,13 @@ impl Installed {
                     else { ", its device" };
                 ctx.log_fmt(format_args!("supervisor: installed {} {} started ({} bytes, {} peer(s){}, checked from disk)",
                     pkg, version, checked.size, np, gave));
-                if driver && usb_host.is_none() { self.class_of(pkg, device_key(&checked.contract)); }
+                if driver && usb_host.is_none() { self.device_of(pkg, held); }
                 Ok(((utility, app), kept, (can_hand_over, key)))
             }
             Err(e) => {
                 // Not started: a device taken over goes back to its built-in driver, which the reconcile sweep restarts.
                 if let Some(holder) = stood_down {
-                    if usb_host.is_none() { self.class_of(pkg, None); } else { self.usb_of(pkg, None); }
+                    if usb_host.is_none() { self.device_of(pkg, None); } else { self.usb_of(pkg, None); }
                     ctx.log_fmt(format_args!("supervisor: installed {} did not start - its device goes back to {}", pkg, holder));
                 }
                 Err(text(format_args!("the kernel refused to start it: {:?}", e)))
@@ -864,7 +990,7 @@ impl Installed {
         let mut list = [0u8; 1024];
         let n = match gs::fs::Fs::new(ctx).read_into(LIST, &mut list) {
             Ok(n) => n,
-            Err(gs::Error::NotFound) => { self.boot_pending = false; return; }
+            Err(gs::Error::NotFound) => { self.boot_pending = false; self.boot_unread = false; return; }
             // `Malformed` only once a read has gone unanswered: it is that read's answer, arriving late and
             // taken as this one's (seen 2026-10-18, the boot right after a reboot) - stale, not a "no".
             Err(e @ (gs::Error::OutcomeUnknown | gs::Error::Unreachable | gs::Error::Busy | gs::Error::Unavailable))
@@ -884,6 +1010,7 @@ impl Installed {
             }
         };
         self.boot_pending = false;
+        self.boot_unread = false;
         if self.boot_said {
             ctx.log_fmt(format_args!("supervisor: {} read after {} s - starting the installed packages", LIST, waited));
         }

@@ -1,0 +1,22 @@
+[package]
+name = "remote"
+license = "Apache-2.0"
+version = "0.1.0"
+description = "Holds the connection of somebody logged in from another machine"
+edition = "2021"
+
+[[bin]]
+name = "remote"
+path = "src/main.rs"
+
+[dependencies]
+# The SSH protocol itself, with no device, no heap and no `unsafe` (`backlog/148`). Pinned: it is what lets people in.
+# One commit of its author's source, not a release: 0.6.0 loses a command's output when the caller's input is closed, and
+# sends no result. Later commits, to 5f433a7a at least, end a session after about 500 typed bytes (`backlog/fixed/165`). Back to
+# a release when one has all three right.
+sunset = { git = "https://github.com/mkj/sunset", rev = "a1e07b5f17852c67c3682232be151611677021df", default-features = false, features = ["mlkem"] }
+# `sunset` asks it for random bytes; `ssh.rs` answers with the machine's own.
+getrandom = { version = "0.4", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+godspeed = { path = "../../stdlib/rust" }
+godspeed-remotecmd = { path = "../../lib/remotecmd" }

@@ -1160,6 +1160,16 @@ static CORE_DEAD_CTX: PerCoreMut<TaskContext> = PerCoreMut::new();
 /// Saved context for each core's idle scheduler loop.
 static CORE_SCHED_CTX: PerCoreMut<TaskContext> = PerCoreMut::new();
 
+/// Has this core entered `run()` and recorded the page-table root its idle context comes back to?
+///
+/// **Until it has, it runs no task** (`backlog/fixed/158`). A core announces itself ready, and may have its interrupts
+/// on, a moment before it reaches `run()`. A wake landing in that moment switched it into a task with the idle
+/// root still zero, which `switch_context` reads as "keep the root that is live". So it came back to idle on
+/// the TASK's root, went on into `run()`, and `run()` recorded that one as the idle root. Nothing was wrong
+/// until the task was killed and its root freed and reused: the core's next switch to idle installed it, and
+/// the core stopped without a word. Found on the VisionFive 2, where the core prints a line in that gap.
+static CORE_CAN_IDLE: PerCore<AtomicBool> = PerCore::new();
+
 /// Initialise the owner-mutable per-core scheduler arenas (§26.6.1, `smp::percpu`). Call ONCE at boot
 /// (`main`, right after `smp::percpu_init` sets the width) - before any core enters `run()`. The
 /// contexts start zeroed (`run()` seeds CR3); the pending-kstack lists start empty.
@@ -1169,6 +1179,7 @@ pub fn init_arenas(n: usize) {
     CORE_PENDING_KSTACK.init_with(n, |_| core::array::from_fn(|_| AtomicU64::new(0)));
     CORE_DEAD_CTX.init_with(n, |_| ZERO_CTX);
     CORE_SCHED_CTX.init_with(n, |_| ZERO_CTX);
+    CORE_CAN_IDLE.init_with(n, |_| AtomicBool::new(false));
     CORE_CURRENT.init_with(n, |_| AtomicUsize::new(IDLE));
     ENTRY_NOT_A_TICK.init_with(n, |_| AtomicBool::new(false));
     CORE_ACTIVE_TICKS.init_with(n, |_| CachePaddedU64(AtomicU64::new(0)));
@@ -1588,6 +1599,22 @@ pub fn for_each_cap_of<F: FnMut(&Capability)>(slot: usize, mut f: F) {
     unsafe { TASK_CAP[slot].assume_init_ref() }.for_each_slot(&mut f);
 }
 
+/// Does any live task's table hold a capability to the resource `id` in its life `gen`? The second half of
+/// `ResourceHeld` (CLAUDE.md 7.10), after `ipc::routing::in_flight` said none is on its way.
+///
+/// It reads the tables with no lock, and is not the best-effort snapshot `for_each_cap_of` is for display: a
+/// capability put in a table before `in_flight` found its endpoint no longer `landing` is seen here, because that
+/// flag is cleared and read under the routing lock. None can be put in one afterwards, since only the caller could
+/// send it. One being REMOVED as this reads may still be seen, which is late, never early.
+pub fn any_task_holds(id: crate::capability::cap::ResourceId, gen: crate::capability::generation::Generation) -> bool {
+    let mut held = false;
+    for slot in 0..MAX_TASKS {
+        for_each_cap_of(slot, |c| held |= c.names(id, gen));
+        if held { return true; }
+    }
+    false
+}
+
 // What `LastRecvBadge` returns, and its two sender bits, are `ipc::message`'s: pure, so `cargo test -p kernel --lib`
 // pins them there.
 use crate::ipc::message::pack_last_recv;
@@ -1894,6 +1921,8 @@ pub fn run(core_id: u32) -> ! {
         let cr3 = crate::arch::imp::read_page_table_base();
         (*CORE_SCHED_CTX.as_mut_ptr(cid)).cr3 = cr3;
     }
+    // From here an interrupt may switch this core into a task, because it can switch back.
+    CORE_CAN_IDLE.get(cid).store(true, Ordering::Release);
 
     // Arm the TSC-Deadline timer now that cr3 is seeded.  The arm was deferred
     // from init_local_apic to here so that any timer ISR firing after this point
@@ -2024,8 +2053,7 @@ pub fn run(core_id: u32) -> ! {
                 // raised after the re-check is latched while masked and delivered the instant the
                 // halt unmasks, so it cannot be slept through. Whether that is sound is a property
                 // of the silicon, so the arch is asked rather than assumed - see
-                // `idle_mask_before_halt`, which ARM answers NO because its idle path does real
-                // work that needs interrupts enabled.
+                // `idle_mask_before_halt`.
                 if crate::arch::imp::interrupts::idle_mask_before_halt() {
                     crate::arch::imp::disable_interrupts();
                     if pick_next(cid).is_some() {
@@ -2271,6 +2299,10 @@ pub extern "C" fn timer_tick_from_irq(_interrupted_rip: u64, _interrupted_cs: u6
             // aren't credited (prev fails the valid check), so a blocked service reads ~0%.
             TASK_RUN_TICKS[prev].fetch_add(1, Ordering::Relaxed);
         }
+
+        // Not in `run()` yet: nothing to come back to, so no switch. The loop picks whatever is Ready as its
+        // first act, so a wake that lands here is not lost. See `CORE_CAN_IDLE`.
+        if !CORE_CAN_IDLE.get(cid).load(Ordering::Acquire) { return; }
 
         // Path C / Phase 6: the supervisor respawn is NO LONGER pinned here. The old code returned
         // (suppressing the switch) so the ~22 ms spawn ran uninterrupted - but that STARVED any Core-0
@@ -3181,7 +3213,7 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
                 crate::capability::cap::ResourceId::from(rep_id));
             TASK_REPLY_ENDPOINT[slot].store(0, Ordering::Relaxed);
             // A watched task's mailbox is owed back to its respawn (`routing::MAILBOX_CREDITS`,
-            // `backlog/74`): the reserve would refuse it, and the respawn needs it as much as the boot
+            // `backlog/not_required/74`): the reserve would refuse it, and the respawn needs it as much as the boot
             // instance did. `TASK_WATCHED` still holds this task's value - it is only set by a spawn.
             // The supervisor too: the kernel respawns it, so it is not watched, and its respawn needs its
             // mailbox back like any other (the spawn side says the same, `task::spawn`).
@@ -3386,7 +3418,7 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
                 crate::ipc::names::lookup("supervisor"),
                 crate::ipc::message::Message::new(&note[..n]),
             ) {
-                match crate::ipc::routing::enqueue_from_interrupt(sup_ep, msg) {
+                match crate::ipc::routing::enqueue_from_interrupt(sup_ep, &msg) {
                     crate::ipc::routing::Enqueue::Woke(sup_slot) => wake_by_slot(sup_slot, 0),
                     crate::ipc::routing::Enqueue::Queued => {}
                     // THE SUPERVISOR WAS NOT THERE TO HEAR IT. Its endpoint is dead or unregistered -

@@ -13,7 +13,7 @@ use host_ipc::*;
 use host_ipc::ipc::{routing, message::IpcError, queue::QUEUE_DEPTH};
 
 fn fill(e: host_ipc::ipc::endpoint::EndpointId) {
-    for i in 0..QUEUE_DEPTH { routing::enqueue(e, msg(i as u8, 300), g(1), None).unwrap(); }
+    for i in 0..QUEUE_DEPTH { host_ipc::by_value::enqueue(e, msg(i as u8, 300), g(1), None).unwrap(); }
 }
 
 #[test]
@@ -21,12 +21,12 @@ fn t1a_second_blocked_sender_does_not_erase_the_first() {
     let e = ep(210);
     routing::register(e, 0, g(1));
     fill(e);
-    assert!(matches!(routing::enqueue(e, msg(0xA1, 401), g(1), Some(10)), Err(IpcError::QueueFull)));
-    assert!(matches!(routing::enqueue(e, msg(0xB1, 402), g(1), Some(11)), Err(IpcError::QueueFull)));
+    assert!(matches!(host_ipc::by_value::enqueue(e, msg(0xA1, 401), g(1), Some(10)), Err(IpcError::QueueFull)));
+    assert!(matches!(host_ipc::by_value::enqueue(e, msg(0xB1, 402), g(1), Some(11)), Err(IpcError::QueueFull)));
     // The receiver drains everything.
     let mut woken = Vec::new();
     let mut tags = Vec::new();
-    while let Ok((m, w)) = routing::dequeue(e, g(1), None) {
+    while let Ok((m, w)) = host_ipc::by_value::dequeue(e, g(1), None) {
         tags.push(m.payload_bytes()[0]);
         if let Some(s) = w { woken.push(s); }
     }
@@ -42,8 +42,8 @@ fn t1b_kill_wakes_every_blocked_sender_oldest_first() {
     fill(e);
     // Slots 12 and 13, not t1a's 10 and 11: blocked-send records are per task SLOT and global, and
     // tests in one binary run in parallel, so two tests sharing a slot would replace each other's.
-    let _ = routing::enqueue(e, msg(0xA1, 401), g(1), Some(12));
-    let _ = routing::enqueue(e, msg(0xB1, 402), g(1), Some(13));
+    let _ = host_ipc::by_value::enqueue(e, msg(0xA1, 401), g(1), Some(12));
+    let _ = host_ipc::by_value::enqueue(e, msg(0xB1, 402), g(1), Some(13));
     // The kill path: kill_endpoint, then take_blocked_sender until none remain (scheduler.rs).
     let (rx, tx) = routing::kill_endpoint(e);
     assert_eq!(rx, None);
@@ -58,10 +58,10 @@ fn t1c_console_writers_do_not_erase_each_other() {
     let console = ep(212);
     routing::register(console, 0, g(1));
     fill(console);
-    assert!(matches!(routing::enqueue_from_kernel_blocking(console, msg(0xC1, 0), 20), Err(IpcError::QueueFull)));
-    assert!(matches!(routing::enqueue_from_kernel_blocking(console, msg(0xC2, 0), 21), Err(IpcError::QueueFull)));
+    assert!(matches!(host_ipc::by_value::enqueue_from_kernel_blocking(console, msg(0xC1, 0), 20), Err(IpcError::QueueFull)));
+    assert!(matches!(host_ipc::by_value::enqueue_from_kernel_blocking(console, msg(0xC2, 0), 21), Err(IpcError::QueueFull)));
     let mut woken = Vec::new();
-    while let Ok((_m, w)) = routing::dequeue(console, g(1), None) { if let Some(s) = w { woken.push(s); } }
+    while let Ok((_m, w)) = host_ipc::by_value::dequeue(console, g(1), None) { if let Some(s) = w { woken.push(s); } }
     assert!(woken.contains(&20), "I-BLK violated on the console path: writer slot 20 never woken; dispatch.rs:325-331 says 'so this can never hang'; woken={:?}", woken);
 }
 
@@ -71,11 +71,11 @@ fn t1d_many_blocked_senders_are_delivered_in_order_and_each_woken_once() {
     routing::register(e, 0, g(1));
     fill(e);
     for (i, slot) in (30..35).enumerate() {
-        assert!(matches!(routing::enqueue(e, msg(0xD0 + i as u8, 0), g(1), Some(slot)), Err(IpcError::QueueFull)));
+        assert!(matches!(host_ipc::by_value::enqueue(e, msg(0xD0 + i as u8, 0), g(1), Some(slot)), Err(IpcError::QueueFull)));
     }
     let mut woken = Vec::new();
     let mut tags = Vec::new();
-    while let Ok((m, w)) = routing::dequeue(e, g(1), None) {
+    while let Ok((m, w)) = host_ipc::by_value::dequeue(e, g(1), None) {
         tags.push(m.payload_bytes()[0]);
         if let Some(s) = w { woken.push(s); }
     }

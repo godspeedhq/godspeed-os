@@ -689,7 +689,7 @@ obeys `utilities/0_conventions.md` like any utility: `help` at every depth, `[q]
 ### 10.3 Transport: the registry is HTTPS, and Godspeed has no TLS
 
 The registry is static files read over HTTPS (the CLI repository's docs/publishing-design.md). Godspeed has TCP
-(`net-stack`, the `tcp` and `serve` utilities) and no TLS.
+(`net-stack`, the `tcp` and `net listen` utilities) and no TLS.
 
 **Decided 2026-10-16 by the operator: TLS, not plain HTTP.** The signed trust metadata would protect
 integrity and freshness over plain HTTP, but what a machine fetches would be visible to anyone on the path,
@@ -1230,6 +1230,9 @@ was given that device's registers and nothing else, and a class an in-tree drive
 one of the five things this section asks for, and the operator's goal for `gs::driver` was all of them, so the
 rest is `feat/driver-packages` (2026-10-23):
 
+- **One chip of the class** (2026-12-24, `backlog/fixed/127`): `hw_pci_id = "10ec:8139"`, vendor and device, beside
+  `hw_pci_class`. The package is started on that device or not at all, and a built-in driver is stopped for it only
+  when it drives that same device. Of two identical cards it is given the first on the bus.
 - **An interrupt**: `hw_pci_irq = true` in the contract, and the supervisor sets `PCI_IRQ` in the spawn request, as
   for an in-tree driver. The kernel allocates the vector and programs the device's MSI; the package waits for it
   with `gs::driver::irq`. No question of its own: the interrupt is the device's, and `device` already grants it.
@@ -1400,7 +1403,7 @@ A restart is never side by side: two instances of a service not written for it c
 declaring `handover` is how a service says it can overlap with its successor.
 
 **Only a service is replaced live.** A driver never is: a handover runs two instances for a moment, and two drivers
-would both program one device (`backlog/91` records how a driver could be, if it is ever needed). A utility runs for one
+would both program one device (`backlog/not_required/91` records how a driver could be, if it is ever needed). A utility runs for one
 command, so its next run is simply the new version. An app is reloaded by its user, since a new version may bring a new
 interface. So `handover` is the one key a contributor sets, and only on a service: `godspeed check` in the CLI refuses it
 on any other kind before it is built, and the shared check refuses it at every start, so such a package is never started

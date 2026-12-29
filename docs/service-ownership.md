@@ -493,7 +493,7 @@ reached first by chaos ON HARDWARE, which does kill `xhci`. Both changes are rea
 and this says so (§26.7).
 
 **`xhci` is the caller, chosen as the strictest test available.** It was then the only IOMMU-CONFINED
-driver (`audio-driver` joined it on 2026-10-03), it needs the largest arena (336 pages since 2026-10-25, 320 from 2026-10-21, 292 before), and §22 Test 12 checks the entire chain end to end
+driver (`audio-driver` joined it on 2026-10-03), it needs the largest arena (344 pages since 2026-12-27, 336 from 2026-10-25, 320 from 2026-10-21, 292 before), and §22 Test 12 checks the entire chain end to end
 rather than any one link: confined to its arena, the page past it unmapped, and a keyboard actually
 enumerated THROUGH the confined domain - on a pool vector, with the kernel holding no name for the
 device. That test passes.
@@ -1494,6 +1494,10 @@ That floor is arguably the right shape regardless - it is the same "enough to re
 already has to guarantee.
 
 ---
+
+**A built-in's image from the disk, on a development image (CLAUDE.md 14.1, `utilities/12_restart.md` 2.1).** The one
+other case: the supervisor restarts a built-in from a file signed by the developer's own key, holding the bytes in its
+own memory (`services/supervisor/src/replace.rs`). The row stays the built-in's, and no release image can do it.
 
 ## 8. How Linux and Windows install a driver, and why ours is a different problem
 

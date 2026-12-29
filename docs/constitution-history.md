@@ -161,6 +161,9 @@ rule in the same change, with its date added to that section's History line.
 > id at a position, -1 past the last, gated by `INTROSPECT` like 8. A read of a fact the kernel holds, not a
 > responsibility; it shares one SDK call site with query 8, so no `unsafe` line was added (18.5).
 
+> **Amendment 2026-12-23 (backlog/fixed/142): `ResourceHeld` (58) joins the table.** A read of a fact only the kernel holds -
+> that a capability went with the task that held it - answered to the resource's owner alone. The text is under 7.10.
+
 ## 6.1 TCB Members
 
 > **Amendment 2026-06-12 (H1): DMA-capable drivers are no longer an unconditional TCB
@@ -582,6 +585,25 @@ rule in the same change, with its date added to that section's History line.
 > **Amendment 2026-06-18 (P2).** Extends the capability model so a resource's *meaning* can be
 > owned by a service while the kernel still mints, validates, routes, and revokes its caps. This is
 > the mechanism that makes "a file is a capability" literally true (`docs/persistence.md` §7.2).
+
+> **Amendment 2026-12-23 (backlog/fixed/142): `ResourceHeld`, syscall 58 - an owner may ask whether anybody still holds its
+> resource.** A task that dies takes its capabilities with it, and the kernel told nobody. So an owner could not tell a
+> client that was quiet from one that was gone: `net-stack` guessed, letting a connection go after 15 s unused, and `fs`
+> did not guess, so a killed program's open file kept its slot until `fs` restarted.
+>
+> **What it is.** The owner, and only the owner, asks about one resource, and the kernel answers yes or no. It looks for
+> a capability to that resource in its present life: first in every message on its way (queued, in a reply place, or
+> taken by a receiver and not yet installed), then in every live task's table. A capability only travels in that
+> direction, so one that moves while the kernel looks is met later in the look, and "no" is never early. "No" is also
+> final, because GRANT is taken off a delegated capability when it is delivered (SEC-7), so no holder can make another.
+>
+> **What it is not.** Not a count: a count must be kept right at every place a capability is made, moved or dropped, and
+> one missed place makes it wrong for ever. Not a notice: nothing is woken and nothing is queued. Not a name: the answer
+> never says who. Not policy: when to ask and what to do about the answer are the owner's (26.10).
+>
+> **What it costs.** Nothing on any other path but one test of a message's capability on receive. The look was measured
+> on the Pi 2 before it was built (backlog/fixed/142): about 0.15 ms, asked for only when an owner is out of room. The
+> messages are searched one endpoint per hold of the routing lock, so a look never holds that lock for its whole length.
 
 ## 8.2 Syscalls
 
@@ -1053,7 +1075,7 @@ rule in the same change, with its date added to that section's History line.
 > built-in or installed alike - the BDF `hw-enumerator` reports for the class - and starts none, loudly, when it
 > cannot. The kernel refuses a PCI grant with no device named, as it already refused one whose device is absent or
 > of another class. The operator declined a further kernel check of the device's vendor and device ID: deciding
-> which device of a class a driver gets is policy, and stays in the supervisor (backlog/127).
+> which device of a class a driver gets is policy, and stays in the supervisor (backlog/fixed/127).
 
 > **Amendment 2026-12-14 (backlog/fixed/129): the EHCI kind names its device.** After the kernel stopped choosing a
 > PCI device for a class, it still chose one for the `ehci` kind: the first EHCI on the bus, whose interrupt, handoff
@@ -1070,6 +1092,14 @@ rule in the same change, with its date added to that section's History line.
 > shutdown or reboot is one slot: a second request while one is pending is refused rather than the earlier kept by
 > the kernel's choice, and moving one is a cancel and a set. Separately, a spawn request with a memory limit of 0 is
 > refused, where the kernel used to supply its own default (14.1).
+
+> **Amendment 2026-12-27 (backlog/148): a second holder of `POWER_OFF` and `REBOOT`.** 12.3 said the shell alone
+> holds them. Logging in from another machine starts the shell's own program a second time, as `remote-shell`, and a
+> session there is given the authority of the local shell: Godspeed has no users yet, so there is nobody to give less
+> to, and a remote operator who cannot restart the machine cannot administer it. What it is not given is the
+> keyboard; its keys come from `remote`, which holds the connection and no privilege, and which is therefore inside
+> the shell's trust as a keyboard driver is (6.4, SEC-2). Both rows exist only in a test build until the connection
+> has a login. MISCIS-Lean's `only_shell_powers_off` and `only_shell_reboots` name the two rows.
 
 ## 13.2 Placement Field (Strict)
 
@@ -1273,6 +1303,29 @@ rule in the same change, with its date added to that section's History line.
 > the supervisor's choice of one core (9.2's amendment), and the kernel places on it or refuses; it no longer
 > resolves a placement. A spawn request with a memory limit of 0 is refused: the kernel supplied a default for it,
 > which was a size chosen for a service by the kernel.
+
+> **Amendment 2026-12-24 (backlog/fixed/127): a driver package can name its chip, and takes over a device, not a class.** A
+> contract named a PCI device by class alone, so on a machine with two network cards an RTL8139 driver was given the
+> e1000, and the built-in driver of the e1000 was stopped for it. `hw_pci_id` (vendor and device ID) narrows the class:
+> the package is started on that device or not at all. The built-in driver is stopped only when the device it drives is
+> the one the package was given. The kernel is unchanged: it checks the named device against the class, and which of two
+> devices a driver gets is the supervisor's choice (26.10). The recorded residual: the kernel cannot tell the device
+> asked for from another of the same class, so a wrong answer from `hw-enumerator` would be granted. Its answer names
+> the class and the ID it was asked for, and the supervisor refuses one that does not match.
+
+> **Amendment 2026-12-27 (backlog/fixed/149): a built-in service can be replaced on a development image.** 14.1 said an
+> installed package is the one case where an image comes from the disk, and 16 that a built-in is updated by building a
+> new image, so a one-line fix to a service cost an image, a card swap and a boot each time it was tried. The supervisor
+> may now restart a built-in from a signed file, on an image built with a developer's own public key and on no release
+> image. The service keeps the built-in's authority exactly: the file supplies code and nothing else, so no authority is
+> added to what the image already grants, and a change of authority still needs an image. A boot always starts the
+> image's own services, so a bad build cannot lock anyone out. The kernel is unchanged: no syscall, privilege or
+> responsibility, because the supervisor already starts images it supplies. The kernel and the supervisor stay
+> irreplaceable, since the supervisor is the recovery anchor's one spawn (6.2) and ships inside the kernel image.
+
+> **Amendment 2026-12-27 (backlog/fixed/149), as built.** 14.1's "Not built yet" is removed: it is built and pinned by
+> `osdev test replace`. One narrowing found in building it is recorded there: a replacement's contract must match the
+> built-in's, and `godspeed-pm` has none, so it cannot be replaced.
 
 ## 14.4 Supervisor API
 

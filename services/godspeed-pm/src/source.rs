@@ -350,6 +350,7 @@ impl<'s, 'c> Recorder<'s, 'c> {
             total += 6 + digits(k.size) + 1 + k.path_len as u64 + 1 + k.size + 1;
         }
         let _ = fs.delete(partial);
+        let mark = fs.mark().map_err(SaveError::Store)?;
         fs.create_sized(partial, total).map_err(SaveError::Store)?;
         let mut buf = [0u8; gs::fs::IO_CHUNK];
         {
@@ -388,6 +389,7 @@ impl<'s, 'c> Recorder<'s, 'c> {
             w.put(b"end\n")?;
             w.flush()?;
         }
+        fs.settle(mark).map_err(SaveError::Store)?;
         let _ = fs.delete(out);
         fs.rename(partial, name).map_err(SaveError::Store)?;
         let _ = fs.delete_all(STAGING);
@@ -441,6 +443,7 @@ impl Source for Recorder<'_, '_> {
         let fs = core::cell::RefCell::new(gs::fs::Fs::new(self.ctx));
         let failed: core::cell::Cell<Option<SaveError>> = core::cell::Cell::new(None);
         let size: core::cell::Cell<u64> = core::cell::Cell::new(0);
+        let mark: core::cell::Cell<Option<gs::fs::Mark>> = core::cell::Cell::new(None);
         let mut chunk = [0u8; gs::fs::IO_CHUNK];
         let (mut held, mut written) = (0usize, 0u64);
         let head = self.inner.get_sized(path, &mut |h| {
@@ -448,6 +451,7 @@ impl Source for Recorder<'_, '_> {
             match h.length {
                 Some(0) => {}
                 Some(n) => {
+                    match fs.borrow_mut().mark() { Ok(m) => mark.set(Some(m)), Err(e) => failed.set(Some(SaveError::Store(e))) }
                     if let Err(e) = fs.borrow_mut().create_sized(file, n) { failed.set(Some(SaveError::Store(e))); }
                     size.set(n);
                 }
@@ -475,6 +479,9 @@ impl Source for Recorder<'_, '_> {
             if held > 0 {
                 if let Err(e) = fs.borrow_mut().write_at(file, written, &chunk[..held]) { failed.set(Some(SaveError::Store(e))); }
                 written += held as u64;
+            }
+            if let (None, Some(m)) = (failed.get(), mark.get()) {
+                if let Err(e) = fs.borrow_mut().settle(m) { failed.set(Some(SaveError::Store(e))); }
             }
             if failed.get().is_none() && written == size.get() {
                 if let Err(e) = self.record(path, false, number, written) { failed.set(Some(e)); }

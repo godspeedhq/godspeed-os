@@ -71,6 +71,19 @@ pub struct Check {
     /// What the superblock claimed was free BEFORE the rebuild. Compare it with `free`: equal means
     /// nothing needed repairing, and different means the count had drifted and now has not.
     pub free_before: u64,
+    /// Entries that share a name with an earlier one in their directory. A path reaches only the first
+    /// of them. **Not repaired** - which one to keep is somebody's to decide. `fs` logs each.
+    pub duplicates: u32,
+    duplicate: [u8; PATH_MAX],
+    duplicate_len: u8,
+}
+
+impl Check {
+    /// The path of the first duplicate found, **to show and not to open**: every byte that is not plain
+    /// printable text is a `.`, and it is cut to [`PATH_MAX`]. Empty when there is none.
+    pub fn duplicate(&self) -> &[u8] {
+        &self.duplicate[..self.duplicate_len as usize]
+    }
 }
 
 /// What [`Fs::scrub`] found. Read-only: it changes nothing on disk.
@@ -142,6 +155,9 @@ const OP_OPEN: u8 = 30;
 const OP_CHECK: u8 = 27;
 const OP_SEAL: u8 = 31;
 const OP_QUIESCE: u8 = 32;
+const OP_SETTLE: u8 = 33;
+/// How often [`Fs::settle`] asks again, and how often [`Fs::write`] writes a lost file again.
+const SETTLE_TRIES: u32 = 3;
 const OP_SCRUB: u8 = 29;
 const OP_STAT_FILE: u8 = 12;
 const OP_MKDIR: u8 = 13;
@@ -269,6 +285,10 @@ pub struct Fs<'a> {
     /// work it is waiting for, which is the bug this whole module keeps finding elsewhere.
     patience: Option<i64>,
 }
+
+/// Where the volume stood when a file was begun ([`Fs::mark`]), for [`Fs::settle`] to compare with.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Mark(u64);
 
 /// What [`stat`](Fs::stat) found.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -689,6 +709,9 @@ impl<'a> Fs<'a> {
 
     /// Rebuild the free-space bitmap from the file tree, and report what was found.
     ///
+    /// Two things it reports and leaves alone: blocks that do not verify ([`Check::bad`]) and entries that
+    /// share a name ([`Check::duplicates`]). A volume with either is not consistent.
+    ///
     /// This is `fsck`. It WRITES - the bitmap is rebuilt from the tree, which is the irreducible
     /// source (26.4: the bitmap and free count are derived views, and this is their repair path).
     /// A read-only mount refuses it.
@@ -704,9 +727,12 @@ impl<'a> Fs<'a> {
     pub fn check(&mut self) -> Result<Check, Error> {
         let r = self.call(OP_CHECK, &[], &[], SWEEP_SECS)?;
         let b = r.body();
-        if b.len() < 36 {
+        // [files u32, dirs u32, bad u32, used u64, free u64, free_before u64, duplicates u32, path_len, path..]
+        if b.len() < 41 || b[40] as usize > PATH_MAX || b.len() < 41 + b[40] as usize {
             return Err(Error::Malformed);
         }
+        let mut duplicate = [0u8; PATH_MAX];
+        duplicate[..b[40] as usize].copy_from_slice(&b[41..41 + b[40] as usize]);
         Ok(Check {
             files: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
             dirs: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
@@ -714,6 +740,9 @@ impl<'a> Fs<'a> {
             used: u64::from_le_bytes([b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19]]),
             free: u64::from_le_bytes([b[20], b[21], b[22], b[23], b[24], b[25], b[26], b[27]]),
             free_before: u64::from_le_bytes([b[28], b[29], b[30], b[31], b[32], b[33], b[34], b[35]]),
+            duplicates: u32::from_le_bytes([b[36], b[37], b[38], b[39]]),
+            duplicate,
+            duplicate_len: b[40],
         })
     }
 
@@ -947,14 +976,71 @@ impl<'a> Fs<'a> {
         // Larger than one message: size it, then fill it positionally. `OP_WRITE_AT` at a fixed
         // offset is positionally idempotent - the same bytes at the same offset land the same way
         // twice - which is what makes a chunked write safe to resume at all.
-        self.create_sized(path.as_ref(), data.len() as u64)?;
-        let mut off = 0;
-        while off < data.len() {
-            let n = (data.len() - off).min(IO_CHUNK);
-            self.write_at(path.as_ref(), off as u64, &data[off..off + n])?;
-            off += n;
+        // Chunks the disk lost after accepting them are written again, with the file, here.
+        for _ in 0..SETTLE_TRIES {
+            let mark = self.mark()?;
+            self.create_sized(path.as_ref(), data.len() as u64)?;
+            let mut off = 0;
+            while off < data.len() {
+                let n = (data.len() - off).min(IO_CHUNK);
+                self.write_at(path.as_ref(), off as u64, &data[off..off + n])?;
+                off += n;
+            }
+            match self.settle(mark) {
+                Err(Error::Lost) => {}
+                other => return other,
+            }
         }
-        Ok(())
+        Err(Error::Lost)
+    }
+
+    /// Note where the volume stands, before writing a file in chunks. Give it to [`settle`](Fs::settle)
+    /// after the last chunk.
+    ///
+    /// **Blocks**. Read-only. **Take it before [`create_sized`](Fs::create_sized)**, so nothing falls
+    /// between.
+    pub fn mark(&mut self) -> Result<Mark, Error> {
+        self.settle_call(0)
+    }
+
+    /// Is every chunk written since `since` on the disk? Asks the disk to finish them first.
+    ///
+    /// **Blocks**. Safe to repeat. **Call it after the last [`write_at`](Fs::write_at), and before
+    /// anything trusts the file** - before a rename over the old one, above all.
+    ///
+    /// A USB disk's driver answers a chunk when it HOLDS it and writes it with its neighbours a moment
+    /// later, which is most of its speed. A driver that dies in that moment takes the chunk with it, and
+    /// what the file then holds there is what the disk held before - an older file's bytes, which pass
+    /// their checksum.
+    ///
+    /// # Errors
+    /// - [`Error::Lost`] - some of it may be missing. Begin again: a new mark, `create_sized`, every
+    ///   chunk.
+    /// - anything else - it is not known. Treat the file as unfinished.
+    pub fn settle(&mut self, since: Mark) -> Result<(), Error> {
+        let mut last = Error::Unreachable;
+        for _ in 0..SETTLE_TRIES {
+            match self.settle_call(1) {
+                Ok(now) if now == since => return Ok(()),
+                Ok(_) => return Err(Error::Lost),
+                // `fs` died or was slow with the question: the one that answers next has another number if
+                // it is another instance, so asking again cannot turn a loss into a yes.
+                Err(e @ (Error::PeerDied | Error::OutcomeUnknown | Error::Unreachable | Error::Busy)) => {
+                    last = e;
+                    let _ = crate::cap::reacquire(self.ctx, "fs");
+                    crate::task::sleep_ms(self.ctx, 200);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    fn settle_call(&mut self, flush: u8) -> Result<Mark, Error> {
+        let r = self.call(OP_SETTLE, &[], &[flush], self.secs())?;
+        let b = r.body();
+        let n: [u8; 8] = b.get(..8).and_then(|s| s.try_into().ok()).ok_or(Error::Malformed)?;
+        Ok(Mark(u64::from_le_bytes(n)))
     }
 
     /// Create a directory. Fails if the parent does not exist, or if the name already does
@@ -1012,6 +1098,9 @@ impl<'a> Fs<'a> {
     /// Even so this returns [`Error::OutcomeUnknown`] honestly on a timeout, because the DECISION to
     /// re-send belongs to the caller who knows the offset is fixed - not to a library that would be
     /// guessing.
+    ///
+    /// **`Ok` means accepted, not on the disk.** Take a [`mark`](Fs::mark) before the file and
+    /// [`settle`](Fs::settle) it after the last chunk; [`write`](Fs::write) does both itself.
     pub fn write_at(&mut self, path: impl AsRef<[u8]>, offset: u64, data: &[u8]) -> Result<(), Error> {
         if data.len() > IO_CHUNK {
             return Err(Error::InvalidInput);

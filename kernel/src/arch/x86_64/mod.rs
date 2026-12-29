@@ -141,6 +141,7 @@ extern "C" fn _start() -> ! {
             fb::fb_init(fb);
         }
     }
+    serial_report();
 
     let boot_info = collect_boot_info();
 
@@ -604,24 +605,61 @@ pub fn hardware_reset() -> ! {
 
 const COM1: u16 = 0x3F8;
 
+/// Where the serial console is. COM1, unless this machine has none and has a serial port on PCI
+/// (`serial_init`): on a laptop with Intel AMT that is Serial-over-LAN, its only serial port.
+static SERIAL_BASE: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(COM1);
+
+/// The serial console's first I/O port.
+#[inline]
+pub(super) fn serial_base() -> u16 {
+    SERIAL_BASE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 // Spinlock protecting all COM1 port I/O. Prevents concurrent UART access
 // from multiple cores from corrupting the THRE poll / TX FIFO state.
 static SERIAL_LOCK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Initialise COM1 at 115200 baud, 8N1.
+/// Initialise the serial console at 115200 baud, 8N1: COM1, or the first serial port on PCI when there is no
+/// COM1 (`serial_base`). It runs before the first log line, so a machine with only the PCI one still logs its
+/// whole boot. `serial_report` says which it was.
 ///
 /// # Safety
 /// Must be called once before `serial_write_byte`. Not reentrant.
 pub unsafe fn serial_init() {
-    unsafe {
-        outb(COM1 + 1, 0x00); // Disable UART interrupts
-        outb(COM1 + 3, 0x80); // Enable DLAB to set baud divisor
-        outb(COM1 + 0, 0x01); // Divisor lo: 1 → 115200 baud
-        outb(COM1 + 1, 0x00); // Divisor hi
-        outb(COM1 + 3, 0x03); // 8 data bits, no parity, 1 stop bit
-        outb(COM1 + 2, 0xC7); // Enable FIFO, clear Tx/Rx, 14-byte threshold
-        outb(COM1 + 4, 0x0B); // RTS + DTR set, OUT2 enabled (needed for IRQs)
+    let mut base = COM1;
+    for _ in 0..2 {
+        // SAFETY: `base` is COM1 or the I/O window of a PCI function whose class says it is a serial port;
+        // standard 16550 layout, before anything else uses it.
+        let status = unsafe {
+            outb(base + 1, 0x00); // Disable UART interrupts
+            outb(base + 3, 0x80); // Enable DLAB to set baud divisor
+            outb(base + 0, 0x01); // Divisor lo: 1 → 115200 baud
+            outb(base + 1, 0x00); // Divisor hi
+            outb(base + 3, 0x03); // 8 data bits, no parity, 1 stop bit
+            outb(base + 2, 0xC7); // Enable FIFO, clear Tx/Rx, 14-byte threshold
+            outb(base + 4, 0x0B); // RTS + DTR set, OUT2 enabled (needed for IRQs)
+            inb(base + 5)
+        };
+        if base != COM1 || status != NO_UART { return; }
+        match pci::serial_port() {
+            Some(found) => base = found,
+            None => return,
+        }
+        SERIAL_BASE.store(base, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Say where the serial console is, when it is not COM1 as on every other PC.
+fn serial_report() {
+    let base = serial_base();
+    // SAFETY: reads the line status of the port `serial_init` chose; at worst it clears an error bit.
+    let absent = unsafe { inb(base + 5) } == NO_UART;
+    if base != COM1 {
+        crate::kprintln!("serial: no COM1 on this machine; using the serial port on PCI at {:#06x}{}", base,
+            if absent { ", which does not answer" } else { "" });
+    } else if absent {
+        crate::kprintln!("serial: no COM1 on this machine and no serial port on PCI - the display is the only output");
     }
 }
 
@@ -659,7 +697,7 @@ pub fn serial_write_byte(b: u8) {
         // Bounded THRE poll: drop the byte rather than spin forever if the UART
         // never reports THR-empty (the unbounded poll was a real IF=0 wedge).
         if serial_thre_wait() {
-            outb(COM1, b);
+            outb(serial_base(), b);
         }
     }
     if got {
@@ -763,7 +801,7 @@ unsafe fn serial_thre_wait() -> bool {
     let mut k = 0u32;
     while k < THRE_SPIN_CAP {
         // SAFETY: reading the COM1 line-status register.
-        if unsafe { inb(COM1 + 5) } & 0x20 != 0 {
+        if unsafe { inb(serial_base() + 5) } & 0x20 != 0 {
             return true;
         }
         core::hint::spin_loop();
@@ -799,7 +837,7 @@ pub fn serial_write_bytes_lockfree(s: &[u8]) {
         // SAFETY: port I/O to COM1; bounded THRE poll, drop the byte on timeout.
         unsafe {
             if serial_thre_wait() {
-                outb(COM1, b);
+                outb(serial_base(), b);
             }
         }
     }
@@ -1243,7 +1281,17 @@ pub fn console_push_byte(b: u8) {
     }
 }
 
-/// Drain all available COM1 RX bytes into the ring buffer.
+/// The line status of a port with no UART behind it: every bit set, which includes "a byte is ready". A
+/// laptop has no COM1, and the drain below, believing that bit, never returned from the first timer tick
+/// (`backlog/fixed/175`; `COM2_PRESENT` is the same fact about the other port). A real 16550 cannot hold this
+/// value: reading the register clears its error bits, so one that ever showed it is drained next tick.
+const NO_UART: u8 = 0xFF;
+
+/// The most one drain takes, which is the ring's own size: more could only be dropped. What is left waits
+/// for the next tick, so a port that never runs dry cannot hold core 0 with interrupts off.
+const COM1_DRAIN_MAX: usize = COM1_RX_BUF_SIZE;
+
+/// Drain the available COM1 RX bytes into the ring buffer, at most `COM1_DRAIN_MAX` of them.
 ///
 /// # Safety
 /// Must be called with IF=0: from the core-0 timer tick (`uart_rx_poll`) or `uart_rx_drain_now`,
@@ -1251,8 +1299,12 @@ pub fn console_push_byte(b: u8) {
 pub unsafe fn uart_rx_drain_fifo() {
     // SAFETY: port I/O to COM1; called from ISR with interrupts disabled.
     unsafe {
-        while inb(COM1 + 5) & 0x01 != 0 {
-            let b = inb(COM1);
+        for _ in 0..COM1_DRAIN_MAX {
+            let status = inb(serial_base() + 5);
+            if status == NO_UART || status & 0x01 == 0 {
+                return;
+            }
+            let b = inb(serial_base());
             uart_rx_push(b);
         }
     }

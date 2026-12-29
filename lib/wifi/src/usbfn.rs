@@ -61,9 +61,8 @@ pub use gs::driver::bus::wire::OP_CONTROL_ONCE;
 /// one, and the host's IN armed again; `ST_OK` with no bytes when it holds none, which also arms the IN if it
 /// was not armed - so the driver's first ask, once the chip's receive is set up, is what starts receiving.
 /// The host keeps one IN armed in the background and takes its completion on the USB interrupt, then sends
-/// `NOTE_BULK_IN`. `xhci` does not arm again until the transfer is collected, so the chip holds what arrives
-/// meanwhile; `dwc2` arms again at once into a ring of eight (`rtl::RX_SLOTS`), and holds the chip only when
-/// all eight wait. Either way nothing is dropped between the host and the driver. `ST_FAILED` when the radio has no bulk IN endpoint, or the host could not repair it
+/// `NOTE_BULK_IN`. Both hosts keep a ring of eight
+/// (`dwc2`'s `rtl::RX_SLOTS`, `xhci`'s `radio::RX_SLOTS` since 2026-12-27) and hold the chip only when all eight wait. Either way nothing is dropped between the host and the driver. `ST_FAILED` when the radio has no bulk IN endpoint, or the host could not repair it
 /// after a failed transfer.
 pub use gs::driver::bus::wire::OP_BULK_IN;
 /// `[op, out, transfer...]` -> `[op, status]`: one bulk OUT transfer to the radio - a frame with the chip's
@@ -92,12 +91,10 @@ pub use gs::driver::bus::wire::OP_SYNC;
 /// `dwc2`'s ring is emptied only as the driver is told it holds something.
 pub use gs::driver::bus::wire::NOTE_BULK_IN;
 
-/// `[op]` -> `[op, status]`: REPLUG the radio - reset its port and bind it afresh, what unplugging and plugging
-/// it back does short of cutting its power. For a chip that has stopped answering its driver: on the Pi 2 the
-/// RTL8188CUS's first firmware block can fail on the bus at boot, and every control read after it is NAKed
-/// until the dongle is replugged (2026-10-22). `ST_OK`: the host will, after answering - it reports the radio
-/// gone and then bound again, so the supervisor stops this driver and starts a fresh one, as for a real
-/// replug. `ST_FAILED`: it has already done so as often as its bound allows, and says so. `ST_BAD_REQUEST`:
+/// `[op]` -> `[op, status]`: this radio has stopped answering its driver and needs a REPLUG. On the Pi 2 the
+/// RTL8188CUS's first firmware block can fail on the bus, and every control read after it is NAKed until it is
+/// unplugged and plugged back (2026-10-22). `ST_OK`: the host will, after answering, switch its socket off, tell the
+/// operator, and report it gone, so the supervisor stops this driver until it is replugged. `ST_BAD_REQUEST`:
 /// a host that cannot (`xhci` and `ehci`, which do not take it).
 pub use gs::driver::bus::wire::OP_REPLUG;
 

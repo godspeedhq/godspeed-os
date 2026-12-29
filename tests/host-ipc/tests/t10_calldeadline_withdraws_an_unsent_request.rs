@@ -14,15 +14,15 @@ use host_ipc::ipc::{routing, message::IpcError, queue::QUEUE_DEPTH};
 fn t10_a_request_still_waiting_at_the_deadline_is_withdrawn_and_never_delivered() {
     let e = ep(210);
     routing::register(e, 0, g(1));
-    for i in 0..QUEUE_DEPTH { routing::enqueue(e, msg(i as u8, 300), g(1), None).unwrap(); }
+    for i in 0..QUEUE_DEPTH { host_ipc::by_value::enqueue(e, msg(i as u8, 300), g(1), None).unwrap(); }
     // Caller slot 80 blocks sending its request.
-    assert!(matches!(routing::enqueue(e, msg(0xD4, 301), g(1), Some(80)), Err(IpcError::QueueFull)));
+    assert!(matches!(host_ipc::by_value::enqueue(e, msg(0xD4, 301), g(1), Some(80)), Err(IpcError::QueueFull)));
     assert!(routing::is_blocked_sending(80));
     // The deadline passes first: the request is withdrawn.
     assert!(routing::withdraw_blocked_send(80), "I-CALL-BOUND violated: a waiting request was not withdrawn");
     assert!(!routing::is_blocked_sending(80));
     // The peer drains: nobody is woken for it, and the withdrawn request never arrives.
-    let (_m, woke) = routing::dequeue(e, g(1), None).unwrap();
+    let (_m, woke) = host_ipc::by_value::dequeue(e, g(1), None).unwrap();
     assert_eq!(woke, None, "a withdrawn request's caller was woken as if it had been delivered");
     assert!(!drain_tags(e, g(1)).contains(&0xD4), "a withdrawn request was delivered");
 }
@@ -31,10 +31,10 @@ fn t10_a_request_still_waiting_at_the_deadline_is_withdrawn_and_never_delivered(
 fn t10_a_request_delivered_before_the_deadline_is_not_withdrawn() {
     let e = ep(211);
     routing::register(e, 0, g(1));
-    for i in 0..QUEUE_DEPTH { routing::enqueue(e, msg(i as u8, 300), g(1), None).unwrap(); }
-    assert!(matches!(routing::enqueue(e, msg(0xD5, 301), g(1), Some(81)), Err(IpcError::QueueFull)));
+    for i in 0..QUEUE_DEPTH { host_ipc::by_value::enqueue(e, msg(i as u8, 300), g(1), None).unwrap(); }
+    assert!(matches!(host_ipc::by_value::enqueue(e, msg(0xD5, 301), g(1), Some(81)), Err(IpcError::QueueFull)));
     // The peer takes one first: the request is promoted into the queue and its caller woken.
-    let (_m, woke) = routing::dequeue(e, g(1), None).unwrap();
+    let (_m, woke) = host_ipc::by_value::dequeue(e, g(1), None).unwrap();
     assert_eq!(woke, Some(81));
     // The deadline then passes: there is nothing to withdraw, so the call goes on to await its reply.
     assert!(!routing::withdraw_blocked_send(81), "a delivered request was withdrawn");

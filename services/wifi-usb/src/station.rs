@@ -37,6 +37,7 @@ use godspeed_wifi::supplicant::{self, Handshake, KeyPath, Keys, Step};
 use godspeed::driver::bus::UsbError;
 use godspeed_wifi::{data, eapol, mgmt};
 
+use crate::rtl_gain;
 use crate::{rtl8188, rtl_rx, rtl_tx, rx};
 
 /// The channels swept: 1 to 13, the 2.4 GHz channels outside Japan's 14. Listening transmits nothing, so a
@@ -60,6 +61,8 @@ const TRIES: u32 = 3;
 /// takes it from the driver's configuration (`local->hw.conf.listen_interval`), and this station does not
 /// sleep yet, so the value only tells the access point how long it may hold frames for us.
 const LISTEN_INTERVAL: u16 = 10;
+/// How long the false starts are counted before the gain follows them, in milliseconds.
+const NOISE_MS: u64 = 1_000;
 /// Deauthentication reason 3: "deauthenticated because sending STA is leaving".
 const REASON_LEAVING: u16 = 3;
 /// How long the handshake may take once associated. An access point resends message 1 when it hears no
@@ -83,6 +86,8 @@ struct Assoc {
     rssi: i16,
     /// The access point's rates as the firmware's mask (`rtl_tx::rate_mask`, R8).
     rates: u32,
+    /// Those of them it marks basic (`rtl_tx::basic_rates`), for our acknowledgements.
+    basic: u32,
     /// A WMM (QoS) association (R12a): data goes as QoS data.
     wmm: bool,
     /// An HT association (R12b): the access point's HT capabilities, when both sides offered them.
@@ -99,6 +104,7 @@ struct Found {
     /// `mgmt::rsn_is_ccmp`: `None` with no RSN element (an open or WEP network).
     ccmp: Option<bool>,
     rates: u32,
+    basic: u32,
     /// The access point advertises WMM (`mgmt::has_wmm`).
     wmm: bool,
     /// Its HT capabilities (`mgmt::ht_cap`), when it is an 802.11n access point.
@@ -113,6 +119,13 @@ pub struct Dongle<'l> {
     /// The CCMP packet number of the last protected frame sent; 0 before the first. mac80211 counts from 1
     /// with `atomic64_inc_return`, and a new pairwise key starts it again.
     pn: u64,
+    /// The receiver's gain in force, the false starts a second last counted under it, and when that count began;
+    /// `None` before the first (`follow_noise`).
+    gain: u8,
+    noise: u32,
+    noise_since: Option<Since>,
+    /// The gain a sweep puts back when it ends.
+    gain_joined: u8,
     /// Protected frames sent, and refused, for the log.
     sent: u32,
     send_failed: u32,
@@ -181,6 +194,7 @@ impl<'l> Dongle<'l> {
         Dongle {
             chip,
             power,
+            gain: rtl_gain::MIN, noise: 0, noise_since: None, gain_joined: rtl_gain::MIN,
             link, pn: 0, sent: 0, send_failed: 0,
             mac, home, sweep: None, hops_failed: 0, seq: 0, probes_sent: 0, probes_refused: 0, queues,
             assoc: None, keys: None, cam_used: 0, off: false, mbox: 0, reported: false, gtk: [None; 4], gtk_reinstall: false, ptk_in: false, keys_said: false, undecrypted_at_join: 0,
@@ -265,6 +279,7 @@ impl<'l> Dongle<'l> {
                                 capability: b.capability(),
                                 ccmp: mgmt::rsn_is_ccmp(b.elements()),
                                 rates: rtl_tx::rate_mask(b.elements()),
+                                basic: rtl_tx::basic_rates(b.elements()),
                                 wmm: mgmt::has_wmm(b.elements()),
                                 ht: mgmt::ht_cap(b.elements()),
                             });
@@ -290,6 +305,41 @@ impl<'l> Dongle<'l> {
     }
 
     /// Joined, hear only the joined network (`rtl8188::bssid_filter`); not joined, leave it open.
+    /// Set the receiver's gain, and count its false starts from nothing.
+    fn turn_to(&mut self, ctx: &ServiceContext, gain: u8) {
+        self.noise_since = None;
+        match rtl8188::set_gain(ctx, gain) {
+            Ok(()) => self.gain = gain,
+            Err(why) => ctx.log_fmt(format_args!("wifi-usb: the receiver's gain was not set to {:#04x} - {}", gain, why)),
+        }
+    }
+
+    /// Once a second while joined: count the false starts and follow them (`rtl_gain::next`).
+    fn follow_noise(&mut self, ctx: &ServiceContext) {
+        if self.assoc.is_none() || self.sweep.is_some() || self.off {
+            return;
+        }
+        let ms = match &self.noise_since {
+            Some(s) if !s.passed(ctx, Budget::ms(NOISE_MS)) => return,
+            Some(s) => Some(s.elapsed_ms(ctx).max(1)),
+            None => None,
+        };
+        let counted = rtl8188::false_starts(ctx);
+        self.noise_since = Some(Since::now(ctx));
+        let (heard, signal) = self.link.borrow_mut().take_heard();
+        // The first count is whatever came before this join.
+        let (Ok(n), Some(ms)) = (counted, ms) else { return };
+        self.noise = (n as u64 * 1000 / ms) as u32;
+        let to = rtl_gain::next(self.gain, self.noise, heard, signal);
+        if to != self.gain {
+            if let Err(why) = rtl8188::set_gain(ctx, to) {
+                ctx.log_fmt(format_args!("wifi-usb: the receiver's gain was not set to {:#04x} - {}", to, why));
+                return;
+            }
+            self.gain = to;
+        }
+    }
+
     fn filter_to_joined(&self, ctx: &ServiceContext) {
         if self.assoc.is_some() {
             if let Err(why) = rtl8188::bssid_filter(ctx, true) {
@@ -320,6 +370,9 @@ impl<'l> Dongle<'l> {
         }
         self.drop_keys(ctx);
         self.assoc = None;
+        // The next network may be a faint one.
+        self.turn_to(ctx, rtl_gain::MIN);
+        self.gain_joined = rtl_gain::MIN;
         {
             let mut l = self.link.borrow_mut();
             l.bssid = None;
@@ -543,7 +596,7 @@ impl<'l> Dongle<'l> {
                         "wifi-usb: join - an 802.11n access point: associated as an HT station; it receives MCS {:#04x}/{:#04x}, short GI {} (R12b)",
                         h.mcs[0], h.mcs[1], if h.cap & (mgmt::HT_CAP_SGI_20 | mgmt::HT_CAP_SGI_40) != 0 { "yes" } else { "no" }));
                 }
-                Ok(Assoc { bssid: b, channel: net.channel, aid, rssi: net.rssi, rates: net.rates, wmm: net.wmm, ht })
+                Ok(Assoc { bssid: b, channel: net.channel, aid, rssi: net.rssi, rates: net.rates, basic: net.basic, wmm: net.wmm, ht })
             }
             Some((st, _)) => {
                 ctx.log_fmt(format_args!("wifi-usb: join - the access point refused the association, status {}", st));
@@ -583,6 +636,9 @@ impl Station for Dongle<'_> {
         if let Err(why) = rtl8188::bssid_filter(ctx, false) {
             ctx.log_fmt(format_args!("wifi-usb: the receive filter was not opened for the sweep - {}", why));
         }
+        // And at the gain that hears the faintest; the joined network's own is put back at the end.
+        self.gain_joined = self.gain;
+        self.turn_to(ctx, rtl_gain::MIN);
         if !self.tune(ctx, FIRST) {
             return false;
         }
@@ -607,6 +663,7 @@ impl Station for Dongle<'_> {
             self.sweep = None;
             let home = self.home;
             let back = self.tune(ctx, home);
+            self.turn_to(ctx, self.gain_joined);
             self.filter_to_joined(ctx);
             ctx.log_fmt(format_args!(
                 "wifi-usb: sweep done - {} network(s) on channels {} to {}, {} probe request(s) sent, {} not{}",
@@ -627,6 +684,7 @@ impl Station for Dongle<'_> {
         self.sweep = None;
         let home = self.home;
         let back = self.tune(ctx, home);
+        self.turn_to(ctx, self.gain_joined);
         self.filter_to_joined(ctx);
         back
     }
@@ -684,6 +742,10 @@ impl Station for Dongle<'_> {
                 }
                 Err(why) => ctx.log_fmt(format_args!(
                     "wifi-usb: join - the firmware was not given the rates ({}) - data falls back to its own default", why)),
+            }
+            if let Err(why) = rtl8188::ack_rates(ctx, a.basic) {
+                ctx.log_fmt(format_args!(
+                    "wifi-usb: join - the rates to acknowledge at were not set ({}) - the access point may miss some and send again", why));
             }
             self.filter_to_joined(ctx);
             ctx.log("wifi-usb: join - JOINED; frames to and from the network go through nic-driver when the cable is out (R6)");
@@ -809,6 +871,7 @@ impl Station for Dongle<'_> {
     /// waiting, answered (R7). The serve loop pulls at least every 250 ms while joined, read or not, so a
     /// group rekey is answered within that.
     fn pull(&mut self, rxq: &mut RxQueue, ctx: &ServiceContext) -> Pulled {
+        self.follow_noise(ctx);
         let mut p = Pulled { data: 0, rekeyed: 0, rekey_failed: 0, pairwise_rekeyed: 0, pairwise_failed: 0, dropped_link: None };
         let mut key = [0u8; EAPOL_MAX];
         let mut key_len = 0usize;
@@ -818,6 +881,7 @@ impl Station for Dongle<'_> {
             let mut l = self.link.borrow_mut();
             undecrypted = l.undecrypted;
             addba = l.addba.take().map(|r| (r, l.addbas));
+            p.dropped_link = l.ended.take().map(|(frame, reason)| (frame as u32, reason as u32));
             while rxq.has_room() {
                 let mut b = [0u8; godspeed_wifi::rxq::FRAME_MAX];
                 let n = l.frames.pop(&mut b);
@@ -875,13 +939,17 @@ impl Station for Dongle<'_> {
         p
     }
 
-    fn event_name(&self, _code: u32) -> &'static str {
-        "(this radio has no firmware events)"
+    fn event_name(&self, code: u32) -> &'static str {
+        match code as u8 {
+            FC_DEAUTH => "deauthentication",
+            FC_DISASSOC => "disassociation",
+            _ => "(this radio has no firmware events)",
+        }
     }
 
     // `wifi hardware usb`, after the host's facts: what the running chip holds. Nothing here asks the chip -
     // the address is the efuse's, read at bring-up, and the firmware is the file this service carries.
-    fn details(&mut self, d: &mut godspeed_wifi::serve::Details, _live: bool, _ctx: &ServiceContext) {
+    fn details(&mut self, d: &mut godspeed_wifi::serve::Details, live: bool, ctx: &ServiceContext) {
         let m = self.mac;
         d.add("address", format_args!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} (efuse)", m[0], m[1], m[2], m[3], m[4], m[5]));
         match crate::rtl_fw::header(crate::FIRMWARE) {
@@ -889,6 +957,14 @@ impl Station for Dongle<'_> {
             Err(_) => d.add("firmware", format_args!("running")),
         }
         d.add("queues", format_args!("{} transmit queue(s) on the bulk OUTs", self.queues));
+        if live {
+            let l = self.link.borrow();
+            let r = rtl8188::sending_rate(ctx).unwrap_or(0xFF);
+            ctx.log_fmt(format_args!("wifi-usb: receiver gain {:#04x}, {} false starts a second; sending at {}, {} sent, {} not; heard {} resent of {} data frames, {} lost here",
+                self.gain, self.noise, crate::rtl_rx::RATES.get(r as usize & 0x3F).copied().unwrap_or("?"), self.sent, self.send_failed,
+                l.resent, l.rates.iter().sum::<u32>(), l.dropped));
+            ctx.log_fmt(format_args!("wifi-usb: the access point's data frames by rate, 1 Mb/s first and MCS7 last: {:?}", l.rates));
+        }
     }
 
     fn debug(&mut self, _sub: u8, _live: bool, out: &mut [u8], _ctx: &ServiceContext) -> usize {

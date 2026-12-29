@@ -23,6 +23,7 @@ use godspeed_sdk::service_context::{ReqOutcome, ServiceContext};
 
 use crate::cap::Cap;
 use crate::error::Error;
+use crate::ipc::Request;
 
 /// How many messages that are NOT our reply one invocation will hold before it stops taking them.
 ///
@@ -40,7 +41,7 @@ const REQ_MAX: usize = crate::ipc::MAX_BYTES;
 
 /// Messages that arrived during an invocation and were not its reply.
 pub(crate) struct Held {
-    msgs: [Option<Message>; HELD_MAX],
+    msgs: [Option<Request>; HELD_MAX],
     n: usize,
 }
 
@@ -52,7 +53,7 @@ impl Held {
     /// Take the oldest held message, or `None`.
     ///
     /// FIFO: handing them back out of order would have a client's two requests answered backwards.
-    pub(crate) fn take(&mut self) -> Option<Message> {
+    pub(crate) fn take(&mut self) -> Option<Request> {
         if self.n == 0 {
             return None;
         }
@@ -134,7 +135,7 @@ pub(crate) fn invoke(
                     // operation completed is genuinely unknown - say exactly that.
                     return Err(Error::OutcomeUnknown);
                 }
-                held.msgs[held.n] = Some(m);
+                held.msgs[held.n] = Some(Request::of(ctx, m));
                 held.n += 1;
             }
             // The caller's own abort. Not a fault.
@@ -175,6 +176,22 @@ pub fn mint(ctx: &ServiceContext, rights: u8) -> Result<(u64, Cap), Error> {
 /// worth reporting rather than treating as done.
 pub fn revoke(ctx: &ServiceContext, resource_id: u64) -> bool {
     ctx.resource_revoke(resource_id)
+}
+
+/// Does anybody still hold a capability to a resource this service owns?
+///
+/// The way to learn that a client is gone. A program that is killed closes nothing and says nothing, but its
+/// capabilities go with it, so when this answers `Ok(false)` the resource can be let go: nobody can use it again,
+/// because a client can neither copy its capability nor pass it on. `Ok(true)` may be a moment old. The answer is
+/// never WHO holds it (CLAUDE.md 7.10).
+///
+/// **Your own copy counts.** Remove what [`mint`] gave you once the client's copy is sent, or this answers yes for
+/// ever. Nothing wakes you when the last one goes: ask when you need the room.
+///
+/// `Err(Error::PermissionDenied)` if this service does not own that id, which a revoked one no longer has an owner
+/// for.
+pub fn held(ctx: &ServiceContext, resource_id: u64) -> Result<bool, Error> {
+    ctx.resource_held(resource_id).ok_or(Error::PermissionDenied)
 }
 
 /// The resource id and right the kernel badged the message just received with.

@@ -29,11 +29,12 @@ time as a "does the file-cap model still hold end-to-end?" probe.
 | `fcap version` | Print the version (uniform across utilities). |
 | `fcap reuse` | Mint a file cap, restart `fs`, put a DIFFERENT file in the freed blocks, and prove the old cap reaches nothing (the stale-handle, confused-deputy question). Ends `fcap reuse: ok - ...`. |
 | `fcap gsreuse` | The same restart question asked through the standard library (`gs::fs` / `gs::cap`). |
+| `fcap abandon` | Open 70 files, close none and drop each capability, as a killed program would, while one stays held: `fs` has room for 64, so it must let go of the ones nobody holds and none that somebody does. Ends `fcap abandon: ok - ...`. |
 
 `fcap` takes **no path** - passing one is refused (`fcap: takes no argument …`). It uses its own
 files in the shell's scratch folder (`/system/scratch/shell/fcap-selftest`, then `fcap_append` and `fcap-gs`) and removes them, so it is
-leak-free and re-runnable. `reuse` and `gsreuse` are listed in `fcap help` and tab-complete;
-both kill `fs`, and `reuse` uses `/ru_old.txt` and `/ru_new.txt` at the root.
+leak-free and re-runnable. `reuse`, `gsreuse` and `abandon` are listed in `fcap help` and tab-complete;
+the first two kill `fs`, and `reuse` uses `/ru_old.txt` and `/ru_new.txt` at the root.
 
 ## 3. Output
 
@@ -92,7 +93,7 @@ cannot fake a file-cap operation over its ordinary `fs` send cap.
 - **Not a file editor or viewer.** `fcap` never reads, writes, or deletes a file of yours -
   use `read` / `write` / `delete` for that. It only touches its own throwaway file.
 - **No options or paths.** No flags (§ `0_conventions.md`); the self-check takes no argument, and
-  `reuse` / `gsreuse` are its only words. It is a self-check, not a configurable tool.
+  `reuse` / `gsreuse` / `abandon` are its only words. It is a self-check, not a configurable tool.
 
 ## 7. Conformance
 

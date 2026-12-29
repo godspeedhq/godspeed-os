@@ -17,7 +17,7 @@ Every arm reaches its resource only after one of three gates:
   carry no slot (`Kill`, `Reboot`, `PowerOff`, `InspectKernel`'s gated queries, ...). It skips the
   generation check, so it is only for the stable resources (`kernel/src/capability/README.md`,
   `docs/introspection-capability.md`).
-- **By ownership**: `IrqUnmask` (the IRQ is routed to the caller) and `ResourceRevoke` (the caller owns
+- **By ownership**: `IrqUnmask` (the IRQ is routed to the caller) and `ResourceRevoke` and `ResourceHeld` (the caller owns
   the delegated resource).
 
 The only ungated arms act on the caller alone (`Yield`, `Exit`, `AllocMem` within its own budget, ...),

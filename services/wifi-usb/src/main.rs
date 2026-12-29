@@ -36,6 +36,8 @@
 use godspeed as gs;
 use core::cell::RefCell;
 
+use godspeed::driver::delay;
+use godspeed::driver::wait::Budget;
 use godspeed::driver::bus::{UsbDevice, UsbError};
 use godspeed::ServiceContext;
 use godspeed_wifi::station::Station;
@@ -43,6 +45,8 @@ use godspeed_wifi::wire;
 
 mod rtl8188;
 mod rtl_fw;
+mod rtl_gain;
+mod rtl_iq;
 mod rtl_power;
 mod rtl_queues;
 // Read by `rx` (R3b): what the host's bulk IN hands up. Host-tested as well.
@@ -128,7 +132,7 @@ pub(crate) fn chip_text(c: u32) -> (&'static str, &'static str, char, &'static s
 
 /// U1's reads, logged and decoded, then the bring-up. The radio as a `Station` when it came up as far as
 /// receiving; `None` when it stopped, said where.
-fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, link: &'l RefCell<rx::Link>, sys_cfg: &mut Option<u32>) -> Option<station::Dongle<'l>> {
+fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, gen: u32, link: &'l RefCell<rx::Link>, sys_cfg: &mut Option<u32>) -> Option<station::Dongle<'l>> {
     ctx.log_fmt(format_args!("wifi-usb: {} has bound a radio at {:04x}:{:04x}", host_name(ctx), vid, pid));
     let cfg = read32(ctx, REG_SYS_CFG);
     let iso = read32(ctx, REG_SYS_ISO_CTRL);
@@ -176,7 +180,8 @@ fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, link: &'l RefCell<rx::
                     }
                 }
             };
-            let (mac, queues, power) = bring_up(ctx, tx_paths)?;
+            let umc_cut_b = c & SYS_CFG_VENDOR_UMC != 0 && (c >> SYS_CFG_CHIP_VER_SHIFT) & 0xF == 1;
+            let (mac, queues, power) = bring_up(ctx, gen, tx_paths, umc_cut_b)?;
             let is_8188r = power.is_8188r;
             if !rx::start(ctx) {
                 return None;
@@ -184,7 +189,7 @@ fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, link: &'l RefCell<rx::
             // What the power-off needs (R9): the efuse's word, and a UMC chip of cut B from `SYS_CFG`.
             let chip = rtl8188::Chip {
                 is_8188r,
-                umc_cut_b: c & SYS_CFG_VENDOR_UMC != 0 && (c >> SYS_CFG_CHIP_VER_SHIFT) & 0xF == 1,
+                umc_cut_b,
             };
             Some(station::Dongle::new(mac, FIRST_CHANNEL, queues, chip, power, link))
         }
@@ -220,10 +225,22 @@ fn report_power(ctx: &ServiceContext, power: &rtl_power::TxPower) {
 /// The ceiling on a bring-up step's REPORTED duration; see `bring_up`.
 const REPORT_CEILING_MS: u64 = 60_000;
 
+/// Whether the dongle is still under the binding this bring-up began with; said if not. A host that died and came back
+/// has reset the dongle, and the requests of a bring-up reach the new host without an error. So one carried on: it
+/// started its firmware on a chip whose power-on the reset had undone (VisionFive, 2026-12-27, `backlog/160`). The
+/// notice of the new binding is waiting, and a fresh bring-up begins with it.
+fn same_binding(ctx: &ServiceContext, gen: u32, stage: &str) -> bool {
+    if matches!(bound(ctx), Ok(Some((_, _, now))) if now == gen) {
+        return true;
+    }
+    ctx.log_fmt(format_args!("wifi-usb: the dongle was reset during its bring-up, found before {} - beginning again", stage));
+    false
+}
+
 /// R1 (`docs/wifi-usb.md`): the efuse, then the power-on - Linux's order (`rtl8xxxu_init_device`) - and on
 /// through R2 and R3a. The dongle's own address, from its efuse, and how many transmit queues its endpoints
 /// serve, when every stage completed; `None` when one stopped, said where.
-fn bring_up(ctx: &ServiceContext, tx_paths: u8) -> Option<([u8; 6], u8, rtl_power::TxPower)> {
+fn bring_up(ctx: &ServiceContext, gen: u32, tx_paths: u8, umc_cut_b: bool) -> Option<([u8; 6], u8, rtl_power::TxPower)> {
     // How long each half took, for the log - `Deadline::elapsed_us` is the stdlib's measure of a wait. The
     // bound is a ceiling for the report only; every wait inside the efuse walk and the power-on is
     // bounded on its own (`rtl8188.rs`).
@@ -260,7 +277,8 @@ fn bring_up(ctx: &ServiceContext, tx_paths: u8) -> Option<([u8; 6], u8, rtl_powe
                     None => "from NORMAL_SIE_EP_TX",
                     Some(_) => "NORMAL_SIE_EP_TX read 0 - from the bulk OUT endpoints in its configuration descriptor",
                 }));
-            (c, q)
+            let chip = rtl8188::Chip { is_8188r: power.is_8188r, umc_cut_b };
+            (if c { true } else { from_warm(ctx, chip) }, q)
         }
         (c, q) => {
             ctx.log_fmt(format_args!(
@@ -270,6 +288,7 @@ fn bring_up(ctx: &ServiceContext, tx_paths: u8) -> Option<([u8; 6], u8, rtl_powe
         }
     };
     let clock = gs::driver::wait::Deadline::start(ctx, gs::driver::wait::Budget::ms(REPORT_CEILING_MS));
+    if !same_binding(ctx, gen, "the power-on") { return None; }
     match rtl8188::power_on(ctx) {
         Ok(cr) => ctx.log_fmt(format_args!(
             "wifi-usb: powered on in {} ms - CR={:#06x}; R1 done", clock.elapsed_us() / 1000, cr)),
@@ -283,7 +302,7 @@ fn bring_up(ctx: &ServiceContext, tx_paths: u8) -> Option<([u8; 6], u8, rtl_powe
         return None;
     }
     ctx.log("wifi-usb: transmit queues set up - priority, the receive boundary, and the page reservation where the MAC was cold");
-    if !firmware(ctx) {
+    if !firmware(ctx, gen) || !same_binding(ctx, gen, "the radio's set-up") {
         return None;
     }
     // R3a: the MAC, the baseband and the RF set up, tuned to one channel, and the channel read back out of
@@ -317,18 +336,55 @@ fn bring_up(ctx: &ServiceContext, tx_paths: u8) -> Option<([u8; 6], u8, rtl_powe
     }
 }
 
+/// The MAC is running from an earlier life of this driver, one that was killed and could not stop it. Linux powers
+/// the chip down whenever its driver stops (`rtl8xxxu_disable_device`), so its next start is from cold; a killed
+/// service cannot, so the next one does it here. Setting a running chip up again on top of itself left it failing
+/// every receive, or no longer answering on USB at all until it was unplugged (VisionFive, 2026-12-27). Whether the
+/// MAC is cold afterwards; one that is not is set up warm, as before, and said.
+///
+/// Receive is closed first and what the chip still holds given time to leave (`rtl8188::radio_off`, `rtl8xxxu_stop`'s
+/// order). A chip powered down with frames arriving came back failing its transfers, until it was powered down quiet.
+fn from_warm(ctx: &ServiceContext, chip: rtl8188::Chip) -> bool {
+    if let Err(why) = rtl8188::radio_off(ctx) {
+        ctx.log_fmt(format_args!("wifi-usb: the running radio was not quieted before the power-down - {}", why));
+    }
+    delay::hold_parked(ctx, Budget::ms(DRAIN_MS));
+    if let Err(why) = rtl8188::power_off(ctx, chip) {
+        ctx.log_fmt(format_args!("wifi-usb: the running chip was not powered down first - {}; set up as it is", why));
+        return false;
+    }
+    match rtl8188::mac_is_cold(ctx) {
+        Ok(true) => {
+            ctx.log("wifi-usb: the chip an earlier driver left running is powered down - starting from cold, as Linux does");
+            true
+        }
+        Ok(false) => {
+            ctx.log("wifi-usb: the chip was powered down and its MAC still reads warm - set up as it is");
+            false
+        }
+        Err(why) => {
+            ctx.log_fmt(format_args!("wifi-usb: the MAC's state after the power-down was not read - {}", why));
+            false
+        }
+    }
+}
+
+/// How long a quieted chip has to hand over what it had received: its buffer is 10 KiB, a millisecond of USB.
+const DRAIN_MS: u64 = 20;
+
 /// The channel R3a tunes to: 1, the first in every regulatory domain, so a beacon heard on it proves the
 /// receive path without a scan.
 const FIRST_CHANNEL: u8 = 1;
 
 /// A chip that took no firmware in `DOWNLOAD_TRIES` has stopped answering, and only a replug has brought one
 /// back (Pi 2, 2026-10-22: the first block failed on the bus at boot, and every control read after it was
-/// NAKed): ask the host to do one (`usbfn::OP_REPLUG`). On `ST_OK` the host reports the dongle gone and bound
-/// again, and this driver is stopped and a fresh one started; anything else is said, and the radio stays down.
+/// NAKed): tell the host (`usbfn::OP_REPLUG`). On `ST_OK` the host switches its socket off and says so; this
+/// driver is stopped, and a fresh one started once the dongle is replugged. Anything else is said, and the radio
+/// stays down.
 fn replug(ctx: &ServiceContext) {
     match dev(ctx).map(|d| d.replug()) {
-        Ok(Ok(())) => ctx.log("wifi-usb: the chip is not answering - its host is resetting the dongle's port, as a replug would"),
-        Ok(Err(UsbError::Failed)) => ctx.log("wifi-usb: the chip is not answering, and its host has reset the dongle as often as it may - unplug it and plug it back"),
+        Ok(Ok(())) => ctx.log("wifi-usb: the chip is not answering - its host is switching its socket off; unplug it and plug it back"),
+        Ok(Err(UsbError::Failed)) => ctx.log("wifi-usb: the chip is not answering, and its host can do no more - unplug it and plug it back"),
         Ok(Err(UsbError::Host(_))) | Err(_) => ctx.log("wifi-usb: the chip is not answering, and its host did not answer a request to reset it - unplug it and plug it back"),
         Ok(Err(_)) => ctx.log("wifi-usb: the chip is not answering, and this USB host cannot reset the dongle - unplug it and plug it back"),
     }
@@ -336,7 +392,7 @@ fn replug(ctx: &ServiceContext) {
 
 /// R2: the embedded firmware checked, its header read, downloaded (up to `DOWNLOAD_TRIES` times, as Linux
 /// tries), and started; the chip's own `WINT_INIT_READY` is the word that it runs.
-fn firmware(ctx: &ServiceContext) -> bool {
+fn firmware(ctx: &ServiceContext, gen: u32) -> bool {
     let fnv = rtl_fw::fnv1a(FIRMWARE);
     if fnv != FIRMWARE_FNV {
         ctx.log_fmt(format_args!(
@@ -359,6 +415,7 @@ fn firmware(ctx: &ServiceContext) -> bool {
     let mut tries = 0;
     let blocks = loop {
         tries += 1;
+        if !same_binding(ctx, gen, "a firmware download") { return false; }
         match rtl8188::download_firmware(ctx, code) {
             Ok(n) => break n,
             Err(why) if tries < DOWNLOAD_TRIES => ctx.log_fmt(format_args!(
@@ -373,6 +430,7 @@ fn firmware(ctx: &ServiceContext) -> bool {
     ctx.log_fmt(format_args!(
         "wifi-usb: firmware downloaded - {} blocks of up to {} bytes in {} ms ({} {})",
         blocks, rtl_fw::BLOCK, clock.elapsed_us() / 1000, tries, if tries == 1 { "try" } else { "tries" }));
+    if !same_binding(ctx, gen, "the firmware's start") { return false; }
     match rtl8188::start_firmware(ctx) {
         Ok(dl) => {
             ctx.log_fmt(format_args!("wifi-usb: the firmware is RUNNING - MCU_FW_DL={:#010x}; R2 done", dl));
@@ -397,7 +455,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut dongle: Option<station::Dongle> = None;
     // What the radio has heard since it was last brought up (R3b), and the host's notices (`rx.rs`).
     // The link the station and the receive side share (`rx::Link`): owned here, for the service's life.
-    let link = RefCell::new(rx::Link::new());
+    let Ok(frames) = godspeed_wifi::rxq::RxQueue::alloc(&ctx) else {
+        ctx.log("wifi-usb: the link's queue could not be had, so the radio is not served");
+        godspeed::program::exit(&ctx, 1);
+    };
+    let link = RefCell::new(rx::Link::new(frames));
     let mut heard = rx::Heard::new(&link, host_name(&ctx));
     // The key-derivation primitives against their published vectors, once: the serve loop is entered again
     // on every replug, and this result does not change.
@@ -413,12 +475,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         if said != Some(now) {
             dongle = None;
             match now {
-                Ok(Some((vid, pid, _))) => {
+                Ok(Some((vid, pid, gen))) => {
                     heard = rx::Heard::new(&link, host_name(&ctx));
-                    *link.borrow_mut() = rx::Link::new();
+                    link.borrow_mut().renew();
                     heard.ids = Some((vid, pid));
                     heard.place = where_bound(&ctx);
-                    dongle = identify(&ctx, vid, pid, &link, &mut heard.sys_cfg);
+                    dongle = identify(&ctx, vid, pid, gen, &link, &mut heard.sys_cfg);
                     if let Some(d) = dongle.as_ref() {
                         heard.us = d.address();
                         heard.chip = Some(d.chip());

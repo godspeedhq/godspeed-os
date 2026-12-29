@@ -292,8 +292,21 @@ const RTL_RX_RES:   u32 = 1 << 21;
 // (unlimited burst), RXFTH=7 (no FIFO threshold - DMA on whole-frame). Promiscuous so a reply lands
 // whatever sender MAC net-stack advertised.
 const RTL_RCR_VALUE: u32 = 0x0F | (7 << 8) | (7 << 13);
+/// The same for the RTL8168G and every later one, from Linux's r8169 driver: bit 15 (128-byte bursts), bit 14
+/// (which it calls multiple descriptors), and bit 11, early receive off. The Wyse's 8168H is one of them, and was run
+/// with an older chip's value until 2026-12-28 (`backlog/fixed/173`).
+const RTL_RCR_VALUE_G: u32 = 0x0F | (7 << 8) | (1 << 11) | (1 << 14) | (1 << 15);
 const RTL_TCR_VALUE: u32 = 7 << 8;      // MXDMA unlimited
 const RTL_RMS_VALUE: u16 = RX_BUF_SIZE as u16; // accept up to one buffer (2 KiB >> a 1518-byte frame)
+/// Which receive settings the chip takes, by the version it keeps in its transmit configuration register: the ones
+/// r8169 numbers 40 to 53 take the G's, any other the ones it always had here.
+fn rtl_rcr_for(tcr: u32) -> u32 {
+    if rtl_is_g(tcr) { RTL_RCR_VALUE_G } else { RTL_RCR_VALUE }
+}
+/// Whether the chip is an RTL8168G or later.
+fn rtl_is_g(tcr: u32) -> bool {
+    matches!((tcr >> 20) & 0x7cf, 0x4c0 | 0x4c1 | 0x500..=0x502 | 0x509 | 0x540 | 0x541 | 0x54a | 0x54b | 0x5c8)
+}
 /// C+ mode with no offloads: no RX VLAN stripping, no RX checksum, no PCI dual-address cycle. A
 /// known value beats whatever the last instance left behind.
 const RTL_CPCR_VALUE: u16 = 0x0000;
@@ -305,11 +318,10 @@ const RTL_QUIESCE_MS: u64 = 10;
 /// The same pause for a receiver restart (`rtl_restart_rx`), which runs during a download, so it is short:
 /// a full frame lands in about 12 us at 1 Gbit/s, so a millisecond retires any write in flight many times over.
 const RTL_RX_QUIESCE_MS: u64 = 1;
-/// How long nobody has collected a frame before the receiver is restarted with its ring emptied, whether
-/// or not the chip said it stopped. Frames that waited this long were waited for by nobody: the ring
-/// filled with broadcasts while `net-stack` was idle. A ring that filled DURING a download is collected
-/// within milliseconds, so its frames are kept and the receiver restarts once they have been taken.
-const RTL_STALE_RX_MS: u64 = 1000;
+/// How long the cable gives nothing before the chip is asked whether it is still receiving (`rtl_tally`). Silence
+/// alone is no reason to restart it: until 2026-12-28 it was, and on the T630's quiet cable six restarts in nine
+/// threw away a frame that had just arrived (`backlog/fixed/171`).
+const RTL_RX_ASK_MS: u64 = 1000;
 
 /// Wait, up to `TX_CONFIRM_MS`, for the NIC to say a transmit is done, yielding between looks: a send
 /// that has not landed at the first look is usually microseconds away, and the core is better given
@@ -436,7 +448,7 @@ fn rtl_rx_sound(o1: u32) -> bool {
 /// Restart the RTL8168's receiver on an empty ring: RX off, a pause for a frame the chip is still
 /// writing, every descriptor armed, the ring base re-pointed (which puts the chip back at descriptor 0),
 /// RX on. Whatever the ring held is gone, so this runs only for a receiver the chip stopped, and only once
-/// its frames are taken or stale (`RTL_STALE_RX_MS`).
+/// its frames are taken.
 ///
 /// **The pause was the first suspect for damaged segments** (`backlog/93` item 11): a frame in flight when RX
 /// went off could finish landing after its descriptor had been armed again, and be taken as a frame whose first
@@ -452,6 +464,28 @@ fn rtl_restart_rx(ctx: &ServiceContext, mmio: &Registers, arena: &Parts) {
     mmio.write32(RTL_RDSAR, (rx_ring & 0xffff_ffff) as u32);
     mmio.write32(RTL_RDSAR + 4, (rx_ring >> 32) as u32);
     mmio.write8(RTL_CR, RTL_CR_RE | RTL_CR_TE);
+}
+
+/// Ask the chip for its own counters, which it writes into the tally buffer. `false` when it did not in time, and
+/// the buffer then reads zero.
+fn rtl_tally(ctx: &ServiceContext, mmio: &Registers, arena: &Parts) -> bool {
+    let buf = arena.tally.phys();
+    for i in 0..64 { arena.tally.write8(i, 0); }
+    mmio.write32(RTL_DTCCR + 4, (buf >> 32) as u32);
+    mmio.write32(RTL_DTCCR, ((buf as u32) & !0x3F) | 0x08);   // 64B-aligned addr | Dump
+    let mut looks = 0u32;
+    while mmio.read32(RTL_DTCCR) & 0x08 != 0 {
+        if looks >= TALLY_POLL_MAX { return false; }
+        godspeed::task::yield_now(ctx);
+        looks += 1;
+    }
+    true
+}
+
+/// Frames the chip has seen on the wire, from the tally: the ones it received (RxOk) and the ones it had no
+/// descriptor for (MissedPkt, 16 bits wide).
+fn rtl_seen(arena: &Parts) -> (u32, u16) {
+    (arena.tally.read32(0x08), (arena.tally.read32(0x1C) & 0xFFFF) as u16)
 }
 
 /// Say an unsound descriptor: its status word, where it was, and how many restarts there had been, at the
@@ -559,25 +593,24 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
 
     mmio.write8(RTL_9346CR, 0x00);              // lock the config registers before starting the engine
 
-    // ORDER, AND IT IS NOT ARBITRARY. r8169's `rtl_hw_start` enables the engine FIRST and programs the
-    // Rx/Tx configuration AFTER:
-    //
-    //     RTL_W8(tp, ChipCmd, CmdTxEnb | CmdRxEnb);
-    //     rtl_init_rxcfg(tp);
-    //     rtl_set_tx_config_registers(tp);
-    //
-    // This driver did the opposite - TCR, RCR, then CR - which works from a cold power-on and is a
-    // different thing from working on a chip being restarted underneath itself. Borrowed as the
-    // silicon's requirement, not as their design (§26.14).
+    // ORDER, AND IT IS NOT ARBITRARY. The receive configuration goes in BEFORE the receiver is switched on: it says how
+    // the chip fetches its descriptors, several at a time. Switched on first, the chip took a batch under the settings its
+    // reset left; it then handed every descriptor back with the right length, but wrote only the first frame of each batch
+    // where the descriptor said. On the Wyse 3 of the first 48 frames after a boot reached their buffers, and the receiver
+    // stopped after one lap (`backlog/fixed/173`). A restart (`rtl_restart_rx`) never showed it: the settings are there by then.
+    // r8169's `rtl_hw_start` switches the receiver on first, as this did; why that does not hurt it is not known.
+    // The transmit configuration goes in after, as there.
+    let tcr = mmio.read32(RTL_TCR);
+    mmio.write32(RTL_RCR, rtl_rcr_for(tcr));
     mmio.write8(RTL_CR, RTL_CR_RE | RTL_CR_TE); // enable receiver + transmitter
-    mmio.write32(RTL_RCR, RTL_RCR_VALUE);
     mmio.write32(RTL_TCR, RTL_TCR_VALUE);
     mmio.write16(RTL_ISR, 0xFFFF);              // clear any latched interrupt status (RDU/FOVW would halt RX)
 
     let link_up = mmio.read8(RTL_PHYSTATUS) & 0x02 != 0;
     ctx.log_fmt(format_args!(
-        "nic-driver: RTL8168 C+ TX/RX rings up (link {}) - serving real frames",
-        if link_up { "UP" } else { "down (no cable?)" }));
+        "nic-driver: RTL8168 C+ TX/RX rings up (link {}, chip version {:03x}, early receive {}) - serving real frames",
+        if link_up { "UP" } else { "down (no cable?)" }, (tcr >> 20) & 0x7cf,
+        if rtl_rcr_for(tcr) == RTL_RCR_VALUE_G { "off" } else { "as the chip has it" }));
 
     let mut rxbuf = [0u8; FRAME_MAX];
     let mut rx_idx = 0usize;   // the single TX descriptor (slot 0) is used directly, no tx index needed
@@ -602,10 +635,12 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
     // All three look identical from outside, and they are three different bugs.
     let mut empty_drains = 0u32;
     let mut rx_silence_logged = false;
-    // The chip said its receiver stopped (RDU or FOVW latched), and it has not been restarted since; and
-    // when a frame was last collected. Together they decide when the ring may be emptied (`RTL_STALE_RX_MS`).
+    // The chip said its receiver stopped (RDU or FOVW latched), and it has not been restarted since.
     let mut rx_stopped = false;
-    let mut collected_at = wait::Since::now(ctx);
+    // When a frame was last collected or the chip last asked for its counters (`RTL_RX_ASK_MS`); and what it had
+    // counted then, if nothing has come off the ring since.
+    let mut asked_at = wait::Since::now(ctx);
+    let mut seen_then: Option<(u32, u16)> = None;
     // For the restart's line: how many there have been, and the ISR bits latched since the last.
     let mut rx_restarts = 0u32;
     // Descriptors handed back with an error summary or not whole in one buffer (`rtl_rx_sound`), given back
@@ -638,7 +673,14 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
         // THE CABLE, read live on every request: PHYSTATUS is one register read, not the MDIO
         // transactions GENET pays, so nothing is gained by remembering it. A `chaos link-flap` override
         // counts as the cable, so a forced DOWN hands the frames to the radio as an unplug would.
-        let cable = force_link.unwrap_or(mmio.read8(RTL_PHYSTATUS) & 0x02 != 0);
+        let cable_in = force_link.unwrap_or(mmio.read8(RTL_PHYSTATUS) & 0x02 != 0);
+        // WHICH LINK, asked or chosen (`net use`, `Radio::choose`).
+        if { let p = req.payload_bytes(); p.len() <= 2 && p.first() == Some(&11) } {
+            let out = radio.choose(ctx, req.payload_bytes(), cable_in);
+            answer(ctx, reply_cap, &out, &mut reply_fails);
+            continue;
+        }
+        let cable = radio.carries_cable(ctx, cable_in);
         // ACK any latched RX/TX interrupt status before servicing. We POLL (IMR=0), and an UNCLEARED RDU
         // (Rx Descriptor Unavailable) or FOVW (Rx FIFO Overflow) HALTS the RTL8168 receiver - `net stats`
         // showed ISR=0x95 (RDU+TDU latched). But acking ALONE does not un-halt it once the ring actually
@@ -651,31 +693,37 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
         // away frames net-stack was about to take - and this driver used to empty it before EVERY send as
         // well, so each ACK cost up to 24 frames of data. The Wyse's fetches connected and then went
         // silent until the timeout. So the frames are kept: the ring is emptied only when net-stack has
-        // taken everything in it (the descriptor at `rx_idx` is the chip's again), or when nobody has
-        // collected a frame for `RTL_STALE_RX_MS` - the broadcasts the restart was written for.
+        // taken everything in it (the descriptor at `rx_idx` is the chip's again).
         //
-        // **And a receiver that stops WITHOUT saying so** (2026-10-19, the Wyse): with the per-send restart
-        // gone, the chip took exactly one ring's worth, 24 frames, and then nothing - the same "one ring's
-        // worth" the T630 showed in July - and this RDU test never fired. Either the chip stops at the end
-        // of the ring without latching RDU, or it does not wrap there. The restart used to hide which. So a
-        // receiver that has given nothing for `RTL_STALE_RX_MS` is restarted whether or not the chip said
-        // it stopped (an empty ring loses nothing; a full one held what nobody waited for), and each
-        // restart is said, with the status bits seen since the last, until the card says which it is.
+        // **And a receiver that stops WITHOUT saying so** (2026-10-19, the Wyse, with a ring of 24): the chip
+        // took exactly one ring's worth and then nothing, and this RDU test never fired. So after a second of
+        // silence the chip is asked for its counters, and again a second later: if they rose while nothing came
+        // off the ring, frames arrived and never landed, and it is restarted. If not, the cable is quiet and
+        // nothing is touched. (A full ring is not that: MissedPkt rises, but its frames are then taken, and
+        // the T630's chip went on by itself once it had descriptors again.)
         let isr = mmio.read16(RTL_ISR);
         mmio.write16(RTL_ISR, 0xFFFF);
         isr_seen |= isr;
         if isr & (RTL_ISR_RDU | RTL_ISR_FOVW) != 0 {
             rx_stopped = true;
         }
-        let taken = arena.rx_ring.read32(rx_idx * 16) & RTL_DESC_OWN != 0;
-        let why = if rx_stopped && taken {
-            Some("the chip stopped it and every frame was taken")
-        } else if collected_at.passed(ctx, Budget::ms(RTL_STALE_RX_MS)) {
-            Some(if rx_stopped { "the chip stopped it and nothing was collected for 1 s" }
-                 else { "nothing was collected for 1 s and the chip did not say it stopped" })
-        } else {
-            None
-        };
+        // A receiver nobody collects from is not restarted: the radio carries the frames, and one restart when
+        // the cable takes them back empties the ring.
+        let mut why = None;
+        if cable && !rx_stopped && asked_at.passed(ctx, Budget::ms(RTL_RX_ASK_MS)) {
+            asked_at = wait::Since::now(ctx);
+            // The counters first and the ring after: a frame counted is in the ring by then, or never will be.
+            let counted = rtl_tally(ctx, mmio, arena).then(|| rtl_seen(arena));
+            if let Some(now) = counted.filter(|_| arena.rx_ring.read32(rx_idx * 16) & RTL_DESC_OWN != 0) {
+                if seen_then.is_some_and(|then| then != now) {
+                    why = Some("its counters say frames arrived that never reached the ring");
+                }
+                seen_then = Some(now);
+            }
+        }
+        if cable && rx_stopped && arena.rx_ring.read32(rx_idx * 16) & RTL_DESC_OWN != 0 {
+            why = Some("the chip stopped it and every frame was taken");
+        }
         if let Some(why) = why {
             rtl_restart_rx(ctx, mmio, arena);
             rx_restarts = rx_restarts.saturating_add(1);
@@ -688,7 +736,8 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             rx_idx = 0;
             rx_stopped = false;
             isr_seen = 0;
-            collected_at = wait::Since::now(ctx);
+            asked_at = wait::Since::now(ctx);
+            seen_then = None;
         }
         // [3] STATUS query (the `net` nic-mac diagnostic) - answer the MAC, do NOT treat it as a frame.
         if { let p = req.payload_bytes(); p.len() == 1 && p[0] == 3 } {
@@ -713,14 +762,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             // PHYSTATUS speed bits: 0x10=1000M, 0x08=100M, 0x04=10M; 0x01=FullDuplex.
             let speed = if phy & 0x10 != 0 { 3u8 } else if phy & 0x08 != 0 { 2 }
                         else if phy & 0x04 != 0 { 1 } else { 0 };
-            // DTCCR dump: point the NIC at our 64-byte buffer and set bit 3; it DMAs its counters there.
-            let tbuf = arena.tally.phys();
-            for i in 0..64 { arena.tally.write8(i, 0); }
-            mmio.write32(RTL_DTCCR + 4, (tbuf >> 32) as u32);
-            mmio.write32(RTL_DTCCR, ((tbuf as u32) & !0x3F) | 0x08);   // 64B-aligned addr | Dump
-            let mut td = 0u32;
-            while td < TALLY_POLL_MAX && mmio.read32(RTL_DTCCR) & 0x08 != 0 { godspeed::task::yield_now(ctx); td += 1; }
-            if td >= TALLY_POLL_MAX && !tally_wedged_logged {
+            if !rtl_tally(ctx, mmio, arena) && !tally_wedged_logged {
                 // The counter dump did not complete - the NIC's DMA is slow/wedged. Report it ONCE (not
                 // per query - that would spam) and carry on: the counters read zero (a degraded `net stats`),
                 // but the link byte below is truthful and the reply is fast, so `net`/`ping` keep working.
@@ -777,14 +819,14 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                 rx_unsound = rx_unsound.saturating_add(1);
                 note_unsound(ctx, rx_unsound, o1, rx_idx, rx_restarts);
                 rtl_arm_rx(arena, rx_idx);
-                rx_idx = (rx_idx + 1) % RX_RING_COUNT;
+                rx_idx = (rx_idx + 1) % RX_RING_COUNT; seen_then = None;
             } else if o1 & RTL_DESC_OWN == 0 {
                 n = ((o1 & 0x3FFF) as usize).min(FRAME_MAX);
                 for i in 0..n { rxbuf[i] = arena.rx_bufs.read8(rx_idx * RX_BUF_SIZE + i); }
                 rtl_arm_rx(arena, rx_idx);
-                rx_idx = (rx_idx + 1) % RX_RING_COUNT;
+                rx_idx = (rx_idx + 1) % RX_RING_COUNT; seen_then = None;
             }
-            if n > 0 { last_rx_len = n as u16; rx_count = rx_count.saturating_add(1); collected_at = wait::Since::now(ctx); }
+            if n > 0 { last_rx_len = n as u16; rx_count = rx_count.saturating_add(1); asked_at = wait::Since::now(ctx); }
             answer(ctx, reply_cap, &rxbuf[..n], &mut reply_fails);
             continue;
         }
@@ -794,22 +836,10 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
         // are drained back-to-back, and the drain stops at the first the NIC still owns: it returns what
         // is there and never waits for more (RECEIVING RETURNS WHAT IS THERE, above).
         if { let p = req.payload_bytes(); p.len() == 1 && p[0] == 9 && !cable } {
-            // THE CABLE OUT: the same batch, from the radio, one frame per ask until it has none (as on
-            // the Pi 2). The room check comes BEFORE the ask, so a frame is never taken from the radio
-            // only to be dropped for lack of space.
-            let mut out = [0u8; BATCH_MSG_MAX];
-            let mut opos = 1usize;
-            let mut nfr = 0u8;
-            while (nfr as usize) < BATCH_MAX && opos + 2 + FRAME_MAX <= out.len() {
-                let n = radio.rx(&ctx, &mut rxbuf);
-                if n == 0 { break; }
-                out[opos..opos + 2].copy_from_slice(&(n as u16).to_le_bytes());
-                opos += 2;
-                out[opos..opos + n].copy_from_slice(&rxbuf[..n]);
-                opos += n;
-                nfr += 1;
-            }
-            out[0] = nfr;
+            // THE RADIO CARRIES THE FRAMES: the same batch, built by the radio, in one exchange. A whole message, as
+            // the radio fills one: a smaller buffer would lose the frames past it.
+            let mut out = [0u8; godspeed::ipc::MAX_BYTES];
+            let (nfr, opos) = radio.rx_batch(&ctx, &mut out);
             answer(ctx, reply_cap, &out[..opos], &mut reply_fails);
             clock.answered(ctx, got, nfr, "the radio");
             continue;
@@ -825,7 +855,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                     rx_unsound = rx_unsound.saturating_add(1);
                     note_unsound(ctx, rx_unsound, o1, rx_idx, rx_restarts);
                     rtl_arm_rx(arena, rx_idx);
-                    rx_idx = (rx_idx + 1) % RX_RING_COUNT;
+                    rx_idx = (rx_idx + 1) % RX_RING_COUNT; seen_then = None;
                 } else if o1 & RTL_DESC_OWN == 0 {
                     let flen = ((o1 & 0x3FFF) as usize).min(FRAME_MAX);
                     if opos + 2 + flen > out.len() { break; }   // reply full - stop cleanly
@@ -836,7 +866,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                     nfr += 1;
                     last_rx_len = flen as u16;
                     rtl_arm_rx(arena, rx_idx);                  // give the descriptor back to the NIC
-                    rx_idx = (rx_idx + 1) % RX_RING_COUNT;
+                    rx_idx = (rx_idx + 1) % RX_RING_COUNT; seen_then = None;
                 } else {
                     break;                                      // the NIC still owns it: nothing more yet
                 }
@@ -844,7 +874,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             out[0] = nfr;
             if nfr > 0 {
                 rx_count = rx_count.saturating_add(nfr as u16);
-                collected_at = wait::Since::now(ctx);
+                asked_at = wait::Since::now(ctx);
                 empty_drains = 0;
             } else {
                 empty_drains = empty_drains.saturating_add(1);
@@ -867,14 +897,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                     //   reaped > 0, reply_fails>0 -> reaped fine; DELIVERY to net-stack is broken
                     //
                     // Four outcomes, one line, four different bugs.
-                    let tb = arena.tally.phys();
-                    for i in 0..64 { arena.tally.write8(i, 0); }
-                    mmio.write32(RTL_DTCCR + 4, (tb >> 32) as u32);
-                    mmio.write32(RTL_DTCCR, ((tb as u32) & !0x3F) | 0x08);
-                    let mut td = 0u32;
-                    while td < TALLY_POLL_MAX && mmio.read32(RTL_DTCCR) & 0x08 != 0 {
-                        godspeed::task::yield_now(ctx); td += 1;
-                    }
+                    let dumped = rtl_tally(ctx, mmio, arena);
                     let phy = mmio.read8(RTL_PHYSTATUS);
                     ctx.log_fmt(format_args!(
                         "nic-driver: RX SILENT {} drains - chip RxOk={} RxErr={} Missed={} TxOk={} (dump {}), reaped={} reply_fails={} link={} rx_idx={}",
@@ -883,7 +906,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                         arena.tally.read32(0x18) & 0xFFFF,
                         arena.tally.read32(0x1C) & 0xFFFF,
                         arena.tally.read32(0x00),
-                        if td < TALLY_POLL_MAX { "ok" } else { "TIMED OUT" },
+                        if dumped { "ok" } else { "TIMED OUT" },
                         rx_count, reply_fails,
                         if phy & 0x02 != 0 { "up" } else { "DOWN" }, rx_idx));
                 }
@@ -1113,7 +1136,6 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
     const RX_TRIES: usize = 1;
     const FRAME_MAX: usize = 1600;
     const BATCH_MAX: u8 = 8;
-    const BATCH_MSG_MAX: usize = 3072;
     // Failed transmits, so the report is rate-limited rather than per-frame. Serve-loop-local (this
     // service's own state, threaded through the loop) - not a file-scope static.
     let mut tx_fail: u32 = 0;
@@ -1356,7 +1378,9 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
     let mut radio_tx_fail: u32 = 0;
     // The cable: the USB ethernet's own link bit (`dev_info`), re-read at most every `CABLE_RECHECK_MS`
     // on whatever request arrives, and on every STATUS. With no USB ethernet at all there is no cable.
-    let mut cable = { let mut ni = [0u8; 7]; dev_info(&ctx, &mut ni) && ni[6] != 0 };
+    let mut cable_in = { let mut ni = [0u8; 7]; dev_info(&ctx, &mut ni) && ni[6] != 0 };
+    // ...and whether the frames go over it, which is the same thing unless the radio was chosen (`carries_cable`).
+    let mut cable = cable_in;
     let mut cable_read_at = wait::Since::now(&ctx);
 
     // Poll the bulk IN endpoint up to RX_TRIES times for one received frame; returns its length (0 = none).
@@ -1387,7 +1411,8 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
         if cable_read_at.passed(&ctx, Budget::ms(CABLE_RECHECK_MS)) {
             cable_read_at = wait::Since::now(&ctx);
             let mut ni = [0u8; 7];
-            cable = dev_info(&ctx, &mut ni) && ni[6] != 0;
+            cable_in = dev_info(&ctx, &mut ni) && ni[6] != 0;
+            cable = radio.carries_cable(&ctx, cable_in);
         }
 
         if p.len() == 1 && p[0] == 3 {
@@ -1395,7 +1420,8 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
             // while it has one, the radio's when it does not and the dongle is joined. Read fresh.
             let mut ni = [0u8; 7];
             let have = dev_info(&ctx, &mut ni);
-            cable = have && ni[6] != 0;
+            cable_in = have && ni[6] != 0;
+            cable = radio.carries_cable(&ctx, cable_in);
             cable_read_at = wait::Since::now(&ctx);
             let mut mac = [0u8; 6];
             if have {
@@ -1407,38 +1433,22 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
             // WHICH ACCESS POINT carries the radio's link - asked only after STATUS has said the radio does.
             let out = radio::peer(&ctx, &mut radio, cable);
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out)), &ctx, &mut reply_fails);
+        } else if p.len() <= 2 && p.first() == Some(&11) {
+            // WHICH LINK, asked or chosen (`net use`, `Radio::choose`).
+            let out = radio.choose(&ctx, p, cable_in);
+            cable = radio.carries_cable(&ctx, cable_in);
+            note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out)), &ctx, &mut reply_fails);
         } else if p.len() == 1 && p[0] == 4 {
             // RX-only: one frame, no TX.
             let mut rx = [0u8; FRAME_MAX];
             let n = if cable { rx_one(&ctx, &mut rx) } else { radio.rx(&ctx, &mut rx) };
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&rx[..n])), &ctx, &mut reply_fails);
         } else if p.len() == 1 && p[0] == 9 {
-            // BATCH RX drain: [count:u8] then per frame [len:u16 LE][bytes].
-            let mut out = [0u8; BATCH_MSG_MAX];
-            let mut opos = 1usize;
-            let mut count = 0u8;
-            // The cable's batch is `dwc2`'s, in one exchange (`dev_rx_batch`); the radio's is built here,
-            // a frame at a time.
-            if cable {
-                opos = dev_rx_batch(&ctx, &mut out);
-                count = out[0];
-            }
-            while !cable && count < BATCH_MAX as u8 {
-                // Check a MAX-size frame would fit BEFORE dequeuing, so a frame is never pulled off the
-                // device only to be dropped for lack of room (userspace-audit Audit 5, A5-U2). net-stack
-                // re-polls (op 4/9) for whatever we stop short of.
-                if opos + 2 + FRAME_MAX > out.len() { break; }
-                let mut rx = [0u8; FRAME_MAX];
-                let n = radio.rx(&ctx, &mut rx);
-                if n == 0 { break; }
-                out[opos] = (n & 0xff) as u8;
-                out[opos + 1] = ((n >> 8) & 0xff) as u8;
-                opos += 2;
-                out[opos..opos + n].copy_from_slice(&rx[..n]);
-                opos += n;
-                count += 1;
-            }
-            out[0] = count;
+            // BATCH RX drain: [count:u8] then per frame [len:u16 LE][bytes]. A whole message, as the radio
+            // fills one: a smaller buffer would lose the frames past it.
+            let mut out = [0u8; godspeed::ipc::MAX_BYTES];
+            // Built by whichever carries the frames, `dwc2` for the cable or the radio, each in one exchange.
+            let opos = if cable { dev_rx_batch(&ctx, &mut out) } else { radio.rx_batch(&ctx, &mut out).1 };
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out[..opos])), &ctx, &mut reply_fails);
         } else if p.len() == 1 && matches!(p[0], 5 | 6 | 7 | 8) {
             // UNSUPPORTED on this backend - answered `[0]`, not `[1]`.
@@ -1713,6 +1723,16 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             sreply[7] = mmio.as_ref()
                 .map_or(0, |m| ((m.read32(REG_STATUS) >> 1) & 1) as u8);
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&sreply)), &ctx, &mut reply_fails);
+            godspeed::cap::remove(&ctx, reply_cap);
+            continue;
+        }
+
+        // [11] WHICH LINK (`net list`, `net use`): the cable, the only one this backend has. The radio is refused,
+        // as `Radio::choose` refuses one that is not joined.
+        if { let p = req.payload_bytes(); p.len() <= 2 && p.first() == Some(&11) } {
+            let up = mmio.as_ref().map_or(0, |m| ((m.read32(REG_STATUS) >> 1) & 1) as u8);
+            let refused = (req.payload_bytes().get(1) == Some(&1)) as u8;
+            note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&[11, 0, up, up, refused])), &ctx, &mut reply_fails);
             godspeed::cap::remove(&ctx, reply_cap);
             continue;
         }

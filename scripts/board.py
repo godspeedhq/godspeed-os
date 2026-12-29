@@ -2,7 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """ONE way to build a bootable image, for any of the four ports.
 
-    py scripts/board.py pi2 | pi4 | visionfive | x86  [--crash-window]
+    py scripts/board.py pi2 | pi4 | visionfive | x86  [--crash-window] [--card <script.gsh>] [--development]
+
+`--card` bakes one gsh script into THIS image as the command `card`, so a hardware test is one word at the
+prompt instead of a page of typing. No other image has the command. Never release one built with it.
+
+`--development` builds in the PUBLIC half of your development key, and with it the command
+`restart <service> with <file>.gsp` (CLAUDE.md 14.1, utilities/12_restart.md). Never release one built with it.
 
 WHY THIS EXISTS. Four ports had four build interfaces, and the differences were not decorative -
 they cost two flashes and a bisect on 2026-09-22:
@@ -22,7 +28,7 @@ WHAT THIS FIXES, as rules rather than habits:
 
   1. A BOARD IMAGE IS ALWAYS RELEASE. There is no flag to ask for debug, because nobody wants a
      debug board image and two ports have now proven what one does.
-  2. EVERY PORT TAKES THE SAME FLAGS. `--crash-window` is the only flag; it builds on the three
+  2. EVERY PORT TAKES THE SAME FLAGS. `--card` works on all four. `--crash-window` builds on the three
      non-x86 ports and is REFUSED, loudly, on x86 (whose crash-window image `osdev test fs-window`
      stages for itself).
   3. EVERY BUILD ENDS THE SAME WAY: the artifact, its size, and exactly what to copy where -
@@ -33,6 +39,8 @@ WHAT THIS FIXES, as rules rather than habits:
 The per-port scripts stay, and stay callable - this owns the POLICY, not the work.
 """
 import os
+import shutil
+import re
 import subprocess
 import sys
 import time
@@ -85,7 +93,8 @@ BOARDS = {
         # stale on the first x86 build through this script - caught by the freshness check below,
         # which is the trap `feedback_stale_image_trap` records costing a false "verified in QEMU".
         "artifacts": ["build/os-usb.img"],
-        "deploy": ["write build/os-usb.img to a USB stick (Rufus DD mode, or dd), boot it UEFI"],
+        "deploy": ["write build/os-usb.img to a USB stick (Rufus DD mode, or dd), boot it UEFI",
+                   "or, on a machine set to boot from the network: py scripts/x86_netboot.py"],
     },
 }
 
@@ -93,6 +102,28 @@ BOARDS = {
 def fail(msg):
     print("board: " + msg)
     sys.exit(1)
+
+
+# Words only the development shell holds (`say_replaced`, services/shell/src/main.rs).
+DEVELOPMENT_MARK = b"development image - every service is this image's own"
+
+
+def development_key():
+    """The PUBLIC half of the development key, from the file `osdev service-file` signs with. Only that line is kept."""
+    path = os.environ.get("GODSPEED_DEVELOPMENT_KEY_FILE")
+    if not path:
+        base = (os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME")
+                or os.path.join(os.path.expanduser("~"), ".config"))
+        path = os.path.join(base, "godspeed-development", "godspeed", "signing-key.toml")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.fullmatch(r'public = "(ed25519:[0-9a-f]{64})"', line.strip())
+                if m:
+                    return m.group(1)
+    except OSError as e:
+        fail("no development key at %s (%s) - utilities/12_restart.md says how to make one" % (path, e.strerror))
+    fail("%s holds no public key" % path)
 
 
 def main():
@@ -107,9 +138,28 @@ def main():
     if board not in BOARDS:
         fail("unknown board %r. One of: %s" % (board, ", ".join(BOARDS)))
     extra = argv[1:]
+    card = None
+    if "--card" in extra:
+        i = extra.index("--card")
+        if i + 1 >= len(extra) or not os.path.isfile(extra[i + 1]):
+            fail("--card needs a gsh script file")
+        card = os.path.abspath(extra[i + 1])
+        extra = extra[:i] + extra[i + 2:]
+    # Set either way, so one left in the environment never puts the command into an ordinary image.
+    os.environ["GODSPEED_CARD"] = card or ""
+    # Set either way, for the same reason.
+    development = "--development" in extra
+    extra = [a for a in extra if a != "--development"]
+    os.environ["GODSPEED_DEVELOPMENT_KEY"] = development_key() if development else ""
+    if board == "x86":
+        # `osdev` reads it from the environment, as it does the key above; the other two take the flag themselves.
+        os.environ["GODSPEED_REMOTE"] = "1" if "--remote" in extra else ""
     for a in extra:
+        if a == "--remote" and board in ("visionfive", "pi2", "x86"):
+            continue
         if a not in ("--crash-window",):
-            fail("unknown flag %r. The only flag is --crash-window.\n"
+            fail("unknown flag %r. The flags are --crash-window, --card <script>, --development and, on\n"
+                 "        the visionfive, the pi2 and x86, --remote (logging in over SSH, backlog/148).\n"
                  "        A board image is ALWAYS release - there is deliberately no way to ask\n"
                  "        for debug, because a debug kernel has faulted a board." % a)
 
@@ -132,6 +182,11 @@ def main():
     rc = subprocess.call(cmd, cwd=ROOT)
     if rc != 0:
         fail("the %s build FAILED (exit %d). Nothing was flashed; fix the build first." % (board, rc))
+    if board == "x86":
+        # The kernel that went into the stick's image, for `x86_netboot.py`: the one under target/ is replaced by the
+        # next test suite's build.
+        shutil.copyfile(os.path.join(ROOT, "target", "x86_64-unknown-none", "release", "kernel"),
+                        os.path.join(ROOT, "build", "kernel-x86.elf"))
 
     # THE ARTIFACT MUST BE NEWER THAN THIS RUN. A build that exits 0 having left the previous image
     # in place is how a "verified" hardware result tests code nobody changed.
@@ -145,6 +200,14 @@ def main():
             fail("%s is OLDER than this build - it was not regenerated.\n"
                  "        Flashing it would test the previous image." % rel)
         print("  %-42s %9d bytes" % (rel, os.path.getsize(p)))
+        # Read from the artifact itself: an ordinary image must not carry the command that replaces a built-in, and a
+        # development image that lacks it is not one. Each direction keeps the other honest about the marker.
+        if not p.endswith(".img"):
+            continue                    # the Pi 2's config file, which holds no program
+        with open(p, "rb") as f:
+            if (DEVELOPMENT_MARK in f.read()) != development:
+                fail("%s %s. Do not use this image." % (rel, "was built for development and has no `restart ... with`"
+                     if development else "carries `restart ... with`, which only a development image may"))
     # The notices that must travel with the image (docs/licensing.md 7). Never fails a board build; a gap is
     # printed as NOT RELEASABLE, and the release workflow runs it with --strict.
     print("")
@@ -153,6 +216,15 @@ def main():
     print("  deploy:")
     for line in b["deploy"]:
         print("    " + line)
+    if card:
+        print("")
+        print("  *** TEST IMAGE - `card` at the prompt runs %s ***" % os.path.basename(card))
+    if development:
+        print("")
+        print("  *** DEVELOPMENT IMAGE - built-in services can be replaced from a file. Never release it. ***")
+    if "--remote" in extra:
+        print("")
+        print("  *** TEST IMAGE - it can be logged in to over SSH once `remote on` is typed (backlog/148) ***")
     if "--crash-window" in extra:
         print("")
         print("  *** CRASH-WINDOW IMAGE - NOT A NORMAL ONE ***")

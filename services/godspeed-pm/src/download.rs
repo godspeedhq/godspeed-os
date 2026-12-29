@@ -78,6 +78,7 @@ struct Writer<'c> {
     held: usize,
     chunk: [u8; gs::fs::IO_CHUNK],
     created: bool,
+    mark: Option<gs::fs::Mark>,
     /// The server sent no `Content-Length`.
     no_length: bool,
     err: Option<gs::Error>,
@@ -98,6 +99,7 @@ impl<'c> Writer<'c> {
     fn on_head(&mut self, h: &Head) -> bool {
         let Some(len) = h.length else { self.no_length = true; return false };
         self.total = len;
+        match self.fs.mark() { Ok(m) => self.mark = Some(m), Err(e) => { self.err = Some(e); return false; } }
         if let Err(e) = self.fs.create_sized(self.partial, len) { self.err = Some(e); return false; }
         self.created = true;
         self.t0 = gs::task::uptime_secs(self.ctx);
@@ -141,14 +143,14 @@ impl<'c> Writer<'c> {
         true
     }
 
-    /// The last, short chunk.
+    /// The last, short chunk; then the disk is asked whether it kept every one.
     fn finish(&mut self) -> Result<(), gs::Error> {
         if self.held > 0 {
             self.fs.write_at(self.partial, self.written, &self.chunk[..self.held])?;
             self.written += self.held as u64;
             self.held = 0;
         }
-        Ok(())
+        match self.mark { Some(m) => self.fs.settle(m), None => Ok(()) }
     }
 }
 
@@ -188,7 +190,7 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
     let began = gs::driver::wait::counter_ms(ctx);
     let w = RefCell::new(Writer {
         ctx, fs: gs::fs::Fs::new(ctx), partial, name, total: 0, got: 0, written: 0, held: 0,
-        chunk: [0u8; gs::fs::IO_CHUNK], created: false, no_length: false, err: None, t0: 0, t0_ms: 0, shown_step: u64::MAX, shown_secs: -1,
+        chunk: [0u8; gs::fs::IO_CHUNK], created: false, mark: None, no_length: false, err: None, t0: 0, t0_ms: 0, shown_step: u64::MAX, shown_secs: -1,
         disk: 0, screen: 0, net: https::Timing::default(), link: None,
     });
     let (head, tls) = loop {

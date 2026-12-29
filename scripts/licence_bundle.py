@@ -30,6 +30,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -137,6 +138,14 @@ def main():
                 "releases do so by publishing the source archive of that commit beside the images, in the same "
                 "release. Everything else in an image is under the licences listed in `NOTICE`, "
                 "`THIRD-PARTY-NOTICES.md` and `CRATES.md`.\n" % (commit, " (WITH UNCOMMITTED CHANGES)" if dirty else ""))
+
+    # The same components as one SPDX document, for tools that read one. Imported here because `sbom.py` reads the
+    # crates through this file.
+    import sbom
+    created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(run(["git", "log", "-1", "--format=%ct"]))))
+    with open(os.path.join(out, "sbom.spdx.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(sbom.spdx(sbom.components(), commit, created), f, indent=1)
+        f.write("\n")
 
     print("licence_bundle: wrote %s (%d third-party crates)" % (os.path.relpath(out, ROOT), len(image_crates(meta))))
     for p in problems:

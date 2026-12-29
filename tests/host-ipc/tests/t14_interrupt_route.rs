@@ -44,7 +44,7 @@ fn t14c_a_blocked_driver_is_woken() {
     routing::register(drv, 0, g(1));
     route::register(0x42, drv);
     // The driver blocks in recv on its empty endpoint, as task slot 33.
-    assert!(routing::dequeue(drv, g(1), Some(33)).is_err());
+    assert!(host_ipc::by_value::dequeue(drv, g(1), Some(33)).is_err());
     take_irq(0x42);
     assert!(woken().contains(&33), "the driver blocked on its endpoint is woken for the interrupt");
 }
@@ -54,7 +54,7 @@ fn t14d_a_notice_with_no_room_is_owed_and_paid_on_the_tick() {
     routing::register(drv, 0, g(1));
     route::register(0x43, drv);
     // Half the queue is the reserve: at half depth the notice is skipped, not queued.
-    for i in 0..QUEUE_DEPTH / 2 { routing::enqueue(drv, msg(i as u8, 300), g(1), None).unwrap(); }
+    for i in 0..QUEUE_DEPTH / 2 { host_ipc::by_value::enqueue(drv, msg(i as u8, 300), g(1), None).unwrap(); }
     take_irq(0x43);
     assert_eq!(routing::endpoint_queue_depth(drv) as usize, QUEUE_DEPTH / 2, "skipped under pressure");
     // The tick, while the queue is still at the reserve: still owed, not dropped.
@@ -88,7 +88,7 @@ fn t14f_an_owed_notice_whose_route_died_is_dropped() {
     let drv = ep(506);
     routing::register(drv, 0, g(1));
     route::register(0x46, drv);
-    for i in 0..QUEUE_DEPTH / 2 { routing::enqueue(drv, msg(i as u8, 300), g(1), None).unwrap(); }
+    for i in 0..QUEUE_DEPTH / 2 { host_ipc::by_value::enqueue(drv, msg(i as u8, 300), g(1), None).unwrap(); }
     take_irq(0x46);
     route::unregister_endpoint(drv);
     let _ = drain_tags(drv, g(1));

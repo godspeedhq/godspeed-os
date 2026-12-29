@@ -58,6 +58,10 @@ pub struct Disk {
     pub iface: u8,
     /// Consecutive REAL failures (not busy hand-backs). Only a command that actually worked clears it.
     pub fail_streak: u32,
+    /// Failures in a row in which the stick answered none of its own recovery either, and when the first was
+    /// (`Disk::given_up`). A command that works, or a recovery it answers, clears both.
+    dead_run: u32,
+    dead_since: Option<wait::Since>,
     /// BUSY hand-backs, counted PER STAGE.
     ///
     /// Storage is correct and crawling - 27 block requests in 76 seconds - and the busy path is
@@ -82,6 +86,9 @@ pub struct Disk {
     /// A gathered write failed since the last FLUSH, after its runs were answered as written: the next
     /// FLUSH answers an error, so `fs` learns it at its barrier (6.1).
     pub gather_lost: bool,
+    /// No FLUSH has been answered for this disk yet: runs an earlier instance of this driver answered as
+    /// written may have died with it, so the first FLUSH answers [`STATUS_LOST`].
+    pub unvouched: bool,
     /// WRITE(10)s that completed, and the time in each of their three stages in all, in us: the command,
     /// the data and the status. Where a write's time goes decides what overlapping writes could save - the
     /// status wait can be left in flight, the data cannot.
@@ -89,6 +96,20 @@ pub struct Disk {
     pub w_cbw_us: u64,
     pub w_data_us: u64,
     pub w_csw_us: u64,
+}
+
+/// How many failures in a row, over how long at least, before a stick is taken to have stopped answering. Both, since
+/// five can pass in a fraction of a second and a disturbance on the bus lasts longer. A stick that is only slow or
+/// busy answers "not yet" and is never counted.
+const DEAD_RUN: u32 = 5;
+const DEAD_MS: u64 = 2_000;
+
+impl Disk {
+    /// Has it stopped answering for good? The main loop then switches its socket off, so that it does not hold up the
+    /// keyboard and the network, which one thread serves with it.
+    pub fn given_up(&self, ctx: &ServiceContext) -> bool {
+        self.dead_run >= DEAD_RUN && self.dead_since.is_some_and(|at| at.passed(ctx, Budget::ms(DEAD_MS)))
+    }
 }
 
 /// Walk a configuration descriptor for a Bulk-Only mass-storage interface and its endpoints.
@@ -181,8 +202,9 @@ pub fn bind(
         "dwc2-svc: MASS STORAGE bound - bulk IN {} OUT {} mps {} (ep0 mps {})",
         ep_in, ep_out, mps, t.mps));
     Some(Disk { ep_in, ep_out, mps, ep0_mps: t.mps, pid_in: chan::PID_DATA0, pid_out: chan::PID_DATA0, iface, fail_streak: 0,
+        dead_run: 0, dead_since: None,
         busy_cbw: 0, busy_data: 0, busy_csw: 0, commands: 0,
-        gather_lba: 0, gather_n: 0, gather_at: None, gather_lost: false,
+        gather_lba: 0, gather_n: 0, gather_at: None, gather_lost: false, unvouched: true,
         w_cmds: 0, w_cbw_us: 0, w_data_us: 0, w_csw_us: 0 })
 }
 
@@ -401,6 +423,8 @@ pub fn bot(
     // evidence the device is healthy rather than pausing between requests.
     if sig == 0x5342_5355 && tag == TAG && csw[12] == 0 && !short {
         disk.fail_streak = 0;
+        disk.dead_run = 0;
+        disk.dead_since = None;
         disk.commands = disk.commands.saturating_add(1);
     }
     if sig != 0x5342_5355 || tag != TAG || csw[12] != 0 || short {
@@ -471,6 +495,15 @@ pub fn recover(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, 
     // the very next transfer is out of step - the failure this port has now made three times.
     disk.pid_in = chan::PID_DATA0;
     disk.pid_out = chan::PID_DATA0;
+
+    // Not one of the three answered: that is what `given_up` counts. Any answer says something is still there.
+    if reset_ok || in_ok || out_ok {
+        disk.dead_run = 0;
+        disk.dead_since = None;
+    } else {
+        disk.dead_run = disk.dead_run.saturating_add(1);
+        disk.dead_since.get_or_insert_with(|| wait::Since::now(ctx));
+    }
 
     // A RECOVERY THAT ITSELF FAILED IS STILL A FAILURE (§26.7). Naming which of the three transfers
     // failed matters because they are different faults: the reset not landing means the device is not
@@ -562,6 +595,8 @@ pub const STATUS_ERR: u8 = 1;
 /// No mass-storage device is bound, so the request reached no device - the same value and meaning as
 /// `xhci`'s (`backlog/fixed/57`): a refusal by a device and the absence of one are different facts.
 pub const STATUS_NO_DISK: u8 = 2;
+/// A FLUSH's answer when something answered as written may not be on the stick (xhci's `STATUS_LOST`).
+pub const STATUS_LOST: u8 = 3;
 
 /// WRITE(10): `count` consecutive blocks from the start of the arena's data buffer, ONE BLOCK PER COMMAND.
 ///
@@ -584,16 +619,13 @@ pub fn write_blocks(
     ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, disk: &mut Disk, lba: u32, count: u16,
 ) -> bool {
     let mut first = [0u8; 512];
-    for (k, b) in first.iter_mut().enumerate() {
-        *b = dma.disk.read8(k);
-    }
+    dma.disk.read_into(0, &mut first);
     let mut ok = true;
     for i in 0..count as usize {
         if i > 0 {
-            for k in 0..512 {
-                let b = dma.disk.read8(i * 512 + k);
-                dma.disk.write8(k, b);
-            }
+            let mut block = [0u8; 512];
+            dma.disk.read_into(i * 512, &mut block);
+            dma.disk.write_from(0, &block);
         }
         let l = lba + i as u32;
         let cdb = [0x2Au8, 0, (l >> 24) as u8, (l >> 16) as u8, (l >> 8) as u8, l as u8, 0, 0, 1, 0];
@@ -602,9 +634,7 @@ pub fn write_blocks(
             break;
         }
     }
-    for (k, b) in first.iter().enumerate() {
-        dma.disk.write8(k, *b);
-    }
+    dma.disk.write_from(0, &first);
     ok
 }
 
@@ -618,8 +648,9 @@ pub fn write_blocks(
 /// **What a run's reply means, said plainly.** "Held, to be written", not "on the stick": the promise a
 /// device's own write cache already makes. Only file data comes as runs (`fs`'s direct path); the journal
 /// and metadata are single writes and pass straight through, after what is held. A gathered write that
-/// fails is said, and the next FLUSH answers an error (`gather_lost`). What is held when the stick is
-/// pulled is lost and said (`note_drop`).
+/// fails is said, and the next FLUSH answers [`STATUS_LOST`] (`gather_lost`). What is held when the stick is
+/// pulled is lost and said (`note_drop`). What is held when this driver dies is lost with nobody to say it,
+/// so the first FLUSH a disk is asked for answers [`STATUS_LOST`] too (`unvouched`).
 pub fn write_held(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, disk: &mut Disk) {
     let (lba, n) = (disk.gather_lba, disk.gather_n);
     if n == 0 {
@@ -627,7 +658,7 @@ pub fn write_held(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Targe
     }
     disk.gather_n = 0;
     disk.gather_at = None;
-    if !with_busy_retry(ctx, 30_000, || write_blocks(ctx, mmio, dma, t, disk, lba, n as u16)) {
+    if !with_busy_retry(ctx, 30_000, || (write_blocks(ctx, mmio, dma, t, disk, lba, n as u16), disk.given_up(ctx))) {
         disk.gather_lost = true;
         ctx.log_fmt(format_args!(
             "dwc2-svc: a gathered WRITE(10) of {} sectors at lba {} FAILED - they were answered as written and are not on the stick; the next FLUSH fails",
@@ -663,17 +694,21 @@ pub fn note_drop(ctx: &ServiceContext, disk: &Disk) {
 /// the device is genuinely wedged and buys everything when it is merely occupied. Bounded by time
 /// rather than attempts, because an attempt count measures loop speed and this board has already
 /// taught that lesson seven times.
+///
+/// `attempt` answers whether it worked, and whether the stick is given up (`Disk::given_up`), which ends the
+/// retries at once: nothing is left to wait for.
 fn with_busy_retry(
-    ctx: &ServiceContext, budget_ms: u64, mut attempt: impl FnMut() -> bool,
+    ctx: &ServiceContext, budget_ms: u64, mut attempt: impl FnMut() -> (bool, bool),
 ) -> bool {
     // Paced 5 ms apart by `gs::driver::wait`, which owns the sleep and so bounds an uncalibrated clock
     // by the paces that fit the budget.
     let mut deadline = wait::Deadline::paced(ctx, Budget::ms(budget_ms), Budget::ms(5));
     loop {
-        if attempt() {
+        let (worked, given_up) = attempt();
+        if worked {
             return true;
         }
-        if deadline.expired() {
+        if given_up || deadline.expired() {
             return false;
         }
         deadline.pause();
@@ -712,11 +747,9 @@ pub fn serve(
             // 30 s, matching what `fs` already waits for a block: this stick has been seen BUSY for
             // 45 s under load, and giving up sooner than the client does turns a slow device into a
             // reported I/O error.
-            if with_busy_retry(ctx, 30_000, || read_block(ctx, mmio, dma, t, disk, lba, 512)) {
+            if with_busy_retry(ctx, 30_000, || (read_block(ctx, mmio, dma, t, disk, lba, 512), disk.given_up(ctx))) {
                 out[0] = STATUS_OK;
-                for i in 0..512 {
-                    out[1 + i] = dma.disk.read8(i);
-                }
+                dma.disk.read_into(0, &mut out[1..513]);
                 513
             } else {
                 // STATUS_ERR and NOTHING else. A short reply carrying STATUS_OK would have the
@@ -734,11 +767,9 @@ pub fn serve(
             // block, so the bad one is reported as itself.
             let ok = (1..=READ_RUN_MAX).contains(&count)
                 && (lba as u64).saturating_add(count as u64) <= sectors
-                && with_busy_retry(ctx, 30_000, || read_blocks(ctx, mmio, dma, t, disk, lba, count as u16, 512));
+                && with_busy_retry(ctx, 30_000, || (read_blocks(ctx, mmio, dma, t, disk, lba, count as u16, 512), disk.given_up(ctx)));
             if ok {
-                for i in 0..count * 512 {
-                    out[1 + i] = dma.disk.read8(i);
-                }
+                dma.disk.read_into(0, &mut out[1..1 + count * 512]);
             }
             if ok {
                 out[0] = STATUS_OK;
@@ -749,11 +780,9 @@ pub fn serve(
             }
         }
         OP_WRITE_BLOCK if p.len() >= 521 => {
-            for i in 0..512 {
-                dma.disk.write8(i, p[9 + i]);
-            }
+            dma.disk.write_from(0, &p[9..521]);
             let lba = u64::from_le_bytes([p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]]) as u32;
-            out[0] = if with_busy_retry(ctx, 30_000, || write_blocks(ctx, mmio, dma, t, disk, lba, 1)) {
+            out[0] = if with_busy_retry(ctx, 30_000, || (write_blocks(ctx, mmio, dma, t, disk, lba, 1), disk.given_up(ctx))) {
                 STATUS_OK
             } else {
                 STATUS_ERR
@@ -777,9 +806,7 @@ pub fn serve(
                     disk.gather_lba = lba;
                 }
                 let at = disk.gather_n as usize * 512;
-                for i in 0..count * 512 {
-                    dma.disk.write8(at + i, p[10 + i]);
-                }
+                dma.disk.write_from(at, &p[10..10 + count * 512]);
                 disk.gather_n += count as u32;
                 disk.gather_at = Some(wait::Since::now(ctx));
                 // Full enough that the next run would not fit: written now rather than on the next request.
@@ -804,9 +831,10 @@ pub fn serve(
             let cdb = [0x35u8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             // A held write that failed since the last barrier fails this one: `fs` was told the run was
             // written, and the barrier is where it must learn otherwise (6.1).
-            out[0] = if core::mem::replace(&mut disk.gather_lost, false) {
-                ctx.log("dwc2-svc: FLUSH answered with an error - a gathered write failed since the last one");
-                STATUS_ERR
+            let lost = core::mem::replace(&mut disk.gather_lost, false);
+            if lost { ctx.log("dwc2-svc: FLUSH answered `lost` - a gathered write failed since the last one"); }
+            out[0] = if core::mem::replace(&mut disk.unvouched, false) || lost {
+                STATUS_LOST
             } else if bot(ctx, mmio, dma, t, disk, &cdb, false, 0).is_some() {
                 STATUS_OK
             } else {

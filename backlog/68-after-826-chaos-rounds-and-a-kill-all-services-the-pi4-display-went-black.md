@@ -22,6 +22,13 @@ instrument fired once, at pass 184 of an instance that had painted normally for 
 reproduced. Not to be assumed a wifi finding - the radio was already dead for the whole storm
 (`docs/wifi.md` 45) and shares nothing with the display path.
 
+## Tried again, 2026-12-28
+
+The Pi 4 at `9f8d2aac`: `chaos max-carnage console 200 yes pace 250`, then `kill all-services`. `console` was killed 200 times
+and given the framebuffer at the same address every time, no paint was reported slow in the storm or after, and it was
+serving the display again 1.3 s after the command. Nothing in the log is wrong. Whether the picture was there is for somebody
+in front of the display to say.
+
 ## Next
 
 Reproduce without the radio: a Pi 4 chaos run to a few hundred rounds, then `kill all-services`, with

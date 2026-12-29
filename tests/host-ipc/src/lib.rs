@@ -46,6 +46,8 @@ pub mod task {
         // What `interrupt/route.rs` asks of the scheduler: the core it runs on (for a log line), and to wake the
         // driver its notification found blocked. The wake is recorded, not performed: there is no scheduler here.
         pub fn current_core_id() -> usize { 0 }
+        // Whom `capability/table.rs` names in its stale-capability line.
+        pub fn current_task_name() -> &'static str { "host" }
         static WOKEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
         pub fn wake_by_slot(slot: usize, _status: i64) { WOKEN.lock().unwrap().push(slot); }
         /// The slots woken so far, oldest first.
@@ -115,8 +117,34 @@ pub fn g(n: u32) -> Generation { Generation(n) }
 /// Drain an endpoint with non-blocking dequeues (None = no receiver registration), returning tags.
 pub fn drain_tags(e: EndpointId, gen: Generation) -> Vec<u8> {
     let mut out = Vec::new();
-    while let Ok((m, _)) = ipc::routing::dequeue(e, gen, None) {
+    while let Ok((m, _)) = by_value::dequeue(e, gen, None) {
         out.push(m.payload_bytes()[0]);
     }
     out
+}
+
+/// The routing calls with messages by value, for the scenarios. The kernel's own take a message by reference and
+/// fill one the caller owns, so that only the bytes it holds are copied; these add nothing but the buffer.
+pub mod by_value {
+    use crate::{capability::generation::Generation, ipc::{endpoint::EndpointId, message::{IpcError, Message}, routing}};
+
+    pub fn enqueue(e: EndpointId, m: Message, gen: Generation, sender: Option<usize>) -> Result<Option<usize>, IpcError> {
+        routing::enqueue(e, &m, gen, sender)
+    }
+    pub fn enqueue_from_kernel_blocking(e: EndpointId, m: Message, sender: usize) -> Result<Option<usize>, IpcError> {
+        routing::enqueue_from_kernel_blocking(e, &m, sender)
+    }
+    pub fn enqueue_from_interrupt(e: EndpointId, m: Message) -> routing::Enqueue {
+        routing::enqueue_from_interrupt(e, &m)
+    }
+    pub fn dequeue(e: EndpointId, gen: Generation, rx: Option<usize>) -> Result<(Message, Option<usize>), IpcError> {
+        let mut m = Message::empty();
+        routing::dequeue(e, gen, rx, &mut m).map(|tx| (m, tx))
+    }
+    pub fn call_dequeue(
+        own: EndpointId, own_gen: Generation, target: EndpointId, target_gen: Generation, slot: usize,
+    ) -> Result<(Message, Option<usize>), IpcError> {
+        let mut m = Message::empty();
+        routing::call_dequeue(own, own_gen, target, target_gen, slot, &mut m).map(|()| (m, None))
+    }
 }

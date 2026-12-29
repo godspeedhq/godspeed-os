@@ -77,3 +77,38 @@
 - contract constraint $.placement.prefer_core minimum=0
 + contract key $.placement.prefer_core
 + contract type $.placement.prefer_core integer
+
+## 2026-12-24: hw_pci_id is a new key and this is its own pattern: no contract that was valid stops being valid (backlog/fixed/127)
+- contract constraint $.capabilities.hw_pci_id pattern="^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
+- contract required $.capabilities.hw_pci_class
++ contract key $.capabilities.hw_pci_id
++ contract type $.capabilities.hw_pci_id string
+
+## 2026-12-27: `serve` is `net listen`: it is a network test, and the name is kept for serving something (backlog/148)
+- util name serve
++ util sub net listen
+
+## 2026-12-27: take_held returns gs::ipc::Request: a held message kept without its reply capability and sender's authority could be answered with another's (backlog/148)
+- gs file method File::fn take_held(&mut self)->Option<Message>
+- gs net method Listener::fn take_held(&mut self)->Option<Message>
+- gs net method Socket::fn take_held(&mut self)->Option<Message>
+- gs net method Stream::fn take_held(&mut self)->Option<Message>
++ gs file method File::fn take_held(&mut self)->Option<crate::ipc::Request>
++ gs ipc field Request.controls:bool
++ gs ipc field Request.msg:Message
++ gs ipc field Request.reply:Option<Cap>
++ gs ipc method Request::fn of(_:&ServiceContext,_:Message)->Request
++ gs ipc struct Request
++ gs net method Conn::fn take_held(&mut self)->Option<crate::ipc::Request>
++ gs net method Listener::fn take_held(&mut self)->Option<crate::ipc::Request>
++ gs net method Socket::fn take_held(&mut self)->Option<crate::ipc::Request>
++ gs net method Stream::fn take_held(&mut self)->Option<crate::ipc::Request>
++ gs task fn random_word()->Option<u32>
++ record services/shell/src/main.rs:build_remote_keys_table fingerprint
++ record services/shell/src/main.rs:build_remote_keys_table name
++ util name remote
++ util sub remote config
++ util sub remote keys
++ util sub remote off
++ util sub remote on
++ util sub remote status

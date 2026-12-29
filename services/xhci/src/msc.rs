@@ -90,10 +90,12 @@ pub const DISK_REGION_BYTES: usize = 0x4000 + 2 * GATHER_BYTES;
 /// **What a run's reply means now, said plainly.** "Held, to be written", not "on the stick": the promise
 /// a device's own write cache already makes. Only file data comes as runs (`fs`'s direct path); the
 /// journal and metadata are single writes and pass straight through, after what is held. A gathered
-/// write that fails is said, and the next FLUSH answers an error, so `fs` learns it at its barrier
-/// (6.1). What is held when the stick is pulled is lost and said (`note_drop`); a death of this driver
-/// says nothing, since nothing is left to say it. File data written direct was never promised across a
-/// power cut, and its CRC catches it on read.
+/// write that fails is said, and the next FLUSH answers [`STATUS_LOST`], so `fs` learns it at its barrier
+/// (6.1). What is held when the stick is pulled is lost and said (`note_drop`). A death of this driver
+/// loses what it held with nothing left to say so, and the CRC does NOT catch it: the blocks keep what
+/// they held before, which may be an older file's and pass. So the first FLUSH a disk is asked for
+/// answers [`STATUS_LOST`] too (`Disk::unvouched`), and `fs` has the programs still writing write their
+/// files again (`gs::fs::Fs::settle`).
 pub const GATHER_SECTORS: u32 = (GATHER_BYTES / SECTOR as usize) as u32;
 /// How long a held run waits for the next before it is written.
 pub const GATHER_IDLE_MS: u64 = 10;
@@ -303,8 +305,11 @@ pub struct Disk {
     gather_lba: u64,
     gather_n: u32,
     gather_at: Option<wait::Since>,
-    /// A held write failed since the last FLUSH: the next FLUSH answers an error, once.
+    /// A held write failed since the last FLUSH: the next FLUSH answers [`STATUS_LOST`], once.
     gather_lost: bool,
+    /// No FLUSH has been answered for this disk yet. Runs an earlier instance of this driver answered as
+    /// written may have died with it, and nothing here can know: so the first FLUSH answers [`STATUS_LOST`].
+    unvouched: bool,
     /// Which of [`GATHER_BUFS`] is filling.
     gather_buf: usize,
     /// The gather write in flight (OVERLAP): its status TRB, its CBW tag, and what it covers.
@@ -344,6 +349,7 @@ impl Disk {
             gather_n: 0,
             gather_at: None,
             gather_lost: false,
+            unvouched: true,
             gather_buf: 0,
             pending: None,
         }
@@ -1053,6 +1059,10 @@ pub const STATUS_ERR: u8 = 1;
 /// is a DEVICE that answered and failed: a flush refused by a stick is evidence about the stick
 /// (CLAUDE.md 6.1), and a flush with no stick bound is evidence about nothing (`backlog/fixed/57`).
 pub const STATUS_NO_DISK: u8 = 2;
+/// A FLUSH's answer when something answered as written may not be on the stick: a held write failed, or this is
+/// the first FLUSH since the disk was bound and an earlier instance may have died holding some. Nothing was
+/// flushed; `fs` notes the loss and asks again.
+pub const STATUS_LOST: u8 = 3;
 
 /// Is `op` a block-protocol request (`block-driver`'s)? By NAME, so a new op is a decision to add it here.
 pub fn is_block_op(op: u8) -> bool {
@@ -1160,8 +1170,10 @@ pub fn serve_block(
         OP_FLUSH => {
             // A held write that failed since the last barrier fails this one: `fs` was told the run
             // was written, and the barrier is where it must learn otherwise (6.1).
-            if core::mem::replace(&mut d.gather_lost, false) {
-                ctx.log("xhci: FLUSH answered with an error - a gathered write failed since the last one");
+            let lost = core::mem::replace(&mut d.gather_lost, false);
+            if lost { ctx.log("xhci: FLUSH answered `lost` - a gathered write failed since the last one"); }
+            if core::mem::replace(&mut d.unvouched, false) || lost {
+                out[0] = STATUS_LOST;
                 return 1;
             }
             // The one command a stick genuinely needs: it acknowledges a WRITE(10) into its own

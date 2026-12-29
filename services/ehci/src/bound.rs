@@ -24,9 +24,9 @@
 use core::cell::Cell;
 
 use godspeed as gs;
-use godspeed::driver::wait::{self, Budget};
+use godspeed::driver::wait::Budget;
 use godspeed::driver::{delay, Registers};
-use godspeed_usb::usbdev;
+use godspeed_usb::{devlist, sockets::Sockets, usbdev};
 use godspeed::driver::bus::wire as usbfn;
 use godspeed::{ipc::Message, ServiceContext};
 
@@ -98,19 +98,64 @@ pub struct Host {
     binds: u32,
     instance: u32,
     report_said: bool,
+    /// What is in each socket, and what the operator switched off (`hardware <device> off`).
+    pub socks: Sockets,
+    /// The root port the hub is on, from 1, while `enumerate_hub` runs.
+    pub hub_root: u8,
+    /// The hub's status-change endpoint: its number (0 for none), its packet size, and its data toggle, which lasts as
+    /// long as the hub's configuration does.
+    pub hub_ep: u8,
+    pub hub_mps: u16,
+    pub hub_toggle: u32,
 }
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
-        Host { dev: None, last: None, binds: 0, instance: ctx.instance(), report_said: false }
+        Host { dev: None, last: None, binds: 0, instance: ctx.instance(), report_said: false,
+               socks: Sockets::new(usbdev::HOST_EHCI), hub_root: 0,
+               hub_ep: 0, hub_mps: 0, hub_toggle: 0 }
     }
 
     /// The next binding's number (`usbdev::Report::gen`).
-    pub fn next_gen(&mut self) -> u32 {
+    fn next_gen(&mut self) -> u32 {
         // The instance in the high 16 bits, this instance's bind count in the low 16, never 0 - the shape
         // `godspeed_wifi::usbfn::next_gen` gives `xhci` and `dwc2`, which this host does not depend on.
         self.binds = self.binds.wrapping_add(1);
         ((self.instance & 0xFFFF) << 16) | (self.binds & 0xFFFF).max(1)
+    }
+
+    /// Read the high-speed device at address 0, or any this host may bind, and bind it if it can be and nothing else is
+    /// bound. Listed either way when it said who it is, and not bound it is moved off address 0 (`try_bind`).
+    pub fn bind(&mut self, ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8) -> bool {
+        let gen = self.next_gen();
+        let mut ids = None;
+        let got = try_bind(ctx, hw, ep0, root, hub_port, gen, self.dev.is_none(), &mut ids);
+        let bound = got.is_some();
+        if bound { self.dev = got; }
+        if let Some(ids) = ids {
+            self.socks.found(ctx, root as u32, hub_port as u32, ids, if bound { devlist::FUNCTION } else { devlist::OTHER });
+        }
+        bound
+    }
+
+    /// Act on `hardware <device> off` or `on`, if one waits. From here a device that is off is one that was pulled out:
+    /// the scan that follows leaves its port disabled. Returns the root port of a device to be brought back.
+    pub fn act(&mut self, ctx: &ServiceContext) -> Option<u8> {
+        let (back, off) = self.socks.take();
+        if let Some(s) = off {
+            ctx.log_fmt(format_args!("ehci: {:04x}:{:04x} switched off (`hardware`)", s.vid, s.pid));
+            crate::notify(ctx, "a USB device is switched off (ehci)");
+        }
+        back.map(|d| d.port >> 4)
+    }
+
+    /// The scan is over: say whether a device asked back answered, and tell the supervisor what there is.
+    pub fn settle(&mut self, ctx: &ServiceContext) {
+        if let Some(d) = self.socks.end() {
+            ctx.log_fmt(format_args!("ehci: {:04x}:{:04x} (port {}) did not answer, so it stays off", d.vid, d.pid, d.socket()));
+            crate::notify(ctx, "the USB device did not answer, so it stays off. Unplug it and plug it back (ehci)");
+        }
+        self.report_if_changed(ctx);
     }
 
     /// The bound device left: forgotten, and said.
@@ -120,11 +165,12 @@ impl Host {
         }
     }
 
-    /// Tell the supervisor what is bound, when that differs from what it was last told.
+    /// Tell the supervisor what is bound and what is in each socket, when that differs from what it was last told.
     pub fn report_if_changed(&mut self, ctx: &ServiceContext) {
         if self.last != Some(self.dev.map(|b| b.gen)) {
             self.report(ctx);
         }
+        self.socks.report(ctx);
     }
 
     /// This host's report, the whole state rather than a change, so `usbdev::ASK` is answered by sending it again.
@@ -151,9 +197,11 @@ impl Host {
     /// `hw` is `None` where this host has no arena (every request is then `ST_NO_DEVICE`); `ring` is the keyboard
     /// ring's address while one is polled, to point the schedule back at after a transfer.
     pub fn serve(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<u32>, msg: &Message) {
+        if self.socks.message(ctx, msg) { return; }
         let p = msg.payload_bytes();
         if p == [usbdev::ASK] {
             self.report(ctx);
+            self.socks.report(ctx);
             return;
         }
         let op = p.first().copied().unwrap_or(0);
@@ -228,8 +276,11 @@ pub fn bindable(class: u8) -> bool {
 /// plugged in after it: the WiFi dongle on another socket was read as `1f75:0902`, the stick, and never bound. A
 /// low-speed keyboard did not show it, because its transactions go through the hub's translator, which the stick
 /// does not see.
-pub fn try_bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32) -> Option<Bound> {
-    match bind(ctx, hw, ep0, root, hub_port, gen) {
+///
+/// `free` is false while another device is bound: this one is then only read and moved. `ids` is who it is, once read.
+#[allow(clippy::too_many_arguments)]
+fn try_bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32, free: bool, ids: &mut Option<u32>) -> Option<Bound> {
+    match bind(ctx, hw, ep0, root, hub_port, gen, free, ids) {
         Ok(b) => Some(b),
         Err(at) => {
             park(ctx, hw, Ep { addr: at, ..ep0 }, Where(root, hub_port));
@@ -255,7 +306,8 @@ fn park(ctx: &ServiceContext, hw: &Hw, ep0: Ep, at: Where) {
 
 /// `try_bind`'s steps. `Err` carries the address the device is at when it is not bound: 0, or `BOUND_ADDR` when it
 /// took its address and then refused its configuration.
-fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32) -> Result<Bound, u8> {
+#[allow(clippy::too_many_arguments)]
+fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32, free: bool, ids: &mut Option<u32>) -> Result<Bound, u8> {
     let (mmio, dma, op, said) = (hw.mmio, hw.dma, hw.op, hw.said);
     let ctl = |ep: &Ep, setup: [u8; 8], len: usize, in_dir: bool, tries: u32| -> Option<usize> {
         for _ in 0..tries {
@@ -270,6 +322,11 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     ctl(&ep0, [0x80, 0x06, 0x00, 0x01, 0, 0, 18, 0], 18, true, 5).ok_or(0)?;
     let vid = dma.ctl.read16(DATA_BUF + 8);
     let pid = dma.ctl.read16(DATA_BUF + 10);
+    *ids = Some(vid as u32 | (pid as u32) << 16);
+    if !free {
+        ctx.log_fmt(format_args!("ehci: USB device {:04x}:{:04x} on {} - another device is bound already, and this host binds one", vid, pid, at));
+        return Err(0);
+    }
     // The configuration descriptor: nine bytes for its length, then all of it that fits.
     ctl(&ep0, [0x80, 0x06, 0x00, 0x02, 0, 0, 9, 0], 9, true, 5).ok_or(0)?;
     let total = (dma.ctl.read16(DATA_BUF + 2) as usize).clamp(9, CONFIG_MAX);

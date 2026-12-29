@@ -34,6 +34,7 @@ use godspeed as gs;
 use godspeed::driver::{delay, Part};
 use godspeed::driver::irq::Woke;
 use godspeed::driver::wait::{self, Budget};
+use godspeed_usb::devlist;
 use gs::ServiceContext;
 use core::cell::Cell;
 
@@ -188,8 +189,19 @@ fn root_ports(
     let mut booting = true;
     loop {
         let p = 'found: loop {
+            if let Some(root) = host.act(ctx) { passed &= !(1 << (root - 1)); }
             for q in 0..n_ports {
-                if mmio.read32(op + OP_PORTSC0 + q * 4) & PORTSC_CCS == 0 {
+                let (off, root) = (op + OP_PORTSC0 + q * 4, q as u32 + 1);
+                let psc = mmio.read32(off);
+                host.socks.seen(ctx, root, 0, Some(psc & PORTSC_CCS != 0));
+                if psc & PORTSC_CCS == 0 {
+                    host.socks.left(root, 0);
+                    passed &= !(1 << q);
+                    continue;
+                }
+                if host.socks.is_off(root, 0) {
+                    // Switched off: its port is disabled, so it hears nothing, until `on` or a replug resets it.
+                    if psc & PORTSC_PED != 0 { mmio.write32(off, psc & !PORTSC_W1C & !PORTSC_PED); }
                     passed &= !(1 << q);
                     continue;
                 }
@@ -209,11 +221,12 @@ fn root_ports(
                 ctx.log("ehci: no high-speed device on a root port - watching every port for one");
             }
             // Nothing to serve but answers: say so once (a report only when it differs), then wait for a plug.
-            host.report_if_changed(ctx);
+            host.settle(ctx);
             serve_wake(ctx, mmio, op, &irq, &hw, host, None);
         };
         booting = false;
-        if !root_port(ctx, mmio, op, dma, said, p, &irq, &hw, host) {
+        host.socks.left(p as u32 + 1, 0);
+        if !root_port(ctx, mmio, op, dma, said, p, n_ports, &irq, &hw, host) {
             passed |= 1 << p;
         }
     }
@@ -251,12 +264,12 @@ fn reset_root_port(ctx: &ServiceContext, mmio: &godspeed::driver::Registers, op:
 
 /// Root port `p`, enabled, its device at address 0: a hub is enumerated (`enumerate_hub`, which does not return
 /// while the hub works); a device on its own is bound if it can be and SERVED until the port says it left. `true`
-/// when the port is empty again, `false` when its device is to be passed over until it leaves: a hub whose own
+/// when the ports are to be looked at again (it is empty, or `hardware` switched a device), `false` when its device is to be passed over until it leaves: a hub whose own
 /// bring-up failed, or a device not bound (it did not answer, or is not one this host binds).
 #[allow(clippy::too_many_arguments)]
 fn root_port(
     ctx: &ServiceContext, mmio: &godspeed::driver::Registers, op: usize, dma: &Parts, said: &Cell<bool>, p: usize,
-    irq: &gs::driver::irq::Irq, hw: &bound::Hw, host: &mut bound::Host,
+    n_ports: usize, irq: &gs::driver::irq::Irq, hw: &bound::Hw, host: &mut bound::Host,
 ) -> bool {
     let off = op + OP_PORTSC0 + p * 4;
     // What is on the port: its device descriptor's class, at the default address.
@@ -264,25 +277,35 @@ fn root_port(
     if control_retry(ctx, mmio, dma, op, said, &Ep::hs(0, 64), &setup, 18, true, 3).is_none() {
         ctx.log_fmt(format_args!("ehci: the device on root port {} did not answer its descriptor", p + 1));
     } else if dma.ctl.read8(DATA_BUF + 4) == 0x09 {
+        host.hub_root = p as u8 + 1;
         enumerate_hub(ctx, mmio, op, dma, said, host);
         return false;
     } else {
-        let gen = host.next_gen();
-        host.dev = bound::try_bind(ctx, hw, Ep::hs(0, 64), p as u8 + 1, 0, gen);
+        host.bind(ctx, hw, Ep::hs(0, 64), p as u8 + 1, 0);
     }
-    host.report_if_changed(ctx);
+    host.settle(ctx);
     if host.dev.is_none() {
         // Nothing bound: the other ports are watched while this one's device stays, passed over.
         return false;
     }
     // Serve the bound device's driver - or answer that nothing is bound - until the port is empty. The port is read
     // on every wake; a request wakes at once, and the deadline bounds how long an unplug goes unseen.
-    while mmio.read32(off) & PORTSC_CCS != 0 {
+    let mut empty = false;
+    while !empty && !host.socks.pending() {
         serve_wake(ctx, mmio, op, irq, hw, host, None);
+        // Every port, so that a switched-off device pulled out of another is forgotten.
+        for q in 0..n_ports {
+            host.socks.seen(ctx, q as u32 + 1, 0, Some(mmio.read32(op + OP_PORTSC0 + q * 4) & PORTSC_CCS != 0));
+        }
+        host.report_if_changed(ctx);
+        empty = mmio.read32(off) & PORTSC_CCS == 0;
     }
     host.unbind(ctx);
-    host.report_if_changed(ctx);
-    ctx.log_fmt(format_args!("ehci: root port {} is empty - watching every root port for a device", p + 1));
+    if empty {
+        host.socks.left(p as u32 + 1, 0);
+        host.report_if_changed(ctx);
+        ctx.log_fmt(format_args!("ehci: root port {} is empty - watching every root port for a device", p + 1));
+    }
     true
 }
 
@@ -366,7 +389,7 @@ struct HidDev { addr: u8, port: u8, ep_num: u8, is_mouse: bool }
 
 /// Maximum HID devices polled together (keyboard + mouse covers the cases we have).
 const MAX_HID: usize = 2;
-/// Poll-phase DMA layout: one QH + qTD + report buffer per device, `POLL_STRIDE`
+/// Poll-phase DMA layout: one QH + qTD + report buffer per device, and one for the hub's status changes, `POLL_STRIDE`
 /// apart, in the POLL part (`Parts`) - its own part, after the control part, so
 /// enumeration and polling never alias.
 const POLL_STRIDE: usize = 0x100; // QH @ +0x00, qTD @ +0x40, report buf @ +0x80
@@ -388,7 +411,7 @@ fn lay_out(ctx: &ServiceContext, a: godspeed::driver::Arena) -> Option<Parts> {
     let mut l = a.layout();
     let laid = (|| Ok::<_, godspeed::driver::arena::NoRoom>(Parts {
         ctl: l.take("control transfer", CONTROL_BYTES, 4096)?,
-        poll: l.take("poll slots", MAX_HID * POLL_STRIDE, POLL_STRIDE)?,
+        poll: l.take("poll slots", (MAX_HID + 1) * POLL_STRIDE, POLL_STRIDE)?,
         bulk: l.take("bulk transfers", bound::BULK_BYTES, 4096)?,
     }))();
     match laid {
@@ -586,12 +609,28 @@ fn enumerate_hub(
     delay::hold_parked(ctx, RECOVERY); // SetAddress recovery (>= 2 ms)
     ctx.log("ehci: hub addressed (1)");
 
-    // Get the configuration descriptor (first 9 bytes) for bConfigurationValue.
-    let setup = [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 0x09, 0x00]; // Get_Descriptor(Config), 9
-    if control(ctx, mmio, &dma, op, said, &Ep::hs(1, mps0), &setup, 9, true).is_none() {
+    // Get the configuration descriptor: bConfigurationValue, and the status-change endpoint, which is a hub's only one.
+    let setup = [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 0x40, 0x00]; // Get_Descriptor(Config), 64
+    let Some(got) = control(ctx, mmio, &dma, op, said, &Ep::hs(1, mps0), &setup, 64, true) else {
         ctx.log("ehci: Get_Config failed"); return;
-    }
+    };
     let cfgval = dma.ctl.read8(DATA_BUF + 5);
+    (host.hub_ep, host.hub_mps, host.hub_toggle) = (0, 0, 0);
+    let mut o = 0usize;
+    while o + 7 <= got {
+        let len = dma.ctl.read8(DATA_BUF + o) as usize;
+        if len < 2 { break; }
+        let addr = dma.ctl.read8(DATA_BUF + o + 2);
+        if dma.ctl.read8(DATA_BUF + o + 1) == 0x05 && addr & 0x80 != 0 {
+            host.hub_ep = addr & 0x0F;
+            host.hub_mps = dma.ctl.read16(DATA_BUF + o + 4) & 0x7FF;
+            break;
+        }
+        o += len;
+    }
+    if host.hub_ep == 0 {
+        ctx.log("ehci: the hub names no status-change endpoint - a device plugged in beside a working keyboard is not noticed until the keyboard leaves");
+    }
 
     // Set configuration.
     let setup = [0x00, 0x09, cfgval, 0x00, 0x00, 0x00, 0x00, 0x00]; // Set_Configuration
@@ -621,15 +660,18 @@ fn enumerate_hub(
     // suppressed (keeps the boot screen clean); every later connect/disconnect is
     // announced on the console.
     let mut announce = false;
+    // The hub ports whose keyboard or mouse was in use, so a scan made for another device does not announce them again.
+    let mut in_use = 0u32;
     // Re-scans spent on a device that IS connected and did not come up. See the bounded-retry note
     // below; reset every time a scan succeeds, so it bounds one failure episode and not the driver's
     // lifetime.
     let mut failed_rescans = 0u32;
     const MAX_FAILED_RESCANS: u32 = 3;
     loop {
+        let _ = host.act(ctx);
         let (devs, ndev, any_failed) = scan_devices(ctx, mmio, &dma, op, said, mps0, nports, host);
-        host.report_if_changed(ctx);
         if ndev == 0 {
+            in_use = 0;
             // A BOUND, where this used to be a binary choice between two wrong answers.
             //
             // `wait_for_connection` deliberately ignores ports that were ALREADY connected - its own
@@ -651,21 +693,33 @@ fn enumerate_hub(
                 delay::hold_parked(ctx, DEBOUNCE);
                 continue;
             }
+            host.settle(ctx);
             ctx.log("ehci: no boot keyboard/mouse attached - waiting for a connection");
-            wait_for_connection(ctx, mmio, &dma, op, said, mps0, nports, host);
+            // The hub says when a port changes, so nothing is asked meanwhile. Only a hub that cannot say is asked over and
+            // over, which holds a core (`backlog/13`).
+            if host.hub_ep != 0 {
+                let _ = poll_devices(ctx, mmio, &dma, op, said, mps0, nports, &[], host);
+            } else {
+                wait_for_connection(ctx, mmio, &dma, op, said, mps0, nports, host);
+            }
             announce = true; // whatever connects after a wait is a real plug event
             failed_rescans = 0; // a real plug event starts a fresh episode
             continue;
         }
         failed_rescans = 0; // something came up: this episode is over
+        host.settle(ctx);
         if announce {
-            for d in &devs[..ndev] {
+            for d in devs[..ndev].iter().filter(|d| in_use & 1 << d.port == 0) {
                 notify(ctx, if d.is_mouse { "mouse connected (ehci)" } else { "keyboard connected (ehci)" });
             }
         }
-        let gone = poll_devices(ctx, mmio, &dma, op, said, mps0, &devs[..ndev], host);
-        notify(ctx, if devs[gone].is_mouse { "mouse disconnected (ehci)" } else { "keyboard disconnected (ehci)" });
+        in_use = devs[..ndev].iter().fold(0, |m, d| m | 1 << d.port);
+        let left = poll_devices(ctx, mmio, &dma, op, said, mps0, nports, &devs[..ndev], host);
         announce = true; // the next connect (after re-scan) is a real plug event
+        // A device was switched, or one was plugged in beside these: the scan sees to it.
+        let Some(gone) = left else { continue };
+        in_use &= !(1 << devs[gone].port);
+        notify(ctx, if devs[gone].is_mouse { "mouse disconnected (ehci)" } else { "keyboard disconnected (ehci)" });
         delay::hold_parked(ctx, DEBOUNCE); // let the port status settle before re-scan
     }
 }
@@ -680,6 +734,7 @@ fn scan_devices(
     op: usize, said: &Cell<bool>, mps0: u32, nports: u8, host: &mut bound::Host,
 ) -> ([HidDev; MAX_HID], usize, bool) {
     let hw = bound::Hw { mmio, dma, op, said };
+    let root = host.hub_root;
     // Power every downstream port (the hub does individual power switching), let
     // power settle, then enumerate each connected port.
     for port in 1..=nports {
@@ -694,32 +749,49 @@ fn scan_devices(
     let mut any_failed = false; // a connected port we couldn't enumerate (faulty port)
     for port in 1..=nports {
         // Status before reset.
-        let setup = [0xA3, 0x00, 0x00, 0x00, port, 0x00, 0x04, 0x00]; // Get_Status
-        if control(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &setup, 4, true).is_none() { continue; }
-        let status = dma.ctl.read16(DATA_BUF + 0);
+        let Some((status, _)) = port_status(ctx, mmio, dma, op, said, mps0, port) else {
+            if !host.dev.is_some_and(|b| b.hub_port == port) { host.socks.left(root as u32, port as u32); }
+            continue;
+        };
         ctx.log_fmt(format_args!(
             "ehci: hub port {}: status={:#06x} connected={} low_speed={}",
             port, status, (status & 1) as u8, ((status >> 9) & 1) as u8));
+        host.socks.seen(ctx, root as u32, port as u32, Some(status & 1 != 0));
+        if host.socks.is_off(root as u32, port as u32) {
+            // Switched off: its port is disabled, so it hears nothing, until `on` or a replug resets it.
+            if host.dev.is_some_and(|b| b.hub_port == port) { host.unbind(ctx); }
+            if status & 2 != 0 {
+                let setup = [0x23, 0x01, 0x01, 0x00, port, 0x00, 0x00, 0x00]; // Clear_Feature(PORT_ENABLE)
+                if control_retry(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &setup, 0, false, 3).is_none() {
+                    ctx.log_fmt(format_args!("ehci: hub port {} did not take the switch off - its device is unused but still powered up", port));
+                }
+            }
+            continue;
+        }
         // The device bound for a driver of its own is left alone while it is there: re-resetting its port would
         // reset it under its driver every time a keyboard came or went.
         if host.dev.is_some_and(|b| b.hub_port == port) {
             if status & 1 != 0 { continue; }
             host.unbind(ctx);
         }
-        if status & 1 == 0 { continue; } // nothing connected
+        if status & 1 == 0 {
+            host.socks.left(root as u32, port as u32);
+            continue; // nothing connected
+        }
 
         // A high-speed device on a hub port (status bit 10) is mass storage or a
         // nested hub - never a boot keyboard/mouse, which are low/full speed. Skip
         // it: a low-speed split descriptor read to a high-speed device fails and
         // would look like a faulty port, which it is not. This is how the USB boot
         // thumbdrive, when it sits on an EHCI port, is correctly ignored (rather
-        // than nagging "faulty port - try another").
-        if (status >> 10) & 1 != 0 {
+        // than nagging "faulty port - try another"). One not read yet goes on, to be reset, read and listed.
+        if (status >> 10) & 1 != 0 && host.socks.is_on(root as u32, port as u32) {
             ctx.log_fmt(format_args!(
                 "ehci: hub port {} has a high-speed device (mass storage / hub) - not a HID, skipping",
                 port));
             continue;
         }
+        host.socks.left(root as u32, port as u32);
 
         // Reset the port and read the device descriptor over SPLIT, retrying with a
         // FULL re-reset (+ connect-debounce + longer recovery) each attempt - the
@@ -738,9 +810,7 @@ fn scan_devices(
             let _ = control(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &s, 0, false);
             delay::hold_parked(ctx, RESET_HOLD); // generous post-reset recovery
 
-            let s = [0xA3, 0x00, 0x00, 0x00, port, 0x00, 0x04, 0x00]; // Get_Status
-            let _ = control(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &s, 4, true);
-            let pstat = dma.ctl.read16(DATA_BUF + 0);
+            let pstat = port_status(ctx, mmio, dma, op, said, mps0, port).map_or(0, |(s, _)| s);
 
             // A device that enables at high speed (status bit 10) after reset is
             // mass storage or a nested hub, not a boot HID. The speed bits aren't
@@ -750,11 +820,7 @@ fn scan_devices(
             if (pstat >> 10) & 1 != 0 {
                 // Unless it is a device this host binds for a driver of its own (`bound.rs`): read at high speed,
                 // straight through the hub, with no translator.
-                if host.dev.is_none() {
-                    let gen = host.next_gen();
-                    host.dev = bound::try_bind(ctx, &hw, Ep::hs(0, 64), 1, port, gen);
-                }
-                if host.dev.is_none() {
+                if !host.bind(ctx, &hw, Ep::hs(0, 64), root, port) {
                     ctx.log_fmt(format_args!(
                         "ehci: hub port {} enabled high-speed (mass storage / hub) - not a HID, skipping",
                         port));
@@ -792,6 +858,7 @@ fn scan_devices(
         let pid = dma.ctl.read16(DATA_BUF + 10);
         ctx.log_fmt(format_args!(
             "ehci: SPLIT device (hub port {}): VID={:#06x} PID={:#06x}", port, vid, pid));
+        let ids = vid as u32 | (pid as u32) << 16;
 
         // Read the config descriptor to identify the device: configuration value,
         // HID interface number/class/protocol (1=keyboard, 2=mouse) and the
@@ -852,16 +919,17 @@ fn scan_devices(
         let is_kbd   = iclass == 0x03 && iproto == 1;
         let is_mouse = iclass == 0x03 && iproto == 2;
         if !(is_kbd || is_mouse) {
-            if host.dev.is_none() && bound::bindable(iclass) {
-                let gen = host.next_gen();
-                host.dev = bound::try_bind(ctx, &hw, kep, 1, port, gen);
-                if host.dev.is_some() { continue; }
+            if bound::bindable(iclass) {
+                if host.bind(ctx, &hw, kep, root, port) { continue; }
+            } else {
+                host.socks.found(ctx, root as u32, port as u32, ids, devlist::OTHER);
             }
             ctx.log_fmt(format_args!("ehci: hub port {} is not a boot keyboard/mouse - skipping", port));
             continue;
         }
         if ndev >= MAX_HID {
             ctx.log("ehci: more HID devices than supported - ignoring the extra one");
+            host.socks.found(ctx, root as u32, port as u32, ids, devlist::OTHER);
             continue;
         }
         ctx.log_fmt(format_args!(
@@ -870,6 +938,7 @@ fn scan_devices(
             devs[ndev] = HidDev { addr: next_addr, port, ep_num: ep_addr & 0x0F, is_mouse };
             ndev += 1;
             next_addr += 1;
+            host.socks.found(ctx, root as u32, port as u32, ids, if is_mouse { devlist::MOUSE } else { devlist::KEYBOARD });
         }
     }
     // A connected device we couldn't bring up means a faulty back port (the T630
@@ -882,6 +951,23 @@ fn scan_devices(
     // `any_failed` is returned now so the hot-plug loop can tell "nothing is plugged in" from "something
     // is plugged in and would not come up". Those need opposite responses and used to get the same one.
     (devs, ndev, any_failed)
+}
+
+/// Hub port `port`'s status and what changed on it since it was last read here, clearing what changed: the hub repeats a
+/// change on its status-change endpoint until it is cleared.
+#[allow(clippy::too_many_arguments)]
+fn port_status(
+    ctx: &ServiceContext, mmio: &godspeed::driver::Registers, dma: &Parts,
+    op: usize, said: &Cell<bool>, mps0: u32, port: u8,
+) -> Option<(u16, u16)> {
+    let setup = [0xA3, 0x00, 0x00, 0x00, port, 0x00, 0x04, 0x00]; // Get_Status
+    control(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &setup, 4, true)?;
+    let (status, change) = (dma.ctl.read16(DATA_BUF), dma.ctl.read16(DATA_BUF + 2));
+    for bit in (0..5u8).filter(|b| change & 1 << b != 0) {
+        let setup = [0x23, 0x01, 0x10 + bit, 0x00, port, 0x00, 0x00, 0x00]; // Clear_Feature(C_PORT_*)
+        let _ = control(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &setup, 0, false);
+    }
+    Some((status, change))
 }
 
 /// Poll the hub's downstream ports until one reports a *newly* connected device,
@@ -916,14 +1002,16 @@ fn wait_for_connection(
     }
     loop {
         for port in 1..=nports {
-            match status(port) {
+            let now = status(port);
+            host.socks.seen(ctx, host.hub_root as u32, port as u32, now);
+            match now {
                 Some(true) if base & (1 << port) == 0 => return, // a new device appeared
                 Some(false) => {
                     base &= !(1 << port); // a known device left; reuse its port
                     if host.dev.is_some_and(|b| b.hub_port == port) {
                         host.unbind(ctx);
-                        host.report_if_changed(ctx);
                     }
+                    host.socks.left(host.hub_root as u32, port as u32);
                 }
                 _ => {}                              // unchanged, or unknown (read failed)
             }
@@ -947,6 +1035,8 @@ fn wait_for_connection(
         while let Some(m) = gs::ipc::try_recv(ctx) {
             host.serve(ctx, Some(&hw), None, &m);
         }
+        if host.socks.pending() { return; } // `hardware <device> off` or `on`
+        host.report_if_changed(ctx);
         gs::task::sleep_ms(ctx, HOTPLUG_POLL_MS); // no HID attached: park - and actually park
     }
 }
@@ -1002,14 +1092,14 @@ fn setup_hid(
 /// Arm an interrupt IN qTD (8-byte report, IOC, given data toggle) for the QH at
 /// offset `qh` within the poll part (`Parts::poll`), and point the QH overlay at it so the controller re-fetches.
 /// The qTD lives at `qh + 0x40`, its report buffer at `qh + 0x80`.
-fn arm_int(dma: &Parts, qh: usize, toggle: u32) {
+fn arm_int(dma: &Parts, qh: usize, toggle: u32, len: u32) {
     let qtd = qh + 0x40;
     let qtd_phys = dma.poll.phys_at(qtd) as u32;
     let buf_phys = dma.poll.phys_at(qh + 0x80) as u32;
     dma.poll.write32(qtd + 0x00, 1);                          // next qTD = T (terminate)
     dma.poll.write32(qtd + 0x04, 1);                          // alt next  = T
     dma.poll.write32(qtd + 0x08,
-        QTD_ACTIVE | (1 << 8) | (3 << 10) | (1 << 15) | (8 << 16) | (toggle << 31));
+        QTD_ACTIVE | (1 << 8) | (3 << 10) | (1 << 15) | (len << 16) | (toggle << 31));
     dma.poll.write32(qtd + 0x0C, buf_phys);                   // report buffer
     dma.poll.write32(qh + 0x10, qtd_phys & !0x1F);            // QH overlay → this qTD
     dma.poll.write32(qh + 0x14, 1);
@@ -1021,7 +1111,8 @@ fn arm_int(dma: &Parts, qh: usize, toggle: u32) {
 /// Returns the index of the first device that stops responding - when a device is
 /// unplugged its split transactions error (the hub TT gets no downstream response)
 /// instead of NAK'ing, so a run of errored completions means it's gone. The
-/// hot-plug loop announces the drop and re-scans.
+/// hot-plug loop announces the drop and re-scans. `None` when it is to re-scan with nothing gone: `hardware`
+/// switched a device, or one was plugged into another port. With no device at all it waits for that, on the hub alone.
 ///
 /// Each device gets its own QH; the QHs are linked into one async ring (so the
 /// controller services them all every pass) with the first marked head of the
@@ -1031,21 +1122,27 @@ fn arm_int(dma: &Parts, qh: usize, toggle: u32) {
 /// is armed at a time; with NakCnt-reload = 0 the controller keeps retrying it
 /// (the device NAKs between events) until a report arrives, then the qTD retires,
 /// we act on it, and re-arm with the data toggle flipped.
+#[allow(clippy::too_many_arguments)]
 fn poll_devices(
     ctx: &ServiceContext, mmio: &godspeed::driver::Registers, dma: &Parts,
-    op: usize, said: &Cell<bool>, mps0: u32, devs: &[HidDev], host: &mut bound::Host,
-) -> usize {
+    op: usize, said: &Cell<bool>, mps0: u32, nports: u8, devs: &[HidDev], host: &mut bound::Host,
+) -> Option<usize> {
     let hw = bound::Hw { mmio, dma, op, said };
     let ring = dma.poll.phys() as u32;
-    let mut bound_check = wait::Since::now(ctx);
+    let mut port_check = wait::Since::now(ctx);
+    // The hub said that something changed on a port, and has not been asked what yet.
+    let mut changed = false;
     let n = devs.len();
-    ctx.log_fmt(format_args!(
-        "ehci: polling {} device(s) - type at the gsh> prompt; mouse events log here", n));
+    if n > 0 {
+        ctx.log_fmt(format_args!(
+            "ehci: polling {} device(s) - type at the gsh> prompt; mouse events log here", n));
+    }
 
     // Build a ring of one QH per device, each with an interrupt-IN qTD armed.
+    let slots = n + (host.hub_ep != 0) as usize;
     for i in 0..n {
         let qh = i * POLL_STRIDE;
-        let next_qh = ((i + 1) % n) * POLL_STRIDE;
+        let next_qh = ((i + 1) % slots) * POLL_STRIDE;
         let next_phys = dma.poll.phys_at(next_qh) as u32;
         let h = if i == 0 { 1u32 << 15 } else { 0 }; // sole head of reclamation list
         dma.poll.write32(qh + 0x00, (next_phys & !0x1F) | (1 << 1)); // horiz link → next QH, typ=QH
@@ -1055,7 +1152,21 @@ fn poll_devices(
         dma.poll.write32(qh + 0x08,
             (1 << 30) | ((1u32 & 0x7F) << 16) | ((devs[i].port as u32 & 0x7F) << 23)); // Mult, hub 1, port [29:23]
         dma.poll.write32(qh + 0x0C, 0);
-        arm_int(dma, qh, 0);
+        arm_int(dma, qh, 0, 8);
+    }
+    // THE HUB SAYS WHEN A PORT CHANGES, in the last slot: its status-change endpoint, polled by the controller beside the
+    // keyboard. Asking the hub instead, once a second, stopped the keyboard's schedule each time, and one question that got
+    // no answer held it for a whole second (the T630, 2026-12-28).
+    let hub_qh = n * POLL_STRIDE;
+    let hub_len = nports as u32 / 8 + 1; // one bit per port, and one for the hub
+    let mut hub_err = 0u32;
+    if host.hub_ep != 0 {
+        dma.poll.write32(hub_qh, (dma.poll.phys() as u32 & !0x1F) | (1 << 1));
+        dma.poll.write32(hub_qh + 0x04, 1 | ((host.hub_ep as u32) << 8) | (2 << 12) | (1 << 14)
+            | if n == 0 { 1 << 15 } else { 0 } | ((host.hub_mps as u32) << 16)); // head of the list when it is alone in it
+        dma.poll.write32(hub_qh + 0x08, 1 << 30);
+        dma.poll.write32(hub_qh + 0x0C, 0);
+        arm_int(dma, hub_qh, host.hub_toggle, hub_len);
     }
 
     // Repoint the async list at our ring with the schedule stopped (the spec wants
@@ -1162,10 +1273,30 @@ fn poll_devices(
                 // was unplugged: report it so the hot-plug loop re-scans.
                 err[i] += 1;
                 if err[i] >= DISCONNECT_ERR_THRESHOLD {
-                    return i;
+                    return Some(i);
                 }
             }
-            arm_int(dma, qh, toggle[i]);  // re-arm (on success or error alike)
+            arm_int(dma, qh, toggle[i], 8);  // re-arm (on success or error alike)
+        }
+        // The hub's own slot. Armed again only once its ports have been read (below), or it would say the same at once.
+        if host.hub_ep != 0 && !changed {
+            let tok = dma.poll.read32(hub_qh + 0x48);
+            if tok & QTD_ACTIVE == 0 {
+                if tok & (QTD_HALTED | QTD_ERRMASK) == 0 {
+                    host.hub_toggle ^= 1;
+                    hub_err = 0;
+                    changed = true;
+                } else {
+                    hub_err += 1;
+                    if hub_err < HUB_ERR_MAX {
+                        arm_int(dma, hub_qh, host.hub_toggle, hub_len);
+                    } else {
+                        ctx.log_fmt(format_args!("ehci: the hub's status changes cannot be read (token {:#010x}) - a device plugged in beside a keyboard is not noticed until the keyboard leaves", tok));
+                        host.hub_ep = 0;
+                        if n == 0 { return None; }
+                    }
+                }
+            }
         }
         // Typematic auto-repeat: a held key sends no further reports, so synthesise
         // repeats from the monotonic tick while the key stays down.
@@ -1275,26 +1406,38 @@ fn poll_devices(
             }
             Woke::Timeout => false,
         };
-        // Is the bound device still on its hub port? Asked of the hub at most once a second, as an unplug of it
-        // raises nothing this loop sees - its driver's transfers would only start failing.
-        if let Some(b) = host.dev {
-            if bound_check.passed(ctx, Budget::ms(BOUND_CHECK_MS)) {
-                bound_check = wait::Since::now(ctx);
-                let setup = [0xA3, 0x00, 0x00, 0x00, b.hub_port, 0x00, 0x04, 0x00]; // Get_Status
-                let gone = control(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &setup, 4, true).is_some()
-                    && dma.ctl.read16(DATA_BUF) & 1 == 0;
-                bound::point_async(ctx, mmio, op, ring);
-                if gone {
-                    host.unbind(ctx);
-                    host.report_if_changed(ctx);
-                }
+        if host.socks.pending() { return None; } // `hardware <device> off` or `on`
+        // Something changed on a port: ask the hub what, at most once a second, so a hub that never stops saying so does
+        // not take the schedule from the keyboard.
+        if changed && port_check.passed(ctx, Budget::ms(PORT_CHECK_MS)) {
+            port_check = wait::Since::now(ctx);
+            changed = false;
+            let root = host.hub_root as u32;
+            let (mut new, mut gone) = (false, None);
+            for port in 1..=nports {
+                let Some((status, change)) = port_status(ctx, mmio, dma, op, said, mps0, port) else { continue };
+                if change & 1 == 0 { continue; }
+                // A device came, went, or was swapped for another between two reads.
+                let there = status & 1 != 0;
+                ctx.log_fmt(format_args!("ehci: hub port {} changed - {}", port, if there { "a device was plugged in" } else { "its device was pulled out" }));
+                if let Some(i) = devs.iter().position(|d| d.port == port) { gone = Some(i); }
+                if host.dev.is_some_and(|b| b.hub_port == port) { host.unbind(ctx); }
+                host.socks.pulled(ctx, root, port as u32);
+                new |= there;
             }
+            arm_int(dma, hub_qh, host.hub_toggle, hub_len);
+            bound::point_async(ctx, mmio, op, ring);
+            host.report_if_changed(ctx);
+            if gone.is_some() { return gone; }
+            if new { return None; }
         }
     }
 }
 
-/// How often the keyboard loop asks the hub whether the bound device is still on its port.
-const BOUND_CHECK_MS: u64 = 1_000;
+/// How often at most the keyboard loop asks the hub which of its ports changed.
+const PORT_CHECK_MS: u64 = 1_000;
+/// Reads of the hub's status-change endpoint that may fail in a row before it is left alone.
+const HUB_ERR_MAX: u32 = 8;
 
 /// Consecutive errored interrupt completions before a device is declared
 /// unplugged. A present device never errors (it NAKs while idle), so this only

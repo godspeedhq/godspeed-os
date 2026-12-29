@@ -104,7 +104,7 @@ bursts first, or a larger window turns frames away.
    after the operating clock and before anything moves data, and again after a power cycle; a host reset returns
    the host to 1-bit, so a warm restart sets both ends again. A card or host that will not is said and the bus
    stays 1-bit. `lib/wifi`'s `sdio::enable_4bit_bus` is the VisionFive attempt's (`509b2012`), restored; that
-   host keeps refusing (`backlog/135` step 2), and its bring-up path never asks. QEMU: both boards build, the Pi 4
+   host keeps refusing (`backlog/fixed/135` step 2), and its bring-up path never asks. QEMU: both boards build, the Pi 4
    image boots to `gsh>` with no panic; QEMU has no radio, so the new step is first run on the card.
 
    **Card:** the Pi 4, cable out, `net speed` twice. Expected: `4-bit bus - card bus iface 0x.. -> 0x.2, host

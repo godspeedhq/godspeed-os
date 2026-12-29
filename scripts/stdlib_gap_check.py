@@ -51,7 +51,7 @@ BASELINE = 0
 DRIVERS = {'block-driver', 'dwc2', 'ehci', 'nic-driver', 'xhci', 'driver-skeleton', 'console',
            'audio-driver', 'pwm-audio', 'wifi-driver', 'wifi-usb'}
 # Harness, adversarial and control surface - also 18.1, also not ordinary programs.
-HARNESS = {'probe', 'mem-pressure', 'control', 'chaos', 'fault-test'}
+HARNESS = {'probe', 'mem-pressure', 'chaos-work', 'control', 'chaos', 'fault-test'}
 # Services that IMPLEMENT a wire protocol `gs` is the client for. `events` is the trace sink, so it
 # decodes the opcodes `gs::trace` encodes - the same relationship `fs` has to the filesystem protocol.
 # A protocol's server necessarily knows its own wire format; that is not a gap in the client library.

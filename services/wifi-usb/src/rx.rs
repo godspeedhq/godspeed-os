@@ -19,13 +19,8 @@ use godspeed as gs;
 use godspeed::ServiceContext;
 use godspeed_wifi::bss::{self, Network, Scan};
 use godspeed_wifi::data::{self, DataIn};
-use godspeed_wifi::rxq::{RxQueue, SLOT};
+use godspeed_wifi::rxq::RxQueue;
 
-/// The link's own queue of frames decrypted and not yet handed to the serve loop's (`RxQueue`): 8, as every
-/// queue was until 2026-10-22, in a fixed array inside the link. The serve loop's is larger and in a region of
-/// its own (`RxQueue::alloc`); this one is kept small because it is held inside the link, and when both queues
-/// were on the stack, two of 32 left it about 220 KiB deep of 256 on the worst path.
-const LINK_SLOTS: usize = 8;
 use godspeed_wifi::serve::{Host, Notice};
 use godspeed::driver::bus::UsbError;
 use godspeed_wifi::{eapol, mgmt, usbfn, wire};
@@ -41,7 +36,7 @@ const NETWORKS: usize = 8;
 /// collection, so a busy channel can keep this loop fed; the bound gives the loop back between notices.
 const PER_NOTICE: u32 = 8;
 /// A summary every this many transfers - a count, not a timer (the service blocks between notices).
-const SUMMARY_EVERY: u32 = 256;
+const SUMMARY_FROM: u32 = 256;
 
 /// `RX_DESC_ENC_AES`: the receive descriptor's `security` for a frame protected with CCMP.
 const RX_ENC_AES: u8 = 4;
@@ -60,7 +55,11 @@ pub struct Link {
     /// The joined network's BSSID, set by the station when it joins and cleared when it leaves; `None`
     /// means no data frame is taken.
     pub bssid: Option<[u8; 6]>,
-    pub frames: RxQueue<[u8; LINK_SLOTS * SLOT]>,
+    /// Frames decrypted and not yet handed to the serve loop's queue: as large as that one, in a region of its own
+    /// (`RxQueue::alloc`). It was 8 slots inside this structure, and a download over the VisionFive's dongle lost
+    /// 450 to 750 frames in 21,000 here, after the chip had acknowledged them, so TCP waited behind each gap
+    /// (2026-12-27).
+    pub frames: RxQueue,
     /// Frames taken, frames the queue had no room for, protected frames the chip did not decrypt, and
     /// rekey frames not answered (R7).
     pub data_in: u32,
@@ -88,14 +87,49 @@ pub struct Link {
     /// station's `pull` to decline. One slot: a request repeated before it is answered replaces it.
     pub addba: Option<(u8, u16)>,
     pub addbas: u32,
+    /// The access point ended the association (`mgmt::ended_by`), for the station's `pull` to report: the serve loop
+    /// then says so and joins again. Nothing looked for it until 2026-12-27, and a dongle the access point had dropped
+    /// went on saying it was joined, with nothing getting through.
+    pub ended: Option<(u8, u16)>,
+    /// Frames heard from the joined access point since `take_heard`, and its strength in sixteenths of a dBm,
+    /// smoothed; 0 before the first.
+    pub heard: u32,
+    pub signal_16: i32,
+    /// Data frames to us from the access point, by the rate they came at (`rtl_rx::RATES`), and how many it marked as
+    /// sent again: what it does when our acknowledgement did not reach it.
+    pub rates: [u32; rtl_rx::RATES.len()],
+    pub resent: u32,
 }
 
 impl Link {
-    pub fn new() -> Self {
+    /// `frames` is asked for once, by `main.rs`: a region is returned only when the program ends.
+    pub fn new(frames: RxQueue) -> Self {
         Link {
-            bssid: None, frames: RxQueue::new(), data_in: 0, dropped: 0, undecrypted: 0, undecrypted_group: 0, rekeys: 0,
+            bssid: None, frames, data_in: 0, dropped: 0, undecrypted: 0, undecrypted_group: 0, rekeys: 0,
             pairwise_pn: [0; data::REPLAY_SLOTS], group_pn: [[0; data::REPLAY_SLOTS]; 4], replays: 0,
-            rekey: [0; EAPOL_MAX], rekey_len: 0, rekeys_dropped: 0, addba: None, addbas: 0,
+            rekey: [0; EAPOL_MAX], rekey_len: 0, rekeys_dropped: 0, addba: None, addbas: 0, ended: None, heard: 0, signal_16: 0,
+            rates: [0; rtl_rx::RATES.len()], resent: 0,
+        }
+    }
+
+    /// Another dongle, or the same one bound again: everything as [`Link::new`] leaves it, the queue's region kept.
+    pub fn renew(&mut self) {
+        let Link {
+            bssid, frames, data_in, dropped, undecrypted, undecrypted_group, rekeys, pairwise_pn, group_pn, replays,
+            rekey, rekey_len, rekeys_dropped, addba, addbas, ended, heard, signal_16, rates, resent,
+        } = self;
+        *signal_16 = 0;
+        frames.clear();
+        *bssid = None;
+        *addba = None;
+        *ended = None;
+        *rekey = [0; EAPOL_MAX];
+        *rekey_len = 0;
+        *pairwise_pn = [0; data::REPLAY_SLOTS];
+        *group_pn = [[0; data::REPLAY_SLOTS]; 4];
+        *rates = [0; rtl_rx::RATES.len()];
+        for n in [data_in, dropped, undecrypted, undecrypted_group, rekeys, replays, rekeys_dropped, addbas, heard, resent] {
+            *n = 0;
         }
     }
 
@@ -127,6 +161,22 @@ impl Link {
         self.bssid = Some(bssid);
         self.frames.clear();
         self.rekey_len = 0;
+        self.ended = None;
+        self.heard = 0;
+        self.signal_16 = 0;
+    }
+
+    /// A frame of the joined access point's came in, at `rssi` where the chip said.
+    fn hear(&mut self, rssi: Option<i16>) {
+        self.heard = self.heard.wrapping_add(1);
+        if let Some(r) = rssi {
+            self.signal_16 = if self.signal_16 == 0 { r as i32 * 16 } else { self.signal_16 + r as i32 - self.signal_16 / 16 };
+        }
+    }
+
+    /// Frames heard from the access point since this was last asked, and its strength in dBm.
+    pub fn take_heard(&mut self) -> (u32, i16) {
+        (core::mem::take(&mut self.heard), (self.signal_16 / 16) as i16)
     }
 }
 
@@ -436,7 +486,7 @@ fn collect(ctx: &ServiceContext, h: &mut Heard, mut sweep: Option<&mut Scan>) {
             ctx.log_fmt(format_args!(
                 "wifi-usb: the FIRST frame from the air - a {}-byte transfer; R3b done", t.len()));
         }
-        if h.transfers % SUMMARY_EVERY == 0 {
+        if h.transfers >= SUMMARY_FROM && h.transfers.is_power_of_two() {
             ctx.log_fmt(format_args!(
                 "wifi-usb: rx - {} transfers, {} frames ({} beacons, {} failed their CRC, {} cut short), {} networks named, {} answers to our probes",
                 h.transfers, h.frames, h.beacons, h.crc, h.cut, h.n_seen, h.answers));
@@ -466,6 +516,10 @@ fn heard(ctx: &ServiceContext, h: &mut Heard, sweep: Option<&mut Scan>, pk: &rtl
     {
         let mut l = h.link.borrow_mut();
         if let Some(bssid) = l.bssid {
+            if let Some(end) = mgmt::ended_by(pk.frame, &bssid, &h.us) {
+                l.ended = Some(end);
+                return;
+            }
             if let Some(req) = mgmt::addba_request(pk.frame, &bssid, &h.us) {
                 l.addba = Some(req);
                 l.addbas = l.addbas.wrapping_add(1);
@@ -483,6 +537,12 @@ fn heard(ctx: &ServiceContext, h: &mut Heard, sweep: Option<&mut Scan>, pk: &rtl
         }
     }
     let rssi = rtl_rx::rssi(pk.phy, pk.desc.rxmcs);
+    {
+        let mut l = h.link.borrow_mut();
+        if l.bssid == Some(bssid) {
+            l.hear(rssi);
+        }
+    }
     if let Some(scan) = sweep {
         keep(scan, &b, rssi);
     }
@@ -510,6 +570,15 @@ fn data_frame(ctx: &ServiceContext, h: &mut Heard, pk: &rtl_rx::Packet) {
     if f[1] & 0x03 != 0x02 || f[10..16] != bssid || (f[4..10] != h.us && f[4] & 1 == 0) {
         return;
     }
+    l.hear(rtl_rx::rssi(pk.phy, pk.desc.rxmcs));
+    if f[4] & 1 == 0 {
+        if let Some(n) = l.rates.get_mut(pk.desc.rxmcs as usize) {
+            *n = n.wrapping_add(1);
+        }
+        if f[1] & 0x08 != 0 {
+            l.resent = l.resent.wrapping_add(1);
+        }
+    }
     if f[1] & 0x40 == 0 || pk.desc.security != RX_ENC_AES || pk.desc.swdec {
         l.undecrypted = l.undecrypted.wrapping_add(1);
         let to_group = f[4] & 1 != 0;
@@ -535,7 +604,7 @@ fn data_frame(ctx: &ServiceContext, h: &mut Heard, pk: &rtl_rx::Packet) {
     let last = if group { l.group_pn[k][slot] } else { l.pairwise_pn[slot] };
     if pn <= last {
         l.replays = l.replays.wrapping_add(1);
-        if l.replays == 1 || l.replays % 64 == 0 {
+        if l.replays.is_power_of_two() {
             ctx.log_fmt(format_args!(
                 "wifi-usb: a data frame replayed - packet number {} not above the {} already accepted (x{}) - dropped",
                 pn, last, l.replays));
@@ -573,6 +642,11 @@ fn data_frame(ctx: &ServiceContext, h: &mut Heard, pk: &rtl_rx::Packet) {
     let n = data::to_ethernet(&inner, &mut eth);
     if n == 0 || !l.frames.push(&eth[..n]) {
         l.dropped = l.dropped.wrapping_add(1);
+        if l.dropped.is_power_of_two() {
+            ctx.log_fmt(format_args!(
+                "wifi-usb: {} received frame(s) lost here so far - the link's {} slots were full, or the frame did not fit one ({} taken)",
+                l.dropped, l.frames.capacity(), l.data_in));
+        }
         return;
     }
     l.data_in = l.data_in.wrapping_add(1);

@@ -104,7 +104,7 @@ Pipe stages in the unified dispatcher (`pipe_transform`): one pipeline threads a
 `Stream = Bytes(Cap) | Table(Table)`, and each stage is chosen by its command **and** by which it
 currently holds - so `from`/`to` flip between the two worlds and `where`/`select` only accept a
 `Table`. A mismatch (e.g. `where` on raw bytes) is a loud error pointing at the fix. The model is
-**bounded** (§26.6): `REC_MAX_COLS` (8), `REC_MAX_ROWS` (64), a fixed `REC_ARENA` (4096) for
+**bounded** (§26.6): `REC_MAX_COLS` (8), `REC_MAX_ROWS` (160), a fixed `REC_ARENA` (4096) for
 interned strings, `REC_COL_NAME` (24) - all on the stack, no heap, loud on overflow. No new `fs`
 or kernel surface: these operate on data already in the pipeline.
 

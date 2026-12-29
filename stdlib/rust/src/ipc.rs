@@ -235,6 +235,26 @@ pub fn reply(ctx: &ServiceContext, reply_cap: Cap, msg: &Message) -> Result<(), 
     sent
 }
 
+/// A client's request with what came with it: the capability that answers it, and what the kernel says of its sender.
+///
+/// Both belong to the LAST receive, so they are read at the receive and kept with the message. A service that puts a
+/// request aside while it waits for something else would otherwise answer it with another message's capability.
+pub struct Request {
+    pub msg: Message,
+    /// The capability to [`reply`] on, when the message carried one.
+    pub reply: Option<Cap>,
+    /// Whether the sender held `service_control` when it sent this, so it could restart a service itself
+    /// (CLAUDE.md 14.4). The kernel's word, which no message can set.
+    pub controls: bool,
+}
+
+impl Request {
+    /// The message just received, with what came with it. Call it directly after the receive.
+    pub fn of(ctx: &ServiceContext, msg: Message) -> Request {
+        Request { msg, reply: take_sent_cap(ctx), controls: ctx.last_recv().sender_controls }
+    }
+}
+
 /// The capability that arrived embedded in the message just received, if any.
 ///
 /// Call it directly after the receive that carried it: it reports the LAST receive, so anything in

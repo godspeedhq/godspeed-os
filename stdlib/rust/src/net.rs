@@ -64,11 +64,21 @@ const LOP_CLOSE: u8 = 1;
 
 // Operations on a CONNECTION capability.
 const COP_RECV: u8 = 0;
+const COP_STAT: u8 = 3;
 const COP_SEND: u8 = 1;
 const COP_CLOSE: u8 = 2;
 const COP_SPENT: u8 = 4;
 
 /// Everything after the echoed tag.
+/// What `COP_STAT` said of the peer. Its seventh byte is the answer; a shorter reply never said.
+fn peer_done(r: Result<Message, Error>) -> Result<bool, Error> {
+    match r {
+        Ok(m) => body(&m).get(6).map(|&d| d != 0).ok_or(Error::Malformed),
+        Err(Error::Revoked) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 fn body(m: &Message) -> &[u8] {
     let b = m.payload_bytes();
     if b.len() > 1 { &b[1..] } else { &[] }
@@ -550,7 +560,7 @@ impl<'n, 'a: 'n> Socket<'n, 'a> {
     /// Drain this in a loop after every operation if your task serves clients - they are real
     /// requests, held rather than dropped, and only you can answer them. A program that serves
     /// nobody always gets `None`.
-    pub fn take_held(&mut self) -> Option<Message> {
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
         self.held.take()
     }
 }
@@ -626,6 +636,14 @@ impl<'n, 'a: 'n> Listener<'n, 'a> {
         self.close_inner()
     }
 
+    /// Close as [`Listener::close`] does, and give `each` every message put aside for you, those that came during the
+    /// close among them. A program that answers clients closes with this: a plain `close` drops them unanswered.
+    pub fn close_held(mut self, mut each: impl FnMut(crate::ipc::Request)) -> Result<(), Error> {
+        let r = self.close_inner();
+        while let Some(req) = self.take_held() { each(req); }
+        r
+    }
+
     fn close_inner(&mut self) -> Result<(), Error> {
         if self.closed {
             return Ok(());
@@ -639,7 +657,7 @@ impl<'n, 'a: 'n> Listener<'n, 'a> {
 
     /// Take one message that arrived during an operation and was NOT the reply. See
     /// [`Socket::take_held`].
-    pub fn take_held(&mut self) -> Option<Message> {
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
         self.held.take()
     }
 }
@@ -653,7 +671,7 @@ impl<'n, 'a: 'n> Drop for Listener<'n, 'a> {
 /// One accepted TCP connection, held as a capability.
 ///
 /// Borrows its [`Listener`], so one connection is open at a time and the tag counter has a single
-/// owner from `Net` down. That is `serve`'s real model - accept one, answer it, close, accept the
+/// owner from `Net` down. That is `net listen`'s real model - accept one, answer it, close, accept the
 /// next - now enforced rather than remembered.
 pub struct Conn<'c, 'n: 'c, 'a: 'n> {
     lis: &'c mut Listener<'n, 'a>,
@@ -712,6 +730,25 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
         Ok(((b[1] as usize) << 8 | b[0] as usize).min(data.len()))
     }
 
+    /// Whether the other end has finished sending, and everything it sent has been read.
+    ///
+    /// [`recv`](Conn::recv) answers zero both while nothing has arrived and when nothing more will. This tells
+    /// them apart, so ask it after a zero. The peer may still be reading: `true` says only that it sends no more.
+    ///
+    /// A connection already released answers `true`: its handle is stale because it is over.
+    ///
+    /// **Authority:** this connection's `READ` right.
+    pub fn peer_done(&mut self) -> Result<bool, Error> {
+        let cap = self.cap;
+        peer_done(self.lis.call(cap, RIGHT_READ, &[COP_STAT]))
+    }
+
+    /// Take one message that arrived during an operation and was NOT the reply. See
+    /// [`Socket::take_held`].
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
+        self.lis.take_held()
+    }
+
     /// Whether [`close`](Conn::close) has already been called on this handle.
     pub fn is_closed(&self) -> bool {
         self.closed
@@ -722,6 +759,14 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
     /// Consumes the handle. Dropping also closes, and cannot report the outcome.
     pub fn close(mut self) -> Result<(), Error> {
         self.close_inner()
+    }
+
+    /// Close as [`Conn::close`] does, and give `each` every message put aside for you, those that came during the
+    /// close among them. A program that answers clients closes with this: a plain `close` drops them unanswered.
+    pub fn close_held(mut self, mut each: impl FnMut(crate::ipc::Request)) -> Result<(), Error> {
+        let r = self.close_inner();
+        while let Some(req) = self.take_held() { each(req); }
+        r
     }
 
     fn close_inner(&mut self) -> Result<(), Error> {
@@ -838,6 +883,18 @@ impl<'n, 'a: 'n> Stream<'n, 'a> {
         Ok(data.len())
     }
 
+    /// Whether the other end has finished sending, and everything it sent has been read.
+    ///
+    /// [`recv`](Stream::recv) answers zero both while nothing has arrived and when nothing more will. This tells
+    /// them apart, so ask it after a zero. The peer may still be reading: `true` says only that it sends no more.
+    ///
+    /// A connection already released answers `true`: its handle is stale because it is over.
+    ///
+    /// **Authority:** this connection's `READ` right.
+    pub fn peer_done(&mut self) -> Result<bool, Error> {
+        peer_done(self.call(RIGHT_READ, &[COP_STAT]))
+    }
+
     /// Send up to [`SEND_MAX`] bytes and return how many were ACCEPTED, which may be fewer, or none while
     /// `net-stack`'s send buffer is full. Send the rest on a later call; nothing is dropped silently.
     ///
@@ -892,7 +949,7 @@ impl<'n, 'a: 'n> Stream<'n, 'a> {
 
     /// Take one message that arrived during an operation and was NOT the reply. See
     /// [`Socket::take_held`].
-    pub fn take_held(&mut self) -> Option<Message> {
+    pub fn take_held(&mut self) -> Option<crate::ipc::Request> {
         self.held.take()
     }
 }

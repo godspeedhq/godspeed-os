@@ -1512,7 +1512,7 @@ pub fn halt_all_cores() -> ! {
             serial_write_hex_lockfree(ra);
         }
     }
-    serial_write_bytes_lockfree(b"\n  stages: 1 trap-entry 2 timer-rearmed 3 usermode-hook 4 fb-publish 5 neutral-sched 6 tick-done 7 trap-exit 8 syscall 9 ipi-drain 10 idle-wfi 11 timer-enter(pre-SBI) 12 fault-report 13 kill 14 in-drain 15 past-drain(pick_next) 16 halted-by-another-hart 17 pre-switch 18 switch-enter 19 switch-armed 20 HALTED-AFTER-KERNEL-FAULT(read the TRAP line above, not this) (syscall NR shown as sN)\n");
+    serial_write_bytes_lockfree(b"\n  stages: 1 trap-entry 2 timer-rearmed 3 usermode-hook 4 fb-publish 5 neutral-sched 6 tick-done 7 trap-exit 8 syscall 9 ipi-drain 10 idle-wfi 11 timer-enter(pre-SBI) 12 fault-report 13 kill 14 in-drain 15 past-drain(pick_next) 16 halted-by-another-hart 17 pre-switch 18 switch-enter 19 switch-armed 20 HALTED-AFTER-KERNEL-FAULT(read the TRAP line above, not this) 21 switch-root 22 switch-fenced (syscall NR shown as sN)\n");
     let now = sbi::time();
     // WHO HELD THE SERIAL LOCK, and what each hart last trapped on. A stage says which phase a hart
     // reached; these say what it was printing and which instruction it stopped at.
@@ -1592,7 +1592,56 @@ pub fn halt_all_cores() -> ! {
             b"/no-stip"
         });
     }
+    // LAST, because asking about a hart that is stopped below the kernel does not return. One that answers
+    // was still running and lost its way in the kernel; one that does not is in the firmware, or waiting on
+    // a device. The harts seen to halt go first, so a silent one costs only the answers after it.
+    serial_write_bytes_lockfree(b"  the firmware reaches (a hart named with no `yes` never answered):");
+    let me = hart_id();
+    for halted in [true, false] {
+        for hart in 0..MAX_HART_ID {
+            let st = CORE_STAGE[hart].load(Ordering::Relaxed);
+            if hart == me || st == 0 || (st == stage::PANIC_HALTED) != halted {
+                continue;
+            }
+            serial_write_bytes_lockfree(b" h");
+            emit_dec_lockfree(hart as u64);
+            serial_write_bytes_lockfree(if sbi::hart_answers(hart as u64, false) { b"=yes" } else { b"=cannot-ask" });
+        }
+    }
     serial_write_bytes_lockfree(b"\n");
+    // A hart that answers and did not halt is running something and getting nowhere. The one thing that does
+    // that in silence is a fault whose handler cannot be fetched either. So: does the table it was given map the
+    // kernel, and does it move once its cached translations are gone? If the table is good and it moves, it was
+    // holding a wrong translation.
+    let kernel_root = KERNEL_ROOT.load(Ordering::Relaxed);
+    for hart in 0..MAX_HART_ID {
+        let st = CORE_STAGE[hart].load(Ordering::Relaxed);
+        if hart == me || st == 0 || st == stage::PANIC_HALTED {
+            continue;
+        }
+        let root = CORE_ROOT[hart].load(Ordering::Relaxed);
+        let traps = CORE_TRAP_COUNT[hart].load(Ordering::Relaxed);
+        let pte = |root: u64| if root == 0 { 0 } else { sv39::translate(root, halt_all_cores as usize as u64).unwrap_or(0) };
+        serial_write_bytes_lockfree(b"  h");
+        emit_dec_lockfree(hart as u64);
+        for (what, v) in [(&b" not halted: root "[..], root), (b" kernel root ", kernel_root),
+                          (b" maps kernel code as ", pte(root)), (b" the kernel's own maps it as ", pte(kernel_root))] {
+            serial_write_bytes_lockfree(what);
+            serial_write_hex_lockfree(v);
+        }
+        let asked = sbi::hart_answers(hart as u64, true);
+        let t0 = sbi::time();
+        while sbi::time().wrapping_sub(t0) < TIMEBASE_HZ.load(Ordering::Relaxed) as u64 / 2 { core::hint::spin_loop(); }
+        serial_write_bytes_lockfree(if asked { b"\n  translations flushed: stage " } else { b"\n  could not flush its translations: stage " });
+        emit_dec_lockfree(st as u64);
+        serial_write_bytes_lockfree(b" -> ");
+        emit_dec_lockfree(CORE_STAGE[hart].load(Ordering::Relaxed) as u64);
+        serial_write_bytes_lockfree(b", traps ");
+        emit_dec_lockfree(traps);
+        serial_write_bytes_lockfree(b" -> ");
+        emit_dec_lockfree(CORE_TRAP_COUNT[hart].load(Ordering::Relaxed));
+        serial_write_bytes_lockfree(b"\n");
+    }
     loop {
         core::hint::spin_loop();
     }
@@ -2964,6 +3013,15 @@ static CORE_TRAP_CAUSE: [AtomicU64; MAX_HART_ID] = [const { AtomicU64::new(0) };
 /// line, however many callers the function grows later.
 static CORE_STAGE_RA: [AtomicU64; MAX_HART_ID] = [const { AtomicU64::new(0) }; MAX_HART_ID];
 
+/// The page-table root each hart last set out to install (`switch_context`), for the halt dump.
+static CORE_ROOT: [AtomicU64; MAX_HART_ID] = [const { AtomicU64::new(0) }; MAX_HART_ID];
+
+/// Record the root this hart is about to install.
+#[inline]
+pub(super) fn note_root(root: u64) {
+    if let Some(slot) = CORE_ROOT.get(hart_id()) { slot.store(root, Ordering::Relaxed); }
+}
+
 /// Stages, in the order a tick passes through them. A wedge reports the LAST one reached, so the
 /// culprit is between that stage and the next.
 pub(super) mod stage {
@@ -3043,6 +3101,11 @@ pub(super) mod stage {
     /// A stage of 20 in the dump says "look UP, not here" - the cause is the TRAP line above, with its
     /// scause, sepc and stval, and those name the faulting instruction exactly.
     pub const KERNEL_FAULT_HALTED: u32 = 20;
+    /// Inside `switch_context`, the new page-table root checked, about to install it and fence. The fence
+    /// waits for every earlier write, a device's included, so a hart left here is waiting for one.
+    pub const SWITCH_ROOT: u32 = 21;
+    /// Inside `switch_context`, past that fence.
+    pub const SWITCH_FENCED: u32 = 22;
     /// Inside `timer_tick`, BEFORE the SBI call that re-arms the deadline.
     ///
     /// The gap between `TRAP_ENTRY` and `TIMER_REARMED` is where a wedged core has now been found

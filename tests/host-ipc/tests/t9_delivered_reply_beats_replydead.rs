@@ -17,18 +17,18 @@ fn t9_a_reply_delivered_before_the_replier_dies_is_the_answer() {
     routing::register(x, 0, g(5));
     routing::register(rc, 0, g(6));
     let call = routing::begin_call(rc, g(6)).unwrap();
-    assert!(matches!(routing::call_dequeue(rc, g(6), x, g(5), 70), Err(IpcError::QueueEmpty)));
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(6), x, g(5), 70), Err(IpcError::QueueEmpty)));
     // X replies, and C is woken with 0.
-    let woken = routing::enqueue(rc, answer(call, 0x01, 190, 5), g(6), None).unwrap();
+    let woken = host_ipc::by_value::enqueue(rc, answer(call, 0x01, 190, 5), g(6), None).unwrap();
     assert_eq!(woken, Some(70));
     // X dies before C runs. C's record is still there, so the kill path would wake it with ReplyDead.
     routing::kill_endpoint(x);
     assert_eq!(routing::take_call_waiter(x), Some(70),
         "the overwrite D6 describes needs C still recorded as awaiting X");
     // C runs and asks again: the delivered reply wins over the death.
-    let (m, _) = routing::call_dequeue(rc, g(6), x, g(5), 70)
+    let (m, _) = host_ipc::by_value::call_dequeue(rc, g(6), x, g(5), 70)
         .expect("I-REPLY violated: the reply X delivered before dying was not returned");
     assert_eq!(m.payload_bytes()[0], 0x01);
     // And only once: with the reply taken and X dead, the next ask is the death.
-    assert!(matches!(routing::call_dequeue(rc, g(6), x, g(5), 70), Err(IpcError::ReplyDead)));
+    assert!(matches!(host_ipc::by_value::call_dequeue(rc, g(6), x, g(5), 70), Err(IpcError::ReplyDead)));
 }
