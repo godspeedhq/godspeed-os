@@ -72,6 +72,8 @@ const CELL_H: usize = RASTER_HEIGHT.val();
 /// which clips the outermost characters at `0`. Kept identical to the `console` service's inset so a
 /// boot message and the prompt that replaces it sit on the same margin rather than visibly jumping.
 const SAFE_PCT: usize = 5;
+/// The same on a 16:10 screen, a shape no TV has, so nothing is cropped there. Also the `console` service's rule.
+const PANEL_PCT: usize = 1;
 
 /// Console foreground, as raw 0-255 channel components. Soft green on black.
 const FG_RGB: (u32, u32, u32) = (0x80, 0xFF, 0x80);
@@ -234,8 +236,9 @@ pub fn init(p: FbParams) {
     // antialiased raster into visible chunks. The T630 (768) stays 1x, a 1824x984 TV stays 1x, and the
     // Wyse 5070's native 3840x2160 gets 3x rather than a wall of tiny text.
     s.scale = (s.height / 600).clamp(1, 3);
-    s.org_x = s.width * SAFE_PCT / 100;
-    s.org_y = s.height * SAFE_PCT / 100;
+    let pct = if s.width * 10 == s.height * 16 { PANEL_PCT } else { SAFE_PCT };
+    s.org_x = s.width * pct / 100;
+    s.org_y = s.height * pct / 100;
     s.cols = (s.width - 2 * s.org_x) / (CELL_W * s.scale);
     s.rows = (s.height - 2 * s.org_y) / (CELL_H * s.scale);
     s.col = 0;

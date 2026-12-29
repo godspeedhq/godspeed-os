@@ -182,6 +182,13 @@ const ATTR_STRIDE: usize = MAX_COLS.div_ceil(8);
 /// consumer overscan on both. On a low-overscan panel this just leaves a thin border - never lose a
 /// character to save one.
 const SAFE_PCT: usize = 5;
+/// The same on a panel that is no TV. None is 16:10, and a laptop's own screen or a monitor of that shape shows every pixel.
+const PANEL_PCT: usize = 1;
+
+/// The inset for a screen of this size, as a percentage of each edge. `kernel/src/bootcon` has the same rule.
+fn safe_pct(width: usize, height: usize) -> usize {
+    if width * 10 == height * 16 { PANEL_PCT } else { SAFE_PCT }
+}
 
 /// Console foreground, as raw 0-255 channel components. Soft green on black - the classic console look.
 const FG_RGB: (u32, u32, u32) = (0x80, 0xFF, 0x80);
@@ -460,9 +467,10 @@ fn init(s: &mut Fb, fb: Framebuffer) {
     s.width = fb.width;
     s.height = fb.height;
     s.mem = Some(fb);
-    // Inset the text area by SAFE_PCT on each edge.
-    s.org_x = s.width * SAFE_PCT / 100;
-    s.org_y = s.height * SAFE_PCT / 100;
+    // Inset the text area on each edge.
+    let pct = safe_pct(s.width, s.height);
+    s.org_x = s.width * pct / 100;
+    s.org_y = s.height * pct / 100;
     let sc = render::cell_scale(s);
     s.cols = ((s.width - 2 * s.org_x) / (CELL_W * sc)).min(MAX_COLS);
     s.rows = ((s.height - 2 * s.org_y) / (CELL_H * sc)).min(MAX_ROWS);

@@ -480,6 +480,10 @@ its own blit and **never publishes them** - a private working value is not a sec
 published one would be (Commandment III). A shell that cannot reach the console service reports the
 console unavailable rather than guessing a size.
 
+**The margin.** Text keeps 5% clear of every edge, since a TV crops the picture and says nothing of it. A 16:10 screen keeps 1%: no TV has that
+shape, so it is a laptop's own screen or a monitor. At 1280x800 that is 139 columns by 39 rows, where 5% gave 128 by 36. The kernel's boot text has
+the same rule, so the two line up.
+
 
 ### 9.8 What the hardware found that review did not
 
