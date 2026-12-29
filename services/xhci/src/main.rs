@@ -5003,7 +5003,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // The proof is `HID_UNWOKEN` reports in a row, each found after sleeping the whole slow deadline. Until
         // 2026-12-27 it was one report found on any pass an interrupt had not begun, and a pass begun by a MESSAGE
         // can find a report whose interrupt is a moment behind it: with a USB WiFi dongle's traffic arriving, the
-        // VisionFive took to polling within half a second of its interrupt working (backlog/100).
+        // VisionFive took to polling within half a second of its interrupt working (backlog/not_required/100).
         const HID_UNWOKEN: u8 = 2;
         let mut hid_unwoken = 0u8;
         let mut hid_needs_poll = false;
@@ -5119,10 +5119,11 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         }
         // THE HUBS NOBODY ELSE WATCHES (`KeptHub`). A hub with a HID behind it is probed by the HID-driven
         // scan, and the disk's hub by the disk scan when no HID is bound; each keeps its own cursor on that
-        // hub's one EP0 ring, so a second scanner there would desync it. The disk's and the WiFi dongle's
-        // hubs are left out here too, which leaves two cases no scan covers (`backlog/78`, not fixed): the
-        // disk's hub while a HID is bound elsewhere, and a hub with only the dongle behind it, which those
-        // two scans reach only where they share it. Every OTHER kept hub is watched below, from a ring made coherent here exactly
+        // hub's one EP0 ring, so a second scanner there would desync it. The disk's hub is left out here too, which
+        // leaves one case no scan covers (`backlog/78`): the disk's hub while a HID is bound elsewhere. A hub with only
+        // the WiFi dongle behind it IS watched here (Wyse, 2026-12-29: it was not, so an unplug read as a dongle that
+        // stopped answering, and plugging it back into that socket was not seen). Every
+        // OTHER kept hub is watched below, from a ring made coherent here exactly
         // as the HID hubs' rings are above: cleared, its dequeue re-pointed at the base, its cursor at 0.
         let mut watch = [false; MAX_HUBS];
         let mut kh_cur = [0usize; MAX_HUBS];
@@ -5139,8 +5140,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             let hs = hubs[h].slot;
             let by_hid = devs[..ndev].iter().any(|d| d.hub_slot == hs);
             let by_disk = disk.as_ref().is_some_and(|dk| dk.hub_slot == hs);
-            let by_radio = radio.as_ref().is_some_and(|r| r.hub_slot == hs);
-            if hs == 0 || by_hid || by_disk || by_radio { continue; }
+            if hs == 0 || by_hid || by_disk { continue; }
             let hd = hubs[h].dev;
             for off in (0..0x1000).step_by(4) {
                 dma.slices.write32(ep0_tr_off(hd) + off, 0);
@@ -6380,7 +6380,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         if !abandoned { socks.seen(&ctx, root, hp, st); }
                         // Each connected read on an untried port is said, as the disk's port says each
                         // disconnected one: an arrival that never confirms is then visible, not silent.
-                        if st == Some(true) && hp < 64 && kh_tried[h] & (1u64 << hp) == 0 {
+                        let radio_here = radio.as_ref().is_some_and(|r| r.hub_slot == hs && r.hub_port == hp as u32);
+                        if st == Some(true) && !radio_here && !socks.is_off(root, hp) && hp < 64 && kh_tried[h] & (1u64 << hp) == 0 {
                             ctx.log_fmt(format_args!(
                                 "xhci: hub slot {} port {} reads connected ({}/2)",
                                 hs, hp, kh_seen[h][hp as usize].saturating_add(1).min(2)));
@@ -6392,6 +6393,19 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                         }
                         match st {
                             // A port the walk had no room to reach (`KeptHub::starved`): connected, and not an arrival.
+                            // The WiFi dongle's own port, as in the two scans above.
+                            Some(true) if radio_here => radio_absent_seen = 0,
+                            Some(false) if radio_here => {
+                                radio_absent_seen += 1;
+                                if radio_absent_seen >= 2 {
+                                    ctx.log_fmt(format_args!(
+                                        "xhci: the WiFi dongle is gone (hub slot {} port {} reports disconnected) - re-enumerating",
+                                        hs, hp));
+                                    radio_absent_seen = 0;
+                                    announce = true;
+                                    break 'poll;
+                                }
+                            }
                             Some(true) if socks.is_off(root, hp) => {}
                             Some(true) if starved(&hubs[..nhubs], hs, hp as u32) => {}
                             Some(true) if hp < 64 && kh_tried[h] & (1u64 << hp) == 0

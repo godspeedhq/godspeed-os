@@ -130,3 +130,25 @@ that hub to the disk scan, as it must (two cursors on one EP0 ring desync it), s
 arrival arm, not yet located. The Pi 4 card of 2026-08 that showed hot-plug both ways predates the current
 scans; it does still hold there (`ae926a7c`, 2026-12-28): with the stick and the dongle on the keyboard's hub, the
 keyboard was pulled out and put back, was seen, and typed.
+
+## The dongle's own socket behind a hub (Wyse, 2026-12-29)
+
+**Seen:** the WiFi dongle, moved to a back socket, did not come back when it was plugged into that socket again. In a front socket
+it always did.
+
+**Cause:** the back socket is behind the hub on root port 6, and the front ones are root ports. A hub with only the dongle behind
+it was watched by no scan, one of the two gaps this entry left. So an unplug read as a dongle that had stopped answering, its
+socket was left alone, and nothing asked the hub again until something changed at a root port.
+
+**Fixed in `xhci`:** such a hub is watched like any other, and the dongle's own port on it reading empty twice is an unplug.
+
+**Proof, on the Wyse,** with the new `xhci` put in the running system: five plug-ins to the back socket, each found and joined to the
+network about 4 s later, and four unplugs from it each reported as removed.
+
+**Still open:**
+
+- **An unplug there takes about 7 s to be reported.** The driver first tries eight repairs on the endpoint, each waiting up to 500 ms
+  for a dongle that is gone, and only then asks the hub. A request the dongle does not answer at all should make the hub's answer come
+  first. The Pi 4's sockets are behind a hub too, so it can be tested there.
+- The disk's hub while a keyboard is bound elsewhere is still watched by no scan.
+- The keyboard behind the USB3 hub, with the boot stick in and the dongle out, is still to be tried by hand.
