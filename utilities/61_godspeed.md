@@ -344,11 +344,11 @@ Let it type? [y/N]:
 
 A package of any other kind, or for any other device, that asks to type is refused before any question.
 
-**The driver of a network card** sees everything the machine sends and receives. Its first question lists `network`, and then it is asked by itself, and
+**The driver of a network card** sees everything the machine sends and receives, and so does a package that may send to `nic-driver`. Its first question lists `network`, and then it is asked by itself, and
 `yes` does not answer that one either:
 
 ```
-bankole/mycard 0.1.0 also drives a network card: it sees everything this machine
+bankole/mycard 0.1.0 also reaches the network card: it sees everything this machine
 sends and receives over it, and could change it. An encrypted connection stays private.
 Let it carry the network? [y/N]:
 ```

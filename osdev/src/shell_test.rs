@@ -13148,6 +13148,13 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "a network card's driver is asked about on its own, and `yes` on the line does not answer it");
     let no = run!(b"n\r", 60);
     check!(no.contains("not installed") && running(&run!(b"status\r", 60), "nic-driver"), "`n` installs nothing, and nic-driver keeps its card");
+    // The same question for a package that drives nothing and may SEND to what does: `nic-driver` gives frames to whoever asks.
+    send(&mut write_half, b"godspeed install /users/default/peer-nic-0.1.0.gsp yes\r");
+    let asked = collect_until(&buf, &mut cursor, b"Let it carry the network? [y/N]:", Duration::from_secs(240)).unwrap_or_default();
+    check!(asked.contains("godspeed/peer-nic") && asked.contains("sees everything this machine"),
+           "a package that may send to nic-driver is asked about in the same way");
+    let no = run!(b"n\r", 60);
+    check!(no.contains("not installed") && !run!(b"status\r", 60).contains("godspeed/peer-nic"), "`n` installs nothing of it");
     // More memory than the card was given at boot: refused with both sizes, and nothing is stopped for it.
     let from = buf.lock().unwrap().len();
     let big = net_run!(b"godspeed install /users/default/kind-frames-0.0.9.gsp yes\r");
@@ -13163,6 +13170,10 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     // The answer has to be the PACKAGE's: one that did not start leaves the card with nic-driver, which answers as well.
     macro_rules! behind_ok { () => { ping_ok!() && running(&run!(b"status\r", 60), "godspeed/kind-frames") }; }
     check!(behind_ok!(), "and the network answers through the package");
+    // The package that answers for the card is nic-driver's to ask, and no other package's.
+    let peer = run!(b"godspeed install /users/default/peer-frames-0.1.0.gsp yes\r", 240);
+    check!(peer.contains("only `nic-driver` may ask") && !run!(b"status\r", 60).contains("godspeed/peer-frames"),
+           "a package that would send to the one that carries the network is refused");
     // Whichever of the three ends, the network comes back.
     let _ = run!(b"kill godspeed/kind-frames\r", 60);
     check!(behind_ok!(), "the package killed, it is started again and the network comes back");

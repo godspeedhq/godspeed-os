@@ -17989,10 +17989,10 @@ fn confirm_typing(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
     confirm(ctx, false, format_args!("Let it type? [y/N]: "))
 }
 
-/// The question a network card's driver is given: everything the machine says to another goes through it. Not answered by `yes` on
+/// The question a package is given that drives a network card, or may send to what does: everything the machine says to another goes through it. Not answered by `yes` on
 /// the line, for the reason [`confirm_typing`] gives.
 fn confirm_network(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
-    term::println_fmt(ctx, format_args!("{} also drives a network card: it sees everything this machine", who));
+    term::println_fmt(ctx, format_args!("{} also reaches the network card: it sees everything this machine", who));
     term::println(ctx, "sends and receives over it, and could change it. An encrypted connection stays private.");
     if yes { term::println(ctx, "(`yes` on the line does not answer this one)"); }
     confirm(ctx, false, format_args!("Let it carry the network? [y/N]: "))

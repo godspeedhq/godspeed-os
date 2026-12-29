@@ -4268,7 +4268,7 @@ fn run_driver_packages_test() {
     gsfs_layout(persist);
     // The root's one block is full with those, so these are in a directory.
     for f in ["kind-chip-0.1.0.gsp", "kind-nochip-0.1.0.gsp", "kind-bykind-0.1.0.gsp",
-              "kind-frames-0.0.9.gsp", "kind-frames-0.1.0.gsp"] {
+              "kind-frames-0.0.9.gsp", "kind-frames-0.1.0.gsp", "peer-nic-0.1.0.gsp", "peer-frames-0.1.0.gsp"] {
         let path = format!("osdev/fixtures/{f}");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         gsfs_add_file_in(persist, "users/default", f, &bytes);

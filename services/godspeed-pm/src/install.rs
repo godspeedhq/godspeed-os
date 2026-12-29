@@ -178,7 +178,7 @@ struct Plan {
 }
 
 /// What a checked release asks for, as the question shows it: `console` for an app, `device` for a driver (and
-/// `memory` when it asks for a DMA arena, `typing` when it asks to type as a keyboard does, `network` when it drives a network card), then its contract's send peers; `nothing` when there are none.
+/// `memory` when it asks for a DMA arena, `typing` when it asks to type as a keyboard does, `network` when it drives a network card or may send to what does), then its contract's send peers; `nothing` when there are none.
 fn asks_of(c: &check::Checked) -> Cell {
     let mut a = Cell::new();
     let mut first = true;
@@ -187,7 +187,7 @@ fn asks_of(c: &check::Checked) -> Cell {
     if c.kind == Kind::Driver { add("device"); }
     if c.kind == Kind::Driver && c.contract.dma_bytes > 0 { add("memory"); }
     if c.kind == Kind::Driver && c.contract.console_push { add("typing"); }
-    if c.kind == Kind::Driver && c.contract.sees_network() { add("network"); }
+    if c.contract.sees_network() { add("network"); }
     for p in c.contract.peers() { add(p); }
     if first { a = cell(format_args!("nothing")); }
     a
@@ -360,8 +360,8 @@ pub fn requests(ctx: &ServiceContext, r: &mut Rows, which: &str) {
         r.entry(&[C::S("typing"), C::S("typing into this machine, as a keyboard does"),
                   C::S("whatever it types is run as if you had typed it, at the shell or in the app on the screen")]);
     }
-    if checked.kind == godspeed_package::Kind::Driver && checked.contract.sees_network() {
-        r.entry(&[C::S("network"), C::S("everything this machine sends and receives over that card"),
+    if checked.contract.sees_network() {
+        r.entry(&[C::S("network"), C::S("everything this machine sends and receives over its network card"),
                   C::S("it could read it, and change it; an encrypted connection stays private")]);
     }
     for p in checked.contract.peers() {
@@ -421,8 +421,9 @@ pub fn install(ctx: &ServiceContext, r: &mut Rows, which: &str, grant: &str) {
             if p == "supervisor" { return r.fail("grant", p, "`supervisor` is never granted to a package"); }
             let console = p == "console" && checked.kind == godspeed_package::Kind::App;
             let device = (p == "device" || (p == "memory" && checked.contract.dma_bytes > 0)
-                || (p == "typing" && checked.contract.console_push) || (p == "network" && checked.contract.sees_network())) && checked.kind == godspeed_package::Kind::Driver;
-            if !console && !device && !checked.contract.peers().any(|q| q == p) { return r.fail("grant", p, "its contract does not request it"); }
+                || (p == "typing" && checked.contract.console_push)) && checked.kind == godspeed_package::Kind::Driver;
+            let network = p == "network" && checked.contract.sees_network();
+            if !console && !device && !network && !checked.contract.peers().any(|q| q == p) { return r.fail("grant", p, "its contract does not request it"); }
             if granted[..ng].contains(&p) { continue; }
             if ng == MAX_PEERS { return r.fail("grant", grant, "more peers than a package is given"); }
             granted[ng] = p;

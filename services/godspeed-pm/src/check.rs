@@ -62,6 +62,10 @@ pub const MAX_PEERS: usize = 8;
 /// requires (`docs/developer-services-design.md` 16.2) - a built-in's name is far shorter.
 pub const PEER_MAX: usize = godspeed_package::FULL_MAX;
 
+/// The built-in services that take a frame to send and give one that arrived to any caller: the wired card's driver, the Pi 2's USB
+/// ethernet, and the two WiFi drivers.
+pub const FRAME_SERVICES: [&str; 4] = ["nic-driver", "dwc2", "wifi-driver", "wifi-usb"];
+
 /// A sentence, bounded, for a row or a log line.
 #[derive(Clone, Copy)]
 pub struct Text { b: [u8; 160], n: usize }
@@ -160,12 +164,14 @@ impl Placement {
 
 impl Contract {
     /// The send peers it requests, in the contract's order.
-    /// Does its driver see what the machine sends and receives? A PCI device of the network class (0x02), a network device kind,
-    /// or one that says it answers for a card. The operator is asked about it by a question of its own.
+    /// Could it see what the machine sends and receives? A driver of a PCI device of the network class (0x02) or of a network
+    /// device kind, one that says it answers for a card, and ANY package that may send to one of [`FRAME_SERVICES`], which hand
+    /// frames to whoever asks. The operator is asked about it by a question of its own.
     pub fn sees_network(&self) -> bool {
         use godspeed_supcmd::hwclass;
         self.net_frames || self.pci_class.is_some_and(|c| c >> 16 == 0x02)
             || self.device_kind.is_some_and(|(k, _)| k == hwclass::NIC || k == hwclass::WIFI_SDIO)
+            || self.peers().any(|p| FRAME_SERVICES.contains(&p))
     }
     pub fn peers(&self) -> impl Iterator<Item = &str> {
         (0..self.np).map(move |i| core::str::from_utf8(&self.peers[i][..self.lens[i] as usize]).unwrap_or(""))

@@ -1379,6 +1379,9 @@ rule in the same change, with its date added to that section's History line.
 > **Why the kernel did not change.** The peer is wired by the supervisor's spawn request, which already names a service's
 > peers, and found again by the name directory, which already allows a declared peer. `nic-driver` is given the package's
 > endpoint and nothing else.
+>
+> **Who else can reach the frames.** A frame service answers whoever holds a capability to it, so a package that may send to
+> one is asked about as if it drove the card, and a package that may send to the package carrying the network is refused.
 
 ## 14.4 Supervisor API
 

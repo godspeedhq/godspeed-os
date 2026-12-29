@@ -53,7 +53,7 @@ A network card's driver sees all that the machine sends and receives, and could 
 keyboard's driver, and `yes` on the command line does not answer it:
 
 ```text
-godspeed/mycard 0.1.0 also drives a network card: it sees everything this machine
+godspeed/mycard 0.1.0 also reaches the network card: it sees everything this machine
 sends and receives over it, and could change it. An encrypted connection stays private.
 Let it carry the network? [y/N]:
 ```
@@ -62,6 +62,11 @@ It is asked of every driver of a card of the network class, whether or not it sa
 answer is kept in the package's grant as `network`, and the supervisor starts no such driver without it.
 
 A card with a DMA arena is asked about that too, as now.
+
+It is also asked of any package, of any kind, whose contract may send to a service that hands out frames (`nic-driver`, `dwc2`, `wifi-driver`,
+`wifi-usb`): such a package needs no card to read the network. And the package that answers for a card is `nic-driver`'s to ask and nobody else's: the
+supervisor does not start another package that may send to it, whichever of the two comes second. That one is a refusal and not a question, because there
+is no use for it: a program that wants the network asks `net-stack`.
 
 ## 5. The other way, and why not
 

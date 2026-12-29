@@ -38,6 +38,8 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `kind-bykind-0.1.0.gsp` | `osdev test driver-packages` | asks for its device by kind (`hw_device = "nic"`), not by class, says which card it was given and touches nothing |
 | `kind-frames-0.1.0.gsp` | `osdev test driver-packages`, `osdev test net-speed` | drives the e1000 whole and answers for it (`net_frames`), so `nic-driver` stands in front of it; its source is `kind-frames/` beside it |
 | `kind-frames-0.0.9.gsp` | `osdev test driver-packages` | the same, asking for 560 KiB of device memory: more than the card is given at boot, so it is refused |
+| `peer-nic-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `nic-driver` and does nothing: the operator is asked whether it may see the network |
+| `peer-frames-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `godspeed/kind-frames`, which it requires: refused while that one carries the network |
 | `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | drives QEMU's FTDI serial adapter (`0403:6001`) through its host with `gs::driver::bus` |
 | `kind-stick-0.1.0.gsp` | `osdev test driver-packages` | a SCSI INQUIRY to QEMU's USB stick (`46f4:0001`) through `ehci`, which the suite builds with `bind-any-class` (no image does) |
 | `kind-cfg-0.1.0.gsp` | `osdev test driver-packages` | asks for `pci_cfg`, which no package is given; install must refuse it. The CLI now refuses to package this, so it is kept as built |

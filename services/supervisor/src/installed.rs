@@ -246,11 +246,19 @@ struct Entry {
     handover: bool,
     /// Its contract declares `machine_facts`, and it can be asked: `about machine` asks it.
     tells: bool,
+    /// The packages its contract sends to, by [`name_hash`]; 0 for none.
+    asks: [u32; MAX_PEERS],
     /// The key it was started with (`gs::handover::mode`): an offer must carry it, so nobody else can make it hand over.
     key: u32,
     /// Found running, and which device it holds could not be read (`adopt_device`): the built-in drivers wait while it
     /// runs ([`Installed::held_back`]).
     unread: bool,
+}
+
+/// A package's name as a number (FNV-1a), for a list that need not hold the names. Two names that share one are refused for each
+/// other's sake, which is the safe way to be wrong; never 0.
+fn name_hash(name: &str) -> u32 {
+    name.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)).max(1)
 }
 
 impl Entry {
@@ -394,10 +402,16 @@ impl Installed {
     /// Is `task` an installed package's? Its death is this module's to answer.
     pub fn has(&self, task: &str) -> bool { self.find(task).is_some() }
 
-    /// Record whether the version of `pkg` now running answers `about machine`.
+    /// Record what the version of `pkg` now running says in its contract: whether it answers `about machine`, and which packages it
+    /// may send to.
     fn note_tells(&mut self, pkg: &str, c: &check::Contract) {
         if let Some(i) = self.find(pkg) {
-            if let Some(mut e) = self.e[i] { e.tells = c.machine_facts && c.receives; self.e[i] = Some(e); }
+            if let Some(mut e) = self.e[i] { 
+                e.tells = c.machine_facts && c.receives;
+                e.asks = [0; MAX_PEERS];
+                for (a, p) in e.asks.iter_mut().zip(c.peers().filter(|p| p.contains('/'))) { *a = name_hash(p); }
+                self.e[i] = Some(e);
+            }
         }
     }
 
@@ -707,8 +721,9 @@ impl Installed {
         let handover = self.e[slot].is_some_and(|x| x.handover);
         let key = self.e[slot].map_or(0, |x| x.key);
         let tells = self.e[slot].is_some_and(|x| x.tells);
+        let asks = self.e[slot].map_or([0; MAX_PEERS], |x| x.asks);
         let mut e = Entry { name: [0; NAME_MAX], nl: pkg.len(), version: [0; 24], vl: version.len(), restarts, utility, app, device,
-                            usb, usb_named, handover, tells, key, unread: false };
+                            usb, usb_named, handover, tells, asks, key, unread: false };
         e.name[..pkg.len()].copy_from_slice(pkg.as_bytes());
         e.version[..version.len()].copy_from_slice(version.as_bytes());
         self.e[slot] = Some(e);
@@ -823,8 +838,8 @@ impl Installed {
                 continue;
             }
             if p == NETWORK_GRANT {
-                if !driver || !checked.contract.sees_network() {
-                    return Err(text(format_args!("its grant lets it carry the network, and its contract names no network card")));
+                if !checked.contract.sees_network() {
+                    return Err(text(format_args!("its grant lets it reach the network card, and its contract asks for nothing that does")));
                 }
                 network = true;
                 continue;
@@ -846,8 +861,17 @@ impl Installed {
             if !console { return Err(text(format_args!("it is an app, and its grant does not give it the console"))); }
             req.flags |= SPAWN_FLAG_REQ_CONSOLE;
         }
-        if driver && checked.contract.sees_network() && !network {
-            return Err(text(format_args!("it drives a network card, and its grant does not let it carry the network - `godspeed install {}` asks", pkg)));
+        if checked.contract.sees_network() && !network {
+            return Err(text(format_args!("it reaches the network card, and its grant does not allow that - `godspeed install {}` asks", pkg)));
+        }
+        // THE PACKAGE THAT ANSWERS FOR A CARD IS ASKED BY [`LINK`] ALONE. Any other would be given frames that are not its own, and
+        // could send as the machine, and its operator was asked only whether it may send to a package. Refused whichever of the two
+        // starts second.
+        if let Some(p) = checked.contract.peers().find(|p| self.find(p).and_then(|i| self.e[i]).and_then(|e| e.device).is_some_and(|d| d.frames)) {
+            return Err(text(format_args!("its contract sends to {}, which carries the network, and only `{}` may ask that one", p, LINK)));
+        }
+        if let Some(other) = self.e.iter().flatten().find(|x| checked.contract.net_frames && x.name() != pkg && x.asks[..].contains(&name_hash(pkg))) {
+            return Err(text(format_args!("it carries the network, and the installed {} may send to it - only `{}` may", other.name(), LINK)));
         }
         // A built-in driver this package takes a device over from: stood down below, just before the spawn.
         let mut stood_down: Option<&'static str> = None;
