@@ -1450,7 +1450,7 @@ const SELFCHECK_WORDS: [&str; SELFCHECK_PARTS.len() + 3] = {
 const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("selfcheck", &SELFCHECK_WORDS),
     ("observe", &["now"]),
-    ("about",   &["sbom"]),
+    ("about",   &["machine", "sbom"]),
     ("session", &["forget", "clear"]),
     ("ask",     &["evidence"]),
     ("godspeed", &["search", "info", "inspect", "fetch", "list", "verify", "remove", "install", "plan", "resolve", "uninstall", "upgrade", "cleanup", "trust", "registry", "config", "check"]),
@@ -1522,7 +1522,8 @@ const PRODUCER_COLS: &[(&str, &[&str])] = &[
     // columns `examples/roster` and `build_uptime_table` build.
     ("roster",  &["name", "role", "seat"]),
     ("uptime",  &["uptime", "seconds"]),
-    ("about",   &["name", "version", "licence", "kind"]),
+    // `about sbom`, then `about machine`.
+    ("about",   &["name", "version", "licence", "kind", "part", "value", "from"]),
 ];
 
 /// Pipe stages whose first argument is a COLUMN of the row flowing into them.
@@ -6431,6 +6432,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "about" => help_block(ctx, "about", "system identity + credits", &[
             ("about", "name, version + arch, core count, creator", "about"),
+            ("about machine", "its battery, charger, lid, fan and temperatures, from the drivers that know (records in a pipe)", "about machine"),
             ("about sbom", "every component of this image: name version licence kind (records in a pipe)", "about sbom | where licence contains GPL"),
             ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
         ], true),
@@ -7169,6 +7171,11 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("remote", "off") => help_block(ctx, "remote off", "let nobody log in", &[
             ("remote off", "off now and after a reboot; a session is ended, yours too if you typed this in one", "remote off"),
         ], false),
+        ("about", "machine") => help_block(ctx, "about machine", "what this machine's own drivers know about it", &[
+            ("about machine", "power, lid and cooling, temperature; N/A where nothing here can tell", "about machine"),
+            ("about machine | where <column>=<text>", "as records: part name value from", "about machine | where name=battery | select value"),
+            ("", "an installed driver is asked when its contract says `machine_facts = true`; one that does not answer is named", ""),
+        ], true),
         ("about", "sbom") => help_block(ctx, "about sbom", "what this image is made of, and under which licences", &[
             ("about sbom", "one row a component: name version licence kind", "about sbom | paginate"),
             ("about sbom <name>", "one component, with its copyright notice", "about sbom aes"),
@@ -8530,8 +8537,9 @@ fn cmd_about(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
     match split_first(arg) {
         ("", _) => {}
         ("sbom", name) => return about_sbom(ctx, name.trim(), out),
+        ("machine", "") => return about_machine(ctx, out),
         (other, _) => {
-            term::println_fmt(ctx, format_args!("about: takes `sbom` or nothing, not '{}' (see: about help)", other));
+            term::println_fmt(ctx, format_args!("about: takes `machine`, `sbom` or nothing, not '{}' (see: about help)", other));
             return Err(ShellError::Unknown);
         }
     }
@@ -8576,6 +8584,110 @@ fn about_sbom(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellErro
     if found { return Ok(()); }
     term::println_fmt(ctx, format_args!("about: this image has no component '{}' (try: about sbom | where name contains {})", name, name));
     Err(ShellError::Unknown)
+}
+
+/// `about machine`: what the drivers of this machine know about it, under a heading for each part. A driver that did not
+/// answer is named, and the command fails.
+#[inline(never)]
+fn about_machine(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
+    let mut failed = false;
+    let Some(t) = build_machine_table(ctx, &mut failed) else { return Err(ShellError::Unknown) };
+    let mut part = "";
+    for r in 0..t.nrows() {
+        let cell = |c: usize| core::str::from_utf8(t.cell_bytes(r, c)).unwrap_or("");
+        if cell(0) != part { part = cell(0); out.line(ctx, part); }
+        out.line_fmt(ctx, format_args!("  {:<18}  {}", cell(1), cell(2)));
+    }
+    if failed { Err(ShellError::Unknown) } else { Ok(()) }
+}
+
+/// The parts of `about machine`, in order: what `gs::driver::machine` calls it, its heading, and what is always shown.
+const MACHINE_PARTS: [(gs::driver::machine::Part, &str, &[&str]); 3] = {
+    use gs::driver::machine::Part;
+    [(Part::Power, "power", &["battery", "voltage", "charger"]),
+     (Part::Cooling, "lid and cooling", &["lid", "fan"]),
+     (Part::Temperature, "temperature", &["processor", "chipset"])]
+};
+
+/// One driver's answer to `about machine`, and who gave it.
+struct Told { from: String8L, facts: gs::driver::machine::Facts }
+
+/// `about machine` as a table: `part`, `name`, `value`, `from`. Which drivers to ask is the supervisor's to say: those whose
+/// contract declares `machine_facts`. A driver that cannot tell is said on the console and never in the table, and sets `failed`.
+/// `N/A` is for what no driver told.
+#[inline(never)]
+fn build_machine_table(ctx: &ShellCtx, failed: &mut bool) -> Option<Table> {
+    use godspeed_supcmd::supcmd;
+    const ASKED: usize = 4;
+    let mut told: [Option<Told>; ASKED] = [const { None }; ASKED];
+    let mut names: [Option<String8L>; ASKED] = [const { None }; ASKED];
+    {
+        let Some(reply) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::INSTALLED]) else {
+            term::println(ctx, "about: the supervisor did not say which drivers to ask");
+            return None;
+        };
+        let b = reply.payload_bytes();
+        let (mut i, mut n) = (2usize, 0usize);
+        for _ in 0..b.get(1).copied().unwrap_or(0) {
+            let Some(l) = b.get(i).map(|&l| l as usize) else { break };
+            let (Some(name), Some(&state)) = (b.get(i + 1..i + 1 + l), b.get(i + 1 + l)) else { break };
+            i += 2 + l;
+            if state & supcmd::TELLS == 0 { continue; }
+            let shown = core::str::from_utf8(name).unwrap_or("");
+            if state & !supcmd::TELLS != 1 {
+                *failed = true;
+                term::println_fmt(ctx, format_args!("about: {} is installed and not running", shown));
+            } else if n == ASKED {
+                *failed = true;
+                term::println_fmt(ctx, format_args!("about: {} was not asked - {} drivers are asked at most", shown, ASKED));
+            } else {
+                let mut s = String8L::new();
+                s.set(name);
+                names[n] = Some(s);
+                n += 1;
+            }
+        }
+    }
+    for (to, name) in told.iter_mut().zip(names) {
+        let Some(from) = name else { break };
+        *to = machine_ask(ctx, from, failed);
+    }
+    let mut t = Table::new(&["part", "name", "value", "from"]);
+    for (part, heading, always) in MACHINE_PARTS {
+        let heading = t.intern(heading.as_bytes());
+        for d in told.iter().flatten() {
+            let mut from = Value::Empty;
+            for (p, name, value) in d.facts.each() {
+                if p != part { continue; }
+                if matches!(from, Value::Empty) { from = t.intern(d.from.as_bytes()); }
+                let (name, value) = (t.intern(name.as_bytes()), t.intern(value.as_bytes()));
+                t.add_row(&[heading, name, value, from]);
+            }
+        }
+        for want in always {
+            // `processor` is told by `processor core` too: a driver may name the place more closely.
+            let known = told.iter().flatten().any(|d| d.facts.each().any(|(p, name, _)| p == part && name.split(' ').next() == Some(*want)));
+            if known { continue; }
+            let (name, value) = (t.intern(want.as_bytes()), t.intern(b"N/A"));
+            t.add_row(&[heading, name, value, Value::Empty]);
+        }
+    }
+    Some(t)
+}
+
+/// Ask one driver, in a frame of its own: an answer is a 4 KiB message.
+#[inline(never)]
+fn machine_ask(ctx: &ShellCtx, from: String8L, failed: &mut bool) -> Option<Told> {
+    use gs::driver::machine::{Facts, QUESTION};
+    let who = core::str::from_utf8(from.as_bytes()).unwrap_or("");
+    let read = hw_ask(ctx, who, QUESTION).map(|m| Facts::read(m.payload_bytes()));
+    match read {
+        Some(Ok(facts)) => return Some(Told { from, facts }),
+        Some(Err(why)) => term::println_fmt(ctx, format_args!("about: {}: {}", who, why.as_str())),
+        None => term::println_fmt(ctx, format_args!("about: {} did not answer", who)),
+    }
+    *failed = true;
+    None
 }
 
 /// `about sbom` in a pipe: `name`, `version`, `licence`, `kind`. A version nobody states is empty.
@@ -16286,6 +16398,8 @@ fn pipe_table(ctx: &ShellCtx, cwd: &Cwd, c0: &str, arg: &str, net_list_records: 
         "find"    => build_find_table(ctx, cwd, arg),
         "observe" => build_observe_table(ctx, arg),
         "uptime"  => table_of(|| build_uptime_table(ctx)),
+        // One that did not answer is said on the console; the rows that are known flow on.
+        "about" if arg.trim() == "machine" => build_machine_table(ctx, &mut false),
         "about"   => table_of(|| build_sbom_table()),
         "jobs"    => table_of(|| build_jobs_table(ctx)),
         // `ask "<q>" | where label=verdict`: the answer's lines as records; `evidence` is a way of
@@ -16381,7 +16495,7 @@ fn pipe_produce(ctx: &ShellCtx, cwd: &Cwd, stage: &str, s: &mut Stream) -> Resul
     let net_speed_records = c0 == "net" && split_first(split_first(stage).1.trim()).0 == "speed";
     // `audio outputs` and `audio hardware` are the `audio` verbs that are tables; `status`, `info` and one
     // device in full are labelled lines.
-    let sbom_records = c0 == "about" && split_first(stage).1.trim() == "sbom";
+    let sbom_records = c0 == "about" && matches!(split_first(stage).1.trim(), "sbom" | "machine");
     let remote_records = c0 == "remote" && split_first(stage).1.trim() == "keys";
     let audio_records = c0 == "audio" && matches!(split_first(stage).1.trim(), "outputs" | "hardware");
     // `hardware` and `hardware <sections>` are a table; one device is labelled lines.
@@ -21179,7 +21293,7 @@ fn installed_utility(ctx: &ShellCtx, cmd: &str) -> Option<(String8L, bool)> {
     for _ in 0..b[1] {
         let l = *b.get(i)? as usize;
         let name = b.get(i + 1..i + 1 + l)?;
-        let state = *b.get(i + 1 + l)?;
+        let state = *b.get(i + 1 + l)? & !supcmd::TELLS;
         i += 2 + l;
         if state != installed_state::UTILITY && state != installed_state::APP { continue; }
         let n = core::str::from_utf8(name).unwrap_or("");

@@ -233,6 +233,8 @@ struct Entry {
     usb_named: Option<(u16, u16)>,
     /// The running version's contract declares `handover`: it can hand its state to a successor and end.
     handover: bool,
+    /// Its contract declares `machine_facts`, and it can be asked: `about machine` asks it.
+    tells: bool,
     /// The key it was started with (`gs::handover::mode`): an offer must carry it, so nobody else can make it hand over.
     key: u32,
     /// Found running, and which device it holds could not be read (`adopt_device`): the built-in drivers wait while it
@@ -380,6 +382,13 @@ impl Installed {
 
     /// Is `task` an installed package's? Its death is this module's to answer.
     pub fn has(&self, task: &str) -> bool { self.find(task).is_some() }
+
+    /// Record whether the version of `pkg` now running answers `about machine`.
+    fn note_tells(&mut self, pkg: &str, c: &check::Contract) {
+        if let Some(i) = self.find(pkg) {
+            if let Some(mut e) = self.e[i] { e.tells = c.machine_facts && c.receives; self.e[i] = Some(e); }
+        }
+    }
 
     /// Record whether the version of `pkg` now running can hand over, and the key it was started with.
     fn note_handover(&mut self, pkg: &str, (can, key): (bool, u32)) {
@@ -551,7 +560,8 @@ impl Installed {
             if n + 2 + name.len() > out.len() { break; }
             out[n] = name.len() as u8;
             out[n + 1..n + 1 + name.len()].copy_from_slice(name);
-            out[n + 1 + name.len()] = if x.app { 3 } else if x.utility { 2 } else { alive(ctx, x.name()) as u8 };
+            out[n + 1 + name.len()] = if x.app { 3 } else if x.utility { 2 } else { alive(ctx, x.name()) as u8 }
+                | if x.tells { godspeed_supcmd::supcmd::TELLS } else { 0 };
             n += 2 + name.len();
             count += 1;
         }
@@ -624,6 +634,7 @@ impl Installed {
                 return;
             }
         };
+        self.note_tells(pkg, &c.contract);
         if c.kind != Kind::Driver { return; }
         let holder = match (device_key(&c.contract), c.contract.usb) {
             (Some(key), _) => {
@@ -676,8 +687,9 @@ impl Installed {
         let usb_named = self.e[slot].and_then(|x| x.usb_named);
         let handover = self.e[slot].is_some_and(|x| x.handover);
         let key = self.e[slot].map_or(0, |x| x.key);
+        let tells = self.e[slot].is_some_and(|x| x.tells);
         let mut e = Entry { name: [0; NAME_MAX], nl: pkg.len(), version: [0; 24], vl: version.len(), restarts, utility, app, device,
-                            usb, usb_named, handover, key, unread: false };
+                            usb, usb_named, handover, tells, key, unread: false };
         e.name[..pkg.len()].copy_from_slice(pkg.as_bytes());
         e.version[..version.len()].copy_from_slice(version.as_bytes());
         self.e[slot] = Some(e);
@@ -966,6 +978,7 @@ impl Installed {
                 ctx.log_fmt(format_args!("supervisor: installed {} {} started ({} bytes, {} peer(s){}, checked from disk)",
                     pkg, version, checked.size, np, gave));
                 if driver && usb_host.is_none() { self.device_of(pkg, held); }
+                self.note_tells(pkg, &checked.contract);
                 Ok(((utility, app), kept, (can_hand_over, key)))
             }
             Err(e) => {

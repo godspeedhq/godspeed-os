@@ -57,6 +57,10 @@
           "type": "boolean",
           "description": "This service can hand its state to a newer version of itself and end, so an upgrade replaces it without stopping it (`gs::handover`, CLAUDE.md 2.5 amendment 2026-10-17). A declaration, not a grant: it asks for nothing. Without it, an upgrade stops the old version and starts the new one. A service's only: an app, a utility or a driver that declares it is refused (a driver because two drivers would program one device)."
         },
+        "machine_facts": {
+          "type": "boolean",
+          "description": "This driver knows something about the machine it is in - its battery, its lid, its fan, how hot it is - and answers `about machine` (`gs::driver::machine`). A declaration, not a grant: it asks for nothing. It needs `ipc_receive`, to be asked."
+        },
         "log_write": {
           "type": "boolean",
           "description": "Permission to write the kernel log: syscall 5, straight to the 16 KiB ring buffer and the serial console. NOT routed through any service - CLAUDE.md 11.4 (amendment 2026-09-04) exists to deny exactly that, so that observing a failure never depends on a service that can fail."

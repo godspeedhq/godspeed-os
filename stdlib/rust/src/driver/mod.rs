@@ -53,6 +53,7 @@ pub mod device;
 pub mod framebuffer;
 pub mod input;
 pub mod irq;
+pub mod machine;
 pub mod ports;
 pub mod power;
 pub mod registers;

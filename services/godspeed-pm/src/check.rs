@@ -113,6 +113,8 @@ pub struct Contract {
     pub usb: Option<(u16, u16)>,
     /// `handover`: it can hand its state to a newer version of itself and end (`gs::handover`).
     pub handover: bool,
+    /// `machine_facts`: it answers what it knows of the machine (`gs::driver::machine`), so `about machine` asks it.
+    pub machine_facts: bool,
     /// `pci_cfg`: it asks to read ANY PCI device's configuration space. SYSTEM-ONLY (operator, 2026-12-04): that is
     /// bus discovery, the system's job, and a driver is told where its own device is. A fetched package that asks for
     /// it is refused (`package`); a built-in is given it only where the supervisor's `SYSTEM_ONLY` names it.
@@ -229,7 +231,7 @@ fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text>
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_id: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
+                             pci_class: None, pci_id: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, machine_facts: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
                              placement: None, device_kind: None, clock_hz: 0 };
     let (mut name, mut version) = (None, None);
     let mut table = "";
@@ -284,6 +286,7 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
                 out.dma_bytes = size_of(s).ok_or_else(|| text(format_args!("contract.toml line {}: `{}` is not a size", n, s)))?;
             }
             Line::Pair("handover", Val::Bool(b)) if table == "capabilities" => out.handover = b,
+            Line::Pair("machine_facts", Val::Bool(b)) if table == "capabilities" => out.machine_facts = b,
             Line::Pair("pci_cfg", Val::Bool(b)) if table == "capabilities" => out.pci_cfg = b,
             Line::Pair("console_push", Val::Bool(b)) if table == "capabilities" => out.console_push = b,
             Line::Pair("hw_usb_class", Val::Str(s)) if table == "capabilities" => {

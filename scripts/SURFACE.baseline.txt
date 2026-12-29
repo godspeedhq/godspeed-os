@@ -46,6 +46,7 @@ contract key $.capabilities.hw_usb_class
 contract key $.capabilities.ipc_receive
 contract key $.capabilities.ipc_send
 contract key $.capabilities.log_write
+contract key $.capabilities.machine_facts
 contract key $.capabilities.pci_cfg
 contract key $.capabilities.power_off
 contract key $.capabilities.resource_mint
@@ -95,6 +96,7 @@ contract type $.capabilities.ipc_receive[] string
 contract type $.capabilities.ipc_send array
 contract type $.capabilities.ipc_send[] string
 contract type $.capabilities.log_write boolean
+contract type $.capabilities.machine_facts boolean
 contract type $.capabilities.pci_cfg boolean
 contract type $.capabilities.power_off boolean
 contract type $.capabilities.resource_mint boolean
@@ -213,6 +215,7 @@ gs driver mod device
 gs driver mod framebuffer
 gs driver mod input
 gs driver mod irq
+gs driver mod machine
 gs driver mod ports
 gs driver mod power
 gs driver mod registers
@@ -340,6 +343,22 @@ gs driver::irq struct Irq
 gs driver::irq variant Woke::Interrupt
 gs driver::irq variant Woke::Request(Message)
 gs driver::irq variant Woke::Timeout
+gs driver::machine const FACTS_MAX: usize
+gs driver::machine const QUESTION: &[u8]
+gs driver::machine enum Part derive(Clone,Copy,Debug,Eq,PartialEq)
+gs driver::machine fn answer(_:&ServiceContext,_:Cap,_:Result<&Facts,&str>)->Result<(),Error>
+gs driver::machine fn asked(_:&Message)->bool
+gs driver::machine impl impl Default for Facts
+gs driver::machine method Facts::const fn new()->Facts
+gs driver::machine method Facts::fn each(&self)->impl Iterator<Item=(Part,&str,&str)>
+gs driver::machine method Facts::fn read(_:&[u8])->Result<Facts,Why>
+gs driver::machine method Facts::fn say(&mut self,_:Part,_:&str,_:fmt::Arguments<'_>)
+gs driver::machine method Why::fn as_str(&self)->&str
+gs driver::machine struct Facts
+gs driver::machine struct Why
+gs driver::machine variant Part::Cooling
+gs driver::machine variant Part::Power
+gs driver::machine variant Part::Temperature
 gs driver::ports fn ports(_:&ServiceContext)->Option<Ports>
 gs driver::ports method Ports::fn command(&self,_:u8)->bool
 gs driver::ports method Ports::fn read(&self)->u8
@@ -1003,6 +1022,10 @@ record services/shell/src/main.rs:build_jobs_table percent
 record services/shell/src/main.rs:build_jobs_table src
 record services/shell/src/main.rs:build_jobs_table state
 record services/shell/src/main.rs:build_jobs_table total
+record services/shell/src/main.rs:build_machine_table from
+record services/shell/src/main.rs:build_machine_table name
+record services/shell/src/main.rs:build_machine_table part
+record services/shell/src/main.rs:build_machine_table value
 record services/shell/src/main.rs:build_net_list_table in_use
 record services/shell/src/main.rs:build_net_list_table link
 record services/shell/src/main.rs:build_net_list_table network
@@ -1159,6 +1182,7 @@ util name whatis
 util name where
 util name wifi
 util name write
+util sub about machine
 util sub about sbom
 util sub ask evidence
 util sub assert fails

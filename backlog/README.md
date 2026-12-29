@@ -62,6 +62,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [173](fixed/173-the-wyse-s-network-card-lost-most-of-its-first-packets.md) The Wyse's network card lost most of its first packets after a boot: FIXED, the receive settings go in before the receiver is on
 - [187](fixed/187-x201-dir-put-a-long-name-out-of-line.md) X201: `dir` put a long name out of line: FIXED
 - [188](fixed/188-x201-a-changed-driver-of-the-same-version-ran-the-old-one.md) X201: a changed driver of the same version ran the old one: FIXED
+- [189](fixed/189-x201-nothing-showed-the-battery-the-lid-or-the-heat-on-every-machine.md) X201: nothing showed the battery, the lid or the heat on every machine: FIXED
 - [186](fixed/186-x201-a-packages-long-name-did-not-fit-two-tables.md) X201: a package's long name did not fit two tables: FIXED
 - [185](fixed/185-x201-tab-did-not-complete-about-sbom.md) X201: Tab did not complete `about sbom`: FIXED
 - [183](fixed/183-x201-the-console-scrolls-slowly.md) X201: the console scrolls slowly: FIXED

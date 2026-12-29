@@ -551,7 +551,7 @@ pub fn list(ctx: &ServiceContext, r: &mut Rows) {
             let l = *b.get(i)? as usize;
             let name = b.get(i + 1..i + 1 + l)?;
             let state = *b.get(i + 1 + l)?;
-            if name == pkg.as_bytes() { return Some(state); }
+            if name == pkg.as_bytes() { return Some(state & !supcmd::TELLS); }
             i += 2 + l;
         }
         Some(0)

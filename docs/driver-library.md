@@ -111,6 +111,8 @@ and why; read them for the reasoning, not to find out what the library contains.
   every budget has passed, so a dwell cannot become a hang. `ticks` and `ticks_per_10ms` (2026-10-09)
   are the counter and its rate, for code that MEASURES in ticks - the SDK's key repeat, `xhci`'s segment
   counters, `dwc2`'s sleep-accuracy sweep - and are documented as never the way to write a wait.
+- **`machine`** - what a driver knows about the machine it is in: battery, charger, lid, fan, how hot. Its contract says
+  `machine_facts = true`, and `about machine` asks it. Not a device class: it says nothing of how a device is driven.
 - **`delay`** - holds, for gaps nothing reports the end of. `hold` spins on a calibrated clock;
   `hold_parked` sleeps first and spins the rest, for holds of tens of milliseconds. On an uncalibrated
   clock both sleep whole scheduler quanta, erring long, because a hold is a minimum.

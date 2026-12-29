@@ -193,8 +193,11 @@ pub mod supcmd {
     /// it was not installed.
     pub const UNINSTALL: u8 = b'O';
     /// Which packages has this supervisor started from the disk? Read only: `[MARKER, INSTALLED]`, answered with
-    /// `[OK, count, (len, name, running 0/1)*]`. `godspeed list installed`.
+    /// `[OK, count, (len, name, state)*]`. `godspeed list installed`. The state is 0 not running, 1 running, 2 a utility or
+    /// 3 an app, with `TELLS` added for one that answers `about machine`.
     pub const INSTALLED: u8 = b'L';
+    /// In an `INSTALLED` state: its contract declares `machine_facts` (`gs::driver::machine`).
+    pub const TELLS: u8 = 0x80;
     /// Replace a running installed package with another version WITHOUT STOPPING IT: `[MARKER, HANDOVER, "publisher/name
     /// version"]`. The supervisor checks the new version, starts it beside the running one, and tells the running one to
     /// hand over (`gs::handover`). Where either version cannot - it is not running, or a contract does not declare

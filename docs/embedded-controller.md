@@ -1,6 +1,7 @@
 # A laptop's embedded controller
 
-**Status: BUILT 2026-12-29, and working on a ThinkPad X201.** Part of `backlog/178`. The driver is a package, kept in the laptop's own repository.
+**Status: BUILT 2026-12-29, and working on a ThinkPad X201.** Part of `backlog/178`. The driver is a package, kept in the laptop's own repository,
+and `about machine` shows what it knows (`utilities/5_about.md`).
 Not seen yet: a battery in use or charging, and a closed lid.
 
 ## 1. What it is
