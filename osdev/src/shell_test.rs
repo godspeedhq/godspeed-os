@@ -3840,6 +3840,18 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
                           "dir record: bare dir is still the text listing"),
         None    => { println!("files-test: FAIL - dir /lsr timeout"); fail += 1; }
     }
+    // A name longer than the usual column: the column grows, and TYPE and SIZE stay in line for every row.
+    let _ = run!(b"mkdir /lsw\r", 10);
+    let _ = run!(b"write /lsw/a-package-with-a-long-name-0.1.gsp x\r", 10);
+    let _ = run!(b"write /lsw/s.txt x\r", 10);
+    match run!(b"dir /lsw\r", 10) {
+        Some(r) => {
+            let at = |row: &str, word: &str| r.lines().find(|l| l.trim_start().starts_with(row)).and_then(|l| l.find(word));
+            let (head, long, short) = (at("NAME", "TYPE"), at("a-package", " file ").map(|c| c + 1), at("s.txt", " file ").map(|c| c + 1));
+            check!(head.is_some() && head == long && head == short, "dir: a long name widens the column, and every row stays in line");
+        }
+        None    => { println!("files-test: FAIL - dir /lsw timeout"); fail += 1; }
+    }
     // where on the `type` column keeps only directories.
     match run!(b"dir /lsr | where type=dir\r", 12) {
         Some(r) => check!(r.contains("kids") && !r.contains("big.txt"),

@@ -24254,9 +24254,19 @@ fn cmd_dir(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], out: &mut Out) -> Result<()
     let keep = |b: u8| ctx.keep_key(b);
     let listing = {
         let mut fs = ctx.fs_waiting(&notice, &keep);
-        let r = fs.list_dir(str_of(path), |e| {
+        // The name column is as wide as the longest name, which only a look beforehand can say. It counts nothing, so the
+        // two walks cannot disagree about what is here: a name made longer in between only stands out of its column.
+        // It stops after DIR_MEASURED names, and a failure is the answer, so a dead disk is waited for once.
+        const DIR_MEASURED: usize = 512;
+        let (mut wide, mut seen) = (20usize, 0usize);
+        let looked = fs.list_dir(str_of(path), |e| {
+            wide = wide.max(e.name.len().min(64));
+            seen += 1;
+            seen < DIR_MEASURED
+        });
+        let r = looked.and_then(|_| fs.list_dir(str_of(path), |e| {
         if !header_done {
-            out.line(ctx, "  NAME                  TYPE       SIZE  MODIFIED");
+            out.line_fmt(ctx, format_args!("  {:<wide$}  TYPE       SIZE  MODIFIED", "NAME"));
             header_done = true;
         }
         // A NAME IS UNTRUSTED INPUT, AND THIS IS WHERE IT MEETS A TERMINAL.
@@ -24293,14 +24303,14 @@ fn cmd_dir(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], out: &mut Out) -> Result<()
         // stays single-valued and there is no `dir+sealed` case needing a flag of its own.
         let kind = if is_dir { "dir" } else if sealed { "seal" } else { "file" };
         if is_dir {
-            out.line_fmt(ctx, format_args!("  {:<20}  {:<4}  {:>9}  {}", name, kind, "-", when));
+            out.line_fmt(ctx, format_args!("  {:<wide$}  {:<4}  {:>9}  {}", name, kind, "-", when));
         } else {
-            out.line_fmt(ctx, format_args!("  {:<20}  {:<4}  {:>9}  {}",
+            out.line_fmt(ctx, format_args!("  {:<wide$}  {:<4}  {:>9}  {}",
                                            name, kind, SizeCol(size, exact), when));
         }
         listed += 1;
         true
-        });
+        }));
         ctx.fs_tag.set(fs.tag());
         r
     };

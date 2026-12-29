@@ -60,6 +60,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [171](fixed/171-a-quiet-cable-loses-the-frame-that-breaks-the-silence.md) A quiet cable lost the frame that broke the silence: FIXED, the receiver is restarted only when frames arrive and do not land
 - [172](fixed/172-asking-the-time-held-up-every-download-on-x86.md) Asking the time held up every download on x86: FIXED, the kernel gives its last answer again for up to 10 ms
 - [173](fixed/173-the-wyse-s-network-card-lost-most-of-its-first-packets.md) The Wyse's network card lost most of its first packets after a boot: FIXED, the receive settings go in before the receiver is on
+- [187](fixed/187-x201-dir-put-a-long-name-out-of-line.md) X201: `dir` put a long name out of line: FIXED
 - [186](fixed/186-x201-a-packages-long-name-did-not-fit-two-tables.md) X201: a package's long name did not fit two tables: FIXED
 - [185](fixed/185-x201-tab-did-not-complete-about-sbom.md) X201: Tab did not complete `about sbom`: FIXED
 - [183](fixed/183-x201-the-console-scrolls-slowly.md) X201: the console scrolls slowly: FIXED

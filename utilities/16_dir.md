@@ -92,6 +92,9 @@ usage:
 <path> = [index:]label/path | /abs | rel   (see docs/drives.md §4.1)
 ```
 
+The name column is as wide as the longest name in the listing, and never narrower than 20. A name is at most 38 characters, so a
+row always fits a screen of 80. (Only the first 512 names are measured. A longer one after them stands out of its column.)
+
 The word mixes with a path in either order: `dir bytes /projects` and `dir /projects bytes` are the
 same command. **Words, not flags** (`0_conventions.md` rule 4) -
 there is no `-lh`, because a flag is a thing you have to have been told.

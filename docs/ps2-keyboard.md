@@ -110,8 +110,12 @@ A new driver, written on `gs` alone.
 
 `hardware` lists it, with its driver and state, beside the USB devices.
 
-**The pointer comes second.** TrackPoint and touchpad share the second port. The console has no use for a pointer today, so the
-first step only keeps that port off, and leaves its place ready.
+**The pointer scrolls (2026-12-29).** The console has no pointer, so the driver turns two fingers on the touchpad, or the TrackPoint pushed with its
+middle button held, into the up and down arrows.
+
+- The X201's touchpad is a Synaptics, and the TrackPoint is wired to it and not to the controller: its bytes come inside the touchpad's packets.
+- Only a Synaptics touchpad is known. With any other pointer, QEMU's mouse among them, the keys work, the pointer is left off, and the log says so.
+- In QEMU every key was typed, and typed again after the driver was killed. On the X201 the scrolling was tried by hand.
 
 ## 6. How it is tested
 
