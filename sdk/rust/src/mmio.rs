@@ -199,3 +199,46 @@ impl Framebuffer {
         self.len == 0
     }
 }
+
+/// The device this task was granted, where that device is reached through I/O PORTS rather than registers in memory (the PC
+/// keyboard controller). A port has no page to map, so each access is a syscall (`DevicePort`, 59) the kernel makes for the
+/// task that holds the grant; the caller names no port.
+#[derive(Clone, Copy)]
+pub struct Ports(());
+
+impl Ports {
+    /// The granted device, or `None` when this task was granted none that is reached this way. Asks by reading its status,
+    /// which changes nothing.
+    pub fn granted() -> Option<Self> {
+        Self::access(0, 0).ok().map(|_| Ports(()))
+    }
+
+    /// One access: 0 reads the status, 1 the data; 2 writes the data byte, 3 the command byte.
+    fn access(op: u64, val: u8) -> Result<u8, i64> {
+        // SAFETY: integers only; the kernel checks the grant and the command before it touches the device.
+        let r = unsafe { crate::syscall::raw_syscall(59, op, val as u64, 0) };
+        u8::try_from(r).map_err(|_| r)
+    }
+
+    /// The device's status byte.
+    pub fn status(&self) -> u8 {
+        Self::access(0, 0).expect("a granted device's status")
+    }
+
+    /// The device's data byte. Reading it takes it: the status says whether there is one.
+    pub fn read(&self) -> u8 {
+        Self::access(1, 0).expect("a granted device's data")
+    }
+
+    /// Write a data byte.
+    pub fn write(&self, val: u8) {
+        Self::access(2, val).expect("a granted device's data");
+    }
+
+    /// Send the device a command byte. `false` if the kernel refused it, because the command could reach beyond this device;
+    /// nothing was sent, and the kernel says so on the serial log.
+    #[must_use = "the command was NOT sent if this is false"]
+    pub fn command(&self, cmd: u8) -> bool {
+        Self::access(3, cmd).is_ok()
+    }
+}

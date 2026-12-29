@@ -115,15 +115,21 @@ pub fn init() {
 /// **level-triggered, active-low** interrupt (the PCI INTx convention), masked per `masked`.
 /// Fixed delivery, physical destination. No-op if `init` has not mapped the IOAPIC.
 pub fn set_redir(gsi: u8, vector: u8, dest_apic: u8, masked: bool) {
+    set_line(gsi, vector, dest_apic, masked, true, true);
+}
+
+/// As `set_redir`, for a line whose trigger and polarity are not PCI's: an ISA line is an active-high edge unless the
+/// firmware says otherwise (`acpi::isa_line`).
+pub fn set_line(gsi: u8, vector: u8, dest_apic: u8, masked: bool, level: bool, active_low: bool) {
     let va = IOAPIC_VA.load(Ordering::Relaxed);
     if va == 0 {
         return;
     }
-    // Low dword: vector[7:0], delivery=fixed(000), destmode=physical(0), polarity=active-low
-    // (bit13=1), trigger=level (bit15=1), mask (bit16). High dword: dest APIC id in [31:24].
+    // Low dword: vector[7:0], delivery=fixed(000), destmode=physical(0), polarity (bit13, 1 is active-low),
+    // trigger (bit15, 1 is level), mask (bit16). High dword: dest APIC id in [31:24].
     let low = (vector as u32)
-        | (1 << 13)
-        | (1 << 15)
+        | ((active_low as u32) << 13)
+        | ((level as u32) << 15)
         | ((masked as u32) << 16);
     let high = (dest_apic as u32) << 24;
     let idx = 0x10 + 2 * gsi as u32;

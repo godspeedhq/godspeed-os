@@ -116,6 +116,10 @@ pub enum SyscallNumber {
     /// Tell a delegated resource's OWNER whether any capability to it still exists (CLAUDE.md 7.10): yes or no,
     /// never who. The kernel looks and keeps no count. Gated by ownership, as `ResourceRevoke` is.
     ResourceHeld           = 58,
+    /// One access to the device the caller was granted, where that device is reached through I/O PORTS: read its status or its
+    /// data, or write its data or a command. Gated by `DEVICE_PORT_RESOURCE`, minted with the grant and to nobody else. The caller
+    /// names no port; a command that could reach beyond the device is refused (CLAUDE.md 12.3, `docs/ps2-keyboard.md`).
+    DevicePort             = 59,
 }
 
 /// Raw syscall dispatcher - the one neutral entry every port's trap path calls (`arch/<isa>/`:
@@ -184,6 +188,7 @@ pub unsafe extern "C" fn syscall_handler(
         n if n == SyscallNumber::PowerOff as u64 => handle_power_off(arg0, arg1),
         n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
         n if n == SyscallNumber::ResourceHeld as u64 => handle_resource_held(arg0),
+        n if n == SyscallNumber::DevicePort as u64 => handle_device_port(arg0, arg1),
         _ => -1, // Unknown syscall.
     }
 }
@@ -2718,6 +2723,35 @@ fn handle_device_power(on: u64) -> i64 {
         crate::kprintln!("device-power: '{}' asked for its device {} and this machine has no control over it",
                          name, if on != 0 { "ON" } else { "OFF" });
         -1
+    }
+}
+
+/// DevicePort (59): one access to the device the caller was granted. `arg0` 0 reads its status and 1 its data; 2 writes the data
+/// byte `arg1` and 3 the command byte `arg1`. Gated by `DEVICE_PORT_RESOURCE` + WRITE. Returns the byte read (0 for a write),
+/// `CapNotHeld` (-2) without the grant, `CapInsufficientRights` (-3) for a command that reaches beyond the device, and -1 where
+/// the device has no such operation.
+///
+/// MECHANISM: access to a granted device, which for any other is a mapped page. The device is resolved by the KIND this task was
+/// granted. What a byte means is the driver's (26.10).
+fn handle_device_port(op: u64, val: u64) -> i64 {
+    if !scheduler::current_task_holds_resource(crate::capability::DEVICE_PORT_RESOURCE, Rights::WRITE) {
+        return cap_err_to_i64(CapError::CapNotHeld);
+    }
+    if val > 0xFF { return -1; }
+    let slot = scheduler::current_task_slot();
+    match crate::arch::imp::device_port::access(scheduler::task_hw_kind(slot), op, val as u8) {
+        crate::task::PortAnswer::Value(v) => v as i64,
+        crate::task::PortAnswer::Unanswered => -1,
+        crate::task::PortAnswer::Refused => {
+            // Loud, at each power of two: no correct driver sends one, and a wrong one may send it for ever (invariant 12).
+            static REFUSED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+            let n = REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                crate::kprintln!("device-port: command {:#04x} from '{}' refused - it could reach beyond the device ({} so far)",
+                                 val, scheduler::task_name(slot), n);
+            }
+            cap_err_to_i64(CapError::CapInsufficientRights)
+        }
     }
 }
 

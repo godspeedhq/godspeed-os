@@ -164,6 +164,13 @@ rule in the same change, with its date added to that section's History line.
 > **Amendment 2026-12-23 (backlog/fixed/142): `ResourceHeld` (58) joins the table.** A read of a fact only the kernel holds -
 > that a capability went with the task that held it - answered to the resource's owner alone. The text is under 7.10.
 
+> **Amendment 2026-12-29 (backlog/178): `DevicePort` (59) joins the mechanisms beside MISCIS, and a test for the next one.**
+> A laptop's keyboard controller answers at I/O ports, which only the kernel may touch. A service cannot be given the port
+> instead: the processor can open a port to a program and cannot withhold one command written to it, and this one takes the
+> machine's reset (0xFE) beside harmless commands. So whoever holds the port can reboot, and only the kernel can give the one
+> without the other: the narrowing rule of 4.4, a third time. Added to the rule: a new device brings such a mechanism facts and
+> never behaviour. That is what keeps one call that serves many devices from growing into a driver framework.
+
 ## 6.1 TCB Members
 
 > **Amendment 2026-06-12 (H1): DMA-capable drivers are no longer an unconditional TCB
@@ -573,6 +580,10 @@ rule in the same change, with its date added to that section's History line.
 > confinement for a device kind (an xHCI by kind was confined, anything else not), so `ehci`'s passthrough was a
 > kernel rule its contract could not state. A kind now carries the request's confinement bit as a PCI class does;
 > `ehci`'s contract says `hw_confine = false` and the supervisor's `UNCONFINED` records why, beside `block-driver`.
+
+> **Amendment 2026-12-29 (backlog/178): the keyboard driver may be a package.** 6.4 described the holders of `CONSOLE_PUSH` as USB
+> drivers built into the system. A built-in keyboard's driver may be an installed package (14.1), so its keys are trusted by
+> the operator's answer and not by being in the image. It holds no DMA and no way to reset the machine.
 
 ## 7.8 Capability Table Concurrency
 
@@ -1101,6 +1112,23 @@ rule in the same change, with its date added to that section's History line.
 > the shell's trust as a keyboard driver is (6.4, SEC-2). Both rows exist only in a test build until the connection
 > has a login. MISCIS-Lean's `only_shell_powers_off` and `only_shell_reboots` name the two rows.
 
+> **Amendment 2026-12-29 (backlog/178): `DevicePort`, syscall 59, and the device kind `keyboard_controller`.** The grant of a
+> device is its register window, and some devices have none: they answer at I/O ports. The syscall is that device's window, one
+> access at a time, for the task granted it. `DEVICE_PORT` (resource 21) is minted with the grant, as `DEVICE_POWER` is. The call names
+> no device and no port, so a later device of the same shape (a laptop's embedded controller is the next to be studied)
+> adds a kind and its facts and no syscall.
+>
+> **The kernel refuses a command that could reach beyond the device.** The keyboard controller's 0xFE is the machine's reset, and the kernel
+> uses it as such. The list is of what is allowed. It is a limit on authority: a command that is unwise and stays within the device is
+> the driver's business (26.10). `const` assertions hold the reset commands off the list at build time, and A19 tries all 246 others.
+>
+> **Both lines are one vector, and an edge is never masked (12.2).** An edge that comes while its IOAPIC entry is masked is
+> lost, and the controller raises no other until its byte is read, so masking on delivery would sometimes silence the keyboard for good.
+> For the same reason it cannot storm with no driver.
+>
+> Measured on the ThinkPad X201 before it was decided: 544 bytes of kernel code, no cost to any other syscall, 0.3 us for the call
+> itself; the controller takes 0.25 to 0.6 ms for each data byte or command, whoever asks (`docs/ps2-keyboard.md` 9).
+
 ## 13.2 Placement Field (Strict)
 
 > **Amendment 2026-12-14 (backlog/fixed/01): a contract says whether its core is REQUIRED or PREFERRED, and the code
@@ -1326,6 +1354,12 @@ rule in the same change, with its date added to that section's History line.
 > **Amendment 2026-12-27 (backlog/fixed/149), as built.** 14.1's "Not built yet" is removed: it is built and pinned by
 > `osdev test replace`. One narrowing found in building it is recorded there: a replacement's contract must match the
 > built-in's, and `godspeed-pm` has none, so it cannot be replaced.
+
+> **Amendment 2026-12-29 (backlog/178): one package may type.** 14.1 said an installed package is given no privilege bit. The
+> driver of the keyboard controller may now ask for `console_push`, because a keyboard that may not type is not a keyboard, and
+> because a driver is written as a package by default, by whoever has the machine. It is asked for in the signed contract, by that
+> device's driver alone, and granted by a question of its own, since whoever may type may do all that the operator can.
+> MISCIS-Lean's `installed` row carries it, and `console_typists` proves that nobody else may ever hold it but the USB hosts.
 
 ## 14.4 Supervisor API
 

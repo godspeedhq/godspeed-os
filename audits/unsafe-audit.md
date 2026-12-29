@@ -16,7 +16,7 @@ checks the file matches source". `backlog/fixed/18` recorded the gap; this close
 | File | Lines | Status |
 |------|-------|--------|
 | `sdk/rust/src/syscall.rs` | 9 | permitted (§18.1 - the syscall ABI) |
-| `sdk/rust/src/mmio.rs` | 9 | permitted (§18.1 - device registers) |
+| `sdk/rust/src/mmio.rs` | 10 | permitted (§18.1 - device registers; +1 the port-reached device, 2026-12-29) |
 | `sdk/rust/src/dma.rs` | 10 | permitted (§18.1 - DMA memory) |
 | `sdk/rust/src/adversarial.rs` | 13 | permitted (§18.1 - the red-team module) |
 | `sdk/rust/src/memory.rs` | 3 | permitted (§18.1 - a task's own memory, 2026-10-17 amendment) |
@@ -64,6 +64,20 @@ Found by the commit security review.
 | File | Lines | Why |
 |------|-------|-----|
 | `sdk/rust/src/adversarial.rs` | 12 -> 13 (+1) | `x86::log_with_direction_flag`: the SDK's `ud2` `log` trap with `std` before it and `cld` after, for A14, which requires the line to arrive whole. The module holding the x86 probes is renamed `debug_traps` -> `x86`, one arch gate still. |
+
+---
+
+## 2026-12-29 - devices reached through I/O ports: `DevicePort`, syscall 59 (backlog/178)
+
+A PC's keyboard controller answers at two I/O ports and has no window to map, so the kernel makes each access for the
+task granted it (CLAUDE.md 12.3). All of it is in the permitted `arch/` layer and the SDK's device-access file; the
+service context's floor does not move.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `arch/x86_64/device_port.rs` | new, 2 | `present`: one read of the controller's status port, which changes nothing whatever is behind it. `access`: one block of four port accesses, all to the controller's own two ports; the dispatcher checked the grant, and a command that reaches past the controller is refused before it. |
+| `arch/x86_64/interrupts.rs` | 26 -> 30 (+4) | `keyboard_isr_stub` and `keyboard_irq_handler`: the naked entry (its attribute and its `unsafe extern "C" fn`), the handler's signature, and its one `dispatch_irq` call. The shape of `ehci_msi_isr_stub`, line for line. |
+| `sdk/rust/src/mmio.rs` | 9 -> 10 (+1) | `Ports::access`: one `raw_syscall(59, ..)`, integers only and no pointer; the kernel validates the grant and the command. |
 
 ---
 
@@ -2884,8 +2898,9 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/x86_64/boot.rs | 115 | permitted |
 | arch/x86_64/context_switch.rs | 11 | permitted |
 | arch/x86_64/fb.rs | 2 | permitted |
-| arch/x86_64/interrupts.rs | 26 | permitted |
+| arch/x86_64/interrupts.rs | 30 | permitted |
 | arch/x86_64/ioapic.rs | 9 | permitted |
+| arch/x86_64/device_port.rs | 2 | permitted |
 | arch/x86_64/acpi.rs | 5 | permitted |
 | arch/x86_64/iommu.rs | 79 | permitted |
 | arch/x86_64/mod.rs | 37 | permitted |

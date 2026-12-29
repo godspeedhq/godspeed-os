@@ -26,13 +26,15 @@ def Copied (s : State) (t : TaskId) (c : Cap) : Prop :=
   ∃ u j c0, (s.tasks u).live = true ∧ (s.tasks u).caps j = some c0 ∧ c0.rid = c.rid ∧ c0.gen = c.gen ∧
     Rights.sub c.rights (c0.rights ||| ONCE) ∧ (u = t ∨ Rights.has c0.rights GRANT)
 
-/-- The seven sites where the kernel makes authority that no task held, each with its condition, read in the
+/-- The eight sites where the kernel makes authority that no task held, each with its condition, read in the
 state before the step. -/
 inductive Minted (s : State) : Cap → Prop
   /-- Every spawned task's log capability (`task/mod.rs:1592`). -/
   | logWrite : Minted s ⟨LOG_WRITE, WRITE, 0⟩
   /-- DEVICE_POWER, by the device class a spawn grants (`task/mod.rs:1924-1936`). -/
   | devicePower : Minted s ⟨DEVICE_POWER, WRITE, 0⟩
+  /-- DEVICE_PORT, by the device class a spawn grants, where the device is reached through I/O ports. -/
+  | devicePort : Minted s ⟨DEVICE_PORT, WRITE, 0⟩
   /-- A capability for a FRESH endpoint, at the counter's next generation: the new task's own (RECV, and
   SEND|GRANT to itself), and the one `SpawnImage` returns to the spawner. The endpoint was free before. -/
   | freshEndpoint {e : ResId} {r : Rights} (hfree : EpFree s e) (hr : r = RECV ∨ r = SEND ||| GRANT) :
@@ -171,11 +173,12 @@ theorem provenance_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {
     · by_cases htv : t = v
       · subst htv
         have hc' : ct i = some c := by simpa [upd, htu] using hc
-        rcases hct i c hc' with h1 | h2 | h3 | h4 | ⟨p, hp, h5⟩ | ⟨i', c0, hv', _, hic⟩ | ⟨n, r, rec, hd, hr, h7 | h7⟩
+        rcases hct i c hc' with h1 | h2 | h3 | h4 | h4p | ⟨p, hp, h5⟩ | ⟨i', c0, hv', _, hic⟩ | ⟨n, r, rec, hd, hr, h7 | h7⟩
         · subst h1; exact Or.inr Minted.logWrite
         · subst h2; exact Or.inr (Minted.freshEndpoint hfree (Or.inl rfl))
         · subst h3; exact Or.inr (Minted.freshEndpoint hfree (Or.inr rfl))
         · subst h4; exact Or.inr Minted.devicePower
+        · subst h4p; exact Or.inr Minted.devicePort
         · subst h5; exact Or.inr (Minted.delegated (hP p hp).1 (hP p hp).2)
         · exact Or.inl (copied_granted hv' (installCopy_rid hic).symm (installCopy_gen hic).symm
             (sub_or_once_of_sub (installCopy_sub hic)))
@@ -194,25 +197,26 @@ theorem provenance_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {
       exact Or.inl (copied_of_held hl' hc')
 
 /-- CAP-L7: a new task's privileges come from somewhere. A task that was not alive before a step, and is after it,
-holds a capability on a stable privilege only if it is the log capability or DEVICE_POWER (minted by rule), or some
-live task held that privilege WITH GRANT before the step, or no supervisor was alive (the kernel creating one from
+holds a capability on a stable privilege only if it is the log capability, DEVICE_POWER or DEVICE_PORT (minted by
+rule), or some live task held that privilege WITH GRANT before the step, or no supervisor was alive (the kernel creating one from
 its catalogue). A spawn passes on what the spawner may give, and never mints a privilege. -/
 theorem no_privilege_escalation {s s' : State} (hr : Reachable s) (h : Step s s') {u : TaskId} {i : Slot} {c : Cap}
     (hd : (s.tasks u).live = false) (hl : (s'.tasks u).live = true) (hc : (s'.tasks u).caps i = some c)
     (hst : c.rid ∈ stableIds) :
-    c.rid = LOG_WRITE ∨ c.rid = DEVICE_POWER ∨ (∃ t, Holds s t c.rid GRANT) ∨
+    c.rid = LOG_WRITE ∨ c.rid = DEVICE_POWER ∨ c.rid = DEVICE_PORT ∨ (∃ t, Holds s t c.rid GRANT) ∨
     (∀ v, (s.tasks v).live = true → (s.tasks v).isSup = false) := by
   rcases provenance_step h hl hc with ⟨v, j, c0, hvl, hvc, hrid, _, _, hwho⟩ | hm
   · rcases hwho with rfl | hg
     · rw [hd] at hvl; cases hvl
-    · exact Or.inr (Or.inr (Or.inl ⟨v, hvl, j, c0, hvc, hrid, hg⟩))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨v, hvl, j, c0, hvc, hrid, hg⟩)))
   · cases hm with
     | logWrite => exact Or.inl rfl
     | devicePower => exact Or.inr (Or.inl rfl)
+    | devicePort => exact Or.inr (Or.inr (Or.inl rfl))
     | freshEndpoint hfree _ => exact absurd hst (endpoint_not_stable hfree.1)
-    | delegated _ hh => exact Or.inr (Or.inr (Or.inl ⟨_, hh⟩))
+    | delegated _ hh => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hh⟩)))
     | directory hdir _ _ => exact absurd hst (endpoint_not_stable ((inv_reachable hr).dirAlive _ _ hdir).1)
     | resource hdel _ _ _ => exact absurd hst (delegated_not_stable hdel)
-    | catalogue hnone _ _ => exact Or.inr (Or.inr (Or.inr hnone))
+    | catalogue hnone _ _ => exact Or.inr (Or.inr (Or.inr (Or.inr hnone)))
 
 end MISCIS

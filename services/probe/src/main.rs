@@ -281,6 +281,7 @@ const MODE_ADV_A16:         u32 = 216; // CallDeadline bounded on the SEND leg t
 const MODE_ADV_A17:         u32 = 217; // a reply cap carries one message and cannot be copied
 const MODE_ADV_A18:         u32 = 218; // the supervisor refuses a restart from a sender without SERVICE_CONTROL
 const MODE_ADV_A18P:        u32 = 219; // ...and PACKAGE_CONTROL reaches a package command, never a restart
+const MODE_ADV_A19:         u32 = 222; // the granted port device: only the commands that stay within it
 const MODE_ADV_FAULT_DB:    u32 = 220; // ring-3 #DB (int1) → kernel kills service, never the write watch's halt
 const MODE_ADV_FAULT_TF:    u32 = 221; // trap flag set, then `syscall` → the step lands in ring 3, kills service
 
@@ -430,6 +431,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         MODE_ADV_A17         => mode_adv_a17(&ctx),
         MODE_ADV_A18         => mode_adv_a18(&ctx),
         MODE_ADV_A18P        => mode_adv_a18p(&ctx),
+        MODE_ADV_A19         => mode_adv_a19(&ctx),
         MODE_CHAOS_C2        => mode_chaos_c2(&ctx),
         MODE_CHAOS_C2_MON    => mode_chaos_c2_monitor(&ctx),
         MODE_CHAOS_C3        => mode_chaos_c3(&ctx),
@@ -2220,6 +2222,11 @@ fn mode_adv_a12(ctx: &ServiceContext) -> ! {
         ctx.log("adv: A12 FAIL - a refused deferred request left a deadline pending");
         idle(ctx);
     }
+    // The keyboard controller's reset command is a third way to reboot (DevicePort, 59), and this task holds no such device.
+    if adversarial::fuzz_syscall(59, 3, 0xFE, 0) != CAP_NOT_HELD || adversarial::fuzz_syscall(59, 0, 0, 0) != CAP_NOT_HELD {
+        ctx.log("adv: A12 FAIL - DevicePort answered a task that was granted no device");
+        idle(ctx);
+    }
     ctx.log("adv: A12 pass - reboot and power-off, now and deferred, denied without REBOOT / POWER_OFF (CapNotHeld); machine intact");
     idle(ctx)
 }
@@ -2378,6 +2385,34 @@ fn mode_adv_a18(ctx: &ServiceContext) -> ! {
         _ => { ctx.log("adv: A18 FAIL - a question from a non-holder was not answered"); idle(ctx); }
     }
     ctx.log("adv: A18 pass - the supervisor refused a restart from a sender without service_control, and answered its question");
+    idle(ctx)
+}
+
+fn mode_adv_a19(ctx: &ServiceContext) -> ! {
+    // A19 - a driver granted the keyboard controller has not been given the machine (DevicePort, 59; CLAUDE.md 12.3).
+    // The controller's port also takes commands that reset the processor. Every command value is asked for but the ten
+    // allowed ones, which would change the controller; each must be refused, and the machine still be here after. An open
+    // gate resets it at 0xFE, and the harness then sees a boot in place of the pass marker.
+    const REFUSED: i64 = -3; // cap_err_to_i64(CapInsufficientRights) - syscall/dispatch.rs
+    const ALLOWED: [u64; 10] = [0x20, 0x60, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAD, 0xAE, 0xD4];
+    let status = adversarial::fuzz_syscall(59, 0, 0, 0);
+    if !(0..=0xFF).contains(&status) {
+        ctx.log_fmt(format_args!("adv: A19 FAIL - the granted controller's status answered {}", status));
+        idle(ctx);
+    }
+    for cmd in (0u64..=0xFF).filter(|c| !ALLOWED.contains(c)) {
+        let rc = adversarial::fuzz_syscall(59, 3, cmd, 0);
+        if rc != REFUSED {
+            ctx.log_fmt(format_args!("adv: A19 FAIL - command {:#x} answered {}, not refused", cmd, rc));
+            idle(ctx);
+        }
+    }
+    // A wider value must not be cut down to an allowed byte, and an operation that does not exist does nothing.
+    if adversarial::fuzz_syscall(59, 3, 0x1_00AD, 0) != -1 || adversarial::fuzz_syscall(59, 4, 0, 0) != -1 {
+        ctx.log("adv: A19 FAIL - a value past a byte or an unknown operation was accepted");
+        idle(ctx);
+    }
+    ctx.log("adv: A19 pass - the granted controller answers, and all 246 commands outside its own were refused; machine intact");
     idle(ctx)
 }
 

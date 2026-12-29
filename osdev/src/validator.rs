@@ -642,6 +642,16 @@ static ADV_TESTS: &[TestSpec] = &[
             timeout_secs: 30,
         },
     },
+    TestSpec {
+        id: "A19", name: "a_keyboard_driver_cannot_reset_the_machine",
+        spec_ref: "§3.1, §12.3; DevicePort - arch/x86_64/device_port.rs keyboard_command_allowed",
+        kind: TestKind::WatchSerial {
+            expect:       &["adv: A19 pass"],
+            // A refused spawn is a test that did not run, which no timeout should have to say.
+            fail_on:      &["KERNEL PANIC", "adv: A19 FAIL", "spawn 'adv-a19' refused"],
+            timeout_secs: 30,
+        },
+    },
 ];
 
 // ---------------------------------------------------------------------------
@@ -2478,9 +2488,12 @@ fn run_one(test: &TestSpec, image: &Path) -> TestOutcome {
 /// The test is a subsequence within a bounded window: every byte of `expect`, in order, inside a
 /// span no longer than `expect.len()` plus a slack for the interleaved bytes. That is loose enough
 /// to catch a real splice and tight enough not to fire on unrelated text.
-fn spliced_match(content: &str, expect: &str) -> bool {
+///
+/// It returns the text it matched, and the caller PRINTS it, because this is a guess: sibling lines can hold the needle
+/// between them. `adv: A1` of one line and `9 pass` two lines on once read as `adv: A19 pass`, for a probe that never ran.
+fn spliced_match(content: &str, expect: &str) -> Option<String> {
     let need: Vec<char> = expect.chars().collect();
-    if need.len() < 8 { return false; }
+    if need.len() < 8 { return None; }
 
     // The discriminator is the number of GAPS, not the length of the match.
     //
@@ -2518,10 +2531,10 @@ fn spliced_match(content: &str, expect: &str) -> bool {
             i += 1;
         }
         if n == need.len() && gaps > 0 && gaps <= MAX_GAPS && inserted <= MAX_INSERTED {
-            return true;
+            return Some(hay[start..i].iter().collect());
         }
     }
-    false
+    None
 }
 
 fn poll_serial(
@@ -2585,23 +2598,22 @@ fn poll_serial(
             // Name a SPLICED line as spliced. Otherwise a corrupted-but-present line reads as a
             // missing one, and the reader goes hunting for a kernel bug that is not there.
             let spliced: Vec<String> = missing.iter()
-                .filter(|e| spliced_match(&content, e))
-                .map(|e| format!("\"{e}\""))
+                .filter_map(|e| spliced_match(&content, e).map(|found| format!("\"{e}\" in {found:?}")))
                 .collect();
             let absent: Vec<String> = missing.iter()
-                .filter(|e| !spliced_match(&content, e))
+                .filter(|e| spliced_match(&content, e).is_none())
                 .map(|e| format!("\"{e}\""))
                 .collect();
             if absent.is_empty() {
                 return TestOutcome::Fail(format!(
-                    "SERIAL SPLICE, not a property failure: {} was PRINTED but corrupted mid-write by a concurrent writer (audits/kernel-audit.md Audit 10). Serial: {}",
+                    "not seen whole, but found in pieces: {}. If that is ONE line broken into, it is a serial splice and not a property failure (audits/kernel-audit.md Audit 10); if it is several whole lines, the test never printed it. Serial: {}",
                     spliced.join(", "), path.display()
                 ));
             }
             let mut msg = format!("timeout - lines not seen: {}", absent.join(", "));
             if !spliced.is_empty() {
                 msg.push_str(&format!(
-                    " (and SPLICED, printed but corrupted: {} - audits/kernel-audit.md Audit 10)",
+                    " (and found in pieces, perhaps a serial splice: {} - audits/kernel-audit.md Audit 10)",
                     spliced.join(", ")));
             }
             return TestOutcome::Fail(msg);

@@ -942,13 +942,18 @@ for a built-in driver, as a PREFERENCE that falls back to round-robin.
    ask for too, behind an operator question at install, or system-only with its reason recorded here. Decided so
    far: `PCI_CFG` is system-only (operator, 2026-12-04). It reads ANY device's configuration space, which is bus
    discovery, the system's job; a driver for one device is told where its own device is and needs no more.
-   `hw-enumerator` is its one holder, and the only exception this checklist has.
+   `hw-enumerator` is its one holder, and the only exception this checklist has. `CONSOLE_PUSH` was system-only until
+   2026-12-29. A package may now ask for it (`console_push = true`) as the driver of the keyboard controller and as
+   nothing else, and the operator is asked about it by itself (CLAUDE.md 14.1).
 4. No device a contract cannot name. Decided (operator, 2026-12-04): a FIXED device - a block on the board no bus
    enumerates - is named by KIND, `hw_device`, and that is open to contributors, approved at install like a PCI
    class. The schema already had the key and every such driver's contract already used it; the supervisor's
    reader now acts on it (`audio_pwm`, `wifi_sdio`, `framebuffer`, `dwc2`, `nic`, `xhci`, `ehci`), the kernel
    resolves the window from what it knows of the board as it always did, and a package that names a kind takes
-   that device over from its in-tree driver exactly as for a PCI class.
+   that device over from its in-tree driver exactly as for a PCI class. A device that answers at I/O PORTS has no
+   window to map; its registers are `gs::driver::ports`, one access at a time through the kernel, which refuses a
+   command that would reach past the device (2026-12-29, `docs/ps2-keyboard.md`). The first is a PC's keyboard
+   controller, kind `keyboard_controller`.
 5. No board word (`mode`) and no `build.rs` fact deciding its grant. A driver that must tell boards apart asks
    the board: InspectKernel query 30, `gs::driver::device::soc` (operator, 2026-12-04), which names the
    system-on-chip - BCM2836, BCM2711, JH7110 or none - from what each port is built for or reads from its device

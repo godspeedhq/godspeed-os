@@ -52,6 +52,7 @@ theorem not_minted : ¬ Minted st2 imageCap := by
   cases hm with
   | logWrite => exact absurd (congrArg Cap.rid hc) (by decide)
   | devicePower => exact absurd (congrArg Cap.rid hc) (by decide)
+  | devicePort => exact absurd (congrArg Cap.rid hc) (by decide)
   | freshEndpoint hfree _ =>
     have := congrArg Cap.rid hc; simp only [imageCap] at this; subst this
     exact image_spawn_not_endpoint hfree.1

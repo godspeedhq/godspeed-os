@@ -328,6 +328,12 @@ pub fn fb_extra_page_flags() -> page_tables::PageFlags {
     page_tables::PageFlags::PWT
 }
 
+/// Devices reached through I/O ports (`DevicePort`, syscall 59): none on this port. `arch/x86_64/device_port.rs` has them.
+pub mod device_port {
+    pub fn access(_kind: u32, _op: u64, _val: u8) -> crate::task::PortAnswer { crate::task::PortAnswer::Unanswered }
+    pub fn route(_kind: u32, _core_id: u32) {}
+}
+
 pub mod interrupts {
     pub use crate::task::scheduler::Armed;
     /// This arch has no sub-tick one-shot wired up, so every request falls through to the tick path -
@@ -353,6 +359,7 @@ pub mod interrupts {
     /// is what makes that task receive the device's interrupts. `&[]` therefore means "this arch
     /// routes nothing for that class", which is a refusal, not a default.
     pub const DWC2_VECTORS: &[u8] = &[];
+    pub const KEYBOARD_VECTORS: &[u8] = &[];
     pub const SOC_NIC_VECTORS: &[u8] = &[];
     pub const EHCI_MSI_VECTOR: u8 = 0x29;
     pub fn enable_interrupts() {}                            // msr daifclr

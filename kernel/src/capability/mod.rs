@@ -184,6 +184,12 @@ pub const POWER_OFF_RESOURCE: ResourceId = ResourceId(19);
 /// bit, delegatable. What a package is, and what starting one means, the kernel never learns (26.10).
 pub const PACKAGE_CONTROL_RESOURCE: ResourceId = ResourceId(20);
 
+/// Authority to use the one device the holder was granted that is reached through I/O PORTS (`DevicePort`, syscall 59).
+/// From the device GRANT and never a privilege bit, as DEVICE_POWER is: a port has no page to map, so this is what a register
+/// window is to any other driver. The arch layer names the ports and refuses a command that reaches past the device
+/// (`arch/x86_64/device_port.rs`, `docs/ps2-keyboard.md`).
+pub const DEVICE_PORT_RESOURCE: ResourceId = ResourceId(21);
+
 pub fn init() {
     table::init_global();
     // Register stable kernel resources (generation 0 forever - §7.5).
@@ -207,5 +213,6 @@ pub fn init() {
     table::register_resource(CPU_CLOCK_RESOURCE);
     table::register_resource(POWER_OFF_RESOURCE);
     table::register_resource(PACKAGE_CONTROL_RESOURCE);
+    table::register_resource(DEVICE_PORT_RESOURCE);
     crate::kprintln!("capability: subsystem ready");
 }

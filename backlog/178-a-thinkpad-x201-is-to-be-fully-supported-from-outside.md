@@ -19,7 +19,8 @@ The hardware list and the findings live in that repository. This entry holds wha
 2. **A public way to reach and start a machine.** The console and network boot scripts are in `scripts/`, and the console needs Windows
    for a serial port.
 3. **Devices that are neither PCI nor USB.** The built-in keyboard is one, and does nothing today: `docs/ps2-keyboard.md`
-   is its design, waiting for a decision.
+   is its design, decided 2026-12-29. The kernel's part is `DevicePort` (59) and the kind `keyboard_controller`, and a package may
+   ask to type. The driver is next.
 4. **Honest words for a device nothing drives.** `hardware` calls `nic-driver` running on a chip it does not know, and `net`
    says there is no cable.
 5. **Both EHCI controllers.** One is driven, and the device on it does not answer.

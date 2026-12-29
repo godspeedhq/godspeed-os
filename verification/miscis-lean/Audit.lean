@@ -279,6 +279,7 @@ open MISCIS
 #print axioms only_shell_reboots
 #print axioms service_control_holders
 #print axioms package_control_holders
+#print axioms console_typists
 #print axioms godspeed_pm_cannot_kill
 #print axioms keyboard_readers
 #print axioms MISCIS.Tests.Grants.reach_shell

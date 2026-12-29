@@ -1,8 +1,7 @@
 # A laptop's built-in keyboard
 
-**Status: DESIGN, 2026-12-29. A prototype of the kernel call was built to measure it (section 9), and is not to be merged.** Two
-decisions are the operator's (section 7).
-Part of `backlog/178`.
+**Status: DECIDED 2026-12-29, OPEN. The kernel's part is built; the driver is not.** The prototype that measured the call (section 9) is not
+part of it. Part of `backlog/178`.
 
 ## 1. What is missing
 
@@ -34,8 +33,9 @@ cannot be given it by another name.
 |---|---|
 | The driver in the kernel | No. Drivers are services (CLAUDE.md 4.4) |
 | Let the driver execute port instructions itself, with the processor's per-task port map | No. The map can allow a port, and not a command. It cannot stop 0xFE |
+| The kernel opens the ports to one trusted service, which serves the drivers over IPC | No. IPC is fast enough; authority is the trouble. The kernel must still change to open a port, and that service would hold the reset, for ever and for every driver, where today only the shell can reboot |
 | The kernel reads the chip on each interrupt and passes the key code along | No new call, and the least a driver could hold. But the kernel sets up and reads the chip itself, which is more device work in the kernel, and the TrackPoint and touchpad need commands sent to them, so the call would follow anyway |
-| The kernel does the port access for a service that was granted the device | **Recommended** |
+| The kernel does the port access for a service that was granted the device | **Chosen** |
 
 This is the rule of CLAUDE.md 4.4: a kernel mechanism that narrows an all-powerful channel is smaller than giving the channel away.
 
@@ -44,8 +44,10 @@ This is the rule of CLAUDE.md 4.4: a kernel mechanism that narrows an all-powerf
 **One new device kind, the keyboard controller.** A spawn request names it as it names the framebuffer: by kind, never by port.
 It exists only where the machine says so: the ACPI table's flag for an 8042 (FADT offset 109, bit 1), and a status that does not
 read as all ones, which is what an absent port gives. Asked for on any other machine, the spawn is refused.
+A table older than ACPI 2.0 has no such flag and reads as zero, so there the port alone answers. QEMU's usual machine is one.
 
-**One new system call, the next free number, 59.** It acts on the caller's granted device and on nothing else:
+**One new system call, `DevicePort`, 59.** It acts on the caller's granted device and on nothing else, and names no device, so
+a later one that answers at ports needs a kind and its facts, and no call of its own:
 
 | Operation | What it does |
 |---|---|
@@ -63,23 +65,39 @@ controller (0xAA) and each port (0xAB, 0xA9), turn each port on and off (0xAE, 0
 controller and what is plugged into it. It is a list of what is allowed because a controller may have commands nobody wrote down, and
 an unknown one must count as unsafe.
 
-**Two interrupts for one device.** Lines 1 and 12 are routed to the driver's endpoint as a PCI device's is. They differ in one
-way: a PCI line is held until the device is served, and these are a single pulse. So nothing is masked on delivery, and the driver
-empties the controller each time it is woken. Where firmware moves a line, the ACPI interrupt table says so and is followed.
+**Two lines, one interrupt.** Lines 1 and 12 are routed to the driver's endpoint as one vector, because the status byte says which port
+a byte came from. They differ from a PCI line in one way: that one is held until the device is served, and these are a single
+pulse. A pulse that comes while a line is masked is lost, and the controller sends no other until its byte is read. So they are never
+masked, and the driver empties the controller each time it is woken. Where firmware moves a line, the ACPI interrupt table says
+so and is followed.
 
-**When the driver dies**, both lines are masked, as any driver's are.
+**When the driver dies**, a byte waits in the controller, and it sends no more. Nothing can storm, so there is nothing to mask. The next
+driver empties it.
 
-Other ports answer that they have no such device. The kernel learns nothing about keys.
+Other ports answer that they have no such device. The kernel knows that there is a keyboard controller, at which ports, and which
+commands stay within it. It does not know what a key, a TrackPoint or a touchpad is, or what any byte means.
 
 **Is it a seventh responsibility?** No. It is access to a granted device, and interrupt routing, both of which the kernel already does.
 It is a wider surface, by one call and one device kind, so CLAUDE.md 4.4 and 12.3 are amended and the Commandments baseline records it.
+
+**The questions it was held to:**
+
+| Question | Answer |
+|---|---|
+| Does the call know which device it serves? | No. The kernel does: one file in `arch/` holds each such device's ports, lines and allowed commands |
+| Is access by capability? | Yes, minted with the device grant, and it cannot be asked for by itself |
+| Do isolation and the invariants hold? | One device to a grant, and no DMA. MISCIS-Lean proves the grant is made only at a spawn, and who may type |
+| Is it mechanism? | Yes, while the list only bounds reach. A command that is unwise and stays within the device must be allowed |
+| Do other devices gain from it? | Any that answers at ports. Each needs an entry in that file, and no new call |
+| Must it be the kernel? | For the refusal, yes. The processor can open a port to a program, and cannot withhold one command written to it |
+| Does a new device add facts, or behaviour? | It must be facts only. One that needs the kernel to wait, retry or choose is not to be added this way |
 
 ## 5. The driver's part
 
 A new driver, written on `gs` alone.
 
-- **gs::driver gains the matching piece:** status, data and command, with waits bounded by time. A refused command is an
-  error the author sees, not silence.
+- **`gs::driver::ports` is the matching piece:** status, data and command. A refused command answers `false`, which the
+  author must look at. `gs::driver::irq` and `gs::driver::wait` do the waiting, as for any driver.
 - **It asks for** its device, the right to log, and the right to type into the console. No DMA, so it cannot reach memory that is not
   its own, on any machine. That makes it a safer keyboard driver than any USB one here.
 - **It turns the controller's key codes into the same report a USB keyboard sends**, and hands that to the decoder the USB drivers
@@ -106,25 +124,27 @@ first step only keeps that port off, and leaves its place ready.
 
 QEMU first, and the kernel and the driver are carded together, since neither can be seen without the other.
 
-## 7. Decisions for the operator
+## 7. The decisions
 
-**A. The new system call and device kind.** Recommended. It is the smallest grant that gives a keyboard and not a reset button.
+**A. The new system call and device kind: yes.** It is the smallest grant that gives a keyboard and not a reset button. It is to serve the
+embedded controller too (section 8), once its commands are understood.
 
-**B. A package, and what it may hold.** Recommended: **a package**, made as any contributor would make it: the `godspeed` command line,
+**B. A package, and what it may hold: a package, which may type.** It is made as any contributor would make it: the `godspeed` command line,
 `godspeed-gdcs`, the public interfaces, and the registry. An earlier version of this page advised building it in. Two things were in the
 way, and both have an answer:
 
 - *A package needs a keyboard to be installed.* Once only, and the serial or network console does it. It starts at every boot after.
-- *A keyboard driver can type commands, which is all that the person at the machine can do. No package may hold that today.* It would be allowed for a
-  package that asks for the keyboard controller, and for no other, with an install question of its own that says so in plain words.
-  This is trust handed to a publisher, so it is a decision and not a detail.
+- *A keyboard driver can type commands, which is all that the person at the machine can do. No package could hold that.* It is allowed for a
+  package that asks for the keyboard controller (`hw_device = "keyboard_controller"`, `console_push = true`), and for no other, with
+  an install question of its own that says so in plain words. This is trust handed to a publisher.
 
 A disk erased, or a machine with no disk, has no built-in keyboard until the package is installed again.
 
 ## 8. What this does not cover
 
-- **Battery, lid, fan, brightness and volume keys, ThinkLight.** They sit behind a different controller, on other ports. The same
-  shape should serve, with a list of its own, but its commands can affect cooling and power, so it needs its own design.
+- **Battery, lid, fan, brightness and volume keys, ThinkLight.** They sit behind the embedded controller, on other ports. The same
+  call is to serve it, with a kind and a list of its own. Its commands can affect cooling and power, so that list is studied and
+  shown before it is opened, and how it signals an event is not known yet.
 - **Keyboards on I2C**, which newer laptops use.
 - **Layouts other than US.** The shared decoder is US only, for USB keyboards too.
 

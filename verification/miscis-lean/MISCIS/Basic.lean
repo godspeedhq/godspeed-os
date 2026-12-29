@@ -124,11 +124,13 @@ def DEVICE_POWER    : ResId := 17
 def CPU_CLOCK       : ResId := 18
 def POWER_OFF       : ResId := 19
 def PACKAGE_CONTROL : ResId := 20
+def DEVICE_PORT     : ResId := 21
 
 /-- Every stable resource. -/
 def stableIds : List ResId :=
   [LOG_WRITE, SPAWN, CONSOLE_READ, CONSOLE_PUSH, INTROSPECT, SERVICE_CONTROL, RESOURCE_MINT, REBOOT,
-   ACQUIRE_ANY, GPIO, FIRE_IRQ, IMAGE_SPAWN, PCI_CFG, DEVICE_POWER, CPU_CLOCK, POWER_OFF, PACKAGE_CONTROL]
+   ACQUIRE_ANY, GPIO, FIRE_IRQ, IMAGE_SPAWN, PCI_CFG, DEVICE_POWER, CPU_CLOCK, POWER_OFF, PACKAGE_CONTROL,
+   DEVICE_PORT]
 
 /-- `SUPERVISOR_DELEGATABLE`, `task/mod.rs:1109-1122`: the privileges the supervisor may pass to a child.
 IMAGE_SPAWN is deliberately absent (CLAUDE.md 14.1, step C). -/

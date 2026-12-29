@@ -127,11 +127,12 @@ theorem once_step {s s' : State} (h : Step s s') {t : TaskId} {i : Slot} {c : Ca
       · subst htv
         have hc' : ct i = some c := by simpa [upd, htu] using hc
         exfalso
-        rcases hct i c hc' with h1 | h2 | h3 | h4 | ⟨p, _, h5⟩ | ⟨_, _, _, hno, hic⟩ | ⟨n, r, rec, _, _, h7 | h7⟩
+        rcases hct i c hc' with h1 | h2 | h3 | h4 | h4p | ⟨p, _, h5⟩ | ⟨_, _, _, hno, hic⟩ | ⟨n, r, rec, _, _, h7 | h7⟩
         · subst h1; exact absurd ho (by (try dsimp only); decide)
         · subst h2; exact absurd ho (by (try dsimp only); decide)
         · subst h3; exact absurd ho (by (try dsimp only); decide)
         · subst h4; exact absurd ho (by (try dsimp only); decide)
+        · subst h4p; exact absurd ho (by (try dsimp only); decide)
         · subst h5; exact privRight_no_once p ho
         · exact installCopy_no_once hic hno ho
         · subst h7; exact absurd ho (by (try dsimp only); decide)

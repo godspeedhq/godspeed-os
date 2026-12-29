@@ -46,6 +46,7 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("adv-a17", 217, true, 0, None, &[]),
     ("adv-a18", 218, true, 0, None, &[]),
     ("adv-a18p", 219, true, 0, None, &[]),
+    ("adv-a19", 222, true, 0, None, &[]),
     ("adv-a2", 81, false, 0, None, &[]),
     ("adv-a3", 82, false, 4, None, &[]),
     ("adv-a4", 83, true, 0, None, &[]),
@@ -285,7 +286,13 @@ pub fn privileges_of(name: &str) -> u32 {
 /// probe names a CLASS and the kernel supplies the number it assigned - the same rule every driver
 /// follows, which is what let this stop being a name the kernel had to know.
 pub fn hw_class_of(name: &str) -> u32 {
-    if name == "probe-11a" { godspeed_sdk::service_context::hwclass::TEST_IRQ } else { 0 }
+    use godspeed_sdk::service_context::hwclass;
+    match name {
+        "probe-11a" => hwclass::TEST_IRQ,
+        // The real controller: on a machine without one the kernel refuses the spawn, and says so.
+        "adv-a19" => hwclass::KEYBOARD_CONTROLLER,
+        _ => 0,
+    }
 }
 
 /// Does this probe need its peer caps minted WITH `GRANT`?

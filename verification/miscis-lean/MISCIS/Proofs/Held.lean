@@ -58,6 +58,7 @@ theorem gone_step {f f' : FState} (hI : Inv f.c) {r : ResId} {g : Nat} {rec : Re
       cases hm with
       | logWrite => exact hnst (by decide)
       | devicePower => exact hnst (by decide)
+      | devicePort => exact hnst (by decide)
       | freshEndpoint hfree _ => exact hnep hfree.1
       | delegated hp _ =>
         rcases hp with hp | hp

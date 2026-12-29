@@ -3,8 +3,8 @@
   COMMANDMENTS.baseline.toml [kernel.service_grants]. Do not edit: the build compares this file with the
   baseline and fails on any difference.
 
-  One `Row` per spawn row Commandment VII pins, and `installed` for an installed package (no privilege;
-  the keyboard for an app whose grant names the console). `pinned` is each row's privileges: `priv:X`,
+  One `Row` per spawn row Commandment VII pins, and `installed` for an installed package (the keyboard,
+  for an app whose grant names the console; typing, for the keyboard controller's driver whose grant names it). `pinned` is each row's privileges: `priv:X`,
   and `flag:REQ_CONSOLE` as CONSOLE_READ. MISCIS/Grants.lean proves what a run may make of them.
 
   `peerNames` is each row's `peer:` pins, every name numbered (`Nm`, `supervisor` being SUPERVISOR_NAME);
@@ -77,7 +77,7 @@ def pinned : Row → List ResId
   | .godspeed_pm => [PACKAGE_CONTROL]
   | .greet => []
   | .hw_enumerator => [PCI_CFG]
-  | .installed => [CONSOLE_READ]
+  | .installed => [CONSOLE_PUSH, CONSOLE_READ]
   | .net_stack => [RESOURCE_MINT]
   | .nic_driver => []
   | .observe => [INTROSPECT]

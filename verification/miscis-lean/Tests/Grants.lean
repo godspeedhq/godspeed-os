@@ -83,7 +83,7 @@ theorem gstep2 : GStep g1 g2 := by
     split at h
     · cases h; exact Or.inl rfl
     · split at h
-      · cases h; exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨POWER_OFF, by simp, by simp [privRight]; decide⟩))))
+      · cases h; exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨POWER_OFF, by simp, by simp [privRight]; decide⟩)))))
       · cases h
   · decide
   · intro p hp; simp only [List.mem_singleton] at hp; subst hp; decide

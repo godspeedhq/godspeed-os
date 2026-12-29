@@ -121,7 +121,7 @@ T11 to T13 make claims of their own and have rows.
 | B9 | a 4 KiB message copy | outside | | a measured number |
 | B10 | a scheduler decision | outside | | a measured number |
 
-## Adversarial (A1 to A18)
+## Adversarial (A1 to A19)
 
 | Test | Claim | Status | Lean | Not covered, or why outside |
 |---|---|---|---|---|
@@ -143,6 +143,7 @@ T11 to T13 make claims of their own and have rows.
 | A16 | `CallDeadline` returns on its deadline | outside | | time is not modelled |
 | A17 | a reply capability carries one message | proved | `once_step`, `spent_sends_nothing`, `Tests.Once.no_duplicate` | |
 | A18 | a task without `service_control` cannot have the supervisor restart a service | partly | `controls_flag_honest`, `queued_flag_honest` | the stamp the supervisor reads is proved honest; the supervisor's refusal is its code, reviewed and run by A18 |
+| A19 | the keyboard controller's driver cannot reset the machine | partly | `only_shell_reboots`, `provenance_step` | who can hold `REBOOT` is proved, and that the device grant is made only at a spawn; which commands the kernel sends is `device_port.rs`, checked at build time and run by A19 |
 
 ## Chaos (C1 to C7)
 

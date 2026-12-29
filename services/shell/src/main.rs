@@ -9230,6 +9230,7 @@ fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
         hwclass::FRAMEBUFFER => ("display", "framebuffer", "framebuffer"),
         hwclass::AUDIO_PWM   => ("soc", "audio-pwm", "audio jack (PWM)"),
         hwclass::WIFI_SDIO   => ("soc", "wifi-sdio", "WiFi (SDIO)"),
+        hwclass::KEYBOARD_CONTROLLER => ("soc", "keyboard-controller", "keyboard controller"),
         _ => return None,
     })
 }
@@ -17567,14 +17568,16 @@ fn install_one(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &mu
     let agreed = if peers.is_empty() {
         confirm(ctx, yes, format_args!("{} asks for nothing (no peers, no privilege) and {}. {}? [y/N]: ", head, when, act))
     } else {
-        confirm(ctx, yes, format_args!("{} asks for: {} (no privilege) and {}. {} and grant them? [y/N]: ",
-            head, Commas(peers), when, act))
+        confirm(ctx, yes, format_args!("{} asks for: {}{} and {}. {} and grant them? [y/N]: ",
+            head, Commas(peers), if peers.split(',').any(|p| p == "typing") { "" } else { " (no privilege)" }, when, act))
     };
     if !agreed {
         term::println_fmt(ctx, format_args!("godspeed: {} not {}", spec, if from.is_some() { "upgraded" } else { "installed" }));
         return true;
     }
-    if peers.split(',').any(|p| p == "memory") && !confirm_dma(ctx, release, yes) {
+    if (peers.split(',').any(|p| p == "memory") && !confirm_dma(ctx, release, yes))
+        || (peers.split(',').any(|p| p == "typing") && !confirm_typing(ctx, release, yes))
+    {
         term::println_fmt(ctx, format_args!("godspeed: {} not {}", spec, if from.is_some() { "upgraded" } else { "installed" }));
         return true;
     }
@@ -17593,6 +17596,14 @@ fn confirm_dma(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
     term::println(ctx, "Where no IOMMU confines the device - every Raspberry Pi and the VisionFive, an Intel PC, and");
     term::println(ctx, "any device the kernel leaves unconfined - its driver can then read and write all of this");
     confirm(ctx, yes, format_args!("machine's memory. Grant it DMA memory? [y/N]: "))
+}
+
+/// The second question the driver of a built-in keyboard is given. A keyboard's keys are commands (CLAUDE.md 6.4, SEC-2),
+/// so whoever may type may do anything the operator can, and that is said before it is granted.
+fn confirm_typing(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
+    term::println_fmt(ctx, format_args!("{} also asks to type into this machine, as a keyboard does.", who));
+    term::println(ctx, "Whatever it types is run as if you had typed it, so grant this only to a keyboard driver");
+    confirm(ctx, yes, format_args!("you trust. Let it type? [y/N]: "))
 }
 
 /// The most packages one plan installs, its own included (the package manager's `PLAN_MAX` and the package).
@@ -17710,12 +17721,15 @@ fn install_plan(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &m
         term::print_fmt(ctx, format_args!("  {:<28} {:<9} {:<10} asks for: {}", r.pkg(), r.ver(), r.kind(), r.asks()));
         if r.bl > 0 { term::println_fmt(ctx, format_args!("   (needed by {})", r.by())); } else { term::println(ctx, ""); }
     }
-    if !confirm(ctx, yes, format_args!("Install all {} and grant them? (no privilege) [y/N]: ", n)) {
+    let typing = rows[..n].iter().any(|r| r.asks().split(", ").any(|p| p == "typing"));
+    if !confirm(ctx, yes, format_args!("Install all {} and grant them?{} [y/N]: ", n, if typing { "" } else { " (no privilege)" })) {
         term::println_fmt(ctx, format_args!("godspeed: {} not installed, nor what it needs", spec));
         return Some(true);
     }
     for r in &rows[..n] {
-        if r.asks().split(", ").any(|p| p == "memory") && !confirm_dma(ctx, r.pkg(), yes) {
+        if (r.asks().split(", ").any(|p| p == "memory") && !confirm_dma(ctx, r.pkg(), yes))
+            || (r.asks().split(", ").any(|p| p == "typing") && !confirm_typing(ctx, r.pkg(), yes))
+        {
             term::println_fmt(ctx, format_args!("godspeed: {} not installed, nor what it needs", spec));
             return Some(true);
         }

@@ -314,7 +314,8 @@ again, so the list holds only what runs. At every boot the supervisor starts wha
 way; a package that dies is restarted from the disk up to 5 times a boot and then left down, with a line that says so.
 
 **What it is given:** the approved peers, never `supervisor`, an endpoint if its contract declares `ipc_receive`, its
-contract's memory limit up to 64 MiB, and **no privilege**, which is not asked and cannot be granted.
+contract's memory limit up to 64 MiB, and **no privilege**, which is not asked and cannot be granted. There is one
+exception, the driver of a built-in keyboard, below.
 
 **A driver** is asked about its device as well (`device`): a PCI device by class, or by class and chip (`hw_pci_id`) - its registers, and its interrupt
 when the contract asks - or a USB device by vendor and product, reached through its host and started only while it
@@ -328,6 +329,17 @@ Where no IOMMU confines the device - every Raspberry Pi and the VisionFive, an I
 any device the kernel leaves unconfined - its driver can then read and write all of this
 machine's memory. Grant it DMA memory? [y/N]:
 ```
+
+**The driver of a PC's built-in keyboard** (`hw_device = "keyboard_controller"`) is the one package that may ask to type
+(`console_push`). Its first question lists `typing`, and then it is asked by itself:
+
+```
+bankole/x201-keyboard 0.1.0 also asks to type into this machine, as a keyboard does.
+Whatever it types is run as if you had typed it, so grant this only to a keyboard driver
+you trust. Let it type? [y/N]:
+```
+
+A package of any other kind, or for any other device, that asks to type is refused before any question.
 
 A device a GodspeedOS driver already drives is taken over: that driver is stopped while the package is installed
 and started again when it is uninstalled (`docs/developer-services-design.md` 13.1).

@@ -38,6 +38,8 @@ pub const DEVICE_GRANT: &str = "device";
 /// ...and for its DMA arena, which the operator answers by a question of its own (`docs/developer-services-design.md`
 /// 13.1): where no IOMMU confines the device, a driver with an arena can reach all of memory.
 pub const MEMORY_GRANT: &str = "memory";
+/// ...and that a driver of the keyboard controller may type into the console, as a keyboard does (`CONSOLE_PUSH`).
+pub const TYPING_GRANT: &str = "typing";
 
 use crate::check::{self, Text, MAX_PEERS, PEER_MAX};
 use crate::HeldBack;
@@ -180,7 +182,12 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
         if c.pci_irq {
             return Err(text(format_args!("its contract asks for a PCI interrupt (hw_pci_irq) for the device kind {}, which is not on PCI", name)));
         }
-        return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: false, dma_pages, holds, kind: None });
+        // The keyboard controller has its interrupt and moves no memory: an arena would be granted to nothing.
+        let keyboard = kind == hwclass::KEYBOARD_CONTROLLER;
+        if keyboard && c.dma_bytes > 0 {
+            return Err(text(format_args!("its contract asks for DMA memory for the {}, which cannot reach memory", name)));
+        }
+        return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: keyboard, dma_pages, holds, kind: None });
     }
     let Some(class) = c.pci_class else {
         if c.pci_irq || c.dma_bytes > 0 {
@@ -735,6 +742,7 @@ impl Installed {
         let mut console = false;
         let mut device = false;
         let mut memory = false;
+        let mut typing = false;
         let mut peers: [&str; MAX_PEERS + 1] = [""; MAX_PEERS + 1];
         let mut np = 0usize;
         // The shell first: a utility's output goes to its first peer (`gs::program::Output`).
@@ -753,6 +761,14 @@ impl Installed {
             if p == MEMORY_GRANT {
                 if !driver { return Err(text(format_args!("its grant names DMA memory, which only a driver is given"))); }
                 memory = true;
+                continue;
+            }
+            if p == TYPING_GRANT {
+                // Asked for in the signed contract, by the keyboard controller's driver alone (`check::package`).
+                if !driver || !checked.contract.console_push {
+                    return Err(text(format_args!("its grant lets it type into the console, which its contract does not request")));
+                }
+                typing = true;
                 continue;
             }
             if p == "supervisor" { return Err(text(format_args!("its grant names `supervisor`, which no package is given"))); }
@@ -825,6 +841,10 @@ impl Installed {
             if grant.dma_pages > 0 && !memory {
                 return Err(text(format_args!("its contract asks for DMA memory, and its grant does not give it - its device could not reach memory")));
             }
+            // A keyboard that may not type would take the keys and lose them: refused, not run.
+            if checked.contract.console_push && !typing {
+                return Err(text(format_args!("its contract asks to type into the console, and its grant does not let it - its keys would go nowhere")));
+            }
             req.hw_flags = grant.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE);
             // A kind is confined on the contract's word, as a class is (`hw_confine`; a package cannot say false).
             use godspeed_sdk::service_context::hwclass;
@@ -886,7 +906,8 @@ impl Installed {
             }
             req.flags |= SPAWN_FLAG_HANDOVER | SPAWN_FLAG_REQ_RECV;
         }
-        req.privileges = 0;
+        // No privilege, but the one a keyboard's driver is approved for by name.
+        req.privileges = if typing { godspeed_sdk::service_context::privbits::CONSOLE_PUSH } else { 0 };
         if let Some(holder) = stood_down {
             // TAKEN OVER, never shared: the built-in driver is stopped and kept stopped while this package holds its
             // device. The device is recorded FIRST, so the death notice and the reconcile sweep both find it held and

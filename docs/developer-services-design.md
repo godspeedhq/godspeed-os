@@ -228,6 +228,9 @@ section 7): any service holding a send cap to `time` could raise the persisted c
 reachable by a developer service under this floor. Who holds those caps today, and whether either is a
 defect for them, is for the operator to decide.
 
+**Amended 2026-12-29:** a driver package for the keyboard controller may ask for `console_push`, by an install question of its
+own (CLAUDE.md 14.1). It is still the only privilege any package can hold.
+
 **Everything else is refused at build time**: every privilege bit, every `hw_*` key, `console_push`,
 `resource_mint`, `service_control`, `pci_cfg`, `cpu_clock`, `power_off`, a non-zero `probe_mode`, any
 DMA pages, and the two spawn flags the kernel does not check, `[spawn] console` and `[spawn]

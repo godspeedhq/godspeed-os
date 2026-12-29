@@ -179,7 +179,7 @@ unsafe extern "C" fn uart_rx_irq_handler() {
 // leaving a driver without interrupts.
 //
 // The range is clear of everything the IDT already installs: 0-31 CPU exceptions, 32 timer, 33 the
-// FireIrq test vector, 36 COM1, 0x28/0x29 the two named MSIs, 0xF0-0xF2 IPIs, 0xFF.
+// FireIrq test vector, 36 COM1, 0x28/0x29 the two named MSIs, 0x2C the keyboard controller, 0xF0-0xF2 IPIs, 0xFF.
 pub const MSI_POOL_BASE: u8 = 0x30;
 pub const MSI_POOL_LEN:  usize = 8;
 
@@ -291,6 +291,9 @@ pub const XHCI_MSI_VECTOR: u8 = 0x28;
 /// routes nothing for that class", which is a refusal, not a default.
 pub const DWC2_VECTORS: &[u8] = &[];
 pub const SOC_NIC_VECTORS: &[u8] = &[];
+/// The keyboard controller's one vector, for its two lines (`device_port::route`).
+pub const KEYBOARD_VECTORS: &[u8] = &[KEYBOARD_VECTOR];
+pub const KEYBOARD_VECTOR: u8 = 0x2C;
 
 /// Naked ISR stub for the xHCI MSI. Mirrors `uart_rx_isr_stub`: save caller-saved regs,
 /// call the handler, restore, iretq. No context switch - the handler just routes the IRQ
@@ -380,6 +383,41 @@ pub unsafe extern "C" fn ehci_msi_isr_stub() {
 unsafe extern "C" fn ehci_msi_handler() {
     // SAFETY: called from the IDT stub with IF=0.
     unsafe { dispatch_irq(EHCI_MSI_VECTOR); }
+}
+
+/// Naked ISR stub for the keyboard controller's two lines. Identical shape to `xhci_msi_isr_stub`.
+#[no_mangle]
+#[unsafe(naked)]
+pub unsafe extern "C" fn keyboard_isr_stub() {
+    // SAFETY: raw interrupt entry; all register saves are explicit.
+    core::arch::naked_asm!(
+        "cld", // DF=0 for the Rust it calls (the ABI); entry does not clear it, iretq restores the user's (backlog/fixed/134)
+        "test byte ptr [rsp + 8], 3",
+        "jz 1f",
+        "swapgs",
+        "1:",
+        "push rax", "push rcx", "push rdx", "push rdi", "push rsi",
+        "push r8", "push r9", "push r10", "push r11",
+        "call keyboard_irq_handler",
+        "pop r11", "pop r10", "pop r9", "pop r8",
+        "pop rsi", "pop rdi", "pop rdx", "pop rcx", "pop rax",
+        "test byte ptr [rsp + 8], 3",
+        "jz 2f",
+        "swapgs",
+        "2:",
+        "iretq",
+    )
+}
+
+/// Routes the keyboard controller's interrupt to the registered driver endpoint (§12.2) and EOIs. It reads nothing from
+/// the controller: which line it was, and what was pressed, are the driver's.
+///
+/// # Safety
+/// Called from raw interrupt context (IF=0).
+#[no_mangle]
+unsafe extern "C" fn keyboard_irq_handler() {
+    // SAFETY: called from the IDT stub with IF=0.
+    unsafe { dispatch_irq(KEYBOARD_VECTOR); }
 }
 
 // ---------------------------------------------------------------------------

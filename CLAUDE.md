@@ -263,6 +263,7 @@ owns it:
 | `PowerOff` (56) | power off or reboot, now or at the one pending deadline | §12.3 |
 | `Exit` (57) | a task ends itself with a status | §14.5 |
 | `ResourceHeld` (58) | tell a resource's owner whether any capability to it still exists | §7.10 |
+| `DevicePort` (59) | use the caller's granted device where it answers at I/O ports, but for a command that reaches past it | §12.3 |
 | `InspectKernel` queries 27-31 | the boot record, the pending deadline, `soc_nic`, `soc`, the k-th ready core | §11.4, §12.3, §18.5, §9.2 |
 | The name directory (`ipc::names`) | the recovery anchor for names | §6.1, §6.2 |
 
@@ -281,14 +282,18 @@ given more than the kernel now does?
    tag `0x00030010`) on a processor that reaches all of RAM, with no IOMMU on that board. The syscalls
    exist to NARROW that channel: one moves one pin for the caller's granted device, the other picks only
    the firmware's minimum or maximum clock. The VisionFive's radio pin is the same shape: it lives in the
-   shared GPIO block, so a service would need every pin to be given one.
+   shared GPIO block, so a service would need every pin to be given one. **`DevicePort`** is the same
+   shape again: a PC's keyboard controller takes harmless commands and the machine's reset on one port, and
+   the processor can open a port to a program but cannot withhold one command written to it.
 5. **The pending shutdown/reboot deadline** is the one item a service could hold without new authority. It
    stays because a shutdown must not be lost with the service that counts it down (§12.3).
 
 The rule: **a kernel mechanism that narrows an all-powerful channel is smaller than the service that would
-own the channel instead.** Count authority, not lines.
+own the channel instead.** Count authority, not lines. And what a new device adds to such a mechanism is
+FACTS (which port, which commands stay within it), never behaviour: one that needs the kernel to wait, retry
+or choose on its behalf does not belong there.
 
-History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14, 2026-12-23).
+History: docs/constitution-history.md (4.4: 2026-06-18, 2026-12-09, 2026-12-14, 2026-12-23, 2026-12-29).
 
 ---
 
@@ -625,7 +630,11 @@ nothing it lacked, since it could already type `reboot`. The chord is handled at
 while a full-screen app owns the console, quit it first. The residual - a keyboard can type - is
 inherent to being a keyboard (`audits/security-audit.md` SEC-2).
 
-History: docs/constitution-history.md (6.4: 2026-06-12, 2026-07-16, 2026-07-19, 2026-07-23, 2026-08-09, 2026-08-17, 2026-09-12, 2026-10-03, 2026-10-08, 2026-12-06, 2026-12-08, 2026-12-14).
+The driver of a PC's built-in keyboard may be an installed package, and is then the one package that holds
+`CONSOLE_PUSH`, by an install question of its own (14.1). It has no DMA, so no board makes it kernel-equivalent,
+and the controller's reset command is refused to it (12.3).
+
+History: docs/constitution-history.md (6.4: 2026-06-12, 2026-07-16, 2026-07-19, 2026-07-23, 2026-08-09, 2026-08-17, 2026-09-12, 2026-10-03, 2026-10-08, 2026-12-06, 2026-12-08, 2026-12-14, 2026-12-29).
 
 ---
 
@@ -1170,7 +1179,7 @@ Kernel routes interrupts. Drivers are user-space services. `block-driver` is **r
     ── handles device via MMIO capability
 ```
 
-If the driver runs on a different core than the one receiving the IRQ, routing crosses cores via the same IPC mechanism as any other cross-core send. A driver's routes are registered at spawn (`kernel/src/interrupt/route.rs`); a level-triggered line is masked on delivery and reopened by the driver (`IrqUnmask`), and a driver's death masks its lines.
+If the driver runs on a different core than the one receiving the IRQ, routing crosses cores via the same IPC mechanism as any other cross-core send. A driver's routes are registered at spawn (`kernel/src/interrupt/route.rs`); a level-triggered line is masked on delivery and reopened by the driver (`IrqUnmask`), and a driver's death masks it. An edge (an MSI, or an ISA line such as the keyboard controller's) is never masked: one that came while masked would be lost, and it cannot storm, because the device raises no other until it is served.
 
 ### 12.3 Driver Capabilities
 
@@ -1200,9 +1209,11 @@ setting a grant carries), refusing the grant when no integer divider of the boar
 2. **`CpuClock` (syscall 55).** Sets the Arm clock to the firmware's own minimum or maximum (the caller cannot name a rate) and returns what it reads back. Gated by `CPU_CLOCK` (resource 18), delegated by the supervisor to `power` alone, because the clock is one machine-wide setting. The policy is `power`'s: the clock is at its maximum while any lease is open and its minimum otherwise, and a lease (at most 30 s) nobody releases expires on its own, so a holder that dies cannot pin the machine fast (`docs/power.md`). Only the Pi 4 answers; every other port returns `None`.
 3. **`PowerOff` (syscall 56).** Op 0 turns the machine off now; ops 1 and 3 set the machine's ONE pending action, a power-off or a reboot, 1 s to 24 h ahead; ops 2 and 4 cancel it. Power-off ops are gated by `POWER_OFF` (resource 19), reboot ops by `REBOOT`; both are held by the shell's program alone, since ending the session is the operator's: as `shell`, and as `remote-shell`, the same program serving somebody logged in from another machine (test builds only so far). Another holder is a recorded decision in the Commandments baseline. The kernel holds the deadline on the scheduler's existing tick and fires it whether or not any service is alive, so a shutdown cannot be lost with a service. It is monotonic time, not the wall clock; one is pending at a time, and a second is refused while it is, so moving one is a cancel and a set (the kernel does not choose between two requests); any holder may cancel; while one kind is pending the other is refused; every change is logged with the caller; a reboot clears it. InspectKernel query 28 answers `secs * 2 + kind` (1 for a reboot), or -1, **ungated**, so a deadline planted by a compromised holder can never be hidden; it discloses no task's state and confers no authority. A due reboot resets through `hardware_reset`, as `Reboot` (18) does; `reboot now` and Ctrl+Alt+Del use `Reboot`. Each port answers the seam member `power_off` (ACPI S5 on x86 from the FADT and `\_S5`, the Pis' power-management watchdog, RISC-V SRST), which returns only with the reason the hardware did not turn off; then `halt_all_cores`, and the last line says it is safe to switch off. A halt asked for is not a crash and is not printed as one. `power` holds no shutdown authority; it reads the deadline, warns, and does a bounded tidy-up three seconds before it. A holder never offers shutdown-on-request to other services. SEC-2's keyboard residual applies: anything that can type can type `shutdown` (§6.4).
 
+4. **`DevicePort` (syscall 59).** One access to the caller's granted device where that device answers at I/O PORTS and so has no window to map: read its status or its data, write its data or a command. The caller names no port. `DEVICE_PORT` is minted at spawn with the device grant, never by privilege bit. A command that could reach beyond the device is refused and logged, by a list of what is allowed, since an unknown command must count as unsafe: a PC's keyboard controller resets the machine at 0xFE, and its driver does not hold `REBOOT`. The list bounds authority and is not a judgement of the driver: a command that is unwise but stays within the device is allowed. The first such device is the keyboard controller (kind `keyboard_controller`), which exists where the firmware's ACPI flag and the hardware both say so (a table older than ACPI 2.0 has no such flag, and there the hardware alone answers); its two lines are routed as one vector. A second device adds a kind and its facts to `arch/x86_64/device_port.rs`, not a syscall. The kernel knows there is a keyboard controller; it does not know what a key is, or what any byte means (`docs/ps2-keyboard.md`).
+
 **What `PowerOff` cannot do (recorded, §26.7).** The kernel does not interpret ACPI bytecode, so a machine that gates S5 on the firmware's `\_PTS` method (the HP T630) halts instead of powering off, and says so. The Pi 2 cannot cut its own 5 V and halts. The Pi 4's firmware cuts its rails only where its EEPROM sets `POWER_OFF_ON_HALT=1`. The VisionFive's firmware cannot reach its power chip and stops inside the call, so the kernel says what to do before making it. Of the five boards, the Wyse powers off and the rest halt, each saying which (`docs/shutdown.md`).
 
-History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, three times; 2026-12-27).
+History: docs/constitution-history.md (12.3: 2026-10-01, 2026-10-03, 2026-10-08, 2026-10-14, 2026-10-15, 2026-12-14, three times; 2026-12-27, 2026-12-29).
 
 ---
 
@@ -1344,7 +1355,7 @@ and binary against the manifest's digests, then hands the kernel the very bytes 
 `SpawnImage` (`services/supervisor/src/installed.rs`). It does so at install, at every boot and at every
 restart, with nothing cached between. An installed package:
 
-1. Is given no privilege bit, and send peers only where its signed contract requests them and the operator approved them, never `supervisor`.
+1. Is given no privilege bit but one: the driver of the keyboard controller (`hw_device = "keyboard_controller"`) may ask for `console_push`, and is given it only when the operator answers a question of its own, which says that whatever it types is run as if they had typed it. A package of any other kind or device that asks is refused. It is given send peers only where its signed contract requests them and the operator approved them, never `supervisor`.
 2. Runs under its package name, `publisher/name`, which no built-in service can hold, so it can never stand in for one when a client reacquires a name.
 3. Is restarted at most five times in one supervisor's lifetime (`RESTARTS_MAX`), then left down, loudly (6.2).
 4. If its kind is `app` (`gs::app`), is started with `SPAWN_FLAG_REQ_CONSOLE` only when its grant names `console`, which install asks about by name; an app whose grant does not is refused. The console is a spawn flag, not a privilege bit, and a service or a utility is never given it. The kernel takes the console back when the app dies.
@@ -1378,7 +1389,7 @@ without a new image.
 run any code with a built-in service's authority. A faulty `fs` or `block-driver` can also damage the disk, and a
 reboot does not undo that. `godspeed-pm` has no contract to match, so it cannot be replaced either.
 
-History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24; 2026-12-27).
+History: docs/constitution-history.md (14.1: 2026-09-26, 2026-10-17, 2026-10-23, 2026-12-06, 2026-12-13, twice; 2026-12-14, twice; 2026-12-24; 2026-12-27, 2026-12-29).
 
 ### 14.2 Restart and Cap Rebinding (Possibly Cross-Core)
 
@@ -1682,7 +1693,7 @@ The suite is layered; each layer answers a different question about kernel corre
 | Fuzz        | Crash resistance under adversarial inputs            | Kernel panics on user-controllable input          | Active |
 | Stress      | Survival under sustained load                        | Drift, leaks, or corruption appear over time      | Active |
 | Performance | Latency / throughput benchmarks                      | A measured number regressed                       | B1-B10 |
-| Adversarial | Capability isolation under attack                    | An attack succeeds where the spec says it fails   | A1-A18 |
+| Adversarial | Capability isolation under attack                    | An attack succeeds where the spec says it fails   | A1-A19 |
 | Chaos       | Graceful degradation under partial failures          | A defined failure mode is not handled cleanly     | Active |
 
 ```text
@@ -1835,6 +1846,7 @@ Adversarial tests run services that try to break the capability model's claim of
 | A16 | `CallDeadline` to a full queue nobody drains returns on its deadline, never blocks for ever |
 | A17 | A reply cap carries one message: a second send and a copy are both refused          |
 | A18 | A task without `service_control` asks the supervisor to restart a service: refused, its question still answered |
+| A19 | The keyboard controller's driver sends every command outside its own, the machine's reset among them: each refused |
 
 Bar: every attack returns a defined error. An attack that succeeds is a security hole; one that panics the kernel is a kernel bug. Both are mandatory fixes.
 

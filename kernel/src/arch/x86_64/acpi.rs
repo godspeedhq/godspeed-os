@@ -82,8 +82,9 @@ fn le(t: &[u8], off: usize, n: usize) -> Option<u64> {
     Some(f.iter().rev().fold(0u64, |v, &b| (v << 8) | b as u64))
 }
 
-/// Find the FADT ("FACP") and read what S5 needs from it and from the DSDT.
-fn find_s5() -> Result<S5, &'static str> {
+/// The system table with this signature, by way of the RSDP, or why it cannot be reached; `missing` is what to say where
+/// the tables are there and it is not one of them.
+fn find_table(sig: &[u8; 4], missing: &'static str) -> Result<&'static [u8], &'static str> {
     let rsdp_phys = RSDP.load(Ordering::Relaxed);
     let rsdp = region(rsdp_phys, 20).ok_or("the bootloader gave no ACPI tables")?;
     if &rsdp[..8] != b"RSD PTR " {
@@ -96,12 +97,52 @@ fn find_s5() -> Result<S5, &'static str> {
         (le(rsdp, 16, 4).unwrap_or(0), 4)
     };
     let sdt = table(sdt_phys).ok_or("the RSDP names no readable RSDT or XSDT")?;
-    let fadt = sdt[SDT_HEADER_LEN..]
+    sdt[SDT_HEADER_LEN..]
         .chunks_exact(entry)
         .filter_map(|e| le(e, 0, entry))
         .filter_map(table)
-        .find(|t| &t[..4] == b"FACP")
-        .ok_or("there is no FADT")?;
+        .find(|t| &t[..4] == sig)
+        .ok_or(missing)
+}
+
+/// May there be a PC keyboard controller, as far as the firmware says? The FADT's boot architecture flags (offset 109),
+/// bit 1. A FADT older than ACPI 2.0 (revision 3, offset 8) has zeroes there whatever the machine has, so it does not
+/// say no: the caller's own look at the hardware then decides. Linux reads the flag by the same rule.
+pub fn has_8042() -> bool {
+    find_table(b"FACP", "there is no FADT").ok()
+        .is_some_and(|f| f.get(8).is_some_and(|&rev| rev < 3) || le(f, 109, 2).is_some_and(|flags| flags & 2 != 0))
+}
+
+/// How an ISA interrupt reaches the IOAPIC.
+pub struct IsaLine { pub gsi: u8, pub level: bool, pub active_low: bool }
+
+/// Where the firmware wired ISA line `irq`: the MADT's interrupt source override for it (type 2), or, with none, the same
+/// number as an active-high edge, which is what ISA means.
+pub fn isa_line(irq: u8) -> IsaLine {
+    let plain = IsaLine { gsi: irq, level: false, active_low: false };
+    let Ok(madt) = find_table(b"APIC", "there is no MADT") else { return plain };
+    // The entries start at 44, after the local APIC's address and the flags; each begins with its type and its length.
+    let mut at = 44;
+    while let (Some(&ty), Some(&len)) = (madt.get(at), madt.get(at + 1)) {
+        if len < 2 { break; }
+        if ty == 2 && madt.get(at + 3) == Some(&irq) {
+            let (Some(gsi), Some(flags)) = (le(madt, at + 4, 4), le(madt, at + 8, 2)) else { break };
+            // The kernel drives one IOAPIC, of 24 lines (`ioapic.rs`). A line past it is said, not guessed at.
+            if gsi >= 24 {
+                crate::kprintln!("acpi: ISA line {} is wired to GSI {}, past the one IOAPIC this kernel drives", irq, gsi);
+                break;
+            }
+            // Polarity in bits 0-1 (3 is active-low), trigger in bits 2-3 (3 is level); 0 is the bus's own, ISA's.
+            return IsaLine { gsi: gsi as u8, level: flags >> 2 & 3 == 3, active_low: flags & 3 == 3 };
+        }
+        at += len as usize;
+    }
+    plain
+}
+
+/// Find the FADT ("FACP") and read what S5 needs from it and from the DSDT.
+fn find_s5() -> Result<S5, &'static str> {
+    let fadt = find_table(b"FACP", "there is no FADT")?;
     let pm1a = le(fadt, 64, 4).ok_or("the FADT is too short to name a PM1 control block")?;
     if pm1a == 0 || pm1a > 0xFFFF {
         return Err("the FADT names no PM1a control port");

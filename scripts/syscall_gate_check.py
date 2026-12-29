@@ -227,6 +227,8 @@ GATE_PIN = {
     "DevicePower": "HOLD(DEVICE_POWER_RESOURCE,WRITE)",
     "CpuClock": "HOLD(CPU_CLOCK_RESOURCE,WRITE)",
     "PowerOff": "HOLD({POWER_OFF_RESOURCE,REBOOT_RESOURCE},WRITE)",
+    # one access to the port-reached device the caller was granted; minted with the grant, never by privilege bit (12.3)
+    "DevicePort": "HOLD(DEVICE_PORT_RESOURCE,WRITE)",
     "Exit": "UNGATED",
 }
 
@@ -1133,11 +1135,11 @@ MUTANTS = [
     }
     0
 }""")]),
-    dict(id="M3", what="add a new ungated syscall arm (DebugPoke = 59) that pushes a console byte",
+    dict(id="M3", what="add a new ungated syscall arm (DebugPoke = 60) that pushes a console byte",
          expect="catch", rules=["S2", "S9"],
-         edits=[("""    ResourceHeld           = 58,
-}""", """    ResourceHeld           = 58,
-    DebugPoke              = 59,
+         edits=[("""    DevicePort             = 59,
+}""", """    DevicePort             = 59,
+    DebugPoke              = 60,
 }"""), ("""        n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
 """, """        n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
         n if n == SyscallNumber::DebugPoke as u64 => handle_debug_poke(arg0),

@@ -89,10 +89,11 @@ theorem child_priv {s : State} {row : TaskId → Row} (hI : Inv s) (hG : PrivHel
     {P : List ResId} {r : Row} {c : Cap} (hfree : EpFree s e) (hpin : ∀ p ∈ P, p ∈ pinned r)
     (h : ChildEntry s t e s.counter P c) (hp : c.rid ∈ privIds) (hu : usable c.rights) :
     ¬ Rights.has c.rights GRANT ∧ c.rid ∈ pinned r := by
-  rcases h with h | h | h | h | ⟨p, hpP, h⟩ | ⟨i, c0, hv, _, hic⟩ | ⟨n, r', rec, hd, _, h | h⟩
+  rcases h with h | h | h | h | h | ⟨p, hpP, h⟩ | ⟨i, c0, hv, _, hic⟩ | ⟨n, r', rec, hd, _, h | h⟩
   · subst h; exact absurd hp (by decide)
   · subst h; exact (priv_not_endpoint hp hfree.1).elim
   · subst h; exact (priv_not_endpoint hp hfree.1).elim
+  · subst h; exact absurd hp (by decide)
   · subst h; exact absurd hp (by decide)
   · subst h; exact ⟨privRight_no_grant p, hpin p hpP⟩
   · rw [installCopy_rid hic] at hp
@@ -271,6 +272,15 @@ theorem godspeed_pm_cannot_kill {s : GState} (h : GReach s) {t : TaskId}
   rcases holder_row h (by decide) (Or.inr rfl) hh with ⟨hs, _⟩ | ⟨_, hm⟩
   · rw [hsup] at hs; cases hs
   · rw [hrow] at hm; exact absurd hm (by decide)
+
+/-- **Who can type into the console** (`ConsolePush`, gated on CONSOLE_PUSH): the USB hosts, which decode a keyboard, and
+an installed package - which the supervisor gives it only as the driver of the keyboard controller, when the operator
+answered that question (CLAUDE.md 14.1; `check::package` and `installed.rs`, outside this model). -/
+theorem console_typists {s : GState} (h : GReach s) {t : TaskId} (hh : Holds s.cap t CONSOLE_PUSH WRITE) :
+    s.row t ∈ [.dwc2, .ehci, .xhci, .installed] := by
+  rcases holder_row h (by decide) (Or.inr rfl) hh with ⟨_, hm⟩ | ⟨_, hm⟩
+  · exact absurd hm (by decide)
+  · cases hr : s.row t <;> rw [hr] at hm <;> first | decide | exact absurd hm (by decide)
 
 /-- **Who can read the keyboard** (`ConsoleRead`, gated on CONSOLE_READ): the shell (not `remote-shell`), `chaos`, `observe-live`, and an
 installed app whose grant names the console. -/

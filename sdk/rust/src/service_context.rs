@@ -760,6 +760,7 @@ pub const AUTHORITIES: &[(u64, &str, &str)] = &[
     (17, "device_power", "cut and restore the power of the device it was granted"),
     (18, "cpu_clock", "set the Arm clock"),
     (19, "power_off", "turn the machine off, now or at a deadline"),
+    (21, "device_port", "use the port-reached device it was granted"),
 ];
 
 // ---------------------------------------------------------------------------

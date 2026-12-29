@@ -2580,6 +2580,12 @@ pub fn fb_extra_page_flags() -> page_tables::PageFlags {
     page_tables::PageFlags::PWT
 }
 
+/// Devices reached through I/O ports (`DevicePort`, syscall 59): none on this port. `arch/x86_64/device_port.rs` has them.
+pub mod device_port {
+    pub fn access(_kind: u32, _op: u64, _val: u8) -> crate::task::PortAnswer { crate::task::PortAnswer::Unanswered }
+    pub fn route(_kind: u32, _core_id: u32) {}
+}
+
 pub mod interrupts {
     /// The MSI vector pool is x86-only (`arch/x86_64/interrupts.rs`, step D1b). Neither Pi has one:
     /// a pool hands vectors to devices found on a PCI bus, and there is no PCI bus here to find them
@@ -2607,6 +2613,7 @@ pub mod interrupts {
     /// is what makes that task receive the device's interrupts. `&[]` therefore means "this arch
     /// routes nothing for that class", which is a refusal, not a default.
     pub const DWC2_VECTORS: &[u8] = &[super::irq::USB_VECTOR];
+    pub const KEYBOARD_VECTORS: &[u8] = &[];
     pub const SOC_NIC_VECTORS: &[u8] = &[];
     pub const EHCI_MSI_VECTOR: u8 = 0x29;
 

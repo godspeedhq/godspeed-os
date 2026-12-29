@@ -166,7 +166,7 @@ def mutants(files):
                                                 '\n// id: "P11", name: "new", spec_ref: "§22 P11"\n'})),
         ("a new CLAUDE.md test", sub(CONST, "| P10 |", "| P11 | a new property |\n| P10 |")),
         ("a brutal variant with no base row", dict(files, **{VALIDATOR: files[VALIDATOR] +
-                                                             '\n// id: "BA19", name: "new", spec_ref: "§22 Brutal Adv BA19"\n'})),
+                                                             '\n// id: "BA99", name: "new", spec_ref: "§22 Brutal Adv BA99"\n'})),
         ("a theorem dropped from the audit", sub(AUDIT, "#print axioms MISCIS.endpoint_one_owner\n", "")),
     ]
 

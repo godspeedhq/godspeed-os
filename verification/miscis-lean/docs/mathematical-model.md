@@ -114,24 +114,24 @@ IMAGE_SPAWN is the supervisor.
 
 **`provenance_step` (CAP-L1).** After any step, every capability a live task holds is one of two things. Either it
 was already there: some live task held a capability on the same resource at the same generation, with rights at
-least as wide, and if that task is a different one it held it WITH GRANT. Or it was made at one of seven mint
-sites, each with the condition it checks: the log capability every task gets; DEVICE_POWER by device class; a
+least as wide, and if that task is a different one it held it WITH GRANT. Or it was made at one of eight mint
+sites, each with the condition it checks: the log capability every task gets; DEVICE_POWER and DEVICE_PORT by device class; a
 capability for a fresh endpoint; a privilege the spawner holds with GRANT and may delegate; SEND to an endpoint the
 name directory points at; a new delegated resource with no owner; and the supervisor's catalogue, only while no
 supervisor lives.
 - *Why it is true:* one case per step, reading off what each step writes. Most write a capability they were handed
   with GRANT, or nothing.
-- *What it means:* nothing in the system holds authority that did not start at one of those seven places. With
+- *What it means:* nothing in the system holds authority that did not start at one of those eight places. With
   `provenance_init` (nothing is held at boot) the induction runs back from any reachable state to boot.
 - *Checking it means something:* `Tests/Provenance.lean` shows that in the reachable state after a spawn, no
-  step at all can give the child IMAGE_SPAWN. The supervisor holds it, but without GRANT, and none of the seven
+  step at all can give the child IMAGE_SPAWN. The supervisor holds it, but without GRANT, and none of the eight
   sites makes it.
-- *Its limit:* the seven sites are the model's list. One of them, SEND to a named endpoint at spawn, checks
+- *Its limit:* the eight sites are the model's list. One of them, SEND to a named endpoint at spawn, checks
   nothing the spawner holds (discovery report, section 12), and the theorem records that rather than hiding it.
 
 **`no_privilege_escalation` (CAP-L7).** A corollary of `provenance_step`. A task that was not alive before a step,
-and is after it, holds a privilege (one of the stable ids) only if it is the log capability or DEVICE_POWER, which
-every spawn may give by rule, or some live task held that privilege with GRANT before the step, or no supervisor was
+and is after it, holds a privilege (one of the stable ids) only if it is the log capability, DEVICE_POWER or DEVICE_PORT,
+which a spawn may give by rule, or some live task held that privilege with GRANT before the step, or no supervisor was
 alive and the kernel was creating one. So a spawn passes on what its spawner may give, and never mints a privilege.
 
 **`once_step` (CAP-L8).** A ONCE capability is a one-shot: it carries one message and is never copied. After any

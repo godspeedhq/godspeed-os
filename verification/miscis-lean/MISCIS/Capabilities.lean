@@ -55,6 +55,8 @@ def ChildEntry (s : State) (t : TaskId) (e : ResId) (g : Nat) (P : List ResId) (
   c = ⟨e, RECV, g⟩ ∨ c = ⟨e, SEND ||| GRANT, g⟩ ∨
   -- DEVICE_POWER, by the device class it is granted, with no capability presented (`task/mod.rs:1924-1936`)
   c = ⟨DEVICE_POWER, WRITE, 0⟩ ∨
+  -- DEVICE_PORT, the same, for a device reached through I/O ports (`DevicePort`, syscall 59)
+  c = ⟨DEVICE_PORT, WRITE, 0⟩ ∨
   -- a privilege the request names (each checked below against what the spawner holds with GRANT)
   (∃ p ∈ P, c = ⟨p, privRight p, 0⟩) ∨
   -- an "install": a copy of a capability the spawner holds with GRANT and without ONCE

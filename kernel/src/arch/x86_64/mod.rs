@@ -8,6 +8,7 @@ pub mod acpi;
 pub mod ap_boot;
 pub mod boot;
 pub mod context_switch;
+pub mod device_port;
 pub mod fb;
 /// The one primitive the kernel's boot/panic console floor (`crate::bootcon`) calls through
 /// `arch::imp`: publish a written rectangle. See `crate::bootcon`'s module header for its contract.
@@ -1338,7 +1339,7 @@ pub fn soc_nic() -> u32 { crate::task::soc_nic::NONE }
 pub fn soc() -> u32 { crate::task::soc::NONE }
 /// Is a device of this fixed kind (`task::kind`) on this board? None here: the arch answers by KIND,
 /// never by the name of a service (`docs/audio.md`, "No service names in the kernel").
-pub fn fixed_device_present(_kind: u32) -> bool { false }
+pub fn fixed_device_present(kind: u32) -> bool { device_port::present(kind) }
 
 /// Who made this CPU, and which one - written into a caller-supplied buffer, returning its length.
 ///

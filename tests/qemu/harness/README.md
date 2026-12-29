@@ -27,7 +27,8 @@ Other kinds belong to other suites; `run_one` reports them BLOCKED if they reach
 - **On Windows QEMU may hold the serial file locked.** Reads are retried until the deadline, so the
   error is still `timeout - lines not seen: ...`. `qemu_binary` uses
   `C:\Program Files\qemu\qemu-system-x86_64.exe` there if it exists, else `qemu-system-x86_64` on PATH.
-- **A line corrupted by a concurrent kernel writer** is reported as `SERIAL SPLICE`, not as missing.
+- **A line found only in pieces** is reported as that, with the text that matched. One line broken into is a concurrent kernel
+  writer and not a failure of the property; several whole lines mean that the test never printed it.
 - **An early QEMU exit is not watched for**: it shows up as a timeout. A `WithRestart` case whose
   control port will not connect fails at once.
 - `KERNEL PANIC` fails a case only because nearly every case lists it in `fail_on`.

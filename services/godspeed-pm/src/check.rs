@@ -118,10 +118,10 @@ pub struct Contract {
     /// it is refused (`package`); a built-in is given it only where the supervisor's `SYSTEM_ONLY` names it.
     pub pci_cfg: bool,
     /// `console_push`: it asks to push bytes into the console INPUT ring the shell reads as typed commands - a
-    /// keyboard's authority, and so the authority to type commands (CLAUDE.md 6.4, SEC-2). SYSTEM-ONLY (operator,
-    /// 2026-12-06): a contributor's USB device is served THROUGH its host, and a keyboard is decoded by the host, so
-    /// no package needs it. Refused for a fetched package (`package`); a built-in is given it only where the
-    /// supervisor's `SYSTEM_ONLY` names it.
+    /// keyboard's authority, and so the authority to type commands (CLAUDE.md 6.4, SEC-2). A built-in is given it only
+    /// where the supervisor's `SYSTEM_ONLY` names it. A package may ask for it only as the driver of the keyboard
+    /// controller, and the operator answers for it by a question of its own (operator, 2026-12-29); any other package is
+    /// refused (`package`), since a USB keyboard is decoded by its host.
     pub console_push: bool,
     /// `hw_usb_class`: a USB DISK, by its interface class - `08`, mass storage, the one class the USB hosts report
     /// (`usbdev::STORAGE`). The supervisor grants a USB host named in `ipc_send` while that host reports a disk bound,
@@ -190,13 +190,14 @@ fn device_kind(name: &str) -> Option<(u32, &'static str)> {
     const KINDS: &[(&str, u32)] = &[
         ("nic", hwclass::NIC), ("xhci", hwclass::XHCI), ("ehci", hwclass::EHCI), ("dwc2", hwclass::DWC2),
         ("framebuffer", hwclass::FRAMEBUFFER), ("audio_pwm", hwclass::AUDIO_PWM), ("wifi_sdio", hwclass::WIFI_SDIO),
+        ("keyboard_controller", hwclass::KEYBOARD_CONTROLLER),
     ];
     KINDS.iter().find(|(n, _)| *n == name).map(|&(n, k)| (k, n))
 }
 
 /// The schema's name for the kernel's device kind `k` ([`device_kind`] backwards), for a line a person reads.
 pub fn device_kind_name(k: u32) -> Option<&'static str> {
-    ["nic", "xhci", "ehci", "dwc2", "framebuffer", "audio_pwm", "wifi_sdio"].into_iter()
+    ["nic", "xhci", "ehci", "dwc2", "framebuffer", "audio_pwm", "wifi_sdio", "keyboard_controller"].into_iter()
         .find(|n| device_kind(n).is_some_and(|(kk, _)| kk == k))
 }
 
@@ -523,8 +524,9 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     if requested.pci_cfg {
         return Err(text(format_args!("its contract asks for pci_cfg, reading every PCI device's configuration - that is the system's alone, and no package is given it")));
     }
-    if requested.console_push {
-        return Err(text(format_args!("its contract asks for console_push, typing into the shell's input as a keyboard does - that is the system's USB hosts' alone, and no package is given it")));
+    let keyboard = requested.device_kind.is_some_and(|(k, _)| k == godspeed_supcmd::hwclass::KEYBOARD_CONTROLLER);
+    if requested.console_push && !(keyboard && man.kind == Kind::Driver) {
+        return Err(text(format_args!("its contract asks for console_push, typing into the shell's input as a keyboard does - only the driver of a keyboard controller (hw_device = \"keyboard_controller\") may ask for that")));
     }
     if requested.usb_class.is_some() {
         return Err(text(format_args!("its contract asks for hw_usb_class, the USB disk the system keeps its files on - that is the system's storage driver's alone, and no package is given it")));

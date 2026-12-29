@@ -41,8 +41,8 @@
 //!
 //! # What it does not change
 //!
-//! The kernel. Nothing here is a new kernel responsibility or a new syscall; these are the mechanisms
-//! the kernel already offers, put in the one shape a driver should reach for.
+//! The kernel. Nothing here is a kernel responsibility; these are the mechanisms the kernel already
+//! offers, put in the one shape a driver should reach for.
 
 pub mod arena;
 // A device reached through its bus's host, not registers of its own: a USB device's transfers (2026-10-23).
@@ -53,6 +53,7 @@ pub mod device;
 pub mod framebuffer;
 pub mod input;
 pub mod irq;
+pub mod ports;
 pub mod power;
 pub mod registers;
 pub mod wait;
@@ -63,6 +64,9 @@ pub mod wait;
 pub use arena::{arena, Arena, Layout, Part};
 #[cfg(not(test))]
 pub use registers::{registers, Registers};
+// The same grant for a device that has no registers in memory, only ports (2026-12-29).
+#[cfg(not(test))]
+pub use ports::{ports, Ports};
 // A display's grant, the third kind a task names at the top: its screen's memory (2026-12-09).
 #[cfg(not(test))]
 pub use framebuffer::{framebuffer, Framebuffer};

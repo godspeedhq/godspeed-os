@@ -13,7 +13,8 @@ memory and fails if the committed file differs; `--write` rewrites it. It also h
 on that VII does not read:
 
   sources       the supervisor sets a spawn's privilege word in exactly three places - a row's `privs`, the probe
-                table's `privileges_of`, and an installed package's 0 - so VII's rows, the probe table and the
+                table's `privileges_of`, and an installed package's 0, or CONSOLE_PUSH
+                for the keyboard controller's driver whose grant names `typing` (CLAUDE.md 14.1) - so VII's rows, the probe table and the
                 `installed` row are every source there is.
   console       every SPAWN_FLAG_REQ_CONSOLE in the supervisor's main.rs is a pinned row's, and installed.rs sets
                 it in one place (an app whose grant names the console).
@@ -58,6 +59,8 @@ PROBE = "services/probe/src/table.rs"
 # (refused if they name `supervisor`), a USB driver's peers (read from its own contract, so its pins), and
 # `ensure_wired` handing its argument to `spawn_wired`.
 WIRED_PASSED = {"&peers[..np]", "m.peers()", "peers"}
+# The one privilege word an installed package may be given: none, or typing for the keyboard controller's driver.
+INSTALLED_WORD = "iftyping{godspeed_sdk::service_context::privbits::CONSOLE_PUSH}else{0}"
 # Rows of [kernel.service_grants] that are not spawn rows: the kernel's own grants to the supervisor (the model's
 # `SupEntry`) and the ceiling on every row (`SUPERVISOR_DELEGATABLE`).
 NOT_ROWS = {"supervisor", "kernel-delegatable"}
@@ -123,7 +126,7 @@ def build(files):
         rows[name] = privs
     if "installed" in rows:
         errs.append("a pinned row is named 'installed', the name this check gives installed packages")
-    rows["installed"] = {"CONSOLE_READ"}
+    rows["installed"] = {"CONSOLE_READ", "CONSOLE_PUSH"}
     for name, privs in rows.items():
         for p in sorted(privs - lean_ids):
             errs.append(f"'{name}' is granted {p}, which MISCIS/Basic.lean does not define as a ResId")
@@ -135,8 +138,8 @@ def build(files):
         errs.append(f"main.rs sets a spawn's privileges from {got}, not exactly a row's `privs` and the probe "
                     f"table's `privileges_of`: a new source is one VII may not read")
     got = [re.sub(r"\s+", "", m) for m in re.findall(r"\.privileges\s*=\s*([^;]+);", inst)]
-    if got != ["0"]:
-        errs.append(f"installed.rs sets a package's privileges to {got}, not one `0`: the `installed` row would "
+    if got != [INSTALLED_WORD]:
+        errs.append(f"installed.rs sets a package's privileges to {got}, not one `{INSTALLED_WORD}`: the `installed` row would "
                     f"no longer be what a package holds")
     # console: main.rs's flags are the pinned rows'; installed.rs sets it once
     pinned_console = sum(1 for n, toks in pins.items() if n not in NOT_ROWS and n != "probe-table"
@@ -209,8 +212,8 @@ def build(files):
            "  COMMANDMENTS.baseline.toml [kernel.service_grants]. Do not edit: the build compares this file with the",
            "  baseline and fails on any difference.",
            "",
-           "  One `Row` per spawn row Commandment VII pins, and `installed` for an installed package (no privilege;",
-           "  the keyboard for an app whose grant names the console). `pinned` is each row's privileges: `priv:X`,",
+           "  One `Row` per spawn row Commandment VII pins, and `installed` for an installed package (the keyboard,",
+           "  for an app whose grant names the console; typing, for the keyboard controller's driver whose grant names it). `pinned` is each row's privileges: `priv:X`,",
            "  and `flag:REQ_CONSOLE` as CONSOLE_READ. MISCIS/Grants.lean proves what a run may make of them.",
            "",
            "  `peerNames` is each row's `peer:` pins, every name numbered (`Nm`, `supervisor` being SUPERVISOR_NAME);",
@@ -269,7 +272,7 @@ def mutants(files):
     return [
         ("a widened row", sub(BASELINE, '"observe" = ["priv:INTROSPECT"]', '"observe" = ["priv:INTROSPECT", "priv:REBOOT"]')),
         ("a fourth privilege source", sub(SUP, "req.privileges   = privs;", "req.privileges   = privs | 1;")),
-        ("an installed package given a privilege", sub(INST, "req.privileges = 0;", "req.privileges = 4;")),
+        ("an installed package given a privilege", sub(INST, "req.privileges = if typing", "req.privileges = if true")),
         ("a console flag outside a row", dict(files, **{SUP: files[SUP] + "\nfn f() { let _ = SPAWN_FLAG_REQ_CONSOLE; }\n"})),
         ("a drifted delegatable list", sub(BASIC, "PCI_CFG, CPU_CLOCK, POWER_OFF, PACKAGE_CONTROL]", "PCI_CFG, CPU_CLOCK, POWER_OFF]")),
         ("an unreadable token", sub(BASELINE, '"observe" = ["priv:INTROSPECT"]', '"observe" = ["priv-unread:x", "priv:INTROSPECT"]')),

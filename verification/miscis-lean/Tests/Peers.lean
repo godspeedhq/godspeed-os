@@ -85,8 +85,8 @@ theorem pstep2 : PStep p1 p2 := by
     · cases h; exact Or.inl rfl
     · split at h
       · cases h
-        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-          ⟨SUPERVISOR_NAME, 100, ⟨1, .alive⟩, by decide, by decide, Or.inl rfl⟩)))))
+        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+          ⟨SUPERVISOR_NAME, 100, ⟨1, .alive⟩, by decide, by decide, Or.inl rfl⟩))))))
       · cases h
   · decide
   · intro p hp; cases hp

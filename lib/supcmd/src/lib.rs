@@ -58,6 +58,9 @@ pub mod hwclass {
     /// kernel grants the host's window - and, where it can, the radio's power control - to the service
     /// whose request names this kind, never to a service because of its name.
     pub const WIFI_SDIO:   u32 = 9;
+    /// A PC's keyboard controller, which answers at I/O ports and has no window to map: its grant is the `DevicePort`
+    /// syscall and its interrupt (`docs/ps2-keyboard.md`).
+    pub const KEYBOARD_CONTROLLER: u32 = 10;
 
     /// Bit 31: the value is a PCI CLASS CODE, not one of the named kinds above.
     pub const PCI:         u32 = 1 << 31;

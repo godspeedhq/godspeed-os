@@ -506,10 +506,11 @@ theorem privOK_not_image {s : State} {t P p} (hP : PrivsOK s t P) (hp : p ∈ P)
 theorem child_gen {s : State} (hI : Inv s) {t : TaskId} {e : ResId} {P : List ResId} {c : Cap}
     (hfree : EpFree s e) (hP : PrivsOK s t P) (h : ChildEntry s t e s.counter P c) :
     ∃ rec, resetRes s e c.rid = some rec ∧ c.gen ≤ rec.gen := by
-  rcases h with h | h | h | h | ⟨p, hp, h⟩ | ⟨i, c0, hv, _, hc⟩ | ⟨n, r, rec, hd, hr, h | h⟩
+  rcases h with h | h | h | h | h | ⟨p, hp, h⟩ | ⟨i, c0, hv, _, hc⟩ | ⟨n, r, rec, hd, hr, h | h⟩
   · subst h; exact ⟨_, reset_stable hI hfree (by decide), Nat.le_refl _⟩
   · subst h; exact ⟨⟨s.counter, .alive⟩, by simp [resetRes], Nat.le_refl _⟩
   · subst h; exact ⟨⟨s.counter, .alive⟩, by simp [resetRes], Nat.le_refl _⟩
+  · subst h; exact ⟨_, reset_stable hI hfree (by decide), Nat.le_refl _⟩
   · subst h; exact ⟨_, reset_stable hI hfree (by decide), Nat.le_refl _⟩
   · subst h; exact ⟨_, reset_stable hI hfree (privOK_stable hP hp), Nat.le_refl _⟩
   · rw [installCopy_rid hc, installCopy_gen hc, reset_ne (valid_ne_free hfree hv)]; exact valid_gen hv
@@ -520,10 +521,11 @@ theorem child_gen {s : State} (hI : Inv s) {t : TaskId} {e : ResId} {P : List Re
 theorem child_not_image {s : State} (hI : Inv s) {t : TaskId} {e : ResId} {P : List ResId} {c : Cap}
     (hfree : EpFree s e) (hP : PrivsOK s t P) (h : ChildEntry s t e s.counter P c) :
     c.rid ≠ IMAGE_SPAWN := by
-  rcases h with h | h | h | h | ⟨p, hp, h⟩ | ⟨i, c0, hv, _, hc⟩ | ⟨n, r, rec, hd, hr, h | h⟩
+  rcases h with h | h | h | h | h | ⟨p, hp, h⟩ | ⟨i, c0, hv, _, hc⟩ | ⟨n, r, rec, hd, hr, h | h⟩
   · subst h; decide
   · subst h; intro he; exact image_spawn_not_endpoint (he ▸ hfree.1)
   · subst h; intro he; exact image_spawn_not_endpoint (he ▸ hfree.1)
+  · subst h; decide
   · subst h; decide
   · subst h; exact privOK_not_image hP hp
   · rw [installCopy_rid hc]; exact valid_grant_not_image hI hv

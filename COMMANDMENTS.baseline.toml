@@ -605,6 +605,10 @@ POWER_OFF          = 19
 # (bit 41 of `LastRecvBadge`, beside SERVICE_CONTROL's 40). Held by `godspeed-pm`, which needed SERVICE_CONTROL
 # for this and so could also `Kill` any task. Narrowed 2026-12-13, backlog/fixed/118; CLAUDE.md 14.4.
 PACKAGE_CONTROL    = 20
+# DEVICE PORT - use the ONE device the holder was granted that answers at I/O ports (`DevicePort`, syscall 59). From the
+# device GRANT, not a privilege bit, as DEVICE_POWER is: a port has no page to map, so this is that device's register
+# window. The first is a PC's keyboard controller (docs/ps2-keyboard.md). CLAUDE.md 12.3, 2026-12-29.
+DEVICE_PORT        = 21
 
 
 [kernel.arch_roles]
@@ -679,6 +683,10 @@ PACKAGE_CONTROL    = 20
 "x86_64/ap_boot.rs"           = "boot"
 "x86_64/boot.rs"              = "boot"
 "x86_64/context_switch.rs"    = "context-switch"
+# Access to a granted device that answers at I/O ports, one byte at a time: for such a device it is what the page tables
+# are for one with a register window, and so the role is theirs. It bounds what a driver reaches and drives nothing:
+# what the bytes mean, and when to send them, are the driver SERVICE's (CLAUDE.md 12.3).
+"x86_64/device_port.rs"       = "mmu"
 "x86_64/fb.rs"                = "console"
 "x86_64/interrupts.rs"        = "interrupts"
 "x86_64/ioapic.rs"            = "interrupts"
@@ -791,6 +799,14 @@ Exit                     = 57
 # and then the tables; it keeps no count, wakes nobody, and answers yes or no, never who. Gated by ownership, as
 # ResourceRevoke is. What to do with the answer is the owner's (26.10). CLAUDE.md 4.4 and 7.10, 2026-12-23.
 ResourceHeld             = 58
+# DEVICE PORT - one access to the device the caller was granted, where that device answers at I/O ports: read its status or
+# data, write its data or a command. Why isn't this a service? Port instructions need the kernel's privilege, and the
+# processor can open a port to a program but cannot open it and withhold one command written to it. The keyboard
+# controller's port takes harmless commands and also 0xFE, which resets the machine, so whoever holds the raw port holds
+# the power to reboot; only the kernel can give one without the other. The caller names no port; `arch/x86_64/device_port.rs`
+# holds each device's ports and the commands that stay within it, which are facts about the device, never decisions
+# (26.10). One call serves every such device: a new one adds a device kind and its facts, not a syscall. CLAUDE.md 12.3, 2026-12-29.
+DevicePort               = 59
 Gpio                     = 45
 # Step C (docs/service-ownership.md). The pin asks "why isn't this a service?" - and here the honest
 # answer is that it CANNOT be: loading an ELF into a fresh address space is memory isolation, which is
@@ -985,7 +1001,8 @@ SpawnImage               = 52
 # that an invocation spends one (CLAUDE.md 8.2, backlog/90 D5). PACKAGE_CONTROL is adv-a18p's alone, in place of
 # SERVICE_CONTROL: it holds what godspeed-pm holds, to show a restart refused and a package command let through
 # (CLAUDE.md 14.4, backlog/fixed/118).
-"probe-table" = ["hw:TEST_IRQ", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:PACKAGE_CONTROL", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
+# KEYBOARD_CONTROLLER is adv-a19's alone: it holds the device to show that holding it is not the power to reset the machine.
+"probe-table" = ["hw:KEYBOARD_CONTROLLER", "hw:TEST_IRQ", "priv:ACQUIRE_ANY", "priv:INTROSPECT", "priv:PACKAGE_CONTROL", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 # kernel-delegatable: SUPERVISOR_DELEGATABLE in kernel/src/task/mod.rs, the ceiling on every row above - the
 # kernel refuses any privilege the supervisor cannot delegate. IMAGE_SPAWN is absent by design (14.1).
 "kernel-delegatable" = ["priv:ACQUIRE_ANY", "priv:CONSOLE_PUSH", "priv:CPU_CLOCK", "priv:FIRE_IRQ", "priv:GPIO", "priv:INTROSPECT", "priv:PACKAGE_CONTROL", "priv:PCI_CFG", "priv:POWER_OFF", "priv:REBOOT", "priv:RESOURCE_MINT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
