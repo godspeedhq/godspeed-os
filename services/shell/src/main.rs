@@ -9290,6 +9290,7 @@ fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
         hwclass::AUDIO_PWM   => ("soc", "audio-pwm", "audio jack (PWM)"),
         hwclass::WIFI_SDIO   => ("soc", "wifi-sdio", "WiFi (SDIO)"),
         hwclass::KEYBOARD_CONTROLLER => ("soc", "keyboard-controller", "keyboard controller"),
+        hwclass::EMBEDDED_CONTROLLER => ("soc", "embedded-controller", "embedded controller"),
         _ => return None,
     })
 }
@@ -9564,6 +9565,8 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                         r.driver = HwText::of(format_args!("{}", name));
                         r.state = hw_running(ctx, name);
                         r.hw = drv_hw[k];
+                        // Given the card and not a driver for it: the program runs, and the card does not.
+                        if name == "nic-driver" && r.state == "running" && nic_undriven(ctx) { r.state = "not driven"; }
                     }
                     // Its class has a driver, which took the first such device.
                     Some(k) => {
@@ -15020,6 +15023,7 @@ fn net_status_reply(ctx: &ShellCtx) -> Option<Message> {
 fn net_unconfigured_reason(ctx: &ShellCtx) -> Option<&'static str> {
     match net_link_up(ctx) {
         Some(true) => {}
+        Some(false) if nic_undriven(ctx) => return Some("this machine's network card has no driver (`hardware pci` names the card)"),
         Some(false) => return Some("no link (cable unplugged?)"),
         // Say what actually happened. Blaming the cable here is how a driver problem spent a whole
         // session looking like a hardware one.
@@ -15069,7 +15073,7 @@ fn cable_words(ctx: &ShellCtx) -> &'static str {
 /// running. The radio's state is its own service's word (`wifi_hardware_rows`), the rest is `nic-driver`'s.
 fn net_list_rows(ctx: &ShellCtx, mut f: impl FnMut(&str, &str, &[u8], bool)) -> Result<NetLinks, &'static str> {
     let l = net_links(ctx, &[11])?;
-    f("cable", if l.cable { "up" } else { "no cable" }, &[], l.carrier == 1);
+    f("cable", if l.cable { "up" } else if nic_undriven(ctx) { "no driver" } else { "no cable" }, &[], l.carrier == 1);
     for (i, r) in wifi_hardware_rows(ctx).iter().enumerate() {
         // In `RADIOS` order: the board's own, then the dongle.
         let (name, carrier) = if i == 0 { ("wifi", 2) } else { ("wifi-usb", 3) };
@@ -15181,6 +15185,11 @@ fn net_link_up(ctx: &ShellCtx) -> Option<bool> {
     None
 }
 
+/// Is there a network card that `nic-driver` is not a driver for? Its status answer then begins with 2.
+fn nic_undriven(ctx: &ShellCtx) -> bool {
+    ask_watched(ctx, "nic-driver", &Message::from_bytes(&[3u8]), 2).is_some_and(|r| r.payload_bytes().first() == Some(&2))
+}
+
 /// Read a `[3]` status reply: `[ok, mac(6), link]`.
 ///
 /// HONOUR THE OK BYTE. The driver replies with an all-zero buffer when its own query to the device
@@ -15251,6 +15260,10 @@ fn net_status(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
         NetQ::Timeout => {} // no nic diagnostic this time - fall through to the net-stack status
         NetQ::Reply(r) => {
             let p = r.payload_bytes();
+            if p.first() == Some(&2) {
+                out.line(ctx, "link     none - this machine's network card has no driver (`hardware pci` names the card)");
+                return Ok(());
+            }
             if p.len() >= 7 {
                 out.line_fmt(ctx, format_args!(
                     "nic-mac  {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  reset {}",

@@ -813,6 +813,8 @@ pub enum AllocError {
 static UNCALIBRATED_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Passed by the kernel to `service_main`. Non-Copy; one per service instance.
+// A C layout, so that a service's own `extern "C"` entry, which takes one, is not warned about at every build.
+#[repr(C)]
 pub struct ServiceContext {
     _private: (),
 }
@@ -4343,7 +4345,7 @@ impl ServiceContext {
         // 1. Dynamic cache (updated after EndpointDead + reacquire).
         // SAFETY: single-threaded service process.
         unsafe {
-            for entry in SEND_CAP_CACHE.iter() {
+            for entry in (&*core::ptr::addr_of!(SEND_CAP_CACHE)).iter() {
                 if entry.name_len != 0
                     && entry.name_len as usize == len
                     && &entry.name[..len] == bytes

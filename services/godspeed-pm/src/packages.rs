@@ -884,7 +884,9 @@ fn keep(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, how: &Keep<'_>, 
                 return Ok(None);
             }
         }
-        let already = !inspect && kept_here(ctx, &mut fs, dest, arch);
+        let kept = if inspect { Kept::No } else { kept_here(ctx, &mut fs, dest, arch, &b.m[..c.ml])? };
+        if kept == Kept::Registrys { two_releases(r, which); return Ok(None); }
+        let already = kept == Kept::Same;
         if !already && !inspect {
             // WHERE IT CAME FROM, whole. This was built in a 200-byte path buffer, which a registry line, a key and
             // a date already fill: `published` was cut off every copy, and with it the retired-key rule the boot check
@@ -1039,20 +1041,62 @@ pub fn unpack(ctx: &ServiceContext, r: &mut Rows, by_pin: &mut dyn FnMut(&str) -
 /// booted on a Pi 4 (2026-10-24) held `riscv64.elf`, was taken as already fetched, and `godspeed install` stopped at
 /// "its aarch64 binary is missing" with nothing to say how to go on. A copy for another machine is not this one's: it
 /// is taken away here, said, and kept again from the registry or the file, which hold every machine's.
-fn kept_here(ctx: &ServiceContext, fs: &mut gs::fs::Fs<'_>, dest: Path, arch: godspeed_package::Arch) -> bool {
+///
+/// Nor is a copy with another manifest the same release because it has the same version: a developer changes a program and packages
+/// it again. That was called already fetched too, and the OLD program ran (`backlog/fixed/188`).
+fn kept_here(ctx: &ServiceContext, fs: &mut gs::fs::Fs<'_>, dest: Path, arch: godspeed_package::Arch, manifest: &[u8]) -> Result<Kept, Why> {
     if !fs.exists(dest.as_str()).unwrap_or(false) {
-        return false;
+        return Ok(Kept::No);
     }
     let mut bin = dest;
     bin.push("/").push(arch.artifact_file());
     if fs.exists(bin.as_str()).unwrap_or(false) {
-        return true;
+        let mut at = dest;
+        at.push("/manifest.toml");
+        if same_bytes(fs, at.as_str(), manifest).map_err(Why::Store)? { return Ok(Kept::Same); }
+        // An origin's first line is under this for an operator's own file (`keep_local`).
+        const OPERATOR: &[u8] = b"trusted operator\n";
+        let mut at = dest;
+        at.push("/origin");
+        let mut first = [0u8; OPERATOR.len()];
+        let n = fs.read_at(at.as_str(), 0, &mut first).map_err(Why::Store)?;
+        return Ok(if &first[..n] == OPERATOR { Kept::Older } else { Kept::Registrys });
     }
     let _ = fs.delete_all(dest.as_str());
     ctx.log_fmt(format_args!(
         "godspeed: {} held another machine's binary and not this one's ({}) - replaced from the source",
         dest.as_str(), arch.artifact_file()));
-    false
+    Ok(Kept::No)
+}
+
+/// What is kept already of the version that is about to be.
+#[derive(Clone, Copy, PartialEq)]
+enum Kept {
+    No,
+    /// This very release.
+    Same,
+    /// The operator's own file, of the same version and with something else in it. The one asked for now takes its place.
+    Older,
+    /// A registry's, of the same version and not the same release. A release never changes, so two of them is a mistake
+    /// or worse, and it is not settled here.
+    Registrys,
+}
+
+/// Does the file hold exactly these bytes? Read a little at a time: a manifest's worth more of stack is not there to spend.
+fn same_bytes(fs: &mut gs::fs::Fs<'_>, file: &str, want: &[u8]) -> Result<bool, gs::Error> {
+    let mut b = [0u8; 256];
+    let mut at = 0;
+    loop {
+        let n = fs.read_at(file, at as u64, &mut b)?;
+        if n == 0 { return Ok(at == want.len()); }
+        if want.get(at..at + n) != Some(&b[..n]) { return Ok(false); }
+        at += n;
+    }
+}
+
+/// The refusal of a second, different release of one version.
+fn two_releases(r: &mut Rows, which: &str) {
+    r.fail("version", which, "another release of this version is here, from a registry, and this is not the same; nothing was kept - give yours another version");
 }
 
 /// Keep a checked release in `dest`: its binary for `arch` streamed from `s` into a staging folder and checked
@@ -1162,6 +1206,8 @@ fn store(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, base: &str, nam
         let mut op = staging;
         op.push("/origin");
         fs.write(op.as_str(), origin).map_err(Why::Store)?;
+        // An older file of the operator's own, of the same version, is taken away only now, when the new one is whole and checked.
+        if fs.exists(dest.as_str()).map_err(Why::Store)? { fs.delete_all(dest.as_str()).map_err(Why::Store)?; }
         fs.rename(staging.as_str(), vtext).map_err(Why::Store)?;
         Ok(true)
 }
@@ -1244,7 +1290,9 @@ fn keep_local(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, k: &mut Lo
     let vtext = cell(format_args!("{}", version));
     let dest = local_dir(name, vtext.as_str());
     let mut fs = gs::fs::Fs::new(ctx);
-    let already = !k.inspect && kept_here(ctx, &mut fs, dest, arch);
+    let kept = if k.inspect { Kept::No } else { kept_here(ctx, &mut fs, dest, arch, &b.m[..ml])? };
+    if kept == Kept::Registrys { two_releases(r, file); return Ok(()); }
+    let already = kept == Kept::Same;
     if k.inspect {
         let mut bin = pkg;
         bin.push(arch.artifact_file());
@@ -1277,7 +1325,8 @@ fn keep_local(ctx: &ServiceContext, s: &mut dyn Source, r: &mut Rows, k: &mut Lo
     requests(ctext, &mut req);
     r.columns(&["key", "value", "note"]);
     r.row("title", cell(format_args!("{} {}", name, version)).as_str(),
-          if k.inspect { "inspected from an UNPUBLISHED package file" } else if already { "already fetched" }
+          if k.inspect { "inspected from an UNPUBLISHED package file" } else if already { "already fetched, and the same" }
+          else if kept == Kept::Older { "unpacked from an UNPUBLISHED package file, in place of the one that was here" }
           else { "unpacked from an UNPUBLISHED package file" });
     r.row("about", if k.inspect { file } else { dest.as_str() },
           if k.inspect { "verified: nothing was kept, nothing installed" } else { "verified: kept here, not installed" });

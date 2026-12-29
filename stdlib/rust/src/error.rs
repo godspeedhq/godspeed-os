@@ -185,6 +185,13 @@ impl Error {
     }
 }
 
+/// [`Error::as_str`]'s phrase, so an error goes into a line with `{}` as any other Rust error does.
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// The filesystem's status byte, as `services/fs` defines it.
 ///
 /// Owned HERE rather than copied into every crate that talks to `fs`. Before this library, `FS_OK`

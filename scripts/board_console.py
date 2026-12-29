@@ -697,6 +697,10 @@ def cmd_close(_args):
 
 def cmd_send(args):
     sys.stdout.reconfigure(errors="replace")
+    for u in args.until:
+        if re.search(r"\\[\[\]().*+?|]|\.\*|[^|]\|[^|]", u):
+            print(f"board_console: --until takes plain text, and `{u}` is looked for letter by letter. Give --until twice for either of two texts",
+                  file=sys.stderr)
     conn, token = connect()
     if conn is None:
         sys.exit("board_console: no console is open")
@@ -848,7 +852,7 @@ def main():
     for name, what in (("send", "type a line, and Enter"), ("key", "press one of: " + ", ".join(KEYS))):
         c = sub.add_parser(name, help=what)
         c.add_argument("text")
-        c.add_argument("--until", action="append", default=[], help="stop when this is seen (may be repeated)")
+        c.add_argument("--until", action="append", default=[], help="stop when this plain text is seen (may be repeated: any of them)")
         c.add_argument("--timeout", type=float, default=10)
         c.set_defaults(fn=cmd_send, op=name)
     u = sub.add_parser("put", help="send a file to the board's disk over this console, with no network")

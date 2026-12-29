@@ -1586,7 +1586,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // is now NOT driven, and said so with its identity. With no window, no arena or an unknown part we
     // still SERVE the frame interface - with empty replies, link down - so net-stack degrades instead of
     // hanging on a reply (§26.7).
-    let mmio = known_e1000(&ctx, godspeed::driver::registers(&ctx));
+    let window = godspeed::driver::registers(&ctx);
+    let card = window.is_some();
+    let mmio = known_e1000(&ctx, window);
+    // The status answer's first byte. 2: there is a card, and this driver is not one for it. It answered 1 with the link down, and
+    // `net` told the operator there was no cable, with one in.
+    let state: u8 = if card && mmio.is_none() { 2 } else { 1 };
     let arena = godspeed::driver::arena(&ctx).and_then(|a| lay_out(&ctx, a));
 
     // NOTE: there is deliberately no `active` boolean here any more. It was a second copy of a fact
@@ -1718,7 +1723,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // would re-create the same class of bug one layer up: an answer that is not a
             // measurement.
             let mut sreply = [0u8; 8];
-            sreply[0] = 1; // e1000 is up
+            sreply[0] = state;
             sreply[1..7].copy_from_slice(&e1000_mac);
             sreply[7] = mmio.as_ref()
                 .map_or(0, |m| ((m.read32(REG_STATUS) >> 1) & 1) as u8);

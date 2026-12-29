@@ -1611,6 +1611,8 @@ version = "^1.2.0"
 - **What may be required: a service or a driver**, something that runs and is talked to. A utility ends and an
   app belongs to the operator, so needing one installed means nothing. A requirement naming one is refused when it
   is resolved, with that reason.
+- **That table is the finished package's**, in its manifest. In a project's `godspeed.toml` it is one table, `[requires]`, with a line for each
+  package: `"alice/notes-store" = "^1.2.0"`.
 - **A peer that is a package must be required.** Every peer in the contract whose name is `publisher/name` (a
   built-in has no `/`) must be in `[[requires]]`. The CLI's `check` refuses the package otherwise, and the machine
   refuses to install it. A requirement need not be a peer: a service may need a driver running that it never

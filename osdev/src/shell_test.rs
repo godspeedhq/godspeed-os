@@ -8899,8 +8899,10 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
             if run!(b"godspeed check | where item=tls\r", 150).contains("verified") { quick += 1; }
         }
         check!(quick == 3, "three `godspeed check` back to back all reach the registry: a closing connection's slot is waited for");
+        // From after net-stack's own self test, which fills the table on purpose and says so in the same words.
         let so_far = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
-        check!(!so_far.contains("the connection table is full"), "no connect so far was refused for a full table");
+        let so_far = so_far.split_once("net-stack: tcp selftest PASS").map_or("", |(_, after)| after);
+        check!(!so_far.is_empty() && !so_far.contains("the connection table is full"), "no connect so far was refused for a full table");
         println!("godspeed: the closing-slot wait fired {} time(s) so far", so_far.matches("for a closing connection's slot - freed").count());
     }
 
@@ -13326,6 +13328,16 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "a fetched copy holding another machine's binary is replaced from the file, and the install goes on");
     let out = run!(b"godspeed uninstall godspeed/kind-stick yes\r", 120);
     check!(out.contains("uninstalled"), "and it uninstalls again");
+    // THE SAME VERSION, CHANGED: what a developer has after packaging a change without a new version. The copy here was taken as
+    // already fetched, and the old program ran (backlog/fixed/188). Its manifest is changed here, which stands for either being newer.
+    let _ = run!(b"write /system/packages/godspeed/kind-stick/0.1.0/manifest.toml another\r", 30);
+    let again = run!(b"godspeed install /kind-stick-0.1.0.gsp yes\r", 240);
+    check!(again.contains("in place of the one that was here") && again.contains("(installed)"),
+           "a file of the same version as a fetched copy, and not the same, takes its place");
+    let same = run!(b"godspeed fetch /kind-stick-0.1.0.gsp\r", 240);
+    check!(same.contains("already fetched, and the same"), "and the very same file is already fetched");
+    let out = run!(b"godspeed uninstall godspeed/kind-stick yes\r", 120);
+    check!(out.contains("uninstalled"), "and that one uninstalls too");
     // EVERY ROOT PORT is watched, not only the one that had a device at boot (Audit 25's finding 5): the stick is
     // unplugged from port 1 and plugged into port 3, and `ehci` must find and bind it there. A drive made with
     // `-drive` goes with its device, so the second plug is given a drive of its own.

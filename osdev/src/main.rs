@@ -164,8 +164,12 @@ fn main() {
         Commands::Status { service } => cmd_status(&service),
         Commands::Caps { service }   => cmd_caps(&service),
         Commands::Test { suites }    => match &suites[..] {
-            [one] => cmd_test(one),
-            many => run_each("test", "", &many.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
+            [one] => { known_suites(&[one]); cmd_test(one) }
+            many => {
+                let many: Vec<&str> = many.iter().map(|s| s.as_str()).collect();
+                known_suites(&many);
+                run_each("test", "", &many)
+            }
         },
         Commands::Image { mode }     => cmd_image(&mode),
         Commands::Shell { smp, cmd, secs } => cmd_shell(smp, &cmd, secs),
@@ -1612,6 +1616,23 @@ fn cmd_status(service: &str) {
 
 fn cmd_caps(service: &str) {
     todo!("query supervisor for the named service's live cap table")
+}
+
+/// Refuse a suite that does not exist BEFORE the checks, which take two minutes. The names are read from `cmd_test`'s own arms, in
+/// this file's text, so there is no second list. `<suite>:<detail>` is known by its first part.
+fn known_suites(suites: &[&str]) {
+    const SOURCE: &str = include_str!("main.rs");
+    let from = SOURCE.find("\nfn cmd_test(").unwrap_or(0);
+    let arms = &SOURCE[from..];
+    let arms = &arms[..arms.find("\n}").unwrap_or(arms.len())];
+    let mut bad = false;
+    for s in suites {
+        let base = s.split(':').next().unwrap_or(s);
+        if [format!("\"{base}\""), format!("\"{base}:")].iter().any(|n| arms.contains(n.as_str())) { continue; }
+        eprintln!("unknown test suite: {s} - nothing was run");
+        bad = true;
+    }
+    if bad { std::process::exit(2); }
 }
 
 fn cmd_test(suite: &str) {

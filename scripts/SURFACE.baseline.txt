@@ -114,6 +114,7 @@ contract value $.capabilities.hw_device "ahci"
 contract value $.capabilities.hw_device "audio_pwm"
 contract value $.capabilities.hw_device "dwc2"
 contract value $.capabilities.hw_device "ehci"
+contract value $.capabilities.hw_device "embedded_controller"
 contract value $.capabilities.hw_device "framebuffer"
 contract value $.capabilities.hw_device "keyboard_controller"
 contract value $.capabilities.hw_device "nic"
@@ -382,6 +383,7 @@ gs driver::wait struct Deadline<'a>
 gs driver::wait struct Since derive(Clone,Copy)
 gs driver::wait struct TimedOut derive(Clone,Copy,Debug,Eq,PartialEq)
 gs error enum Error derive(Clone,Copy,Debug,Eq,PartialEq) non_exhaustive
+gs error impl impl core::fmt::Display for Error
 gs error method Error::fn as_str(self)->&'static str
 gs error method Error::fn retry_is_safe(self)->bool
 gs error method Error::fn service_answered(self)->bool

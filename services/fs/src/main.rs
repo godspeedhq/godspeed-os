@@ -813,6 +813,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // of the function - the block's value has to be materialised somewhere before it can become `fs`.
     // Declaring the destination up front and mounting straight into it leaves exactly one.
     let mut fs: Option<Fs> = None;
+    // Whose disk this is, once it has been said that it is not ours.
+    let mut foreign_said: Option<&'static str> = None;
     if capacity == 0 {
         // No usable disk: block-driver reported 0 capacity after the bounded probe above (a genuinely
         // diskless boot - e.g. a Pi with no USB stick, whose SD card is never storage). There is nothing
@@ -878,6 +880,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 Err(e) => {
                     // A genuinely raw/blank or corrupt disk - the normal state of a never-flashed drive.
                     ctx.log_fmt(format_args!("fs: no filesystem ({}) - awaiting drives flash", e));
+                    foreign_said = foreign_now(&ctx);
                     break;
                 }
             }
@@ -999,7 +1002,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // A REAL capacity, not merely an answer. `block_capacity` returns `Some(0)` for a
             // driver that answered "no disk" - the comment below meant `None` and the code accepted
             // `Some(0)`, so a diskless machine attempted a mount on every request after all.
-            if block_capacity(&ctx).unwrap_or(0) > 0 {
+            // Nor is another system's disk looked at as a filesystem again on every request, saying so each time: 134 times in the first
+            // minutes beside a Windows disk. Said once, and again when what block 0 holds changes.
+            let foreign = foreign_now(&ctx);
+            let known = foreign.is_some() && foreign == foreign_said;
+            foreign_said = foreign;
+            if !known && block_capacity(&ctx).unwrap_or(0) > 0 {
                 if Fs::mount_into(&ctx, &mut fs).is_ok() {
                     // `mount_into` has already stored it; read the facts back through a reference.
                     let total = fs.as_ref().map_or(0, |f| f.total_blocks);
@@ -5593,6 +5601,12 @@ enum BlockFail {
     /// No usable answer came back - a mis-correlated, truncated or absent reply. The device has said
     /// NOTHING. Re-mounting on this is acting on a report the hardware never made.
     Transport,
+}
+
+/// What block 0 holds that is another system's, if it does. In a function of its own for the block's worth of stack.
+#[inline(never)]
+fn foreign_now(ctx: &ServiceContext) -> Option<&'static str> {
+    block_read(ctx, 0).and_then(|b| foreign_disk(&b))
 }
 
 fn block_read(ctx: &ServiceContext, lba: u64) -> Option<[u8; BLOCK]> {

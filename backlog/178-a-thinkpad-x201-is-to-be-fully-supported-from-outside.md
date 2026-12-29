@@ -19,10 +19,10 @@ The hardware list and the findings live in that repository. This entry holds wha
 2. **A public way to reach and start a machine.** The console and network boot scripts are in `scripts/`, and the console needs Windows
    for a serial port.
 3. **Devices that are neither PCI nor USB.** The built-in keyboard is one, and does nothing today: `docs/ps2-keyboard.md`
-   is its design, decided 2026-12-29. The kernel's part is `DevicePort` (59) and the kind `keyboard_controller`, and a package may
-   ask to type. The driver is next.
-4. **Honest words for a device nothing drives.** `hardware` calls `nic-driver` running on a chip it does not know, and `net`
-   says there is no cable.
+   is its design. **Done 2026-12-29**, and so is the embedded controller, which knows the lid, charger, battery and fan
+   (`docs/embedded-controller.md`). Both drivers are packages, and work on the laptop.
+4. **Honest words for a device nothing drives.** **Done 2026-12-29**, seen on the laptop: `hardware` says `not driven`, and `net` that the
+   card has no driver. They said that its driver was running, and that there was no cable.
 5. **Both EHCI controllers.** One is driven, and the device on it does not answer.
 
 ## Known about the laptop
@@ -38,4 +38,4 @@ erased, which is announced first.
 
 ## Next
 
-The hardware is listed. The keyboard first, then both USB controllers, then the wired network with item 1.
+The wired network with item 1 (`docs/network-card-package.md` is the design, to be agreed), then both USB controllers.
