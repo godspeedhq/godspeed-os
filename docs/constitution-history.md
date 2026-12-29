@@ -1358,7 +1358,9 @@ rule in the same change, with its date added to that section's History line.
 > **Amendment 2026-12-29 (backlog/178): one package may type.** 14.1 said an installed package is given no privilege bit. The
 > driver of the keyboard controller may now ask for `console_push`, because a keyboard that may not type is not a keyboard, and
 > because a driver is written as a package by default, by whoever has the machine. It is asked for in the signed contract, by that
-> device's driver alone, and granted by a question of its own, since whoever may type may do all that the operator can.
+> device's driver alone, and granted by a question of its own, since whoever may type may do all that the operator can. `yes` on the
+> command line does not answer it. A contract that names a PCI class beside the controller is refused, because a PC would give it the
+> class's device and the right to type. The recorded limitation about `/system` is widened to say what a forged grant can now reach.
 > MISCIS-Lean's `installed` row carries it, and `console_typists` proves that nobody else may ever hold it but the USB hosts.
 
 ## 14.4 Supervisor API

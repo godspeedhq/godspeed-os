@@ -851,6 +851,10 @@ impl Installed {
             if req.hw_flags != 0 && req.hw_flags & hwclass::PCI == 0 && checked.contract.confine {
                 req.hw_flags |= hwclass::PCI_CONFINE;
             }
+            // Typing goes with the keyboard controller and no other device, looked at in the REQUEST the kernel is sent.
+            if typing && req.hw_flags & !hwclass::PCI_CONFINE != hwclass::KEYBOARD_CONTROLLER {
+                return Err(text(format_args!("its grant lets it type into the console, and its device is not the keyboard controller")));
+            }
             if grant.needs_endpoint { req.flags |= SPAWN_FLAG_REQ_RECV; }
             // Named BEFORE anything is stood down, so a package whose device cannot be named takes nothing with it.
             req.bdf = 0;

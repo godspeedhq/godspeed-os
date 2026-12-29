@@ -17599,11 +17599,14 @@ fn confirm_dma(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
 }
 
 /// The second question the driver of a built-in keyboard is given. A keyboard's keys are commands (CLAUDE.md 6.4, SEC-2),
-/// so whoever may type may do anything the operator can, and that is said before it is granted.
+/// so whoever may type may do anything the operator can, and that is said before it is granted. `yes` on the line does NOT
+/// answer it, as it does not answer a stale chain's: `upgrade all yes` must not hand the shell to a release nobody read.
 fn confirm_typing(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
     term::println_fmt(ctx, format_args!("{} also asks to type into this machine, as a keyboard does.", who));
     term::println(ctx, "Whatever it types is run as if you had typed it, so grant this only to a keyboard driver");
-    confirm(ctx, yes, format_args!("you trust. Let it type? [y/N]: "))
+    if yes { term::println(ctx, "you trust. (`yes` on the line does not answer this one)"); }
+    else { term::println(ctx, "you trust."); }
+    confirm(ctx, false, format_args!("Let it type? [y/N]: "))
 }
 
 /// The most packages one plan installs, its own included (the package manager's `PLAN_MAX` and the package).

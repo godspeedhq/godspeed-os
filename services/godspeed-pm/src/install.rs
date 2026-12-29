@@ -490,7 +490,12 @@ pub fn install(ctx: &ServiceContext, r: &mut Rows, which: &str, grant: &str) {
           else { "started by the supervisor from the copy it checked" });
     r.row("binary", cell(format_args!("{}, {} bytes", checked.arch, checked.size)).as_str(), "its size and digest the manifest's");
     r.row("peers", peers.as_str(), "what the operator approved of what its contract requests");
-    r.row("privilege", "none", "a package is given none");
+    // The one a package can hold, said where it is held: a machine that has a package typing into it should show that.
+    if granted[..ng].contains(&"typing") {
+        r.row("privilege", "typing", "it types into this machine as a keyboard does, and nothing else");
+    } else {
+        r.row("privilege", "none", "a package is given none");
+    }
     if utility {
         r.row("runs", "when typed", "for one command line; its output is shown or piped, and its status said");
     } else {

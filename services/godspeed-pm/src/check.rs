@@ -525,6 +525,11 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
         return Err(text(format_args!("its contract asks for pci_cfg, reading every PCI device's configuration - that is the system's alone, and no package is given it")));
     }
     let keyboard = requested.device_kind.is_some_and(|(k, _)| k == godspeed_supcmd::hwclass::KEYBOARD_CONTROLLER);
+    // It is its driver's ONLY device. A contract may name a kind beside a PCI class, and a PC is then given the CLASS: one
+    // that named both would be given a card and still be let type.
+    if keyboard && requested.pci_class.is_some() {
+        return Err(text(format_args!("its contract names the keyboard controller and a PCI class - the keyboard controller is on no bus, and a driver drives one device")));
+    }
     if requested.console_push && !(keyboard && man.kind == Kind::Driver) {
         return Err(text(format_args!("its contract asks for console_push, typing into the shell's input as a keyboard does - only the driver of a keyboard controller (hw_device = \"keyboard_controller\") may ask for that")));
     }

@@ -336,8 +336,11 @@ machine's memory. Grant it DMA memory? [y/N]:
 ```
 bankole/x201-keyboard 0.1.0 also asks to type into this machine, as a keyboard does.
 Whatever it types is run as if you had typed it, so grant this only to a keyboard driver
-you trust. Let it type? [y/N]:
+you trust.
+Let it type? [y/N]:
 ```
+
+`yes` on the line does not answer that one, so `godspeed upgrade all yes` cannot give the right to type to a release nobody read.
 
 A package of any other kind, or for any other device, that asks to type is refused before any question.
 
