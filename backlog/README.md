@@ -59,6 +59,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [171](fixed/171-a-quiet-cable-loses-the-frame-that-breaks-the-silence.md) A quiet cable lost the frame that broke the silence: FIXED, the receiver is restarted only when frames arrive and do not land
 - [172](fixed/172-asking-the-time-held-up-every-download-on-x86.md) Asking the time held up every download on x86: FIXED, the kernel gives its last answer again for up to 10 ms
 - [173](fixed/173-the-wyse-s-network-card-lost-most-of-its-first-packets.md) The Wyse's network card lost most of its first packets after a boot: FIXED, the receive settings go in before the receiver is on
+- [177](fixed/177-the-pi-4-s-serial-text-stopped-until-a-key-was-pressed.md) The Pi 4's serial text stopped until a key was pressed, and lost rows: FIXED
 - [176](fixed/176-the-iommu-refused-the-network-card-its-own-memory.md) The IOMMU refused the network card its own memory: FIXED, the kernel no longer switches its coherent bit off
 - [174](174-a-pc-s-processor-stays-at-the-speed-its-firmware-chose.md) A PC's processor stays at the speed its firmware chose: 1.5 GHz on the Wyse, which can do 2.7
 - [175](fixed/175-a-laptop-has-no-com1-and-godspeed-stopped-there.md) A laptop has no COM1, and Godspeed stopped there: FIXED, with the console on Intel AMT's network serial port

@@ -2068,8 +2068,9 @@ const SERIAL_RING_LINES: usize = 256;
 /// the spin design unusable, just relocated.
 ///
 /// Four lines is enough to keep the wire busy - the next writer along picks up where this one stopped,
-/// and under any load worth draining there is always a next writer. If there is not, the ring simply
-/// waits for one, which costs latency on an idle machine and nothing else.
+/// and under any load worth draining there is always a next writer. If there is not, an idle core sends
+/// the rest (`serial_drain_idle`). Until 2026-12-29 the rest waited for the next writer instead, so a
+/// long answer stopped part-way until somebody typed (`backlog/fixed/177`).
 #[cfg(feature = "pi4")]
 const SERIAL_DRAIN_BUDGET: usize = 4;
 
@@ -2079,6 +2080,9 @@ struct SerialRing {
     len: [u16; SERIAL_RING_LINES],
     head: usize,
     count: usize,
+    /// The newest line is console output with no newline yet, so the next console write joins it. The shell writes
+    /// a table a cell at a time, and with an entry for each cell one screenful overflowed the ring (`backlog/fixed/177`).
+    open: bool,
     /// Lines lost to a full ring. REPORTED on the next drain, never silently discarded (invariant 12).
     dropped: u32,
 }
@@ -2091,8 +2095,26 @@ impl SerialRing {
             len: [0; SERIAL_RING_LINES],
             head: 0,
             count: 0,
+            open: false,
             dropped: 0,
         }
+    }
+
+    /// Add `s` to entry `idx`, `\n` as `\r\n` unless `raw`. All of it, or none and `false`.
+    fn append(&mut self, idx: usize, s: &[u8], raw: bool) -> bool {
+        let mut n = self.len[idx] as usize;
+        for &b in s {
+            if !raw && b == b'\n' {
+                if n == SERIAL_LINE_MAX { return false; }
+                self.buf[idx][n] = b'\r';
+                n += 1;
+            }
+            if n == SERIAL_LINE_MAX { return false; }
+            self.buf[idx][n] = b;
+            n += 1;
+        }
+        self.len[idx] = n as u16;
+        true
     }
 }
 
@@ -2138,7 +2160,7 @@ fn serial_write_direct(s: &[u8], raw: bool) {
 /// CR expansion happens HERE, so the ring holds bytes exactly as they belong on the wire and the
 /// drainer needs to know nothing about who queued them.
 #[cfg(feature = "pi4")]
-fn serial_emit(s: &[u8], raw: bool) {
+fn serial_emit(s: &[u8], raw: bool, console: bool) {
     if SERIAL_PANIC_MODE.load(Ordering::Acquire) {
         serial_write_direct(s, raw);
         return;
@@ -2147,28 +2169,24 @@ fn serial_emit(s: &[u8], raw: bool) {
     let queued = match SERIAL_RING.try_lock() {
         None => false, // contended for the microsecond of a memcpy - just write it
         Some(mut r) => {
-            if r.count == SERIAL_RING_LINES {
+            // The newest line, when this carries it on and both fit; else a new one. `append` changes nothing
+            // when the bytes do not fit.
+            let last = (r.head + r.count + SERIAL_RING_LINES - 1) % SERIAL_RING_LINES;
+            let ends = s.last() == Some(&b'\n');
+            if console && r.open && r.count > 0 && r.append(last, s, raw) {
+                r.open = !ends;
+                true
+            } else if r.count == SERIAL_RING_LINES {
                 // The wire is slower than the system is talking. Count it and say so on the next
                 // drain rather than pretending the line was written.
                 r.dropped = r.dropped.saturating_add(1);
                 true
             } else {
                 let idx = (r.head + r.count) % SERIAL_RING_LINES;
-                let mut n = 0usize;
-                let mut fits = true;
-                for &b in s {
-                    if !raw && b == b'\n' {
-                        if n == SERIAL_LINE_MAX { fits = false; break; }
-                        r.buf[idx][n] = b'\r';
-                        n += 1;
-                    }
-                    if n == SERIAL_LINE_MAX { fits = false; break; }
-                    r.buf[idx][n] = b;
-                    n += 1;
-                }
-                if fits {
-                    r.len[idx] = n as u16;
+                r.len[idx] = 0;
+                if r.append(idx, s, raw) {
                     r.count += 1;
+                    r.open = console && !ends;
                     true
                 } else {
                     false // too long to queue whole; a half-queued line is worse than an interleaved one
@@ -2190,61 +2208,78 @@ fn serial_drain() {
     // Two passes: the second closes the window where a line is queued between the last pop and the
     // release, which would otherwise sit until some later write happened to drain it.
     for _ in 0..2 {
-        if SERIAL_DRAINING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return; // someone else has the wire; our line is queued and they will write it
-        }
-
-        // Serialised against `put_str`, which writes directly under the same claim. Only the DRAINER
-        // ever waits here - one core doing everyone's wire work - and ordinary writers have already
-        // returned. If the claim expires it writes anyway, exactly as `put_str` would.
-        let claim = claim_serial();
-
-        let mut line = [0u8; SERIAL_LINE_MAX];
-        let mut lost = 0u32;
-        let mut wrote = 0usize;
-        while wrote < SERIAL_DRAIN_BUDGET {
-            let n = match SERIAL_RING.try_lock() {
-                None => break, // contended; leave the rest for the next writer
-                Some(mut r) => {
-                    if r.dropped > 0 {
-                        lost = lost.saturating_add(r.dropped);
-                        r.dropped = 0;
-                    }
-                    if r.count == 0 { break; }
-                    let idx = r.head;
-                    let n = r.len[idx] as usize;
-                    line[..n].copy_from_slice(&r.buf[idx][..n]);
-                    r.head = (r.head + 1) % SERIAL_RING_LINES;
-                    r.count -= 1;
-                    n
-                }
-            };
-            serial_write_direct(&line[..n], true);
-            wrote += 1;
-        }
-
-        if lost > 0 {
-            serial_write_direct(b"\r\nserial: log lines lost to a full ring\r\n", true);
-        }
-
-        release_serial(claim);
-        SERIAL_DRAINING.store(false, Ordering::Release);
-
-        let pending = match SERIAL_RING.try_lock() {
-            Some(r) => r.count > 0,
-            None => false,
-        };
-        if !pending { return; }
+        if serial_drain_pass(SERIAL_DRAIN_BUDGET) == 0 || !serial_pending() { return; }
     }
+}
+
+/// Whether a line is waiting. A contended ring answers no: whoever holds it is about to write or drain.
+#[cfg(feature = "pi4")]
+fn serial_pending() -> bool {
+    match SERIAL_RING.try_lock() {
+        Some(r) => r.count > 0,
+        None => false,
+    }
+}
+
+/// An idle core puts ONE waiting line on the wire, and says whether it did (`backlog/fixed/177`). One, because the idle
+/// path calls this with interrupts masked: at most a line's wire time, where a writer's own drain is eight lines.
+#[cfg(feature = "pi4")]
+fn serial_drain_idle() -> bool {
+    !SERIAL_PANIC_MODE.load(Ordering::Acquire) && serial_pending() && serial_drain_pass(1) > 0
+}
+
+/// Take the wire and send up to `budget` lines. Returns how many; 0 when another core has the wire.
+#[cfg(feature = "pi4")]
+fn serial_drain_pass(budget: usize) -> usize {
+    if SERIAL_DRAINING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return 0; // someone else has the wire; our line is queued and they will write it
+    }
+
+    // Serialised against `put_str`, which writes directly under the same claim. Only the DRAINER
+    // ever waits here - one core doing everyone's wire work - and ordinary writers have already
+    // returned. If the claim expires it writes anyway, exactly as `put_str` would.
+    let claim = claim_serial();
+
+    let mut line = [0u8; SERIAL_LINE_MAX];
+    let mut lost = 0u32;
+    let mut wrote = 0usize;
+    while wrote < budget {
+        let n = match SERIAL_RING.try_lock() {
+            None => break, // contended; leave the rest for the next writer
+            Some(mut r) => {
+                if r.dropped > 0 {
+                    lost = lost.saturating_add(r.dropped);
+                    r.dropped = 0;
+                }
+                if r.count == 0 { break; }
+                let idx = r.head;
+                let n = r.len[idx] as usize;
+                line[..n].copy_from_slice(&r.buf[idx][..n]);
+                r.head = (r.head + 1) % SERIAL_RING_LINES;
+                r.count -= 1;
+                n
+            }
+        };
+        serial_write_direct(&line[..n], true);
+        wrote += 1;
+    }
+
+    if lost > 0 {
+        serial_write_direct(b"\r\nserial: log lines lost to a full ring\r\n", true);
+    }
+
+    release_serial(claim);
+    SERIAL_DRAINING.store(false, Ordering::Release);
+    wrote
 }
 
 #[cfg(feature = "pi4")]
 pub fn serial_write_bytes_lockfree(s: &[u8]) {
     // Queued, not written here: this is a RUNTIME path and no runtime writer may wait for the wire.
-    serial_emit(s, false);
+    serial_emit(s, false, false);
 
     // The mirror keeps the ORIGINAL rule: one attempt, and a contended core skips it. It is expensive,
     // it only does anything while the boot log still reaches the display, and nobody is reading the
@@ -2296,7 +2331,7 @@ pub fn console_write_bytes_gated(s: &[u8], to_fb: bool) {
     if to_fb && CONSOLE_FOREGROUND.load(Ordering::Acquire) != u32::MAX {
         CONSOLE_FG_RENEWED.store(read_cycle_counter(), Ordering::Relaxed);
     }
-    serial_emit(s, false);
+    serial_emit(s, false, true);
     // The gate is now real: `false` means a full-screen app owns the display, so this text belongs on
     // serial only.
     if to_fb {
@@ -2409,7 +2444,7 @@ pub fn console_notice(s: &[u8]) {
 /// call is still a line another core can land inside.
 #[cfg(feature = "pi4")]
 fn serial_write_bytes_lockfree_no_fb(s: &[u8]) {
-    serial_emit(s, false);
+    serial_emit(s, false, false);
 }
 
 /// A fixed stack buffer that `write!` can render into. No heap (§26.6.1): the bound is the buffer,
@@ -3073,6 +3108,13 @@ pub mod interrupts {
         // still pending when `wfi` executes and returns at once, instead of being consumed by the
         // handler beforehand and slept through. Unmasking when already unmasked is harmless, so this
         // holds for a caller that did not mask.
+        //
+        // A core with nothing to run sends what is waiting for the serial wire before it sleeps, a line a visit:
+        // the caller looks for work again between lines, and a core that sent nothing sleeps.
+        if super::serial_drain_idle() {
+            enable_interrupts();
+            return;
+        }
         // SAFETY: WFI at EL1 is always valid. It returns on any pending interrupt (or spuriously),
         // so every caller must re-check its condition rather than assume a wake means progress.
         unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
