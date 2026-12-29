@@ -1371,6 +1371,15 @@ rule in the same change, with its date added to that section's History line.
 > class's device and the right to type. The recorded limitation about `/system` is widened to say what a forged grant can now reach.
 > MISCIS-Lean's `installed` row carries it, and `console_typists` proves that nobody else may ever hold it but the USB hosts.
 
+> **Amendment 2026-12-29 (backlog/190): a package can carry the machine's network.** Item 6 says the supervisor stops the
+> in-tree driver of a device a package takes. For a network card that left the machine with a driven card and no network,
+> because the network stack asks for `nic-driver` by name. A package whose contract says `net_frames` now has `nic-driver`
+> run in front of it, without the card. The operator is asked about any network card's driver by name, as for typing.
+>
+> **Why the kernel did not change.** The peer is wired by the supervisor's spawn request, which already names a service's
+> peers, and found again by the name directory, which already allows a declared peer. `nic-driver` is given the package's
+> endpoint and nothing else.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

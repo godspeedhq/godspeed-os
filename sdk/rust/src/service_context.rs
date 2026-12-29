@@ -2704,6 +2704,14 @@ impl ServiceContext {
         if slot == u32::MAX { None } else { Some(crate::capability::CapHandle(slot)) }
     }
 
+    /// The name of the Nth send peer (0-indexed), as the spawn request gave it. `None` past the last, or for a name that is not text.
+    pub fn send_peer_name_at(&self, idx: usize) -> Option<&'static str> {
+        let data  = Self::ctx();
+        let count = (data.send_peer_count as usize).min(MAX_SEND_PEERS);
+        let entry = data.send_peers[..count].get(idx)?;
+        core::str::from_utf8(entry.name.get(..entry.name_len as usize)?).ok()
+    }
+
     /// Send to a specific cap handle directly, bypassing peer-name lookup.
     ///
     /// Used by the probe service to test kernel cap enforcement (§22 Tests 3B, 9B).

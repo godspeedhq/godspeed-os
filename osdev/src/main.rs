@@ -4267,7 +4267,8 @@ fn run_driver_packages_test() {
     }
     gsfs_layout(persist);
     // The root's one block is full with those, so these are in a directory.
-    for f in ["kind-chip-0.1.0.gsp", "kind-nochip-0.1.0.gsp", "kind-bykind-0.1.0.gsp"] {
+    for f in ["kind-chip-0.1.0.gsp", "kind-nochip-0.1.0.gsp", "kind-bykind-0.1.0.gsp",
+              "kind-frames-0.0.9.gsp", "kind-frames-0.1.0.gsp"] {
         let path = format!("osdev/fixtures/{f}");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         gsfs_add_file_in(persist, "users/default", f, &bytes);
@@ -4360,6 +4361,8 @@ fn run_net_speed_test() {
     std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("create disk");
     format_superblock(persist);
     gsfs_layout(persist);
+    gsfs_add_file_in(persist, "users/default", "kind-frames-0.1.0.gsp",
+                     &std::fs::read("osdev/fixtures/kind-frames-0.1.0.gsp").expect("osdev/fixtures/kind-frames-0.1.0.gsp"));
     crate::shell_test::run_net_speed(&image_path, persist, 2);
 }
 

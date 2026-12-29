@@ -63,9 +63,10 @@ pub const MAX_PEERS: usize = 8;
 pub const PEER_MAX: usize = godspeed_package::FULL_MAX;
 
 /// A sentence, bounded, for a row or a log line.
+#[derive(Clone, Copy)]
 pub struct Text { b: [u8; 160], n: usize }
 impl Text {
-    pub fn new() -> Text { Text { b: [0; 160], n: 0 } }
+    pub const fn new() -> Text { Text { b: [0; 160], n: 0 } }
     pub fn as_str(&self) -> &str { core::str::from_utf8(&self.b[..self.n]).unwrap_or("") }
 }
 impl core::fmt::Write for Text {
@@ -115,6 +116,8 @@ pub struct Contract {
     pub handover: bool,
     /// `machine_facts`: it answers what it knows of the machine (`gs::driver::machine`), so `about machine` asks it.
     pub machine_facts: bool,
+    /// `net_frames`: it answers for a network card (`gs::driver::net`), so the system's `nic-driver` stands in front of it.
+    pub net_frames: bool,
     /// `pci_cfg`: it asks to read ANY PCI device's configuration space. SYSTEM-ONLY (operator, 2026-12-04): that is
     /// bus discovery, the system's job, and a driver is told where its own device is. A fetched package that asks for
     /// it is refused (`package`); a built-in is given it only where the supervisor's `SYSTEM_ONLY` names it.
@@ -157,6 +160,13 @@ impl Placement {
 
 impl Contract {
     /// The send peers it requests, in the contract's order.
+    /// Does its driver see what the machine sends and receives? A PCI device of the network class (0x02), a network device kind,
+    /// or one that says it answers for a card. The operator is asked about it by a question of its own.
+    pub fn sees_network(&self) -> bool {
+        use godspeed_supcmd::hwclass;
+        self.net_frames || self.pci_class.is_some_and(|c| c >> 16 == 0x02)
+            || self.device_kind.is_some_and(|(k, _)| k == hwclass::NIC || k == hwclass::WIFI_SDIO)
+    }
     pub fn peers(&self) -> impl Iterator<Item = &str> {
         (0..self.np).map(move |i| core::str::from_utf8(&self.peers[i][..self.lens[i] as usize]).unwrap_or(""))
     }
@@ -231,7 +241,7 @@ fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text>
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_id: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, machine_facts: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
+                             pci_class: None, pci_id: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, machine_facts: false, net_frames: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
                              placement: None, device_kind: None, clock_hz: 0 };
     let (mut name, mut version) = (None, None);
     let mut table = "";
@@ -287,6 +297,7 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             }
             Line::Pair("handover", Val::Bool(b)) if table == "capabilities" => out.handover = b,
             Line::Pair("machine_facts", Val::Bool(b)) if table == "capabilities" => out.machine_facts = b,
+            Line::Pair("net_frames", Val::Bool(b)) if table == "capabilities" => out.net_frames = b,
             Line::Pair("pci_cfg", Val::Bool(b)) if table == "capabilities" => out.pci_cfg = b,
             Line::Pair("console_push", Val::Bool(b)) if table == "capabilities" => out.console_push = b,
             Line::Pair("hw_usb_class", Val::Str(s)) if table == "capabilities" => {
@@ -537,6 +548,9 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     }
     if requested.console_push && !(keyboard && man.kind == Kind::Driver) {
         return Err(text(format_args!("its contract asks for console_push, typing into the shell's input as a keyboard does - only the driver of a keyboard controller (hw_device = \"keyboard_controller\") may ask for that")));
+    }
+    if requested.net_frames && !(man.kind == Kind::Driver && requested.receives) {
+        return Err(text(format_args!("its contract says net_frames, answering for a network card - that is a driver's, and it needs ipc_receive to be asked on")));
     }
     if requested.usb_class.is_some() {
         return Err(text(format_args!("its contract asks for hw_usb_class, the USB disk the system keeps its files on - that is the system's storage driver's alone, and no package is given it")));

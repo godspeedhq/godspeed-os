@@ -1592,8 +1592,9 @@ pub fn run(image_path: &Path, smp: u32) {
         collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default()
     };
     let r = say("about sbom");
+    // One space before the kind, not the column's two: a log line can land inside a row, and leave its last part on a line of its own.
     let rows = r.lines().filter(|l| ["kernel", "service", "library", "crate", "build", "font", "firmware", "bootloader"]
-        .iter().any(|k| l.trim_end().ends_with(&format!("  {k}")))).count();
+        .iter().any(|k| l.trim_end().ends_with(&format!(" {k}")))).count();
     check!(rows > 90 && r.contains(&format!("{rows} components")), "about sbom: every component, and the count it gives");
     check!(r.lines().any(|l| l.starts_with("limine") && l.contains("BSD-2-Clause")) && !r.contains("brcm43455"),
            "about sbom: the x86 bootloader is listed and the Pi 4's firmware is not");
@@ -13080,6 +13081,13 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
     }}; }
 
+    // Installing a network card's driver asks a question `yes` does not answer.
+    macro_rules! net_run { ($c:expr) => {{
+        send(&mut write_half, $c);
+        let asked = collect_until(&buf, &mut cursor, b"Let it carry the network? [y/N]:", Duration::from_secs(240)).unwrap_or_default();
+        format!("{asked}{}", run!(b"y\r", 240))
+    }}; }
+
     let _ = collect_until(&buf, &mut cursor, b"echo reply (ping OK)", Duration::from_secs(60));
     let _ = run!(b"godspeed config\r", 60);
     send(&mut write_half, format!("godspeed trust add godspeed {KEY}\r").as_bytes());
@@ -13089,7 +13097,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
 
     // A DRIVER THAT TAKES A DEVICE OVER: its class is ethernet, which `nic-driver` drives. Installing it stops
     // `nic-driver` and keeps it stopped; uninstalling it gives the device back and `nic-driver` starts again.
-    let nic = run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r", 240);
+    let nic = net_run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r");
     check!(nic.contains("asks for: device") && !nic.contains("Grant it DMA memory?"),
            "a driver of a device GodspeedOS drives installs, and with no arena it is not asked about DMA memory");
     let _ = collect_until(&buf, &mut cursor, b"took the ethernet device over", Duration::from_secs(30));
@@ -13121,11 +13129,68 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let refused = held.matches("gen mismatch").count();
     check!(refused < 5, format!("while the package held the NIC, nothing kept sending to nic-driver ({refused} refused)"));
 
+    // A PACKAGE THAT ANSWERS FOR ITS CARD (`net_frames`, docs/network-card-package.md): `nic-driver` stays, without the card and in
+    // front of the package, and the machine keeps its network.
+    let running = |out: &str, name: &str| out.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+    // `ping` until it answers: a card that changed hands costs net-stack a new address.
+    macro_rules! ping_ok { () => {{
+        let mut ok = false;
+        for _ in 0..8 {
+            if run!(b"ping count 1 10.0.2.2\r", 40).contains("Reply from 10.0.2.2") { ok = true; break; }
+            let _ = run!(b"wait 2\r", 30);
+        }
+        ok
+    }}; }
+    check!(ping_ok!(), "before it, the network answers through nic-driver's own card");
+    send(&mut write_half, b"godspeed install /users/default/kind-frames-0.1.0.gsp yes\r");
+    let asked = collect_until(&buf, &mut cursor, b"Let it carry the network? [y/N]:", Duration::from_secs(240)).unwrap_or_default();
+    check!(asked.contains("sees everything this machine") && asked.contains("does not answer this one"),
+           "a network card's driver is asked about on its own, and `yes` on the line does not answer it");
+    let no = run!(b"n\r", 60);
+    check!(no.contains("not installed") && running(&run!(b"status\r", 60), "nic-driver"), "`n` installs nothing, and nic-driver keeps its card");
+    // More memory than the card was given at boot: refused with both sizes, and nothing is stopped for it.
+    let from = buf.lock().unwrap().len();
+    let big = net_run!(b"godspeed install /users/default/kind-frames-0.0.9.gsp yes\r");
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(big.contains("560 KiB of device memory") && big.contains("528 KiB") && !log.contains("nic-driver stood down"),
+           "a package that asks for more device memory than the card has is refused, with both sizes");
+    let from = buf.lock().unwrap().len();
+    let _ = net_run!(b"godspeed install /users/default/kind-frames-0.1.0.gsp yes\r");
+    let _ = collect_until(&buf, &mut cursor, b"NIC up, driven by godspeed/kind-frames", Duration::from_secs(30));
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(log.contains("kind-frames: drives 8086:100e") && log.contains("nic-driver starts in front of the installed godspeed/kind-frames"),
+           "agreed to, it drives the card, and nic-driver starts in front of it");
+    // The answer has to be the PACKAGE's: one that did not start leaves the card with nic-driver, which answers as well.
+    macro_rules! behind_ok { () => { ping_ok!() && running(&run!(b"status\r", 60), "godspeed/kind-frames") }; }
+    check!(behind_ok!(), "and the network answers through the package");
+    // Whichever of the three ends, the network comes back.
+    let _ = run!(b"kill godspeed/kind-frames\r", 60);
+    check!(behind_ok!(), "the package killed, it is started again and the network comes back");
+    let from = buf.lock().unwrap().len();
+    let _ = run!(b"kill nic-driver\r", 60);
+    let _ = run!(b"wait 2\r", 30);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(behind_ok!() && log.contains("nic-driver starts in front of the installed godspeed/kind-frames"),
+           "nic-driver killed, it starts in front of the package again and not on its card");
+    let from = buf.lock().unwrap().len();
+    let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
+    let _ = run!(b"wait 5\r", 60);
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(storm.contains("recovered: 1/1") && behind_ok!() && !log.contains("e1000 up"),
+           "a new supervisor reads who has the card, and does not start nic-driver on it");
+    let from = buf.lock().unwrap().len();
+    let _ = run!(b"godspeed uninstall godspeed/kind-frames yes\r", 120);
+    let _ = run!(b"wait 2\r", 30);
+    let up = ping_ok!();
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
+    check!(up && log.contains("goes back to nic-driver") && log.contains("nic-driver: e1000 up"),
+           "uninstalled, nic-driver has its card again and the network answers");
+
     // A DRIVER THAT NAMES ITS CHIP (backlog/fixed/127). The machine has two network cards and the e1000 is first, so by class
     // alone this package was handed the e1000 and `nic-driver` was stopped for it. Naming `10ec:8139` it gets the
     // RTL8139, and `nic-driver` keeps the e1000.
     let from = buf.lock().unwrap().len();
-    let chip = run!(b"godspeed install /users/default/kind-chip-0.1.0.gsp yes\r", 240);
+    let chip = net_run!(b"godspeed install /users/default/kind-chip-0.1.0.gsp yes\r");
     check!(chip.contains("asks for: device"), "a driver that names its chip installs");
     let _ = collect_until(&buf, &mut cursor, b"kind-chip: drives", Duration::from_secs(10));
     thread::sleep(Duration::from_secs(1));
@@ -13133,7 +13198,6 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(log.contains("kind-chip: drives 10ec:8139, MAC 52:54:00:12:34:99"), "it is given the chip it names, the second card on the bus");
     check!(log.contains("supervisor: nic-driver keeps its device") && !log.contains("nic-driver stood down"),
            "and nic-driver, which drives the other card, is not stopped");
-    let running = |out: &str, name: &str| out.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
     // A RESPAWNED SUPERVISOR reads the package's device again, and must not stop nic-driver for it either.
     let from = buf.lock().unwrap().len();
     let storm = run!(b"chaos kill-storm supervisor 1\r", 60);
@@ -13145,7 +13209,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "after it both still run: the new supervisor knows the package holds the other card");
     // TWO PACKAGES OF ONE CLASS, on two devices: allowed, where one holder per class refused the second.
     let from = buf.lock().unwrap().len();
-    let both = run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r", 240);
+    let both = net_run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r");
     let _ = collect_until(&buf, &mut cursor, b"kind-nic: took", Duration::from_secs(10));
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
     check!(!both.contains("driven already") && log.contains("nic-driver stood down - the installed godspeed/kind-nic"),
@@ -13163,7 +13227,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(out.contains("uninstalled") && log.contains("nic-driver started again"), "and starts again when kind-nic gives its card back");
     // THE CHIP IS NOT HERE: not started, on any card, and nothing is stopped for it.
     let from = buf.lock().unwrap().len();
-    let none = run!(b"godspeed install /users/default/kind-nochip-0.1.0.gsp yes\r", 240);
+    let none = net_run!(b"godspeed install /users/default/kind-nochip-0.1.0.gsp yes\r");
     let tasks = run!(b"status\r", 60);
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
     check!(none.contains("020000 with ID 10ec:8168") && !log.contains("kind-nochip: drives"),
@@ -13174,7 +13238,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     // (`nic`) and is given the e1000 by its address. A respawned supervisor recorded it with no address, so `kind-nic`,
     // which asks by class, was given the same card: two drivers on one device (found by the commit's security review).
     let from = buf.lock().unwrap().len();
-    let _ = run!(b"godspeed install /users/default/kind-bykind-0.1.0.gsp yes\r", 240);
+    let _ = net_run!(b"godspeed install /users/default/kind-bykind-0.1.0.gsp yes\r");
     let _ = collect_until(&buf, &mut cursor, b"kind-bykind: given", Duration::from_secs(10));
     thread::sleep(Duration::from_secs(1));
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
@@ -13188,7 +13252,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let log = String::from_utf8_lossy(&buf.lock().unwrap()[from..]).to_string();
     check!(log.contains("supervisor: ready") && !log.contains("nic-driver stood down again") && !log.contains("name-map + nic-driver"),
            "a respawned supervisor does not start nic-driver on the card the package holds");
-    let second = run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r", 240);
+    let second = net_run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r");
     let tasks = run!(b"status\r", 60);
     check!(storm.contains("recovered: 1/1") && second.contains("driven already by the installed godspeed/kind-bykind")
                && !tasks.contains("godspeed/kind-nic"),
@@ -13411,7 +13475,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     // its e1000 has no MSI, so no interrupt is routed either. What QEMU can show is the path to it: a driver asking
     // for an interrupt and DMA memory on a device without MSI is asked the DMA question, takes the NIC over, says it
     // is not the chip it drives and touches nothing, and gives the NIC back.
-    let rtl = run!(b"godspeed install /kind-rtl-0.1.0.gsp yes\r", 240);
+    let rtl = net_run!(b"godspeed install /kind-rtl-0.1.0.gsp yes\r");
     check!(rtl.contains("also asks for DMA memory"), "kind-rtl, which asks for DMA memory, is asked about it");
     // The END of its line, not its start: a check that waits for `kind-rtl: took` reads the line before the rest of
     // it has arrived when anything is printed just before it (2026-10-24, net-stack's "not running" line).
@@ -13683,6 +13747,26 @@ pub fn run_net_speed(image_path: &Path, persist_path: &str, smp: u32) {
     let lines = served.lock().unwrap().clone();
     check!(lines.iter().any(|l| l.contains("download")) && lines.iter().any(|l| l.contains("upload")),
            "speed_server.py saw a download and an upload");
+
+    // THE SAME CARD DRIVEN BY A PACKAGE, behind `nic-driver` (docs/network-card-package.md 5): what the one program more costs. Three
+    // runs each, printed for reading and not judged: the figures are QEMU's.
+    let _ = run!(b"godspeed config\r", 60);
+    send(&mut write_half, b"godspeed trust add godspeed ed25519:7721d3618c7946587c59ce0693e08876368b5cc371f06105953e68d1a1396b3d\r");
+    let _ = collect_until(&buf, &mut cursor, b"[y/N]", Duration::from_secs(20));
+    let _ = run!(b"y\r", 60);
+    let once = format!("net speed 10.0.2.2:{sport} | select test kib_per_s ms\r");
+    for who in ["nic-driver", "the package"] {
+        if who == "the package" {
+            send(&mut write_half, b"godspeed install /users/default/kind-frames-0.1.0.gsp yes\r");
+            let _ = collect_until(&buf, &mut cursor, b"Let it carry the network? [y/N]:", Duration::from_secs(120));
+            let _ = run!(b"y\r", 120);
+            let _ = run!(b"wait 8\r", 60);
+            check!(run!(b"status\r", 60).contains("godspeed/kind-frames"), "a package drives the card for the second three runs");
+        }
+        for _ in 0..3 { println!("net-speed: driven by {who}:\n{}", shown(&run!(once.as_bytes(), 120))); }
+    }
+    let _ = run!(b"godspeed uninstall godspeed/kind-frames yes\r", 120);
+    let _ = run!(b"wait 8\r", 60);
 
     // QUIT FOUR TIMES, then a whole run at once (backlog/fixed/142): each quit leaves its connection held by nobody, four
     // fill the table, and the next connect must ask the kernel and release them, not wait for them to look idle.

@@ -36,6 +36,8 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `kind-chip-0.1.0.gsp` | `osdev test driver-packages` | names one chip, the RTL8139 (`hw_pci_id = "10ec:8139"`), on a machine that has an e1000 first, and reads its MAC, read-only |
 | `kind-nochip-0.1.0.gsp` | `osdev test driver-packages` | the same package naming the RTL8168 (`10ec:8168`), which QEMU has not got: it must not be started |
 | `kind-bykind-0.1.0.gsp` | `osdev test driver-packages` | asks for its device by kind (`hw_device = "nic"`), not by class, says which card it was given and touches nothing |
+| `kind-frames-0.1.0.gsp` | `osdev test driver-packages`, `osdev test net-speed` | drives the e1000 whole and answers for it (`net_frames`), so `nic-driver` stands in front of it; its source is `kind-frames/` beside it |
+| `kind-frames-0.0.9.gsp` | `osdev test driver-packages` | the same, asking for 560 KiB of device memory: more than the card is given at boot, so it is refused |
 | `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | drives QEMU's FTDI serial adapter (`0403:6001`) through its host with `gs::driver::bus` |
 | `kind-stick-0.1.0.gsp` | `osdev test driver-packages` | a SCSI INQUIRY to QEMU's USB stick (`46f4:0001`) through `ehci`, which the suite builds with `bind-any-class` (no image does) |
 | `kind-cfg-0.1.0.gsp` | `osdev test driver-packages` | asks for `pci_cfg`, which no package is given; install must refuse it. The CLI now refuses to package this, so it is kept as built |

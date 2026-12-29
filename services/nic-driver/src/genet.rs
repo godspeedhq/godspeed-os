@@ -1303,7 +1303,7 @@ impl<'a> Genet<'a> {
 // ---------------------------------------------------------------------------------------------
 // The frame interface.
 //
-// Byte-for-byte the contract `kernel_net_main` serves, because `net-stack` must not be able to tell
+// Byte-for-byte the contract `bridge_main` serves, because `net-stack` must not be able to tell
 // which backend is underneath it (Commandment X: the driver is mechanism, the stack is policy). A
 // 1-byte payload of 3/4/5/6/7/8/9/10 is an opcode; anything else is a raw ethernet frame to transmit.
 // ---------------------------------------------------------------------------------------------

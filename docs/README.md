@@ -47,7 +47,7 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `power.md` | Idle and power efficiency, and the `power` service's clock leases |
 | `shutdown.md` | `shutdown` and timed `reboot`: the kernel's one deadline, per-board behaviour |
 | `ps2-keyboard.md` | A laptop's built-in keyboard, driven by a package |
-| `network-card-package.md` | A package that drives the network card: a design to be agreed, not built |
+| `network-card-package.md` | A package that drives the network card, behind `nic-driver`: how it is wired, what the operator is asked, what it costs |
 | `embedded-controller.md` | A laptop's lid, battery, fan and temperatures: the chip that knows them, and why it is only read |
 | **Ports and hardware** | |
 | `porting.md` | Adding an ISA: what you write under `arch/<isa>/` and the checkers |

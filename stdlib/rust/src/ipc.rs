@@ -286,6 +286,12 @@ pub fn peer_at(ctx: &ServiceContext, idx: usize) -> Option<Cap> {
     ctx.send_peer_at(idx).map(Cap::from_handle)
 }
 
+/// The name of the peer [`peer_at`] gives at `idx`: for a service whose peer is chosen by whoever starts it, so that it can ask for
+/// it again by name ([`crate::cap::reacquire`]) once it has restarted.
+pub fn peer_name_at(ctx: &ServiceContext, idx: usize) -> Option<&'static str> {
+    ctx.send_peer_name_at(idx)
+}
+
 /// A capability to a peer this service was wired to at spawn, by name.
 ///
 /// The same set as [`peer_at`], addressed by the peer's name rather than by position. Use this when

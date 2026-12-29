@@ -40,6 +40,12 @@ pub const DEVICE_GRANT: &str = "device";
 pub const MEMORY_GRANT: &str = "memory";
 /// ...and that a driver of the keyboard controller may type into the console, as a keyboard does (`CONSOLE_PUSH`).
 pub const TYPING_GRANT: &str = "typing";
+/// The word in a grant that lets a network card's driver see what the machine sends and receives (`check::Contract::sees_network`).
+pub const NETWORK_GRANT: &str = "network";
+/// The built-in driver that keeps running when a package takes its device: started again WITHOUT the device and with the package
+/// as its peer, because the network stack asks it by name and it alone chooses between cable and WiFi
+/// (`docs/network-card-package.md`).
+pub const LINK: &str = "nic-driver";
 
 use crate::check::{self, Text, MAX_PEERS, PEER_MAX};
 use crate::HeldBack;
@@ -120,9 +126,14 @@ struct Held {
     /// The built-in driver of THIS device, stood down while the package holds it, and given it back after. `None` when
     /// no built-in driver drives it - a second card of a class whose first a built-in driver keeps (backlog/fixed/127).
     from: Option<&'static str>,
+    /// It answers for its network card (`net_frames`), so [`LINK`] stands in front of it rather than down.
+    frames: bool,
 }
 
 impl Held {
+    /// Does [`LINK`] run in front of the package that holds this device?
+    fn fronted(&self) -> bool { self.frames && self.from == Some(LINK) }
+
     /// Are these one device? By address where both are known, and by class, or by kind, where one is not: a device that
     /// could not be asked about is taken to be the same one, since two drivers on one device cost the machine.
     fn same(&self, o: &Held) -> bool {
@@ -443,10 +454,15 @@ impl Installed {
         Ok(true)
     }
 
+    /// The package [`LINK`] stands in front of, if one drives its card and answers for it.
+    pub fn network_package(&self) -> Option<&str> {
+        self.e.iter().flatten().find(|x| x.device.is_some_and(|d| d.fronted())).map(|x| x.name())
+    }
+
     /// Is `driver`, a built-in driver, stood down because an installed package holds its device? The death notice,
     /// the reconcile sweep and the startup convergence all ask, so none of them starts it beside the package.
     pub fn holds(&self, driver: &str) -> bool {
-        self.e.iter().flatten().any(|x| x.device.is_some_and(|d| d.from == Some(driver))
+        self.e.iter().flatten().any(|x| x.device.is_some_and(|d| d.from == Some(driver) && !d.fronted())
             || x.usb.is_some_and(|d| self.in_tree_usb_driver(d) == Some(driver)))
     }
 
@@ -471,7 +487,10 @@ impl Installed {
         self.e[i] = Some(e);
         if let Some((key, holder)) = device.and_then(|d| d.from.map(|h| (d.key, h))) {
             ctx.log_fmt(format_args!("supervisor: {}'s device ({}) goes back to {}", pkg, device_text(key).as_str(), holder));
-            self.returned = Some(holder);
+            // `LINK` ran in front of it, without the card: ended, so that it is started with the card.
+            if !(device.is_some_and(|d| d.fronted()) && alive(ctx, LINK) && ctx.kill(LINK).is_ok()) {
+                self.returned = Some(holder);
+            }
         }
         if let Some(((v, p), holder)) = usb.and_then(|d| self.in_tree_usb_driver(d).map(|h| (d, h))) {
             ctx.log_fmt(format_args!("supervisor: {}'s USB device {:04x}:{:04x} goes back to {}", pkg, v, p, holder));
@@ -654,7 +673,7 @@ impl Installed {
                         self.in_tree_driver(key)
                     }
                 };
-                self.device_of(pkg, Some(Held { key, class: ask.map(|(class, _)| class), bdf, from }));
+                self.device_of(pkg, Some(Held { key, class: ask.map(|(class, _)| class), bdf, from, frames: c.contract.net_frames }));
                 from
             }
             (None, Some((v, p))) => { self.usb_of(pkg, Some((v, p))); self.in_tree_usb_driver((v, p)) }
@@ -774,6 +793,7 @@ impl Installed {
         let mut device = false;
         let mut memory = false;
         let mut typing = false;
+        let mut network = false;
         let mut peers: [&str; MAX_PEERS + 1] = [""; MAX_PEERS + 1];
         let mut np = 0usize;
         // The shell first: a utility's output goes to its first peer (`gs::program::Output`).
@@ -802,6 +822,13 @@ impl Installed {
                 typing = true;
                 continue;
             }
+            if p == NETWORK_GRANT {
+                if !driver || !checked.contract.sees_network() {
+                    return Err(text(format_args!("its grant lets it carry the network, and its contract names no network card")));
+                }
+                network = true;
+                continue;
+            }
             if p == "supervisor" { return Err(text(format_args!("its grant names `supervisor`, which no package is given"))); }
             if !checked.contract.peers().any(|q| q == p) {
                 return Err(text(format_args!("its grant names `{}`, which its contract does not request", p)));
@@ -818,6 +845,9 @@ impl Installed {
             // An app without the console it was approved for cannot be what it is: refused, not run blind.
             if !console { return Err(text(format_args!("it is an app, and its grant does not give it the console"))); }
             req.flags |= SPAWN_FLAG_REQ_CONSOLE;
+        }
+        if driver && checked.contract.sees_network() && !network {
+            return Err(text(format_args!("it drives a network card, and its grant does not let it carry the network - `godspeed install {}` asks", pkg)));
         }
         // A built-in driver this package takes a device over from: stood down below, just before the spawn.
         let mut stood_down: Option<&'static str> = None;
@@ -907,7 +937,7 @@ impl Installed {
             }
             req.dma_pages = grant.dma_pages;
             req.hw_clock_hz = checked.contract.clock_hz;
-            let mine = Held { key, class: on_bus(&checked.contract, req.hw_flags).map(|(class, _)| class), bdf: Some(req.bdf), from: None };
+            let mine = Held { key, class: on_bus(&checked.contract, req.hw_flags).map(|(class, _)| class), bdf: Some(req.bdf), from: None, frames: checked.contract.net_frames };
             if let Some(other) = self.e.iter().flatten().find(|x| x.name() != pkg && x.device.is_some_and(|d| d.same(&mine))) {
                 return Err(text(format_args!("its device ({}) is driven already by the installed {}", device_text(key).as_str(), other.name())));
             }
@@ -951,8 +981,18 @@ impl Installed {
             // TAKEN OVER, never shared: the built-in driver is stopped and kept stopped while this package holds its
             // device. The device is recorded FIRST, so the death notice and the reconcile sweep both find it held and
             // leave its driver down; it is given back when the package is uninstalled, ends, or is left down (`holds`).
+            // Started again after it died: `LINK` runs in front of it already, without the card, and finds it by name.
+            let fronted = usb_host.is_none() && held.is_some_and(|h| h.fronted())
+                && self.find(pkg).and_then(|i| self.e[i]).and_then(|e| e.device).is_some_and(|d| d.fronted());
+            // The kernel keeps the memory a device was first given, and gives no larger one until the machine restarts: a device may
+            // still be writing to the old one. Said here with both sizes, before anything is stopped for it.
+            let given = crate::dma_pages_of(holder);
+            if !fronted && alive(ctx, holder) && given > 0 && req.dma_pages > given {
+                return Err(text(format_args!("it asks for {} KiB of device memory (hw_dma), and `{}` was given {} KiB for that device: ask for no more than that",
+                    req.dma_pages * 4, holder, given * 4)));
+            }
             if usb_host.is_none() { self.device_of(pkg, held); }
-            if alive(ctx, holder) {
+            if !fronted && alive(ctx, holder) {
                 let _ = ctx.kill(holder);
                 let budget = godspeed::driver::wait::Budget::ms(STAND_DOWN_MS);
                 if godspeed::driver::wait::until(ctx, budget, || !alive(ctx, holder)).is_err() {
@@ -985,6 +1025,8 @@ impl Installed {
                 // Not started: a device taken over goes back to its built-in driver, which the reconcile sweep restarts.
                 if let Some(holder) = stood_down {
                     if usb_host.is_none() { self.device_of(pkg, None); } else { self.usb_of(pkg, None); }
+                    // In front of a package that is not there: ended, so that it is started with the card.
+                    if held.is_some_and(|h| h.fronted()) && alive(ctx, LINK) { let _ = ctx.kill(LINK); }
                     ctx.log_fmt(format_args!("supervisor: installed {} did not start - its device goes back to {}", pkg, holder));
                 }
                 Err(text(format_args!("the kernel refused to start it: {:?}", e)))

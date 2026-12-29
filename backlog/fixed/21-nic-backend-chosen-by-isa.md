@@ -41,7 +41,7 @@ answer. One `InspectKernel` query, in the shape of query 14 (`nic_vendor_device`
 match ctx.nic_controller() {        // new query: which network controller did the probe find
     NIC_GENET => genet::genet_main(ctx),
     NIC_DWMAC => dwmac::dwmac_main(ctx),
-    NIC_DWC2  => kernel_net_main(ctx),
+    NIC_DWC2  => bridge_main(ctx, "dwc2"),
     _         => /* PCI: ask the device, as today */
 }
 ```
@@ -57,7 +57,7 @@ a 16 MiB limit, not merely dead code.
 
 ## 2. NET_DEVICE (syscalls 42-44) has no caller anywhere in userspace
 
-`kernel_net_main` used to carry two bodies, chosen by `#[cfg(not(target_arch = "arm"))]`: IPC to the
+`bridge_main` (then with "kernel" in its name) used to carry two bodies, chosen by `#[cfg(not(target_arch = "arm"))]`: IPC to the
 `dwc2` service on the Pi 2, and the NET_DEVICE syscalls (`net_info` / `net_frame_tx` /
 `net_frame_rx`) for the Pi 4's in-kernel GENET. **The syscall body has had no caller since GENET moved
 into this service** (CLAUDE.md §6.4, amendment 2026-08-09) - `service_main` sends aarch64 to

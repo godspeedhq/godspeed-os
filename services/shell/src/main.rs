@@ -17956,6 +17956,7 @@ fn install_one(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &mu
     }
     if (peers.split(',').any(|p| p == "memory") && !confirm_dma(ctx, release, yes))
         || (peers.split(',').any(|p| p == "typing") && !confirm_typing(ctx, release, yes))
+        || (peers.split(',').any(|p| p == "network") && !confirm_network(ctx, release, yes))
     {
         term::println_fmt(ctx, format_args!("godspeed: {} not {}", spec, if from.is_some() { "upgraded" } else { "installed" }));
         return true;
@@ -17986,6 +17987,15 @@ fn confirm_typing(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
     if yes { term::println(ctx, "you trust. (`yes` on the line does not answer this one)"); }
     else { term::println(ctx, "you trust."); }
     confirm(ctx, false, format_args!("Let it type? [y/N]: "))
+}
+
+/// The question a network card's driver is given: everything the machine says to another goes through it. Not answered by `yes` on
+/// the line, for the reason [`confirm_typing`] gives.
+fn confirm_network(ctx: &ShellCtx, who: &str, yes: bool) -> bool {
+    term::println_fmt(ctx, format_args!("{} also drives a network card: it sees everything this machine", who));
+    term::println(ctx, "sends and receives over it, and could change it. An encrypted connection stays private.");
+    if yes { term::println(ctx, "(`yes` on the line does not answer this one)"); }
+    confirm(ctx, false, format_args!("Let it carry the network? [y/N]: "))
 }
 
 /// The most packages one plan installs, its own included (the package manager's `PLAN_MAX` and the package).
@@ -18111,6 +18121,7 @@ fn install_plan(ctx: &ShellCtx, spec: &str, from: Option<&str>, yes: bool, q: &m
     for r in &rows[..n] {
         if (r.asks().split(", ").any(|p| p == "memory") && !confirm_dma(ctx, r.pkg(), yes))
             || (r.asks().split(", ").any(|p| p == "typing") && !confirm_typing(ctx, r.pkg(), yes))
+            || (r.asks().split(", ").any(|p| p == "network") && !confirm_network(ctx, r.pkg(), yes))
         {
             term::println_fmt(ctx, format_args!("godspeed: {} not installed, nor what it needs", spec));
             return Some(true);

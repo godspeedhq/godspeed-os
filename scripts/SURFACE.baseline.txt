@@ -47,6 +47,7 @@ contract key $.capabilities.ipc_receive
 contract key $.capabilities.ipc_send
 contract key $.capabilities.log_write
 contract key $.capabilities.machine_facts
+contract key $.capabilities.net_frames
 contract key $.capabilities.pci_cfg
 contract key $.capabilities.power_off
 contract key $.capabilities.resource_mint
@@ -97,6 +98,7 @@ contract type $.capabilities.ipc_send array
 contract type $.capabilities.ipc_send[] string
 contract type $.capabilities.log_write boolean
 contract type $.capabilities.machine_facts boolean
+contract type $.capabilities.net_frames boolean
 contract type $.capabilities.pci_cfg boolean
 contract type $.capabilities.power_off boolean
 contract type $.capabilities.resource_mint boolean
@@ -216,6 +218,7 @@ gs driver mod framebuffer
 gs driver mod input
 gs driver mod irq
 gs driver mod machine
+gs driver mod net
 gs driver mod ports
 gs driver mod power
 gs driver mod registers
@@ -359,6 +362,20 @@ gs driver::machine struct Why
 gs driver::machine variant Part::Cooling
 gs driver::machine variant Part::Power
 gs driver::machine variant Part::Temperature
+gs driver::net const BATCH: u8
+gs driver::net const BATCH_FRAMES: usize
+gs driver::net const FRAME_MAX: usize
+gs driver::net const FRAME_MIN: usize
+gs driver::net const INFO: u8
+gs driver::net const RECEIVE: u8
+gs driver::net const SEND: u8
+gs driver::net fn answer(_:&mut impl Card,_:&[u8],_:&mut[u8])->usize
+gs driver::net fn serve(_:&crate::ServiceContext,_:&mut impl Card)->!
+gs driver::net trait Card
+gs driver::net trait-item Card::fn address(&mut self)->[u8;6]
+gs driver::net trait-item Card::fn link(&mut self)->bool
+gs driver::net trait-item Card::fn receive(&mut self,_:&mut[u8])->usize
+gs driver::net trait-item Card::fn send(&mut self,_:&[u8])->bool
 gs driver::ports fn ports(_:&ServiceContext)->Option<Ports>
 gs driver::ports method Ports::fn command(&self,_:u8)->bool
 gs driver::ports method Ports::fn read(&self)->u8
@@ -552,6 +569,7 @@ gs ipc field Request.reply:Option<Cap>
 gs ipc fn park(_:&ServiceContext)->!
 gs ipc fn peer(_:&ServiceContext,_:&str)->Option<Cap>
 gs ipc fn peer_at(_:&ServiceContext,_:usize)->Option<Cap>
+gs ipc fn peer_name_at(_:&ServiceContext,_:usize)->Option<&'static str>
 gs ipc fn recv(_:&ServiceContext)->Message
 gs ipc fn recv_within(_:&ServiceContext,_:i64)->Option<Message>
 gs ipc fn recv_within_ms(_:&ServiceContext,_:u64)->Option<Message>

@@ -1037,6 +1037,11 @@ fn rows() -> impl Iterator<Item = Row> {
         .chain(BUILTIN.iter().filter_map(|b| Row::from_contract(b).ok()))
 }
 
+/// How many pages of DMA memory the built-in driver `name` is started with.
+fn dma_pages_of(name: &str) -> u32 {
+    rows().find(|r| r.name == name).map_or(0, |r| r.dma_pages)
+}
+
 /// Say at boot, loudly, any built-in driver whose contract the supervisor cannot act on: it is not started.
 fn check_builtin(ctx: &ServiceContext) {
     for m in usb_matches().skip(USB_MATCH_MAX) {
@@ -1089,7 +1094,16 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
         },
         None => Row::from_table(IMAGES.iter().find(|(n, ..)| *n == name)?),
     };
-    let hw = row.hw_on(ctx.soc() != godspeed_sdk::service_context::soc::NONE);
+    // `nic-driver` in front of a package that drives its card: no device, and the package as one peer more. The kernel names a peer
+    // to a service only while that peer runs, so until it does the start is owed ([`start_owed`]).
+    let behind = if name == installed::LINK { state.behind.get() } else { check::Text::new() };
+    let fronts = !behind.as_str().is_empty();
+    if fronts && !name_alive(ctx, behind.as_str()) {
+        state.owed.set(state.owed.get() | owed_bit(name));
+        return Some(Err(godspeed_sdk::Error::NotFound));
+    }
+    let hw = if fronts { godspeed_sdk::service_context::hwclass::NONE }
+             else { row.hw_on(ctx.soc() != godspeed_sdk::service_context::soc::NONE) };
     let (image, flags, mem, table_core, privs, mode) = (row.image, row.flags, row.mem, row.core, row.privs, row.mode);
     let mut contract_peers: [&str; check::MAX_PEERS] = [""; check::MAX_PEERS];
     let table_peers: &[&str] = match &row.peers {
@@ -1101,6 +1115,11 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
             let by_report = c.usb_class.is_some();
             for p in c.peers().filter(|p| image_holds(p) && !(by_report && STORAGE_HOSTS.contains(p))) {
                 if n < contract_peers.len() { contract_peers[n] = p; n += 1; }
+            }
+            if fronts && n < contract_peers.len() {
+                contract_peers[n] = behind.as_str();
+                n += 1;
+                ctx.log_fmt(format_args!("supervisor: {} starts in front of the installed {}, which drives the card", name, behind.as_str()));
             }
             &contract_peers[..n]
         }
@@ -1187,7 +1206,7 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
     }
     // The DMA arena, in 4 KiB pages: a SIZE, never an address - the kernel decides WHERE it lives, and refuses a
     // DMA device whose request names none. A `BUILTIN` driver's comes from its contract (`hw_dma`).
-    req.dma_pages    = if req.hw_flags == 0 && hw != 0 { 0 } else { row.dma_pages };
+    req.dma_pages    = if req.hw_flags == 0 && (hw != 0 || fronts) { 0 } else { row.dma_pages };
     // Peers likewise: a caller that has caps to provide passes them, otherwise the declared list.
     let use_peers = if peers.is_empty() { table_peers } else { peers };
     // Caller-provided peer caps, when there are any. The kernel checks each holds GRANT, so passing
@@ -1346,9 +1365,20 @@ struct NameCapMap {
     owed: core::cell::Cell<u64>,
     /// Which built-in drivers wait because a running package may hold their device ([`HeldBack`]).
     held: core::cell::Cell<HeldBack>,
+    /// The package `nic-driver` stands in front of (`installed::LINK`), by name: it is then started without its card and with that
+    /// package as a peer. Read from the installed list on every pass, as `held` is, and empty for none.
+    behind: core::cell::Cell<check::Text>,
     /// Which built-ins start from an image on the disk, on a development image (`replace.rs`).
     #[cfg(development)]
     replaced: replace::Replaced,
+}
+
+/// Write down which package `nic-driver` stands in front of ([`NameCapMap::behind`]). After every message handled, since one may
+/// have installed it or taken it away, and the next may be `nic-driver`'s own death.
+fn note_behind(map: &NameCapMap, inst: &installed::Installed) {
+    let mut t = check::Text::new();
+    let _ = core::fmt::Write::write_str(&mut t, inst.network_package().unwrap_or(""));
+    map.behind.set(t);
 }
 
 /// THE BUILT-IN DRIVERS A SUPERVISOR DOES NOT START YET. One that was respawned finds packages already running, and
@@ -1396,6 +1426,7 @@ impl NameCapMap {
             next_core: core::cell::Cell::new(0),
             owed: core::cell::Cell::new(0),
             held: core::cell::Cell::new(HeldBack::Nobody),
+            behind: core::cell::Cell::new(check::Text::new()),
             #[cfg(development)]
             replaced: replace::Replaced::new(),
         }
@@ -3263,6 +3294,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     #[cfg(development)]
     if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
     name_map.held.set(inst.held_back(&ctx));
+    note_behind(&name_map, &inst);
 
     // Death-notification restart loop (H11 ph6; extended for fs + block-driver in Phase D).
     // The kernel enqueues the name of a dead restartable service to our endpoint; we respawn
@@ -3289,11 +3321,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             let sender = ctx.last_recv();
             handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &msg, sender);
             name_map.release_handoff(&ctx);
+            note_behind(&name_map, &inst);
         }
         inst.try_boot(&ctx);
         #[cfg(development)]
         if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
         name_map.held.set(inst.held_back(&ctx));
+        note_behind(&name_map, &inst);
         // DRAIN WHAT IS ALREADY QUEUED, THEN SWEEP. The sweep ran after every single message, so after a
         // multi-kill it found the services whose notifications were still QUEUED behind this one, respawned
         // them, and logged "missed death notification" for each - and then each notification arrived and
@@ -3310,6 +3344,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             let sender = ctx.last_recv();
             handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &next, sender);
             name_map.release_handoff(&ctx);
+            note_behind(&name_map, &inst);
             drained += 1;
         }
         // Reconcile backstop: catch any managed service whose death notification never reached us - our

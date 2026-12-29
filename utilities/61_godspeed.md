@@ -344,6 +344,17 @@ Let it type? [y/N]:
 
 A package of any other kind, or for any other device, that asks to type is refused before any question.
 
+**The driver of a network card** sees everything the machine sends and receives. Its first question lists `network`, and then it is asked by itself, and
+`yes` does not answer that one either:
+
+```
+bankole/mycard 0.1.0 also drives a network card: it sees everything this machine
+sends and receives over it, and could change it. An encrypted connection stays private.
+Let it carry the network? [y/N]:
+```
+
+A package that is refused here is not installed. One that is let carries the network from then on (`docs/network-card-package.md`).
+
 A device a GodspeedOS driver already drives is taken over: that driver is stopped while the package is installed
 and started again when it is uninstalled (`docs/developer-services-design.md` 13.1).
 

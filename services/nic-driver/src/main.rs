@@ -11,7 +11,7 @@
 //! The link's front end, one backend per board behind one frame interface, so `net-stack` never
 //! learns the difference: the Intel 82540EM ("e1000", the QEMU dev NIC) and the Realtek RTL8168 (the
 //! T630) in this file, GENET (`genet.rs`, the Pi 4) and dwmac (`dwmac.rs`, the VisionFive 2), and on
-//! the Pi 2 a bridge to the SMSC LAN9514 that the `dwc2` service drives (`kernel_net_main`). Where a
+//! the Pi 2 a bridge to the SMSC LAN9514 that the `dwc2` service drives (`bridge_main`). Where a
 //! board has a radio, the same frame ops carry the frames to it when the cable is out (`radio.rs`).
 //! An ordinary restartable userspace service (Commandment I): the kernel grants it a register window
 //! and a DMA arena from the spawn request - by PCI class 0x020000 on x86, by device kind elsewhere -
@@ -36,6 +36,7 @@
 #![no_main]
 
 use godspeed::driver::delay;
+use godspeed::driver::net;
 use godspeed::driver::wait::{self, Budget};
 use godspeed::{ipc::Message, ServiceContext};
 use godspeed::driver::{Arena, Part, Registers};
@@ -1098,14 +1099,13 @@ fn serve_status(ctx: &ServiceContext, sreply: &[u8]) -> ! {
     }
 }
 
-/// The Pi 2's backend (the name is history: it once reached a kernel-driven device through the
-/// NET_DEVICE syscalls): bridge the frame IPC (the request/reply contract net-stack speaks) to the USB
-/// ethernet the `dwc2` service drives. Pure mechanism, mirroring the e1000/rtl serve loops - the frame IS
+/// A CARD ANOTHER PROGRAM DRIVES, `card` by name: bridge the frame IPC (the request/reply contract net-stack speaks) to it.
+/// It is an installed package's, which took the card this service had (`docs/network-card-package.md`), or on the Pi 2 the USB
+/// ethernet the `dwc2` service drives, which this was written for. Pure mechanism, mirroring the e1000/rtl serve loops - the frame IS
 /// the message; net-stack owns all protocol. A request payload of exactly 1 byte 3/4/5/6/7/8/9/10 is an
 /// opcode; any other payload is a raw ethernet frame to transmit.
 ///
-/// **Pi 2 (arm32) only.** The device is the board's SMSC LAN9514 (smsc95xx) USB ethernet, driven by the
-/// `dwc2` SERVICE, so this reaches it by IPC (ops 0x10 INFO / 0x11 TX / 0x12 RX) rather than by syscall.
+/// Both answer the same four questions, `gs::driver::net`'s. The Pi 2's device is the board's SMSC LAN9514 (smsc95xx).
 ///
 /// It used to compile on aarch64 too, and carried a SECOND body - `ctx.net_info` / net_frame_tx /
 /// net_frame_rx, the NET_DEVICE syscalls - selected by `#[cfg(not(target_arch = "arm"))]` for the
@@ -1119,8 +1119,7 @@ fn serve_status(ctx: &ServiceContext, sreply: &[u8]) -> ! {
 /// keeping it makes the file read as "one backend, two ARM ports" when it is one backend, one board.
 /// That left the NET_DEVICE syscalls (42-44) with no caller anywhere in userspace, and on 2026-10-28
 /// the capability and its syscalls were removed (`backlog/fixed/21`).
-#[cfg(nic_usb_bridge)]
-fn kernel_net_main(ctx: ServiceContext) -> ! {
+fn bridge_main(ctx: ServiceContext, card: &'static str) -> ! {
     // How many bulk-IN polls to try when a request wants a received frame (net-stack also re-polls
     // via ops 4/9 under its own deadline, so this is a bounded best-effort, not a spin). ONE.
     //
@@ -1167,10 +1166,12 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
     // us and did not answer, a send failure means it never heard us at all.
     let rpc_sendfail = core::cell::Cell::new(0u32);
     let rpc_restale = core::cell::Cell::new(0u32);
-    let dwc2_rpc = |ctx: &ServiceContext, msg: &Message| -> Option<Message> {
+    // How long one question may take. `dwc2` serves a disk on the same endpoint and is given longer. A package answers from its
+    // card's memory: net-stack waits a second for this service, and is not to be held by a package that stopped.
+    let card_secs: i64 = if card == "dwc2" { 10 } else { 1 };
+    let ask_card = |ctx: &ServiceContext, msg: &Message| -> Option<Message> {
         // Bounded on the lean await: a dwc2 that is alive but silent hung this driver, net-stack
         // behind it, and the shell behind that.
-        const DWC2_SECS: i64 = 10;
         // The op we asked about. Every reply is tagged with it (see `net_dispatch` in dwc2), which is
         // what lets a stale answer be recognised instead of believed.
         let want = msg.payload_bytes().first().copied().unwrap_or(0);
@@ -1233,18 +1234,18 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
         //
         // ONE retry, not a loop: a dwc2 that is genuinely gone must surface as a failure rather than
         // as a request that never returns.
-        let got = match godspeed::call::request_once(ctx, "dwc2", msg, DWC2_SECS) {
+        let got = match godspeed::call::request_once(ctx, card, msg, card_secs) {
             Ok(r) => r,
             Err(godspeed::Error::OutcomeUnknown) => {
                 rpc_timeouts.set(rpc_timeouts.get().saturating_add(1));
                 return None;
             }
             Err(_) => {
-                if !godspeed::cap::reacquire(ctx, "dwc2") {
+                if !godspeed::cap::reacquire(ctx, card) {
                     rpc_sendfail.set(rpc_sendfail.get().saturating_add(1));
                     return None;
                 }
-                match godspeed::call::request_once(ctx, "dwc2", msg, DWC2_SECS) {
+                match godspeed::call::request_once(ctx, card, msg, card_secs) {
                     Ok(r) => {
                         // Loud ONCE (§26.7): a silent recovery here is how the stale cap went
                         // unnoticed in the first place. Bounded so a genuinely absent dwc2 cannot
@@ -1253,7 +1254,7 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
                         rpc_restale.set(n);
                         if n == 1 || n % 128 == 0 {
                             ctx.log_fmt(format_args!(
-                                "nic-driver: dwc2 cap was stale - reacquired by name and the request went through ({} so far)", n));
+                                "nic-driver: {} cap was stale - reacquired by name and the request went through ({} so far)", card, n));
                         }
                         r
                     }
@@ -1286,8 +1287,8 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
             rpc_mismatch.set(n);
             if n <= 3 || n % 128 == 0 {
                 ctx.log_fmt(format_args!(
-                    "nic-driver: dwc2 answered op {:#04x} while we asked {:#04x} - not our reply ({} mismatched, {} timed out, {} never sent, {} stale caps recovered)",
-                    got.payload_bytes().first().copied().unwrap_or(0), want, n,
+                    "nic-driver: {} answered op {:#04x} while we asked {:#04x} - not our reply ({} mismatched, {} timed out, {} never sent, {} stale caps recovered)",
+                    card, got.payload_bytes().first().copied().unwrap_or(0), want, n,
                     rpc_timeouts.get(), rpc_sendfail.get(), rpc_restale.get()));
             }
             return None;
@@ -1295,8 +1296,8 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
         Some(got)
     };
     let dev_info = |ctx: &ServiceContext, out: &mut [u8; 7]| -> bool {
-        // Replies are [op, body...]; `dwc2_rpc` has already checked the op, so the body starts at 1.
-        match dwc2_rpc(ctx, &Message::from_bytes(&[0x10])) {
+        // Replies are [op, body...]; `ask_card` has already checked the op, so the body starts at 1.
+        match ask_card(ctx, &Message::from_bytes(&[net::INFO])) {
             Some(r) => {
                 let p = r.payload_bytes();
                 if p.len() < 9 || p[1] == 0 { return false; }
@@ -1312,15 +1313,15 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
         // compiler could not even see disagreeing. Use the module's FRAME_MAX so there is one fewer.
         let mut req = [0u8; 1 + FRAME_MAX];
         let n = frame.len().min(FRAME_MAX);
-        req[0] = 0x11;
+        req[0] = net::SEND;
         req[1..1 + n].copy_from_slice(&frame[..n]);
-        match dwc2_rpc(ctx, &Message::from_bytes(&req[..1 + n])) {
+        match ask_card(ctx, &Message::from_bytes(&req[..1 + n])) {
             Some(r) => { let p = r.payload_bytes(); p.len() > 1 && p[1] != 0 }
             None => false,
         }
     };
     let dev_rx = |ctx: &ServiceContext, buf: &mut [u8]| -> usize {
-        match dwc2_rpc(ctx, &Message::from_bytes(&[0x12])) {
+        match ask_card(ctx, &Message::from_bytes(&[net::RECEIVE])) {
             Some(r) => {
                 let p = r.payload_bytes();
                 if p.len() < 3 { return 0; }
@@ -1338,7 +1339,7 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
     // driver's own batch format after the tag, so it is checked frame by frame and copied whole into `out`
     // (`out[0]` the count). Returns the bytes of `out` used; a malformed frame ends the batch there.
     let dev_rx_batch = |ctx: &ServiceContext, out: &mut [u8]| -> usize {
-        let Some(r) = dwc2_rpc(ctx, &Message::from_bytes(&[0x13])) else { out[0] = 0; return 1 };
+        let Some(r) = ask_card(ctx, &Message::from_bytes(&[net::BATCH])) else { out[0] = 0; return 1 };
         let p = r.payload_bytes();
         let want = p.get(1).copied().unwrap_or(0) as usize;
         let (mut at, mut count) = (2usize, 0usize);
@@ -1356,13 +1357,11 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
     let mut info = [0u8; 7];
     if dev_info(&ctx, &mut info) {
         ctx.log_fmt(format_args!(
-            // "NIC up", not "kernel NIC up": on ARM the device is reached through the `dwc2`
-            // SERVICE, not through the kernel, and the old wording sent me looking for an in-kernel
-            // backend that this port does not have while diagnosing a receive fault.
-            "nic-driver: NIC up  MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  link {}",
-            info[0], info[1], info[2], info[3], info[4], info[5], if info[6] != 0 { "UP" } else { "down" }));
+            // Says who drives it: "kernel NIC up" once sent a reader looking for a backend this service does not have.
+            "nic-driver: NIC up, driven by {}  MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  link {}",
+            card, info[0], info[1], info[2], info[3], info[4], info[5], if info[6] != 0 { "UP" } else { "down" }));
     } else {
-        ctx.log("nic-driver: no usb-net device YET - serving empty replies and re-probing every request (net degrades, not hangs; a dwc2 that starts after us is picked up)");
+        ctx.log_fmt(format_args!("nic-driver: {} has no card to give YET - serving empty replies and asking again on every request", card));
     }
     ctx.log("nic-driver: serving frame interface");
 
@@ -1373,6 +1372,10 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
     #[path = "radio.rs"]
     mod radio;
     use radio::{Carrier, Radio, CABLE_RECHECK_MS};
+    // A board with a radio of its own follows whichever of the two is in use, as that board's own backend does.
+    #[cfg(any(nic_genet, nic_dwmac))]
+    let mut radio = Radio::with_other("wifi-driver", "wifi-usb");
+    #[cfg(not(any(nic_genet, nic_dwmac)))]
     let mut radio = Radio::new("wifi-usb");
     let mut carrier = Carrier::None;
     let mut radio_tx_fail: u32 = 0;
@@ -1498,7 +1501,7 @@ fn kernel_net_main(ctx: ServiceContext) -> ! {
             } else if !dev_tx(&ctx, p) {
                 tx_fail = tx_fail.saturating_add(1);
                 if tx_fail == 1 || tx_fail % 64 == 0 {
-                    ctx.log_fmt(format_args!("nic-driver: usb-net TX FAILED x{} (frame not sent)", tx_fail));
+                    ctx.log_fmt(format_args!("nic-driver: {} did not send a frame (x{})", card, tx_fail));
                 }
             }
             // A ONE-BYTE ANSWER, BECAUSE AN EMPTY MESSAGE COULD NOT BE DELIVERED WHEN THIS WAS FOUND.
@@ -1535,6 +1538,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // single `msgs.received 1920` belonging to nobody.
     godspeed::trace::as_name(&ctx, "nic-driver");
     ctx.log("nic-driver: starting");
+
+    // ---- A PACKAGE DRIVES THE CARD. The supervisor then starts this service without one, and with that package as a peer. Only a
+    // package's name has a `/` in it, and only the supervisor names this service's peers, so nobody else can put a program here.
+    if let Some(package) = (0..).map_while(|i| godspeed::ipc::peer_name_at(&ctx, i)).find(|p| p.contains('/')) {
+        bridge_main(ctx, package);
+    }
 
     // ---- WHICH MAC IS ON THIS BOARD, asked of the board and never of the instruction set.
     //
@@ -1575,7 +1584,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // ops - same request/reply contract, different transport.
     #[cfg(nic_usb_bridge)]
     if vendor_device == 0 {
-        kernel_net_main(ctx);
+        bridge_main(ctx, "dwc2");
     }
 
     // --- Intel e1000 path. The kernel maps the BAR + DMA arena of whatever ethernet controller

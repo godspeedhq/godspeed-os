@@ -38,4 +38,4 @@ erased, which is announced first.
 
 ## Next
 
-The wired network with item 1 (`docs/network-card-package.md` is the design, to be agreed), then both USB controllers.
+The driver of the laptop's own wired card, on the path `backlog/190` built (`docs/network-card-package.md`), then both USB controllers.

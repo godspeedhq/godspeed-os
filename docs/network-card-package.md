@@ -1,13 +1,13 @@
 # A package that drives the network card
 
-**Status: OPEN, a design to be agreed (2026-12-29). Nothing here is built.** Part of `backlog/178`.
+**Status: built 2026-12-29, and proven in QEMU (`backlog/190`).** Part of `backlog/178`.
 
 ## 1. The need
 
-A package can take the network card over from `nic-driver` today, and `nic-driver` is then stopped. The network stack asks for `nic-driver` by name, so the
-machine has a driven card and no network. A laptop whose card is not in the system cannot be given a network by anybody but us.
+A package could take the network card over from `nic-driver`, and `nic-driver` was then stopped. The network stack asks for `nic-driver` by name, so the
+machine had a driven card and no network. A laptop whose card is not in the system could not be given a network by anybody but us.
 
-## 2. The proposal: the package stands behind `nic-driver`
+## 2. The package stands behind `nic-driver`
 
 `nic-driver` keeps running, without the card, and passes frames between the network stack and the package.
 
@@ -16,7 +16,7 @@ net-stack  ->  nic-driver  ->  the package  ->  the card
 ```
 
 It does this already for others. On the Pi 2 the wired network is another service's, `dwc2`, and on every board the WiFi radios are. They all answer the
-same four short questions, and a package would answer them too:
+same four short questions, and a package answers them too:
 
 | Question | Answer |
 |---|---|
@@ -27,8 +27,15 @@ same four short questions, and a package would answer them too:
 
 So the network stack, `net`, and the choice between cable and WiFi do not change.
 
-**How `nic-driver` finds the package.** It asks the supervisor, which knows who was given the card, and gets the package's name and a capability to send to
-it. When the package dies, it asks again. The kernel does not change, and `nic-driver` gets no new privilege.
+**How `nic-driver` finds the package.** The package's contract says `net_frames = true`: it answers for the card. The supervisor then starts `nic-driver`
+without the card, and with the package as one more peer. Only a package's name has a `/` in it and only the supervisor names peers, so that is all
+`nic-driver` looks for. When the package dies and is started again, `nic-driver` asks the kernel for it by the same name. The kernel does not change, and
+`nic-driver` gets no new privilege.
+
+**Who ends when.** Installing the package ends `nic-driver`, which starts again in front of it. Uninstalling it, or a package that is left down after five
+restarts, ends `nic-driver` once more, and it starts with the card. A new supervisor does the same rather than guess what the old one had wired.
+
+A package that takes the card and does not say `net_frames` stops `nic-driver`, as before: it drives the card for itself.
 
 ## 3. What a driver's author writes
 
@@ -38,15 +45,21 @@ Not the questions. A module of `gs::driver` answers them, and the author fills i
 gs::driver::net::serve(&ctx, card)     // card: address(), link(), send(frame), receive(into)
 ```
 
-`godspeed new driver mycard --pci 8086:10ea --class 020000` would start with that shape.
+`godspeed new driver mycard --pci 8086:10ea --class 020000` starts with that shape.
 
 ## 4. What the operator is asked
 
 A network card's driver sees all that the machine sends and receives, and could change it. That is a question of its own at install, as typing is for a
 keyboard's driver, and `yes` on the command line does not answer it:
 
-> godspeed/e1000e also drives the network card: it sees everything this machine sends and receives, and could change it. Encrypted
-> connections stay private. Let it?
+```text
+godspeed/mycard 0.1.0 also drives a network card: it sees everything this machine
+sends and receives over it, and could change it. An encrypted connection stays private.
+Let it carry the network? [y/N]:
+```
+
+It is asked of every driver of a card of the network class, whether or not it says `net_frames`: one that took the card for itself would see as much. The
+answer is kept in the package's grant as `network`, and the supervisor starts no such driver without it.
 
 A card with a DMA arena is asked about that too, as now.
 
@@ -59,18 +72,26 @@ The network stack could ask the package itself, which saves passing each frame t
 | Programs that change | `nic-driver`, the supervisor | `net-stack`, `net`, `net speed`, `chaos` and `ask` too: each names `nic-driver` |
 | WiFi beside the cable | works as now | lost: `nic-driver` is what chooses between them, and it would be stopped |
 | A frame that makes no sense | refused in one place, as now | checked by the network stack as well |
-| Cost of a frame | one more copy each way | none |
+| Cost of a frame | one more program to pass through | none |
 
-**The cost is not measured.** The first step is to measure it in QEMU, with the card QEMU has, driven both ways. If it is too much for a gigabit card, the
-answer is to pass more frames at once, not to go round.
+**The cost, measured** in QEMU with two cores: the same card, driven by `nic-driver` and by a package, three runs of `net speed` each against a server on the
+PC (`osdev test net-speed` prints both).
 
-## 6. Order of work
+| KiB/s | `nic-driver` | A package behind it |
+|---|---|---|
+| download | 2275, 2287, 2321 | 1959, 1929, 1679 |
+| upload | 1412, 1332, 1404 | 934, 918, 845 |
+| first byte | 3 to 4 ms | 5 to 6 ms |
 
-1. The supervisor's answer, and `nic-driver` asking it.
-2. `gs::driver::net`, and a small package for QEMU's card that proves the path in a test.
-3. The install question.
-4. The cost, measured.
-5. The driver for the X201's card (Intel 82577LM), written from the public documents.
+So about 16% of the download and 35% of the upload. Frames that arrive are passed up to eight at a time, and frames to send one at a time, which is the
+difference. QEMU makes changing from one program to another dear, so a real machine decides whether it matters. If it does, the answer is to send several
+frames at once, not to go round.
+
+## 6. How much memory a card's driver can have
+
+The kernel keeps the memory a device was first given and never gives it to anything else, because the device might still write there. It gives no larger
+one until the machine restarts. `nic-driver` starts first and has 528 KiB, so a package that asks for more is refused at install, with both sizes. 528 KiB
+is about 250 frames.
 
 ## 7. What it does not do
 

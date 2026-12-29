@@ -56,6 +56,7 @@ FILES = [
     "services/ask/src/know.rs",
     # What a driver tells `about machine`: said, sent, and read back or refused (backlog/178).
     "stdlib/rust/src/driver/machine.rs",
+    "stdlib/rust/src/driver/net.rs",
     "services/godspeed-pm/src/config.rs",
     "services/godspeed-pm/src/http.rs",
     "services/godspeed-pm/src/toml_lines.rs",
