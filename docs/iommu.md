@@ -189,7 +189,7 @@ TCB" and the system boots normally - H1 is a no-op where there is no IOMMU.
 shell while its xHCI controller is confined to a 1 MiB arena with zero faults** -
 the flagship demonstrated end-to-end on silicon - and ultimately **both USB
 keyboards working at once with the IOMMU enabled: the front confined, the back in
-passthrough.** Getting there surfaced four real bugs the emulator never could
+passthrough.** Getting there surfaced five real bugs the emulator never could
 (each a case of QEMU being lenient or the firmware quietly covering for the
 driver):
 
@@ -213,6 +213,10 @@ driver):
    - `V=1, TV=1, mode=0, root=0, IR=1, IW=1`, exactly Linux `amd_iommu`'s
    `PAGE_MODE_NONE` - is genuinely transparent. With it, EHCI runs untouched while
    the IOMMU is on. QEMU accepted the broken encoding; only hardware rejected it.
+5. **Its tables read past the processor's cache** (2026-12-29, `backlog/fixed/176`). Turning translation on wrote the
+   control register whole, which switched off the coherent bit the T630's firmware had set. The IOMMU could then
+   read an entry the kernel had just written as not there, and refused `nic-driver` its own receive ring after a
+   storm of kills. The bit is now always set, and what the firmware set is kept, as Linux does.
 
 ## 4a. Per-driver confinement: confine what can be confined, pass the rest through
 
