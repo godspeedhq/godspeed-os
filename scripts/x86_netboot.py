@@ -22,6 +22,7 @@ import re
 import select
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -98,6 +99,14 @@ def bind(ip, port):
     return s
 
 
+def ask_to_reboot():
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "board_console.py"), "send", "reboot now",
+                        "--until", "rebooting", "--timeout", "10"], capture_output=True, text=True, errors="replace")
+    if r.returncode:
+        print("it did not say it is rebooting, which some consoles lose; still answering. If it stays up, restart it by hand",
+              flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--mac", help="the machine's network card, e.g. 02:00:00:00:00:01; asked of the machine if left out")
@@ -122,6 +131,9 @@ def main():
         if not said:
             sys.exit("x86_netboot: `net` did not say the card's address; give it with --mac")
         a.mac = said[1]
+        if not a.mac.strip("0:"):
+            sys.exit("x86_netboot: GodspeedOS has no driver for this machine's network card, so it cannot say the card's address.\n"
+                     "  Give it with --mac: it is on the machine's label, in its firmware, or in this PC's `arp -a`")
     if not re.fullmatch(r"(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}", a.mac):
         sys.exit("x86_netboot: %r is not a network card's address" % a.mac)
     mac = bytes.fromhex(re.sub("[:-]", "", a.mac))
@@ -134,7 +146,9 @@ def main():
     dhcp, boot, tftp = bind(ip, 67), bind(ip, 4011), bind(ip, 69)
     print("x86_netboot: at %s, for %s, for %d s.%s" % (ip, a.mac, a.secs, " Switch it on now." if a.power else ""), flush=True)
     if not a.power:
-        board("reboot now", "rebooting", 60)
+        # ASKED WHILE THIS ANSWERS, and its reply is not waited for. A machine whose console is Intel AMT restarts before its last
+        # words have left, so waiting to read "rebooting" answered nobody for a minute and then gave up (backlog/178).
+        threading.Thread(target=ask_to_reboot, daemon=True).start()
     end, sending, quiet = time.time() + a.secs, [], time.time()
     while time.time() < end:
         for s in select.select([dhcp, boot, tftp], [], [], 0.5)[0]:
