@@ -200,8 +200,8 @@ impl Framebuffer {
     }
 }
 
-/// The device this task was granted, where that device is reached through I/O PORTS rather than registers in memory (the PC
-/// keyboard controller). A port has no page to map, so each access is a syscall (`DevicePort`, 59) the kernel makes for the
+/// The device this task was granted, where that device is reached through I/O PORTS rather than registers in memory (a PC's
+/// keyboard controller, a laptop's embedded controller). A port has no page to map, so each access is a syscall (`DevicePort`, 59) the kernel makes for the
 /// task that holds the grant; the caller names no port.
 #[derive(Clone, Copy)]
 pub struct Ports(());

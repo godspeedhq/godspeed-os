@@ -4,16 +4,18 @@
 //! # Why this exists
 //!
 //! Most devices answer in memory, and [`registers`](super::registers()) is their window. A few chips on a PC answer only
-//! through the processor's I/O ports, which a program may not touch; the keyboard controller of a laptop is the first. The
+//! through the processor's I/O ports, which a program may not touch: a laptop's keyboard controller, and its embedded
+//! controller, which knows the lid, the battery and the fan. The
 //! kernel makes each access for the driver that was granted the device (`DevicePort`, CLAUDE.md 12.3).
 //!
 //! # What it is, and is not
 //!
-//! The one device the contract names (`hw_device = "keyboard_controller"`) and the operator approved. No port is named here
+//! The one device the contract names (`hw_device = "keyboard_controller"` or `"embedded_controller"`) and the operator approved. No port is named here
 //! or anywhere above the kernel. [`ports`] answers `None` where none was granted, and a driver says so and parks.
 //!
 //! **A command can be refused.** The kernel sends only commands that stay within the device: a PC's keyboard controller has
-//! one that resets the whole machine, and driving a keyboard is not the power to reboot. [`Ports::command`] answers `false`
+//! one that resets the whole machine, and driving a keyboard is not the power to reboot. An embedded controller may be asked for a
+//! register and not told to change one, because its registers hold the fan. [`Ports::command`] answers `false`
 //! and nothing was sent.
 //!
 //! What a byte MEANS, when to read it and how long to wait are the device's, and stay in its driver.

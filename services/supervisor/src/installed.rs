@@ -182,9 +182,10 @@ pub fn device_grant(c: &check::Contract) -> Result<DeviceGrant, Text> {
         if c.pci_irq {
             return Err(text(format_args!("its contract asks for a PCI interrupt (hw_pci_irq) for the device kind {}, which is not on PCI", name)));
         }
-        // The keyboard controller has its interrupt and moves no memory: an arena would be granted to nothing.
+        // A device at I/O ports moves no memory: an arena would be granted to nothing. The keyboard controller has its interrupt;
+        // the embedded controller has none.
         let keyboard = kind == hwclass::KEYBOARD_CONTROLLER;
-        if keyboard && c.dma_bytes > 0 {
+        if (keyboard || kind == hwclass::EMBEDDED_CONTROLLER) && c.dma_bytes > 0 {
             return Err(text(format_args!("its contract asks for DMA memory for the {}, which cannot reach memory", name)));
         }
         return Ok(DeviceGrant { hw_flags: kind, needs_endpoint: keyboard, dma_pages, holds, kind: None });

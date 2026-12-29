@@ -190,14 +190,14 @@ fn device_kind(name: &str) -> Option<(u32, &'static str)> {
     const KINDS: &[(&str, u32)] = &[
         ("nic", hwclass::NIC), ("xhci", hwclass::XHCI), ("ehci", hwclass::EHCI), ("dwc2", hwclass::DWC2),
         ("framebuffer", hwclass::FRAMEBUFFER), ("audio_pwm", hwclass::AUDIO_PWM), ("wifi_sdio", hwclass::WIFI_SDIO),
-        ("keyboard_controller", hwclass::KEYBOARD_CONTROLLER),
+        ("keyboard_controller", hwclass::KEYBOARD_CONTROLLER), ("embedded_controller", hwclass::EMBEDDED_CONTROLLER),
     ];
     KINDS.iter().find(|(n, _)| *n == name).map(|&(n, k)| (k, n))
 }
 
 /// The schema's name for the kernel's device kind `k` ([`device_kind`] backwards), for a line a person reads.
 pub fn device_kind_name(k: u32) -> Option<&'static str> {
-    ["nic", "xhci", "ehci", "dwc2", "framebuffer", "audio_pwm", "wifi_sdio", "keyboard_controller"].into_iter()
+    ["nic", "xhci", "ehci", "dwc2", "framebuffer", "audio_pwm", "wifi_sdio", "keyboard_controller", "embedded_controller"].into_iter()
         .find(|n| device_kind(n).is_some_and(|(kk, _)| kk == k))
 }
 
@@ -527,8 +527,10 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     let keyboard = requested.device_kind.is_some_and(|(k, _)| k == godspeed_supcmd::hwclass::KEYBOARD_CONTROLLER);
     // It is its driver's ONLY device. A contract may name a kind beside a PCI class, and a PC is then given the CLASS: one
     // that named both would be given a card and still be let type.
-    if keyboard && requested.pci_class.is_some() {
-        return Err(text(format_args!("its contract names the keyboard controller and a PCI class - the keyboard controller is on no bus, and a driver drives one device")));
+    let embedded = requested.device_kind.is_some_and(|(k, _)| k == godspeed_supcmd::hwclass::EMBEDDED_CONTROLLER);
+    if (keyboard || embedded) && requested.pci_class.is_some() {
+        return Err(text(format_args!("its contract names the {} controller and a PCI class - that controller is on no bus, and a driver drives one device",
+                                     if keyboard { "keyboard" } else { "embedded" })));
     }
     if requested.console_push && !(keyboard && man.kind == Kind::Driver) {
         return Err(text(format_args!("its contract asks for console_push, typing into the shell's input as a keyboard does - only the driver of a keyboard controller (hw_device = \"keyboard_controller\") may ask for that")));

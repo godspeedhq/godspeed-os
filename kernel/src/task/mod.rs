@@ -420,8 +420,9 @@ enum HwClass {
     // kind, so the kernel grants the window and the power control to what the spawn request ASKED FOR,
     // never to whatever is called `wifi-driver`.
     WifiSdio,
-    /// The PC keyboard controller: two I/O ports and no window to map, so its grant is DEVICE_PORT (`DevicePort`).
-    KeyboardController,
+    /// A device at two I/O ports, with no window to map, so its grant is DEVICE_PORT (`DevicePort`): a PC's keyboard
+    /// controller, or a laptop's embedded controller. `kind` says which.
+    Ports { kind: u32 },
     Framebuffer,
     TestIrq,
     /// ---- ANY PCI DEVICE, named by what the BUS says it is rather than by what the kernel was
@@ -485,7 +486,7 @@ impl HwClass {
             HwClass::TestIrq => kind::TEST_IRQ,
             HwClass::AudioPwm { .. } => kind::AUDIO_PWM,
             HwClass::WifiSdio => kind::WIFI_SDIO,
-            HwClass::KeyboardController => kind::KEYBOARD_CONTROLLER,
+            HwClass::Ports { kind } => kind,
             HwClass::Pci { .. } | HwClass::None => 0,
         }
     }
@@ -508,7 +509,7 @@ impl HwClass {
             // Soldered to the SoC like the DWC2, so the ARCH answers, by kind.
             HwClass::AudioPwm { .. } => crate::arch::imp::fixed_device_present(kind::AUDIO_PWM),
             HwClass::WifiSdio => crate::arch::imp::fixed_device_present(kind::WIFI_SDIO),
-            HwClass::KeyboardController => crate::arch::imp::fixed_device_present(kind::KEYBOARD_CONTROLLER),
+            HwClass::Ports { kind } => crate::arch::imp::fixed_device_present(kind),
             // Not a bus device at all: the display is found at boot (a Limine descriptor on x86, a GPU
             // mailbox call on the Pi) and the floor that brought it up is the one that knows.
             HwClass::Framebuffer => crate::bootcon::grant().is_some(),
@@ -644,7 +645,7 @@ impl HwClass {
         }
         // The radio has no arena: every command it issues rides the SDIO command line (`docs/wifi.md`).
         self != HwClass::None && self != HwClass::Framebuffer && self != HwClass::TestIrq
-            && self != HwClass::WifiSdio && self != HwClass::KeyboardController && self.found()
+            && self != HwClass::WifiSdio && !matches!(self, HwClass::Ports { .. }) && self.found()
     }
     /// The permanent per-class DMA phys reservation, reused across respawns (§12 DMA permanent-reserve).
     ///
@@ -673,7 +674,7 @@ impl HwClass {
                     _ => &PCI_DMA_PHYS[0],
                 },
             HwClass::None | HwClass::Framebuffer | HwClass::TestIrq | HwClass::WifiSdio
-                | HwClass::KeyboardController => &XHCI_DMA_PHYS,
+                | HwClass::Ports { .. } => &XHCI_DMA_PHYS,
         }
     }
     /// The device's PCI BDF (bus/device/function) for the bus-master + D0 enable, or 0xFFFF if none.
@@ -683,7 +684,7 @@ impl HwClass {
         match self {
             HwClass::Dwc2 => 0xFFFF, // no PCI on this board, so no bus-master enable to perform
             HwClass::AudioPwm { .. } => 0xFFFF, // the same: an SoC block, not a PCI device
-            HwClass::WifiSdio | HwClass::KeyboardController => 0xFFFF,
+            HwClass::WifiSdio | HwClass::Ports { .. } => 0xFFFF,
             HwClass::Framebuffer => 0xFFFF, // not a PCI device
             HwClass::TestIrq     => 0xFFFF, // not a device at all - a software-raised vector
             // THE SUPPLIED BDF, because it is the caller saying WHICH device. `find_by_class` returns the
@@ -925,6 +926,7 @@ pub mod kind {
     pub const AUDIO_PWM: u32 = 8;
     pub const WIFI_SDIO: u32 = 9;
     pub const KEYBOARD_CONTROLLER: u32 = 10;
+    pub const EMBEDDED_CONTROLLER: u32 = 11;
 }
 
 /// What the arch layer answers to one access to a device reached through I/O ports (`DevicePort`, syscall 59).
@@ -980,7 +982,7 @@ fn hw_class_of(class: u32) -> HwClass {
         kind::TEST_IRQ => HwClass::TestIrq,
         kind::AUDIO_PWM => HwClass::AudioPwm { clock_hz: 0 },
         kind::WIFI_SDIO => HwClass::WifiSdio,
-        kind::KEYBOARD_CONTROLLER => HwClass::KeyboardController,
+        kind @ (kind::KEYBOARD_CONTROLLER | kind::EMBEDDED_CONTROLLER) => HwClass::Ports { kind },
         _ => HwClass::None,
     }
 }
@@ -1015,7 +1017,9 @@ fn hw_irqs_for(class: HwClass) -> &'static [u8] {
         // defined `GENET_VECTOR = 0x2A` - a second copy of a constant, inside the leak (Commandment
         // III). The seam answer names the constant.
         HwClass::Dwc2 => crate::arch::imp::interrupts::DWC2_VECTORS,
-        HwClass::KeyboardController => crate::arch::imp::interrupts::KEYBOARD_VECTORS,
+        HwClass::Ports { kind: kind::KEYBOARD_CONTROLLER } => crate::arch::imp::interrupts::KEYBOARD_VECTORS,
+        // The driver asks when somebody wants to know.
+        HwClass::Ports { .. } => &[],
         HwClass::Nic { bdf: 0 } => crate::arch::imp::interrupts::SOC_NIC_VECTORS,
         // A card on a bus named by kind is served as the kind always served one: no vector, the driver polls.
         HwClass::Nic { .. } => &[],
@@ -1469,12 +1473,13 @@ pub fn spawn_from_image(
     }
     // The same, for a device reached through ports: its lines are the board's, not on a bus. Asked for on a machine without
     // one, the spawn is refused: there is nothing to grant, and a driver of nothing would only wait.
-    if hw == HwClass::KeyboardController {
+    if let HwClass::Ports { kind } = hw {
         if !hw.found() {
-            crate::kprintln!("task: spawn '{}' refused - this machine has no keyboard controller", name);
+            crate::kprintln!("task: spawn '{}' refused - this machine has no {}", name,
+                             if kind == kind::KEYBOARD_CONTROLLER { "keyboard controller" } else { "embedded controller" });
             return Err(SpawnError::NotFound);
         }
-        crate::arch::imp::device_port::route(hw.kind_code(), core_id);
+        crate::arch::imp::device_port::route(kind, core_id);
     }
     let result = spawn_service_with_image(name, image, core_id, has_recv_endpoint, peers, mode,
                                           peers_grant, mem, irqs, has_console_read,
@@ -2054,7 +2059,7 @@ fn spawn_service_with_image(
     }
 
     // DEVICE_PORT: from the device grant, as DEVICE_POWER is. The device has no window to map, so this is the whole grant.
-    if hw == HwClass::KeyboardController {
+    if matches!(hw, HwClass::Ports { .. }) {
         let port_cap = mint_cap(crate::capability::DEVICE_PORT_RESOURCE, Rights::WRITE);
         caps.insert(port_cap)
             .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::CapTableFull })?;

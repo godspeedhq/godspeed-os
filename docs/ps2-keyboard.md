@@ -1,6 +1,6 @@
 # A laptop's built-in keyboard
 
-**Status: DECIDED 2026-12-29, OPEN. The kernel's part is built; the driver is not.** The prototype that measured the call (section 9) is not
+**Status: BUILT 2026-12-29, and working on a ThinkPad X201.** The driver is a package, kept in the laptop's own repository. The prototype that measured the call (section 9) is not
 part of it. Part of `backlog/178`.
 
 ## 1. What is missing

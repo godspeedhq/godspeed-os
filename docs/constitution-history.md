@@ -1129,6 +1129,14 @@ rule in the same change, with its date added to that section's History line.
 > Measured on the ThinkPad X201 before it was decided: 544 bytes of kernel code, no cost to any other syscall, 0.3 us for the call
 > itself; the controller takes 0.25 to 0.6 ms for each data byte or command, whoever asks (`docs/ps2-keyboard.md` 9).
 
+> **Amendment 2026-12-29 (backlog/178): the device kind `embedded_controller`, read only.** The second device behind `DevicePort`, as the first amendment
+> said it would be: a kind, two ports and a list of commands, with no syscall. The chip knows a laptop's lid, battery, temperatures and fan, and it also
+> runs the fan and the charging, through one port. A service given the port would be given both, so the kernel allows the command that reads a register
+> (0x80) and refuses the one that writes (0x81), with every other. A `const` assertion holds that at build time.
+>
+> Whether the chip is there is the hardware's word alone, because the firmware's is in ACPI bytecode, which the kernel does not interpret. What cannot be
+> done without writing (the exact charge of the battery, the keyboard's light) is given up, and recorded in `docs/embedded-controller.md`.
+
 ## 13.2 Placement Field (Strict)
 
 > **Amendment 2026-12-14 (backlog/fixed/01): a contract says whether its core is REQUIRED or PREFERRED, and the code

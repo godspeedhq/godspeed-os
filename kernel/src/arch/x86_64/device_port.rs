@@ -8,6 +8,8 @@
 //! 0xFE resets the whole machine (`hardware_reset` uses it), and a keyboard driver does not hold the power to reboot. The
 //! commands are a list of what is ALLOWED, because a controller may answer to commands nobody wrote down, and an unknown
 //! one must count as unsafe. It is a limit on authority and not an opinion about keyboards (26.10). `docs/ps2-keyboard.md`.
+//!
+//! A DEVICE HERE IS ITS FACTS: its two ports, whether it is there, and the commands that stay within it.
 
 use super::{acpi, inb, interrupts, ioapic, outb, pci};
 use crate::task::{kind, PortAnswer};
@@ -15,7 +17,7 @@ use crate::task::{kind, PortAnswer};
 /// The PC keyboard controller (Intel's 8042, or what behaves as one): data, and status when read or command when written.
 const KEYBOARD_DATA: u16 = 0x60;
 const KEYBOARD_STATUS: u16 = 0x64;
-/// The ISA lines it raises: the keyboard's and the pointer's.
+/// The ISA lines the keyboard controller raises: the keyboard's and the pointer's.
 const KEYBOARD_IRQS: [u8; 2] = [1, 12];
 
 /// May this command be sent to the keyboard controller? Each entry reaches no further than the controller and what is
@@ -27,31 +29,56 @@ const fn keyboard_command_allowed(cmd: u8) -> bool {
     matches!(cmd, 0x20 | 0x60 | 0xA7 | 0xA8 | 0xA9 | 0xAA | 0xAB | 0xAD | 0xAE | 0xD4)
 }
 
-/// Is there a device of `kind` reached through ports on this machine? The firmware's word, and then the hardware's: an
-/// absent controller's status reads as all ones.
+/// A laptop's embedded controller, at the ports the ACPI specification gives for its example and nearly every laptop uses:
+/// data, and status when read or command when written.
+const EMBEDDED_DATA: u16 = 0x62;
+const EMBEDDED_STATUS: u16 = 0x66;
+
+/// May this command be sent to the embedded controller? Only 0x80, which reads one of its registers. The chip runs the fan, the
+/// battery's charging and the power button, so 0x81, which writes a register, reaches the machine: it can stop the fan. 0x82 and
+/// 0x83 make the chip wait for its caller, and 0x84 takes an event that the firmware may want. `docs/embedded-controller.md`.
+const fn embedded_command_allowed(cmd: u8) -> bool {
+    cmd == 0x80
+}
+
+/// The device of `kind`: its data port, its status and command port, and the commands that stay within it.
+fn device(kind: u32) -> Option<(u16, u16, fn(u8) -> bool)> {
+    match kind {
+        kind::KEYBOARD_CONTROLLER => Some((KEYBOARD_DATA, KEYBOARD_STATUS, |c| keyboard_command_allowed(c))),
+        kind::EMBEDDED_CONTROLLER => Some((EMBEDDED_DATA, EMBEDDED_STATUS, |c| embedded_command_allowed(c))),
+        _ => None,
+    }
+}
+
+/// Is there a device of `kind` reached through ports on this machine? The hardware's word: an absent one's status reads as all
+/// ones. For the keyboard controller the firmware's comes first. The embedded controller is described in the firmware's bytecode, which
+/// this kernel does not interpret, so there the hardware alone answers.
 pub fn present(kind: u32) -> bool {
+    let Some((_, status, _)) = device(kind) else { return false };
+    if kind == kind::KEYBOARD_CONTROLLER && !acpi::has_8042() { return false; }
     // SAFETY: reading the status port changes nothing, whatever is behind it.
-    kind == kind::KEYBOARD_CONTROLLER && acpi::has_8042() && unsafe { inb(KEYBOARD_STATUS) } != 0xFF
+    unsafe { inb(status) != 0xFF }
 }
 
 /// One access to the device of `kind`. The caller (`handle_device_port`) has checked that the task holds the grant.
 pub fn access(kind: u32, op: u64, val: u8) -> PortAnswer {
-    if kind != kind::KEYBOARD_CONTROLLER { return PortAnswer::Unanswered; }
-    if op == 3 && !keyboard_command_allowed(val) { return PortAnswer::Refused; }
-    // SAFETY: the two ports are the keyboard controller's own. Only the task granted the controller gets here, a spawn
+    let Some((data, status, allowed)) = device(kind) else { return PortAnswer::Unanswered };
+    if op == 3 && !allowed(val) { return PortAnswer::Refused; }
+    // SAFETY: the two ports are the device's own. Only the task granted the device gets here, a spawn
     // grants it only where `present` said it exists, and a command that reaches past it was refused above.
     unsafe {
         match op {
-            0 => PortAnswer::Value(inb(KEYBOARD_STATUS)),
-            1 => PortAnswer::Value(inb(KEYBOARD_DATA)),
-            2 => { outb(KEYBOARD_DATA, val); PortAnswer::Value(0) }
-            3 => { outb(KEYBOARD_STATUS, val); PortAnswer::Value(0) }
+            0 => PortAnswer::Value(inb(status)),
+            1 => PortAnswer::Value(inb(data)),
+            2 => { outb(data, val); PortAnswer::Value(0) }
+            3 => { outb(status, val); PortAnswer::Value(0) }
             _ => PortAnswer::Unanswered,
         }
     }
 }
 
-/// Aim the device's interrupt lines at `core_id`, where its driver is being started. Both share one vector, because the
+/// Aim the device's interrupt lines at `core_id`, where its driver is being started. Only the keyboard controller has any here: an
+/// embedded controller's is the firmware's event line, which nothing routes. Both of the keyboard's share one vector, because the
 /// controller's status says which of the two a byte came from, and a driver is given one interrupt.
 ///
 /// AN EDGE LINE IS LEFT OPEN AND NEVER MASKED, as an MSI is: an edge that comes while an IOAPIC entry is masked is lost, so
@@ -75,4 +102,7 @@ const _: () = {
     assert!(!keyboard_command_allowed(0xFE) && !keyboard_command_allowed(0xD1));
     let mut c = 0xF0u16;
     while c <= 0xFF { assert!(!keyboard_command_allowed(c as u8)); c += 1; }
+    // And the embedded controller is only read.
+    let mut c = 0u16;
+    while c <= 0xFF { assert!(embedded_command_allowed(c as u8) == (c == 0x80)); c += 1; }
 };
