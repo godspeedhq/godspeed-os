@@ -61,8 +61,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [172](fixed/172-asking-the-time-held-up-every-download-on-x86.md) Asking the time held up every download on x86: FIXED, the kernel gives its last answer again for up to 10 ms
 - [173](fixed/173-the-wyse-s-network-card-lost-most-of-its-first-packets.md) The Wyse's network card lost most of its first packets after a boot: FIXED, the receive settings go in before the receiver is on
 - [185](fixed/185-x201-tab-did-not-complete-about-sbom.md) X201: Tab did not complete `about sbom`: FIXED
-- [184](184-x201-restart-core-is-not-used-for-a-package.md) X201: `restart --core` is not used for a package
 - [183](fixed/183-x201-the-console-scrolls-slowly.md) X201: the console scrolls slowly: FIXED
+- [184](fixed/184-x201-restart-core-is-not-used-for-a-package.md) X201: `restart` with a core was not used for a package
 - [182](fixed/182-x201-a-key-could-not-be-trusted-on-a-new-disk.md) X201: a key could not be trusted on a new disk: FIXED
 - [181](fixed/181-x201-a-driver-could-not-be-put-on-a-machine-with-no-network.md) X201: a driver could not be put on a machine with no network: FIXED
 - [180](fixed/180-x201-network-boot-waited-for-a-card-with-no-address.md) X201: network boot waited for a card with no address: FIXED

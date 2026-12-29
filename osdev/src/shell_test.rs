@@ -12912,7 +12912,7 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     let listed = run!(b"godspeed list installed\r", 60);
     check!(listed.contains("godspeed/kind-driver") && listed.contains("running"), "and it is listed as running");
 
-    // RESTARTED WHERE ASKED (backlog/184): a package on the core named, and a word that is no core refused.
+    // RESTARTED WHERE ASKED (backlog/fixed/184): a package on the core named, and a word that is no core refused.
     for core in ["0", "1"] {
         let out = run!(format!("restart godspeed/kind-driver {core}\r").as_bytes(), 60);
         thread::sleep(Duration::from_millis(500));
