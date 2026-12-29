@@ -771,6 +771,7 @@ def cmd_put(args):
         print(f"refused: {got['why']}", file=sys.stderr)
         sys.exit(2)
     answers = re.compile(r"\+(\d+) of %d\b" % len(data))
+    DISK = 3556   # the shell's `IO_CHUNK`
     clean, text, read, at, again, shown = Cleaner(), "", 0, -1, 0, 0.0
     start = heard = time.monotonic()
     sent, nxt, same = 0.0, 0, 0
@@ -811,7 +812,9 @@ def cmd_put(args):
             again += (nxt - at + 95) // 96
             nxt, same = at, 0
         conn.settimeout(5)
-        while nxt < len(data) and nxt < at + 96 * args.ahead:
+        # Nothing is sent while the board writes to its disk, every DISK bytes: it looks for a `q` then, and would find one
+        # in the file. So a line that begins past the next write waits for the answer that comes after it.
+        while nxt < len(data) and nxt < min(at + 96 * args.ahead, (at // DISK + 1) * DISK):
             body = f"{nxt} {base64.b64encode(data[nxt:nxt + 96]).decode()}"
             conn.sendall(f"{body} {zlib.crc32(body.encode()):08x}\n".encode())
             nxt = min(nxt + 96, len(data))
