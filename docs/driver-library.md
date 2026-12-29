@@ -67,6 +67,32 @@ check, and are left as they are - and for a contributor it is advice with its re
 contributor had to take from the SDK is a gap in `gs::driver`, closed here when it is found in a real driver, as
 every mechanism above was.
 
+### Trying your driver on a real machine
+
+1. Package it on the PC: `godspeed package --local`. It prints your key and the name of the `.gsp` file.
+2. Put the file on the machine:
+
+   | The machine | How |
+   |---|---|
+   | has a network | `download http://<your PC>/driver-0.1.0.gsp`, typed on the machine |
+   | has none, perhaps because this is its network driver | `python scripts/board_console.py put driver-0.1.0.gsp`, run on the PC from this repository |
+
+   The second sends the file over the serial console, checks every line and shows a bar at both ends. Open the console first
+   (`docs/connecting.md`). 20 KB takes 6 s through a laptop's Intel AMT. It counts the bytes
+   and types `download serial` on the machine for you (`utilities/65_download.md`).
+3. On the machine, trust your key once, then install:
+
+   ```
+   godspeed trust add <publisher> <key>
+   godspeed install driver-0.1.0.gsp
+   ```
+4. Kill it and use the device again: `kill <publisher>/driver`. It is started again by itself, up to five times.
+5. For the next try, raise the version in `Cargo.toml` and in the contract. `godspeed install` replaces the running one.
+
+**A device that works on one core only.** A restarted driver may land on another core. If yours works the first time and not
+after a kill, compare the cores in the log (`spawned OK on core 1`). The ThinkPad X201's keyboard controller answers on core 0
+alone, so its driver's contract requires it: `[placement]`, `core = 0`.
+
 ## Current state (2026-10-23)
 
 What exists now. The dated steps after the method sections are the record of how each piece got here,

@@ -2266,32 +2266,13 @@ fn spawn_service_with_image(
             // memory attributes for one physical page are UNPREDICTABLE on ARM.
             match crate::bootcon::grant() {
                 Some(g) => {
-                    // UC- (PCD alone), NOT strong UC (PCD|PWT). The PAT index is
-                    // (PAT<<2)|(PCD<<1)|PWT, so PCD|PWT selects entry 3 - strong uncacheable, the
-                    // one memory type an MTRR can never upgrade. Every 4-byte pixel write then goes
-                    // to the bus on its own with no combining, and this display measured 596 ms to
-                    // repaint one scroll: 19 MB at about 32 MB/s.
-                    //
-                    // PCD alone selects entry 2, UC-, which is defined to yield WC where the MTRR
-                    // for the range says WC - and firmware routinely marks a framebuffer WC for
-                    // precisely this reason. Strictly no worse than before: if the MTRR says UC the
-                    // effective type stays UC, exactly as it is today.
-                    //
-                    // A framebuffer wants write-combining, not cacheability. It is still not
-                    // cached: nothing here reads back, and stores stay ordered enough for a display
-                    // (which has no side effects to order against, unlike a register BAR - that is
-                    // why a BAR keeps strong UC and this does not).
-                    //
-                    // X86 ONLY, because the two architectures read these same two bits in OPPOSITE
-                    // senses and the neutral `PageFlags` name hides it. On arm32, `PCD | PWT` is
-                    // Normal NON-cacheable - which permits exactly the gathering a framebuffer
-                    // wants - while `PCD` ALONE is Device, which forbids it. Dropping PWT there
-                    // would slow the Pi down for the same reason it speeds the PC up, and would
-                    // also MISMATCH the kernel's own mapping of these physical pages
-                    // (`mmu::section_fb`), which is unpredictable on ARM rather than merely slow.
-                    // On aarch64 the attribute is `PCD || PWT`, so this bit makes no difference.
-                    //
-                    // Borrow the silicon's requirement, not the other port's answer (§26.14).
+                    // A framebuffer wants its stores gathered into bursts, not cached: nothing here reads
+                    // back, and a display has no side effects to order against, unlike a register BAR, which
+                    // keeps strong uncacheable. `PCD` says uncached, and marks the page as no RAM of the
+                    // allocator's. WHICH uncached type is the arch's to add (`fb_extra_page_flags`): x86 and
+                    // arm32 read `PCD | PWT` in opposite senses, so no neutral pair of bits is right on both
+                    // (26.14). Measured where it was wrong: 596 ms for one repaint on a PC mapped strong
+                    // uncacheable, and 253 ms on one whose firmware set up no write-combining.
                     #[allow(unused_mut)]
                     let mut flags = PageFlags::PRESENT
                         | PageFlags::WRITABLE
@@ -2304,7 +2285,7 @@ fn spawn_service_with_image(
                         // forbids the gathering and buffering a bulk pixel write depends on: one
                         // 1920x1080 repaint measured 582 ms, about 14 MB/s, which is the slow and
                         // jittery rendering reported from the television. An arch with nothing better
-                        // ignores this bit and keeps its uncached-MMIO type, so x86 is unchanged.
+                        // ignores this bit and keeps its uncached-MMIO type.
                         | PageFlags::WRITE_COMBINE
                         // WHAT THIS ARCH'S PAGE TABLES NEED to express that intent. The long note
                         // above is a fact about silicon - arm32 and x86 read PCD and PWT in OPPOSITE

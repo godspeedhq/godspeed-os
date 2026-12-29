@@ -745,7 +745,9 @@ def cmd_send(args):
 
 
 def cmd_put(args):
-    """Send a file: ask the board for it, then a line at a time, each sent again until the board says it has it."""
+    """Send a file: ask the board for it, then its lines, a few ahead of what the board says it has, going back when one is lost.
+
+    20 KB through Intel AMT: 31 s one line at a time, 17 s with two on their way, 10 s with four, 6 s with eight."""
     sys.stdout.reconfigure(errors="replace")
     with open(args.file, "rb") as f:
         data = f.read()
@@ -753,7 +755,7 @@ def cmd_put(args):
     if not data:
         sys.exit("board_console: the file is empty")
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+", name):
-        sys.exit("board_console: name it with --to, by a full path of plain letters, digits and . _ -")
+        sys.exit(f"board_console: name it with --to, by a full path of plain letters, digits and . _ - (it was {name}; Git Bash turns /a into C:/...)")
     conn, token = connect()
     if conn is None:
         sys.exit("board_console: no console is open")
@@ -769,16 +771,16 @@ def cmd_put(args):
         print(f"refused: {got['why']}", file=sys.stderr)
         sys.exit(2)
     answers = re.compile(r"\+(\d+) of %d\b" % len(data))
-    clean, text, at, again, shown = Cleaner(), "", -1, 0, 0.0
+    clean, text, read, at, again, shown = Cleaner(), "", 0, -1, 0, 0.0
     start = heard = time.monotonic()
-    sent = 0.0
+    sent, nxt, same = 0.0, 0, 0
     while True:
-        conn.settimeout(0.05)
+        conn.settimeout(0.02)
         try:
             more = conn.recv(4096)
             if not more:
                 sys.exit("\nboard_console: the console closed")
-            text = (text + clean.feed(more).decode("utf-8", "replace"))[-4000:]
+            text += clean.feed(more).decode("utf-8", "replace")
         except TimeoutError:
             pass
         now = time.monotonic()
@@ -787,25 +789,37 @@ def cmd_put(args):
         if done or failed:
             print(f"\n{(done or failed).group(0).strip()} ({now - start:.0f} s, {again} line(s) sent again)")
             sys.exit(0 if done else 3)
-        new = max((int(m.group(1)) for m in answers.finditer(text)), default=-1)
-        if new > at:
-            at, heard = new, now
-        elif at < 0 or now - sent < args.resend:
-            if now - heard > 30:
-                sys.exit("\nboard_console: the board does not answer")
-            continue
-        else:
-            again += 1
+        # Every answer in turn. One that says the same as the last answered a line it could not use, because the one
+        # before it was lost: go back to there. An answer still arriving, its size not here yet, is read next time.
+        for m in answers.finditer(text, read):
+            read = m.end()
+            new = int(m.group(1))
+            if new > at:
+                at, heard, same = new, now, 0
+                nxt = max(nxt, at)
+            elif new == at:
+                same += 1
+        if len(text) > 8000:
+            cut = min(read, len(text) - 4000)
+            text, read = text[cut:], read - cut
         if now - heard > 30:
-            sys.exit("\nboard_console: the board stopped answering")
-        if at < len(data):
-            body = f"{at} {base64.b64encode(data[at:at + 96]).decode()}"
-            conn.settimeout(5)
+            sys.exit("\nboard_console: the board " + ("does not answer" if at < 0 else "stopped answering"))
+        if at < 0:
+            continue
+        # Gone back to once for each loss: the lines already on their way are answered the same way too, and are waited out.
+        if nxt > at and ((same > 0 and now - sent > 0.25) or now - sent > args.resend):
+            again += (nxt - at + 95) // 96
+            nxt, same = at, 0
+        conn.settimeout(5)
+        while nxt < len(data) and nxt < at + 96 * args.ahead:
+            body = f"{nxt} {base64.b64encode(data[nxt:nxt + 96]).decode()}"
             conn.sendall(f"{body} {zlib.crc32(body.encode()):08x}\n".encode())
-        sent = now
+            nxt = min(nxt + 96, len(data))
+            sent = now
         if now - shown > 0.5:
             shown = now
-            print(f"\r{at} of {len(data)} bytes", end="", flush=True)
+            lit = 40 * at // len(data)
+            print(f"\r[{'#' * lit}{'-' * (40 - lit)}] {100 * at // len(data)}%  {at} of {len(data)} bytes", end="", flush=True)
 
 
 def main():
@@ -832,6 +846,7 @@ def main():
     u.add_argument("file")
     u.add_argument("--to", help="its full path on the board (default: /users/default/<name>)")
     u.add_argument("--resend", type=float, default=2, help="seconds without an answer before a line is sent again")
+    u.add_argument("--ahead", type=int, default=8, help="lines sent before the board has answered them")
     u.set_defaults(fn=cmd_put)
     args = p.parse_args()
     args.fn(args)

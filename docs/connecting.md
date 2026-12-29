@@ -45,7 +45,8 @@ All serial lines are 115200 8N1; the console sets that itself.
 - `--allow-danger` lets `send` erase disks and stop the machine. Leave it off for a machine whose disk matters, and type
   `reboot now` in the window yourself: `send`, and so the network boot scripts, are then refused it.
 - `python scripts/board_console.py put driver-0.1.0.gsp` puts a file on the machine's disk over this console, with no
-  network (`download serial`, `utilities/65_download.md`).
+  network (`download serial`, `utilities/65_download.md`). The whole route, from package to running driver, is in
+  `docs/driver-library.md`, "Trying your driver on a real machine".
 - `python scripts/board_console.py status` says which port is open and how long the machine has been quiet.
 
 **The ThinkPad's console asks for the AMT password.** It is not shown, logged or saved. The session drops when the laptop

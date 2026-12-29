@@ -46,12 +46,14 @@ the PC at the other end:
 
     py scripts/board_console.py put driver-0.1.0.gsp
 
-That types `download serial <bytes> to /users/default/driver-0.1.0.gsp` and sends the file (`--to` names another place).
+That counts the bytes, types `download serial <bytes> to /users/default/driver-0.1.0.gsp` and sends the file (`--to` names another
+place). Both ends show a bar. The machine is told the size first because that is how it knows how far along it is and when it has the whole file.
 Every way that script reaches a machine carries it: a cable, or Intel AMT over the network.
 
 The file goes as lines of text, `<offset> <base64> <crc32>`, 96 bytes of it in each. The machine answers each with how much
-it has, `+4896 of 44441`, and nothing is sent until it does, so nothing is lost for want of room. A line that arrives
-damaged is not answered, and is sent again. The file is `<file>.partial` until its last byte is on the disk, and `q`, or
+it has, `+4896 of 44441`. The script sends eight lines ahead of the answers, since one answer can take 0.15 s, and `--ahead 1` waits for
+each. A line that arrives damaged is not answered, and one that comes after a gap is answered with where the gap begins, so the script goes
+back to it. The file is `<file>.partial` until its last byte is on the disk, and `q`, or
 30 seconds of silence, leaves nothing. The checksums find damage on the wire; who made the file is another question,
 which a package's signature answers.
 

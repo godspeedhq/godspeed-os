@@ -1,6 +1,6 @@
 # 182. X201: a key could not be trusted on a new disk
 
-**Status: OPEN (2026-12-29).** Fixed and tested in QEMU; not used on the laptop yet. Part of `backlog/178`.
+**Status: FIXED (2026-12-29), on the X201.** Part of `backlog/178`.
 
 ## Seen
 
@@ -22,6 +22,6 @@ write their settings. Every test and every person had run `download` first, whic
 
 Writing the list makes its folder first (`services/godspeed-pm/src/keys.rs`). `osdev test upload` trusts a key as the first command on its new disk.
 
-## Left
+## On the X201 (2026-12-29)
 
-- Used on the X201.
+The disk had just been formatted. The key was trusted as the first `godspeed` command, and the package it signed was installed.

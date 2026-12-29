@@ -846,6 +846,14 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains("net arp"), "tab: 'net a' completes to 'net arp'"),
         None    => { println!("shell-test: FAIL - tab net-arp completion timed out"); fail += 1; }
     }
+    // A command's own word where it once offered `version` and `help` alone, and the last of the command with most words.
+    for (typed, whole) in [("about s", "about sbom"), ("godspeed che", "godspeed check"), ("godspeed he", "godspeed help")] {
+        send(&mut write_half, format!("{typed}\t\x03").as_bytes());
+        match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
+            Some(r) => check!(r.contains(whole), "tab: a command's own words complete, the last of them too"),
+            None    => { println!("shell-test: FAIL - tab '{typed}' timed out"); fail += 1; }
+        }
+    }
     // selfcheck's parts complete, from the list that runs them: `selfcheck pac<Tab>` -> `selfcheck packages`.
     send(&mut write_half, b"selfcheck pac\t\x03");
     match collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)) {
@@ -14298,12 +14306,12 @@ pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u3
     let shown = |t: &str| t.trim_end_matches("gsh>").trim().to_string();
     let saw = |what: &str| served.lock().unwrap().iter().any(|l| l.contains(what));
 
-    // FIRST OF ALL, on a disk nothing has written settings to: a key is trusted (backlog/182). `download` used to come first
+    // FIRST OF ALL, on a disk nothing has written settings to: a key is trusted (backlog/fixed/182). `download` used to come first
     // everywhere, and made the folder that this needs.
     let first = run!(b"godspeed trust add gdcs ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737 yes\r", 30);
     check!(first.contains("trusted by this machine's operator"), "`godspeed trust add` works as the first `godspeed` command on a new disk");
 
-    // THE OTHER WAY, WITH NO NETWORK: `download serial` (backlog/181). This end is `board_console.py put`, and spoils a line,
+    // THE OTHER WAY, WITH NO NETWORK: `download serial` (backlog/fixed/181). This end is `board_console.py put`, and spoils a line,
     // loses one and sends one twice, as a serial line does.
     {
         let file: Vec<u8> = (0..5000u32).map(|k| (k * 7 + k / 251) as u8).collect();
@@ -14322,9 +14330,11 @@ pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u3
             let l = line(at);
             // The sender waits before it sends a line again: a board holds 256 bytes, and two lines are more.
             let spoiled = match at { 960 => l.replacen(' ', " x", 1), 1920 => format!("{}\r", &l[..40]), 2880 => l.clone(), _ => String::new() };
-            if !spoiled.is_empty() { send(&mut write_half, spoiled.as_bytes()); thread::sleep(Duration::from_millis(500)); }
-            send(&mut write_half, l.as_bytes());
             let want = format!("+{} of 5000", (at + 96).min(file.len()));
+            if !spoiled.is_empty() { send(&mut write_half, spoiled.as_bytes()); thread::sleep(Duration::from_millis(500)); }
+            // One sent twice is answered twice: the first answer is read here, or it would stand for the second.
+            if at == 2880 { ok = ok && collect_until(&buf, &mut cursor, want.as_bytes(), Duration::from_secs(10)).is_some(); }
+            send(&mut write_half, l.as_bytes());
             ok = ok && collect_until(&buf, &mut cursor, want.as_bytes(), Duration::from_secs(10)).is_some();
         }
         let end = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();

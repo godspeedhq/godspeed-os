@@ -195,6 +195,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     const SLOW_PAINT_REPORTS: u32 = 3;
     let mut max_paint_us: u64 = 0;
     let mut slow_paint_reports: u32 = 0;
+    let mut scroll_said = false;
     // Passes that ended with the escape parser mid-sequence. See the watch in the loop.
     let mut stranded: u64 = 0;
     // ADAPTIVE PAINT CADENCE, derived from what a paint actually costs on THIS display.
@@ -382,8 +383,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             }
         }
         let t0 = gs::driver::wait::Since::now(&ctx);
-        term.flush();
+        let whole = term.flush();
         let this_paint_cycles = t0.elapsed_ticks(&ctx);
+        // What one scroll costs on this display, said once: it is what "smooth" is made of, and the warning below
+        // speaks only when it is very bad.
+        if whole && !scroll_said && per_us > 1 {
+            scroll_said = true;
+            ctx.log_fmt(format_args!("console: the first scroll repainted the screen in {} us", this_paint_cycles / per_us));
+        }
         if per_10ms != 0 {
             // EWMA over the last few paints, then aim at twice it.
             paint_ewma = if paint_ewma == 0 {

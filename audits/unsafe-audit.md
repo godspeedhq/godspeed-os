@@ -2897,7 +2897,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/x86_64/ap_boot.rs | 3 | permitted |
 | arch/x86_64/boot.rs | 115 | permitted |
 | arch/x86_64/context_switch.rs | 11 | permitted |
-| arch/x86_64/fb.rs | 2 | permitted |
+| arch/x86_64/fb.rs | 3 | permitted |
 | arch/x86_64/interrupts.rs | 30 | permitted |
 | arch/x86_64/ioapic.rs | 9 | permitted |
 | arch/x86_64/device_port.rs | 2 | permitted |
@@ -4143,3 +4143,11 @@ at an address `serial_init` chose; the one new block is the report of which port
 | Block | Why it is sound |
 |---|---|
 | `serial_report`: `inb(base + 5)` (1) | Reads the line status of the port `serial_init` has just set up, on the boot core before any other runs. It touches no memory; at worst it clears an error bit |
+
+## `arch/x86_64/fb.rs` 2 -> 3 (2026-12-29): the framebuffer is write-combining whatever the firmware set up
+
+backlog/fixed/183. A repaint took 253 ms on a laptop whose BIOS sets no write-combining MTRR over the framebuffer.
+
+| Block | Why it is sound |
+|---|---|
+| `enable_write_combining`: `rdmsr` and `wrmsr` of `IA32_PAT` (1) | Every x86-64 CPU has the register and this is ring 0. It changes entry 6 alone, to a defined type, on each core before that core runs a task, and nothing maps with entry 6 before then |

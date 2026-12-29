@@ -438,13 +438,21 @@ The two ports need OPPOSITE bits for the same intent, which is why this is worth
 
 | | wants gathering | encoding |
 |---|---|---|
-| x86 | `PCD` alone (UC-, upgradable to WC by MTRR) | `PCD \| PWT` is strong UC and is NOT |
+| x86 | `PCD` and the PAT bit (write-combining; since 2026-12-29, below) | `PCD \| PWT` is strong UC and is NOT |
 | arm32 | `PCD \| PWT` (Normal non-cacheable) | `PCD` alone is Device and forbids gathering |
 
 So the x86 fix is `#[cfg(target_arch = "x86_64")]`-gated. Applying it everywhere would have slowed the
 Pi for precisely the reason it sped up the PC, and worse, mismatched `mmu::section_fb`'s view of the
 same physical pages - which on ARM is unpredictable rather than merely slow. Borrow the silicon's
 requirement, not the other port's answer (§26.14).
+
+### And a third time on x86: a firmware that sets up nothing (2026-12-29)
+
+`PCD` alone is write-combining only where the firmware's MTRR says so. A ThinkPad X201's BIOS says nothing: one repaint took 253 ms, the
+service's queue stood at 16 of 16, and scrolling was visibly slow. The kernel now makes entry 6 of each core's page attribute table
+write-combining and maps the framebuffer with it (`PCD` and the PAT bit), which holds whatever the MTRR says. `PCD` stays set because the frame
+reclaim reads it. The console says once what its first scroll cost, `the first scroll repainted the screen in N us`, so a display
+that is slow without being slow enough for the warning can be seen (`backlog/fixed/183`).
 
 ### 9.6 Surfaces added and removed
 

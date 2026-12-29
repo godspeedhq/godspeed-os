@@ -1386,6 +1386,8 @@ const NO_PATH_CMDS: &[&str] = &[
     "session",
     // Take no argument at all, so nothing to complete.
     "pwd", "home",
+    // Its own words, never a path.
+    "about",
     // An SSID is not a path. Completing one from the filesystem would be nonsense, and
     // completing it from the last scan would leak the names of networks in range into a shell
     // that records its history - so `wifi` offers keywords and nothing else.
@@ -1648,7 +1650,7 @@ const CMDNAME_AFTER: &[(&str, &str)] = &[
 /// filesystem listing - they take no path). This is the info-command analogue of `NO_PATH_CMDS`:
 /// every one of these is a keyword command, so a new one belongs here (conventions rule 9).
 const INFO_CMDS: &[&str] = &[
-    "about", "version", "mem", "sock", "uptime", "status", "roster", "clear",
+    "version", "mem", "sock", "uptime", "status", "roster", "clear",
     // `selfcheck` is NOT one: it takes its parts' names, which `SUBCMD_FIRST` completes (`SELFCHECK_WORDS`).
     "result", "caps", "help",
     // Library scripts whose only first-arg subcommands are the universal version/help ("size" is
@@ -1656,6 +1658,32 @@ const INFO_CMDS: &[&str] = &[
     // command-name completion case; "busiest" completes its column keywords via SUBCMD_FIRST).
     "health", "online",
 ];
+
+/// The most first words one command completes, `version` and `help` included.
+const FIRST_WORDS_MAX: usize = 24;
+
+const fn same_word(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len() { if a[i] != b[i] { return false; } i += 1; }
+    true
+}
+
+// Two ways a word stopped completing with nothing said: `about` was in both tables, and `INFO_CMDS` is asked first, so
+// `about s` never became `sbom`; and `godspeed` had more words than there was room for, so its last ones were dropped.
+const _: () = {
+    let mut i = 0;
+    while i < SUBCMD_FIRST.len() {
+        assert!(SUBCMD_FIRST[i].1.len() + 2 <= FIRST_WORDS_MAX, "a command has more first words than Tab has room for: raise FIRST_WORDS_MAX");
+        let mut k = 0;
+        while k < INFO_CMDS.len() {
+            assert!(!same_word(SUBCMD_FIRST[i].0, INFO_CMDS[k]), "a command is in INFO_CMDS and SUBCMD_FIRST: Tab never offers its own words - take it out of INFO_CMDS");
+            k += 1;
+        }
+        i += 1;
+    }
+};
 
 /// Commands with a TRAILING modifier keyword that follows the variable argument(s) - completed at any
 /// position after the first arg, when it prefix-matches and is not already present (`mkdir /x p⇥` →
@@ -1888,7 +1916,7 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
         // Append the universal `version` + `help` subcommands (deduped) so every utility completes
         // them, not just its specific keywords. A dual command (write/sort/match) whose token matches
         // no keyword returns false here and falls through to path completion.
-        let mut all: [&str; 16] = [""; 16];
+        let mut all: [&str; FIRST_WORDS_MAX] = [""; FIRST_WORDS_MAX];
         let mut n = 0usize;
         for &c in *cands { if n < all.len() { all[n] = c; n += 1; } }
         for &c in ["version", "help"].iter() {
@@ -17049,7 +17077,10 @@ fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(
     let Some(mark) = fs_write_new(ctx, part, size) else { said(ctx); return Err(ShellError::Unknown) };
     term::println_fmt(ctx, format_args!("  {} bytes to {}, a line at a time from the other end of this console   [q] quit", size, shown));
     ctx.quit_shown();
-    term::print_fmt(ctx, format_args!("  +0 of {}", size));
+    let clip = match ctx.console_dims() { (_, 0) => usize::MAX, (_, c) => (c as usize).saturating_sub(1) };
+    let started = gs::task::epoch_secs_monotonic(ctx);
+    let mut drawn = (0u64, 0i64);
+    serial_progress(ctx, 0, size, 0, clip);
 
     let (mut line, mut len) = ([0u8; serial_lines::LINE], 0usize);
     let mut piece = [0u8; serial_lines::PIECE];
@@ -17088,10 +17119,19 @@ fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(
                 if got == size && held > 0 && !fs_write_at(ctx, part, got - held as u64, &buf[..held]) { said(ctx); break Some("the disk"); }
             }
         }
-        term::print_fmt(ctx, format_args!("\r  +{} of {}", got, size));
+        // The bar as often as `download` draws it, a twenty-eighth or a second. Between, the count alone: every line is
+        // answered, and a whole frame each time would take the line longer than the piece did.
+        let now = (got * 28 / size, gs::task::epoch_secs_monotonic(ctx) - started);
+        if now != drawn {
+            drawn = now;
+            unwind_progress(ctx, 2);
+            serial_progress(ctx, got, size, now.1, clip);
+        } else {
+            term::print_fmt(ctx, format_args!("\x1b[A\r  +{} of {}\r\n", got, size));
+        }
         if got == size { break None; }
     };
-    term::println(ctx, "");
+    unwind_progress(ctx, 2);
     if let Some(why) = why {
         let _ = sh_delete(ctx, part);
         term::println_fmt(ctx, format_args!("download: {} after {} of {} bytes - nothing was kept", why, got, size));
@@ -17104,6 +17144,21 @@ fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(
     }
     term::println_fmt(ctx, format_args!("  saved {}, {} bytes, each line checked as it came", shown, size));
     Ok(())
+}
+
+/// One frame of `download serial`, two lines as `download` draws them: what has come, which the sender reads as its answer
+/// (`+960 of 5000`), and the bar under it.
+fn serial_progress(ctx: &ShellCtx, got: u64, size: u64, secs: i64, clip: usize) {
+    let secs = secs.max(0) as u64;
+    let mut tbuf = [0u8; 512];
+    let left = if got == 0 || secs == 0 { 0 } else { (secs * (size - got) / got).max(1) };
+    let text = if left == 0 { fmt_into(&mut tbuf, format_args!("  +{} of {} bytes  {}%", got, size, got * 100 / size)) }
+        else if left < 60 { fmt_into(&mut tbuf, format_args!("  +{} of {} bytes  {}%  {} B/s  about {} s left", got, size, got * 100 / size, got / secs, left)) }
+        else { fmt_into(&mut tbuf, format_args!("  +{} of {} bytes  {}%  {} B/s  about {} min {} s left", got, size, got * 100 / size, got / secs, left / 60, left % 60)) };
+    term::print(ctx, fit::cut(text, clip));
+    term::print(ctx, "\r\n");
+    let mut row = [0u8; 192];
+    term::print(ctx, fit::bar_line((got * 1000 / size) as usize, 1000, if clip == usize::MAX { 60 } else { clip }, &mut row));
 }
 
 /// `upload <file> to <link> [post]` (`utilities/67_upload.md`): the file's path resolved here, the rest in the

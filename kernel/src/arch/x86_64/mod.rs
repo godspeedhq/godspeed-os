@@ -33,15 +33,13 @@ pub fn serial_enter_panic_mode() {}
 /// nothing to flush.
 pub fn tx_ring_flush_blocking() {}
 
-/// Page flags this arch wants ADDED when mapping a framebuffer: NONE.
+/// Page flags this arch wants ADDED when mapping a framebuffer: the bit that, with the neutral `PCD`, selects the
+/// write-combining entry of the page attribute table (`fb::enable_write_combining`).
 ///
-/// x86-64 reads the neutral `PCD` alone as UC-, which is defined to yield write-combining where the
-/// firmware's MTRR says WC - and firmware routinely marks a framebuffer WC. Adding `PWT` would select
-/// strong uncacheable instead, the one memory type an MTRR can never upgrade, and a 1920x1080 repaint
-/// measured 596 ms that way. arm32 reads the same two bits in the OPPOSITE sense, which is why this
-/// is per-arch rather than a constant (26.14).
+/// Adding `PWT` instead would select strong uncacheable, and a 1920x1080 repaint measured 596 ms that way. arm32 reads
+/// `PCD` and `PWT` in the OPPOSITE sense, which is why this is per-arch rather than a constant (26.14).
 pub fn fb_extra_page_flags() -> page_tables::PageFlags {
-    page_tables::PageFlags::empty()
+    page_tables::PageFlags::from_bits_retain(fb::PAT_BIT)
 }
 
 pub mod interrupts;
@@ -302,6 +300,7 @@ pub enum MemoryKind {
 pub fn init(boot_info: &BootInfo) {
     // SAFETY: called once by kernel_main before any other subsystem.
     unsafe { boot::init_bsp(boot_info) };
+    fb::enable_write_combining();
 }
 
 /// Program the local APIC timer on the calling core (§9.1).
@@ -313,6 +312,7 @@ pub fn init_timer() {
 
 /// Per-AP hardware initialisation called from `ap_main`.
 pub fn ap_init(core_id: u32) {
+    fb::enable_write_combining();
     // SAFETY: called once per AP from ap_main after long-mode entry.
     unsafe {
         boot::init_gdt(core_id);

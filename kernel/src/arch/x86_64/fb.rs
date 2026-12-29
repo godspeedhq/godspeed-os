@@ -33,6 +33,31 @@ pub fn fb_commit(
     unsafe { core::arch::asm!("sfence", options(nostack, preserves_flags)) };
 }
 
+/// The page-table bit that, with `PCD` alone, selects entry 6 of the page attribute table: write-combining here
+/// ([`enable_write_combining`]).
+pub const PAT_BIT: u64 = 1 << 7;
+
+/// Make entry 6 of this core's page attribute table (`IA32_PAT`) write-combining, for the framebuffer's mapping.
+///
+/// The mapping used to be `PCD` alone, entry 2, which is write-combining only where the firmware has set up an MTRR that
+/// says so. A ThinkPad X201's BIOS does not, and one repaint took 253 ms (2026-12-29). An entry of type write-combining
+/// is so whatever the MTRR says. Entry 6 and not a free one with `PCD` clear, because `PCD` is how the frame reclaim
+/// knows a page is no RAM of the allocator's. Entries 0 to 5 and 7 are left as they are.
+///
+/// Each core has a table of its own, so each runs this, before it runs any task.
+pub fn enable_write_combining() {
+    const IA32_PAT: u32 = 0x277;
+    const WC: u32 = 0x01;
+    // SAFETY: every x86-64 CPU has IA32_PAT, and this runs in ring 0. Entry 6 is bits 48..51, in EDX, and becomes 1, a
+    // defined type. No mapping selects entry 6 before every core has run this, since the framebuffer's grant is the
+    // only one that does and it is made for a task, so no translation or cache line has the old type.
+    unsafe {
+        let (lo, hi): (u32, u32);
+        core::arch::asm!("rdmsr", in("ecx") IA32_PAT, out("eax") lo, out("edx") hi, options(nostack, nomem, preserves_flags));
+        core::arch::asm!("wrmsr", in("ecx") IA32_PAT, in("eax") lo, in("edx") (hi & !(0xFF << 16)) | (WC << 16), options(nostack, nomem, preserves_flags));
+    }
+}
+
 /// Bring up the console from Limine's framebuffer descriptor. Called once in `_start`, right after
 /// `serial_init` and before the first `kprintln`, so all boot output mirrors to the display.
 ///

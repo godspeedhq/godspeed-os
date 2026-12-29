@@ -1,6 +1,6 @@
 # 181. X201: a driver could not be put on a machine with no network
 
-**Status: OPEN (2026-12-29).** Built and tested in QEMU; not used on the laptop yet. Part of `backlog/178`.
+**Status: FIXED (2026-12-29), on the X201.** Part of `backlog/178`.
 
 ## Seen
 
@@ -16,6 +16,10 @@ damaged or lost is sent again. It is in the shell: no change to the kernel, and 
 
 `osdev test upload` sends 5000 bytes with one line spoiled, one cut in half and one sent twice, and compares the digest of what is on the disk.
 
-## Left
+## On the X201 (2026-12-29)
 
-- Used on the X201, over Intel AMT.
+- The keyboard driver went over Intel AMT to a laptop with no network, 45486 bytes, no line sent again, and was installed and used.
+- It took 70 s, because each line waited 0.15 s for its answer. The PC now sends eight lines ahead of the answers and goes back when one is lost.
+  20 KB: 31 s with one line at a time, 17 s with two on their way, 10 s with four, 6 s with eight. Nothing was lost in any.
+- `download serial` draws a bar, as `download` from a link does, and so does the PC's end.
+- Not tried on a cable's serial port with eight lines ahead: the only machine at hand has none.

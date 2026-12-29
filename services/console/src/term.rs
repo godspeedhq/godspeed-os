@@ -434,14 +434,17 @@ impl Term {
         self.s.esc
     }
 
-    pub fn flush(&mut self) {
-        if self.s.repaint_pending {
+    /// Show what was written. `true` when it was the whole screen that was painted, after a scroll.
+    pub fn flush(&mut self) -> bool {
+        let whole = self.s.repaint_pending;
+        if whole {
             // Cleared FIRST: the repaint draws cells, and the cell painter skips drawing while a
             // repaint is outstanding (there is no point painting what is about to be overpainted).
             self.s.repaint_pending = false;
             repaint_all(&mut self.s);
         }
         render::present();
+        whole
     }
 
 }
