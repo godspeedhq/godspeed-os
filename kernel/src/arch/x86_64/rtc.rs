@@ -130,9 +130,25 @@ static LAST_NOW_EPOCH: core::sync::atomic::AtomicI64 = core::sync::atomic::Atomi
 /// still until real time passes it - and every bounded wait measures its deadline in these seconds.
 static HOLDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static HOLD_RAW: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+/// When the chip last gave `LAST_NOW_EPOCH`, by the cycle counter and by the scheduler's ticks. The chip answers one
+/// register at a time over a slow bus, one core at a time: 0.32 ms a question on the Wyse, and the network services
+/// ask it some 3,000 times a second during a download, which was a second of waiting in every second
+/// (`backlog/fixed/172`). So its answer is given again for up to one quantum.
+static READ_AT_CYCLES: AtomicU64 = AtomicU64::new(0);
+static READ_AT_TICK: AtomicU64 = AtomicU64::new(0);
 pub fn now_epoch_monotonic() -> i64 {
     use core::sync::atomic::Ordering;
-    let last     = LAST_NOW_EPOCH.load(Ordering::Relaxed);
+    let cycles = crate::arch::imp::read_cycle_counter();
+    let tick   = crate::task::scheduler::monotonic_ticks();
+    // Acquire, paired with the Release below: whoever sees a read's time sees its second, or a later one.
+    let since  = cycles.wrapping_sub(READ_AT_CYCLES.load(Ordering::Acquire));
+    let ticks  = tick.wrapping_sub(READ_AT_TICK.load(Ordering::Acquire));
+    let last   = LAST_NOW_EPOCH.load(Ordering::Relaxed);
+    // `cmos-hold-test` needs every question to reach the chip: it proves the lock around it.
+    if last != 0 && !cfg!(feature = "cmos-hold-test")
+        && crate::clock::second_is_fresh(since, ticks, super::boot::tsc_ticks_per_quantum()) {
+        return last;
+    }
     // The pure decision lives in `crate::clock` (hardware-free, host-unit-tested); this wrapper just
     // supplies the live RTC read and the high-water-mark store.
     let raw      = epoch_secs(read_datetime());
@@ -147,6 +163,9 @@ pub fn now_epoch_monotonic() -> i64 {
             accepted, HOLD_RAW.load(Ordering::Relaxed));
     }
     LAST_NOW_EPOCH.store(accepted, Ordering::Relaxed);
+    // The time from BEFORE the read, so a slow read makes the answer older, never newer.
+    READ_AT_TICK.store(tick, Ordering::Release);
+    READ_AT_CYCLES.store(cycles, Ordering::Release);
     accepted
 }
 
