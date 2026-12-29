@@ -1123,7 +1123,7 @@ const SERIAL_THRE_NOLCK_CAP: u32 = 1_000_000;
 
 #[inline]
 unsafe fn serial_poll_thre() {
-    // SAFETY: port I/O in ring-0; 0x3FD is COM1 LSR.
+    // SAFETY: port I/O in ring-0; the line status of the port `serial_init` chose.
     unsafe {
         let mut spins: u32 = 0;
         loop {
@@ -1131,7 +1131,7 @@ unsafe fn serial_poll_thre() {
             core::arch::asm!(
                 "in al, dx",
                 out("al") lsr,
-                in("dx") 0x3FDu16,
+                in("dx") super::serial_base() + 5,
                 options(nostack, nomem),
             );
             if lsr & 0x20 != 0 { break; }
@@ -1147,7 +1147,7 @@ unsafe fn serial_putc_nolck(c: u8) {
     // SAFETY: called from panic/fault path; interrupts disabled; serial port exclusively owned by kernel.
     unsafe {
         serial_poll_thre();
-        outb(0x3F8, c);
+        outb(super::serial_base(), c);
     }
 }
 

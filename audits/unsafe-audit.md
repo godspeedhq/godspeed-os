@@ -2888,7 +2888,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/x86_64/ioapic.rs | 9 | permitted |
 | arch/x86_64/acpi.rs | 5 | permitted |
 | arch/x86_64/iommu.rs | 79 | permitted |
-| arch/x86_64/mod.rs | 36 | permitted |
+| arch/x86_64/mod.rs | 37 | permitted |
 | arch/x86_64/page_tables.rs | 51 | permitted |
 | arch/x86_64/pci.rs | 22 | permitted |
 | arch/x86_64/rtc.rs | 1 | permitted |
@@ -4119,3 +4119,12 @@ kernel can be told from one stopped below it.
 
 backlog/100. Routing the VisionFive's USB interrupt needed the boot hart's PLIC context, which two functions already
 found, each with its own block. All three now ask `here`, the one block left. A fall, recorded.
+
+## `arch/x86_64/mod.rs` 36 -> 37 (2026-12-29): the serial console may be on PCI
+
+backlog/fixed/175. A laptop has no COM1, so the console is the serial port on PCI when there is one. Same port I/O as before,
+at an address `serial_init` chose; the one new block is the report of which port that is.
+
+| Block | Why it is sound |
+|---|---|
+| `serial_report`: `inb(base + 5)` (1) | Reads the line status of the port `serial_init` has just set up, on the boot core before any other runs. It touches no memory; at worst it clears an error bit |

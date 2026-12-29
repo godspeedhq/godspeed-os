@@ -11,6 +11,7 @@ instead, and:
 
     py scripts/board_console.py open                         # COM5, build/serial_output.log
     py scripts/board_console.py open --port tcp:127.0.0.1:5555   # a QEMU `-serial tcp:...,server=on`
+    py scripts/board_console.py open --port amt:<address>    # a machine with Intel AMT; asks for its password
     py scripts/board_console.py status
     py scripts/board_console.py send "drives check" --until "check: ok" --timeout 60
     py scripts/board_console.py key q
@@ -33,6 +34,7 @@ import argparse
 import codecs
 import collections
 import datetime
+import getpass
 import hmac
 import json
 import os
@@ -43,6 +45,8 @@ import socket
 import sys
 import threading
 import time
+
+import amt_sol
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE = os.path.join(ROOT, "build", "board_console", "state.json")
@@ -214,6 +218,44 @@ class TcpPort:
         self.sock.close()
 
 
+class AmtPort:
+    """The serial port of a machine with Intel AMT, over the network (Serial-over-LAN, `amt_sol.py`)."""
+
+    password = None      # asked for once, in `cmd_open`, and kept only here
+    refused = False      # a refused login is not tried again: it would be the same wrong password each second
+
+    def __init__(self, host):
+        if AmtPort.refused:
+            raise OSError("the login was refused - close this and open it again to retype the password")
+        self.link = amt_sol.Link(host, 16994)
+        try:
+            amt_sol.login(self.link, "admin", AmtPort.password)
+            amt_sol.start(self.link)
+        except SystemExit as e:
+            AmtPort.refused = True
+            self.link.s.close()
+            raise OSError(str(e)) from None
+        except (amt_sol.Dropped, OSError) as e:
+            self.link.s.close()
+            raise OSError(str(e)) from None
+
+    def read(self):
+        try:
+            return amt_sol.poll(self.link, 0.01)[0]
+        except amt_sol.Dropped as e:
+            raise OSError(str(e)) from None
+
+    def write(self, data):
+        amt_sol.send(self.link, data)
+
+    def close(self):
+        try:
+            self.link.s.sendall(b"\x22" + bytes(7))      # it takes one session at a time, so end this one
+        except OSError:
+            pass
+        self.link.s.close()
+
+
 class ComPort:
     """A Windows serial port, 115200 8N1, no flow control, DTR and RTS on."""
 
@@ -297,6 +339,8 @@ def open_port(spec):
     if spec.startswith("tcp:"):
         _, host, port = spec.split(":")
         return TcpPort(host, int(port))
+    if spec.startswith("amt:"):
+        return AmtPort(spec[4:])
     return ComPort(spec)
 
 
@@ -526,6 +570,8 @@ def windows_console():
 def cmd_open(args):
     if ask({"op": "status"}) is not None:
         sys.exit("board_console: one is open already - `py scripts/board_console.py status`")
+    if args.port.startswith("amt:"):
+        AmtPort.password = getpass.getpass(f"AMT password for admin@{args.port[4:]}: ")
     con = Console(args)
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -680,7 +726,7 @@ def main():
     p = argparse.ArgumentParser(description="The serial console of a board under test.")
     sub = p.add_subparsers(dest="cmd", required=True)
     o = sub.add_parser("open", help="own the port: show it, log it, take typing")
-    o.add_argument("--port", default="COM5", help="COM5, or tcp:127.0.0.1:<port> for QEMU")
+    o.add_argument("--port", default="COM5", help="COM5, tcp:127.0.0.1:<port> for QEMU, or amt:<address>")
     o.add_argument("--log", default=LOG)
     o.add_argument("--pace", type=int, default=20, help="ms between bytes sent, so a small receive buffer keeps up")
     o.add_argument("--allow-danger", action="store_true", help="let `send` erase disks and stop the machine")

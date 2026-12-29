@@ -1,6 +1,6 @@
 # 150. Trying a new kernel or supervisor needs a card or stick swap
 
-**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4 and the T630 boot an image over the network, in one command each. The rest is an idea to refine.**
+**Status: OPEN (2026-12-28): the VisionFive, the Pi 2, the Pi 4, the T630, the Wyse and a ThinkPad X201 boot an image over the network, in one command each. The rest is an idea to refine.**
 
 ## What is true today
 
@@ -74,7 +74,8 @@ tries things in, and the shipped order leaves the network out. The order was cha
 router gives it an address, and the script says where the files are. It reached `gsh>` with its USB stick out.
 
 - **The T630 asked as an old BIOS does, not as UEFI**, so it is served Limine's BIOS loader. The script serves both, and both reach
-  `gsh>` in QEMU. UEFI has not been tried on hardware.
+  `gsh>` in QEMU. **UEFI works on hardware too (2026-12-29):** the Wyse asks as UEFI, and asks a second time on port 4011 for
+  its file. A ThinkPad X201 boots as an old BIOS.
 - **With the stick in, the T630 booted the stick**, though it had been set to boot from the network. Its boot order is still to be
   looked at.
 

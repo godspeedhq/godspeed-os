@@ -70,15 +70,19 @@ def answer(packet, ip, mac):
     o = options(packet)
     if not o.get(60, b"").startswith(b"PXEClient") or o.get(53) not in (b"\x01", b"\x03"):
         return None
-    first = FIRST.get(struct.unpack("!H", o[93][:2])[0]) if len(o.get(93, b"")) >= 2 else None
+    kind = struct.unpack("!H", o[93][:2])[0] if len(o.get(93, b"")) >= 2 else None
+    first = FIRST.get(kind)
     if first is None:
         return None
     me = socket.inet_aton(ip)
     out = struct.pack("!BBBB", 2, 1, 6, 0) + packet[4:8] + b"\0\0" + packet[10:12] + packet[12:16] + bytes(4) + me
-    out += bytes(4) + packet[28:44] + bytes(64) + first.encode().ljust(128, b"\0") + MAGIC
-    # Option 43, "discovery control" 8: take the file named here, and look for no other boot server.
+    out += bytes(4) + packet[28:44] + ip.encode().ljust(64, b"\0") + first.encode().ljust(128, b"\0") + MAGIC
+    # Option 43, "discovery control" 8: take the file named here, and look for no other boot server. For the old BIOS way
+    # only. Some UEFI firmware ignores an answer that says so (the Wyse 5070's took the router's address and never asked for
+    # a file); without it, UEFI asks again on port 4011 and takes the file from that answer. The pixiecore boot server does
+    # the same, and says why.
     for tag, value in ((53, b"\x02" if o[53] == b"\x01" else b"\x05"), (54, me), (60, b"PXEClient"),
-                       (97, o.get(97)), (43, b"\x06\x01\x08\xff")):
+                       (97, o.get(97)), (43, b"\x06\x01\x08\xff" if kind == 0 else None)):
         if value:
             out += bytes((tag, len(value))) + value
     return out + b"\xff"
@@ -147,8 +151,9 @@ def main():
                 elif packet[28:34] == mac:
                     # Said, because a machine that asks in a way this does not serve looks the same as one that never asked.
                     o = options(packet)
-                    print("it sent a request of type %s as %r; left to the router" % (o.get(53, b"").hex(), o.get(60, b"")[:40]),
-                          flush=True)
+                    named = [socket.inet_ntoa(o[t]) if len(o.get(t, b"")) == 4 else "none" for t in (50, 54)]
+                    print("it sent a request of type %s as %r, for address %s from server %s; left to the router"
+                          % (o.get(53, b"").hex(), o.get(60, b"")[:40], *named), flush=True)
                 continue
             if packet[:2] != b"\0\1":
                 continue

@@ -1225,6 +1225,33 @@ fn ehci_intx_candidates(legacy: u8) -> impl Iterator<Item = u8> {
     })
 }
 
+/// The I/O port of the first serial port on PCI (class 07h, subclass 00h, registers in I/O space), with its I/O
+/// decoding switched on. For the kernel's own console on a machine without COM1, so it runs before anything
+/// is logged and says nothing itself (`serial_report` in `mod.rs` does).
+pub(super) fn serial_port() -> Option<u16> {
+    for bus in 0u8..=255 {
+        for dev in 0u8..32 {
+            for func in 0u8..8 {
+                if config_read32(bus, dev, func, 0x00) & 0xFFFF == 0xFFFF {
+                    if func == 0 { break; } // a device always has a function 0
+                    continue;
+                }
+                if config_read32(bus, dev, func, 0x08) >> 16 != 0x0700 { continue; }
+                let bar = config_read32(bus, dev, func, 0x10);
+                let base = bar & 0xFFFC;
+                if bar & 1 == 0 || base == 0 { continue; } // not in I/O space, or never given an address
+                let cmd = config_read32(bus, dev, func, 0x04);
+                if cmd & 1 == 0 {
+                    // The upper half is the status register, whose bits are cleared by writing them: write 0s.
+                    config_write32(bus, dev, func, 0x04, (cmd & 0xFFFF) | 1);
+                }
+                return Some(base as u16);
+            }
+        }
+    }
+    None
+}
+
 /// Scan every bus/device/function and record each present function in the generic device table
 /// (class code, all six BARs, IRQ line, vendor/device); log every USB host controller and NIC, then
 /// cross-check the table against a fresh read by BDF. Called once on the BSP during boot.
