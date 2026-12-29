@@ -1186,6 +1186,7 @@ util sub cores ticks
 util sub date epoch
 util sub date sync
 util sub dir bytes
+util sub download serial
 util sub drives check
 util sub drives flash
 util sub drives label

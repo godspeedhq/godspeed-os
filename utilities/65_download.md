@@ -4,6 +4,7 @@
 
     download <link>
     download <link> to <file>
+    download serial <bytes> to <file>
 
 Fetch one file over `https://` or plain `http://` and save it to this machine's disk. With no `to`, it is saved
 in the current folder, named from the link's last part (`https://example.com/a/file.zip` becomes `file.zip`); a
@@ -37,6 +38,24 @@ The same progress as `godspeed fetch`: one line of words - the percentage, the s
 (`about 45 s left`, `2 min 5 s`, `1 h 3 min`; `done in ...` at the end) and `[q] quit` - and the bar on its own
 line under them, as wide as the console. Nothing ends a download that keeps arriving: the bound is
 `timeout-secs` (`godspeed config`) with NOTHING moving, never a total.
+
+## With no network: `download serial`
+
+A machine whose network chip has no driver cannot fetch the driver. It can take a file over its serial console, from
+the PC at the other end:
+
+    py scripts/board_console.py put driver-0.1.0.gsp
+
+That types `download serial <bytes> to /users/default/driver-0.1.0.gsp` and sends the file (`--to` names another place).
+Every way that script reaches a machine carries it: a cable, or Intel AMT over the network.
+
+The file goes as lines of text, `<offset> <base64> <crc32>`, 96 bytes of it in each. The machine answers each with how much
+it has, `+4896 of 44441`, and nothing is sent until it does, so nothing is lost for want of room. A line that arrives
+damaged is not answered, and is sent again. The file is `<file>.partial` until its last byte is on the disk, and `q`, or
+30 seconds of silence, leaves nothing. The checksums find damage on the wire; who made the file is another question,
+which a package's signature answers.
+
+A machine that a program types at by itself needs nothing from this repository: the lines are all there is to it.
 
 ## Output
 

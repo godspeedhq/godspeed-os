@@ -15,6 +15,7 @@ instead, and:
     py scripts/board_console.py status
     py scripts/board_console.py send "drives check" --until "check: ok" --timeout 60
     py scripts/board_console.py key q
+    py scripts/board_console.py put driver-0.1.0.gsp         # onto the board's disk, with no network
 
 F10 or Ctrl+] in the window closes it, and so does `py scripts/board_console.py close` from any other. Every other
 key goes to the board, Ctrl+C included.
@@ -28,9 +29,13 @@ to a command that removes or replaces: this program cannot know what they would 
 Who may send. The listener is on 127.0.0.1 and wants a random token, new at each start, from
 `build/board_console/`, which no other ordinary account may read. Without it a web page open on this PC could post a line to the port.
 
+`put` types `download serial` for the operator and sends the file as short lines, each with a checksum and each answered
+before the next (utilities/65_download.md). It is refused where `send` would be.
+
 `send` exits 0 when the text was seen, 2 when refused, 3 on the timeout, 4 on a kernel panic.
 """
 import argparse
+import base64
 import codecs
 import collections
 import datetime
@@ -45,6 +50,7 @@ import socket
 import sys
 import threading
 import time
+import zlib
 
 import amt_sol
 
@@ -432,6 +438,9 @@ class Console:
             if isinstance(item, tuple):
                 self.log.mark(item[1])
                 self.say(item[1])
+            elif isinstance(item, bytes):
+                # A line of `put`: shorter than what every board keeps, and nothing follows until it is answered.
+                port.write(item)
             elif item is not None:
                 port.write(bytes([item]))
                 next_tx = time.monotonic() + self.args.pace / 1000
@@ -474,6 +483,17 @@ class Console:
             except OSError:
                 return
             threading.Thread(target=self.client, args=(conn, token), daemon=True).start()
+
+    def feed(self, f):
+        """The lines of a `put`, sent as they come. One that is not a line of a file is not sent."""
+        try:
+            while line := f.readline(LINE_MAX):
+                if not re.fullmatch(rb"\d{1,20} [A-Za-z0-9+/=]{4,128} [0-9a-f]{8}\n", line):
+                    return
+                with self.lock:
+                    self.tx.append(line[:-1] + b"\r")
+        except (OSError, ValueError):
+            pass
 
     def client(self, conn, token):
         q = None
@@ -529,6 +549,8 @@ class Console:
                     self.say(f"refused ({shown}): {why}")
                 return answer(ok=False, why=why)
             answer(ok=True)
+            if req.get("feed"):
+                threading.Thread(target=self.feed, args=(f,), daemon=True).start()
             conn.settimeout(5)
             while not self.stop.is_set():
                 try:
@@ -722,6 +744,70 @@ def cmd_send(args):
         sys.exit(3)
 
 
+def cmd_put(args):
+    """Send a file: ask the board for it, then a line at a time, each sent again until the board says it has it."""
+    sys.stdout.reconfigure(errors="replace")
+    with open(args.file, "rb") as f:
+        data = f.read()
+    name = args.to or "/users/default/" + os.path.basename(args.file)
+    if not data:
+        sys.exit("board_console: the file is empty")
+    if not re.fullmatch(r"/[A-Za-z0-9._/-]+", name):
+        sys.exit("board_console: name it with --to, by a full path of plain letters, digits and . _ -")
+    conn, token = connect()
+    if conn is None:
+        sys.exit("board_console: no console is open")
+    line = f"download serial {len(data)} to {name}"
+    conn.sendall(json.dumps({"op": "send", "text": line, "feed": True, "token": token}).encode() + b"\n")
+    head = b""
+    while not head.endswith(b"\n"):
+        if not (b := conn.recv(1)):
+            sys.exit("board_console: the console closed the connection")
+        head += b
+    got = json.loads(head)
+    if not got["ok"]:
+        print(f"refused: {got['why']}", file=sys.stderr)
+        sys.exit(2)
+    answers = re.compile(r"\+(\d+) of %d\b" % len(data))
+    clean, text, at, again, shown = Cleaner(), "", -1, 0, 0.0
+    start = heard = time.monotonic()
+    sent = 0.0
+    while True:
+        conn.settimeout(0.05)
+        try:
+            more = conn.recv(4096)
+            if not more:
+                sys.exit("\nboard_console: the console closed")
+            text = (text + clean.feed(more).decode("utf-8", "replace"))[-4000:]
+        except TimeoutError:
+            pass
+        now = time.monotonic()
+        done = re.search(r"saved \S+, \d+ bytes", text)
+        failed = re.search(r"download: [^\n]+\n", text)
+        if done or failed:
+            print(f"\n{(done or failed).group(0).strip()} ({now - start:.0f} s, {again} line(s) sent again)")
+            sys.exit(0 if done else 3)
+        new = max((int(m.group(1)) for m in answers.finditer(text)), default=-1)
+        if new > at:
+            at, heard = new, now
+        elif at < 0 or now - sent < args.resend:
+            if now - heard > 30:
+                sys.exit("\nboard_console: the board does not answer")
+            continue
+        else:
+            again += 1
+        if now - heard > 30:
+            sys.exit("\nboard_console: the board stopped answering")
+        if at < len(data):
+            body = f"{at} {base64.b64encode(data[at:at + 96]).decode()}"
+            conn.settimeout(5)
+            conn.sendall(f"{body} {zlib.crc32(body.encode()):08x}\n".encode())
+        sent = now
+        if now - shown > 0.5:
+            shown = now
+            print(f"\r{at} of {len(data)} bytes", end="", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description="The serial console of a board under test.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -742,6 +828,11 @@ def main():
         c.add_argument("--until", action="append", default=[], help="stop when this is seen (may be repeated)")
         c.add_argument("--timeout", type=float, default=10)
         c.set_defaults(fn=cmd_send, op=name)
+    u = sub.add_parser("put", help="send a file to the board's disk over this console, with no network")
+    u.add_argument("file")
+    u.add_argument("--to", help="its full path on the board (default: /users/default/<name>)")
+    u.add_argument("--resend", type=float, default=2, help="seconds without an answer before a line is sent again")
+    u.set_defaults(fn=cmd_put)
     args = p.parse_args()
     args.fn(args)
 

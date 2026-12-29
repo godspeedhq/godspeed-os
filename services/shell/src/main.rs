@@ -74,6 +74,7 @@ impl Utf8In {
 #[path = "../../ask/src/know.rs"]
 mod ask_know;
 mod fit;
+mod serial_lines;
 mod term;
 use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
 use gs::record::{Table, Value, RecordSink, parse_predicate, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
@@ -1360,6 +1361,7 @@ fn file_here(before: &[u8], piped: bool) -> Option<&'static [&'static str]> {
         (b"run", 1) => Some(&["save"]),
         (b"find", 1) => Some(&[]),
         (b"download", 2) if a[1] == b"to" => Some(&[]),
+        (b"download", 3) if a[0] == b"serial" && a[2] == b"to" => Some(&[]),
         (b"hardware", 1) if a[0] == b"compare" => Some(&[]),
         (b"godspeed", 1) if a[0] == b"install" || a[0] == b"inspect" => Some(&[]),
         (b"events", 2) if a[0] == b"persist" && a[1] == b"start" => Some(&[]),
@@ -1472,6 +1474,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("shutdown", &["now", "status", "cancel"]),
     ("reboot",  &["now", "status", "cancel"]),
     ("remote",  &["status", "on", "off", "keys", "config"]),
+    ("download", &["serial"]),
     ("assert",  &["ok", "fails", "fails-with"]),
     ("background", &["copy", "delete", "drives", "churn"]),
     ("fmt",     &["check"]),
@@ -6484,6 +6487,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "download" => help_block(ctx, "download", "a file from a web server, saved here", &[
             ("download <link>", "saved in this folder, named from the link's last part; https:// is checked, http:// is taken and said to be unchecked", "download https://example.com/file.zip"),
             ("download <link> to <file>", "saved as that file instead", "download https://example.com/a.bin to /users/default/a.bin"),
+            ("download serial <bytes> to <file>", "from the PC at the other end of the serial console, for a machine with no network: the PC types this, with `board_console.py put <file>`", ""),
             ("while it runs", "a bar with the percentage, the size and the time left; [q] quits, and nothing is kept", ""),
             ("the file", "written as <file>.partial and renamed when its last byte is in, so a file there is always whole; an existing file is never replaced", ""),
             ("redirects", "followed, up to 5; an https:// link sent to http:// is refused unless you typed http:// yourself", ""),
@@ -6792,6 +6796,10 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("reboot", "cancel") => help_block(ctx, "reboot cancel", "stop a pending reboot", &[
             ("reboot cancel", "stop a pending reboot", "reboot cancel"),
+        ], false),
+        ("download", "serial") => help_block(ctx, "download serial", "a file over the serial console, with no network", &[
+            ("download serial <bytes> to <file>", "the PC types this and sends the file: `board_console.py put <file>`", ""),
+            ("while it runs", "each line is checked, and sent again if it was damaged; q, or 30 s of silence, ends it and keeps nothing", ""),
         ], false),
         ("assert", "ok") => help_block(ctx, "assert ok", "the command must succeed", &[
             ("assert ok <command>", "the command must succeed", "assert ok read /notes.txt"),
@@ -16963,6 +16971,16 @@ fn godspeed_fill(ctx: &ShellCtx, arg: &str, show: Option<&dyn Fn(&[u8])>, t: &mu
 #[inline(never)]
 fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> {
     let mut words = arg.split_whitespace();
+    if words.clone().next() == Some("serial") {
+        words.next();
+        return match (words.next().and_then(|n| n.parse::<u64>().ok()), words.next(), words.next(), words.next()) {
+            (Some(size), Some("to"), Some(file), None) if size > 0 => download_serial(ctx, cwd, size, file),
+            _ => {
+                term::println(ctx, "usage: download serial <bytes> to <file> - the PC types it: `board_console.py put <file>`");
+                Err(ShellError::Unknown)
+            }
+        };
+    }
     let (link, to) = match (words.next(), words.next(), words.next(), words.next()) {
         (Some(l), None, None, None) => (l, None),
         (Some(l), Some("to"), Some(f), None) => (l, Some(f)),
@@ -16991,6 +17009,101 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     let path = core::str::from_utf8(path).unwrap_or("");
     let mut q = [0u8; 512];
     godspeed_show(ctx, fmt_into(&mut q, format_args!("download {} {}", link, path)))
+}
+
+/// `download serial <bytes> to <file>` (`utilities/65_download.md`): a file from the PC at the other end of the serial
+/// console, for a machine with no network. The PC sends a line (`serial_lines`) and waits for `+<n> of <bytes>`, which says
+/// that everything before byte `n` is here; a line that was damaged or lost is not answered, and the PC sends it again.
+#[inline(never)]
+fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(), ShellError> {
+    /// With no good line for this long, the other end has gone.
+    const SILENT_SECS: i64 = 30;
+    if ctx.needs_screen("download serial") { return Err(ShellError::Denied); }
+    let mut pbuf = [0u8; PATH_MAX];
+    let Some(path) = resolve_or_err(ctx, cwd, file, &mut pbuf) else { return Err(ShellError::Unknown) };
+    let shown = core::str::from_utf8(path).unwrap_or("");
+    // Written beside its place and renamed when it is whole, as `download` from a link does.
+    let name = shown.rsplit('/').next().unwrap_or("");
+    let mut tbuf = [0u8; 512];
+    let part = fmt_into(&mut tbuf, format_args!("{}.partial", shown)).as_bytes();
+    if part.len() > PATH_MAX {
+        term::println(ctx, "download: that path is too long");
+        return Err(ShellError::Unknown);
+    }
+    match fs_stat_r(ctx, path) {
+        Ok(_) => {
+            term::println_fmt(ctx, format_args!("download: {} already exists - delete it, or name another file", shown));
+            return Err(ShellError::Unknown);
+        }
+        Err(gs::Error::NotFound) => {}
+        Err(e) => {
+            term::println_fmt(ctx, format_args!("download: {} could not be looked at: {}", shown, e.as_str()));
+            return Err(ShellError::Unknown);
+        }
+    }
+    let _ = sh_delete(ctx, part);
+    let said = |ctx: &ShellCtx| {
+        let why = ctx.last_write_err.borrow();
+        term::println_fmt(ctx, format_args!("download: {} could not be written: {}", shown, why.get().unwrap_or("fs did not say why")));
+    };
+    let Some(mark) = fs_write_new(ctx, part, size) else { said(ctx); return Err(ShellError::Unknown) };
+    term::println_fmt(ctx, format_args!("  {} bytes to {}, a line at a time from the other end of this console   [q] quit", size, shown));
+    ctx.quit_shown();
+    term::print_fmt(ctx, format_args!("  +0 of {}", size));
+
+    let (mut line, mut len) = ([0u8; serial_lines::LINE], 0usize);
+    let mut piece = [0u8; serial_lines::PIECE];
+    let (mut buf, mut held) = ([0u8; IO_CHUNK], 0usize);
+    let (mut got, mut heard) = (0u64, gs::task::epoch_secs_monotonic(ctx));
+    let why = loop {
+        let Some(b) = ctx.try_console_read() else {
+            if gs::task::epoch_secs_monotonic(ctx) - heard > SILENT_SECS { break Some("nothing came for 30 s"); }
+            gs::task::sleep_ms(ctx, 2);
+            continue;
+        };
+        if b != b'\r' && b != b'\n' {
+            // A line of the file begins with a digit, so a key that quits cannot be part of one here.
+            if len == 0 && ServiceContext::QUIT_KEYS.contains(&b) { break Some("stopped"); }
+            // One too long is a damaged one: it is kept too long, and refused at its end.
+            if len < line.len() { line[len] = b; }
+            len += 1;
+            continue;
+        }
+        let whole = core::mem::replace(&mut len, 0);
+        if whole > line.len() { continue; }
+        let Some((offset, n)) = serial_lines::parse(&line[..whole], &mut piece) else { continue };
+        heard = gs::task::epoch_secs_monotonic(ctx);
+        // Sent again because its answer was lost: answered again, and not written twice.
+        if offset == got && got + n as u64 <= size {
+            let room = (buf.len() - held).min(n);
+            buf[held..held + room].copy_from_slice(&piece[..room]);
+            held += room;
+            got += n as u64;
+            // The disk before the answer: the other end is silent until it has one, so nothing is typed meanwhile.
+            if held == buf.len() || got == size {
+                let at = got - (n - room) as u64 - held as u64;
+                if !fs_write_at(ctx, part, at, &buf[..held]) { said(ctx); break Some("the disk"); }
+                held = n - room;
+                buf[..held].copy_from_slice(&piece[room..n]);
+                if got == size && held > 0 && !fs_write_at(ctx, part, got - held as u64, &buf[..held]) { said(ctx); break Some("the disk"); }
+            }
+        }
+        term::print_fmt(ctx, format_args!("\r  +{} of {}", got, size));
+        if got == size { break None; }
+    };
+    term::println(ctx, "");
+    if let Some(why) = why {
+        let _ = sh_delete(ctx, part);
+        term::println_fmt(ctx, format_args!("download: {} after {} of {} bytes - nothing was kept", why, got, size));
+        return Err(ShellError::Unknown);
+    }
+    if fs_write_done(ctx, mark).is_err() || !sh_rename(ctx, part, name.as_bytes()) {
+        said(ctx);
+        let _ = sh_delete(ctx, part);
+        return Err(ShellError::Unknown);
+    }
+    term::println_fmt(ctx, format_args!("  saved {}, {} bytes, each line checked as it came", shown, size));
+    Ok(())
 }
 
 /// `upload <file> to <link> [post]` (`utilities/67_upload.md`): the file's path resolved here, the rest in the

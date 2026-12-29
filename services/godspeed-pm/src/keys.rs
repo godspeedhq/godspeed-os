@@ -41,6 +41,9 @@ fn read(ctx: &ServiceContext, buf: &mut [u8; OPERATOR_KEYS_MAX]) -> Result<usize
     }
 }
 
+/// Where the list is kept.
+const FOLDER: &str = "/system/services/godspeed";
+
 /// Every `(publisher, key)` line of `text`.
 fn entries(text: &str) -> impl Iterator<Item = (&str, &str)> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(|l| {
@@ -65,7 +68,10 @@ fn write(ctx: &ServiceContext, text: &str, keep: &dyn Fn(&str, &str) -> bool, ad
     }
     if let Some((p, k)) = add { ok &= put(p) && put(" ") && put(k) && put("\n"); }
     if !ok { return Err("the list of trusted keys would be larger than this machine keeps"); }
-    gs::fs::Fs::new(ctx).write(OPERATOR_KEYS, &out[..n]).map_err(|_| "the list of trusted keys could not be written")
+    let mut fs = gs::fs::Fs::new(ctx);
+    // On a new disk nothing has made the folder yet: trusting a key may be the first thing asked of this program.
+    fs.create_dir_all(FOLDER).map_err(|_| "its folder could not be made")?;
+    fs.write(OPERATOR_KEYS, &out[..n]).map_err(|_| "the list of trusted keys could not be written")
 }
 
 /// `godspeed trust add <publisher> <key>`. The shell has asked first, naming what it means.

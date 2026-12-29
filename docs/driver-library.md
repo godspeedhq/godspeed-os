@@ -119,6 +119,13 @@ and why; read them for the reasoning, not to find out what the library contains.
   knows about a device that the driver cannot read for itself. `gs::program::mode` beside them is the mode
   a program was started in. All counted by `one_way_check.py`, every caller at zero.
 
+- **Keys, for a keyboard driver in a package** (2026-12-29) - `godspeed-usb`, a library in this repository beside `gs`,
+  turns a USB keyboard's report into characters: `hid::decode_keyboard`, `hid::KeyRepeat` for a key held down and
+  `hid::is_ctrl_alt_del`. The USB drivers use it, and a driver of any other keyboard can make the same report from its own
+  codes, so that a key means the same on both. Name it at the same tag as `godspeed`. It is outside the compatibility
+  promise. The only keyboard driver a package may be is the keyboard controller's (`hw_device =
+  "keyboard_controller"`, `docs/ps2-keyboard.md`).
+
 - **`bus`** (2026-10-23) - a device reached through the host of the bus it is on, for a device with no registers
   of its own: `UsbDevice::granted` finds the USB host a driver was given as its peer (`xhci`, `dwc2` or `ehci`) (or, for a host spawned after
   it, one it may reacquire by name - a package may not, so that widens nothing), and `info`, `place`,

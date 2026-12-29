@@ -14298,6 +14298,55 @@ pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u3
     let shown = |t: &str| t.trim_end_matches("gsh>").trim().to_string();
     let saw = |what: &str| served.lock().unwrap().iter().any(|l| l.contains(what));
 
+    // FIRST OF ALL, on a disk nothing has written settings to: a key is trusted (backlog/182). `download` used to come first
+    // everywhere, and made the folder that this needs.
+    let first = run!(b"godspeed trust add gdcs ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737 yes\r", 30);
+    check!(first.contains("trusted by this machine's operator"), "`godspeed trust add` works as the first `godspeed` command on a new disk");
+
+    // THE OTHER WAY, WITH NO NETWORK: `download serial` (backlog/181). This end is `board_console.py put`, and spoils a line,
+    // loses one and sends one twice, as a serial line does.
+    {
+        let file: Vec<u8> = (0..5000u32).map(|k| (k * 7 + k / 251) as u8).collect();
+        let line = |at: usize| {
+            const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut body = format!("{at} ");
+            for c in file[at..(at + 96).min(file.len())].chunks(3) {
+                let v = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+                for i in 0..4 { body.push(if i > c.len() { '=' } else { SET[(v >> (18 - 6 * i) & 63) as usize] as char }); }
+            }
+            format!("{body} {:08x}\r", crate::crc32::crc32(body.as_bytes()))
+        };
+        send(&mut write_half, b"download serial 5000 to /users/default/over.bin\r");
+        let mut ok = collect_until(&buf, &mut cursor, b"+0 of 5000", Duration::from_secs(20)).is_some();
+        for at in (0..file.len()).step_by(96) {
+            let l = line(at);
+            // The sender waits before it sends a line again: a board holds 256 bytes, and two lines are more.
+            let spoiled = match at { 960 => l.replacen(' ', " x", 1), 1920 => format!("{}\r", &l[..40]), 2880 => l.clone(), _ => String::new() };
+            if !spoiled.is_empty() { send(&mut write_half, spoiled.as_bytes()); thread::sleep(Duration::from_millis(500)); }
+            send(&mut write_half, l.as_bytes());
+            let want = format!("+{} of 5000", (at + 96).min(file.len()));
+            ok = ok && collect_until(&buf, &mut cursor, want.as_bytes(), Duration::from_secs(10)).is_some();
+        }
+        let end = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+        check!(ok && end.contains("saved /users/default/over.bin, 5000 bytes"), "`download serial` takes a file a line at a time, past a damaged line, half a line and one sent twice");
+        let sent = run!(format!("upload /users/default/over.bin to http://10.0.2.2:{sport}/over.bin\r").as_bytes(), 60);
+        std::fs::write("build/tests/over_expected.bin", &file).expect("write the expected file");
+        let digest = std::process::Command::new("python")
+            .args(["-c", "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())", "build/tests/over_expected.bin"])
+            .output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        thread::sleep(Duration::from_millis(300));
+        check!(digest.len() == 64 && saw(&digest) && !sent.contains("error"), "and what is on the disk is what was sent, by its digest");
+        let again = run!(b"download serial 10 to /users/default/over.bin\r", 20);
+        check!(again.contains("already exists"), "`download serial` never replaces a file");
+        send(&mut write_half, b"download serial 5000 to /users/default/half.bin\r");
+        let _ = collect_until(&buf, &mut cursor, b"+0 of 5000", Duration::from_secs(20));
+        send(&mut write_half, line(0).as_bytes());
+        let _ = collect_until(&buf, &mut cursor, b"+96 of 5000", Duration::from_secs(10));
+        let quit = run!(b"q", 20);
+        let left = run!(b"dir /users/default\r", 20);
+        check!(quit.contains("stopped after 96 of 5000 bytes") && !left.contains("half.bin"), "`q` stops it, and nothing is kept");
+    }
+
     // A PUT, the default: the card, then the server's own count and digest of what arrived.
     let card = run!(format!("upload /up.bin to http://10.0.2.2:{sport}/up.bin\r").as_bytes(), 120);
     println!("upload: `upload /up.bin to http://10.0.2.2:{sport}/up.bin` said:\n{}", shown(&card));
