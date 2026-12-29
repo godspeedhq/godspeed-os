@@ -23,3 +23,11 @@ damaged or lost is sent again. It is in the shell: no change to the kernel, and 
   20 KB: 31 s with one line at a time, 17 s with two on their way, 10 s with four, 6 s with eight. Nothing was lost in any.
 - `download serial` draws a bar, as `download` from a link does, and so does the PC's end.
 - Not tried on a cable's serial port with eight lines ahead: the only machine at hand has none.
+
+## Two faults in how it ended (2026-12-29)
+
+- With lines sent ahead, a `q` in the file was read as a wish to stop while the disk was written, and the transfer failed. Those bytes are now kept as the file.
+- After a failure the lines still coming were run as commands, and the `.partial` file stayed although nothing was said to be kept. They are now dropped,
+  the file is deleted, and if it cannot be, that is said.
+
+`osdev test upload` has a case for each. Not yet run on the X201.

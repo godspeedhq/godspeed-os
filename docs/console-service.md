@@ -290,7 +290,8 @@ fired during the shell's own re-init, which is exactly when the storage stack ma
 contributing masked race in the §6.16 wedge). The read is now **lazy**: the shell loads `/users/default/history`
 on the **first up-arrow**, not at spawn. A fresh prompt never blocks on `fs` coming up, and the shell's
 re-init path touches no disk. In-memory history stays bounded (a fixed ring); saving remains best-effort
-(§15). Two small changes, one theme: the interactive path must stay responsive precisely when the rest of
+(§15). A command given several times in a row is kept once, whatever spaces are around it, and given again it writes nothing to the disk.
+Two small changes, one theme: the interactive path must stay responsive precisely when the rest of
 the system is busy recovering.
 
 ---

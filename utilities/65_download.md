@@ -54,7 +54,7 @@ The file goes as lines of text, `<offset> <base64> <crc32>`, 96 bytes of it in e
 it has, `+4896 of 44441`. The script sends eight lines ahead of the answers, since one answer can take 0.15 s, and `--ahead 1` waits for
 each. A line that arrives damaged is not answered, and one that comes after a gap is answered with where the gap begins, so the script goes
 back to it. The file is `<file>.partial` until its last byte is on the disk, and `q`, or
-30 seconds of silence, leaves nothing. The checksums find damage on the wire; who made the file is another question,
+30 seconds of silence, leaves nothing. Lines still on their way then are dropped, not run at the prompt. The checksums find damage on the wire; who made the file is another question,
 which a package's signature answers.
 
 A machine that a program types at by itself needs nothing from this repository: the lines are all there is to it.

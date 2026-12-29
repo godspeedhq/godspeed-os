@@ -503,6 +503,8 @@ pub struct ShellCtx {
     /// so nothing typed while a command waits is lost (`backlog/fixed/80` H16). Bounded (26.6); a full
     /// buffer says so, once, rather than dropping keys in silence.
     typeahead: core::cell::RefCell<TypeAhead>,
+    /// What comes from the keyboard is a file (`download serial`): a `q` in it is no wish to stop.
+    file_coming: core::cell::Cell<bool>,
     /// Whether this shell has started `copier` and not yet ended it - so [`tidy_helpers`] looks for it
     /// only when there can be one, rather than walking every task slot after every command.
     copier_started: core::cell::Cell<bool>,
@@ -633,6 +635,10 @@ impl ShellCtx {
         if let Some(b) = self.typeahead.borrow_mut().pop() { return Some(b); }
         self.raw_key()
     }
+    /// Keep what has come of a file. With no room it is lost, and its sender sends it again.
+    fn keep_file(&self) {
+        while let Some(b) = self.raw_key() { let _ = self.typeahead.borrow_mut().push(b); }
+    }
     /// The next key the person has just typed, past the type-ahead: for a wait looking for `q`.
     fn raw_key(&self) -> Option<u8> { term::try_key(self) }
 }
@@ -642,6 +648,7 @@ impl gs::call::Watch for ShellCtx {
     fn active(&self) -> bool { self.cmd_active.get() }
     fn stopped(&self) -> bool {
         if self.quit.get() { return true; }
+        if self.file_coming.get() { self.keep_file(); return false; }
         if self.notice_due_in() > 0 { return false; }
         self.notice();
         // BETWEEN requests, once `[q] quit` has been offered: a command made of many fast requests never sits
@@ -666,7 +673,10 @@ impl gs::call::Watch for ShellCtx {
             term::notice(self, if self.offer_b.get() { "  [q] quit   [b] background" } else { "  [q] quit" });
         }
     }
-    fn key(&self, _: &ServiceContext) -> Option<u8> { self.raw_key() }
+    fn key(&self, _: &ServiceContext) -> Option<u8> {
+        if self.file_coming.get() { self.keep_file(); return None; }
+        self.raw_key()
+    }
     fn keep(&self, key: u8) { self.keep_key(key); }
     fn quit(&self) { self.quit.set(true); }
 }
@@ -723,6 +733,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         audio_tag: core::cell::Cell::new(0),
         jobs: core::cell::RefCell::new(JobTable::new()),
         typeahead: core::cell::RefCell::new(TypeAhead::new()),
+        file_coming: core::cell::Cell::new(false),
         copier_started: core::cell::Cell::new(false),
         copier_owed: core::cell::Cell::new(false),
         copier_owed_at: core::cell::Cell::new(0),
@@ -1021,7 +1032,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             // it with this boot's lines - every boot's first command used to wipe the
                             // history it was meant to add to (`History::load`).
                             if !hist.loaded { hist.load(&ctx); }
-                            if hist.loaded { hist.save(&ctx); }
+                            if hist.loaded && hist.unsaved { hist.save(&ctx); }
                         }
                     }
                     // The command clock runs from Enter to the prompt (`begin_command_at`): every wait the
@@ -2180,15 +2191,20 @@ struct History {
     loaded: bool,
     /// When a load last missed its bound (`epoch_secs_monotonic`), or 0: what spaces the retries.
     missed_at: i64,
+    /// Whether the file is behind the ring, so a command given again writes nothing to the disk.
+    unsaved: bool,
 }
 impl History {
     fn new() -> Self {
-        History { lines: [[0u8; MAX_LINE]; HIST_MAX], lens: [0; HIST_MAX], n: 0, loaded: false, missed_at: 0 }
+        History { lines: [[0u8; MAX_LINE]; HIST_MAX], lens: [0; HIST_MAX], n: 0, loaded: false, missed_at: 0, unsaved: false }
     }
     fn len(&self) -> usize { self.n }
     fn get(&self, i: usize) -> &[u8] { &self.lines[i][..self.lens[i]] }
     fn push(&mut self, line: &[u8]) {
-        if self.n > 0 && self.get(self.n - 1) == line { return; } // skip consecutive dupes
+        // One given again and again is kept once. Without its outer spaces: Tab leaves one at the end, and `ls` and `ls ` are one command.
+        let line = trim_bytes(line);
+        if self.n > 0 && self.get(self.n - 1) == line { return; }
+        self.unsaved = true;
         let l = line.len().min(MAX_LINE);
         if self.n == HIST_MAX {
             for i in 1..HIST_MAX {
@@ -2273,7 +2289,7 @@ impl History {
     /// one - best-effort either way, never an error surfaced to the user (§26.7). `#[inline(never)]` keeps
     /// its buffer off the Enter path (tight user stack).
     #[inline(never)]
-    fn save(&self, ctx: &ShellCtx) {
+    fn save(&mut self, ctx: &ShellCtx) {
         let path: &[u8] = HISTORY;
         let mut buf = [0u8; HIST_MAX * (MAX_LINE + 1)];
         let mut pos = 0usize;
@@ -2282,7 +2298,7 @@ impl History {
             buf[pos..pos + l.len()].copy_from_slice(l); pos += l.len();
             buf[pos] = b'\n'; pos += 1;
         }
-        let _ = sh_write_within(ctx, path, &buf[..pos], HIST_SAVE_SECS);
+        self.unsaved = !sh_write_within(ctx, path, &buf[..pos], HIST_SAVE_SECS);
     }
 }
 
@@ -17082,6 +17098,7 @@ fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(
     let Some(mark) = fs_write_new(ctx, part, size) else { said(ctx); return Err(ShellError::Unknown) };
     term::println_fmt(ctx, format_args!("  {} bytes to {}, a line at a time from the other end of this console   [q] quit", size, shown));
     ctx.quit_shown();
+    ctx.file_coming.set(true);
     let clip = match ctx.console_dims() { (_, 0) => usize::MAX, (_, c) => (c as usize).saturating_sub(1) };
     let started = gs::task::epoch_secs_monotonic(ctx);
     let mut drawn = (0u64, 0i64);
@@ -17138,10 +17155,20 @@ fn download_serial(ctx: &ShellCtx, cwd: &Cwd, size: u64, file: &str) -> Result<(
     };
     unwind_progress(ctx, 2);
     if let Some(why) = why {
-        let _ = sh_delete(ctx, part);
-        term::println_fmt(ctx, format_args!("download: {} after {} of {} bytes - nothing was kept", why, got, size));
+        // Lines already on their way are dropped until none comes for half a second, or the prompt would run them.
+        let (mut quiet, began) = (0, gs::task::epoch_secs_monotonic(ctx));
+        while quiet < 50 && gs::task::epoch_secs_monotonic(ctx) - began < SILENT_SECS {
+            quiet += 1;
+            while ctx.try_console_read().is_some() { quiet = 0; }
+            gs::task::sleep_ms(ctx, 10);
+        }
+        let gone = sh_delete(ctx, part);
+        ctx.file_coming.set(false);
+        term::println_fmt(ctx, format_args!("download: {} after {} of {} bytes - {}", why, got, size,
+            if gone { "nothing was kept" } else { "what came is in the `.partial` file beside it, which could not be deleted" }));
         return Err(ShellError::Unknown);
     }
+    ctx.file_coming.set(false);
     if fs_write_done(ctx, mark).is_err() || !sh_rename(ctx, part, name.as_bytes()) {
         said(ctx);
         let _ = sh_delete(ctx, part);

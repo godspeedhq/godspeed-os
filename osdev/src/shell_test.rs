@@ -2013,6 +2013,14 @@ pub fn run(image_path: &Path, smp: u32) {
         Some(r) => check!(r.contains(&format!("cores: {smp}")), "up-arrow history: recalled + ran the previous command"),
         None    => { println!("shell-test: FAIL - timed out after up-arrow history"); fail += 1; }
     }
+    // Given three times, one with the space Tab leaves, it is one entry: two up-arrows reach what was typed before it.
+    for l in [&b"echo older\r"[..], b"cores\r", b"cores \r", b"cores\r"] {
+        send(&mut write_half, l);
+        let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5));
+    }
+    send(&mut write_half, b"\x1b[A\x1b[A\r");
+    let two_up = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(5)).unwrap_or_default();
+    check!(two_up.contains("older") && !two_up.contains("cores: "), "history: the same command again and again is one entry");
 
     // -----------------------------------------------------------------------
     // In-line editing (extended-keyboard navigation cluster). The harness can't see
@@ -14370,6 +14378,34 @@ pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u3
         let quit = run!(b"q", 20);
         let left = run!(b"dir /users/default\r", 20);
         check!(quit.contains("stopped after 96 of 5000 bytes") && !left.contains("half.bin"), "`q` stops it, and nothing is kept");
+        // A line still on its way when it stops is dropped, and never run at the prompt.
+        send(&mut write_half, b"download serial 5000 to /users/default/half.bin\r");
+        let _ = collect_until(&buf, &mut cursor, b"+0 of 5000", Duration::from_secs(20));
+        send(&mut write_half, b"q");
+        thread::sleep(Duration::from_millis(100));
+        send(&mut write_half, b"echo ran-as-a-command\r");
+        let _ = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20));
+        let after = run!(b"echo after\r", 20);
+        check!(after.contains("after") && !after.contains("ran-as-a-command"), "a line that comes after it stopped is not run");
+        // A `q` in the file while the disk is written: every 3556 bytes.
+        let file: Vec<u8> = [0xAA, 0x1A, 0xAB].repeat(1300);
+        let line = |at: usize| {
+            let mut body = format!("{at} ");
+            for _ in 0..(file.len() - at).min(96) / 3 { body.push_str("qhqr"); }
+            format!("{body} {:08x}\r", crate::crc32::crc32(body.as_bytes()))
+        };
+        send(&mut write_half, b"download serial 3900 to /users/default/q.bin\r");
+        let mut ok = collect_until(&buf, &mut cursor, b"+0 of 3900", Duration::from_secs(20)).is_some();
+        let mut at = 0;
+        while at < file.len() {
+            send(&mut write_half, line(at).as_bytes());
+            // This line fills a write. What comes with it is damaged, begins with a digit as a line does, and is short: 256 bytes are kept.
+            if at == 3552 { send(&mut write_half, b"3 qqqq\r"); }
+            at = (at + 96).min(file.len());
+            ok = ok && collect_until(&buf, &mut cursor, format!("+{at} of 3900").as_bytes(), Duration::from_secs(10)).is_some();
+        }
+        let end = collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(20)).unwrap_or_default();
+        check!(ok && end.contains("saved /users/default/q.bin, 3900 bytes"), "a `q` in the file does not stop the disk write under way");
     }
 
     // A PUT, the default: the card, then the server's own count and digest of what arrived.
