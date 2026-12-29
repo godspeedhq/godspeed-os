@@ -27,8 +27,13 @@ The hardware list and the findings live in that repository. This entry holds wha
 ## Known about the laptop
 
 It boots over the network and is typed on over Intel AMT (`backlog/fixed/175`). Its network chip, an Intel 82577LM (`8086:10ea`), is one
-`nic-driver` does not know; its second USB controller is not driven, and the first found no device it could use. Its disk holds Windows and is not
-written.
+`nic-driver` does not know; its second USB controller is not driven, and the first found no device it could use. Its disk holds Windows and may be
+erased, which is announced first.
+
+## Fixed on the way
+
+- `backlog/fixed/179`: network boot gave up on a machine that was restarting.
+- `backlog/fixed/180`: network boot waited for a card with no address.
 
 ## Next
 

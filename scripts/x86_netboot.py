@@ -147,7 +147,7 @@ def main():
     print("x86_netboot: at %s, for %s, for %d s.%s" % (ip, a.mac, a.secs, " Switch it on now." if a.power else ""), flush=True)
     if not a.power:
         # ASKED WHILE THIS ANSWERS, and its reply is not waited for. A machine whose console is Intel AMT restarts before its last
-        # words have left, so waiting to read "rebooting" answered nobody for a minute and then gave up (backlog/178).
+        # words have left, so waiting to read "rebooting" answered nobody for a minute and then gave up (backlog/fixed/179).
         threading.Thread(target=ask_to_reboot, daemon=True).start()
     end, sending, quiet = time.time() + a.secs, [], time.time()
     while time.time() < end:

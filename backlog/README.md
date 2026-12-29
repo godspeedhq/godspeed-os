@@ -17,6 +17,7 @@ stays in CLAUDE.md and is not a backlog item.
   often worth more than the item was. One that is fixed but still owes something (a hardware card, a residual)
   stays here until that is done. One no longer needed (a deferral nothing pulled, a duplicate, a premise gone)
   moves to `not_required/` with its status saying why.
+- **Work on the ThinkPad X201** (from 179 on) starts its title with `X201:` and names `backlog/178`, the entry it is part of.
 - **Every entry is linked below.** `scripts/backlog_check.py` (in every `osdev build`) fails on an entry this
   index does not link, a number used twice, or a missing status line.
 
@@ -59,6 +60,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [171](fixed/171-a-quiet-cable-loses-the-frame-that-breaks-the-silence.md) A quiet cable lost the frame that broke the silence: FIXED, the receiver is restarted only when frames arrive and do not land
 - [172](fixed/172-asking-the-time-held-up-every-download-on-x86.md) Asking the time held up every download on x86: FIXED, the kernel gives its last answer again for up to 10 ms
 - [173](fixed/173-the-wyse-s-network-card-lost-most-of-its-first-packets.md) The Wyse's network card lost most of its first packets after a boot: FIXED, the receive settings go in before the receiver is on
+- [180](fixed/180-x201-network-boot-waited-for-a-card-with-no-address.md) X201: network boot waited for a card with no address: FIXED
+- [179](fixed/179-x201-network-boot-gave-up-on-a-machine-that-was-restarting.md) X201: network boot gave up on a machine that was restarting: FIXED
 - [177](fixed/177-the-pi-4-s-serial-text-stopped-until-a-key-was-pressed.md) The Pi 4's serial text stopped until a key was pressed, and lost rows: FIXED
 - [176](fixed/176-the-iommu-refused-the-network-card-its-own-memory.md) The IOMMU refused the network card its own memory: FIXED, the kernel no longer switches its coherent bit off
 - [174](174-a-pc-s-processor-stays-at-the-speed-its-firmware-chose.md) A PC's processor stays at the speed its firmware chose: 1.5 GHz on the Wyse, which can do 2.7
