@@ -42,10 +42,20 @@ seconds for one upload, 127 KiB/s; that has not been seen since, with either.
 
 ## Open
 
-- **After one real loss an upload stays slow.** One that loses nothing runs at 4.5 to 7 MiB/s, and most that lose something at 1.5 to 3.5. The window is halved and then grows by one
-  segment a round trip (RFC 5681), which 8 MiB is too short to recover from. A loss among the very first segments is the worst: the window is then two segments,
-  and has grown to about 148 KiB when the file ends. Growing as CUBIC does (RFC 9438), which also halves by less, is the next thing to measure.
-- **The first segments are lost or overtaken more often than any others**, in four of ten uploads on the cable too, so it is not the radio's. Where they go is not known.
-  Seen once or twice that nothing had to be sent again; since the slowing down is taken back for that, it has not come up on the wire, only in the self-test.
+- **After one real loss an upload stays slow.** One that loses nothing runs at 4.5 to 7 MiB/s, and most that lose something at 1.5 to 3.5. The window is halved and then
+  grows by one segment a round trip (RFC 5681), which 8 MiB is too short to recover from. That is what the standard asks for and no longer a defect of ours.
+- **CUBIC (RFC 9438) was weighed in a model and not built.** 8 MiB, a 256 KiB buffer, 400 runs of each:
+
+  | Round trip 40 ms | Now | CUBIC |
+  |---|---|---|
+  | Nothing lost | 5.3 MiB/s | 5.3 |
+  | One of the first three segments lost | 1.9 | 1.9 |
+  | 1 in 3000 lost | 3.6 | 4.3 |
+  | 1 in 1000 lost | 1.9 | 2.5 |
+
+  It gives a fifth to a third more for a loss on the way and nothing for the worst case, the loss at the start. The two losing rows fit what was measured.
+- **The first segments are lost more often than the later ones, and beyond this network.** 256 KiB sent by cable, again and again: to the far server 6 of 42 lost one to
+  three segments at the start, to a PC on the same network none of 12. The far server did not say it had them already, so they were lost and not overtaken. Once or
+  twice before it was seen that nothing had to be sent again; since the slowing down is taken back for that, it has not come up on the wire, only in the self-test.
 - **The window opens until something is lost.** Leaving slow start when the round trip grows (RFC 9406) would lose less in the first place.
 - **As a receiver `net-stack` tells no ranges**, so a sender to us still learns of one hole a round trip.
