@@ -484,6 +484,9 @@ pub struct ShellCtx {
     /// The command now starting was TYPED at the prompt (set at Enter, taken by the outermost `execute`), so a
     /// detachable one runs as a job the console attaches to (`run_typed_as_job`, `backlog/fixed/89`).
     typed: core::cell::Cell<bool>,
+    /// The command read a `q` in a loop of its own and is ending by it (`quits`). Apart from `quit`, which would refuse
+    /// the requests such a command still makes to end tidily, `shutdown`'s cancel among them.
+    left: core::cell::Cell<bool>,
     /// The command's notice offers `[b] background` beside `[q] quit`: it runs as a job that can be detached.
     offer_b: core::cell::Cell<bool>,
     /// The radio request correlation tag (see `next_wifi_tag`).
@@ -609,6 +612,7 @@ impl ShellCtx {
     /// history save, so a save held up by a busy `fs` counts toward the 2 s rather than going unshown.
     fn begin_command_at(&self, start: i64) {
         self.quit.set(false);
+        self.left.set(false);
         self.cmd_noticed.set(false);
         self.offer_b.set(false);
         self.cmd_start.set(start);
@@ -639,6 +643,13 @@ impl ShellCtx {
     fn try_console_read(&self) -> Option<u8> {
         if let Some(b) = self.typeahead.borrow_mut().pop() { return Some(b); }
         self.raw_key()
+    }
+    /// Is `b` a key that ends a command? A loop that reads its own keys asks here, so that what comes after the command -
+    /// the rest of a line, of a script - is ended with it (`run_lines_in`), as when the watch reads the key.
+    fn quits(&self, b: u8) -> bool {
+        let q = matches!(b, b'q' | b'Q' | 0x1b);
+        if q { self.left.set(true); }
+        q
     }
     /// Keep what has come of a file. With no room it is lost, and its sender sends it again.
     fn keep_file(&self) {
@@ -731,6 +742,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         cmd_start: core::cell::Cell::new(0),
         cmd_noticed: core::cell::Cell::new(false),
         typed: core::cell::Cell::new(false),
+        left: core::cell::Cell::new(false),
         offer_b: core::cell::Cell::new(false),
         wifi_tag: core::cell::Cell::new(0),
         wifi_down_reason: core::cell::Cell::new(0),
@@ -1272,7 +1284,7 @@ fn handle_csi(ctx: &ShellCtx, line: &mut Line, hist: &mut History, nav: &mut usi
 
 /// Tab completion. Splits the line into pipe SEGMENTS (`a | b | c`) and completes the current token
 /// within its segment: the segment's FIRST word completes as a **command name** (`UTILS`, so it works
-/// after a `|` too); a later token completes as a **subcommand keyword** (`observe now`, `to json`,
+/// after a `|` or a `;` too); a later token completes as a **subcommand keyword** (`observe now`, `to json`,
 /// `sort reverse`, the trailing `mkdir … parents`) and otherwise as a **file path**. One match fills
 /// it; several show the numbered menu (1-9 selects, Tab cycles). Operates from end-of-line so the menu
 /// reprint lines up with the cursor (§26.6: bounded).
@@ -1280,10 +1292,10 @@ fn complete_tab(ctx: &ShellCtx, line: &mut Line, cwd: &Cwd) {
     if line.len == 0 { return; }
     line.end(ctx);
     // Current token starts after the last space (or line start); its pipe segment starts after the
-    // last '|' before it. Computed as plain indices so no borrow of `line` outlives the dispatch.
+    // last '|' or ';' before it. Computed as plain indices so no borrow of `line` outlives the dispatch.
     let bytes = line.bytes();
     let tok_start = bytes.iter().rposition(|&b| b == b' ').map(|s| s + 1).unwrap_or(0);
-    let seg_start = bytes[..tok_start].iter().rposition(|&b| b == b'|').map(|i| i + 1).unwrap_or(0);
+    let seg_start = bytes[..tok_start].iter().rposition(|&b| b == b'|' || b == b';').map(|i| i + 1).unwrap_or(0);
     // `repeat count 3 read /pa<Tab>`: what is being typed belongs to `read`, so it is completed as `read`'s.
     let seg_start = repeated_command(bytes, seg_start, tok_start);
     // The token is the segment's COMMAND if only spaces sit between the segment start and it.
@@ -3544,8 +3556,9 @@ enum Typed {
 
 /// Is a typed line a command or the language? The language when it starts with a language word, reassigns
 /// (`x = ...`, the second token exactly `=`, the rule `run_stmt` reads), calls a function the session
-/// holds, opens or closes a block, or holds a `$` reference outside single quotes - which a command never
-/// meant: at the prompt a `$name` used to be passed on as the text `$name`. Everything else is a command.
+/// holds, opens or closes a block, holds a `$` reference outside single quotes - which a command never
+/// meant: at the prompt a `$name` used to be passed on as the text `$name` - or holds a `;` outside quotes, which
+/// ends a statement there as in a script (`backlog/fixed/213`). Everything else is a command.
 fn classify_typed(ctx: &ShellCtx, line: &[u8], sess: &Session) -> Typed {
     let s = str_of(trim_bytes(line));
     let b = s.as_bytes();
@@ -3578,7 +3591,23 @@ fn classify_typed(ctx: &ShellCtx, line: &[u8], sess: &Session) -> Typed {
             return Typed::Language;
         }
     }
+    if ends_a_statement(b) { return Typed::Language; }
     Typed::Command
+}
+
+/// Is there a `;` outside quotes, before any comment? The rule `read_statement` ends a statement by.
+fn ends_a_statement(b: &[u8]) -> bool {
+    let mut quote = 0u8;
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            _ if quote != 0 => if c == quote { quote = 0; },
+            b'\'' | b'"' => quote = c,
+            b'#' if i == 0 || b[i - 1].is_ascii_whitespace() => return false,
+            b';' => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `ssh <machine> <command>`: run that and leave, with 0 when it succeeded and 1 when it did not.
@@ -5621,7 +5650,7 @@ fn run_lines_in(ctx: &ShellCtx, cwd: &mut Cwd, src: &[u8], depth: u8, out: &mut 
         // running every later statement into a refusal - `selfcheck files` once reported "ran 150, failed 89"
         // for one `q`. The watch reads no key before `[q] quit` is showing, so typing ahead is not taken for an
         // answer, and every script a person runs can now be stopped (`backlog/fixed/89` Q3).
-        if ctx.cmd_active.get() && gs::call::Watch::stopped(ctx) {
+        if ctx.cmd_active.get() && (ctx.left.get() || gs::call::Watch::stopped(ctx)) {
             aborted = true;
             break;
         }
@@ -9141,6 +9170,7 @@ fn cmd_power(ctx: &ShellCtx, act: PowerAct, arg: &str) -> Result<(), ShellError>
         let key = if ctx.quit.get() { Some(b'q') } else { ctx.try_console_read() };
         match key {
             Some(b'q') | Some(b'Q') | Some(0x1b) => {
+                ctx.left.set(true);
                 term::println(ctx, "");
                 if act.cancel(ctx) == 0 {
                     term::println_fmt(ctx, format_args!("{}: cancelled", cmd));
@@ -11201,7 +11231,7 @@ fn ping_wait_or_quit(ctx: &ShellCtx) -> bool {
     let start = gs::task::epoch_secs_monotonic(ctx);
     loop {
         if let Some(b) = ctx.try_console_read() {
-            if b == b'q' || b == b'Q' || b == 0x1b { return true; }
+            if ctx.quits(b) { return true; }
         }
         if gs::task::epoch_secs_monotonic(ctx) != start { return false; }   // wall-clock second ticked (~1 s)
         gs::task::yield_now(ctx);
@@ -11236,7 +11266,7 @@ fn cmd_wait(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 /// otherwise be the next thing it read, on every look.
 fn quit_key_or_keep(ctx: &ShellCtx) -> bool {
     match ctx.raw_key() {
-        Some(b'q') | Some(b'Q') | Some(0x1b) => true,
+        Some(b) if ctx.quits(b) => true,
         Some(b) => { ctx.keep_key(b); false }
         None => false,
     }
@@ -12361,7 +12391,7 @@ fn audio_tone(ctx: &ShellCtx, out: &mut Out, rest: &str) -> Result<(), ShellErro
     loop {
         ctx.offer_quit();
         if let Some(k) = ctx.try_console_read() {
-            if k == b'q' || k == b'Q' || k == 0x1b {
+            if ctx.quits(k) {
                 let r = audio_reply(ctx, out, audio_ask(ctx, &[OP_STOP], AUDIO_REPLY_MS), 6)?;
                 let played = get_u32(r.payload_bytes(), 2);
                 out.line_fmt(ctx, format_args!("stopped after {}.{} s", played / 1000, played % 1000 / 100));
@@ -12548,7 +12578,7 @@ fn audio_play(ctx: &ShellCtx, cwd: &Cwd, out: &mut Out, arg: &str) -> Result<(),
     while sent < w.data_len {
         ctx.offer_quit();
         if let Some(k) = ctx.try_console_read() {
-            if k == b'q' || k == b'Q' || k == 0x1b {
+            if ctx.quits(k) {
                 return audio_stop_said(ctx, out);
             }
             // An audio shortcut while the file plays: done at once, said on its own line.
@@ -12590,7 +12620,7 @@ fn audio_play(ctx: &ShellCtx, cwd: &Cwd, out: &mut Out, arg: &str) -> Result<(),
     // Played out: watch status until the stream has stopped.
     loop {
         if let Some(k) = ctx.try_console_read() {
-            if k == b'q' || k == b'Q' || k == 0x1b {
+            if ctx.quits(k) {
                 return audio_stop_said(ctx, out);
             }
             // An audio shortcut while the file plays: done at once, said on its own line.
@@ -13528,6 +13558,7 @@ fn wifi_scan(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
         while let Some(b) = ctx.try_console_read() {
             match b {
                 b'q' | b'Q' | 0x1b => {
+                    ctx.left.set(true);
                     let heard = match wifi_ask(ctx, &[OP_SCAN_ABORT], REPLY_MS) {
                         Some(r) => r.payload_bytes().get(1).copied().unwrap_or(shown as u8) as usize,
                         None => return wifi_not_answering(ctx, out),
@@ -14893,6 +14924,7 @@ fn wifi_powercycle_watch(ctx: &ShellCtx, out: &mut Out, verb: &str) -> WatchOutc
         while let Some(b) = ctx.try_console_read() {
             match b {
                 b'q' | b'Q' | 0x1b => {
+                    ctx.left.set(true);
                     out.line_fmt(ctx, format_args!("quit - the driver is still coming back; `wifi status` says where it is, and `wifi radio powercycle` can be run again"));
                     return WatchOutcome::Left;
                 }
@@ -15195,7 +15227,7 @@ fn net_query(ctx: &ShellCtx, peer: &str, msg: &Message, max_secs: i64, tag: Opti
     }
     for i in 0..=max_secs {
         while let Some(b) = ctx.try_console_read() {
-            if b == b'q' || b == b'Q' || b == 0x1b { return NetQ::Aborted; }
+            if ctx.quits(b) { return NetQ::Aborted; }
         }
         // THROUGH THE REPLY MAILBOX (`gs::call::request_once`, the kernel's reply-matched `CallDeadline`), not
         // `request_with_reply_deadline`, which hands the peer a reply cap to the shell's MAIN endpoint. This loop
@@ -15871,7 +15903,7 @@ fn net_listen(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellE
                 break 'waiting None;
             }
             while let Some(b) = ctx.try_console_read() {
-                if b == b'q' || b == b'Q' || b == 0x1b {
+                if ctx.quits(b) {
                     quit = true;
                     break;
                 }
@@ -22140,7 +22172,7 @@ fn lookup_sink(ctx: &ShellCtx, sink: &str, noticed: &core::cell::Cell<bool>, kee
         }
         if noticed.get() {
             while let Some(b) = ctx.try_console_read() {
-                if b == b'q' || b == b'Q' || b == 0x1b { return Sink::Aborted; }
+                if ctx.quits(b) { return Sink::Aborted; }
                 keep(b);
             }
         }
@@ -22644,7 +22676,7 @@ fn hold_or_abort(ctx: &ShellCtx, secs: i64) -> bool {
     let t0 = gs::task::epoch_secs_monotonic(ctx);
     while gs::task::epoch_secs_monotonic(ctx) - t0 < secs {
         while let Some(b) = ctx.try_console_read() {
-            if b == b'q' || b == b'Q' || b == 0x1b { return true; }
+            if ctx.quits(b) { return true; }
         }
         gs::task::yield_now(ctx);
     }
@@ -24790,7 +24822,7 @@ fn cmd_churn(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError>
         let now = gs::task::epoch_secs_monotonic(ctx);
         if now.saturating_sub(start) >= secs { break; }
         if let Some(b) = ctx.try_console_read() {
-            if b == b'q' || b == b'Q' || b == 0x1b {
+            if ctx.quits(b) {
                 out.line(ctx, "churn: quit");
                 break;
             }
@@ -28074,7 +28106,7 @@ fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
                 say_backgrounded(ctx, want);
                 return Ok(());
             }
-            if b == b'q' || b == b'Q' || b == 0x1b {
+            if ctx.quits(b) {
                 // A check, a scrub or a tree delete is one `fs` request that cannot be stopped part-way, and
                 // `copier` would read a cancel only after it ended: say that, as `quit_attached` does.
                 let k = ctx.jobs.borrow().rows.iter().find(|r| r.used && !r.hidden && r.id == want).map_or(0, |r| r.kind);

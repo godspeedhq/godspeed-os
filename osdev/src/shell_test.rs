@@ -3978,7 +3978,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // ── run: execute a script of commands (the .gsh runner). Authored on one line with `;`
     //    separators (no newline typing needed). The script reads a present then a missing file,
     //    printing `result` after each - so it exercises echo, execution, and pass/fail counting.
-    let _ = run!(b"write /suite.gsh read /lsr/big.txt ; result ; read /lsr/nope ; result\r", 10);
+    let _ = run!(b"write /suite.gsh 'read /lsr/big.txt ; result ; read /lsr/nope ; result'\r", 10);
     match run!(b"run /suite.gsh\r", 16) {
         Some(r) => {
             check!(r.contains("> read /lsr/big.txt") && r.contains("hello world"),
@@ -3987,6 +3987,33 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
             check!(r.contains("run: ran 4, failed 1"), "run: summary counts ran/failed");
         }
         None => { println!("files-test: FAIL - run timeout"); fail += 3; }
+    }
+    // ── `;` at the prompt (backlog/fixed/213): commands one after another, with the meaning it has in a script.
+    //    The answer holds the line as it was typed, so each check is on a whole line of output.
+    {
+        let has = |r: &Option<String>, want: &str| r.as_ref().map_or(false, |r| r.lines().any(|l| l.trim() == want));
+        let r = run!(b"echo semi-one; echo semi-two\r", 10);
+        check!(has(&r, "semi-one") && has(&r, "semi-two"), "`;`: two commands on one line both run, each on its own");
+        let r = run!(b"read /no-such-213; echo semi-after\r", 10);
+        check!(has(&r, "semi-after"), "`;`: the line goes on after a command that failed, as a script does");
+        let r = run!(b"read /no-such-213; if result == FileNotFound { echo semi-told }\r", 10);
+        check!(has(&r, "semi-told"), "`;`: a later part can ask how the one before it went");
+        let r = run!(b"echo semi-a;; echo semi-b;\r", 10);
+        check!(has(&r, "semi-a") && has(&r, "semi-b"), "`;`: an empty part and a `;` at the end are nothing");
+        let r = run!(b"echo \"semi; text\"\r", 10);
+        check!(has(&r, "semi; text"), "`;`: in quotes it is text");
+        let r = run!(b"echo \"semi; piped\" | match \"; piped\"; echo semi-last\r", 10);
+        check!(has(&r, "semi; piped") && has(&r, "semi-last"), "`;`: in a pipe's quoted text it is text, and after the pipe it ends it");
+        // A `q` ends the LINE, also where the command read the key in a loop of its own: `shutdown`'s countdown is
+        // one, and it used to be cancelled and the line to go on. `wait` is read by the command's watch.
+        for line in ["shutdown; echo semi-went-on\r", "wait 40; echo semi-went-on\r"] {
+            send(&mut write_half, line.as_bytes());
+            let shown = collect_until(&buf, &mut cursor, b"[q] quit", Duration::from_secs(10)).is_some();
+            let r = run!(b"q", 12);
+            let echoed = r.as_ref().map_or(0, |r| r.lines().filter(|l| l.trim() == "semi-went-on").count());
+            check!(shown && echoed == 0 && r.map_or(false, |r| r.contains("stopped at your request")),
+                   "`;`: q ends the whole line, not only the command that is running");
+        }
     }
     // ── skip: the third outcome. A check that DECLINED TO RUN is neither a pass nor a failure.
     //
@@ -3999,7 +4026,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
     // So the outcome is exercised directly: one skip, one pass, one failure, and the tally must
     // separate all three. `fail` stops the run, `skip` must NOT - a machine lacking hardware has to
     // complete everything it can.
-    let _ = run!(b"write /skip.gsh echo before ; skip 'no hardware here' ; echo after\r", 10);
+    let _ = run!(b"write /skip.gsh \"echo before ; skip 'no hardware here' ; echo after\"\r", 10);
     match run!(b"run /skip.gsh\r", 16) {
         Some(r) => {
             check!(r.contains("SKIP  no hardware here"), "skip: announces itself with its reason");

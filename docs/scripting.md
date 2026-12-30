@@ -837,13 +837,22 @@ loop {
 The language runs where commands are typed, not only in a script (`backlog/fixed/105`). A line typed at `gsh>`
 is a **statement** when it starts with a language word (`let`, `if`, `for`, `loop`, `switch`, `fn`,
 `import`, `from`, `defer`, `fail`, `skip`), reassigns (`x = ...`), calls a function defined at the prompt,
-or holds a `$` reference outside single quotes; anything else is a command, run as it always was. A
+or holds a `;` outside quotes or a `$` reference outside single quotes; anything else is a command, run as it always was. A
 statement runs as a one-line script through the same interpreter `run` uses, quietly: no `> stmt`
 transcript and no PASS/FAIL summary.
 
 ```text
 gsh> let gw = 192.168.11.1
 gsh> loop { ping count 1 $gw; if !wait 60 { break } }
+```
+
+**`;` puts commands one after another on a line**, with the meaning it has in a script: the next one runs
+when the one before it has ended, also when that one failed. To go on only after a success, ask `result`.
+`q` ends the whole line, not only the command that is running.
+
+```text
+gsh> restart net-stack; wait 12; net
+gsh> restart net-stack; if result == Ok { wait 12 }
 ```
 
 **Enter runs the input once it is complete.** There is no terminator. A line that leaves a `{` open is
@@ -887,6 +896,8 @@ reached, and each is also the point at which the work belongs in a script.
 | `session` is refused inside a typed line | The running line holds the session; type `session` on its own |
 | A string, a quote or a `$( )` does not continue onto the next line | Only an open `{` does (§2) |
 | `else` goes on the `}` line | A balanced `if` runs on Enter, before a separate `else` line could arrive |
+| A `;` ends a command at the prompt, as in a script | `write /note.txt a; b` writes `a` and then looks for a command `b`; quote it (`write /note.txt "a; b"`) for the text |
+| `restart shell; ...` ends at the restart | The rest of the line is lost with the shell that was running it |
 | A `{` or `}` is structural at the prompt, as in a script | `echo {` opens a block; quote it (`echo '{'`) to print a brace |
 | A `$` is a reference at the prompt now | `echo $5` still prints `$5` (a digit is not a name), but `echo $x` expands `x` or fails loudly; quote it (`echo '$x'`) for the text |
 | Nothing from the prompt reaches a script | A `run` starts with an empty table of its own |
