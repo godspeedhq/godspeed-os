@@ -19,10 +19,20 @@ A 3.5 KiB piece of a file goes through five programs: `block-driver`, `fs`, `ser
 0.2 to read it, 0.15 to hand it to the network, one after the other. At 118 MB/s a piece may take 0.03 ms. So no single step is the one to mend: all of them
 together have to cost a tenth.
 
-Two numbers from the T630 that bound what is possible (CLAUDE.md 23.3; the first was measured with other work running):
+Measured inside a program on the T630, the machine otherwise idle, each many hundred times and twice over:
 
-- A request and its answer on one core: about 0.05 ms.
-- Copying 4 KiB: about 0.01 ms. Each program a piece passes through costs at least one such copy.
+| | |
+|---|---|
+| Copying 4 KiB in memory | 0.7 us |
+| Copying 64 KiB in memory | 11.5 us |
+| Building a 4 KiB message | 2.0 us |
+| Entering the kernel and coming back | 1.6 to 2.1 us |
+| Asking `fs` for something small, and its answer | 50 us |
+| Reading 1 byte of a file | 167 us |
+| Reading 3556 bytes of it | 214 us |
+
+**One exchange costs as much as copying 4 KiB seventy times.** The first version of this entry gave a copy 0.01 ms, from CLAUDE.md 23.3: that figure is nearly all
+the cost of the system call around it. And reading one byte costs four fifths of reading a whole piece. So it is the number of exchanges that is paid for, not the bytes.
 
 ## What was tried
 
@@ -42,6 +52,25 @@ Each step is measured before and after on the same machine, and kept only if it 
    the processor does now; which of our cards can is to be read from their documentation. No kernel change.
 4. **A cheaper message.** What the kernel does to wake, switch and copy, for every service at once. `backlog/220` is part of it. A kernel change: the operator's decision, with
    benchmarks before and after and MISCIS-Lean read first.
+
+## Would sharing memory, or handing pages over, do it?
+
+Neither is where the time is. A piece is copied some ten or twenty times on its way: 7 to 14 us of the 350. With every copy gone, 9 MB/s would be under 10.
+
+What a message carries is what matters. At 118 MB/s, 3.5 KiB may take 30 us, which is less than one exchange: no such speed is possible 4 KiB at a time, copied or not. 64 KiB may
+take 555 us. Four exchanges are 200 of those and ten copies of it 115, which leaves 240 for the disk, the checks and the frames. On paper it fits, with every byte copied.
+
+**So: a larger message, still copied.** A program that waits in `call` does nothing until it is answered, so its memory holds still. It could name a buffer of its own, and
+the kernel copy the answer straight into it, once, up to 64 KiB, out of the one who answers. Nothing is shared, no page changes hands and no queue holds it. It would be part of
+IPC, one of the kernel's six responsibilities, and not a seventh. It changes the 4 KiB of CLAUDE.md 8.5, so it is step 4 and the operator's decision, and not before:
+
+- how the kernel checks and walks both programs' memory, and how long that holds a lock or an interrupt off;
+- what happens when either dies half way;
+- what MISCIS-Lean and the Creusot proofs say of a message's size, read first;
+- the same measured with 4 KiB, 16 KiB and 64 KiB.
+
+**Handing a page over** (the sender loses it, so it is never shared) is the other way. It costs a change to both programs' page tables for each page, `fs` would still copy, because a
+block on the disk is 508 bytes of the file and 4 of checksum, and CLAUDE.md 2.5 refuses it. It could save the 115 us above and nothing more, so it comes after, if at all.
 
 ## What it may not cost
 
