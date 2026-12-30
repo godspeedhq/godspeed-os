@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The USB FUNCTION PROTOCOL's numbers: what a USB host service (`xhci`, `dwc2`, `ehci`) answers for the one device it
+//! The USB FUNCTION PROTOCOL's numbers: what a USB host service (`xhci`, `dwc2`, `ehci`) answers for a device it
 //! binds for a driver of its own, and what that driver asks. A driver package speaks it through
 //! `gs::driver::bus`; the WiFi dongle's driver through `godspeed_wifi::usbfn`, which re-exports these and says
 //! what each one means in full (`lib/wifi/src/usbfn.rs`). Every request starts with its op, and every reply with
@@ -20,6 +20,11 @@ pub const OP_CONTROL_ONCE: u8 = 0x22;
 pub const OP_BULK_IN: u8 = 0x23;
 /// `[op, out, transfer...]` -> `[op, status]`: one bulk OUT transfer to the device's `out`th bulk OUT endpoint.
 pub const OP_BULK_OUT: u8 = 0x24;
+/// `[op]` -> `[op, status, transfer...]`: what the device's interrupt IN endpoint has to say, if anything, as [`OP_BULK_IN`] (`ehci`
+/// takes it; `xhci` and `dwc2` answer `ST_BAD_REQUEST`).
+pub const OP_INTERRUPT_IN: u8 = 0x2A;
+/// The most one interrupt transfer carries: a high-speed endpoint's largest packet.
+pub const INTERRUPT_MAX: usize = 1024;
 /// `[op, notice]`, never answered: names a notice that arrived in place of an answer.
 pub const OP_SYNC: u8 = 0x25;
 /// Sent by the host, unanswered: a bulk IN transfer is held - ask `OP_BULK_IN`.

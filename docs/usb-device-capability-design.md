@@ -57,7 +57,21 @@ Both were read in the kernel on 2026-12-30.
 ## 6. Several devices on one host
 
 A host's table of bound devices is fixed in size, 8 to begin with. A ninth is listed by `hardware`, not bound, and said. Each has its own endpoints, its own data
-toggles and its own part of the arena. The report to the supervisor becomes one for each device, with the binding's number.
+toggles and its own part of the arena. The report to the supervisor lists every device the host has bound, each with its binding's number.
+
+Built for `ehci` on 2026-12-30. What was decided on the way:
+
+- **One report with everything in it, not one for each device.** A lost report is put right by the next, as before. The supervisor acts only on what is new in
+  it, so plugging in a second device does not start the first one's driver again.
+- **Which devices are bound:** any but a hub, a keyboard or mouse, and a disk. It was only the vendor-specific ones, and a Bluetooth adapter, a webcam and a card
+  reader are none of those. Binding a device nobody drives does nothing but configure it.
+- **Two devices that say they are the same:** a package names a device by its vendor and product, so the first of two alike is driven. When it leaves, the
+  other is.
+- **An IN that the device has not answered stays with the controller** until the driver asks again. Starting it afresh each time could lose data: behind the
+  hub, a slow device may have handed the hub its answer already. Behind the hub a transfer is one packet, so that a transfer part way always holds nothing.
+- **Interrupt endpoints:** `interrupt_in`, as `bulk_in`. A Bluetooth adapter reports its events on one.
+- **Recorded limit:** the controller works for one device at a time. An IN waits up to 20 ms for its device, and the others wait behind it, a keyboard on the
+  same controller too.
 
 A device with several interfaces (a webcam) stays one device with one driver.
 
@@ -69,7 +83,7 @@ Nothing new. `UsbDevice::granted` waits, for a bounded time, for the capability 
 ## 8. Order of work
 
 1. `ehci`, with one device, through a capability. The X201 has only this controller, and QEMU has a test for it (`osdev test driver-packages`).
-2. `ehci` with several devices, and both controllers of the X201.
+2. `ehci` with several devices (built 2026-12-30), and both controllers of the X201.
 3. `xhci` and `dwc2`, with `wifi-usb`, measured before and after. The boards are packed away, so this is checked in QEMU as far as QEMU goes and recorded as not
    tested on hardware.
 

@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The ONE device this host binds for a driver of its own (2026-10-23): what `xhci` and `dwc2` do for a USB device
+//! The devices this host binds for drivers of their own (one at first, 2026-10-23; eight since 2026-12-30): what `xhci` and `dwc2` do for a USB device
 //! an installed driver package names (`hw_usb`, `docs/developer-services-design.md` 13.1), done on the USB 2.0
 //! controller - the T630's back sockets, behind its rate-matching hub, or a device straight on any root port, every one
-//! watched for a plug while nothing is bound (`root_ports` in `main.rs`).
+//! watched (`root_ports` in `main.rs`).
 //!
-//! A device whose first interface is vendor-specific (class 0xFF) and that is not a boot keyboard or mouse - which
-//! this host drives itself - is addressed, configured, its bulk endpoints found, and reported to the supervisor
+//! A device whose first interface is not a hub's, a keyboard's or mouse's, or a disk's (`bindable`) is addressed, configured,
+//! its bulk and interrupt endpoints found, and reported to the supervisor
 //! (`usbdev`, as host `HOST_EHCI`), which starts the package that names it and sends this host a capability to it
 //! (`usbdev::DRIVER`). This host makes a capability for the device and gives it to that driver, and to nobody else.
 //! The driver asks for the device's transfers through it, in the function protocol (`godspeed_sdk::usbfn`, through
-//! `gs::driver::bus`): who it is and where, control transfers on its default endpoint, and its bulk endpoints. The
+//! `gs::driver::bus`): who it is and where, control transfers on its default endpoint, and its bulk and interrupt endpoints. The
 //! kernel stamps each request with the device it is for; a request without that stamp is refused, whoever sends it
 //! (`docs/usb-device-capability-design.md`).
 //!
 //! **What is different from `xhci`, recorded rather than hidden (26.7).** This host sends no notices (`NOTE_BULK_IN`,
-//! `NOTE_RADIO`): a bulk IN is asked for, and the host waits up to `BULK_IN_WAIT` for the device to answer and says
+//! `NOTE_RADIO`): a bulk IN is asked for, and the host waits up to `IN_WAIT` for the device to answer and says
 //! what came, nothing included - a driver asks again. So the WiFi dongle's driver, which waits to be told, is not
 //! served here, and the supervisor does not start `wifi-usb` for a dongle on these sockets (its peer is `xhci`).
-//! `OP_REPLUG` is refused, as `xhci` refuses it. One bound device at a time, as on the other hosts.
+//! `OP_REPLUG` is refused, as `xhci` refuses it.
 //!
 //! Every transfer is the controller's own async schedule, one queue head at a time, exactly as `control` in
-//! `main.rs` has always run: the bulk transfer's queue head and descriptor live in their own part of the arena, so a
-//! transfer never disturbs the keyboard's. While keyboards are polled, the schedule is pointed back at their ring
+//! `main.rs` has always run: each transfer's queue head and descriptor live in a part of the arena of their own, so one
+//! never disturbs another's, or the keyboard's. An IN the device did not answer in time stays as it is until its driver asks
+//! again (`Pipe`). While keyboards are polled, the schedule is pointed back at their ring
 //! after each transfer (`point_async`).
 
 use core::cell::Cell;
@@ -34,34 +35,68 @@ use godspeed::driver::bus::wire as usbfn;
 use godspeed::{ipc::Message, ServiceContext};
 
 use crate::{await_hw, control_data, wait as wait_reg, Ep, Parts, CMD_ASE, CMD_IAAD, DATA_BUF, OP_ASYNCLISTADDR,
-            OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QH_BYTES, QTD_ACTIVE, QTD_BYTES, QTD_ERRMASK, QTD_HALTED, RECOVERY, STS_ASS, STS_IAA};
+            OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QH_BYTES, QTD_ACTIVE, QTD_BYTES, QTD_HALTED, RECOVERY, STS_ASS, STS_IAA};
 
-/// The address a bound device is given. Clear of the hub (1) and the keyboard and mouse (2 and 3, `scan_devices`),
-/// so binding never moves a device the HID path addressed.
-pub const BOUND_ADDR: u8 = 100;
+/// The devices bound at once. Another is read and listed, and not bound.
+const MAX: usize = usbdev::MAX;
+/// The address the first bound device is given; the others follow. Clear of the hub (1) and the keyboard and mouse (2
+/// and 3, `scan_devices`), so binding never moves a device the HID path addressed.
+const BOUND_ADDR: u8 = 110;
 /// Where a device this host does not bind is moved: off the default address 0, which every later device is first
-/// read at, and off `BOUND_ADDR`. Nothing is ever sent here, so several devices parked together do not matter.
+/// read at, and off the bound ones'. Nothing is ever sent here, so several devices parked together do not matter.
 const PARK_ADDR: u8 = 101;
+const _: () = assert!(PARK_ADDR < BOUND_ADDR && BOUND_ADDR as usize + MAX <= 128);
 
-/// How long a bulk IN waits for the device before it says nothing came. A device with nothing to send NAKs; this
+/// How long an IN waits for the device before it says nothing came. A device with nothing to send NAKs; this
 /// host has no notice to send when it has something, so the driver's next ask is how it learns.
-const BULK_IN_WAIT: Budget = Budget::ms(20);
+const IN_WAIT: Budget = Budget::ms(20);
 /// How long a bulk OUT may take: a device NAKing an OUT is busy, and the driver's request to this host is bounded at
 /// 2 s (`gs::driver::bus`), which this stays well inside.
 const BULK_OUT_WAIT: Budget = Budget::ms(1_000);
 /// The most of a configuration descriptor read: the control part's data buffer (`main.rs`, `DATA_BUF` to its end).
 const CONFIG_MAX: usize = 0x200;
 
-// The bulk part of the arena (`Parts::bulk`): one queue head and one transfer descriptor, then a page for an IN and
-// a page for an OUT, each page-aligned so a transfer up to 4 KiB needs only the descriptor's first buffer pointer.
+// The bulk part of the arena (`Parts::bulk`), for the one bulk OUT at a time: a queue head and a transfer descriptor, and a
+// page for the data, page-aligned so a transfer up to 4 KiB needs only the descriptor's first buffer pointer.
 const BULK_QH: usize = 0x000;
-const BULK_QTD: usize = 0x060;
-const _: () = assert!(QH_BYTES <= BULK_QTD && BULK_QTD % 32 == 0);
-const BULK_IN_BUF: usize = 0x1000;
-const BULK_OUT_BUF: usize = 0x2000;
-/// The bulk part's size: the structures' page and the two buffers.
-pub const BULK_BYTES: usize = 0x3000;
+const PIPE_QTD: usize = 0x060;
+const _: () = assert!(QH_BYTES <= PIPE_QTD && PIPE_QTD % 32 == 0);
+const BULK_OUT_BUF: usize = 0x1000;
+/// The bulk part's size: the structures' page and the buffer.
+pub const BULK_BYTES: usize = 0x2000;
+// ...and what each bound device has of its own, since its IN transfers outlive a request: in the pipes part (`Parts::pipes`) a
+// queue head and descriptor for its bulk IN and for its interrupt IN, with that one's data; in the ins part (`Parts::ins`) a
+// page for the bulk IN's data.
+const PIPE_STRIDE: usize = 0x800;
+const PIPE_BULK: usize = 0x000;
+const PIPE_INT: usize = 0x100;
+const PIPE_INT_BUF: usize = 0x200;
+const _: () = assert!(PIPE_QTD + QTD_BYTES <= PIPE_INT && PIPE_INT_BUF + usbfn::INTERRUPT_MAX <= PIPE_STRIDE && 0x1000 % PIPE_STRIDE == 0);
+pub const PIPES_BYTES: usize = MAX * PIPE_STRIDE;
+pub const INS_BYTES: usize = MAX * 0x1000;
 const _: () = assert!(usbfn::BULK_IN_MAX <= 0x1000 && usbfn::BULK_OUT_MAX <= 0x1000);
+
+/// An IN endpoint of a bound device, and the transfer the controller holds for it.
+///
+/// A transfer the device has not answered is NOT thrown away when its wait is over: its queue head keeps the place, and the next
+/// request goes on from there. A device behind the hub's translator may have handed the hub its data already, and starting
+/// over would lose it.
+#[derive(Clone, Copy)]
+struct Pipe {
+    /// The endpoint's address, 0 for none, and its packet size.
+    addr: u8,
+    mps: u16,
+    /// The data toggle the next transfer starts with.
+    toggle: u32,
+    /// The length of the transfer the controller holds, while it holds one.
+    armed: Option<u16>,
+}
+
+impl Pipe {
+    const NONE: Pipe = Pipe { addr: 0, mps: 0, toggle: 0, armed: None };
+    /// The device starts this endpoint at DATA0 again.
+    fn restart(&mut self) { (self.toggle, self.armed) = (0, None); }
+}
 
 /// The hardware the requests are served on.
 pub struct Hw<'a> {
@@ -71,35 +106,34 @@ pub struct Hw<'a> {
     pub said: &'a Cell<bool>,
 }
 
-/// The bound device: who it is, how it is reached, and its bulk endpoints' data toggles.
+/// A bound device: who it is, how it is reached, and its endpoints.
 #[derive(Clone, Copy)]
 pub struct Bound {
     pub vid: u16,
     pub pid: u16,
     pub gen: u32,
-    /// Its default endpoint at `BOUND_ADDR`, with its speed and, below a hub, the hub's translator.
+    /// Its default endpoint at its own address, with its speed and, below a hub, the hub's translator.
     ep0: Ep,
     /// The root port it is on, from 1, and the hub port it is behind (0 when it is on the root port itself).
     pub root: u8,
     pub hub_port: u8,
-    /// Its first interface's bulk IN (endpoint address, 0 for none) and bulk OUTs, in descriptor order.
-    in_addr: u8,
-    in_mps: u16,
+    /// Its first interface's first bulk IN and first interrupt IN, and its bulk OUTs in descriptor order.
+    bulk_in: Pipe,
+    int_in: Pipe,
     outs: [u8; 4],
     out_mps: [u16; 4],
     n_out: u8,
-    in_toggle: u32,
     out_toggle: [u32; 4],
     /// The resource its driver's capability is to, once a driver was given one. A new driver gets a new one, and the
     /// last one's capability is revoked; so is the driver's when the device leaves.
     res: Option<u64>,
 }
 
-/// This host's one binding, and what it last told the supervisor.
+/// What this host has bound, and what it last told the supervisor.
 pub struct Host {
-    pub dev: Option<Bound>,
-    /// The gen last reported, `Some(None)` for "nothing bound", `None` before the first report.
-    last: Option<Option<u32>>,
+    dev: [Option<Bound>; MAX],
+    /// The last report that got through, `None` before the first.
+    last: Option<usbdev::Report>,
     /// Bindings made, and which life of this host this is (`ctx.instance()`), so a restarted host's
     /// gens differ from the dead one's whatever the clock does (backlog/fixed/84 C2).
     binds: u32,
@@ -120,7 +154,7 @@ pub struct Host {
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
-        Host { dev: None, last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false,
+        Host { dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false,
                socks: Sockets::new(usbdev::HOST_EHCI), hub_root: 0,
                hub_ep: 0, hub_mps: 0, hub_toggle: 0 }
     }
@@ -133,14 +167,20 @@ impl Host {
         ((self.instance & 0xFFFF) << 16) | (self.binds & 0xFFFF).max(1)
     }
 
-    /// Read the high-speed device at address 0, or any this host may bind, and bind it if it can be and nothing else is
-    /// bound. Listed either way when it said who it is, and not bound it is moved off address 0 (`try_bind`).
+    /// Is anything bound at `hub_port` (0 for none) of root port `root`?
+    pub fn bound_at(&self, root: u8, hub_port: u8) -> bool {
+        self.dev.iter().flatten().any(|b| (b.root, b.hub_port) == (root, hub_port))
+    }
+
+    /// Read the high-speed device at address 0, or any this host may bind, and bind it if it can be and there is
+    /// room. Listed either way when it said who it is, and not bound it is moved off address 0 (`try_bind`).
     pub fn bind(&mut self, ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8) -> bool {
         let gen = self.next_gen();
         let mut ids = None;
-        let got = try_bind(ctx, hw, ep0, root, hub_port, gen, self.dev.is_none(), &mut ids);
+        let free = self.dev.iter().position(|d| d.is_none());
+        let got = try_bind(ctx, hw, ep0, root, hub_port, gen, free, &mut ids);
         let bound = got.is_some();
-        if bound { self.dev = got; }
+        if let Some(i) = free { self.dev[i] = got; }
         if let Some(ids) = ids {
             self.socks.found(ctx, root as u32, hub_port as u32, ids, if bound { devlist::FUNCTION } else { devlist::OTHER });
         }
@@ -167,17 +207,40 @@ impl Host {
         self.report_if_changed(ctx);
     }
 
-    /// The bound device left: forgotten, its driver's capability revoked, and said.
-    pub fn unbind(&mut self, ctx: &ServiceContext) {
-        if let Some(b) = self.dev.take() {
+    /// The device bound at `hub_port` of root port `root`, if any, left: forgotten, its driver's capability revoked, and said.
+    pub fn unbind_at(&mut self, ctx: &ServiceContext, root: u8, hub_port: u8) {
+        self.unbind(ctx, |b| (b.root, b.hub_port) == (root, hub_port));
+    }
+
+    /// Everything on root port `root` left, behind its hub or not. Was anything bound?
+    pub fn unbind_root(&mut self, ctx: &ServiceContext, root: u8) -> bool {
+        self.unbind(ctx, |b| b.root == root)
+    }
+
+    fn unbind(&mut self, ctx: &ServiceContext, gone: impl Fn(&Bound) -> bool) -> bool {
+        let mut any = false;
+        for d in self.dev.iter_mut() {
+            let Some(b) = d.filter(&gone) else { continue };
+            *d = None;
+            any = true;
             revoke(ctx, b.res);
             ctx.log_fmt(format_args!("ehci: the USB device {:04x}:{:04x} bound for a driver of its own is gone", b.vid, b.pid));
         }
+        any
+    }
+
+    /// Everything bound, for the supervisor.
+    fn state(&self) -> usbdev::Report {
+        let mut r = usbdev::Report::new(usbdev::HOST_EHCI);
+        for b in self.dev.iter().flatten() {
+            r.push(usbdev::Bound { gen: b.gen, vid: b.vid, pid: b.pid }); // as many places as this table
+        }
+        r
     }
 
     /// Tell the supervisor what is bound and what is in each socket, when that differs from what it was last told.
     pub fn report_if_changed(&mut self, ctx: &ServiceContext) {
-        if self.last != Some(self.dev.map(|b| b.gen)) {
+        if self.last != Some(self.state()) {
             self.report(ctx);
         }
         self.socks.report(ctx);
@@ -186,26 +249,24 @@ impl Host {
     /// This host's report, the whole state rather than a change, so `usbdev::ASK` is answered by sending it again.
     /// `try_send`, reacquired by name once - the supervisor is restartable (6.2) - and never waited on (8.9).
     pub fn report(&mut self, ctx: &ServiceContext) {
-        let r = match self.dev {
-            Some(b) => usbdev::Report { present: true, gen: b.gen, vid: b.vid, pid: b.pid, host: usbdev::HOST_EHCI },
-            None => usbdev::Report { present: false, gen: 0, vid: 0, pid: 0, host: usbdev::HOST_EHCI },
-        };
-        let msg = Message::from_bytes(&usbdev::encode(&r));
+        let now = self.state();
+        let (b, n) = usbdev::encode(&now);
+        let msg = Message::from_bytes(&b[..n]);
         let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()
             || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
         if sent {
-            self.last = Some(self.dev.map(|b| b.gen));
+            self.last = Some(now);
         } else if !self.report_said {
             // Once: a board whose supervisor starts no driver for a USB device gives this host no peer to report to.
             self.report_said = true;
-            ctx.log("ehci: could not report the device bound for a driver of its own to the supervisor - no driver will be started for it until a report gets through");
+            ctx.log("ehci: could not report the devices bound for drivers of their own to the supervisor - no driver will be started for them until a report gets through");
         }
     }
 
-    /// Give the bound device to the driver the supervisor started for binding `gen`: a capability made for it, sent to
+    /// Give a bound device to the driver the supervisor started for binding `gen`: a capability made for it, sent to
     /// `driver`. The last driver's capability is revoked first, so a device has one driver.
     fn give(&mut self, ctx: &ServiceContext, driver: gs::cap::Cap, gen: u32) {
-        let Some(b) = self.dev.as_mut().filter(|b| b.gen == gen) else {
+        let Some(b) = self.dev.iter_mut().flatten().find(|b| b.gen == gen) else {
             // Replugged since: the supervisor hears of the new binding from this host's next report.
             ctx.log("ehci: a driver was started for a device that has left since - it is given nothing");
             return;
@@ -296,26 +357,27 @@ impl Host {
         let out = &mut all[1..];
         out[0] = op;
         let mut moved = false;
-        // A capability to a device that has left names none of what is bound now.
-        let dev = self.dev.as_mut().filter(|b| b.res == Some(id) && right & gs::cap::WRITE != 0);
+        // Which device, by the kernel's word for which capability this came through. One to a device that has left names none.
+        let dev = self.dev.iter_mut().enumerate().find_map(|(i, d)| d.as_mut().filter(|b| b.res == Some(id)).map(|b| (i, b)))
+            .filter(|_| right & gs::cap::WRITE != 0);
         let n = match (op, dev, hw) {
             (_, None, _) | (_, _, None) => {
                 out[1] = usbfn::ST_NO_DEVICE;
                 2
             }
-            (usbfn::OP_INFO, Some(b), _) => info(b, out),
-            (usbfn::OP_CONTROL | usbfn::OP_CONTROL_ONCE, Some(b), Some(hw)) => {
+            (usbfn::OP_INFO, Some((_, b)), _) => info(b, out),
+            (usbfn::OP_CONTROL | usbfn::OP_CONTROL_ONCE, Some((_, b)), Some(hw)) => {
                 moved = true;
                 control_req(ctx, hw, b, p, if op == usbfn::OP_CONTROL { CONTROL_TRIES } else { 1 }, out)
             }
-            (usbfn::OP_BULK_OUT, Some(b), Some(hw)) => {
+            (usbfn::OP_BULK_OUT, Some((_, b)), Some(hw)) => {
                 moved = true;
                 out[1] = bulk_out_req(ctx, hw, b, p);
                 2
             }
-            (usbfn::OP_BULK_IN, Some(b), Some(hw)) => {
+            (usbfn::OP_BULK_IN | usbfn::OP_INTERRUPT_IN, Some((i, b)), Some(hw)) => {
                 moved = true;
-                bulk_in_req(ctx, hw, b, out)
+                in_req(ctx, hw, i, b, op == usbfn::OP_INTERRUPT_IN, out)
             }
             // `OP_REPLUG`, and anything else: this host resets no port for a driver (as `xhci`).
             _ => {
@@ -347,16 +409,16 @@ const SUPERVISOR: &str = "supervisor";
 /// translator is intermittently flaky (`control_retry` in `main.rs`); `OP_CONTROL_ONCE` gets one.
 const CONTROL_TRIES: u32 = 3;
 
-/// Would this host bind a device whose first interface is class `class` for a driver of its own? Vendor-specific
-/// only: a device of a standard class has, or will have, a driver of its own kind. The `bind-any-class` feature binds
-/// any class but a hub or a HID, for `osdev test driver-packages` - QEMU's EHCI has no vendor-specific high-speed device, and
-/// its mass-storage device moves real bulk transfers - and is never built into an image.
+/// Would this host bind a device whose first interface is class `class` for a driver of its own? Any but a hub, a HID
+/// device - the boot keyboard and mouse are this host's, and it reads no other - and a disk, which is a USB host's own work
+/// (`usbdev::STORAGE`) and which this host does not do yet (`backlog/195`). The `bind-any-class` feature binds a disk too,
+/// for `osdev test driver-packages` - QEMU's EHCI has no other high-speed device - and is never built into an image.
 pub fn bindable(class: u8) -> bool {
-    class == 0xFF || (cfg!(feature = "bind-any-class") && class != 0x09 && class != 0x03)
+    !matches!(class, 0x03 | 0x09) && (class != 0x08 || cfg!(feature = "bind-any-class"))
 }
 
 /// Read the device at address 0 on `ep0` (its speed and packet size known), and if its first interface is one this
-/// host binds, address it at `BOUND_ADDR`, configure it, and find its bulk endpoints. `None`, said, when it is not
+/// host binds, address it, configure it, and find its endpoints. `None`, said, when it is not
 /// bindable or a step fails - and then the device is moved to `PARK_ADDR`.
 ///
 /// **Why a device not bound is moved (found on the T630 card, 2026-10-25).** It used to be left where it was, which
@@ -366,9 +428,9 @@ pub fn bindable(class: u8) -> bool {
 /// low-speed keyboard did not show it, because its transactions go through the hub's translator, which the stick
 /// does not see.
 ///
-/// `free` is false while another device is bound: this one is then only read and moved. `ids` is who it is, once read.
+/// `free` is its place in the table, `None` when that is full: this one is then only read and moved. `ids` is who it is, once read.
 #[allow(clippy::too_many_arguments)]
-fn try_bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32, free: bool, ids: &mut Option<u32>) -> Option<Bound> {
+fn try_bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32, free: Option<usize>, ids: &mut Option<u32>) -> Option<Bound> {
     match bind(ctx, hw, ep0, root, hub_port, gen, free, ids) {
         Ok(b) => Some(b),
         Err(at) => {
@@ -393,10 +455,10 @@ fn park(ctx: &ServiceContext, hw: &Hw, ep0: Ep, at: Where) {
     ctx.log_fmt(format_args!("ehci: the device not bound on {} did not take Set_Address({}) - it may still answer at address {}", at, PARK_ADDR, ep0.addr));
 }
 
-/// `try_bind`'s steps. `Err` carries the address the device is at when it is not bound: 0, or `BOUND_ADDR` when it
+/// `try_bind`'s steps. `Err` carries the address the device is at when it is not bound: 0, or its own when it
 /// took its address and then refused its configuration.
 #[allow(clippy::too_many_arguments)]
-fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32, free: bool, ids: &mut Option<u32>) -> Result<Bound, u8> {
+fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32, free: Option<usize>, ids: &mut Option<u32>) -> Result<Bound, u8> {
     let (mmio, dma, op, said) = (hw.mmio, hw.dma, hw.op, hw.said);
     let ctl = |ep: &Ep, setup: [u8; 8], len: usize, in_dir: bool, tries: u32| -> Option<usize> {
         for _ in 0..tries {
@@ -412,10 +474,11 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     let vid = dma.ctl.read16(DATA_BUF + 8);
     let pid = dma.ctl.read16(DATA_BUF + 10);
     *ids = Some(vid as u32 | (pid as u32) << 16);
-    if !free {
-        ctx.log_fmt(format_args!("ehci: USB device {:04x}:{:04x} on {} - another device is bound already, and this host binds one", vid, pid, at));
+    let Some(place) = free else {
+        ctx.log_fmt(format_args!("ehci: USB device {:04x}:{:04x} on {} - {} devices are bound already, which is all this host binds", vid, pid, at, MAX));
         return Err(0);
-    }
+    };
+    let addr = BOUND_ADDR + place as u8;
     // The configuration descriptor: nine bytes for its length, then all of it that fits.
     ctl(&ep0, [0x80, 0x06, 0x00, 0x02, 0, 0, 9, 0], 9, true, 5).ok_or(0)?;
     let total = (dma.ctl.read16(DATA_BUF + 2) as usize).clamp(9, CONFIG_MAX);
@@ -423,10 +486,10 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     let got = ctl(&ep0, [0x80, 0x06, 0x00, 0x02, 0, 0, tlo, thi], total, true, 5).ok_or(0)?;
     let cfg = dma.ctl.read8(DATA_BUF + 5);
     let mut b = Bound {
-        vid, pid, gen, ep0: Ep { addr: BOUND_ADDR, ..ep0 }, root, hub_port,
-        in_addr: 0, in_mps: 0, outs: [0; 4], out_mps: [0; 4], n_out: 0, in_toggle: 0, out_toggle: [0; 4], res: None,
+        vid, pid, gen, ep0: Ep { addr, ..ep0 }, root, hub_port,
+        bulk_in: Pipe::NONE, int_in: Pipe::NONE, outs: [0; 4], out_mps: [0; 4], n_out: 0, out_toggle: [0; 4], res: None,
     };
-    // The first interface (alternate setting 0), and the bulk endpoints that follow it until the next interface.
+    // The first interface (alternate setting 0), and the bulk and interrupt endpoints that follow it until the next interface.
     let (mut class, mut seen_iface, mut o) = (None, false, 0usize);
     while o + 2 <= got {
         let len = dma.ctl.read8(DATA_BUF + o) as usize;
@@ -443,15 +506,14 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
                     class = Some(dma.ctl.read8(DATA_BUF + o + 5));
                 }
             }
-            0x05 if seen_iface && o + 7 <= got && dma.ctl.read8(DATA_BUF + o + 3) & 0x03 == 0x02 => {
+            0x05 if seen_iface && o + 7 <= got && dma.ctl.read8(DATA_BUF + o + 3) & 0x02 != 0 => {
+                let interrupt = dma.ctl.read8(DATA_BUF + o + 3) & 0x01 != 0;
                 let addr = dma.ctl.read8(DATA_BUF + o + 2);
                 let mps = dma.ctl.read16(DATA_BUF + o + 4) & 0x7FF;
                 if addr & 0x80 != 0 {
-                    if b.in_addr == 0 {
-                        b.in_addr = addr;
-                        b.in_mps = mps;
-                    }
-                } else if (b.n_out as usize) < b.outs.len() {
+                    let pipe = if interrupt { &mut b.int_in } else { &mut b.bulk_in };
+                    if pipe.addr == 0 { *pipe = Pipe { addr, mps, ..Pipe::NONE }; }
+                } else if !interrupt && (b.n_out as usize) < b.outs.len() {
                     b.outs[b.n_out as usize] = addr;
                     b.out_mps[b.n_out as usize] = mps;
                     b.n_out += 1;
@@ -468,18 +530,18 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
             vid, pid, at, class));
         return Err(0);
     }
-    if ctl(&ep0, [0x00, 0x05, BOUND_ADDR, 0, 0, 0, 0, 0], 0, false, 5).is_none() {
+    if ctl(&ep0, [0x00, 0x05, addr, 0, 0, 0, 0, 0], 0, false, 5).is_none() {
         ctx.log_fmt(format_args!("ehci: USB device {:04x}:{:04x} on {} did not take Set_Address - not bound", vid, pid, at));
         return Err(0);
     }
     delay::hold_parked(ctx, RECOVERY); // SetAddress recovery (>= 2 ms)
     if ctl(&b.ep0, [0x00, 0x09, cfg, 0, 0, 0, 0, 0], 0, false, 5).is_none() {
         ctx.log_fmt(format_args!("ehci: USB device {:04x}:{:04x} on {} did not take Set_Configuration - not bound", vid, pid, at));
-        return Err(BOUND_ADDR);
+        return Err(addr);
     }
     ctx.log_fmt(format_args!(
-        "ehci: USB device {:04x}:{:04x} on {} bound for a driver of its own - {} speed, address {}, interface class {:#04x}, bulk IN {:#04x}, {} bulk OUT",
-        vid, pid, at, match ep0.speed { 2 => "high", 1 => "low", _ => "full" }, BOUND_ADDR, class, b.in_addr, b.n_out));
+        "ehci: USB device {:04x}:{:04x} on {} bound for a driver of its own - {} speed, address {}, interface class {:#04x}, bulk IN {:#04x}, {} bulk OUT, interrupt IN {:#04x}",
+        vid, pid, at, match ep0.speed { 2 => "high", 1 => "low", _ => "full" }, addr, class, b.bulk_in.addr, b.n_out, b.int_in.addr));
     Ok(b)
 }
 
@@ -502,8 +564,8 @@ fn info(b: &Bound, out: &mut [u8]) -> usize {
     out[w] = b.root;
     out[w + 1] = b.hub_port;
     out[w + 2] = b.ep0.addr;
-    out[w + 3] = b.in_addr;
-    out[w + 4..w + 6].copy_from_slice(&b.in_mps.to_le_bytes());
+    out[w + 3] = b.bulk_in.addr;
+    out[w + 4..w + 6].copy_from_slice(&b.bulk_in.mps.to_le_bytes());
     out[w + 6] = b.n_out;
     out[w + 7..w + 7 + b.n_out as usize].copy_from_slice(&b.outs[..b.n_out as usize]);
     w + 7 + b.n_out as usize
@@ -528,7 +590,7 @@ fn control_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, p: &[u8], tries: u3
         if let Some(n) = control_data(ctx, hw.mmio, hw.dma, hw.op, hw.said, &b.ep0, &setup, len, in_dir, data) {
             out[1] = usbfn::ST_OK;
             if !in_dir {
-                cleared_halt(b, &setup);
+                restarted(b, &setup);
                 return 2;
             }
             let n = n.min(len);
@@ -543,18 +605,19 @@ fn control_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, p: &[u8], tries: u3
     2
 }
 
-/// A `CLEAR_FEATURE(ENDPOINT_HALT)` the driver sent to one of the bulk endpoints resets that endpoint's data toggle on
-/// the device (USB 2.0 9.4.5), so this host's record of it starts at DATA0 again, or the next transfer is ignored.
-fn cleared_halt(b: &mut Bound, setup: &[u8; 8]) {
-    if setup[0] != 0x02 || setup[1] != 0x01 || setup[2] != 0 || setup[3] != 0 {
+/// A request of the driver's that makes the device start an endpoint's data toggle at DATA0 again (USB 2.0 9.1.1.5, 9.4.5), so
+/// this host's record starts there too, or the next transfer is ignored: `CLEAR_FEATURE(ENDPOINT_HALT)` one endpoint,
+/// `SET_CONFIGURATION` and `SET_INTERFACE` all of them.
+fn restarted(b: &mut Bound, setup: &[u8; 8]) {
+    let all = matches!(setup[..2], [0x00, 0x09] | [0x01, 0x0B]);
+    if !all && (setup[..4] != [0x02, 0x01, 0, 0] || setup[4] == 0) {
         return;
     }
-    let ep = setup[4];
-    if ep != 0 && ep == b.in_addr {
-        b.in_toggle = 0;
+    for p in [&mut b.bulk_in, &mut b.int_in] {
+        if p.addr != 0 && (all || p.addr == setup[4]) { p.restart(); }
     }
     for i in 0..b.n_out as usize {
-        if b.outs[i] == ep {
+        if all || b.outs[i] == setup[4] {
             b.out_toggle[i] = 0;
         }
     }
@@ -570,7 +633,7 @@ fn bulk_out_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, p: &[u8]) -> u8 {
     for (k, &v) in data.iter().enumerate() {
         hw.dma.bulk.write8(BULK_OUT_BUF + k, v);
     }
-    match bulk(ctx, hw, b, b.outs[i], b.out_mps[i], b.out_toggle[i], false, data.len(), BULK_OUT_WAIT) {
+    match bulk_out(ctx, hw, b, i, data.len()) {
         Ok((n, t)) if n == data.len() => {
             b.out_toggle[i] = t;
             usbfn::ST_OK
@@ -583,91 +646,135 @@ fn bulk_out_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, p: &[u8]) -> u8 {
     }
 }
 
-/// `OP_BULK_IN`: what the device sends within `BULK_IN_WAIT`, nothing included. Fills `out[1..]`.
-fn bulk_in_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, out: &mut [u8]) -> usize {
-    if b.in_addr == 0 {
+/// `OP_BULK_IN` or `OP_INTERRUPT_IN`: what the device at place `i` sends within `IN_WAIT`, nothing included. Fills `out[1..]`.
+fn in_req(ctx: &ServiceContext, hw: &Hw, i: usize, b: &mut Bound, interrupt: bool, out: &mut [u8]) -> usize {
+    let ep0 = b.ep0;
+    let base = i * PIPE_STRIDE;
+    let (pipe, qh, part, buf, max) = if interrupt {
+        (&mut b.int_in, base + PIPE_INT, &hw.dma.pipes, base + PIPE_INT_BUF, usbfn::INTERRUPT_MAX)
+    } else {
+        (&mut b.bulk_in, base + PIPE_BULK, &hw.dma.ins, i * 0x1000, usbfn::BULK_IN_MAX)
+    };
+    let got = if pipe.addr == 0 { Err(()) } else { take_in(ctx, hw, &ep0, pipe, qh, part.phys_at(buf) as u32, max) };
+    let Ok(n) = got else {
         out[1] = usbfn::ST_FAILED;
         return 2;
+    };
+    out[1] = usbfn::ST_OK;
+    for (k, o) in out[2..2 + n].iter_mut().enumerate() {
+        *o = part.read8(buf + k);
     }
-    match bulk(ctx, hw, b, b.in_addr, b.in_mps, b.in_toggle, true, usbfn::BULK_IN_MAX, BULK_IN_WAIT) {
-        Ok((n, t)) => {
-            b.in_toggle = t;
-            out[1] = usbfn::ST_OK;
-            for (i, o) in out[2..2 + n].iter_mut().enumerate() {
-                *o = hw.dma.bulk.read8(BULK_IN_BUF + i);
-            }
-            2 + n
-        }
-        Err(()) => {
-            out[1] = usbfn::ST_FAILED;
-            2
-        }
-    }
+    2 + n
 }
 
-/// One bulk transfer of up to `len` bytes on endpoint `ep_addr` (its direction in bit 7) of the bound device, with
-/// data toggle `toggle`, given `budget` to finish. `Ok((bytes moved, next toggle))`; a transfer the device has not
-/// finished in time is stopped and what moved is counted, so an IN with nothing to send is `Ok((0, toggle))`. `Err`
-/// when the endpoint halted or the bus failed it.
-///
-/// The queue head is built fresh for each transfer with the toggle taken from the descriptor (DTC), as `control`
-/// builds its own, so nothing about the endpoint lives in the controller between transfers: the toggle is this
-/// driver's, read back from the descriptor the controller retired - or, for one stopped part way, from the queue
-/// head's overlay, which is where the controller keeps a transfer in progress.
-fn bulk(ctx: &ServiceContext, hw: &Hw, b: &Bound, ep_addr: u8, mps: u16, toggle: u32, in_dir: bool, len: usize,
-        budget: Budget) -> Result<(usize, u32), ()> {
-    let (mmio, op, part) = (hw.mmio, hw.op, &hw.dma.bulk);
-    // Not while the controller may be walking the last one, as in `control_data`.
-    stop_async(ctx, mmio, op);
-    for off in (0..BULK_QTD + QTD_BYTES).step_by(4) {
-        part.write32(off, 0);
+/// Fill the queue head at `qh` of `part`, its overlay empty and pointing at the descriptor `PIPE_QTD` after it, and that descriptor for
+/// one transfer of `len` bytes at physical `buf` on endpoint `ep_addr` (its direction in bit 7). The controller must not be walking it.
+#[allow(clippy::too_many_arguments)]
+fn arm(part: &godspeed::driver::Part, qh: usize, ep: &Ep, ep_addr: u8, mps: u16, toggle: u32, len: usize, buf: u32) {
+    for off in (0..PIPE_QTD + QTD_BYTES).step_by(4) {
+        part.write32(qh + off, 0);
     }
-    let qh = part.phys_at(BULK_QH) as u32;
-    let qtd = part.phys_at(BULK_QTD) as u32;
-    let buf = part.phys_at(if in_dir { BULK_IN_BUF } else { BULK_OUT_BUF }) as u32;
-    let ep = &b.ep0;
+    let qtd = qh + PIPE_QTD;
+    let (qh_phys, qtd_phys) = (part.phys_at(qh) as u32, part.phys_at(qtd) as u32);
     // Endpoint characteristics: address, endpoint number, speed, DTC (toggle from the descriptor), head of the
     // reclamation list, packet size. C stays 0 - it is for a control endpoint - and NakCnt reload 0 keeps a NAKing
     // endpoint retried until the deadline. Capabilities: Mult 1, and below a hub its translator, as `control` sets it.
-    part.write32(BULK_QH, (qh & !0x1F) | (1 << 1));
-    part.write32(BULK_QH + 0x04, (ep.addr as u32 & 0x7F) | ((ep_addr as u32 & 0x0F) << 8) | (ep.speed << 12)
+    part.write32(qh, (qh_phys & !0x1F) | (1 << 1));
+    part.write32(qh + 0x04, (ep.addr as u32 & 0x7F) | ((ep_addr as u32 & 0x0F) << 8) | (ep.speed << 12)
         | (1 << 14) | (1 << 15) | ((mps as u32 & 0x7FF) << 16));
-    part.write32(BULK_QH + 0x08, (1 << 30) | ((ep.hub_addr as u32 & 0x7F) << 16) | ((ep.port as u32 & 0x7F) << 23));
-    part.write32(BULK_QH + 0x10, qtd & !0x1F);
-    part.write32(BULK_QH + 0x14, 1);
-    let pid = if in_dir { 1u32 } else { 0 };
-    part.write32(BULK_QTD, 1);
-    part.write32(BULK_QTD + 0x04, 1);
-    part.write32(BULK_QTD + 0x08,
+    part.write32(qh + 0x08, (1 << 30) | ((ep.hub_addr as u32 & 0x7F) << 16) | ((ep.port as u32 & 0x7F) << 23));
+    part.write32(qh + 0x10, qtd_phys & !0x1F);
+    part.write32(qh + 0x14, 1);
+    let pid = (ep_addr >> 7) as u32;
+    part.write32(qtd, 1);
+    part.write32(qtd + 0x04, 1);
+    part.write32(qtd + 0x08,
         QTD_ACTIVE | (pid << 8) | (3 << 10) | (1 << 15) | ((len as u32) << 16) | ((toggle & 1) << 31));
-    // One buffer pointer: every transfer fits in its page (`BULK_BYTES`), so the other four stay 0, never pointing
-    // past this part.
-    part.write32(BULK_QTD + 0x0C, buf);
-    point_async(ctx, mmio, op, qh);
+    // One buffer pointer: every transfer fits in its page, so the other four stay 0, never pointing past this part.
+    part.write32(qtd + 0x0C, buf);
+}
+
+/// Run the armed queue head at `qh` of `part` until its transfer ends or `budget` is spent. The descriptor's token when it ended; `None`
+/// leaves the schedule stopped and the queue head holding the transfer.
+fn run(ctx: &ServiceContext, hw: &Hw, part: &godspeed::driver::Part, qh: usize, budget: Budget) -> Option<u32> {
+    let (mmio, op) = (hw.mmio, hw.op);
+    let tok = qh + PIPE_QTD + 0x08;
+    point_async(ctx, mmio, op, part.phys_at(qh) as u32);
     mmio.write32(op + OP_USBCMD, mmio.read32(op + OP_USBCMD) | CMD_IAAD);
     wait_reg(ctx, mmio, op + OP_USBSTS, STS_IAA, true);
     mmio.write32(op + OP_USBSTS, STS_IAA);
-    let done = await_hw(ctx, budget, || part.read32(BULK_QTD + 0x08) & QTD_ACTIVE == 0);
-    if done {
-        let tok = part.read32(BULK_QTD + 0x08);
-        if tok & (QTD_HALTED | QTD_ERRMASK) != 0 {
-            return Err(());
+    if !await_hw(ctx, budget, || part.read32(tok) & QTD_ACTIVE == 0) {
+        stop_async(ctx, mmio, op); // and it may have ended on the way
+    }
+    Some(part.read32(tok)).filter(|t| t & QTD_ACTIVE == 0)
+}
+
+/// Bytes a token says are left.
+fn left(tok: u32) -> usize { ((tok >> 16) & 0x7FFF) as usize }
+
+/// What endpoint `p` of the device at `ep0` sends within `IN_WAIT`, into the page at physical `buf`: how many bytes, 0 for nothing yet.
+/// `Err` when the endpoint halted or the bus failed it.
+///
+/// The toggle is this driver's, read back from the descriptor the controller retired. Below the hub's translator a transfer is ONE
+/// packet, so that one part way holds nothing yet; straight on the bus it is as much as fits, and what came before the device stopped
+/// is taken from the queue head's overlay, where the controller keeps a transfer in progress.
+#[allow(clippy::too_many_arguments)]
+fn take_in(ctx: &ServiceContext, hw: &Hw, ep0: &Ep, p: &mut Pipe, qh: usize, buf: u32, max: usize) -> Result<usize, ()> {
+    let part = &hw.dma.pipes;
+    // Not while the controller may be walking the last one, as in `control_data`.
+    stop_async(ctx, hw.mmio, hw.op);
+    let len = match p.armed {
+        Some(n) => n as usize,
+        None => {
+            let n = if ep0.speed == 2 { max } else { max.min(p.mps as usize) };
+            arm(part, qh, ep0, p.addr, p.mps, p.toggle, n, buf);
+            p.armed = Some(n as u16);
+            n
         }
-        return Ok((len - ((tok >> 16) & 0x7FFF) as usize, tok >> 31));
-    }
-    // Not finished in time: stop the schedule, so the controller lets go of the transfer, then count what moved from
-    // the overlay - where the transfer in progress is kept - and leave the descriptor inactive.
-    stop_async(ctx, mmio, op);
-    let current = part.read32(BULK_QH + 0x0C) & !0x1F;
-    let over = part.read32(BULK_QH + 0x18);
-    part.write32(BULK_QTD + 0x08, part.read32(BULK_QTD + 0x08) & !QTD_ACTIVE);
-    if current != qtd & !0x1F || over & QTD_ACTIVE == 0 {
-        return Ok((0, toggle));
-    }
-    if over & (QTD_HALTED | QTD_ERRMASK) != 0 {
+    };
+    let done = run(ctx, hw, part, qh, IN_WAIT);
+    let tok = match done {
+        Some(t) => t,
+        None => {
+            // The overlay is the transfer's only once the controller has taken it up.
+            let over = part.read32(qh + 0x18);
+            let taken = part.read32(qh + 0x0C) & !0x1F == part.phys_at(qh + PIPE_QTD) as u32 & !0x1F;
+            if !taken || (over & QTD_HALTED == 0 && left(over) == len) {
+                return Ok(0);
+            }
+            over
+        }
+    };
+    p.armed = None;
+    // Halted is the failure. An error bit beside a finished transfer is one the controller tried again and got over.
+    if tok & QTD_HALTED != 0 {
         return Err(());
     }
-    Ok((len - ((over >> 16) & 0x7FFF) as usize, over >> 31))
+    p.toggle = tok >> 31;
+    Ok(len.saturating_sub(left(tok)))
+}
+
+/// One bulk transfer of the `len` bytes in the bulk part's buffer to the device's `i`th bulk OUT. `Ok((bytes moved, next toggle))`;
+/// one the device has not finished in time is stopped, and what moved is counted. `Err` when the endpoint halted or the bus failed it.
+fn bulk_out(ctx: &ServiceContext, hw: &Hw, b: &Bound, i: usize, len: usize) -> Result<(usize, u32), ()> {
+    let part = &hw.dma.bulk;
+    // Not while the controller may be walking the last one, as in `control_data`.
+    stop_async(ctx, hw.mmio, hw.op);
+    arm(part, BULK_QH, &b.ep0, b.outs[i], b.out_mps[i], b.out_toggle[i], len, part.phys_at(BULK_OUT_BUF) as u32);
+    let tok = match run(ctx, hw, part, BULK_QH, BULK_OUT_WAIT) {
+        Some(t) => t,
+        None => {
+            let over = part.read32(BULK_QH + 0x18);
+            if part.read32(BULK_QH + 0x0C) & !0x1F != part.phys_at(BULK_QH + PIPE_QTD) as u32 & !0x1F || over & QTD_ACTIVE == 0 {
+                return Ok((0, b.out_toggle[i]));
+            }
+            over
+        }
+    };
+    if tok & QTD_HALTED != 0 {
+        return Err(());
+    }
+    Ok((len.saturating_sub(left(tok)), tok >> 31))
 }
 
 /// Stop the async schedule and wait until the controller says it has.

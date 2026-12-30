@@ -752,14 +752,12 @@ pub fn announce(ctx: &ServiceContext, radio: Option<&Radio>) {
 /// there is nothing to start (none today: every image with `xhci` embeds `wifi-usb` since section 27 of
 /// `docs/wifi-usb.md`).
 pub fn report_device(ctx: &ServiceContext, radio: Option<&Radio>) {
-    let r = match radio {
-        Some(r) => usbdev::Report { present: true, gen: r.gen, vid: r.vid(), pid: r.pid(), host: usbdev::HOST_XHCI },
-        None => usbdev::Report { present: false, gen: 0, vid: 0, pid: 0, host: usbdev::HOST_XHCI },
-    };
-    let msg = Message::from_bytes(&usbdev::encode(&r));
+    let r = usbdev::Report::one(usbdev::HOST_XHCI, radio.map(|r| usbdev::Bound { gen: r.gen, vid: r.vid(), pid: r.pid() }));
+    let (b, n) = usbdev::encode(&r);
+    let msg = Message::from_bytes(&b[..n]);
     let sent = gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok()
         || (gs::cap::reacquire(ctx, SUPERVISOR) && gs::ipc::try_send(ctx, SUPERVISOR, &msg).is_ok());
-    if !sent && r.present {
+    if !sent && radio.is_some() {
         ctx.log("xhci: could not report the WiFi dongle to the supervisor - its driver will not be started until the next report");
     }
 }

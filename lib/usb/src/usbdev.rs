@@ -4,19 +4,24 @@
 //!
 //! The host reports FACTS - present or not, VID:PID, how many times it has bound one - and never names a
 //! driver: which driver a device gets is the supervisor's table. Sent with `try_send` and never answered,
-//! so a host never waits on the supervisor (8.9). Each report is the host's whole state for that device,
+//! so a host never waits on the supervisor (8.9). Each report is the host's whole state, every device it has bound,
 //! not a change, so a duplicate is harmless and a lost one is corrected by the next.
 //!
 //! Moved here from the SDK on 2026-12-08 with the HID decoding: the format is the USB hosts' and the
 //! supervisor's, a domain protocol rather than the kernel's (docs/driver-library.md).
 
-/// The report's opcode, after `supcmd::MARKER`: `[MARKER, REPORT, present, gen(4 LE), vid(2 LE), pid(2 LE), host]`.
+/// The report's opcode, after `supcmd::MARKER`: `[MARKER, REPORT, host, count, (gen(4 LE), vid(2 LE), pid(2 LE))*]`.
 pub const REPORT: u8 = b'U';
 /// Supervisor to host, one byte and no reply capability: send your report again. How a respawned
 /// supervisor learns what is attached (6.2). In the host's request space beside `usbfn`'s ops (0x20 up),
 /// clear of them and of every block and net op.
 pub const ASK: u8 = 0x26;
-pub const LEN: usize = 12;
+/// The most devices one host binds for drivers of their own (`docs/usb-device-capability-design.md`, 6).
+pub const MAX: usize = 8;
+const HEAD: usize = 4;
+const ENTRY: usize = 8;
+/// The longest report.
+pub const LEN_MAX: usize = HEAD + MAX * ENTRY;
 
 /// Supervisor to host, `[DRIVER, gen (4 LE)]` with a capability to send to the driver it started for that binding: the host gives that
 /// driver the device's own capability (`docs/usb-device-capability-design.md`). Taken only from a sender the kernel says holds
@@ -55,32 +60,69 @@ pub fn host_name(host: u8) -> Option<&'static str> {
     }
 }
 
-/// One report. `gen` counts every bind on that host, so the same dongle bound again - a replug, or the
+/// One device a host has bound. `gen` counts every bind on that host, so the same dongle bound again - a replug, or the
 /// host re-enumerating it - reads differently from the same dongle still bound.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Report {
-    pub present: bool,
+pub struct Bound {
     pub gen: u32,
     pub vid: u16,
     pub pid: u16,
-    /// The host it is from (`HOST_*`).
-    pub host: u8,
 }
 
-pub fn encode(r: &Report) -> [u8; LEN] {
-    let mut b = [0u8; LEN];
+/// One report: every device the host has bound, in the order it bound them in its table.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Report {
+    /// The host it is from (`HOST_*`).
+    pub host: u8,
+    dev: [Option<Bound>; MAX],
+}
+
+impl Report {
+    pub const fn new(host: u8) -> Self { Report { host, dev: [None; MAX] } }
+
+    /// A host that binds one device at most.
+    pub fn one(host: u8, dev: Option<Bound>) -> Self {
+        let mut r = Report::new(host);
+        r.dev[0] = dev;
+        r
+    }
+
+    /// Add a device; `false` when there is no room.
+    pub fn push(&mut self, b: Bound) -> bool {
+        match self.dev.iter_mut().find(|d| d.is_none()) {
+            Some(d) => { *d = Some(b); true }
+            None => false,
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Bound> { self.dev.iter().flatten() }
+
+    /// The binding of the first `(vid, pid)` this host has, if any.
+    pub fn of(&self, id: (u16, u16)) -> Option<&Bound> { self.iter().find(|b| (b.vid, b.pid) == id) }
+
+    /// Is binding `gen` in it?
+    pub fn has(&self, gen: u32) -> bool { self.iter().any(|b| b.gen == gen) }
+}
+
+/// The message, and its length.
+pub fn encode(r: &Report) -> ([u8; LEN_MAX], usize) {
+    let mut b = [0u8; LEN_MAX];
     b[0] = godspeed_supcmd::supcmd::MARKER;
     b[1] = REPORT;
-    b[2] = r.present as u8;
-    b[3..7].copy_from_slice(&r.gen.to_le_bytes());
-    b[7..9].copy_from_slice(&r.vid.to_le_bytes());
-    b[9..11].copy_from_slice(&r.pid.to_le_bytes());
-    b[11] = r.host;
-    b
+    b[2] = r.host;
+    let mut at = HEAD;
+    for d in r.iter() {
+        b[at..at + 4].copy_from_slice(&d.gen.to_le_bytes());
+        b[at + 4..at + 6].copy_from_slice(&d.vid.to_le_bytes());
+        b[at + 6..at + 8].copy_from_slice(&d.pid.to_le_bytes());
+        at += ENTRY;
+        b[3] += 1;
+    }
+    (b, at)
 }
 
 /// A host's report on the USB DISK it serves: `[MARKER, STORAGE, present, host]`. Separate from [`Report`],
-/// which is the one vendor-specific device a host binds for a driver of its own: a disk is bound INSIDE its
+/// which is the devices a host binds for drivers of their own: a disk is bound INSIDE its
 /// host, which serves its blocks over IPC, and nothing is started for it. What the supervisor does with it is
 /// grant the system's storage driver that host as a peer, and only while the host has a disk bound
 /// (`docs/driver-library.md`, "`block-driver`'s USB host from the device report", decided 2026-12-06). Its
@@ -104,14 +146,18 @@ pub fn decode_storage(p: &[u8]) -> Option<(bool, u8)> {
 
 /// `None` for anything that is not exactly a report.
 pub fn decode(p: &[u8]) -> Option<Report> {
-    if p.len() != LEN || p[0] != godspeed_supcmd::supcmd::MARKER || p[1] != REPORT || p[2] > 1 || host_name(p[11]).is_none() {
+    let (&[marker, op, host, count], rest) = p.split_first_chunk::<HEAD>()?;
+    if marker != godspeed_supcmd::supcmd::MARKER || op != REPORT || host_name(host).is_none()
+        || count as usize > MAX || rest.len() != count as usize * ENTRY {
         return None;
     }
-    Some(Report {
-        present: p[2] == 1,
-        gen: u32::from_le_bytes([p[3], p[4], p[5], p[6]]),
-        vid: u16::from_le_bytes([p[7], p[8]]),
-        pid: u16::from_le_bytes([p[9], p[10]]),
-        host: p[11],
-    })
+    let mut r = Report::new(host);
+    for (d, e) in r.dev.iter_mut().zip(rest.chunks_exact(ENTRY)) {
+        *d = Some(Bound {
+            gen: u32::from_le_bytes([e[0], e[1], e[2], e[3]]),
+            vid: u16::from_le_bytes([e[4], e[5]]),
+            pid: u16::from_le_bytes([e[6], e[7]]),
+        });
+    }
+    Some(r)
 }

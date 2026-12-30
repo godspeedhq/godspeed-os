@@ -98,13 +98,13 @@ pub use gs::driver::bus::wire::NOTE_BULK_IN;
 /// a host that cannot (`xhci` and `ehci`, which do not take it).
 pub use gs::driver::bus::wire::OP_REPLUG;
 
-/// Is `op` a request a driver sends its host - `OP_INFO` to `OP_SYNC`, and `OP_REPLUG`? Every host that links this
+/// Is `op` a request a driver sends its host - `OP_INFO` to `OP_SYNC`, `OP_REPLUG` and `OP_INTERRUPT_IN`? Every host that links this
 /// crate routes by this and by nothing else (`ehci`, which does not, writes the same range out), so a new op cannot fall into another protocol's range. `OP_REPLUG` did: `dwc2`
 /// routed `OP_INFO..=OP_SYNC` here and everything above 0x10 to the network, whose answer to an op it does not
 /// know is `[op, 0]` - and 0 is `ST_OK`, so a driver was told its dongle was being reset and nothing was
 /// (Pi 2, 2026-10-22).
 pub fn is_request(op: u8) -> bool {
-    (OP_INFO..=OP_SYNC).contains(&op) || op == OP_REPLUG
+    (OP_INFO..=OP_SYNC).contains(&op) || op == OP_REPLUG || op == gs::driver::bus::wire::OP_INTERRUPT_IN
 }
 
 // 0x29 is NOT free in this range: `dwc2` receives the USB interrupt as the one-byte message `[0x29]`, told

@@ -301,6 +301,7 @@ gs driver::bus method UsbDevice::fn control_out_once(&self,_:[u8;8],_:&[u8])->Re
 gs driver::bus method UsbDevice::fn granted(_:&'a ServiceContext)->Option<UsbDevice<'a>>
 gs driver::bus method UsbDevice::fn host(&self)->&'static str
 gs driver::bus method UsbDevice::fn info(&self)->Result<Bound,UsbError>
+gs driver::bus method UsbDevice::fn interrupt_in(&self,_:&mut[u8])->Result<usize,UsbError>
 gs driver::bus method UsbDevice::fn place(&self)->Option<Place>
 gs driver::bus method UsbDevice::fn replug(&self)->Result<(),UsbError>
 gs driver::bus method UsbDevice::fn take_held(&self)->Option<crate::ipc::Request>

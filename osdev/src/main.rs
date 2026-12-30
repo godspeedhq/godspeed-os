@@ -4242,7 +4242,7 @@ fn run_cores_test() {
 }
 
 /// `osdev test driver-packages`: a driver package that takes a device over from a GodspeedOS driver (`kind-nic`), one
-/// that drives a USB device through `xhci` (`kind-usb`), one through `ehci` (`kind-stick`), and the RTL8168 card's
+/// that drives a USB device through `xhci` (`kind-usb`), two through `ehci` at once (`kind-stick`, `kind-uas`), and the RTL8168 card's
 /// package refusing QEMU's e1000 (`kind-rtl`), and a package that asks for the system-only `pci_cfg` refused at install
 /// (`kind-cfg`) (`shell_test::run_driver_packages`). Five fixtures, on a disk of their own.
 fn run_driver_packages_test() {
@@ -4274,8 +4274,11 @@ fn run_driver_packages_test() {
         gsfs_add_file_in(persist, "users/default", f, &bytes);
     }
     // That one is full too.
-    let thief = std::fs::read("osdev/fixtures/usb-thief-0.1.0.gsp").expect("osdev/fixtures/usb-thief-0.1.0.gsp");
-    gsfs_add_file_in(persist, "users", "usb-thief-0.1.0.gsp", &thief);
+    for f in ["usb-thief-0.1.0.gsp", "kind-uas-0.1.0.gsp"] {
+        let path = format!("osdev/fixtures/{f}");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        gsfs_add_file_in(persist, "users", f, &bytes);
+    }
     crate::shell_test::run_driver_packages(&image_path, persist, 2);
 }
 

@@ -248,7 +248,7 @@ struct Entry {
     /// The USB device its contract NAMES, kept when it gives the device back: a replug finds the package by it, and
     /// starts it again (`usb_report`).
     usb_named: Option<(u16, u16)>,
-    /// The binding its host was asked to give it (`usbdev::Report::gen`), where the host gives each driver a capability
+    /// The binding its host was asked to give it (`usbdev::Bound::gen`), where the host gives each driver a capability
     /// (`usbdev::by_capability`); 0 for none. Another binding of the same device is one it cannot reach.
     usb_gen: u32,
     /// The running version's contract declares `handover`: it can hand its state to a successor and end.
@@ -359,14 +359,16 @@ pub struct Installed {
     /// A built-in driver an installed package has just given its device back to, for the reconcile sweep to say
     /// why it starts it - not a death notice it missed (`returned`).
     returned: Option<&'static str>,
-    /// The device each USB host has bound for a driver of its own, as it last reported: (vendor, product), by the
-    /// host's number (`usbdev::HOST_*`). A PC has two such hosts, and one saying it has nothing says nothing of the other.
-    usb_attached: [Option<(u16, u16)>; usbdev::HOSTS],
-    /// ...and that binding's number.
-    usb_binding: [u32; usbdev::HOSTS],
+    /// What each USB host has bound for drivers of their own, as it last reported, by the host's number
+    /// (`usbdev::HOST_*`). A PC has two such hosts, and one saying it has nothing says nothing of the other.
+    usb: [usbdev::Report; usbdev::HOSTS],
     /// The kernel's `NIC` kind is a PCI ethernet controller here (`crate::in_tree_driver_of`). Asked once, at start.
     nic_on_bus: bool,
 }
+
+/// No USB host has reported anything yet.
+pub const NO_USB: [usbdev::Report; usbdev::HOSTS] =
+    [usbdev::Report::new(usbdev::HOST_DWC2), usbdev::Report::new(usbdev::HOST_XHCI), usbdev::Report::new(usbdev::HOST_EHCI)];
 
 /// How long the boot read waits for `fs` to answer before it says it gave up. `fs` mounts, and replays its
 /// journal, after the supervisor is ready; on a USB stick that is seconds, and a read asked before it is
@@ -383,7 +385,7 @@ impl Installed {
         let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
-        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], usb_binding: [0; usbdev::HOSTS], nic_on_bus }
+        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, returned: None, usb: NO_USB, nic_on_bus }
     }
 
     /// The built-in driver of the device `key` ([`device_key`]) on this machine: of a PCI class
@@ -532,7 +534,7 @@ impl Installed {
 
     /// The host that has `dev` bound, as it last reported - `None` while none has it.
     fn host_of(&self, dev: (u16, u16)) -> Option<u8> {
-        self.usb_attached.iter().position(|&a| a == Some(dev)).map(|h| h as u8)
+        self.usb.iter().position(|r| r.of(dev).is_some()).map(|h| h as u8)
     }
 
     /// The built-in driver of USB device `dev` where it is bound: one wired to the host that has it, or - while no
@@ -573,28 +575,29 @@ impl Installed {
         }
     }
 
-    /// USB host `host` reported what it has bound for a driver of its own (`usbdev`). True when an installed package
-    /// drives that device - it is started now if it is not running, and the caller starts no built-in driver for it.
-    /// The device this host had before and has no more - unplugged, or replaced by another - has its installed driver
+    /// A USB host reported what it has bound for drivers of their own (`usbdev`).
+    /// A device this host had before and has no more - unplugged, or replaced by another - has its installed driver
     /// stopped, and kept installed, to be started again when its device returns: on THIS host's word only, so a
     /// report from one host never stops the driver of a device bound on the other.
-    pub fn usb_report(&mut self, ctx: &ServiceContext, host: u8, present: bool, gen: u32, vid: u16, pid: u16) -> bool {
-        let Some(slot) = self.usb_attached.get_mut(host as usize) else { return false };
-        let before = *slot;
-        let now = present.then_some((vid, pid));
-        *slot = now;
-        self.usb_binding[host as usize] = if present { gen } else { 0 };
-        if let Some(gone) = before.filter(|&d| Some(d) != now && self.host_of(d).is_none()) {
+    pub fn usb_report(&mut self, ctx: &ServiceContext, now: usbdev::Report) {
+        let Some(slot) = self.usb.get_mut(now.host as usize) else { return };
+        let before = core::mem::replace(slot, now);
+        for d in before.iter().map(|b| (b.vid, b.pid)).filter(|&d| self.host_of(d).is_none()) {
             for x in self.e.iter().flatten() {
-                if x.usb_named == Some(gone) && alive(ctx, x.name()) {
+                if x.usb_named == Some(d) && alive(ctx, x.name()) {
                     let _ = ctx.kill(x.name());
                     ctx.log_fmt(format_args!("supervisor: installed {} stopped - its USB device is not attached", x.name()));
                 }
             }
         }
-        if !present {
-            return false;
-        }
+    }
+
+    /// Host `host` has bound a device it had not bound before, or bound it afresh. True when an installed package
+    /// drives that device - it is started now if it is not running, and the caller starts no built-in driver for it.
+    pub fn usb_arrived(&mut self, ctx: &ServiceContext, host: u8, dev: usbdev::Bound) -> bool {
+        let usbdev::Bound { gen, vid, pid } = dev;
+        // Of two alike, a package drives the first: this is the other.
+        if self.usb.get(host as usize).and_then(|r| r.of((vid, pid))) != Some(&dev) { return false; }
         let Some(i) = self.e.iter().position(|x| x.is_some_and(|x| x.usb_named == Some((vid, pid)))) else { return false };
         let Some(mut e) = self.e[i] else { return false };
         if alive(ctx, e.name()) {
@@ -1004,7 +1007,7 @@ impl Installed {
             };
             let host = usbdev::host_name(h).unwrap_or("xhci");
             // Or its host gives it a capability to the device alone, once it runs (`give_usb`), and is not its peer.
-            if usbdev::by_capability(h) { usb_by_cap = Some((host, self.usb_binding[h as usize])); }
+            if usbdev::by_capability(h) { usb_by_cap = Some((host, self.usb[h as usize].of((vid, pid)).map_or(0, |b| b.gen))); }
             else if np < peers.len() && !peers[..np].contains(&host) { peers[np] = host; np += 1; }
             // Its host's answers and notices arrive as messages, so it needs an endpoint of its own to receive them.
             req.flags |= SPAWN_FLAG_REQ_RECV;

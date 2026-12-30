@@ -23,7 +23,7 @@
 //!   E3  root ports → rate-matching hub enumeration
 //!   E4  address the keyboard via split transactions
 //!   E5  poll the interrupt endpoint, decode HID, push keystrokes
-//!   B1  bind one vendor-specific device for an installed driver package (`bound.rs`, 2026-10-23)
+//!   B1  bind devices for installed driver packages (`bound.rs`, 2026-10-23)
 
 #![no_std]
 #![no_main]
@@ -170,10 +170,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
 /// The most root ports watched: HCSPARAMS' field is four bits.
 const PORTS_MAX: usize = 15;
 
-/// E3a - every root port, for the driver's life: the first with a high-speed device on it is taken (`root_port`), and
-/// when that device leaves, every port is watched again. EHCI enables a port only for a HIGH-SPEED device; for the back
+/// E3a - every root port, for the driver's life. EHCI enables a port only for a HIGH-SPEED device; for the back
 /// keyboard (low-speed) that means a high-speed hub - the T630's integrated rate-matching hub - with the keyboard
-/// behind it. A port whose device is not high-speed stays disabled, and is passed over until that device leaves.
+/// behind it. A port whose device is not high-speed stays disabled, and is passed over until that device leaves. A device on
+/// its own is bound if it can be, and served here for as long as it is there, beside whatever the other ports have.
 ///
 /// A hub is enumerated and its ports scanned for the rest of the driver's life (`enumerate_hub` does not return while
 /// the hub works), so once one is found no other root port is watched; the T630's back sockets are all behind its one.
@@ -183,51 +183,58 @@ fn root_ports(
 ) -> ! {
     let hw = bound::Hw { mmio, dma, op, said };
     let irq = gs::driver::irq::Irq::granted(ctx);
-    // Ports passed over (not high-speed, a hub that did not come up, a device not bound), each until it leaves.
+    // Ports looked at, each until its device leaves: not high-speed, a hub that did not come up, a device bound or not.
     let mut passed = 0u32;
     // The first look has no debounce: a device connected at boot has been there since power-on.
     let mut booting = true;
     loop {
-        let p = 'found: loop {
-            if let Some(root) = host.act(ctx) { passed &= !(1 << (root - 1)); }
-            for q in 0..n_ports {
-                let (off, root) = (op + OP_PORTSC0 + q * 4, q as u32 + 1);
-                let psc = mmio.read32(off);
-                host.socks.seen(ctx, root, 0, Some(psc & PORTSC_CCS != 0));
-                if psc & PORTSC_CCS == 0 {
-                    host.socks.left(root, 0);
-                    passed &= !(1 << q);
-                    continue;
+        if let Some(root) = host.act(ctx) { passed &= !(1 << (root - 1)); }
+        for q in 0..n_ports {
+            let (off, root) = (op + OP_PORTSC0 + q * 4, q as u8 + 1);
+            let psc = mmio.read32(off);
+            host.socks.seen(ctx, root as u32, 0, Some(psc & PORTSC_CCS != 0));
+            if psc & PORTSC_CCS == 0 {
+                host.socks.left(root as u32, 0);
+                passed &= !(1 << q);
+                if host.unbind_root(ctx, root) {
+                    ctx.log_fmt(format_args!("ehci: root port {} is empty - watching every root port for a device", root));
                 }
-                if host.socks.is_off(root, 0) {
-                    // Switched off: its port is disabled, so it hears nothing, until `on` or a replug resets it.
-                    if psc & PORTSC_PED != 0 { mmio.write32(off, psc & !PORTSC_W1C & !PORTSC_PED); }
-                    passed &= !(1 << q);
-                    continue;
-                }
-                if passed & (1 << q) != 0 {
-                    continue;
-                }
-                if !booting {
-                    delay::hold_parked(ctx, DEBOUNCE); // connect-debounce before reset
-                }
-                if reset_root_port(ctx, mmio, op, q) {
-                    break 'found q;
-                }
-                passed |= 1 << q;
+                continue;
             }
-            if booting {
-                booting = false;
+            if host.socks.is_off(root as u32, 0) {
+                // Switched off: its port is disabled, so it hears nothing, until `on` or a replug resets it.
+                host.unbind_root(ctx, root);
+                if psc & PORTSC_PED != 0 { mmio.write32(off, psc & !PORTSC_W1C & !PORTSC_PED); }
+                passed &= !(1 << q);
+                continue;
+            }
+            // A bound device's port is enabled; one that is not any more had its device pulled out and another plugged in
+            // between two looks, or gave up on it. Either way it is to be read again.
+            if passed & (1 << q) != 0 && !(host.bound_at(root, 0) && psc & PORTSC_PED == 0) {
+                continue;
+            }
+            host.unbind_root(ctx, root);
+            if !booting {
+                delay::hold_parked(ctx, DEBOUNCE); // connect-debounce before reset
+            }
+            passed |= 1 << q;
+            if reset_root_port(ctx, mmio, op, q) {
+                host.socks.left(root as u32, 0);
+                root_port(ctx, mmio, op, dma, said, q, &hw, host);
+            }
+        }
+        if booting {
+            booting = false;
+            if (0..n_ports).all(|q| !host.bound_at(q as u8 + 1, 0)) {
                 ctx.log("ehci: no high-speed device on a root port - watching every port for one");
             }
-            // Nothing to serve but answers: say so once (a report only when it differs), then wait for a plug.
-            host.settle(ctx);
+        }
+        // Say what there is (a report only when it differs), then serve the bound devices' drivers - or answer that nothing is
+        // bound - until a port is to be read again. A request wakes at once, and the deadline bounds how long an unplug goes unseen.
+        host.settle(ctx);
+        let t = wait::Since::now(ctx);
+        while !host.socks.pending() && !t.passed(ctx, Budget::ms(ROOT_WATCH_MS)) {
             serve_wake(ctx, mmio, op, &irq, &hw, host, None);
-        };
-        booting = false;
-        host.socks.left(p as u32 + 1, 0);
-        if !root_port(ctx, mmio, op, dma, said, p, n_ports, &irq, &hw, host) {
-            passed |= 1 << p;
         }
     }
 }
@@ -263,50 +270,24 @@ fn reset_root_port(ctx: &ServiceContext, mmio: &godspeed::driver::Registers, op:
 }
 
 /// Root port `p`, enabled, its device at address 0: a hub is enumerated (`enumerate_hub`, which does not return
-/// while the hub works); a device on its own is bound if it can be and SERVED until the port says it left. `true`
-/// when the ports are to be looked at again (it is empty, or `hardware` switched a device), `false` when its device is to be passed over until it leaves: a hub whose own
-/// bring-up failed, or a device not bound (it did not answer, or is not one this host binds).
+/// while the hub works); a device on its own is bound if it can be.
 #[allow(clippy::too_many_arguments)]
 fn root_port(
     ctx: &ServiceContext, mmio: &godspeed::driver::Registers, op: usize, dma: &Parts, said: &Cell<bool>, p: usize,
-    n_ports: usize, irq: &gs::driver::irq::Irq, hw: &bound::Hw, host: &mut bound::Host,
-) -> bool {
-    let off = op + OP_PORTSC0 + p * 4;
+    hw: &bound::Hw, host: &mut bound::Host,
+) {
+    let root = p as u8 + 1;
     // What is on the port: its device descriptor's class, at the default address.
     let setup = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x12, 0x00]; // Get_Descriptor(Device), 18
     if control_retry(ctx, mmio, dma, op, said, &Ep::hs(0, 64), &setup, 18, true, 3).is_none() {
-        ctx.log_fmt(format_args!("ehci: the device on root port {} did not answer its descriptor", p + 1));
+        ctx.log_fmt(format_args!("ehci: the device on root port {} did not answer its descriptor", root));
     } else if dma.ctl.read8(DATA_BUF + 4) == 0x09 {
-        host.hub_root = p as u8 + 1;
+        host.hub_root = root;
         enumerate_hub(ctx, mmio, op, dma, said, host);
-        return false;
+        host.unbind_root(ctx, root);
     } else {
-        host.bind(ctx, hw, Ep::hs(0, 64), p as u8 + 1, 0);
+        host.bind(ctx, hw, Ep::hs(0, 64), root, 0);
     }
-    host.settle(ctx);
-    if host.dev.is_none() {
-        // Nothing bound: the other ports are watched while this one's device stays, passed over.
-        return false;
-    }
-    // Serve the bound device's driver - or answer that nothing is bound - until the port is empty. The port is read
-    // on every wake; a request wakes at once, and the deadline bounds how long an unplug goes unseen.
-    let mut empty = false;
-    while !empty && !host.socks.pending() {
-        serve_wake(ctx, mmio, op, irq, hw, host, None);
-        // Every port, so that a switched-off device pulled out of another is forgotten.
-        for q in 0..n_ports {
-            host.socks.seen(ctx, q as u32 + 1, 0, Some(mmio.read32(op + OP_PORTSC0 + q * 4) & PORTSC_CCS != 0));
-        }
-        host.report_if_changed(ctx);
-        empty = mmio.read32(off) & PORTSC_CCS == 0;
-    }
-    host.unbind(ctx);
-    if empty {
-        host.socks.left(p as u32 + 1, 0);
-        host.report_if_changed(ctx);
-        ctx.log_fmt(format_args!("ehci: root port {} is empty - watching every root port for a device", p + 1));
-    }
-    true
 }
 
 /// One wait of `ROOT_WATCH_MS` at most: a message is served (`bound::Host::serve`), an interrupt acknowledged.
@@ -406,16 +387,18 @@ const POLL_QTD: usize = 0x60;
 const POLL_BUF: usize = 0xA0;
 const _: () = assert!(QH_BYTES <= POLL_QTD && POLL_QTD + QTD_BYTES <= POLL_BUF && POLL_QTD % 32 == 0);
 
-/// The arena in its three parts, taken by name through `gs::driver::arena` (`docs/driver-library.md`
+/// The arena in its parts, taken by name through `gs::driver::arena` (`docs/driver-library.md`
 /// step 3): the control transfer's structures at 0x0 and the poll slots at 0x400, where the offset
-/// constants put them, and the bound device's bulk transfers after them (`bound.rs`, `BULK_BYTES`). An
+/// constants put them, and the bound devices' transfers after them (`bound.rs`). An
 /// access past a part ends the driver naming it.
 #[derive(Clone, Copy)]
 struct Parts {
     ctl: Part,
     poll: Part,
-    /// The bound device's bulk transfers (`bound.rs`): their queue head, descriptor and buffers.
+    /// The bound devices' transfers (`bound.rs`): the bulk OUT, each device's IN endpoints, and their data.
     bulk: Part,
+    pipes: Part,
+    ins: Part,
 }
 
 /// Lay the arena out, said once; `None`, said with the part that did not fit, is no arena.
@@ -425,6 +408,8 @@ fn lay_out(ctx: &ServiceContext, a: godspeed::driver::Arena) -> Option<Parts> {
         ctl: l.take("control transfer", CONTROL_BYTES, 4096)?,
         poll: l.take("poll slots", (MAX_HID + 1) * POLL_STRIDE, POLL_STRIDE)?,
         bulk: l.take("bulk transfers", bound::BULK_BYTES, 4096)?,
+        pipes: l.take("bound devices' endpoints", bound::PIPES_BYTES, 4096)?,
+        ins: l.take("bound devices' data", bound::INS_BYTES, 4096)?,
     }))();
     match laid {
         Ok(p) => {
@@ -768,7 +753,7 @@ fn scan_devices(
     for port in 1..=nports {
         // Status before reset.
         let Some((status, _)) = port_status(ctx, mmio, dma, op, said, mps0, port) else {
-            if !host.dev.is_some_and(|b| b.hub_port == port) { host.socks.left(root as u32, port as u32); }
+            if !host.bound_at(root, port) { host.socks.left(root as u32, port as u32); }
             continue;
         };
         ctx.log_fmt(format_args!(
@@ -777,7 +762,7 @@ fn scan_devices(
         host.socks.seen(ctx, root as u32, port as u32, Some(status & 1 != 0));
         if host.socks.is_off(root as u32, port as u32) {
             // Switched off: its port is disabled, so it hears nothing, until `on` or a replug resets it.
-            if host.dev.is_some_and(|b| b.hub_port == port) { host.unbind(ctx); }
+            host.unbind_at(ctx, root, port);
             if status & 2 != 0 {
                 let setup = [0x23, 0x01, 0x01, 0x00, port, 0x00, 0x00, 0x00]; // Clear_Feature(PORT_ENABLE)
                 if control_retry(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &setup, 0, false, 3).is_none() {
@@ -786,11 +771,11 @@ fn scan_devices(
             }
             continue;
         }
-        // The device bound for a driver of its own is left alone while it is there: re-resetting its port would
+        // A device bound for a driver of its own is left alone while it is there: re-resetting its port would
         // reset it under its driver every time a keyboard came or went.
-        if host.dev.is_some_and(|b| b.hub_port == port) {
+        if host.bound_at(root, port) {
             if status & 1 != 0 { continue; }
-            host.unbind(ctx);
+            host.unbind_at(ctx, root, port);
         }
         if status & 1 == 0 {
             host.socks.left(root as u32, port as u32);
@@ -1026,9 +1011,7 @@ fn wait_for_connection(
                 Some(true) if base & (1 << port) == 0 => return, // a new device appeared
                 Some(false) => {
                     base &= !(1 << port); // a known device left; reuse its port
-                    if host.dev.is_some_and(|b| b.hub_port == port) {
-                        host.unbind(ctx);
-                    }
+                    host.unbind_at(ctx, host.hub_root, port);
                     host.socks.left(host.hub_root as u32, port as u32);
                 }
                 _ => {}                              // unchanged, or unknown (read failed)
@@ -1417,7 +1400,7 @@ fn poll_devices(
                 irq.rearm(ctx);
                 true
             }
-            // The supervisor's ask, or the bound device's driver: served, and the schedule pointed back at the
+            // The supervisor's ask, or a bound device's driver: served, and the schedule pointed back at the
             // keyboard ring after any transfer (`bound.rs`). Anything else is dropped, as before.
             Woke::Request(m) => {
                 host.serve(ctx, Some(&hw), Some(ring), &m);
@@ -1440,7 +1423,7 @@ fn poll_devices(
                 let there = status & 1 != 0;
                 ctx.log_fmt(format_args!("ehci: hub port {} changed - {}", port, if there { "a device was plugged in" } else { "its device was pulled out" }));
                 if let Some(i) = devs.iter().position(|d| d.port == port) { gone = Some(i); }
-                if host.dev.is_some_and(|b| b.hub_port == port) { host.unbind(ctx); }
+                host.unbind_at(ctx, host.hub_root, port);
                 host.socks.pulled(ctx, root, port as u32);
                 new |= there;
             }

@@ -1254,15 +1254,15 @@ rest is `feat/driver-packages` (2026-10-23):
   own name, so `net-stack` does not talk to a package that took the NIC.
 - **A USB device**: `hw_usb = "0403:6001"`, by vendor and product, instead of a PCI class. A USB device has no
   registers of its own, so the package is the CLIENT of the host that binds it: `xhci` and `dwc2` bind, beside the
-  WiFi dongle, any device whose first interface is vendor-specific (class 0xFF), and `ehci` one too (2026-10-23,
+  WiFi dongle, any device whose first interface is vendor-specific (class 0xFF), and `ehci` up to eight, of any class but a hub, a HID or a disk (since 2026-12-30;
   `docs/usb-device-drivers.md` 4c), and each reports it as the dongle is reported (`usbdev`, naming the host); the supervisor starts the package when its device is reported, with that host as its peer (on `ehci`, with a
   capability to the one device instead, `docs/usb-device-capability-design.md`) and an endpoint for the host's answers, stops it (kept installed) when the device leaves, and does not restart it
   while it is gone. The package reaches the device through `gs::driver::bus` (`UsbDevice`: identity and where it is, control
-  transfers and once-only ones, bulk OUT, bulk IN, and a replug request, which `xhci` and `ehci` refuse), over the function protocol `wifi-usb` already speaks, whose numbers moved to the
+  transfers and once-only ones, bulk OUT, bulk IN, interrupt IN on `ehci`, and a replug request, which `xhci` and `ehci` refuse), over the function protocol `wifi-usb` already speaks, whose numbers moved to the
   SDK (`godspeed_sdk::usbfn`) so a package can use them. The open question above is answered by that precedent:
-  the host hands the device to the package exactly as it hands the dongle to `wifi-usb`. Limits, recorded: one such
-  device per host (the first bound keeps the slot, as the dongle always did); a standard class the host does not
-  drive (audio, video, Bluetooth, CDC) is still released, not bound; `dwc2` runs no split transactions for bulk, so
+  the host hands the device to the package exactly as it hands the dongle to `wifi-usb`. Limits, recorded: on `xhci`
+  and `dwc2` one such device per host (the first bound keeps the slot, as the dongle always did), and a standard class
+  the host does not drive (audio, video, Bluetooth, CDC) released, not bound; `dwc2` runs no split transactions for bulk, so
   on the Pi 2 a full-speed device behind its hub is not bound, and a high-speed one is what it serves; `ehci` sends
   no notices, so a bulk IN there is asked for again rather than waited for (`docs/usb-device-drivers.md` 4c).
 

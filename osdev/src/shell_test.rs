@@ -13049,7 +13049,9 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         // high-speed device, and a stick moves real bulk transfers - and reports it as host `ehci`.
         "-device", "usb-ehci,id=ehci",
         "-drive", &format!("id=stick,format=raw,if=none,file={stick_str}"),
-        "-device", "usb-storage,bus=ehci.0,drive=stick,id=stick_dev",
+        "-device", "usb-storage,bus=ehci.0,port=1,drive=stick,id=stick_dev",
+        // ...and a second one beside it, for a second package: each driver has its own device alone.
+        "-device", "usb-uas,bus=ehci.0,port=6,id=uas_dev",
         "-monitor", &monitor,
     ]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -13400,6 +13402,18 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "the supervisor starts it at once with no peer, and ehci gives it a capability to the stick");
     check!(log.contains("kind-stick: drove 46f4:0001 through ehci - INQUIRY 36 bytes: vendor \"QEMU\", product \"QEMU HARDDISK\"; status 0"),
            "the package reads the stick's INQUIRY through ehci: a bulk OUT and two bulk INs, through gs::driver::bus");
+    // TWO DEVICES ON ONE HOST (`backlog/195`): the one beside the stick has a package of its own, and `ehci` gives each its own.
+    let uas = |buf: &Arc<Mutex<Vec<u8>>>, s: &str| String::from_utf8_lossy(&buf.lock().unwrap()).matches(s).count();
+    const UAS_DROVE: &str = "kind-uas: drove 46f4:0003 through ehci - product \"";
+    let out = run!(b"godspeed install /users/kind-uas-0.1.0.gsp yes\r", 240);
+    for _ in 0..60 {
+        if uas(&buf, "it has not: ") > 0 { break; }
+        thread::sleep(Duration::from_secs(1));
+    }
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(out.contains("asks for: device") && log.contains("ehci: 46f4:0003 given to its driver, and to nobody else")
+           && log.contains(UAS_DROVE), "a second device on the same host is driven by a second package, by its own capability");
+    check!(log.contains("it has not: refused"), "and an interrupt endpoint the device does not have is refused");
     // OFF AND ON (`backlog/fixed/168`): `off` is the stick pulled out, `on` is it plugged back, so its package drives it anew.
     let drove = |buf: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&buf.lock().unwrap()).matches("QEMU HARDDISK\"; status 0").count();
     let before = drove(&buf);
@@ -13414,6 +13428,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         thread::sleep(Duration::from_secs(1));
     }
     check!(drove(&buf) > before, "switched on, its package drives it again");
+    check!(uas(&buf, "kind-uas: LOST") == 0 && uas(&buf, "kind-uas 0.1.0 started") == 1,
+           "and the package of the device beside it never noticed: it kept its device, and was not started again");
     let again = |buf: &Arc<Mutex<Vec<u8>>>, before: usize| {
         for _ in 0..40 {
             if drove(buf) > before { return true; }
@@ -13429,6 +13445,12 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let before = drove(&buf);
     let _ = run!(b"kill ehci\r", 30);
     check!(again(&buf, before), "its host killed, the package is given the stick by the new one");
+    for _ in 0..40 {
+        if uas(&buf, UAS_DROVE) > 1 { break; }
+        thread::sleep(Duration::from_secs(1));
+    }
+    check!(uas(&buf, UAS_DROVE) > 1 && uas(&buf, "kind-uas: REACHED") == 0,
+           "and so is the package beside it, which never reached the stick");
     // NOBODY ELSE'S (`backlog/191`): a program that may send to `ehci`, and was given no device, asks for the stick - as a
     // driver did when the host was its peer, and then as the supervisor asks for a driver to be given one.
     let _ = run!(b"godspeed install /users/usb-thief-0.1.0.gsp yes\r", 240);
@@ -13446,6 +13468,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     cursor = buf.lock().unwrap().len();
     let out = run!(b"godspeed uninstall godspeed/usb-thief yes\r", 120);
     check!(out.contains("uninstalled"), "usb-thief uninstalls");
+    let out = run!(b"godspeed uninstall godspeed/kind-uas yes\r", 120);
+    check!(out.contains("uninstalled"), "kind-uas uninstalls");
     let out = run!(b"godspeed uninstall godspeed/kind-stick yes\r", 120);
     check!(out.contains("uninstalled"), "kind-stick uninstalls");
     // A DISK FROM ANOTHER MACHINE: the fetched copy stays after the uninstall, holding this machine's binary alone.

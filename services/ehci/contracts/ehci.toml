@@ -22,8 +22,8 @@ ipc_send    = ["events", "supervisor"]
 # The controller by KIND; the kernel routes its interrupt to the core this instance lands on, so no vector is
 # written here.
 hw_device   = "ehci"
-# 64 KiB: the control transfer and the poll slots. Not more: the driver zeroes both parts on every control
-# transfer, and the xHCI-sized 1 MiB it once shared a constant with regressed back-port enumeration.
+# 64 KiB: the control transfer, the poll slots, and two queue heads and a page for each device bound for a driver of
+# its own. Not more: every control transfer once zeroed the whole arena, and the xHCI-sized 1 MiB it once shared a constant with regressed back-port enumeration.
 hw_dma      = "64KiB"
 # NOT CONFINED, and said here: the controller reaches firmware and hub regions outside any arena that could be
 # granted (docs/iommu.md 4a), so the IOMMU would fault the keyboard. The kernel decided this for the EHCI kind until

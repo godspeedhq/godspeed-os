@@ -3,16 +3,16 @@
 //!
 //! A USB device has no register window and no DMA arena a driver could be granted: its host controller owns both,
 //! and talks to every device on its bus. So a USB device's driver is the host's CLIENT. The host binds the device
-//! (`xhci`, `dwc2` and `ehci` do, for one device each that they do not drive themselves), the supervisor starts the driver
+//! (`xhci` and `dwc2` for one device each that they do not drive themselves, `ehci` for eight), the supervisor starts the driver
 //! the device's VID:PID names with that host as its peer, and the driver asks the host for the device's transfers:
-//! who it is, control transfers on its default endpoint, and its bulk endpoints. That conversation is
+//! who it is, control transfers on its default endpoint, and its bulk and interrupt endpoints. That conversation is
 //! `godspeed_sdk::usbfn`; this module is it in the one shape a driver should use.
 //!
 //! **A bus, not a class.** Nothing here knows what the device is - a radio, a serial adapter, a sensor - any more
 //! than `registers` knows what a register does. It moves transfers, and the device's meaning is its driver's
 //! (`docs/driver-library.md`, "What belongs here").
 //!
-//! What a host answers is narrow on purpose: the one device it bound for this driver, and nothing else on the bus.
+//! What a host answers is narrow on purpose: the device it bound for this driver, and nothing else on the bus.
 //!
 //! **Two ways to reach the host, and a driver need not know which it has.** `ehci` gives its driver a capability to the
 //! device itself, stamped by the kernel on every request, and answers nobody without one: the driver has no way to name
@@ -281,9 +281,21 @@ impl<'a> UsbDevice<'a> {
     /// `dwc2`). `ehci` holds nothing and sends no notice: each call waits up to 20 ms for the device and returns what
     /// came, so a driver there asks again rather than waiting to be told.
     pub fn bulk_in(&self, out: &mut [u8]) -> Result<usize, UsbError> {
-        let r = self.ask(&[wire::OP_BULK_IN])?;
+        self.transfer_in(wire::OP_BULK_IN, out)
+    }
+
+    /// What the device's first interrupt IN endpoint has sent, copied into `out`: how many bytes, 0 when it has nothing to say. For
+    /// events a device reports when they happen, such as a Bluetooth adapter's. Each call waits up to 20 ms for the device, which keeps
+    /// what it has until it is asked, so ask again rather than waiting to be told. Only `ehci` does it: `xhci` and `dwc2` answer
+    /// `BadRequest`. `Failed` also where the device has no such endpoint.
+    pub fn interrupt_in(&self, out: &mut [u8]) -> Result<usize, UsbError> {
+        self.transfer_in(wire::OP_INTERRUPT_IN, out)
+    }
+
+    fn transfer_in(&self, op: u8, out: &mut [u8]) -> Result<usize, UsbError> {
+        let r = self.ask(&[op])?;
         let p = r.bytes();
-        status(p, wire::OP_BULK_IN)?;
+        status(p, op)?;
         let n = (p.len() - 2).min(out.len());
         out[..n].copy_from_slice(&p[2..2 + n]);
         Ok(n)

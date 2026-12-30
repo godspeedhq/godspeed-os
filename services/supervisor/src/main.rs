@@ -2395,7 +2395,7 @@ struct UsbState {
     present: [bool; USB_MATCH_MAX],
     /// What each host last reported bound (`usbdev::HOST_*`): `present` is worked out from these, so one host
     /// saying it has nothing never marks absent a device the other has.
-    by_host: [Option<(u16, u16)>; usbdev::HOSTS],
+    by_host: [usbdev::Report; usbdev::HOSTS],
     /// Which hosts have reported to this supervisor: until a host has, `by_host` says nothing about it (`gone`).
     reported: [bool; usbdev::HOSTS],
     /// A host has reported at least once. Until then `present` is only this supervisor's starting value,
@@ -2428,7 +2428,7 @@ const _: () = assert!(BUILTIN.len() <= BUILTIN_MAX, "UsbState::given must have a
 
 impl UsbState {
     const fn new() -> Self {
-        UsbState { present: [false; USB_MATCH_MAX], by_host: [None; usbdev::HOSTS], reported: [false; usbdev::HOSTS],
+        UsbState { present: [false; USB_MATCH_MAX], by_host: installed::NO_USB, reported: [false; usbdev::HOSTS],
                    heard: false, ready: false, storage: [false; usbdev::HOSTS],
                    devices: [devlist::List::new(); usbdev::HOSTS],
                    storage_unsure: core::cell::Cell::new(false),
@@ -2449,7 +2449,7 @@ impl UsbState {
         let m = usb_matches().nth(i)?;
         self.by_host.iter().enumerate().find_map(|(h, d)| {
             let name = usbdev::host_name(h as u8)?;
-            (*d == Some((m.vid, m.pid)) && m.peers().contains(&name) && USB_HOSTS.contains(&name)).then_some(name)
+            (d.of((m.vid, m.pid)).is_some() && m.peers().contains(&name) && USB_HOSTS.contains(&name)).then_some(name)
         })
     }
 
@@ -2544,26 +2544,20 @@ fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX
     n
 }
 
-/// A host's report (`usbdev::Report`): start the device's driver if it is attached and not running, stop
-/// it if the device is gone. Each host reports only what IT has bound, and a PC has two (`xhci`, `ehci`), so a row is
+/// A host's report (`usbdev::Report`): start the driver of each device that was not there before, or was bound afresh, and stop
+/// one whose device is gone. Each host reports only what IT has bound, and a PC has two (`xhci`, `ehci`), so a row is
 /// absent only when no host its driver is wired to has its device (`UsbState::recompute`).
 fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, events: &mut DevEvents,
               inst: &mut installed::Installed, r: usbdev::Report) {
     usb.heard = true;
     let host = usbdev::host_name(r.host).unwrap_or("?");
-    if let Some(slot) = usb.by_host.get_mut(r.host as usize) {
-        *slot = r.present.then_some((r.vid, r.pid));
-    }
+    let Some(slot) = usb.by_host.get_mut(r.host as usize) else { return };
+    let before = core::mem::replace(slot, r);
     if let Some(said) = usb.reported.get_mut(r.host as usize) {
         *said = true;
     }
     usb.recompute();
-    // An installed driver package of this device comes first: it is started, and no built-in driver is (`holds`).
-    if inst.usb_report(ctx, r.host, r.present, r.gen, r.vid, r.pid) {
-        ctx.log_fmt(format_args!("supervisor: USB {:04x}:{:04x} attached on {} (binding {}) - an installed package drives it",
-            r.vid, r.pid, host, r.gen));
-        return;
-    }
+    inst.usb_report(ctx, r);
     // A row whose device no host it is wired to has bound any more: its driver stopped. On one host's report only that
     // host's device can have gone - the other's is still counted in `present`, or not yet heard from (`gone`).
     for (i, m) in usb_matches().enumerate().take(USB_MATCH_MAX) {
@@ -2580,10 +2574,27 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
             }
         }
     }
-    if !r.present {
+    if r.iter().next().is_none() {
         // Said once per report, which is rare: a host reports at its boot, on a plug or unplug, and when a
         // new supervisor asks.
         ctx.log_fmt(format_args!("supervisor: USB host reports no device with a driver here attached ({})", host));
+        return;
+    }
+    // Only what is new: a device that was there already has its driver, or was left without one for a reason said then. Of two
+    // alike the first has the driver, so the second is new again when the first leaves.
+    for b in r.iter().filter(|b| !before.has(b.gen) || (r.of((b.vid, b.pid)) == Some(b) && before.of((b.vid, b.pid)) != Some(b))) {
+        usb_arrived(ctx, map, usb, events, inst, r.host, *b);
+    }
+}
+
+/// One device a host has bound since its last report: its driver started, if there is one here for it and it is not running.
+fn usb_arrived(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, events: &mut DevEvents,
+               inst: &mut installed::Installed, on: u8, r: usbdev::Bound) {
+    let host = usbdev::host_name(on).unwrap_or("?");
+    // An installed driver package of this device comes first: it is started, and no built-in driver is (`holds`).
+    if inst.usb_arrived(ctx, on, r) {
+        ctx.log_fmt(format_args!("supervisor: USB {:04x}:{:04x} attached on {} (binding {}) - an installed package drives it",
+            r.vid, r.pid, host, r.gen));
         return;
     }
     let Some((i, m)) = usb_matches().enumerate().take(USB_MATCH_MAX).find(|(_, m)| m.vid == r.vid && m.pid == r.pid) else {

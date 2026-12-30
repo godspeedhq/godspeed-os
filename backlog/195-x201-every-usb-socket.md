@@ -10,5 +10,6 @@ only, while this laptop has several inside it: the webcam, the fingerprint reade
 
 1. Which device is behind which controller (`backlog/fixed/193` has to work first).
 2. A second instance of `ehci` for the second controller, or one program with both.
-3. Several devices for each, each with its own capability (`docs/usb-device-capability-design.md`, section 6).
+3. Several devices for each, each with its own capability (`docs/usb-device-capability-design.md`, section 6). **Built 2026-12-30 for `ehci`:** eight for each
+   controller, tested in QEMU with two (`osdev test driver-packages`).
 4. A stick in a socket seen as a disk: `ehci` binds no storage today, only `xhci` does.

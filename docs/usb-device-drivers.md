@@ -91,7 +91,7 @@ generation was a count restarting with each host instance until 2026-10-12; it i
 |---|---|---|
 | `dwc2` (Pi 2) | binds the dongle, serves `usbfn` in full, tells `wifi-usb`, and REPORTS it (`usbdev`, 2026-10-06); the gen in `OP_INFO` (2026-10-12) | nothing |
 | `xhci` (PCs, Pi 4, VisionFive) | U2a: binds the dongle, serves control transfers; REPORTS it and watches its root or hub port (`docs/wifi-usb.md` 27). U2b and U2c, the bulk IN and OUTs, hardware-verified on the Pi 4: the dongle joins WPA2 through the VL805 (28-32); the gen in `OP_INFO` (2026-10-12) | nothing |
-| `ehci` (the T630's second controller) | the AMD hub on its root port with low-speed keyboards and mice behind it, as before; since 2026-10-23 also ONE vendor-specific device, behind that hub at any speed or straight on a root port, bound for a driver package and REPORTED as host `ehci` (section 4c) | the dongle: bound, but no notices are sent, so `wifi-usb` is not started for it |
+| `ehci` (the T630's second controller) | the AMD hub on its root port with low-speed keyboards and mice behind it, as before; since 2026-10-23 also ONE vendor-specific device, and since 2026-12-30 up to eight of any class but a hub, a HID or a disk, behind that hub at any speed or straight on a root port, bound for driver packages and REPORTED as host `ehci` (section 4c) | the dongle: bound, but no notices are sent, so `wifi-usb` is not started for it |
 
 **`ehci` - A RECORDED LIMITATION, not planned work (operator, 2026-10-06).** A dongle in a socket that
 routes to `ehci` (on the T630, its second controller) is NOT driven: `ehci` logs it as a high-speed
@@ -156,6 +156,10 @@ refused its configuration is moved off 100 too. Shown in QEMU (`osdev test drive
 (`usb-kbd,usb_version=2`) on one root port and a stick plugged into another after it; before the change the stick
 was read as the keyboard, `0627:0001`, and now it is bound as itself.
 
+**Several, and of more kinds, since 2026-12-30 (`docs/usb-device-capability-design.md` 6).** `ehci` binds up to eight devices, at addresses
+110 to 117, every root port is served at once, and an interrupt IN endpoint is served beside the bulk ones. What this section says of
+one device, of address 100 and of vendor-specific devices alone was so until then, and is still so of `xhci` and `dwc2`.
+
 **The WiFi dongle on `ehci` is not verified, and is out of scope for now (operator, 2026-10-25).** The T630 card
 after that fix booted the image before it (`248246c2`), so it showed neither the fix nor its absence. The operator
 chose not to spend further cards on it: the dongle works through `xhci`'s sockets, and `wifi-usb` would still need
@@ -166,13 +170,13 @@ investigated.
 
 **The report names its host.** `usbdev`'s report gained a byte, the host (`HOST_DWC2`, `HOST_XHCI`, `HOST_EHCI`),
 because a PC now has two hosts that report and "nothing attached" from one said nothing of the other. The supervisor
-keeps what each host last reported (`UsbState::by_host`, `Installed::usb_attached`): a package is started with the
+keeps what each host last reported (`UsbState::by_host`, `Installed::usb`): a package is started with the
 host that HAS its device as its peer (`ehci` gives it the device instead), its device's leaving is taken from that host's report only, and a built-in
 driver is started for a device only on a host it is wired to - the dongle on `ehci` is said to be "attached on ehci,
 which wifi-usb is not wired to", never handed to `wifi-usb` with `xhci` as its peer.
 
 **Shown in QEMU** with QEMU's mass-storage device straight on a `usb-ehci` root port: `ehci` binds it (in a test build,
-`bind-any-class`, since a stick is not vendor-specific and QEMU's EHCI has no vendor-specific high-speed device), the
+`bind-any-class`, since a stick is a disk, and QEMU's EHCI has no high-speed device of another class), the
 supervisor starts `kind-stick`, `ehci` gives it a capability to the stick (since 2026-12-30, `docs/usb-device-capability-design.md`; it had `ehci` as
 its peer until then), and the package reads the stick's SCSI INQUIRY - a bulk OUT and
 two bulk INs (`osdev test driver-packages`). **Not seen:** anything behind the T630's hub, the full-speed split path
