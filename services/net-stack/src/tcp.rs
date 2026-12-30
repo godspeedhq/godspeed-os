@@ -378,6 +378,7 @@ pub struct Conn {
     /// infinite: nothing is known about the path until something is lost, and guessing a limit
     /// before the first loss would be exactly the invented number 26.4 objects to.
     pub ssthresh: u32,
+    pub sending: Sending,
     /// Consecutive acknowledgements that acknowledged nothing new. Three is the signal to
     /// retransmit without waiting for the timer (RFC 5681 3.2) - the peer is telling us, through
     /// the only channel it has, that it is receiving segments with a hole in front of them.
@@ -412,7 +413,7 @@ impl Conn {
             rcv_shift: 0, snd_shift: 0, peer_ws: None, rcv_limit: RCV_BIG,
             ooo: [(0, 0); MAX_OOO], ooo_n: 0, gap_since_ms: 0,
             snd_mss: MSS_DEFAULT,
-            cwnd: 0, ssthresh: u32::MAX / 2,
+            cwnd: 0, ssthresh: u32::MAX / 2, sending: Sending { acks: 0, bytes: 0, widest: 0, told: 0, timed_out: 0 },
             dup_acks: 0, recover: 0, in_recovery: false, fast_retx: false,
             probe_at_ms: 0, probe_backoff_ms: 0,
             retx_at_ms: 0, retx_count: 0,
@@ -957,6 +958,20 @@ pub struct Tcp {
     looked_ms: u64,
 }
 
+/// How a connection's sending went, for the line said when it ends: what tells a sender held back by losses from one whose window
+/// grew too slowly. Counted, never acted on.
+#[derive(Clone, Copy, Default)]
+pub struct Sending {
+    /// Acknowledgements of new data, and the bytes they covered.
+    pub acks: u32,
+    pub bytes: u64,
+    /// The widest the congestion window was.
+    pub widest: u32,
+    /// Losses the peer's repeated acknowledgements told of, and those only the timer did.
+    pub told: u32,
+    pub timed_out: u32,
+}
+
 /// Where `net-stack`'s time goes while a connection is being read, in counter ticks, from its first read
 /// to its release (`backlog/93` item 12). The polls are the service's, not one connection's: with two
 /// connections open, a poll for either is counted, and the report is said when either is released. The
@@ -1448,6 +1463,12 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
     let before = c.cwnd;
     c.cc_acked(MSS as u32);
     check(c.cwnd == before + MSS as u32, "slow start grows by a segment per acknowledgement", &mut pass, &mut fail);
+    let before = c.cwnd;
+    c.cc_acked(5 * MSS as u32);
+    check(c.cwnd == before + 5 * MSS as u32, "one acknowledgement of five segments grows it by five", &mut pass, &mut fail);
+    let before = c.cwnd;
+    c.cc_acked(100 * MSS as u32);
+    check(c.cwnd == before + ACKED_MOST * MSS as u32, "one acknowledgement counts for no more than eight segments", &mut pass, &mut fail);
     // Congestion avoidance: far slower, but never zero. The `.max(1)` is the thing being pinned -
     // integer division gives zero once cwnd passes SMSS squared, and a window that cannot grow is a
     // stall that looks like a slow network.
@@ -1853,6 +1874,9 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
 
 // ── Congestion control (RFC 5681) ──────────────────────────────────────────────────────────────
 
+/// Segments one acknowledgement counts for at most: RFC 9406 4.2, for a sender that does not space its segments out.
+const ACKED_MOST: u32 = 8;
+
 impl Conn {
     /// The segment size to SEND with: the smaller of what we can build and what the peer will take.
     fn smss(&self) -> usize { (self.snd_mss as usize).min(MSS).max(1) }
@@ -1865,20 +1889,26 @@ impl Conn {
         self.dup_acks = 0;
         self.in_recovery = false;
         self.fast_retx = false;
+        self.sending = Sending::default();
     }
 
     /// An acknowledgement of new data: grow the window.
     ///
     /// Slow start doubles it per round trip; congestion avoidance adds roughly one segment per round
-    /// trip, which is the `SMSS*SMSS/cwnd` per acknowledgement of RFC 5681 3.1. The `.max(1)` on the
+    /// trip, which is the `SMSS*SMSS/cwnd` per acknowledged segment of RFC 5681 3.1. Both count the BYTES
+    /// acknowledged and not the acknowledgements: a receiver that takes many segments at once answers them
+    /// with one, and counted as one segment that made the window grow several times too slowly. One
+    /// acknowledgement counts for at most [`ACKED_MOST`] segments, so that it lets no long burst go. The `.max(1)` on the
     /// increment is not cosmetic - integer division gives zero once `cwnd` exceeds `SMSS` squared,
     /// and a window that can never grow again is a stall that looks like a slow network.
     fn cc_acked(&mut self, acked: u32) {
         let s = self.smss() as u32;
+        let acked = acked.min(ACKED_MOST * s);
+        self.sending.widest = self.sending.widest.max(self.cwnd);
         if self.cwnd < self.ssthresh {
-            self.cwnd = self.cwnd.saturating_add(acked.min(s));
+            self.cwnd = self.cwnd.saturating_add(acked);
         } else {
-            let inc = (s.saturating_mul(s) / self.cwnd.max(1)).max(1);
+            let inc = (s.saturating_mul(acked) / self.cwnd.max(1)).max(1);
             self.cwnd = self.cwnd.saturating_add(inc);
         }
     }
@@ -2215,6 +2245,8 @@ impl Tcp {
                         c.snd_len -= data_acked;
                     }
                     c.snd_una = seg.ack;
+                    c.sending.acks = c.sending.acks.wrapping_add(1);
+                    c.sending.bytes += data_acked as u64;
                     c.retx_count = 0;
                     // The window has moved, so a shut-window probe is no longer owed.
                     c.probe_at_ms = 0;
@@ -2294,6 +2326,7 @@ impl Tcp {
                         c.cc_lost(inflight);
                         c.recover = c.snd_nxt;
                         c.in_recovery = true;
+                        c.sending.told += 1;
                         c.cwnd = c.ssthresh.saturating_add(3 * c.smss() as u32);
                         c.fast_retx = true;
                     }
@@ -2449,6 +2482,7 @@ impl Tcp {
             // arriving, which is what the timeout means.
             let inflight = c.snd_nxt.wrapping_sub(c.snd_una);
             c.cc_lost(inflight);
+            c.sending.timed_out += 1;
             c.cwnd = c.smss() as u32;
             c.dup_acks = 0;
             c.in_recovery = false;

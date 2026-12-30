@@ -84,6 +84,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [208](208-a-usb-package-turned-down-a-host-newer-than-itself.md) A USB package turned down a host newer than itself
 - [209](209-nothing-on-screen-says-a-usb-device-was-plugged-in.md) Nothing on the screen says a USB device was plugged in
 - [211](211-a-driver-that-asks-for-more-memory-than-its-first-start-is-refused.md) X201: a driver that asks for more memory than at its first start is refused
+- [212](212-one-loss-slows-an-upload-for-seconds.md) One loss slows an upload for seconds
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED

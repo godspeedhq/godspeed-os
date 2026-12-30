@@ -2010,10 +2010,16 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
         // Unread bytes keep a slot only while its client may still read them (`Conn::reapable`).
         if c.reapable() {
             let rid = c.rid;
+            let sent = c.sending;
             t.spent.srtt_ms = c.srtt_ms();
             t.forget(rid);
             let _ = gs::resource::revoke(ctx, rid);
             ctx.log("net-stack: a finished connection was reaped and its slot released");
+            if sent.bytes >= 64 * 1024 {
+                ctx.log_fmt(format_args!(
+                    "net-stack: the connection sent {} KiB - {} acknowledgements, the congestion window {} KiB at its widest, {} losses the peer told of and {} timeouts",
+                    sent.bytes / 1024, sent.acks, sent.widest / 1024, sent.told, sent.timed_out));
+            }
             report_spent(ctx, &mut t.spent);
         }
     }
