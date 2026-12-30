@@ -93,6 +93,10 @@ pub trait Host {
     fn notice(&mut self, _msg: &[u8], _sweep: Option<&mut Scan>, _ctx: &ServiceContext) -> Notice {
         Notice::Ignored
     }
+    /// A message that came while this host waited for an answer of its own, for the loop to take before it receives.
+    fn waiting(&mut self) -> Option<gs::ipc::Request> {
+        None
+    }
 }
 
 /// A [`Host`] with neither power control nor notices.
@@ -715,7 +719,12 @@ pub fn serve<'s>(
         }
 
         // ---- 2. A request. Blocking when idle - there is nothing else to do - and a look when sweeping. ----
-        let req = if sweep.is_some() {
+        let kept = host.waiting();
+        let was_kept = kept.is_some();
+        let (kept, kept_reply) = kept.map_or((None, None), |r| (Some(r.msg), r.reply));
+        let req = if let Some(m) = kept {
+            m
+        } else if sweep.is_some() {
             match gs::ipc::try_recv(ctx) {
                 Some(m) => m,
                 None => continue,
@@ -765,7 +774,7 @@ pub fn serve<'s>(
         } else {
             gs::ipc::recv(ctx)
         };
-        let reply = match gs::ipc::take_sent_cap(ctx) {
+        let reply = match if was_kept { kept_reply } else { gs::ipc::take_sent_cap(ctx) } {
             Some(r) => r,
             // A message with no reply cap is the HOST's: a USB host telling `wifi-usb` that a received
             // transfer is waiting, or that the dongle was bound or removed. The host takes it, and says

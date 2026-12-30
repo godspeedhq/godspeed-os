@@ -13001,7 +13001,7 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
 /// and DMA arena - a device TAKEN OVER from a GodspeedOS driver (`kind-nic`, the e1000 from `nic-driver`), and a USB
 /// device reached through its host (`kind-usb`, QEMU's FTDI serial adapter behind `xhci`), through a supervisor restart
 /// and an unplug and a replug, with `net-stack` checked not to keep sending on `nic-driver`'s old capability; a USB
-/// device behind the USB 2.0 host (`kind-stick`, QEMU's stick on `ehci`, built with `bind-any-class`); and the RTL8168
+/// device behind the USB 2.0 host (`kind-stick`, QEMU's stick on `ehci`); and the RTL8168
 /// card's package refusing QEMU's e1000 (`kind-rtl`). Each made from the CLI's driver template
 /// (`osdev/fixtures/README.md`). Its own disk, because a test disk's root holds only so many files.
 pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
@@ -13051,8 +13051,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         "-device", "qemu-xhci,id=xhci",
         "-chardev", &usb_chardev,
         "-device", "usb-serial,bus=xhci.0,chardev=fser,id=fser_dev",
-        // A USB 2.0 controller with QEMU's mass-storage device straight on its root port: `ehci`, built for this
-        // suite with `bind-any-class`, binds it for a driver of its own - QEMU's EHCI takes no vendor-specific
+        // A USB 2.0 controller with QEMU's mass-storage device straight on its root port: `ehci`
+        // binds it for a driver of its own - QEMU's EHCI takes no vendor-specific
         // high-speed device, and a stick moves real bulk transfers - and reports it as host `ehci`.
         "-device", "usb-ehci,id=ehci",
         "-drive", &format!("id=stick,format=raw,if=none,file={stick_str}"),
@@ -13409,6 +13409,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(log.contains("supervisor: installed godspeed/kind-stick 0.1.0 started") && log.contains("0 peer(s), its USB device by a capability from its host")
            && log.contains("ehci: 46f4:0001 given to its driver, and to nobody else"),
            "the supervisor starts it at once with no peer, and ehci gives it a capability to the stick");
+    check!(log.contains("kind-stick: told of its transfers - 0 bytes before any, 6 of 6 whole, by notes: yes"),
+        "a driver that asks to be told of its device's transfers is, and finds each whole");
     check!(log.contains("kind-stick: drove 46f4:0001 through ehci - INQUIRY 36 bytes: vendor \"QEMU\", product \"QEMU HARDDISK\"; status 0"),
            "the package reads the stick's INQUIRY through ehci: a bulk OUT and two bulk INs, through gs::driver::bus");
     // TWO DEVICES ON ONE HOST (`backlog/195`): the one beside the stick has a package of its own, and `ehci` gives each its own.

@@ -14,5 +14,5 @@ log_write = true      # write lines to the kernel log
 # The device: a USB one, by its vendor and product IDs. A USB device has no registers of its own; its host
 # binds it and gives this driver a capability to it (`gs::driver::bus`). This one is QEMU's USB mass-storage
 # device (`-device usb-storage`), 46f4:0001, on its USB 2.0 controller, where `ehci` binds it for this driver
-# only in a test build (`bind-any-class`): a stick is a disk, and a real `ehci` leaves it alone.
+# (a stick is a disk, which `ehci` serves to nobody itself).
 hw_usb = "46f4:0001"

@@ -42,7 +42,7 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `peer-nic-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `nic-driver` and does nothing: the operator is asked whether it may see the network |
 | `peer-frames-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `godspeed/kind-frames`, which it requires: refused while that one carries the network |
 | `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | drives QEMU's FTDI serial adapter (`0403:6001`) through its host with `gs::driver::bus` |
-| `kind-stick-0.1.0.gsp` | `osdev test driver-packages` | a SCSI INQUIRY to QEMU's USB stick (`46f4:0001`) through `ehci`, which the suite builds with `bind-any-class` (no image does) |
+| `kind-stick-0.1.0.gsp` | `osdev test driver-packages` | a SCSI INQUIRY to QEMU's USB stick (`46f4:0001`) through `ehci`, asked for and then told of (`notify_bulk_in`) |
 | `kind-uas-0.1.0.gsp` | `osdev test driver-packages` | a second device on the same `ehci` (`46f4:0003`): reads its product name, then asks who it is every second, so that it says when it loses its device |
 | `usb-thief-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `ehci` and was given no device: it asks for the stick two ways, and must be refused both times |
 | `kind-cfg-0.1.0.gsp` | `osdev test driver-packages` | asks for `pci_cfg`, which no package is given; install must refuse it. The CLI now refuses to package this, so it is kept as built |

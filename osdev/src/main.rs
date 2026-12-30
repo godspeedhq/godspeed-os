@@ -1897,13 +1897,6 @@ fn cmd_build_blockdev() { build_blockdev_fs("selftest", ""); }
 /// compiled with `bd_features` (e.g. `io-error-test` to exercise the I/O retry path; `""` for
 /// none).
 fn build_blockdev_fs(fs_features: &str, bd_features: &str) {
-    build_blockdev_fs_with(fs_features, bd_features, "");
-}
-
-/// `build_blockdev_fs`, with `ehci` built with `ehci_features` - before the supervisor that embeds it and the kernel
-/// that embeds the supervisor, so the image carries it. `osdev test driver-packages` builds it with `bind-any-class`;
-/// every other suite builds it plain, so the next build after this one carries the feature no more.
-fn build_blockdev_fs_with(fs_features: &str, bd_features: &str, ehci_features: &str) {
     clean_supervisor();
     // Force a fresh `fs` (and `block-driver` if it gets a feature) so the test features are
     // compiled in even if a prior plain build cached them.
@@ -1916,7 +1909,7 @@ fn build_blockdev_fs_with(fs_features: &str, bd_features: &str, ehci_features: &
     // Every service, or the image carries what an older build left of the one that is missing: a slow `copier`, and a `chaos`
     // from before the change under test, each embedded without a word. `fs` is built below, with its feature.
     let mut plain: Vec<&str> = SERVICE_CRATES.iter().copied().filter(|c| *c != "fs").collect();
-    for (name, features) in [("block-driver", bd_features), ("ehci", ehci_features)] {
+    for (name, features) in [("block-driver", bd_features)] {
         if features.is_empty() { continue; }
         plain.retain(|c| *c != name);
         let status = std::process::Command::new("cargo")
@@ -4248,9 +4241,7 @@ fn run_cores_test() {
 fn run_driver_packages_test() {
     println!("
 === driver-packages: a device taken over, and a USB device through its host ===");
-    // `ehci` with `bind-any-class`, for this suite only: it binds QEMU's stick for `kind-stick` (`services/ehci`,
-    // `bound::bindable`).
-    build_blockdev_fs_with("selftest", "", "ehci/bind-any-class");
+    build_blockdev_fs("selftest", "");
     let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
     if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
     let limine_dir = std::path::Path::new("tools/limine");

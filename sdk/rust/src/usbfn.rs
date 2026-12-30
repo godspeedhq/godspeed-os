@@ -29,6 +29,9 @@ pub const OP_BULK_OUT: u8 = 0x24;
 /// `[op]` -> `[op, status, transfer...]`: what the device's interrupt IN endpoint has to say, if anything, as [`OP_BULK_IN`] (`ehci`
 /// takes it; `xhci` and `dwc2` answer `ST_BAD_REQUEST`).
 pub const OP_INTERRUPT_IN: u8 = 0x2A;
+/// `[op]` -> `[op, status]`: from now on keep a bulk IN armed and send `NOTE_BULK_IN` when a transfer came, and answer `OP_BULK_IN` at
+/// once (`ehci`; `xhci` and `dwc2` always do, and answer `ST_BAD_REQUEST`). It lasts as long as the driver has the device.
+pub const OP_BULK_NOTIFY: u8 = 0x2B;
 /// The most one interrupt transfer carries: a high-speed endpoint's largest packet.
 pub const INTERRUPT_MAX: usize = 1024;
 /// `[op, notice]`, never answered: names a notice that arrived in place of an answer.

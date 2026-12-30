@@ -10,10 +10,9 @@
 
 use godspeed::driver::delay;
 use godspeed::driver::wait::{self, Budget};
-use godspeed::ServiceContext;
 use godspeed_wifi::usbfn;
 
-use crate::{dev, said};
+use crate::{dev, said, Usb};
 use godspeed::driver::bus::UsbError;
 use crate::rtl_iq::{self, Matrix, Reading};
 use crate::rtl_power::{self, TxPower};
@@ -26,7 +25,7 @@ const DIR_IN: u8 = 0xC0;
 const DIR_OUT: u8 = 0x40;
 
 /// One register read of `width` bytes (1, 2 or 4), or why not.
-pub fn read(ctx: &ServiceContext, reg: u16, width: u8) -> Result<u32, &'static str> {
+pub fn read(ctx: &Usb, reg: u16, width: u8) -> Result<u32, &'static str> {
     let [lo, hi] = reg.to_le_bytes();
     let mut v = [0u8; 4];
     let w = (width as usize).min(4);
@@ -38,13 +37,13 @@ pub fn read(ctx: &ServiceContext, reg: u16, width: u8) -> Result<u32, &'static s
 }
 
 /// One register write of `width` bytes.
-pub fn write(ctx: &ServiceContext, reg: u16, width: u8, val: u32) -> Result<(), &'static str> {
+pub fn write(ctx: &Usb, reg: u16, width: u8, val: u32) -> Result<(), &'static str> {
     write_bytes(ctx, reg, &val.to_le_bytes()[..width as usize])
 }
 
 /// `bytes` written from register `reg` in ONE control transfer - a register's 1, 2 or 4 - which the host
 /// may retry, since a register written twice holds the same value.
-pub fn write_bytes(ctx: &ServiceContext, reg: u16, bytes: &[u8]) -> Result<(), &'static str> {
+pub fn write_bytes(ctx: &Usb, reg: u16, bytes: &[u8]) -> Result<(), &'static str> {
     write_op(ctx, false, reg, bytes)
 }
 
@@ -52,11 +51,11 @@ pub fn write_bytes(ctx: &ServiceContext, reg: u16, bytes: &[u8]) -> Result<(), &
 /// ONCE. A block the host retried could reach the chip twice, and the chip then never reports the
 /// download's checksum (a Pi 2 replug, R2); Linux sends each block once and restarts the whole download
 /// when one fails, which `download_firmware`'s caller does.
-pub fn write_block(ctx: &ServiceContext, reg: u16, bytes: &[u8]) -> Result<(), &'static str> {
+pub fn write_block(ctx: &Usb, reg: u16, bytes: &[u8]) -> Result<(), &'static str> {
     write_op(ctx, true, reg, bytes)
 }
 
-fn write_op(ctx: &ServiceContext, once: bool, reg: u16, bytes: &[u8]) -> Result<(), &'static str> {
+fn write_op(ctx: &Usb, once: bool, reg: u16, bytes: &[u8]) -> Result<(), &'static str> {
     let [lo, hi] = reg.to_le_bytes();
     let [nlo, nhi] = (bytes.len() as u16).to_le_bytes();
     if bytes.len() > crate::rtl_fw::BLOCK {
@@ -70,15 +69,15 @@ fn write_op(ctx: &ServiceContext, once: bool, reg: u16, bytes: &[u8]) -> Result<
     })
 }
 
-pub fn read8(ctx: &ServiceContext, reg: u16) -> Result<u8, &'static str> { read(ctx, reg, 1).map(|v| v as u8) }
-pub fn read16(ctx: &ServiceContext, reg: u16) -> Result<u16, &'static str> { read(ctx, reg, 2).map(|v| v as u16) }
-pub fn read32(ctx: &ServiceContext, reg: u16) -> Result<u32, &'static str> { read(ctx, reg, 4) }
-pub fn write8(ctx: &ServiceContext, reg: u16, v: u8) -> Result<(), &'static str> { write(ctx, reg, 1, v as u32) }
-pub fn write16(ctx: &ServiceContext, reg: u16, v: u16) -> Result<(), &'static str> { write(ctx, reg, 2, v as u32) }
-pub fn write32(ctx: &ServiceContext, reg: u16, v: u32) -> Result<(), &'static str> { write(ctx, reg, 4, v) }
+pub fn read8(ctx: &Usb, reg: u16) -> Result<u8, &'static str> { read(ctx, reg, 1).map(|v| v as u8) }
+pub fn read16(ctx: &Usb, reg: u16) -> Result<u16, &'static str> { read(ctx, reg, 2).map(|v| v as u16) }
+pub fn read32(ctx: &Usb, reg: u16) -> Result<u32, &'static str> { read(ctx, reg, 4) }
+pub fn write8(ctx: &Usb, reg: u16, v: u8) -> Result<(), &'static str> { write(ctx, reg, 1, v as u32) }
+pub fn write16(ctx: &Usb, reg: u16, v: u16) -> Result<(), &'static str> { write(ctx, reg, 2, v as u32) }
+pub fn write32(ctx: &Usb, reg: u16, v: u32) -> Result<(), &'static str> { write(ctx, reg, 4, v) }
 
 /// Poll `reg` (of `width`) until `done(value)`, for at most `ms`; the value that satisfied it, or `None`.
-fn poll(ctx: &ServiceContext, reg: u16, width: u8, ms: u64, done: impl Fn(u32) -> bool) -> Result<Option<u32>, &'static str> {
+fn poll(ctx: &Usb, reg: u16, width: u8, ms: u64, done: impl Fn(u32) -> bool) -> Result<Option<u32>, &'static str> {
     let mut d = wait::Deadline::start(ctx, Budget::ms(ms));
     loop {
         let v = read(ctx, reg, width)?;
@@ -143,7 +142,7 @@ const RF_REGULATORY_8188RU: u8 = 0x20;
 
 /// One physical efuse byte (`rtl8xxxu_read_efuse8`): the address in `EFUSE_CTRL` bytes 1-2, bit 31 clear
 /// to start the read, then bit 31 SET means the byte in bits 7:0 is ready.
-fn efuse_byte(ctx: &ServiceContext, addr: u16) -> Result<u8, &'static str> {
+fn efuse_byte(ctx: &Usb, addr: u16) -> Result<u8, &'static str> {
     write8(ctx, REG_EFUSE_CTRL + 1, (addr & 0xFF) as u8)?;
     let b2 = read8(ctx, REG_EFUSE_CTRL + 2)?;
     write8(ctx, REG_EFUSE_CTRL + 2, (b2 & 0xFC) | ((addr >> 8) & 0x3) as u8)?;
@@ -172,7 +171,7 @@ pub struct Efuse {
 
 /// Read the efuse into its logical map (`rtl8xxxu_read_efuse`), the loader enabled as Linux enables it
 /// first and `EFUSE_TEST` put back after.
-pub fn read_efuse(ctx: &ServiceContext) -> Result<Efuse, &'static str> {
+pub fn read_efuse(ctx: &Usb) -> Result<Efuse, &'static str> {
     let cr = read8(ctx, REG_9346CR)?;
     ctx.log_fmt(format_args!(
         "wifi-usb: 9346CR={:#04x} - {}, {}",
@@ -252,14 +251,14 @@ pub fn efuse_id_ok(e: &Efuse) -> bool {
 /// Whether the MAC is COLD - never set up since power came on - asked BEFORE the power-on, as
 /// `rtl8xxxu_init_device` asks it: `CR` reading `0xEA`, or the MAC's clock off. A cold MAC has its page
 /// reservation written; a warm one keeps what it has.
-pub fn mac_is_cold(ctx: &ServiceContext) -> Result<bool, &'static str> {
+pub fn mac_is_cold(ctx: &Usb) -> Result<bool, &'static str> {
     Ok(read8(ctx, REG_CR)? == CR_COLD || read16(ctx, REG_SYS_CLKR)? & SYS_CLK_MAC_CLK_ENABLE == 0)
 }
 
 /// The dongle's transmit queues (`rtl8xxxu_config_endpoints_sie`): from `NORMAL_SIE_EP_TX`, or, where that
 /// reads nothing, from the count of bulk OUT endpoints in its configuration descriptor - asked of the dongle
 /// with a standard `GET_DESCRIPTOR` through the host. The queues, and the endpoint count when it was needed.
-pub fn tx_queues(ctx: &ServiceContext) -> Result<(TxQueues, Option<u8>), &'static str> {
+pub fn tx_queues(ctx: &Usb) -> Result<(TxQueues, Option<u8>), &'static str> {
     let q = rtl_queues::from_sie(read16(ctx, REG_NORMAL_SIE_EP_TX)?);
     if q.count() > 0 {
         return Ok((q, None));
@@ -272,7 +271,7 @@ pub fn tx_queues(ctx: &ServiceContext) -> Result<(TxQueues, Option<u8>), &'stati
 
 /// The configuration descriptor, whole (up to `CONTROL_MAX`): `GET_DESCRIPTOR(CONFIGURATION, 0)`, a standard
 /// request every USB device answers, asked twice - nine bytes for its total length, then the total.
-fn config_descriptor(ctx: &ServiceContext) -> Result<[u8; usbfn::CONTROL_MAX], &'static str> {
+fn config_descriptor(ctx: &Usb) -> Result<[u8; usbfn::CONTROL_MAX], &'static str> {
     let mut out = [0u8; usbfn::CONTROL_MAX];
     let head = control_in(ctx, [0x80, 0x06, 0x00, 0x02, 0, 0, 9, 0], &mut out)?;
     if head < 4 {
@@ -285,7 +284,7 @@ fn config_descriptor(ctx: &ServiceContext) -> Result<[u8; usbfn::CONTROL_MAX], &
 }
 
 /// One control transfer IN with the given setup packet; the bytes returned are copied into `out`.
-fn control_in(ctx: &ServiceContext, setup: [u8; 8], out: &mut [u8]) -> Result<usize, &'static str> {
+fn control_in(ctx: &Usb, setup: [u8; 8], out: &mut [u8]) -> Result<usize, &'static str> {
     dev(ctx)?.control_in(setup, out).map_err(|e| match e {
         UsbError::Host(e) => e.as_str(),
         _ => "a standard request to the dongle did not complete",
@@ -295,7 +294,7 @@ fn control_in(ctx: &ServiceContext, setup: [u8; 8], out: &mut [u8]) -> Result<us
 /// The transmit queues set up, after the power-on and BEFORE the firmware download, as both Linux drivers
 /// order it (`rtl8xxxu_init_device`; `rtlwifi`'s `_rtl92cu_init_mac` runs before `rtl92c_download_fw` too):
 /// the page reservation on a cold MAC, the queue priority, and the receive FIFO's boundary.
-pub fn init_queues(ctx: &ServiceContext, q: TxQueues, cold: bool) -> Result<(), &'static str> {
+pub fn init_queues(ctx: &Usb, q: TxQueues, cold: bool) -> Result<(), &'static str> {
     if cold {
         let (npq, rqpn) = rtl_queues::reserved_pages(q);
         write32(ctx, REG_RQPN_NPQ, npq)?;
@@ -389,14 +388,14 @@ const RCR_CHECK_BSSID: u32 = (1 << 6) | (1 << 7);
 /// The RF table's pseudo-register for a 50 ms pause (`rtl8xxxu_init_rf_regs`); the others are unused by this table.
 const RF_TABLE_PAUSE_50MS: u8 = 0xFE;
 
-fn set32(ctx: &ServiceContext, reg: u16, set: u32, clear: u32) -> Result<(), &'static str> {
+fn set32(ctx: &Usb, reg: u16, set: u32, clear: u32) -> Result<(), &'static str> {
     let v = read32(ctx, reg)?;
     write32(ctx, reg, (v & !clear) | set)
 }
 
 /// One RF register on path A (`rtl8xxxu_write_rfreg`): address and 20 bits of data through the LSSI parameter
 /// register, which serialises them to the RF chip. No read-back, as Linux.
-pub fn write_rf(ctx: &ServiceContext, reg: u8, data: u32) -> Result<(), &'static str> {
+pub fn write_rf(ctx: &Usb, reg: u8, data: u32) -> Result<(), &'static str> {
     write32(ctx, REG_FPGA0_XA_LSSI_PARM, ((reg as u32) << 20) | (data & 0xF_FFFF))?;
     delay::hold(ctx, Budget::us(1));
     Ok(())
@@ -404,7 +403,7 @@ pub fn write_rf(ctx: &ServiceContext, reg: u8, data: u32) -> Result<(), &'static
 
 /// One RF register on path A read back (`rtl8xxxu_read_rfreg`): the address put in HSSI parameter 2 with an
 /// edge on its read bit, then the value from the HSPI or the LSSI read-back register, as parameter 1 says.
-pub fn read_rf(ctx: &ServiceContext, reg: u8) -> Result<u32, &'static str> {
+pub fn read_rf(ctx: &Usb, reg: u8) -> Result<u32, &'static str> {
     let hssia = read32(ctx, REG_FPGA0_XA_HSSI_PARM2)?;
     let v = (hssia & !0x7F80_0000) | ((reg as u32) << 23) | (1 << 31);
     write32(ctx, REG_FPGA0_XA_HSSI_PARM2, hssia & !(1 << 31))?;
@@ -419,7 +418,7 @@ pub fn read_rf(ctx: &ServiceContext, reg: u8) -> Result<u32, &'static str> {
 
 /// `rtl8xxxu_gen1_init_phy_bb`, then the 1T tables: the PLL, the baseband out of reset, the RF gate open, the
 /// RF enabled, the baseband and AGC tables, the LDO.
-fn init_phy_bb(ctx: &ServiceContext) -> Result<(), &'static str> {
+fn init_phy_bb(ctx: &Usb) -> Result<(), &'static str> {
     let p = read8(ctx, REG_AFE_PLL_CTRL)?;
     delay::hold(ctx, Budget::us(2));
     write8(ctx, REG_AFE_PLL_CTRL, p | (1 << 1))?;
@@ -440,7 +439,7 @@ fn init_phy_bb(ctx: &ServiceContext) -> Result<(), &'static str> {
 /// `rtl8xxxu_init_phy_rf` on path A: the RF environment saved, the interface's output enables and its 3-wire
 /// address and data lengths set, the radio table written (its 0xFE entries are 50 ms pauses), the environment
 /// restored. The number of RF registers written.
-fn init_phy_rf(ctx: &ServiceContext) -> Result<usize, &'static str> {
+fn init_phy_rf(ctx: &Usb) -> Result<usize, &'static str> {
     let rfenv = read16(ctx, REG_FPGA0_XA_RF_SW_CTRL)? & (1 << 4);
     set32(ctx, REG_FPGA0_XA_RF_INT_OE, 1 << 20, 0)?;
     delay::hold(ctx, Budget::us(1));
@@ -465,7 +464,7 @@ fn init_phy_rf(ctx: &ServiceContext) -> Result<usize, &'static str> {
 }
 
 /// The link-list table, entry by entry, each confirmed by the chip clearing its operation bits.
-fn init_llt(ctx: &ServiceContext) -> Result<(), &'static str> {
+fn init_llt(ctx: &Usb) -> Result<(), &'static str> {
     for (entry, next) in rtl_queues::llt_entries() {
         write32(ctx, REG_LLT_INIT, (1 << 30) | ((entry as u32) << 8) | next as u32)?;
         if poll(ctx, REG_LLT_INIT, 4, 20, |v| v & (0x3 << 30) == 0)?.is_none() {
@@ -477,7 +476,7 @@ fn init_llt(ctx: &ServiceContext) -> Result<(), &'static str> {
 
 /// `rtl8xxxu_gen1_usb_quirks`: the USB PHY writes Linux makes for the interface's interference, the second
 /// block unconditionally: Linux skips it on a UMC A-cut, which this driver does not check yet.
-fn usb_quirks(ctx: &ServiceContext) -> Result<(), &'static str> {
+fn usb_quirks(ctx: &Usb) -> Result<(), &'static str> {
     for (a, b) in [(0xE0, 0x8D)] {
         write8(ctx, 0xFE40, a)?;
         write8(ctx, 0xFE41, b)?;
@@ -494,7 +493,7 @@ fn usb_quirks(ctx: &ServiceContext) -> Result<(), &'static str> {
 
 /// `rtl8723a_phy_lc_calibrate`: transmit paused, the synthesiser's LC calibration started in `RF_MODE_AG` and
 /// given 100 ms, transmit resumed. (The continuous-transmit branch cannot apply: nothing has transmitted.)
-fn lc_calibrate(ctx: &ServiceContext) -> Result<(), &'static str> {
+fn lc_calibrate(ctx: &Usb) -> Result<(), &'static str> {
     let lstf = read32(ctx, REG_OFDM1_LSTF)?;
     if lstf & 0x7000_0000 != 0 {
         return Err("continuous transmit is on before calibration - not a state this driver puts the chip in");
@@ -549,7 +548,7 @@ const IQK_BB_REGS: [u16; 9] = [
 /// correction they give written to the baseband (`rtl_iq`). What it used, or `None` when nothing agreed, which leaves
 /// the table's values. Every register it borrows is put back after each measurement but the first, as Linux does.
 /// Only for one path: a two-path chip has a second half to this that is not written here.
-fn iq_calibrate(ctx: &ServiceContext) -> Result<Option<Reading>, &'static str> {
+fn iq_calibrate(ctx: &Usb) -> Result<Option<Reading>, &'static str> {
     let mut adda = [0u32; ADDA_REGS.len()];
     for (v, &reg) in adda.iter_mut().zip(&ADDA_REGS) {
         *v = read32(ctx, reg)?;
@@ -613,7 +612,7 @@ fn iq_calibrate(ctx: &ServiceContext) -> Result<Option<Reading>, &'static str> {
 
 /// One measurement (`rtl8xxxu_phy_iqcalibrate` and `rtl8xxxu_iqk_path_a`): the converters on, the baseband and MAC set
 /// for it, the tone sent, and the answer read, tried twice. All zero when the transmit half failed both times.
-fn iq_measure(ctx: &ServiceContext, mac: &[u32; IQK_MAC_REGS.len()], pi: bool) -> Result<Reading, &'static str> {
+fn iq_measure(ctx: &Usb, mac: &[u32; IQK_MAC_REGS.len()], pi: bool) -> Result<Reading, &'static str> {
     for (i, &reg) in ADDA_REGS.iter().enumerate() {
         write32(ctx, reg, if i == 0 { 0x0B1B_25A0 } else { 0x0BDB_25A0 })?;
     }
@@ -664,7 +663,7 @@ fn iq_measure(ctx: &ServiceContext, mac: &[u32; IQK_MAC_REGS.len()], pi: bool) -
 /// `wifi radio off` (R6b): `rtl8xxxu_stop`'s writes to the chip - transmit paused, the management and data
 /// receive filters closed - then `rtl8xxxu_gen1_disable_rf` for its one path. The host's bulk IN stays
 /// armed; with the filters closed the chip hands it nothing.
-pub fn radio_off(ctx: &ServiceContext) -> Result<(), &'static str> {
+pub fn radio_off(ctx: &Usb) -> Result<(), &'static str> {
     write8(ctx, REG_TXPAUSE, 0xFF)?;
     write16(ctx, REG_RXFLTMAP0, 0x0000)?;
     write16(ctx, REG_RXFLTMAP2, 0x0000)?;
@@ -675,7 +674,7 @@ pub fn radio_off(ctx: &ServiceContext) -> Result<(), &'static str> {
 /// `wifi radio on` (R6b): what `rtl8xxxu_start` does after `radio_off` undid it - the RF enabled
 /// (`enable_rf`, which also unpauses transmit) and the receive filters open again - and the channel the
 /// dongle rests on tuned.
-pub fn radio_on(ctx: &ServiceContext, channel: u8, power: &TxPower) -> Result<(), &'static str> {
+pub fn radio_on(ctx: &Usb, channel: u8, power: &TxPower) -> Result<(), &'static str> {
     enable_rf(ctx)?;
     write16(ctx, REG_RXFLTMAP2, 0xFFFF)?;
     write16(ctx, REG_RXFLTMAP0, 0xFFFF)?;
@@ -685,7 +684,7 @@ pub fn radio_on(ctx: &ServiceContext, channel: u8, power: &TxPower) -> Result<()
 /// `rtl8xxxu_gen1_disable_rf`, one RF path: the RF parameter word's path A bits cleared, every transmit path
 /// off, Japan mode on (the power saving bit), the CCA wait with the AFE's power-down bits clear, RF register
 /// 0 to zero (the RF module down), and the regulator bits off.
-fn disable_rf(ctx: &ServiceContext) -> Result<(), &'static str> {
+fn disable_rf(ctx: &Usb) -> Result<(), &'static str> {
     let sps0 = read8(ctx, REG_SPS0_CTRL)?;
     set32(ctx, REG_FPGA0_XAB_RF_PARM, 0, (1 << 3) | (1 << 4) | (1 << 5))?;
     set32(ctx, REG_OFDM0_TRX_PATH_ENABLE, 0, 0xF0)?;
@@ -697,7 +696,7 @@ fn disable_rf(ctx: &ServiceContext) -> Result<(), &'static str> {
 
 /// `rtl8xxxu_gen1_enable_rf`: the regulator, the RF parameter word, path A as the transmit path, Japan mode
 /// off, the CCA wait, and RF register 0 into its receive mode.
-fn enable_rf(ctx: &ServiceContext) -> Result<(), &'static str> {
+fn enable_rf(ctx: &Usb) -> Result<(), &'static str> {
     let s = read8(ctx, REG_SPS0_CTRL)?;
     write8(ctx, REG_SPS0_CTRL, s | 0x09)?;
     set32(ctx, REG_FPGA0_XAB_RF_PARM, 1 << 3, (1 << 4) | (1 << 5))?;
@@ -718,7 +717,7 @@ const MSR_LINKTYPE_STATION: u8 = 0x2;
 /// R5a: the chip told it is a station at `mac` - `rtl8xxxu_add_interface`'s two writes, `rtl8xxxu_set_linktype`
 /// for port 0 (keeping port 1's bits) and `rtl8xxxu_set_mac` a byte at a time. Linux does this when the
 /// interface is added, before any scan; R3a left it out because nothing was sent or addressed to us yet.
-pub fn set_station(ctx: &ServiceContext, mac: &[u8; 6]) -> Result<(), &'static str> {
+pub fn set_station(ctx: &Usb, mac: &[u8; 6]) -> Result<(), &'static str> {
     let m = read8(ctx, REG_MSR)? & 0x0C;
     write8(ctx, REG_MSR, m | MSR_LINKTYPE_STATION)?;
     for (i, &b) in mac.iter().enumerate() {
@@ -763,7 +762,7 @@ const CAM_CIPHER_CCMP: u32 = 4 << 2;
 /// entry and its broadcast address. `mac` is the peer for the pairwise key and ff:ff:ff:ff:ff:ff for a
 /// group key, as rtlwifi passes them.
 pub fn install_key(
-    ctx: &ServiceContext, entry: u8, key_id: u8, key: &[u8; 16], mac: &[u8; 6],
+    ctx: &Usb, entry: u8, key_id: u8, key: &[u8; 16], mac: &[u8; 6],
 ) -> Result<(), &'static str> {
     let cr = read16(ctx, REG_CR)?;
     write16(ctx, REG_CR, cr | CR_SECURITY_ENABLE)?;
@@ -797,13 +796,13 @@ pub struct KeyStore {
 }
 
 /// The key store's enables, read back - see [`KeyStore`].
-pub fn key_store(ctx: &ServiceContext) -> Result<KeyStore, &'static str> {
+pub fn key_store(ctx: &Usb) -> Result<KeyStore, &'static str> {
     Ok(KeyStore { cr: read16(ctx, REG_CR)?, sec_cfg: read8(ctx, REG_SECURITY_CFG)? })
 }
 
 /// A CAM entry emptied - `rtl8xxxu_set_key`'s `DISABLE_KEY`: zero written to the entry's control word, which
 /// clears its valid bit.
-pub fn clear_key(ctx: &ServiceContext, entry: u8) -> Result<(), &'static str> {
+pub fn clear_key(ctx: &Usb, entry: u8) -> Result<(), &'static str> {
     write32(ctx, REG_CAM_WRITE, 0)?;
     write32(ctx, REG_CAM_CMD, CAM_CMD_POLLING | CAM_CMD_WRITE | ((entry as u32) << CAM_CMD_KEY_SHIFT))
 }
@@ -863,7 +862,7 @@ const FW_FORCED_SETTLE_MS: u64 = 10;
 ///
 /// The dongle stays on its USB port and answers control transfers; [`power_on`] and the firmware upload
 /// bring it back - the bring-up a restart of this service runs.
-pub fn power_off(ctx: &ServiceContext, chip: Chip) -> Result<FwStop, &'static str> {
+pub fn power_off(ctx: &Usb, chip: Chip) -> Result<FwStop, &'static str> {
     // The 8188RU's LNA power leakage workaround.
     if chip.is_8188r {
         set32(ctx, REG_FPGA0_XCD_RF_PARM, 1 << 1, 0)?;
@@ -915,7 +914,7 @@ pub fn power_off(ctx: &ServiceContext, chip: Chip) -> Result<FwStop, &'static st
 }
 
 /// Whether a firmware is marked ready (`MCU_FW_DL`) - after [`power_off`], the check that it took.
-pub fn firmware_ready(ctx: &ServiceContext) -> Result<bool, &'static str> {
+pub fn firmware_ready(ctx: &Usb) -> Result<bool, &'static str> {
     Ok(read8(ctx, REG_MCU_FW_DL)? as u32 & MCU_FW_DL_READY != 0)
 }
 
@@ -938,7 +937,7 @@ const REG_TBTT_PROHIBIT: u16 = 0x0540;
 
 /// One host-to-firmware command, `rtl8xxxu_gen1_h2c_cmd`: wait for mailbox `mbox` to be free, write the
 /// extension (bytes 4-5) first when there is one, then the box (bytes 0-3); the next command takes the next box.
-fn h2c(ctx: &ServiceContext, mbox: &mut u8, cmd: &[u8; 6], len: usize) -> Result<(), &'static str> {
+fn h2c(ctx: &Usb, mbox: &mut u8, cmd: &[u8; 6], len: usize) -> Result<(), &'static str> {
     let nr = *mbox % H2C_MAX_MBOX;
     if poll(ctx, REG_HMTFR, 1, MBOX_FREE_MS, |v| v & (1 << nr) == 0)?.is_none() {
         return Err("the firmware's mailbox stayed busy");
@@ -958,7 +957,7 @@ fn h2c(ctx: &ServiceContext, mbox: &mut u8, cmd: &[u8; 6], len: usize) -> Result
 /// (`rtl8xxxu_gen1_report_connect`). With these the firmware adapts the data rate within `mask`.
 /// `sgi` (R12b): the access point takes the short guard interval, so the argument byte gains 0x20 - what
 /// `rtl8xxxu_update_rate_mask` sets for an HT peer that offers it.
-pub fn joined(ctx: &ServiceContext, mbox: &mut u8, mask: u32, sgi: bool, aid: u16) -> Result<(), &'static str> {
+pub fn joined(ctx: &Usb, mbox: &mut u8, mask: u32, sgi: bool, aid: u16) -> Result<(), &'static str> {
     let arg = 0x80 | if sgi { 0x20 } else { 0 };
     let ramask = [H2C_SET_RATE_MASK, (mask >> 16) as u8, (mask >> 24) as u8, arg, mask as u8, (mask >> 8) as u8];
     h2c(ctx, mbox, &ramask, 6)?;
@@ -977,7 +976,7 @@ pub fn joined(ctx: &ServiceContext, mbox: &mut u8, mask: u32, sgi: bool, aid: u1
 /// and an acknowledgement the access point does not hear is a frame it sends again.
 const RESPONSE_RATE_RRSR_INIT_2G: u32 = 0x0_015F;
 const REG_INIRTS_RATE_SEL: u16 = 0x0480;
-pub fn ack_rates(ctx: &ServiceContext, basic: u32) -> Result<(), &'static str> {
+pub fn ack_rates(ctx: &Usb, basic: u32) -> Result<(), &'static str> {
     let basic = basic & RESPONSE_RATE_BITMAP_ALL;
     let rates = RESPONSE_RATE_RRSR_CCK_ONLY_1M & RESPONSE_RATE_RRSR_INIT_2G | basic;
     set32(ctx, REG_RESPONSE_RATE_SET, rates, RESPONSE_RATE_BITMAP_ALL)?;
@@ -987,7 +986,7 @@ pub fn ack_rates(ctx: &ServiceContext, basic: u32) -> Result<(), &'static str> {
 /// The rate the firmware sends this station's data at now (`REG_INIDATA_RATE_SEL`, the byte for MAC ID 0): its number
 /// in the low six bits (`rtl_rx::RATES`), and bit 6 for the short guard interval, as rtlwifi reads it.
 const REG_INIDATA_RATE_SEL: u16 = 0x0484;
-pub fn sending_rate(ctx: &ServiceContext) -> Result<u8, &'static str> {
+pub fn sending_rate(ctx: &Usb) -> Result<u8, &'static str> {
     read8(ctx, REG_INIDATA_RATE_SEL)
 }
 
@@ -1000,7 +999,7 @@ const REG_CCK_FALSE_START_REPORT: u16 = 0x0A2C;
 
 /// How many times the receiver started on something that was not a frame since this was last called, and the count
 /// started again: `rtl92c_dm_false_alarm_counter_statistics`, in its order.
-pub fn false_starts(ctx: &ServiceContext) -> Result<u32, &'static str> {
+pub fn false_starts(ctx: &Usb) -> Result<u32, &'static str> {
     let halves = |v: u32| (v >> 16, v & 0xFFFF);
     let (parity, _) = halves(read32(ctx, REG_OFDM_FALSE_STARTS)?);
     let (crc, rate) = halves(read32(ctx, REG_OFDM_FALSE_STARTS + 4)?);
@@ -1015,12 +1014,12 @@ pub fn false_starts(ctx: &ServiceContext) -> Result<u32, &'static str> {
 }
 
 /// The receiver's gain (`rtl_gain`), in the low seven bits of path A's register.
-pub fn set_gain(ctx: &ServiceContext, gain: u8) -> Result<(), &'static str> {
+pub fn set_gain(ctx: &Usb, gain: u8) -> Result<(), &'static str> {
     set32(ctx, REG_OFDM0_XA_AGC_CORE1, gain as u32 & 0x7F, 0x7F)
 }
 
 /// The connect report's other half, on leaving (`report_connect(..., false)`).
-pub fn left(ctx: &ServiceContext, mbox: &mut u8) -> Result<(), &'static str> {
+pub fn left(ctx: &Usb, mbox: &mut u8) -> Result<(), &'static str> {
     h2c(ctx, mbox, &[H2C_JOIN_BSS_REPORT, 0, 0, 0, 0, 0], 2)
 }
 
@@ -1032,13 +1031,13 @@ const REG_BSSID: u16 = 0x0618;
 /// **Why it matters to speed.** Each frame the chip passes is one bulk IN through the USB host and one
 /// exchange with this service, and with the scan-time filter kept after the join, a download over the Pi 2
 /// spent 1662 of 2560 transfers in 14 s on beacons, eight networks' worth (2026-10-22).
-pub fn bssid_filter(ctx: &ServiceContext, on: bool) -> Result<(), &'static str> {
+pub fn bssid_filter(ctx: &Usb, on: bool) -> Result<(), &'static str> {
     if on { set32(ctx, REG_RCR, RCR_CHECK_BSSID, 0) } else { set32(ctx, REG_RCR, 0, RCR_CHECK_BSSID) }
 }
 
 /// R5b: the network being joined - `rtl8xxxu_set_bssid` for port 0, a byte at a time, which mac80211 has
 /// the driver do before the authentication (`BSS_CHANGED_BSSID`).
-pub fn set_bssid(ctx: &ServiceContext, bssid: &[u8; 6]) -> Result<(), &'static str> {
+pub fn set_bssid(ctx: &Usb, bssid: &[u8; 6]) -> Result<(), &'static str> {
     for (i, &b) in bssid.iter().enumerate() {
         write8(ctx, REG_BSSID + i as u16, b)?;
     }
@@ -1055,7 +1054,7 @@ pub(crate) const HPON_FSM_BONDING_1T2R: u32 = 1 << 22;
 /// registers (`rtl_power::words`). The CCK indexes go in by read-modify-write, as their registers hold
 /// other fields; the rest are whole words. Nothing is written for an efuse that was never programmed,
 /// which keeps the gain the baseband table set - what every channel had before R11.
-pub fn set_tx_power(ctx: &ServiceContext, power: &TxPower, channel: u8) -> Result<(), &'static str> {
+pub fn set_tx_power(ctx: &Usb, power: &TxPower, channel: u8) -> Result<(), &'static str> {
     if !power.cal.programmed() {
         return Ok(());
     }
@@ -1081,7 +1080,7 @@ pub fn set_tx_power(ctx: &ServiceContext, power: &TxPower, channel: u8) -> Resul
 
 /// `rtl8xxxu_gen1_config_channel` for a 20 MHz HT channel: the band width registers, the channel into
 /// `RF_MODE_AG`, the SIFS timings, the 20 MHz bit. `channel` is 1 to 14.
-pub fn set_channel(ctx: &ServiceContext, channel: u8, power: &TxPower) -> Result<(), &'static str> {
+pub fn set_channel(ctx: &Usb, channel: u8, power: &TxPower) -> Result<(), &'static str> {
     let o = read8(ctx, REG_BW_OPMODE)?;
     write8(ctx, REG_BW_OPMODE, o | (1 << 2))?;
     set32(ctx, REG_FPGA0_RF_MODE, 0, 1 << 0)?;
@@ -1110,7 +1109,7 @@ pub fn set_channel(ctx: &ServiceContext, channel: u8, power: &TxPower) -> Result
 /// already received (wifi-usb's "replayed" lines) - all what an access point does when it misses our
 /// acknowledgements (2026-10-22). The channel's own SIFS byte follows in `set_channel`, as `rtl8xxxu_gen1_config_channel`
 /// follows this in Linux.
-fn transmit_side(ctx: &ServiceContext) -> Result<(), &'static str> {
+fn transmit_side(ctx: &Usb) -> Result<(), &'static str> {
     let rrsr = read32(ctx, REG_RESPONSE_RATE_SET)?;
     write32(ctx, REG_RESPONSE_RATE_SET, (rrsr & !RESPONSE_RATE_BITMAP_ALL) | RESPONSE_RATE_RRSR_CCK_ONLY_1M)?;
     // `rtl8xxxu_set_spec_sifs(0x10, 0x10)`, the retry limits 0x30 and 0x30, then `set_spec_sifs(0x0a, 0x10)`:
@@ -1139,7 +1138,7 @@ fn transmit_side(ctx: &ServiceContext) -> Result<(), &'static str> {
 /// Still left out, and recorded in `docs/wifi-usb.md`: the beacon timings, the thermal meter, and the IQ
 /// calibration of a two-path chip.
 /// `RF_MODE_AG` read back after the channel is set, for the caller to check.
-pub fn init_radio(ctx: &ServiceContext, cold: bool, channel: u8, power: &TxPower) -> Result<(usize, u32), &'static str> {
+pub fn init_radio(ctx: &Usb, cold: bool, channel: u8, power: &TxPower) -> Result<(usize, u32), &'static str> {
     for (reg, val) in rtl_tables::MAC_INIT.iter() {
         write8(ctx, *reg, *val)?;
     }
@@ -1197,7 +1196,7 @@ pub fn init_radio(ctx: &ServiceContext, cold: bool, channel: u8, power: &TxPower
 }
 
 /// `rtl8xxxu_reset_8051`: the 8051 held and released - `RSV_CTRL + 1` bit 0 and the CPU enable, off then on.
-fn reset_8051(ctx: &ServiceContext) -> Result<(), &'static str> {
+fn reset_8051(ctx: &Usb) -> Result<(), &'static str> {
     let r = read8(ctx, REG_RSV_CTRL + 1)?;
     write8(ctx, REG_RSV_CTRL + 1, r & !0x01)?;
     let f = read16(ctx, REG_SYS_FUNC)? & !SYS_FUNC_CPU_ENABLE;
@@ -1210,7 +1209,7 @@ fn reset_8051(ctx: &ServiceContext) -> Result<(), &'static str> {
 /// `rtl8xxxu_download_firmware`: the 8051 enabled, a running firmware reset, the download enabled and the
 /// checksum report reset, then every block of `code` (the file after its header) into its page, and the
 /// download DISABLED whatever happened - as Linux does on its abort path. The number of blocks written.
-pub fn download_firmware(ctx: &ServiceContext, code: &[u8]) -> Result<usize, &'static str> {
+pub fn download_firmware(ctx: &Usb, code: &[u8]) -> Result<usize, &'static str> {
     let f = read8(ctx, REG_SYS_FUNC + 1)?;
     write8(ctx, REG_SYS_FUNC + 1, f | 0x04)?;
     let f = read16(ctx, REG_SYS_FUNC)?;
@@ -1248,7 +1247,7 @@ pub fn download_firmware(ctx: &ServiceContext, code: &[u8]) -> Result<usize, &'s
 /// `rtl8xxxu_start_firmware`: the checksum the chip computed must be reported, then READY set and
 /// `WINT_INIT_READY` cleared, the 8051 reset so it starts from RAM, and `WINT_INIT_READY` waited for - the
 /// firmware's own word that it is running. `MCU_FW_DL` as it read then.
-pub fn start_firmware(ctx: &ServiceContext) -> Result<u32, &'static str> {
+pub fn start_firmware(ctx: &Usb) -> Result<u32, &'static str> {
     if poll(ctx, REG_MCU_FW_DL, 4, 200, |v| v & MCU_FW_DL_CSUM_REPORT != 0)?.is_none() {
         return Err("the chip never reported the download's checksum (MCU_FW_DL bit 2)");
     }
@@ -1262,7 +1261,7 @@ pub fn start_firmware(ctx: &ServiceContext) -> Result<u32, &'static str> {
 }
 
 /// `rtl8192cu_power_on`, step by step; `Err` names the step that did not complete.
-pub fn power_on(ctx: &ServiceContext) -> Result<u16, &'static str> {
+pub fn power_on(ctx: &Usb) -> Result<u16, &'static str> {
     // 1. The autoload must be done (`PFM_ALDN`, bit 1 of APS_FSMCO).
     if poll(ctx, REG_APS_FSMCO, 1, 200, |v| v & 0x02 != 0)?.is_none() {
         return Err("step 1: the efuse autoload never reported done (APS_FSMCO bit 1)");

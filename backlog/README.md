@@ -86,6 +86,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [211](211-a-driver-that-asks-for-more-memory-than-its-first-start-is-refused.md) X201: a driver that asks for more memory than at its first start is refused
 - [212](212-one-loss-slows-an-upload-for-seconds.md) One loss slows an upload for seconds
 - [213](213-the-prompt-takes-one-command-a-line.md) The prompt takes one command a line
+- [216](216-plain-text-has-no-columns-and-no-replace.md) Plain text cannot be given columns, or have words replaced
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED

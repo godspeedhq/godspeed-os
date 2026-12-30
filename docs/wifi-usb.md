@@ -41,9 +41,10 @@ is due when a scan exists, not before.
 | `OP_INFO` 0x20 | `[op]` | `[op, status, vid(2), pid(2), gen(4)]`, then where it is, from `INFO_WHERE_AT` - `xhci` and `ehci`, not `dwc2` (`wifi hardware <radio>`). `gen` names the binding: it differs from the previous bind, and from a restarted host's, because its high 16 bits are the host's instance (`usbfn::next_gen`, since 2026-10-28); the driver compares it, not only the IDs |
 | `OP_CONTROL` 0x21 | `[op, setup(8), data out...]` | `[op, status, data in...]` |
 | `OP_CONTROL_ONCE` 0x22 | as `OP_CONTROL`, attempted exactly once | as `OP_CONTROL` |
-| `OP_BULK_IN` 0x23 | `[op]` | `[op, status, transfer...]` - the held bulk IN transfer, or none; the host's IN armed again (`ehci` holds none: it runs one IN of up to 20 ms when asked) |
+| `OP_BULK_IN` 0x23 | `[op]` | `[op, status, transfer...]` - the held bulk IN transfer, or none; the host's IN armed again (`ehci` holds one only for a driver that asked with `OP_BULK_NOTIFY`, and otherwise runs one IN of up to 20 ms when asked) |
 | `OP_BULK_OUT` 0x24 | `[op, out, transfer...]` - `out` the OUT endpoint's position in the configuration descriptor | `[op, status]` |
 | `OP_SYNC` 0x25 | `[op, notice]` - never answered: names a notice the driver took in place of an answer (section 19) | none |
+| `OP_BULK_NOTIFY` 0x2B | `[op]` | `[op, status]` - `ehci` keeps a bulk IN armed from here on and sends `NOTE_BULK_IN` when one came; `xhci` and `dwc2` always do, and are not asked |
 | `OP_REPLUG` 0x27 | `[op]` | `[op, status]` - `dwc2` switches the dongle's socket off and says so, until it is unplugged and plugged back; `xhci` and `ehci` answer `ST_BAD_REQUEST` |
 | `NOTE_BULK_IN` 0x2E | sent by the HOST to the driver, `[note]`, no reply cap: a transfer is held | none |
 | `NOTE_RADIO` 0x2F | sent by the HOST to the driver, `[note]`, no reply cap | none |

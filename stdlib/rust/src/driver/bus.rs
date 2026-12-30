@@ -74,7 +74,8 @@ impl UsbError {
 pub struct Place {
     /// The root port it is on, from 1.
     pub root: u8,
-    /// The hub port it is behind, or 0 when it is on the root port itself.
+    /// The hub port it is behind, or 0 when it is on the root port itself. Behind a second hub plugged into the first, that
+    /// hub's port is in the upper four bits and the first's in the lower.
     pub hub: u8,
     /// The host's slot for it (`xhci`), or its USB address (`ehci`).
     pub slot: u8,
@@ -105,6 +106,8 @@ pub struct UsbDevice<'a> {
     tag: Cell<u8>,
     owed: Cell<Option<[u8; 2]>>,
     held: RefCell<Held>,
+    /// `wire::NOTE_BULK_IN` came while an answer was awaited.
+    noted: Cell<bool>,
 }
 
 /// An answer: the message, and where `[op, status, ...]` starts in it.
@@ -130,7 +133,7 @@ impl<'a> UsbDevice<'a> {
     }
 
     fn over(ctx: &'a ServiceContext, host: &'static str, cap: Option<CapHandle>, held: Held) -> UsbDevice<'a> {
-        UsbDevice { ctx, host, cap, tag: Cell::new(0), owed: Cell::new(None), held: RefCell::new(held) }
+        UsbDevice { ctx, host, cap, tag: Cell::new(0), owed: Cell::new(None), held: RefCell::new(held), noted: Cell::new(false) }
     }
 
     /// Wait for the host's `wire::NOTE_DEVICE`, which carries the device's capability.
@@ -171,8 +174,12 @@ impl<'a> UsbDevice<'a> {
     }
 
     /// A message that was not for this library, taken while it waited for the host: a client's request, which only you
-    /// can answer. A driver that serves others asks this after its own calls, before it receives.
+    /// can answer. A driver that serves others asks this after its own calls, before it receives. The host's own
+    /// `wire::NOTE_BULK_IN` is among them, once however often it came ([`notify_bulk_in`](UsbDevice::notify_bulk_in)).
     pub fn take_held(&self) -> Option<crate::ipc::Request> {
+        if self.noted.take() {
+            return Some(crate::ipc::Request { msg: Message::from_bytes(&[wire::NOTE_BULK_IN]), reply: None, controls: false, badge: None });
+        }
         self.held.borrow_mut().take()
     }
 
@@ -278,10 +285,19 @@ impl<'a> UsbDevice<'a> {
     /// The bulk IN transfer the host holds from the device, copied into `out`: how many bytes, 0 when it holds
     /// none. The host keeps one IN armed and arms it again as each is collected, so the first call is what starts
     /// receiving; it sends `wire::NOTE_BULK_IN` when one is held, for a driver that waits rather than asks (`xhci`,
-    /// `dwc2`). `ehci` holds nothing and sends no notice: each call waits up to 20 ms for the device and returns what
-    /// came, so a driver there asks again rather than waiting to be told.
+    /// `dwc2`). `ehci` holds nothing and sends no notice unless it was asked to ([`notify_bulk_in`](UsbDevice::notify_bulk_in)):
+    /// each call waits up to 20 ms for the device and returns what came, so a driver there asks again.
     pub fn bulk_in(&self, out: &mut [u8]) -> Result<usize, UsbError> {
         self.transfer_in(wire::OP_BULK_IN, out)
+    }
+
+    /// Be told when the device has sent something on its bulk IN endpoint, instead of asking: from here [`bulk_in`](UsbDevice::bulk_in)
+    /// answers at once on every host, and `wire::NOTE_BULK_IN` arrives as a message when a transfer is held. Collect until it returns 0.
+    /// A note can come while this library waits for an answer, and is then given by [`take_held`](UsbDevice::take_held).
+    pub fn notify_bulk_in(&self) -> Result<(), UsbError> {
+        if self.cap.is_none() { return Ok(()); } // `xhci` and `dwc2` always tell
+        let r = self.ask(&[wire::OP_BULK_NOTIFY])?;
+        status(r.bytes(), wire::OP_BULK_NOTIFY)
     }
 
     /// What the device's first interrupt IN endpoint has sent, copied into `out`: how many bytes, 0 when it has nothing to say. For
@@ -345,6 +361,7 @@ impl<'a> UsbDevice<'a> {
                     if head == Some(&[tag, op]) { return Ok(Answer(m, 1)); }
                     // The answer to a request this driver gave up on.
                     if self.owed.get().is_some_and(|o| head == Some(&o)) { self.owed.set(None); continue; }
+                    if m.payload_bytes() == [wire::NOTE_BULK_IN] { self.noted.set(true); continue; }
                     self.held.borrow_mut().put(ctx, m);
                 }
                 ReqOutcome::Aborted | ReqOutcome::Timeout => {

@@ -299,9 +299,9 @@ impl Entry {
 
 /// Ask `host` to give the driver just started its USB device, sending it the capability to that driver
 /// (`usbdev::DRIVER`). Consumes `driver`. Said when it fails: the driver then says it was given no device.
-fn give_usb(ctx: &ServiceContext, pkg: &str, host: &str, gen: u32, driver: Option<godspeed_sdk::capability::CapHandle>) {
+pub fn give_usb(ctx: &ServiceContext, pkg: &str, host: &str, gen: u32, driver: Option<gs::cap::Cap>) {
     let Some(driver) = driver else {
-        ctx.log_fmt(format_args!("supervisor: installed {} has no endpoint, so {} cannot give it its USB device", pkg, host));
+        ctx.log_fmt(format_args!("supervisor: {} has no endpoint, so {} cannot give it its USB device", pkg, host));
         return;
     };
     let msg = gs::ipc::Message::from_bytes(&usbdev::encode_driver(gen));
@@ -311,15 +311,15 @@ fn give_usb(ctx: &ServiceContext, pkg: &str, host: &str, gen: u32, driver: Optio
             // without one, which the host ignores, until there is room or half a second has passed.
             let budget = godspeed::driver::wait::Budget::ms(500);
             let ok = godspeed::driver::wait::until(ctx, budget, || gs::ipc::try_send_to(ctx, to, &msg).is_ok()).is_ok()
-                && gs::ipc::send_granting(ctx, to, driver.into(), &msg).is_ok();
+                && gs::ipc::send_granting(ctx, to, driver, &msg).is_ok();
             gs::cap::remove(ctx, to);
             ok
         }
         Err(_) => false,
     };
     if !sent {
-        gs::cap::remove(ctx, driver.into());
-        ctx.log_fmt(format_args!("supervisor: {} could not be asked to give installed {} its USB device", host, pkg));
+        gs::cap::remove(ctx, driver);
+        ctx.log_fmt(format_args!("supervisor: {} could not be asked to give {} its USB device", host, pkg));
     }
 }
 
@@ -1195,7 +1195,7 @@ impl Installed {
                     if let Some(i) = self.find(pkg) {
                         if let Some(mut e) = self.e[i] { e.usb_gen = gen; self.e[i] = Some(e); }
                     }
-                    give_usb(ctx, pkg, host, gen, cap);
+                    give_usb(ctx, pkg, host, gen, cap.map(Into::into));
                 }
                 let kept = if usb_by_cap.is_some() { None } else if successor { cap } else { if let Some(c) = cap { gs::cap::remove(ctx, c.into()); } None };
                 let gave = if !driver { "" }

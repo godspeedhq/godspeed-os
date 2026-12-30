@@ -309,9 +309,11 @@ fn root_port(
 /// One wait of `ROOT_WATCH_MS` at most: a message is served (`bound::Host::serve`), an interrupt acknowledged.
 fn serve_wake(
     ctx: &ServiceContext, mmio: &godspeed::driver::Registers, op: usize, irq: &gs::driver::irq::Irq, hw: &bound::Hw,
-    host: &mut bound::Host, ring: Option<u32>,
+    host: &mut bound::Host, ring: Option<bound::Ring>,
 ) {
-    match irq.wait(ctx, Budget::ms(ROOT_WATCH_MS)) {
+    // No interrupt says when a transfer came here, so it is looked for while a driver waits to be told.
+    let wait_ms = if host.telling() { POLL_FLOOR_MS } else { ROOT_WATCH_MS };
+    match irq.wait(ctx, Budget::ms(wait_ms)) {
         Woke::Request(m) => host.serve(ctx, Some(hw), ring, &m),
         Woke::Interrupt => {
             let sts = mmio.read32(op + OP_USBSTS);
@@ -322,6 +324,7 @@ fn serve_wake(
         }
         Woke::Timeout => {}
     }
+    host.look(ctx, hw);
 }
 
 /// How long a root-port watch waits before it reads the port again: how long an unplug or a plug goes unseen
@@ -364,7 +367,24 @@ const CTRL_XFER_WAIT: Budget = Budget::ms(1_000);
 // qTD token bits.
 const QTD_ACTIVE: u32 = 1 << 7;
 const QTD_HALTED: u32 = 1 << 6;
-const QTD_ERRMASK: u32 = (1 << 3) | (1 << 4) | (1 << 5); // XactErr | Babble | BufErr
+/// The device gave no proper answer (`QTD_STS_XACT` in Linux), and how many more times the controller tries by itself.
+const QTD_XACT: u32 = 1 << 3;
+const QTD_CERR: u32 = 3 << 10;
+/// How many times a transfer is picked up where it stopped (`QH_XACTERR_MAX` in Linux).
+const PICK_UPS: u32 = 32;
+
+/// The transfer at `qtd`, on the queue head at `qh`, halted. When that was the device missing three transactions in a row, and
+/// not a refusal, set it going from where it stopped, up to `PICK_UPS` times: nothing already taken is sent again. False when it
+/// is over. A WiFi dongle behind a dock's hub does this while its firmware is loaded, and given up on there it answered nothing more.
+fn pick_up(part: &gs::driver::Part, qh: usize, qtd: usize, count: &mut u32) -> bool {
+    let tok = part.read32(qtd + 0x08);
+    if tok & QTD_HALTED == 0 || tok & QTD_XACT == 0 || tok & QTD_CERR != 0 || *count >= PICK_UPS { return false; }
+    *count += 1;
+    let tok = tok & !QTD_HALTED | QTD_ACTIVE | QTD_CERR;
+    part.write32(qtd + 0x08, tok);
+    part.write32(qh + 0x18, tok); // the controller's own copy, last: it goes by this one
+    true
+}
 
 /// EP0 endpoint addressing for a control transfer. For the high-speed hub we talk
 /// directly (`hs`); for the low-speed keyboard behind it we go through the hub's
@@ -570,7 +590,14 @@ fn control_data(
     // (`AWAIT_SPIN`) are yielded rather than parked and the fast path is unchanged. Past that it is
     // either slow or never coming, and 10 ms of park costs nothing that matters against a one-second
     // budget.
-    let done = await_hw(ctx, CTRL_XFER_WAIT, || dma.ctl.read32(QTD_STATUS + 0x08) & QTD_ACTIVE == 0);
+    // The controller stops at a stage that halts, so the last one is not waited for then.
+    let mut resumed = 0;
+    let done = await_hw(ctx, CTRL_XFER_WAIT, || {
+        for qtd in [QTD_SETUP, QTD_DATA, QTD_STATUS] {
+            if dma.ctl.read32(qtd + 0x08) & QTD_HALTED != 0 { return !pick_up(&dma.ctl, QH_OFF, qtd, &mut resumed); }
+        }
+        dma.ctl.read32(QTD_STATUS + 0x08) & QTD_ACTIVE == 0
+    });
     // Say so ONCE. A transfer that burns the full budget is the difference between a driver that is
     // waiting and one that is eating the machine, and nothing in the log distinguished them - which
     // is why this took three attempts to place. Bounded to one line so an unplugged hub cannot
@@ -583,13 +610,12 @@ fn control_data(
     let t_setup  = dma.ctl.read32(QTD_SETUP + 0x08);
     let t_data   = if data_len > 0 { dma.ctl.read32(QTD_DATA + 0x08) } else { 0 };
     let t_status = dma.ctl.read32(QTD_STATUS + 0x08);
+    // Halted is the failure. The error bits beside it stay set when the controller tried again and it went through, and that
+    // transfer reached the device whole: Linux looks at nothing but this bit either (`qtd_copy_status`).
     let toks = t_setup | t_data | t_status;
-    if !done || toks & (QTD_HALTED | QTD_ERRMASK) != 0 {
+    if !done || toks & QTD_HALTED != 0 {
         // A failed control transfer is normal on a faulty/dead low-speed port; the
         // caller retries and logs one summary, so don't spam a line per attempt.
-        // (The per-stage tokens are kept here only as a comment trail for future
-        // debugging: setup={t_setup} data={t_data} status={t_status}.)
-        let _ = (t_setup, t_data, t_status);
         return None;
     }
     // Bytes actually moved = requested - (DATA token's remaining-bytes field).
@@ -1032,7 +1058,14 @@ fn hub_behind(ctx: &ServiceContext, hw: &bound::Hw, hub: &Hub, at: u8, host: &mu
         return true;
     };
     let Some(new) = bring_up_hub(ctx, hw.mmio, hw.op, hw.dma, hw.said, bound::hub_addr(i), at) else {
-        say!(ctx, "the hub on {} did not come up", HubPort(at));
+        // It may be left at the default address, or at the one the next hub is given, and would answer for that device. So its
+        // port is closed, which needs nothing of the hub that failed.
+        let port = if hub.under == 0 { at } else { at >> 4 };
+        let shut = control_retry(ctx, hw.mmio, hw.dma, hw.op, hw.said, &Ep::hs(hub.addr, hub.mps0),
+            &[0x23, 0x01, 0x01, 0x00, port, 0x00, 0x00, 0x00], 0, false, 3).is_some(); // Clear_Feature(PORT_ENABLE)
+        say!(ctx, "the hub on {} did not come up - {}", HubPort(at),
+            if shut { "its port is closed until it is looked at again" } else { "and its port could not be closed" });
+        host.socks.found(ctx, host.hub_root as u32, at as u32, ids, devlist::HUB);
         return false;
     };
     host.hubs.set(i, new);
@@ -1140,6 +1173,8 @@ fn wait_for_connection(
         }
         if host.socks.pending() { return; } // `hardware <device> off` or `on`
         host.report_if_changed(ctx);
+        host.resume(ctx, &hw, None); // the status reads above stopped it
+        host.look(ctx, &hw);
         gs::task::sleep_ms(ctx, HOTPLUG_POLL_MS); // no HID attached: park - and actually park
     }
 }
@@ -1232,7 +1267,6 @@ fn poll_devices(
     op: usize, said: &Cell<bool>, devs: &[HidDev], host: &mut bound::Host,
 ) -> Option<usize> {
     let hw = bound::Hw { mmio, dma, op, said };
-    let ring = dma.poll.phys() as u32;
     let mut port_check = wait::Since::now(ctx);
     // Which hubs said that something changed on a port, and have not been asked what yet.
     let mut changed = [false; hubs::MAX];
@@ -1280,16 +1314,9 @@ fn poll_devices(
         arm_int(dma, qh, hub.toggle, hub_len(&hub));
     }
 
-    // Repoint the async list at our ring with the schedule stopped (the spec wants
-    // ASYNCLISTADDR changed only while the async schedule is disabled), then run it.
-    if mmio.read32(op + OP_USBSTS) & STS_ASS != 0 {
-        mmio.write32(op + OP_USBCMD, mmio.read32(op + OP_USBCMD) & !CMD_ASE);
-        wait(ctx, mmio, op + OP_USBSTS, STS_ASS, false);
-    }
-    mmio.write32(op + OP_CTRLDSSEGMENT, 0);
-    mmio.write32(op + OP_ASYNCLISTADDR, dma.poll.phys() as u32 & !0x1F);
-    mmio.write32(op + OP_USBCMD, mmio.read32(op + OP_USBCMD) | CMD_ASE);
-    wait(ctx, mmio, op + OP_USBSTS, STS_ASS, true);
+    // Point the async list at the ring, stopped first: ASYNCLISTADDR may change only while the schedule is off.
+    let ring = bound::Ring { slots };
+    host.resume(ctx, &hw, Some(ring));
 
     // E2 (interrupt-driven, §12): enable the controller's interrupts. The interrupt qTDs
     // already carry IOC, so a completed report sets USBSTS.USBINT and the controller asserts
@@ -1344,13 +1371,14 @@ fn poll_devices(
     let mut mouse = godspeed_usb::hid::MouseTracker::new(); // mouse button/motion state
     loop {
         let work_t0 = wait::Since::now(ctx);
+        host.look(ctx, &hw);
         for i in 0..n {
             let qh = i * POLL_STRIDE;
             let qtd = qh + POLL_QTD;
             let buf = qh + POLL_BUF;
             if dma.poll.read32(qtd + 0x08) & QTD_ACTIVE != 0 { continue; } // still NAK'ing
             let tok = dma.poll.read32(qtd + 0x08);
-            if tok & (QTD_HALTED | QTD_ERRMASK) == 0 {
+            if tok & QTD_HALTED == 0 {
                 let mut rep = [0u8; 8];
                 for j in 0..8 { rep[j] = dma.poll.read8(buf + j); }
                 if devs[i].is_mouse {
@@ -1398,7 +1426,7 @@ fn poll_devices(
             let Some(hub) = host.hubs.get_mut(i).filter(|h| h.ep != 0) else { continue };
             let tok = dma.poll.read32(qh + POLL_QTD + 0x08);
             if tok & QTD_ACTIVE != 0 { continue; }
-            if tok & (QTD_HALTED | QTD_ERRMASK) == 0 {
+            if tok & QTD_HALTED == 0 {
                 hub.toggle ^= 1;
                 hub_err[i] = 0;
                 changed[i] = true;
@@ -1490,7 +1518,7 @@ fn poll_devices(
         // was false; the same mistake is not worth making twice in one day, in the same shape, in the
         // driver next door. Proof, not assumption: one such report and the deadline drops to the tick
         // floor for good.
-        let deadline = if hid_needs_poll {
+        let deadline = if hid_needs_poll || (!irq.routed() && host.telling()) {
             POLL_FLOOR_MS
         } else {
             POLL_DEADLINE_MS
@@ -1549,7 +1577,7 @@ fn poll_devices(
                 }
                 if let Some(qh) = hub_qh[i] { arm_int(dma, qh, hub.toggle, hub_len(&hub)); }
             }
-            bound::point_async(ctx, mmio, op, ring);
+            host.resume(ctx, &hw, Some(ring));
             host.report_if_changed(ctx);
             if gone.is_some() { return gone; }
             if new { return None; }

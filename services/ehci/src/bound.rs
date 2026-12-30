@@ -4,7 +4,7 @@
 //! controller - the T630's back sockets, behind its rate-matching hub, or a device straight on any root port, every one
 //! watched (`root_ports` in `main.rs`).
 //!
-//! A device whose first interface is not a hub's, a keyboard's or mouse's, or a disk's (`bindable`) is addressed, configured,
+//! A device whose first interface is not a hub's, a keyboard's or mouse's (`bindable`) is addressed, configured,
 //! its bulk and interrupt endpoints found, and reported to the supervisor
 //! (`usbdev`, as host `HOST_EHCI`, or `HOST_EHCI2` on a second controller), which starts the package that names it and sends this host a capability to it
 //! (`usbdev::DRIVER`). This host makes a capability for the device and gives it to that driver, and to nobody else.
@@ -13,10 +13,10 @@
 //! kernel stamps each request with the device it is for; a request without that stamp is refused, whoever sends it
 //! (`docs/usb-device-capability-design.md`).
 //!
-//! **What is different from `xhci`, recorded rather than hidden (26.7).** This host sends no notices (`NOTE_BULK_IN`,
-//! `NOTE_RADIO`): a bulk IN is asked for, and the host waits up to `IN_WAIT` for the device to answer and says
-//! what came, nothing included - a driver asks again. So the WiFi dongle's driver, which waits to be told, is not
-//! served here, and the supervisor does not start `wifi-usb` for a dongle on these sockets (its peer is `xhci`).
+//! **What is different from `xhci`, recorded rather than hidden (26.7).** This host sends `NOTE_BULK_IN` only to a driver that
+//! asked (`OP_BULK_NOTIFY`), as the WiFi dongle's does; its bulk IN is then in the schedule between requests (`Host::resume`).
+//! For any other a bulk IN is asked for, and the host waits up to `IN_WAIT` for the device to answer and says
+//! what came, nothing included - a driver asks again. It never sends `NOTE_RADIO`: a device bound afresh is a new capability.
 //! `OP_REPLUG` is refused, as `xhci` refuses it.
 //!
 //! Every transfer is the controller's own async schedule, one queue head at a time, exactly as `control` in
@@ -35,8 +35,8 @@ use godspeed::driver::bus::wire as usbfn;
 use godspeed::{ipc::Message, ServiceContext};
 
 use crate::hubs::{self, Hubs};
-use crate::{await_hw, control_data, wait as wait_reg, Ep, Parts, CMD_ASE, CMD_IAAD, DATA_BUF, OP_ASYNCLISTADDR,
-            OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QH_BYTES, QTD_ACTIVE, QTD_BYTES, QTD_HALTED, RECOVERY, STS_ASS, STS_IAA};
+use crate::{await_hw, control_data, pick_up, wait as wait_reg, Ep, Parts, CMD_ASE, CMD_IAAD, DATA_BUF, OP_ASYNCLISTADDR,
+            OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QH_BYTES, QTD_ACTIVE, QTD_BYTES, QTD_DATA, QTD_HALTED, QTD_SETUP, QTD_STATUS, RECOVERY, STS_ASS, STS_IAA};
 
 /// The devices bound at once. Another is read and listed, and not bound.
 const MAX: usize = usbdev::MAX;
@@ -103,6 +103,10 @@ impl Pipe {
     fn restart(&mut self) { (self.toggle, self.armed) = (0, None); }
 }
 
+/// The polled endpoints' ring in the poll part, `slots` queue heads `POLL_STRIDE` apart, which the schedule goes back to after a transfer.
+#[derive(Clone, Copy)]
+pub struct Ring { pub slots: usize }
+
 /// The hardware the requests are served on.
 pub struct Hw<'a> {
     pub mmio: &'a Registers,
@@ -132,7 +136,20 @@ pub struct Bound {
     /// The resource its driver's capability is to, once a driver was given one. A new driver gets a new one, and the
     /// last one's capability is revoked; so is the driver's when the device leaves.
     res: Option<u64>,
+    /// That driver's endpoint, to tell it of a transfer that came (`usbfn::NOTE_BULK_IN`), and whether it asked to be told
+    /// (`usbfn::OP_BULK_NOTIFY`). Its bulk IN is then armed all the time, in the schedule beside the polled endpoints.
+    driver: Option<gs::cap::Cap>,
+    notify: bool,
+    /// The bytes that came and were not collected yet; whether the endpoint halted instead; and whether that is still to be told.
+    came: Option<u16>,
+    halted: bool,
+    untold: bool,
+    /// Times the armed bulk IN was picked up where it stopped (`pick_up`), since the last that ended well.
+    picked_up: u32,
+    /// Its driver's control transfers that failed, said at each power of two.
+    failed: u32,
 }
+
 
 /// What this host has bound, and what it last told the supervisor.
 pub struct Host {
@@ -240,6 +257,7 @@ impl Host {
             *d = None;
             any = true;
             revoke(ctx, b.res);
+            if let Some(c) = b.driver { gs::cap::remove(ctx, c); }
             say!(ctx, "the USB device {:04x}:{:04x} bound for a driver of its own is gone", b.vid, b.pid);
         }
         any
@@ -280,14 +298,18 @@ impl Host {
     }
 
     /// Give a bound device to the driver the supervisor started for binding `gen`: a capability made for it, sent to
-    /// `driver`. The last driver's capability is revoked first, so a device has one driver.
-    fn give(&mut self, ctx: &ServiceContext, driver: gs::cap::Cap, gen: u32) {
+    /// `driver`. The last driver's capability is revoked first, so a device has one driver. True when `driver` is kept.
+    fn give(&mut self, ctx: &ServiceContext, driver: gs::cap::Cap, gen: u32) -> bool {
         let Some(b) = self.dev.iter_mut().flatten().find(|b| b.gen == gen) else {
             // Replugged since: the supervisor hears of the new binding from this host's next report.
             say!(ctx, "a driver was started for a device that has left since - it is given nothing");
-            return;
+            return false;
         };
         revoke(ctx, b.res.take());
+        if let Some(c) = b.driver.take() { gs::cap::remove(ctx, c); }
+        // What the last driver asked for and did not collect is not this one's.
+        if b.came.take().is_some() || b.halted { b.bulk_in.armed = None; }
+        (b.notify, b.halted, b.untold) = (false, false, false);
         let me = crate::name(ctx).as_bytes();
         let mut note = [0u8; 16];
         note[0] = usbfn::NOTE_DEVICE;
@@ -297,30 +319,85 @@ impl Host {
         // this host. So the note goes once without waiting first, and carries nothing.
         if gs::ipc::try_send_to(ctx, driver, &note).is_err() {
             say!(ctx, "the driver of {:04x}:{:04x} could not be given its device - its queue is full, or it is gone", b.vid, b.pid);
-            return;
+            return false;
         }
         let (id, cap) = match gs::resource::mint(ctx, gs::cap::WRITE | gs::cap::GRANT) {
             Ok(x) => x,
             Err(e) => {
                 say!(ctx, "no capability could be made for {:04x}:{:04x} ({:?}) - its driver has no device", b.vid, b.pid, e);
-                return;
+                return false;
             }
         };
         if let Err(e) = gs::ipc::send_granting(ctx, driver, cap, &note) {
             gs::cap::remove(ctx, cap);
             revoke(ctx, Some(id));
             say!(ctx, "the driver of {:04x}:{:04x} could not be given its device ({:?})", b.vid, b.pid, e);
-            return;
+            return false;
         }
         b.res = Some(id);
+        b.driver = Some(driver);
         say!(ctx, "{:04x}:{:04x} given to its driver, and to nobody else", b.vid, b.pid);
+        true
+    }
+
+    /// Is a driver waiting to be told of its device's transfers?
+    pub fn telling(&self) -> bool { self.dev.iter().flatten().any(|b| b.notify) }
+
+    /// Look at each transfer the controller holds for a driver that is told: one that ended is kept until its driver collects it
+    /// (`OP_BULK_IN`), and the driver told, again on the next look when its queue was full.
+    pub fn look(&mut self, ctx: &ServiceContext, hw: &Hw) {
+        for (i, d) in self.dev.iter_mut().enumerate() {
+            let Some(b) = d.as_mut().filter(|b| b.notify) else { continue };
+            if let (Some(len), None) = (b.bulk_in.armed, b.came) {
+                let qh = i * PIPE_STRIDE + PIPE_BULK;
+                let tok = hw.dma.pipes.read32(qh + PIPE_QTD + 0x08);
+                if tok & QTD_ACTIVE == 0 && !pick_up(&hw.dma.pipes, qh, qh + PIPE_QTD, &mut b.picked_up) {
+                    b.picked_up = 0;
+                    b.bulk_in.armed = None;
+                    if tok & QTD_HALTED != 0 {
+                        (b.halted, b.untold) = (true, true);
+                    } else {
+                        b.bulk_in.toggle = tok >> 31;
+                        match (len as usize).saturating_sub(left(tok)) {
+                            0 => again(hw, i, b), // an empty packet: nothing to tell
+                            n => (b.came, b.untold) = (Some(n as u16), true),
+                        }
+                    }
+                }
+            }
+            if let (true, Some(c)) = (b.untold, b.driver) {
+                b.untold = gs::ipc::try_send_to(ctx, c, &Message::from_bytes(&[usbfn::NOTE_BULK_IN])).is_err();
+            }
+        }
+    }
+
+    /// Run the schedule as it is between requests: the polled endpoints' `ring`, and after it the bulk IN of every driver that is
+    /// told, armed or not: one waiting to be collected is armed again where it is (`again`), and out of the list would hear nothing
+    /// more. Stopped where there is neither.
+    pub fn resume(&self, ctx: &ServiceContext, hw: &Hw, ring: Option<Ring>) {
+        stop_async(ctx, hw.mmio, hw.op);
+        let (poll, pipes) = (&hw.dma.poll, &hw.dma.pipes);
+        let place = |i: usize| i * PIPE_STRIDE + PIPE_BULK;
+        let link = |at: u32| (at & !0x1F) | (1 << 1);
+        let mut told = self.dev.iter().enumerate().filter(|(_, d)| d.is_some_and(|b| b.notify)).map(|(i, _)| place(i)).peekable();
+        let ring = ring.filter(|r| r.slots > 0);
+        let first_told = told.peek().map(|&qh| pipes.phys_at(qh) as u32);
+        let Some(first) = ring.map(|_| poll.phys() as u32).or(first_told) else { return };
+        if let Some(r) = ring { poll.write32((r.slots - 1) * crate::POLL_STRIDE, link(first_told.unwrap_or(first))); }
+        while let Some(qh) = told.next() {
+            // One head of the list, the first in it.
+            let head = if ring.is_none() && Some(pipes.phys_at(qh) as u32) == first_told { HEAD } else { 0 };
+            pipes.write32(qh + 0x04, pipes.read32(qh + 0x04) & !HEAD | head);
+            pipes.write32(qh, link(told.peek().map_or(first, |&next| pipes.phys_at(next) as u32)));
+        }
+        point_async(ctx, hw.mmio, hw.op, first);
     }
 
     /// Serve one message: the supervisor's `usbdev::ASK` or `usbdev::DRIVER`, or the driver's `usbfn` request through
     /// the device's capability, answered on its reply capability, which this reclaims. Anything else is not this host's to answer and is dropped, as it always was.
-    /// `hw` is `None` where this host has no arena (every request is then `ST_NO_DEVICE`); `ring` is the keyboard
-    /// ring's address while one is polled, to point the schedule back at after a transfer.
-    pub fn serve(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<u32>, msg: &Message) {
+    /// `hw` is `None` where this host has no arena (every request is then `ST_NO_DEVICE`); `ring` is the polled
+    /// endpoints' while there are any, to go back to after a transfer (`resume`).
+    pub fn serve(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<Ring>, msg: &Message) {
         // What the kernel says of this message, read before anything else is received, and before anything looks inside:
         // a request through a device's capability starts with a number of its driver's choosing.
         let from = gs::ipc::Request::of(ctx, Message::from_bytes(msg.payload_bytes()));
@@ -334,12 +411,8 @@ impl Host {
         if let Some(gen) = usbdev::decode_driver(p) {
             // Without a capability it is the supervisor asking whether there is room.
             let Some(driver) = sent else { return };
-            if controls {
-                self.give(ctx, driver, gen);
-            } else {
-                say!(ctx, "refused to give a device away - the sender does not hold service_control");
-            }
-            gs::cap::remove(ctx, driver);
+            if !controls { say!(ctx, "refused to give a device away - the sender does not hold service_control"); }
+            if !controls || !self.give(ctx, driver, gen) { gs::cap::remove(ctx, driver); }
             return;
         }
         if p == [usbdev::ASK] {
@@ -367,7 +440,7 @@ impl Host {
     /// One request through a device's capability: `[tag, op, ...]`, answered `[tag, op, status, ...]`. `id` and `right`
     /// are the kernel's word for which device it is for and what the sender may do.
     #[allow(clippy::too_many_arguments)]
-    fn transfer(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<u32>, id: u64, right: u8, p: &[u8], reply: gs::cap::Cap) {
+    fn transfer(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<Ring>, id: u64, right: u8, p: &[u8], reply: gs::cap::Cap) {
         let (tag, op, p) = match p { [tag, op, ..] => (*tag, *op, &p[1..]), _ => { gs::cap::remove(ctx, reply); return; } };
         let mut all = [0u8; 3 + usbfn::BULK_IN_MAX];
         all[0] = tag;
@@ -392,6 +465,22 @@ impl Host {
                 out[1] = bulk_out_req(ctx, hw, b, p);
                 2
             }
+            (usbfn::OP_BULK_NOTIFY, Some((i, b)), Some(hw)) => {
+                out[1] = if b.bulk_in.addr == 0 || b.driver.is_none() { usbfn::ST_FAILED } else {
+                    if !b.notify {
+                        moved = true;
+                        stop_async(ctx, hw.mmio, hw.op);
+                        b.notify = true;
+                        if b.bulk_in.armed.is_none() { arm_in(hw, i, b); }
+                    }
+                    usbfn::ST_OK
+                };
+                2
+            }
+            (usbfn::OP_BULK_IN, Some((i, b)), Some(hw)) if b.notify => {
+                moved = b.halted;
+                collect(ctx, hw, i, b, out)
+            }
             (usbfn::OP_BULK_IN | usbfn::OP_INTERRUPT_IN, Some((i, b)), Some(hw)) => {
                 moved = true;
                 in_req(ctx, hw, i, b, op == usbfn::OP_INTERRUPT_IN, out)
@@ -402,9 +491,7 @@ impl Host {
                 2
             }
         };
-        if let (true, Some(hw), Some(ring)) = (moved, hw, ring) {
-            point_async(ctx, hw.mmio, hw.op, ring);
-        }
+        if let (true, Some(hw)) = (moved, hw) { self.resume(ctx, hw, ring); }
         let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&all[..1 + n]));
     }
 }
@@ -423,12 +510,11 @@ const SUPERVISOR: &str = "supervisor";
 /// translator is intermittently flaky (`control_retry` in `main.rs`); `OP_CONTROL_ONCE` gets one.
 const CONTROL_TRIES: u32 = 3;
 
-/// Would this host bind a device whose first interface is class `class` for a driver of its own? Any but a hub, a HID
-/// device - the boot keyboard and mouse are this host's, and it reads no other - and a disk, which is a USB host's own work
-/// (`usbdev::STORAGE`) and which this host does not do yet (`backlog/195`). The `bind-any-class` feature binds a disk too,
-/// for `osdev test driver-packages` - QEMU's EHCI has no other high-speed device - and is never built into an image.
+/// Would this host bind a device whose first interface is class `class` for a driver of its own? Any but a hub and a HID
+/// device: the boot keyboard and mouse are this host's, and it reads no other. A disk is bound like the rest: `xhci` and `dwc2`
+/// serve one to `block-driver` themselves (`usbdev::STORAGE`), this host does not, and a package may drive it (`backlog/195`).
 pub fn bindable(class: u8) -> bool {
-    !matches!(class, 0x03 | 0x09) && (class != 0x08 || cfg!(feature = "bind-any-class"))
+    !matches!(class, 0x03 | 0x09)
 }
 
 /// Read the device at address 0 on `ep0` (its speed and packet size known), and if its first interface is one this
@@ -502,6 +588,7 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     let mut b = Bound {
         vid, pid, gen, ep0: Ep { addr, ..ep0 }, root, hub_port,
         bulk_in: Pipe::NONE, int_in: Pipe::NONE, outs: [0; 4], out_mps: [0; 4], n_out: 0, out_toggle: [0; 4], res: None,
+        driver: None, notify: false, came: None, halted: false, untold: false, failed: 0, picked_up: 0,
     };
     // The first interface (alternate setting 0), and the bulk and interrupt endpoints that follow it until the next interface.
     let (mut class, mut seen_iface, mut o) = (None, false, 0usize);
@@ -617,6 +704,12 @@ fn control_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, p: &[u8], tries: u3
         }
         delay::hold_parked(ctx, RECOVERY);
     }
+    b.failed = b.failed.saturating_add(1);
+    if b.failed.is_power_of_two() {
+        let stage = |at: usize| hw.dma.ctl.read32(at + 0x08);
+        say!(ctx, "{:04x}:{:04x} did not take its driver's request {:02x}{:02x} of {} bytes ({} so far) - setup {:#010x}, data {:#010x}, status {:#010x}",
+            b.vid, b.pid, setup[0], setup[1], len, b.failed, stage(QTD_SETUP), stage(QTD_DATA), stage(QTD_STATUS));
+    }
     out[1] = usbfn::ST_FAILED;
     2
 }
@@ -683,6 +776,63 @@ fn in_req(ctx: &ServiceContext, hw: &Hw, i: usize, b: &mut Bound, interrupt: boo
     2 + n
 }
 
+/// Arm the bulk IN of the device in place `i`, for as much as one transfer carries. Its queue head must not be in the running schedule.
+fn arm_in(hw: &Hw, i: usize, b: &mut Bound) {
+    let n = in_len(&b.ep0, &b.bulk_in, usbfn::BULK_IN_MAX);
+    arm(&hw.dma.pipes, i * PIPE_STRIDE + PIPE_BULK, &b.ep0, b.bulk_in.addr, b.bulk_in.mps, b.bulk_in.toggle, n, hw.dma.ins.phys_at(i * 0x1000) as u32);
+    b.bulk_in.armed = Some(n as u16);
+}
+
+/// Arm it again where the last transfer ended, with the schedule running: the controller has let go of a queue head whose transfer
+/// is over, so only the descriptor and what points at it are written, that last (`arm_int` in `main.rs` does the same).
+fn again(hw: &Hw, i: usize, b: &mut Bound) {
+    let part = &hw.dma.pipes;
+    let (qh, qtd) = (i * PIPE_STRIDE + PIPE_BULK, i * PIPE_STRIDE + PIPE_BULK + PIPE_QTD);
+    let n = in_len(&b.ep0, &b.bulk_in, usbfn::BULK_IN_MAX);
+    part.write32(qtd + 0x0C, hw.dma.ins.phys_at(i * 0x1000) as u32);
+    part.write32(qtd + 0x08, in_token(n, b.bulk_in.toggle));
+    part.write32(qh + 0x14, 1);
+    part.write32(qh + 0x10, part.phys_at(qtd) as u32 & !0x1F);
+    part.write32(qh + 0x18, 0);
+    b.bulk_in.armed = Some(n as u16);
+}
+
+/// `OP_BULK_IN` from a driver that is told: what came, if anything did, and the IN armed again. Fills `out[1..]`. An endpoint that
+/// halted is cleared first, once for each ask.
+fn collect(ctx: &ServiceContext, hw: &Hw, i: usize, b: &mut Bound, out: &mut [u8]) -> usize {
+    out[1] = usbfn::ST_OK;
+    b.untold = false;
+    if b.halted {
+        let clear = [0x02, 0x01, 0, 0, b.bulk_in.addr, 0, 0, 0]; // CLEAR_FEATURE(ENDPOINT_HALT)
+        let ok = control_data(ctx, hw.mmio, hw.dma, hw.op, hw.said, &b.ep0, &clear, 0, false, &[]).is_some();
+        say!(ctx, "the bulk IN of {:04x}:{:04x} halted - {}", b.vid, b.pid, if ok { "cleared, and receiving again" } else { "and could not be cleared" });
+        if !ok {
+            out[1] = usbfn::ST_FAILED;
+            return 2;
+        }
+        b.halted = false;
+        b.bulk_in.restart();
+        arm_in(hw, i, b);
+        return 2;
+    }
+    let Some(n) = b.came.take() else { return 2 };
+    let n = (n as usize).min(usbfn::BULK_IN_MAX);
+    for (k, o) in out[2..2 + n].iter_mut().enumerate() { *o = hw.dma.ins.read8(i * 0x1000 + k); }
+    again(hw, i, b);
+    2 + n
+}
+
+/// How much one IN transfer of the device at `ep0` asks for. Below a hub's translator, one packet.
+fn in_len(ep0: &Ep, p: &Pipe, max: usize) -> usize { if ep0.speed == 2 { max } else { max.min(p.mps as usize) } }
+
+/// The token of an IN transfer of `len` bytes.
+fn in_token(len: usize, toggle: u32) -> u32 {
+    QTD_ACTIVE | (1 << 8) | (3 << 10) | (1 << 15) | ((len as u32) << 16) | ((toggle & 1) << 31)
+}
+
+/// The queue head the reclamation list starts at (EHCI 1.0 3.6.2, bit 15).
+const HEAD: u32 = 1 << 15;
+
 /// Fill the queue head at `qh` of `part`, its overlay empty and pointing at the descriptor `PIPE_QTD` after it, and that descriptor for
 /// one transfer of `len` bytes at physical `buf` on endpoint `ep_addr` (its direction in bit 7). The controller must not be walking it.
 #[allow(clippy::too_many_arguments)]
@@ -697,7 +847,7 @@ fn arm(part: &godspeed::driver::Part, qh: usize, ep: &Ep, ep_addr: u8, mps: u16,
     // endpoint retried until the deadline. Capabilities: Mult 1, and below a hub its translator, as `control` sets it.
     part.write32(qh, (qh_phys & !0x1F) | (1 << 1));
     part.write32(qh + 0x04, (ep.addr as u32 & 0x7F) | ((ep_addr as u32 & 0x0F) << 8) | (ep.speed << 12)
-        | (1 << 14) | (1 << 15) | ((mps as u32 & 0x7FF) << 16));
+        | (1 << 14) | HEAD | ((mps as u32 & 0x7FF) << 16));
     part.write32(qh + 0x08, (1 << 30) | ((ep.hub_addr as u32 & 0x7F) << 16) | ((ep.port as u32 & 0x7F) << 23));
     part.write32(qh + 0x10, qtd_phys & !0x1F);
     part.write32(qh + 0x14, 1);
@@ -719,7 +869,8 @@ fn run(ctx: &ServiceContext, hw: &Hw, part: &godspeed::driver::Part, qh: usize, 
     mmio.write32(op + OP_USBCMD, mmio.read32(op + OP_USBCMD) | CMD_IAAD);
     wait_reg(ctx, mmio, op + OP_USBSTS, STS_IAA, true);
     mmio.write32(op + OP_USBSTS, STS_IAA);
-    if !await_hw(ctx, budget, || part.read32(tok) & QTD_ACTIVE == 0) {
+    let mut resumed = 0;
+    if !await_hw(ctx, budget, || part.read32(tok) & QTD_ACTIVE == 0 && !pick_up(part, qh, qh + PIPE_QTD, &mut resumed)) {
         stop_async(ctx, mmio, op); // and it may have ended on the way
     }
     Some(part.read32(tok)).filter(|t| t & QTD_ACTIVE == 0)
@@ -740,9 +891,14 @@ fn take_in(ctx: &ServiceContext, hw: &Hw, ep0: &Ep, p: &mut Pipe, qh: usize, buf
     // Not while the controller may be walking the last one, as in `control_data`.
     stop_async(ctx, hw.mmio, hw.op);
     let len = match p.armed {
-        Some(n) => n as usize,
+        Some(n) => {
+            // Alone in the schedule, wherever it was linked while its last driver was told (`Host::resume`).
+            part.write32(qh, (part.phys_at(qh) as u32 & !0x1F) | (1 << 1));
+            part.write32(qh + 0x04, part.read32(qh + 0x04) | HEAD);
+            n as usize
+        }
         None => {
-            let n = if ep0.speed == 2 { max } else { max.min(p.mps as usize) };
+            let n = in_len(ep0, p, max);
             arm(part, qh, ep0, p.addr, p.mps, p.toggle, n, buf);
             p.armed = Some(n as u16);
             n

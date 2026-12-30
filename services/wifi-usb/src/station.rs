@@ -37,7 +37,7 @@ use godspeed_wifi::supplicant::{self, Handshake, KeyPath, Keys, Step};
 use godspeed::driver::bus::UsbError;
 use godspeed_wifi::{data, eapol, mgmt};
 
-use crate::rtl_gain;
+use crate::{rtl_gain, Usb};
 use crate::{rtl8188, rtl_rx, rtl_tx, rx};
 
 /// The channels swept: 1 to 13, the 2.4 GHz channels outside Japan's 14. Listening transmits nothing, so a
@@ -116,6 +116,8 @@ pub struct Dongle<'l> {
     /// The link shared with the receive side (`rx::Link`): the joined BSSID it filters on, and the frames
     /// it has taken for `pull`.
     link: &'l RefCell<rx::Link>,
+    /// The dongle's host.
+    usb: &'l Usb<'l>,
     /// The CCMP packet number of the last protected frame sent; 0 before the first. mac80211 counts from 1
     /// with `atomic64_inc_return`, and a new pairwise key starts it again.
     pn: u64,
@@ -189,13 +191,13 @@ struct Hop {
 impl<'l> Dongle<'l> {
     pub fn new(
         mac: [u8; 6], home: u8, queues: u8, chip: rtl8188::Chip, power: crate::rtl_power::TxPower,
-        link: &'l RefCell<rx::Link>,
+        link: &'l RefCell<rx::Link>, usb: &'l Usb<'l>,
     ) -> Self {
         Dongle {
             chip,
             power,
             gain: rtl_gain::MIN, noise: 0, noise_since: None, gain_joined: rtl_gain::MIN,
-            link, pn: 0, sent: 0, send_failed: 0,
+            link, usb, pn: 0, sent: 0, send_failed: 0,
             mac, home, sweep: None, hops_failed: 0, seq: 0, probes_sent: 0, probes_refused: 0, queues,
             assoc: None, keys: None, cam_used: 0, off: false, mbox: 0, reported: false, gtk: [None; 4], gtk_reinstall: false, ptk_in: false, keys_said: false, undecrypted_at_join: 0,
         }
@@ -220,7 +222,7 @@ impl<'l> Dongle<'l> {
 
     /// One management frame to the air: its descriptor (`rtl_tx::mgmt`, `group` for a broadcast) in front,
     /// on the host's bulk OUT for the management queue. `Err` with the host's reason.
-    fn send_mgmt(&mut self, ctx: &ServiceContext, frame: &[u8], seq: u16, group: bool) -> Result<(), &'static str> {
+    fn send_mgmt(&mut self, ctx: &Usb, frame: &[u8], seq: u16, group: bool) -> Result<(), &'static str> {
         const MAX: usize = mgmt::ASSOC_REQUEST_MAX;
         if frame.len() > MAX {
             return Err("the frame is longer than this driver sends");
@@ -241,7 +243,7 @@ impl<'l> Dongle<'l> {
 
     /// One probe request on the channel tuned now - for any network (`ssid` empty: a sweep's) or one by
     /// name (a join's). Counted; the first refusal is said, with the host's status.
-    fn probe(&mut self, ctx: &ServiceContext, ssid: &[u8]) {
+    fn probe(&mut self, ctx: &Usb, ssid: &[u8]) {
         let mut frame = [0u8; mgmt::PROBE_REQUEST_MAX];
         let seq = self.next_seq();
         let n = mgmt::probe_request(&self.mac, seq, ssid, &mut frame);
@@ -260,7 +262,7 @@ impl<'l> Dongle<'l> {
     /// or probe response that carries the name. The strongest is kept - several access points may share a
     /// name. Read from the network's own channel element where it has one, since a neighbour's answer leaks
     /// onto the channel tuned.
-    fn find(&mut self, ctx: &ServiceContext, ssid: &[u8]) -> Option<Found> {
+    fn find(&mut self, ctx: &Usb, ssid: &[u8]) -> Option<Found> {
         let mut best: Option<Found> = None;
         for ch in FIRST..=LAST {
             if !self.tune(ctx, ch) {
@@ -295,7 +297,7 @@ impl<'l> Dongle<'l> {
     }
 
     /// Wait for the answer `read` recognises, up to `ANSWER_MS`.
-    fn answer<T: Copy>(ctx: &ServiceContext, read: &dyn Fn(&[u8]) -> Option<T>) -> Option<T> {
+    fn answer<T: Copy>(ctx: &Usb, read: &dyn Fn(&[u8]) -> Option<T>) -> Option<T> {
         let mut got = None;
         rx::wait_frames(ctx, ANSWER_MS, &mut |pk: &rtl_rx::Packet| {
             got = read(pk.frame);
@@ -306,7 +308,7 @@ impl<'l> Dongle<'l> {
 
     /// Joined, hear only the joined network (`rtl8188::bssid_filter`); not joined, leave it open.
     /// Set the receiver's gain, and count its false starts from nothing.
-    fn turn_to(&mut self, ctx: &ServiceContext, gain: u8) {
+    fn turn_to(&mut self, ctx: &Usb, gain: u8) {
         self.noise_since = None;
         match rtl8188::set_gain(ctx, gain) {
             Ok(()) => self.gain = gain,
@@ -315,7 +317,7 @@ impl<'l> Dongle<'l> {
     }
 
     /// Once a second while joined: count the false starts and follow them (`rtl_gain::next`).
-    fn follow_noise(&mut self, ctx: &ServiceContext) {
+    fn follow_noise(&mut self, ctx: &Usb) {
         if self.assoc.is_none() || self.sweep.is_some() || self.off {
             return;
         }
@@ -340,7 +342,7 @@ impl<'l> Dongle<'l> {
         }
     }
 
-    fn filter_to_joined(&self, ctx: &ServiceContext) {
+    fn filter_to_joined(&self, ctx: &Usb) {
         if self.assoc.is_some() {
             if let Err(why) = rtl8188::bssid_filter(ctx, true) {
                 ctx.log_fmt(format_args!(
@@ -350,7 +352,7 @@ impl<'l> Dongle<'l> {
     }
 
     /// Leave: a deauthentication to `bssid`, the BSSID cleared, and back on the channel the dongle rests on.
-    fn leave(&mut self, ctx: &ServiceContext, bssid: &[u8; 6]) {
+    fn leave(&mut self, ctx: &Usb, bssid: &[u8; 6]) {
         let mut f = [0u8; mgmt::DEAUTH_LEN];
         let seq = self.next_seq();
         let n = mgmt::deauth(&self.mac, bssid, seq, REASON_LEAVING, &mut f);
@@ -387,7 +389,7 @@ impl<'l> Dongle<'l> {
     /// written. It says what the chip holds, not what this driver believes it wrote: the security enable
     /// in `REG_CR` and `REG_SECURITY_CFG` (0xcc is what `install_key` writes, rtlwifi's value). Not the CAM entries - see
     /// `rtl8188::KeyStore` for why.
-    fn say_key_store(&self, ctx: &ServiceContext, when: &str) {
+    fn say_key_store(&self, ctx: &Usb, when: &str) {
         match rtl8188::key_store(ctx) {
             Ok(k) => ctx.log_fmt(format_args!(
                 "wifi-usb: key store {} - REG_CR={:#06x} (security {}), SECURITY_CFG={:#04x}",
@@ -397,7 +399,7 @@ impl<'l> Dongle<'l> {
     }
 
     /// The keys out: the kept ones zeroed (`supplicant::forget`) and every CAM entry this join filled emptied.
-    fn drop_keys(&mut self, ctx: &ServiceContext) {
+    fn drop_keys(&mut self, ctx: &Usb) {
         supplicant::forget(&mut self.keys);
         for g in self.gtk.iter_mut() {
             if let Some(k) = g.as_mut() {
@@ -417,7 +419,7 @@ impl<'l> Dongle<'l> {
     /// The four-way handshake on the association `a`, with `pmk`: the supplicant reads each EAPOL frame from
     /// the access point and answers through this station (`KeyPath`), until it says the association has
     /// keys, or refused, or failed - or the access point ends it, or `HANDSHAKE_MS` passes.
-    fn handshake(&mut self, ctx: &ServiceContext, a: Assoc, pmk: &[u8; 32]) -> Outcome {
+    fn handshake(&mut self, ctx: &Usb, a: Assoc, pmk: &[u8; 32]) -> Outcome {
         let mut hs = Handshake::new(*pmk, self.mac, "wifi-usb");
         let mut verdict: Option<Outcome> = None;
         let mut frames = 0u32;
@@ -479,7 +481,7 @@ impl<'l> Dongle<'l> {
     }
 
     /// R5b's join: find, authenticate, associate. `Ok` with the association when the access point accepted it; `Err` with the outcome to report and the line already said.
-    fn associate(&mut self, ctx: &ServiceContext, ssid: &[u8], secret: Secret) -> Result<Assoc, Outcome> {
+    fn associate(&mut self, ctx: &Usb, ssid: &[u8], secret: Secret) -> Result<Assoc, Outcome> {
         let shown = core::str::from_utf8(ssid).unwrap_or("(not text)");
         self.probes_sent = 0;
         self.probes_refused = 0;
@@ -612,13 +614,13 @@ impl<'l> Dongle<'l> {
     }
 
     /// Back on the channel the dongle rests on, after a join that went no further than the find.
-    fn home_again(&mut self, ctx: &ServiceContext) {
+    fn home_again(&mut self, ctx: &Usb) {
         let home = self.home;
         let _ = self.tune(ctx, home);
     }
 
     /// Tune `channel` for the sweep; `false` when the RF chip did not take it, said here.
-    fn tune(&mut self, ctx: &ServiceContext, channel: u8) -> bool {
+    fn tune(&mut self, ctx: &Usb, channel: u8) -> bool {
         match rtl8188::set_channel(ctx, channel, &self.power) {
             Ok(()) => true,
             Err(why) => {
@@ -636,7 +638,8 @@ impl Station for Dongle<'_> {
         1
     }
 
-    fn scan_start(&mut self, ctx: &ServiceContext) -> bool {
+    fn scan_start(&mut self, _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         // A sweep hears every network, joined or not, as Linux's filter does while scanning.
         if let Err(why) = rtl8188::bssid_filter(ctx, false) {
             ctx.log_fmt(format_args!("wifi-usb: the receive filter was not opened for the sweep - {}", why));
@@ -656,7 +659,8 @@ impl Station for Dongle<'_> {
         true
     }
 
-    fn scan_step(&mut self, scan: &mut Scan, ctx: &ServiceContext) -> ScanStep {
+    fn scan_step(&mut self, scan: &mut Scan, _: &ServiceContext) -> ScanStep {
+        let ctx = self.usb;
         let Some(hop) = self.sweep.as_ref() else {
             return ScanStep::Ended("no sweep was running");
         };
@@ -685,7 +689,8 @@ impl Station for Dongle<'_> {
         ScanStep::Frame
     }
 
-    fn scan_abort(&mut self, ctx: &ServiceContext) -> bool {
+    fn scan_abort(&mut self, _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         self.sweep = None;
         let home = self.home;
         let back = self.tune(ctx, home);
@@ -698,7 +703,8 @@ impl Station for Dongle<'_> {
         EMPTY_BOUND
     }
 
-    fn join(&mut self, ssid: &[u8], secret: Secret, ctx: &ServiceContext) -> Outcome {
+    fn join(&mut self, ssid: &[u8], secret: Secret, _: &ServiceContext) -> Outcome {
+        let ctx = self.usb;
         // A join replaces whatever this station was on: leave it first, so its keys do not outlive it.
         if let Some(old) = self.assoc {
             self.leave(ctx, &old.bssid);
@@ -766,7 +772,8 @@ impl Station for Dongle<'_> {
         supplicant::forget(&mut self.keys);
     }
 
-    fn disassoc(&mut self, ctx: &ServiceContext) -> bool {
+    fn disassoc(&mut self, _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         if let Some(a) = self.assoc {
             self.leave(ctx, &a.bssid);
         }
@@ -776,7 +783,8 @@ impl Station for Dongle<'_> {
     /// `wifi radio off`. The serve loop has already left the network (it disassociates first); this takes
     /// the radio itself down (`rtl8188::radio_off`, R6b). Until R6b this was refused while the leave still
     /// happened - so the shell said the power command did not take on a station that had in fact left.
-    fn radio_down(&mut self, ctx: &ServiceContext) -> bool {
+    fn radio_down(&mut self, _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         self.sweep = None;
         match rtl8188::radio_off(ctx) {
             Ok(()) => {
@@ -793,7 +801,8 @@ impl Station for Dongle<'_> {
 
     /// `wifi radio on`: the RF back up and receive open, on the channel the dongle rests on; the serve loop
     /// then rejoins the network last joined.
-    fn radio_up(&mut self, ctx: &ServiceContext) -> bool {
+    fn radio_up(&mut self, _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         match rtl8188::radio_on(ctx, self.home, &self.power) {
             Ok(()) => {
                 self.off = false;
@@ -832,7 +841,8 @@ impl Station for Dongle<'_> {
     /// One ethernet frame from the stack, as an 802.11 data frame to the access point: protected for the
     /// chip to encrypt with the pairwise key (`rtl_tx::protected`, a fresh packet number, key id 0) when the
     /// join made keys, plain on an open network.
-    fn send(&mut self, eth: &[u8], ctx: &ServiceContext) -> bool {
+    fn send(&mut self, eth: &[u8], _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         let Some(a) = self.assoc else { return false };
         let keyed = self.ptk_in;
         const MAX: usize = godspeed_wifi::rxq::FRAME_MAX + data::DATA_OVERHEAD + data::QOS_CONTROL + data::CCMP_HEADER;
@@ -875,7 +885,8 @@ impl Station for Dongle<'_> {
     /// What the receive side has taken through the link since the last pull, into `rxq` - and a key frame
     /// waiting, answered (R7). The serve loop pulls at least every 250 ms while joined, read or not, so a
     /// group rekey is answered within that.
-    fn pull(&mut self, rxq: &mut RxQueue, ctx: &ServiceContext) -> Pulled {
+    fn pull(&mut self, rxq: &mut RxQueue, _: &ServiceContext) -> Pulled {
+        let ctx = self.usb;
         self.follow_noise(ctx);
         let mut p = Pulled { data: 0, rekeyed: 0, rekey_failed: 0, pairwise_rekeyed: 0, pairwise_failed: 0, dropped_link: None };
         let mut key = [0u8; EAPOL_MAX];
@@ -954,7 +965,8 @@ impl Station for Dongle<'_> {
 
     // `wifi hardware usb`, after the host's facts: what the running chip holds. Nothing here asks the chip -
     // the address is the efuse's, read at bring-up, and the firmware is the file this service carries.
-    fn details(&mut self, d: &mut godspeed_wifi::serve::Details, live: bool, ctx: &ServiceContext) {
+    fn details(&mut self, d: &mut godspeed_wifi::serve::Details, live: bool, _: &ServiceContext) {
+        let ctx = self.usb;
         let m = self.mac;
         d.add("address", format_args!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} (efuse)", m[0], m[1], m[2], m[3], m[4], m[5]));
         match crate::rtl_fw::header(crate::FIRMWARE) {
@@ -983,7 +995,8 @@ impl KeyPath for Dongle<'_> {
     /// An EAPOL frame as ethernet, sent as the 802.11 data frame to the access point
     /// (`godspeed_wifi::data::to_80211`) with its descriptor (`rtl_tx::eapol`), on the best-effort queue's
     /// endpoint.
-    fn send_eapol(&mut self, eth: &[u8], ctx: &ServiceContext) -> bool {
+    fn send_eapol(&mut self, eth: &[u8], _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         // Once the pairwise key is in, an EAPOL frame is data like any other and goes protected - a group
         // rekey's acknowledgement. Before it, the four-way handshake's own frames go plain (below).
         if self.ptk_in {
@@ -1016,7 +1029,8 @@ impl KeyPath for Dongle<'_> {
 
     /// A CCMP key into its CAM entry, in rtlwifi's layout (`docs/wifi-usb.md` 43): a group key in the entry its
     /// key id names, at ff:ff:ff:ff:ff:ff; the pairwise key in `rtl8188::CAM_PAIRWISE`, at the peer's address.
-    fn install_key(&mut self, key_idx: u32, key: &[u8; 16], peer: Option<&[u8; 6]>, ctx: &ServiceContext) -> bool {
+    fn install_key(&mut self, key_idx: u32, key: &[u8; 16], peer: Option<&[u8; 6]>, _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         let Some(a) = self.assoc else { return false };
         let (mac, group) = match peer {
             Some(p) => (*p, false),
@@ -1066,7 +1080,8 @@ impl KeyPath for Dongle<'_> {
     /// For a key just installed the counter is SET to the RSC; for a key already held it is never lowered.
     /// No frame can be taken between the install and this: both run in one call of the supplicant on this
     /// one thread, and a join's data frames are not taken until it completes.
-    fn group_rsc(&mut self, key_idx: u32, rsc: u64, ctx: &ServiceContext) {
+    fn group_rsc(&mut self, key_idx: u32, rsc: u64, _: &ServiceContext) {
+        let ctx = self.usb;
         let mut l = self.link.borrow_mut();
         if self.gtk_reinstall {
             l.group_rsc_at_least(key_idx, rsc);

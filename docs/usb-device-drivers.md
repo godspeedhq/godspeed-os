@@ -91,9 +91,9 @@ generation was a count restarting with each host instance until 2026-10-12; it i
 |---|---|---|
 | `dwc2` (Pi 2) | binds the dongle, serves `usbfn` in full, tells `wifi-usb`, and REPORTS it (`usbdev`, 2026-10-06); the gen in `OP_INFO` (2026-10-12) | nothing |
 | `xhci` (PCs, Pi 4, VisionFive) | U2a: binds the dongle, serves control transfers; REPORTS it and watches its root or hub port (`docs/wifi-usb.md` 27). U2b and U2c, the bulk IN and OUTs, hardware-verified on the Pi 4: the dongle joins WPA2 through the VL805 (28-32); the gen in `OP_INFO` (2026-10-12) | nothing |
-| `ehci` (the T630's second controller) | the AMD hub on its root port with low-speed keyboards and mice behind it, as before; since 2026-10-23 also ONE vendor-specific device, and since 2026-12-30 up to eight of any class but a hub, a HID or a disk, behind that hub at any speed or straight on a root port, bound for driver packages and REPORTED as host `ehci` (section 4c) | the dongle: bound, but no notices are sent, so `wifi-usb` is not started for it |
+| `ehci` (the T630's second controller) | the AMD hub on its root port with low-speed keyboards and mice behind it, as before; since 2026-10-23 also ONE vendor-specific device, and since 2026-12-30 up to eight of any class but a hub, a HID or a disk, behind that hub at any speed or straight on a root port, bound for driver packages and REPORTED as host `ehci` (section 4c) | the dongle: driven by `wifi-usb` since 2026-12-30, which holds it as a capability and is told of what it receives (section 4c) |
 
-**`ehci` - A RECORDED LIMITATION, not planned work (operator, 2026-10-06).** A dongle in a socket that
+**`ehci` - a limitation until 2026-12-30, closed then (section 4c), kept for how it was.** A dongle in a socket that
 routes to `ehci` (on the T630, its second controller) is NOT driven: `ehci` logs it as a high-speed
 device on a hub port and skips it, and `wifi` reports no radio. Plug the dongle into an `xhci` socket -
 on the T630, the front ports. What closing it would take, recorded so the size is known when it is
@@ -165,7 +165,13 @@ walks and watches their ports like the first one's (`services/ehci/src/hubs.rs`)
 plugged into. A hub plugged into one of those is listed, and what is behind it is not looked for. Seen on the X201, whose dock is such a
 hub; QEMU has no high-speed hub to show it with.
 
-**The WiFi dongle on `ehci` is not verified, and is out of scope for now (operator, 2026-10-25).** The T630 card
+**The WiFi dongle on `ehci`, since 2026-12-30 (`backlog/195`).** A driver there can ask to be told of what its device sends
+(`UsbDevice::notify_bulk_in`, `usbfn::OP_BULK_NOTIFY`), as `xhci` and `dwc2` always tell. `ehci` then keeps that bulk IN in the controller's list
+between requests, sends `NOTE_BULK_IN` when a transfer came, and answers `OP_BULK_IN` at once. The supervisor starts `wifi-usb` with no USB host as a
+peer and `ehci` gives it the dongle. When the dongle is bound afresh, or on another host, the running `wifi-usb` holds nothing: the supervisor
+stops it and its restart is given the dongle again. Joined and measured on the X201; not tried on the T630.
+
+Until then it was not verified and out of scope (operator, 2026-10-25). The T630 card
 after that fix booted the image before it (`248246c2`), so it showed neither the fix nor its absence. The operator
 chose not to spend further cards on it: the dongle works through `xhci`'s sockets, and `wifi-usb` would still need
 notices `ehci` does not send. Recorded with it, from the same card: typing on a keyboard in a back socket lags
@@ -177,11 +183,10 @@ investigated.
 because a PC now has two hosts that report and "nothing attached" from one said nothing of the other. The supervisor
 keeps what each host last reported (`UsbState::by_host`, `Installed::usb`): a package is started with the
 host that HAS its device as its peer (`ehci` gives it the device instead), its device's leaving is taken from that host's report only, and a built-in
-driver is started for a device only on a host it is wired to - the dongle on `ehci` is said to be "attached on ehci,
-which wifi-usb is not wired to", never handed to `wifi-usb` with `xhci` as its peer.
+driver is started for a device only on a host that serves it: one that is its peer, or one that gives it the device.
 
-**Shown in QEMU** with QEMU's mass-storage device straight on a `usb-ehci` root port: `ehci` binds it (in a test build,
-`bind-any-class`, since a stick is a disk, and QEMU's EHCI has no high-speed device of another class), the
+**Shown in QEMU** with QEMU's mass-storage device straight on a `usb-ehci` root port: `ehci` binds it (in
+a test build until 2026-12-30, and in every build since: a stick is a disk, which `ehci` serves to nobody itself, so a package may drive it), the
 supervisor starts `kind-stick`, `ehci` gives it a capability to the stick (since 2026-12-30, `docs/usb-device-capability-design.md`; it had `ehci` as
 its peer until then), and the package reads the stick's SCSI INQUIRY - a bulk OUT and
 two bulk INs (`osdev test driver-packages`). **Not seen:** anything behind the T630's hub, the full-speed split path

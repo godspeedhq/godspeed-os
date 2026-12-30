@@ -25,7 +25,7 @@ use godspeed_wifi::serve::{Host, Notice};
 use godspeed::driver::bus::UsbError;
 use godspeed_wifi::{eapol, mgmt, usbfn, wire};
 
-use crate::rtl8188;
+use crate::{rtl8188, Usb};
 use crate::rtl_rx;
 use gs::driver::delay;
 use gs::driver::wait::Budget;
@@ -182,6 +182,7 @@ impl Link {
 
 /// What has been heard since the radio came up - and the dongle's [`Host`]: its notices are the USB host's.
 pub struct Heard<'l> {
+    usb: &'l Usb<'l>,
     link: &'l RefCell<Link>,
     transfers: u32,
     frames: u32,
@@ -229,11 +230,11 @@ impl Transfer {
 }
 
 impl<'l> Heard<'l> {
-    pub fn new(link: &'l RefCell<Link>, host: &str) -> Self {
+    pub fn new(usb: &'l Usb<'l>, link: &'l RefCell<Link>, host: &str) -> Self {
         Heard {
-            link,
-            bus: match host { "xhci" => "USB xhci", "dwc2" => "USB dwc2", _ => "USB" },
-            host: match host { "xhci" => "xhci", "dwc2" => "dwc2", _ => "a USB host" },
+            usb, link,
+            bus: match host { "xhci" => "USB xhci", "dwc2" => "USB dwc2", "ehci" => "USB ehci", "ehci2" => "USB ehci2", _ => "USB" },
+            host: match host { "xhci" => "xhci", "dwc2" => "dwc2", "ehci" => "ehci", "ehci2" => "ehci2", _ => "a USB host" },
             ids: None, sys_cfg: None, place: None,
             transfers: 0, frames: 0, beacons: 0, crc: 0, cut: 0, seen: [[0; 6]; NETWORKS], n_seen: 0,
             no_bulk_said: false, serving: Ok(None), us: [0; 6], answers: 0, chip: None,
@@ -242,7 +243,11 @@ impl<'l> Heard<'l> {
 }
 
 /// Ask the host for the first time: it holds nothing yet, and the ask is what arms its IN.
-pub fn start(ctx: &ServiceContext) -> bool {
+pub fn start(ctx: &Usb) -> bool {
+    if let Err(e) = crate::dev(ctx).and_then(|d| d.notify_bulk_in().map_err(crate::said)) {
+        ctx.log_fmt(format_args!("wifi-usb: receive did not start - the host will not say when a frame came: {}", e));
+        return false;
+    }
     match ask(ctx) {
         Ok(None) | Ok(Some(_)) => {
             ctx.log("wifi-usb: receive started - the host's bulk IN is armed; frames are taken on its interrupt");
@@ -256,7 +261,7 @@ pub fn start(ctx: &ServiceContext) -> bool {
 }
 
 /// The host's answer to one `OP_BULK_IN`: `Ok(None)` when it held nothing.
-fn ask(ctx: &ServiceContext) -> Result<Option<Transfer>, &'static str> {
+fn ask(ctx: &Usb) -> Result<Option<Transfer>, &'static str> {
     let mut t = Transfer { buf: [0u8; usbfn::BULK_IN_MAX], n: 0 };
     match crate::dev(ctx)?.bulk_in(&mut t.buf) {
         Ok(0) => Ok(None),
@@ -274,6 +279,7 @@ impl Host for Heard<'_> {
     fn hardware(&self) -> godspeed_wifi::serve::Hardware {
         godspeed_wifi::serve::Hardware { chip: "RTL8188CUS", bus: self.bus }
     }
+    fn waiting(&mut self) -> Option<gs::ipc::Request> { self.usb.held() }
     // `wifi hardware usb`: what is true of the dongle while its chip is down - its identity as read, its
     // IDs, and where the host says it is.
     fn details(&self, d: &mut godspeed_wifi::serve::Details) {
@@ -289,7 +295,9 @@ impl Host for Heard<'_> {
         }
         match self.place {
             Some(w) => {
-                if w.hub != 0 {
+                if w.hub >> 4 != 0 {
+                    d.add("bus", format_args!("USB, {}, root port {} > hub port {} > hub port {}, address {}", self.host, w.root, w.hub & 0x0F, w.hub >> 4, w.slot));
+                } else if w.hub != 0 {
                     d.add("bus", format_args!("USB, {}, root port {} > hub port {}, slot {}", self.host, w.root, w.hub, w.slot));
                 } else {
                     d.add("bus", format_args!("USB, {}, root port {}, slot {}", self.host, w.root, w.slot));
@@ -311,7 +319,8 @@ impl Host for Heard<'_> {
             None => d.add("bus", format_args!("USB, {} (this host does not report where the dongle is)", self.host)),
         }
     }
-    fn notice(&mut self, msg: &[u8], sweep: Option<&mut Scan>, ctx: &ServiceContext) -> Notice {
+    fn notice(&mut self, msg: &[u8], sweep: Option<&mut Scan>, _: &ServiceContext) -> Notice {
+        let ctx = self.usb;
         match msg {
             [usbfn::NOTE_BULK_IN] => {
                 collect(ctx, self, sweep);
@@ -371,7 +380,8 @@ impl Host for Heard<'_> {
         self.chip.is_some()
     }
 
-    fn cut_power(&mut self, ctx: &ServiceContext) -> bool {
+    fn cut_power(&mut self, _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         let Some(chip) = self.chip else { return false };
         match rtl8188::power_off(ctx, chip) {
             Ok(stop) => {
@@ -391,7 +401,8 @@ impl Host for Heard<'_> {
         }
     }
 
-    fn verify_off(&mut self, ctx: &ServiceContext) -> u8 {
+    fn verify_off(&mut self, _: &ServiceContext) -> u8 {
+        let ctx = self.usb;
         match rtl8188::firmware_ready(ctx) {
             Ok(false) => {
                 ctx.log("wifi-usb: checked - no firmware is marked running (MCU_FW_DL); the chip is suspended for the host");
@@ -410,13 +421,15 @@ impl Host for Heard<'_> {
 
     /// Nothing to restore in place: the chip's power-down is undone by the bring-up - the power-on and the
     /// firmware upload - which the restart the shell does next runs from the beginning.
-    fn restore_power(&mut self, ctx: &ServiceContext) -> bool {
+    fn restore_power(&mut self, _: &ServiceContext) -> bool {
+        let ctx = self.usb;
         ctx.log("wifi-usb: `on` after the chip's power-down - the restart that follows powers it on and uploads its firmware");
         true
     }
 
     /// The power-down, held for `units` of 100 ms. The power-on is the restarted service's bring-up.
-    fn power_cycle(&mut self, ctx: &ServiceContext, units: u8) -> bool {
+    fn power_cycle(&mut self, _: &ServiceContext, units: u8) -> bool {
+        let ctx = self.usb;
         if !self.cut_power(ctx) {
             return false;
         }
@@ -438,7 +451,7 @@ const JOIN_PACE_MS: u64 = 2;
 /// `f` says it has what it was waiting for. The notices the host sends meanwhile stay queued, and the loop
 /// takes them afterwards as it would any notice - a collection that finds nothing held, which is harmless.
 /// `true` when `f` said so before the budget ran out.
-pub fn wait_frames(ctx: &ServiceContext, budget_ms: u64, f: &mut dyn FnMut(&rtl_rx::Packet) -> bool) -> bool {
+pub fn wait_frames(ctx: &Usb, budget_ms: u64, f: &mut dyn FnMut(&rtl_rx::Packet) -> bool) -> bool {
     let since = gs::driver::wait::Since::now(ctx);
     let budget = gs::driver::wait::Budget::ms(budget_ms);
     loop {
@@ -465,7 +478,7 @@ pub fn wait_frames(ctx: &ServiceContext, budget_ms: u64, f: &mut dyn FnMut(&rtl_
 
 /// `NOTE_BULK_IN` arrived: collect what the host holds, up to `PER_NOTICE` transfers, keeping each beacon
 /// in `sweep` when one is running.
-fn collect(ctx: &ServiceContext, h: &mut Heard, mut sweep: Option<&mut Scan>) {
+fn collect(ctx: &Usb, h: &mut Heard, mut sweep: Option<&mut Scan>) {
     for _ in 0..PER_NOTICE {
         let m = match ask(ctx) {
             Ok(Some(m)) => m,
@@ -495,7 +508,7 @@ fn collect(ctx: &ServiceContext, h: &mut Heard, mut sweep: Option<&mut Scan>) {
 }
 
 /// One packet: counted; a beacon kept in the sweep when one runs; a network not yet named, named.
-fn heard(ctx: &ServiceContext, h: &mut Heard, sweep: Option<&mut Scan>, pk: &rtl_rx::Packet) {
+fn heard(ctx: &Usb, h: &mut Heard, sweep: Option<&mut Scan>, pk: &rtl_rx::Packet) {
     if pk.desc.rpt_sel != 0 {
         return;
     }
@@ -562,7 +575,7 @@ fn heard(ctx: &ServiceContext, h: &mut Heard, sweep: Option<&mut Scan>, pk: &rtl
 
 /// A data frame (R6): taken into the link's queue as ethernet when it is from the joined network's access
 /// point, to us or to a group, and the chip decrypted it. Everything else is not this station's.
-fn data_frame(ctx: &ServiceContext, h: &mut Heard, pk: &rtl_rx::Packet) {
+fn data_frame(ctx: &Usb, h: &mut Heard, pk: &rtl_rx::Packet) {
     let mut l = h.link.borrow_mut();
     let Some(bssid) = l.bssid else { return };
     let f = pk.frame;

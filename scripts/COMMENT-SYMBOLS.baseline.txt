@@ -693,3 +693,6 @@ DMA_DEFAULT_RX_SIZE                # Linux drivers/net/ethernet/stmicro/stmmac/c
 sdio_enable_4bit_bus               # Linux drivers/mmc/core/sdio.c - card first, then host; the order lib/wifi sdio::enable_4bit_bus follows - external, 26.14
 SDHCI_CTRL_4BITBUS                 # Linux sdhci.h - Host Control bit 1, the data width bit wifi-driver host.rs names CONTROL0_4BIT - external, 26.14
 sdhci_set_bus_width                # Linux sdhci.c - where that bit is written; host.rs set_bus_width_4 follows it - external, 26.14
+QH_XACTERR_MAX                     # Linux drivers/usb/host/ehci.h - how often a transfer is picked up where it stopped, `pick_up`'s PICK_UPS, cited by ehci - external, 26.14
+QTD_STS_XACT                       # Linux drivers/usb/host/ehci.h - the token bit for a transaction the device did not answer properly, cited by ehci - external, 26.14
+qtd_copy_status                    # Linux drivers/usb/host/ehci-q.c - which token bits make a transfer a failure, cited by ehci - external, 26.14

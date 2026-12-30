@@ -81,7 +81,8 @@ A device with several interfaces (a webcam) stays one device with one driver.
 ## 7. What a driver's author sees
 
 Nothing new. `UsbDevice::granted` waits, for a bounded time, for the capability instead of looking for the host, and every call after it is as it was. The built-in
-`wifi-usb` moves too: a host that still answered plain requests for it would have the same hole.
+`wifi-usb` moves too: a host that still answered plain requests for it would have the same hole. On `ehci` it has moved
+(2026-12-30): it holds the dongle's capability and may send to no USB host.
 
 ## 8. Order of work
 

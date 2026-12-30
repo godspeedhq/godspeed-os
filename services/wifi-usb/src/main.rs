@@ -65,17 +65,35 @@ const FIRMWARE_FNV: u32 = rtl_fw::decimal(env!("RTL_FW_TMSC_FNV"));
 const DOWNLOAD_TRIES: u32 = 6;
 use rtl8188::{read32, REG_SYS_CFG, REG_SYS_ISO_CTRL};
 
+/// This service's context and the dongle, once it was given one. Kept for its life: `ehci` gives a driver its device once, as a
+/// capability, so asking for it again would wait for another (`UsbDevice::granted`). Where the host is a peer nothing hangs on it.
+pub(crate) struct Usb<'a> { ctx: &'a ServiceContext, dev: core::cell::OnceCell<UsbDevice<'a>> }
+
+impl<'a> Usb<'a> {
+    fn device(&self) -> Option<&UsbDevice<'a>> {
+        if self.dev.get().is_none() { let _ = self.dev.set(UsbDevice::granted(self.ctx)?); }
+        self.dev.get()
+    }
+    /// A message that came while the dongle's host was asked something (`UsbDevice::take_held`).
+    pub(crate) fn held(&self) -> Option<gs::ipc::Request> { self.dev.get()?.take_held() }
+}
+
+impl core::ops::Deref for Usb<'_> {
+    type Target = ServiceContext;
+    fn deref(&self) -> &ServiceContext { self.ctx }
+}
+
 /// The dongle, through the host this service was given: wired at spawn to the one its board has - the
 /// supervisor's spawn row decides, from the board's facts - or, for a host spawned after this service, the one it
 /// can REACQUIRE by name (on the T630, U2a 2026-10-06, `xhci` came up after `wifi-usb`). `gs::driver::bus` makes
 /// that choice, and bounds each request; this service names no board itself (U2).
-pub(crate) fn dev(ctx: &ServiceContext) -> Result<UsbDevice<'_>, &'static str> {
-    UsbDevice::granted(ctx).ok_or("no USB host was given to this service, and none could be reached by name")
+pub(crate) fn dev<'a>(usb: &'a Usb<'_>) -> Result<&'a UsbDevice<'a>, &'static str> {
+    usb.device().ok_or("no USB host was given to this service, and none could be reached by name")
 }
 
 /// The host's name, for a log line: `a USB host` when there is none to name.
-fn host_name(ctx: &ServiceContext) -> &'static str {
-    UsbDevice::granted(ctx).map(|d| d.host()).unwrap_or("a USB host")
+fn host_name(ctx: &Usb) -> &'static str {
+    ctx.device().map(|d| d.host()).unwrap_or("a USB host")
 }
 
 /// A transfer that did not happen, as this driver's lines have always said it.
@@ -105,7 +123,7 @@ const SYS_CFG_TYPE_92C: u32 = 1 << 27;
 /// A notice the host sent in place of an answer - to an instance with no reply mailbox, which awaits its replies
 /// on its own endpoint (docs/wifi-usb.md 19, 20) - is named back by `gs::driver::bus` with `OP_SYNC`, so it never
 /// puts every answer after it one behind (R9's first power cycle); a host that keeps doing so is said.
-pub(crate) fn bound(ctx: &ServiceContext) -> Result<Option<(u16, u16, u32)>, &'static str> {
+pub(crate) fn bound(ctx: &Usb) -> Result<Option<(u16, u16, u32)>, &'static str> {
     match dev(ctx)?.info() {
         Ok(b) => Ok(Some((b.vid, b.pid, b.gen))),
         Err(UsbError::NoDevice) => Ok(None),
@@ -116,7 +134,7 @@ pub(crate) fn bound(ctx: &ServiceContext) -> Result<Option<(u16, u16, u32)>, &'s
 
 /// Where the host says the dongle is (`usbfn::OP_INFO`'s optional part), for `wifi hardware usb`. `None`
 /// from a host that does not say, or one that did not answer.
-fn where_bound(ctx: &ServiceContext) -> Option<gs::driver::bus::Place> {
+fn where_bound(ctx: &Usb) -> Option<gs::driver::bus::Place> {
     dev(ctx).ok()?.place()
 }
 
@@ -132,7 +150,7 @@ pub(crate) fn chip_text(c: u32) -> (&'static str, &'static str, char, &'static s
 
 /// U1's reads, logged and decoded, then the bring-up. The radio as a `Station` when it came up as far as
 /// receiving; `None` when it stopped, said where.
-fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, gen: u32, link: &'l RefCell<rx::Link>, sys_cfg: &mut Option<u32>) -> Option<station::Dongle<'l>> {
+fn identify<'l>(ctx: &'l Usb<'l>, vid: u16, pid: u16, gen: u32, link: &'l RefCell<rx::Link>, sys_cfg: &mut Option<u32>) -> Option<station::Dongle<'l>> {
     ctx.log_fmt(format_args!("wifi-usb: {} has bound a radio at {:04x}:{:04x}", host_name(ctx), vid, pid));
     let cfg = read32(ctx, REG_SYS_CFG);
     let iso = read32(ctx, REG_SYS_ISO_CTRL);
@@ -191,7 +209,7 @@ fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, gen: u32, link: &'l Re
                 is_8188r,
                 umc_cut_b,
             };
-            Some(station::Dongle::new(mac, FIRST_CHANNEL, queues, chip, power, link))
+            Some(station::Dongle::new(mac, FIRST_CHANNEL, queues, chip, power, link, ctx))
         }
         (c, i) => {
             ctx.log_fmt(format_args!(
@@ -205,7 +223,7 @@ fn identify<'l>(ctx: &ServiceContext, vid: u16, pid: u16, gen: u32, link: &'l Re
 /// R11: what the efuse's calibration put in the transmit gain registers on the first channel, and the first
 /// word read back - the proof the writes landed. Said once, at bring-up; every later tune sets its own
 /// channel's power without a line.
-fn report_power(ctx: &ServiceContext, power: &rtl_power::TxPower) {
+fn report_power(ctx: &Usb, power: &rtl_power::TxPower) {
     if !power.cal.programmed() {
         ctx.log("wifi-usb: the efuse carries no transmit power calibration - the baseband table's gain stays (R11)");
         return;
@@ -229,7 +247,7 @@ const REPORT_CEILING_MS: u64 = 60_000;
 /// has reset the dongle, and the requests of a bring-up reach the new host without an error. So one carried on: it
 /// started its firmware on a chip whose power-on the reset had undone (VisionFive, 2026-12-27, `backlog/160`). The
 /// notice of the new binding is waiting, and a fresh bring-up begins with it.
-fn same_binding(ctx: &ServiceContext, gen: u32, stage: &str) -> bool {
+fn same_binding(ctx: &Usb, gen: u32, stage: &str) -> bool {
     if matches!(bound(ctx), Ok(Some((_, _, now))) if now == gen) {
         return true;
     }
@@ -240,7 +258,7 @@ fn same_binding(ctx: &ServiceContext, gen: u32, stage: &str) -> bool {
 /// R1 (`docs/wifi-usb.md`): the efuse, then the power-on - Linux's order (`rtl8xxxu_init_device`) - and on
 /// through R2 and R3a. The dongle's own address, from its efuse, and how many transmit queues its endpoints
 /// serve, when every stage completed; `None` when one stopped, said where.
-fn bring_up(ctx: &ServiceContext, gen: u32, tx_paths: u8, umc_cut_b: bool) -> Option<([u8; 6], u8, rtl_power::TxPower)> {
+fn bring_up(ctx: &Usb, gen: u32, tx_paths: u8, umc_cut_b: bool) -> Option<([u8; 6], u8, rtl_power::TxPower)> {
     // How long each half took, for the log - `Deadline::elapsed_us` is the stdlib's measure of a wait. The
     // bound is a ceiling for the report only; every wait inside the efuse walk and the power-on is
     // bounded on its own (`rtl8188.rs`).
@@ -344,7 +362,7 @@ fn bring_up(ctx: &ServiceContext, gen: u32, tx_paths: u8, umc_cut_b: bool) -> Op
 ///
 /// Receive is closed first and what the chip still holds given time to leave (`rtl8188::radio_off`, `rtl8xxxu_stop`'s
 /// order). A chip powered down with frames arriving came back failing its transfers, until it was powered down quiet.
-fn from_warm(ctx: &ServiceContext, chip: rtl8188::Chip) -> bool {
+fn from_warm(ctx: &Usb, chip: rtl8188::Chip) -> bool {
     if let Err(why) = rtl8188::radio_off(ctx) {
         ctx.log_fmt(format_args!("wifi-usb: the running radio was not quieted before the power-down - {}", why));
     }
@@ -381,7 +399,7 @@ const FIRST_CHANNEL: u8 = 1;
 /// NAKed): tell the host (`usbfn::OP_REPLUG`). On `ST_OK` the host switches its socket off and says so; this
 /// driver is stopped, and a fresh one started once the dongle is replugged. Anything else is said, and the radio
 /// stays down.
-fn replug(ctx: &ServiceContext) {
+fn replug(ctx: &Usb) {
     match dev(ctx).map(|d| d.replug()) {
         Ok(Ok(())) => ctx.log("wifi-usb: the chip is not answering - its host is switching its socket off; unplug it and plug it back"),
         Ok(Err(UsbError::Failed)) => ctx.log("wifi-usb: the chip is not answering, and its host can do no more - unplug it and plug it back"),
@@ -392,7 +410,7 @@ fn replug(ctx: &ServiceContext) {
 
 /// R2: the embedded firmware checked, its header read, downloaded (up to `DOWNLOAD_TRIES` times, as Linux
 /// tries), and started; the chip's own `WINT_INIT_READY` is the word that it runs.
-fn firmware(ctx: &ServiceContext, gen: u32) -> bool {
+fn firmware(ctx: &Usb, gen: u32) -> bool {
     let fnv = rtl_fw::fnv1a(FIRMWARE);
     if fnv != FIRMWARE_FNV {
         ctx.log_fmt(format_args!(
@@ -459,8 +477,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         ctx.log("wifi-usb: the link's queue could not be had, so the radio is not served");
         godspeed::program::exit(&ctx, 1);
     };
+    let usb = Usb { ctx: &ctx, dev: core::cell::OnceCell::new() };
     let link = RefCell::new(rx::Link::new(frames));
-    let mut heard = rx::Heard::new(&link, host_name(&ctx));
+    let mut heard = rx::Heard::new(&usb, &link, host_name(&usb));
     // The key-derivation primitives against their published vectors, once: the serve loop is entered again
     // on every replug, and this result does not change.
     let crypto_ok = godspeed_wifi::crypto::selftest(&ctx, "wifi-usb");
@@ -471,25 +490,25 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         godspeed::program::exit(&ctx, 1);
     };
     loop {
-        let now = bound(&ctx);
+        let now = bound(&usb);
         if said != Some(now) {
             dongle = None;
             match now {
                 Ok(Some((vid, pid, gen))) => {
-                    heard = rx::Heard::new(&link, host_name(&ctx));
+                    heard = rx::Heard::new(&usb, &link, host_name(&usb));
                     link.borrow_mut().renew();
                     heard.ids = Some((vid, pid));
-                    heard.place = where_bound(&ctx);
-                    dongle = identify(&ctx, vid, pid, gen, &link, &mut heard.sys_cfg);
+                    heard.place = where_bound(&usb);
+                    dongle = identify(&usb, vid, pid, gen, &link, &mut heard.sys_cfg);
                     if let Some(d) = dongle.as_ref() {
                         heard.us = d.address();
                         heard.chip = Some(d.chip());
                     }
                 }
                 Ok(None) => ctx.log_fmt(format_args!(
-                    "wifi-usb: {} has no dongle bound - waiting to be told when one is", host_name(&ctx))),
+                    "wifi-usb: {} has no dongle bound - waiting to be told when one is", host_name(&usb))),
                 Err(why) => ctx.log_fmt(format_args!(
-                    "wifi-usb: asking {} about the radio: {} - waiting to be told when its binding changes", host_name(&ctx), why)),
+                    "wifi-usb: asking {} about the radio: {} - waiting to be told when its binding changes", host_name(&usb), why)),
             }
             said = Some(now);
         }
