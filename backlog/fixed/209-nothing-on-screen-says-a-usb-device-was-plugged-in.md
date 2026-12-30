@@ -1,6 +1,6 @@
 # 209. Nothing on the screen says a USB device was plugged in
 
-**Status: OPEN - found 2026-12-30.** Seen on the X201 (`backlog/178`), true of every machine.
+**Status: CLOSED 2026-12-30.** Found the same day. Seen on the X201 (`backlog/178`), true of every machine.
 
 A memory stick and a WiFi dongle were plugged into the X201's dock and the screen said nothing. The dongle had been found:
 
@@ -35,4 +35,18 @@ on `ehci`.
 - What was there at boot is not announced, and one that `hardware <device> off` switched off is not announced twice.
 - `osdev test driver-packages` pulls a device out and plugs it in, with and without a driver, and reads these lines.
 
-Not yet seen on the laptop.
+## On the machines, 2026-12-30
+
+On the laptop's screen, as the dongle left its dock and the stick took its socket, and on the T630's as the dongle came:
+
+```text
+ USB: device 0bda:8176 removed (ehci)
+ USB: storage connected, driven by godspeed/usb-stick (ehci)
+ USB: WiFi dongle connected (xhci)
+```
+
+**One was wrong.** At every start the stick was announced as just plugged in. The dock's hub gives its sockets power when it is set up, and the stick took
+4 s to appear, after the first scan was over. What turns up in a host's first 8 s is not announced now, and after a restart with the stick in, neither
+machine said anything.
+
+`xhci` names the device and not what drives it. That goes with its part of `backlog/191`.

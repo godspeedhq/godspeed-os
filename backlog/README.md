@@ -82,11 +82,9 @@ stays in CLAUDE.md and is not a backlog item.
 - [194](194-x201-sound.md) X201: sound
 - [195](195-x201-every-usb-socket.md) X201: every USB socket, on both controllers
 - [208](208-a-usb-package-turned-down-a-host-newer-than-itself.md) A USB package turned down a host newer than itself
-- [209](209-nothing-on-screen-says-a-usb-device-was-plugged-in.md) Nothing on the screen says a USB device was plugged in
 - [211](211-a-driver-that-asks-for-more-memory-than-its-first-start-is-refused.md) X201: a driver that asks for more memory than at its first start is refused
 - [212](212-one-loss-slows-an-upload-for-seconds.md) One loss slows an upload for seconds
 - [213](213-the-prompt-takes-one-command-a-line.md) The prompt takes one command a line
-- [216](216-plain-text-has-no-columns-and-no-replace.md) Plain text cannot be given columns, or have words replaced
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
@@ -98,7 +96,9 @@ stays in CLAUDE.md and is not a backlog item.
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots
+- [209](fixed/209-nothing-on-screen-says-a-usb-device-was-plugged-in.md) Nothing on the screen says a USB device was plugged in
 - [210](fixed/210-the-test-suites-took-too-long.md) The test suites took too long
+- [216](fixed/216-plain-text-has-no-columns-and-no-replace.md) Plain text cannot be given columns, or have words replaced
 - [198](fixed/198-x201-a-package-past-the-thirty-second-could-not-be-installed.md) X201: a package past the thirty-second could not be installed: FIXED
 - [175](fixed/175-a-laptop-has-no-com1-and-godspeed-stopped-there.md) A laptop has no COM1, and Godspeed stopped there: FIXED, with the console on Intel AMT's network serial port
 

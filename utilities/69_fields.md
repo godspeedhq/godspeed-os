@@ -1,6 +1,6 @@
 # Utility: `fields` - plain text given columns
 
-**Status:** Built (`backlog/216`), verified in QEMU (`osdev test shell`, and `selfcheck data`).
+**Status:** Built (`backlog/fixed/216`), verified in QEMU (`osdev test files`) and on the ThinkPad X201, HP T630 and Raspberry Pi 2 (`selfcheck data`).
 
     <text> | fields "<drawing>"
 

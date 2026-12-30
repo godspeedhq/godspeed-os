@@ -69,7 +69,7 @@ dock are behind the hub on the FIRST controller's port 5, which `ehci` does not 
 | 1.3, 1.4, 1.6 | the fingerprint reader, Bluetooth, the webcam, as before |
 | 1.5 | a hub, `17ef:1005`, four ports: the dock's |
 | 1.5.2 | the WiFi dongle, `0bda:8176`, bound for a driver |
-| 1.5.3 | the memory stick, `1f75:0902`, not bound: `ehci` gives a disk to nobody yet |
+| 1.5.3 | the memory stick, `1f75:0902`, driven by the package `usb-stick` since 2026-12-30: 15288 MiB, read at 18 to 20 MiB/s |
 
 A socket is a longer number for it, so the lists `ehci`, the supervisor and the shell exchange changed together.
 
@@ -100,4 +100,4 @@ was then armed outside it, where it heard nothing more. The join got as far as t
 
 3568 of 24878 received frames were marked by the access point as sent again, and `wifi-usb` dropped the ones it had. None was lost.
 
-**What is left:** a driver for the stick. A hub behind two hubs is not looked behind. No dongle has been on `ehci2`, whose sockets have no interrupt.
+**What is left:** a hub behind two hubs is not looked behind. No dongle has been on `ehci2`, whose sockets have no interrupt.

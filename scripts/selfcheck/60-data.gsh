@@ -39,6 +39,8 @@ roster | select name seat | to json | assert contains Luke
 # ===== json <-> records bridge (exhaustive where/select/sort - no service spawn) =====
 echo ''
 echo '===== json <-> records bridge (exhaustive where/select/sort - no service spawn) ====='
+# `files` makes this in a whole run. Run alone, this part found none: the suite clears it before it starts.
+if !dir /sc { mkdir /sc }
 write /sc/data.json '[{"name":"x","n":1},{"name":"y","n":2},{"name":"z","n":3}]'
 read /sc/data.json | from json | assert contains y
 read /sc/data.json | from json | where n>1 | assert contains z
@@ -61,7 +63,7 @@ echo '[2026-01-02 03:04:05] ehci: port 1: up' | write /sc/log.txt
 echo '[2026-01-02 03:04:06] fs: mounted' | write append /sc/log.txt
 echo 'no brackets here' | write append /sc/log.txt
 read /sc/log.txt | fields "[date time] name: text" | count | assert contains 2
-read /sc/log.txt | fields "[date time] name: text" | where name=ehci | select time text | to json | assert contains '"time":"03:04:05","text":"port 1: up"'
+read /sc/log.txt | fields "[date time] name: text" | where name=ehci | select time text | to json | assert contains '"time": "03:04:05", "text": "port 1: up"'
 read /sc/log.txt | fields "[date time] name: text" | where name=ehci | assert lacks mounted
 read /sc/log.txt | fields "word rest" | where word=no | select rest | assert contains "brackets here"
 read /sc/log.txt | replace ehci usb | assert contains "usb: port 1"

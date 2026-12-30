@@ -3661,7 +3661,7 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         None    => { println!("files-test: FAIL - read gu.txt timeout"); fail += 1; }
     }
 
-    // ── fields and replace: plain text given columns, and words changed (backlog/216) ────
+    // ── fields and replace: plain text given columns, and words changed (backlog/fixed/216) ────
     // The boot record is longer than a table: `supervisor` alone is asked for before a row is kept, so its lines fit.
     for (cmd, want, lacks, what) in [
         (&b"events log boot | fields \"name: text\" | where name=smp | select name\r"[..], "smp", "a table holds",
@@ -13534,7 +13534,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let sticks = drove(&buf);
     let _ = run!(b"kill ehci2\r", 30);
     check!(second(2) && drove(&buf) == sticks, "ehci2 killed and restarted gives it back, and the stick's driver on ehci never noticed");
-    // THE SCREEN SAYS SO (`backlog/209`): what was plugged in and what drives it, and what was pulled out. What a host finds in its
+    // THE SCREEN SAYS SO (`backlog/fixed/209`): what was plugged in and what drives it, and what was pulled out. What a host finds in its
     // first 8 s is not news, and this one was killed just now.
     thread::sleep(Duration::from_secs(9));
     monitor_cmd("device_del uas_dev2\n");
