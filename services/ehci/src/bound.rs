@@ -28,7 +28,7 @@
 use core::cell::Cell;
 
 use godspeed as gs;
-use godspeed::driver::wait::Budget;
+use godspeed::driver::wait::{Budget, Since};
 use godspeed::driver::{delay, Registers};
 use godspeed_usb::{devlist, sockets::Sockets, usbdev};
 use godspeed::driver::bus::wire as usbfn;
@@ -123,7 +123,7 @@ pub struct Bound {
     pub gen: u32,
     /// Its first interface's class.
     class: u8,
-    /// Whether the screen says it is here. One found by this host's first scan was there before it, and is not news.
+    /// Whether the screen says it is here, or need not.
     shown: bool,
     /// Its default endpoint at its own address, with its speed and, below a hub, the hub's translator.
     ep0: Ep,
@@ -154,6 +154,10 @@ pub struct Bound {
     failed: u32,
 }
 
+/// How long a device already plugged in may take to turn up. A hub gives its sockets power when it is set up, and a memory stick in the
+/// ThinkPad's dock then took 4 s to appear.
+const SETTLED_MS: u64 = 8_000;
+
 /// What the screen calls it.
 impl core::fmt::Display for Bound {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
@@ -179,8 +183,8 @@ pub struct Host {
     report_said: bool,
     /// A request without the device's capability was refused, and said once.
     refused_said: bool,
-    /// The first scan is not over.
-    starting: bool,
+    /// Since this host started: what turns up at first ([`SETTLED_MS`]) was there before it, and is not news.
+    began: Since,
     /// What is in each socket, and what the operator switched off (`hardware <device> off`).
     pub socks: Sockets,
     /// The root port the hub is on, from 1, while `enumerate_hub` runs.
@@ -191,7 +195,7 @@ pub struct Host {
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
-        Host { me: crate::host(ctx), dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false, starting: true,
+        Host { me: crate::host(ctx), dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false, began: Since::now(ctx),
                socks: Sockets::new(crate::host(ctx)), hub_root: 0, hubs: Hubs::NONE }
     }
 
@@ -216,7 +220,7 @@ impl Host {
         let free = self.dev.iter().position(|d| d.is_none());
         let got = try_bind(ctx, hw, ep0, root, hub_port, gen, free, &mut ids);
         let bound = got.is_some();
-        if let Some(i) = free { self.dev[i] = got.map(|b| Bound { shown: self.starting, ..b }); }
+        if let Some(i) = free { self.dev[i] = got.map(|b| Bound { shown: !self.began.passed(ctx, Budget::ms(SETTLED_MS)), ..b }); }
         if let Some(ids) = ids {
             self.socks.found(ctx, root as u32, hub_port as u32, ids, if bound { devlist::FUNCTION } else { devlist::OTHER });
         }
@@ -240,7 +244,6 @@ impl Host {
             say!(ctx, "{:04x}:{:04x} (port {}) did not answer, so it stays off", d.vid, d.pid, d.socket());
             crate::notify(ctx, "the USB device did not answer, so it stays off. Unplug it and plug it back");
         }
-        self.starting = false;
         self.report_if_changed(ctx);
     }
 

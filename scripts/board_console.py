@@ -864,6 +864,8 @@ def main():
     u.add_argument("--resend", type=float, default=2, help="seconds without an answer before a line is sent again")
     u.add_argument("--ahead", type=int, default=8, help="lines sent before the board has answered them")
     u.set_defaults(fn=cmd_put)
+    for c in sub.choices.values():      # after the command too, where it is as likely to be typed
+        c.add_argument("--name", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.name:
         if not re.fullmatch(r"[A-Za-z0-9-]{1,32}", args.name):

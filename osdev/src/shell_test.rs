@@ -13534,7 +13534,9 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let sticks = drove(&buf);
     let _ = run!(b"kill ehci2\r", 30);
     check!(second(2) && drove(&buf) == sticks, "ehci2 killed and restarted gives it back, and the stick's driver on ehci never noticed");
-    // THE SCREEN SAYS SO (`backlog/209`): what was plugged in and what drives it, and what was pulled out.
+    // THE SCREEN SAYS SO (`backlog/209`): what was plugged in and what drives it, and what was pulled out. What a host finds in its
+    // first 8 s is not news, and this one was killed just now.
+    thread::sleep(Duration::from_secs(9));
     monitor_cmd("device_del uas_dev2\n");
     thread::sleep(Duration::from_secs(3));
     monitor_cmd("device_add usb-uas,bus=second.0,port=2,id=uas_dev3\n");

@@ -16807,7 +16807,7 @@ fn pipe_fields(ctx: &ShellCtx, stage: &str, then: &[&str], s: &mut Stream) -> bo
         // The first that does not fit is the last tried: a row with a hole in it, or one missing between two, would be a lie.
         full = t.overflow() || t.nrows() == REC_MAX_ROWS;
         if full { continue; }
-        t.add_row(&row);
+        t.add_row(&row[..names.len()]);
         kept += 1;
     }
     if unlike > 0 {
