@@ -13413,6 +13413,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     check!(out.contains("asks for: device") && log.contains("ehci: 46f4:0003 given to its driver, and to nobody else")
            && log.contains(UAS_DROVE), "a second device on the same host is driven by a second package, by its own capability");
+    check!(log.contains("kind-uas: may not move its device to another address"), "and it may not move its device to the other's address");
     check!(log.contains("it has not: refused"), "and an interrupt endpoint the device does not have is refused");
     // OFF AND ON (`backlog/fixed/168`): `off` is the stick pulled out, `on` is it plugged back, so its package drives it anew.
     let drove = |buf: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&buf.lock().unwrap()).matches("QEMU HARDDISK\"; status 0").count();

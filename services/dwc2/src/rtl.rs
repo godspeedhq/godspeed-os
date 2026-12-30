@@ -764,7 +764,7 @@ fn control(ctx: &ServiceContext, mmio: &Registers, dma: &Parts, t: &Target, p: &
     setup.copy_from_slice(&p[1..9]);
     let len = u16::from_le_bytes([setup[6], setup[7]]) as usize;
     let data_in = setup[0] & 0x80 != 0;
-    if len > usbfn::CONTROL_MAX || (!data_in && p.len() < 9 + len) {
+    if usbfn::is_hosts_own(&setup) || len > usbfn::CONTROL_MAX || (!data_in && p.len() < 9 + len) {
         out[1] = usbfn::ST_BAD_REQUEST;
         return 2;
     }

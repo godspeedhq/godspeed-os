@@ -70,6 +70,9 @@ Built for `ehci` on 2026-12-30. What was decided on the way:
 - **An IN that the device has not answered stays with the controller** until the driver asks again. Starting it afresh each time could lose data: behind the
   hub, a slow device may have handed the hub its answer already. Behind the hub a transfer is one packet, so that a transfer part way always holds nothing.
 - **Interrupt endpoints:** `interrupt_in`, as `bulk_in`. A Bluetooth adapter reports its events on one.
+- **A driver may not move its device to another address.** A device told to answer at the address of the one beside it would be sent
+  that one's traffic. Setting an address is the host's alone, and `ehci`, `xhci` and `dwc2` all refuse it (found by review the same
+  day, before any driver ran on it).
 - **Recorded limit:** the controller works for one device at a time. An IN waits up to 20 ms for its device, and the others wait behind it, a keyboard on the
   same controller too.
 

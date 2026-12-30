@@ -57,6 +57,8 @@ pub use gs::driver::bus::wire::OP_CONTROL;
 /// reported (seen on a Pi 2 replug, R2). Linux sends each block once and restarts the whole download on a
 /// failure (`rtl8xxxu_download_firmware`'s `-EAGAIN`), which needs the failure to be seen.
 pub use gs::driver::bus::wire::OP_CONTROL_ONCE;
+/// The one control request a host refuses: moving a device to another address.
+pub use gs::driver::bus::wire::is_hosts_own;
 /// `[op]` -> `[op, status, transfer...]`: the bulk IN transfer the host has taken from the radio, if it holds
 /// one, and the host's IN armed again; `ST_OK` with no bytes when it holds none, which also arms the IN if it
 /// was not armed - so the driver's first ask, once the chip's receive is set up, is what starts receiving.

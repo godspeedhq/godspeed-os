@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! kind-uas: a second device on the same USB host as `kind-stick`'s, QEMU's USB attached SCSI device (46f4:0003). It reads the
 //! device's product name once, asks for an interrupt endpoint the device does not have, and then asks who the device is every
-//! second, so that what happens to the stick beside it would show here.
+//! second, so that what happens to the stick beside it would show here. It also tries to move its device to the stick's address,
+//! where it would be sent the stick's traffic, and is refused.
 
 #![deny(unsafe_code)]
 #![no_std]
@@ -47,6 +48,9 @@ fn drive(ctx: &ServiceContext, dev: &UsbDevice) -> Result<(), UsbError> {
         if k < name.len() && c[1] == 0 && c[0].is_ascii_graphic() | (c[0] == b' ') { name[k] = c[0]; }
         k = (k + 1).min(name.len());
     }
+    // Every address a bound device may have: whichever is the stick's is among them.
+    let moved = (1..128).any(|a| dev.control_out([0x00, 0x05, a, 0, 0, 0, 0, 0], &[]) != Err(UsbError::BadRequest));
+    ctx.log(if moved { "kind-uas: MOVED its device to another address" } else { "kind-uas: may not move its device to another address" });
     let mut ev = [0u8; 8];
     ctx.log_fmt(format_args!("kind-uas: drove {:04x}:{:04x} through {} - product \"{}\"; an interrupt endpoint it has not: {}",
         who.vid, who.pid, dev.host(), core::str::from_utf8(&name[..k]).unwrap_or("?"),

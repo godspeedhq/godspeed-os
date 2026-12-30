@@ -582,7 +582,7 @@ fn control_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, p: &[u8], tries: u3
     let in_dir = setup[0] & 0x80 != 0;
     let len = u16::from_le_bytes([setup[6], setup[7]]) as usize;
     let data = &p[9..];
-    if len > usbfn::CONTROL_MAX || (!in_dir && data.len() != len) {
+    if usbfn::is_hosts_own(&setup) || len > usbfn::CONTROL_MAX || (!in_dir && data.len() != len) {
         out[1] = usbfn::ST_BAD_REQUEST;
         return 2;
     }

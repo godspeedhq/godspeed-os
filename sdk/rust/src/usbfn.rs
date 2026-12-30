@@ -15,6 +15,12 @@ pub const INFO_WHERE_AT: usize = 10;
 pub const OP_CONTROL: u8 = 0x21;
 /// `OP_CONTROL`, attempted exactly once: the host does not retry it.
 pub const OP_CONTROL_ONCE: u8 = 0x22;
+
+/// Whether `setup` is a request only the host itself makes: SET_ADDRESS. A device told to take the address of another would be sent
+/// what is meant for that one, a keyboard or another driver's device, so every host refuses it with `ST_BAD_REQUEST`.
+pub fn is_hosts_own(setup: &[u8; 8]) -> bool {
+    setup[0] & 0x60 == 0 && setup[1] == 5
+}
 /// `[op]` -> `[op, status, transfer...]`: the bulk IN transfer the host holds, if any; the IN armed again (`ehci`
 /// holds none: it waits briefly for the device and answers what came).
 pub const OP_BULK_IN: u8 = 0x23;
