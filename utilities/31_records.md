@@ -58,9 +58,9 @@ usage:
 ## 3. Behaviour
 
 ### `where <col><op><val>` - the compact predicate
-The predicate is **one token, operator attached** (no spaces, no quotes unless the value has a
-space): `where mem>0`, `where state=BlockRecv`, `where name!=shell`, `where core>=1`. The parser
-finds the operator inside the token by **longest match** (`!=` `>=` `<=` before `=` `>` `<`):
+The predicate is written as one word: `where mem>0`, `where state=BlockRecv`, `where name!=shell`,
+`where core>=1`. Spaces round the sign change nothing (`where mem > 0`). The parser
+finds the operator by **longest match** (`!=` `>=` `<=` before `=` `>` `<`):
 before it is the column, after is the value. Ops: `=` `!=` `>` `<` `>=` `<=` ` contains ` (the spaced word; `~` is NOT accepted - rule 3 rejects synonyms). The
 comparison is **numeric** when both sides parse as numbers, else **textual**. An unknown column
 prints `where: no such column '<col>'`, and the rows pass on unfiltered.

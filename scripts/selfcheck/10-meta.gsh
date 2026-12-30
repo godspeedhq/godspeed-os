@@ -177,5 +177,7 @@ observe now | assert contains shell
 observe now | assert contains ticks
 # The record verbs compose over it like any other producer (docs/records.md).
 observe now | where name contains shell | assert contains shell
+# Spaces round the sign change nothing.
+observe now | where name = shell | assert contains shell
 observe now | select name state | assert lacks ticks
 observe now | to json | assert contains name

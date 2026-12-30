@@ -69,6 +69,7 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `xhci-split.md` | Splitting keyboard input from storage work in `xhci` |
 | `xhci-completion-correlation.md` | Completion correlation in `xhci`: root cause and fix |
 | `usb-device-drivers.md` | Starting and stopping USB device drivers as devices come and go |
+| `usb-device-capability-design.md` | A USB driver holds its own device and no other: the design |
 | `audio.md` | Intel HD Audio (`audio-driver`) and the Pis' PWM jack (`pwm-audio`) |
 | **Storage** | |
 | `persistence.md` | Block driver and GSFS: format, journal, file-as-capability (CLAUDE.md 7.10, 15) |

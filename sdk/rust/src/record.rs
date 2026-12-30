@@ -635,16 +635,16 @@ pub fn parse_predicate(tok: &str) -> Option<(&str, &str, &str)> {
     // rule exists to avoid. It is REPLACED rather than aliased - rule 3 rejects synonyms outright.
     //
     // Written spaced (`peer contains reply`) because that is how a word reads. The symbolic operators
-    // stay unspaced, as they are written everywhere else.
+    // are written unspaced, and mean the same with spaces round them.
     let t = tok.trim();
     if let Some(i) = t.find(" contains ") {
         return Some((t[..i].trim(), "~", t[i + " contains ".len()..].trim()));
     }
     for op in ["!=", ">=", "<=", "=="] {
-        if let Some(i) = t.find(op) { return Some((&t[..i], op, &t[i + op.len()..])); }
+        if let Some(i) = t.find(op) { return Some((t[..i].trim(), op, t[i + op.len()..].trim())); }
     }
     for op in ["=", ">", "<"] {
-        if let Some(i) = t.find(op) { return Some((&t[..i], &t[i..i + 1], &t[i + 1..])); }
+        if let Some(i) = t.find(op) { return Some((t[..i].trim(), &t[i..i + 1], t[i + 1..].trim())); }
     }
     None
 }
