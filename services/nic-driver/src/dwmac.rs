@@ -436,6 +436,14 @@ fn serve(ctx: &ServiceContext, mut w: Wire) -> ! {
             None => {
                 let req = godspeed::ipc::recv(ctx);
                 let Some(reply_cap) = godspeed::ipc::take_sent_cap(ctx) else {
+                    // A frame nobody waits for an answer to (`crate::unanswered`).
+                    if let Some(frame) = crate::unanswered(&req) {
+                        match &mut w {
+                            Wire::Up(d) if cable => { d.transmit(ctx, frame); }
+                            _ => { radio.tx(ctx, frame); }
+                        }
+                        continue;
+                    }
                     if !capless_logged {
                         capless_logged = true;
                         ctx.log("nic-driver: request had no reply cap - dropping (cannot answer without one, or a late reply from the radio after this driver stopped waiting for it)");
@@ -561,6 +569,7 @@ fn serve(ctx: &ServiceContext, mut w: Wire) -> ! {
             out[0] = count as u8;
             crate::note_reply(godspeed::ipc::try_send_to(ctx, reply_cap, &Message::from_bytes(&out[..opos])), ctx, &mut fails);
             clock.answered(ctx, got, count as u8, "dwmac");
+            crate::give_way(ctx);
         } else if p.len() == 1 && matches!(p[0], 5 | 6 | 7 | 8) {
             // Not supported on this backend, answered `[0]` rather than `[1]`: acking a chaos
             // link-flap override we did not perform would make a test print that it had exercised

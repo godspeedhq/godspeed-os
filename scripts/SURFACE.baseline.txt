@@ -372,6 +372,7 @@ gs driver::net const FRAME_MIN: usize
 gs driver::net const INFO: u8
 gs driver::net const RECEIVE: u8
 gs driver::net const SEND: u8
+gs driver::net const UNANSWERED: u8
 gs driver::net fn answer(_:&mut impl Card,_:&[u8],_:&mut[u8])->usize
 gs driver::net fn serve(_:&crate::ServiceContext,_:&mut impl Card)->!
 gs driver::net trait Card

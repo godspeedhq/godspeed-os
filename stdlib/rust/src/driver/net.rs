@@ -28,22 +28,31 @@ pub const FRAME_MIN: usize = 14;
 /// The most frames in one answer to [`BATCH`].
 pub const BATCH_FRAMES: usize = 8;
 
-/// The card's address, and whether a cable is in: `[INFO, 1, address(6), link]`.
+/// The card's address, and whether a cable is in: `[INFO, UNANSWERED, address(6), link]`. The second byte is 0 for no card, and
+/// [`UNANSWERED`] from a driver that also takes a [`SEND`] nobody waits for.
 pub const INFO: u8 = 0x10;
-/// A frame to send, after this byte: `[SEND, 1]` when it was given to the card, `[SEND, 0]` when not.
+/// A frame to send, after this byte: `[SEND, 1]` when it was given to the card, `[SEND, 0]` when not. Sent without a reply
+/// capability it is given to the card and not answered: several can wait in the driver's queue, and no time is spent between them.
 pub const SEND: u8 = 0x11;
 /// One frame that has arrived: `[RECEIVE, length(2), frame]`, the length 0 for none.
 pub const RECEIVE: u8 = 0x12;
 /// Those that have arrived: `[BATCH, count, (length(2), frame) x count]`.
 pub const BATCH: u8 = 0x13;
 
-/// What a network card can do. None of these waits for the network: what is not there yet is asked for again.
+/// What INFO says second when this driver takes a [`SEND`] without a reply capability.
+pub const UNANSWERED: u8 = 2;
+
+/// What a network card can do. None of these waits for the network, but [`Card::send`] for a place in a full queue.
 pub trait Card {
     /// The card's own address.
     fn address(&mut self) -> [u8; 6];
     /// Is a cable in, with something at the other end? Read from the card each time, never remembered.
     fn link(&mut self) -> bool;
     /// Give the card one frame, [`FRAME_MIN`] to [`FRAME_MAX`] bytes. False when it could not take it.
+    ///
+    /// **Wait for a place when the card's queue is full**, a few milliseconds at most ([`crate::driver::wait::until_paced`]). A frame
+    /// answered with false is lost: nobody sends it again until TCP misses it, and TCP slows down for a loss. It shows on a slow
+    /// link, where the queue fills.
     fn send(&mut self, frame: &[u8]) -> bool;
     /// Copy the oldest frame that has arrived into `into`, which has room for [`FRAME_MAX`], and say how long it is. 0 for none.
     fn receive(&mut self, into: &mut [u8]) -> usize;
@@ -58,7 +67,7 @@ pub fn answer(card: &mut impl Card, request: &[u8], out: &mut [u8]) -> usize {
     out[0] = op;
     match op {
         INFO => {
-            out[1] = 1;
+            out[1] = UNANSWERED;
             out[2..8].copy_from_slice(&card.address());
             out[8] = card.link() as u8;
             9
@@ -101,8 +110,12 @@ pub fn serve(ctx: &crate::ServiceContext, card: &mut impl Card) -> ! {
     let mut out = [0u8; crate::ipc::MAX_BYTES];
     loop {
         let request = crate::ipc::recv(ctx);
-        // Taken before the card is asked: the next message replaces it. A request that brings none wants no answer.
-        let Some(reply) = crate::ipc::take_sent_cap(ctx) else { continue };
+        // Taken before the card is asked: the next message replaces it.
+        let Some(reply) = crate::ipc::take_sent_cap(ctx) else {
+            // Nobody waits for an answer, so only a frame to send means anything: to receive one now would lose it.
+            if request.payload_bytes().first() == Some(&SEND) { answer(card, request.payload_bytes(), &mut out); }
+            continue;
+        };
         let n = answer(card, request.payload_bytes(), &mut out);
         // Never waited for: whoever asked may have stopped listening, and asks again.
         let _ = crate::ipc::reply(ctx, reply, &crate::ipc::Message::from_bytes(&out[..n]));
@@ -136,7 +149,7 @@ mod tests {
     fn says_who_it_is() {
         let mut out = [0u8; 4096];
         assert_eq!(answer(&mut card(&[]), &[INFO], &mut out), 9);
-        assert_eq!(out[..9], [INFO, 1, 2, 0, 0, 0, 0, 9, 1]);
+        assert_eq!(out[..9], [INFO, UNANSWERED, 2, 0, 0, 0, 0, 9, 1]);
     }
 
     #[test]

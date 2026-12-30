@@ -217,7 +217,42 @@ fn nic_status_req(ctx: &ServiceContext, pending: &mut Displaced, msg: &Message, 
             pending.note(ctx, &m, badge, cap);
         }
     }
-    nic_req(ctx, pending, msg, secs)
+    let r = nic_req(ctx, pending, msg, secs);
+    if msg.payload_bytes() == [3u8] {
+        // Nine bytes name the carrier last; any other answer is a cable's (`link_carrier`).
+        pending.cable = r.as_ref().is_some_and(|r| {
+            let p = r.payload_bytes();
+            if p.len() == 9 { p[8] == 1 } else { p.len() > 7 && p[7] != 0 }
+        });
+    }
+    r
+}
+
+/// The most frames `nic_push` hands over before one is waited for. Under `nic-driver`'s queue of 16, so there is room for
+/// what else is asked of it.
+const PUSH_RUN: usize = 8;
+
+/// Hand `nic-driver` a frame and do not wait for its answer: `[SEND, frame]`, without a reply capability. False when it was not
+/// queued - ask instead (`nic_req_ms`), which waits.
+///
+/// A question and its answer cost 70 to 130 us, a frame at a time, and that was all but the whole of an upload's time on a
+/// gigabit link (backlog/fixed/217). Nothing is lost by not waiting: nobody reads the answer to a send, and TCP finds a frame that went
+/// missing whoever lost it. Whoever pushes waits for something soon (`PUSH_RUN`, or the poll's next ask for frames), so the
+/// driver is never run far ahead of.
+///
+/// ONLY OVER THE CABLE: while `nic-driver` asks a radio it waits for the next message without a capability, and takes a frame
+/// pushed at that moment for the radio's answer.
+fn nic_push(ctx: &ServiceContext, pending: &Displaced, frame: &[u8]) -> bool {
+    if !pending.cable || pending.nic_gone { return false; }
+    #[cfg(feature = "bad-network")]
+    let spoiled = badnet::sent(ctx, &Message::from_bytes(frame));
+    #[cfg(feature = "bad-network")]
+    let frame = spoiled.as_ref().map_or(frame, |m| m.payload_bytes());
+    let mut out = [0u8; 1 + 1600];
+    let Some(to) = out.get_mut(1..1 + frame.len()) else { return false };
+    to.copy_from_slice(frame);
+    out[0] = gs::driver::net::SEND;
+    gs::ipc::try_send(ctx, "nic-driver", &Message::from_bytes(&out[..1 + frame.len()])).is_ok()
 }
 
 /// A busy nic-driver is congestion, not absence: back off briefly and re-ask, up to a bound.
@@ -509,6 +544,8 @@ pub struct Displaced {
     /// (`backlog/fixed/88`) and `xhci` had for `wifi-usb`. Kept here because this is the state every
     /// conversation with the driver is already threaded through.
     nic_gone: bool,
+    /// The CABLE carries the frames, as nic-driver's status last said (`nic_status_req`): what lets `nic_push` be used.
+    cable: bool,
 
     /// Client requests displaced by a conversation with `nic-driver`, kept in arrival order.
     ///
@@ -598,6 +635,7 @@ impl Displaced {
             ate_client_said: false,
             noted: 0,
             nic_gone: false,
+            cable: false,
             held: [const { None }; STASH_N],
             head: 0,
             live: 0,
@@ -2043,12 +2081,13 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
             // that broke a working connection. A silent drop here looks exactly like a network
             // that lost the frame, which is the one thing it must not be confused with (§26.7).
             let ts = gs::driver::wait::ticks(ctx);
-            let taken = nic_req_ms(ctx, pending, &Message::from_bytes(&out[..n]), POLL_TX_MS);
+            // Not waited for: the next poll begins by asking for frames, and waits for that.
+            let taken = nic_push(ctx, pending, &out[..n]) || nic_req_ms(ctx, pending, &Message::from_bytes(&out[..n]), POLL_TX_MS).is_some();
             if t.spent.since != 0 {
                 t.spent.sends += 1;
                 t.spent.send_ticks += gs::driver::wait::ticks(ctx).wrapping_sub(ts);
             }
-            if taken.is_none() {
+            if !taken {
                 t.poll_tx_slow = t.poll_tx_slow.saturating_add(1);
                 if t.poll_tx_slow == 1 || t.poll_tx_slow % 64 == 0 {
                     ctx.log_fmt(format_args!(
@@ -2066,16 +2105,25 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
 /// per poll. Bounded by the caller's budget, counted from `t0`.
 fn push_out(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net: &tcp::Net, i: usize, t0: u64, budget: u64) {
     let mut out = [0u8; 1600];
+    let mut pushed = 0;
     while t.conns[i].can_send() && gs::driver::wait::ticks(ctx).wrapping_sub(t0) < budget {
         let n = t.poll_one(ctx, net, i, &mut out);
         if n == 0 { break; }
         let ts = gs::driver::wait::ticks(ctx);
-        let taken = nic_req_ms(ctx, pending, &Message::from_bytes(&out[..n]), POLL_TX_MS);
+        // The last of a run is waited for, and so is every `PUSH_RUN`th: the driver has then taken them all.
+        let more = pushed + 1 < PUSH_RUN && t.conns[i].can_send();
+        let taken = if more && nic_push(ctx, pending, &out[..n]) {
+            pushed += 1;
+            true
+        } else {
+            pushed = 0;
+            nic_req_ms(ctx, pending, &Message::from_bytes(&out[..n]), POLL_TX_MS).is_some()
+        };
         if t.spent.since != 0 {
             t.spent.sends += 1;
             t.spent.send_ticks += gs::driver::wait::ticks(ctx).wrapping_sub(ts);
         }
-        if taken.is_none() {
+        if !taken {
             t.poll_tx_slow = t.poll_tx_slow.saturating_add(1);
             if t.poll_tx_slow == 1 || t.poll_tx_slow % 64 == 0 {
                 ctx.log_fmt(format_args!(

@@ -369,6 +369,8 @@ const _: () = assert!(65_536 % RX_RING_DESCS == 0 && RX_RING_DESCS <= TOTAL_DESC
 // `receive` copies in aligned 8-byte reads, whose last word must stay inside the frame's own buffer.
 const _: () = assert!(RX_BUF_LENGTH % 8 == 0);
 const TX_RING_DESCS: usize = 8;
+/// How long a send waits for a place in a full ring.
+const TX_ROOM_MS: u64 = 5;
 const RX_BUFS_LEN: usize = RX_RING_DESCS * RX_BUF_LENGTH;
 const TX_BUFS_LEN: usize = TX_RING_DESCS * RX_BUF_LENGTH;
 const ARENA_NEEDED: usize = RX_BUFS_LEN + TX_BUFS_LEN;
@@ -1245,11 +1247,18 @@ impl<'a> Genet<'a> {
         // The producer index is read back from its register, as `receive` reads the consumer's: the ring
         // does not start at 0 after a restart, and a second copy of the index could disagree with it.
         let prod = self.rd(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_PROD_INDEX)) & 0xFFFF;
+        // THE RING MAY BE FULL: nothing waits for a frame to go out here, and net-stack sends several without waiting for an
+        // answer. A frame spends 0.12 ms on a 100 Mbit wire, so a place comes free long before this gives up.
+        let free = || {
+            let cons = self.rd(ring_reg(TDMA_OFFSET, RING_INDEX, TDMA_CONS_INDEX)) & 0xFFFF;
+            (prod.wrapping_sub(cons) & 0xFFFF) < TX_RING_DESCS as u32
+        };
+        if wait::until(self.ctx, Budget::ms(TX_ROOM_MS), free).is_err() {
+            return false;
+        }
         let slot = (prod as usize) % TX_RING_DESCS;
         let base = slot * RX_BUF_LENGTH;
-        for (i, b) in frame.iter().enumerate() {
-            self.tx.write8(base + i, *b);
-        }
+        self.tx.write_from(base, frame);
 
         let len_stat = ((frame.len() as u32) << 16)
             | DMA_SOP
@@ -1435,6 +1444,11 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
                 // Rate-limited to once, because the condition repeats per request and the report must not
                 // become the flood it is reporting.
                 let Some(reply_cap) = godspeed::ipc::take_sent_cap(ctx) else {
+                    // A frame nobody waits for an answer to (`crate::unanswered`).
+                    if let Some(frame) = crate::unanswered(&req) {
+                        if cable { g.transmit(frame); } else { radio.tx(ctx, frame); }
+                        continue;
+                    }
                     if !capless_logged {
                         capless_logged = true;
                         ctx.log("nic-driver: a message with no reply cap - dropping (a request nobody can be answered on, or a late reply from the radio after this driver stopped waiting for it)");
@@ -1533,6 +1547,7 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
             }
             out[0] = count;
             if let Err(e) = godspeed::ipc::try_send_to(ctx, reply_cap, &Message::from_bytes(&out[..opos])) { reply_failed(ctx, e, &mut reply_failures); }
+            crate::give_way(ctx);
         } else if p.len() == 1 && matches!(p[0], 5 | 6 | 7 | 8) {
             // UNSUPPORTED on this backend - answered `[0]`, not `[1]`. Ops 6/7/8 are the chaos
             // force-link override and op 5 is a Realtek/e1000-shaped register dump; acking any of them
@@ -1560,7 +1575,7 @@ fn serve(ctx: &ServiceContext, g: &Genet, mut mac: Option<[u8; 6]>) -> ! {
                 // normally, so net-stack would wait out its whole deadline for an answer to a frame
                 // that never left the host - a send that did not happen, reported as one that did.
                 ctx.log_fmt(format_args!(
-                    "nic-driver: genet refused a {} byte frame (buffer is {}) - not sent",
+                    "nic-driver: genet refused a {} byte frame (buffer is {}, or the ring stayed full) - not sent",
                     p.len(), RX_BUF_LENGTH));
             } else if tx_reports < 4 {
                 // The counters, on the first few transmits only. See `report_counters`: this is the

@@ -84,6 +84,9 @@ stays in CLAUDE.md and is not a backlog item.
 - [208](208-a-usb-package-turned-down-a-host-newer-than-itself.md) A USB package turned down a host newer than itself
 - [211](211-a-driver-that-asks-for-more-memory-than-its-first-start-is-refused.md) X201: a driver that asks for more memory than at its first start is refused
 - [212](212-one-loss-slows-an-upload-for-seconds.md) One loss slows an upload for seconds
+- [220](220-a-busy-service-keeps-a-program-off-its-core.md) A busy service keeps a program off its core
+- [219](219-files-given-to-another-machine-go-unencrypted.md) Files given to another machine go unencrypted
+- [218](218-a-machine-cannot-give-its-files-to-another.md) A machine cannot give its files to another
 - [213](213-the-prompt-takes-one-command-a-line.md) The prompt takes one command a line
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
@@ -98,6 +101,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots
 - [209](fixed/209-nothing-on-screen-says-a-usb-device-was-plugged-in.md) Nothing on the screen says a USB device was plugged in
 - [210](fixed/210-the-test-suites-took-too-long.md) The test suites took too long
+- [217](fixed/217-a-frame-to-send-waits-for-an-answer-each-time.md) A frame to send waits for an answer each time
 - [216](fixed/216-plain-text-has-no-columns-and-no-replace.md) Plain text cannot be given columns, or have words replaced
 - [198](fixed/198-x201-a-package-past-the-thirty-second-could-not-be-installed.md) X201: a package past the thirty-second could not be installed: FIXED
 - [175](fixed/175-a-laptop-has-no-com1-and-godspeed-stopped-there.md) A laptop has no COM1, and Godspeed stopped there: FIXED, with the console on Intel AMT's network serial port

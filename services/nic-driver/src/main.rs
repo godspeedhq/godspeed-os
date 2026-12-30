@@ -339,6 +339,33 @@ fn await_tx(ctx: &ServiceContext, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Send one frame on the e1000 and wait for the NIC to say it has gone (`TX_CONFIRM_MS`), in the descriptor after the last.
+fn e1000_transmit(ctx: &ServiceContext, m: &Registers, a: &Parts, frame: &[u8], tx_idx: &mut usize) -> bool {
+    let flen = frame.len().min(FRAME_MAX);
+    // TRANSMIT TOUCHES NOTHING ON THE RECEIVE SIDE. This used to wipe every RX descriptor's
+    // status, reset RDH/RDT and cycle RCTL around each send - so every frame sent DESTROYED
+    // the receive ring. Send a DISCOVER, the ring is wiped; the OFFER lands; the next send
+    // erases it. That is why 16 replies sat on the wire while `net-stack` scanned zero frames
+    // and then blamed the driver for transmits that had in fact gone out.
+    //
+    // Nothing in the e1000 requires it: TX and RX are separate rings with separate head/tail
+    // registers, and the receiver runs continuously. Cycling RCTL to send was never the
+    // silicon's requirement, only this driver's habit (26.14).
+
+    // --- Transmit: copy the frame into the TX buffer, point descriptor tx_idx at it, hand it
+    // to the NIC (advance TDT), wait on the DD bit (Commandment VIII, bounded + loud).
+    a.tx_buf.write_from(0, &frame[..flen]);
+    let td = *tx_idx * 16;
+    a.tx_ring.write64(td, a.tx_buf.phys());
+    a.tx_ring.write16(td + 8, flen as u16);
+    a.tx_ring.write8(td + 11, TXD_CMD_EOP | TXD_CMD_IFCS | TXD_CMD_RS);
+    a.tx_ring.write8(td + 12, 0); // clear DD
+    *tx_idx = (*tx_idx + 1) % TX_RING_COUNT;
+    m.write32(REG_TDT, *tx_idx as u32);
+    await_tx(ctx, || a.tx_ring.read8(td + 12) & TXD_STA_DD != 0);
+    a.tx_ring.read8(td + 12) & TXD_STA_DD != 0
+}
+
 /// Realtek RTL8168 (the T630's NIC). Networking Phase 4, STAGE A: reset the controller, read the MAC
 /// (IDR0-5) and link (PHYSTATUS), and log them - proving the MMIO BAR + register access work on real
 /// hardware. TX/RX descriptor rings are Stage B; until then it serves the frame interface with EMPTY
@@ -423,6 +450,16 @@ fn note_reply<E>(r: Result<(), E>, ctx: &ServiceContext, fails: &mut u32) {
                 "nic-driver: reply send FAILED x{} (caller is gone, or its queue is full - it will time out)", fails));
         }
     }
+}
+
+/// Let another program on this core run, once a batch is answered.
+///
+/// While the network is busy the next ask is often queued before this driver has gone to sleep, so it carries straight on
+/// and never leaves the core. A program sharing it, the one the data is for among them, then ran only when the tick
+/// interrupted: an upload from there moved 10 Mbit/s where one from any other core moved 200 (ThinkPad X201, 2026-12-30,
+/// backlog/fixed/217). With nobody waiting it returns at once.
+fn give_way(ctx: &ServiceContext) {
+    godspeed::task::yield_now(ctx);
 }
 
 /// Arm RX descriptor `i`: point it at its 2 KiB buffer and hand ownership to the NIC (OWN set), with
@@ -553,6 +590,14 @@ impl AskClock {
     }
 }
 
+/// The frame in a message NOBODY WAITS FOR AN ANSWER TO: `[net::SEND, frame]`, sent without a reply capability
+/// (net-stack's `nic_push`), so that a run of frames costs one exchange and not one each. `None` for any other message
+/// without one, which a radio's late answer is: its answer to a send has the same first byte, and is two bytes long.
+pub(crate) fn unanswered(msg: &Message) -> Option<&[u8]> {
+    let (op, frame) = msg.payload_bytes().split_first()?;
+    (*op == net::SEND && frame.len() >= net::FRAME_MIN).then_some(frame)
+}
+
 fn answer(ctx: &ServiceContext, reply_cap: godspeed::cap::Cap, body: &[u8], fails: &mut u32) {
     note_reply(godspeed::ipc::reply(ctx, reply_cap, &Message::from_bytes(body)), ctx, fails);
 }
@@ -563,6 +608,52 @@ fn answer(ctx: &ServiceContext, reply_cap: godspeed::cap::Cap, body: &[u8], fail
 pub(crate) fn cycles(ctx: &ServiceContext, ms: u64) -> u64 {
     let per_10ms = godspeed::driver::wait::ticks_per_10ms(ctx);
     if per_10ms == 0 { 1 } else { (per_10ms.saturating_mul(ms) / 10).max(1) }
+}
+
+/// Give the RTL8168 one frame: THE SINGLE TX descriptor (slot 0) is taken back from the chip, the frame copied in, and TPPoll
+/// kicked (Commandment VIII, bounded + loud).
+///
+/// **The wait is for the frame BEFORE, not for this one** (2026-12-30): a frame spends 12 us on a gigabit wire, and waiting for
+/// it here held up everything behind it. So a send that never left is found, said and recovered by the send after it.
+///
+/// A SINGLE descriptor (EOR always set, so the NIC's TX ring is one entry that wraps 0->0) is used deliberately. An 8-deep ring
+/// let the NIC's internal TX head DESYNC from the driver's index. That desync is the CONFIRMED cause of the RTL8168 TX timeout
+/// on the Wyse: the diagnostic showed `desc=0xb000004a isr=0x0091` - the descriptor still OWN-set + FS/LS (untouched by the NIC)
+/// while ISR latched TDU (Tx Descriptor Unavailable), i.e. the NIC's head was NOT at the descriptor we wrote, so it saw "no
+/// work" and skipped ours. With exactly one descriptor the head cannot drift from it.
+fn rtl_transmit(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, frame: &[u8], tx_fail_logged: &mut u32) {
+    // Clock-bounded as the e1000 path is - see TX_CONFIRM_MS for why a yield COUNT was wrong.
+    await_tx(ctx, || arena.tx_ring.read32(0) & RTL_DESC_OWN == 0);
+    let before = arena.tx_ring.read32(0);
+    if before & RTL_DESC_OWN != 0 {
+        // With a single descriptor a ring desync is impossible, so a timeout here is a genuine NIC hiccup, not a cascade. Fail
+        // FAST (the tight bound above), DIAGNOSE (every one, below), and RECOVER the engine: TE off/on to reset it, clear
+        // latched status, drop the stuck OWN. RE stays on, so RX is undisturbed (VIII bounded+loud, IX recover).
+        let isr = mmio.read16(RTL_ISR);
+        let cr  = mmio.read8(RTL_CR);
+        // Every one, numbered, for the same timing question as the receiver restarts (its recovery clears the receive status
+        // bits too); it was the first six only.
+        *tx_fail_logged = tx_fail_logged.saturating_add(1);
+        ctx.log_fmt(format_args!(
+            "nic-driver: RTL8168 TX timeout (#{}) - desc={:#010x} isr={:#06x} cr={:#04x} len={} - recovering",
+            *tx_fail_logged, before, isr, cr, before & 0x3FFF));
+        mmio.write8(RTL_CR, RTL_CR_RE);             // TE off: reset the TX engine (RX stays up)
+        mmio.write16(RTL_ISR, 0xFFFF);             // clear any latched TX error/status
+        arena.tx_ring.write32(0, 0);                       // drop the stuck descriptor's OWN
+        let tx_ring = arena.tx_ring.phys();
+        mmio.write32(RTL_TNPDS, (tx_ring & 0xffff_ffff) as u32);
+        mmio.write32(RTL_TNPDS + 4, (tx_ring >> 32) as u32);
+        mmio.write8(RTL_CR, RTL_CR_RE | RTL_CR_TE);  // TE back on - re-reads TNPDS
+    }
+    let flen = frame.len().min(RX_BUF_SIZE);
+    arena.tx_buf.write_from(0, &frame[..flen]);
+    let tx_buf = arena.tx_buf.phys();
+    arena.tx_ring.write32(8, (tx_buf & 0xffff_ffff) as u32);
+    arena.tx_ring.write32(12, (tx_buf >> 32) as u32);
+    arena.tx_ring.write32(4, 0);
+    // OWN + EOR (single-entry ring) + FS + LS + length. OWN set LAST (the NIC may read at once).
+    arena.tx_ring.write32(0, RTL_DESC_OWN | RTL_DESC_EOR | RTL_DESC_FS | RTL_DESC_LS | (flen as u32 & 0x3FFF));
+    mmio.write8(RTL_TPPOLL, RTL_TPPOLL_NPQ);
 }
 
 /// Realtek RTL8168 C+ TX/RX (Phase 4, STAGE B): set up the C+ descriptor rings in the DMA arena, enable
@@ -617,7 +708,6 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
     let mut rxbuf = [0u8; FRAME_MAX];
     let mut rx_idx = 0usize;   // the single TX descriptor (slot 0) is used directly, no tx index needed
     // Live stats surfaced through the [3] status query so `net` shows link/TX/RX on the TV (no serial).
-    let mut last_tx_done = false;
     let mut last_rx_len  = 0u16;
     let mut tx_count     = 0u16;
     let mut rx_count     = 0u16;
@@ -668,7 +758,22 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             Some(h) => h,
             None => {
                 let req = godspeed::ipc::recv(ctx);
-                match godspeed::ipc::take_sent_cap(ctx) { Some(c) => (req, c), None => continue }
+                match godspeed::ipc::take_sent_cap(ctx) {
+                    Some(c) => (req, c),
+                    None => {
+                        // The receiver is looked after below, by the request that ends every run of these.
+                        if let Some(frame) = unanswered(&req) {
+                            let cable_in = force_link.unwrap_or(mmio.read8(RTL_PHYSTATUS) & 0x02 != 0);
+                            if radio.carries_cable(ctx, cable_in) {
+                                rtl_transmit(ctx, mmio, arena, frame, &mut tx_fail_logged);
+                                tx_count = tx_count.saturating_add(1);
+                            } else {
+                                radio.tx(ctx, frame);
+                            }
+                        }
+                        continue;
+                    }
+                }
             }
         };
         let got = clock.now(ctx);
@@ -781,7 +886,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             s[0] = reset_ok as u8;
             s[1..7].copy_from_slice(mac);
             s[7]  = link_up as u8;
-            s[8]  = last_tx_done as u8;
+            s[8]  = (tx_count > 0 && arena.tx_ring.read32(0) & RTL_DESC_OWN == 0) as u8;
             s[9..11].copy_from_slice(&last_rx_len.to_le_bytes());
             s[11..13].copy_from_slice(&tx_count.to_le_bytes());
             s[13..15].copy_from_slice(&rx_count.to_le_bytes());
@@ -824,7 +929,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                 rx_idx = (rx_idx + 1) % RX_RING_COUNT; seen_then = None;
             } else if o1 & RTL_DESC_OWN == 0 {
                 n = ((o1 & 0x3FFF) as usize).min(FRAME_MAX);
-                for i in 0..n { rxbuf[i] = arena.rx_bufs.read8(rx_idx * RX_BUF_SIZE + i); }
+                arena.rx_bufs.read_into(rx_idx * RX_BUF_SIZE, &mut rxbuf[..n]);
                 rtl_arm_rx(arena, rx_idx);
                 rx_idx = (rx_idx + 1) % RX_RING_COUNT; seen_then = None;
             }
@@ -844,6 +949,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             let (nfr, opos) = radio.rx_batch(&ctx, &mut out);
             answer(ctx, reply_cap, &out[..opos], &mut reply_fails);
             clock.answered(ctx, got, nfr, "the radio");
+            give_way(ctx);
             continue;
         }
         if { let p = req.payload_bytes(); p.len() == 1 && p[0] == 9 } {
@@ -863,7 +969,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
                     if opos + 2 + flen > out.len() { break; }   // reply full - stop cleanly
                     out[opos..opos + 2].copy_from_slice(&(flen as u16).to_le_bytes());
                     opos += 2;
-                    for i in 0..flen { out[opos + i] = arena.rx_bufs.read8(rx_idx * RX_BUF_SIZE + i); }
+                    arena.rx_bufs.read_into(rx_idx * RX_BUF_SIZE, &mut out[opos..opos + flen]);
                     opos += flen;
                     nfr += 1;
                     last_rx_len = flen as u16;
@@ -915,6 +1021,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
             }
             answer(ctx, reply_cap, &out[..opos], &mut reply_fails);
             clock.answered(ctx, got, out[0], "RTL8168");
+            give_way(ctx);
             continue;
         }
 
@@ -992,53 +1099,7 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
         // been collected - harmless while one request had one reply, and every ACK's worth of a download
         // once the window let a sender run ahead (2026-10-19).
 
-        // --- Transmit: copy the frame in, point THE SINGLE TX descriptor (slot 0) at it, kick TPPoll,
-        // wait on OWN clearing (Commandment VIII, bounded + loud). ---
-        //
-        // A SINGLE descriptor (EOR always set, so the NIC's TX ring is one entry that wraps 0->0) is
-        // used deliberately. The frame path is strictly one-at-a-time - net-stack sends a frame, waits
-        // for the reply, then sends the next - so an 8-deep ring buys no parallelism and only lets the
-        // NIC's internal TX head DESYNC from the driver's index. That desync is the CONFIRMED cause of
-        // the RTL8168 TX timeout on the Wyse: the diagnostic showed `desc=0xb000004a isr=0x0091` -
-        // the descriptor still OWN-set + FS/LS (untouched by the NIC) while ISR latched TDU (Tx
-        // Descriptor Unavailable), i.e. the NIC's head was NOT at the descriptor we wrote, so it saw
-        // "no work" and skipped ours. With exactly one descriptor the head cannot drift from it.
-        let frame = req.payload_bytes();
-        let flen = frame.len().min(RX_BUF_SIZE);
-        for i in 0..flen { arena.tx_buf.write8(i, frame[i]); }
-        let td = 0;                                 // the single TX descriptor (slot 0)
-        let tx_buf = arena.tx_buf.phys();
-        arena.tx_ring.write32(td + 8, (tx_buf & 0xffff_ffff) as u32);
-        arena.tx_ring.write32(td + 12, (tx_buf >> 32) as u32);
-        arena.tx_ring.write32(td + 4, 0);
-        // OWN + EOR (single-entry ring) + FS + LS + length. OWN set LAST (the NIC may read at once).
-        let o1 = RTL_DESC_OWN | RTL_DESC_EOR | RTL_DESC_FS | RTL_DESC_LS | (flen as u32 & 0x3FFF);
-        arena.tx_ring.write32(td, o1);
-        mmio.write8(RTL_TPPOLL, RTL_TPPOLL_NPQ);
-        // Same clock bound as the e1000 path - see TX_CONFIRM_MS for why a yield COUNT was wrong.
-        await_tx(&ctx, || arena.tx_ring.read32(td) & RTL_DESC_OWN == 0);
-        let tx_done = arena.tx_ring.read32(td) & RTL_DESC_OWN == 0;
-        if !tx_done {
-            // With a single descriptor a ring desync is impossible, so a timeout here is a genuine NIC
-            // hiccup, not a cascade. Fail FAST (the tight bound above), DIAGNOSE (every one, below), and
-            // RECOVER the engine: TE off/on to reset it, clear latched status,
-            // drop the stuck OWN. RE stays on, so RX is undisturbed (VIII bounded+loud, IX recover).
-            let isr = mmio.read16(RTL_ISR);
-            let cr  = mmio.read8(RTL_CR);
-            // Every one, numbered, for the same timing question as the receiver restarts above (its
-            // recovery clears the receive status bits too); it was the first six only.
-            tx_fail_logged = tx_fail_logged.saturating_add(1);
-            ctx.log_fmt(format_args!(
-                "nic-driver: RTL8168 TX timeout (#{}) - desc={:#010x} isr={:#06x} cr={:#04x} len={} - recovering",
-                tx_fail_logged, arena.tx_ring.read32(td), isr, cr, flen));
-            mmio.write8(RTL_CR, RTL_CR_RE);             // TE off: reset the TX engine (RX stays up)
-            mmio.write16(RTL_ISR, 0xFFFF);             // clear any latched TX error/status
-            arena.tx_ring.write32(td, 0);                       // drop the stuck descriptor's OWN
-            let tx_ring = arena.tx_ring.phys();
-            mmio.write32(RTL_TNPDS, (tx_ring & 0xffff_ffff) as u32);
-            mmio.write32(RTL_TNPDS + 4, (tx_ring >> 32) as u32);
-            mmio.write8(RTL_CR, RTL_CR_RE | RTL_CR_TE);  // TE back on - re-reads TNPDS
-        }
+        rtl_transmit(ctx, mmio, arena, req.payload_bytes(), &mut tx_fail_logged);
 
         // TRANSMIT ONLY - no coupled receive. This used to poll an RX descriptor here and return the
         // frame it found as the answer to the SEND, which is a frame sink attached to an operation that
@@ -1049,7 +1110,6 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
         // Frames now arrive only through the ops whose job is receiving ([4] and [9]). Nothing is
         // stranded: the descriptor is simply left owned by us for the next drain, which reads and
         // re-arms it identically, and every caller that transmits already drains afterwards.
-        last_tx_done = tx_done;
         tx_count = tx_count.saturating_add(1);
 
         // ONE BYTE, NOT EMPTY. Until `e3fcf7ed` the kernel refused a zero-length send on three ports
@@ -1298,12 +1358,15 @@ fn bridge_main(ctx: ServiceContext, card: &'static str) -> ! {
         }
         Some(got)
     };
+    // Whether the card's driver takes a frame nobody waits for (`net::UNANSWERED`), as INFO last said.
+    let card_unanswered = core::cell::Cell::new(false);
     let dev_info = |ctx: &ServiceContext, out: &mut [u8; 7]| -> bool {
         // Replies are [op, body...]; `ask_card` has already checked the op, so the body starts at 1.
         match ask_card(ctx, &Message::from_bytes(&[net::INFO])) {
             Some(r) => {
                 let p = r.payload_bytes();
                 if p.len() < 9 || p[1] == 0 { return false; }
+                card_unanswered.set(p[1] >= net::UNANSWERED);
                 out[0..6].copy_from_slice(&p[2..8]);
                 out[6] = p[8];
                 true
@@ -1408,7 +1471,21 @@ fn bridge_main(ctx: ServiceContext, card: &'static str) -> ! {
             Some(h) => h,
             None => {
                 let r = godspeed::ipc::recv(&ctx);
-                match godspeed::ipc::take_sent_cap(&ctx) { Some(c) => (r, c), None => continue }
+                match godspeed::ipc::take_sent_cap(&ctx) {
+                    Some(c) => (r, c),
+                    None => {
+                        // Handed on as it came, unanswered as well where the card's driver takes that; a queue with
+                        // no room there is waited for, by asking.
+                        if let Some(frame) = unanswered(&r) {
+                            if !cable {
+                                radio.tx(&ctx, frame);
+                            } else if !(card_unanswered.get() && godspeed::ipc::try_send(&ctx, card, &r).is_ok()) {
+                                dev_tx(&ctx, frame);
+                            }
+                        }
+                        continue;
+                    }
+                }
             }
         };
         let p = _req.payload_bytes();
@@ -1456,6 +1533,7 @@ fn bridge_main(ctx: ServiceContext, card: &'static str) -> ! {
             // Built by whichever carries the frames, `dwc2` for the cable or the radio, each in one exchange.
             let opos = if cable { dev_rx_batch(&ctx, &mut out) } else { radio.rx_batch(&ctx, &mut out).1 };
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out[..opos])), &ctx, &mut reply_fails);
+            give_way(&ctx);
         } else if p.len() == 1 && matches!(p[0], 5 | 6 | 7 | 8) {
             // UNSUPPORTED on this backend - answered `[0]`, not `[1]`.
             //
@@ -1732,7 +1810,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // The reply cap is the ONLY authority to answer net-stack (Commandment VII, §8.5).
         let reply_cap = match godspeed::ipc::take_sent_cap(&ctx) {
             Some(c) => c,
-            None => { ctx.log("nic-driver: frame request had no reply cap - dropping"); continue; }
+            None => {
+                match (unanswered(&req), mmio.as_ref(), arena.as_ref()) {
+                    (Some(frame), Some(m), Some(a)) => { e1000_transmit(&ctx, m, a, frame, &mut tx_idx); }
+                    (Some(_), _, _) => {}
+                    (None, _, _) => ctx.log("nic-driver: frame request had no reply cap - dropping"),
+                }
+                continue;
+            }
         };
 
         // A 1-byte `[3]` STATUS query (the `net` nic-mac diagnostic) is answered with [ok, mac], NOT
@@ -1780,7 +1865,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 let d = rx_idx * 16;
                 if a.rx_ring.read8(d + 12) & RXD_STA_DD != 0 {
                     n = (a.rx_ring.read16(d + 8) as usize).min(FRAME_MAX);
-                    for i in 0..n { rxbuf[i] = a.rx_bufs.read8(rx_idx * RX_BUF_SIZE + i); }
+                    a.rx_bufs.read_into(rx_idx * RX_BUF_SIZE, &mut rxbuf[..n]);
                     a.rx_ring.write8(d + 12, 0);
                     a.rx_ring.write64(d, a.rx_bufs.phys_at(rx_idx * RX_BUF_SIZE));
                     m.write32(REG_RDT, rx_idx as u32);
@@ -1813,7 +1898,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     if opos + 2 + len > out.len() { break; }          // reply full - stop cleanly
                     out[opos..opos + 2].copy_from_slice(&(len as u16).to_le_bytes());
                     opos += 2;
-                    for i in 0..len { out[opos + i] = a.rx_bufs.read8(rx_idx * RX_BUF_SIZE + i); }
+                    a.rx_bufs.read_into(rx_idx * RX_BUF_SIZE, &mut out[opos..opos + len]);
                     opos += len;
                     nfr += 1;
                     // Return the descriptor: clear status, restore its buffer address, then move the
@@ -1828,6 +1913,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             }
             out[0] = nfr;
             note_reply(godspeed::ipc::try_send_to(&ctx, reply_cap, &Message::from_bytes(&out[..opos])), &ctx, &mut reply_fails);
+            give_way(&ctx);
             godspeed::cap::remove(&ctx, reply_cap);
             clock.answered(&ctx, got, nfr, "e1000");
             continue;
@@ -1853,31 +1939,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // Whether the NIC confirmed the send within TX_CONFIRM_MS - reported in the reply below.
         let mut tx_confirmed = false;
         if let (Some(m), Some(a)) = (mmio.as_ref(), arena.as_ref()) {
-            let frame = req.payload_bytes();
-            let flen = frame.len().min(FRAME_MAX);
-
-            // TRANSMIT TOUCHES NOTHING ON THE RECEIVE SIDE. This used to wipe every RX descriptor's
-            // status, reset RDH/RDT and cycle RCTL around each send - so every frame sent DESTROYED
-            // the receive ring. Send a DISCOVER, the ring is wiped; the OFFER lands; the next send
-            // erases it. That is why 16 replies sat on the wire while `net-stack` scanned zero frames
-            // and then blamed the driver for transmits that had in fact gone out.
-            //
-            // Nothing in the e1000 requires it: TX and RX are separate rings with separate head/tail
-            // registers, and the receiver runs continuously. Cycling RCTL to send was never the
-            // silicon's requirement, only this driver's habit (26.14).
-
-            // --- Transmit: copy the frame into the TX buffer, point descriptor tx_idx at it, hand it
-            // to the NIC (advance TDT), wait on the DD bit (Commandment VIII, bounded + loud).
-            for i in 0..flen { a.tx_buf.write8(i, frame[i]); }
-            let td = tx_idx * 16;
-            a.tx_ring.write64(td, a.tx_buf.phys());
-            a.tx_ring.write16(td + 8, flen as u16);
-            a.tx_ring.write8(td + 11, TXD_CMD_EOP | TXD_CMD_IFCS | TXD_CMD_RS);
-            a.tx_ring.write8(td + 12, 0); // clear DD
-            m.write32(REG_TDT, ((tx_idx + 1) % TX_RING_COUNT) as u32);
-            await_tx(&ctx, || a.tx_ring.read8(td + 12) & TXD_STA_DD != 0);
-            tx_confirmed = a.tx_ring.read8(td + 12) & TXD_STA_DD != 0;
-            tx_idx = (tx_idx + 1) % TX_RING_COUNT;
+            tx_confirmed = e1000_transmit(&ctx, m, a, req.payload_bytes(), &mut tx_idx);
 
             // TRANSMIT ONLY - no coupled receive. There used to be a bounded wait here for a frame to
             // land in descriptor 0, returned as the answer to the SEND. That is a frame sink attached

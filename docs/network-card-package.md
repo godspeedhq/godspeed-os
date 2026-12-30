@@ -21,7 +21,7 @@ same four short questions, and a package answers them too:
 | Question | Answer |
 |---|---|
 | `0x10` | the card's address, and whether a cable is in |
-| `0x11` and a frame | whether it was sent |
+| `0x11` and a frame | whether it was sent; no answer when it came without a reply capability |
 | `0x12` | one frame that has arrived, or none |
 | `0x13` | up to eight of them |
 
@@ -89,8 +89,9 @@ PC (`osdev test net-speed` prints both).
 | first byte | 3 to 4 ms | 5 to 6 ms |
 
 So about 16% of the download and 35% of the upload. Frames that arrive are passed up to eight at a time, and frames to send one at a time, which is the
-difference. QEMU makes changing from one program to another dear, so a real machine decides whether it matters. If it does, the answer is to send several
-frames at once, not to go round.
+difference. QEMU makes changing from one program to another dear, so a real machine decides whether it matters. It did on a
+gigabit link: `net-stack` now hands over up to eight frames without waiting for an answer to each, and `nic-driver` passes them on the same way to a package
+whose `0x10` answer says it takes them (`gs::driver::net::UNANSWERED`; backlog/fixed/217).
 
 ## 6. How much memory a card's driver can have
 
