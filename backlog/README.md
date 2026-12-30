@@ -83,6 +83,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [195](195-x201-every-usb-socket.md) X201: every USB socket, on both controllers
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
+- [199](199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: OPEN
+- [200](200-x201-bluetooth.md) X201: Bluetooth: OPEN
 - [198](fixed/198-x201-a-package-past-the-thirty-second-could-not-be-installed.md) X201: a package past the thirty-second could not be installed: FIXED
 - [175](fixed/175-a-laptop-has-no-com1-and-godspeed-stopped-there.md) A laptop has no COM1, and Godspeed stopped there: FIXED, with the console on Intel AMT's network serial port
 

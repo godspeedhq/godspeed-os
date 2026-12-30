@@ -25,6 +25,10 @@
 //! (`docs/pipes.md`), which is why a utility's output can be piped like any built-in's. [`Output::finish`]
 //! sends the end byte and then ends the program with its status (the `Exit` syscall, CLAUDE.md 14.5
 //! amendment), so the shell can say whether it worked.
+//!
+//! **Taking a while.** Output is shown when the program has ended, so one that works for more than a moment says so with
+//! [`progress`]. It may take as long as it needs: the person at the prompt can press `q`, and the shell gives up on it only
+//! when it has said nothing at all, neither output nor progress, for two minutes.
 
 use core::fmt;
 
@@ -38,6 +42,10 @@ pub use godspeed_sdk::service_context::LAYOUT_RELEASE;
 
 /// The end of a stream: the byte every pipe stage sends last.
 pub const EOT: u8 = 0x04;
+/// What a progress line starts with ([`progress`]), so that the shell tells it from output.
+pub const PROGRESS: &[u8; 8] = b"\x01GSPROG1";
+/// The longest progress line. More is cut.
+pub const PROGRESS_MAX: usize = 160;
 /// The longest argument line a program is handed: one message.
 pub const ARGS_MAX: usize = 4096;
 /// How long a program waits for its arguments before it takes the line as empty. The shell sends them as soon
@@ -70,6 +78,29 @@ pub fn args<'b>(ctx: &ServiceContext, buf: &'b mut [u8; ARGS_MAX]) -> &'b str {
     }
     let line = core::str::from_utf8(&buf[..n]).unwrap_or("");
     line.trim()
+}
+
+/// Say on the console what this program is doing, now: one line, shown at once, whether or not its output is piped. It is no part of
+/// the output. A line that could not be sent changes nothing, since the output is what counts.
+///
+/// ```ignore
+/// gs::program::progress(&ctx, format_args!("looking for 10 seconds..."));
+/// ```
+pub fn progress(ctx: &ServiceContext, line: fmt::Arguments<'_>) {
+    struct Line { buf: [u8; PROGRESS.len() + PROGRESS_MAX], n: usize }
+    impl fmt::Write for Line {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            let k = s.len().min(self.buf.len() - self.n);
+            self.buf[self.n..self.n + k].copy_from_slice(&s.as_bytes()[..k]);
+            self.n += k;
+            Ok(())
+        }
+    }
+    let Some(shell) = ipc::peer_at(ctx, 0) else { return };
+    let mut l = Line { buf: [0; PROGRESS.len() + PROGRESS_MAX], n: PROGRESS.len() };
+    l.buf[..PROGRESS.len()].copy_from_slice(PROGRESS);
+    let _ = fmt::Write::write_fmt(&mut l, line);
+    let _ = ipc::send_to(ctx, shell, &Message::from_bytes(&l.buf[..l.n]));
 }
 
 /// What a program writes, sent to the shell a message at a time.

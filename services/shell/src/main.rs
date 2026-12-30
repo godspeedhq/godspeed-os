@@ -17154,8 +17154,8 @@ fn cmd_ask(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
 /// `timeout-secs`, at most 100 (`services/godspeed-pm`), and this leaves it room to say why one ended.
 const GODSPEED_WAIT_SECS: i64 = 120;
 
-/// The marker that begins a progress frame from `godspeed-pm` (`services/godspeed-pm/src/main.rs`, `PROGRESS`).
-const PROGRESS_FRAME: &[u8] = b"\x01GSPROG1";
+/// The marker that begins a progress frame, from `godspeed-pm` or an installed utility (`gs::program::progress`).
+const PROGRESS_FRAME: &[u8] = gs::program::PROGRESS;
 
 /// `godspeed <command>` as a record table (`item`, `value`, `note`) whose last row is `status`. Like `ask`, a
 /// FOREGROUND PROGRAM: started for one command, its answer read, then ended. Its peers are its supervisor
@@ -21244,7 +21244,9 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
     // PROGRESS FRAMES come first, if the stage sends any (`godspeed fetch`): each is `PROGRESS_FRAME` and a
     // line, handed to `progress`. They are read only until the answer's first byte, so nothing in an answer
     // can be taken for one.
-    let mut answering = progress.is_none();
+    // An installed UTILITY (`grace_ms`) answers in text and may say more at any time, between two parts of its output too.
+    let utility = grace_ms > 0;
+    let mut answering = progress.is_none() || utility;
     // A STAGE WITH PROGRESS ANSWERS A RECORD TABLE, so before the answer begins a message that is neither a
     // frame nor the start of one is not from it: a reply that came late to the shell's endpoint for an
     // earlier command (`ping`'s, on the T630) was taken for `godspeed fetch`'s answer and refused as bad
@@ -21274,11 +21276,13 @@ fn drain_stage(ctx: &ShellCtx, svc: &str, peers: &[&str], input: Option<&[u8]>, 
             ReqOutcome::Reply(msg) => {
                 let p = msg.payload_bytes();
                 if p == [PIPE_EOT] { how = Drained::Eot; break; }
-                if !answering {
+                if !answering || utility {
                     if let (Some(show), Some(line)) = (progress, p.strip_prefix(PROGRESS_FRAME)) {
                         show(line);
                         continue;
                     }
+                }
+                if !answering {
                     if !p.starts_with(gs::record::REC_WIRE_MAGIC) { stray += 1; continue; }
                     answering = true;
                 }
@@ -21462,7 +21466,14 @@ fn run_app(ctx: &ShellCtx, task: &str, args: &str) -> Result<(), ShellError> {
 fn run_utility(ctx: &ShellCtx, task: &str, args: &str, out: &mut Out) -> Result<(), ShellError> {
     use godspeed_supcmd::{death, supcmd};
     let mut cap = Cap::new();
-    let how = drain_stage(ctx, task, &[ctx.name()], Some(args.as_bytes()), &mut cap, FILTER_WAIT_SECS, None, None, 1000);
+    // Shown as it comes, and only as text: a package's bytes are not to move the cursor or colour the screen.
+    let show = |line: &[u8]| {
+        let mut b = [b'?'; gs::program::PROGRESS_MAX];
+        let n = line.len().min(b.len());
+        for (to, &c) in b.iter_mut().zip(&line[..n]) { if (0x20..0x7F).contains(&c) { *to = c; } }
+        term::println(ctx, core::str::from_utf8(&b[..n]).unwrap_or(""));
+    };
+    let how = drain_stage(ctx, task, &[ctx.name()], Some(args.as_bytes()), &mut cap, UTILITY_QUIET_SECS, None, Some(&show), 1000);
     out.put_bytes(ctx, &cap.buf[..cap.len]);
     if !matches!(how, Drained::Eot) { return Err(ShellError::Unknown); }
     // How it ended: the supervisor keeps the newest death per name (`supcmd::DEATH`).
@@ -21997,6 +22008,9 @@ fn lookup_sink(ctx: &ShellCtx, sink: &str, noticed: &core::cell::Cell<bool>, kee
 /// register its input endpoint. ~5 s - comfortably over the observed worst-case first-run latency
 /// (~1 s) on the T630 under selfcheck load, with margin.
 const FILTER_WAIT_SECS: i64 = 5;
+/// How long an installed utility may say nothing, neither output nor progress, before the shell ends it. It may be waiting for a
+/// device or a person, one that dies is noticed within `STAGE_LOOK_SECS`, and `q` ends it at any time.
+const UTILITY_QUIET_SECS: i64 = 120;
 /// How often a wait for a stage's output looks whether the stage is still running.
 const STAGE_LOOK_SECS: i64 = 5;
 

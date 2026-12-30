@@ -377,7 +377,7 @@ impl Rows {
 /// draws in place until the answer arrives - the words on one line and, when the frame has a bar, the bar on
 /// the line under them. The shell reads frames only until the first byte of the answer, and sets aside anything
 /// else that comes before it, so nothing in an answer can be taken for one.
-pub(crate) const PROGRESS: &[u8; 8] = b"\x01GSPROG1";
+pub(crate) use gs::program::PROGRESS;
 
 /// Send one progress line to the shell. A frame that cannot be sent changes nothing: progress is a courtesy,
 /// the answer is what counts.

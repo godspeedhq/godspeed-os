@@ -710,9 +710,12 @@ gs program const ARGS_MAX: usize
 gs program const ARGS_SECS: i64
 gs program const EOT: u8
 gs program const LAYOUT_RELEASE: &str
+gs program const PROGRESS: &[u8;8]
+gs program const PROGRESS_MAX: usize
 gs program fn args<'b>(_:&ServiceContext,_:&'b mut[u8;ARGS_MAX])->&'b str
 gs program fn exit(_:&ServiceContext,_:u32)->!
 gs program fn mode(_:&ServiceContext)->u32
+gs program fn progress(_:&ServiceContext,_:fmt::Arguments<'_>)
 gs program impl impl fmt::Write for Output<'_>
 gs program method Output::fn finish(mut self,_:u32)->!
 gs program method Output::fn flush(&mut self)
