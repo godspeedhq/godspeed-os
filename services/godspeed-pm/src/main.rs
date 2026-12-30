@@ -999,7 +999,7 @@ fn listing(ctx: &ServiceContext, r: &mut Rows, word: Option<&str>, from: usize) 
 fn list_updates(ctx: &ServiceContext, r: &mut Rows) {
     let mut all = [packages::Fetched::EMPTY_PUB; 32];
     let mut more = false;
-    let n = match packages::fetched(ctx, &mut all, &mut more) {
+    let n = match packages::fetched(ctx, None, &mut all, &mut more) {
         Ok(n) => n,
         Err(e) => return r.fail("fetched", packages::DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()),
     };

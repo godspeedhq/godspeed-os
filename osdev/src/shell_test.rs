@@ -13103,6 +13103,16 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let added = run!(b"y\r", 60);
     check!(added.contains("trusted by this machine's operator"), "the fixtures' test key is trusted");
 
+    // More versions fetched than one listing holds, all found before anything installed below: an install looks through
+    // its own package's versions and no other's (backlog/fixed/198).
+    let _ = run!(b"mkdir /system/packages/aaa parents\r", 20);
+    for name in ["p", "q", "r"] {
+        let _ = run!(format!("mkdir /system/packages/aaa/{name}\r").as_bytes(), 20);
+        for n in 0..12 { let _ = run!(format!("mkdir /system/packages/aaa/{name}/0.0.{n}\r").as_bytes(), 20); }
+    }
+    let full = run!(b"godspeed list fetched\r", 60);
+    check!(full.contains("more are fetched than one listing shows"), "more versions are fetched than one listing holds");
+
     // A DRIVER THAT TAKES A DEVICE OVER: its class is ethernet, which `nic-driver` drives. Installing it stops
     // `nic-driver` and keeps it stopped; uninstalling it gives the device back and `nic-driver` starts again.
     let nic = net_run!(b"godspeed install /kind-nic-0.1.0.gsp yes\r");

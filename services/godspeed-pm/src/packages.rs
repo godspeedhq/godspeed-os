@@ -476,7 +476,7 @@ pub fn versions(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &R
     let installed = crate::install::installed_version(ctx, pkg.as_str(), &mut iv);
     let mut all = [Fetched::EMPTY; MAX_FETCHED];
     let mut more = false;
-    let n = fetched(ctx, &mut all, &mut more).unwrap_or(0);
+    let n = fetched(ctx, Some(pkg.as_str()), &mut all, &mut more).unwrap_or(0);
     let mut docs = Docs::new();
     let base = ready.url.base;
     on_registry(ctx, r, ready, roots, |s, r| {
@@ -1465,9 +1465,11 @@ pub fn origin(ctx: &ServiceContext, pkg: &str) -> Result<CameFrom, Cell> {
     Ok(one.map_or(CameFrom::Nowhere, CameFrom::One))
 }
 
-/// The versions fetched here, in folder order: each with the registry it came from and its size on disk.
+/// The versions fetched here, in folder order: each with the registry it came from and its size on disk. `only` a package
+/// (`publisher/name`) reads that one's alone, so what else is fetched cannot crowd it out (backlog/fixed/198).
 /// `Ok(n)` with the first `n` of `out` filled; `more` is set when there were more than `out` holds.
-pub fn fetched(ctx: &ServiceContext, out: &mut [Fetched; MAX_FETCHED], more: &mut bool) -> Result<usize, gs::Error> {
+pub fn fetched(ctx: &ServiceContext, only: Option<&str>, out: &mut [Fetched; MAX_FETCHED], more: &mut bool) -> Result<usize, gs::Error> {
+    let only = only.map(|p| p.split_once('/').unwrap_or((p, "")));
     let mut fs = gs::fs::Fs::new(ctx);
     let mut pubs = [[0u8; 64]; 16];
     let mut pl = [0usize; 16];
@@ -1480,6 +1482,7 @@ pub fn fetched(ctx: &ServiceContext, out: &mut [Fetched; MAX_FETCHED], more: &mu
     let mut n = 0usize;
     for i in 0..npubs {
         let publisher = Fetched::s(&pubs[i][..pl[i]]);
+        if only.is_some_and(|(p, _)| p != publisher) { continue; }
         let mut dir = Path::new();
         dir.push(DIR).push(publisher);
         let mut names = [[0u8; 64]; 32];
@@ -1488,12 +1491,19 @@ pub fn fetched(ctx: &ServiceContext, out: &mut [Fetched; MAX_FETCHED], more: &mu
         let _ = fs.list_dir(dir.as_str(), |e| { if e.is_dir && nn < 32 { nlen[nn] = copy_into(&mut names[nn], e.name); nn += 1; } true });
         for j in 0..nn {
             let name = Fetched::s(&names[j][..nlen[j]]);
+            if only.is_some_and(|(_, n)| n != name) { continue; }
             let mut d2 = dir;
             d2.push("/").push(name);
-            let mut vers = [[0u8; 32]; 16];
-            let mut vlen = [0usize; 16];
+            let mut vers = [[0u8; 32]; MAX_FETCHED];
+            let mut vlen = [0usize; MAX_FETCHED];
             let mut nv = 0usize;
-            let _ = fs.list_dir(d2.as_str(), |e| { if e.is_dir && nv < 16 { vlen[nv] = copy_into(&mut vers[nv], e.name); nv += 1; } true });
+            let _ = fs.list_dir(d2.as_str(), |e| {
+                if !e.is_dir { return true; }
+                if nv == MAX_FETCHED { *more = true; return false; }
+                vlen[nv] = copy_into(&mut vers[nv], e.name);
+                nv += 1;
+                true
+            });
             for k in 0..nv {
                 let version = Fetched::s(&vers[k][..vlen[k]]);
                 if version.ends_with(".partial") { continue; }
@@ -1544,7 +1554,7 @@ pub(crate) fn of_text(got: u64, total: u64) -> Cell {
 pub fn list_fetched(ctx: &ServiceContext, r: &mut Rows) {
     let mut all = [Fetched::EMPTY; MAX_FETCHED];
     let mut more = false;
-    let n = match fetched(ctx, &mut all, &mut more) {
+    let n = match fetched(ctx, None, &mut all, &mut more) {
         Ok(n) => n,
         Err(e) => return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()),
     };
@@ -1582,7 +1592,7 @@ fn semver(v: &str) -> (u64, u64, u64) {
 pub fn cleanup(ctx: &ServiceContext, r: &mut Rows, delete: bool) {
     let mut all = [Fetched::EMPTY; MAX_FETCHED];
     let mut more = false;
-    let n = match fetched(ctx, &mut all, &mut more) {
+    let n = match fetched(ctx, None, &mut all, &mut more) {
         Ok(n) => n,
         Err(e) => return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()),
     };
@@ -1727,7 +1737,7 @@ fn select(all: &[Fetched], which: Option<&str>) -> Result<[bool; MAX_FETCHED], &
 pub fn verify(ctx: &ServiceContext, r: &mut Rows, which: Option<&str>) {
     let mut all = [Fetched::EMPTY; MAX_FETCHED];
     let mut more = false;
-    let n = match fetched(ctx, &mut all, &mut more) {
+    let n = match fetched(ctx, None, &mut all, &mut more) {
         Ok(n) => n,
         Err(e) => return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()),
     };

@@ -32,8 +32,8 @@ const START_SECS: i64 = 60;
 fn pick(ctx: &ServiceContext, which: &str) -> Result<Fetched, Cell> {
     let mut all = [Fetched::EMPTY_PUB; MAX_FETCHED];
     let mut more = false;
-    let n = packages::fetched(ctx, &mut all, &mut more).map_err(|e| cell(format_args!("the fetched packages could not be listed: {:?}", e)))?;
     let (pkg, version) = match which.split_once('@') { Some((p, v)) => (p, Some(v)), None => (which, None) };
+    let n = packages::fetched(ctx, Some(pkg), &mut all, &mut more).map_err(|e| cell(format_args!("the fetched packages could not be listed: {:?}", e)))?;
     let mut best: Option<Fetched> = None;
     for f in all.iter().take(n) {
         if cell(format_args!("{}/{}", f.publisher(), f.name())).as_str() != pkg { continue; }
@@ -42,6 +42,10 @@ fn pick(ctx: &ServiceContext, which: &str) -> Result<Fetched, Cell> {
             f.version().parse::<godspeed_package::Version>().ok() > b.version().parse::<godspeed_package::Version>().ok()
         });
         if newer { best = Some(*f); }
+    }
+    // An unread version may be the one named, or a newer one. Neither is guessed.
+    if more && (version.is_none() || best.is_none()) {
+        return Err(cell(format_args!("{} holds more than {} fetched versions, and not all were read: `godspeed cleanup` deletes the unused", pkg, MAX_FETCHED)));
     }
     best.ok_or_else(|| cell(format_args!("{} is not fetched here: `godspeed fetch {}` first", which, which)))
 }
@@ -146,7 +150,7 @@ fn installed_requiring(ctx: &ServiceContext, pkg: &str, each: &mut dyn FnMut(&st
 fn fetched_in(ctx: &ServiceContext, pkg: &str, range: VersionReq) -> Option<Version> {
     let mut all = [Fetched::EMPTY_PUB; MAX_FETCHED];
     let mut more = false;
-    let n = packages::fetched(ctx, &mut all, &mut more).ok()?;
+    let n = packages::fetched(ctx, Some(pkg), &mut all, &mut more).ok()?;
     all.iter().take(n)
         .filter(|f| cell(format_args!("{}/{}", f.publisher(), f.name())).as_str() == pkg)
         .filter_map(|f| f.version().parse::<Version>().ok())
