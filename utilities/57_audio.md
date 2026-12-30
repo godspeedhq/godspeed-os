@@ -139,7 +139,8 @@ output headphone
   and says a failed write once rather than on every change.
 - `system sounds off` is written when they are switched off; no line means on, the default.
 - `output` is written only once one has been chosen with `audio output`; until then the driver plays
-  through the first output its survey found. At boot it is restored if the codec still has an output of
+  through the first output its survey found, and on a device with several it looks at the jacks as each sound
+  starts: into headphones when some are plugged in, and never into an empty jack while a speaker is there. At boot it is restored if the codec still has an output of
   that kind, and the log says so either way. The Pis' jack is one output, so `pwm-audio` keeps no line.
 
 ## 6. Tab completion and words from elsewhere (rules 8 and 9)

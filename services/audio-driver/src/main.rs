@@ -22,8 +22,8 @@
 //!   controller has MSI - the Wyse 5070 - and by polling where it has neither MSI nor a line - the T630.
 //!
 //! **DMA is used only on a codec in `PLAYABLE`** - QEMU's (`1af4`), where A2 and A3 were verified, the
-//! Dell Wyse 5070's Realtek (`10ec:0225`) and the HP T630's (`10ec:0255`), each with the setup Linux
-//! gives that codec, and each heard (A6). On any other codec the driver stops after A1's survey and says
+//! Dell Wyse 5070's Realtek (`10ec:0225`) and the HP T630's (`10ec:0255`), and the ThinkPad X201's Conexant
+//! (`14f1:5069`), each with the setup Linux gives that codec. The first two were heard (A6). On any other codec the driver stops after A1's survey and says
 //! so. On this driver's death the kernel clears its device's bus mastering, keyed on the device it was
 //! given (`kernel/src/task/scheduler.rs`).
 //!
@@ -106,6 +106,7 @@ const GET_PARAMETER: u32 = 0xF00;
 const GET_CONNECTION_LIST: u32 = 0xF02;
 const GET_POWER_STATE: u32 = 0xF05;
 const GET_CONFIG_DEFAULT: u32 = 0xF1C;
+const GET_SUBSYSTEM_ID: u32 = 0xF20;
 const SET_CONNECT_SEL: u32 = 0x701;
 const SET_POWER_STATE: u32 = 0x705;
 const SET_CHANNEL_STREAMID: u32 = 0x706;
@@ -174,22 +175,60 @@ struct Playable {
     /// A codec's own bring-up after the coefficients, where a reference driver has one: Linux's
     /// `alc256_init` for the ALC255, which powers its headphone amplifier.
     init: Option<fn(&mut Hda, u32) -> bool>,
+    /// Pins whose firmware configuration is wrong on one maker's machines: `(subsystem vendor, pin, configuration)`.
+    pins: &'static [(u32, u32, u32)],
 }
 
 const PLAYABLE: &[Playable] = &[
     // QEMU's `hda-output` - the codec A2 and A3 were verified on.
-    Playable { vendor: 0x1af4, device: None, coefs: &[], init: None },
+    Playable { vendor: 0x1af4, device: None, coefs: &[], init: None, pins: &[] },
     // The HP T630's Realtek ALC255. One coefficient at probe, the same `alc_fill_eapd_coef` gives it:
     // 0x10 bit 9 clear. Its other ALC255 tables are the headset jack's.
-    Playable { vendor: 0x10ec, device: Some(0x0255), coefs: &[(0x10, 1 << 9, 0)], init: Some(alc256_init) },
+    Playable { vendor: 0x10ec, device: Some(0x0255), coefs: &[(0x10, 1 << 9, 0)], init: Some(alc256_init), pins: &[] },
     // The Dell Wyse 5070's Realtek. The three coefficients are what Linux sets for this codec at probe,
     // before anything plays (`alc_fill_eapd_coef`, sound/pci/hda/patch_realtek.c, 6.12). What each bit
     // does is not documented there; they are the silicon's want, not our design (CLAUDE.md 26.14).
-    Playable { vendor: 0x10ec, device: Some(0x0225), coefs: &[(0x67, 0xF000, 0x3000), (0x36, 1 << 13, 0), (0x10, 1 << 9, 0)], init: None },
+    Playable { vendor: 0x10ec, device: Some(0x0225), coefs: &[(0x67, 0xF000, 0x3000), (0x36, 1 << 13, 0), (0x10, 1 << 9, 0)], init: None, pins: &[] },
+    // The ThinkPad X201's Conexant CX20585. Linux gives it one thing before it plays (`cx_auto_init`,
+    // sound/pci/hda/patch_conexant.c, 6.12): every pin's external amplifier switch on, since on an older chip like
+    // this one a switch is not tied to the pin that holds it. The firmware says nothing is attached to pin 0x1c, which
+    // is the DOCK's headphone jack: Linux corrects it for the T410, T510, T420 and X220, which hold
+    // this maker's codecs too (`cxt_pincfg_lenovo_tp410`), and does not name the X201.
+    Playable { vendor: 0x14f1, device: Some(0x5069), coefs: &[], init: Some(all_amplifiers_on),
+               pins: &[(0x17aa, 0x1c, 0x2121_40ff)] },
 ];
 
 fn playable(vendor: u32, device: u32) -> Option<&'static Playable> {
     PLAYABLE.iter().find(|p| p.vendor == vendor && p.device.map_or(true, |d| d == device))
+}
+
+/// A pin's configuration: what the firmware set, unless [`Playable::pins`] corrects it on this machine.
+fn pin_config(h: &mut Hda, cad: u32, fg: u32, nid: u32, vid: u32) -> Option<u32> {
+    let set = h.verb(cad, nid, GET_CONFIG_DEFAULT, 0)?;
+    let fixes = playable(vid >> 16, vid & 0xFFFF).map_or(&[][..], |p| p.pins);
+    let Some(&(maker, _, right)) = fixes.iter().find(|&&(_, pin, _)| pin == nid) else { return Some(set) };
+    let ours = matches!(h.verb(cad, fg, GET_SUBSYSTEM_ID, 0), Some(id) if id >> 16 == maker);
+    Some(if ours { right } else { set })
+}
+
+/// Switch on the external amplifier control of every pin of the audio function group that has one.
+fn all_amplifiers_on(h: &mut Hda, cad: u32) -> bool {
+    let Some(fgs) = h.param(cad, 0, PARAM_SUB_NODE_COUNT) else { return false };
+    for fg in ((fgs >> 16) & 0xFF)..((fgs >> 16) & 0xFF) + (fgs & 0xFF) {
+        if !matches!(h.param(cad, fg, PARAM_FUNCTION_GROUP_TYPE), Some(ty) if ty & 0xFF == FG_AUDIO) { continue; }
+        let Some(ws) = h.param(cad, fg, PARAM_SUB_NODE_COUNT) else { return false };
+        let start = (ws >> 16) & 0xFF;
+        for nid in start..start + (ws & 0xFF).min(MAX_WIDGETS as u32) {
+            if widget_type(h, cad, nid) == Some(W_PIN)
+                && matches!(h.param(cad, nid, PARAM_PIN_CAP), Some(pc) if pc & PINCAP_EAPD != 0)
+            {
+                let took = h.verb(cad, nid, SET_EAPD_BTLENABLE, EAPD_ON).is_some();
+                h.ctx.log_fmt(format_args!("audio-driver: codec {} pin {:#04x}: external amplifier {}",
+                    cad, nid, if took { "switched on" } else { "did not answer" }));
+            }
+        }
+    }
+    true
 }
 
 /// Realtek's processing-coefficient widget, and the three verbs that reach a coefficient through it -
@@ -580,7 +619,7 @@ fn survey_paths(h: &mut Hda, cad: u32, outs: &mut Outputs, left_out: &mut u32) -
             if t != W_PIN {
                 continue;
             }
-            let Some(cfg) = h.verb(cad, nid, GET_CONFIG_DEFAULT, 0) else { continue };
+            let Some(cfg) = pin_config(h, cad, fg, nid, vid) else { continue };
             let connectivity = cfg >> 30; // 01: nothing attached
             let dev = (cfg >> 20) & 0xF;
             if connectivity == 0b01 || !matches!(dev, 0x0 | 0x1 | 0x2) {
@@ -1144,6 +1183,7 @@ impl<'a> Player<'a> {
     /// Reset the output stream and set it up over the ring at `rate`, the converter with it - everything
     /// short of RUN. The BDL: the ring as BDL_ENTRIES equal periods, each asking for an interrupt.
     fn prepare_stream(&mut self, rate: u32) -> bool {
+        self.follow_the_jack();
         let (ctx, m, d, sd) = (self.h.ctx, self.h.m, self.d, self.sd);
         // RUN off first, then SRST set and read back, then cleared and read back.
         m.write32(sd + SD_CTL, m.read32(sd + SD_CTL) & 0x00FF_FFFD);
@@ -1566,6 +1606,33 @@ impl<'a> Player<'a> {
             None => wire::UNVERIFIED,
             Some(_) if v == wire::CONTRADICTED => wire::CONTRADICTED,
             Some(_) => wire::VERIFIED,
+        }
+    }
+
+    /// While no output has been chosen (`audio output`), play where it will be heard: headphones when some are plugged in, and
+    /// otherwise not into an empty jack. Looked at as each sound starts. A pin that cannot tell counts as somewhere,
+    /// so a built-in speaker is one.
+    fn follow_the_jack(&mut self) {
+        if self.output_chosen.is_some() || self.outputs.n < 2 {
+            return;
+        }
+        let cad = self.cad();
+        let (mut headphone, mut somewhere, mut here) = (None, None, wire::PRESENCE_UNKNOWN);
+        for i in 0..self.outputs.n {
+            let Some(p) = self.outputs.get(i).copied() else { continue };
+            let there = presence(&mut self.h, cad, p.nodes[0]);
+            if p.nodes[0] == self.path.nodes[0] { here = there; }
+            if there == wire::PRESENCE_PLUGGED && p.dev == 0x2 && headphone.is_none() { headphone = Some(p); }
+            if there != wire::PRESENCE_EMPTY && somewhere.is_none() { somewhere = Some(p); }
+        }
+        let on_headphones = self.path.dev == 0x2 && here == wire::PRESENCE_PLUGGED;
+        let to = match headphone {
+            Some(p) if !on_headphones => Some(p),
+            None if here == wire::PRESENCE_EMPTY => somewhere,
+            _ => None,
+        };
+        if let Some(p) = to.filter(|p| p.nodes[0] != self.path.nodes[0]) {
+            let _ = self.select_output(p);
         }
     }
 
@@ -2023,7 +2090,7 @@ fn bring_up<'a>(ctx: &'a ServiceContext, m: &'a Registers, dma: Option<&'a Parts
         return Device::Surveyed(wire::no_device::BRINGUP_FAILED, h, path);
     }
     let amp = volume_amp(&mut h, &path);
-    let pin_device = h.verb(path.cad, path.nodes[0], GET_CONFIG_DEFAULT, 0).map_or(0, |c| (c >> 20) & 0xF);
+    let pin_device = path.dev;
     let iss = ((m.read16(GCAP) >> 8) & 0xF) as usize;
     let mut p = Player {
         h, d, path, outputs, output_chosen: None, pin_device, amp,

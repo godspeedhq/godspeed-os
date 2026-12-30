@@ -54,6 +54,8 @@ TCR_EL1
 TX_DROPPED
 VIDEO_INPUT_8BITS
 VOUT_AXI
+cx_auto_init                       # Linux patch_conexant.c - the external amplifiers audio-driver switches on for the X201's CX20585 - external, 26.14
+cxt_pincfg_lenovo_tp410            # Linux patch_conexant.c - the ThinkPad dock's headphone pin, which the firmware leaves out - external, 26.14
 xhci_abort_cmd_ring                # Linux drivers/usb/host/xhci-ring.c, cited by xhci for how a command that got no completion is aborted (CRCR.CA, the next command's address in the upper half, 5 s) (backlog/fixed/131) - external, 26.14
 XHCI_BDF
 XHCI_FOUND
@@ -179,7 +181,6 @@ vout_axi
 vs_dc_enable
 yt8531_link_change_notify
 ytphy_get_delay_reg_value
-hotplug_poll                       # arch/arm/mod.rs - the in-kernel dwc2's exclusion protocol, named as history at the point a reader asks why masking was rejected
 process_pending                    # 3 sites, each saying in terms that it 'no longer exists' - the COM2 channel is services/control now (C1-6)
 probe_authority                    # services/probe/src/table.rs - CORRECTED: authority never was keyed by name in the kernel after step C; the name is kept naming the thing that is gone
 # --- CamelCase (types / enum variants), enabled 2026-09-26 after triaging all 21 sites --------

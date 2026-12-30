@@ -78,6 +78,9 @@ stays in CLAUDE.md and is not a backlog item.
 - [190](fixed/190-x201-a-packages-network-driver-gave-the-machine-no-network.md) X201: a package's network driver gave the machine no network: FIXED
 - [191](191-x201-a-usb-driver-can-reach-the-other-devices-on-its-controller.md) X201: a USB driver can reach the device another driver was given, if both are on one controller
 - [192](fixed/192-x201-the-columns-of-observe-did-not-line-up.md) X201: the columns of `observe` did not line up with their headings: FIXED
+- [193](193-x201-no-usb-device-answers-on-its-controllers.md) X201: no USB device answers on its controllers: each transfer descriptor needed more room
+- [194](194-x201-sound.md) X201: sound
+- [195](195-x201-every-usb-socket.md) X201: every USB socket, on both controllers
 - [175](fixed/175-a-laptop-has-no-com1-and-godspeed-stopped-there.md) A laptop has no COM1, and Godspeed stopped there: FIXED, with the console on Intel AMT's network serial port
 
 ## Fixed
