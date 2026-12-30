@@ -632,6 +632,20 @@ impl Installed {
     }
 
     pub fn start(&mut self, ctx: &ServiceContext, pkg: &str, version: &str) -> Result<(), Text> {
+        // One that runs already is this version only if this supervisor knows it to be. Taken on under the version ASKED FOR, an older
+        // one would run with a contract that is not its own.
+        let known = self.find(pkg).and_then(|i| self.e[i]).is_some_and(|e| !e.unread && e.version() == version);
+        if alive(ctx, pkg) && !known {
+            self.stop(ctx, pkg);
+            if godspeed::driver::wait::until(ctx, godspeed::driver::wait::Budget::ms(STAND_DOWN_MS), || !alive(ctx, pkg)).is_err() {
+                return Err(text(format_args!("the one that runs did not stop within {} ms", STAND_DOWN_MS)));
+            }
+        }
+        self.take_on(ctx, pkg, version)
+    }
+
+    /// [`start`](Installed::start), for a package on the installed list: one that runs already is what the list says.
+    fn take_on(&mut self, ctx: &ServiceContext, pkg: &str, version: &str) -> Result<(), Text> {
         let Some((publisher, name)) = split(pkg) else { return Err(text(format_args!("`{}` is not a package name", pkg))) };
         if !version_ok(version) { return Err(text(format_args!("`{}` is not a version", version))); }
         let slot = match self.find(pkg) {
@@ -1078,7 +1092,15 @@ impl Installed {
 
     /// Stop `pkg` and forget it. False when it was not installed here.
     pub fn stop(&mut self, ctx: &ServiceContext, pkg: &str) -> bool {
-        let Some(i) = self.find(pkg) else { return false };
+        let Some(i) = self.find(pkg) else {
+            // Not known here, and a package's all the same: one the last supervisor started, whose list was not read.
+            let runs = split(pkg).is_some() && alive(ctx, pkg);
+            if runs {
+                let _ = ctx.kill(pkg);
+                ctx.log_fmt(format_args!("supervisor: {} stopped - it ran, and was not on the list of what is installed", pkg));
+            }
+            return runs;
+        };
         self.give_back(ctx, pkg);
         // Forgotten FIRST, so its death notice finds nothing to restart.
         self.e[i] = None;
@@ -1172,7 +1194,7 @@ impl Installed {
         for (i, (pkg, version)) in entries().enumerate() {
             if !alive(ctx, pkg) { continue; }
             done[i] = true;
-            if let Err(why) = self.start(ctx, pkg, version) {
+            if let Err(why) = self.take_on(ctx, pkg, version) {
                 ctx.log_fmt(format_args!("supervisor: installed {} {} runs, and could not be taken on: {}", pkg, version, why.as_str()));
             }
         }
@@ -1183,7 +1205,7 @@ impl Installed {
                 if self.waiting_on(ctx, pkg, version).is_some() { continue; }
                 done[i] = true;
                 progressed = true;
-                if let Err(why) = self.start(ctx, pkg, version) {
+                if let Err(why) = self.take_on(ctx, pkg, version) {
                     ctx.log_fmt(format_args!("supervisor: installed {} {} NOT started: {}", pkg, version, why.as_str()));
                 }
             }

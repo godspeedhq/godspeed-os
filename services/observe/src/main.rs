@@ -22,10 +22,10 @@ const MAX_SLOTS:      u32 = 224;
 const YIELD_INTERVAL: u32 = 500;
 const FRAME_SIZE:     u64 = 4096;
 /// The narrowest and widest the NAME column gets. It is as wide as the longest name on the machine: 15 holds every service
-/// of the system itself, and a package has its publisher's name too. With 28 a row is 102 characters, what a 1024-wide
+/// of the system itself, and a package has its publisher's name too. With 23 a row is 102 characters, what a 1024-wide
 /// screen shows. A longer name is cut and marked with a `+`, so that it does not push its row out of line.
 const NAME_MIN: usize = 15;
-const NAME_MOST: usize = 28;
+const NAME_MOST: usize = 23;
 
 const QUEUE_MAX:      u8  = 16;
 const MAX_CORES:      u32 = 16;
@@ -242,18 +242,19 @@ fn print_state(
     }
 
     // --- Legend: a single "legend" header, then grouped entries (no repeated "legend:" prefix) ---
-    ctx.console_line_fmt(live, format_args!("{}--------------------------------- legend ---------------------------------", p));
-    ctx.console_line_fmt(live, format_args!("{}TASK scheduler slot | NAME service name | CORE cpu core | STATE task state", p));
-    ctx.console_line_fmt(live, format_args!("{}MEM_USED/LIMIT/% memory in use (binary+stack+alloc) / limit / % of limit", p));
-    ctx.console_line_fmt(live, format_args!("{}RESTARTS deaths recovered (not clean re-runs) | QUEUE/LIMIT inbound depth / max", p));
     // CPU%'s WINDOW differs by mode, so the legend must say which one you are reading. A one-shot
     // (`observe now`, and the parting snapshot after `q`) starts with zero baselines, so every
     // delta is measured against boot - a lifetime average, not "right now". The live view carries
     // its baselines across frames, so there it genuinely is the last interval. Printing one fixed
     // label for both made the snapshot claim a window it does not measure (§26.7 - the reader must
     // never have to guess), which is what makes a long-idle service read as ~99% on the way out.
-    let window = if gs::program::mode(&ctx) == MODE_NOW { "since boot" } else { "since last snapshot" };
-    ctx.console_line_fmt(live, format_args!("{}CPU% core share {} | UPTIME since the service last (re)started", p, window));
+    let window = if gs::program::mode(&ctx) == MODE_NOW { "share of one core (live view only)" } else { "share of one core, since the last frame" };
+    let legend = |a: &str, a_is: &str, b: &str, b_is: &str, c: &str, c_is: &str|
+        ctx.console_line_fmt(live, format_args!("{}{:<8} {:<20}  {:<8} {:<20}  {:<6} {}", p, a, a_is, b, b_is, c, c_is));
+    ctx.console_line_fmt(live, format_args!("{}--------------------------------- legend ---------------------------------", p));
+    legend("TASK", "scheduler slot", "MEMORY", "in use now", "QUEUE", "messages waiting, of the most");
+    legend("CORE", "the core it runs on", "LIMIT", "the most it may use", "UPTIME", "since it last started");
+    legend("STATE", "what it is doing", "RESTARTS", "deaths recovered", "CPU%", window);
 
     // --- System summary ---
     ctx.console_line_fmt(live, format_args!("{}------------------------- system state ({} live) -------------------------", p, live_count));
@@ -261,7 +262,7 @@ fn print_state(
     // Uptime since boot (resets on reboot) - wall-clock RTC, same source as the `uptime` command.
     let up = gs::task::uptime_secs(ctx) as u64;
     ctx.console_line_fmt(live, format_args!(
-        "{}UPTIME: {}d {:02}:{:02}:{:02}", p, up / 86400, (up / 3600) % 24, (up / 60) % 60, up % 60));
+        "{}UPTIME  {}d {:02}:{:02}:{:02}", p, up / 86400, (up / 3600) % 24, (up / 60) % 60, up % 60));
 
     // NO BASELINE = NOT MEASURABLE, and it must say so rather than print zeros.
     //
@@ -275,7 +276,7 @@ fn print_state(
     // never as a zero it did not earn (invariant 12).
     if elapsed_cyc == 0 {
         ctx.console_line_fmt(live, format_args!(
-            "{}CPU: not measurable from a single snapshot - it is a share of elapsed time, and this is the first sample (run the live view for rates)", p));
+            "{}CPU     not measurable from one look: it is a share of the time between two (`observe` shows it)", p));
     } else {
 
     // Build CPU summary line: "C0  98%  C1  99%  ...  total (49%)"
@@ -296,7 +297,7 @@ fn print_state(
     cpu_line[pos] = b')'; pos += 1;
 
     if let Ok(s) = core::str::from_utf8(&cpu_line[..pos]) {
-        ctx.console_line_fmt(live, format_args!("{}CPU: {}", p, s));
+        ctx.console_line_fmt(live, format_args!("{}CPU     {}", p, s));
     }
     }
 
@@ -305,12 +306,12 @@ fn print_state(
         // MiB, because the fault is in the counts themselves and converting them hides the size of
         // the drift (see the note above the clamp).
         ctx.console_line_fmt(live, format_args!(
-            "{}RAM: ACCOUNTING INCONSISTENT - free {} frames vs total {} (excess {}); used is unknowable, not 0",
+            "{}RAM     ACCOUNTING INCONSISTENT - free {} frames vs total {} (excess {}); used is unknowable, not 0",
             p, free_frames, total_frames, free_frames - total_frames,
         ));
     } else {
         ctx.console_line_fmt(live, format_args!(
-            "{}RAM: {} {} used / {} {} total ({}%)",
+            "{}RAM     {} {} used / {} {} total ({}%)",
             p, used_val, used_unit, total_val, total_unit, used_pct,
         ));
     }
@@ -319,7 +320,8 @@ fn print_state(
     let name_col = (0..MAX_SLOTS).map(|slot| ctx.task_stat(slot)).filter(|t| t.valid)
         .map(|t| t.name_str().chars().count()).fold(NAME_MIN, usize::max).min(NAME_MOST);
     ctx.console_line_fmt(live, format_args!(
-        "{}TASK {:<w$}  CORE STATE      MEM_USED/LIMIT/%      RESTARTS  QUEUE  CPU%  UPTIME", p, "NAME", w = name_col));
+        "{}{:<4} {:<w$}  {:<4}  {:<9}  {:>8}  {:>7}  {:>4}  {:>8}  {:>5}   {:>4}  {:>6}",
+        p, "TASK", "NAME", "CORE", "STATE", "MEMORY", "LIMIT", "MEM%", "RESTARTS", "QUEUE", "CPU%", "UPTIME", w = name_col));
     // ROWS ARE IN SLOT ORDER, and that is the operator's decision rather than an accident.
     //
     // This briefly collected every row, sorted by name and printed - on the reasoning that slot order is
@@ -373,9 +375,15 @@ fn print_state(
         // The used value is FOUR wide: `bytes_fmt` reports KiB up to 1023, and a service sitting at
         // 1004 KiB (wifi-driver, on the Pi 4) printed four digits into a three-wide field, shoving
         // every column after it one place right on that row alone - the same fault the name column
-        // above was widened for. The limit stays two wide; no contract grants a limit under 1 MiB.
+        // above was widened for. The limit is three wide; no contract grants one under 1 MiB.
+        // Each heading sits over its own column: words from the left, figures to the right.
+        let mut cpu = [0u8; 4];
+        let cpu = if elapsed_cyc == 0 { "-" } else {
+            let n = fmt_pct(&mut cpu, task_pct);
+            core::str::from_utf8(&cpu[..n]).unwrap_or("?")
+        };
         ctx.console_line_fmt(live, format_args!(
-            "{}{:<4} {:<w$.w$}{} C{:<3} {:<10} {:>4} {:3}/{:>2} {:3}/{:>3}%  {:<8} {:>2}/{}{}  {:>3}%  {:>5}{}",
+            "{}{:<4} {:<w$.w$}{} C{:<3}  {:<9}  {:>4} {:3}  {:>3} {:3}  {:>3}%  {:>8}  {:>2}/{}{}  {:>4}  {:>5}{}",
             p,
             slot,
             nm,
@@ -386,7 +394,7 @@ fn print_state(
             lval, lunit, mem_pct,
             stat.restart_count,
             stat.queue_depth, QUEUE_MAX, full_mark,
-            task_pct,
+            cpu,
             up_val, up_unit,
             w = name_col,
         ));

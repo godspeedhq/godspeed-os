@@ -1806,7 +1806,15 @@ pub fn run(image_path: &Path, smp: u32) {
                         checked += 1;
                         // A row too SHORT to reach the column is misaligned too - skipping it (as an
                         // earlier version did) would hide exactly the truncation worth catching.
-                        let ok = line.as_bytes().get(core_col) == Some(&b'C');
+                        // The figures end where their headings end: something at the last place, and nothing after it.
+                        let b = line.as_bytes();
+                        let ends = ["MEMORY", "LIMIT", "MEM%", "RESTARTS", "QUEUE", "CPU%", "UPTIME"].iter().all(|h| {
+                            hdr.find(h).is_some_and(|at| {
+                                let end = at + h.len();
+                                b.get(end - 1).is_some_and(|c| *c != b' ') && b.get(end).is_none_or(|c| *c == b' ' || *c == b'!')
+                            })
+                        });
+                        let ok = b.get(core_col) == Some(&b'C') && ends;
                         if !ok {
                             aligned = false;
                             if worst.is_empty() { worst = (*line).to_string(); }
@@ -1820,7 +1828,7 @@ pub fn run(image_path: &Path, smp: u32) {
                         // examined nothing would otherwise pass and read exactly like one that
                         // examined everything.
                         check!(aligned, &format!(
-                            "observe now: all {} rows' CORE column lines up with the header", checked));
+                            "observe now: every column of all {} rows lines up with its heading", checked));
                         if !aligned {
                             println!("shell-test:   header:              {}", hdr);
                             println!("shell-test:   first misaligned row: {}", worst);

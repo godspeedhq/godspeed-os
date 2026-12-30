@@ -105,36 +105,38 @@ As built (`services/observe/src/main.rs`, `print_state`; values illustrative):
 
 ```
 --------------------------------- legend ---------------------------------
-TASK scheduler slot | NAME service name | CORE cpu core | STATE task state
-MEM_USED/LIMIT/% memory in use (binary+stack+alloc) / limit / % of limit
-RESTARTS deaths recovered (not clean re-runs) | QUEUE/LIMIT inbound depth / max
-CPU% core share since boot | UPTIME since the service last (re)started
-------------------------- system state (14 live) -------------------------
-UPTIME: 0d 00:12:41
-CPU: not measurable from a single snapshot - it is a share of elapsed time, and this is the first sample (run the live view for rates)
-RAM: 18 MiB used / 4 GiB total (0%)
-TASK NAME             CORE STATE      MEM_USED/LIMIT/%      RESTARTS  QUEUE  CPU%  UPTIME
-0    supervisor       C0   BlockRecv   512 KiB/64 MiB/  0%  0         0/16     0%     12m
-1    events           C0   BlockRecv    96 KiB/ 8 MiB/  1%  0         0/16     0%     12m
-2    shell            C0   Running       2 MiB/64 MiB/  3%  0         0/16     0%     12m
+TASK     scheduler slot        MEMORY   in use now            QUEUE  messages waiting, of the most
+CORE     the core it runs on   LIMIT    the most it may use   UPTIME since it last started
+STATE    what it is doing      RESTARTS deaths recovered      CPU%   share of one core (live view only)
+------------------------- system state (19 live) -------------------------
+UPTIME  0d 00:36:02
+CPU     not measurable from one look: it is a share of the time between two (`observe` shows it)
+RAM     14 MiB used / 8 GiB total (0%)
+TASK NAME                  CORE  STATE        MEMORY    LIMIT  MEM%  RESTARTS  QUEUE   CPU%  UPTIME
+0    supervisor            C0    BlockRecv     4 MiB   64 MiB    6%         0   0/16      -     36m
+1    events                C2    BlockRecv   292 KiB    8 MiB    3%         0   0/16      -     36m
+9    shell                 C0    BlockRecv     1 MiB    8 MiB   15%         0   0/16      -     36m
+12   godspeed/intel-82577  C1    BlockRecv   300 KiB    8 MiB    3%         7   0/16      -     25s
 ```
 
 The live view adds a two-line title bar (`observe - live ... (q to quit)` over a
-`====` rule), replaces the `CPU:` line with per-core shares (`CPU: C0  38%  C1   9%
-... total (12%)`), and labels CPU% `since last snapshot`.
+`====` rule), replaces the `CPU` line with per-core shares (`CPU     C0  38%  C1   9%
+... total (12%)`), and labels CPU% `share of one core, since the last frame`.
 
 ### 4.2 Per-task columns
 
 | Column | Source (`TaskStat`) | Notes |
 |---|---|---|
 | TASK | the slot index 0..223 | scheduler slot, stable for task lifetime |
-| NAME | `name` / `name_len` | 15 wide; a longer name is cut and marked `+` |
+| NAME | `name` / `name_len` | as wide as the longest name there, 15 to 23; a longer one is cut and marked `+` |
 | CORE | `core` | pinned core (§9.1), shown `C<n>` |
 | STATE | `state` | Ready / Running / BlockRecv / BlockSend / Dead |
-| MEM_USED/LIMIT/% | `mem_used` / `mem_limit` | KiB below 1 MiB, else MiB; % of limit |
+| MEMORY | `mem_used` | program, stack and what it asked for; KiB below 1 MiB, else MiB |
+| LIMIT | `mem_limit` | the most it may use |
+| MEM% | the two above | used, as a share of the limit |
 | RESTARTS | `restart_count` | deaths recovered (§7.5, §14.2) |
 | QUEUE | `queue_depth` | inbound IPC queue depth, 0-16, shown as `N/16`; `!` when full |
-| CPU% | `run_ticks` delta | this task's share of elapsed time; 0 with no baseline (one-shot) |
+| CPU% | `run_ticks` delta | this task's share of elapsed time; `-` with no baseline (one-shot) |
 | UPTIME | `uptime_secs` | since the service last (re)started, largest unit |
 
 Only slots with `valid == true` are listed, and an `observe` instance only when it
@@ -146,8 +148,8 @@ is the one rendering (`Running`).
 |---|---|---|
 | live | count of valid slots | in the `system state (N live)` rule |
 | UPTIME | `gs::task::uptime_secs` | wall clock since boot |
-| CPU: CN% | `inspect_core_active_ticks(N)` delta over elapsed time | live view only; a one-shot has no baseline and says so (see §5.3) |
-| RAM used / total | `inspect_kernel_total_frames() - inspect_kernel_free_frames()` × 4 KiB, `inspect_kernel_total_frames()` | free >= total prints `RAM: ACCOUNTING INCONSISTENT` with the raw counts |
+| CPU CN% | `inspect_core_active_ticks(N)` delta over elapsed time | live view only; a one-shot has no baseline and says so (see §5.3) |
+| RAM used / total | `inspect_kernel_total_frames() - inspect_kernel_free_frames()` × 4 KiB, `inspect_kernel_total_frames()` | free >= total prints `RAM     ACCOUNTING INCONSISTENT` with the raw counts |
 
 **No kernel changes are required for the static frame** - every value above is an
 existing introspection syscall the shell already has authority to call.
