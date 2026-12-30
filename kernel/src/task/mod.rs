@@ -2235,6 +2235,10 @@ fn spawn_service_with_image(
             // pages mapped are whole; the length the driver's `Mmio` is given is the BAR's own, and
             // `Mmio` checks every access against it, so a sub-page BAR is not widened to the page. A port
             // that cannot measure a BAR answers 0 and keeps the fixed window, said in the line below.
+            //
+            // A BAR SMALLER THAN A PAGE CAN BEGIN INSIDE ONE. `map` maps the page it is in, so the driver's
+            // window begins as far into it as the BAR does (backlog/fixed/206): on the ThinkPad X201 the SMBus
+            // registers are at 0x800 of a page that begins with an EHCI controller's.
             let measured = hw.bar_device()
                 .and_then(|d| d.bar.iter().position(|&b| b == bar).map(|ix| crate::arch::imp::pci::bar_len(&d, ix)))
                 .unwrap_or(0);
@@ -2242,23 +2246,25 @@ fn spawn_service_with_image(
                 0 => XHCI_MMIO_PAGES * PAGE_SIZE as u64,
                 n => n.min(MMIO_WINDOW_MAX),
             };
-            for i in 0..len.div_ceil(PAGE_SIZE as u64) {
+            let into = bar % PAGE_SIZE as u64;
+            let va = XHCI_MMIO_VA + into;
+            for i in 0..(into + len).div_ceil(PAGE_SIZE as u64) {
                 let off = i * PAGE_SIZE as u64;
                 page_table
-                    .map(VirtAddr(XHCI_MMIO_VA + off), PhysAddr(bar + off), mmio_flags)
+                    .map(VirtAddr(XHCI_MMIO_VA + off), PhysAddr(bar - into + off), mmio_flags)
                     .map_err(|_| { cleanup_partial_spawn(task_slot, name, own_endpoint); SpawnError::MapFailed })?;
             }
             match measured {
                 0 => crate::kprintln!(
                     "spawn[mmio]: '{}' BAR {:#x} -> VA {:#x}, {} bytes - the BAR's size is not measured on this port, so the fixed window",
-                    name, bar, XHCI_MMIO_VA, len),
+                    name, bar, va, len),
                 n if n > len => crate::kprintln!(
                     "spawn[mmio]: '{}' BAR {:#x} -> VA {:#x}, the first {} of its {} bytes - the most one grant maps",
-                    name, bar, XHCI_MMIO_VA, len, n),
+                    name, bar, va, len, n),
                 _ => crate::kprintln!(
-                    "spawn[mmio]: '{}' BAR {:#x} -> VA {:#x}, {} bytes, the BAR's own size", name, bar, XHCI_MMIO_VA, len),
+                    "spawn[mmio]: '{}' BAR {:#x} -> VA {:#x}, {} bytes, the BAR's own size", name, bar, va, len),
             }
-            (XHCI_MMIO_VA, len)
+            (va, len)
         } else if hw == HwClass::Framebuffer {
             // The display's framebuffer, for the task that asked for the FRAMEBUFFER kind - the `console`
             // service in practice (docs/console-service.md 9).
