@@ -624,7 +624,7 @@ pub const DOWN_NOT_BUILT: u8 = 4;
 
 #[derive(Clone, Copy)]
 pub struct RadioFact<'a> {
-    /// The driver service, `wifi-driver` or `wifi-usb`.
+    /// The driver: `wifi-driver`, `wifi-usb`, or the installed package that drives a WiFi card.
     pub driver: &'a str,
     pub status: Got<Radio<'a>>,
     /// Whether this question's row is GIVEN the driver as a send peer. A running driver it is not given is
@@ -1210,8 +1210,8 @@ fn health(f: &Facts, a: &mut Answer) -> &'static str {
 
 impl RadioFact<'_> {
     fn driver_src(&self) -> &'static str {
-        // Sources are static words; the two radio drivers are the only names here.
-        if self.driver == "wifi-usb" { "wifi-usb" } else { "wifi-driver" }
+        // Sources are static words: the two built-in radio drivers, and one for any package that drives a WiFi card.
+        match self.driver { "wifi-usb" => "wifi-usb", "wifi-driver" => "wifi-driver", _ => "the WiFi card's package" }
     }
 }
 

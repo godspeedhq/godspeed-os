@@ -153,15 +153,20 @@ impl<'a> UsbDevice<'a> {
                 continue;
             };
             // Whoever may send to this driver can send such a note. It cannot carry a capability to a device: the kernel
-            // lets nobody but the maker of one pass it on. It can carry a useless one, so it is TRIED before it is taken.
+            // lets nobody but the maker of one pass it on. It can carry a useless one, so it is TRIED before it is taken, and
+            // taken only when a device answers. A host that was slow is asked once more: its answer is what is wanted.
             let dev = UsbDevice::over(ctx, host, Some(cap.handle()), held);
-            match dev.info() {
-                Err(UsbError::NoDevice | UsbError::Host(crate::Error::PermissionDenied)) => {
+            let answer = match dev.info() {
+                Err(UsbError::Host(crate::Error::OutcomeUnknown)) => dev.info(),
+                a => a,
+            };
+            match answer {
+                Ok(_) => return Some(dev),
+                Err(e) => {
                     crate::cap::remove(ctx, cap);
-                    ctx.log("usb device: something sent this driver a capability that is not to its device - dropped");
+                    ctx.log_fmt(format_args!("usb device: this driver was sent a capability no device answered through ({}) - dropped", e.as_str()));
                     held = dev.held.into_inner();
                 }
-                _ => return Some(dev),
             }
         }
     }

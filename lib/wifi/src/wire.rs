@@ -163,9 +163,14 @@ pub const USE_STANDIN: u8 = 3;
 /// chosen dongle that is not there, and stand down when it arrives (`docs/wifi-usb.md` 49). Distinct from
 /// the USB hosts' notices (`usbfn::NOTE_*`, 0x2E and 0x2F), which share the capless path.
 pub const NOTE_USB_RADIO: u8 = 0x2D;
-/// The name a radio service goes by in `wifi hardware` and `/system/shared/wifi/radio`: by what it is, not where.
+/// The name a radio service goes by in `wifi hardware` and `/system/shared/wifi/radio`: by what it is, not where. `card` is a card in
+/// the machine that an installed package drives, whatever the package is called.
 pub fn radio_name(service: &str) -> &'static str {
-    if service == "wifi-usb" { "usb" } else { "onboard" }
+    match service {
+        "wifi-driver" => "onboard",
+        "wifi-usb" => "usb",
+        _ => "card",
+    }
 }
 
 /// Sub-codes of `OP_DEBUG`, and their reply layouts.
@@ -232,7 +237,7 @@ pub const HANDSHAKE_UNIMPLEMENTED: u8 = 15;
 /// shell's tag counter - which never hands out 0, so the two cannot collide.
 pub const COMPLETION_TAG: u8 = 0;
 /// The most records the driver holds, and so the most a sweep can number.
-pub const MAX_RECORDS: usize = 32;
+pub const MAX_RECORDS: usize = 64;
 /// `IEEE80211_MAX_SSID_LEN`: an SSID is at most 32 bytes, the size of the field in the beacon.
 pub const SSID_MAX: usize = 32;
 /// `CYW43_WPA_MAX_PASSWORD_LEN`, the longest passphrase a join request carries.

@@ -1389,6 +1389,11 @@ rule in the same change, with its date added to that section's History line.
 > for; the driver no longer holds the host. `xhci` and `dwc2` are not moved yet, and the limitation is recorded where a reader would rely on the claim
 > (26.7). No system call, no privilege bit and no kernel change.
 
+> **Amendment 2026-12-30 (backlog/197): a WiFi card's driver may be a package.** 14.1's item 7 had one shape for a package that answers for a network card:
+> `nic-driver` without its card and in front of the package. A WiFi card is not the card `nic-driver` drives, and the radio stands beside the cable, as
+> `wifi-driver` and `wifi-usb` do. So the supervisor gives `nic-driver` the package as a peer and leaves it its card, and `ask`, which asks the radios, gets
+> the same peer. The operator is asked the same network question at install. No system call, no privilege bit and no kernel change.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

@@ -8,8 +8,10 @@
 
 use crate::wire::{self as reply, SSID_MAX as MAX_SSID};
 
-/// How many networks to keep. Bounded on purpose: a fixed array whose limit is readable here (§26.6.1).
-pub const MAX_RESULTS: usize = 32;
+/// How many networks to keep. Bounded on purpose: a fixed array whose limit is readable here (§26.6.1). A card that hears both bands
+/// hears the 2.4 GHz one first, and in a block of flats that alone was 32: at 32, no 5 GHz network was ever listed (`backlog/197`).
+pub const MAX_RESULTS: usize = reply::MAX_RECORDS;
+const _: () = assert!(2 + MAX_RESULTS * reply::RECORD <= 4096, "a full list must fit one message");
 
 /// What a network's beacon says about how it is secured. Wire value in a `wifi list` record's byte 43.
 pub mod sec {
@@ -23,6 +25,12 @@ pub mod sec {
     pub const WPA2: u8 = 3;
     /// Both elements: a mixed-mode network.
     pub const WPA2_WPA: u8 = 4;
+}
+
+/// The channel as a [`Network`] and a [`crate::station::Link`] carry it: the number in the low 8 bits, and the band in bits 15:14, 0 for
+/// 2.4 GHz and 3 for 5 GHz. A bare number reads as 2.4 GHz, whatever it is.
+pub fn chanspec(channel: u8) -> u16 {
+    u16::from(channel) | if channel > 14 { 3 << 14 } else { 0 }
 }
 
 /// One network, as much of it as this driver reports.
@@ -163,8 +171,8 @@ impl Scan {
 
 /// Serialise a scan into a reply: `[status, count, record * count]`. Returns the bytes written.
 ///
-/// A FIXED layout with no framing to parse on the far side - the shell indexes into it. 32 records of 45
-/// bytes plus two is 1442 bytes, well inside a 4096-byte message, and `Scan` already bounds the count.
+/// A FIXED layout with no framing to parse on the far side - the shell indexes into it. 64 records of 45
+/// bytes plus two is 2882 bytes, inside a 4096-byte message, and `Scan` already bounds the count.
 pub fn write_reply(scan: &Scan, note: &dyn Fn(&Network) -> u8, out: &mut [u8]) -> usize {
     write_records(scan, 0, reply::OK, note, out)
 }

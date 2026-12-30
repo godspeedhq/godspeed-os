@@ -385,7 +385,7 @@ live - rather than starting a second, because the radio has one sweep in it at a
 ### 4d. The cache and its age
 
 The driver owns the cache: it already holds the scan result, and it is the one place that survives
-between shell commands. It is bounded at 32 networks, replaced only by a completed `wifi scan`, and
+between shell commands. It is bounded at 64 networks, replaced only by a completed `wifi scan`, and
 lost with the driver - a respawned driver starts with no cache and `wifi list` says `no scan yet`.
 
 Its age is always available. `wifi scan` ends with `11 networks in 3 s` (whole seconds); `wifi status` carries
@@ -520,7 +520,7 @@ look like "no internet":
 
 | Situation | What `wifi` says |
 |---|---|
-| No radio service running (neither `wifi-driver` nor `wifi-usb`) | `no wireless radio on this machine`, then ``(neither `wifi-driver` nor `wifi-usb` is running - this machine has no radio, or none is driven yet)`` - and it is not an error to ask |
+| No radio service running (neither `wifi-driver` nor `wifi-usb`, nor a package that drives a WiFi card) | `no wireless radio on this machine`, then ``(neither `wifi-driver` nor `wifi-usb` is running, nor a package that drives a WiFi card: there is no radio, or none is driven yet)`` - and it is not an error to ask |
 | Driver running, not answering | `wifi: the radio driver is not answering`, after a bounded wait - or, when it still owes answers to earlier requests, `wifi: not sent - the radio driver still owes N answer(s) ...` |
 | Driver running, firmware trapped at start | `wifi: the radio is down - its firmware trapped at start (the chip came up warm); `wifi radio powercycle` cuts its power and tries again` |
 | Driver running, no working radio on its bus | `wifi: the radio is down - the driver found no working radio on its bus; `wifi radio powercycle` restores the chip's power and tries again` |
@@ -689,6 +689,7 @@ usb-77e2   RTL8188CUS   USB xhci port 4     off      -
 **How a radio is named - by what it is, not where it is** (CLAUDE.md invariant 11, identity is stable and
 location is not):
 - **`onboard`** for the board's own radio.
+- **`card`** for a card in the machine that an installed package drives (`docs/network-card-package.md` 8).
 - **`usb`** for a dongle, when there is one.
 - **`usb-` and the last two bytes of its MAC address** (`usb-1a0d`) for each dongle when there is more
   than one. The address is in the dongle's own efuse, so the name follows the dongle into any socket, on
@@ -707,7 +708,7 @@ frames when the cable is out. It is an action and does not pipe.
 - **Refused, with a sentence:**
   - a name that is not in the report: `no radio called 'usb-9999' - wifi hardware lists them`;
   - plain `usb` when there are two dongles: `there are two USB radios - usb-1a0d or usb-77e2`.
-- **The default** is today's order: the onboard radio, else the dongle - so on a machine with no onboard
+- **The default** is today's order: the onboard radio, else a card, else the dongle - so on a machine with no onboard
   radio (the PCs) the dongle is the default.
 - **A choice is saved, by its owner.** `nic-driver` holds the choice, so `nic-driver` keeps it, in
   `/system/shared/wifi/radio`, as `wifi-driver` keeps `/system/shared/wifi/keys`, and reads it back at boot and on every respawn. That

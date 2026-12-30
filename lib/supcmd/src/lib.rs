@@ -198,6 +198,11 @@ pub mod supcmd {
     pub const INSTALLED: u8 = b'L';
     /// In an `INSTALLED` state: its contract declares `machine_facts` (`gs::driver::machine`).
     pub const TELLS: u8 = 0x80;
+    /// In an `INSTALLED` state: it drives this machine's WiFi card and carries the network over it (`net_frames`), so it answers
+    /// `wifi` as the built-in radios do.
+    pub const RADIO: u8 = 0x40;
+    /// The state itself, without the marks beside it.
+    pub const STATE: u8 = 0x3F;
     /// Replace a running installed package with another version WITHOUT STOPPING IT: `[MARKER, HANDOVER, "publisher/name
     /// version"]`. The supervisor checks the new version, starts it beside the running one, and tells the running one to
     /// hand over (`gs::handover`). Where either version cannot - it is not running, or a contract does not declare
@@ -231,6 +236,12 @@ pub mod supcmd {
     pub const EV_SWEPT: u8 = 5;
     /// A USB device was reported attached and its driver could not be started.
     pub const EV_START_FAILED: u8 = 6;
+
+    /// `nic-driver`'s mode (`gs::program::mode`), which says what the packages among its peers are to it: the first of them drives
+    /// the network card. No package is named without one of these.
+    pub const LINK_CARD: u32 = 1;
+    /// ...and one of them, after the card's where there is one, drives the WiFi card.
+    pub const LINK_RADIO: u32 = 2;
 
     /// Reply status, one byte, so a caller can log the truth rather than assume success.
     pub const OK:      u8 = 0;

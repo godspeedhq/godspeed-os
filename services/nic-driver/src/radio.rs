@@ -159,6 +159,24 @@ impl Radio {
         r
     }
 
+    /// The radios of this machine: `own`, the board's, and a card an installed package drives (`docs/network-card-package.md` 7), then
+    /// the dongle's. Two are followed at most, so a board with both of the first does without the dongle, and says so.
+    pub(crate) fn of(ctx: &ServiceContext, own: Option<&'static str>) -> Self {
+        const DONGLE: &str = "wifi-usb";
+        let card = crate::package(ctx, crate::supcmd::LINK_RADIO);
+        if let Some(card) = card {
+            ctx.log_fmt(format_args!("nic-driver: {} drives the WiFi card - it carries the frames when the cable is out", card));
+        }
+        match (own, card) {
+            (Some(own), Some(card)) => {
+                ctx.log("nic-driver: this board has a radio of its own as well, so a USB dongle's is not followed");
+                Radio::with_other(own, card)
+            }
+            (Some(first), None) | (None, Some(first)) => Radio::with_other(first, DONGLE),
+            (None, None) => Radio::new(DONGLE),
+        }
+    }
+
     /// Ask `[0x10]` of the OTHER radio, leaving the current one's silence count and backoff as they were:
     /// a probe of a radio that is not there must not hold the current one down.
     ///

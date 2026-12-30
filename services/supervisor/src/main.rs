@@ -1129,6 +1129,27 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
             &contract_peers[..n]
         }
     };
+    // THE PACKAGE THAT DRIVES THE WIFI CARD, for the two that ask a radio: `nic-driver`, which sends the network's frames to it, and
+    // `ask`. A radio that does not run cannot be named to anybody, and `note_behind` starts `nic-driver` again when it does.
+    let radio = state.radio.get();
+    let mut with_radio: [&str; godspeed_supcmd::supcmd::MAX_SEND_PEERS] = [""; godspeed_supcmd::supcmd::MAX_SEND_PEERS];
+    let runs = matches!(name, installed::LINK | "ask" | "ask-net") && !radio.as_str().is_empty() && name_alive(ctx, radio.as_str());
+    let asks_radio = runs && table_peers.len() < with_radio.len();
+    if runs && !asks_radio {
+        ctx.log_fmt(format_args!("supervisor: {} has no room for one peer more, so it is not given the WiFi card {} drives", name, radio.as_str()));
+    }
+    let table_peers: &[&str] = if asks_radio {
+        let n = table_peers.len();
+        with_radio[..n].copy_from_slice(table_peers);
+        with_radio[n] = radio.as_str();
+        &with_radio[..n + 1]
+    } else { table_peers };
+    let mode = if name == installed::LINK {
+        use godspeed_supcmd::supcmd::{LINK_CARD, LINK_RADIO};
+        // Also when there was no room: ending it again would find no more.
+        state.radio_given.set(if runs { radio } else { check::Text::new() });
+        mode | if fronts { LINK_CARD } else { 0 } | if asks_radio { LINK_RADIO } else { 0 }
+    } else { mode };
     #[cfg(development)]
     let image = state.replaced.image(ctx, name).unwrap_or(image);
     let mut req = godspeed_sdk::service_context::SpawnRequest::new(image, name);
@@ -1373,6 +1394,11 @@ struct NameCapMap {
     /// The package `nic-driver` stands in front of (`installed::LINK`), by name: it is then started without its card and with that
     /// package as a peer. Read from the installed list on every pass, as `held` is, and empty for none.
     behind: core::cell::Cell<check::Text>,
+    /// The package that drives the WiFi card (`installed::Installed::radio_package`), by name, kept as `behind` is. `nic-driver` and
+    /// `ask` are given it as a peer.
+    radio: core::cell::Cell<check::Text>,
+    /// ...and the one `nic-driver` was started with.
+    radio_given: core::cell::Cell<check::Text>,
     /// Which built-ins start from an image on the disk, on a development image (`replace.rs`).
     #[cfg(development)]
     replaced: replace::Replaced,
@@ -1380,10 +1406,23 @@ struct NameCapMap {
 
 /// Write down which package `nic-driver` stands in front of ([`NameCapMap::behind`]). After every message handled, since one may
 /// have installed it or taken it away, and the next may be `nic-driver`'s own death.
-fn note_behind(map: &NameCapMap, inst: &installed::Installed) {
-    let mut t = check::Text::new();
-    let _ = core::fmt::Write::write_str(&mut t, inst.network_package().unwrap_or(""));
-    map.behind.set(t);
+///
+/// And which package is the radio. A program's peers are fixed when it starts, so a `nic-driver` that was started without this radio
+/// is ended here, once, and its death starts it with the radio: the network is away for a moment.
+fn note_behind(ctx: &ServiceContext, map: &NameCapMap, inst: &installed::Installed) {
+    let named = |name: Option<&str>| {
+        let mut t = check::Text::new();
+        let _ = core::fmt::Write::write_str(&mut t, name.unwrap_or(""));
+        t
+    };
+    map.behind.set(named(inst.network_package()));
+    let radio = named(inst.radio_package());
+    map.radio.set(radio);
+    let radio = radio.as_str();
+    if !radio.is_empty() && radio != map.radio_given.get().as_str() && name_alive(ctx, radio) && name_alive(ctx, installed::LINK) {
+        ctx.log_fmt(format_args!("supervisor: {} starts again, to be given the WiFi card that {} drives", installed::LINK, radio));
+        let _ = ctx.kill(installed::LINK);
+    }
 }
 
 /// THE BUILT-IN DRIVERS A SUPERVISOR DOES NOT START YET. One that was respawned finds packages already running, and
@@ -1432,6 +1471,8 @@ impl NameCapMap {
             owed: core::cell::Cell::new(0),
             held: core::cell::Cell::new(HeldBack::Nobody),
             behind: core::cell::Cell::new(check::Text::new()),
+            radio: core::cell::Cell::new(check::Text::new()),
+            radio_given: core::cell::Cell::new(check::Text::new()),
             #[cfg(development)]
             replaced: replace::Replaced::new(),
         }
@@ -3299,7 +3340,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     #[cfg(development)]
     if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
     name_map.held.set(inst.held_back(&ctx));
-    note_behind(&name_map, &inst);
+    note_behind(&ctx, &name_map, &inst);
 
     // Death-notification restart loop (H11 ph6; extended for fs + block-driver in Phase D).
     // The kernel enqueues the name of a dead restartable service to our endpoint; we respawn
@@ -3326,13 +3367,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             let sender = ctx.last_recv();
             handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &msg, sender);
             name_map.release_handoff(&ctx);
-            note_behind(&name_map, &inst);
+            note_behind(&ctx, &name_map, &inst);
         }
         inst.try_boot(&ctx);
         #[cfg(development)]
         if !inst.boot_pending() { name_map.replaced.settle(&ctx); }
         name_map.held.set(inst.held_back(&ctx));
-        note_behind(&name_map, &inst);
+        note_behind(&ctx, &name_map, &inst);
         // DRAIN WHAT IS ALREADY QUEUED, THEN SWEEP. The sweep ran after every single message, so after a
         // multi-kill it found the services whose notifications were still QUEUED behind this one, respawned
         // them, and logged "missed death notification" for each - and then each notification arrived and
@@ -3349,7 +3390,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             let sender = ctx.last_recv();
             handle_message(&ctx, &mut name_map, &mut usb, &mut events, &mut inst, &next, sender);
             name_map.release_handoff(&ctx);
-            note_behind(&name_map, &inst);
+            note_behind(&ctx, &name_map, &inst);
             drained += 1;
         }
         // Reconcile backstop: catch any managed service whose death notification never reached us - our

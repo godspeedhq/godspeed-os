@@ -55,7 +55,14 @@ const ASK_SECS: i64 = 3;
 /// and `ask` reported a slow `fs` as one that did not answer.
 const ASK_FS_SECS: i64 = 8;
 /// The radio drivers, by service name. A running one is asked; none running is a fact in itself.
-const RADIOS: [&str; 2] = ["wifi-driver", "wifi-usb"];
+const BUILT_IN_RADIOS: [&str; 2] = ["wifi-driver", "wifi-usb"];
+/// Those, and the package that drives a WiFi card, which the supervisor names to this program as a peer: the only peer it has with a `/`
+/// in its name.
+const RADIOS: usize = BUILT_IN_RADIOS.len() + 1;
+fn radio_drivers(ctx: &ServiceContext) -> [&'static str; RADIOS] {
+    let card = (0..).map_while(|i| gs::ipc::peer_name_at(ctx, i)).find(|p| p.contains('/')).unwrap_or("");
+    [BUILT_IN_RADIOS[0], card, BUILT_IN_RADIOS[1]]
+}
 /// The USB hosts a disk can be behind. Which one `block-driver` is behind is read from its capabilities,
 /// never assumed from the board. Only the hosts `block-driver` can be given (its contract's, granted while one reports
 /// a disk) and `ask` is given (`board::ASK_PEERS`): `ehci` is neither, so it is not asked (`backlog/fixed/82` A6).
@@ -394,36 +401,33 @@ fn answer(ctx: &ServiceContext, kind: Kind, event: know::Event, known: &[&str], 
     };
 
     // Each running radio driver's status.
-    let mut ssids = [[0u8; 64]; 2];
-    let mut ssid_lens = [0usize; 2];
-    let mut statuses = [Got::<Radio>::Absent, Got::<Radio>::Absent];
-    let mut present = [false; 2];
+    let drivers = radio_drivers(ctx);
+    let mut ssids = [[0u8; 64]; RADIOS];
+    let mut ssid_lens = [0usize; RADIOS];
+    let mut statuses = [const { Got::<Radio>::Absent }; RADIOS];
+    let mut present = [false; RADIOS];
     // Whether this row is given each running driver as a send peer (`RadioFact::given`): one it is not given is
     // not asked, and the answer says so.
-    let mut given = [true; 2];
+    let mut given = [true; RADIOS];
     if need_radios {
-        let (s0, s1) = ssids.split_at_mut(1);
-        let bufs = [&mut s0[0], &mut s1[0]];
-        let mut i = 0usize;
-        for buf in bufs {
-            if tt.live(RADIOS[i]) {
+        for (i, buf) in ssids.iter_mut().enumerate() {
+            if tt.live(drivers[i]) {
                 present[i] = true;
-                given[i] = gs::ipc::peer(ctx, RADIOS[i]).is_some();
-                if ask_radio_status && given[i] { statuses[i] = radio_status(ctx, RADIOS[i], buf, &mut ssid_lens[i]); }
+                given[i] = gs::ipc::peer(ctx, drivers[i]).is_some();
+                if ask_radio_status && given[i] { statuses[i] = radio_status(ctx, drivers[i], buf, &mut ssid_lens[i]); }
             }
-            i += 1;
         }
     }
-    let mut radios = [RadioFact { driver: "", status: Got::Absent, given: true }; 2];
+    let mut radios = [RadioFact { driver: "", status: Got::Absent, given: true }; RADIOS];
     let mut nr = 0usize;
-    for i in 0..2 {
+    for i in 0..RADIOS {
         if !present[i] { continue; }
         let status = match statuses[i] {
             Got::Yes(Radio::Up { associated, joined_secs, .. }) =>
                 Got::Yes(Radio::Up { associated, joined_secs, ssid: core::str::from_utf8(&ssids[i][..ssid_lens[i]]).unwrap_or("") }),
             other => other,
         };
-        radios[nr] = RadioFact { driver: RADIOS[i], status, given: given[i] };
+        radios[nr] = RadioFact { driver: drivers[i], status, given: given[i] };
         nr += 1;
     }
 

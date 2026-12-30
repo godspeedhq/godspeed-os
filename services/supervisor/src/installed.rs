@@ -105,6 +105,9 @@ impl DeviceGrant {
     }
 }
 
+/// The PCI class of a WiFi card, without its interface byte.
+const WIFI_CLASS: u32 = 0x0280;
+
 /// A device KIND in a device key, beside a PCI class, which is 24 bits and never reaches this bit.
 const KIND_KEY: u32 = 1 << 24;
 
@@ -133,6 +136,9 @@ struct Held {
 impl Held {
     /// Does [`LINK`] run in front of the package that holds this device?
     fn fronted(&self) -> bool { self.frames && self.from == Some(LINK) }
+
+    /// Is it a WiFi card whose package carries the network?
+    fn radio(&self) -> bool { self.frames && self.class.is_some_and(|c| c >> 8 == WIFI_CLASS) }
 
     /// Are these one device? By address where both are known, and by class, or by kind, where one is not: a device that
     /// could not be asked about is taken to be the same one, since two drivers on one device cost the machine.
@@ -265,6 +271,8 @@ fn name_hash(name: &str) -> u32 {
 }
 
 impl Entry {
+    /// Does it drive this machine's WiFi card for the network?
+    fn radio(&self) -> bool { self.device.is_some_and(|d| d.radio()) }
     fn name(&self) -> &str { core::str::from_utf8(&self.name[..self.nl]).unwrap_or("") }
     fn version(&self) -> &str { core::str::from_utf8(&self.version[..self.vl]).unwrap_or("") }
 }
@@ -510,6 +518,11 @@ impl Installed {
         self.e.iter().flatten().find(|x| x.device.is_some_and(|d| d.fronted())).map(|x| x.name())
     }
 
+    /// The package that drives this machine's WiFi card and carries the network over it, if one is installed.
+    pub fn radio_package(&self) -> Option<&str> {
+        self.e.iter().flatten().find(|x| x.radio()).map(|x| x.name())
+    }
+
     /// Is `driver`, a built-in driver, stood down because an installed package holds its device? The death notice,
     /// the reconcile sweep and the startup convergence all ask, so none of them starts it beside the package.
     pub fn holds(&self, driver: &str) -> bool {
@@ -648,7 +661,8 @@ impl Installed {
             out[n] = name.len() as u8;
             out[n + 1..n + 1 + name.len()].copy_from_slice(name);
             out[n + 1 + name.len()] = if x.app { 3 } else if x.utility { 2 } else { alive(ctx, x.name()) as u8 }
-                | if x.tells { godspeed_supcmd::supcmd::TELLS } else { 0 };
+                | if x.tells { godspeed_supcmd::supcmd::TELLS } else { 0 }
+                | if x.radio() { godspeed_supcmd::supcmd::RADIO } else { 0 };
             n += 2 + name.len();
             count += 1;
         }

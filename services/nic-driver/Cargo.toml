@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 godspeed = { path = "../../stdlib/rust" }
+godspeed-supcmd = { path = "../../lib/supcmd" }
 
 [features]
 # NOTE: there is no `genet-userspace` feature any more, and no in-kernel GENET driver for it to select

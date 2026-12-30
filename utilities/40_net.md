@@ -92,8 +92,8 @@ cable      up              -                     yes
 wifi       joined          home
 ```
 
-One row a link: the cable, then each radio whose service is running, `wifi` (the board's own) and `wifi-usb` (a
-dongle). The cable's state is `up` or `no cable`; a radio's is what `wifi hardware` shows. It pipes, with the columns
+One row a link: the cable, then each radio whose service is running, `wifi` (the board's own, or a card in it) and
+`wifi-usb` (a dongle). The cable's state is `up` or `no cable`; a radio's is what `wifi hardware` shows. It pipes, with the columns
 `link state network in_use`: `net list | where in_use=yes`.
 
 The machine chooses the link itself, the cable while it is in and WiFi when it is out (`56_wifi.md` 10). `net use`
@@ -111,7 +111,7 @@ is not saved: a reboot, or a restart of `nic-driver`, is back to `auto`. While i
 forgotten one is not taken for a slow cable.
 
 There is no `net use cable`, because `auto` already uses the cable whenever it is in. With two radios, which one is used
-is `wifi hardware use onboard|usb`.
+is `wifi hardware use onboard|card|usb`.
 
 ## 2c. `net listen`
 

@@ -704,6 +704,10 @@ pub fn serve<'s>(
                         done.scan.count(),
                         why
                     ));
+                    if done.scan.dropped > 0 {
+                        say_fmt(ctx, who, format_args!(
+                            "the list was full: {} answer(s) from networks not in it were not kept", done.scan.dropped));
+                    }
                     cache = Some(Cache { scan: done.scan, at_secs: gs::task::epoch_secs_monotonic(ctx) });
                     sweep_failed = false;
                 }

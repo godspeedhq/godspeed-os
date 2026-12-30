@@ -490,7 +490,9 @@ pub struct ShellCtx {
     wifi_down_reason: core::cell::Cell<u8>,
     /// The radio service this `wifi` command is talking to (`RADIOS`), found once per command by
     /// `cmd_wifi`, because finding it is a walk of every task slot and one command asks many times.
-    wifi_radio: core::cell::Cell<&'static str>,
+    wifi_radio: core::cell::Cell<Radio>,
+    /// The installed package that drives a WiFi card here, as the supervisor named it when a radio was last looked for (`find_radio`).
+    wifi_card: core::cell::Cell<Option<HwText<PACKAGE_NAME>>>,
     /// The audio request correlation tag (see `audio_ask`). Its own counter, as `wifi_tag` has.
     audio_tag: core::cell::Cell<u8>,
     /// The job table: what `background` started, what `jobs` lists, what `foreground` attaches to.
@@ -730,7 +732,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         offer_b: core::cell::Cell::new(false),
         wifi_tag: core::cell::Cell::new(0),
         wifi_down_reason: core::cell::Cell::new(0),
-        wifi_radio: core::cell::Cell::new(RADIOS[0]),
+        wifi_radio: core::cell::Cell::new(Radio::Board),
+        wifi_card: core::cell::Cell::new(None),
         audio_tag: core::cell::Cell::new(0),
         jobs: core::cell::RefCell::new(JobTable::new()),
         typeahead: core::cell::RefCell::new(TypeAhead::new()),
@@ -1552,7 +1555,7 @@ const SUBCMD_SECOND: &[(&str, &str, &[&str])] = &[
     ("trace",  "chain",        CHAOS_RESTARTABLE),
     ("wifi",   "radio",        &["on", "off", "powercycle"]),
     // The radios by name (`wifi_radio_service`), and `use` to choose between them.
-    ("wifi",   "hardware",     &["onboard", "usb", "use"]),
+    ("wifi",   "hardware",     &["onboard", "card", "usb", "use"]),
     ("audio",  "off",          &["hard"]),
     ("remote", "on",           &["port"]),
     ("remote", "keys",         &["add", "wait", "remove"]),
@@ -1589,10 +1592,10 @@ fn complete_wifi_stored(ctx: &ShellCtx, line: &mut Line, tok_start: usize) -> bo
         Some(radio) => {
             let t0 = gs::driver::wait::Since::now(ctx);
             // quit-ok: Tab is a key, not a command: 1.5 s at most, and the second ask below only for a send that never left
-            match ctx.request_with_reply_ms_sifted(radio, &msg, 1500, ours) {
+            match ctx.request_with_reply_ms_sifted(&radio, &msg, 1500, ours) {
                 Some(r) => Some(r),
-                None if !t0.passed(ctx, gs::driver::wait::Budget::ms(250)) && gs::cap::reacquire(ctx, radio) =>
-                    ctx.request_with_reply_ms_sifted(radio, &msg, 1500, ours),
+                None if !t0.passed(ctx, gs::driver::wait::Budget::ms(250)) && gs::cap::reacquire(ctx, &radio) =>
+                    ctx.request_with_reply_ms_sifted(&radio, &msg, 1500, ours),
                 None => None,
             }
         }
@@ -8634,7 +8637,7 @@ fn build_machine_table(ctx: &ShellCtx, failed: &mut bool) -> Option<Table> {
             i += 2 + l;
             if state & supcmd::TELLS == 0 { continue; }
             let shown = core::str::from_utf8(name).unwrap_or("");
-            if state & !supcmd::TELLS != 1 {
+            if state & supcmd::STATE != 1 {
                 *failed = true;
                 term::println_fmt(ctx, format_args!("about: {} is installed and not running", shown));
             } else if n == ASKED {
@@ -10568,15 +10571,15 @@ fn build_hw_tree(ctx: &ShellCtx, f: &HwFacts) -> Table {
 /// already on the stack `hardware report | write` ran off the end of it on the Pi 4 (`backlog/fixed/169`).
 #[inline(never)]
 fn hw_firmware_records(ctx: &ShellCtx) -> Table {
-    let mut said = [None; RADIOS.len()];
+    let mut said = [None; RADIOS];
     let was = ctx.wifi_radio.get();
-    for (i, &svc) in RADIOS.iter().enumerate() {
-        if slot_of(ctx, svc).is_none() { continue; }
+    look_for_card(ctx);
+    for (i, svc) in radios_running(ctx) {
         ctx.wifi_radio.set(svc);
         said[i] = Some(hw_firmware_ask(ctx));
     }
     ctx.wifi_radio.set(was);
-    build_hw_firmware(&said)
+    build_hw_firmware(&radios(ctx), &said)
 }
 
 /// The `chip` and `firmware` facts of the radio `wifi_ask` is pointed at.
@@ -10609,12 +10612,12 @@ fn hw_firmware_ask(ctx: &ShellCtx) -> (HwText<48>, HwText<96>) {
 }
 
 #[inline(never)]
-fn build_hw_firmware(said: &[Option<(HwText<48>, HwText<96>)>; RADIOS.len()]) -> Table {
+fn build_hw_firmware(radios: &[Option<Radio>; RADIOS], said: &[Option<(HwText<48>, HwText<96>)>; RADIOS]) -> Table {
     let mut t = Table::new(&["device", "driver", "chip", "firmware"]);
-    for (i, &svc) in RADIOS.iter().enumerate() {
-        let Some((chip, fw)) = &said[i] else { continue };
+    for (svc, said) in radios.iter().zip(said) {
+        let (Some(svc), Some((chip, fw))) = (svc, said) else { continue };
         let row = [
-            t.intern(if i == 0 { b"onboard" } else { b"usb" }),
+            t.intern(wifi_wire::radio_name(svc).as_bytes()),
             t.intern(svc.as_bytes()),
             t.intern(chip.as_str().as_bytes()),
             t.intern(fw.as_str().as_bytes()),
@@ -12728,12 +12731,73 @@ fn cmd_remote(ctx: &ShellCtx, cwd: &Cwd, arg: &str, out: &mut Out) -> Result<(),
 /// (`docs/wifi.md`), then a USB dongle's (`docs/wifi-usb.md`). Each answers the same protocol through the
 /// same serve loop (`godspeed_wifi::serve`), so which one is running is the only thing this shell needs
 /// to know. On a machine with BOTH, `wifi hardware use` chooses (`radio_in_use`).
-const RADIOS: [&str; 2] = ["wifi-driver", "wifi-usb"];
+///
+/// Between the two, a card in the machine that an installed package drives, under the package's own name: the supervisor says which
+/// package that is (`supcmd::RADIO`, `docs/network-card-package.md` 7).
+#[derive(Clone, Copy)]
+enum Radio {
+    Board,
+    Card(HwText<PACKAGE_NAME>),
+    Dongle,
+}
 
-/// The first of `RADIOS` with a live task, if any. A walk of every task slot (`slot_of`), so a command
+/// Room for `publisher/name`, as long as the supervisor keeps one.
+const PACKAGE_NAME: usize = 80;
+
+impl core::ops::Deref for Radio {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            Radio::Board => "wifi-driver",
+            Radio::Card(name) => name.as_str(),
+            Radio::Dongle => "wifi-usb",
+        }
+    }
+}
+
+impl core::fmt::Display for Radio {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.pad(self) }
+}
+
+impl PartialEq for Radio {
+    fn eq(&self, other: &Radio) -> bool { **self == **other }
+}
+
+/// Every radio this machine could have, in the order they are asked. The card's name is the one last looked up ([`look_for_card`]).
+fn radios(ctx: &ShellCtx) -> [Option<Radio>; RADIOS] {
+    [Some(Radio::Board), ctx.wifi_card.get().map(Radio::Card), Some(Radio::Dongle)]
+}
+const RADIOS: usize = 3;
+
+/// Those of them that run, each with its place in the order. A walk of the task slots for each.
+fn radios_running(ctx: &ShellCtx) -> impl Iterator<Item = (usize, Radio)> + '_ {
+    radios(ctx).into_iter().enumerate().filter_map(|(i, r)| Some((i, r?))).filter(|(_, r)| slot_of(ctx, r).is_some())
+}
+
+/// Ask the supervisor which installed package drives a WiFi card here. Asked again for each command, since one may have been installed or
+/// taken away since. A supervisor that does not answer leaves the last answer standing.
+fn look_for_card(ctx: &ShellCtx) {
+    use godspeed_supcmd::supcmd;
+    let Some(reply) = hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::INSTALLED]) else { return };
+    let b = reply.payload_bytes();
+    let mut card = None;
+    let mut i = 2usize;
+    for _ in 0..b.get(1).copied().unwrap_or(0) {
+        let Some(l) = b.get(i).map(|&l| l as usize) else { break };
+        let (Some(name), Some(&state)) = (b.get(i + 1..i + 1 + l), b.get(i + 1 + l)) else { break };
+        i += 2 + l;
+        if state & supcmd::RADIO != 0 {
+            card = core::str::from_utf8(name).ok().map(|n| HwText::of(format_args!("{}", n)));
+        }
+    }
+    ctx.wifi_card.set(card);
+}
+
+/// The first radio with a live task, if any. A question to the supervisor and a walk of every task slot, so a command
 /// asks once and keeps the answer in `ShellCtx::wifi_radio`.
-fn find_radio(ctx: &ShellCtx) -> Option<&'static str> {
-    RADIOS.iter().copied().find(|r| slot_of(ctx, r).is_some())
+fn find_radio(ctx: &ShellCtx) -> Option<Radio> {
+    look_for_card(ctx);
+    radios_running(ctx).next().map(|(_, r)| r)
 }
 
 /// `wifi` - join and inspect a wireless network (`utilities/56_wifi.md` is the surface; `docs/wifi.md` the
@@ -12812,7 +12876,7 @@ fn cmd_wifi(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> 
     if let Some(rest) = arg.strip_prefix("hardware ") {
         let rest = rest.trim();
         if rest == "use" {
-            out.line_fmt(ctx, format_args!("wifi: usage: wifi hardware use <radio>  (onboard or usb - wifi hardware lists them)"));
+            out.line_fmt(ctx, format_args!("wifi: usage: wifi hardware use <radio>  (onboard, card or usb - wifi hardware lists them)"));
             return Err(ShellError::Unknown);
         }
         if let Some(name) = rest.strip_prefix("use ") {
@@ -12846,8 +12910,8 @@ fn cmd_wifi(ctx: &ShellCtx, arg: &str, out: &mut Out) -> Result<(), ShellError> 
             // Say WHY rather than only what, so a reader on a board that HAS a radio knows where to
             // look. Asking is never an error (`utilities/56_wifi.md` section 5), so this is Ok.
             out.line_fmt(ctx, format_args!(
-                "  (neither `{}` nor `{}` is running - this machine has no radio, or none is driven yet)",
-                RADIOS[0], RADIOS[1]));
+                "  (neither `{}` nor `{}` is running, nor a package that drives a WiFi card: there is no radio, or none is driven yet)",
+                Radio::Board, Radio::Dongle));
             Ok(())
         }
         Some(radio) => {
@@ -12981,14 +13045,14 @@ fn wifi_ask(ctx: &ShellCtx, req: &[u8], max_ms: u64) -> Option<Message> {
     // that failed (no send slot, or a dead driver), never a deadline.
     // With the `[q] quit` notice once it lingers (`ask_sifted_quittable`); `q` returns nothing, and the
     // request is owed like any other that left and was not answered.
-    let attempt = || ask_sifted_quittable(ctx, ctx.wifi_radio.get(), &msg, max_ms, &noticed,
+    let attempt = || ask_sifted_quittable(ctx, &ctx.wifi_radio.get(), &msg, max_ms, &noticed,
                                           |m| wifi_sift(ctx, m, Some(tag)));
     let (mut got, mut left) = attempt();
     if !left && !ctx.quit.get() {
         // Reacquire and send ONCE - nothing is in flight to a live driver, so this is a first request, not
         // a repeat. A respawned driver owes nothing: its dead predecessor's answers will never come.
         ctx.wifi_owed.set(0);
-        if !gs::cap::reacquire(ctx, ctx.wifi_radio.get()) {
+        if !gs::cap::reacquire(ctx, &ctx.wifi_radio.get()) {
             return None;
         }
         (got, left) = attempt();
@@ -13144,13 +13208,13 @@ fn wifi_ask_keys(ctx: &ShellCtx, req: &[u8], hint_secs: i64, max_secs: i64, on_l
     let msg = wifi_tagged(req, tag);
     let ask = || {
         let t0 = gs::driver::wait::Since::now(ctx);
-        let out = ctx.request_with_reply_keyhint_sifted_keeping(ctx.wifi_radio.get(), &msg, hint_secs, max_secs,
+        let out = ctx.request_with_reply_keyhint_sifted_keeping(&ctx.wifi_radio.get(), &msg, hint_secs, max_secs,
             ServiceContext::QUIT_KEYS, &on_linger, |m| wifi_sift(ctx, m, Some(tag)),
             &|| ctx.raw_key(), &|b| ctx.keep_key(b));
         (out, !t0.passed(ctx, gs::driver::wait::Budget::ms(250)))
     };
     let (mut outcome, mut at_once) = ask();
-    if matches!(outcome, ReqOutcome::Timeout) && at_once && gs::cap::reacquire(ctx, ctx.wifi_radio.get()) {
+    if matches!(outcome, ReqOutcome::Timeout) && at_once && gs::cap::reacquire(ctx, &ctx.wifi_radio.get()) {
         ctx.wifi_owed.set(0);
         (outcome, at_once) = ask();
     }
@@ -13324,7 +13388,7 @@ fn wifi_not_answering(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 fn wifi_kill_driver(ctx: &ShellCtx) -> Result<(), ShellError> {
     ctx.wifi_owed.set(0);
     let _ = wifi_drain_stale(ctx);
-    cmd_kill(ctx, ctx.wifi_radio.get())
+    cmd_kill(ctx, &ctx.wifi_radio.get())
 }
 
 /// The states in which nothing can be asked of the radio (down, off, powered off), said the same way by
@@ -13674,18 +13738,15 @@ struct WifiHw {
 /// first running one. `nic-driver`'s bridge follows the same choice from the radios' own answers
 /// (`radio.rs`, `with_other`), so this row and the bridge agree. A radio that does not answer is still a
 /// row, saying so: a running service IS a radio this machine has.
-fn wifi_hardware_rows(ctx: &ShellCtx) -> [Option<WifiHw>; 2] {
+fn wifi_hardware_rows(ctx: &ShellCtx) -> [Option<WifiHw>; RADIOS] {
     use wifi_wire::*;
     const REPLY_MS: u64 = 3000;
-    let mut rows: [Option<WifiHw>; 2] = [None, None];
+    let mut rows: [Option<WifiHw>; RADIOS] = [const { None }; RADIOS];
     let using = radio_in_use(ctx);
-    for (i, &svc) in RADIOS.iter().enumerate() {
-        if slot_of(ctx, svc).is_none() {
-            continue;
-        }
+    for (i, svc) in radios_running(ctx) {
         ctx.wifi_radio.set(svc);
         let mut row = WifiHw {
-            radio: radio_name(svc),
+            radio: radio_name(&svc),
             chip: [0; HW_TEXT_MAX], chip_len: 0, bus: [0; HW_TEXT_MAX], bus_len: 0,
             state: "not answering", network: [0; SSID_MAX], network_len: 0, in_use: using == Some(svc),
         };
@@ -13733,7 +13794,7 @@ fn wifi_hardware_rows(ctx: &ShellCtx) -> [Option<WifiHw>; 2] {
             break;
         }
     }
-    ctx.wifi_radio.set(RADIOS[0]);
+    ctx.wifi_radio.set(Radio::Board);
     rows
 }
 
@@ -13744,8 +13805,8 @@ fn wifi_hardware(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
     if rows.iter().all(|r| r.is_none()) {
         out.line_fmt(ctx, format_args!("no wireless radio on this machine"));
         out.line_fmt(ctx, format_args!(
-            "  (neither `{}` nor `{}` is running - this machine has no radio, or none is driven yet)",
-            RADIOS[0], RADIOS[1]));
+            "  (neither `{}` nor `{}` is running, nor a package that drives a WiFi card: there is no radio, or none is driven yet)",
+            Radio::Board, Radio::Dongle));
         return Ok(());
     }
     out.line_fmt(ctx, format_args!("{:<9}  {:<14}  {:<10}  {:<13}  {:<20}  {}", "RADIO", "CHIP", "BUS", "STATE", "NETWORK", "IN USE"));
@@ -13765,18 +13826,14 @@ fn wifi_hardware(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
 /// choice in `/system/shared/wifi/radio`), else the first running one in `RADIOS` order - which is also what a choice of
 /// a radio that is not running falls back to (`utilities/56_wifi.md` 11). With one radio running nothing
 /// is asked.
-fn radio_in_use(ctx: &ShellCtx) -> Option<&'static str> {
+fn radio_in_use(ctx: &ShellCtx) -> Option<Radio> {
     use wifi_wire::*;
     let first = find_radio(ctx)?;
-    let running = RADIOS.iter().filter(|r| slot_of(ctx, r).is_some()).count();
-    if running < 2 {
+    if radios_running(ctx).count() < 2 {
         return Some(first);
     }
     let mut found = None;
-    for &svc in RADIOS.iter() {
-        if slot_of(ctx, svc).is_none() {
-            continue;
-        }
+    for (_, svc) in radios_running(ctx) {
         ctx.wifi_radio.set(svc);
         if let Some(r) = wifi_ask(ctx, &[OP_USE], 1500) {
             if r.payload_bytes() == [OK, USE_THIS] {
@@ -13785,7 +13842,7 @@ fn radio_in_use(ctx: &ShellCtx) -> Option<&'static str> {
             }
         }
     }
-    ctx.wifi_radio.set(RADIOS[0]);
+    ctx.wifi_radio.set(Radio::Board);
     found.or(Some(first))
 }
 
@@ -13818,8 +13875,8 @@ const RADIO_FILE: &[u8] = godspeed_wifi::keyfile::RADIO_PATH;
 /// recorded.
 fn wifi_hardware_use(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), ShellError> {
     use wifi_wire::*;
-    let svc = match wifi_radio_service(name) {
-        Some(s) if slot_of(ctx, s).is_some() => s,
+    let svc = match wifi_radio_service(ctx, name) {
+        Some(s) if slot_of(ctx, &s).is_some() => s,
         _ => {
             out.line_fmt(ctx, format_args!("wifi: no radio called '{}' - wifi hardware lists them", name));
             return Err(ShellError::Unknown);
@@ -13830,7 +13887,7 @@ fn wifi_hardware_use(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), Sh
         out.line_fmt(ctx, format_args!("wifi: {} is already the radio in use", name));
         return Ok(());
     }
-    let cur_name = cur.map(radio_name).unwrap_or("none");
+    let cur_name = cur.map(|r| radio_name(&r)).unwrap_or("none");
     // 1. The chosen radio joins the network the one in use is on, before anything moves.
     let net = cur.and_then(|c| {
         ctx.wifi_radio.set(c);
@@ -13844,7 +13901,7 @@ fn wifi_hardware_use(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), Sh
             out.line_fmt(ctx, format_args!("wifi: joining {} on {} first - {} keeps the link until it has",
                 wifi_ssid_text(&ssid[..len], &mut shown), name, cur_name));
             if wifi_join(ctx, out, &ssid[..len], &[]).is_err() {
-                ctx.wifi_radio.set(RADIOS[0]);
+                ctx.wifi_radio.set(Radio::Board);
                 out.line_fmt(ctx, format_args!("wifi: {} did not join, so nothing changed - {} is still the radio in use", name, cur_name));
                 return Err(ShellError::Unknown);
             }
@@ -13859,7 +13916,7 @@ fn wifi_hardware_use(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), Sh
         godspeed_wifi::keyfile::make_dir(ctx) && sh_write_within(ctx, RADIO_FILE, name.as_bytes(), 4)
     };
     if !recorded {
-        ctx.wifi_radio.set(RADIOS[0]);
+        ctx.wifi_radio.set(Radio::Board);
         out.line_fmt(ctx, format_args!("wifi: /system/shared/wifi/radio could not be written - nothing changed; {} is still the radio in use", cur_name));
         return Err(ShellError::Unknown);
     }
@@ -13868,18 +13925,16 @@ fn wifi_hardware_use(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), Sh
     req[0] = OP_USE;
     req[1] = told.len() as u8;
     req[2..2 + told.len()].copy_from_slice(told);
-    for &r in RADIOS.iter() {
-        if slot_of(ctx, r).is_some() {
-            ctx.wifi_radio.set(r);
-            let _ = wifi_ask(ctx, &req[..2 + told.len()], 1500);
-        }
+    for (_, r) in radios_running(ctx) {
+        ctx.wifi_radio.set(r);
+        let _ = wifi_ask(ctx, &req[..2 + told.len()], 1500);
     }
     // 3. The radio that was in use leaves its network and stays up.
     if let (Some(c), Some(_)) = (cur, net) {
         ctx.wifi_radio.set(c);
         let _ = wifi_leave(ctx, out);
     }
-    ctx.wifi_radio.set(RADIOS[0]);
+    ctx.wifi_radio.set(Radio::Board);
     out.line_fmt(ctx, format_args!(
         "wifi: {} is the radio in use{} - the wifi verbs address it, and it carries the link when the cable is out (nic-driver follows within a few seconds)",
         name, if default == Some(svc) { " (the default; /system/shared/wifi/radio removed)" } else { "" }));
@@ -13887,12 +13942,9 @@ fn wifi_hardware_use(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), Sh
 }
 
 /// The service behind a radio's name in `wifi hardware` (`wifi_hardware_rows` names them).
-fn wifi_radio_service(name: &str) -> Option<&'static str> {
-    match name {
-        "onboard" => Some(RADIOS[0]),
-        "usb" => Some(RADIOS[1]),
-        _ => None,
-    }
+fn wifi_radio_service(ctx: &ShellCtx, name: &str) -> Option<Radio> {
+    look_for_card(ctx);
+    radios(ctx).into_iter().flatten().find(|r| wifi_wire::radio_name(r) == name)
 }
 
 /// `wifi hardware <radio>`: one radio in full (`utilities/56_wifi.md` 11a) - labelled lines, as `wifi info`
@@ -13900,8 +13952,8 @@ fn wifi_radio_service(name: &str) -> Option<&'static str> {
 /// (`wire::OP_HARDWARE_DETAIL`), in the order `wire::DETAIL_LABELS` lists them, then its state.
 fn wifi_hardware_one(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), ShellError> {
     use wifi_wire::*;
-    let svc = match wifi_radio_service(name) {
-        Some(s) if slot_of(ctx, s).is_some() => s,
+    let svc = match wifi_radio_service(ctx, name) {
+        Some(s) if slot_of(ctx, &s).is_some() => s,
         _ => {
             out.line_fmt(ctx, format_args!("wifi: no radio called '{}' - wifi hardware lists them", name));
             return Err(ShellError::Unknown);
@@ -13911,7 +13963,7 @@ fn wifi_hardware_one(ctx: &ShellCtx, out: &mut Out, name: &str) -> Result<(), Sh
     let row = rows.iter().flatten().find(|r| r.radio == name);
     ctx.wifi_radio.set(svc);
     let reply = wifi_ask(ctx, &[OP_HARDWARE_DETAIL], 3000);
-    ctx.wifi_radio.set(RADIOS[0]);
+    ctx.wifi_radio.set(Radio::Board);
     out.line_fmt(ctx, format_args!("{:<10} {}", "radio", name));
     out.line_fmt(ctx, format_args!("{:<10} {}", "driver", svc));
     match reply.as_ref().map(|m| m.payload_bytes()) {
@@ -14039,6 +14091,8 @@ fn wifi_list_fetch(ctx: &ShellCtx, out: &mut Out) -> Result<Message, ShellError>
 #[inline(never)]
 fn build_wifi_table(ctx: &ShellCtx) -> Option<Table> {
     use wifi_wire::*;
+    // The radio in use, as every `wifi` verb asks for first: a pipe comes here without going through them.
+    if let Some(radio) = radio_in_use(ctx) { ctx.wifi_radio.set(radio); }
     let r = wifi_list_fetch(ctx, &mut Out::Console).ok()?;
     let p = r.payload_bytes();
     let count = p.get(1).copied().unwrap_or(0) as usize;
@@ -14260,7 +14314,7 @@ fn wifi_debug(ctx: &ShellCtx, out: &mut Out, sub: &str) -> Result<(), ShellError
             if sub == "" || sub == "transport" {
                 // The bus is the radio's: a USB dongle's driver is `wifi-usb`, the onboard radios are
                 // on SDIO. The SDIO function layout this printed is one chip's (`backlog/fixed/80` H13).
-                out.line_fmt(ctx, format_args!("{}", if ctx.wifi_radio.get() == "wifi-usb" { "usb" } else { "sdio" }));
+                out.line_fmt(ctx, format_args!("{}", match ctx.wifi_radio.get() { Radio::Board => "sdio", Radio::Card(_) => "pci", Radio::Dongle => "usb" }));
                 out.line_fmt(ctx, format_args!("  tx_bytes  {}", word(p, 10)));
                 out.line_fmt(ctx, format_args!("  rx_bytes  {}", word(p, 11)));
                 out.line_fmt(ctx, format_args!("  rx_ctrl   {}", word(p, 4)));
@@ -14451,11 +14505,9 @@ fn wifi_forget(ctx: &ShellCtx, out: &mut Out, ssid: &str) -> Result<(), ShellErr
     // The other radio too: both read and write `/system/shared/wifi/keys`, and one that still held the key would put it
     // back in the file on its next save (`godspeed_wifi::keyfile::save`).
     let asked = ctx.wifi_radio.get();
-    for &other in RADIOS.iter() {
-        if other != asked && slot_of(ctx, other).is_some() {
-            ctx.wifi_radio.set(other);
-            let _ = wifi_ask(ctx, &req, REPLY_MS);
-        }
+    for (_, other) in radios_running(ctx).filter(|(_, r)| *r != asked) {
+        ctx.wifi_radio.set(other);
+        let _ = wifi_ask(ctx, &req, REPLY_MS);
     }
     ctx.wifi_radio.set(asked);
     let p = r.payload_bytes();
@@ -14802,7 +14854,7 @@ fn wifi_powercycle_watch(ctx: &ShellCtx, out: &mut Out, verb: &str) -> WatchOutc
                         asked_use = true;
                         if let Some(u) = wifi_ask(ctx, &[OP_USE], POLL_MS) {
                             if u.payload_bytes() == [OK, USE_NOT] {
-                                let me = radio_name(ctx.wifi_radio.get());
+                                let me = radio_name(&ctx.wifi_radio.get());
                                 out.line_fmt(ctx, format_args!(
                                     "{} succeeded - the radio is up, and does not rejoin: /system/shared/wifi/radio chooses the other radio. `wifi hardware use {}` makes this one the one in use",
                                     verb, me));
@@ -15187,8 +15239,9 @@ fn net_list_rows(ctx: &ShellCtx, mut f: impl FnMut(&str, &str, &[u8], bool)) -> 
     let l = net_links(ctx, &[11])?;
     f("cable", if l.cable { "up" } else if nic_undriven(ctx) { "no driver" } else { "no cable" }, &[], l.carrier == 1);
     for (i, r) in wifi_hardware_rows(ctx).iter().enumerate() {
-        // In `RADIOS` order: the board's own, then the dongle.
-        let (name, carrier) = if i == 0 { ("wifi", 2) } else { ("wifi-usb", 3) };
+        // In `radios` order: the board's own, a card, then the dongle. `nic-driver` names the first two alike, and a board with
+        // both has never been seen.
+        let (name, carrier) = if i < 2 { ("wifi", 2) } else { ("wifi-usb", 3) };
         if let Some(r) = r { f(name, r.state, &r.network[..r.network_len], l.carrier == carrier); }
     }
     Ok(l)
@@ -15235,8 +15288,8 @@ fn net_use(ctx: &ShellCtx, which: &str, out: &mut Out) -> Result<(), ShellError>
             term::println(ctx, "net: `net use auto` uses the cable whenever it is in - there is no other way to choose it");
             return Err(ShellError::Unknown);
         }
-        "wifi-usb" | "usb" | "onboard" => {
-            term::println(ctx, "net: which radio is `wifi hardware use onboard|usb`; `net use wifi` then sends the frames over it");
+        "wifi-usb" | "usb" | "onboard" | "card" => {
+            term::println(ctx, "net: which radio is `wifi hardware use onboard|card|usb`; `net use wifi` then sends the frames over it");
             return Err(ShellError::Unknown);
         }
         _ => {
@@ -21304,7 +21357,7 @@ fn installed_utility(ctx: &ShellCtx, cmd: &str) -> Option<(String8L, bool)> {
     for _ in 0..b[1] {
         let l = *b.get(i)? as usize;
         let name = b.get(i + 1..i + 1 + l)?;
-        let state = *b.get(i + 1 + l)? & !supcmd::TELLS;
+        let state = *b.get(i + 1 + l)? & supcmd::STATE;
         i += 2 + l;
         if state != installed_state::UTILITY && state != installed_state::APP { continue; }
         let n = core::str::from_utf8(name).unwrap_or("");

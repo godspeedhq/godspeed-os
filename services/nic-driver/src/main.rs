@@ -41,6 +41,7 @@ use godspeed::driver::wait::{self, Budget};
 use godspeed::{ipc::Message, ServiceContext};
 use godspeed::driver::{Arena, Part, Registers};
 use godspeed::driver::device::soc_nic;
+use godspeed_supcmd::supcmd;
 
 /// The Pi 4's on-board GENET MAC, driven from HERE instead of from the kernel (Commandment I).
 ///
@@ -651,12 +652,12 @@ fn realtek_serve(ctx: &ServiceContext, mmio: &Registers, arena: &Parts, reset_ok
 
     // THE RADIO AS THE LINK'S SECOND BACKEND (`docs/wifi-usb.md` 39): the USB WiFi dongle's service,
     // `wifi-usb`, reached over the same frame ops as on the Pi 2, Pi 4 and VisionFive, with the same rule
-    // - the cable always wins. Included by path, as those three include it. A PC has no onboard radio, so
-    // there is no second radio to follow (`Radio::new`, not `with_other`).
+    // - the cable always wins. Included by path, as those three include it. A PC has no radio of its own; a
+    // package may drive a card in it (`Radio::of`).
     #[path = "radio.rs"]
     mod radio;
     use radio::{Carrier, Radio};
-    let mut radio = Radio::new("wifi-usb");
+    let mut radio = Radio::of(ctx, None);
     let mut carrier = Carrier::None;
     let mut radio_tx_fail: u32 = 0;
     let mut clock = AskClock::new(ctx);
@@ -1170,6 +1171,8 @@ fn bridge_main(ctx: ServiceContext, card: &'static str) -> ! {
     // card's memory: net-stack waits a second for this service, and is not to be held by a package that stopped.
     let card_secs: i64 = if card == "dwc2" { 10 } else { 1 };
     let ask_card = |ctx: &ServiceContext, msg: &Message| -> Option<Message> {
+        // No wired card at all: there is nobody to ask.
+        if card.is_empty() { return None; }
         // Bounded on the lean await: a dwc2 that is alive but silent hung this driver, net-stack
         // behind it, and the shell behind that.
         // The op we asked about. Every reply is tagged with it (see `net_dispatch` in dwc2), which is
@@ -1360,7 +1363,7 @@ fn bridge_main(ctx: ServiceContext, card: &'static str) -> ! {
             // Says who drives it: "kernel NIC up" once sent a reader looking for a backend this service does not have.
             "nic-driver: NIC up, driven by {}  MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}  link {}",
             card, info[0], info[1], info[2], info[3], info[4], info[5], if info[6] != 0 { "UP" } else { "down" }));
-    } else {
+    } else if !card.is_empty() {
         ctx.log_fmt(format_args!("nic-driver: {} has no card to give YET - serving empty replies and asking again on every request", card));
     }
     ctx.log("nic-driver: serving frame interface");
@@ -1374,9 +1377,9 @@ fn bridge_main(ctx: ServiceContext, card: &'static str) -> ! {
     use radio::{Carrier, Radio, CABLE_RECHECK_MS};
     // A board with a radio of its own follows whichever of the two is in use, as that board's own backend does.
     #[cfg(any(nic_genet, nic_dwmac))]
-    let mut radio = Radio::with_other("wifi-driver", "wifi-usb");
+    let mut radio = Radio::of(&ctx, Some("wifi-driver"));
     #[cfg(not(any(nic_genet, nic_dwmac)))]
-    let mut radio = Radio::new("wifi-usb");
+    let mut radio = Radio::of(&ctx, None);
     let mut carrier = Carrier::None;
     let mut radio_tx_fail: u32 = 0;
     // The cable: the USB ethernet's own link bit (`dev_info`), re-read at most every `CABLE_RECHECK_MS`
@@ -1528,6 +1531,16 @@ fn bridge_main(ctx: ServiceContext, card: &'static str) -> ! {
     }
 }
 
+/// The installed package that is `what` to this service ([`supcmd::LINK_CARD`], [`supcmd::LINK_RADIO`]), by name. Only a package's name
+/// has a `/` in it, only the supervisor names this service's peers, and only it says, by the mode it starts this service in, which of
+/// them is which: the card's comes first.
+fn package(ctx: &ServiceContext, what: u32) -> Option<&'static str> {
+    let given = godspeed::program::mode(ctx);
+    if given & what == 0 { return None; }
+    let before = usize::from(what == supcmd::LINK_RADIO && given & supcmd::LINK_CARD != 0);
+    (0..).map_while(|i| godspeed::ipc::peer_name_at(ctx, i)).filter(|p| p.contains('/')).nth(before)
+}
+
 #[allow(unsafe_code)] // the exported entry symbol - see the crate attribute
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
@@ -1539,10 +1552,9 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     godspeed::trace::as_name(&ctx, "nic-driver");
     ctx.log("nic-driver: starting");
 
-    // ---- A PACKAGE DRIVES THE CARD. The supervisor then starts this service without one, and with that package as a peer. Only a
-    // package's name has a `/` in it, and only the supervisor names this service's peers, so nobody else can put a program here.
-    if let Some(package) = (0..).map_while(|i| godspeed::ipc::peer_name_at(&ctx, i)).find(|p| p.contains('/')) {
-        bridge_main(ctx, package);
+    // ---- A PACKAGE DRIVES THE CARD. The supervisor then starts this service without one, and with that package as a peer.
+    if let Some(card) = package(&ctx, supcmd::LINK_CARD) {
+        bridge_main(ctx, card);
     }
 
     // ---- WHICH MAC IS ON THIS BOARD, asked of the board and never of the instruction set.
@@ -1585,6 +1597,12 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     #[cfg(nic_usb_bridge)]
     if vendor_device == 0 {
         bridge_main(ctx, "dwc2");
+    }
+
+    // Only a WiFi card is driven here, and no card with a cable: the radio's frames are all there is to carry.
+    if vendor_device != E1000_82540EM && package(&ctx, supcmd::LINK_RADIO).is_some() {
+        ctx.log_fmt(format_args!("nic-driver: no driver here for a wired card ({:#010x}) - the network is the WiFi card's alone", vendor_device));
+        bridge_main(ctx, "");
     }
 
     // --- Intel e1000 path. The kernel maps the BAR + DMA arena of whatever ethernet controller

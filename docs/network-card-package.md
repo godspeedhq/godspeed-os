@@ -28,8 +28,7 @@ same four short questions, and a package answers them too:
 So the network stack, `net`, and the choice between cable and WiFi do not change.
 
 **How `nic-driver` finds the package.** The package's contract says `net_frames = true`: it answers for the card. The supervisor then starts `nic-driver`
-without the card, and with the package as one more peer. Only a package's name has a `/` in it and only the supervisor names peers, so that is all
-`nic-driver` looks for. When the package dies and is started again, `nic-driver` asks the kernel for it by the same name. The kernel does not change, and
+without the card, and with the package as one more peer, and says in the mode it starts it with that this package is the card (`supcmd::LINK_CARD`). When the package dies and is started again, `nic-driver` asks the kernel for it by the same name. The kernel does not change, and
 `nic-driver` gets no new privilege.
 
 **Who ends when.** Installing the package ends `nic-driver`, which starts again in front of it. Uninstalling it, or a package that is left down after five
@@ -103,4 +102,25 @@ is about 250 frames.
 
 - Two network cards at once.
 - A USB driver on the same controller as the WiFi dongle can reach the dongle, and is not asked about the network (`backlog/191`).
-- A package as a WiFi radio. The way is the same, and the questions about networks and passwords come on top.
+- A WiFi card's driver that a USB dongle was chosen over (`wifi hardware use usb`) does not carry the network while the dongle is out, as a board's own
+  radio does: nobody tells it that the dongle is gone.
+- A board with a radio of its own and a WiFi card follows those two, and not a dongle as well.
+
+## 8. A WiFi card
+
+The same key, `net_frames`, in the contract of a driver of a WiFi card (PCI class `0280`). It answers the four questions above and the ones of `wifi` as
+well, which `lib/wifi` does for it (`godspeed_wifi::serve`), so `wifi scan`, `wifi join` and the rest work as they do for a radio built in.
+
+| | A wired card | A WiFi card |
+|---|---|---|
+| `nic-driver` | gives its card up, and stands in front | keeps its card, and follows the radio beside it: the cable first, the radio when it is out |
+| What it is told | `LINK_CARD` | `LINK_RADIO`; both when both are packages |
+| Name in `wifi hardware` | | `card` |
+| Asked at install | the network question | the same, and `fs`, where the networks' keys are kept |
+
+The supervisor says which package it is: in its answer to `INSTALLED` (`supcmd::RADIO`), which is how `wifi` finds it, and by giving it to `nic-driver` and
+`ask` as a peer. A program's peers are fixed when it starts, so installing the radio ends `nic-driver` once, and the network is away for a moment.
+
+A driver that keeps the networks' keys may write to `/system`, which is to be trusted with the machine (`CLAUDE.md` 14.1, recorded limitations).
+
+QEMU has no WiFi card, so its suites show the wired half only. The WiFi half is shown on the ThinkPad X201 (`backlog/197`).
