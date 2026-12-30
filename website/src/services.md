@@ -361,7 +361,7 @@ that it died.
 
 **Peers:** `events`, `fs`.
 
-### `ask`, `godspeed-pm`, `copier`, `chaos`, `observe` - programs started on demand
+### `ask`, `godspeed-pm`, `copier`, `server`, `chaos`, `observe` - programs started on demand
 
 None of these is started at boot and none is in `MANAGED`, so nothing restarts them: each is started
 for one job and ends, or is ended, when the job is done.
@@ -379,6 +379,9 @@ for one job and ends, or is ended, when the job is done.
   check, a scrub - so a long job cannot take the shell down with it. It is not restarted, because a
   copier that came back would not know what it was copying. It sends to `fs`, and to the board's audio
   driver for the "done" sound a finished job makes.
+- **`server`** gives one file or folder to the machines on the same network (`serve`). It only reads: `fs` for
+  what was named and `net-stack` to answer, and no privilege. The shell ends it when you quit or its time is up,
+  and it is not restarted, because a new one would not know what it was serving.
 - **`chaos`** is `chaos max-carnage`'s loop. It cannot live in the shell, because the shell is one of
   its targets. It holds `SPAWN`, `INTROSPECT`, `SERVICE_CONTROL` and `ACQUIRE_ANY`, and the console's
   input so that `q` reaches it, and it never kills itself. Its spawn-storm ammunition, and the victim

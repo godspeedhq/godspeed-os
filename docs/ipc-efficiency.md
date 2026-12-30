@@ -62,10 +62,10 @@ queue pressure, which is what the `QueueFull` retry in `fs::block_rpc` exists to
 
 Cross-core IPC measured ~14x same-core on the T630 (1,433,087 vs ~102,600 cycles) - an IPI plus
 cache-line bouncing on the queue's head/tail. Already true of the chatty pairs, by the preferred core in
-each one's spawn row (`services/supervisor/src/main.rs`): `fs` + `block-driver` on core 1, `net-stack` +
-`nic-driver` on core 1. `shell` (core 0) reaching `fs` (core 1) is the remaining cross-core hop, and it
-matters during scripts rather than at human pace. (On the Pi 2 the rows differ: `shell` and `fs` share
-core 1 and `block-driver` is on core 2, so there the cross-core hop is `fs` to `block-driver`.)
+each one's spawn row (`services/supervisor/src/main.rs`): `fs` + `block-driver` on core 2, `net-stack` +
+`nic-driver` on core 1. `shell` (core 0; core 1 on the Pi 2) reaching `fs` is the remaining cross-core hop, and it
+matters during scripts rather than at human pace. Until 2026-12-30 all four were on core 1: a file sent to the network
+was then read and sent by turns, 6.2 MB/s on the T630 against 8.0 with the pairs apart (`backlog/218`).
 
 §9.2 placement is contract-declared and re-evaluated from scratch on every restart, so this is a
 statement a contract can make - but note §3.11: contracted placement is deployment-coupled by design,

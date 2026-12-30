@@ -1029,6 +1029,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "godspeed-servecmd"
+version = "0.1.0"
+
+[[package]]
 name = "godspeed-supcmd"
 version = "0.1.0"
 
@@ -2295,6 +2299,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "server"
+version = "0.1.0"
+dependencies = [
+ "godspeed",
+ "godspeed-servecmd",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2346,6 +2358,7 @@ dependencies = [
  "godspeed-audio",
  "godspeed-churn",
  "godspeed-remotecmd",
+ "godspeed-servecmd",
  "godspeed-supcmd",
  "godspeed-usb",
  "godspeed-wifi",

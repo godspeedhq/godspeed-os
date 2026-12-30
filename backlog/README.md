@@ -85,6 +85,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [211](211-a-driver-that-asks-for-more-memory-than-its-first-start-is-refused.md) X201: a driver that asks for more memory than at its first start is refused
 - [212](212-one-loss-slows-an-upload-for-seconds.md) One loss slows an upload for seconds
 - [220](220-a-busy-service-keeps-a-program-off-its-core.md) A busy service keeps a program off its core
+- [221](221-a-gigabit-cable-carries-a-tenth-of-what-it-could.md) A gigabit cable carries a tenth of what it could
 - [219](219-files-given-to-another-machine-go-unencrypted.md) Files given to another machine go unencrypted
 - [218](218-a-machine-cannot-give-its-files-to-another.md) A machine cannot give its files to another
 - [213](213-the-prompt-takes-one-command-a-line.md) The prompt takes one command a line

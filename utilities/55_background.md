@@ -40,6 +40,7 @@ job 1 done
 | `background churn <seconds>` | sustained write traffic, detached - the prompt stays yours |
 | `jobs` | the table: id, state, progress, command |
 | `jobs quit <job>` | stop a job without attaching to it first |
+| `jobs clear` | take every job that is over (done, stopped, failed, lost) off the list, and what it said with it; a running one stays |
 | `foreground <job>` | attach the console to a running job, or report a finished one |
 | `q`, while attached | **stop the job**, not just the view (conventions rule 11) |
 | `b`, while attached | detach it again, leaving it running |

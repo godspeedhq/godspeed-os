@@ -624,7 +624,8 @@ impl<'n, 'a: 'n> Listener<'n, 'a> {
             return Ok(None);
         }
         let conn = self.ctx.take_pending_cap().ok_or(Error::Failed)?;
-        Ok(Some(Conn { lis: self, cap: conn, closed: false }))
+        let peer = match body(&r) { [_, a, b, c, d, ..] => Some(Ipv4([*a, *b, *c, *d])), _ => None };
+        Ok(Some(Conn { lis: self, cap: conn, closed: false, peer }))
     }
 
     /// Stop listening and release the port.
@@ -677,9 +678,15 @@ pub struct Conn<'c, 'n: 'c, 'a: 'n> {
     lis: &'c mut Listener<'n, 'a>,
     cap: CapHandle,
     closed: bool,
+    peer: Option<Ipv4>,
 }
 
 impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
+    /// The address of the machine at the other end. `None` when `net-stack` did not say.
+    ///
+    /// It says where the packets came from and proves nothing about who sent them.
+    pub fn peer(&self) -> Option<Ipv4> { self.peer }
+
     /// Read whatever has arrived, into `buf`. Returns how many bytes.
     ///
     /// **Zero means nothing has arrived YET**, not end of stream - TCP delivers when it delivers, so
@@ -707,7 +714,8 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
         Ok(data.len())
     }
 
-    /// Send bytes. Returns how many were ACCEPTED, which may be fewer than offered.
+    /// Send up to [`SEND_MAX`] bytes. Returns how many were ACCEPTED, which may be fewer than offered, or none while
+    /// the other end makes no room.
     ///
     /// **A short send is reported, not hidden.** `net-stack`'s send arena is fixed, so a caller
     /// offering more than fits must know how much was taken or it loses the tail without being told
@@ -715,19 +723,33 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
     ///
     /// **Authority:** this connection's `WRITE` right.
     pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
-        let mut req = [0u8; 1 + 1024];
-        if 1 + data.len() > req.len() {
-            return Err(Error::InvalidInput);
-        }
+        let mut req = [0u8; 1 + SEND_MAX];
+        let n = data.len().min(SEND_MAX);
         req[0] = COP_SEND;
-        req[1..1 + data.len()].copy_from_slice(data);
+        req[1..1 + n].copy_from_slice(&data[..n]);
         let cap = self.cap;
-        let r = self.lis.call(cap, RIGHT_WRITE, &req[..1 + data.len()])?;
+        let r = self.lis.call(cap, RIGHT_WRITE, &req[..1 + n])?;
         let b = body(&r);
         if b.len() < 2 {
             return Err(Error::Malformed);
         }
         Ok(((b[1] as usize) << 8 | b[0] as usize).min(data.len()))
+    }
+
+    /// How many of the bytes accepted by [`send`](Conn::send) the other end has not yet said it has, at most 65535.
+    ///
+    /// Zero after the last send is the only word there is that it all arrived: `send` says what was taken in here.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] or [`Error::Revoked`] when the connection is over, and what was left did not arrive.
+    ///
+    /// **Authority:** this connection's `READ` right.
+    pub fn unsent(&mut self) -> Result<usize, Error> {
+        let cap = self.cap;
+        match body(&self.lis.call(cap, RIGHT_READ, &[COP_STAT])?) {
+            [_, _, _, lo, hi, _, _, ..] => Ok(u16::from_le_bytes([*lo, *hi]) as usize),
+            _ => Err(Error::Malformed),
+        }
     }
 
     /// Whether the other end has finished sending, and everything it sent has been read.

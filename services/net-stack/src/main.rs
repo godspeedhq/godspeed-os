@@ -1820,6 +1820,12 @@ fn feed_frame(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, n
 /// 200 ms. Ten wakes a second is also the ceiling on what this costs: each is ONE drain request to
 /// `nic-driver`, and only when nothing else woke us.
 const POLL_MS: u64 = 100;
+/// While somebody is talking to this machine it looks this often instead, for `HEARD_MS` after the last frame sent to it. The
+/// frame after a first one is answered from here: at `POLL_MS` a connection waited for one look to be greeted and for a
+/// second to be noticed, 0.2 s of the 1.2 s a 10 MB file took (T630, 2026-12-30, `backlog/218`), and each ping up to 100 ms.
+const HEARD_POLL_MS: u64 = 10;
+/// Longer than the second between two pings.
+const HEARD_MS: u64 = 2_000;
 /// WHILE FRAMES ARE ARRIVING there is no poll interval at all: a download's frames queue in the driver's
 /// receive ring, and nothing takes them out but a poll. At `POLL_MS` a window of data waited up to 100 ms to be
 /// read in - a 2 KiB window refilled ten times a second was 9 KiB/s on the VisionFive over WiFi AND Ethernet,
@@ -2003,7 +2009,10 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
 
         // ARP for us. Answered first because without it nothing else can reach us at all.
         let mut arp_out = [0u8; 42];
+        // Sent to this machine alone, or asking for it by its address: what everybody is sent says nothing of a conversation.
+        if f.len() >= 6 && f[..6] == st.our_mac { t.heard = gs::driver::wait::ticks(ctx); }
         if build_arp_reply(f, &st.our_ip, &st.our_mac, &mut arp_out) {
+            t.heard = gs::driver::wait::ticks(ctx);
             if !quiet {
                 let _ = nic_req_ms(ctx, pending, &Message::from_bytes(&arp_out), POLL_TX_MS);
             }
@@ -3465,7 +3474,10 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     // the link (9 KiB/s), while QEMU, whose every poll found frames, never waited at all.
                     // Otherwise POLL_MS, so an idle machine costs what it did.
                     let in_flight = tcpst.in_flight();
-                    let interval = if streaming { 0 } else if in_flight { ticks_ms(&ctx, 1) } else { ticks_ms(&ctx, POLL_MS) };
+                    let pace = if in_flight { 1 }
+                        else if tcpst.heard != 0 && gs::driver::wait::ticks(&ctx).wrapping_sub(tcpst.heard) < ticks_ms(&ctx, HEARD_MS) { HEARD_POLL_MS }
+                        else { POLL_MS };
+                    let interval = if streaming { 0 } else { ticks_ms(&ctx, pace) };
                     if gs::driver::wait::ticks(&ctx).wrapping_sub(last_poll) >= interval {
                         last_poll = gs::driver::wait::ticks(&ctx);
                         let st = NetState { our_ip, our_mac, gw_mac, gw_known, leased,
@@ -3503,7 +3515,6 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                         if pending.has_work() { continue 'serve; }
                         continue;
                     }
-                    if let Some(m) = gs::ipc::recv_within_ms(&ctx, if tcpst.in_flight() { 1 } else { POLL_MS }) { break m; }
                     // ---- DO NOT SLEEP ON WORK WE ALREADY HAVE ----
                     //
                     // The poll step just ran, and `nic_req`'s sifting displaces any client request
@@ -3521,7 +3532,12 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     //
                     // Going back to the top of the serve loop is the whole fix: `take` is there, and
                     // it is the only thing that drains the stash.
+                    //
+                    // BEFORE the wait: looked at after it, every request that arrived during a poll waited for the next
+                    // tick. A client on this service's own core sends just then, as this one waits for the driver, so
+                    // `serve` moved one 4 KiB piece every 10 ms there (T630, 2026-12-30, `backlog/218`).
                     if pending.has_work() { continue 'serve; }
+                    if let Some(m) = gs::ipc::recv_within_ms(&ctx, if tcpst.in_flight() { 1 } else { pace }) { break m; }
                 };
                 // A nonzero badge = a SOCKET-CAPABILITY invocation the kernel validated (§7.10). A plain
                 // name-addressed request (status / DNS / open-socket) carries no badge.
@@ -3807,7 +3823,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
         }
         if let Some((rid, right)) = badge {
             // ---- a TCP LISTENER capability ----
-            if tcpst.listeners.iter().any(|l| l.rid == rid && l.port != 0) {
+            if let Some(port) = tcpst.listeners.iter().find(|l| l.rid == rid && l.port != 0).map(|l| l.port) {
                 // Accepting hands over authority, so it needs WRITE - the same bar as sending. A
                 // read-only listener cap can be held and inspected but cannot take connections.
                 let op = pl.first().copied().unwrap_or(LOP_ACCEPT);
@@ -3825,7 +3841,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                 }
                 let mut granted = false;
                 if op == LOP_ACCEPT && right & RIGHT_WRITE != 0 {
-                    if let Some(i) = tcpst.pending_accept() {
+                    if let Some(i) = tcpst.pending_accept(port) {
                         // Mint the connection's own capability and hand it to the caller. From here
                         // the connection is a thing the client HOLDS: closing it is a revoke, and a
                         // stale handle gets `CapRevoked` from the kernel rather than a wrong answer
@@ -3833,7 +3849,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                         if let Some((crid, cap)) = gs::resource::mint(&ctx, RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT).ok() {
                             tcpst.conns[i].rid = crid;
                             granted = gs::cap::duplicate(&ctx, cap).ok()
-                                .map(|c| reply.send_with_cap(&ctx, c, &[1]))
+                                .map(|c| { let [a, b, d, e] = tcpst.conns[i].remote_ip; reply.send_with_cap(&ctx, c, &[1, a, b, d, e]) })
                                 .unwrap_or(false);
                             gs::cap::remove(&ctx, cap);
                             if !granted {

@@ -973,6 +973,10 @@ SpawnImage               = 52
 "remote" = ["peer:fs", "peer:net-stack"]
 "remote-shell" = ["peer:block-driver", "peer:events", "peer:fs", "peer:remote", "peer:supervisor", "peer:time", "priv:ACQUIRE_ANY", "priv:GPIO", "priv:INTROSPECT", "priv:POWER_OFF", "priv:REBOOT", "priv:SERVICE_CONTROL", "priv:SPAWN"]
 "resource-server" = ["peer:holder", "priv:RESOURCE_MINT"]
+# server (2026-12-30) - `serve`, a file or folder given to the machines on the same network (`utilities/71_serve.md`,
+# backlog/218). `fs` to read what was named, `net-stack` to answer. No privilege, and it never writes a file; that it
+# reads only what was named is its own rule (`lib/servecmd`), since `fs` as a peer reaches every file.
+"server" = ["peer:fs", "peer:net-stack"]
 # flag:REQ_CONSOLE (pinned 2026-10-26, backlog/90 E2, read for the first time): the spawn flag that has the
 # kernel mint CONSOLE_READ, the keyboard. The shell IS the keyboard's reader.
 "shell" = ["flag:REQ_CONSOLE", "peer:block-driver", "peer:console", "peer:events", "peer:fs", "peer:supervisor", "peer:time", "priv:ACQUIRE_ANY", "priv:GPIO", "priv:INTROSPECT", "priv:POWER_OFF", "priv:REBOOT", "priv:SERVICE_CONTROL", "priv:SPAWN"]

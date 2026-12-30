@@ -74,6 +74,7 @@
   - [`godspeed`](utilities/godspeed.md)
   - [`download`](utilities/download.md)
   - [`upload`](utilities/upload.md)
+  - [`serve`](utilities/serve.md)
   - [`remote`](utilities/remote.md)
   - [`spawncap`](utilities/spawncap.md)
   - [`sock`](utilities/sock.md)

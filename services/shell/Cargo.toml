@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 godspeed-supcmd = { path = "../../lib/supcmd" }
 godspeed-remotecmd = { path = "../../lib/remotecmd" }
+godspeed-servecmd = { path = "../../lib/servecmd" }
 godspeed-churn = { path = "../../lib/churn" }
 godspeed-wifi = { path = "../../lib/wifi" }
 # `godspeed_usb::devlist`: what `hardware usb` lists and `hardware <device> off` switches.

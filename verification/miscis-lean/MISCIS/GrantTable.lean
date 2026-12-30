@@ -50,6 +50,7 @@ inductive Row where
   | remote
   | remote_shell
   | resource_server
+  | server
   | shell
   | stdlib_hello
   | time
@@ -93,6 +94,7 @@ def pinned : Row → List ResId
   | .remote => []
   | .remote_shell => [ACQUIRE_ANY, GPIO, INTROSPECT, POWER_OFF, REBOOT, SERVICE_CONTROL, SPAWN]
   | .resource_server => [RESOURCE_MINT]
+  | .server => []
   | .shell => [ACQUIRE_ANY, CONSOLE_READ, GPIO, INTROSPECT, POWER_OFF, REBOOT, SERVICE_CONTROL, SPAWN]
   | .stdlib_hello => []
   | .time => []
@@ -139,12 +141,13 @@ abbrev Nm.remote : Name := 34
 abbrev Nm.remote_shell : Name := 35
 abbrev Nm.reply_server : Name := 36
 abbrev Nm.resource_server : Name := 37
-abbrev Nm.shell : Name := 38
-abbrev Nm.stdlib_hello : Name := 39
-abbrev Nm.time : Name := 40
-abbrev Nm.wifi_driver : Name := 41
-abbrev Nm.wifi_usb : Name := 42
-abbrev Nm.xhci : Name := 43
+abbrev Nm.server : Name := 38
+abbrev Nm.shell : Name := 39
+abbrev Nm.stdlib_hello : Name := 40
+abbrev Nm.time : Name := 41
+abbrev Nm.wifi_driver : Name := 42
+abbrev Nm.wifi_usb : Name := 43
+abbrev Nm.xhci : Name := 44
 
 /-- The send peers a row pins. -/
 def peerNames : Row → List Name
@@ -181,6 +184,7 @@ def peerNames : Row → List Name
   | .remote => [Nm.fs, Nm.net_stack]
   | .remote_shell => [Nm.block_driver, Nm.events, Nm.fs, Nm.remote, Nm.supervisor, Nm.time]
   | .resource_server => [Nm.holder]
+  | .server => [Nm.fs, Nm.net_stack]
   | .shell => [Nm.block_driver, Nm.console, Nm.events, Nm.fs, Nm.supervisor, Nm.time]
   | .stdlib_hello => [Nm.fs]
   | .time => [Nm.events, Nm.fs, Nm.net_stack]

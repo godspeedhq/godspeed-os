@@ -89,6 +89,7 @@ fails.
 | [`godspeed`](utilities/godspeed.md) | the native package manager: its settings, and the registry reached over verified TLS |
 | [`download`](utilities/download.md) | a file from a web server, saved here: https:// checked, http:// said to be unchecked |
 | [`upload`](utilities/upload.md) | a file from here, sent to a web server: https:// checked, http:// said to be unchecked |
+| [`serve`](utilities/serve.md) | a file or folder given to the machines on this network, read-only, over plain http |
 | [`remote`](utilities/remote.md) | let other machines log in to this one over SSH, by key |
 | [`spawncap`](utilities/spawncap.md) | diagnostic: spawn a service and prove the capability to it routes |
 | [`uptime`](utilities/uptime.md) | how long since boot |

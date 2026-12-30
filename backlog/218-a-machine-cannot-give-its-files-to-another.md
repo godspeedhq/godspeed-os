@@ -96,3 +96,18 @@ Left out until somebody needs it: fetching a whole folder in one command, going 
 
 - Whether one request at a time is enough for a browser, which opens several connections.
 - How fast it is: the disk's reading and the network's sending are both in the path.
+
+## Measured
+
+A 10 MB file from the T630's disk to a computer on a gigabit switch, 2026-12-30, compared byte for byte:
+
+| | MB/s |
+|---|---|
+| first, on the core `net-stack` is on | 0.34 |
+| `net-stack` serves what waits before it sleeps | about 6.2, on any core |
+| `fs` and `block-driver` on core 2, away from the network's two | 7.3 to 8.2 |
+| `net-stack` looks every 10 ms for two seconds after a frame for this machine | 9.2 to 10.0 |
+
+The X201 gave 11.1 to 16.0 before the last of these. What limits it now is `backlog/221`.
+
+The lines have headers, and `jobs clear` takes the jobs that are over off the list (`utilities/55_background.md`).

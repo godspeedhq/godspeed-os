@@ -895,7 +895,7 @@ fn stack_fit_check(services: &[&str]) {
 /// records: a MISSING binary is caught by a guard, and a STALE one is not, because a stale file is
 /// not missing. `scripts/embed_order_check.py` catches the ordering; nothing caught the omission.
 const SERVICE_CRATES: &[&str] = &[
-    "events", "recorder", "copier", "ask", "godspeed-pm", "console", "control", "time", "hw-enumerator", "mem-pressure", "chaos-work", "chaos",
+    "events", "recorder", "copier", "server", "ask", "godspeed-pm", "console", "control", "time", "hw-enumerator", "mem-pressure", "chaos-work", "chaos",
     "ping", "pong", "greet", "upper", "roster", "probe", "observe", "shell", "xhci", "ehci",
     "block-driver", "nic-driver", "net-stack", "fs", "counter", "reply-server", "asker",
     "resource-server", "holder", "power", "audio-driver", "wifi-usb",
@@ -1718,6 +1718,7 @@ fn cmd_test(suite: &str) {
         "download"       => run_download_test(),
         "net-speed"      => run_net_speed_test(),
         "upload"         => run_upload_test(),
+        "serve"          => run_serve_test(),
         "self-hosted-registry" => run_self_hosted_registry_test(),
         "fs-metafull"    => run_fs_metafull_test(),
         "fs-unplug"      => run_python_suite("fs: pull the DISK out mid-write (§3.7)", "fs_unplug.py"),
@@ -4342,6 +4343,28 @@ fn run_upload_test() {
     gsfs_layout(persist);
     std::fs::write("build/tests/upload_expected.bin", &up).expect("write the expected file");
     crate::shell_test::run_upload(&image_path, persist, "build/tests/upload_expected.bin", 2);
+}
+
+/// `osdev test serve` (backlog/218): `serve`, fetched from by this host. Offline.
+fn run_serve_test() {
+    println!("\n=== serve: files fetched from this machine by the host ===");
+    build_blockdev_fs("selftest", "");
+    let kernel_elf = std::path::Path::new("target/x86_64-unknown-none/release/kernel");
+    if !kernel_elf.exists() { eprintln!("kernel ELF not found"); std::process::exit(1); }
+    let limine_dir = std::path::Path::new("tools/limine");
+    let image_path = disk_image::create(kernel_elf, limine_dir);
+    disk_image::install_bootloader(limine_dir, &image_path);
+    let _ = std::fs::create_dir_all("build/tests");
+    let persist = "build/tests/persist_serve.img";
+    std::fs::write(persist, vec![0u8; 32 * 1024 * 1024]).expect("create disk");
+    format_superblock(persist);
+    // No round length, and no two pieces alike: one sent twice or out of order changes it.
+    let big: Vec<u8> = (0..(3 * 1024 * 1024 + 1234u32)).map(|k| (k * 31 + k / 997) as u8).collect();
+    // Not `/big.bin`: `fs`'s own self-test writes one at the start.
+    gsfs_add_file(persist, "film.bin", &big);
+    gsfs_layout(persist);
+    gsfs_add_file_in(persist, "users/default", "a b&c.txt", b"a name a link cannot hold\n");
+    crate::shell_test::run_serve(&image_path, persist, &big, 2);
 }
 
 /// `osdev test net-speed` (backlog/fixed/119): `net speed` against `scripts/speed_server.py` on this host. Offline.

@@ -925,6 +925,8 @@ pub struct Tcp {
     pub listeners: [Listener; MAX_LISTEN],
     /// The driver's last answer had frames in it, so there may be more: no timer is judged before they are read.
     pub more_to_read: bool,
+    /// The counter when a frame for this machine last came, 0 before the first: somebody is talking to it.
+    pub heard: u64,
     /// Ephemeral port allocator. Starts high to stay clear of anything well known.
     next_port: u16,
     /// Cycles per millisecond, or 0 when the clock is not calibrated. `backlog/not_required/27`: a deadline built
@@ -1069,6 +1071,7 @@ impl Tcp {
             conns: [const { Conn::free() }; MAX_CONNS],
             listeners: [Listener::free(); MAX_LISTEN],
             more_to_read: false,
+            heard: 0,
             next_port: PORT_FIRST + (now_tsc % PORT_SPAN as u64) as u16,
             cyc_per_ms: tsc_hz / 1000,
             base_tsc: now_tsc,
@@ -1265,15 +1268,16 @@ impl Tcp {
         self.listeners.iter().any(|l| l.port == port)
     }
 
-    /// A connection that has completed its handshake and has not been handed to a client yet.
+    /// A connection to `port` that has completed its handshake and has not been handed to a client yet. Of `port` alone:
+    /// with two listeners, one must not be handed the other's callers.
     ///
     /// `rid == 0` is what marks it unclaimed: a connection opened by `connect` is minted with its
     /// client's resource id from the start, while an accepted one has no owner until somebody takes
     /// it.
-    pub fn pending_accept(&self) -> Option<usize> {
+    pub fn pending_accept(&self, port: u16) -> Option<usize> {
         (0..MAX_CONNS).find(|&i| {
             let c = &self.conns[i];
-            c.rid == 0 && c.accepted && matches!(c.state,
+            c.rid == 0 && c.accepted && c.local_port == port && matches!(c.state,
                 State::Established | State::CloseWait | State::FinWait1 | State::FinWait2)
         })
     }
@@ -1684,7 +1688,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         check(!lst.listen(8080, 43), "the same port cannot be listened on twice", &mut pass, &mut fail);
         check(lst.listen(9090, 44), "a second, different port can be listened on", &mut pass, &mut fail);
         check(!lst.listen(7070, 45), "a third listener is refused - the bound is MAX_LISTEN", &mut pass, &mut fail);
-        check(lst.pending_accept().is_none(), "nothing is waiting to be accepted before any SYN", &mut pass, &mut fail);
+        check(lst.pending_accept(8080).is_none(), "nothing is waiting to be accepted before any SYN", &mut pass, &mut fail);
 
         // A peer dials in. Its MAC is one we never resolved - the point being that the reply is
         // addressed from the FRAME, so no ARP is needed for an inbound connection.
@@ -1704,7 +1708,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
               "its peer MAC is taken from the frame, so no ARP is needed", &mut pass, &mut fail);
         check(lst.conns[k].rcv_nxt == their_seq.wrapping_add(1),
               "the peer's SYN consumed one sequence number", &mut pass, &mut fail);
-        check(lst.pending_accept().is_none(),
+        check(lst.pending_accept(8080).is_none(),
               "a half-open connection is NOT offered for accept", &mut pass, &mut fail);
 
         // The SYN-ACK is owed, not sent, and `poll_one` is what sends it.
@@ -1730,8 +1734,10 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
               "the peer's acknowledgement completes the passive open", &mut pass, &mut fail);
         check(lst.conns[k].readable() == 5,
               "data arriving WITH that acknowledgement is delivered, not dropped", &mut pass, &mut fail);
-        check(lst.pending_accept() == Some(k),
+        check(lst.pending_accept(8080) == Some(k),
               "an established inbound connection is offered for accept", &mut pass, &mut fail);
+        check(lst.pending_accept(9090).is_none(),
+              "and to the listener on its own port, no other", &mut pass, &mut fail);
 
         // A wrong acknowledgement must not complete a handshake. Fresh connection, same listener.
         let n = emit(&mut buf, &net.our_mac, &their_mac, &their_ip, &net.our_ip,

@@ -14574,6 +14574,186 @@ pub fn run_replace(image_path: &Path, persist_path: &str, smp: u32) {
     if fail > 0 { std::process::exit(1); }
 }
 
+/// `osdev test serve` (backlog/218): what is served is fetched by this host through a forwarded port, and read by nothing but
+/// `GET` and `HEAD`; it goes to the background and comes back; it ends on `q`, on `jobs quit` and when its time is up.
+pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
+    let qemu      = crate::qemu::qemu_binary();
+    let image_str = image_path.to_string_lossy().replace('\\', "/");
+    let mut pass = 0usize; let mut fail = 0usize;
+    macro_rules! check { ($ok:expr, $label:expr) => {
+        if $ok { println!("serve: PASS - {}", $label); pass += 1; }
+        else { println!("serve: FAIL - {}", $label); fail += 1; }
+    }; }
+    let disk = std::fs::canonicalize(persist_path).unwrap_or_else(|_| std::path::PathBuf::from(persist_path));
+    let disk_str = disk.to_string_lossy().replace('\\', "/");
+    let port = pick_free_port();
+    let web = pick_free_port();
+    let mut cmd = std::process::Command::new(&qemu);
+    cmd.args([
+        "-drive",   &format!("format=raw,file={image_str},if=ide"),
+        "-device",  "ich9-ahci,id=ahci",
+        "-drive",   &format!("id=data,format=raw,file={disk_str},if=none"),
+        "-device",  "ide-hd,drive=data,bus=ahci.0",
+        "-cpu",     "qemu64,+rdrand",
+        "-smp",     &smp.to_string(), "-m", "512M",
+        "-serial",  &format!("tcp::{port},server"),
+        "-serial",  "null",
+        "-display", "none", "-no-reboot", "-no-shutdown",
+        "-device", "e1000,netdev=n0", "-netdev", &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{web}-:8000"),
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { eprintln!("serve: QEMU launch failed: {e}"); std::process::exit(1); }
+    };
+    let stream = match retry_tcp_connect(port, Duration::from_secs(15)) {
+        Some(s) => s,
+        None => { child.kill().ok(); eprintln!("serve: no shell serial"); std::process::exit(1); }
+    };
+    let mut read_half = stream.try_clone().expect("clone");
+    let mut write_half = stream;
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let buf2 = Arc::clone(&buf);
+        thread::spawn(move || {
+            let mut tmp = [0u8; 4096];
+            loop { match read_half.read(&mut tmp) { Ok(0) | Err(_) => break, Ok(n) => buf2.lock().unwrap().extend_from_slice(&tmp[..n]) } }
+        });
+    }
+    let mut cursor = 0usize;
+    if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
+        child.kill().ok(); eprintln!("serve: never reached a prompt"); std::process::exit(1);
+    }
+    macro_rules! run { ($c:expr, $secs:expr) => {{
+        send(&mut write_half, $c);
+        collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
+    }}; }
+    macro_rules! until { ($what:expr, $secs:expr) => { collect_until(&buf, &mut cursor, $what, Duration::from_secs($secs)).unwrap_or_default() }; }
+    let _ = until!(b"echo reply (ping OK)", 60);
+    // One request, and everything that came back: the head, and the rest.
+    let fetch = |req: &str| -> (String, Vec<u8>) {
+        let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", web)) else { return (String::new(), Vec::new()) };
+        let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+        let _ = s.write_all(format!("{req} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes());
+        let mut all = Vec::new();
+        let _ = s.read_to_end(&mut all);
+        match all.windows(4).position(|w| w == b"\r\n\r\n") {
+            Some(i) => (String::from_utf8_lossy(&all[..i]).into_owned(), all[i + 4..].to_vec()),
+            None => (String::new(), all),
+        }
+    };
+
+    // WHAT IS NOT SERVED.
+    for (line, why) in [
+        ("serve /\r", "whole machine"), ("serve /system\r", "keys and settings"), ("serve /system/shared\r", "keys and settings"),
+        ("serve /users/../system\r", "keys and settings"), ("serve /nothing\r", "is not here"), ("serve /film.bin for soon\r", "is not a time"),
+        ("serve /film.bin port 0\r", "is not a port"), ("serve /film.bin now\r", "not understood"), ("serve\r", "usage: serve"),
+    ] {
+        let r = run!(line.as_bytes(), 30);
+        check!(r.contains(why) && !r.contains("[q] quit   [b]"), format!("`{}` is refused, saying why", line.trim()));
+    }
+
+    // ONE FILE.
+    send(&mut write_half, b"serve /film.bin\r");
+    let head = until!(b"[q] quit   [b] background", 30);
+    check!(head.contains("download http://10.0.2.15:8000/film.bin") && head.contains("curl -O http://10.0.2.15:8000/film.bin")
+        && head.contains("anybody on this network can read it"), "it says how to fetch the file, and who can");
+    let (h, body) = fetch("GET /film.bin");
+    check!(h.starts_with("HTTP/1.1 200") && h.contains(&format!("Content-Length: {}", big.len())) && body == big, "the file arrives whole, byte for byte");
+    let shown = until!(b"sent     3.0 MiB", 10);
+    check!(shown.contains("10.0.2.2") && shown.contains("film.bin"), "and its line says who took it and how much went");
+    let (h, body) = fetch("HEAD /film.bin");
+    check!(h.contains(&format!("Content-Length: {}", big.len())) && body.is_empty(), "HEAD answers the size and sends no file");
+    let (h, page) = fetch("GET /");
+    check!(h.contains("text/html") && String::from_utf8_lossy(&page).contains("href=\"/film.bin\""), "its bare address is a page with the file on it");
+    for (req, status) in [("GET /system/shared", "404"), ("GET /../wifi.keys", "404"), ("GET /%2e%2e/film.bin", "404"), ("GET /film.bin/..", "404"),
+                          ("POST /film.bin", "405"), ("DELETE /film.bin", "405"), ("rubbish", "400")] {
+        let (h, _) = fetch(req);
+        check!(h.starts_with(&format!("HTTP/1.1 {status}")), format!("`{req}` is answered {status}"));
+    }
+    // A browser opens connections it asks nothing on.
+    let idle = std::net::TcpStream::connect(("127.0.0.1", web));
+    let (_, body) = fetch("GET /film.bin");
+    check!(idle.is_ok() && body == big, "a connection that asks for nothing does not keep the next one waiting for ever");
+    drop(idle);
+    if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", web)) {
+        let _ = s.write_all(b"GET /film.bin HTTP/1.1\r\n\r\n");
+        let _ = s.read_exact(&mut [0u8; 60_000]);
+    }
+    let cut = until!(b"the other end closed it", 60);
+    check!(cut.contains("film.bin"), "a download given up half-way is said to have stopped");
+
+    // TO THE BACKGROUND, BESIDE A COPY, AND BACK.
+    let back = run!(b"b", 20);
+    check!(back.contains("[backgrounded] job 1"), "`b` gives the prompt back");
+    let (_, body) = fetch("GET /film.bin");
+    check!(body == big, "and it goes on serving");
+    let copy = run!(b"copy /film.bin /two.bin\r", 60);
+    let jobs = run!(b"jobs\r", 20);
+    check!(!copy.contains("failed") && jobs.contains("serve /film.bin") && jobs.contains("running") && jobs.contains("3 sent"),
+           "a copy runs beside it, and `jobs` counts the files sent");
+    let second = run!(b"serve /two.bin\r", 20);
+    check!(second.contains("already serving /film.bin as job 1") && second.contains("jobs quit 1"), "a second one is refused, and says how to end the first");
+    // The network is restarted under it: the port is opened again.
+    let _ = run!(b"kill net-stack\r", 20);
+    let t0 = std::time::Instant::now();
+    let mut again = false;
+    while !again && t0.elapsed() < Duration::from_secs(90) { again = fetch("GET /film.bin").1 == big; thread::sleep(Duration::from_secs(1)); }
+    check!(again, "after `net-stack` was restarted it serves again");
+    send(&mut write_half, b"foreground 1\r");
+    let fg = until!(b"[q] quit   [b] background", 20);
+    let said = until!(b"the other end closed it", 10);
+    check!(fg.contains("download http://10.0.2.15:8000/film.bin") && said.contains("TIME      TO               FILE") && said.contains("sent     3.0 MiB"), "`foreground` shows how to fetch it, and every line so far");
+    let quit = run!(b"q", 10);
+    check!(quit.contains("serve: stopped after") && quit.contains("4 files sent") && quit.contains("to 1 machine"), "`q` ends it and says what went");
+    let tasks = run!(b"status\r", 20);
+    check!(!tasks.contains(" server ") && fetch("GET /film.bin").1.is_empty(), "nothing is served after, and `server` is gone");
+
+    // A FOLDER, FOR A TIME.
+    let bg = run!(b"background serve /users for 25s\r", 30);
+    check!(bg.contains("[backgrounded] job 2") && bg.contains("1 folder") && bg.contains("for 25s"), "`background serve` starts a folder detached");
+    let (_, top) = fetch("GET /");
+    let (_, inner) = fetch("GET /default");
+    let inner = String::from_utf8_lossy(&inner).into_owned();
+    check!(String::from_utf8_lossy(&top).contains("href=\"/default\"") && inner.contains("href=\"/default/a%20b%26c.txt\"") && inner.contains("a b&amp;c.txt"),
+           "each folder is a page of links, and a name a link cannot hold is written as one");
+    let (_, body) = fetch("GET /default/a%20b%26c.txt");
+    check!(body == b"a name a link cannot hold\n", "and that link fetches it");
+    check!(fetch("GET /../film.bin").0.starts_with("HTTP/1.1 404") && fetch("GET /default/../../film.bin").0.starts_with("HTTP/1.1 404"), "nothing above the folder is reached");
+    thread::sleep(Duration::from_secs(26));
+    check!(fetch("GET /default/a%20b%26c.txt").1.is_empty(), "nothing is answered once its time is up");
+    let jobs = run!(b"jobs\r", 20);
+    let read = run!(b"foreground 2\r", 20);
+    check!(jobs.contains("done") && jobs.contains("serve /users for 25s") && read.contains("the time is up after 25s") && read.contains("1 file sent"),
+           "`jobs` calls it done, and `foreground` says how it went");
+    let quick = run!(b"serve /film.bin for 1s port 8001\r", 30);
+    check!(quick.contains(":8001/film.bin") && quick.contains("the time is up"), "one in front of you ends by itself too, on the port asked for");
+    let bg = run!(b"background serve /two.bin\r", 30);
+    let quit = run!(b"jobs quit 4\r", 20);
+    check!(bg.contains("job 3") || bg.contains("job 4"), "another can be served after");
+    let quit = if quit.contains("no job") { run!(b"jobs quit 3\r", 20) } else { quit };
+    check!(quit.contains("serve: stopped after") && quit.contains("0 files sent"), "`jobs quit` ends one in the background");
+    let bg = run!(b"background serve /two.bin\r", 30);
+    let some = run!(b"jobs clear\r", 20);
+    let left = run!(b"jobs\r", 20);
+    check!(bg.contains("[backgrounded]") && some.contains("cleared ") && some.contains("1 still running") && left.matches("serve /").count() == 1
+        && left.contains("running") && !left.contains("stopped") && !left.contains("done"), "`jobs clear` takes off what is over, and leaves what runs");
+    check!(run!(b"jobs clear\r", 20).contains("nothing to clear - 1 job still running"), "and says so when only that is left");
+    let id = bg.split("job ").nth(1).and_then(|t| t.split(|c: char| !c.is_ascii_digit()).next()).unwrap_or("0").to_string();
+    let _ = run!(format!("jobs quit {id}\r").as_bytes(), 20);
+    let one = run!(b"jobs clear\r", 20);
+    check!(one.contains("cleared 1 job") && run!(b"jobs\r", 20).contains("no jobs") && run!(b"jobs clear\r", 20).contains("no jobs to clear"),
+           "the last one too, and then there are none");
+
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+    check!(!log.contains("KERNEL PANIC") && !log.contains("server' faulted"), "nothing crashed");
+    child.kill().ok();
+    let _ = child.wait();
+    let _ = std::fs::write("build/tests/serve_serial.log", &log);
+    println!("serve: {pass} passed, {fail} failed (serial: build/tests/serve_serial.log)");
+    if fail > 0 { std::process::exit(1); }
+}
+
 /// `osdev test upload` (backlog/fixed/140): `upload` against `scripts/upload_server.py` on loopback, which QEMU's user
 /// network brings to the guest as 10.0.2.2. The server prints each body's SHA-256; the file's own is checked against it.
 pub fn run_upload(image_path: &Path, persist_path: &str, expected: &str, smp: u32) {

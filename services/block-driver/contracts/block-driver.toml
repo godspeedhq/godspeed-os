@@ -48,6 +48,6 @@ hw_usb_class = "08"
 ipc_send = ["dwc2", "xhci", "events"]
 
 [placement]
-# Core 1. A PREFERENCE: on a board whose USB host is a DWC2 the supervisor moves it to core 2, away from `dwc2`'s
-# split transactions on core 0 (`BOARD_PLACED`, `board::BLOCK_CORE`).
-prefer_core = 1
+# With `fs`, which asks it for every block, and away from the network's two on core 1 (`fs.toml` says what that costs).
+# On a board whose USB host is a DWC2 it is also away from `dwc2`'s split transactions on core 0.
+prefer_core = 2

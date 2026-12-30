@@ -337,16 +337,16 @@ CASES = [
      ["services/supervisor/src/main.rs"], []),
     ("VII-service-grants (literal word)", "a privilege granted as a literal bit, not a privbits name",
      lambda: edit("services/supervisor/src/main.rs",
-                  '("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, '
+                  '("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 2, '
                   '&["block-driver", "events"],\n     godspeed_sdk::service_context::privbits::RESOURCE_MINT, 0, 0),',
-                  '("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, '
+                  '("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 2, '
                   '&["block-driver", "events"],\n     godspeed_sdk::service_context::privbits::RESOURCE_MINT | 0x40, 0, 0),'),
      ["services/supervisor/src/main.rs"], []),
     ("VII-service-grants (const word)", "a privilege granted through a named constant",
      lambda: edit("services/supervisor/src/main.rs",
-                  '("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, '
+                  '("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 2, '
                   '&["block-driver", "events"],\n     godspeed_sdk::service_context::privbits::RESOURCE_MINT, 0, 0),',
-                  '("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, '
+                  '("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 2, '
                   '&["block-driver", "events"],\n     FS_EXTRA_PRIVS, 0, 0),'),
      ["services/supervisor/src/main.rs"], []),
     ("VII-service-grants (probe)", "REBOOT handed to every test probe",

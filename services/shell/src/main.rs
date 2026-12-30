@@ -77,6 +77,7 @@ mod fields;
 mod fit;
 mod serial_lines;
 mod inflate;
+mod serve;
 mod term;
 use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
 use gs::record::{Table, Value, RecordSink, parse_predicate, text_matches, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
@@ -1373,7 +1374,7 @@ fn file_here(before: &[u8], piped: bool) -> Option<&'static [&'static str]> {
         (b"sort", 1) if !piped && a[0] == b"reverse" => Some(&[]),
         (b"fcap", 0) => Some(&["reuse", "gsreuse", "abandon"]),
         (b"copy" | b"move", 0 | 1) => Some(&[]),
-        (b"cd" | b"mkdir" | b"delete" | b"seal" | b"upload", 0) => Some(&[]),
+        (b"cd" | b"mkdir" | b"delete" | b"seal" | b"upload" | b"serve", 0) => Some(&[]),
         (b"run", 1) => Some(&["save"]),
         (b"find", 1) => Some(&[]),
         (b"download", 2) if a[1] == b"to" => Some(&[]),
@@ -1496,11 +1497,11 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("remote",  &["status", "on", "off", "keys", "config"]),
     ("download", &["serial"]),
     ("assert",  &["ok", "fails", "fails-with"]),
-    ("background", &["copy", "delete", "drives", "churn"]),
+    ("background", &["copy", "delete", "drives", "churn", "serve"]),
     ("fmt",     &["check"]),
     ("gpio",    &["input", "output", "high", "low", "read"]),
     ("input",   &["secret"]),
-    ("jobs",    &["quit"]),
+    ("jobs",    &["quit", "clear"]),
     ("scrollback", &["save"]),
 ];
 
@@ -1714,6 +1715,7 @@ const SUBCMD_TRAILING: &[(&str, &[&str])] = &[
     ("delete", &["recursive"]),
     ("seal",   &["yes"]),
     ("upload", &["to", "post"]),
+    ("serve",  &["for", "port"]),
     ("download", &["to"]),
     ("dir",     &["bytes"]),
     ("hardware", &["debug", "off", "on"]),
@@ -2730,6 +2732,7 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
         "godspeed" => cmd_godspeed(ctx, cwd, s["godspeed".len()..].trim()),
         "download" => cmd_download(ctx, cwd, s["download".len()..].trim()),
         "upload"   => cmd_upload(ctx, cwd, s["upload".len()..].trim()),
+        "serve"    => serve::cmd(ctx, cwd, &args[1..argc], false),
         "ping"    => cmd_ping(ctx, s["ping".len()..].trim(), out),
         "sock"    => cmd_sock(ctx, out),
         "tcp"     => cmd_tcp(ctx, &args[..argc], out),
@@ -2823,6 +2826,8 @@ fn execute(ctx: &ShellCtx, line: &[u8], cwd: &mut Cwd, prev: Result<(), ShellErr
             if argc >= 2 && args[1] == "quit" {
                 if argc < 3 { term::println(ctx, "usage: jobs quit <job>"); Err(ShellError::Unknown) }
                 else { cmd_jobs_quit(ctx, args[2]) }
+            } else if argc == 2 && args[1] == "clear" {
+                cmd_jobs_clear(ctx)
             } else { cmd_jobs(ctx, out) }
         }
         "foreground" => {
@@ -6223,7 +6228,6 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     // Letting somebody in is `remote` (utilities/68_remote.md); connecting out has no command yet.
     ("sshd",  "remote"),
     ("ssh",   "remote - it lets other machines log in here; there is no way to log in to another from here yet"),
-    ("serve", "net listen"),   // its name here until 2026-12-27
     // The POSIX shell's own words (`backlog/fixed/105`): the gsh language runs at the prompt, in its own form.
     ("while", "loop { if !<condition> { break } ... }"),
     ("until", "loop { if <condition> { break } ... }"),
@@ -6265,7 +6269,7 @@ const UTILS: &[&str] = &[
     "ask",
     "godspeed",
     "download",
-    "upload",
+    "upload", "serve",
     "background", "jobs", "foreground",
     "first", "last",
     // record-pipe verbs (pipe-only stages; see docs/records.md)
@@ -6559,6 +6563,17 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("the answer", "a 2xx is the server taking it; anything else is said with its status, and a redirect is not followed - it would send the file twice", ""),
             ("no resume", "a broken upload starts again from the beginning: HTTP has no common way to continue one", ""),
         ], false),
+        "serve" => help_block(ctx, "serve", "give a file or a folder to the machines on the same network", &[
+            ("serve <file>", "that file alone; it says how to fetch it from GodspeedOS, a browser and a terminal", "serve /users/default/film.mkv"),
+            ("serve <folder>", "everything in it and under it, with a page listing each folder", "serve /users/default/photos"),
+            ("serve <file or folder> for <time>", "ends by itself: 30s, 5m, 2h, 1d. Without it, until you quit", "serve notes.txt for 5m"),
+            ("serve <file or folder> port <number>", "on that port instead of 8000", "serve notes.txt port 8080"),
+            ("while it runs", "a line for each file sent, with its size, speed and time; [q] quits, [b] gives the prompt back and it goes on", ""),
+            ("background serve <file or folder>", "the prompt at once; `jobs` counts what was sent, `foreground <job>` shows it, `jobs quit <job>` ends it", "background serve photos for 2h"),
+            ("who can read it", "anybody on this network, without a password, and it goes over plain http; nobody can write", ""),
+            ("what is never served", "/ and /system, which hold this machine's keys and settings", ""),
+            ("one at a time", "one serve, and one file on its way; the next request waits for it", ""),
+        ], false),
         "download" => help_block(ctx, "download", "a file from a web server, saved here", &[
             ("download <link>", "saved in this folder, named from the link's last part; https:// is checked, http:// is taken and said to be unchecked", "download https://example.com/file.zip"),
             ("download <link> to <file>", "saved as that file instead", "download https://example.com/a.bin to /users/default/a.bin"),
@@ -6742,6 +6757,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("background drives check", "check the volume detached; `foreground` replays the verdict", "background drives check"),
             ("background drives scrub", "read-only CRC sweep, detached", "background drives scrub"),
             ("background churn <seconds>", "sustained write traffic, detached - the prompt stays yours", "background churn 300"),
+            ("background serve <file or folder>", "give it to the network while the prompt stays yours", "background serve photos for 2h"),
             ("jobs", "what exists and what state it is in", "jobs"),
             ("foreground <job>", "attach the console to it again", "foreground 1"),
             ("what can detach?", "commands whose value is an EFFECT; a job holds no console, so reports cannot", "background copy /a /b"),
@@ -6750,6 +6766,7 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
             ("jobs", "one row per job: id, state, progress, command", "jobs"),
             ("jobs | where state=running", "filter like any other producer (rule 12)", "jobs | where state=running"),
             ("jobs quit <job>", "stop a job without attaching to it first", "jobs quit 1"),
+            ("jobs clear", "take the jobs that are over off the list, and what they said with them", "jobs clear"),
         ], true),
         "foreground" => help_block(ctx, "foreground", "attach the console to a background job", &[
             ("foreground <job>", "watch it; q cancels the JOB, b detaches it again", "foreground 1"),
@@ -6908,6 +6925,9 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("background", "churn") => help_block(ctx, "background churn", "write traffic, detached", &[
             ("background churn <seconds>", "sustained write traffic, detached - the prompt stays yours", "background churn 300"),
         ], false),
+        ("background", "serve") => help_block(ctx, "background serve", "give a file or folder to this network, detached", &[
+            ("background serve <file or folder> [for <time>]", "served while the prompt stays yours; `serve help` says the rest", "background serve photos for 2h"),
+        ], false),
         ("fmt", "check") => help_block(ctx, "fmt check", "is a script already canonical", &[
             ("fmt check <path>", "Ok if already canonical, else loud + Err; never writes", "fmt check /script.gsh"),
         ], false),
@@ -6929,6 +6949,9 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("input", "secret") => help_block(ctx, "input secret", "read a line nobody sees typed", &[
             ("input secret \"prompt\"", "invisible entry; the value is tainted (never echoed to console)", "let pw = $(input secret \"Password: \")"),
         ], false),
+        ("jobs", "clear") => help_block(ctx, "jobs clear", "take every job that is over off the list", &[
+            ("jobs clear", "done, stopped, failed or lost: gone, and what it said with it. One that runs stays", "jobs clear"),
+        ], false),
         ("jobs", "quit") => help_block(ctx, "jobs quit", "stop a job without attaching to it", &[
             ("jobs quit <job>", "stop a job without attaching to it first", "jobs quit 1"),
         ], false),
@@ -6949,7 +6972,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ], false),
         ("net", "listen") => help_block(ctx, "net listen", "answer TCP connections on a port, echoing each, until q", &[
             ("net listen <port>", "accept, read, print, echo and close each connection, until q", "net listen 8080"),
-            ("net listen <port> <for>", "the same, bounded: 30s, 5m, 2h, 1d or plain seconds", "net listen 8080 5m"),
+            ("net listen <port> for <time>", "the same, bounded: 30s, 5m, 2h, 1d or plain seconds", "net listen 8080 for 5m"),
         ], false),
         ("net", "list") => help_block(ctx, "net list", "each link this machine has, and which one is in use", &[
             ("net list", "one row a link: link state network in_use", "net list | where in_use=yes"),
@@ -7450,6 +7473,7 @@ static HELP: &[HelpRow] = &[
     Row("download <link> [to <file>]", "a file from a web server, saved here: https:// checked, http:// said to be unchecked"),
     Row("remote status|on|off|keys|config", "let other machines log in to this one over SSH, by key"),
     Row("upload <file> to <link> [post]", "a file from here, sent to a web server: https:// checked, http:// said to be unchecked"),
+    Row("serve <file or folder> [for <time>]", "give it to the machines on this network, read-only, over plain http"),
     Row("date [epoch]", "date + time; 'epoch' = secs since 1970"),
     Row("uptime", "how long the system has been up (records when piped)"),
     Row("random [n]", "words from the hardware random number generator"),
@@ -7492,9 +7516,11 @@ static HELP: &[HelpRow] = &[
     Row("background delete <path> recursive", "remove a whole subtree detached"),
     Row("background drives check", "check the volume detached; foreground replays the verdict"),
     Row("background drives scrub", "read-only CRC sweep detached; foreground replays the verdict"),
+    Row("background serve <file or folder>", "give it to the network, with the prompt free"),
     Row("background churn <seconds>", "sustained write traffic detached, so the prompt stays usable"),
     Row("jobs", "what `background` started: id, state, progress (a producer - pipe it)"),
     Row("jobs quit <job>", "stop a job without attaching to it"),
+    Row("jobs clear", "take the jobs that are over off the list"),
     Row("foreground <job>", "attach to a job again; q stops it, b detaches it"),
     Row("move <src> <dst>", "relocate a file/dir"),
     Row("rename <path> <name>", "rename an entry in place"),
@@ -15750,9 +15776,9 @@ fn parse_duration(a: &str) -> Option<i64> {
 /// contract of its own (§26.2).
 fn net_listen(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellError> {
     if args.len() < 2 || args[1] == "help" {
-        out.line(ctx, "usage: net listen <port> [for]   - accept connections on <port>, echo each, close it");
-        out.line(ctx, "       runs until you quit; `for` bounds it: 30s, 5m, 2h, 1d");
-        out.line(ctx, "       e.g. net listen 8080        net listen 8080 5m");
+        out.line(ctx, "usage: net listen <port> [for <time>]   - accept connections on <port>, echo each, close it");
+        out.line(ctx, "       runs until you quit, or for that time: 30s, 5m, 2h, 1d");
+        out.line(ctx, "       e.g. net listen 8080        net listen 8080 for 5m");
         return Ok(());
     }
     let port: u16 = match args[1].parse() {
@@ -15763,7 +15789,8 @@ fn net_listen(ctx: &ShellCtx, args: &[&str], out: &mut Out) -> Result<(), ShellE
     // was not listening when somebody called, and the first version of this had a 30-second cap that
     // was shorter than walking to another machine. `q` is the escape an interactive command owes
     // (`0_conventions.md`), and it is a better one than a guess at how long the operator meant.
-    let limit: Option<i64> = match args.get(2) {
+    let limit: Option<i64> = match args.get(if args.get(2) == Some(&"for") { 3 } else { 2 }) {
+        None if args.len() > 2 => { out.line(ctx, "net listen: for how long? 30s, 5m, 2h, 1d"); return Err(ShellError::Unknown); }
         None => None,
         Some(a) => match parse_duration(a) {
             Some(n) if n > 0 => Some(n),
@@ -16057,7 +16084,7 @@ fn build_jobs_table(ctx: &ShellCtx) -> Table {
         let clen = job_command(r, &mut cmd);
         let command = t.intern(&cmd[..clen]);
         let src = t.intern(&r.src[..r.slen]);
-        let dst = t.intern(&r.dst[..r.dlen]);
+        let dst = t.intern(if r.kind == KIND_SERVE { b"" } else { &r.dst[..r.dlen] });
         let pct = if (r.kind != KIND_COPY && r.kind != KIND_CHURN) || r.total == 0 { 0 }
                   else { r.copied * 100 / r.total };
         t.add_row(&[
@@ -16086,6 +16113,7 @@ fn job_command(r: &JobRow, out: &mut [u8; 2 * PATH_MAX + 32]) -> usize {
         KIND_CHECK => write!(sink, "drives check"),
         KIND_SCRUB => write!(sink, "drives scrub"),
         KIND_CHURN => write!(sink, "churn {}", r.total),
+        KIND_SERVE => write!(sink, "serve {}{}", str_of(&r.src[..r.slen]), str_of(&r.dst[..r.dlen])),
         KIND_DELETE_TREE => write!(sink, "delete {} recursive", str_of(&r.src[..r.slen])),
         _ => write!(sink, "copy {} {}", str_of(&r.src[..r.slen]), str_of(&r.dst[..r.dlen])),
     };
@@ -20823,10 +20851,10 @@ fn tidy_helpers(ctx: &ShellCtx) {
     // unobserved keeps `copier` until the next `jobs` or `foreground` sees it finish.
     let (live, held) = {
         let t = ctx.jobs.borrow();
-        let live = t.rows.iter().any(|r| r.used && r.live);
+        let live = t.rows.iter().any(|r| r.on_copier());
         // The newest job is the only one whose transcript `copier` still has. Held while it is unread
         // and not empty; no row at all means the service was started and its job refused.
-        let held = t.rows.iter().filter(|r| r.used).max_by_key(|r| r.seq)
+        let held = t.rows.iter().filter(|r| r.used && r.kind != KIND_SERVE).max_by_key(|r| r.seq)
             .map_or(false, |r| !r.collected && r.out_len > 0);
         (live, held)
     };
@@ -26926,6 +26954,8 @@ const KIND_DELETE_TREE: u8 = 1;
 const KIND_CHECK: u8 = 2;
 const KIND_SCRUB: u8 = 3;
 const KIND_CHURN: u8 = 4;
+/// The one kind that is not `copier`'s: `server` does it, so a copy and this can go on together (`serve.rs`).
+const KIND_SERVE: u8 = 5;
 
 /// EVERY DETACHABLE COMMAND, ONCE. The refusal message is BUILT from this, so it cannot advertise a
 /// set the dispatch does not accept - the previous version was a hand-written sentence with a
@@ -26940,6 +26970,7 @@ const DETACHABLE: &[&str] = &[
     "drives check",
     "drives scrub",
     "churn <seconds>",
+    "serve <file or folder>",
 ];
 
 /// The list as one line, for the refusal. Fixed buffer, no allocation.
@@ -26974,6 +27005,7 @@ const WHY_READ: u8 = 3;
 const WHY_WRITE: u8 = 4;
 const WHY_UNANSWERED: u8 = 5;
 const WHY_SAME_NAME: u8 = 6;
+const WHY_NETWORK: u8 = 7;
 
 /// Eight rows, fixed. The table does not GROW and does not QUEUE (§26.6, and §6 of the design
 /// note); a ninth job takes the row of the OLDEST FINISHED one, and is refused outright only when
@@ -27020,6 +27052,9 @@ struct JobRow {
 const HIDDEN_ID: u32 = 0x8000_0000;
 
 impl JobRow {
+    /// Whether this is the job `copier` is doing now.
+    fn on_copier(&self) -> bool { self.used && self.live && self.kind != KIND_SERVE }
+
     const fn empty() -> Self {
         JobRow { used: false, kind: KIND_COPY, live: false, id: 0, state: ST_IDLE, why: 0,
                  copied: 0, total: 0, elapsed: 0,
@@ -27064,6 +27099,7 @@ fn why_words(why: u8) -> &'static str {
         WHY_SAME_NAME => "a folder holds more than one entry of the same name",
         WHY_WRITE => "writing the destination failed",
         WHY_UNANSWERED => "the filesystem stopped answering (it is slow or stuck, not necessarily broken)",
+        WHY_NETWORK => "the network took the port away and would not give it back",
         _ => "no reason recorded",
     }
 }
@@ -27157,13 +27193,14 @@ fn status_of(r: &Message) -> Ask {
 fn refresh_jobs(ctx: &ShellCtx) {
     let ask = copier_status(ctx);
     apply_ask(ctx, ask);
+    serve::refresh(ctx);
 }
 
 /// Record what `copier` said about the job in the live row.
 fn apply_ask(ctx: &ShellCtx, ask: Ask) {
     let live_idx = {
         let t = ctx.jobs.borrow();
-        t.rows.iter().position(|r| r.used && r.live)
+        t.rows.iter().position(|r| r.on_copier())
     };
     let i = match live_idx { Some(i) => i, None => return };
     match ask {
@@ -27197,7 +27234,7 @@ fn apply_ask(ctx: &ShellCtx, ask: Ask) {
 /// `background <command...>` - start a job detached and give the prompt straight back.
 fn cmd_background(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Result<(), ShellError> {
     if argc < 2 {
-        term::println(ctx, "usage: background copy <src> <dst> | delete <path> recursive | drives check | drives scrub | churn <seconds>");
+        term::println(ctx, "usage: background copy <src> <dst> | delete <path> recursive | drives check | drives scrub | churn <seconds> | serve <file or folder>");
         return Err(ShellError::Unknown);
     }
     // NOTHING STARTS IN A SHUTDOWN'S OR REBOOT'S LAST MINUTE (`docs/shutdown.md` 4.3): a job begun now would be cut
@@ -27211,6 +27248,7 @@ fn cmd_background(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], argc: usize) -> Resu
             return Err(ShellError::Unknown);
         }
     }
+    if args[1] == "serve" { return serve::cmd(ctx, cwd, &args[2..argc], true); }
     // NOT A CATEGORY. `background` is not a modifier that can be put in front of anything: a
     // detached job is a service holding its own caps, so a command is backgroundable exactly when
     // `copier` can run it (§26.2, and §4 of the design note) - the five in `DETACHABLE`. Anything
@@ -27306,14 +27344,14 @@ fn start_job(ctx: &ShellCtx, kind: u8, src: &[u8], dst: &[u8], secs: u64, say: b
     // live, so the next command ran in the shell with no `[b]`.
     if say {
         refresh_jobs(ctx);
-    } else if ctx.jobs.borrow().rows.iter().any(|r| r.used && r.live) {
+    } else if ctx.jobs.borrow().rows.iter().any(|r| r.on_copier()) {
         // One short plain look, not a watched wait: unanswered, the job is taken as live and the command
         // runs in the shell.
         if let Some(r) = copier_ask(ctx, &[CP_OP_STATUS], 300) { apply_ask(ctx, status_of(&r)); }
     }
     {
         let t = ctx.jobs.borrow();
-        if let Some(r) = t.rows.iter().find(|r| r.used && r.live) {
+        if let Some(r) = t.rows.iter().find(|r| r.on_copier()) {
             if say {
                 term::println_fmt(ctx, format_args!(
                     "background: job {} is still running - one at a time", r.id));
@@ -27324,24 +27362,10 @@ fn start_job(ctx: &ShellCtx, kind: u8, src: &[u8], dst: &[u8], secs: u64, say: b
 
     // A free row BEFORE spawning anything: a table that cannot record the job must not start it,
     // or the copy runs with nothing able to report or stop it.
-    let slot = {
-        let t = ctx.jobs.borrow();
-        match t.rows.iter().position(|r| !r.used) {
-            Some(i) => i,
-            // No free row: take the OLDEST FINISHED one. Ids are monotonic, so the smallest id
-            // among the not-live rows is the oldest job, and a finished row is a record somebody
-            // may not have read - which is why the oldest goes first rather than an arbitrary one.
-            None => match t.rows.iter().enumerate()
-                        .filter(|(_, r)| r.used && !r.live)
-                        .min_by_key(|(_, r)| r.seq)
-                        .map(|(i, _)| i) {
-                Some(i) => i,
-                None => {
-                    if say { term::println(ctx, "background: every job row is live - nothing can be evicted"); }
-                    return Err(JobStart::Unavailable);
-                }
-            }
-        }
+    // The oldest finished row is taken when none is free: a record somebody may not have read, so the oldest first.
+    let Some(slot) = serve::free_row(ctx) else {
+        if say { term::println(ctx, "background: every job row is live - nothing can be evicted"); }
+        return Err(JobStart::Unavailable);
     };
 
     // SPAWN ON DEMAND, the `recorder` shape: nothing costs anything until a job is wanted.
@@ -27456,7 +27480,7 @@ fn run_typed_as_job(ctx: &ShellCtx, kind: u8, src: &[u8], dst: &[u8]) -> Option<
 
 /// A job the table believes is still running: a typed command then runs in the shell (one job at a time).
 fn job_believed_live(ctx: &ShellCtx) -> bool {
-    ctx.jobs.borrow().rows.iter().any(|r| r.used && r.live)
+    ctx.jobs.borrow().rows.iter().any(|r| r.on_copier())
 }
 
 /// Is the live job one `fs` request for its whole length - a check, a scrub, a tree delete? While it is,
@@ -27773,7 +27797,11 @@ fn quit_attached(ctx: &ShellCtx, id: u32, kind: u8) -> Result<(), ShellError> {
 /// The shell therefore checks before replaying, and says nothing rather than something false.
 fn is_newest(ctx: &ShellCtx, id: u32) -> bool {
     let t = ctx.jobs.borrow();
-    t.rows.iter().filter(|r| r.used).max_by_key(|r| r.seq).map(|r| r.id) == Some(id)
+    t.rows.iter().filter(|r| r.used && r.kind != KIND_SERVE).max_by_key(|r| r.seq).map(|r| r.id) == Some(id)
+}
+
+fn job_kind(ctx: &ShellCtx, id: u32) -> u8 {
+    ctx.jobs.borrow().rows.iter().find(|r| r.used && !r.hidden && r.id == id).map_or(KIND_COPY, |r| r.kind)
 }
 
 /// `jobs quit <id>` - stop a job without attaching to it first.
@@ -27808,6 +27836,7 @@ fn cmd_jobs_quit(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         term::println_fmt(ctx, format_args!("jobs quit: job {} is already {}", want, state_word(state)));
         return Err(ShellError::Unknown);
     }
+    if job_kind(ctx, want) == KIND_SERVE { return serve::stop_job(ctx, want); }
     match copier_ask_watched(ctx, &[CP_OP_CANCEL], 12) {
         Some(_) => {
             refresh_jobs(ctx);
@@ -27822,6 +27851,30 @@ fn cmd_jobs_quit(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
             Err(ShellError::Unknown)
         }
     }
+}
+
+/// `jobs clear` - every job that is over leaves the table, and what it said goes with it. A running one stays.
+///
+/// The program that did it goes too: `tidy_helpers` ends `copier` once no row wants its transcript, and `server` is ended here,
+/// because a row for it would be made again from what it answers (`serve::refresh`).
+fn cmd_jobs_clear(ctx: &ShellCtx) -> Result<(), ShellError> {
+    refresh_jobs(ctx);
+    let (mut cleared, mut running, mut served) = (0u32, 0u32, false);
+    for r in ctx.jobs.borrow_mut().rows.iter_mut().filter(|r| r.used && !r.hidden) {
+        if r.live { running += 1; continue; }
+        served |= r.kind == KIND_SERVE && !r.collected;
+        cleared += 1;
+        r.used = false;
+    }
+    if served && slot_of(ctx, "server").is_some() { end_helper(ctx, "server", "its job was cleared"); }
+    let s = |n: u32| if n == 1 { "" } else { "s" };
+    match (cleared, running) {
+        (0, 0) => term::println(ctx, "no jobs to clear"),
+        (0, n) => term::println_fmt(ctx, format_args!("nothing to clear - {} job{} still running (`jobs quit <job>` stops one)", n, s(n))),
+        (c, 0) => term::println_fmt(ctx, format_args!("cleared {} job{}", c, s(c))),
+        (c, n) => term::println_fmt(ctx, format_args!("cleared {} job{}, {} still running", c, s(c), n)),
+    }
+    Ok(())
 }
 
 /// `jobs` - the table. A PRODUCER: piped, it is one record per job (`build_jobs_table`), so
@@ -27855,6 +27908,9 @@ fn cmd_jobs(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
             let pct = if r.total == 0 { 100 } else { (r.copied * 100 / r.total) as u32 };
             out.line_fmt(ctx, format_args!("{:<4} {:<8} {:>3}%      {}",
                 r.id, state_word(r.state), pct, str_of(&cmd[..clen])));
+        } else if r.kind == KIND_SERVE {
+            out.line_fmt(ctx, format_args!("{:<4} {:<8} {:>3} sent  {}",
+                r.id, state_word(r.state), r.copied, str_of(&cmd[..clen])));
         } else {
             // No percentage for a job whose progress nothing can measure - `-`, not an invented 0.
             out.line_fmt(ctx, format_args!("{:<4} {:<8}    -      {}",
@@ -27864,7 +27920,8 @@ fn cmd_jobs(ctx: &ShellCtx, out: &mut Out) -> Result<(), ShellError> {
             out.line_fmt(ctx, format_args!("     reason: {}", why_words(r.why)));
         }
         if r.state == ST_LOST {
-            out.line(ctx, "     reason: `copier` is gone - the job did not finish and how far it got is unknown");
+            out.line_fmt(ctx, format_args!("     reason: `{}` is gone - {}", if r.kind == KIND_SERVE { "server" } else { "copier" },
+                if r.kind == KIND_SERVE { "nothing is served now" } else { "the job did not finish and how far it got is unknown" }));
         }
     }
     Ok(())
@@ -27960,6 +28017,7 @@ fn cmd_foreground(ctx: &ShellCtx, arg: &str) -> Result<(), ShellError> {
         term::println_fmt(ctx, format_args!("foreground: no job {}", want));
         return Err(ShellError::Unknown);
     }
+    if job_kind(ctx, want) == KIND_SERVE { return serve::foreground(ctx, want); }
     if !live {
         // A finished job still answers `foreground` with its outcome rather than an error: the
         // operator asked what happened, and "no such job" would be false.

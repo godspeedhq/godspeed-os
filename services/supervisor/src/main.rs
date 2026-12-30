@@ -485,6 +485,7 @@ static HW_ENUMERATOR_ELF: &[u8] = include_bytes!(env!("SVC_HW_ENUMERATOR_ELF"));
 static EVENTS_ELF: &[u8] = include_bytes!(env!("SVC_EVENTS_ELF"));
 static RECORDER_ELF: &[u8] = include_bytes!(env!("SVC_RECORDER_ELF"));
 static COPIER_ELF: &[u8] = include_bytes!(env!("SVC_COPIER_ELF"));
+static SERVER_ELF: &[u8] = include_bytes!(env!("SVC_SERVER_ELF"));
 static ASK_ELF: &[u8] = include_bytes!(env!("SVC_ASK_ELF"));
 static GODSPEED_PM_ELF: &[u8] = include_bytes!(env!("SVC_GODSPEED_PM_ELF"));
 static UPPER_ELF: &[u8] = include_bytes!(env!("SVC_UPPER_ELF"));
@@ -559,22 +560,20 @@ mod board {
     // behind on each board. Its contract lists every host that can serve the disk, and the supervisor grants the one
     // that REPORTS a disk bound, while it does - `usb_class_hosts`.)
 
-    /// WHERE THE THREE DISPLACED SERVICES SIT, and the one reason all three move together.
+    /// WHERE THE DISPLACED SERVICES SIT, and the one reason they move together.
     ///
     /// A board whose USB host is a single-channel DWC2 gives that driver core 0 to itself, and
     /// everything else shifts up. The reason is hardware and is recorded at the console row below:
     /// a full-screen repaint is millions of non-cacheable pixel stores in one un-preemptible
     /// stretch, and sharing a core with dwc2's 125 us split-transaction windows produced NYET
     /// storms and a six-second keyboard stall. `shell` and `block-driver` move for the same
-    /// contention, one core each.
+    /// contention, one core each (`block-driver` prefers core 2 on every board).
     ///
     /// Asked as `has_dwc2` rather than as `target_arch = "arm"` - which is what all three rows said,
     /// separately, each with its own fragment of this explanation. The ISA was never the reason; the
     /// controller was. An arm32 board with no DWC2 would have paid this shift for nothing, and an
     /// aarch64 board with one would not have paid it at all.
     pub const SHELL_CORE:   u32 = if cfg!(has_dwc2) { 1 } else { 0 };
-    /// `block-driver`'s, given over its contract's preference by `BOARD_PLACED`.
-    pub const BLOCK_CORE:   u32 = if cfg!(has_dwc2) { 2 } else { 1 };
     /// `console`'s, given over its contract's preference by `BOARD_PLACED`.
     pub const CONSOLE_CORE: u32 = if cfg!(has_dwc2) { 3 } else { 0 };
 
@@ -676,6 +675,10 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
     // what it was copying, so it would be alive and copying nothing while `jobs` said running.
     ("copier", COPIER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 16 * 1024 * 1024,
      u32::MAX, board::COPIER_PEERS, 0, 0, 0),
+    // Nor is this: the shell starts it for one `serve` and ends it after. Not restarted, as `copier` is not: a new one
+    // would not know what it was serving.
+    ("server", SERVER_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 16 * 1024 * 1024,
+     u32::MAX, &["fs", "net-stack"], 0, 0, 0),
     // NOT in the boot set and not in `MANAGED`: the shell starts it for ONE question and ends it once
     // the answer is in (`docs/ask-design.md`). It reads only - INTROSPECT for the task table, and the
     // board's `ASK_PEERS`. The shell passes no peers of its own, so every grant is this row's, pinned.
@@ -792,7 +795,7 @@ const IMAGES: &[(&str, &[u8], u32, u64, u32, &[&str], u32, u32, u32)] = &[
      | godspeed_sdk::service_context::privbits::GPIO, 1, 0),
     #[cfg(feature = "remote-test")]
     ("remote", REMOTE_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 8 * 1024 * 1024, u32::MAX, &["net-stack", "fs"], 0, 0, 0),
-    ("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 1, &["block-driver", "events"],
+    ("fs", FS_ELF, godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV, 32 * 1024 * 1024, 2, &["block-driver", "events"],
      godspeed_sdk::service_context::privbits::RESOURCE_MINT, 0, 0),
     // No `time` peer and no clock authority: the clock left net-stack on 2026-10-01 (`time` asks for its own NTP
     // datagram through net-stack's op 12, and net-stack never calls `time`).
@@ -910,7 +913,6 @@ const SYSTEM_ONLY: &[(&str, u32)] = &[
 /// never moved, and a built-in that requires one and is named here is not started (`Row::from_contract`).
 const BOARD_PLACED: &[(&str, u32)] = &[
     ("console", board::CONSOLE_CORE),
-    ("block-driver", board::BLOCK_CORE),
 ];
 
 /// The PCI class of the EHCI kind's device (USB 2, EHCI): the device a spawn of that kind names (backlog/fixed/129).

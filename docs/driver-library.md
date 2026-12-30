@@ -1049,7 +1049,7 @@ word item 5 removed, moved into the contract.
 
 **The device and the core, separately.** `nic-driver` names a PCI class on the PCs and the `nic` kind elsewhere,
 and `device_grant` refuses a contract that names both. And `block-driver`'s core differs by board for a hardware
-reason (`board::BLOCK_CORE`, the Pi 2's `dwc2` timing), while a contract's `[placement] core` is one number. Two
+reason (the Pi 2's `dwc2` timing; since 2026-12-30 it prefers core 2 on every board), while a contract's `[placement] core` is one number. Two
 ways to settle each: let a contract name a class AND a kind, meaning "whichever this board has", and let the
 supervisor's own placement rule for a `dwc2` board stand over a contract's preference (it is a preference since
 2026-12-04); or leave both drivers out of the door until there is a third case.
