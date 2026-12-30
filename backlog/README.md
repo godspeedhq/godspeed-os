@@ -86,6 +86,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [212](212-one-loss-slows-an-upload-for-seconds.md) One loss slows an upload for seconds
 - [220](220-a-busy-service-keeps-a-program-off-its-core.md) A busy service keeps a program off its core
 - [221](221-a-gigabit-cable-carries-a-tenth-of-what-it-could.md) A gigabit cable carries a tenth of what it could
+- [225](225-nothing-makes-a-file-of-a-given-size.md) Nothing makes a file of a given size
 - [224](224-x201-no-random-numbers-so-no-secure-connections.md) X201: no random numbers, so no secure connections
 - [222](222-a-late-answer-from-the-network-driver-is-taken-for-another.md) A late answer from the network driver is taken for the answer to something else
 - [219](219-files-given-to-another-machine-go-unencrypted.md) Files given to another machine go unencrypted
