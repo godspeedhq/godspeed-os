@@ -126,6 +126,8 @@ pub struct Contract {
     /// bus discovery, the system's job, and a driver is told where its own device is. A fetched package that asks for
     /// it is refused (`package`); a built-in is given it only where the supervisor's `SYSTEM_ONLY` names it.
     pub pci_cfg: bool,
+    /// `resource_mint`: it asks to make capabilities for things it owns (CLAUDE.md 7.10). SYSTEM-ONLY, as `pci_cfg` is.
+    pub resource_mint: bool,
     /// `console_push`: it asks to push bytes into the console INPUT ring the shell reads as typed commands - a
     /// keyboard's authority, and so the authority to type commands (CLAUDE.md 6.4, SEC-2). A built-in is given it only
     /// where the supervisor's `SYSTEM_ONLY` names it. A package may ask for it only as the driver of the keyboard
@@ -255,7 +257,7 @@ fn place(out: &mut Contract, n: usize, c: u64, strict: bool) -> Result<(), Text>
 /// A key this does not read grants nothing, whoever wrote the contract.
 pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
     let mut out = Contract { peers: [[0; PEER_MAX]; MAX_PEERS], lens: [0; MAX_PEERS], np: 0, receives: false, memory_limit: 0,
-                             pci_class: None, pci_id: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, machine_facts: false, net_frames: false, pci_cfg: false, console_push: false, usb_class: None, confine: true,
+                             pci_class: None, pci_id: None, pci_bar: 7, pci_irq: false, dma_bytes: 0, usb: None, handover: false, machine_facts: false, net_frames: false, pci_cfg: false, resource_mint: false, console_push: false, usb_class: None, confine: true,
                              placement: None, device_kind: None, clock_hz: 0 };
     let (mut name, mut version) = (None, None);
     let mut table = "";
@@ -313,6 +315,7 @@ pub fn contract(c: &str) -> Result<(&str, &str, Contract), Text> {
             Line::Pair("machine_facts", Val::Bool(b)) if table == "capabilities" => out.machine_facts = b,
             Line::Pair("net_frames", Val::Bool(b)) if table == "capabilities" => out.net_frames = b,
             Line::Pair("pci_cfg", Val::Bool(b)) if table == "capabilities" => out.pci_cfg = b,
+            Line::Pair("resource_mint", Val::Bool(b)) if table == "capabilities" => out.resource_mint = b,
             Line::Pair("console_push", Val::Bool(b)) if table == "capabilities" => out.console_push = b,
             Line::Pair("hw_usb_class", Val::Str(s)) if table == "capabilities" => {
                 // `08` only: no host reports any other class, so another would be granted nothing, silently (26.7).
@@ -549,6 +552,9 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     }
     // SYSTEM-ONLY AUTHORITY IS NEVER A PACKAGE'S (`docs/driver-library.md`, "The contributor's door"). Refused here,
     // where `godspeed verify` and the supervisor both check a package, so the operator hears it before anything runs.
+    if requested.resource_mint {
+        return Err(text(format_args!("its contract asks for resource_mint, making capabilities of its own - that is the system's alone, and no package is given it")));
+    }
     if requested.pci_cfg {
         return Err(text(format_args!("its contract asks for pci_cfg, reading every PCI device's configuration - that is the system's alone, and no package is given it")));
     }

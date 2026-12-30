@@ -303,6 +303,7 @@ gs driver::bus method UsbDevice::fn host(&self)->&'static str
 gs driver::bus method UsbDevice::fn info(&self)->Result<Bound,UsbError>
 gs driver::bus method UsbDevice::fn place(&self)->Option<Place>
 gs driver::bus method UsbDevice::fn replug(&self)->Result<(),UsbError>
+gs driver::bus method UsbDevice::fn take_held(&self)->Option<crate::ipc::Request>
 gs driver::bus method UsbError::fn as_str(&self)->&'static str
 gs driver::bus struct Bound derive(Clone,Copy,Debug,Eq,PartialEq)
 gs driver::bus struct Place derive(Clone,Copy,Debug,Eq,PartialEq)
@@ -563,6 +564,7 @@ gs ipc field Message.cap_count:usize
 gs ipc field Message.caps:[Option<CapHandle>;4]
 gs ipc field Message.payload:[u8;MAX_PAYLOAD]
 gs ipc field Message.payload_len:usize
+gs ipc field Request.badge:Option<(u64,u8)>
 gs ipc field Request.controls:bool
 gs ipc field Request.msg:Message
 gs ipc field Request.reply:Option<Cap>

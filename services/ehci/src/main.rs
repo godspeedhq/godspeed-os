@@ -340,12 +340,21 @@ const STS_ASS:          u32   = 1 << 15; // USBSTS: Async Schedule Status
 const STS_IAA:          u32   = 1 << 5;  // USBSTS: Interrupt on Async Advance
 
 // Offsets within the CONTROL part of the arena (`Parts`), 32-byte aligned where a QH/qTD lives.
-const QH_OFF:     usize = 0x000; // Queue Head (48 bytes)
-const QTD_SETUP:  usize = 0x040; // SETUP-stage qTD
-const QTD_DATA:   usize = 0x060; // DATA-stage qTD
-const QTD_STATUS: usize = 0x080; // STATUS-stage qTD
-const SETUP_PKT:  usize = 0x100; // 8-byte USB setup packet
+const QH_OFF:     usize = 0x000; // Queue Head
+const QTD_SETUP:  usize = 0x060; // SETUP-stage qTD
+const QTD_DATA:   usize = 0x0A0; // DATA-stage qTD
+const QTD_STATUS: usize = 0x0E0; // STATUS-stage qTD
+const SETUP_PKT:  usize = 0x140; // 8-byte USB setup packet
 const DATA_BUF:   usize = 0x200; // control-transfer data buffer, to the part's end
+/// How much of a queue head and of a transfer descriptor a controller with 64-bit addressing reads (`HCCPARAMS` bit 0,
+/// EHCI 1.0 appendix B): five more words after the 32-bit form's, the upper halves of its buffer addresses. A 32-bit
+/// controller never looks at them. They are always left room and always zero, since the arena is below 4 GiB. Packed 32
+/// bytes apart, as they were until 2026-12-30, each descriptor's upper halves were the next descriptor, and no device
+/// answered on the ThinkPad X201 (backlog/193).
+pub(crate) const QH_BYTES: usize = 0x44;
+pub(crate) const QTD_BYTES: usize = 0x34;
+const _: () = assert!(QH_OFF + QH_BYTES <= QTD_SETUP && QTD_SETUP + QTD_BYTES <= QTD_DATA && QTD_DATA + QTD_BYTES <= QTD_STATUS
+    && QTD_STATUS + QTD_BYTES <= SETUP_PKT && QTD_SETUP % 32 == 0 && QTD_DATA % 32 == 0 && QTD_STATUS % 32 == 0);
 /// The control part: one transfer's QH, qTDs, setup packet and data buffer.
 const CONTROL_BYTES: usize = 0x400;
 
@@ -392,7 +401,10 @@ const MAX_HID: usize = 2;
 /// Poll-phase DMA layout: one QH + qTD + report buffer per device, and one for the hub's status changes, `POLL_STRIDE`
 /// apart, in the POLL part (`Parts`) - its own part, after the control part, so
 /// enumeration and polling never alias.
-const POLL_STRIDE: usize = 0x100; // QH @ +0x00, qTD @ +0x40, report buf @ +0x80
+const POLL_STRIDE: usize = 0x100; // QH @ +0x00, then:
+const POLL_QTD: usize = 0x60;
+const POLL_BUF: usize = 0xA0;
+const _: () = assert!(QH_BYTES <= POLL_QTD && POLL_QTD + QTD_BYTES <= POLL_BUF && POLL_QTD % 32 == 0);
 
 /// The arena in its three parts, taken by name through `gs::driver::arena` (`docs/driver-library.md`
 /// step 3): the control transfer's structures at 0x0 and the poll slots at 0x400, where the offset
@@ -1091,16 +1103,17 @@ fn setup_hid(
 
 /// Arm an interrupt IN qTD (8-byte report, IOC, given data toggle) for the QH at
 /// offset `qh` within the poll part (`Parts::poll`), and point the QH overlay at it so the controller re-fetches.
-/// The qTD lives at `qh + 0x40`, its report buffer at `qh + 0x80`.
+/// The qTD lives at `qh + POLL_QTD`, its report buffer at `qh + POLL_BUF`.
 fn arm_int(dma: &Parts, qh: usize, toggle: u32, len: u32) {
-    let qtd = qh + 0x40;
+    let qtd = qh + POLL_QTD;
     let qtd_phys = dma.poll.phys_at(qtd) as u32;
-    let buf_phys = dma.poll.phys_at(qh + 0x80) as u32;
+    let buf_phys = dma.poll.phys_at(qh + POLL_BUF) as u32;
     dma.poll.write32(qtd + 0x00, 1);                          // next qTD = T (terminate)
     dma.poll.write32(qtd + 0x04, 1);                          // alt next  = T
     dma.poll.write32(qtd + 0x08,
         QTD_ACTIVE | (1 << 8) | (3 << 10) | (1 << 15) | (len << 16) | (toggle << 31));
     dma.poll.write32(qtd + 0x0C, buf_phys);                   // report buffer
+    for w in (0x10..QTD_BYTES).step_by(4) { dma.poll.write32(qtd + w, 0); } // no other buffer, and no upper halves
     dma.poll.write32(qh + 0x10, qtd_phys & !0x1F);            // QH overlay → this qTD
     dma.poll.write32(qh + 0x14, 1);
     dma.poll.write32(qh + 0x18, 0);                           // clear overlay token
@@ -1232,8 +1245,8 @@ fn poll_devices(
         let work_t0 = wait::Since::now(ctx);
         for i in 0..n {
             let qh = i * POLL_STRIDE;
-            let qtd = qh + 0x40;
-            let buf = qh + 0x80;
+            let qtd = qh + POLL_QTD;
+            let buf = qh + POLL_BUF;
             if dma.poll.read32(qtd + 0x08) & QTD_ACTIVE != 0 { continue; } // still NAK'ing
             let tok = dma.poll.read32(qtd + 0x08);
             if tok & (QTD_HALTED | QTD_ERRMASK) == 0 {

@@ -72,7 +72,7 @@ def pinned : Row → List ResId
   | .copier => []
   | .counter => []
   | .dwc2 => [CONSOLE_PUSH]
-  | .ehci => [CONSOLE_PUSH]
+  | .ehci => [CONSOLE_PUSH, RESOURCE_MINT]
   | .fs => [RESOURCE_MINT]
   | .godspeed_pm => [PACKAGE_CONTROL]
   | .greet => []

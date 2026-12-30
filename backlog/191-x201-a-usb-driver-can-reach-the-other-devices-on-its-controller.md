@@ -1,6 +1,6 @@
 # 191. X201: a USB driver can reach the device another driver was given, if both are on one controller
 
-**Status: OPEN - found 2026-12-30 by a security review of `backlog/fixed/190`; designed, not built.** Part of `backlog/178`.
+**Status: OPEN - closed on `ehci` 2026-12-30, in QEMU; `xhci` and `dwc2` still have it.** Found by a security review of `backlog/fixed/190`. Part of `backlog/178`.
 
 ## What is wrong
 

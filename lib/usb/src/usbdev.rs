@@ -18,6 +18,25 @@ pub const REPORT: u8 = b'U';
 pub const ASK: u8 = 0x26;
 pub const LEN: usize = 12;
 
+/// Supervisor to host, `[DRIVER, gen (4 LE)]` with a capability to send to the driver it started for that binding: the host gives that
+/// driver the device's own capability (`docs/usb-device-capability-design.md`). Taken only from a sender the kernel says holds
+/// `service_control`.
+pub const DRIVER: u8 = 0x29;
+
+pub fn encode_driver(gen: u32) -> [u8; 5] {
+    let g = gen.to_le_bytes();
+    [DRIVER, g[0], g[1], g[2], g[3]]
+}
+
+/// The binding a [`DRIVER`] message is about, or `None` for anything that is not exactly one.
+pub fn decode_driver(p: &[u8]) -> Option<u32> {
+    match p { [DRIVER, a, b, c, d] => Some(u32::from_le_bytes([*a, *b, *c, *d])), _ => None }
+}
+
+/// Whether this host gives each driver a capability to its own device and answers nobody else. `xhci` and `dwc2` do not yet, and are
+/// their drivers' peers (`backlog/191`).
+pub fn by_capability(host: u8) -> bool { host == HOST_EHCI }
+
 /// Which host a report is from: a PC has two that bind a device for a driver of its own, `xhci` and `ehci`, and
 /// each reports only what IT has bound - so "nothing attached" from one says nothing of the other's.
 pub const HOST_DWC2: u8 = 0;

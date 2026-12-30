@@ -51,7 +51,20 @@ impl Sockets {
         let p = msg.payload_bytes();
         if p == [usbdev::ASK] { self.sent = None; }
         let Some(s) = devlist::decode_switch(p) else { return false };
-        let from = gs::ipc::Request::of(ctx, Message::from_bytes(p));
+        self.switch_asked(ctx, s, &gs::ipc::Request::of(ctx, Message::from_bytes(p)));
+        true
+    }
+
+    /// `message`, for a host that has read what came with it already.
+    pub fn request(&mut self, ctx: &ServiceContext, from: &gs::ipc::Request) -> bool {
+        let p = from.msg.payload_bytes();
+        if p == [usbdev::ASK] { self.sent = None; }
+        let Some(s) = devlist::decode_switch(p) else { return false };
+        self.switch_asked(ctx, s, from);
+        true
+    }
+
+    fn switch_asked(&mut self, ctx: &ServiceContext, s: Switch, from: &gs::ipc::Request) {
         // The supervisor sends none; one that came all the same is given back, or each would keep a slot of this
         // task's table.
         if let Some(c) = from.reply { gs::cap::remove(ctx, c); }
@@ -61,7 +74,6 @@ impl Sockets {
             |d| d.state == (if s.on { devlist::OFF } else { devlist::ON }) && d.kind != devlist::SOLDERED) {
             self.switch = Some(s);
         }
-        true
     }
 
     /// Whether a switch waits for the next pass.

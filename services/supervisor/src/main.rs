@@ -883,10 +883,14 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
 /// what makes a USB keyboard a keyboard, and so the authority to type commands (CLAUDE.md 6.4, SEC-2). Its holders
 /// are the USB hosts, which decode the keyboard themselves; a contributor's USB device is served through its host and
 /// needs none. A host holds it here when it comes through the door.
+///
+/// `RESOURCE_MINT` (operator, 2026-12-30): `ehci` makes a capability for each device it binds, so that a USB driver holds its own device
+/// and no other (`docs/usb-device-capability-design.md`).
 const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("hw-enumerator", godspeed_sdk::service_context::privbits::PCI_CFG),
     ("dwc2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
-    ("ehci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
+    ("ehci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH
+           | godspeed_sdk::service_context::privbits::RESOURCE_MINT),
     ("xhci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
 ];
 
@@ -988,7 +992,8 @@ impl Row {
         let flags = if c.receives || grant.needs_endpoint { godspeed_sdk::service_context::SPAWN_FLAG_REQ_RECV } else { 0 };
         let mut privs = 0;
         use godspeed_sdk::service_context::privbits;
-        for (asked, bit, key) in [(c.pci_cfg, privbits::PCI_CFG, "pci_cfg"), (c.console_push, privbits::CONSOLE_PUSH, "console_push")] {
+        for (asked, bit, key) in [(c.pci_cfg, privbits::PCI_CFG, "pci_cfg"), (c.console_push, privbits::CONSOLE_PUSH, "console_push"),
+                                  (c.resource_mint, privbits::RESOURCE_MINT, "resource_mint")] {
             if !asked { continue; }
             if !SYSTEM_ONLY.iter().any(|&(n, p)| n == name && p & bit != 0) {
                 let mut t = check::Text::new();
@@ -2513,7 +2518,7 @@ fn usb_report(ctx: &ServiceContext, map: &mut NameCapMap, usb: &mut UsbState, ev
     }
     usb.recompute();
     // An installed driver package of this device comes first: it is started, and no built-in driver is (`holds`).
-    if inst.usb_report(ctx, r.host, r.present, r.vid, r.pid) {
+    if inst.usb_report(ctx, r.host, r.present, r.gen, r.vid, r.pid) {
         ctx.log_fmt(format_args!("supervisor: USB {:04x}:{:04x} attached on {} (binding {}) - an installed package drives it",
             r.vid, r.pid, host, r.gen));
         return;

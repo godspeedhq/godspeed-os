@@ -42,6 +42,7 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `peer-frames-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `godspeed/kind-frames`, which it requires: refused while that one carries the network |
 | `kind-usb-0.1.0.gsp` | `osdev test driver-packages` | drives QEMU's FTDI serial adapter (`0403:6001`) through its host with `gs::driver::bus` |
 | `kind-stick-0.1.0.gsp` | `osdev test driver-packages` | a SCSI INQUIRY to QEMU's USB stick (`46f4:0001`) through `ehci`, which the suite builds with `bind-any-class` (no image does) |
+| `usb-thief-0.1.0.gsp` | `osdev test driver-packages` | a service that may send to `ehci` and was given no device: it asks for the stick two ways, and must be refused both times |
 | `kind-cfg-0.1.0.gsp` | `osdev test driver-packages` | asks for `pci_cfg`, which no package is given; install must refuse it. The CLI now refuses to package this, so it is kept as built |
 | `kind-rtl-0.1.0.gsp` | `osdev test driver-packages` (does nothing off an RTL8168), and the T630 and Wyse cards | takes the RTL8168 over and uses registers, interrupt and DMA arena, one logged step at a time |
 | `kind-dongle-0.1.0.gsp` | the hardware cards only, all four architectures | takes the RTL8188CUS WiFi dongle (`0bda:8176`) over from `wifi-usb`, read-only; packaged with no `--arch` |
@@ -50,7 +51,8 @@ before `LAYOUT_RELEASE`; the suite says so).
 | `sim-registry.pem`, `sim-registry.key` | `scripts/simulated_registry.py` | the simulated domain's certificate (P-256, `registry.10-0-2-2.sslip.io`, signed by the root above) and its private key, for the folder server. The key is a TEST secret, committed on purpose: it is trusted only by a machine whose roots folder holds `sim-registry-root.der`, which only that suite puts there |
 
 `kind-nic`, `kind-chip`, `kind-nochip`, `kind-bykind`, `kind-usb`, `kind-stick`, `kind-rtl` and `kind-dongle` are the driver template changed in two places,
-its contract (the device it names) and `src/main.rs`. `dep-*` were made from the `hello-service` template; their
+its contract (the device it names) and `src/main.rs`. `kind-stick` and `usb-thief` have their sources here, in folders of their own names; build one by copying
+its files into a project made by `godspeed new`. `dep-*` were made from the `hello-service` template; their
 projects are kept beside the CLI's examples, outside this tree.
 
 ## `kind-rtl` and the read at `0x99300`

@@ -157,7 +157,8 @@ and why; read them for the reasoning, not to find out what the library contains.
   "keyboard_controller"`, `docs/ps2-keyboard.md`).
 
 - **`bus`** (2026-10-23) - a device reached through the host of the bus it is on, for a device with no registers
-  of its own: `UsbDevice::granted` finds the USB host a driver was given as its peer (`xhci`, `dwc2` or `ehci`) (or, for a host spawned after
+  of its own: `UsbDevice::granted` waits for the device `ehci` gives its driver (`docs/usb-device-capability-design.md`), or finds the USB host a driver was
+  given as its peer (`xhci` or `dwc2`) (or, for a host spawned after
   it, one it may reacquire by name - a package may not, so that widens nothing), and `info`, `place`,
   `control_in`, `control_out`, `control_out_once`, `bulk_out`, `bulk_in` and `replug` ask it for the bound
   device's transfers over the function protocol (`gs::driver::bus::wire`), each bounded, with a host's notice named

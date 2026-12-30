@@ -13370,8 +13370,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(out.contains("uninstalled"), "kind-usb uninstalls");
 
     // THE USB 2.0 HOST. `ehci` bound the stick on its root port and reported it as its own host, so a package that
-    // names it is started with `ehci` as its peer - not `xhci`, which reported a device of its own - and reaches it
-    // through `gs::driver::bus` exactly as `kind-usb` reached the adapter: a command out, an answer and a status in.
+    // names it is started and `ehci` gives it a capability to the stick, with no peer at all - and it reaches it through
+    // `gs::driver::bus` exactly as `kind-usb` reached the adapter: a command out, an answer and a status in.
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     check!(log.contains("ehci: USB device 46f4:0001 on root port 1 bound for a driver of its own - high speed"),
            "ehci bound QEMU's stick, straight on its root port, for a driver of its own");
@@ -13384,10 +13384,10 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         let _ = collect_until(&buf, &mut cursor, b"QEMU HARDDISK\"; status 0", Duration::from_secs(60));
     }
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
-    // `ehci` reported the stick at boot, so the package starts at install, with `ehci` - the host that has it - as its
-    // one peer (the drive line below names the host it reached).
-    check!(log.contains("supervisor: installed godspeed/kind-stick 0.1.0 started") && log.contains("1 peer(s), its USB device through its host"),
-           "the supervisor starts it at once, with the host that has the stick as its peer");
+    // `ehci` reported the stick at boot, so the package starts at install.
+    check!(log.contains("supervisor: installed godspeed/kind-stick 0.1.0 started") && log.contains("0 peer(s), its USB device by a capability from its host")
+           && log.contains("ehci: 46f4:0001 given to its driver, and to nobody else"),
+           "the supervisor starts it at once with no peer, and ehci gives it a capability to the stick");
     check!(log.contains("kind-stick: drove 46f4:0001 through ehci - INQUIRY 36 bytes: vendor \"QEMU\", product \"QEMU HARDDISK\"; status 0"),
            "the package reads the stick's INQUIRY through ehci: a bulk OUT and two bulk INs, through gs::driver::bus");
     // OFF AND ON (`backlog/fixed/168`): `off` is the stick pulled out, `on` is it plugged back, so its package drives it anew.
@@ -13404,9 +13404,38 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         thread::sleep(Duration::from_secs(1));
     }
     check!(drove(&buf) > before, "switched on, its package drives it again");
+    let again = |buf: &Arc<Mutex<Vec<u8>>>, before: usize| {
+        for _ in 0..40 {
+            if drove(buf) > before { return true; }
+            thread::sleep(Duration::from_secs(1));
+        }
+        false
+    };
+    // THE DRIVER RESTARTED is given a new capability; THE HOST RESTARTED binds the stick afresh, so what its driver held is
+    // dead, and the driver is started again with a capability to the new binding.
+    let before = drove(&buf);
+    let _ = run!(b"kill godspeed/kind-stick\r", 30);
+    check!(again(&buf, before), "killed, the stick's package comes back and is given the stick again");
+    let before = drove(&buf);
+    let _ = run!(b"kill ehci\r", 30);
+    check!(again(&buf, before), "its host killed, the package is given the stick by the new one");
+    // NOBODY ELSE'S (`backlog/191`): a program that may send to `ehci`, and was given no device, asks for the stick - as a
+    // driver did when the host was its peer, and then as the supervisor asks for a driver to be given one.
+    let _ = run!(b"godspeed install /users/usb-thief-0.1.0.gsp yes\r", 240);
+    for _ in 0..30 {
+        if String::from_utf8_lossy(&buf.lock().unwrap()).contains("the supervisor does") { break; }
+        thread::sleep(Duration::from_secs(1));
+    }
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(!log.contains("usb-thief: REACHED") && log.contains("usb-thief: asked for the device, and was given nothing"),
+           "a program given no device cannot reach the stick by sending to its host");
+    check!(log.contains("usb-thief: asked as the supervisor does, and was given nothing")
+           && log.contains("ehci: refused to give a device away"), "nor have the host give it the stick");
     // The host's notice drew a prompt of its own: what follows is read from here.
     thread::sleep(Duration::from_secs(1));
     cursor = buf.lock().unwrap().len();
+    let out = run!(b"godspeed uninstall godspeed/usb-thief yes\r", 120);
+    check!(out.contains("uninstalled"), "usb-thief uninstalls");
     let out = run!(b"godspeed uninstall godspeed/kind-stick yes\r", 120);
     check!(out.contains("uninstalled"), "kind-stick uninstalls");
     // A DISK FROM ANOTHER MACHINE: the fetched copy stays after the uninstall, holding this machine's binary alone.

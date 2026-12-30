@@ -6,9 +6,12 @@
 //!
 //! A device whose first interface is vendor-specific (class 0xFF) and that is not a boot keyboard or mouse - which
 //! this host drives itself - is addressed, configured, its bulk endpoints found, and reported to the supervisor
-//! (`usbdev`, as host `HOST_EHCI`), which starts the package that names it with this host as its peer. The package
-//! asks for the device's transfers in the function protocol (`godspeed_sdk::usbfn`, through `gs::driver::bus`), and
-//! they are answered here: who it is and where, control transfers on its default endpoint, and its bulk endpoints.
+//! (`usbdev`, as host `HOST_EHCI`), which starts the package that names it and sends this host a capability to it
+//! (`usbdev::DRIVER`). This host makes a capability for the device and gives it to that driver, and to nobody else.
+//! The driver asks for the device's transfers through it, in the function protocol (`godspeed_sdk::usbfn`, through
+//! `gs::driver::bus`): who it is and where, control transfers on its default endpoint, and its bulk endpoints. The
+//! kernel stamps each request with the device it is for; a request without that stamp is refused, whoever sends it
+//! (`docs/usb-device-capability-design.md`).
 //!
 //! **What is different from `xhci`, recorded rather than hidden (26.7).** This host sends no notices (`NOTE_BULK_IN`,
 //! `NOTE_RADIO`): a bulk IN is asked for, and the host waits up to `BULK_IN_WAIT` for the device to answer and says
@@ -31,7 +34,7 @@ use godspeed::driver::bus::wire as usbfn;
 use godspeed::{ipc::Message, ServiceContext};
 
 use crate::{await_hw, control_data, wait as wait_reg, Ep, Parts, CMD_ASE, CMD_IAAD, DATA_BUF, OP_ASYNCLISTADDR,
-            OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QTD_ACTIVE, QTD_ERRMASK, QTD_HALTED, RECOVERY, STS_ASS, STS_IAA};
+            OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QH_BYTES, QTD_ACTIVE, QTD_BYTES, QTD_ERRMASK, QTD_HALTED, RECOVERY, STS_ASS, STS_IAA};
 
 /// The address a bound device is given. Clear of the hub (1) and the keyboard and mouse (2 and 3, `scan_devices`),
 /// so binding never moves a device the HID path addressed.
@@ -52,7 +55,8 @@ const CONFIG_MAX: usize = 0x200;
 // The bulk part of the arena (`Parts::bulk`): one queue head and one transfer descriptor, then a page for an IN and
 // a page for an OUT, each page-aligned so a transfer up to 4 KiB needs only the descriptor's first buffer pointer.
 const BULK_QH: usize = 0x000;
-const BULK_QTD: usize = 0x040;
+const BULK_QTD: usize = 0x060;
+const _: () = assert!(QH_BYTES <= BULK_QTD && BULK_QTD % 32 == 0);
 const BULK_IN_BUF: usize = 0x1000;
 const BULK_OUT_BUF: usize = 0x2000;
 /// The bulk part's size: the structures' page and the two buffers.
@@ -86,6 +90,9 @@ pub struct Bound {
     n_out: u8,
     in_toggle: u32,
     out_toggle: [u32; 4],
+    /// The resource its driver's capability is to, once a driver was given one. A new driver gets a new one, and the
+    /// last one's capability is revoked; so is the driver's when the device leaves.
+    res: Option<u64>,
 }
 
 /// This host's one binding, and what it last told the supervisor.
@@ -98,6 +105,8 @@ pub struct Host {
     binds: u32,
     instance: u32,
     report_said: bool,
+    /// A request without the device's capability was refused, and said once.
+    refused_said: bool,
     /// What is in each socket, and what the operator switched off (`hardware <device> off`).
     pub socks: Sockets,
     /// The root port the hub is on, from 1, while `enumerate_hub` runs.
@@ -111,7 +120,7 @@ pub struct Host {
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
-        Host { dev: None, last: None, binds: 0, instance: ctx.instance(), report_said: false,
+        Host { dev: None, last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false,
                socks: Sockets::new(usbdev::HOST_EHCI), hub_root: 0,
                hub_ep: 0, hub_mps: 0, hub_toggle: 0 }
     }
@@ -158,9 +167,10 @@ impl Host {
         self.report_if_changed(ctx);
     }
 
-    /// The bound device left: forgotten, and said.
+    /// The bound device left: forgotten, its driver's capability revoked, and said.
     pub fn unbind(&mut self, ctx: &ServiceContext) {
         if let Some(b) = self.dev.take() {
+            revoke(ctx, b.res);
             ctx.log_fmt(format_args!("ehci: the USB device {:04x}:{:04x} bound for a driver of its own is gone", b.vid, b.pid));
         }
     }
@@ -192,42 +202,111 @@ impl Host {
         }
     }
 
-    /// Serve one message: the supervisor's `usbdev::ASK`, or a driver's `usbfn` request, answered on its reply
-    /// capability, which this reclaims. Anything else is not this host's to answer and is dropped, as it always was.
+    /// Give the bound device to the driver the supervisor started for binding `gen`: a capability made for it, sent to
+    /// `driver`. The last driver's capability is revoked first, so a device has one driver.
+    fn give(&mut self, ctx: &ServiceContext, driver: gs::cap::Cap, gen: u32) {
+        let Some(b) = self.dev.as_mut().filter(|b| b.gen == gen) else {
+            // Replugged since: the supervisor hears of the new binding from this host's next report.
+            ctx.log("ehci: a driver was started for a device that has left since - it is given nothing");
+            return;
+        };
+        revoke(ctx, b.res.take());
+        let mut note = [0u8; 1 + HOST_NAME.len()];
+        note[0] = usbfn::NOTE_DEVICE;
+        note[1..].copy_from_slice(HOST_NAME);
+        let note = Message::from_bytes(&note);
+        // Sending a capability waits for room in the receiver's queue, and a driver that never receives must not hold
+        // this host. So the note goes once without waiting first, and carries nothing.
+        if gs::ipc::try_send_to(ctx, driver, &note).is_err() {
+            ctx.log_fmt(format_args!("ehci: the driver of {:04x}:{:04x} could not be given its device - its queue is full, or it is gone", b.vid, b.pid));
+            return;
+        }
+        let (id, cap) = match gs::resource::mint(ctx, gs::cap::WRITE | gs::cap::GRANT) {
+            Ok(x) => x,
+            Err(e) => {
+                ctx.log_fmt(format_args!("ehci: no capability could be made for {:04x}:{:04x} ({:?}) - its driver has no device", b.vid, b.pid, e));
+                return;
+            }
+        };
+        if let Err(e) = gs::ipc::send_granting(ctx, driver, cap, &note) {
+            gs::cap::remove(ctx, cap);
+            revoke(ctx, Some(id));
+            ctx.log_fmt(format_args!("ehci: the driver of {:04x}:{:04x} could not be given its device ({:?})", b.vid, b.pid, e));
+            return;
+        }
+        b.res = Some(id);
+        ctx.log_fmt(format_args!("ehci: {:04x}:{:04x} given to its driver, and to nobody else", b.vid, b.pid));
+    }
+
+    /// Serve one message: the supervisor's `usbdev::ASK` or `usbdev::DRIVER`, or the driver's `usbfn` request through
+    /// the device's capability, answered on its reply capability, which this reclaims. Anything else is not this host's to answer and is dropped, as it always was.
     /// `hw` is `None` where this host has no arena (every request is then `ST_NO_DEVICE`); `ring` is the keyboard
     /// ring's address while one is polled, to point the schedule back at after a transfer.
     pub fn serve(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<u32>, msg: &Message) {
-        if self.socks.message(ctx, msg) { return; }
-        let p = msg.payload_bytes();
+        // What the kernel says of this message, read before anything else is received, and before anything looks inside:
+        // a request through a device's capability starts with a number of its driver's choosing.
+        let from = gs::ipc::Request::of(ctx, Message::from_bytes(msg.payload_bytes()));
+        let (p, sent, controls, badge) = (from.msg.payload_bytes(), from.reply, from.controls, from.badge);
+        if let Some((id, right)) = badge {
+            if let Some(reply) = sent { self.transfer(ctx, hw, ring, id, right, p, reply); }
+            return;
+        }
+        if self.socks.request(ctx, &from) { return; }
+        // Sent without the device's capability, so it is not its driver's.
+        if let Some(gen) = usbdev::decode_driver(p) {
+            // Without a capability it is the supervisor asking whether there is room.
+            let Some(driver) = sent else { return };
+            if controls {
+                self.give(ctx, driver, gen);
+            } else {
+                ctx.log("ehci: refused to give a device away - the sender does not hold service_control");
+            }
+            gs::cap::remove(ctx, driver);
+            return;
+        }
         if p == [usbdev::ASK] {
+            if let Some(c) = sent { gs::cap::remove(ctx, c); }
             self.report(ctx);
             self.socks.report(ctx);
             return;
         }
+        let Some(reply) = sent else { return };
         let op = p.first().copied().unwrap_or(0);
         // The function protocol's range, `OP_INFO` to `OP_REPLUG` less the supervisor's ask: what
         // `godspeed_wifi::usbfn::is_request` says, written out because this host does not link `lib/wifi`.
-        if !(usbfn::OP_INFO..=usbfn::OP_REPLUG).contains(&op) || op == usbdev::ASK {
-            return;
-        }
-        let Some(reply) = gs::ipc::take_sent_cap(ctx) else { return };
-        if op == usbfn::OP_SYNC {
-            // Never answered (`usbfn::OP_SYNC`); this host sends no notice that one could name.
+        if !(usbfn::OP_INFO..=usbfn::OP_REPLUG).contains(&op) || op == usbdev::ASK || op == usbfn::OP_SYNC {
+            // `usbfn::OP_SYNC` is never answered, and this host sends no notice that one could name.
             gs::cap::remove(ctx, reply);
             return;
         }
-        let mut out = [0u8; 2 + usbfn::BULK_IN_MAX];
+        if !self.refused_said {
+            self.refused_said = true;
+            ctx.log("ehci: refused a USB request from a program that was given no device (said once)");
+        }
+        let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&[op, usbfn::ST_NO_DEVICE]));
+    }
+
+    /// One request through a device's capability: `[tag, op, ...]`, answered `[tag, op, status, ...]`. `id` and `right`
+    /// are the kernel's word for which device it is for and what the sender may do.
+    #[allow(clippy::too_many_arguments)]
+    fn transfer(&mut self, ctx: &ServiceContext, hw: Option<&Hw>, ring: Option<u32>, id: u64, right: u8, p: &[u8], reply: gs::cap::Cap) {
+        let (tag, op, p) = match p { [tag, op, ..] => (*tag, *op, &p[1..]), _ => { gs::cap::remove(ctx, reply); return; } };
+        let mut all = [0u8; 3 + usbfn::BULK_IN_MAX];
+        all[0] = tag;
+        let out = &mut all[1..];
         out[0] = op;
         let mut moved = false;
-        let n = match (op, self.dev.as_mut(), hw) {
+        // A capability to a device that has left names none of what is bound now.
+        let dev = self.dev.as_mut().filter(|b| b.res == Some(id) && right & gs::cap::WRITE != 0);
+        let n = match (op, dev, hw) {
             (_, None, _) | (_, _, None) => {
                 out[1] = usbfn::ST_NO_DEVICE;
                 2
             }
-            (usbfn::OP_INFO, Some(b), _) => info(b, &mut out),
+            (usbfn::OP_INFO, Some(b), _) => info(b, out),
             (usbfn::OP_CONTROL | usbfn::OP_CONTROL_ONCE, Some(b), Some(hw)) => {
                 moved = true;
-                control_req(ctx, hw, b, p, if op == usbfn::OP_CONTROL { CONTROL_TRIES } else { 1 }, &mut out)
+                control_req(ctx, hw, b, p, if op == usbfn::OP_CONTROL { CONTROL_TRIES } else { 1 }, out)
             }
             (usbfn::OP_BULK_OUT, Some(b), Some(hw)) => {
                 moved = true;
@@ -236,7 +315,7 @@ impl Host {
             }
             (usbfn::OP_BULK_IN, Some(b), Some(hw)) => {
                 moved = true;
-                bulk_in_req(ctx, hw, b, &mut out)
+                bulk_in_req(ctx, hw, b, out)
             }
             // `OP_REPLUG`, and anything else: this host resets no port for a driver (as `xhci`).
             _ => {
@@ -247,9 +326,19 @@ impl Host {
         if let (true, Some(hw), Some(ring)) = (moved, hw, ring) {
             point_async(ctx, hw.mmio, hw.op, ring);
         }
-        let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&out[..n]));
+        let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&all[..1 + n]));
     }
 }
+
+/// End every use of a device's capability, if one was given.
+fn revoke(ctx: &ServiceContext, res: Option<u64>) {
+    if let Some(id) = res {
+        if !gs::resource::revoke(ctx, id) { ctx.log("ehci: a device's capability could not be revoked"); }
+    }
+}
+
+/// This host's name, as its note to a driver says it (`usbfn::NOTE_DEVICE`).
+const HOST_NAME: &[u8] = b"ehci";
 
 /// Where the reports go: the supervisor decides which driver a device gets.
 const SUPERVISOR: &str = "supervisor";
@@ -335,7 +424,7 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     let cfg = dma.ctl.read8(DATA_BUF + 5);
     let mut b = Bound {
         vid, pid, gen, ep0: Ep { addr: BOUND_ADDR, ..ep0 }, root, hub_port,
-        in_addr: 0, in_mps: 0, outs: [0; 4], out_mps: [0; 4], n_out: 0, in_toggle: 0, out_toggle: [0; 4],
+        in_addr: 0, in_mps: 0, outs: [0; 4], out_mps: [0; 4], n_out: 0, in_toggle: 0, out_toggle: [0; 4], res: None,
     };
     // The first interface (alternate setting 0), and the bulk endpoints that follow it until the next interface.
     let (mut class, mut seen_iface, mut o) = (None, false, 0usize);
@@ -528,7 +617,7 @@ fn bulk_in_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, out: &mut [u8]) -> 
 fn bulk(ctx: &ServiceContext, hw: &Hw, b: &Bound, ep_addr: u8, mps: u16, toggle: u32, in_dir: bool, len: usize,
         budget: Budget) -> Result<(usize, u32), ()> {
     let (mmio, op, part) = (hw.mmio, hw.op, &hw.dma.bulk);
-    for off in (0..0x80).step_by(4) {
+    for off in (0..BULK_QTD + QTD_BYTES).step_by(4) {
         part.write32(off, 0);
     }
     let qh = part.phys_at(BULK_QH) as u32;

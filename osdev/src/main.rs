@@ -4273,6 +4273,9 @@ fn run_driver_packages_test() {
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         gsfs_add_file_in(persist, "users/default", f, &bytes);
     }
+    // That one is full too.
+    let thief = std::fs::read("osdev/fixtures/usb-thief-0.1.0.gsp").expect("osdev/fixtures/usb-thief-0.1.0.gsp");
+    gsfs_add_file_in(persist, "users", "usb-thief-0.1.0.gsp", &thief);
     crate::shell_test::run_driver_packages(&image_path, persist, 2);
 }
 

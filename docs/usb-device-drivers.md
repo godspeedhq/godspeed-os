@@ -167,13 +167,14 @@ investigated.
 **The report names its host.** `usbdev`'s report gained a byte, the host (`HOST_DWC2`, `HOST_XHCI`, `HOST_EHCI`),
 because a PC now has two hosts that report and "nothing attached" from one said nothing of the other. The supervisor
 keeps what each host last reported (`UsbState::by_host`, `Installed::usb_attached`): a package is started with the
-host that HAS its device as its peer, its device's leaving is taken from that host's report only, and a built-in
+host that HAS its device as its peer (`ehci` gives it the device instead), its device's leaving is taken from that host's report only, and a built-in
 driver is started for a device only on a host it is wired to - the dongle on `ehci` is said to be "attached on ehci,
 which wifi-usb is not wired to", never handed to `wifi-usb` with `xhci` as its peer.
 
 **Shown in QEMU** with QEMU's mass-storage device straight on a `usb-ehci` root port: `ehci` binds it (in a test build,
 `bind-any-class`, since a stick is not vendor-specific and QEMU's EHCI has no vendor-specific high-speed device), the
-supervisor starts `kind-stick` with `ehci` as its peer, and the package reads the stick's SCSI INQUIRY - a bulk OUT and
+supervisor starts `kind-stick`, `ehci` gives it a capability to the stick (since 2026-12-30, `docs/usb-device-capability-design.md`; it had `ehci` as
+its peer until then), and the package reads the stick's SCSI INQUIRY - a bulk OUT and
 two bulk INs (`osdev test driver-packages`). **Not seen:** anything behind the T630's hub, the full-speed split path
 above all, and the hub-port watch; those are a hardware card on the T630's back sockets.
 

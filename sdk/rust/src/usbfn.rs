@@ -28,6 +28,10 @@ pub const NOTE_BULK_IN: u8 = 0x2E;
 pub const OP_REPLUG: u8 = 0x27;
 /// Sent by the host, unanswered: the binding changed - ask `OP_INFO`.
 pub const NOTE_RADIO: u8 = 0x2F;
+/// `[NOTE_DEVICE, the host's name]` with a capability: the host gives a driver its device (`docs/usb-device-capability-design.md`).
+/// With no capability it is the host asking whether the driver's queue has room, and is ignored. A request through the capability is
+/// `[tag, op, ...]`, and its answer `[tag, op, status, ...]`: the tag tells the answer from one to a request given up on.
+pub const NOTE_DEVICE: u8 = 0x2C;
 /// The transfer was done (or, for `OP_INFO`, a device is bound).
 pub const ST_OK: u8 = 0;
 /// No device is bound on this host.
@@ -40,7 +44,7 @@ pub const ST_BAD_REQUEST: u8 = 3;
 pub const CONTROL_MAX: usize = 256;
 /// The most one bulk IN transfer carries: seven 512-byte high-speed packets, beside the reply's two bytes.
 pub const BULK_IN_MAX: usize = 3584;
-/// The most one bulk OUT transfer carries: the rest of a message after the op and the endpoint byte.
-pub const BULK_OUT_MAX: usize = crate::ipc::MAX_PAYLOAD - 2;
-const _: () = assert!(BULK_IN_MAX + 2 <= crate::ipc::MAX_PAYLOAD);
+/// The most one bulk OUT transfer carries: the rest of a message after the tag, the op and the endpoint byte.
+pub const BULK_OUT_MAX: usize = crate::ipc::MAX_PAYLOAD - 3;
+const _: () = assert!(BULK_IN_MAX + 3 <= crate::ipc::MAX_PAYLOAD);
 const _: () = assert!(BULK_IN_MAX % 512 == 0);

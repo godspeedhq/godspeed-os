@@ -1383,6 +1383,12 @@ rule in the same change, with its date added to that section's History line.
 > **Who else can reach the frames.** A frame service answers whoever holds a capability to it, so a package that may send to
 > one is asked about as if it drove the card, and a package that may send to the package carrying the network is refused.
 
+> **Amendment 2026-12-30 (backlog/191): what a USB driver can reach is said.** 14.1 said a USB driver package holds no hardware authority of its own
+> and stopped there. It held its host, and a host served its one bound device to whoever could send to it, so one USB driver could work the device another
+> was given. On `ehci` the host now makes a capability for the device (7.10) and gives it to that device's driver alone, which `ehci` holds `RESOURCE_MINT`
+> for; the driver no longer holds the host. `xhci` and `dwc2` are not moved yet, and the limitation is recorded where a reader would rely on the claim
+> (26.7). No system call, no privilege bit and no kernel change.
+
 ## 14.4 Supervisor API
 
 > **Amendment 2026-12-13 (backlog/fixed/118): the supervisor asks whether a command's sender holds `service_control`.**

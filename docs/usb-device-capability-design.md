@@ -1,8 +1,9 @@
 # A USB device is a capability
 
-**Status: DESIGN, 2026-12-30. Nothing here is built.** For `backlog/191`, part of `backlog/178`. What runs today is `docs/usb-device-drivers.md`.
+**Status: BUILT for `ehci`, 2026-12-30, one device a host; `xhci` and `dwc2` are not done.** For `backlog/191`, part of `backlog/178`. How a driver is
+started for its device is `docs/usb-device-drivers.md`. Section 10 says what building it changed.
 
-## 1. What is wrong today
+## 1. What was wrong, and still is on `xhci` and `dwc2`
 
 A USB driver is wired to its host controller's service (`xhci`, `ehci`, `dwc2`) and asks it for transfers. The host binds one device and serves it to whoever may
 send to it. Two things follow:
@@ -37,7 +38,7 @@ Both were read in the kernel on 2026-12-30.
 
 ## 4. What it costs
 
-- **Authority.** The three hosts gain `RESOURCE_MINT`, which `fs` and `net-stack` hold. It lets a service make capabilities for things it owns and reaches nothing else.
+- **Authority.** A host gains `RESOURCE_MINT` as it is moved: `ehci` holds it today, and `xhci` and `dwc2` do not. `fs` and `net-stack` hold it too; it lets a service make capabilities for things it owns and reaches nothing else.
   Commandment VII pins who holds it, so `COMMANDMENTS.baseline.toml` and the model's grant table change with it.
 - **Kernel.** None: no system call, no privilege, no new rule.
 - **Speed.** A request goes through `ResourceInvoke` and a wait, where today it is one `Call`. It is to be measured with the WiFi dongle, before and after.
@@ -78,3 +79,17 @@ Until step 3 the hole stays open on `xhci` and `dwc2`, and `backlog/191` stays o
 
 Two devices on one host, two packages. The first driver asks for the second's device, by every way it has: it is refused each time, and the second works on. It is
 shown to fail on the code of today first.
+
+## 10. What building it changed (`ehci`, 2026-12-30)
+
+- **The driver tries what it is given before it takes it.** Whoever may send to a driver can send it a note that looks like the host's. Such a note cannot carry
+  a capability to a device, since nobody but its maker can pass one on, but it can carry a useless one. So `UsbDevice::granted` asks the device who it is
+  first, and drops a capability that does not answer.
+- **A request carries a number of its driver's choosing**, returned with the answer, so an answer that came too late is not taken for the next one. The host
+  therefore reads what the kernel says of a message before it looks inside it.
+- **What the kernel says of a message is said once.** Reading the badge and then the sender's authority found the second one empty, and `ehci` refused the
+  supervisor itself: the suite caught it. `gs::ipc::Request` now carries both from one read.
+- **Neither side waits on a full queue.** Sending a capability waits for room, so the supervisor and the host each send the same note without one first, and
+  go on only when it was taken. Another sender could fill the last place in between, and the send would then wait for the receiver to take a message.
+- **Recorded limit:** a supervisor that was itself restarted does not know which binding a running driver was given, and takes it to be the present one. If the
+  host bound the device afresh in that same moment, the driver is left with a dead capability until it is restarted; it is told it has no device.

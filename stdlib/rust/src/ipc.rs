@@ -246,12 +246,17 @@ pub struct Request {
     /// Whether the sender held `service_control` when it sent this, so it could restart a service itself
     /// (CLAUDE.md 14.4). The kernel's word, which no message can set.
     pub controls: bool,
+    /// Which of this service's own resources it is for, and the right the kernel checked, when it came through a
+    /// capability to one ([`crate::resource`]). `None` for a message sent to the service by name.
+    pub badge: Option<(u64, u8)>,
 }
 
 impl Request {
-    /// The message just received, with what came with it. Call it directly after the receive.
+    /// The message just received, with what came with it. Call it directly after the receive, and not after
+    /// [`crate::resource::last_badge`]: the kernel says these things once, so the second to ask is told nothing.
     pub fn of(ctx: &ServiceContext, msg: Message) -> Request {
-        Request { msg, reply: take_sent_cap(ctx), controls: ctx.last_recv().sender_controls }
+        let said = ctx.last_recv();
+        Request { msg, reply: take_sent_cap(ctx), controls: said.sender_controls, badge: said.badge }
     }
 }
 

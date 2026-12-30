@@ -242,6 +242,9 @@ struct Entry {
     /// The USB device its contract NAMES, kept when it gives the device back: a replug finds the package by it, and
     /// starts it again (`usb_report`).
     usb_named: Option<(u16, u16)>,
+    /// The binding its host was asked to give it (`usbdev::Report::gen`), where the host gives each driver a capability
+    /// (`usbdev::by_capability`); 0 for none. Another binding of the same device is one it cannot reach.
+    usb_gen: u32,
     /// The running version's contract declares `handover`: it can hand its state to a successor and end.
     handover: bool,
     /// Its contract declares `machine_facts`, and it can be asked: `about machine` asks it.
@@ -264,6 +267,32 @@ fn name_hash(name: &str) -> u32 {
 impl Entry {
     fn name(&self) -> &str { core::str::from_utf8(&self.name[..self.nl]).unwrap_or("") }
     fn version(&self) -> &str { core::str::from_utf8(&self.version[..self.vl]).unwrap_or("") }
+}
+
+/// Ask `host` to give the driver just started its USB device, sending it the capability to that driver
+/// (`usbdev::DRIVER`). Consumes `driver`. Said when it fails: the driver then says it was given no device.
+fn give_usb(ctx: &ServiceContext, pkg: &str, host: &str, gen: u32, driver: Option<godspeed_sdk::capability::CapHandle>) {
+    let Some(driver) = driver else {
+        ctx.log_fmt(format_args!("supervisor: installed {} has no endpoint, so {} cannot give it its USB device", pkg, host));
+        return;
+    };
+    let msg = gs::ipc::Message::from_bytes(&usbdev::encode_driver(gen));
+    let sent = match gs::cap::acquire(ctx, host) {
+        Ok(to) => {
+            // Sending a capability waits for room, and this supervisor waits for nobody: the same message goes first
+            // without one, which the host ignores, until there is room or half a second has passed.
+            let budget = godspeed::driver::wait::Budget::ms(500);
+            let ok = godspeed::driver::wait::until(ctx, budget, || gs::ipc::try_send_to(ctx, to, &msg).is_ok()).is_ok()
+                && gs::ipc::send_granting(ctx, to, driver.into(), &msg).is_ok();
+            gs::cap::remove(ctx, to);
+            ok
+        }
+        Err(_) => false,
+    };
+    if !sent {
+        gs::cap::remove(ctx, driver.into());
+        ctx.log_fmt(format_args!("supervisor: {} could not be asked to give installed {} its USB device", host, pkg));
+    }
 }
 
 fn text(args: core::fmt::Arguments<'_>) -> Text {
@@ -325,6 +354,8 @@ pub struct Installed {
     /// The device each USB host has bound for a driver of its own, as it last reported: (vendor, product), by the
     /// host's number (`usbdev::HOST_*`). A PC has two such hosts, and one saying it has nothing says nothing of the other.
     usb_attached: [Option<(u16, u16)>; usbdev::HOSTS],
+    /// ...and that binding's number.
+    usb_binding: [u32; usbdev::HOSTS],
     /// The kernel's `NIC` kind is a PCI ethernet controller here (`crate::in_tree_driver_of`). Asked once, at start.
     nic_on_bus: bool,
 }
@@ -344,7 +375,7 @@ impl Installed {
         let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
-        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], nic_on_bus }
+        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, returned: None, usb_attached: [None; usbdev::HOSTS], usb_binding: [0; usbdev::HOSTS], nic_on_bus }
     }
 
     /// The built-in driver of the device `key` ([`device_key`]) on this machine: of a PCI class
@@ -534,11 +565,12 @@ impl Installed {
     /// The device this host had before and has no more - unplugged, or replaced by another - has its installed driver
     /// stopped, and kept installed, to be started again when its device returns: on THIS host's word only, so a
     /// report from one host never stops the driver of a device bound on the other.
-    pub fn usb_report(&mut self, ctx: &ServiceContext, host: u8, present: bool, vid: u16, pid: u16) -> bool {
+    pub fn usb_report(&mut self, ctx: &ServiceContext, host: u8, present: bool, gen: u32, vid: u16, pid: u16) -> bool {
         let Some(slot) = self.usb_attached.get_mut(host as usize) else { return false };
         let before = *slot;
         let now = present.then_some((vid, pid));
         *slot = now;
+        self.usb_binding[host as usize] = if present { gen } else { 0 };
         if let Some(gone) = before.filter(|&d| Some(d) != now && self.host_of(d).is_none()) {
             for x in self.e.iter().flatten() {
                 if x.usb_named == Some(gone) && alive(ctx, x.name()) {
@@ -552,7 +584,23 @@ impl Installed {
         }
         let Some(i) = self.e.iter().position(|x| x.is_some_and(|x| x.usb_named == Some((vid, pid)))) else { return false };
         let Some(mut e) = self.e[i] else { return false };
-        if alive(ctx, e.name()) { return true; }
+        if alive(ctx, e.name()) {
+            if !usbdev::by_capability(host) || e.usb_gen == gen { return true; }
+            // Started by the supervisor before this one, so which binding it was given is not known: taken to be this one.
+            // Where the host bound the device afresh in between, the driver finds it has no device.
+            if e.usb_gen == 0 {
+                e.usb_gen = gen;
+                self.e[i] = Some(e);
+                return true;
+            }
+            // The host bound the device afresh (it was restarted, or the device replugged): what this driver holds is dead.
+            let _ = ctx.kill(e.name());
+            if godspeed::driver::wait::until(ctx, godspeed::driver::wait::Budget::ms(STAND_DOWN_MS), || !alive(ctx, e.name())).is_err() {
+                ctx.log_fmt(format_args!("supervisor: installed {} did not stop within {} ms, and its USB device was bound afresh - it has no device", e.name(), STAND_DOWN_MS));
+                return true;
+            }
+            ctx.log_fmt(format_args!("supervisor: installed {} stopped, to be given its USB device again - its host bound it afresh", e.name()));
+        }
         // Its device attached again - a replug, or a host that bound it afresh: a new start, with a fresh allowance of
         // restarts, whether it had ended itself or been left down before.
         e.restarts = 0;
@@ -738,12 +786,13 @@ impl Installed {
         let device = self.e[slot].and_then(|x| x.device);
         let usb = self.e[slot].and_then(|x| x.usb);
         let usb_named = self.e[slot].and_then(|x| x.usb_named);
+        let usb_gen = self.e[slot].map_or(0, |x| x.usb_gen);
         let handover = self.e[slot].is_some_and(|x| x.handover);
         let key = self.e[slot].map_or(0, |x| x.key);
         let tells = self.e[slot].is_some_and(|x| x.tells);
         let asks = self.e[slot].map_or([0; MAX_PEERS], |x| x.asks);
         let mut e = Entry { name: [0; NAME_MAX], nl: pkg.len(), version: [0; 24], vl: version.len(), restarts, utility, app, device,
-                            usb, usb_named, handover, tells, asks, key, unread: false };
+                            usb, usb_named, usb_gen, handover, tells, asks, key, unread: false };
         e.name[..pkg.len()].copy_from_slice(pkg.as_bytes());
         e.version[..version.len()].copy_from_slice(version.as_bytes());
         self.e[slot] = Some(e);
@@ -911,6 +960,8 @@ impl Installed {
         let mut held: Option<Held> = None;
         // A USB driver's host, which it reaches its device through: its peer, beside the ones its grant names.
         let mut usb_host: Option<&'static str> = None;
+        // ...and where that host gives the driver a capability to its device instead of being its peer, the binding's number.
+        let mut usb_by_cap: Option<(&'static str, u32)> = None;
         if driver && checked.contract.usb.is_some() {
             // ONE USB DEVICE, BY VENDOR AND PRODUCT. A USB device has no registers of its own: the USB host it is
             // plugged into binds it, reports it, and serves its transfers to the one driver given that host as a peer
@@ -938,7 +989,9 @@ impl Installed {
                 return Ok(((utility, app), None, (false, 0)));
             };
             let host = usbdev::host_name(h).unwrap_or("xhci");
-            if np < peers.len() && !peers[..np].contains(&host) { peers[np] = host; np += 1; }
+            // Or its host gives it a capability to the device alone, once it runs (`give_usb`), and is not its peer.
+            if usbdev::by_capability(h) { usb_by_cap = Some((host, self.usb_binding[h as usize])); }
+            else if np < peers.len() && !peers[..np].contains(&host) { peers[np] = host; np += 1; }
             // Its host's answers and notices arrive as messages, so it needs an endpoint of its own to receive them.
             req.flags |= SPAWN_FLAG_REQ_RECV;
             usb_host = Some(host);
@@ -1063,9 +1116,17 @@ impl Installed {
         match ctx.spawn_image(&mut req, &mut out, &peers[..np]) {
             Ok(cap) => {
                 // Nobody asked for a capability to it here; clients reach it by name, as every service. A successor's
-                // goes back to the caller, which hands it to the running version with the offer.
-                let kept = if successor { cap } else { if let Some(c) = cap { gs::cap::remove(ctx, c.into()); } None };
+                // goes back to the caller, which hands it to the running version with the offer. A USB driver's goes to
+                // its host, which gives the driver its device over it.
+                if let Some((host, gen)) = usb_by_cap {
+                    if let Some(i) = self.find(pkg) {
+                        if let Some(mut e) = self.e[i] { e.usb_gen = gen; self.e[i] = Some(e); }
+                    }
+                    give_usb(ctx, pkg, host, gen, cap);
+                }
+                let kept = if usb_by_cap.is_some() { None } else if successor { cap } else { if let Some(c) = cap { gs::cap::remove(ctx, c.into()); } None };
                 let gave = if !driver { "" }
+                    else if usb_by_cap.is_some() { ", its USB device by a capability from its host" }
                     else if usb_host.is_some() { ", its USB device through its host" }
                     else if req.dma_pages > 0 && checked.contract.pci_irq { ", its device with its interrupt and DMA memory" }
                     else if req.dma_pages > 0 { ", its device with DMA memory" }

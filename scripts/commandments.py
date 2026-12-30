@@ -1467,6 +1467,8 @@ def _service_grants():
                 add(name, "priv:PCI_CFG", cpath)
             if re.search(r'^console_push\s*=\s*true', cap, re.M):
                 add(name, "priv:CONSOLE_PUSH", cpath)
+            if re.search(r'^resource_mint\s*=\s*true', cap, re.M):
+                add(name, "priv:RESOURCE_MINT", cpath)
             send = re.search(r'^ipc_send\s*=\s*\[([^\]]*)\]', cap, re.M)
             for peer in re.findall(r'"([a-z0-9/-]+)"', send.group(1) if send else ""):
                 add(name, f"peer:{peer}", cpath)

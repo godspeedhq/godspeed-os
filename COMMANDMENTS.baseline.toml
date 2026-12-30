@@ -932,7 +932,9 @@ SpawnImage               = 52
 # `ehci`'s `peer:supervisor` (2026-10-23): the report of the ONE device it binds for an installed driver package
 # (`usbdev`, as host `ehci`; `services/ehci/src/bound.rs`), so the supervisor starts and stops that package with it -
 # the same grant `xhci` and `dwc2` carry for the same report. A `try_send` with no reply, never waited on.
-"ehci" = ["hw:EHCI", "peer:events", "peer:supervisor", "priv:CONSOLE_PUSH"]
+# RESOURCE_MINT (operator, 2026-12-30): a capability for each device it binds, so a USB driver reaches its own device and no other
+# (docs/usb-device-capability-design.md, backlog/191).
+"ehci" = ["hw:EHCI", "peer:events", "peer:supervisor", "priv:CONSOLE_PUSH", "priv:RESOURCE_MINT"]
 "fs" = ["peer:block-driver", "peer:events", "priv:RESOURCE_MINT"]
 "greet" = ["peer:pong"]
 # examples/stdlib-hello, examples-test build only. It writes and reads a file through `gs::fs`, which is

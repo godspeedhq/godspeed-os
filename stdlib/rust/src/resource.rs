@@ -50,6 +50,20 @@ impl Held {
         Held { msgs: [None, None], n: 0 }
     }
 
+    /// Hold `msg`, just received. `false` when there is no room for it, and then it is gone: said by the caller.
+    pub(crate) fn put(&mut self, ctx: &ServiceContext, msg: Message) -> bool {
+        let req = Request::of(ctx, msg);
+        if self.n == HELD_MAX {
+            if let Some(c) = req.reply { crate::cap::remove(ctx, c); }
+            return false;
+        }
+        self.msgs[self.n] = Some(req);
+        self.n += 1;
+        true
+    }
+
+    pub(crate) fn full(&self) -> bool { self.n == HELD_MAX }
+
     /// Take the oldest held message, or `None`.
     ///
     /// FIFO: handing them back out of order would have a client's two requests answered backwards.
@@ -100,27 +114,7 @@ pub(crate) fn invoke(
     let body_end = hdr + body.len();
     req[hdr..body_end].copy_from_slice(body);
 
-    let self_grant = ctx.self_grant_handle().ok_or(Error::Unreachable)?;
-    let reply_cap = ctx.derive_reply_cap(self_grant).ok_or(Error::Busy)?;
-
-    if let Err(e) = ctx.resource_invoke(cap, right, reply_cap, &Message::from_bytes(&req[..body_end])) {
-        // Refused before routing, so the reply cap was NOT consumed: reclaim the slot (8.5).
-        ctx.remove_cap(reply_cap);
-        return Err(match e {
-            IpcError::CapError(CapError::CapInsufficientRights)
-            | IpcError::CapError(CapError::CapNotGrantable)
-            | IpcError::CapError(CapError::CapWrongScope) => Error::PermissionDenied,
-            // Revoked, or the issuer died and was replaced. One meaning to a holder: this capability
-            // is finished, and the answer is to re-open rather than to retry.
-            IpcError::CapError(CapError::CapRevoked)
-            | IpcError::CapError(CapError::CapNotHeld)
-            | IpcError::CapError(CapError::EndpointDead)
-            | IpcError::EndpointDead
-            | IpcError::ReplyDead => Error::Revoked,
-            IpcError::Unknown(_) => Error::Failed,
-            _ => Error::Unreachable,
-        });
-    }
+    send(ctx, cap, right, &Message::from_bytes(&req[..body_end]))?;
 
     loop {
         match ctx.recv_abortable_deadline(secs) {
@@ -144,6 +138,32 @@ pub(crate) fn invoke(
             ReqOutcome::Timeout => return Err(Error::OutcomeUnknown),
         }
     }
+}
+
+/// Send `msg` through a resource capability, with a one-shot capability to answer on. The waiting is the caller's.
+pub(crate) fn send(ctx: &ServiceContext, cap: CapHandle, right: u8, msg: &Message) -> Result<(), Error> {
+    let self_grant = ctx.self_grant_handle().ok_or(Error::Unreachable)?;
+    let reply_cap = ctx.derive_reply_cap(self_grant).ok_or(Error::Busy)?;
+
+    if let Err(e) = ctx.resource_invoke(cap, right, reply_cap, msg) {
+        // Refused before routing, so the reply cap was NOT consumed: reclaim the slot (8.5).
+        ctx.remove_cap(reply_cap);
+        return Err(match e {
+            IpcError::CapError(CapError::CapInsufficientRights)
+            | IpcError::CapError(CapError::CapNotGrantable)
+            | IpcError::CapError(CapError::CapWrongScope) => Error::PermissionDenied,
+            // Revoked, or the issuer died and was replaced. One meaning to a holder: this capability
+            // is finished, and the answer is to re-open rather than to retry.
+            IpcError::CapError(CapError::CapRevoked)
+            | IpcError::CapError(CapError::CapNotHeld)
+            | IpcError::CapError(CapError::EndpointDead)
+            | IpcError::EndpointDead
+            | IpcError::ReplyDead => Error::Revoked,
+            IpcError::Unknown(_) => Error::Failed,
+            _ => Error::Unreachable,
+        });
+    }
+    Ok(())
 }
 
 // ── The owner's side: minting and revoking a resource of your own ──────────────────────────────
@@ -200,6 +220,9 @@ pub fn held(ctx: &ServiceContext, resource_id: u64) -> Result<bool, Error> {
 /// invocation. The badge is set BY THE KERNEL after it validated the capability, so it cannot be
 /// forged by a client sending over its ordinary send capability - which is what makes it safe to act
 /// on. Enforce `op <= right` yourself: the kernel checked the capability, not what you do with it.
+///
+/// The kernel says it once. A service that also wants the sender's authority reads both at once, with
+/// [`crate::ipc::Request::of`]; asking here first would leave that nothing to read.
 pub fn last_badge(ctx: &ServiceContext) -> Option<(u64, u8)> {
     ctx.last_recv_badge()
 }
