@@ -648,6 +648,11 @@ waited for the timer again. Now:
 - **More than two segments' worth held above a piece makes it lost** (RFC 6675). The window is halved once for all of them, and every lost piece goes as
   that window allows, new data after them. What is on its way is counted without what is held or lost.
 - **After a timeout everything goes again**, as the window opens from one segment, with or without SACK; what the peer then says it holds is left out.
+- **What the peer says is measured from the first byte it has not acknowledged**, so that no pair of numbers passes the check by going round; and nothing is
+  sent again from past what is buffered. The first version compared the numbers in pairs, and one acknowledgement could have ended `net-stack` (found by a
+  review the same day, before any release; a host test tries the ranges that go round).
+- **A slowing down is taken back when nothing was lost** (RFC 3708, RFC 4015): when all that went again the peer had already (D-SACK, RFC 2883), or nothing
+  had to go. Segments overtake each other, a connection's very first ones above all.
 - **A timer is not judged while the driver still has frames to read**, for one more timeout at most: the acknowledgement may be among them.
 
 The arithmetic is `services/net-stack/src/resend.rs`, tested on the host by `scripts/host_test_check.py`. The self-test at every start loses five segments of

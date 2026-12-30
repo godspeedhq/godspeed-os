@@ -2019,8 +2019,8 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
             ctx.log("net-stack: a finished connection was reaped and its slot released");
             if sent.bytes >= 64 * 1024 {
                 ctx.log_fmt(format_args!(
-                    "net-stack: the connection sent {} KiB - {} acknowledgements, the congestion window {} KiB at its widest, {} losses the peer told of, {} timeouts, {} segments sent again",
-                    sent.bytes / 1024, sent.acks, sent.widest / 1024, sent.told, sent.timed_out, sent.again));
+                    "net-stack: the connection sent {} KiB - {} acknowledgements, the congestion window {} KiB at its widest, {} losses the peer told of, {} timeouts, {} segments sent again, {} of them needlessly; {} times nothing was lost after all",
+                    sent.bytes / 1024, sent.acks, sent.widest / 1024, sent.told, sent.timed_out, sent.again, sent.twice, sent.undone));
             }
             report_spent(ctx, &mut t.spent);
         }

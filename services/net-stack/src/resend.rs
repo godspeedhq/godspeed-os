@@ -47,9 +47,11 @@ impl Resend {
         if self.after_timeout.is_some_and(|until| !before(una, until)) { self.after_timeout = None; }
     }
 
-    /// The peer holds `from..to`. Only what lies between `una` and `sent` can be true.
+    /// The peer holds `from..to`. Only what lies between `una` and `sent` can be true. Measured from `una`, so that no pair of numbers passes by
+    /// going round: these are the peer's own words, and what is sent again is cut from the buffer by them.
     pub fn hold(&mut self, una: u32, sent: u32, from: u32, to: u32) {
-        if !before(una, from) || !before(from, to) || before(sent, to) { return; }
+        let (a, b) = (from.wrapping_sub(una), to.wrapping_sub(una));
+        if a == 0 || a >= b || b > sent.wrapping_sub(una) { return; }
         let (mut from, mut to) = (from, to);
         // Join it with every range it touches, and put the one that makes in its place.
         let (mut kept, mut n) = ([(0, 0); RANGES + 1], 0);
@@ -158,6 +160,24 @@ mod tests {
         assert_eq!(r.n, 2);
         r.advanced(s(5));
         assert_eq!(&r.held[..r.n], &[(s(5), s(7)), (s(9), s(10))]);
+    }
+
+    #[test]
+    fn a_range_that_goes_round_is_not_believed() {
+        let step = [0, 1, 50, 100, 999, 1000, 1001, 0x7FFF_0000, 0x7FFF_FFFF, 0x8000_0000, 0x8000_0001, 0xFFFF_0000, 0xFFFF_FFFF];
+        for a in step {
+            for len in step {
+                let mut r = Resend::at(UNA);
+                let from = UNA.wrapping_add(a);
+                r.hold(UNA, s(10), from, from.wrapping_add(len));
+                assert_eq!(r.n == 1, a > 0 && len > 0 && a as u64 + len as u64 <= 1000, "{a:x} {len:x}");
+                r.judge(UNA, 1);
+                while let Some((at, len)) = r.piece(s(10), 100) {
+                    assert!(at.wrapping_sub(UNA) as u64 + len as u64 <= 1000);
+                    r.sent(at.wrapping_add(len));
+                }
+            }
+        }
     }
 
     #[test]

@@ -391,6 +391,8 @@ pub struct Conn {
     /// The peer says which pieces it holds past a hole (SACK), and what is to be sent again.
     sack_ok: bool,
     resend: Resend,
+    /// Before the last slowing down: the window, the threshold, and how many segments had gone again and how many of them needlessly.
+    before_loss: Option<(u32, u32, u32, u32)>,
     /// Persist timer: when to probe a window the peer has closed. 0 = not armed.
     ///
     /// A window update is a bare acknowledgement, and a bare acknowledgement is not retransmitted by
@@ -414,8 +416,8 @@ impl Conn {
             rcv_shift: 0, snd_shift: 0, peer_ws: None, rcv_limit: RCV_BIG,
             ooo: [(0, 0); MAX_OOO], ooo_n: 0, gap_since_ms: 0,
             snd_mss: MSS_DEFAULT,
-            cwnd: 0, ssthresh: u32::MAX / 2, sending: Sending { acks: 0, bytes: 0, widest: 0, told: 0, timed_out: 0, again: 0 },
-            dup_acks: 0, recover: 0, in_recovery: false, fast_retx: false, sack_ok: false, resend: Resend::none(),
+            cwnd: 0, ssthresh: u32::MAX / 2, sending: Sending { acks: 0, bytes: 0, widest: 0, told: 0, timed_out: 0, again: 0, twice: 0, undone: 0 },
+            dup_acks: 0, recover: 0, in_recovery: false, fast_retx: false, sack_ok: false, resend: Resend::none(), before_loss: None,
             probe_at_ms: 0, probe_backoff_ms: 0,
             retx_at_ms: 0, retx_count: 0,
             srtt_ms: 0, rttvar_ms: 0, rto_ms: RTO_MIN_MS,
@@ -1003,6 +1005,9 @@ pub struct Sending {
     pub timed_out: u32,
     /// Segments sent again.
     pub again: u32,
+    /// Of those, how many the peer says it had already (D-SACK, RFC 2883); and how often that, or none being needed, took a slowing down back.
+    pub twice: u32,
+    pub undone: u32,
 }
 
 /// Where `net-stack`'s time goes while a connection is being read, in counter ticks, from its first read
@@ -1574,6 +1579,12 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         check(sg.seq == una, "the retransmission starts at the hole, not at snd_nxt", &mut pass, &mut fail);
     }
 
+    // ---- segments that only overtook each other do not slow a connection down ----
+    for (what, resent) in [("a segment overtaken by three others does not slow the sending down", false),
+                           ("nor when it went again, once the peer says it had it", true)] {
+        check(overtaken(ctx, &mut t, &net, resent) == Some(true), what, &mut pass, &mut fail);
+    }
+
     // ---- a SYN-ACK that was lost goes again when its timer runs out ----
     // A clock of one tick a millisecond, so a timer set for 1 has run out.
     t.reset(1000, 0);
@@ -1938,6 +1949,41 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
 
 // ── Congestion control (RFC 5681) ──────────────────────────────────────────────────────────────
 
+/// Four segments, of which the first arrives last, after it has gone again if `resent`. Is the connection slowed by it, and then as it was?
+fn overtaken(ctx: &ServiceContext, t: &mut Tcp, net: &Net, resent: bool) -> Option<bool> {
+    let (peer, pseq) = ([10, 0, 0, 2], 0x5000_0000u32);
+    let (mut buf, mut out, mut sink) = ([0u8; 1600], [0u8; 1600], [0u8; 1600]);
+    t.reset(0, 0);
+    let i = t.connect(ctx, 7, peer, 80, net.peer_mac)?;
+    let (port, first) = (t.conns[i].local_port, t.conns[i].snd_nxt);
+    let mut say = |t: &mut Tcp, flags: u8, seq: u32, ack: u32, opts: &Opts| {
+        let n = emit_opts(&mut buf, &net.our_mac, &net.peer_mac, &peer, &net.our_ip, 80, port, seq, ack, flags, 60000, opts, &[]);
+        t.on_frame(ctx, net, &buf[..n], &mut sink);
+    };
+    let holds = |from: u32, to: u32| {
+        let mut o = Opts([0; 40], 12);
+        o.0[..4].copy_from_slice(&[1, 1, 5, 10]);
+        o.0[4..8].copy_from_slice(&first.wrapping_add(from).to_be_bytes());
+        o.0[8..12].copy_from_slice(&first.wrapping_add(to).to_be_bytes());
+        o
+    };
+    say(t, SYN | ACK, pseq, first, &syn_opts(SYN, None, true));
+    t.conns[i].snd_mss = 100;
+    t.write(7, &[0x42; 400]);
+    while t.poll_one(ctx, net, i, &mut out) > 0 {}
+    let was = (t.conns[i].cwnd, t.conns[i].ssthresh);
+    say(t, ACK, pseq.wrapping_add(1), first, &holds(100, 400));
+    let slowed = t.conns[i].in_recovery && t.conns[i].cwnd < was.0;
+    if resent { t.poll_one(ctx, net, i, &mut out); }
+    say(t, ACK, pseq.wrapping_add(1), first.wrapping_add(400), &Opts([0; 40], 0));
+    if resent {
+        if t.conns[i].ssthresh == was.1 { return Some(false); }      // it cannot know yet
+        say(t, ACK, pseq.wrapping_add(1), first.wrapping_add(400), &holds(0, 100));
+    }
+    let c = &t.conns[i];
+    Some(slowed && c.sending.again == resent as u32 && c.cwnd >= was.0 && c.ssthresh == was.1)
+}
+
 /// The self-test's peer: twenty segments of 100 bytes go out, those in `lost` do not arrive the first time, and it answers each that does as a
 /// real one would. How many round trips until all is acknowledged, or `None` past thirty.
 fn trips_to_recover(ctx: &ServiceContext, t: &mut Tcp, net: &Net, sack: bool, lost: u32, timeout: bool) -> Option<u32> {
@@ -2058,12 +2104,15 @@ impl Conn {
         self.dup_acks = 0;
         self.in_recovery = false;
         self.fast_retx = false;
+        self.before_loss = None;
         self.resend.timed_out(self.snd_una, self.snd_nxt);
     }
 
     /// Send a lost piece again.
     fn send_again(&mut self, net: &Net, now: u64, (at, n): (u32, usize), out: &mut [u8]) -> usize {
         let from = at.wrapping_sub(self.snd_una) as usize;
+        // Never past what is buffered, whatever the peer said it holds.
+        if from + n > self.snd_len { return 0; }
         let mut tmp = [0u8; MSS];
         tmp[..n].copy_from_slice(&self.snd_arena()[from..from + n]);
         self.resend.sent(at.wrapping_add(n as u32));
@@ -2075,9 +2124,22 @@ impl Conn {
              self.local_port, self.remote_port, at, self.rcv_nxt, ACK | PSH, w, &tmp[..n])
     }
 
+    /// NOTHING WAS LOST, if all that went again since the last slowing down the peer had already, or if nothing had to go: the segments had only
+    /// overtaken each other, so the window is what it was (RFC 3708, RFC 4015). On a router's path a connection's very first segments
+    /// do that, and the whole transfer paid for it (`backlog/212`).
+    fn undo_if_nothing_was_lost(&mut self) {
+        let Some((cwnd, ssthresh, again, twice)) = self.before_loss else { return };
+        if self.in_recovery || self.sending.again - again != self.sending.twice.saturating_sub(twice) { return; }
+        self.cwnd = self.cwnd.max(cwnd);
+        self.ssthresh = ssthresh;
+        self.sending.undone += 1;
+        self.before_loss = None;
+    }
+
     /// The peer has told of a loss: halve the window once for all that is on its way, and send the first missing piece at once.
     fn recover_now(&mut self) {
         let s = self.smss() as u32;
+        self.before_loss = Some((self.cwnd, self.ssthresh, self.sending.again, self.sending.twice));
         self.cc_lost(self.snd_nxt.wrapping_sub(self.snd_una));
         self.recover = self.snd_nxt;
         self.in_recovery = true;
@@ -2443,9 +2505,11 @@ impl Tcp {
                         if seq_le(c.recover, seg.ack) {
                             c.in_recovery = false;
                             c.cwnd = c.ssthresh;
-                        } else {
+                            c.undo_if_nothing_was_lost();
+                        } else if !c.sack_ok || c.before_loss.is_some_and(|b| b.2 != c.sending.again) {
                             // A partial acknowledgement: the next hole is now at `snd_una`, so
-                            // retransmit from there immediately rather than waiting out the timer.
+                            // retransmit from there immediately rather than waiting out the timer. If none was sent
+                            // again it filled itself, and the next may too.
                             c.resend.first_is_lost(seg.ack, c.smss() as u32, c.snd_nxt);
                             if !c.sack_ok { c.fast_retx = true; }
                         }
@@ -2510,6 +2574,11 @@ impl Tcp {
                 // WHAT THE PEER HOLDS PAST A HOLE. More than two segments' worth of it says that the hole is a loss and
                 // not a segment overtaken (RFC 6675), without waiting for three acknowledgements that look alike.
                 if c.sack_ok {
+                    let (from, to) = seg.sacks[0];
+                    if from != to && seq_le(to, seg.ack) {
+                        c.sending.twice += 1;
+                        c.undo_if_nothing_was_lost();
+                    }
                     for &(from, to) in &seg.sacks { c.resend.hold(c.snd_una, c.snd_nxt, from, to); }
                     let lost = c.resend.judge(c.snd_una, c.smss() as u32);
                     if lost && !c.in_recovery && !c.resend.is_after_timeout() { c.recover_now(); }
