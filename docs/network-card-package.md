@@ -1,6 +1,6 @@
 # A package that drives the network card
 
-**Status: built 2026-12-29, and proven in QEMU (`backlog/190`).** Part of `backlog/178`.
+**Status: built 2026-12-29; proven in QEMU, and on the ThinkPad X201 2026-12-30 (`backlog/fixed/190`).** Part of `backlog/178`.
 
 ## 1. The need
 
@@ -102,4 +102,5 @@ is about 250 frames.
 ## 7. What it does not do
 
 - Two network cards at once.
+- A USB driver on the same controller as the WiFi dongle can reach the dongle, and is not asked about the network (`backlog/191`).
 - A package as a WiFi radio. The way is the same, and the questions about networks and passwords come on top.

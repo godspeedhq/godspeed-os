@@ -399,6 +399,12 @@ impl Installed {
         self.e.iter().position(|x| x.is_some_and(|x| x.name() == name))
     }
 
+    /// Is this the name of a package that nothing here knows the contract of? One whose list or whose package could not be read
+    /// after this supervisor took over.
+    fn stranger(&self, name: &str) -> bool {
+        split(name).is_some() && self.find(name).and_then(|i| self.e[i]).is_none_or(|e| e.unread)
+    }
+
     /// Is `task` an installed package's? Its death is this module's to answer.
     pub fn has(&self, task: &str) -> bool { self.find(task).is_some() }
 
@@ -867,12 +873,17 @@ impl Installed {
         // THE PACKAGE THAT ANSWERS FOR A CARD IS ASKED BY [`LINK`] ALONE. Any other would be given frames that are not its own, and
         // could send as the machine, and its operator was asked only whether it may send to a package. Refused whichever of the two
         // starts second.
-        // One found running whose package could not be read (`adopt_device`) is not known to be harmless, so it counts as either.
-        if let Some(p) = checked.contract.peers().find(|p| self.find(p).and_then(|i| self.e[i]).is_some_and(|e| e.unread && alive(ctx, e.name()))) {
-            return Err(text(format_args!("its contract sends to {}, whose package could not be read to say whether it carries the network", p)));
+        // One that runs and is not known (`stranger`) counts as either.
+        if let Some(p) = checked.contract.peers().find(|p| self.stranger(p) && alive(ctx, p)) {
+            return Err(text(format_args!("its contract sends to {}, which runs, and whose package could not be read to say whether it carries the network", p)));
         }
-        if let Some(other) = self.e.iter().flatten().find(|x| checked.contract.net_frames && x.name() != pkg && x.unread && alive(ctx, x.name())) {
-            return Err(text(format_args!("it carries the network, and the package of {}, which runs, could not be read to say whether it may send to it", other.name())));
+        if checked.contract.net_frames {
+            for slot in 0..256u32 {
+                let st = ctx.task_stat(slot);
+                if st.valid && st.state != 4 && st.name_str() != pkg && self.stranger(st.name_str()) {
+                    return Err(text(format_args!("it carries the network, and {} runs, whose package could not be read to say whether it may send to it", st.name_str())));
+                }
+            }
         }
         if let Some(p) = checked.contract.peers().find(|p| self.find(p).and_then(|i| self.e[i]).and_then(|e| e.device).is_some_and(|d| d.frames)) {
             return Err(text(format_args!("its contract sends to {}, which carries the network, and only `{}` may ask that one", p, LINK)));
@@ -1156,6 +1167,15 @@ impl Installed {
         let text = core::str::from_utf8(&list[..n]).unwrap_or("");
         let mut done = [false; BOOT_MAX];
         let entries = || text.lines().filter_map(|l| { let mut it = l.split_whitespace(); Some((it.next()?, it.next()?)) }).take(BOOT_MAX);
+        // Those that run already first, whatever they require: a new supervisor has to know what is running before it starts a package
+        // that may not run beside another (`stranger`).
+        for (i, (pkg, version)) in entries().enumerate() {
+            if !alive(ctx, pkg) { continue; }
+            done[i] = true;
+            if let Err(why) = self.start(ctx, pkg, version) {
+                ctx.log_fmt(format_args!("supervisor: installed {} {} runs, and could not be taken on: {}", pkg, version, why.as_str()));
+            }
+        }
         loop {
             let mut progressed = false;
             for (i, (pkg, version)) in entries().enumerate() {

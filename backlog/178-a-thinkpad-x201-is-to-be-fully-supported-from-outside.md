@@ -38,4 +38,4 @@ erased, which is announced first.
 
 ## Next
 
-The driver of the laptop's own wired card, on the path `backlog/190` built (`docs/network-card-package.md`), then both USB controllers.
+The wired card is done (`backlog/fixed/190`). Both USB controllers are next, and first a USB driver that reaches its own device alone (`backlog/191`).
