@@ -3728,7 +3728,7 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "chaos-c7");          // TLB shootdown controller on core 1
 }
 
-// adv-only: spawn only the A1-A19 adversarial probe services (A14/A15 are the adv-fault-* probes).
+// adv-only: spawn only the A1-A20 adversarial probe services (A14/A15 are the adv-fault-* probes).
 // All adversarial probes are self-contained - no QEMU control port required.
 #[cfg(all(not(feature = "bare-metal"), not(feature = "identity-only"), not(feature = "perf-only"), not(feature = "perf-brutal-only"), not(feature = "stress-only"), feature = "adv-only"))]
 fn spawn_extended_probes(ctx: &ServiceContext) {
@@ -3744,6 +3744,8 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a18"); // no restart for a sender without SERVICE_CONTROL
     let _ = probes::probe(&ctx, "adv-a18p"); // PACKAGE_CONTROL: a package command, never a restart
     let _ = probes::probe(&ctx, "adv-a19"); // the keyboard controller's driver cannot reset the machine
+    let _ = probes::probe(&ctx, "adv-a20-srv"); // what adv-a20 asks
+    let _ = probes::probe(&ctx, "adv-a20"); // a call's attachment opens for that call alone
     // Passive/victim services before their attackers so endpoints exist when
     // attacker SEND caps are wired at spawn time.
     let _ = probes::probe(&ctx, "adv-a1");
@@ -4052,6 +4054,8 @@ fn spawn_extended_probes(ctx: &ServiceContext) {
     let _ = probes::probe(&ctx, "adv-a18"); // no restart for a sender without SERVICE_CONTROL
     let _ = probes::probe(&ctx, "adv-a18p"); // PACKAGE_CONTROL: a package command, never a restart
     let _ = probes::probe(&ctx, "adv-a19"); // the keyboard controller's driver cannot reset the machine
+    let _ = probes::probe(&ctx, "adv-a20-srv"); // what adv-a20 asks
+    let _ = probes::probe(&ctx, "adv-a20"); // a call's attachment opens for that call alone
 
     // --- Brutal performance-benchmark probes - Milestone 19 ---
     // Sender/controller BEFORE echo/recv so endpoints register first.

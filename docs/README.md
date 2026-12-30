@@ -41,6 +41,7 @@ section first (capabilities 7, IPC 8, scheduling 9, bootstrap 11, lifecycle 14),
 | `probe-params-design.md` | How the test-probe rows left the kernel's service catalogue |
 | `service-control-cap.md` | Gating kill and restart behind `service_control` |
 | `introspection-capability.md` | Gating `InspectKernel` and `TaskStat` behind `INTROSPECT` |
+| `attachment-design.md` | 64 KiB beside a call's message, still copied: why, the rules, what it was chosen over |
 | `reply-design.md` | How a `Call` gets its reply: the defects, the options, the decision |
 | `ipc-efficiency.md` | IPC cost analysis; one idea built (batched block ops) |
 | `iommu.md` | IOMMU DMA confinement on AMD-Vi (CLAUDE.md 6.4) |

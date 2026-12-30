@@ -108,6 +108,8 @@ ALLOW_RUNTIME_RIGHT = {
     "ResourceInvoke": "the right is the caller's claim, validated against the cap and carried to the "
                       "owner as badge_right; the handler refuses a right of 0 and one naming ONCE before "
                       "the lookup (backlog/90 D5), because Rights(0) would pass any cap vacuously",
+    "CallAttached": "as ResourceInvoke, for a call of a resource: a right of 0 is not one and takes the "
+                    "endpoint path, which checks SEND in do_call, and resource_owner refuses ONCE",
 }
 
 # Ungated InspectKernel queries. `effects` is the set of marker classes the query's callees may show
@@ -219,6 +221,11 @@ GATE_PIN = {
     "ConsoleForeground": "SLOT(READ)@CONSOLE_READ_RESOURCE",
     "Call": "SLOT(SEND)+SLOT(GRANT)+SLOT(RECV)",
     "CallDeadline": "SLOT(SEND)+SLOT(GRANT)+SLOT(RECV)",
+    # The resource form is checked in the handler; the endpoint form, and the reply and receive capabilities of both, in do_call, as
+    # CallDeadline's are (docs/attachment-design.md, 2026-12-30).
+    "CallAttached": "SLOT(<runtime>)",
+    # The reply capability of a call that is not over; its call number picks the one place it opens.
+    "Attachment": "SLOT(SEND)",
     "FireIrq": "HOLD(FIRE_IRQ_RESOURCE,WRITE)",
     "Gpio": "HOLD(GPIO_DEVICE_RESOURCE,WRITE)",
     # + the console read a flag asks for, held with GRANT like every privilege bit (backlog/90 D22, 2026-10-29)
@@ -1135,11 +1142,11 @@ MUTANTS = [
     }
     0
 }""")]),
-    dict(id="M3", what="add a new ungated syscall arm (DebugPoke = 60) that pushes a console byte",
+    dict(id="M3", what="add a new ungated syscall arm (DebugPoke = 62) that pushes a console byte",
          expect="catch", rules=["S2", "S9"],
-         edits=[("""    DevicePort             = 59,
-}""", """    DevicePort             = 59,
-    DebugPoke              = 60,
+         edits=[("""    Attachment             = 61,
+}""", """    Attachment             = 61,
+    DebugPoke              = 62,
 }"""), ("""        n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
 """, """        n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
         n if n == SyscallNumber::DebugPoke as u64 => handle_debug_poke(arg0),

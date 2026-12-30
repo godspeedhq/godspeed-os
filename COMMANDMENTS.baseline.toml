@@ -742,6 +742,12 @@ Sleep                    = 37
 ConsoleForeground        = 40
 Call                     = 41
 CallDeadline             = 50
+# `CallDeadline` with up to 64 KiB beside the message, each way, copied by the kernel (docs/attachment-design.md, backlog/221, CLAUDE.md 8.5,
+# 2026-12-30). Why not a service: moving bytes between two address spaces that share nothing is IPC and memory isolation, two of the
+# six, and a service between them would copy as often and add two exchanges. The kernel never knows what the bytes are.
+CallAttached             = 60
+# The other end of it: the holder of that call's reply capability copies out of what was sent, or into the answer, until it answers.
+Attachment               = 61
 FireIrq                  = 51
 # What the kernel learns is a selector and a register offset - two opaque numbers. It does not learn
 # what they name: not that a bus/device/function encoding sits inside the selector, not how to walk a

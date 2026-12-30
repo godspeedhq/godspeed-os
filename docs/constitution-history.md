@@ -713,6 +713,20 @@ rule in the same change, with its date added to that section's History line.
 > sender. The cost is one more message per endpoint, about 400 KiB of kernel memory on every port; with the wider
 > capability 8.2's amendment of this date adds, about 580 KiB in all, measured (`docs/reply-design.md`, "Built").
 
+> **Amendment 2026-12-30 (backlog/221): a call may carry an attachment.** Up to 64 KiB goes beside a call's message, each way, copied by the kernel
+> through one of eight places it owns. Two syscalls: `CallAttached` (60), which is `CallDeadline` with two pieces of the caller's memory, and
+> `Attachment` (61), with which the holder of the reply capability copies out of what was sent and into the answer, until it answers.
+>
+> **Why.** On the T630 copying 4 KiB takes 0.7 us and one exchange between two services 40 to 50, so data moves at a tenth of what a gigabit cable
+> carries whatever is done to the copy. The exchange was traced and nothing in it dominates: only more bytes for each one changes the order of the figure.
+>
+> **Why this and not memory shared between services.** Zero-copy stays rejected (2.5). The copies are not the cost, and a shared page would let one
+> program change what another is reading. Handing pages over would change live mappings, which 10.5 does without.
+>
+> **Why in the kernel.** Moving bytes between two address spaces that share nothing is IPC and memory isolation. A service between them would copy as
+> often and add two exchanges. The kernel never learns what the bytes are, the queue and its depth do not change, and no right is added: the
+> authority is the one-shot, numbered reply capability of 2026-11-01 and 2026-12-08. The bound is loud: with no place free nothing is sent.
+
 ## 8.6 Failure Semantics
 
 > **Amendment 2026-06-30 (reply-side death-wake): a caller blocked awaiting a reply wakes with

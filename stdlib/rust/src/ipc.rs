@@ -113,7 +113,7 @@ pub mod exact {
 /// re-opened before a retry means anything. A send reports [`Error::Unreachable`], whose
 /// `retry_is_safe` is `true`, because reacquiring the NAME and sending again is exactly the right
 /// move (CLAUDE.md invariant 11). Same kernel error, different obligation on the caller.
-fn from_ipc(e: IpcError) -> Error {
+pub(crate) fn from_ipc(e: IpcError) -> Error {
     use godspeed_sdk::capability::CapError;
     match e {
         IpcError::QueueFull => Error::Busy,

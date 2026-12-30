@@ -3,7 +3,7 @@
 Physical memory (CLAUDE.md 10): the bitmap frame allocator (`allocator.rs`), sized at boot to the
 machine's RAM and carved from it, a bounded arena rather than a heap (26.6.1); the typed `Frame`,
 `PhysAddr` and `Page`; and `UnstartedSpace`, which returns the address space of a spawn that fails before
-its task runs. A permitted `unsafe` layer (18.1). `bitmap.rs` is a host-test model only.
+its task runs. `attach.rs` holds the bytes of a call's attachment (8.5), touched only under a `Claim` that `ipc/attach.rs` made. A permitted `unsafe` layer (18.1). `bitmap.rs` is a host-test model only.
 
 Per-task limits come from the spawn request (13.6) and are charged in `task/scheduler.rs`; going over
 returns `AllocDenied` and the task runs on (10.4).

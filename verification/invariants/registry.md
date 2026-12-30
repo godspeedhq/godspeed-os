@@ -132,7 +132,7 @@ within its bound.
 | Kani over the real `queue.rs` | PROOF GAP: three harnesses ran CBMC past 8 GB or 30 minutes; one, with the payload stubbed, reported a counterexample that a native replay of all its 1,024 inputs refutes, unexplained (`backlog/90`, layer C) |
 | Creusot: the contracts on `MessageQueue::enqueue`, `dequeue`, `is_full` and `is_empty` (head and length stay in range; the length moves by exactly one or the call refuses) | PROVED WITHIN STATED BOUNDS (every input, against the contract; not that the slots hold a message where the length says) |
 | `tests/host-ipc` `t2a` to `t2c`, `t3`, `t4a`, `t4b`, `t5a` to `t5c`, `t9` and the two `t10` cases (D2, D4, D5, D6) | TESTED - NO VIOLATION OBSERVED, each failing before its fix |
-| Adversarial A16 (a deadline bounds the send leg), A17 (a reply cap carries one message) | TESTED - NO VIOLATION OBSERVED |
+| Adversarial A16 (a deadline bounds the send leg), A17 (a reply cap carries one message), A20 (an attachment opens for its own call alone) | TESTED - NO VIOLATION OBSERVED |
 | Property P10 (each return code is a defined one, read raw) | TESTED - NO VIOLATION OBSERVED |
 | Lean `send_outcome_exhaustive`, `send_outcome_exclusive`, `delivers_step` (`verification/miscis-lean`, the joined model: a send is refused, delivered or blocked, exactly one, and delivered means in the queue) | MACHINE-CHECKED IN THE MODEL; the error code of a refusal is not modelled (P10 tests it) |
 | Lean `no_duplication` (`verification/miscis-lean`: no step copies a message; promoting a blocked sender moves its message) | MACHINE-CHECKED IN THE MODEL, for the message; a capability's whole journey, table to message to table, is two models (CAP-L9) |

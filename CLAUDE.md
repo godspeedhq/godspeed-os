@@ -257,6 +257,7 @@ owns it:
 |-----------|------------|----------------|
 | `CallDeadline` (50) | `Call` with a bound | §8.2 |
 | `ONCE` (a `DeriveCap` flag) | a reply cap that carries one message | §8.2 |
+| `CallAttached` (60), `Attachment` (61) | `CallDeadline` with up to 64 KiB copied beside each message | §8.5 |
 | `SpawnImage` (52), `IMAGE_SPAWN` | start an image the supervisor supplies | §14.1 |
 | `DevicePower` (54) | cut or restore power to the caller's granted device | §12.3 |
 | `CpuClock` (55) | set the Arm clock to the firmware's minimum or maximum | §12.3 |
@@ -807,6 +808,9 @@ call(target_cap, reply_cap, recv_cap, message)
                                 -> Result<Message, IpcError>  // send request + block for reply
 call_deadline(target_cap, reply_cap, recv_cap, message, secs)
                                 -> Result<Option<Message>, IpcError>  // `call`, bounded
+call_attached(target_cap, right, reply_cap, recv_cap, message, give, take, secs)
+                                // the bounded call, with an attachment (8.5)
+attachment(reply_cap, half, offset, bytes)       // the asked side's copies of it
 ```
 
 **`call` (syscall 41)** is the synchronous request/reply primitive. It sends the request to `target` carrying a one-shot **reply cap** to the caller's own endpoint, then blocks for the reply. It wakes with the reply, or with `ReplyDead` if the called endpoint dies first (§8.6), so it never hangs. It is the primitive behind the SDK's `request_with_reply`. Mechanism, not policy (§26.10): the kernel learns a reply cap and its death semantics, never "request/reply" or "RPC".
@@ -880,6 +884,27 @@ On every send, the kernel:
 
 Queue depth is not configurable per endpoint in v1; per-endpoint depth is a v2 concern. The reply place costs about 400 KiB of kernel memory on every port (`docs/reply-design.md`).
 
+**An attachment: up to 64 KiB beside a call's message, each way, copied.** `CallAttached` (syscall 60) is
+`CallDeadline` with two pieces of the caller's memory: one to send, one to be answered into. The kernel copies
+what is sent into a **place** of its own; the holder of the call's reply capability copies out of it and into
+the answer with `Attachment` (syscall 61), until it replies; the kernel then copies the answer out to the
+caller. Nothing is shared: each side only ever touches its own memory (invariant 2, §2.5).
+
+- **The authority is the reply capability.** It carries one call's number (§8.2), so it opens that call's place
+  and no other, and nothing once the call is over. No right is added. `CallAttached` may name a delegated
+  resource and a right in place of an endpoint; it is then checked and badged as `ResourceInvoke` is (§7.10).
+- **A place belongs to one call** and is free when the call ends, however it ends. One task copies at a time,
+  and a call that ends during a copy leaves the place taken until that copy, or its maker, is over.
+- **Nobody reads what was not written for it.** A read stops at the end of what was sent; an answer is written
+  from its start without gaps, and the caller is given only that. Places are therefore not cleared.
+- **There are eight places, fixed in v1** (512 KiB of kernel memory on every port), and a task holds at most one.
+  With all taken the call is refused with `QueueFull` before anything is sent, and the work is done in 4 KiB
+  messages. A server that never answers can hold one until its caller's deadline: slower for others, not wrong.
+- **The queue is untouched.** An attachment is never queued and never blocks a sender.
+
+It is IPC (§4.3): the kernel does not know what the bytes are. Pinned by A20 and
+`tests/host-ipc/tests/t19_attachment.rs`. Design: `docs/attachment-design.md`.
+
 > **Transferring a capability - the three checks.** Embedding a cap in a message *moves* authority.
 > The kernel enforces the rules below but cannot warn you at compile time, so an author (and a
 > reviewer) must verify all three every time a cap is sent:
@@ -896,7 +921,7 @@ Queue depth is not configurable per endpoint in v1; per-endpoint depth is a v2 c
 >    lets its holder transfer it again. Rights only narrow on transfer; widening is impossible, so the
 >    floor you set is the floor forever.
 
-History: docs/constitution-history.md (8.5: 2026-12-08).
+History: docs/constitution-history.md (8.5: 2026-12-08, 2026-12-30).
 
 ### 8.6 Failure Semantics
 
@@ -1696,7 +1721,7 @@ The suite is layered; each layer answers a different question about kernel corre
 | Fuzz        | Crash resistance under adversarial inputs            | Kernel panics on user-controllable input          | Active |
 | Stress      | Survival under sustained load                        | Drift, leaks, or corruption appear over time      | Active |
 | Performance | Latency / throughput benchmarks                      | A measured number regressed                       | B1-B10 |
-| Adversarial | Capability isolation under attack                    | An attack succeeds where the spec says it fails   | A1-A19 |
+| Adversarial | Capability isolation under attack                    | An attack succeeds where the spec says it fails   | A1-A20 |
 | Chaos       | Graceful degradation under partial failures          | A defined failure mode is not handled cleanly     | Active |
 
 ```text
@@ -1850,6 +1875,7 @@ Adversarial tests run services that try to break the capability model's claim of
 | A17 | A reply cap carries one message: a second send and a copy are both refused          |
 | A18 | A task without `service_control` asks the supervisor to restart a service: refused, its question still answered |
 | A19 | The keyboard controller's driver sends every command outside its own, the machine's reset among them: each refused |
+| A20 | A call's attachment is used past its ends, with a gap, on a plain call, and after the call is over: each refused |
 
 Bar: every attack returns a defined error. An attack that succeeds is a security hole; one that panics the kernel is a kernel bug. Both are mandatory fixes.
 

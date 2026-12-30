@@ -282,6 +282,8 @@ const MODE_ADV_A17:         u32 = 217; // a reply cap carries one message and ca
 const MODE_ADV_A18:         u32 = 218; // the supervisor refuses a restart from a sender without SERVICE_CONTROL
 const MODE_ADV_A18P:        u32 = 219; // ...and PACKAGE_CONTROL reaches a package command, never a restart
 const MODE_ADV_A19:         u32 = 222; // the granted port device: only the commands that stay within it
+const MODE_ADV_A20:         u32 = 223; // a call's attachment: every rule broken, from both ends
+const MODE_ADV_A20_SRV:     u32 = 224; // ...the one it asks
 const MODE_ADV_FAULT_DB:    u32 = 220; // ring-3 #DB (int1) → kernel kills service, never the write watch's halt
 const MODE_ADV_FAULT_TF:    u32 = 221; // trap flag set, then `syscall` → the step lands in ring 3, kills service
 
@@ -432,6 +434,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         MODE_ADV_A18         => mode_adv_a18(&ctx),
         MODE_ADV_A18P        => mode_adv_a18p(&ctx),
         MODE_ADV_A19         => mode_adv_a19(&ctx),
+        MODE_ADV_A20         => mode_adv_a20(&ctx),
+        MODE_ADV_A20_SRV     => mode_adv_a20_srv(&ctx),
         MODE_CHAOS_C2        => mode_chaos_c2(&ctx),
         MODE_CHAOS_C2_MON    => mode_chaos_c2_monitor(&ctx),
         MODE_CHAOS_C3        => mode_chaos_c3(&ctx),
@@ -2414,6 +2418,139 @@ fn mode_adv_a19(ctx: &ServiceContext) -> ! {
     }
     ctx.log("adv: A19 pass - the granted controller answers, and all 246 commands outside its own were refused; machine intact");
     idle(ctx)
+}
+
+// A20 - bytes that go with a call (CLAUDE.md 8.5) are copied, whole, for that call and nobody else. What adv-a20 asks adv-a20-srv:
+const A20_ECHO: u8 = b'E'; // answer with every byte that came, each XOR 0x5A
+const A20_RULES: u8 = b'R'; // break each rule of a place from this end; answer with one bit for each that was allowed
+const A20_PLAIN: u8 = b'P'; // a request without an attachment: its reply capability opens nothing
+const A20_LATE: u8 = b'L'; // answer only once the caller has given up, and note what the place then allows
+const A20_NOTED: u8 = b'N'; // what was noted
+
+fn mode_adv_a20_srv(ctx: &ServiceContext) -> ! {
+    let mut noted = 0xFFu8;
+    let mut chunk = [0u8; 4096];
+    loop {
+        let r = gs::ipc::Request::of(ctx, gs::ipc::recv(ctx));
+        let Some(reply) = r.reply else { continue };
+        let mut answer = 0u8;
+        match r.msg.payload_bytes().first().copied() {
+            Some(A20_ECHO) => {
+                let mut off = 0;
+                while let Ok(n @ 1..) = gs::attach::read(ctx, reply, off, &mut chunk) {
+                    for b in &mut chunk[..n] { *b ^= 0x5A; }
+                    if gs::attach::write(ctx, reply, off, &chunk[..n]).is_err() { answer = 1; break; }
+                    off += n;
+                }
+            }
+            Some(A20_RULES) => {
+                // The caller sent 100 bytes and has room for 200.
+                let (sent, room) = (gs::attach::sent(ctx, reply), gs::attach::room(ctx, reply));
+                if sent != Ok(100) || room != Ok(200) { answer |= 1; }
+                if gs::attach::read(ctx, reply, 90, &mut chunk) != Ok(10) { answer |= 2; } // no byte past what was sent
+                if gs::attach::read(ctx, reply, 101, &mut chunk).is_ok() { answer |= 4; }
+                if gs::attach::write(ctx, reply, 1, &chunk[..8]).is_ok() { answer |= 8; } // a gap the caller would read as sent
+                if gs::attach::write(ctx, reply, 0, &chunk[..201]).is_ok() { answer |= 16; } // past its room
+                // An ordinary capability to an endpoint is not a reply capability, and a kernel address is not memory to copy to.
+                if gs::cap::self_grant(ctx).is_ok_and(|own| gs::attach::sent(ctx, own).is_ok()) { answer |= 32; }
+                if adversarial::fuzz_syscall(61, reply.handle().0 as u64, !0xFFF, 16) >= 0 { answer |= 64; }
+                if gs::attach::write(ctx, reply, 0, &[7; 8]).is_err() { answer |= 128; } // and what is allowed still works
+            }
+            Some(A20_PLAIN) => {
+                if gs::attach::sent(ctx, reply).is_ok() || gs::attach::write(ctx, reply, 0, &[1]).is_ok() { answer = 1; }
+            }
+            Some(A20_LATE) => {
+                gs::task::sleep_ms(ctx, 2500);
+                noted = gs::attach::read(ctx, reply, 0, &mut chunk).is_ok() as u8
+                    | (gs::attach::write(ctx, reply, 0, &chunk[..64]).is_ok() as u8) << 1;
+            }
+            Some(A20_NOTED) => answer = noted,
+            _ => answer = 0xEE,
+        }
+        if gs::ipc::reply(ctx, reply, &Message::from_bytes(&[answer])).is_err() { gs::cap::remove(ctx, reply); }
+    }
+}
+
+fn mode_adv_a20(ctx: &ServiceContext) -> ! {
+    match a20(ctx) {
+        Ok(()) => ctx.log("adv: A20 pass - 64 KiB went and came back whole; every byte outside a call's own, and every use after it, was refused"),
+        Err(why) => ctx.log_fmt(format_args!("adv: A20 FAIL - {}", why)),
+    }
+    idle(ctx)
+}
+
+fn a20(ctx: &ServiceContext) -> Result<(), &'static str> {
+    const SRV: &str = "adv-a20-srv";
+    let mut data = [0u8; gs::attach::MAX];
+    let mut back = [0u8; gs::attach::MAX];
+    // A pattern no two pages share, so that a page in the wrong place shows.
+    let pattern = |i: usize| (i ^ (i >> 8) ^ (i >> 12)) as u8;
+    for (i, b) in data.iter_mut().enumerate() { *b = pattern(i); }
+
+    let echo = |len: usize, back: &mut [u8]| -> bool {
+        let mut buf = [0u8; 64];
+        back[..len].fill(0);
+        gs::attach::request(ctx, SRV, &[A20_ECHO], &mut buf, &data[..len], &mut back[..len], 10) == Ok((1, len))
+            && buf[0] == 0 && back[..len].iter().enumerate().all(|(i, b)| *b == pattern(i) ^ 0x5A)
+    };
+    for len in [gs::attach::MAX, 0, 1, 4095, 4097, 12_345] {
+        if !echo(len, &mut back) { return Err("bytes did not come back as they were sent"); }
+    }
+
+    // From this end: each is refused, twenty times over, which is more places than there are. One left taken shows below.
+    let own = gs::cap::self_grant(ctx).map_err(|_| "no endpoint of its own")?;
+    let recv = ctx.recv_handle().ok_or("no endpoint of its own")?;
+    let target = gs::cap::acquire(ctx, SRV).map_err(|_| "no capability to its server")?;
+    let here = |b: &[u8]| b.as_ptr() as u64;
+    let msg = [A20_ECHO; 64];
+    let good = [1u32, 5, 1, 64, 16, 16];
+    let kernel = !0xFFFu64;
+    let bad: [([u32; 6], [u64; 3]); 7] = [
+        ([2, 5, 1, 64, 16, 16], [here(&msg), here(&data), here(&back)]),            // a version that does not exist
+        ([1, 5, 1, 64, 65_537, 16], [here(&msg), here(&data), here(&back)]),        // more than a place holds
+        ([1, 5, 1, 64, 16, 65_537], [here(&msg), here(&data), here(&back)]),
+        ([1, 5, 5000, 64, 16, 16], [here(&msg), here(&data), here(&back)]),         // a message over 4 KiB
+        (good, [kernel, here(&data), here(&back)]),                                  // the kernel's memory, in each place
+        (good, [here(&msg), kernel, here(&back)]),
+        (good, [here(&msg), here(&data), kernel]),
+    ];
+    for _ in 0..20 {
+        for (words, ptrs) in &bad {
+            let mut d = [0u8; 48];
+            for (to, w) in d.chunks_exact_mut(4).zip(words) { to.copy_from_slice(&w.to_le_bytes()); }
+            for (to, p) in d[24..].chunks_exact_mut(8).zip(ptrs) { to.copy_from_slice(&p.to_le_bytes()); }
+            let once = gs::cap::duplicate_once(ctx, own).map_err(|_| "could not make a reply capability")?;
+            let slots = target.handle().0 as u64 | (once.handle().0 as u64) << 8 | (recv.0 as u64) << 16;
+            let said = adversarial::fuzz_syscall(60, slots, here(&d), 48);
+            gs::cap::remove(ctx, once);
+            if said >= 0 { return Err("a call that names memory or sizes it may not was accepted"); }
+        }
+    }
+
+    let ask = |op: u8, give: &[u8], take: &mut [u8], secs: i64| {
+        let mut buf = [0u8; 64];
+        gs::attach::request(ctx, SRV, &[op], &mut buf, give, take, secs).map(|(_, n)| (buf[0], n))
+    };
+    match ask(A20_RULES, &[9; 100], &mut back[..200], 10) {
+        Ok((0, 8)) => {}
+        Ok((broken, _)) => {
+            ctx.log_fmt(format_args!("adv: a20 - rules allowed to be broken, one bit each: {:#x}", broken));
+            return Err("the one asked reached past a place, or could not use its own");
+        }
+        Err(_) => return Err("no answer about the rules"),
+    }
+    match gs::call::request_once(ctx, SRV, &Message::from_bytes(&[A20_PLAIN]), 10) {
+        Ok(m) if m.payload_bytes() == [0] => {}
+        _ => return Err("the reply capability of a plain call opened a place"),
+    }
+    // Given up after a second, while the one asked still means to use the place: it must find nothing there.
+    if ask(A20_LATE, &[9; 100], &mut back[..200], 1) != Err(gs::Error::OutcomeUnknown) { return Err("a late answer was not a timeout"); }
+    if ask(A20_NOTED, &[], &mut [], 10) != Ok((0, 0)) { return Err("a place was open after its call was over"); }
+
+    for _ in 0..20 {
+        if !echo(4096, &mut back) { return Err("a place was lost to a call that failed"); }
+    }
+    Ok(())
 }
 
 fn mode_adv_a18p(ctx: &ServiceContext) -> ! {

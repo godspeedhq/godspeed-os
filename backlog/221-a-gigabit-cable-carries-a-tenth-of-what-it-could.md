@@ -1,6 +1,7 @@
 # 221. A gigabit cable carries a tenth of what it could
 
-**Status: OPEN - recorded 2026-12-30, measured on the T630 and the X201. Nothing here is built.**
+**Status: OPEN - recorded 2026-12-30, measured on the T630 and the X201.** Built so far: the kernel, the SDK and `gs` can carry up to 64 KiB beside a call's message, still
+copied (`docs/attachment-design.md`, `gs::attach`). No service uses it yet, so no speed has changed.
 
 A gigabit cable carries about 118 MB/s of a file. This is what GodspeedOS moves over one, on a gigabit switch:
 
@@ -41,6 +42,25 @@ the cost of the system call around it. And reading one byte costs four fifths of
   byte. Every 10 ms for two seconds after a frame for this machine: 0.03 to 0.07 s, and 8 MB/s became 9.6. Kept.
 - **Reading 32 KiB from the drive at a time.** Under a tenth faster. Not kept: the drive's own time is not what is waited for.
 
+- **Reading the core's number another way** (`lsl` in place of a table walk, x86). No difference that could be measured. Not kept.
+
+## One exchange, taken apart
+
+Marks put into a throwaway kernel on the T630, on one small question to `fs`. It takes 40 us, 61 with the marks:
+
+| | |
+|---|---|
+| System calls between the two programs | about 14, 1.5 to 2 us each with the marks |
+| Of those, the two sends | 3.7 to 4.4 us each |
+| Two switches from one program to the other | 3 to 4 us each |
+| The caller's own time between two exchanges | 10.5 us |
+
+Nothing dominates. Two smaller things were measured on the way, both to be done as steps of their own:
+
+- **A message handed about by value** costs 2.35 us each time, and building one 1.2. The same question asked into a small buffer takes 36 to 39 us instead of 45 to 47.
+- **The processor's `syscall` instruction works on the T630**, where the SDK's header says it stalls the machine. It saves 0.4 us for each entry over the `ud2` trap used now, 1 to 2 us an exchange
+  with only the caller changed. To be tried on every x86 machine before it is kept.
+
 ## The way, in order
 
 Each step is measured before and after on the same machine, and kept only if it is worth its code.
@@ -52,6 +72,8 @@ Each step is measured before and after on the same machine, and kept only if it 
    the processor does now; which of our cards can is to be read from their documentation. No kernel change.
 4. **A cheaper message.** What the kernel does to wake, switch and copy, for every service at once. `backlog/220` is part of it. A kernel change: the operator's decision, with
    benchmarks before and after and MISCIS-Lean read first.
+
+Step 4 was approved on 2026-12-30 and is being built first, since every other step gains by it.
 
 ## Would sharing memory, or handing pages over, do it?
 
@@ -68,6 +90,9 @@ IPC, one of the kernel's six responsibilities, and not a seventh. It changes the
 - what happens when either dies half way;
 - what MISCIS-Lean and the Creusot proofs say of a message's size, read first;
 - the same measured with 4 KiB, 16 KiB and 64 KiB.
+
+What was built differs in one point: the bytes wait in a place the kernel holds, and are copied twice instead of once. A caller can give up while the other side is copying, and the
+kernel must not then be writing into memory its owner is using again. `docs/attachment-design.md` has the rules and why.
 
 **Handing a page over** (the sender loses it, so it is never shared) is the other way. It costs a change to both programs' page tables for each page, `fs` would still copy, because a
 block on the disk is 508 bytes of the file and 4 of checksum, and CLAUDE.md 2.5 refuses it. It could save the 115 us above and nothing more, so it comes after, if at all.

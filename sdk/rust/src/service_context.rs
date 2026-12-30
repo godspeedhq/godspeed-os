@@ -2085,6 +2085,56 @@ impl ServiceContext {
         }
     }
 
+    /// Bounded request/reply with an ATTACHMENT (CLAUDE.md 8.5): `give` goes with the request and `take` receives what comes back, up to 64 KiB each. `msg[..len]` is
+    /// the request and `msg` takes the reply. Returns the lengths of the reply and of its attachment; `Ok(None)` when the deadline passed.
+    ///
+    /// `Err(QueueFull)` means every place for an attachment was taken and NOTHING was sent: do it in 4 KiB pieces, or again later.
+    pub fn call_attached(
+        &self, to: CallTo<'_>, msg: &mut [u8], len: usize, give: &[u8], take: &mut [u8], max_secs: i64,
+    ) -> Result<Option<(usize, usize)>, crate::ipc::IpcError> {
+        const TIMED_OUT: i64 = -1001;
+        let not_held = crate::ipc::IpcError::CapError(crate::capability::CapError::CapNotHeld);
+        let (target, right) = match to {
+            CallTo::Peer(p) => {
+                let Some(s) = self.find_send_slot(p) else { return Err(not_held) };
+                self.drain_before_request(p);
+                (s, 0)
+            }
+            CallTo::Resource(c, right) => (c.0, right),
+        };
+        let mailbox = self.reply_mailbox().or(self.recv_handle().zip(self.self_grant_handle()));
+        let Some((recv, grant)) = mailbox else { return Err(not_held) };
+        let Some(reply) = self.derive_reply_cap(grant) else { return Err(not_held) };
+        if target > 0xFF || reply.0 > 0xFF || recv.0 > 0xFF { self.remove_cap(reply); return Err(not_held); }
+        let slots = target as u64 | (reply.0 as u64) << 8 | (recv.0 as u64) << 16 | (right as u64) << 24;
+        match crate::syscall::call_attached(slots, deadline_secs(max_secs), msg, len, give, take) {
+            TIMED_OUT => Ok(None),
+            r if r >= 0 => Ok(Some((r as usize & 0x1FFF, r as usize >> 13))),
+            r => {
+                let e = crate::ipc::i64_to_ipc_error(r);
+                // Delivered: the reply cap went with the request. Otherwise it is still ours (8.5).
+                if e != crate::ipc::IpcError::ReplyDead { self.remove_cap(reply); }
+                Err(e)
+            }
+        }
+    }
+
+    /// Copy out what was sent beside the request `reply` answers, from byte `off`; returns how many bytes. With an empty `buf`, how many were sent.
+    pub fn attachment_read(&self, reply: CapHandle, off: usize, buf: &mut [u8]) -> Result<usize, crate::ipc::IpcError> {
+        match crate::syscall::attachment_read(reply.0, off, buf) {
+            r if r >= 0 => Ok(r as usize),
+            r => Err(crate::ipc::i64_to_ipc_error(r)),
+        }
+    }
+
+    /// Copy `data` into what goes back beside the reply, from byte `off`, without leaving a gap. With no `data`, how many bytes the caller has room for.
+    pub fn attachment_write(&self, reply: CapHandle, off: usize, data: &[u8]) -> Result<usize, crate::ipc::IpcError> {
+        match crate::syscall::attachment_write(reply.0, off, data) {
+            r if r >= 0 => Ok(r as usize),
+            r => Err(crate::ipc::i64_to_ipc_error(r)),
+        }
+    }
+
     /// Send `req` to `peer` and receive the reply into `buf`, bounded by `max_secs`; returns the
     /// reply's length. `max_secs <= 0` is a one-second bound, never an unbounded wait (see
     /// `request_with_reply_call`).
@@ -4472,6 +4522,13 @@ fn deadline_secs(max_secs: i64) -> u64 {
 // ---------------------------------------------------------------------------
 // Placeholder types retained for compatibility.
 // ---------------------------------------------------------------------------
+
+/// Whom [`ServiceContext::call_attached`] asks: a peer by name, or the owner of a resource by a capability to it and the right to use.
+#[derive(Clone, Copy)]
+pub enum CallTo<'a> {
+    Peer(&'a str),
+    Resource(CapHandle, u8),
+}
 
 pub struct ServiceDescriptor;
 impl ServiceDescriptor {

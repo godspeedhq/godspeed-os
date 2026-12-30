@@ -47,6 +47,8 @@ const PROBES: &[(&str, u32, bool, u32, Option<u32>, &[&str])] = &[
     ("adv-a18", 218, true, 0, None, &[]),
     ("adv-a18p", 219, true, 0, None, &[]),
     ("adv-a19", 222, true, 0, None, &[]),
+    ("adv-a20", 223, true, 0, None, &["adv-a20-srv"]),
+    ("adv-a20-srv", 224, true, 0, None, &[]),
     ("adv-a2", 81, false, 0, None, &[]),
     ("adv-a3", 82, false, 4, None, &[]),
     ("adv-a4", 83, true, 0, None, &[]),

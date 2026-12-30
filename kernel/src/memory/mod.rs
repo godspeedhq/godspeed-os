@@ -6,6 +6,7 @@
 //! and allocator.rs; the rest of the kernel sees only typed `Frame` handles.
 
 pub mod allocator;
+pub mod attach;
 pub mod frame;
 pub mod page;
 

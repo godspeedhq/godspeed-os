@@ -15,7 +15,7 @@ checks the file matches source". `backlog/fixed/18` recorded the gap; this close
 
 | File | Lines | Status |
 |------|-------|--------|
-| `sdk/rust/src/syscall.rs` | 9 | permitted (§18.1 - the syscall ABI) |
+| `sdk/rust/src/syscall.rs` | 12 | permitted (§18.1 - the syscall ABI; +3 a call's attachment, 2026-12-30) |
 | `sdk/rust/src/mmio.rs` | 10 | permitted (§18.1 - device registers; +1 the port-reached device, 2026-12-29) |
 | `sdk/rust/src/dma.rs` | 10 | permitted (§18.1 - DMA memory) |
 | `sdk/rust/src/adversarial.rs` | 13 | permitted (§18.1 - the red-team module) |
@@ -39,6 +39,19 @@ instead of attempted in the same change that made it visible (§26.7).
 
 Both floors are enforced: a new `unsafe` in any other `sdk/` file FAILS, and either floor growing
 FAILS. They may decrease freely.
+
+---
+
+## 2026-12-30 - a call's attachment: `CallAttached` and `Attachment`, syscalls 60 and 61 (backlog/221)
+
+Up to 64 KiB beside a call's message, copied through eight places the kernel owns (CLAUDE.md 8.5). Who may use a place, and when, is `ipc/attach.rs`,
+which has no unsafe; only the bytes are here. Both kernel lines rest on one fact it keeps: a `Claim` is made for one place at a time, cannot be copied,
+and is given back when the copy is over, so no two tasks reach one place's bytes at once.
+
+| File | Lines | Why |
+|------|-------|-----|
+| `memory/attach.rs` | new, 2 | `unsafe impl Sync for Bytes`: the eight places are a static, reached only under a `Claim`. `copy_out`: a slice of the claimed piece of a place, within `ATTACH_MAX` because the claim is, for `write_user_bytes`. The copy in goes by the port's own safe `copy_user_to_kernel`. |
+| `sdk/rust/src/syscall.rs` | 9 -> 12 (+3) | `call_attached`, `attachment_read`, `attachment_write`: one `raw_syscall` each, given only slices borrowed for the whole call and their own lengths. Here rather than in `service_context.rs`, so its floor does not move. |
 
 ---
 
@@ -2910,6 +2923,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/x86_64/syscall_entry.rs | 14 | permitted |
 | capability/table.rs | 7 | permitted |
 | memory/allocator.rs | 49 | permitted |
+| memory/attach.rs | 2 | permitted |
 | memory/frame.rs | 1 | permitted |
 | memory/mod.rs | 2 | permitted |
 | memory/page.rs | 1 | permitted |

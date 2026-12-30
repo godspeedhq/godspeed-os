@@ -3634,6 +3634,9 @@ pub fn kill_task_by_slot(slot: usize, cause: crate::task::Cause) {
 /// calls it for a kill whose wait gave up, once that core has let go (backlog/90 D14). Either way the
 /// caller owns the slot: it is Dead, its endpoints and ids are gone, and no one else will reclaim it.
 fn reclaim_dead_slot(slot: usize, task_name: &str) {
+    // Only now: a core still leaving the task could be copying an attachment, and its place must not go to another call until
+    // that has stopped (`ipc/attach.rs`).
+    crate::ipc::attach::task_gone(slot);
     // SAFETY: the slot is Dead and owned by this caller (above), and no other core is running it or
     // leaving it, so its context, page tables and kernel stack are no one's but this core's to free.
     unsafe {

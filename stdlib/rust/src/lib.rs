@@ -75,6 +75,7 @@ pub mod driver;
 // on the host; everything that actually talks to a service is exercised on the TARGET, where it can
 // meet a real filesystem that can really be restarted. A mock would only prove this library agrees
 // with a mock.
+#[cfg(not(test))] pub mod attach;
 #[cfg(not(test))] pub mod call;
 #[cfg(not(test))] pub mod cap;
 #[cfg(not(test))] pub mod file;

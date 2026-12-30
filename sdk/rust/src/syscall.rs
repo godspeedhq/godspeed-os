@@ -215,3 +215,36 @@ pub(crate) fn resource_held(resource_id: u64) -> i64 {
     // no caller memory and writes none.
     unsafe { raw_syscall(58, resource_id, 0, 0) }
 }
+
+/// `CallAttached` (60), CLAUDE.md 8.5: `CallDeadline` with bytes beside the message. `slots` packs target, reply and receive slots and the right, a byte
+/// each. `msg[..msg_len]` is the request and `msg` takes the reply; `give` goes with it and `take` takes what comes back. The raw answer: the reply's
+/// length in the low 13 bits and its attachment's above them, or a negative error.
+pub(crate) fn call_attached(slots: u64, secs: u64, msg: &mut [u8], msg_len: usize, give: &[u8], take: &mut [u8]) -> i64 {
+    let mut desc = [0u8; 48];
+    let words = [1, secs.min(0xFFFF) as u32, msg_len as u32, msg.len().min(crate::ipc::MAX_PAYLOAD) as u32, give.len() as u32, take.len() as u32];
+    for (to, w) in desc.chunks_exact_mut(4).zip(words) { to.copy_from_slice(&w.to_le_bytes()); }
+    let ptrs = [msg.as_mut_ptr() as u64, give.as_ptr() as u64, take.as_mut_ptr() as u64];
+    for (to, p) in desc[24..].chunks_exact_mut(8).zip(ptrs) { to.copy_from_slice(&p.to_le_bytes()); }
+    if msg_len > msg.len() { return -10; } // as the kernel says of a message that does not fit
+    // SAFETY: the pointers are of slices borrowed for the whole call, which blocks until the kernel is done with them, with their own lengths; the
+    // kernel writes only into the two borrowed mutably, never past the length each was given with, and checks every slot and range itself.
+    unsafe { raw_syscall(60, slots, desc.as_ptr() as u64, desc.len() as u64) }
+}
+
+/// `Attachment` (61): copy `buf.len()` bytes of what was sent with the call `reply` answers, from `off`. Asks for its length when `buf` is empty.
+pub(crate) fn attachment_read(reply: u32, off: usize, buf: &mut [u8]) -> i64 {
+    // SAFETY: the kernel writes at most `buf.len()` bytes into a slice borrowed mutably for the call, and checks the capability and the range.
+    unsafe { raw_syscall(61, attachment_word(reply, 0, off), buf.as_mut_ptr() as u64, buf.len() as u64) }
+}
+
+/// `Attachment` (61), the other way: `data` becomes the answer's bytes from `off`. Asks for the room the caller has when `data` is empty.
+pub(crate) fn attachment_write(reply: u32, off: usize, data: &[u8]) -> i64 {
+    // SAFETY: the kernel reads `data.len()` bytes of a slice borrowed for the call, and checks the capability and the range.
+    unsafe { raw_syscall(61, attachment_word(reply, 1, off), data.as_ptr() as u64, data.len() as u64) }
+}
+
+/// An offset or a slot that does not fit its field would run into the next one, so either becomes a slot no task has.
+fn attachment_word(reply: u32, half: u64, off: usize) -> u64 {
+    if reply > 0xFF || off > 0xFFFF { return 0xFF; }
+    reply as u64 | half << 8 | (off as u64) << 16
+}

@@ -4,6 +4,7 @@
 //! Exposes `send`, `recv`, and `try_send` to the syscall dispatcher.
 //! Internally owns the routing table, per-endpoint queues, and name directory.
 
+pub mod attach;
 pub mod endpoint;
 pub mod message;
 pub mod names;

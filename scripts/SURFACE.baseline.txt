@@ -138,6 +138,13 @@ gs app method App::fn print_fmt(&self,_:core::fmt::Arguments)
 gs app method App::fn println(&self,_:&str)
 gs app method App::fn wait_key(&self)->u8
 gs app struct App<'c>
+gs attach const MAX: usize
+gs attach fn invoke(_:&ServiceContext,_:Cap,_:u8,_:&[u8],_:&mut[u8],_:&[u8],_:&mut[u8],_:i64)->Result<(usize,usize),Error>
+gs attach fn read(_:&ServiceContext,_:Cap,_:usize,_:&mut[u8])->Result<usize,Error>
+gs attach fn request(_:&ServiceContext,_:&str,_:&[u8],_:&mut[u8],_:&[u8],_:&mut[u8],_:i64)->Result<(usize,usize),Error>
+gs attach fn room(_:&ServiceContext,_:Cap)->Result<usize,Error>
+gs attach fn sent(_:&ServiceContext,_:Cap)->Result<usize,Error>
+gs attach fn write(_:&ServiceContext,_:Cap,_:usize,_:&[u8])->Result<(),Error>
 gs call const DEFAULT_SECS: i64
 gs call const NOTICE_AFTER_SECS: i64
 gs call enum ReqOutcome
@@ -191,6 +198,7 @@ gs cap variant AcquireFailure::NameNotRegistered
 gs cap variant AcquireFailure::Refused
 gs crate mod addr
 gs crate mod app
+gs crate mod attach
 gs crate mod call
 gs crate mod cap
 gs crate mod driver

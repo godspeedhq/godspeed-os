@@ -9,7 +9,7 @@
 
 use crate::arch::imp::{read_user_bytes, validate_user_ptr, write_user_bytes, read_cycle_counter};
 use crate::arch::imp::page_tables::{map_in_active_tables, PageFlags};
-use crate::capability::cap::CapError;
+use crate::capability::cap::{CapError, Capability};
 use crate::capability::rights::Rights;
 use crate::ipc::endpoint::EndpointId;
 use crate::ipc::message::{IpcError, Message, MAX_MESSAGE_SIZE};
@@ -120,6 +120,11 @@ pub enum SyscallNumber {
     /// data, or write its data or a command. Gated by `DEVICE_PORT_RESOURCE`, minted with the grant and to nobody else. The caller
     /// names no port; a command that could reach beyond the device is refused (CLAUDE.md 12.3, `docs/ps2-keyboard.md`).
     DevicePort             = 59,
+    /// `CallDeadline` with an ATTACHMENT: up to 64 KiB beside the message, each way, copied by the kernel (CLAUDE.md 8.5,
+    /// `docs/attachment-design.md`). The target is an endpoint, or a resource a service minted.
+    CallAttached           = 60,
+    /// For the holder of the reply capability of such a call, until it answers: copy out of what was sent, or into the answer.
+    Attachment             = 61,
 }
 
 /// Raw syscall dispatcher - the one neutral entry every port's trap path calls (`arch/<isa>/`:
@@ -189,6 +194,8 @@ pub unsafe extern "C" fn syscall_handler(
         n if n == SyscallNumber::Exit as u64 => handle_exit(arg0),
         n if n == SyscallNumber::ResourceHeld as u64 => handle_resource_held(arg0),
         n if n == SyscallNumber::DevicePort as u64 => handle_device_port(arg0, arg1),
+        n if n == SyscallNumber::CallAttached as u64 => handle_call_attached(arg0, arg1, arg2),
+        n if n == SyscallNumber::Attachment as u64 => handle_attachment(arg0, arg1, arg2),
         _ => -1, // Unknown syscall.
     }
 }
@@ -1553,7 +1560,7 @@ fn handle_call(packed: u64, buf_ptr: u64, recv_len: u64) -> i64 {
     let req_len     = recv_len & 0xFFFF;
     // `Call` (41): the SDK allocates its own MAX_PAYLOAD buffer internally, so the full message size
     // is the honest capacity here - this is the assumption `CallDeadline` could not make.
-    do_call(target_slot, reply_slot, recv_slot, buf_ptr, req_len, 0, MAX_MESSAGE_SIZE)
+    do_call(target_slot, reply_slot, recv_slot, buf_ptr, req_len, 0, MAX_MESSAGE_SIZE, None, None)
 }
 
 /// `Call` with a deadline in SECONDS. Three cap slots pack into `a0` (8 bits each - a task holds at
@@ -1570,21 +1577,124 @@ fn handle_call_deadline(slots: u64, buf_ptr: u64, len_secs: u64) -> i64 {
     // that as the old assumption so an unpatched caller is no worse off than before.
     let reply_buf_cap = { let c = (slots >> 24) & 0xF; if c == 0 { MAX_MESSAGE_SIZE } else { (1usize << c).min(MAX_MESSAGE_SIZE) } };
     let secs        = (len_secs >> 16) & 0xFFFF;
-    do_call(target_slot, reply_slot, recv_slot, buf_ptr, req_len, secs, reply_buf_cap)
+    do_call(target_slot, reply_slot, recv_slot, buf_ptr, req_len, secs, reply_buf_cap, None, None)
 }
 
-/// The body both share. `deadline_secs` of 0 blocks forever, exactly as `Call` always has.
+/// The caller's memory for an attachment: what goes with the request, and the room for what comes back.
+struct Attached { give: u64, give_len: usize, take: u64, room: usize }
+
+/// `CallAttached` (60). `packed` = target slot | reply slot << 8 | receive slot << 16 | right << 24, so the capabilities are checked before
+/// anything else is read. A right of 0 calls an endpoint; any other calls the owner of the delegated resource in the target slot, as
+/// `ResourceInvoke` does, with that right. `desc` points at [`CALL_DESC`] bytes, little-endian: six `u32` (version 1, seconds, message length,
+/// message room, bytes to give, room to take into) and three `u64` pointers (message, give, take).
+///
+/// Returns the reply's length in the low 13 bits and the length of its attachment above them. `QueueFull`: no place was free, the request
+/// did not leave, and the reply capability is still the caller's.
+fn handle_call_attached(packed: u64, desc: u64, desc_len: u64) -> i64 {
+    const CALL_DESC: usize = 48;
+    let slot = |i: u32| ((packed >> (8 * i)) & 0xFF) as usize;
+    let right = ((packed >> 24) & 0xFF) as u8;
+    let resource = if right == 0 {
+        None
+    } else {
+        // The right is the caller's claim, checked against its capability and passed to the owner. `resource_owner` refuses `ONCE`.
+        let cap = match scheduler::current_task_lookup_cap(slot(0), Rights(right)) {
+            Ok(c)  => c,
+            Err(e) => return cap_err_to_i64(send_refusal(slot(0), e)),
+        };
+        match resource_owner(&cap, Rights(right)) {
+            Ok((ep, gen)) => Some(Target { cap, ep, gen, right }),
+            Err(e)        => return e,
+        }
+    };
+    if desc_len as usize != CALL_DESC { return -1; }
+    let Some(b) = read_user_bytes(desc, CALL_DESC) else { return -1 };
+    let word = |i: usize| u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    let ptr  = |i: usize| (word(6 + i * 2) as u64) | ((word(7 + i * 2) as u64) << 32);
+    let room = word(3) as usize;
+    if word(0) != 1 || room > MAX_MESSAGE_SIZE { return -1; }
+    let with = Attached { give: ptr(1), give_len: word(4) as usize, take: ptr(2), room: word(5) as usize };
+    do_call(slot(0), slot(1), slot(2), ptr(0), word(2) as u64, word(1) as u64, room, resource, Some(with))
+}
+
+/// `Attachment` (61). `arg0` = reply capability slot | half << 8 (0: what was sent, 1: the answer) | offset << 16. Copies `len` bytes to or from
+/// `ptr` and returns how many; with `len` 0, how many were sent, or how many the caller has room for.
+///
+/// The authority is the reply capability: it carries the number of one call, so it opens that call's place and no other, and nothing once the
+/// call is over.
+fn handle_attachment(packed: u64, ptr: u64, len: u64) -> i64 {
+    use crate::ipc::attach::{claim, size, Half};
+    let cap = match scheduler::current_task_lookup_cap((packed & 0xFF) as usize, Rights::SEND) {
+        Ok(c)  => c,
+        Err(e) => return cap_err_to_i64(e),
+    };
+    if cap.call == 0 { return cap_err_to_i64(CapError::CapWrongScope); }
+    let half = match (packed >> 8) & 0xFF { 0 => Half::Sent, 1 => Half::Answer, _ => return -1 };
+    let off = ((packed >> 16) & 0xFFFF) as usize;
+    if len == 0 {
+        return size(cap.resource_id.0, cap.call, half).map_or_else(ipc_err_to_i64, |n| n as i64);
+    }
+    if len as usize > crate::ipc::attach::ATTACH_MAX { return ipc_err_to_i64(IpcError::MessageTooLarge); }
+    let c = match claim(cap.resource_id.0, cap.call, scheduler::current_task_slot(), half, off, len as usize) {
+        Ok(c)  => c,
+        Err(e) => return ipc_err_to_i64(e),
+    };
+    let n = c.len();
+    let copied = match half {
+        Half::Sent   => crate::memory::attach::copy_out(&c, ptr),
+        Half::Answer => crate::memory::attach::copy_in(&c, ptr),
+    };
+    c.done(copied);
+    if copied { n as i64 } else { -1 }
+}
+
+/// Copy a reply's attachment out to the caller that waited for it. `Err`: the caller's memory could not be written.
+fn collect(held: &crate::ipc::attach::Held, take: u64) -> Result<usize, i64> {
+    let c = held.collect().map_err(ipc_err_to_i64)?;
+    let n = c.len();
+    let copied = crate::memory::attach::copy_out(&c, take);
+    c.done(copied);
+    if copied { Ok(n) } else { Err(-1) }
+}
+
+/// The endpoint that owns the delegated resource `cap` names, and the life of it that minted the resource (7.10): where an invocation of
+/// `cap` goes. `cap` has been checked to hold `right`. `ONCE` is a limit and not a right, and a spent capability holds it alone, so asking
+/// for it is refused here.
+fn resource_owner(cap: &Capability, right: Rights) -> Result<(EndpointId, crate::capability::generation::Generation), i64> {
+    use crate::capability::delegated;
+    if right.contains(Rights::ONCE) { return Err(cap_err_to_i64(CapError::CapInsufficientRights)); }
+    if !delegated::is_delegated(cap.resource_id) { return Err(cap_err_to_i64(CapError::CapWrongScope)); }
+    delegated::owner_route(cap.resource_id)
+        .map(|(o, g)| (EndpointId(o), crate::capability::generation::Generation(g)))
+        .ok_or(ipc_err_to_i64(IpcError::EndpointDead)) // the resource was freed
+}
+
+/// Where a call goes: the capability it is made on and where that leads.
+struct Target {
+    cap: Capability,
+    ep: EndpointId,
+    gen: crate::capability::generation::Generation,
+    /// The right checked on a delegated resource, for its owner to read. 0 for a call of an endpoint.
+    right: u8,
+}
+
+/// The body all three share. `deadline_secs` of 0 blocks forever, exactly as `Call` always has. `resource` and `with` are
+/// `CallAttached`'s.
 fn do_call(
     target_slot: usize, reply_slot: usize, recv_slot: usize,
     buf_ptr: u64, req_len: u64, deadline_secs: u64, reply_buf_cap: usize,
+    resource: Option<Target>, with: Option<Attached>,
 ) -> i64 {
 
     // 1. Validate the three caps: SEND to the peer, GRANT on the reply cap, RECV on our own endpoint.
-    let target_cap = match scheduler::current_task_lookup_cap(target_slot, Rights::SEND) {
-        Ok(c)  => c,
-        Err(e) => return cap_err_to_i64(send_refusal(target_slot, e)),
+    //    A resource was checked already, with the right its caller named (`handle_call_attached`).
+    let Target { cap: target_cap, ep: target_ep, gen: target_gen, right } = match resource {
+        Some(t) => t,
+        None => match scheduler::current_task_lookup_cap(target_slot, Rights::SEND) {
+            Ok(c)  => Target { ep: EndpointId(c.resource_id.0), gen: c.generation, cap: c, right: 0 },
+            Err(e) => return cap_err_to_i64(send_refusal(target_slot, e)),
+        },
     };
-    let target_ep = EndpointId(target_cap.resource_id.0);
 
     // CapInsufficientRights -> CapNotGrantable so the caller learns the reply cap was NOT transferred.
     let reply_cap = match scheduler::current_task_lookup_cap(reply_slot, Rights::GRANT) {
@@ -1625,6 +1735,23 @@ fn do_call(
     if req_len as usize > MAX_MESSAGE_SIZE { return ipc_err_to_i64(IpcError::MessageTooLarge); }
     if !validate_user_ptr(buf_ptr, (req_len as usize).max(reply_buf_cap)) { return -1; }
 
+    // 2a. An attachment, before anything is sent: a place for it, and the bytes that go with the request. `held` gives the place back on every
+    //     exit from here. With none free nothing has happened, and the reply cap is still the caller's.
+    let held = match &with {
+        None => None,
+        Some(w) => {
+            if w.give_len > 0 && !validate_user_ptr(w.give, w.give_len) || w.room > 0 && !validate_user_ptr(w.take, w.room) { return -1; }
+            let (held, c) = match crate::ipc::attach::take(scheduler::current_task_slot(), w.give_len, w.room) {
+                Ok(t)  => t,
+                Err(e) => return ipc_err_to_i64(e),
+            };
+            let copied = crate::memory::attach::copy_in(&c, w.give);
+            c.done(copied);
+            if !copied { return -1; }
+            Some(held)
+        }
+    };
+
     // 3. Build the request with the reply cap embedded (mirrors SendWithCap).
     let mut msg = Message::empty();
     if let Err(e) = build_message(&mut msg, buf_ptr, req_len) { return e; }
@@ -1634,6 +1761,7 @@ fn do_call(
         Ok(n)  => n,
         Err(e) => return ipc_err_to_i64(e),
     };
+    if let Some(h) = &held { h.open(recv_ep.0, call_no); }
     // The copy that travels is numbered and one-shot. `ONCE` only takes authority away, the one bit a
     // derive may add (8.2, amendment 2026-11-01), and the caller's own cap leaves its table with the request.
     let mut numbered = reply_cap;
@@ -1642,6 +1770,11 @@ fn do_call(
     msg.caps[0]   = Some(numbered);
     msg.cap_count = 1;
     msg.call      = target_cap.call;
+    if right != 0 {
+        // As `ResourceInvoke`: which resource and which right, for the owner, and nobody can write it but the kernel (7.10).
+        msg.badge_id    = target_cap.resource_id.0;
+        msg.badge_right = right;
+    }
 
     let my_slot = scheduler::current_task_slot();
 
@@ -1661,7 +1794,7 @@ fn do_call(
     // 4. Send the request to the peer, removing the reply cap once it is delivered/enqueued (exactly
     //    as SendWithCap). On a full queue we block as a sender; the peer dying there wakes us with
     //    EndpointDead via the existing kill_endpoint blocked-sender path (§8.6).
-    match crate::ipc::routing::enqueue(target_ep, &msg, target_cap.generation, Some(my_slot)) {
+    match crate::ipc::routing::enqueue(target_ep, &msg, target_gen, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {
             scheduler::current_task_remove_cap(reply_slot);
             scheduler::current_task_spend_once(target_slot);
@@ -1734,11 +1867,24 @@ fn do_call(
     let call_h0 = scheduler::core_idle_halts(scheduler::current_core_id());
     let mut call_blocks: u32 = 0;
     let result = loop {
-        match crate::ipc::routing::call_dequeue(recv_ep, recv_cap.generation, target_ep, target_cap.generation, my_slot, &mut msg) {
+        match crate::ipc::routing::call_dequeue(recv_ep, recv_cap.generation, target_ep, target_gen, my_slot, &mut msg) {
             Ok(()) => {
                 // Refused, copied, then badge and capabilities, as every receive path: `deliver`. This path
                 // installed the reply's capabilities BEFORE refusing an oversized reply - D27, missed here.
-                break hand_over("call", recv_ep, &msg, buf_ptr, reply_buf_cap);
+                // The attachment first: if it cannot be handed over the reply is not either, and its capabilities go with it.
+                let took = match (&held, &with) { (Some(h), Some(w)) => collect(h, w.take), _ => Ok(0) };
+                match took {
+                    Ok(n) => {
+                        let r = hand_over("call", recv_ep, &msg, buf_ptr, reply_buf_cap);
+                        break if r < 0 { r } else { r | ((n as i64) << 13) };
+                    }
+                    Err(e) => {
+                        crate::kprintln!("call: a reply's attachment could not be handed to '{}' - the reply is dropped",
+                            scheduler::current_task_name());
+                        if crate::ipc::routing::lands(&msg) { crate::ipc::routing::landed(recv_ep); }
+                        break e;
+                    }
+                }
             }
             Err(IpcError::QueueEmpty) => {
                 call_blocks = call_blocks.saturating_add(1);
@@ -1879,7 +2025,6 @@ fn handle_resource_mint(rights_bits: u64, out_id_ptr: u64, _a2: u64) -> i64 {
 /// (via `LastRecvBadge`) to know which resource + which right the kernel validated; it never
 /// trusts the client, and the kernel never learns the operation.
 fn handle_resource_invoke(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
-    use crate::capability::delegated;
     let file_slot  = (packed & 0xFFF) as usize;
     let reply_slot = ((packed >> 12) & 0xFFF) as usize;
     let right_bits = ((packed >> 24) & 0xFF) as u8;
@@ -1897,13 +2042,7 @@ fn handle_resource_invoke(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
         Ok(c)  => c,
         Err(e) => return cap_err_to_i64(send_refusal(file_slot, e)),
     };
-    if !delegated::is_delegated(file_cap.resource_id) {
-        return cap_err_to_i64(CapError::CapWrongScope); // not a delegated/file cap
-    }
-    let (owner, owner_gen_at_mint) = match delegated::owner_route(file_cap.resource_id) {
-        Some((o, g)) => (EndpointId(o), g), // the owner endpoint to route to, and the life that minted it
-        None    => return ipc_err_to_i64(IpcError::EndpointDead), // resource freed
-    };
+    let (owner, owner_gen) = match resource_owner(&file_cap, required) { Ok(t) => t, Err(e) => return e };
 
     // 2. Validate the embedded reply cap (GRANT) so the owner can reply (reply-cap pattern).
     let reply_cap = match scheduler::current_task_lookup_cap(reply_slot, Rights::GRANT) {
@@ -1928,7 +2067,6 @@ fn handle_resource_invoke(packed: u64, msg_ptr: u64, msg_len: u64) -> i64 {
     //    passed the owner's CURRENT generation, which a successor on a reused owner id has too, so the 8.7
     //    check could never refuse it and a file op reached a service that never minted the file (SEC-40,
     //    backlog/90 D5). A live owner matches; a dead or reused one gets EndpointDead via check_live.
-    let owner_gen = crate::capability::generation::Generation(owner_gen_at_mint);
     let my_slot   = scheduler::current_task_slot();
     match crate::ipc::routing::enqueue(owner, &msg, owner_gen, Some(my_slot)) {
         Ok(Some(receiver_slot)) => {

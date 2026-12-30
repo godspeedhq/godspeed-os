@@ -652,6 +652,15 @@ static ADV_TESTS: &[TestSpec] = &[
             timeout_secs: 30,
         },
     },
+    TestSpec {
+        id: "A20", name: "an_attachment_opens_for_its_own_call_alone",
+        spec_ref: "CLAUDE.md 8.5 (attachment); backlog/221 - kernel/src/ipc/attach.rs",
+        kind: TestKind::WatchSerial {
+            expect:       &["adv: A20 pass"],
+            fail_on:      &["KERNEL PANIC", "adv: A20 FAIL"],
+            timeout_secs: 45,
+        },
+    },
 ];
 
 // ---------------------------------------------------------------------------
