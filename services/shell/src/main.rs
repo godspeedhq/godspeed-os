@@ -7172,7 +7172,7 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
             ("remote off", "off now and after a reboot; a session is ended, yours too if you typed this in one", "remote off"),
         ], false),
         ("about", "machine") => help_block(ctx, "about machine", "what this machine's own drivers know about it", &[
-            ("about machine", "power, lid and cooling, temperature; N/A where nothing here can tell", "about machine"),
+            ("about machine", "power, lid and cooling, temperature; N/A where nothing here can tell. The parts and their drivers are `hardware`", "about machine"),
             ("about machine | where <column>=<text>", "as records: part name value from", "about machine | where name=battery | select value"),
             ("", "an installed driver is asked when its contract says `machine_facts = true`; one that does not answer is named", ""),
         ], true),

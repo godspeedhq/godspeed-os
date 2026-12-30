@@ -617,6 +617,8 @@ fn bulk_in_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, out: &mut [u8]) -> 
 fn bulk(ctx: &ServiceContext, hw: &Hw, b: &Bound, ep_addr: u8, mps: u16, toggle: u32, in_dir: bool, len: usize,
         budget: Budget) -> Result<(usize, u32), ()> {
     let (mmio, op, part) = (hw.mmio, hw.op, &hw.dma.bulk);
+    // Not while the controller may be walking the last one, as in `control_data`.
+    stop_async(ctx, mmio, op);
     for off in (0..BULK_QTD + QTD_BYTES).step_by(4) {
         part.write32(off, 0);
     }
@@ -669,7 +671,7 @@ fn bulk(ctx: &ServiceContext, hw: &Hw, b: &Bound, ep_addr: u8, mps: u16, toggle:
 }
 
 /// Stop the async schedule and wait until the controller says it has.
-fn stop_async(ctx: &ServiceContext, mmio: &Registers, op: usize) {
+pub fn stop_async(ctx: &ServiceContext, mmio: &Registers, op: usize) {
     if mmio.read32(op + OP_USBSTS) & STS_ASS != 0 {
         mmio.write32(op + OP_USBCMD, mmio.read32(op + OP_USBCMD) & !CMD_ASE);
         wait_reg(ctx, mmio, op + OP_USBSTS, STS_ASS, false);

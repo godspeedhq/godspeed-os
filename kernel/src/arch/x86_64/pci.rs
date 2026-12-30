@@ -463,12 +463,51 @@ pub fn clear_bus_master(bdf: u32) {
     }
 }
 
+/// Give an Intel sound controller's streams the same way to memory as its command rings, before its driver runs.
+///
+/// Two settings of its configuration space, which no driver can write, decide it, and firmware leaves them as its own
+/// use wanted. The traffic class select (0x44, bits 2:0) is the class the STREAMS' reads carry, while the command rings
+/// always carry class 0: on a ThinkPad X201 it was 1, a class nothing set up a channel for, so commands worked and a
+/// stream never fetched a byte (`backlog/194`). `Enable No Snoop` (the PCI Express Device Control register, bit 11)
+/// lets the controller read memory past the processor's caches, and a driver's arena is cached. Linux's `azx_init_pci`
+/// sets both the same way. Facts of the device, not choices: what is played, and how, stays the driver's.
+fn ready_intel_sound(bdf: u32) {
+    let (bus, dev, func) = (((bdf >> 8) & 0xFF) as u8, ((bdf >> 3) & 0x1F) as u8, (bdf & 0x07) as u8);
+    if config_read32(bus, dev, func, 0x00) & 0xFFFF != 0x8086 || config_read32(bus, dev, func, 0x08) >> 16 != 0x0403 {
+        return;
+    }
+    let class = config_read32(bus, dev, func, 0x44);
+    if class & 0x7 != 0 {
+        config_write32(bus, dev, func, 0x44, class & !0x7);
+        crate::kprintln!("pci: BDF {:#06x} sound streams moved from traffic class {} to 0", bdf & 0xFFFF, class & 0x7);
+    }
+    if config_read32(bus, dev, func, 0x04) & (1 << 20) == 0 { return; }
+    let mut cap = (config_read32(bus, dev, func, 0x34) & 0xFC) as u8;
+    let mut guard = 0;
+    while cap != 0 && guard < 48 {
+        let dw = config_read32(bus, dev, func, cap);
+        if (dw & 0xFF) as u8 == 0x10 {
+            // Device Control is the low half; the high half is Device Status, whose bits a written 1 clears.
+            let at = cap.wrapping_add(8);
+            let control = config_read32(bus, dev, func, at) & 0xFFFF;
+            if control & (1 << 11) != 0 {
+                config_write32(bus, dev, func, at, control & !(1 << 11));
+                crate::kprintln!("pci: BDF {:#06x} reads memory through the caches from here on (no-snoop off)", bdf & 0xFFFF);
+            }
+            return;
+        }
+        cap = ((dw >> 8) & 0xFC) as u8;
+        guard += 1;
+    }
+}
+
 /// Set PCI Bus Master Enable (Command bit 2) for `bdf` - allow the device to issue DMA. The counterpart to
 /// `clear_bus_master`: the kill path clears it, so a DMA driver's spawn/respawn re-enables it here.
 /// Firmware sets it once at boot, but a respawned driver would otherwise have it cleared + its DMA would
 /// silently never start. Idempotent (no-op if already set). `bdf == 0xFFFF` = no-op.
 pub fn set_bus_master(bdf: u32) {
     if bdf == 0xFFFF { return; }
+    ready_intel_sound(bdf);
     let addr = 0x8000_0000u32
         | (((bdf >> 8) & 0xFF) << 16)  // bus
         | (((bdf >> 3) & 0x1F) << 11)  // device

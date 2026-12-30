@@ -54,6 +54,7 @@ TCR_EL1
 TX_DROPPED
 VIDEO_INPUT_8BITS
 VOUT_AXI
+azx_init_pci                       # Linux hda_intel.c - the two configuration settings an Intel sound controller needs for its streams - external, 26.14
 cx_auto_init                       # Linux patch_conexant.c - the external amplifiers audio-driver switches on for the X201's CX20585 - external, 26.14
 cxt_pincfg_lenovo_tp410            # Linux patch_conexant.c - the ThinkPad dock's headphone pin, which the firmware leaves out - external, 26.14
 xhci_abort_cmd_ring                # Linux drivers/usb/host/xhci-ring.c, cited by xhci for how a command that got no completion is aborted (CRCR.CA, the next command's address in the upper half, 5 s) (backlog/fixed/131) - external, 26.14

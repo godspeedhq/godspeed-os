@@ -350,7 +350,7 @@ const DATA_BUF:   usize = 0x200; // control-transfer data buffer, to the part's 
 /// EHCI 1.0 appendix B): five more words after the 32-bit form's, the upper halves of its buffer addresses. A 32-bit
 /// controller never looks at them. They are always left room and always zero, since the arena is below 4 GiB. Packed 32
 /// bytes apart, as they were until 2026-12-30, each descriptor's upper halves were the next descriptor, and no device
-/// answered on the ThinkPad X201 (backlog/193).
+/// answered on the ThinkPad X201 (backlog/fixed/193).
 pub(crate) const QH_BYTES: usize = 0x44;
 pub(crate) const QTD_BYTES: usize = 0x34;
 const _: () = assert!(QH_OFF + QH_BYTES <= QTD_SETUP && QTD_SETUP + QTD_BYTES <= QTD_DATA && QTD_DATA + QTD_BYTES <= QTD_STATUS
@@ -460,6 +460,10 @@ fn control_data(
     ctx: &ServiceContext, mmio: &godspeed::driver::Registers, dma: &Parts,
     op: usize, said: &Cell<bool>, ep: &Ep, setup: &[u8; 8], data_len: usize, in_dir: bool, out: &[u8],
 ) -> Option<usize> {
+    // The controller goes on walking the last transfer's queue head for as long as the schedule runs. Cleared under it,
+    // that head's link reads as address 0, and the controller follows it and stops for good: on the ThinkPad X201 any
+    // transfer after that hung, the hub's own included (`backlog/fixed/193`). So it lets go first.
+    bound::stop_async(ctx, mmio, op);
     dma.ctl.zero();
     for (i, &b) in out.iter().take(data_len).enumerate() {
         dma.ctl.write8(DATA_BUF + i, b);
@@ -570,7 +574,9 @@ fn control_data(
     // is why this took three attempts to place. Bounded to one line so an unplugged hub cannot
     // flood.
     if !done && !said.replace(true) {
-        ctx.log("ehci: a control transfer ran out its full budget (device gone?) - parking between polls");
+        ctx.log_fmt(format_args!(
+            "ehci: a control transfer ran out its full budget (device gone?) - parking between polls; USBCMD={:#010x} USBSTS={:#010x}",
+            mmio.read32(op + OP_USBCMD), mmio.read32(op + OP_USBSTS)));
     }
     let t_setup  = dma.ctl.read32(QTD_SETUP + 0x08);
     let t_data   = if data_len > 0 { dma.ctl.read32(QTD_DATA + 0x08) } else { 0 };
