@@ -25,21 +25,27 @@ After a timeout everything goes again as the window opens, where one piece went 
 driver still has frames to read. The self-test loses five segments of twenty, and then all of them, and counts the round trips; without SACK read, or with only
 the first piece sent again, it fails.
 
-The same 8 MiB file sent over WiFi to a far server on the X201, twelve times each, three of one and three of the other in turns:
+A slowing down is taken back when nothing was lost: all that went again the peer had already, or nothing had to go (RFC 3708, RFC 4015).
+
+The same 8 MiB file sent over WiFi to a far server on the X201, three with one and three with the other in turns, in two rounds:
 
 | | Before | After |
 |---|---|---|
-| Mean | 2.6 MiB/s | 3.3 |
-| Middle | 2.3 | 2.8 |
-| Worst | 1.0 | 1.4 |
-| Timeouts in all | 11 | 1 |
+| Mean of the first 12 | 2.6 MiB/s | 3.3 |
+| Mean of the second 12 | 3.8 | 3.5 |
+| Mean of all 24 | 3.2 | 3.4 |
+| Worst of all | 1.0 | 1.4 |
+| Timeouts in all | 11 | 2 |
 
-Just before those, the old one took 64 seconds for one of them, 127 KiB/s.
+So the timeouts are nearly gone, and **the mean is not shown to be better**: 0.2 is less than one round differs from the next. Just before those, the old one took 64
+seconds for one upload, 127 KiB/s; that has not been seen since, with either.
 
 ## Open
 
-- **The first loss comes at the same place.** With either one the widest window was 148 KiB in seven of the 24 and 528 KiB in two, and mostly one single
-  segment had to go again. Loss on the air does not choose its place, so something fills up or lets go of a frame there. An upload that loses nothing runs at 5 to
-  6 MiB/s, and one that does at 2 to 3, so this is now the larger half.
+- **After one real loss an upload stays slow.** One that loses nothing runs at 4.5 to 7 MiB/s, and most that lose something at 1.5 to 3.5. The window is halved and then grows by one
+  segment a round trip (RFC 5681), which 8 MiB is too short to recover from. A loss among the very first segments is the worst: the window is then two segments,
+  and has grown to about 148 KiB when the file ends. Growing as CUBIC does (RFC 9438), which also halves by less, is the next thing to measure.
+- **The first segments are lost or overtaken more often than any others**, in four of ten uploads on the cable too, so it is not the radio's. Where they go is not known.
+  Seen once or twice that nothing had to be sent again; since the slowing down is taken back for that, it has not come up on the wire, only in the self-test.
 - **The window opens until something is lost.** Leaving slow start when the round trip grows (RFC 9406) would lose less in the first place.
 - **As a receiver `net-stack` tells no ranges**, so a sender to us still learns of one hole a round trip.
