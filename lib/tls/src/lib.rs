@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A TLS 1.3 client for GodspeedOS, written here from RFC 8446.
+//! TLS 1.3 for GodspeedOS, a client and a server, written here from RFC 8446.
 //!
 //! # Why this exists
 //!
@@ -23,7 +23,7 @@
 //!
 //! # Scope, deliberately narrow
 //!
-//! A client, never a server. TLS 1.3 only. One cipher suite, TLS_AES_128_GCM_SHA256, which RFC 8446 makes
+//! TLS 1.3 only. One cipher suite, TLS_AES_128_GCM_SHA256, which RFC 8446 makes
 //! mandatory for every server, and one key exchange, X25519. Certificates are checked by ECDSA only (the
 //! registry's chain is ECDSA end to end, `docs/developer-services-design.md` 10.3). Nothing is taken from
 //! a configuration that lives in this crate: the server name, the root certificates and the current time
@@ -47,8 +47,10 @@
 pub mod client;
 mod codec;
 pub mod ecdhe;
+pub mod identity;
 pub mod record;
 pub mod schedule;
+pub mod server;
 pub mod verify;
 
 pub use client::{CertificateChain, Client, Event, Hello, ServerVerifier};
@@ -61,6 +63,8 @@ mod rfc8448;
 mod tests;
 #[cfg(test)]
 mod client_tests;
+#[cfg(test)]
+mod server_tests;
 #[cfg(test)]
 mod certs;
 #[cfg(test)]
@@ -120,6 +124,8 @@ pub enum TlsError {
     BadServerName,
     /// Application data before the handshake finished, or after close.
     NotConnected,
+    /// As a server: the client can do none of what this crate does (its cipher suite, key exchange or signature).
+    NoCommonParameters,
 }
 
 /// Why a certificate chain was refused. Each names something a person can act on, because "the
@@ -148,4 +154,6 @@ pub enum CertProblem {
     BadRoot,
     /// A certificate does not parse.
     Malformed,
+    /// The server's key is not the one the code given names.
+    WrongCode,
 }

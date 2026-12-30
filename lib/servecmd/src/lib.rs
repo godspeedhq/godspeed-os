@@ -3,11 +3,11 @@
 //! (`backlog/218`, `utilities/71_serve.md`).
 //!
 //! ```text
-//! [START, port:u16, secs:u32, path..]  ->  [OK, START, head..]        serving; `head` is what to show
+//! [START, `Start`]                     ->  [OK, START, head..]        serving; `head` is what to show
 //!                                          [REFUSED, START, why..]
 //! [HEAD]                               ->  [OK, HEAD, head..]         the same text again
 //! [LOOK, from:u32]                     ->  [OK, LOOK, `Look`, now.., lines..]
-//! [NAME]                               ->  [OK, NAME, port:u16, secs:u32, path..]    for a shell that was restarted
+//! [NAME]                               ->  [OK, NAME, `Start`]        for a shell that was restarted
 //! ```
 //!
 //! There is no stop: `server` changes nothing on the disk, so the shell ends the program. Numbers are little-endian.
@@ -29,12 +29,49 @@ pub const TIME_UP: u8 = 2;
 /// The network took the port away and would not give it back.
 pub const LOST: u8 = 3;
 
-/// The port used unless told otherwise.
+/// The ports used unless told otherwise.
 pub const PORT: u16 = 8000;
+pub const PORT_SECURE: u16 = 8443;
 /// The longest path `fs` takes.
 pub const PATH_MAX: usize = 120;
 /// The longest line kept for a request on its way.
 pub const NOW_MAX: usize = 200;
+
+/// The longest [`Start`].
+pub const START_MAX: usize = 7 + PATH_MAX;
+
+/// What is to be served, and how.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Start<'a> {
+    /// Over TLS, with a key made for this one `serve`.
+    pub secure: bool,
+    pub port: u16,
+    /// 0: until it is ended.
+    pub secs: u32,
+    pub path: &'a [u8],
+}
+
+impl<'a> Start<'a> {
+    /// Its bytes, and how many. A path longer than [`PATH_MAX`] is no path `fs` takes, and is `None`.
+    pub fn write(&self) -> Option<([u8; START_MAX], usize)> {
+        let mut b = [0u8; START_MAX];
+        b[0] = self.secure as u8;
+        b[1..3].copy_from_slice(&self.port.to_le_bytes());
+        b[3..7].copy_from_slice(&self.secs.to_le_bytes());
+        let n = 7 + self.path.len();
+        b.get_mut(7..n)?.copy_from_slice(self.path);
+        Some((b, n))
+    }
+
+    pub fn read(b: &'a [u8]) -> Option<Self> {
+        match b {
+            [secure @ (0 | 1), p0, p1, s0, s1, s2, s3, path @ ..] if !path.is_empty() && path.len() <= PATH_MAX => Some(Start {
+                secure: *secure == 1, port: u16::from_le_bytes([*p0, *p1]), secs: u32::from_le_bytes([*s0, *s1, *s2, *s3]), path,
+            }),
+            _ => None,
+        }
+    }
+}
 
 /// How it stands: what a [`LOOK`] answer begins with, after its two bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -111,6 +148,27 @@ pub enum Ask {
     /// A path that leaves the folder, or could not name a file here.
     Outside,
     Malformed,
+}
+
+/// Whether the request's `Host` is an address: `None` when it names no host at all, as an old client does.
+///
+/// A name is refused. A web page open in a browser on this network can have its own name point at this machine, and
+/// would then read what is served here and send it anywhere. It cannot do that to an address, and an address is what
+/// `serve` prints.
+pub fn host_is_address(req: &[u8]) -> Option<bool> {
+    let mut seen = None;
+    for line in req.split(|&c| c == b'\n').skip(1) {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() { break; }
+        let Some(i) = line.iter().position(|&c| c == b':') else { continue };
+        if !line[..i].trim_ascii().eq_ignore_ascii_case(b"host") { continue; }
+        let value = line[i + 1..].trim_ascii();
+        let at = value.iter().position(|&c| c == b':').unwrap_or(value.len());
+        let ok = core::str::from_utf8(&value[..at]).is_ok_and(|s| s.parse::<core::net::Ipv4Addr>().is_ok());
+        // Two of them is not a request anybody honest sends: both must be addresses.
+        seen = Some(ok && seen != Some(false));
+    }
+    seen
 }
 
 /// Finds the empty line that ends a request, a byte at a time, so nothing but its first line need be kept.
@@ -401,6 +459,32 @@ mod tests {
         }
         assert_eq!(Shown(b"a/long/way/last.mkv", 10).to_string(), "..last.mkv");
         assert_eq!(Shown(b"last.mkv", 8).to_string(), "last.mkv");
+    }
+
+    #[test]
+    fn what_to_serve_is_read_back() {
+        for (secure, port, secs, path) in [(false, 8000, 0, &b"/a"[..]), (true, 65535, 7200, &[b'x'; PATH_MAX][..])] {
+            let s = Start { secure, port, secs, path };
+            let (b, n) = s.write().unwrap();
+            assert_eq!(Start::read(&b[..n]), Some(s));
+            assert_eq!(Start::read(&b[..7]), None);
+        }
+        assert!(Start { secure: true, port: 1, secs: 1, path: &[b'x'; PATH_MAX + 1] }.write().is_none());
+        assert_eq!(Start::read(&[2, 0, 0, 0, 0, 0, 0, b'/']), None);
+    }
+
+    #[test]
+    fn a_name_is_not_an_address() {
+        let host = |h: &str| host_is_address(format!("GET / HTTP/1.1\r\n{h}\r\nAccept: *\r\n\r\n").as_bytes());
+        for h in ["Host: 192.0.2.10", "Host: 192.0.2.10:8000", "host:192.0.2.10:8443", "HOST:  192.0.2.10 "] {
+            assert_eq!(host(h), Some(true), "{h}");
+        }
+        for h in ["Host: example.com", "Host: example.com:8000", "Host: localhost", "Host: 192.0.2.10.example.com", "Host:",
+                  "Host: 192.0.2", "Host: 192.0.2.10\r\nHost: example.com", "Host: example.com\r\nHost: 192.0.2.10"] {
+            assert_eq!(host(h), Some(false), "{h}");
+        }
+        assert_eq!(host("User-Agent: old"), None);
+        assert_eq!(host_is_address(b"GET /Host: example.com HTTP/1.0\r\n\r\n"), None);
     }
 
     #[test]

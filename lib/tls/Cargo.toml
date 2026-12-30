@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
-# A TLS 1.3 client, written here from RFC 8446, for the native `godspeed` package manager
-# (`docs/developer-services-design.md` 10.3). A library, not a service: no entry point, nothing spawned.
+# TLS 1.3, written here from RFC 8446: the client for the native `godspeed` package manager
+# (`docs/developer-services-design.md` 10.3), the server for `serve secure` (`utilities/71_serve.md`). A library, not a service: no entry point, nothing spawned.
 # `no_std` and heap-free (CLAUDE.md 26.6.1): every buffer is the caller's.
 [lib]
 name = "godspeed_tls"

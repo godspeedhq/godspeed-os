@@ -129,7 +129,7 @@ def main() -> int:
         failed += 1
     else:
         print(f"host tests: kernel --lib - {summary[-1]}")
-    # THE TLS CLIENT'S TESTS (backlog/112). `lib/tls` verifies the certificate chain of every registry a
+    # THE TLS LIBRARY'S TESTS (backlog/112). `lib/tls` verifies the certificate chain of every registry a
     # machine fetches from, and its tests (the RFC 8448 handshake, the registry's real chain, the test PKI)
     # ran on no automatic path, exactly as the kernel's did above. Release, because the curve arithmetic
     # makes a debug run several times slower.

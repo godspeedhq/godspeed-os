@@ -11,6 +11,8 @@
 //! - `http://` is taken, and the answer says that nothing checked it: anyone between here and the server could
 //!   have changed the bytes. A link that BEGAN `https://` and is redirected to `http://` is refused - a link
 //!   that looked checked never quietly becomes one that is not. Typing the `http://` link is the way to take it.
+//! - `code <code>` is for `serve secure` on another machine: that code, and no root or name, says it is the right one. It takes
+//!   an address, needs no clock, and follows no redirect, since the code is one machine's.
 //! - Redirects are followed, up to [`MAX_REDIRECTS`].
 //! - The file is written to `<path>.partial` and renamed only when its last byte is in: a file at `<path>` is
 //!   always a whole one. A download that ends early deletes its partial; one that is ended (`q`) leaves it, and
@@ -157,7 +159,12 @@ impl<'c> Writer<'c> {
 /// Download `typed` to `dest`, an absolute path the shell resolved. Rows say what happened; a failure is a row
 /// saying where and why, and leaves no partial behind.
 #[inline(never)]
-pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &Setup<'_>) {
+pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, code: Option<&str>, setup: &Setup<'_>) {
+    if let Some(c) = code {
+        if !godspeed_tls::identity::is_code(c) {
+            return r.fail("code", c, "a code is eight letters and digits, as `serve secure` shows it; 0, 1, I and O are never in one");
+        }
+    }
     let mut fs = gs::fs::Fs::new(ctx);
     let (dir, name) = match dest.rfind('/') {
         Some(i) if i + 1 < dest.len() => (&dest[..i.max(1)], &dest[i + 1..]),
@@ -194,8 +201,11 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
         disk: 0, screen: 0, net: https::Timing::default(), link: None,
     });
     let (head, tls) = loop {
-        let (u, tls) = match config::link(link.as_str()) {
+        let parsed = if code.is_some() { config::link_with_code(link.as_str()).map(|u| (u, true)) } else { config::link(link.as_str()) };
+        let (u, tls) = match parsed {
             Ok(x) => x,
+            Err(config::NEEDS_A_NAME) => return r.fail("link", link.as_str(), "over https:// an address has no name to check - give the code \
+                its screen shows: `download <link> code <code>`"),
             Err(why) => return r.fail("link", link.as_str(), why),
         };
         if !tls && was_tls && !typed_http {
@@ -204,10 +214,12 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
         }
         was_tls |= tls;
         let res = if tls {
-            let Some(now) = setup.now else {
-                return r.fail("clock", "not set", "a certificate's dates cannot be checked - `date sync` first");
+            let known = match (code, setup.now) {
+                (Some(c), _) => https::Known::Code(c),
+                (None, Some(now)) => https::Known::Name { roots: setup.roots, now },
+                (None, None) => return r.fail("clock", "not set", "a certificate's dates cannot be checked - `date sync` first"),
             };
-            https::session(ctx, u.host, u.port, setup.roots, now, setup.timeout, |s| {
+            https::session(ctx, u.host, u.port, known, setup.timeout, |s| {
                 let r = s.get_sized(u.base, &mut |h| w.borrow_mut().on_head(h), &mut |b| w.borrow_mut().put(b));
                 w.borrow_mut().net = s.timing;
                 w.borrow_mut().link = s.link;
@@ -239,6 +251,8 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
         };
         match head.status {
             200 => break (head, tls),
+            301 | 302 | 303 | 307 | 308 if code.is_some() =>
+                return r.fail("redirect", link.as_str(), "it sent this somewhere else, which the code says nothing about - refused"),
             301 | 302 | 303 | 307 | 308 => {
                 hops += 1;
                 if hops > MAX_REDIRECTS {
@@ -297,7 +311,9 @@ pub fn run(ctx: &ServiceContext, r: &mut Rows, typed: &str, dest: &str, setup: &
     r.row("from", link.as_str(), if hops == 0 { cell(format_args!("as typed")) } else {
         cell(format_args!("after {} redirect{} from {}", hops, if hops == 1 { "" } else { "s" }, typed)) }.as_str());
     crate::conn::via_row(r, via);
-    if tls {
+    if code.is_some() {
+        r.row("checked", "the code matches", "this is the machine you were given; encrypted with TLS 1.3");
+    } else if tls {
         r.row("checked", "https", "TLS 1.3; the server's certificate chain reaches a trusted root and names it");
     } else {
         r.row("checked", "NOT checked", "plain http: nothing proves these are the bytes the server sent");

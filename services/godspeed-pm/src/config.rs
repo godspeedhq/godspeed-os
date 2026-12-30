@@ -815,6 +815,16 @@ pub fn link(s: &str) -> Result<(Url<'_>, bool), &'static str> {
     Err("a link begins http:// or https://")
 }
 
+/// The link of a machine known by the code it shows (`download <link> code <code>`): `https://`, and an address will do,
+/// since no name is checked.
+pub fn link_with_code(s: &str) -> Result<Url<'_>, &'static str> {
+    let rest = s.strip_prefix("https://").ok_or("a code goes with an https:// link: nothing is checked over http://")?;
+    page_parts(rest, 443, false)
+}
+
+/// Why an address will not do over `https://`, for a caller with something better to say than this.
+pub const NEEDS_A_NAME: &str = "the host must be a DNS name, which TLS checks the certificate against";
+
 /// `tls`: the host is checked against a certificate, so it must be a name. Otherwise an IPv4 address will do too.
 fn page_parts(rest: &str, default_port: u16, tls: bool) -> Result<Url<'_>, &'static str> {
     let (authority, path) = match rest.find(['/', '?']) {
@@ -831,7 +841,7 @@ fn page_parts(rest: &str, default_port: u16, tls: bool) -> Result<Url<'_>, &'sta
     };
     if !is_dns_name(host) && (tls || !is_ipv4(host)) {
         return Err(if tls {
-            "the host must be a DNS name, which TLS checks the certificate against"
+            NEEDS_A_NAME
         } else {
             "the host must be a DNS name or an IPv4 address"
         });
@@ -1160,6 +1170,8 @@ mod tests {
                    Ok(("192.168.4.40", 8000, "/kind-dongle-0.1.0.gsp", false)));
         assert_eq!(link("http://10.0.2.2/f").map(|(u, _)| u.port), Ok(80));
         assert!(link("https://192.168.4.40/f").is_err(), "https by address: TLS has no name to check");
+        assert_eq!(link_with_code("https://192.168.4.40:8443/f").map(|u| (u.host, u.port, u.base)), Ok(("192.168.4.40", 8443, "/f")));
+        assert!(link_with_code("http://192.168.4.40:8443/f").is_err(), "a code checks nothing over plain http");
         for bad in ["http://256.1.1.1/f", "http://1.2.3/f", "http://1.2.3.4.5/f", "http://1.2.3.0255/f", "http://1..3.4/f"] {
             assert!(link(bad).is_err(), "{bad}");
         }

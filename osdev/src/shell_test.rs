@@ -14588,6 +14588,7 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
     let disk_str = disk.to_string_lossy().replace('\\', "/");
     let port = pick_free_port();
     let web = pick_free_port();
+    let safe = pick_free_port();
     let mut cmd = std::process::Command::new(&qemu);
     cmd.args([
         "-drive",   &format!("format=raw,file={image_str},if=ide"),
@@ -14599,7 +14600,7 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
         "-serial",  &format!("tcp::{port},server"),
         "-serial",  "null",
         "-display", "none", "-no-reboot", "-no-shutdown",
-        "-device", "e1000,netdev=n0", "-netdev", &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{web}-:8000"),
+        "-device", "e1000,netdev=n0", "-netdev", &format!("user,id=n0,hostfwd=tcp:127.0.0.1:{web}-:8000,hostfwd=tcp:127.0.0.1:{safe}-:8443"),
     ]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = match cmd.spawn() {
@@ -14634,7 +14635,7 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
     let fetch = |req: &str| -> (String, Vec<u8>) {
         let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", web)) else { return (String::new(), Vec::new()) };
         let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
-        let _ = s.write_all(format!("{req} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes());
+        let _ = s.write_all(format!("{req} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes());
         let mut all = Vec::new();
         let _ = s.read_to_end(&mut all);
         match all.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -14671,6 +14672,14 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
         let (h, _) = fetch(req);
         check!(h.starts_with(&format!("HTTP/1.1 {status}")), format!("`{req}` is answered {status}"));
     }
+    // A web page that points its own name at this machine must not be able to read it.
+    let mut named = String::new();
+    if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", web)) {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+        let _ = s.write_all(b"GET /film.bin HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        let _ = s.read_to_string(&mut named);
+    }
+    check!(named.starts_with("HTTP/1.1 421") && named.len() < 400, "a request by a name instead of this machine's address is answered 421, with no file");
     // A browser opens connections it asks nothing on.
     let idle = std::net::TcpStream::connect(("127.0.0.1", web));
     let (_, body) = fetch("GET /film.bin");
@@ -14744,6 +14753,58 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
     let one = run!(b"jobs clear\r", 20);
     check!(one.contains("cleared 1 job") && run!(b"jobs\r", 20).contains("no jobs") && run!(b"jobs clear\r", 20).contains("no jobs to clear"),
            "the last one too, and then there are none");
+
+    // ENCRYPTED (backlog/219). `curl` is the other end that nobody here wrote. This machine is its own second one, by way of the host.
+    let curl = |more: &[&str], what: &str| {
+        std::process::Command::new("curl").args(["-s", "--max-time", "90"]).args(more).arg(format!("https://127.0.0.1:{safe}{what}"))
+            .output().map(|o| (o.status.code().unwrap_or(-1), o.stdout)).unwrap_or((-1, Vec::new()))
+    };
+    // After the link: the log has a line of its own about the code.
+    let code_in = |t: &str| t.split(".bin code ").nth(1).map(|c| c.chars().take(9).collect::<String>()).unwrap_or_default();
+    send(&mut write_half, b"serve secure /film.bin\r");
+    let head = until!(b"[q] quit   [b] background", 30);
+    let code = code_in(&head);
+    check!(head.contains("download https://10.0.2.15:8443/film.bin code ") && head.contains("curl -k -O https://10.0.2.15:8443/film.bin")
+        && head.contains("encrypted") && code.len() == 9 && code.as_bytes()[4] == b'-', "`serve secure` says how to fetch it, with a code");
+    let (rc, body) = curl(&["-k"], "/film.bin");
+    check!(rc == 0 && body == big, format!("curl fetches it encrypted, whole, byte for byte (curl ended with {rc})"));
+    let (rc, body) = curl(&[], "/film.bin");
+    check!(rc == 60 && body.is_empty(), format!("and without -k curl refuses a machine it does not know (curl ended with {rc})"));
+    let plain = std::net::TcpStream::connect(("127.0.0.1", safe)).and_then(|mut s| {
+        s.set_read_timeout(Some(Duration::from_secs(20)))?;
+        s.write_all(b"GET /film.bin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?;
+        let mut all = Vec::new();
+        s.read_to_end(&mut all)?;
+        Ok(all)
+    }).unwrap_or_default();
+    let plain = String::from_utf8_lossy(&plain).into_owned();
+    check!(plain.starts_with("HTTP/1.1 400") && plain.contains("begins https://") && plain.len() < 300, "asked in the clear, it sends no file and says what to ask for");
+    check!(curl(&["-k"], "/film.bin").1 == big, "and it goes on serving after that");
+    let _ = run!(b"b", 20);
+    check!(run!(b"jobs\r", 20).contains("serve secure /film.bin"), "`jobs` says it is the secure one");
+    let link = format!("https://10.0.2.2:{safe}/film.bin");
+    let got = run!(format!("download {link} to /back.bin code {}\r", code.to_lowercase()).as_bytes(), 180);
+    check!(got.contains("the code matches"), "`download` with the code takes it, in small letters too");
+    let other = if code.starts_with('2') { code.replacen('2', "3", 1) } else { format!("2{}", &code[1..]) };
+    let wrong = run!(format!("download {link} to /wrong.bin code {other}\r").as_bytes(), 60);
+    check!(wrong.contains("NOT the machine you were given"), "one letter wrong, and it is refused");
+    for (words, why) in [(" code 7KQ4", "eight letters"), ("", "give the code its screen shows"), (" code", "usage: download")] {
+        let r = run!(format!("download {link} to /wrong.bin{words}\r").as_bytes(), 60);
+        // The console may break the line anywhere.
+        let one: String = r.split_whitespace().collect::<Vec<_>>().join(" ");
+        check!(one.contains(why), format!("`download <link>{words}` says `{why}`"));
+    }
+    check!(!run!(b"dir /\r", 20).contains("wrong.bin"), "and none of those leaves a file");
+    let id = run!(b"jobs\r", 20).lines().find(|l| l.contains("serve secure")).and_then(|l| l.split_whitespace().next().map(str::to_string)).unwrap_or_default();
+    let _ = run!(format!("jobs quit {id}\r").as_bytes(), 20);
+    check!(curl(&["-k"], "/film.bin").0 != 0, "nothing answers once it is ended");
+    send(&mut write_half, b"serve secure /back.bin for 40s port 8443\r");
+    let head = until!(b"[q] quit   [b] background", 30);
+    check!(code_in(&head).len() == 9 && code_in(&head) != code, "a new one has a new key, and so a new code");
+    check!(curl(&["-k"], "/back.bin").1 == big, "and what `download` saved is the file, byte for byte");
+    send(&mut write_half, b"q");
+    let _ = until!(b"gsh>", 10);
+    check!(run!(b"serve secure\r", 20).contains("usage: serve"), "`serve secure` alone says how it is used");
 
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     check!(!log.contains("KERNEL PANIC") && !log.contains("server' faulted"), "nothing crashed");

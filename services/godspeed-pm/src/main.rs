@@ -101,8 +101,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         (Some("check"), None) => check(&ctx, &mut r, None),
         // `download`, the shell's own command (`utilities/65_download.md`): the shell resolved the path.
         (Some("download"), Some(link)) => match (words.next(), words.next()) {
-            (Some(dest), None) => download(&ctx, &mut r, link, dest),
-            _ => r.fail("usage", "download <link> [to <file>]", "one link, and where to put it"),
+            (Some(dest), code) => download(&ctx, &mut r, link, dest, code),
+            _ => r.fail("usage", "download <link> [to <file>] [code <code>]", "one link, and where to put it"),
         },
         // `upload`, the shell's own command (`utilities/67_upload.md`): the shell resolved the file's path.
         (Some("upload"), Some(src)) => match (words.next(), words.next(), words.next()) {
@@ -599,10 +599,10 @@ fn default_roots(ctx: &ServiceContext, r: &mut Rows, folder: &str) {
     }
 }
 
-/// `download <link> <path>`: the settings, the clock if it is set, and the roots, then `download::run`.
+/// `download <link> <path> [<code>]`: the settings, the clock if it is set, and the roots, then `download::run`.
 #[inline(never)]
-fn download(ctx: &ServiceContext, r: &mut Rows, link: &str, dest: &str) {
-    with_setup(ctx, r, &mut |setup, r| download::run(ctx, r, link, dest, setup));
+fn download(ctx: &ServiceContext, r: &mut Rows, link: &str, dest: &str, code: Option<&str>) {
+    with_setup(ctx, r, &mut |setup, r| download::run(ctx, r, link, dest, code, setup));
 }
 
 /// `upload <path> <link> [post]`: the same settings, clock and roots as `download`, then `upload::run`.
@@ -1071,6 +1071,7 @@ pub(crate) fn failure(f: &https::Fail, folder: &str, clock: &str) -> (&'static s
                 CertProblem::UnknownIssuer => cell(format_args!("the certificate does not reach any root in {}", folder)),
                 CertProblem::NameMismatch => cell(format_args!("the certificate is for another name")),
                 CertProblem::UnsupportedAlgorithm => cell(format_args!("the certificate is not ECDSA P-256 or P-384, which is all this client checks")),
+                CertProblem::WrongCode => cell(format_args!("the code does not match: this is NOT the machine you were given, and nothing was fetched")),
                 CertProblem::BadRoot => cell(format_args!("a file in {} is not a certificate", folder)),
                 other => cell(format_args!("the certificate was refused: {:?}", other)),
             },

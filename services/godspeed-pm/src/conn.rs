@@ -208,7 +208,7 @@ pub(crate) fn open<T>(ctx: &ServiceContext, u: &config::Url<'_>, tls: bool, setu
     if tls {
         // Checked by the caller: an https target is not tried without the clock.
         let now = setup.now.unwrap_or(0);
-        https::session(ctx, u.host, u.port, setup.roots, now, setup.timeout, |s| f(s))
+        https::session(ctx, u.host, u.port, https::Known::Name { roots: setup.roots, now }, setup.timeout, |s| f(s))
     } else {
         plain_session(ctx, u.host, u.port, setup.timeout, |s| f(s))
     }

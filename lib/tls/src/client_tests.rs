@@ -371,7 +371,7 @@ fn our_client_hello_offers_exactly_what_the_client_accepts() {
     let mut buf = [0u8; 4096];
     let mut out = [0u8; 512];
     let hello = Hello {
-        server_name: "godspeed-registry.bankole-422.workers.dev",
+        server_name: Some("godspeed-registry.bankole-422.workers.dev"),
         random: [7; 32],
         session_id: [9; 32],
         x25519_private: v::CLIENT_X25519_PRIVATE,
@@ -421,7 +421,7 @@ fn our_own_hello_completes_a_handshake_in_compatibility_mode() {
     // check like the RFC trace above, but the only way to drive `start` and the session-id path end to end.
     let mut buf = [0u8; 4096];
     let mut out = [0u8; 512];
-    let hello = Hello { server_name: "registry.example", random: [7; 32], session_id: [9; 32], x25519_private: v::CLIENT_X25519_PRIVATE };
+    let hello = Hello { server_name: Some("registry.example"), random: [7; 32], session_id: [9; 32], x25519_private: v::CLIENT_X25519_PRIVATE };
     let (mut c, n) = Client::start(hello, Recorder::default(), &mut buf, &mut out).unwrap();
     let mut t = Transcript::new();
     t.update(&out[5..n]);
@@ -478,7 +478,7 @@ fn server_names_are_checked_before_anything_is_sent() {
     for bad in ["", "a..b", ".a", "a.", "-a.b", "a-.b", "a b", "10.0.0.1", "\u{e9}.com", &"a".repeat(64)] {
         let mut buf = [0u8; 64];
         let mut out = [0u8; 512];
-        let hello = Hello { server_name: bad, random: [0; 32], session_id: [0; 32], x25519_private: [1; 32] };
+        let hello = Hello { server_name: Some(bad), random: [0; 32], session_id: [0; 32], x25519_private: [1; 32] };
         assert_eq!(Client::start(hello, Recorder::default(), &mut buf, &mut out).err(), Some(TlsError::BadServerName), "{bad:?}");
     }
 }

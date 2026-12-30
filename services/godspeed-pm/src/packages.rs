@@ -86,7 +86,7 @@ fn on_registry(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Ro
             let mut p = crate::source::Plain { ctx, host: ready.url.host, port: ready.url.port, timeout: ready.timeout };
             Ok(f(&mut p, r))
         } else {
-            https::session(ctx, ready.url.host, ready.url.port, &list[..roots.count], ready.now, ready.timeout, |s| f(s, r))
+            https::session(ctx, ready.url.host, ready.url.port, https::Known::Name { roots: &list[..roots.count], now: ready.now }, ready.timeout, |s| f(s, r))
         };
         let why = match result {
             Ok(Ok(())) => return,

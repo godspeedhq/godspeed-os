@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `serve <file or folder> [for <time>] [port <number>]` - give it to the machines on the same network
+//! `serve [secure] <file or folder> [for <time>] [port <number>]` - give it to the machines on the same network
 //! (`utilities/71_serve.md`, `services/server`).
 //!
 //! `server` does the work and keeps what it said; this starts it, shows that, and ends it. It is a job
@@ -9,9 +9,9 @@ use super::{end_helper, fit, gs, say_backgrounded, slot_of, term, unwind_progres
             HIDDEN_ID, JOBS_MAX, KIND_SERVE, PATH_MAX, ST_CANCELLED, ST_DONE, ST_FAILED, ST_LOST, ST_RUNNING, WHY_NETWORK};
 use core::fmt::Write as _;
 use godspeed_servecmd as wire;
-use wire::{Look, Size, Time};
+use wire::{Look, Size, Start, Time};
 
-const USAGE: &str = "usage: serve <file or folder> [for <time>] [port <number>] - `serve help` says more";
+const USAGE: &str = "usage: serve [secure] <file or folder> [for <time>] [port <number>] - `serve help` says more";
 /// The keys are read this often, `server` asked, and the line of a file on its way drawn.
 const KEYS_MS: u64 = 100;
 const ASK_EVERY: u32 = 5;
@@ -42,8 +42,8 @@ fn adopt(ctx: &ShellCtx) {
     if ctx.jobs.borrow().rows.iter().any(|r| r.used && r.kind == KIND_SERVE && !r.collected && r.state != ST_LOST) { return; }
     if slot_of(ctx, "server").is_none() || !gs::cap::reacquire(ctx, "server") { return; }
     let Some(m) = ask(ctx, &[wire::NAME], 3) else { return };
-    if let [wire::OK, wire::NAME, p0, p1, s0, s1, s2, s3, path @ ..] = m.payload_bytes() {
-        let _ = new_row(ctx, path, u32::from_le_bytes([*s0, *s1, *s2, *s3]), u16::from_le_bytes([*p0, *p1]), true);
+    if let [wire::OK, wire::NAME, what @ ..] = m.payload_bytes() {
+        if let Some(what) = Start::read(what) { let _ = new_row(ctx, &what, true); }
     }
 }
 
@@ -63,23 +63,27 @@ fn note(ctx: &ShellCtx, id: u32, l: &Look) {
 }
 
 /// A row for it: its id. `None` when all are running jobs'.
-fn new_row(ctx: &ShellCtx, path: &[u8], secs: u32, port: u16, shown: bool) -> Option<u32> {
+fn new_row(ctx: &ShellCtx, what: &Start, shown: bool) -> Option<u32> {
     let i = free_row(ctx)?;
     let mut t = ctx.jobs.borrow_mut();
     let seq = t.next_seq;
     t.next_seq += 1;
     let id = if shown { t.next_id += 1; t.next_id - 1 } else { HIDDEN_ID | seq };
     let mut words = Words { b: [0; PATH_MAX], n: 0 };
-    if secs != 0 { let _ = write!(words, " for {}", Short(secs)); }
-    if port != wire::PORT { let _ = write!(words, " port {}", port); }
+    if what.secs != 0 { let _ = write!(words, " for {}", Short(what.secs)); }
+    if what.port != usual(what.secure) { let _ = write!(words, " port {}", what.port); }
     let row = &mut t.rows[i];
     *row = JobRow::empty();
     (row.used, row.live, row.hidden, row.seq, row.kind, row.id, row.state) = (true, true, !shown, seq, KIND_SERVE, id, ST_RUNNING);
-    row.slen = path.len().min(PATH_MAX);
-    row.src[..row.slen].copy_from_slice(&path[..row.slen]);
+    row.secure = what.secure;
+    row.slen = what.path.len().min(PATH_MAX);
+    row.src[..row.slen].copy_from_slice(&what.path[..row.slen]);
     (row.dst, row.dlen) = (words.b, words.n);
     Some(id)
 }
+
+/// The port used when none is named.
+fn usual(secure: bool) -> u16 { if secure { wire::PORT_SECURE } else { wire::PORT } }
 
 /// The row a new job takes: a free one, or else the oldest finished one's.
 pub(super) fn free_row(ctx: &ShellCtx) -> Option<usize> {
@@ -120,8 +124,9 @@ fn look_at(from: u32) -> [u8; 5] {
 /// `serve ...` and `background serve ...`.
 pub(super) fn cmd(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], detached: bool) -> Result<(), ShellError> {
     let refuse = |a: core::fmt::Arguments<'_>| { term::println_fmt(ctx, format_args!("serve: {}", a)); Err(ShellError::Unknown) };
-    let Some((what, rest)) = args.split_first() else { term::println(ctx, USAGE); return Err(ShellError::Unknown) };
-    let (mut secs, mut port) = (0u32, wire::PORT);
+    let secure = args.first() == Some(&"secure");
+    let Some((what, rest)) = args[secure as usize..].split_first() else { term::println(ctx, USAGE); return Err(ShellError::Unknown) };
+    let (mut secs, mut port) = (0u32, usual(secure));
     for pair in rest.chunks(2) {
         match pair {
             ["for", t] => match super::parse_duration(t) {
@@ -158,12 +163,10 @@ pub(super) fn cmd(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], detached: bool) -> R
     let mut tries = 0;
     while !gs::cap::reacquire(ctx, "server") && tries < 20 { gs::task::sleep_ms(ctx, 50); tries += 1; }
 
-    let mut req = [0u8; 7 + PATH_MAX];
-    req[0] = wire::START;
-    req[1..3].copy_from_slice(&port.to_le_bytes());
-    req[3..7].copy_from_slice(&secs.to_le_bytes());
-    req[7..7 + path.len()].copy_from_slice(path);
-    let answer = ask(ctx, &req[..7 + path.len()], 15);
+    let what = Start { secure, port, secs, path };
+    let mut req = [wire::START; 1 + wire::START_MAX];
+    let n = what.write().map_or(0, |(b, n)| { req[1..1 + n].copy_from_slice(&b[..n]); n });
+    let answer = ask(ctx, &req[..1 + n], 15);
     let said = answer.as_ref().map_or(&[][..], |m| m.payload_bytes());
     if said.first() != Some(&wire::OK) {
         end_helper(ctx, "server", "it is serving nothing");
@@ -171,7 +174,7 @@ pub(super) fn cmd(ctx: &ShellCtx, cwd: &Cwd, args: &[&str], detached: bool) -> R
         return match said { [_, _, why @ ..] => refuse(format_args!("{}", super::str_of(why))),
                             _ => refuse(format_args!("`server` did not answer - nothing is served")) };
     }
-    let Some(id) = new_row(ctx, path, secs, port, detached) else {
+    let Some(id) = new_row(ctx, &what, detached) else {
         end_helper(ctx, "server", "no row was left for its job");
         return Err(ShellError::Unknown);
     };

@@ -20,7 +20,7 @@
 //! the handshake (with TLS's own reason, a certificate's included), or the server's answer.
 
 use godspeed::{self as gs, ServiceContext};
-use godspeed_tls::{record_len, Client, Event, Hello, TlsError, WebPkiVerifier};
+use godspeed_tls::{identity::CodeVerifier, record_len, CertificateChain, Client, Event, Hello, ServerVerifier, TlsError, WebPkiVerifier};
 
 use crate::http::{head_end, parse_head, Body, Head};
 
@@ -105,14 +105,29 @@ pub enum Fail {
     Refused,
 }
 
-/// 32 bytes from the hardware random source, or `None` when the machine has none. Never a weaker
-/// substitute: a predictable key share is a broken connection that looks like a working one.
-fn random32(ctx: &ServiceContext) -> Option<[u8; 32]> {
-    let mut r = [0u8; 32];
-    for chunk in r.chunks_mut(4) {
-        chunk.copy_from_slice(&gs::task::hw_random(ctx)?.to_le_bytes());
+/// How the server is known to be the one asked for.
+#[derive(Clone, Copy)]
+pub enum Known<'a> {
+    /// By its name: a chain to one of these roots, its dates checked at this time.
+    Name { roots: &'a [&'a [u8]], now: u64 },
+    /// By the code `serve secure` shows on its screen. It has no name anybody vouches for.
+    Code(&'a str),
+}
+
+/// [`Known`], at work.
+enum Check<'a> { Name(WebPkiVerifier<'a>), Code(CodeVerifier<'a>) }
+
+impl ServerVerifier for Check<'_> {
+    fn certificate_chain(&mut self, chain: CertificateChain<'_>) -> Result<(), TlsError> {
+        match self { Check::Name(v) => v.certificate_chain(chain), Check::Code(v) => v.certificate_chain(chain) }
     }
-    Some(r)
+
+    fn handshake_signature(&mut self, scheme: u16, message: &[u8], signature: &[u8]) -> Result<(), TlsError> {
+        match self {
+            Check::Name(v) => v.handshake_signature(scheme, message, signature),
+            Check::Code(v) => v.handshake_signature(scheme, message, signature),
+        }
+    }
 }
 
 /// An open TLS connection to one host, ready for [`Session::get`].
@@ -125,7 +140,7 @@ pub struct Session<'c, 'b, 'n, 's> {
     timeout_secs: u32,
     /// When the connection last moved a byte, either way: what `timeout-secs` is measured from.
     moved_at: i64,
-    tls: Client<'b, WebPkiVerifier<'b>>,
+    tls: Client<'b, Check<'b>>,
     stream: &'s mut gs::net::Stream<'n, 'c>,
     out: &'b mut [u8; OUT_MAX],
     rec: &'b mut [u8; RECORD_MAX],
@@ -139,11 +154,11 @@ pub struct Session<'c, 'b, 'n, 's> {
     pub timing: Timing,
 }
 
-/// Open a session to `host:port`, the server checked against `roots` at `now_secs`, and run `f` on it.
+/// Open a session to `host:port`, the server checked as `known` says, and run `f` on it.
 #[inline(never)]
-pub fn session<T>(ctx: &ServiceContext, host: &str, port: u16, roots: &[&[u8]], now_secs: u64, timeout_secs: u32,
+pub fn session<T>(ctx: &ServiceContext, host: &str, port: u16, known: Known<'_>, timeout_secs: u32,
                   f: impl FnOnce(&mut Session<'_, '_, '_, '_>) -> T) -> Result<T, Fail> {
-    let (random, session_id, private) = match (random32(ctx), random32(ctx), random32(ctx)) {
+    let (random, session_id, private) = match (gs::task::hw_random32(ctx), gs::task::hw_random32(ctx), gs::task::hw_random32(ctx)) {
         (Some(a), Some(b), Some(c)) => (a, b, c),
         _ => return Err(Fail::NoRandom),
     };
@@ -155,8 +170,11 @@ pub fn session<T>(ctx: &ServiceContext, host: &str, port: u16, roots: &[&[u8]], 
     let mut stream = net.connect(ip, port).map_err(|_| Fail::Connect)?;
     let link = stream.link();
     let result = {
-        let hello = Hello { server_name: host, random, session_id, x25519_private: private };
-        let verifier = WebPkiVerifier::new(roots, host, now_secs);
+        let (server_name, verifier) = match known {
+            Known::Name { roots, now } => (Some(host), Check::Name(WebPkiVerifier::new(roots, host, now))),
+            Known::Code(code) => (None, Check::Code(CodeVerifier::new(code))),
+        };
+        let hello = Hello { server_name, random, session_id, x25519_private: private };
         let (tls, n) = Client::start(hello, verifier, &mut handshake, &mut out).map_err(Fail::Tls)?;
         let mut s = Session {
             ctx, host, ip: ip.0, link, timeout_secs, moved_at: gs::task::uptime_secs(ctx), tls, stream: &mut stream, out: &mut out, rec: &mut rec,
@@ -472,7 +490,7 @@ pub struct Answer {
 /// counted.
 pub fn get(ctx: &ServiceContext, host: &str, port: u16, path: &str, roots: &[&[u8]], now_secs: u64,
            timeout_secs: u32) -> Result<Answer, Fail> {
-    session(ctx, host, port, roots, now_secs, timeout_secs, |s| {
+    session(ctx, host, port, Known::Name { roots, now: now_secs }, timeout_secs, |s| {
         let mut a = Answer { ip: s.ip, status: 0, kept: [0; KEEP], kept_len: 0, total: 0 };
         let h = {
             let (kept, kept_len, total) = (&mut a.kept, &mut a.kept_len, &mut a.total);

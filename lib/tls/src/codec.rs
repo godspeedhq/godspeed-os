@@ -86,6 +86,10 @@ impl<'a> Writer<'a> {
         self.pos
     }
 
+    pub fn written(&self) -> &[u8] {
+        &self.buf[..self.pos]
+    }
+
     pub fn put(&mut self, bytes: &[u8]) -> Result<(), TlsError> {
         let end = self.pos + bytes.len();
         self.buf.get_mut(self.pos..end).ok_or(TlsError::BufferTooSmall)?.copy_from_slice(bytes);

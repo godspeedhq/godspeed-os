@@ -805,6 +805,7 @@ gs task fn core_id(_:&ServiceContext)->u32
 gs task fn datetime(_:&ServiceContext)->Datetime
 gs task fn epoch_secs_monotonic(_:&ServiceContext)->i64
 gs task fn hw_random(_:&ServiceContext)->Option<u32>
+gs task fn hw_random32(_:&ServiceContext)->Option<[u8;32]>
 gs task fn kill(_:&ServiceContext,_:&str)->Result<(),crate::Error>
 gs task fn random_word()->Option<u32>
 gs task fn sleep_ms(_:&ServiceContext,_:u64)
@@ -1320,6 +1321,7 @@ util sub remote off
 util sub remote on
 util sub remote status
 util sub scrollback save
+util sub serve secure
 util sub session clear
 util sub session forget
 util sub shutdown cancel

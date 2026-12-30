@@ -1374,7 +1374,9 @@ fn file_here(before: &[u8], piped: bool) -> Option<&'static [&'static str]> {
         (b"sort", 1) if !piped && a[0] == b"reverse" => Some(&[]),
         (b"fcap", 0) => Some(&["reuse", "gsreuse", "abandon"]),
         (b"copy" | b"move", 0 | 1) => Some(&[]),
-        (b"cd" | b"mkdir" | b"delete" | b"seal" | b"upload" | b"serve", 0) => Some(&[]),
+        (b"cd" | b"mkdir" | b"delete" | b"seal" | b"upload", 0) => Some(&[]),
+        (b"serve", 0) => Some(&["secure"]),
+        (b"serve", 1) if a[0] == b"secure" => Some(&[]),
         (b"run", 1) => Some(&["save"]),
         (b"find", 1) => Some(&[]),
         (b"download", 2) if a[1] == b"to" => Some(&[]),
@@ -1496,6 +1498,7 @@ const SUBCMD_FIRST: &[(&str, &[&str])] = &[
     ("reboot",  &["now", "status", "cancel"]),
     ("remote",  &["status", "on", "off", "keys", "config"]),
     ("download", &["serial"]),
+    ("serve",   &["secure"]),
     ("assert",  &["ok", "fails", "fails-with"]),
     ("background", &["copy", "delete", "drives", "churn", "serve"]),
     ("fmt",     &["check"]),
@@ -1716,7 +1719,7 @@ const SUBCMD_TRAILING: &[(&str, &[&str])] = &[
     ("seal",   &["yes"]),
     ("upload", &["to", "post"]),
     ("serve",  &["for", "port"]),
-    ("download", &["to"]),
+    ("download", &["to", "code"]),
     ("dir",     &["bytes"]),
     ("hardware", &["debug", "off", "on"]),
 ];
@@ -6566,17 +6569,19 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         "serve" => help_block(ctx, "serve", "give a file or a folder to the machines on the same network", &[
             ("serve <file>", "that file alone; it says how to fetch it from GodspeedOS, a browser and a terminal", "serve /users/default/film.mkv"),
             ("serve <folder>", "everything in it and under it, with a page listing each folder", "serve /users/default/photos"),
+            ("serve secure <file or folder>", "encrypted, with a key made for this one time and kept nowhere; it shows a code that `download` checks this machine by", "serve secure notes.txt for 2h"),
             ("serve <file or folder> for <time>", "ends by itself: 30s, 5m, 2h, 1d. Without it, until you quit", "serve notes.txt for 5m"),
-            ("serve <file or folder> port <number>", "on that port instead of 8000", "serve notes.txt port 8080"),
+            ("serve <file or folder> port <number>", "on that port instead of 8000, or 8443 for `serve secure`", "serve notes.txt port 8080"),
             ("while it runs", "a line for each file sent, with its size, speed and time; [q] quits, [b] gives the prompt back and it goes on", ""),
             ("background serve <file or folder>", "the prompt at once; `jobs` counts what was sent, `foreground <job>` shows it, `jobs quit <job>` ends it", "background serve photos for 2h"),
-            ("who can read it", "anybody on this network, without a password, and it goes over plain http; nobody can write", ""),
+            ("who can read it", "anybody on this network, without a password, and plain http unless it is `serve secure`; nobody can write", ""),
             ("what is never served", "/ and /system, which hold this machine's keys and settings", ""),
             ("one at a time", "one serve, and one file on its way; the next request waits for it", ""),
         ], false),
         "download" => help_block(ctx, "download", "a file from a web server, saved here", &[
             ("download <link>", "saved in this folder, named from the link's last part; https:// is checked, http:// is taken and said to be unchecked", "download https://example.com/file.zip"),
             ("download <link> to <file>", "saved as that file instead", "download https://example.com/a.bin to /users/default/a.bin"),
+            ("download <link> code <code>", "from another machine's `serve secure`: only the machine showing that code is taken", "download https://192.0.2.10:8443/big.mkv code 7KQ4-M2XD"),
             ("download serial <bytes> to <file>", "from the PC at the other end of the serial console, for a machine with no network: the PC types this, with `board_console.py put <file>`", ""),
             ("while it runs", "a bar with the percentage, the size and the time left; [q] quits, and nothing is kept", ""),
             ("the file", "written as <file>.partial and renamed when its last byte is in, so a file there is always whole; an existing file is never replaced", ""),
@@ -6925,8 +6930,16 @@ fn sub_help(ctx: &ShellCtx, util: &str, sub: &str) -> bool {
         ("background", "churn") => help_block(ctx, "background churn", "write traffic, detached", &[
             ("background churn <seconds>", "sustained write traffic, detached - the prompt stays yours", "background churn 300"),
         ], false),
+        ("serve", "secure") => help_block(ctx, "serve secure", "the same, encrypted", &[
+            ("serve secure <file or folder> [for <time>] [port <number>]", "over TLS 1.3, on port 8443; it says how to fetch it from GodspeedOS, a browser and a terminal", "serve secure photos for 2h"),
+            ("the key", "made in memory when it starts and gone when it ends, with nothing to set up and nothing kept on the disk", ""),
+            ("the code", "eight letters and digits on the screen: `download <link> code <code>` takes the file from the machine that shows it, and no other", ""),
+            ("a browser, or curl -k", "encrypted too, but neither checks which machine answers: a browser warns of that first", ""),
+            ("who can fetch it", "anybody on this network, without a password", ""),
+        ], false),
         ("background", "serve") => help_block(ctx, "background serve", "give a file or folder to this network, detached", &[
             ("background serve <file or folder> [for <time>]", "served while the prompt stays yours; `serve help` says the rest", "background serve photos for 2h"),
+            ("background serve secure <file or folder> [for <time>]", "the same, encrypted", "background serve secure photos for 2h"),
         ], false),
         ("fmt", "check") => help_block(ctx, "fmt check", "is a script already canonical", &[
             ("fmt check <path>", "Ok if already canonical, else loud + Err; never writes", "fmt check /script.gsh"),
@@ -16113,7 +16126,7 @@ fn job_command(r: &JobRow, out: &mut [u8; 2 * PATH_MAX + 32]) -> usize {
         KIND_CHECK => write!(sink, "drives check"),
         KIND_SCRUB => write!(sink, "drives scrub"),
         KIND_CHURN => write!(sink, "churn {}", r.total),
-        KIND_SERVE => write!(sink, "serve {}{}", str_of(&r.src[..r.slen]), str_of(&r.dst[..r.dlen])),
+        KIND_SERVE => write!(sink, "serve {}{}{}", if r.secure { "secure " } else { "" }, str_of(&r.src[..r.slen]), str_of(&r.dst[..r.dlen])),
         KIND_DELETE_TREE => write!(sink, "delete {} recursive", str_of(&r.src[..r.slen])),
         _ => write!(sink, "copy {} {}", str_of(&r.src[..r.slen]), str_of(&r.dst[..r.dlen])),
     };
@@ -17341,14 +17354,17 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
             }
         };
     }
-    let (link, to) = match (words.next(), words.next(), words.next(), words.next()) {
-        (Some(l), None, None, None) => (l, None),
-        (Some(l), Some("to"), Some(f), None) => (l, Some(f)),
-        _ => {
-            term::println(ctx, "usage: download <link> [to <file>] - `download help` says more");
-            return Err(ShellError::Unknown);
-        }
+    let usage = || {
+        term::println(ctx, "usage: download <link> [to <file>] [code <code>] - `download help` says more");
+        Err(ShellError::Unknown)
     };
+    let Some(link) = words.next() else { return usage() };
+    let (mut to, mut code) = (None, None);
+    while let Some(w) = words.next() {
+        let place = match w { "to" => &mut to, "code" => &mut code, _ => return usage() };
+        let Some(v) = words.next() else { return usage() };
+        if place.replace(v).is_some() { return usage(); }
+    }
     if !link.starts_with("http://") && !link.starts_with("https://") {
         term::println(ctx, "download: a link begins http:// or https://");
         return Err(ShellError::Unknown);
@@ -17368,7 +17384,7 @@ fn cmd_download(ctx: &ShellCtx, cwd: &Cwd, arg: &str) -> Result<(), ShellError> 
     let Some(path) = resolve_or_err(ctx, cwd, name, &mut pbuf) else { return Err(ShellError::Unknown) };
     let path = core::str::from_utf8(path).unwrap_or("");
     let mut q = [0u8; 512];
-    godspeed_show(ctx, fmt_into(&mut q, format_args!("download {} {}", link, path)))
+    godspeed_show(ctx, fmt_into(&mut q, format_args!("download {} {} {}", link, path, code.unwrap_or(""))))
 }
 
 /// `download serial <bytes> to <file> [unpack <bytes>]` (`utilities/65_download.md`): a file from the PC at the other end of the serial
@@ -27044,6 +27060,8 @@ struct JobRow {
     /// A typed command running as a job (`run_typed_as_job`): not shown by `jobs` and given a job number only
     /// if `b` detaches it, because the person never asked for a job. Its id is `HIDDEN_ID | seq` until then.
     hidden: bool,
+    /// `serve secure`.
+    secure: bool,
     /// Start order. `copier` keeps only the newest job's transcript, and a hidden row's id is not in order.
     seq: u32,
 }
@@ -27059,7 +27077,7 @@ impl JobRow {
         JobRow { used: false, kind: KIND_COPY, live: false, id: 0, state: ST_IDLE, why: 0,
                  copied: 0, total: 0, elapsed: 0,
                  src: [0u8; PATH_MAX], slen: 0, dst: [0u8; PATH_MAX], dlen: 0, collected: false, out_len: 0,
-                 hidden: false, seq: 0 }
+                 hidden: false, secure: false, seq: 0 }
     }
 }
 

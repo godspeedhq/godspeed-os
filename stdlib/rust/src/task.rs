@@ -170,6 +170,14 @@ pub fn hw_random(ctx: &ServiceContext) -> Option<u32> {
     ctx.hw_random()
 }
 
+/// 32 bytes from the hardware random source ([`hw_random`]), for a key. `None` when the machine has none: a key somebody
+/// can guess looks like one that works, so there is no weaker substitute.
+pub fn hw_random32(ctx: &ServiceContext) -> Option<[u8; 32]> {
+    let mut r = [0u8; 32];
+    for four in r.chunks_mut(4) { four.copy_from_slice(&hw_random(ctx)?.to_le_bytes()); }
+    Some(r)
+}
+
 /// [`hw_random`] for a library's hook that is given no context. Ungated, for the same reason.
 pub fn random_word() -> Option<u32> {
     ServiceContext::random_word()

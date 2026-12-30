@@ -40,7 +40,7 @@ use crate::schedule::{self, Transcript, HASH_LEN};
 use crate::{CertProblem, TlsError};
 
 /// Handshake message types (RFC 8446 4).
-mod msg {
+pub(crate) mod msg {
     pub const CLIENT_HELLO: u8 = 1;
     pub const SERVER_HELLO: u8 = 2;
     pub const NEW_SESSION_TICKET: u8 = 4;
@@ -53,7 +53,7 @@ mod msg {
 }
 
 /// Extension types (RFC 8446 4.2, RFC 8449).
-mod ext {
+pub(crate) mod ext {
     pub const SERVER_NAME: u16 = 0;
     pub const SUPPORTED_GROUPS: u16 = 10;
     pub const SIGNATURE_ALGORITHMS: u16 = 13;
@@ -62,9 +62,9 @@ mod ext {
     pub const KEY_SHARE: u16 = 51;
 }
 
-const TLS13: u16 = 0x0304;
-const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
-const X25519: u16 = 0x001d;
+pub(crate) const TLS13: u16 = 0x0304;
+pub(crate) const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
+pub(crate) const X25519: u16 = 0x001d;
 
 /// The signature schemes this client offers (RFC 8446 4.2.3): ECDSA on P-256 and P-384, nothing else. The
 /// registry's chain is ECDSA end to end (`docs/developer-services-design.md` 10.3). Offering them is not
@@ -73,7 +73,7 @@ pub const ECDSA_SECP256R1_SHA256: u16 = 0x0403;
 pub const ECDSA_SECP384R1_SHA384: u16 = 0x0503;
 
 /// The ServerHello random that marks a HelloRetryRequest: SHA-256 of "HelloRetryRequest" (RFC 8446 4.1.3).
-const HELLO_RETRY_RANDOM: [u8; 32] = [
+pub(crate) const HELLO_RETRY_RANDOM: [u8; 32] = [
     0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11,
     0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
 ];
@@ -144,8 +144,9 @@ impl<'a> CertificateChain<'a> {
 /// What the caller supplies to begin a connection. Every random value is the caller's, from InspectKernel
 /// query 19 on Godspeed, and each must be fresh for every connection.
 pub struct Hello<'a> {
-    /// The DNS name to connect to, sent as server_name (RFC 6066 3) and checked by the verifier.
-    pub server_name: &'a str,
+    /// The DNS name to connect to, sent as server_name (RFC 6066 3) and checked by the verifier. `None` for a server
+    /// known only by its address, which that extension has no form for.
+    pub server_name: Option<&'a str>,
     /// The ClientHello random.
     pub random: [u8; 32],
     /// A random legacy session id. TLS 1.3 does not use it, but a non-empty one makes the exchange look like
@@ -228,7 +229,7 @@ impl<'b, V: ServerVerifier> Client<'b, V> {
     /// a public server sends, and a message that does not fit ends the handshake with
     /// [`TlsError::HandshakeTooLarge`] rather than being cut.
     pub fn start(hello: Hello<'_>, verifier: V, handshake_buf: &'b mut [u8], out: &mut [u8]) -> Result<(Self, usize), TlsError> {
-        check_server_name(hello.server_name)?;
+        hello.server_name.map_or(Ok(()), check_server_name)?;
         let body = out.get_mut(HEADER_LEN..).ok_or(TlsError::BufferTooSmall)?;
         let n = write_client_hello(&hello, &ecdhe::public_key(&hello.x25519_private), body)?;
         // The ClientHello's record says 03 01, for servers that refuse anything newer there (RFC 8446 5.1).
@@ -638,6 +639,15 @@ impl<'b, V: ServerVerifier> Client<'b, V> {
         Ok(Step { event: Event::Continue, written, key_change: true })
     }
 
+    /// Move this end's key on, and ask the server to move its own (4.6.3). This client has no need to; its tests do.
+    #[cfg(test)]
+    pub(crate) fn ask_new_keys(&mut self, out: &mut [u8]) -> usize {
+        let n = self.tx.as_mut().unwrap().seal(content::HANDSHAKE, &[msg::KEY_UPDATE, 0, 0, 1, 1], out).unwrap();
+        self.client_ap = next_secret(&self.client_ap);
+        self.tx = Some(Protector::new(&schedule::traffic_keys(&self.client_ap)));
+        n
+    }
+
     /// Protect `data` as one application-data record into `out`. At most [`Client::max_plaintext`] bytes; a
     /// caller with more splits it.
     pub fn seal(&mut self, data: &[u8], out: &mut [u8]) -> Result<usize, TlsError> {
@@ -680,20 +690,20 @@ impl<'b, V: ServerVerifier> Client<'b, V> {
 }
 
 /// application_traffic_secret_N+1 (RFC 8446 7.2).
-fn next_secret(secret: &[u8; HASH_LEN]) -> [u8; HASH_LEN] {
+pub(crate) fn next_secret(secret: &[u8; HASH_LEN]) -> [u8; HASH_LEN] {
     let mut next = [0u8; HASH_LEN];
     schedule::expand_label(secret, b"traffic upd", &[], &mut next);
     next
 }
 
 /// The alert for each failure (RFC 8446 6.2), or none when the server already ended the connection.
-fn alert_description(e: TlsError) -> Option<u8> {
+pub(crate) fn alert_description(e: TlsError) -> Option<u8> {
     Some(match e {
         TlsError::AlertReceived(_) => return None,
         TlsError::UnexpectedMessage => 10,
         TlsError::DecryptFailed => 20,
         TlsError::RecordTooLarge => 22,
-        TlsError::HelloRetryRequest => 40,
+        TlsError::HelloRetryRequest | TlsError::NoCommonParameters => 40,
         TlsError::CertificateRejected(CertProblem::Expired | CertProblem::NotYetValid) => 45,
         TlsError::CertificateRejected(CertProblem::UnknownIssuer) => 48,
         TlsError::CertificateRejected(CertProblem::UnsupportedAlgorithm) => 43,
@@ -752,15 +762,17 @@ fn write_client_hello(hello: &Hello<'_>, public: &[u8; X25519_LEN], out: &mut [u
     w.put(&[1, 0])?; // compression: null only
     let exts = w.begin(2)?;
 
-    w.u16(ext::SERVER_NAME)?;
-    let e = w.begin(2)?;
-    let list = w.begin(2)?;
-    w.u8(0)?; // host_name
-    let name = w.begin(2)?;
-    w.put(hello.server_name.as_bytes())?;
-    w.end(name);
-    w.end(list);
-    w.end(e);
+    if let Some(host) = hello.server_name {
+        w.u16(ext::SERVER_NAME)?;
+        let e = w.begin(2)?;
+        let list = w.begin(2)?;
+        w.u8(0)?; // host_name
+        let name = w.begin(2)?;
+        w.put(host.as_bytes())?;
+        w.end(name);
+        w.end(list);
+        w.end(e);
+    }
 
     w.u16(ext::SUPPORTED_GROUPS)?;
     let e = w.begin(2)?;

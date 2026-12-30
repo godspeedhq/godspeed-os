@@ -1253,14 +1253,21 @@ impl Tcp {
 
     /// Stop answering on the port this listener owns.
     ///
-    /// Connections already ACCEPTED from it are untouched and keep running, which is the same
+    /// Connections already CLAIMED from it are untouched and keep running, which is the same
     /// separation `fs` makes between a directory and the files opened from it: closing the listener
-    /// closes the door, not the conversations already inside.
+    /// closes the door, not the conversations already inside. One nobody claimed is dropped with it.
     pub fn unlisten(&mut self, rid: u64) -> bool {
         match self.listeners.iter_mut().find(|l| l.rid == rid && l.port != 0) {
-            Some(l) => { *l = Listener::free(); true }
+            Some(l) => { let port = l.port; *l = Listener::free(); self.drop_unclaimed(port); true }
             None => false,
         }
+    }
+
+    /// Drop every connection to `port` that no client has claimed. Its listener is gone, so nobody ever could, and it
+    /// would keep its slot for as long as the peer liked: four idle callers would leave this machine without a
+    /// connection to give. Nor may the next listener on the port be handed callers of the one before.
+    fn drop_unclaimed(&mut self, port: u16) {
+        for c in self.conns.iter_mut().filter(|c| c.rid == 0 && c.accepted && c.local_port == port) { c.reset(); }
     }
 
     /// Is this port being listened on?
@@ -1405,6 +1412,7 @@ impl Tcp {
         let l = self.listeners.iter_mut().find(|l| l.port != 0 && !held(l.rid))?;
         let was = (l.rid, l.port);
         *l = Listener::free();
+        self.drop_unclaimed(was.1);
         Some(was)
     }
 
@@ -1752,12 +1760,20 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
                   &mut pass, &mut fail);
         }
 
-        // Closing the listener stops new connections without disturbing established ones.
+        // Closing the listener stops new connections without disturbing the ones a client has claimed.
+        lst.conns[k].rid = 77;
+        let left = (0..MAX_CONNS).find(|&x| x != k && !lst.conns[x].in_use());
+        if let Some(x) = left {
+            let c = &mut lst.conns[x];
+            c.accepted = true; c.local_port = 8080; c.state = State::Established;
+        }
         check(lst.unlisten(42), "a listener can be closed by its owner", &mut pass, &mut fail);
         check(!lst.unlisten(42), "and closing it twice is refused", &mut pass, &mut fail);
         check(lst.conns[k].state == State::Established,
-              "closing the listener leaves connections already accepted from it running",
+              "closing the listener leaves connections already claimed from it running",
               &mut pass, &mut fail);
+        check(left.is_some_and(|x| !lst.conns[x].in_use()),
+              "and drops one nobody had claimed, which would keep its slot for ever", &mut pass, &mut fail);
 
         // A peer refused for want of a slot has one looked for, once.
         check(!lst.wants_room(ctx), "with nobody refused, no slot is looked for", &mut pass, &mut fail);
