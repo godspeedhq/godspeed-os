@@ -75,11 +75,13 @@ ipc_send  = ["dwc2", "wifi-driver", "wifi-usb", "events"]
 # VISIONFIVE 2: the on-SoC dwmac, driven here as well (`src/dwmac.rs`, whose header says what it is granted).
 
 [placement]
-# Core 1 on every port, as a PREFERENCE: a preference falls back to round-robin when that core is not ready
+# Core 3 on every port, away from `net-stack` on core 1: together, one stood still while the other worked, and a frame cost
+# 28 us to send. Apart it costs 16, and a file goes out at 34 MB/s where it was 25 (T630, 2026-12-30, backlog/221).
+# A PREFERENCE: a preference falls back to round-robin when that core is not ready
 # and the kernel says so; `core` would REQUIRE it (CLAUDE.md 9.2). Read by the supervisor at spawn.
 #
 # Note 2026-10-09: the paragraphs that stood here said the decision is arch-conditional, that arm32 leaves
 # this service unpinned (or puts it on core 1 beside net-stack), and that the single source is
 # `ServiceConfig.preferred_core` in kernel/src/task/mod.rs. The kernel's table now holds the supervisor
 # alone, and the supervisor's row carries one core for every port.
-prefer_core = 1
+prefer_core = 3

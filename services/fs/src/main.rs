@@ -245,6 +245,8 @@ const WRITE_RUN_MAX: usize = 7;
 const OP_READ_BLOCKS: u8 = 7;
 /// The most blocks one read run answers: tag + status + 7 x 512 is 3,586 bytes, inside one message.
 const READ_RUN_MAX: usize = 7;
+/// The most blocks one request reads when they come beside the reply (CLAUDE.md 8.5): 32 KiB, what one disk command moves, and the stack it costs here.
+const READ_BESIDE: usize = 64;
 const BLK_OK: u8 = 0;
 const BLK_ERR: u8 = 1;        // the driver's STATUS_ERR - it answered, and said the operation failed
 const BLK_LOST: u8 = 3;        // on a flush: writes the USB host had said were done may not be on the disk
@@ -2051,6 +2053,15 @@ fn serve_once(ctx: &ServiceContext, vol: &mut Option<Fs>, capacity: u64, unreada
         OP_READ_AT => {
             if tail.len() < 12 { send(&[FS_ERR]); return; }
             let offset = u64_at(tail, 0);
+            if let Some(len) = beside(ctx, reply, u32_at(tail, 8)) {
+                let r = fs.read_beside(ctx, path, offset, len, reply);
+                match r {
+                    Err(e) => send_res!(send, Err::<(), &str>(e)),
+                    Ok(Some(n)) => { let n = (n as u32).to_le_bytes(); send(&[FS_OK, n[0], n[1], n[2], n[3]]); }
+                    Ok(None) => send(&[if fs.read_damaged.get() { FS_DAMAGED } else { FS_NOTFOUND }]),
+                }
+                return;
+            }
             let len = (u32_at(tail, 8) as usize).min(MAX_FILE_BYTES);
             let mut buf = [0u8; MAX_FILE_BYTES];
             match fs.read_at(ctx, path, offset, len, &mut buf) {
@@ -2185,6 +2196,14 @@ fn serve_filecap(ctx: &ServiceContext, vol: &mut Option<Fs>, rid: u64, right: u8
             if right & RIGHT_READ == 0 { send(&[FS_DENIED]); return; } // op needs READ
             if p.len() < 13 { send(&[FS_ERR]); return; }
             let offset = u64_at(p, 1);
+            if let Some(len) = beside(ctx, reply, u32_at(p, 9)) {
+                match fs.read_beside(ctx, path, offset, len, reply) {
+                    Err(e) => send_res!(send, Err::<(), &str>(e)),
+                    Ok(Some(n)) => { let n = (n as u32).to_le_bytes(); send(&[FS_OK, n[0], n[1], n[2], n[3]]); }
+                    Ok(None) => send(&[if fs.read_damaged.get() { FS_DAMAGED } else { FS_NOTFOUND }]),
+                }
+                return;
+            }
             let len = (u32_at(p, 9) as usize).min(MAX_FILE_BYTES);
             let mut buf = [0u8; MAX_FILE_BYTES];
             match fs.read_at(ctx, path, offset, len, &mut buf) {
@@ -3941,6 +3960,60 @@ fn replay_window(_ctx: &ServiceContext) {}
         self.read_damaged.set(false);
         let Some(e) = self.walk(ctx, path)? else { return Ok(None) };
         Ok(self.read_entry_at(ctx, e, offset, len, out))
+    }
+
+    /// `read_at` for more than a message holds: the bytes go beside `reply`, up to the room its caller has. Answers as `read_at` does.
+    ///
+    /// Each piece is read from the disk in one request, every block's CRC checked, its 508 bytes moved together in place, and handed on. What cannot be read that
+    /// way (no place free, a file in short pieces, a block that does not answer) is read as a short read is, so a bad block is still found, and refused, as itself.
+    #[inline(never)]
+    fn read_beside(&self, ctx: &ServiceContext, path: &[u8], offset: u64, len: usize, reply: gs::cap::Cap) -> Result<Option<usize>, &'static str> {
+        self.read_damaged.set(false);
+        let Some(e) = self.walk(ctx, path)? else { return Ok(None) };
+        if !is_file(e.itype) { return Ok(None); }
+        if offset >= e.size { return Ok(Some(0)); }
+        let n = (len as u64).min(e.size - offset) as usize;
+        self.read_damaged.set(true);
+        let frag = if e.itype == ITYPE_FILE_FRAG {
+            match self.ext_of(ctx, &e) { Some(x) => Some(x), None => return Ok(None) }
+        } else { None };
+        let lba_of = |idx: u64| match &frag {
+            None => Some(e.first_block + idx),
+            Some((exts, ne)) => nth_data_block(exts, *ne, idx),
+        };
+        let mut buf = [0u8; READ_BESIDE * BLOCK];
+        let mut done = 0;
+        while done < n {
+            let pos = offset + done as u64;
+            let (first_idx, within) = (pos / DATA_PAYLOAD as u64, (pos % DATA_PAYLOAD as u64) as usize);
+            let blocks = (within + n - done).div_ceil(DATA_PAYLOAD).min(READ_BESIDE);
+            let Some(first) = lba_of(first_idx) else { return Ok(None) };
+            let mut count = 1;
+            while count < blocks && lba_of(first_idx + count as u64) == Some(first + count as u64) { count += 1; }
+            let got = if count > READ_RUN_MAX && block_read_beside(ctx, first, &mut buf[..count * BLOCK]) {
+                let mut at = 0;
+                for i in 0..count {
+                    let blk = &buf[i * BLOCK..(i + 1) * BLOCK];
+                    let Ok(blk) = <&[u8; BLOCK]>::try_from(blk) else { return Ok(None) };
+                    if !data_crc_ok(ctx, first + i as u64, blk) { return Ok(None); }
+                    let from = if i == 0 { within } else { 0 };
+                    let take = (DATA_PAYLOAD - from).min(n - done - at);
+                    // Never ahead of where it reads: 508 bytes are kept of each 512.
+                    buf.copy_within(i * BLOCK + from..i * BLOCK + from + take, at);
+                    at += take;
+                }
+                at
+            } else {
+                match self.read_entry_at(ctx, e, pos, (n - done).min(MAX_FILE_BYTES), &mut buf[..MAX_FILE_BYTES]) {
+                    Some(got) if got > 0 => { self.read_damaged.set(true); got }
+                    _ => return Ok(None),
+                }
+            };
+            if gs::attach::write(ctx, reply, done, &buf[..got]).is_err() { return Err("the reader is gone"); }
+            done += got;
+        }
+        self.read_damaged.set(false);
+        Ok(Some(n))
     }
 
     fn read_entry_at(&self, ctx: &ServiceContext, e: Entry, offset: u64, len: usize, out: &mut [u8]) -> Option<usize> {
@@ -5798,6 +5871,28 @@ fn block_read_run(ctx: &ServiceContext, lba: u64, count: usize) -> Option<[[u8; 
         blk.copy_from_slice(&rbuf[2 + i * BLOCK..2 + (i + 1) * BLOCK]);
     }
     Some(out)
+}
+
+/// Read consecutive blocks from `lba` to fill `out`, more than a message holds, beside the reply. `false` unless every one arrived, and the caller then reads them by
+/// the ways that recover and report. Nothing is asked twice: with no place free nothing was sent, and otherwise this answer is not waited for again.
+fn block_read_beside(ctx: &ServiceContext, lba: u64, out: &mut [u8]) -> bool {
+    let count = out.len() / BLOCK;
+    let mut req = [0u8; 11];
+    req[0] = (lba as u8) | 1; // the tag, echoed; the kernel gives this call its own answer, so it separates nothing here
+    req[1] = OP_READ_BLOCKS;
+    req[2..10].copy_from_slice(&lba.to_le_bytes());
+    req[10] = count as u8;
+    let mut said = [0u8; 16];
+    match gs::attach::request(ctx, "block-driver", &req, &mut said, &[], out, 30) {
+        Ok((n, got)) => n == 2 && said[0] == req[0] && said[1] == BLK_OK && got == count * BLOCK,
+        Err(_) => false,
+    }
+}
+
+/// How many bytes to answer beside the reply: `None` when what is asked for fits a message, or the one who asks has no room there.
+fn beside(ctx: &ServiceContext, reply: gs::cap::Cap, asked: u32) -> Option<usize> {
+    if asked as usize <= MAX_FILE_BYTES { return None; }
+    match gs::attach::room(ctx, reply) { Ok(room) if room > 0 => Some(room.min(asked as usize)), _ => None }
 }
 
 fn block_write_run(ctx: &ServiceContext, lba: u64, blocks: &[[u8; BLOCK]]) -> bool {

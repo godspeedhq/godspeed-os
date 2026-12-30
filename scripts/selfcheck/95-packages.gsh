@@ -136,5 +136,10 @@ if $reg > 0 {
     # A uninstalled utility is no longer a command.
     assert fails selfcheck-utility abc
 } else {
-    skip 'packages - the registry is not reachable from here (no network, or it did not answer); not a failure'
+    # Two reasons, and only one of them is the network's (backlog/224). `random` fails where there is no generator.
+    if random {
+        skip 'packages - the registry is not reachable from here (no network, or it did not answer); not a failure'
+    } else {
+        skip 'packages - this machine has no hardware random numbers, so it cannot make a key for a secure connection to the registry; not a failure'
+    }
 }

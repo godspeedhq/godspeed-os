@@ -35,7 +35,7 @@ resource_mint = true
 # `scripts/contract_check.py` can reconcile the two.
 #
 # Note 2026-10-09: the paragraphs that stood here said the decision is arch-conditional, that arm32 leaves
-# this service unpinned (or puts it on core 1 beside nic-driver), and that the single source is
+# this service unpinned (or puts it on core 1, where nic-driver then was too), and that the single source is
 # `ServiceConfig.preferred_core` in kernel/src/task/mod.rs. The kernel's table now holds the supervisor
 # alone, and the supervisor's row carries one core for every port.
 prefer_core = 1

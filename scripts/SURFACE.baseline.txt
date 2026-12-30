@@ -465,6 +465,7 @@ gs file struct File<'f,'a:'f>
 gs fs const DIR_PAGE_MAX: u16
 gs fs const IO_CHUNK: usize
 gs fs const PATH_MAX: usize
+gs fs const READ_MAX: usize
 gs fs const REASON_MAX: usize
 gs fs const SWEEP_SECS: i64
 gs fs field Check.bad:u32

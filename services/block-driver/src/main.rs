@@ -205,6 +205,22 @@ impl Reply {
     }
 }
 
+/// Answer a read run longer than a message holds, its blocks beside the reply. `read` fetches consecutive blocks from an lba into a buffer of their size, at
+/// most `most` of them at a time. A failure is the whole run's, as it is for a short one.
+#[inline(never)]
+fn read_beside(ctx: &ServiceContext, lba: u64, count: usize, most: usize, reply: Reply, mut read: impl FnMut(u64, &mut [u8]) -> bool) {
+    let mut ok = count <= READ_BESIDE_MAX && gs::attach::room(ctx, reply.cap).is_ok_and(|r| r >= count * 512);
+    let mut buf = [0u8; READ_PIECE * 512];
+    let mut done = 0;
+    while ok && done < count {
+        let n = (count - done).min(READ_PIECE);
+        ok = buf[..n * 512].chunks_mut(most * 512).enumerate().all(|(i, part)| read(lba + (done + i * most) as u64, part))
+            && gs::attach::write(ctx, reply.cap, done * 512, &buf[..n * 512]).is_ok();
+        done += n;
+    }
+    reply.send(ctx, &[if ok { STATUS_OK } else { STATUS_ERR }]);
+}
+
 /// Counter ticks in `ms` milliseconds, exactly as the SDK's `duration_cycles` computes them: never 0,
 /// and 1 on a machine whose counter the kernel could not calibrate. For measurements kept in counter
 /// ticks (the slow-op report); a WAIT is written on `gs::driver::wait`, never on this.
@@ -263,6 +279,10 @@ const OP_READ_BLOCKS: u8 = 7;
 /// The most blocks one `OP_READ_BLOCKS` answers: 1 (the tag) + 1 (status) + 7 x 512 is 3,586 bytes,
 /// inside one 4 KiB message - the same seven as a write run.
 const READ_RUN_MAX: usize = 7;
+/// The most blocks one `OP_READ_BLOCKS` answers when its caller has room for them beside the reply (CLAUDE.md 8.5): 64 KiB. The reply is then the status alone.
+const READ_BESIDE_MAX: usize = gs::attach::MAX / 512;
+/// The blocks read from the device at a time for that, and so the stack it costs: what one AHCI command moves.
+const READ_PIECE: usize = 64;
 const STATUS_OK: u8 = 0;
 const STATUS_ERR: u8 = 1;
 // A flush that reached NO device: the USB host service did not answer, or had no disk bound. `fs`

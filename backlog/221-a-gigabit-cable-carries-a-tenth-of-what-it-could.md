@@ -1,7 +1,7 @@
 # 221. A gigabit cable carries a tenth of what it could
 
 **Status: OPEN - recorded 2026-12-30, measured on the T630 and the X201.** Built so far: the kernel, the SDK and `gs` can carry up to 64 KiB beside a call's message, still
-copied (`docs/attachment-design.md`, `gs::attach`). No service uses it yet, so no speed has changed.
+copied (`docs/attachment-design.md`, `gs::attach`); reading a file and sending over a connection use it. The T630 sends a file two to three times as fast ("What the first steps gave").
 
 A gigabit cable carries about 118 MB/s of a file. This is what GodspeedOS moves over one, on a gigabit switch:
 
@@ -60,6 +60,30 @@ Nothing dominates. Two smaller things were measured on the way, both to be done 
 - **A message handed about by value** costs 2.35 us each time, and building one 1.2. The same question asked into a small buffer takes 36 to 39 us instead of 45 to 47.
 - **The processor's `syscall` instruction works on the T630**, where the SDK's header says it stalls the machine. It saves 0.4 us for each entry over the `ud2` trap used now, 1 to 2 us an exchange
   with only the caller changed. To be tried on every x86 machine before it is kept.
+
+## What the first steps gave
+
+The T630, `serve` of the same 10 MB file to a computer on the gigabit switch, 2026-12-30, every copy compared with the original. One run is a third of a second and they differ
+a good deal, so each row is a spread:
+
+| | |
+|---|---|
+| Before | 9.2 to 10.0 MB/s |
+| A file is read and a connection fed 64 KiB at a time; the send arena is a ring | 15.0 to 23.2 |
+| A send waits in `net-stack` until there is room | 17.2 to 28.5 |
+| `nic-driver` on a core of its own | 17.1 to 36.1 |
+| The disk's copy and checksum, below | 13.9 to 33.4 |
+
+The last row is no faster as a whole, though the disk's share fell from 179 ms of a run to 152: what limits a run now is elsewhere.
+
+- **The send arena was moved down at every acknowledgement**, all that waited in it, up to 256 KiB for 3 KiB sent. A ring moves nothing.
+- **Two waits were each rounded up to a scheduler tick, 10 ms**, in which a gigabit cable empties the arena twice and more. `serve` slept when there was no room, 26 to 41 times a file:
+  now `net-stack` keeps the request until there is some. And `net-stack` slept when no acknowledgement was there yet: for 3 ms after a frame it looks again at once, over the cable only.
+- **`net-stack` and `nic-driver` shared a core**, so no frame was built while another was given to the card: 28 us a frame, 16 apart.
+- **Reading 64 KiB took `fs` 1146 us and takes 600.** The disk's own part is 75 us for 32 KiB. Taking the bytes out of the driver's buffer four at a time was 136 us more, and is 22 eight at
+  a time (`read_into`, which `gs` had). The checksum went a byte at a time, 510 us, and goes eight at a time, 165.
+
+What limits it now: `serve` reads and sends by turns; a run is idle for part of its time, between 65 and 280 ms, not yet explained; and a frame is a message of its own to `nic-driver`.
 
 ## The way, in order
 

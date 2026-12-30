@@ -145,6 +145,10 @@ pub const PATH_MAX: usize = 120;
 /// sizing its own buffer benefits from knowing the natural stride.
 pub const IO_CHUNK: usize = 7 * 508;
 
+/// The most one [`Fs::read_at`] brings, when its buffer has room for it: 126 of the disk's blocks of 508. A program that reads much is several times faster with
+/// a buffer of this size than with one of [`IO_CHUNK`], because it asks less often.
+pub const READ_MAX: usize = 126 * 508;
+
 // The opcodes, owned here. These are `services/fs`'s numbers and must not be guessed.
 const OP_WRITE_FILE: u8 = 10;
 const OP_LIST_DIR: u8 = 14;
@@ -441,6 +445,50 @@ impl<'a> Fs<'a> {
     ///
     /// Returns the reply body with the tag and status already checked and stripped, so callers work
     /// in terms of the operation's own answer rather than in terms of offsets.
+    /// One read of more than a message holds, straight into `buf`. [`Error::Busy`] means nothing was asked.
+    fn read_beside(&mut self, path: &[u8], offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+        if path.len() > PATH_MAX {
+            return Err(Error::InvalidInput);
+        }
+        let want = buf.len().min(READ_MAX);
+        let mut req = [0u8; 3 + PATH_MAX + 12];
+        let n = 3 + path.len();
+        (req[0], req[1], req[2]) = (self.next_tag(), OP_READ_AT, path.len() as u8);
+        req[3..n].copy_from_slice(path);
+        req[n..n + 8].copy_from_slice(&offset.to_le_bytes());
+        req[n + 8..n + 12].copy_from_slice(&(want as u32).to_le_bytes());
+        let mut said = [0u8; 512];
+        let (len, got) = match crate::attach::request(self.ctx, "fs", &req[..n + 12], &mut said, &[], &mut buf[..want], self.secs()) {
+            // It is gone or being replaced: the ordinary way finds the new one, and says so.
+            Err(Error::Unreachable | Error::PeerDied) => return Err(Error::Busy),
+            r => r?,
+        };
+        self.answered(&said[..len], req[0])?;
+        match said[2..len] {
+            [a, b, c, d] if u32::from_le_bytes([a, b, c, d]) as usize == got => Ok(got),
+            _ => Err(Error::Malformed),
+        }
+    }
+
+    /// Read the tag and the status every reply starts with, keeping what `fs` said of a failure.
+    fn answered(&mut self, body: &[u8], tag: u8) -> Result<(), Error> {
+        // The tag must match, or this is an answer to a question we already gave up on.
+        if body.first() != Some(&tag) {
+            return Err(Error::Malformed);
+        }
+        let status = *body.get(1).ok_or(Error::Malformed)?;
+        // Take the service's words BEFORE `from_fs_status` collapses the byte to an `Error`. Only
+        // FS_ERR carries a reason; every other status has one meaning and needs no sentence.
+        self.reason_len = 0;
+        if status == 1 {
+            let why = if body.len() > 2 { &body[2..] } else { &[][..] };
+            let n = why.len().min(REASON_MAX);
+            self.reason[..n].copy_from_slice(&why[..n]);
+            self.reason_len = n as u8;
+        }
+        from_fs_status(status)
+    }
+
     fn call(&mut self, op: u8, path: &[u8], tail: &[u8], secs: i64) -> Result<Reply, Error> {
         if path.len() > PATH_MAX {
             return Err(Error::InvalidInput);
@@ -465,23 +513,7 @@ impl<'a> Fs<'a> {
                 &mut |m| m.payload_bytes().first() == Some(&tag))?,
             _ => call::request_within_notice(self.ctx, "fs", &msg, secs, self.notice, self.keep)?,
         };
-        let body = reply.payload_bytes();
-
-        // The tag must match, or this is an answer to a question we already gave up on.
-        if body.first() != Some(&tag) {
-            return Err(Error::Malformed);
-        }
-        let status = *body.get(1).ok_or(Error::Malformed)?;
-        // Take the service's words BEFORE `from_fs_status` collapses the byte to an `Error`. Only
-        // FS_ERR carries a reason; every other status has one meaning and needs no sentence.
-        self.reason_len = 0;
-        if status == 1 {
-            let why = if body.len() > 2 { &body[2..] } else { &[][..] };
-            let n = why.len().min(REASON_MAX);
-            self.reason[..n].copy_from_slice(&why[..n]);
-            self.reason_len = n as u8;
-        }
-        from_fs_status(status)?;
+        self.answered(reply.payload_bytes(), tag)?;
         Ok(Reply { msg: reply })
     }
 
@@ -871,7 +903,7 @@ impl<'a> Fs<'a> {
     /// previous pass stopped; use [`read_into`](Fs::read_into) when the whole file fits and you want
     /// it in one call.
     ///
-    /// Returns 0 at end of file. One call moves at most [`IO_CHUNK`] bytes however large `buf` is,
+    /// Returns 0 at end of file. One call moves at most [`READ_MAX`] bytes however large `buf` is, and may move fewer,
     /// so a caller wanting more must loop - and the loop is the caller's, because only the caller
     /// knows whether a short read means "done" or "keep going".
     ///
@@ -885,6 +917,13 @@ impl<'a> Fs<'a> {
     /// - A read changes nothing, so **every no-answer error here is safe to retry** - which is what
     ///   makes a resumable copy possible at all. See [`Error::retry_is_safe`].
     pub fn read_at(&mut self, path: impl AsRef<[u8]>, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+        if buf.len() > IO_CHUNK && !self.watch.is_some_and(|w| w.active()) {
+            // Beside the reply. Busy: no place for it just now and nothing was asked, so ask for what a message holds.
+            match self.read_beside(path.as_ref(), offset, buf) {
+                Err(Error::Busy) => {}
+                r => return r,
+            }
+        }
         let want = buf.len().min(IO_CHUNK);
         if want == 0 {
             return Ok(0);
@@ -908,9 +947,9 @@ impl<'a> Fs<'a> {
 
     /// Read a whole file into `buf`, returning how many bytes were written.
     ///
-    /// Streams in [`IO_CHUNK`] pieces, so a file far larger than one IPC message reads correctly.
+    /// Reads in pieces, so a file far larger than one IPC message reads correctly.
     ///
-    /// **Blocks**, once per chunk. **Authority:** the caller's existing `fs` capability.
+    /// **Blocks**, once per piece. **Authority:** the caller's existing `fs` capability.
     ///
     /// # Errors
     /// - [`Error::NotFound`] - no such file, or it is a directory, or (as for
@@ -932,20 +971,10 @@ impl<'a> Fs<'a> {
         }
         let mut off = 0usize;
         while off < size {
-            let want = (size - off).min(IO_CHUNK);
-            let mut tail = [0u8; 12];
-            tail[..8].copy_from_slice(&(off as u64).to_le_bytes());
-            tail[8..].copy_from_slice(&(want as u32).to_le_bytes());
-            let r = self.call(OP_READ_AT, path.as_ref(), &tail, self.secs())?;
-            let b = r.body();
-            if b.len() < 4 {
+            let n = self.read_at(path, off as u64, &mut buf[off..size])?;
+            if n == 0 {
                 return Err(Error::Malformed);
             }
-            let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
-            if n == 0 || n > want || b.len() < 4 + n {
-                return Err(Error::Malformed);
-            }
-            buf[off..off + n].copy_from_slice(&b[4..4 + n]);
             off += n;
         }
         Ok(off)

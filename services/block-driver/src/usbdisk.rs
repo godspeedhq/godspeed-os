@@ -145,7 +145,11 @@ fn serve(sectors: u64, ctx: &ServiceContext, p: &[u8], reply: crate::Reply) {
             // A run, passed to the USB host as one request and answered once (`xhciblk::read_run`): one
             // round trip for up to seven blocks instead of seven, on each of the two hops.
             let count = p.get(9).copied().unwrap_or(0) as usize;
-            if count == 0 || count > READ_RUN_MAX { return err(ctx); }
+            if count > READ_RUN_MAX {
+                // The USB host still answers in messages, so a long run is several of its short ones.
+                return super::read_beside(ctx, lba, count, READ_RUN_MAX, reply, |at, out| request(ctx, "read-run", at, || dev_read_run(ctx, at, out)));
+            }
+            if count == 0 { return err(ctx); }
             let mut out = [0u8; 1 + READ_RUN_MAX * 512];
             if request(ctx, "read-run", lba, || dev_read_run(ctx, lba, &mut out[1..1 + count * 512])) {
                 out[0] = STATUS_OK;

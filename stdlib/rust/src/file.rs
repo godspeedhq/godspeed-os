@@ -135,7 +135,7 @@ impl<'f, 'a: 'f> File<'f, 'a> {
     /// Read from the file through the capability.
     ///
     /// Returns how many bytes landed in `buf`, which may be fewer than asked for at end of file.
-    /// One invocation moves at most [`IO_CHUNK`] bytes; call again with a later offset for more.
+    /// One invocation moves at most [`READ_MAX`](crate::fs::READ_MAX) bytes; call again with a later offset for more.
     ///
     /// **Blocks** up to [`call::DEFAULT_SECS`]. **Authority:** this capability's `READ` right, which
     /// the KERNEL checks before `fs` is reached.
@@ -146,6 +146,13 @@ impl<'f, 'a: 'f> File<'f, 'a> {
     ///   finished, and the answer is to re-open rather than to retry.
     /// - A read changes nothing, so every no-answer error here is safe to retry.
     pub fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+        if buf.len() > IO_CHUNK {
+            // Beside the reply. Busy: no place for it just now and nothing was asked, so ask for what a message holds.
+            match self.read_beside(offset, buf) {
+                Err(Error::Busy) => {}
+                r => return r,
+            }
+        }
         let want = buf.len().min(IO_CHUNK);
         let mut req = [0u8; 13];
         req[0] = FOP_READ;
@@ -165,6 +172,29 @@ impl<'f, 'a: 'f> File<'f, 'a> {
         }
         buf[..n].copy_from_slice(&b[6..6 + n]);
         Ok(n)
+    }
+
+    fn read_beside(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+        let want = buf.len().min(crate::fs::READ_MAX);
+        let mut req = [0u8; 14];
+        (req[0], req[1]) = (self.fs.next_tag_pub(), FOP_READ);
+        req[2..10].copy_from_slice(&offset.to_le_bytes());
+        req[10..14].copy_from_slice(&(want as u32).to_le_bytes());
+        let mut said = [0u8; 512];
+        let cap = crate::cap::Cap::from_handle(self.cap);
+        let (len, got) = match crate::attach::invoke(self.ctx, cap, READ, &req, &mut said, &[], &mut buf[..want], call::DEFAULT_SECS) {
+            // Every way of being finished means one thing to a holder: open the file again.
+            Err(Error::Unreachable | Error::PeerDied) => return Err(Error::Revoked),
+            r => r?,
+        };
+        if len < 2 || said[0] != req[0] {
+            return Err(Error::Malformed);
+        }
+        from_fs_status(said[1])?;
+        match said[2..len] {
+            [a, b, c, d] if u32::from_le_bytes([a, b, c, d]) as usize == got => Ok(got),
+            _ => Err(Error::Malformed),
+        }
     }
 
     /// Write to the file through the capability.

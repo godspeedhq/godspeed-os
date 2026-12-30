@@ -16,6 +16,6 @@ log_write   = true
 resource_mint = true
 
 [placement]
-# With `block-driver`, and away from core 1, where `net-stack` and `nic-driver` are: with all four there a file sent to
+# With `block-driver`, and away from core 1, where `net-stack` is, and `nic-driver` then was: with all four there a file sent to
 # the network was read and sent by turns on one core (T630, `serve`: 6.2 MB/s, and 8.0 apart, `backlog/218`).
 prefer_core = 2

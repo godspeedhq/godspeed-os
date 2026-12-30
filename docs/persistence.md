@@ -483,7 +483,7 @@ metadata whose corruption breaks the whole filesystem). **Bitmap blocks and file
 blocks are not yet checksummed** - a corrupt bitmap is reconstructible from the tree, and
 per-file data integrity is a deferred follow-on (a per-file-record data CRC), pulled in
 only when a need does (§26.2). The CRC32 is the standard IEEE 802.3 algorithm
-(`services/fs/src/crc32.rs`); `osdev` carries a byte-identical copy (`osdev/src/crc32.rs`)
+(`services/fs/src/crc32.rs`); `osdev` has its own (`osdev/src/crc32.rs`), one byte at a time where `fs` takes eight,
 so host-baked images (`mkfs`, `script-disk`) checksum exactly as `fs` would.
 
 **Migration:** GSFS0004 is **reformat-only** - there is no GSFS0003→0004 upgrader. There is

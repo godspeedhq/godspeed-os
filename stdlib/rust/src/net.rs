@@ -79,6 +79,28 @@ fn peer_done(r: Result<Message, Error>) -> Result<bool, Error> {
     }
 }
 
+/// What a send is answered with: how many of the `offered` bytes were taken, four bytes.
+fn accepted(b: &[u8], offered: usize) -> Result<usize, Error> {
+    match *b {
+        [a, b, c, d, ..] => Ok((u32::from_le_bytes([a, b, c, d]) as usize).min(offered)),
+        _ => Err(Error::Malformed),
+    }
+}
+
+/// Offer a connection more than one message holds, beside the request. [`Error::Busy`] means nothing was asked.
+fn send_beside(ctx: &ServiceContext, cap: CapHandle, tag: u8, data: &[u8]) -> Result<usize, Error> {
+    let give = &data[..data.len().min(crate::attach::MAX)];
+    let mut said = [0u8; 16];
+    let cap = crate::cap::Cap::from_handle(cap);
+    match crate::attach::invoke(ctx, cap, RIGHT_WRITE, &[tag, NET_SECS as u8, COP_SEND], &mut said, give, &mut [], NET_SECS) {
+        // Every way of being finished means one thing to a holder: that connection is over.
+        Err(Error::Unreachable | Error::PeerDied) => Err(Error::Revoked),
+        Err(e) => Err(e),
+        Ok((n, _)) if n > 0 && said[0] == tag => accepted(&said[1..n], give.len()),
+        Ok(_) => Err(Error::Malformed),
+    }
+}
+
 fn body(m: &Message) -> &[u8] {
     let b = m.payload_bytes();
     if b.len() > 1 { &b[1..] } else { &[] }
@@ -133,8 +155,9 @@ pub const SOCKET_SECS: i64 = 30;
 /// site on real hardware certainly is. Restored, and named so it cannot drift again.
 pub const TCP_SECS: i64 = 20;
 
-/// The most bytes one [`Stream::send`] moves: one 4 KiB message, less its three bytes of header. A sender that hands
-/// over pieces of this size makes one request of `net-stack` for each, which is what a send costs, whatever it carries.
+/// The most bytes a [`Stream::send`] moves in one 4 KiB message, less its three bytes of header. Offered more, it takes up to
+/// [`attach::MAX`](crate::attach::MAX) at once, beside the message: a request of `net-stack` costs nearly the same whatever it
+/// carries, so a sender with much to send offers it in pieces as large as it can.
 pub const SEND_MAX: usize = crate::ipc::MAX_BYTES - 3;
 
 /// What the machine currently believes about the network.
@@ -714,8 +737,11 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
         Ok(data.len())
     }
 
-    /// Send up to [`SEND_MAX`] bytes. Returns how many were ACCEPTED, which may be fewer than offered, or none while
-    /// the other end makes no room.
+    /// Send up to [`attach::MAX`](crate::attach::MAX) bytes. Returns how many were ACCEPTED, which may be fewer than offered, or
+    /// none while the other end makes no room.
+    ///
+    /// Offered more than [`SEND_MAX`], a request that reaches this program meanwhile stays in its own queue and is not in
+    /// [`take_held`](Conn::take_held): a program others ask looks there too.
     ///
     /// **A short send is reported, not hidden.** `net-stack`'s send arena is fixed, so a caller
     /// offering more than fits must know how much was taken or it loses the tail without being told
@@ -723,17 +749,18 @@ impl<'c, 'n: 'c, 'a: 'n> Conn<'c, 'n, 'a> {
     ///
     /// **Authority:** this connection's `WRITE` right.
     pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let cap = self.cap;
+        if data.len() > SEND_MAX {
+            match send_beside(self.lis.ctx, cap, self.lis.net.next_tag_pub(), data) {
+                Err(Error::Busy) => {}
+                r => return r,
+            }
+        }
         let mut req = [0u8; 1 + SEND_MAX];
         let n = data.len().min(SEND_MAX);
         req[0] = COP_SEND;
         req[1..1 + n].copy_from_slice(&data[..n]);
-        let cap = self.cap;
-        let r = self.lis.call(cap, RIGHT_WRITE, &req[..1 + n])?;
-        let b = body(&r);
-        if b.len() < 2 {
-            return Err(Error::Malformed);
-        }
-        Ok(((b[1] as usize) << 8 | b[0] as usize).min(data.len()))
+        accepted(body(&self.lis.call(cap, RIGHT_WRITE, &req[..1 + n])?), n)
     }
 
     /// How many of the bytes accepted by [`send`](Conn::send) the other end has not yet said it has, at most 65535.
@@ -917,21 +944,22 @@ impl<'n, 'a: 'n> Stream<'n, 'a> {
         peer_done(self.call(RIGHT_READ, &[COP_STAT]))
     }
 
-    /// Send up to [`SEND_MAX`] bytes and return how many were ACCEPTED, which may be fewer, or none while
+    /// Send up to [`attach::MAX`](crate::attach::MAX) bytes and return how many were ACCEPTED, which may be fewer, or none while
     /// `net-stack`'s send buffer is full. Send the rest on a later call; nothing is dropped silently.
     ///
     /// **Authority:** this connection's `WRITE` right.
     pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
+        if data.len() > SEND_MAX {
+            match send_beside(self.ctx, self.cap, self.net.next_tag_pub(), data) {
+                Err(Error::Busy) => {}
+                r => return r,
+            }
+        }
         let mut req = [0u8; 1 + SEND_MAX];
         let n = data.len().min(SEND_MAX);
         req[0] = COP_SEND;
         req[1..1 + n].copy_from_slice(&data[..n]);
-        let r = self.call(RIGHT_WRITE, &req[..1 + n])?;
-        let b = body(&r);
-        if b.len() < 2 {
-            return Err(Error::Malformed);
-        }
-        Ok(((b[1] as usize) << 8 | b[0] as usize).min(n))
+        accepted(body(&self.call(RIGHT_WRITE, &req[..1 + n])?), n)
     }
 
     /// Where `net-stack`'s time has gone since its count began, and this connection's bytes not yet

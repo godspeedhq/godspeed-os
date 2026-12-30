@@ -41,6 +41,8 @@ const LOOK_MS: u64 = 50;
 const RECORD_MAX: usize = 5 + (1 << 14) + 256;
 /// What a record adds to what it carries: its header, its kind and its tag.
 const RECORD_MORE: usize = 5 + 1 + 16;
+/// The most of a file one record carries: what the protocol allows. A longer record is fewer to seal and to hand over.
+const RECORD_DATA: usize = 1 << 14;
 /// The longest ClientHello taken. A browser's is some 2 KiB.
 const HELLO_MAX: usize = 8 * 1024;
 /// How much there is to say about how to fetch it: a name three bytes a letter, three times.
@@ -210,7 +212,7 @@ struct Secure<'i> {
     tls: tls::Server<'i>,
     /// Both ends have their keys.
     open: bool,
-    out: [u8; gs::net::SEND_MAX],
+    out: [u8; RECORD_DATA + RECORD_MORE],
 }
 
 /// One connection and what is served, the shell answered between any two steps on it.
@@ -259,9 +261,11 @@ impl Pace {
 fn push(ctx: &ServiceContext, conn: &mut Conn<'_, '_, '_>, sv: &Serving, pace: &mut Pace, data: &[u8]) -> Result<(), Gone> {
     let mut at = 0;
     while at < data.len() {
-        let end = data.len().min(at + gs::net::SEND_MAX);
-        let r = conn.send(&data[at..end]);
+        let end = data.len();
+        let r = conn.send(&data[at..]);
         while let Some(req) = conn.take_held() { sv.answer(ctx, req); }
+        // What came during a send of more than a message holds is still in the queue.
+        if let Some(m) = gs::ipc::try_recv(ctx) { sv.answer(ctx, Request::of(ctx, m)); }
         match r {
             Ok(0) => {
                 // Room is only made while the connection stands, which a zero does not say.
@@ -289,9 +293,9 @@ impl<'n, 'a: 'n> Talk<'_, '_, '_, 'n, 'a> {
         r
     }
 
-    /// Send `data`, encrypted when this is `serve secure`. A record is no longer than one message to the network carries.
+    /// Send `data`, encrypted when this is `serve secure`.
     fn send(&mut self, data: &[u8], file: bool) -> Result<(), Gone> {
-        let most = self.secure.as_ref().map_or(gs::net::SEND_MAX, |s| s.tls.max_plaintext().min(gs::net::SEND_MAX - RECORD_MORE));
+        let most = self.secure.as_ref().map_or(gs::attach::MAX, |s| s.tls.max_plaintext().min(RECORD_DATA));
         for part in data.chunks(most) {
             let r = match &mut self.secure {
                 None => push(self.ctx, &mut self.conn, self.sv, &mut self.pace, part),
@@ -556,7 +560,7 @@ impl<'n, 'a: 'n> Talk<'_, '_, '_, 'n, 'a> {
         let (mut trouble, mut disk) = ("", 0u64);
         self.pace = Pace::start(self.ctx);
         let mut r = self.begin("200 OK", "application/octet-stream", Some(size));
-        let mut buf = [0u8; gs::fs::IO_CHUNK];
+        let mut buf = [0u8; gs::fs::READ_MAX];
         let mut at = 0u64;
         while r.is_ok() && at < size {
             let t0 = us(self.ctx);
@@ -732,7 +736,7 @@ fn talk<'n, 'a: 'n>(ctx: &'a ServiceContext, fs: &mut gs::fs::Fs, sv: &mut Servi
     let secure = match id.map(|id| (id, gs::task::hw_random32(ctx), gs::task::hw_random32(ctx))) {
         None => None,
         Some((id, Some(private), Some(random))) =>
-            Some(Secure { tls: tls::Server::new(id, private, random, &mut hello), open: false, out: [0; gs::net::SEND_MAX] }),
+            Some(Secure { tls: tls::Server::new(id, private, random, &mut hello), open: false, out: [0; RECORD_DATA + RECORD_MORE] }),
         Some(_) => {
             ctx.log("server: the hardware gave no random numbers, so nothing more can be encrypted");
             let _ = conn.close_held(|req| sv.answer(ctx, req));

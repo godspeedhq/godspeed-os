@@ -287,11 +287,13 @@ pub struct Conn {
     /// Next byte we expect from the peer. This is what we ACK.
     pub rcv_nxt: u32,
 
-    /// Unacknowledged outbound data. the arena's `[..snd_len]` corresponds to sequence numbers
-    /// `snd_una .. snd_una + snd_len`.
+    /// Unacknowledged outbound data, a ring: the `snd_len` bytes from `snd_head` on correspond to sequence numbers
+    /// `snd_una .. snd_una + snd_len`. A ring because the front goes with every acknowledgement: moving the rest down each time
+    /// was up to 256 KiB copied for 3 KiB sent (backlog/221).
     /// In `snd_big` when this slot has one ([`Tcp::give_buffers`]) and in `snd_small` when it does not.
     snd_small: [u8; SND_SMALL],
     snd_big: Option<godspeed::memory::Region>,
+    snd_head: usize,
     snd_len: usize,
 
     /// Received, in-order, not yet read by the client: a ring of `rcv_len` bytes from `rcv_head`, in
@@ -411,7 +413,7 @@ impl Conn {
             state: State::Closed, fault: Fault::None, rid: 0, accepted: false, peer_mac: [0; 6],
             local_port: 0, remote_ip: [0; 4], remote_port: 0,
             snd_una: 0, snd_nxt: 0, snd_wnd: 0, iss: 0, rcv_nxt: 0,
-            snd_small: [0u8; SND_SMALL], snd_big: None, snd_len: 0,
+            snd_small: [0u8; SND_SMALL], snd_big: None, snd_head: 0, snd_len: 0,
             rcv_small: [0u8; RCV_SMALL], rcv_big: None, rcv_head: 0, rcv_len: 0,
             rcv_shift: 0, snd_shift: 0, peer_ws: None, rcv_limit: RCV_BIG,
             ooo: [(0, 0); MAX_OOO], ooo_n: 0, gap_since_ms: 0,
@@ -482,6 +484,38 @@ impl Conn {
         match &mut self.snd_big { Some(r) => &mut r.bytes_mut()[..cap], None => &mut self.snd_small[..] }
     }
 
+    /// Copy out the buffered bytes from `off` on, as many as `out` holds: the caller keeps inside `snd_len`.
+    fn snd_copy(&self, off: usize, out: &mut [u8]) {
+        let cap = self.snd_cap();
+        let at = (self.snd_head + off) % cap;
+        let first = out.len().min(cap - at);
+        let n = out.len();
+        let ring = self.snd_arena();
+        out[..first].copy_from_slice(&ring[at..at + first]);
+        out[first..].copy_from_slice(&ring[..n - first]);
+    }
+
+    /// Buffer up to `n` more bytes, as far as there is room: `fill` is given where they go, in one piece or two, and how far into the `n` that piece begins. A
+    /// piece it does not fill is not counted, nor what follows it. How many were taken.
+    fn snd_push(&mut self, n: usize, mut fill: impl FnMut(usize, &mut [u8]) -> bool) -> usize {
+        let cap = self.snd_cap();
+        let n = n.min(self.snd_room());
+        let at = (self.snd_head + self.snd_len) % cap;
+        let first = n.min(cap - at);
+        let ring = self.snd_arena_mut();
+        let took = if first > 0 && !fill(0, &mut ring[at..at + first]) { 0 }
+            else if n > first && !fill(first, &mut ring[..n - first]) { first }
+            else { n };
+        self.snd_len += took;
+        took
+    }
+
+    /// The front `n` bytes are acknowledged.
+    fn snd_drop(&mut self, n: usize) {
+        self.snd_head = (self.snd_head + n) % self.snd_cap();
+        self.snd_len -= n;
+    }
+
     /// Whether `poll_one` has new data it may send now: some not yet sent, inside both the peer's window and
     /// `cwnd`. What a writer keeps polling for (`COP_SEND`), so what it wrote goes out at once.
     pub fn can_send(&self) -> bool {
@@ -515,6 +549,10 @@ impl Conn {
 
     /// Free space in the send arena: how much the next write can take.
     pub fn snd_room(&self) -> usize { self.snd_cap() - self.snd_len }
+
+    /// Whether there is room enough to take in `n` bytes now: for all of them, or for a quarter of what the arena holds. Taking a
+    /// little at a time would make many requests of one.
+    pub fn takes(&self, n: usize) -> bool { self.snd_room() >= n.min(self.snd_cap() / 4) }
 
     fn rcv_ring(&mut self) -> &mut [u8] {
         let cap = self.rcv_cap();
@@ -1326,12 +1364,15 @@ impl Tcp {
     pub fn write(&mut self, rid: u64, data: &[u8]) -> usize {
         let c = match self.by_rid(rid) { Some(c) => c, None => return 0 };
         if !matches!(c.state, State::Established | State::CloseWait) { return 0; }
-        let room = c.snd_room();
-        let n = data.len().min(room);
-        let at = c.snd_len;
-        c.snd_arena_mut()[at..at + n].copy_from_slice(&data[..n]);
-        c.snd_len += n;
-        n
+        c.snd_push(data.len(), |at, to| { let end = at + to.len(); to.copy_from_slice(&data[at..end]); true })
+    }
+
+    /// [`write`](Tcp::write), of what came beside the request `reply` answers: straight from there into the send arena.
+    pub fn write_beside(&mut self, ctx: &ServiceContext, rid: u64, reply: godspeed::cap::Cap) -> usize {
+        let Ok(n) = godspeed::attach::sent(ctx, reply) else { return 0 };
+        let c = match self.by_rid(rid) { Some(c) => c, None => return 0 };
+        if !matches!(c.state, State::Established | State::CloseWait) { return 0; }
+        c.snd_push(n, |at, to| { let want = to.len(); godspeed::attach::read(ctx, reply, at, to) == Ok(want) })
     }
 
     /// Take up to `out.len()` bytes of received data. Returns how many were copied.
@@ -1965,6 +2006,31 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         check(false, "two connection slots are available for the link-change check", &mut pass, &mut fail);
     }
 
+    // ---- the send ring gives back what was put in, past its end many times over (backlog/221) ----
+    // Uneven steps, so that the end falls inside a write, inside a copy and between them; every byte is its place in the stream.
+    t.reset(0, 0);
+    let c = &mut t.conns[0];
+    let (mut wrote, mut acked, mut same) = (0usize, 0usize, true);
+    let mut out = [0u8; 700];
+    for i in 0..60 {
+        let from = wrote;
+        wrote += c.snd_push(900 + i * 7, |at, to| {
+            for (k, b) in to.iter_mut().enumerate() { *b = ((from + at + k) % 251) as u8; }
+            true
+        });
+        same &= c.snd_len == wrote - acked && c.snd_len <= SND_SMALL;
+        let off = c.snd_len - out.len().min(c.snd_len);
+        let n = c.snd_len - off;
+        c.snd_copy(off, &mut out[..n]);
+        same &= out[..n].iter().enumerate().all(|(k, &b)| b == ((acked + off + k) % 251) as u8);
+        let drop = c.snd_len.min(850);
+        c.snd_drop(drop);
+        acked += drop;
+    }
+    check(same && acked > 10 * SND_SMALL, "the send ring keeps every byte in its place past its end", &mut pass, &mut fail);
+    let len = c.snd_len;
+    check(c.snd_push(100, |_, _| false) == 0 && c.snd_len == len, "a piece that could not be fetched is not sent", &mut pass, &mut fail);
+
     (pass, fail)
 }
 
@@ -2136,7 +2202,7 @@ impl Conn {
         // Never past what is buffered, whatever the peer said it holds.
         if from + n > self.snd_len { return 0; }
         let mut tmp = [0u8; MSS];
-        tmp[..n].copy_from_slice(&self.snd_arena()[from..from + n]);
+        self.snd_copy(from, &mut tmp[..n]);
         self.resend.sent(at.wrapping_add(n as u32));
         self.sending.again += 1;
         self.rtt_timing = false;              // Karn: a resent segment cannot be timed
@@ -2502,11 +2568,7 @@ impl Tcp {
                     // `acked` may include the phantom byte of a SYN or FIN, which is not in the
                     // arena. Only real data is dropped from it.
                     let data_acked = acked.min(c.snd_len);
-                    if data_acked > 0 {
-                        let len = c.snd_len;
-                        c.snd_arena_mut().copy_within(data_acked..len, 0);
-                        c.snd_len -= data_acked;
-                    }
+                    c.snd_drop(data_acked);
                     c.snd_una = seg.ack;
                     c.resend.advanced(seg.ack);
                     c.sending.acks = c.sending.acks.wrapping_add(1);
@@ -2853,7 +2915,7 @@ impl Tcp {
                 let n = (c.snd_len - sent_off).min(c.smss()).min(allowed);
                 if n > 0 {
                     let mut tmp = [0u8; MSS];
-                    tmp[..n].copy_from_slice(&c.snd_arena()[sent_off..sent_off + n]);
+                    c.snd_copy(sent_off, &mut tmp[..n]);
                     let seq = c.snd_nxt;
                     c.snd_nxt = c.snd_nxt.wrapping_add(n as u32);
                     if !c.rtt_timing {
@@ -2896,7 +2958,8 @@ impl Tcp {
                     // or it would be discarded as acknowledging something never sent. Advancing it
                     // also arms the retransmission timer, which is what bounds this against a peer
                     // that has silently gone away.
-                    let b = [c.snd_arena()[sent_off]];
+                    let mut b = [0u8; 1];
+                    c.snd_copy(sent_off, &mut b);
                     let seq = c.snd_nxt;
                     c.snd_nxt = c.snd_nxt.wrapping_add(1);
                     if c.retx_at_ms == 0 { c.retx_at_ms = now + c.rto_ms; }

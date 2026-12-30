@@ -54,6 +54,8 @@ FILES = [
     "services/ehci/src/hubs.rs",
     # What TCP has to send again: what the peer holds past a hole, what is lost, what is on its way (backlog/212).
     "services/net-stack/src/resend.rs",
+    # The disk's checksum, eight bytes at a time, against its definition a bit at a time (backlog/221).
+    "services/fs/src/crc32.rs",
     # `ask`'s vocabulary and every truthfulness rule: what a question is read as, and what each answer
     # must and must not say for fixtures of source replies (docs/ask-design.md 8).
     "services/ask/src/know.rs",

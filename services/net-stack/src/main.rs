@@ -516,6 +516,36 @@ impl Reply {
     fn done(&self, ctx: &ServiceContext) { gs::cap::remove(ctx, self.cap); }
 }
 
+/// A send of more than a message holds, waiting for room. Answered when there is some, so that its client neither sleeps nor asks
+/// again. One per connection, as its client waits for the answer.
+struct Parked {
+    rid: u64,
+    reply: Reply,
+    want: usize,
+    since: u64,
+}
+
+/// Answer the sends there is room for now, those that have waited `ROOM_MS`, and with `all` every one. Whether any data was taken.
+fn settle_sends(ctx: &ServiceContext, t: &mut tcp::Tcp, parked: &mut [Option<Parked>; tcp::MAX_CONNS], all: bool) -> bool {
+    let mut any = false;
+    for (c, slot) in parked.iter_mut().enumerate() {
+        let Some(p) = slot.as_ref() else { continue };
+        let open = t.conns[c].rid == p.rid && t.conns[c].state != tcp::State::Closed;
+        let late = all || gs::driver::wait::ticks(ctx).wrapping_sub(p.since) >= ticks_ms(ctx, ROOM_MS);
+        if open && !late && !t.conns[c].takes(p.want) { continue; }
+        if open {
+            let took = t.write_beside(ctx, p.rid, p.reply.cap);
+            any |= took > 0;
+            p.reply.send(ctx, &(took as u32).to_le_bytes());
+        } else {
+            p.reply.send(ctx, &[0]);
+        }
+        p.reply.done(ctx);
+        *slot = None;
+    }
+    any
+}
+
 /// How many client requests were displaced by a conversation with `nic-driver`, and dropped.
 ///
 /// A counter and a once-only report, not a queue. It exists because the drop is the one cost of
@@ -1838,6 +1868,13 @@ const HEARD_MS: u64 = 2_000;
 /// on a connection is when the bytes are owed soonest, so it drains the driver while frames keep coming,
 /// up to this: bounded, so one connection's reader cannot keep the service from its other clients.
 const RECV_DRAIN_MS: u64 = 5;
+/// How long a send waits here for room before it is answered with what was taken, nothing: its client then looks whether the
+/// other end still takes anything, and answers whoever asked it something meanwhile.
+const ROOM_MS: u64 = 200;
+/// How long after a frame came for this machine the next is looked for without a pause, while data it sent is not yet
+/// acknowledged. A pause is a scheduler tick, 10 ms, and a gigabit cable empties the whole send arena in two of them; an
+/// acknowledgement on a local network is here in well under one. Over the cable only: a radio is asked over USB.
+const ACK_LOOK_MS: u64 = 3;
 /// How long one burst of taking frames may run before a client is looked for. Short, so a request waits no
 /// more than this; long enough that the burst, not the gaps between, is what the time is spent on.
 const STREAM_BURST_MS: u64 = 4;
@@ -3204,6 +3241,7 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
     let mut last_poll: u64 = 0;
     /// Whether the last poll found frames: while it does, polls run back to back (`STREAM_BURST_MS`).
     let mut streaming = false;
+    let mut parked: [Option<Parked>; tcp::MAX_CONNS] = [const { None }; tcp::MAX_CONNS];
     // When this service last reached the top of its wait. See `SLOW_PASS_MS`.
     let mut last_pass: u64 = 0;
     let mut slow_passes: u32 = 0;
@@ -3379,6 +3417,8 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
         // UDP ASKS PAST THEIR DEADLINE are answered "no reply" here, on every pass, so an asker is told
         // even when the poll step is not running (no calibrated counter, or no configuration).
         asks.expire(&ctx);
+        // Unconfigured, the wait below has no end, so nothing is left waiting for it.
+        streaming |= settle_sends(&ctx, &mut tcpst, &mut parked, !gw_known);
         let req;
         // Which door the request came in by. A request served from the stash was displaced by a
         // driver conversation and is arriving LATE; one from the queue arrived directly. When a
@@ -3478,7 +3518,9 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     let pace = if in_flight { 1 }
                         else if tcpst.heard != 0 && gs::driver::wait::ticks(&ctx).wrapping_sub(tcpst.heard) < ticks_ms(&ctx, HEARD_MS) { HEARD_POLL_MS }
                         else { POLL_MS };
-                    let interval = if streaming { 0 } else { ticks_ms(&ctx, pace) };
+                    let looking = in_flight && pending.cable && tcpst.heard != 0
+                        && gs::driver::wait::ticks(&ctx).wrapping_sub(tcpst.heard) < ticks_ms(&ctx, ACK_LOOK_MS);
+                    let interval = if streaming || looking { 0 } else { ticks_ms(&ctx, pace) };
                     if gs::driver::wait::ticks(&ctx).wrapping_sub(last_poll) >= interval {
                         last_poll = gs::driver::wait::ticks(&ctx);
                         let st = NetState { our_ip, our_mac, gw_mac, gw_known, leased,
@@ -3509,9 +3551,10 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     // in QEMU, an NTP query nobody answered got its "no reply" eight seconds late, after
                     // `time` had already given up on it (2026-10-02).
                     asks.expire(&ctx);
+                    streaming |= settle_sends(&ctx, &mut tcpst, &mut parked, false);
                     // Streaming, a client is looked for WITHOUT waiting and the burst goes on: a wait of any
                     // length here is a tick, and a tick is frames lost.
-                    if streaming {
+                    if streaming || looking {
                         if let Some(m) = gs::ipc::try_recv(&ctx) { break m; }
                         if pending.has_work() { continue 'serve; }
                         continue;
@@ -3928,10 +3971,17 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                     }
                     // On one that has ended this is refused, below: taking nothing would read as "no room yet".
                     COP_SEND if right & RIGHT_WRITE != 0 && tcpst.conns[i].state != tcp::State::Closed => {
-                        let took = tcpst.write(rid, body);
-                        resp[0] = (took & 0xff) as u8;
-                        resp[1] = (took >> 8) as u8;
-                        2
+                        // The bytes are in the request, or beside it when they are more than a message holds.
+                        let took = if body.is_empty() {
+                            let want = gs::attach::sent(&ctx, reply.cap).unwrap_or(0);
+                            if parked[i].is_none() && !tcpst.conns[i].takes(want) {
+                                parked[i] = Some(Parked { rid, reply, want, since: gs::driver::wait::ticks(&ctx) });
+                                continue;
+                            }
+                            tcpst.write_beside(&ctx, rid, reply.cap)
+                        } else { tcpst.write(rid, body) };
+                        resp[..4].copy_from_slice(&(took as u32).to_le_bytes());
+                        4
                     }
                     // ONE BYTE, NOT ZERO. An empty reply could not be sent at all until `e3fcf7ed`:
                     // the kernel refused `len == 0` on three ports, so `try_send` failed, the reply was

@@ -5,8 +5,8 @@ serves. Restartable, not in the TCB: on death it re-mounts through its journal a
 by name and retry (CLAUDE.md 6.1, 14.3, 22 Test 13). The design is `docs/persistence.md` 6; how it is
 attacked is `docs/gsfs-carnage.md`.
 
-`src/main.rs` is the whole service. `src/crc32.rs` (CRC32, IEEE 802.3) is copied in `osdev/src/crc32.rs`
-so a host-baked image checksums exactly as `fs` does: change both or neither.
+`src/main.rs` is the whole service. `src/crc32.rs` (CRC32, IEEE 802.3) is also in `osdev/src/crc32.rs`,
+so a host-baked image checksums exactly as `fs` does: both must give the same answers.
 
 ## Protocols
 

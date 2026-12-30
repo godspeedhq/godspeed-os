@@ -440,25 +440,17 @@ impl<'a> Ahci<'a> {
     /// Read one 512-byte sector at `lba` into `out` (READ DMA EXT), with bounded retry.
     fn read_block(&self, ctx: &ServiceContext, lba: u64, out: &mut [u8; 512]) -> Result<(), &'static str> {
         self.issue_io(ctx, "read", ATA_READ_DMA_EXT, lba, 1, false, 512)?;
-        for i in 0..128 {
-            let w = self.data.read32(i * 4);
-            out[i * 4] = w as u8;
-            out[i * 4 + 1] = (w >> 8) as u8;
-            out[i * 4 + 2] = (w >> 16) as u8;
-            out[i * 4 + 3] = (w >> 24) as u8;
-        }
+        self.data.read_into(0, out);
         Ok(())
     }
 
     /// Read `count` consecutive sectors from `lba` into `out` (`count` x 512 bytes) in ONE READ DMA EXT,
-    /// with `read_block`'s bounded retry (`OP_READ_BLOCKS`). `count` is at most `READ_RUN_MAX`, well
-    /// inside the `data` part (`MAX_PER` sectors), as a write run is.
+    /// with `read_block`'s bounded retry (`OP_READ_BLOCKS`). `count` is at most `MAX_PER`, the
+    /// `data` part's size.
     #[cfg_attr(feature = "volatile-cache-test", allow(dead_code))]
     fn read_blocks(&self, ctx: &ServiceContext, lba: u64, out: &mut [u8], count: usize) -> Result<(), &'static str> {
         self.issue_io(ctx, "read", ATA_READ_DMA_EXT, lba, count as u16, false, (count * 512) as u32)?;
-        for i in 0..count * 128 {
-            out[i * 4..i * 4 + 4].copy_from_slice(&self.data.read32(i * 4).to_le_bytes());
-        }
+        self.data.read_into(0, &mut out[..count * 512]);
         Ok(())
     }
 
@@ -502,13 +494,7 @@ impl<'a> Ahci<'a> {
 
     /// Write one 512-byte sector of `data` to `lba` (WRITE DMA EXT, no flush - see below), with bounded retry.
     fn write_block(&self, ctx: &ServiceContext, lba: u64, data: &[u8; 512]) -> Result<(), &'static str> {
-        for i in 0..128 {
-            let w = (data[i * 4] as u32)
-                | ((data[i * 4 + 1] as u32) << 8)
-                | ((data[i * 4 + 2] as u32) << 16)
-                | ((data[i * 4 + 3] as u32) << 24);
-            self.data.write32(i * 4, w);
-        }
+        self.data.write_from(0, data);
         self.issue_io(ctx, "write", ATA_WRITE_DMA_EXT, lba, 1, true, 512)?;
         // Only on the success path: a write that failed did not reach the medium, so recording it
         // would hand the host a disk state that never existed.
@@ -541,10 +527,7 @@ impl<'a> Ahci<'a> {
     /// `WRITE_RUN_MAX`, well inside the `data` part (`MAX_PER` sectors).
     #[cfg_attr(feature = "volatile-cache-test", allow(dead_code))]
     fn write_blocks(&self, ctx: &ServiceContext, lba: u64, data: &[u8], count: usize) -> Result<(), &'static str> {
-        for i in 0..count * 128 {
-            let w = u32::from_le_bytes([data[i * 4], data[i * 4 + 1], data[i * 4 + 2], data[i * 4 + 3]]);
-            self.data.write32(i * 4, w);
-        }
+        self.data.write_from(0, &data[..count * 512]);
         self.issue_io(ctx, "write", ATA_WRITE_DMA_EXT, lba, count as u16, true, (count * 512) as u32)?;
         for s in 0..count {
             let mut sec = [0u8; 512];
@@ -747,7 +730,15 @@ impl<'a> Ahci<'a> {
             OP_READ_BLOCKS => {
                 // [op, lba:u64, count:u8] -> [status, count x 512] - a run of consecutive blocks, one command.
                 let count = p.get(9).copied().unwrap_or(0) as usize;
-                if count == 0 || count > READ_RUN_MAX {
+                if count > READ_RUN_MAX {
+                    // The cache model of a test build answers block by block; the caller then asks for short runs, which it serves.
+                    #[cfg(feature = "volatile-cache-test")]
+                    err(ctx);
+                    #[cfg(not(feature = "volatile-cache-test"))]
+                    super::read_beside(ctx, lba, count, MAX_PER as usize, reply, |at, out| self.read_blocks(ctx, at, out, out.len() / 512).is_ok());
+                    return;
+                }
+                if count == 0 {
                     err(ctx);
                     return;
                 }
