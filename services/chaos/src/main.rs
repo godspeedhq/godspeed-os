@@ -358,10 +358,10 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         }
     }
     // Three keyboard-abort cases. all-services storms EVERY driver, so the keyboard dies for sure (serial
-    // only). A single USB host driver (xhci/ehci) kills the keyboard ONLY if it is the controller yours is
+    // only). A single USB host driver (xhci/ehci/ehci2) kills the keyboard ONLY if it is the controller yours is
     // on - we cannot know which (two controllers + hot-plug make detection unreliable), so we state the
     // proviso honestly rather than guess. Anything else leaves the keyboard alive (plain keyboard `q`).
-    let target_usb = target.split(',').any(|s| s == "xhci" || s == "ehci");
+    let target_usb = target.split(',').any(|s| matches!(s, "xhci" | "ehci" | "ehci2"));
 
     // Take the keyboard so a resurrected shell cannot steal our `q`. This is the moment the shell goes
     // "muted" for the duration of the run (unclaimed is the normal state, so this changes nothing else).

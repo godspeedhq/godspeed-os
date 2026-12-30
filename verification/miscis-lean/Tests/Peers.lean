@@ -103,7 +103,7 @@ theorem reach_ask : PReach p2 := PReach.step (PReach.step (PReach.init _ _ _ _) 
 
 /-- `ask` holds a live capability to the supervisor in a reachable state, and the theorem lists its row. -/
 example : (p2.cap.tasks T1).isSup = true ∨ (p2.cap.tasks T1).ep = some 100 ∨ p2.obtained T1 100 1 false ∨
-    p2.row T1 ∈ [.cap_grant, .chaos, .probe_table, .shell, .remote_shell, .ask, .ask_net, .control, .dwc2, .ehci, .godspeed_pm,
+    p2.row T1 ∈ [.cap_grant, .chaos, .probe_table, .shell, .remote_shell, .ask, .ask_net, .control, .dwc2, .ehci, .ehci2, .godspeed_pm,
                  .xhci] :=
   supervisor_senders (t := T1) (k := S1) (c := ⟨100, SEND, 1⟩) reach_ask (by decide) (by decide) (by decide)
     ⟨⟨1, .alive⟩, by decide, rfl, rfl⟩ (by decide)

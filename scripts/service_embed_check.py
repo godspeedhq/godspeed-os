@@ -119,12 +119,16 @@ def _block(src, head, what, where):
 
 
 def managed(root):
-    """The service names the supervisor spawns and watches."""
+    """The images behind the service names the supervisor spawns and watches: a `BUILTIN` row may run another's program
+    under its own name (`ehci2` runs `ehci`'s), and it is the program that must be embedded."""
     src = io.open(os.path.join(root, "services", "supervisor", "src", "main.rs"),
                   encoding="utf-8").read()
     body = _block(src, "const MANAGED: [&str; MANAGED_N] =", "`MANAGED`",
                   "services/supervisor/src/main.rs")
-    return re.findall(NAME, body)
+    table = _block(src, "const BUILTIN: &[(&str, &[u8], &str)] =", "`BUILTIN`", "services/supervisor/src/main.rs")
+    image = {name: elf.lower().replace("_", "-")
+             for name, elf in re.findall(r'\("([a-z0-9-]+)",\s*([A-Z0-9_]+)_ELF\b', table)}
+    return [image.get(name, name) for name in re.findall(NAME, body)]
 
 
 def embedded_arms(root, arch):

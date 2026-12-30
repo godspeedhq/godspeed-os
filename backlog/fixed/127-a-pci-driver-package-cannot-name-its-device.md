@@ -108,7 +108,7 @@ A USB driver package already names its device by vendor and product (`hw_usb = "
   record reports them. Op 3 (the BDF of the first device of a class) is its one search, and it already takes an
   optional byte for a narrower question (`PREFER_OWN`).
 - **The stand-down follows the class, not the device.** The supervisor stands down whichever in-tree driver drives
-  the class (`in_tree_driver_of`), and recorded the hold by class key (`device_key`, `holds`), so it
+  the class (`in_tree_drivers_of`), and recorded the hold by class key (`device_key`, `holds`), so it
   cannot tell "the package takes my device" from "the package takes a different device of my class".
 
 ## The design, decided

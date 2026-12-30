@@ -863,6 +863,9 @@ const BUILTIN: &[(&str, &[u8], &str)] = &[
     ("xhci", XHCI_ELF, include_str!("../../xhci/contracts/xhci.toml")),
     #[cfg(has_ehci)]
     ("ehci", EHCI_ELF, include_str!("../../ehci/contracts/ehci.toml")),
+    // The same program for a PC's second USB 2.0 controller, after `ehci`: the order gives each its device ([`nth_of`]).
+    #[cfg(has_ehci)]
+    ("ehci2", EHCI_ELF, include_str!("../../ehci/contracts/ehci2.toml")),
     ("nic-driver", NIC_DRIVER_ELF, include_str!("../../nic-driver/contracts/nic-driver.toml")),
     ("console", CONSOLE_ELF, include_str!("../../console/contracts/console.toml")),
     ("block-driver", BLOCK_DRIVER_ELF, include_str!("../../block-driver/contracts/block-driver.toml")),
@@ -891,6 +894,9 @@ const SYSTEM_ONLY: &[(&str, u32)] = &[
     ("dwc2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
     ("ehci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH
            | godspeed_sdk::service_context::privbits::RESOURCE_MINT),
+    // The same program, on the second controller: a keyboard may be plugged into either.
+    ("ehci2", godspeed_sdk::service_context::privbits::CONSOLE_PUSH
+            | godspeed_sdk::service_context::privbits::RESOURCE_MINT),
     ("xhci", godspeed_sdk::service_context::privbits::CONSOLE_PUSH),
 ];
 
@@ -931,6 +937,7 @@ pub fn kind_bus_class(hw: u32) -> Option<u32> {
 const UNCONFINED: &[(&str, &str)] = &[
     ("block-driver", "the AHCI controller keeps a stale DMA pointer from the firmware, and confinement faults it - measured on the T630 (CLAUDE.md 6.4)"),
     ("ehci", "the controller legitimately reaches firmware and hub regions outside any arena that could be granted, and confinement faults the keyboard - the T630 (docs/iommu.md 4a)"),
+    ("ehci2", "the same program on a second controller of the same kind (`ehci`, docs/iommu.md 4a)"),
 ];
 
 /// Who a spawn row's peers are: written in the row, or requested by its contract.
@@ -1168,7 +1175,8 @@ fn spawn_by_image(ctx: &ServiceContext, state: &NameCapMap, name: &str, core: u3
     // Privileges the supervisor asks the child be given. The kernel refuses any bit the SUPERVISOR
     // does not itself hold, so this passes authority on rather than minting it.
     req.privileges   = privs;
-    req.probe_mode   = mode;
+    // `mode` is 0 for a driver but `installed::LINK`, which is told by it what it stands in front of and is the one of its class.
+    req.probe_mode   = match (mode, &row.peers) { (0, RowPeers::Contract(_)) => nth_of(name) as u32, _ => mode };
     // A device KIND is put behind the IOMMU on the contract's word, as a PCI class is (`hw_confine`, true unless
     // `UNCONFINED` records why not, 6.4): the kernel reads the bit and no longer decides it for a kind (backlog/fixed/129).
     // Added here, at the spawn, and not to `row.hw`, which the device questions compare kinds against.
@@ -1280,16 +1288,16 @@ fn usb_host() -> Option<&'static str> {
     USB_HOSTS.first().copied()
 }
 
-/// The in-tree driver whose spawn row names PCI class `class`, if one does: the driver a package that names that class
-/// takes the device over from (`installed.rs`, `Installed::holds`).
+/// The in-tree drivers whose spawn rows name PCI class `class`, the driver of its first device first: a package that names
+/// that class takes its device over from the one that drives it (`installed.rs`, `Installed::driver_of`).
 ///
 /// `nic_on_bus`: a PCI ethernet controller is on this machine's bus. A `NIC`-kind row is started on a card on the bus
 /// where there is one (`kind_device_for`), so it drives class 0x020000 too, and a package that takes that class over
 /// must stand it down. Without this the two would share the device. Asked of `hw-enumerator` once (`Installed::new`), never assumed from the ISA.
-fn in_tree_driver_of(class: u32, nic_on_bus: bool) -> Option<&'static str> {
+fn in_tree_drivers_of(class: u32, nic_on_bus: bool) -> impl Iterator<Item = &'static str> {
     use godspeed_sdk::service_context::hwclass;
     rows()
-        .find(|row| (row.hw & hwclass::PCI != 0 && row.hw & 0x00FF_FFFF == class)
+        .filter(move |row| class_of(row) == Some(class)
             || (nic_on_bus && class == 0x02_00_00 && row.hw == hwclass::NIC))
         .map(|row| row.name)
 }
@@ -1438,6 +1446,22 @@ pub enum HeldBack {
     Drivers,
     /// Every one but those the disk itself is reached through ([`reaches_the_disk`]), because `fs` does not answer.
     AllButStorage,
+}
+
+/// The PCI class `row` drives by its contract: its own, or the one its kind is on. The kinds that a card or the SoC may be
+/// (`kind_bus_class`) have one driver each, and are not asked about here.
+fn class_of(row: &Row) -> Option<u32> {
+    use godspeed_sdk::service_context::hwclass;
+    if row.hw & hwclass::PCI != 0 { return Some(row.hw & 0x00FF_FFFF); }
+    (row.hw == hwclass::EHCI).then_some(EHCI_CLASS)
+}
+
+/// WHICH DEVICE OF ITS CLASS the built-in driver `name` has, from 0: drivers of one class have its devices in the order
+/// `BUILTIN` lists them, so `ehci` has the first EHCI and `ehci2` the second. 0 for a package, whose contract names a chip
+/// where the first of the class is not the one it means. The program is told it as its mode (`gs::program::mode`).
+fn nth_of(name: &str) -> u8 {
+    let Some(class) = rows().find(|r| r.name == name).and_then(|r| class_of(&r)) else { return 0 };
+    rows().take_while(|r| r.name != name).filter(|r| class_of(r) == Some(class)).count() as u8
 }
 
 /// Is `name` a driver the system's disk may be reached through: the storage driver, or a USB host that serves disks?
@@ -1675,7 +1699,7 @@ fn pci_class_absent(ctx: &ServiceContext, c: &check::Contract) -> Option<bool> {
     let Some(class) = c.pci_class else { return Some(true) };
     #[cfg(has_hw_enumerator)]
     {
-        ask_bdf_answer(ctx, class, c.pci_id).map(|bdf| bdf == 0)
+        ask_bdf_answer(ctx, class, c.pci_id, 0).map(|bdf| bdf == 0)
     }
     #[cfg(not(has_hw_enumerator))]
     {
@@ -1800,7 +1824,8 @@ fn pci_id_of(name: &str) -> Option<(u16, u16)> {
 /// ABSENT is `Ok(0)`, start it with no PCI device, said - never a guess at one, and never on no answer.
 fn pci_device_for(ctx: &ServiceContext, name: &str, class: u32, id: Option<(u16, u16)>, other_way: bool) -> Result<u32, Unnamed> {
     #[cfg(has_hw_enumerator)]
-    let why = match ask_bdf_answer(ctx, class, id) {
+    let why = match ask_bdf_answer(ctx, class, id, nth_of(name)) {
+        Some(0) if nth_of(name) > 0 => "every device of it that hw-enumerator reports has a driver before this one",
         Some(0) => "hw-enumerator reports no device of it on this machine",
         Some(bdf) => return Ok(bdf),
         None => {
@@ -1850,7 +1875,7 @@ fn start_owed(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, inst: 
 pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u32> {
     #[cfg(has_hw_enumerator)]
     {
-        let answer = ask_bdf_answer(ctx, class, None);
+        let answer = ask_bdf_answer(ctx, class, None, 0);
         if answer.is_none() {
             ctx.log_fmt(format_args!(
                 "supervisor: {} not started - hw-enumerator did not say whether a device of class {:#08x} is on the bus, so the device it drives cannot be named", name, class));
@@ -1865,7 +1890,7 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
     }
 }
 
-/// Ask `hw-enumerator` which device carries this class code, and this vendor and device ID when `id` names them: `Some(bdf)`, `Some(0)` when it has none, `None` when
+/// Ask `hw-enumerator` which device carries this class code, and this vendor and device ID when `id` names them, the `nth` of them from 0: `Some(bdf)`, `Some(0)` when it has none, `None` when
 /// it gave no answer - and then the driver asking is not started yet ([`pci_device_for`], [`start_owed`]).
 ///
 /// **ASKED AT SPAWN TIME, NOT CACHED, and that is deliberate.** A cached table would be a SNAPSHOT,
@@ -1891,7 +1916,7 @@ pub fn kind_device_for(ctx: &ServiceContext, name: &str, class: u32) -> Option<u
 /// discarded: the question is asked again, which takes the answer that is now waiting, up to
 /// `TRIES` times. Still no matching answer is `None` - the driver is not started - never a wrong device.
 #[cfg(has_hw_enumerator)]
-fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>) -> Option<u32> {
+fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>, nth: u8) -> Option<u32> {
     use godspeed_sdk::service_context::hwclass::{BY_CLASS as OP_BY_CLASS, PREFER_OWN};
     // A driver drives a device that stands for itself, not a display's companion function: the T630
     // has two HD Audio controllers, the HDMI one at 00:01.1 beside its GPU and the analog one at
@@ -1910,7 +1935,7 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>)
     let c = class_code.to_le_bytes();
     let (v, d) = id.unwrap_or((0, 0));
     let (vb, db) = (v.to_le_bytes(), d.to_le_bytes());
-    let ask = [OP_BY_CLASS, c[0], c[1], c[2], PREFER_OWN, vb[0], vb[1], db[0], db[1]];
+    let ask = [OP_BY_CLASS, c[0], c[1], c[2], PREFER_OWN, vb[0], vb[1], db[0], db[1], nth];
     let mut buf = [0u8; 16];
     // A RESTARTED `hw-enumerator` is reached by looking its name up again, once. The request resolves the peer
     // through the SDK's send-cap cache, which still holds the dead instance's cap: every ask after a restart
@@ -1922,16 +1947,17 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>)
         match ctx.request_with_reply_deadline_outcome_into(
             "hw-enumerator", &ask, &mut buf, ANSWER_SECS)
         {
-            DeadlineOutcomeInto::Reply(n) if n >= 12 => {
+            DeadlineOutcomeInto::Reply(n) if n >= 13 => {
                 let bdf = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
                 let answered = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
                 let which = (u16::from_le_bytes([buf[8], buf[9]]), u16::from_le_bytes([buf[10], buf[11]]));
-                if answered == class_code && which == (v, d) {
+                // Which of them too: the first EHCI's address, come late, would put two drivers on one controller.
+                if answered == class_code && which == (v, d) && buf[12] == nth {
                     return Some(bdf);
                 }
                 ctx.log_fmt(format_args!(
-                    "supervisor: hw-enumerator's answer was for class {:#08x}{}, not {:#08x}{} (a late answer to an earlier question) - discarded, asking again",
-                    answered, WithId((which != (0, 0)).then_some(which)), class_code, WithId(id)));
+                    "supervisor: hw-enumerator's answer was for device {} of class {:#08x}{}, not {} of {:#08x}{} (a late answer to an earlier question) - discarded, asking again",
+                    buf[12], answered, WithId((which != (0, 0)).then_some(which)), nth, class_code, WithId(id)));
             }
             DeadlineOutcomeInto::Reply(n) => {
                 // Too short to name its question: the device count (4 bytes) or an unknown-op `?` (1).
@@ -1939,7 +1965,7 @@ fn ask_bdf_answer(ctx: &ServiceContext, class_code: u32, id: Option<(u16, u16)>)
                 // reply buffer is 16 bytes, the kernel refuses a reply larger than the buffer it was
                 // told of, and that refusal ends the asking below - no answer, and no driver.)
                 ctx.log_fmt(format_args!(
-                    "supervisor: hw-enumerator answered {} byte(s) where a class answer is 12 (an answer to another question) - discarded, asking again",
+                    "supervisor: hw-enumerator answered {} byte(s) where a class answer is 13 (an answer to another question) - discarded, asking again",
                     n));
             }
             DeadlineOutcomeInto::SendFailed | DeadlineOutcomeInto::PeerDied if !reacquired => {
@@ -2091,9 +2117,9 @@ fn ensure_wired(ctx: &ServiceContext, map: &mut NameCapMap, name: &str, peers: &
 /// The restartable services the supervisor is responsible for (§6.1). Hoisted so the scan, `reconcile`,
 /// and `converge` share ONE roster. Order matters: block-driver before fs before shell (each wires to
 /// the previous); nic-driver before net-stack.
-const MANAGED_N: usize = 18;
+const MANAGED_N: usize = 19;
 const MANAGED: [&str; MANAGED_N] =
-    ["block-driver", "fs", "shell", "xhci", "ehci", "events", "console", "nic-driver", "net-stack",
+    ["block-driver", "fs", "shell", "xhci", "ehci", "ehci2", "events", "console", "nic-driver", "net-stack",
      // C1-6: both moved OUT of the kernel and so must be started BY someone. `time` owns the wall
      // clock the shell and net-stack now ask for; `control` owns the COM2 operator channel the test
      // harness drives. A service that is embedded and configured but never spawned is the C5-1 shape
@@ -2376,11 +2402,11 @@ fn usb_match_of(name: &str) -> Option<(usize, UsbMatch)> {
 /// What `UsbState` has room for. A built-in past it is said at boot and not started for its device (`check_builtin`).
 const USB_MATCH_MAX: usize = 1;
 /// The USB hosts that report, asked for their report when this supervisor starts (`usbdev::ASK`).
-/// A PC has two: `xhci`, and `ehci` for the sockets wired to the USB 2.0 controller (the T630's back ones).
+/// A PC has `xhci`, and `ehci` for the sockets wired to the USB 2.0 controller (the T630's back ones), or two of those (`ehci2`).
 const USB_HOSTS: &[&str] = if cfg!(has_dwc2) {
     &["dwc2"]
 } else if cfg!(has_ehci) {
-    &["xhci", "ehci"]
+    &["xhci", "ehci", "ehci2"]
 } else {
     &["xhci"]
 };
@@ -3245,6 +3271,13 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // Adopt if already running, as above. `ehci_present()` still gates whether it should exist
         // at all; this only decides spawn-versus-adopt once it should.
         ensure_mapped(&ctx, &mut name_map, "ehci", 0xFFFF);
+        // The second controller, where there is one (an Intel PC of the USB 2.0 years has two). Asked here only so that a
+        // machine with one says so in a line; no answer is taken as neither, and the start is owed as any driver's is.
+        if ask_bdf_answer(&ctx, EHCI_CLASS, None, nth_of("ehci2")) == Some(0) {
+            ctx.log("supervisor: one EHCI controller on this machine - not starting ehci2");
+        } else {
+            ensure_mapped(&ctx, &mut name_map, "ehci2", 0xFFFF);
+        }
     } else {
         ctx.log("supervisor: no EHCI controller (PCI scan) - not starting ehci (frees a core)");
     }

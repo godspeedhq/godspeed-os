@@ -32,7 +32,24 @@ The interrupt has two answers:
 2. **One vector wakes both drivers.** Both controllers use the old shared interrupt lines, so an interrupt may be either's. Each driver looks at its own
    controller. It costs a route with more than one owner, and the proofs of routes in `verification/miscis-lean` assume one.
 
-The first is the smaller change. Neither is made: a change to the kernel is the operator's to choose.
+**The first was chosen (operator, 2026-12-30), and it is smaller than this table says.** A device granted by its PCI class already has a reservation of its own and
+an interrupt only when its contract asks (`hw_pci_irq`), so the second controller is granted that way and the kind is left as it was. In the kernel that leaves
+one condition: taking the controller from the firmware at a spawn is done for an EHCI granted by class too. The table of driver memory went from 6 places to 8,
+because this laptop with the second controller fills six.
 
-Above the kernel: a second name for the same program, a host number for it in `lib/usb`, and its row in the supervisor. The hub behind the first
-controller, probably the dock's, needs `ehci` to walk a hub behind a hub, and no kernel change.
+## The second controller, built 2026-12-30
+
+`ehci2` is the `ehci` program again, with a contract of its own (`services/ehci/contracts/ehci2.toml`) and no interrupt. It looks at its controller every
+250 ms, and every 10 ms while a keyboard or mouse is on it.
+
+- **Which controller is whose** is the supervisor's. Drivers of one class have its devices in the order it lists them (`nth_of`), and `hw-enumerator` is asked for the
+  n-th. Its answer says which it was asked for, so that a late answer cannot give both drivers one controller. The program is told its place as its mode.
+- **It may type,** as `ehci` may: a keyboard can be plugged into either.
+- **Found while there:** a package that names the EHCI class was thought to displace no built-in driver, since `ehci` names its controller by kind. Both would have
+  driven it. The driver of the device the package is given is stood down now, whichever of the two it is.
+- A machine with one says `one EHCI controller on this machine`, and runs one.
+
+**Seen in the dock on 2026-12-30, before `ehci2` was on the laptop:** the WiFi dongle `0bda:8176` was found in a socket on the first controller's own hub, port 1.
+`wifi-usb` does not drive it there, because it may send to `xhci` and `dwc2` only. In another socket neither the dongle nor a memory stick was seen.
+
+The hub behind the first controller, probably the dock's, needs `ehci` to walk a hub behind a hub, and no kernel change.

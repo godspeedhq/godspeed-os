@@ -133,8 +133,9 @@ struct BitmapAllocator {
     dma_reserves: [(usize, usize); MAX_DMA_RESERVES],
 }
 
-/// Max distinct DMA-arena reservations: xhci, ehci, block-driver, nic-driver, + headroom for one more.
-const MAX_DMA_RESERVES: usize = 6;
+/// Max distinct DMA-arena reservations, one for each device whose driver has an arena. A PC can have two EHCIs, an xHCI,
+/// a disk controller, a network card and an audio controller, and an installed driver's device beside them.
+const MAX_DMA_RESERVES: usize = 8;
 
 impl BitmapAllocator {
     const fn new() -> Self {

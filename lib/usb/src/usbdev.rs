@@ -40,15 +40,17 @@ pub fn decode_driver(p: &[u8]) -> Option<u32> {
 
 /// Whether this host gives each driver a capability to its own device and answers nobody else. `xhci` and `dwc2` do not yet, and are
 /// their drivers' peers (`backlog/191`).
-pub fn by_capability(host: u8) -> bool { host == HOST_EHCI }
+pub fn by_capability(host: u8) -> bool { matches!(host, HOST_EHCI | HOST_EHCI2) }
 
 /// Which host a report is from: a PC has two that bind a device for a driver of its own, `xhci` and `ehci`, and
 /// each reports only what IT has bound - so "nothing attached" from one says nothing of the other's.
 pub const HOST_DWC2: u8 = 0;
 pub const HOST_XHCI: u8 = 1;
 pub const HOST_EHCI: u8 = 2;
+/// The same program on a PC's second USB 2.0 controller.
+pub const HOST_EHCI2: u8 = 3;
 /// How many host numbers there are: a table indexed by one is this long.
-pub const HOSTS: usize = 3;
+pub const HOSTS: usize = 4;
 
 /// The service a host number names, or `None` for a number that is not one.
 pub fn host_name(host: u8) -> Option<&'static str> {
@@ -56,6 +58,7 @@ pub fn host_name(host: u8) -> Option<&'static str> {
         HOST_DWC2 => Some("dwc2"),
         HOST_XHCI => Some("xhci"),
         HOST_EHCI => Some("ehci"),
+        HOST_EHCI2 => Some("ehci2"),
         _ => None,
     }
 }

@@ -6,7 +6,7 @@
 //!
 //! A device whose first interface is not a hub's, a keyboard's or mouse's, or a disk's (`bindable`) is addressed, configured,
 //! its bulk and interrupt endpoints found, and reported to the supervisor
-//! (`usbdev`, as host `HOST_EHCI`), which starts the package that names it and sends this host a capability to it
+//! (`usbdev`, as host `HOST_EHCI`, or `HOST_EHCI2` on a second controller), which starts the package that names it and sends this host a capability to it
 //! (`usbdev::DRIVER`). This host makes a capability for the device and gives it to that driver, and to nobody else.
 //! The driver asks for the device's transfers through it, in the function protocol (`godspeed_sdk::usbfn`, through
 //! `gs::driver::bus`): who it is and where, control transfers on its default endpoint, and its bulk and interrupt endpoints. The
@@ -131,6 +131,8 @@ pub struct Bound {
 
 /// What this host has bound, and what it last told the supervisor.
 pub struct Host {
+    /// Which host this is (`usbdev::HOST_*`).
+    me: u8,
     dev: [Option<Bound>; MAX],
     /// The last report that got through, `None` before the first.
     last: Option<usbdev::Report>,
@@ -154,8 +156,8 @@ pub struct Host {
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
-        Host { dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false,
-               socks: Sockets::new(usbdev::HOST_EHCI), hub_root: 0,
+        Host { me: crate::host(ctx), dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false,
+               socks: Sockets::new(crate::host(ctx)), hub_root: 0,
                hub_ep: 0, hub_mps: 0, hub_toggle: 0 }
     }
 
@@ -192,8 +194,8 @@ impl Host {
     pub fn act(&mut self, ctx: &ServiceContext) -> Option<u8> {
         let (back, off) = self.socks.take();
         if let Some(s) = off {
-            ctx.log_fmt(format_args!("ehci: {:04x}:{:04x} switched off (`hardware`)", s.vid, s.pid));
-            crate::notify(ctx, "a USB device is switched off (ehci)");
+            say!(ctx, "{:04x}:{:04x} switched off (`hardware`)", s.vid, s.pid);
+            crate::notify(ctx, "a USB device is switched off");
         }
         back.map(|d| d.port >> 4)
     }
@@ -201,8 +203,8 @@ impl Host {
     /// The scan is over: say whether a device asked back answered, and tell the supervisor what there is.
     pub fn settle(&mut self, ctx: &ServiceContext) {
         if let Some(d) = self.socks.end() {
-            ctx.log_fmt(format_args!("ehci: {:04x}:{:04x} (port {}) did not answer, so it stays off", d.vid, d.pid, d.socket()));
-            crate::notify(ctx, "the USB device did not answer, so it stays off. Unplug it and plug it back (ehci)");
+            say!(ctx, "{:04x}:{:04x} (port {}) did not answer, so it stays off", d.vid, d.pid, d.socket());
+            crate::notify(ctx, "the USB device did not answer, so it stays off. Unplug it and plug it back");
         }
         self.report_if_changed(ctx);
     }
@@ -224,14 +226,14 @@ impl Host {
             *d = None;
             any = true;
             revoke(ctx, b.res);
-            ctx.log_fmt(format_args!("ehci: the USB device {:04x}:{:04x} bound for a driver of its own is gone", b.vid, b.pid));
+            say!(ctx, "the USB device {:04x}:{:04x} bound for a driver of its own is gone", b.vid, b.pid);
         }
         any
     }
 
     /// Everything bound, for the supervisor.
     fn state(&self) -> usbdev::Report {
-        let mut r = usbdev::Report::new(usbdev::HOST_EHCI);
+        let mut r = usbdev::Report::new(self.me);
         for b in self.dev.iter().flatten() {
             r.push(usbdev::Bound { gen: b.gen, vid: b.vid, pid: b.pid }); // as many places as this table
         }
@@ -259,7 +261,7 @@ impl Host {
         } else if !self.report_said {
             // Once: a board whose supervisor starts no driver for a USB device gives this host no peer to report to.
             self.report_said = true;
-            ctx.log("ehci: could not report the devices bound for drivers of their own to the supervisor - no driver will be started for them until a report gets through");
+            say!(ctx, "could not report the devices bound for drivers of their own to the supervisor - no driver will be started for them until a report gets through");
         }
     }
 
@@ -268,35 +270,36 @@ impl Host {
     fn give(&mut self, ctx: &ServiceContext, driver: gs::cap::Cap, gen: u32) {
         let Some(b) = self.dev.iter_mut().flatten().find(|b| b.gen == gen) else {
             // Replugged since: the supervisor hears of the new binding from this host's next report.
-            ctx.log("ehci: a driver was started for a device that has left since - it is given nothing");
+            say!(ctx, "a driver was started for a device that has left since - it is given nothing");
             return;
         };
         revoke(ctx, b.res.take());
-        let mut note = [0u8; 1 + HOST_NAME.len()];
+        let me = crate::name(ctx).as_bytes();
+        let mut note = [0u8; 16];
         note[0] = usbfn::NOTE_DEVICE;
-        note[1..].copy_from_slice(HOST_NAME);
-        let note = Message::from_bytes(&note);
+        note[1..1 + me.len()].copy_from_slice(me);
+        let note = Message::from_bytes(&note[..1 + me.len()]);
         // Sending a capability waits for room in the receiver's queue, and a driver that never receives must not hold
         // this host. So the note goes once without waiting first, and carries nothing.
         if gs::ipc::try_send_to(ctx, driver, &note).is_err() {
-            ctx.log_fmt(format_args!("ehci: the driver of {:04x}:{:04x} could not be given its device - its queue is full, or it is gone", b.vid, b.pid));
+            say!(ctx, "the driver of {:04x}:{:04x} could not be given its device - its queue is full, or it is gone", b.vid, b.pid);
             return;
         }
         let (id, cap) = match gs::resource::mint(ctx, gs::cap::WRITE | gs::cap::GRANT) {
             Ok(x) => x,
             Err(e) => {
-                ctx.log_fmt(format_args!("ehci: no capability could be made for {:04x}:{:04x} ({:?}) - its driver has no device", b.vid, b.pid, e));
+                say!(ctx, "no capability could be made for {:04x}:{:04x} ({:?}) - its driver has no device", b.vid, b.pid, e);
                 return;
             }
         };
         if let Err(e) = gs::ipc::send_granting(ctx, driver, cap, &note) {
             gs::cap::remove(ctx, cap);
             revoke(ctx, Some(id));
-            ctx.log_fmt(format_args!("ehci: the driver of {:04x}:{:04x} could not be given its device ({:?})", b.vid, b.pid, e));
+            say!(ctx, "the driver of {:04x}:{:04x} could not be given its device ({:?})", b.vid, b.pid, e);
             return;
         }
         b.res = Some(id);
-        ctx.log_fmt(format_args!("ehci: {:04x}:{:04x} given to its driver, and to nobody else", b.vid, b.pid));
+        say!(ctx, "{:04x}:{:04x} given to its driver, and to nobody else", b.vid, b.pid);
     }
 
     /// Serve one message: the supervisor's `usbdev::ASK` or `usbdev::DRIVER`, or the driver's `usbfn` request through
@@ -320,7 +323,7 @@ impl Host {
             if controls {
                 self.give(ctx, driver, gen);
             } else {
-                ctx.log("ehci: refused to give a device away - the sender does not hold service_control");
+                say!(ctx, "refused to give a device away - the sender does not hold service_control");
             }
             gs::cap::remove(ctx, driver);
             return;
@@ -342,7 +345,7 @@ impl Host {
         }
         if !self.refused_said {
             self.refused_said = true;
-            ctx.log("ehci: refused a USB request from a program that was given no device (said once)");
+            say!(ctx, "refused a USB request from a program that was given no device (said once)");
         }
         let _ = gs::ipc::reply(ctx, reply, &Message::from_bytes(&[op, usbfn::ST_NO_DEVICE]));
     }
@@ -395,12 +398,9 @@ impl Host {
 /// End every use of a device's capability, if one was given.
 fn revoke(ctx: &ServiceContext, res: Option<u64>) {
     if let Some(id) = res {
-        if !gs::resource::revoke(ctx, id) { ctx.log("ehci: a device's capability could not be revoked"); }
+        if !gs::resource::revoke(ctx, id) { say!(ctx, "a device's capability could not be revoked"); }
     }
 }
-
-/// This host's name, as its note to a driver says it (`usbfn::NOTE_DEVICE`).
-const HOST_NAME: &[u8] = b"ehci";
 
 /// Where the reports go: the supervisor decides which driver a device gets.
 const SUPERVISOR: &str = "supervisor";
@@ -447,12 +447,12 @@ fn park(ctx: &ServiceContext, hw: &Hw, ep0: Ep, at: Where) {
     for _ in 0..3 {
         if control_data(ctx, hw.mmio, hw.dma, hw.op, hw.said, &ep0, &setup, 0, false, &[]).is_some() {
             delay::hold_parked(ctx, RECOVERY); // SetAddress recovery (>= 2 ms)
-            ctx.log_fmt(format_args!("ehci: the device not bound on {} moved to address {}, off the default address", at, PARK_ADDR));
+            say!(ctx, "the device not bound on {} moved to address {}, off the default address", at, PARK_ADDR);
             return;
         }
         delay::hold_parked(ctx, RECOVERY);
     }
-    ctx.log_fmt(format_args!("ehci: the device not bound on {} did not take Set_Address({}) - it may still answer at address {}", at, PARK_ADDR, ep0.addr));
+    say!(ctx, "the device not bound on {} did not take Set_Address({}) - it may still answer at address {}", at, PARK_ADDR, ep0.addr);
 }
 
 /// `try_bind`'s steps. `Err` carries the address the device is at when it is not bound: 0, or its own when it
@@ -475,7 +475,7 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     let pid = dma.ctl.read16(DATA_BUF + 10);
     *ids = Some(vid as u32 | (pid as u32) << 16);
     let Some(place) = free else {
-        ctx.log_fmt(format_args!("ehci: USB device {:04x}:{:04x} on {} - {} devices are bound already, which is all this host binds", vid, pid, at, MAX));
+        say!(ctx, "USB device {:04x}:{:04x} on {} - {} devices are bound already, which is all this host binds", vid, pid, at, MAX);
         return Err(0);
     };
     let addr = BOUND_ADDR + place as u8;
@@ -525,23 +525,23 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     }
     let class = class.unwrap_or(0);
     if !bindable(class) {
-        ctx.log_fmt(format_args!(
-            "ehci: USB device {:04x}:{:04x} on {} - interface class {:#04x}, not one this host binds for a driver of its own",
-            vid, pid, at, class));
+        say!(ctx,
+            "USB device {:04x}:{:04x} on {} - interface class {:#04x}, not one this host binds for a driver of its own",
+            vid, pid, at, class);
         return Err(0);
     }
     if ctl(&ep0, [0x00, 0x05, addr, 0, 0, 0, 0, 0], 0, false, 5).is_none() {
-        ctx.log_fmt(format_args!("ehci: USB device {:04x}:{:04x} on {} did not take Set_Address - not bound", vid, pid, at));
+        say!(ctx, "USB device {:04x}:{:04x} on {} did not take Set_Address - not bound", vid, pid, at);
         return Err(0);
     }
     delay::hold_parked(ctx, RECOVERY); // SetAddress recovery (>= 2 ms)
     if ctl(&b.ep0, [0x00, 0x09, cfg, 0, 0, 0, 0, 0], 0, false, 5).is_none() {
-        ctx.log_fmt(format_args!("ehci: USB device {:04x}:{:04x} on {} did not take Set_Configuration - not bound", vid, pid, at));
+        say!(ctx, "USB device {:04x}:{:04x} on {} did not take Set_Configuration - not bound", vid, pid, at);
         return Err(addr);
     }
-    ctx.log_fmt(format_args!(
-        "ehci: USB device {:04x}:{:04x} on {} bound for a driver of its own - {} speed, address {}, interface class {:#04x}, bulk IN {:#04x}, {} bulk OUT, interrupt IN {:#04x}",
-        vid, pid, at, match ep0.speed { 2 => "high", 1 => "low", _ => "full" }, addr, class, b.bulk_in.addr, b.n_out, b.int_in.addr));
+    say!(ctx,
+        "USB device {:04x}:{:04x} on {} bound for a driver of its own - {} speed, address {}, interface class {:#04x}, bulk IN {:#04x}, {} bulk OUT, interrupt IN {:#04x}",
+        vid, pid, at, match ep0.speed { 2 => "high", 1 => "low", _ => "full" }, addr, class, b.bulk_in.addr, b.n_out, b.int_in.addr);
     Ok(b)
 }
 

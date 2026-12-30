@@ -902,6 +902,9 @@ fn nic_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
     if bdf == 0 { crate::arch::imp::pci::nic_on_soc() } else { kind_on_bus(bdf, 0x02_00_00, "an ethernet controller") }
 }
 
+/// The class code of an EHCI: serial bus, USB, EHCI.
+const EHCI_CLASS: u32 = 0x0C_03_20;
+
 /// The EHCI the spawner named at `bdf`, checked: `None`, said, when none was named or the device there is not
 /// an EHCI. The kernel never picks one (26.10, backlog/fixed/129).
 fn ehci_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
@@ -910,7 +913,7 @@ fn ehci_named(bdf: u32) -> Option<crate::arch::imp::pci::PciDevice> {
         crate::kprintln!("task: no EHCI named - REFUSED, no device granted (the spawner names the device; the kernel does not choose one)");
         return None;
     }
-    kind_on_bus(bdf, 0x0C_03_20, "an EHCI")
+    kind_on_bus(bdf, EHCI_CLASS, "an EHCI")
 }
 
 /// The named device kinds a spawn request may carry (the SDK's `hwclass` constants), shared with the
@@ -2219,7 +2222,10 @@ fn spawn_service_with_image(
         // gets a controller nobody else is running.
         // No cfg: whether there is firmware to take the controller FROM is a fact about this
         // machine's firmware, and the arch states it (an empty body where there is no BIOS).
-        if matches!(hw, HwClass::Ehci { .. }) && bar != 0 {
+        //
+        // An EHCI is one whichever way the request names it: the second controller of a PC that has two is granted by
+        // its class, which gives it an arena of its own and no interrupt (`services/ehci/contracts/ehci2.toml`).
+        if matches!(hw, HwClass::Ehci { .. } | HwClass::Pci { class_code: EHCI_CLASS, .. }) && bar != 0 {
             crate::arch::imp::pci::ehci_bios_handoff(hw.bdf());
         }
         if bar != 0 {

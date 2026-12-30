@@ -13059,6 +13059,8 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         "-device", "usb-storage,bus=ehci.0,port=1,drive=stick,id=stick_dev",
         // ...and a second one beside it, for a second package: each driver has its own device alone.
         "-device", "usb-uas,bus=ehci.0,port=6,id=uas_dev",
+        // A SECOND USB 2.0 controller, as an Intel PC of those years has: `ehci2`'s, empty until a device is moved to it.
+        "-device", "usb-ehci,id=second",
         "-monitor", &monitor,
     ]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -13478,6 +13480,41 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(out.contains("uninstalled"), "usb-thief uninstalls");
     let out = run!(b"godspeed uninstall godspeed/kind-uas yes\r", 120);
     check!(out.contains("uninstalled"), "kind-uas uninstalls");
+    // THE SECOND CONTROLLER (`backlog/195`): the same program again as `ehci2`, on the other device of the class, with an arena
+    // of its own and no interrupt. The device beside the stick is pulled out and plugged into it, and its package follows.
+    const UAS_SECOND: &str = "kind-uas: drove 46f4:0003 through ehci2 - product \"";
+    let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
+    check!(log.contains("ehci2: controller running") && log.contains("ehci2: arena laid out"), "the second controller runs, with memory of its own");
+    let arena = |who: &str| log.lines().find(|l| l.contains(&format!("spawn[dma]: '{who}' arena phys")))
+        .and_then(|l| l.split("phys ").nth(1)).and_then(|l| l.split_whitespace().next()).map(str::to_string);
+    check!(arena("ehci").is_some() && arena("ehci2").is_some() && arena("ehci") != arena("ehci2"), "and not the first one's");
+    monitor_cmd("device_del uas_dev\n");
+    thread::sleep(Duration::from_secs(3));
+    monitor_cmd("device_add usb-uas,bus=second.0,port=2,id=uas_dev2\n");
+    // QEMU attaches one plugged in while it runs only when told to (it waits for disks to be put behind it).
+    monitor_cmd("qom-set uas_dev2 attached true\n");
+    thread::sleep(Duration::from_secs(4));
+    let _ = run!(b"godspeed install /users/kind-uas-0.1.0.gsp yes\r", 240);
+    let second = |more: usize| {
+        for _ in 0..40 {
+            if uas(&buf, UAS_SECOND) >= more { return true; }
+            thread::sleep(Duration::from_secs(1));
+        }
+        false
+    };
+    check!(second(1) && uas(&buf, "supervisor: USB device 46f4:0003 attached on ehci2") > 0,
+           "a device on the second controller is driven by its package, through ehci2");
+    let sticks = drove(&buf);
+    let _ = run!(b"kill ehci2\r", 30);
+    check!(second(2) && drove(&buf) == sticks, "ehci2 killed and restarted gives it back, and the stick's driver on ehci never noticed");
+    let before = drove(&buf);
+    let _ = run!(b"kill ehci\r", 30);
+    check!(again(&buf, before) && uas(&buf, UAS_SECOND) == 2, "ehci killed gives the stick back, and the driver on ehci2 never noticed");
+    let out = run!(b"hardware pci\r", 40);
+    let row = |who: &str| out.lines().filter(|l| l.split_whitespace().any(|w| w == who) && l.contains("running")).count();
+    check!(row("ehci") == 1 && row("ehci2") == 1, "`hardware pci` shows each controller with its own driver");
+    let out = run!(b"godspeed uninstall godspeed/kind-uas yes\r", 120);
+    check!(out.contains("uninstalled"), "and kind-uas uninstalls again");
     let out = run!(b"godspeed uninstall godspeed/kind-stick yes\r", 120);
     check!(out.contains("uninstalled"), "kind-stick uninstalls");
     // A DISK FROM ANOTHER MACHINE: the fetched copy stays after the uninstall, holding this machine's binary alone.

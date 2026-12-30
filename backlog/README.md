@@ -81,6 +81,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [193](fixed/193-x201-no-usb-device-answers-on-its-controllers.md) X201: no USB device answers on its controllers: each transfer descriptor needed more room, and a queue was cleared while the controller read it: FIXED
 - [194](194-x201-sound.md) X201: sound
 - [195](195-x201-every-usb-socket.md) X201: every USB socket, on both controllers
+- [208](208-a-usb-package-turned-down-a-host-newer-than-itself.md) A USB package turned down a host newer than itself
+- [209](209-nothing-on-screen-says-a-usb-device-was-plugged-in.md) Nothing on the screen says a USB device was plugged in
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
@@ -92,6 +94,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots
+- [210](fixed/210-the-test-suites-took-too-long.md) The test suites took too long
 - [198](fixed/198-x201-a-package-past-the-thirty-second-could-not-be-installed.md) X201: a package past the thirty-second could not be installed: FIXED
 - [175](fixed/175-a-laptop-has-no-com1-and-godspeed-stopped-there.md) A laptop has no COM1, and Godspeed stopped there: FIXED, with the console on Intel AMT's network serial port
 

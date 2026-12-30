@@ -31,7 +31,7 @@ pub use godspeed_sdk::usbfn as wire;
 /// The hosts that bind a device for a driver of its own. A driver is given exactly one of them as its peer, so
 /// trying each in turn finds the one it was given: the one it holds a capability to, else the one it may reacquire
 /// by name (`UsbDevice::granted`).
-const HOSTS: [&str; 3] = ["xhci", "dwc2", "ehci"];
+const HOSTS: [&str; 4] = ["xhci", "dwc2", "ehci", "ehci2"];
 /// The bound on one request to the host. A control transfer takes milliseconds; a host retrying a device that does
 /// not answer can use up this bound, so a request that is not answered in it means the device is not answering.
 const HOST_SECS: i64 = 2;
@@ -148,10 +148,9 @@ impl<'a> UsbDevice<'a> {
             }
             // Without a capability it is the host asking whether there is room.
             let Some(cap) = crate::ipc::take_sent_cap(ctx) else { continue };
-            let Some(host) = HOSTS.iter().copied().find(|h| h.as_bytes() == &p[1..]) else {
-                crate::cap::remove(ctx, cap);
-                continue;
-            };
+            // The name is for the log: the device is reached through the capability. So a host newer than this library, whose name
+            // is not in the list, gives a device like any other - what decides is whether a device answers, below.
+            let host = HOSTS.iter().copied().find(|h| h.as_bytes() == &p[1..]).unwrap_or("a USB host");
             // Whoever may send to this driver can send such a note. It cannot carry a capability to a device: the kernel
             // lets nobody but the maker of one pass it on. It can carry a useless one, so it is TRIED before it is taken, and
             // taken only when a device answers. A host that was slow is asked once more: its answer is what is wanted.

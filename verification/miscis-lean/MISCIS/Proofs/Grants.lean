@@ -277,7 +277,7 @@ theorem godspeed_pm_cannot_kill {s : GState} (h : GReach s) {t : TaskId}
 an installed package - which the supervisor gives it only as the driver of the keyboard controller, when the operator
 answered that question (CLAUDE.md 14.1; `check::package` and `installed.rs`, outside this model). -/
 theorem console_typists {s : GState} (h : GReach s) {t : TaskId} (hh : Holds s.cap t CONSOLE_PUSH WRITE) :
-    s.row t ∈ [.dwc2, .ehci, .xhci, .installed] := by
+    s.row t ∈ [.dwc2, .ehci, .ehci2, .xhci, .installed] := by
   rcases holder_row h (by decide) (Or.inr rfl) hh with ⟨_, hm⟩ | ⟨_, hm⟩
   · exact absurd hm (by decide)
   · cases hr : s.row t <;> rw [hr] at hm <;> first | decide | exact absurd hm (by decide)

@@ -27,7 +27,7 @@ they held (CLAUDE.md 14.2, 14.3).
 | `control` | re-opens the operator channel the test harness drives |
 | `power` | knows no lease, clock to minimum; re-reads a pending deadline from the kernel |
 | `hw-enumerator` | re-walks the PCI bus |
-| `xhci` `ehci` `dwc2` | the USB hosts: re-init the controller and re-enumerate |
+| `xhci` `ehci` `ehci2` `dwc2` | the USB hosts (`ehci2` is `ehci`'s program on a PC's second USB 2.0 controller): re-init the controller and re-enumerate |
 | `nic-driver` `net-stack` | re-init the link; re-configure from it |
 | `wifi-driver` | adopts a running firmware or power-cycles the card, then rejoins (`docs/wifi.md`) |
 | `wifi-usb` | started and stopped as its host reports the dongle (`docs/wifi-usb.md`) |

@@ -162,6 +162,8 @@ Pi 4 and the VisionFive 2.
 
 ### `xhci` / `ehci` / `dwc2` - the USB host controllers
 
+A PC with two USB 2.0 controllers runs the `ehci` program twice, the second as `ehci2`.
+
 ```
    kernel ──MMIO cap + DMA arena + IRQ route──▶ xhci
                                                  │

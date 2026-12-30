@@ -28,13 +28,20 @@
 #![no_std]
 #![no_main]
 
+/// Log a line under this instance's name ([`name`]): a PC with two EHCIs runs this program twice.
+macro_rules! say {
+    ($ctx:expr, $f:literal $(, $a:expr)* $(,)?) => {
+        $ctx.log_fmt(format_args!(concat!("{}: ", $f), $crate::name(&$ctx) $(, $a)*))
+    };
+}
+
 mod bound;
 
 use godspeed as gs;
 use godspeed::driver::{delay, Part};
 use godspeed::driver::irq::Woke;
 use godspeed::driver::wait::{self, Budget};
-use godspeed_usb::devlist;
+use godspeed_usb::{devlist, usbdev};
 use gs::ServiceContext;
 use core::cell::Cell;
 
@@ -57,6 +64,15 @@ fn idle_draining(ctx: &ServiceContext) -> ! {
     bound::idle(ctx, &mut host)
 }
 
+/// Which USB host this is (`usbdev::HOST_*`): the first EHCI of the machine, or the second. The supervisor says which, as
+/// the program's mode.
+fn host(ctx: &ServiceContext) -> u8 {
+    if gs::program::mode(ctx) == 0 { usbdev::HOST_EHCI } else { usbdev::HOST_EHCI2 }
+}
+
+/// The name this instance runs under, as its host number has it.
+fn name(ctx: &ServiceContext) -> &'static str { usbdev::host_name(host(ctx)).unwrap_or("ehci") }
+
 #[allow(unsafe_code)] // the exported entry symbol - see the crate attribute
 #[no_mangle]
 pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
@@ -65,14 +81,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     // worse, every METRIC published lands under a BLANK owner: the metric key is (owner, name), so
     // ten unnamed services all collide into one row and their counters interleave. Observed as a
     // single `msgs.received 1920` belonging to nobody.
-    gs::trace::as_name(&ctx, "ehci");
+    gs::trace::as_name(&ctx, name(&ctx));
     // Which life of this host this is: the high half of every binding gen it gives (backlog/fixed/84 C2).
-    ctx.log_fmt(format_args!("ehci: driver starting (instance {})", ctx.instance()));
+    say!(ctx, "driver starting (instance {})", ctx.instance());
 
     let mmio = match godspeed::driver::registers(&ctx) {
         Some(m) => m,
         None => {
-            ctx.log("ehci: no controller MMIO granted - idling");
+            say!(ctx, "no controller MMIO granted - idling");
             idle_draining(&ctx);
         }
     };
@@ -92,14 +108,14 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let addr64     = hccparams & 0x1;          // 64-bit addressing capable
     let eecp       = (hccparams >> 8) & 0xFF;  // extended-capabilities pointer (BIOS handoff)
 
-    ctx.log_fmt(format_args!(
-        "ehci: CAPLENGTH={:#x} HCIVERSION={:#06x} ports={} ppc={} companions={} ports/cc={}",
+    say!(ctx,
+        "CAPLENGTH={:#x} HCIVERSION={:#06x} ports={} ppc={} companions={} ports/cc={}",
         caplength, hciversion, n_ports, ppc, n_cc, n_pcc
-    ));
-    ctx.log_fmt(format_args!(
-        "ehci: HCCPARAMS={:#010x} addr64={} eecp={:#x} (op regs at base+{:#x})",
+    );
+    say!(ctx,
+        "HCCPARAMS={:#010x} addr64={} eecp={:#x} (op regs at base+{:#x})",
         hccparams, addr64, eecp, caplength
-    ));
+    );
     let _ = (ppc, n_cc, n_pcc, addr64, eecp);
 
     // ---------------------------------------------------------------------------
@@ -113,51 +129,51 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let cmd = mmio.read32(op + OP_USBCMD);
     mmio.write32(op + OP_USBCMD, cmd & !CMD_RS);
     if !wait(&ctx, &mmio, op + OP_USBSTS, STS_HCHALTED, true) {
-        ctx.log("ehci: WARN - controller did not halt (BIOS may still own it; E2b handoff needed)");
+        say!(ctx, "WARN - controller did not halt (BIOS may still own it; E2b handoff needed)");
     }
 
     // Reset: set HCRESET and wait for the controller to clear it.
     mmio.write32(op + OP_USBCMD, mmio.read32(op + OP_USBCMD) | CMD_HCRESET);
     if !wait(&ctx, &mmio, op + OP_USBCMD, CMD_HCRESET, false) {
-        ctx.log("ehci: WARN - HCRESET did not complete (E2b handoff needed); idling");
+        say!(ctx, "WARN - HCRESET did not complete (E2b handoff needed); idling");
         idle_draining(&ctx);
     }
-    ctx.log("ehci: controller reset");
+    say!(ctx, "controller reset");
 
     // Route all ports to the EHCI (not to companion controllers) and run.
     mmio.write32(op + OP_CONFIGFLAG, 1);
     mmio.write32(op + OP_USBCMD, mmio.read32(op + OP_USBCMD) | CMD_RS);
     if wait(&ctx, &mmio, op + OP_USBSTS, STS_HCHALTED, false) {
-        ctx.log("ehci: controller running");
+        say!(ctx, "controller running");
     } else {
-        ctx.log("ehci: WARN - controller did not leave halted state after run");
+        say!(ctx, "WARN - controller did not leave halted state after run");
     }
     // Diagnostic (H1): dump the schedule registers after reset+run. If the IOMMU
     // is faulting on a garbage 0xffffffc0 pointer, one of these (or the schedule
     // they point at) is the source - e.g. an uninitialised PERIODICLISTBASE the
     // controller is walking, or a stale ASYNCLISTADDR.
-    ctx.log_fmt(format_args!(
-        "ehci: sched regs USBCMD={:#010x} USBSTS={:#010x} ASYNCLIST={:#010x} PERIODICLIST={:#010x}",
+    say!(ctx,
+        "sched regs USBCMD={:#010x} USBSTS={:#010x} ASYNCLIST={:#010x} PERIODICLIST={:#010x}",
         mmio.read32(op + OP_USBCMD), mmio.read32(op + OP_USBSTS),
         mmio.read32(op + 0x18), mmio.read32(op + 0x14)
-    ));
+    );
 
     // Port census: with the controller running and CONFIGFLAG set, a device on a
     // back socket should now read connected=1. PORTSC is one 32-bit reg per port.
     for p in 0..n_ports as usize {
         let psc = mmio.read32(op + OP_PORTSC0 + p * 4);
-        ctx.log_fmt(format_args!(
-            "ehci: port {}/{}: PORTSC={:#010x} connected={} enabled={} owner={} (1=companion)",
+        say!(ctx,
+            "port {}/{}: PORTSC={:#010x} connected={} enabled={} owner={} (1=companion)",
             p + 1, n_ports, psc,
             (psc & PORTSC_CCS != 0) as u8,
             (psc & PORTSC_PED != 0) as u8,
             (psc & PORTSC_OWNER != 0) as u8,
-        ));
+        );
     }
 
     let dma = match godspeed::driver::arena(&ctx) {
         Some(a) => match lay_out(&ctx, a) { Some(d) => d, None => idle_draining(&ctx) },
-        None => { ctx.log("ehci: no DMA arena granted - cannot enumerate; idling"); idle_draining(&ctx) }
+        None => { say!(ctx, "no DMA arena granted - cannot enumerate; idling"); idle_draining(&ctx) }
     };
     // Whether the control-transfer timeout has been said. Owned here, by the function that runs for the driver's
     // whole life, rather than as a static (invariant 9, backlog/fixed/80 D9): a respawn is a fresh instance and says
@@ -197,7 +213,7 @@ fn root_ports(
                 host.socks.left(root as u32, 0);
                 passed &= !(1 << q);
                 if host.unbind_root(ctx, root) {
-                    ctx.log_fmt(format_args!("ehci: root port {} is empty - watching every root port for a device", root));
+                    say!(ctx, "root port {} is empty - watching every root port for a device", root);
                 }
                 continue;
             }
@@ -226,7 +242,7 @@ fn root_ports(
         if booting {
             booting = false;
             if (0..n_ports).all(|q| !host.bound_at(q as u8 + 1, 0)) {
-                ctx.log("ehci: no high-speed device on a root port - watching every port for one");
+                say!(ctx, "no high-speed device on a root port - watching every port for one");
             }
         }
         // Say what there is (a report only when it differs), then serve the bound devices' drivers - or answer that nothing is
@@ -257,15 +273,15 @@ fn reset_root_port(ctx: &ServiceContext, mmio: &godspeed::driver::Registers, op:
 
     let psc = mmio.read32(off);
     let enabled = psc & PORTSC_PED != 0;
-    ctx.log_fmt(format_args!(
-        "ehci: port {} after reset: PORTSC={:#010x} enabled={} -> {}",
+    say!(ctx,
+        "port {} after reset: PORTSC={:#010x} enabled={} -> {}",
         p + 1, psc, enabled as u8,
         if enabled {
             "HIGH-SPEED (hub or HS device on EHCI; keyboard is behind a hub) -> E3b enumerates it"
         } else {
             "not high-speed (low/full-speed direct on the port)"
         }
-    ));
+    );
     enabled
 }
 
@@ -280,7 +296,7 @@ fn root_port(
     // What is on the port: its device descriptor's class, at the default address.
     let setup = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x12, 0x00]; // Get_Descriptor(Device), 18
     if control_retry(ctx, mmio, dma, op, said, &Ep::hs(0, 64), &setup, 18, true, 3).is_none() {
-        ctx.log_fmt(format_args!("ehci: the device on root port {} did not answer its descriptor", root));
+        say!(ctx, "the device on root port {} did not answer its descriptor", root);
     } else if dma.ctl.read8(DATA_BUF + 4) == 0x09 {
         host.hub_root = root;
         enumerate_hub(ctx, mmio, op, dma, said, host);
@@ -414,13 +430,13 @@ fn lay_out(ctx: &ServiceContext, a: godspeed::driver::Arena) -> Option<Parts> {
     }))();
     match laid {
         Ok(p) => {
-            ctx.log_fmt(format_args!(
-                "ehci: arena laid out - control transfer at {:#x}, poll slots at {:#x}, bulk transfers at {:#x} ({} of {} bytes)",
-                p.ctl.offset(), p.poll.offset(), p.bulk.offset(), l.used(), l.len()));
+            say!(ctx,
+                "arena laid out - control transfer at {:#x}, poll slots at {:#x}, bulk transfers at {:#x} ({} of {} bytes)",
+                p.ctl.offset(), p.poll.offset(), p.bulk.offset(), l.used(), l.len());
             Some(p)
         }
         Err(e) => {
-            ctx.log_fmt(format_args!("ehci: {} - cannot enumerate; idling", e));
+            say!(ctx, "{} - cannot enumerate; idling", e);
             None
         }
     }
@@ -560,9 +576,9 @@ fn control_data(
     // is why this took three attempts to place. Bounded to one line so an unplugged hub cannot
     // flood.
     if !done && !said.replace(true) {
-        ctx.log_fmt(format_args!(
-            "ehci: a control transfer ran out its full budget (device gone?) - parking between polls; USBCMD={:#010x} USBSTS={:#010x}",
-            mmio.read32(op + OP_USBCMD), mmio.read32(op + OP_USBSTS)));
+        say!(ctx,
+            "a control transfer ran out its full budget (device gone?) - parking between polls; USBCMD={:#010x} USBSTS={:#010x}",
+            mmio.read32(op + OP_USBCMD), mmio.read32(op + OP_USBSTS));
     }
     let t_setup  = dma.ctl.read32(QTD_SETUP + 0x08);
     let t_data   = if data_len > 0 { dma.ctl.read32(QTD_DATA + 0x08) } else { 0 };
@@ -601,22 +617,22 @@ fn enumerate_hub(
     let mps0  = dma.ctl.read8(DATA_BUF + 7) as u32;
     let vid   = dma.ctl.read16(DATA_BUF + 8);
     let pid   = dma.ctl.read16(DATA_BUF + 10);
-    ctx.log_fmt(format_args!(
-        "ehci: DEVICE DESCRIPTOR class={:#04x} proto={} (TT type) mps0={} VID={:#06x} PID={:#06x}",
-        class, proto, mps0, vid, pid));
+    say!(ctx,
+        "DEVICE DESCRIPTOR class={:#04x} proto={} (TT type) mps0={} VID={:#06x} PID={:#06x}",
+        class, proto, mps0, vid, pid);
 
     // E3c: assign address 1.
     let setup = [0x00, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]; // Set_Address(1)
     if control(ctx, mmio, &dma, op, said, &Ep::hs(0, mps0), &setup, 0, false).is_none() {
-        ctx.log("ehci: Set_Address failed"); return;
+        say!(ctx, "Set_Address failed"); return;
     }
     delay::hold_parked(ctx, RECOVERY); // SetAddress recovery (>= 2 ms)
-    ctx.log("ehci: hub addressed (1)");
+    say!(ctx, "hub addressed (1)");
 
     // Get the configuration descriptor: bConfigurationValue, and the status-change endpoint, which is a hub's only one.
     let setup = [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 0x40, 0x00]; // Get_Descriptor(Config), 64
     let Some(got) = control(ctx, mmio, &dma, op, said, &Ep::hs(1, mps0), &setup, 64, true) else {
-        ctx.log("ehci: Get_Config failed"); return;
+        say!(ctx, "Get_Config failed"); return;
     };
     let cfgval = dma.ctl.read8(DATA_BUF + 5);
     (host.hub_ep, host.hub_mps, host.hub_toggle) = (0, 0, 0);
@@ -633,27 +649,27 @@ fn enumerate_hub(
         o += len;
     }
     if host.hub_ep == 0 {
-        ctx.log("ehci: the hub names no status-change endpoint - a device plugged in beside a working keyboard is not noticed until the keyboard leaves");
+        say!(ctx, "the hub names no status-change endpoint - a device plugged in beside a working keyboard is not noticed until the keyboard leaves");
     }
 
     // Set configuration.
     let setup = [0x00, 0x09, cfgval, 0x00, 0x00, 0x00, 0x00, 0x00]; // Set_Configuration
     if control(ctx, mmio, &dma, op, said, &Ep::hs(1, mps0), &setup, 0, false).is_none() {
-        ctx.log("ehci: Set_Configuration failed"); return;
+        say!(ctx, "Set_Configuration failed"); return;
     }
-    ctx.log_fmt(format_args!("ehci: hub configured (cfg={})", cfgval));
+    say!(ctx, "hub configured (cfg={})", cfgval);
 
     // Hub class descriptor → number of downstream ports.
     let setup = [0xA0, 0x06, 0x00, 0x29, 0x00, 0x00, 0x40, 0x00]; // Get_Descriptor(Hub 0x29), 64
     let n = match control(ctx, mmio, &dma, op, said, &Ep::hs(1, mps0), &setup, 64, true) {
         Some(n) => n,
-        None => { ctx.log("ehci: Get_Hub_Descriptor failed"); return; }
+        None => { say!(ctx, "Get_Hub_Descriptor failed"); return; }
     };
-    if n < 4 { ctx.log("ehci: short hub descriptor"); return; }
+    if n < 4 { say!(ctx, "short hub descriptor"); return; }
     let nports  = dma.ctl.read8(DATA_BUF + 2);
     let hubchar = dma.ctl.read16(DATA_BUF + 3);
-    ctx.log_fmt(format_args!(
-        "ehci: HUB DESCRIPTOR ports={} characteristics={:#06x}", nports, hubchar));
+    say!(ctx,
+        "HUB DESCRIPTOR ports={} characteristics={:#06x}", nports, hubchar);
 
     // E6 - hot-plug loop. The hub stays addressed/configured for the driver's
     // lifetime; only the downstream devices come and go. Each pass: (re)scan the
@@ -691,14 +707,14 @@ fn enumerate_hub(
             // flaky rather than broken, which is what this hub's TT demonstrably is.
             if any_failed && failed_rescans < MAX_FAILED_RESCANS {
                 failed_rescans += 1;
-                ctx.log_fmt(format_args!(
-                    "ehci: a connected device did not come up - re-scanning ({} of {})",
-                    failed_rescans, MAX_FAILED_RESCANS));
+                say!(ctx,
+                    "a connected device did not come up - re-scanning ({} of {})",
+                    failed_rescans, MAX_FAILED_RESCANS);
                 delay::hold_parked(ctx, DEBOUNCE);
                 continue;
             }
             host.settle(ctx);
-            ctx.log("ehci: no boot keyboard/mouse attached - waiting for a connection");
+            say!(ctx, "no boot keyboard/mouse attached - waiting for a connection");
             // The hub says when a port changes, so nothing is asked meanwhile. Only a hub that cannot say is asked over and
             // over, which holds a core (`backlog/13`).
             if host.hub_ep != 0 {
@@ -714,7 +730,7 @@ fn enumerate_hub(
         host.settle(ctx);
         if announce {
             for d in devs[..ndev].iter().filter(|d| in_use & 1 << d.port == 0) {
-                notify(ctx, if d.is_mouse { "mouse connected (ehci)" } else { "keyboard connected (ehci)" });
+                notify(ctx, if d.is_mouse { "mouse connected" } else { "keyboard connected" });
             }
         }
         in_use = devs[..ndev].iter().fold(0, |m, d| m | 1 << d.port);
@@ -723,7 +739,7 @@ fn enumerate_hub(
         // A device was switched, or one was plugged in beside these: the scan sees to it.
         let Some(gone) = left else { continue };
         in_use &= !(1 << devs[gone].port);
-        notify(ctx, if devs[gone].is_mouse { "mouse disconnected (ehci)" } else { "keyboard disconnected (ehci)" });
+        notify(ctx, if devs[gone].is_mouse { "mouse disconnected" } else { "keyboard disconnected" });
         delay::hold_parked(ctx, DEBOUNCE); // let the port status settle before re-scan
     }
 }
@@ -757,9 +773,9 @@ fn scan_devices(
             if !host.bound_at(root, port) { host.socks.left(root as u32, port as u32); }
             continue;
         };
-        ctx.log_fmt(format_args!(
-            "ehci: hub port {}: status={:#06x} connected={} low_speed={}",
-            port, status, (status & 1) as u8, ((status >> 9) & 1) as u8));
+        say!(ctx,
+            "hub port {}: status={:#06x} connected={} low_speed={}",
+            port, status, (status & 1) as u8, ((status >> 9) & 1) as u8);
         host.socks.seen(ctx, root as u32, port as u32, Some(status & 1 != 0));
         if host.socks.is_off(root as u32, port as u32) {
             // Switched off: its port is disabled, so it hears nothing, until `on` or a replug resets it.
@@ -767,7 +783,7 @@ fn scan_devices(
             if status & 2 != 0 {
                 let setup = [0x23, 0x01, 0x01, 0x00, port, 0x00, 0x00, 0x00]; // Clear_Feature(PORT_ENABLE)
                 if control_retry(ctx, mmio, dma, op, said, &Ep::hs(1, mps0), &setup, 0, false, 3).is_none() {
-                    ctx.log_fmt(format_args!("ehci: hub port {} did not take the switch off - its device is unused but still powered up", port));
+                    say!(ctx, "hub port {} did not take the switch off - its device is unused but still powered up", port);
                 }
             }
             continue;
@@ -790,9 +806,9 @@ fn scan_devices(
         // thumbdrive, when it sits on an EHCI port, is correctly ignored (rather
         // than nagging "faulty port - try another"). One not read yet goes on, to be reset, read and listed.
         if (status >> 10) & 1 != 0 && host.socks.is_on(root as u32, port as u32) {
-            ctx.log_fmt(format_args!(
-                "ehci: hub port {} has a high-speed device (mass storage / hub) - not a HID, skipping",
-                port));
+            say!(ctx,
+                "hub port {} has a high-speed device (mass storage / hub) - not a HID, skipping",
+                port);
             continue;
         }
         host.socks.left(root as u32, port as u32);
@@ -825,9 +841,9 @@ fn scan_devices(
                 // Unless it is a device this host binds for a driver of its own (`bound.rs`): read at high speed,
                 // straight through the hub, with no translator.
                 if !host.bind(ctx, &hw, Ep::hs(0, 64), root, port) {
-                    ctx.log_fmt(format_args!(
-                        "ehci: hub port {} enabled high-speed (mass storage / hub) - not a HID, skipping",
-                        port));
+                    say!(ctx,
+                        "hub port {} enabled high-speed (mass storage / hub) - not a HID, skipping",
+                        port);
                 }
                 high_speed = true;
                 break;
@@ -848,20 +864,20 @@ fn scan_devices(
             // re-resetting: this keyboard's FIRST split SETUP after a reset
             // XactErrs, but a settle-and-retry on the same reset often succeeds.
             if control_retry(ctx, mmio, dma, op, said, &kep, &dd, 18, true, 6).is_some() { got = true; break; }
-            ctx.log_fmt(format_args!(
-                "ehci: hub port {} attempt {} failed (post-reset status={:#06x}) - re-resetting",
-                port, attempt, pstat));
+            say!(ctx,
+                "hub port {} attempt {} failed (post-reset status={:#06x}) - re-resetting",
+                port, attempt, pstat);
         }
         if high_speed { continue; } // not a HID, and not faulty - skip quietly
         if !got {
-            ctx.log_fmt(format_args!("ehci: split descriptor on hub port {} failed after 3 resets", port));
+            say!(ctx, "split descriptor on hub port {} failed after 3 resets", port);
             any_failed = true;
             continue;
         }
         let vid = dma.ctl.read16(DATA_BUF + 8);
         let pid = dma.ctl.read16(DATA_BUF + 10);
-        ctx.log_fmt(format_args!(
-            "ehci: SPLIT device (hub port {}): VID={:#06x} PID={:#06x}", port, vid, pid));
+        say!(ctx,
+            "SPLIT device (hub port {}): VID={:#06x} PID={:#06x}", port, vid, pid);
         let ids = vid as u32 | (pid as u32) << 16;
 
         // Read the config descriptor to identify the device: configuration value,
@@ -886,8 +902,8 @@ fn scan_devices(
         // 2026-09-27 evidence is that the same WiFi dongle enumerated cleanly on xhci twice while dwc2
         // needed a retry for it.
         if control_retry(ctx, mmio, dma, op, said, &kep, &setup, 64, true, 5).is_none() {
-            ctx.log_fmt(format_args!(
-                "ehci: hub port {} config descriptor failed after 5 tries - skipping this device", port));
+            say!(ctx,
+                "hub port {} config descriptor failed after 5 tries - skipping this device", port);
             any_failed = true;
             continue;
         }
@@ -913,9 +929,9 @@ fn scan_devices(
             }
             o += blen;
         }
-        ctx.log_fmt(format_args!(
-            "ehci: port {} HID iface={} class={:#x} protocol={} (1=kbd 2=mouse) int_ep={:#04x} interval={}",
-            port, iface, iclass, iproto, ep_addr, ep_int));
+        say!(ctx,
+            "port {} HID iface={} class={:#x} protocol={} (1=kbd 2=mouse) int_ep={:#04x} interval={}",
+            port, iface, iclass, iproto, ep_addr, ep_int);
 
         // Boot keyboard (proto 1) or mouse (proto 2): address + configure it (boot
         // protocol) and record it. Set_Address moves it off address 0 before the
@@ -928,16 +944,16 @@ fn scan_devices(
             } else {
                 host.socks.found(ctx, root as u32, port as u32, ids, devlist::OTHER);
             }
-            ctx.log_fmt(format_args!("ehci: hub port {} is not a boot keyboard/mouse - skipping", port));
+            say!(ctx, "hub port {} is not a boot keyboard/mouse - skipping", port);
             continue;
         }
         if ndev >= MAX_HID {
-            ctx.log("ehci: more HID devices than supported - ignoring the extra one");
+            say!(ctx, "more HID devices than supported - ignoring the extra one");
             host.socks.found(ctx, root as u32, port as u32, ids, devlist::OTHER);
             continue;
         }
-        ctx.log_fmt(format_args!(
-            "ehci: *** boot {} on hub port {} ***", if is_mouse { "MOUSE" } else { "KEYBOARD" }, port));
+        say!(ctx,
+            "*** boot {} on hub port {} ***", if is_mouse { "MOUSE" } else { "KEYBOARD" }, port);
         if setup_hid(ctx, mmio, dma, op, said, port, next_addr, cfg_val, iface, is_mouse) {
             devs[ndev] = HidDev { addr: next_addr, port, ep_num: ep_addr & 0x0F, is_mouse };
             ndev += 1;
@@ -1074,20 +1090,20 @@ fn setup_hid(
     // Set_Address(addr) - issued while still at address 0.
     let s = [0x00, 0x05, addr, 0x00, 0x00, 0x00, 0x00, 0x00];
     if control_retry(ctx, mmio, dma, op, said, &Ep::low(0, 8, 1, port), &s, 0, false, 5).is_none() {
-        ctx.log_fmt(format_args!("ehci: {} Set_Address failed (5 tries)", what)); return false;
+        say!(ctx, "{} Set_Address failed (5 tries)", what); return false;
     }
     delay::hold_parked(ctx, RECOVERY); // SetAddress recovery
     // Set_Configuration (at the new address).
     let s = [0x00, 0x09, cfg_val, 0x00, 0x00, 0x00, 0x00, 0x00];
     if control_retry(ctx, mmio, dma, op, said, &Ep::low(addr, 8, 1, port), &s, 0, false, 5).is_none() {
-        ctx.log_fmt(format_args!("ehci: {} Set_Configuration failed (5 tries)", what)); return false;
+        say!(ctx, "{} Set_Configuration failed (5 tries)", what); return false;
     }
     // HID Set_Protocol(boot=0) on the interface (bmRequestType 0x21, bRequest 0x0B).
     let s = [0x21, 0x0B, 0x00, 0x00, iface, 0x00, 0x00, 0x00];
     if control_retry(ctx, mmio, dma, op, said, &Ep::low(addr, 8, 1, port), &s, 0, false, 5).is_none() {
-        ctx.log_fmt(format_args!("ehci: {} Set_Protocol(boot) failed (5 tries)", what)); return false;
+        say!(ctx, "{} Set_Protocol(boot) failed (5 tries)", what); return false;
     }
-    ctx.log_fmt(format_args!("ehci: {} configured (addr {}, cfg {}, boot protocol)", what, addr, cfg_val));
+    say!(ctx, "{} configured (addr {}, cfg {}, boot protocol)", what, addr, cfg_val);
     true
 }
 
@@ -1137,8 +1153,9 @@ fn poll_devices(
     let mut changed = false;
     let n = devs.len();
     if n > 0 {
-        ctx.log_fmt(format_args!(
-            "ehci: polling {} device(s) - type at the gsh> prompt; mouse events log here", n));
+        say!(ctx,
+            "polling {} device(s){} - type at the gsh> prompt; mouse events log here", n,
+            if gs::driver::irq::Irq::granted(ctx).routed() { "" } else { " at the 10 ms tick, with no interrupt" });
     }
 
     // Build a ring of one QH per device, each with an interrupt-IN qTD armed.
@@ -1189,7 +1206,10 @@ fn poll_devices(
     // stale status first, then enable USB-interrupt + port-change. The poll loop still
     // processes reports (belt-and-suspenders); it also acks (clears USBSTS) + unmasks.
     mmio.write32(op + OP_USBSTS, STS_INT_BITS);
-    mmio.write32(op + OP_USBINTR, INT_USB | INT_PCD);
+    // Only where one was granted. The second controller of a PC has none (`contracts/ehci2.toml`): its line is shared with the
+    // first's, whose driver could not quiet it.
+    let irq = gs::driver::irq::Irq::granted(ctx);
+    if irq.routed() { mmio.write32(op + OP_USBINTR, INT_USB | INT_PCD); }
 
     let mut toggle = [0u32; MAX_HID];
     let mut err = [0u32; MAX_HID];                        // consecutive errored completions
@@ -1217,9 +1237,10 @@ fn poll_devices(
     let mut last_beat = wait::Since::now(ctx);
     // Was the current pass woken by our INTx? Set from the wait, read where a report is harvested.
     let mut irq_this_pass = false;
-    // Proof that interrupts are not covering HID here, so the tick floor must be polled for.
-    let mut hid_needs_poll = false;
-    let mut hid_poll_noted = false;
+    // Proof that interrupts are not covering HID here, so the tick floor must be polled for. With no interrupt granted that
+    // is known from the start, and said by the line above; with nothing to poll for, the deadline stays the long one.
+    let mut hid_needs_poll = !irq.routed() && n > 0;
+    let mut hid_poll_noted = hid_needs_poll;
     let mut sts_logged = false;                          // log when USBSTS first shows USBINT
     // Typematic auto-repeat, timed in TSC cycles (read_tsc is hardware-proven to advance, unlike
     // the coarse kernel tick), CALIBRATED to this machine's TSC rate so ~300 ms initial / ~50 ms
@@ -1227,9 +1248,8 @@ fn poll_devices(
     // Goldmont+ Wyse. 0 (QEMU, no USB HID) falls back to the ~2 GHz cycle counts.
     let mut kb_rep = godspeed_usb::hid::KeyRepeat::new_calibrated(wait::ticks_per_10ms(ctx));
     let mut kb_caps = false; // Caps Lock latch (host-tracked toggle)
-    // The interrupt the kernel routed at spawn: `hwclass::EHCI` -> `EHCI_MSI_VECTOR` (0x29). Its `wait`
+    // `irq`, above, is what the kernel routed at spawn: `hwclass::EHCI` -> `EHCI_MSI_VECTOR` (0x29). Its `wait`
     // tells that vector's notice from any other message, and `rearm` unmasks it.
-    let irq = gs::driver::irq::Irq::granted(ctx);
     let mut mouse = godspeed_usb::hid::MouseTracker::new(); // mouse button/motion state
     loop {
         let work_t0 = wait::Since::now(ctx);
@@ -1245,10 +1265,10 @@ fn poll_devices(
                 if devs[i].is_mouse {
                     mouse.feed(
                         &rep,
-                        |mask, down| ctx.log_fmt(format_args!(
-                            "ehci: mouse {} {}",
-                            godspeed_usb::hid::button_name(mask), if down { "down" } else { "up" })),
-                        |dx, dy| ctx.log_fmt(format_args!("ehci: mouse moved dx={} dy={}", dx, dy)),
+                        |mask, down| say!(ctx,
+                            "mouse {} {}",
+                            godspeed_usb::hid::button_name(mask), if down { "down" } else { "up" }),
+                        |dx, dy| say!(ctx, "mouse moved dx={} dy={}", dx, dy),
                     );
                 } else if godspeed_usb::hid::is_ctrl_alt_del(&rep) {
                     // SEC-2 follow-up: this driver holds no REBOOT and never resets the machine
@@ -1263,8 +1283,8 @@ fn poll_devices(
                     godspeed_usb::hid::decode_keyboard(
                         &rep, &mut kb_last, &mut kb_rep, &mut kb_caps, wait::ticks(ctx),
                         |ch| gs::driver::input::push(&ctx, ch),
-                        |code| ctx.log_fmt(format_args!(
-                            "ehci: unmapped HID key usage {:#04x} (add to sdk hid_to_ascii)", code)),
+                        |code| say!(ctx,
+                            "unmapped HID key usage {:#04x} (add to sdk hid_to_ascii)", code),
                     );
                 }
                 toggle[i] ^= 1;            // successful IN flips the data toggle
@@ -1294,7 +1314,7 @@ fn poll_devices(
                     if hub_err < HUB_ERR_MAX {
                         arm_int(dma, hub_qh, host.hub_toggle, hub_len);
                     } else {
-                        ctx.log_fmt(format_args!("ehci: the hub's status changes cannot be read (token {:#010x}) - a device plugged in beside a keyboard is not noticed until the keyboard leaves", tok));
+                        say!(ctx, "the hub's status changes cannot be read (token {:#010x}) - a device plugged in beside a keyboard is not noticed until the keyboard leaves", tok);
                         host.hub_ep = 0;
                         if n == 0 { return None; }
                     }
@@ -1311,8 +1331,8 @@ fn poll_devices(
         if !sts_logged {
             let sts = mmio.read32(op + OP_USBSTS);
             if sts & INT_USB != 0 {
-                ctx.log_fmt(format_args!(
-                    "ehci: USBSTS.USBINT set (controller asserting INTx), USBSTS={:#010x}", sts));
+                say!(ctx,
+                    "USBSTS.USBINT set (controller asserting INTx), USBSTS={:#010x}", sts);
                 sts_logged = true;
             }
         }
@@ -1379,17 +1399,17 @@ fn poll_devices(
             POLL_DEADLINE_MS
         };
         if hid_needs_poll && !hid_poll_noted {
-            ctx.log("ehci: a HID report arrived with no interrupt - polling input at the 10ms tick");
+            say!(ctx, "a HID report arrived with no interrupt - polling input at the 10ms tick");
             hid_poll_noted = true;
         }
         passes = passes.wrapping_add(1);
         work_cycles = work_cycles.wrapping_add(work_t0.elapsed_ticks(ctx));
         if last_beat.passed(ctx, Budget::ms(60_000)) {
             last_beat = wait::Since::now(ctx);
-            ctx.log_fmt(format_args!(
-                "ehci: alive - {} passes, work {}ms, polling {}",
+            say!(ctx,
+                "alive - {} passes, work {}ms, polling {}",
                 passes, work_cycles / (wait::ticks_per_10ms(ctx) / 10).max(1),
-                if hid_needs_poll { "yes (interrupt does not cover HID)" } else { "no (interrupt-driven)" }));
+                if hid_needs_poll { "yes (interrupt does not cover HID)" } else { "no (interrupt-driven)" });
         }
         // Was this pass woken by our INTx, or by something else, or did the deadline simply expire?
         irq_this_pass = match irq.wait(ctx, Budget::ms(deadline)) {
@@ -1422,7 +1442,7 @@ fn poll_devices(
                 if change & 1 == 0 { continue; }
                 // A device came, went, or was swapped for another between two reads.
                 let there = status & 1 != 0;
-                ctx.log_fmt(format_args!("ehci: hub port {} changed - {}", port, if there { "a device was plugged in" } else { "its device was pulled out" }));
+                say!(ctx, "hub port {} changed - {}", port, if there { "a device was plugged in" } else { "its device was pulled out" });
                 if let Some(i) = devs.iter().position(|d| d.port == port) { gone = Some(i); }
                 host.unbind_at(ctx, host.hub_root, port);
                 host.socks.pulled(ctx, root, port as u32);
@@ -1460,6 +1480,9 @@ fn notify(ctx: &ServiceContext, msg: &str) {
     // 'U' of "USB:". (Serial is unaffected.)
     gs::io::print(ctx, "\n USB: ");
     gs::io::print(ctx, msg);
+    gs::io::print(ctx, " (");
+    gs::io::print(ctx, name(ctx));
+    gs::io::print(ctx, ")");
     gs::driver::input::notice_shown(&ctx);
 }
 

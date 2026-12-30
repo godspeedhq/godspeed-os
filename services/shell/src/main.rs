@@ -1731,7 +1731,7 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
     // `nic-driver,net-<tab>` finishes `net-stack` while the earlier listed targets are preserved verbatim.
     if "chaos".as_bytes() == cmd && prior == 1 && words.clone().next() == Some("max-carnage".as_bytes()) {
         const TARGETS: &[&str] =
-            &["all-services", "supervisor", "block-driver", "fs", "events", "xhci", "ehci", "shell", "nic-driver", "net-stack"];
+            &["all-services", "supervisor", "block-driver", "fs", "events", "xhci", "ehci", "ehci2", "shell", "nic-driver", "net-stack"];
         let seg_start = {
             let tok = &line.bytes()[tok_start..];
             tok.iter().rposition(|&b| b == b',').map(|i| tok_start + i + 1).unwrap_or(tok_start)
@@ -1754,7 +1754,7 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
         // has always been legal, and `chaos kill-storm time` storms it routinely - it was offered by
         // no completion list at all, which is drift rather than a decision anyone made.
         const KILL_TARGETS: &[&str] =
-            &["all-services", "supervisor", "block-driver", "fs", "events", "xhci", "ehci", "shell", "nic-driver", "net-stack", "time", "version", "help"];
+            &["all-services", "supervisor", "block-driver", "fs", "events", "xhci", "ehci", "ehci2", "shell", "nic-driver", "net-stack", "time", "version", "help"];
         let seg_start = {
             let tok = &line.bytes()[tok_start..];
             tok.iter().rposition(|&b| b == b',').map(|i| tok_start + i + 1).unwrap_or(tok_start)
@@ -1796,7 +1796,7 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
         // NOT `supervisor` or `shell`: `restart` refuses both, so offering them completed a command
         // into a refusal (`backlog/fixed/80` H14).
         const RESTART_TARGETS: &[&str] = &["block-driver", "fs", "events", "xhci",
-            "ehci", "nic-driver", "net-stack", "time", "ping", "pong", "version", "help"];
+            "ehci", "ehci2", "nic-driver", "net-stack", "time", "ping", "pong", "version", "help"];
         return complete_from_list(ctx, line, tok_start, RESTART_TARGETS);
     }
 
@@ -8777,7 +8777,7 @@ const PIPE_ONLY_VERBS: &[&str] = &["where", "select", "to", "from", "sum", "min"
 /// demo/on-demand services. Purely descriptive (a lookup miss here means "unknown", not an error in
 /// anything) - keep roughly in sync with the supervisor's managed set + the shell's spawn targets.
 const KNOWN_SERVICES: &[&str] = &[
-    "supervisor", "block-driver", "fs", "events", "shell", "xhci", "ehci", "nic-driver", "net-stack",
+    "supervisor", "block-driver", "fs", "events", "shell", "xhci", "ehci", "ehci2", "nic-driver", "net-stack",
     "ping", "pong", "greet", "roster", "chaos", "observe", "mem-pressure", "chaos-work",
 ];
 
@@ -9612,33 +9612,35 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
     // A driver named by PCI class, or by a KIND that is a PCI class on a PCI machine: `ehci` asks for
     // `hwclass::EHCI` and on x86 the kernel resolves that to the bus's EHCI controller, so on the T630 it
     // drove 00:12.0 while this showed the device driverless and listed a separate `soc` row for it.
-    let driver_for_class = |class: u32| -> Option<usize> {
-        (0..nd).find(|&k| {
-            let hw = drv_hw[k];
-            (hw & hwclass::PCI != 0 && hw & 0x00FF_FFFF == class) || hw_kind_pci_class(hw) == Some(class)
-        })
-    };
+    let class_of = |hw: u32| if hw & hwclass::PCI != 0 { Some(hw & 0x00FF_FFFF) } else { hw_kind_pci_class(hw) };
     // ONE device per driver, and WHICH one is the question the supervisor asked at spawn: `hw-enumerator`'s
     // `BY_CLASS` with `PREFER_OWN` - the first device of the class that is not a display's companion - whose
     // answer the kernel grants by its BDF. Asked again here, so the row shows the device the driver holds;
     // the T630 has two HD audio controllers and the first of the class is the HDMI one. 0 when it cannot be
     // asked, and then the first device of the class, the rule before step D3. A driver named by KIND (`ehci`
-    // asks for `hwclass::EHCI`) is resolved by the kernel's own scan, first of the class, and stays 0.
+    // asks for `hwclass::EHCI`) is asked about the same way.
     let mut held = [0u32; HW_DRIVERS];
     if slot_of(ctx, "hw-enumerator").is_some() {
         for k in 0..nd {
-            let hw = drv_hw[k];
-            if hw & hwclass::PCI == 0 { continue; }
-            let c = (hw & 0x00FF_FFFF).to_le_bytes();
-            if let Some(m) = hw_ask(ctx, "hw-enumerator", &[hwclass::BY_CLASS, c[0], c[1], c[2], hwclass::PREFER_OWN]) {
+            let Some(class) = class_of(drv_hw[k]) else { continue };
+            // The drivers of one class have its devices in the order the supervisor lists them (its `nth_of`).
+            let nth = (0..k).filter(|&j| class_of(drv_hw[j]) == Some(class)).count() as u8;
+            let c = class.to_le_bytes();
+            if let Some(m) = hw_ask(ctx, "hw-enumerator", &[hwclass::BY_CLASS, c[0], c[1], c[2], hwclass::PREFER_OWN, 0, 0, 0, 0, nth]) {
                 let q = m.payload_bytes();
-                if q.len() >= 8 && u32::from_le_bytes([q[4], q[5], q[6], q[7]]) == hw & 0x00FF_FFFF {
+                if q.len() >= 13 && u32::from_le_bytes([q[4], q[5], q[6], q[7]]) == class && q[12] == nth {
                     held[k] = u32::from_le_bytes([q[0], q[1], q[2], q[3]]);
                 }
             }
         }
     }
     let mut claimed = [false; HW_DRIVERS];
+    // The driver of the device at `bdf`: the one that holds it, then one of its class that could not be asked about, then any
+    // of its class, which drives another device.
+    let driver_for = |class: u32, bdf: u32| -> Option<usize> {
+        let of = |held_as: Option<u32>| (0..nd).find(|&k| class_of(drv_hw[k]) == Some(class) && held_as.is_none_or(|h| held[k] == h));
+        of(Some(bdf)).or_else(|| of(Some(0))).or_else(|| of(None))
+    };
 
     // pci: the bus as `hw-enumerator` found it (op 1, the count; op 2, each device).
     f.pci_bus = false;
@@ -9673,7 +9675,7 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
                     Some(k) => HwText::of(format_args!("{}", k)),
                     None => HwText::of(format_args!("class {:#08x}", d.class)),
                 };
-                match driver_for_class(d.class) {
+                match driver_for(d.class, d.bdf) {
                     Some(k) if !claimed[k] && (held[k] == 0 || held[k] == d.bdf) => {
                         claimed[k] = true;
                         let name = drv_name[k].as_str();
@@ -22278,7 +22280,7 @@ fn restart_one(ctx: &ShellCtx, name: &str, core: Option<u32>) -> Result<(), Shel
 /// A `&[&str]` rather than a `[&str; 11]` so TAB COMPLETION can point at the same list instead of
 /// carrying a second copy. The comment above is about this list drifting from the supervisor's; a
 /// copy inside the completion tables would have been a fifth statement of the same fact.
-const CHAOS_RESTARTABLE: &[&str] = &["supervisor", "block-driver", "fs", "xhci", "ehci", "events",
+const CHAOS_RESTARTABLE: &[&str] = &["supervisor", "block-driver", "fs", "xhci", "ehci", "ehci2", "events",
                                      "nic-driver", "net-stack", "time", "control", "dwc2"];
 /// Print `CHAOS_RESTARTABLE` after `prefix`, so a help line cannot drift from the gate it describes.
 fn chaos_print_targets(ctx: &ShellCtx, prefix: &str) {
@@ -22637,7 +22639,7 @@ fn chaos_launch(
     // Anything else leaves the keyboard alive. The keyboard works HERE, pre-storm, so the confirm lands.
     let target_all = target == "all-services";
     // USB in a comma-list kills the keyboard too, so warn serial for it as well (not just a bare xhci/ehci).
-    let target_usb = target.split(',').any(|s| s == "xhci" || s == "ehci");
+    let target_usb = target.split(',').any(|s| matches!(s, "xhci" | "ehci" | "ehci2"));
     term::println(ctx, "");
     term::println(ctx, "============ MAXIMUM CARNAGE - READ THIS ============");
     if target_all {

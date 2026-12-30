@@ -31,6 +31,7 @@ inductive Row where
   | counter
   | dwc2
   | ehci
+  | ehci2
   | fs
   | godspeed_pm
   | greet
@@ -73,6 +74,7 @@ def pinned : Row → List ResId
   | .counter => []
   | .dwc2 => [CONSOLE_PUSH]
   | .ehci => [CONSOLE_PUSH, RESOURCE_MINT]
+  | .ehci2 => [CONSOLE_PUSH, RESOURCE_MINT]
   | .fs => [RESOURCE_MINT]
   | .godspeed_pm => [PACKAGE_CONTROL]
   | .greet => []
@@ -114,34 +116,35 @@ abbrev Nm.copier : Name := 11
 abbrev Nm.counter : Name := 12
 abbrev Nm.dwc2 : Name := 13
 abbrev Nm.ehci : Name := 14
-abbrev Nm.events : Name := 15
-abbrev Nm.fs : Name := 16
-abbrev Nm.godspeed_pm : Name := 17
-abbrev Nm.greet : Name := 18
-abbrev Nm.holder : Name := 19
-abbrev Nm.hw_enumerator : Name := 20
-abbrev Nm.installed : Name := 21
-abbrev Nm.net_stack : Name := 22
-abbrev Nm.nic_driver : Name := 23
-abbrev Nm.observe : Name := 24
-abbrev Nm.observe_live : Name := 25
-abbrev Nm.observe_now : Name := 26
-abbrev Nm.ping : Name := 27
-abbrev Nm.pong : Name := 28
-abbrev Nm.power : Name := 29
-abbrev Nm.probe_table : Name := 30
-abbrev Nm.pwm_audio : Name := 31
-abbrev Nm.recorder : Name := 32
-abbrev Nm.remote : Name := 33
-abbrev Nm.remote_shell : Name := 34
-abbrev Nm.reply_server : Name := 35
-abbrev Nm.resource_server : Name := 36
-abbrev Nm.shell : Name := 37
-abbrev Nm.stdlib_hello : Name := 38
-abbrev Nm.time : Name := 39
-abbrev Nm.wifi_driver : Name := 40
-abbrev Nm.wifi_usb : Name := 41
-abbrev Nm.xhci : Name := 42
+abbrev Nm.ehci2 : Name := 15
+abbrev Nm.events : Name := 16
+abbrev Nm.fs : Name := 17
+abbrev Nm.godspeed_pm : Name := 18
+abbrev Nm.greet : Name := 19
+abbrev Nm.holder : Name := 20
+abbrev Nm.hw_enumerator : Name := 21
+abbrev Nm.installed : Name := 22
+abbrev Nm.net_stack : Name := 23
+abbrev Nm.nic_driver : Name := 24
+abbrev Nm.observe : Name := 25
+abbrev Nm.observe_live : Name := 26
+abbrev Nm.observe_now : Name := 27
+abbrev Nm.ping : Name := 28
+abbrev Nm.pong : Name := 29
+abbrev Nm.power : Name := 30
+abbrev Nm.probe_table : Name := 31
+abbrev Nm.pwm_audio : Name := 32
+abbrev Nm.recorder : Name := 33
+abbrev Nm.remote : Name := 34
+abbrev Nm.remote_shell : Name := 35
+abbrev Nm.reply_server : Name := 36
+abbrev Nm.resource_server : Name := 37
+abbrev Nm.shell : Name := 38
+abbrev Nm.stdlib_hello : Name := 39
+abbrev Nm.time : Name := 40
+abbrev Nm.wifi_driver : Name := 41
+abbrev Nm.wifi_usb : Name := 42
+abbrev Nm.xhci : Name := 43
 
 /-- The send peers a row pins. -/
 def peerNames : Row → List Name
@@ -159,6 +162,7 @@ def peerNames : Row → List Name
   | .counter => [Nm.fs]
   | .dwc2 => [Nm.events, Nm.supervisor, Nm.wifi_usb]
   | .ehci => [Nm.events, Nm.supervisor]
+  | .ehci2 => [Nm.events, Nm.supervisor]
   | .fs => [Nm.block_driver, Nm.events]
   | .godspeed_pm => [Nm.fs, Nm.net_stack, Nm.shell, Nm.supervisor, Nm.time]
   | .greet => [Nm.pong]

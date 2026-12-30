@@ -369,13 +369,14 @@ pub struct Installed {
     /// What each USB host has bound for drivers of their own, as it last reported, by the host's number
     /// (`usbdev::HOST_*`). A PC has two such hosts, and one saying it has nothing says nothing of the other.
     usb: [usbdev::Report; usbdev::HOSTS],
-    /// The kernel's `NIC` kind is a PCI ethernet controller here (`crate::in_tree_driver_of`). Asked once, at start.
+    /// The kernel's `NIC` kind is a PCI ethernet controller here (`crate::in_tree_drivers_of`). Asked once, at start.
     nic_on_bus: bool,
 }
 
 /// No USB host has reported anything yet.
 pub const NO_USB: [usbdev::Report; usbdev::HOSTS] =
-    [usbdev::Report::new(usbdev::HOST_DWC2), usbdev::Report::new(usbdev::HOST_XHCI), usbdev::Report::new(usbdev::HOST_EHCI)];
+    [usbdev::Report::new(usbdev::HOST_DWC2), usbdev::Report::new(usbdev::HOST_XHCI), usbdev::Report::new(usbdev::HOST_EHCI),
+     usbdev::Report::new(usbdev::HOST_EHCI2)];
 
 /// How long the boot read waits for `fs` to answer before it says it gave up. `fs` mounts, and replays its
 /// journal, after the supervisor is ready; on a USB stick that is seconds, and a read asked before it is
@@ -389,17 +390,17 @@ impl Installed {
         // none. Asked of the bus's reporter, not of the kernel, whose query 14 answers only for the device its
         // CALLER was granted (backlog/fixed/129).
         #[cfg(has_hw_enumerator)]
-        let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None).is_some_and(|bdf| bdf != 0);
+        let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None, 0).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
         Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, left: [0; MAX_INSTALLED], returned: None, usb: NO_USB, nic_on_bus }
     }
 
-    /// The built-in driver of the device `key` ([`device_key`]) on this machine: of a PCI class
-    /// (`crate::in_tree_driver_of`), or of a device kind (`crate::in_tree_driver_of_kind`).
+    /// The built-in driver of the device `key` ([`device_key`]) on this machine: of the first device of a PCI class
+    /// (`crate::in_tree_drivers_of`), or of a device kind (`crate::in_tree_driver_of_kind`).
     fn in_tree_driver(&self, key: u32) -> Option<&'static str> {
         if key & KIND_KEY != 0 { crate::in_tree_driver_of_kind(key & !KIND_KEY) }
-        else { crate::in_tree_driver_of(key, self.nic_on_bus) }
+        else { crate::in_tree_drivers_of(key, self.nic_on_bus).next() }
     }
 
     /// The built-in driver of the device at `bdf`, which a package naming `key` and `id` was given: the driver to stand
@@ -408,18 +409,21 @@ impl Installed {
     fn driver_of(&self, ctx: &ServiceContext, key: u32, id: Option<(u16, u16)>, bdf: u32) -> Result<Option<&'static str>, Text> {
         let Some(driver) = self.in_tree_driver(key) else { return Ok(None) };
         // The same question has the same answer: a package that names only the class is given the device the built-in is.
-        if id.is_none() { return Ok(Some(driver)); }
+        if id.is_none() || key & KIND_KEY != 0 { return Ok(Some(driver)); }
         #[cfg(has_hw_enumerator)]
         {
-            match crate::ask_bdf_answer(ctx, key, crate::pci_id_of(driver)) {
-                Some(b) if b == bdf => Ok(Some(driver)),
-                Some(b) => {
-                    ctx.log_fmt(format_args!("supervisor: {} keeps its device ({:02x}:{:02x}.{}) - the package's is {:02x}:{:02x}.{}",
-                        driver, b >> 8, (b >> 3) & 0x1f, b & 7, bdf >> 8, (bdf >> 3) & 0x1f, bdf & 7));
-                    Ok(None)
+            // Each built-in driver of the class: a machine with two EHCIs has one for each.
+            for driver in crate::in_tree_drivers_of(key, self.nic_on_bus) {
+                match crate::ask_bdf_answer(ctx, key, crate::pci_id_of(driver), crate::nth_of(driver)) {
+                    Some(b) if b == bdf => return Ok(Some(driver)),
+                    // It has none here, and keeps nothing.
+                    Some(0) => {}
+                    Some(b) => ctx.log_fmt(format_args!("supervisor: {} keeps its device ({:02x}:{:02x}.{}) - the package's is {:02x}:{:02x}.{}",
+                        driver, b >> 8, (b >> 3) & 0x1f, b & 7, bdf >> 8, (bdf >> 3) & 0x1f, bdf & 7)),
+                    None => return Err(text(format_args!("hw-enumerator did not say which device {} drives, so whether to stop it is not known", driver))),
                 }
-                None => Err(text(format_args!("hw-enumerator did not say which device {} drives, so whether to stop it is not known", driver))),
             }
+            Ok(None)
         }
         #[cfg(not(has_hw_enumerator))]
         {
@@ -783,7 +787,7 @@ impl Installed {
                 let hw = device_grant(&c.contract).map(|g| g.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE));
                 let ask = hw.ok().and_then(|hw| on_bus(&c.contract, hw));
                 #[cfg(has_hw_enumerator)]
-                let bdf = match ask { Some((class, id)) => crate::ask_bdf_answer(ctx, class, id), None => Some(0) };
+                let bdf = match ask { Some((class, id)) => crate::ask_bdf_answer(ctx, class, id, 0), None => Some(0) };
                 #[cfg(not(has_hw_enumerator))]
                 let bdf = Some(0);
                 let from = match bdf.map(|b| self.driver_of(ctx, key, c.contract.pci_id, b)) {

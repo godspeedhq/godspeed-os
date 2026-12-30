@@ -38,6 +38,9 @@ pub mod hwclass {
     /// then grants by that BDF; `hardware` asks it again to say which device that driver holds. One
     /// definition, so the two cannot disagree. `PREFER_OWN`: the first device of the class that is not
     /// a display's companion function, if there is one (the T630's HDMI audio, `docs/audio.md`).
+    ///
+    /// One byte more, after the vendor and device (0, 0 for any), asks for a later one, from 0: two drivers of one class
+    /// each have a device of their own, the first driver the first. The answer ends with the number it was asked for.
     pub const BY_CLASS:    u8 = 3;
     pub const PREFER_OWN:  u8 = 1;
     pub const NONE:        u32 = 0;

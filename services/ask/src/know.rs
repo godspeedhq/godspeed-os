@@ -810,6 +810,7 @@ fn chain(c: Chain, a: &mut Answer) -> &'static str {
                 "xhci" => "STORAGE STOPS AT xhci",
                 "dwc2" => "STORAGE STOPS AT dwc2",
                 "ehci" => "STORAGE STOPS AT ehci",
+                "ehci2" => "STORAGE STOPS AT ehci2",
                 _ => "STORAGE STOPS BELOW fs",
             }
         }
@@ -822,7 +823,7 @@ fn chain(c: Chain, a: &mut Answer) -> &'static str {
 
 /// A source word for a USB host's answer: static, and only the hosts this system has.
 fn host_src(name: &str) -> &'static str {
-    match name { "xhci" => "xhci", "dwc2" => "dwc2", "ehci" => "ehci", _ => "usb host" }
+    match name { "xhci" => "xhci", "dwc2" => "dwc2", "ehci" => "ehci", "ehci2" => "ehci2", _ => "usb host" }
 }
 
 /// The supervisor's record keeps the newest 32 and starts empty when the supervisor restarts.

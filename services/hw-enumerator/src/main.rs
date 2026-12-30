@@ -309,8 +309,8 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     //   op 1        -> device count
     //   op 2 + idx  -> that device's facts
     //   op 4 + idx  -> that device's configuration space, read NOW: [bdf, 256 bytes]
-    //   op 3 + class [+ prefer [+ vendor, device]] -> the BDF of the first device with that class code (0 = none),
-    //                  and the question: the class, and the vendor and device asked for (0, 0 for any);
+    //   op 3 + class [+ prefer [+ vendor, device [+ nth]]] -> the BDF of the first device with that class code, or the
+    //                  nth from 0 (0 = none), and the question: the class, the vendor and device asked for (0, 0 for any), nth;
     //                  prefer bit 0: the first that is not a display's companion function, if any is
     loop {
         let msg = gs::ipc::recv(&ctx);
@@ -354,17 +354,21 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                     .filter(|f| f.class_code == want && (id == (0, 0) || (f.vendor, f.device) == id));
                 let companion = |f: &&Found| f.bdf & 7 != 0
                     && found.iter().take(n).any(|g| g.bdf == f.bdf & !7 && g.class_code >> 16 == 0x03);
-                let bdf = (if prefer_own { of_class().find(|f| !companion(f)) } else { None })
-                    .or_else(|| of_class().next())
+                // Which of them, from 0. In bus order, a display's companions after the others when they are not preferred.
+                let nth = p.get(9).copied().unwrap_or(0);
+                let bdf = of_class().filter(|f| !(prefer_own && companion(f)))
+                    .chain(of_class().filter(|f| prefer_own && companion(f)))
+                    .nth(nth as usize)
                     .map_or(0u32, |f| f.bdf);
-                // `[bdf, class asked, vendor asked, device asked]`: the answer NAMES ITS QUESTION. The supervisor waits for this on a
+                // `[bdf, class asked, vendor asked, device asked, nth]`: the answer NAMES ITS QUESTION. The supervisor waits for this on a
                 // mailbox where an answer that missed its deadline is still there for the next question
                 // to take, and with the BDF alone it could not tell; on the T630 on 2026-10-08 every
                 // driver of a restarted supervisor was handed the device the previous one asked about
                 // - the SATA controller's to `xhci`, `xhci`'s to the audio driver - and the kernel
                 // confined the wrong devices. The class echoed back is what lets it refuse that, and the ID
                 // beside it tells "the first of this class" from "this chip of this class".
-                let mut b = [0u8; 12];
+                let mut b = [0u8; 13];
+                b[12] = nth;
                 b[0..4].copy_from_slice(&bdf.to_le_bytes());
                 b[4..8].copy_from_slice(&want.to_le_bytes());
                 b[8..10].copy_from_slice(&id.0.to_le_bytes());

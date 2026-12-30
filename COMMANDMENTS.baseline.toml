@@ -935,6 +935,9 @@ SpawnImage               = 52
 # RESOURCE_MINT (operator, 2026-12-30): a capability for each device it binds, so a USB driver reaches its own device and no other
 # (docs/usb-device-capability-design.md, backlog/191).
 "ehci" = ["hw:EHCI", "peer:events", "peer:supervisor", "priv:CONSOLE_PUSH", "priv:RESOURCE_MINT"]
+# The same program on a PC's second USB 2.0 controller (operator, 2026-12-30, backlog/195), granted by class so that it has an
+# arena of its own, and with no interrupt.
+"ehci2" = ["hw:pci", "peer:events", "peer:supervisor", "priv:CONSOLE_PUSH", "priv:RESOURCE_MINT"]
 "fs" = ["peer:block-driver", "peer:events", "priv:RESOURCE_MINT"]
 "greet" = ["peer:pong"]
 # examples/stdlib-hello, examples-test build only. It writes and reads a file through `gs::fs`, which is

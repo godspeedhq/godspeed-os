@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The EHCI USB host driver on a PC's SECOND USB 2.0 controller: the same program as `ehci`, whose contract
+# (`ehci.toml`) gives the reasons for what is not explained here. The supervisor starts it only where there is a second one
+# (`nth_of`), and it is wired and restarted as `ehci` is.
+name    = "ehci2"
+version = "0.1.0"
+
+[resources.memory]
+request = "32MiB"
+limit   = "64MiB"
+
+[capabilities]
+ipc_receive = ["ehci2"]
+ipc_send    = ["events", "supervisor"]
+# By CLASS and not by kind: the kernel gives each device granted by class an arena of its own, and the kind has one.
+hw_pci_class = "0c0320"
+hw_pci_bar   = 0
+# NO INTERRUPT (`hw_pci_irq`), on purpose. An EHCI of those years has no message interrupts, and the two controllers of
+# such a PC share one line. This one's driver looks instead: every 250 ms for a device plugged in, and every 10 ms while a
+# keyboard or mouse is on it (`src/main.rs`).
+hw_dma       = "64KiB"
+hw_confine   = false
+console_push = true
+resource_mint = true
+log_write    = true
+
+[placement]
+prefer_core = 2
