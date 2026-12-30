@@ -53,7 +53,7 @@ const IN_WAIT: Budget = Budget::ms(20);
 /// How long a bulk OUT may take: a device NAKing an OUT is busy, and the driver's request to this host is bounded at
 /// 2 s (`gs::driver::bus`), which this stays well inside.
 const BULK_OUT_WAIT: Budget = Budget::ms(1_000);
-/// The most of a configuration descriptor read: the control part's data buffer (`main.rs`, `DATA_BUF` to its end).
+/// The most of a configuration descriptor this host reads to find a device's endpoints. Its driver may read all of it.
 const CONFIG_MAX: usize = 0x200;
 
 // The bulk part of the arena (`Parts::bulk`), for the one bulk OUT at a time: a queue head and a transfer descriptor, and a
@@ -582,7 +582,7 @@ fn control_req(ctx: &ServiceContext, hw: &Hw, b: &mut Bound, p: &[u8], tries: u3
     let in_dir = setup[0] & 0x80 != 0;
     let len = u16::from_le_bytes([setup[6], setup[7]]) as usize;
     let data = &p[9..];
-    if usbfn::is_hosts_own(&setup) || len > usbfn::CONTROL_MAX || (!in_dir && data.len() != len) {
+    if usbfn::is_hosts_own(&setup) || len > (if in_dir { usbfn::CONTROL_IN_MAX } else { usbfn::CONTROL_MAX }) || (!in_dir && data.len() != len) {
         out[1] = usbfn::ST_BAD_REQUEST;
         return 2;
     }

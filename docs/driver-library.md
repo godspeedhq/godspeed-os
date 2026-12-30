@@ -162,7 +162,8 @@ and why; read them for the reasoning, not to find out what the library contains.
   it, one it may reacquire by name - a package may not, so that widens nothing), and `info`, `place`,
   `control_in`, `control_out`, `control_out_once`, `bulk_out`, `bulk_in`, `interrupt_in` (on `ehci`) and `replug` ask it for the bound
   device's transfers over the function protocol (`gs::driver::bus::wire`), each bounded, with a host's notice named
-  back by `OP_SYNC`. A BUS, not a class: it moves transfers and knows nothing of what the device is, so the rule
+  back by `OP_SYNC`. One control transfer carries at most 256 bytes, and one IN on `ehci` 3584 (`wire::CONTROL_IN_MAX`), because a
+  camera's configuration descriptor is longer and USB has no way to ask for the rest. A BUS, not a class: it moves transfers and knows nothing of what the device is, so the rule
   against a `driver::usb` class API stands. Its first user was a driver package (`hw_usb`,
   `docs/developer-services-design.md` 13.1); `wifi-usb` was converted to it the same day (2026-10-23) and is the
   library's proof on a real driver - **built, and not run anywhere yet**: it is started only when a host reports the

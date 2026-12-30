@@ -17764,16 +17764,18 @@ fn godspeed_lifecycle(ctx: &ShellCtx, words: &[&str]) -> Result<(), ShellError> 
 /// the ones named), the version installed, the newest the registry has, and why not where it has none.
 struct UpgradePlan {
     n: usize,
-    pkgs: [[u8; 80]; 8], pl: [usize; 8],
-    haves: [[u8; 24]; 8], hl: [usize; 8],
-    latests: [[u8; 24]; 8], ll: [usize; 8],
-    whys: [[u8; 120]; 8], wl: [usize; 8],
+    pkgs: [[u8; 80]; PLANNED], pl: [usize; PLANNED],
+    haves: [[u8; 24]; PLANNED], hl: [usize; PLANNED],
+    latests: [[u8; 24]; PLANNED], ll: [usize; PLANNED],
+    whys: [[u8; 120]; PLANNED], wl: [usize; PLANNED],
 }
+/// An upgrade considers every package a machine can hold: one it left out would keep its old version, and nobody would be told.
+const PLANNED: usize = godspeed_supcmd::supcmd::INSTALLED_MAX;
 
 impl UpgradePlan {
     const EMPTY: UpgradePlan = UpgradePlan {
-        n: 0, pkgs: [[0; 80]; 8], pl: [0; 8], haves: [[0; 24]; 8], hl: [0; 8],
-        latests: [[0; 24]; 8], ll: [0; 8], whys: [[0; 120]; 8], wl: [0; 8],
+        n: 0, pkgs: [[0; 80]; PLANNED], pl: [0; PLANNED], haves: [[0; 24]; PLANNED], hl: [0; PLANNED],
+        latests: [[0; 24]; PLANNED], ll: [0; PLANNED], whys: [[0; 120]; PLANNED], wl: [0; PLANNED],
     };
     fn s(b: &[u8]) -> &str { core::str::from_utf8(b).unwrap_or("") }
     fn pkg(&self, i: usize) -> &str { Self::s(&self.pkgs[i][..self.pl[i]]) }
@@ -17796,8 +17798,13 @@ fn upgrade_plan(ctx: &ShellCtx, named: Option<&str>) -> Option<UpgradePlan> {
         if let (Some(k), Some(v)) = (table_col(t, b"package"), table_col(t, b"version")) {
             for r in 0..t.nrows() {
                 let b = t.cell_bytes(r, k);
-                if b == b"status" || plan.n == plan.pkgs.len() || b.len() > 80 { continue; }
+                if b == b"status" { continue; }
                 let p = core::str::from_utf8(b).unwrap_or("");
+                if plan.n == PLANNED || b.len() > 80 {
+                    term::println_fmt(ctx, format_args!("godspeed: {} was not looked at: {}", p,
+                        if b.len() > 80 { "its name is too long" } else { "more packages are installed than an upgrade can hold" }));
+                    return None;
+                }
                 if let Some(list) = named {
                     if !list.split(',').map(str::trim).any(|x| x == p) { continue; }
                 }

@@ -19,5 +19,5 @@ Killed, it came back and said the same.
 
 ## What is left
 
-- A scan that finds a device: `backlog/199` ended the first one.
+- A scan that finds a device: `backlog/fixed/199` ended the first one.
 - Pairing, sound and keyboards over Bluetooth are not part of this. They are a layer GodspeedOS does not have.

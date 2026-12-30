@@ -196,6 +196,9 @@ pub mod supcmd {
     /// `[OK, count, (len, name, state)*]`. `godspeed list installed`. The state is 0 not running, 1 running, 2 a utility or
     /// 3 an app, with `TELLS` added for one that answers `about machine`.
     pub const INSTALLED: u8 = b'L';
+    /// The most packages installed at once, for everything that keeps a list of them: the supervisor, the package manager and the shell.
+    /// A laptop has a driver of its own for a dozen parts.
+    pub const INSTALLED_MAX: usize = 32;
     /// In an `INSTALLED` state: its contract declares `machine_facts` (`gs::driver::machine`).
     pub const TELLS: u8 = 0x80;
     /// In an `INSTALLED` state: it drives this machine's WiFi card and carries the network over it (`net_frames`), so it answers

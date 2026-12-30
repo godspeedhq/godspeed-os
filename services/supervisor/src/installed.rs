@@ -64,8 +64,8 @@ pub const IMAGE_MAX: usize = 1024 * 1024;
 pub const MEMORY_MAX: u64 = 64 * 1024 * 1024;
 /// ...and what it is given when its contract names no limit.
 const MEMORY_DEFAULT: u64 = 32 * 1024 * 1024;
-/// The most packages installed at once. A laptop has a driver of its own for a dozen parts (`backlog/202`).
-pub const MAX_INSTALLED: usize = 32;
+/// The most packages installed at once.
+pub const MAX_INSTALLED: usize = godspeed_supcmd::supcmd::INSTALLED_MAX;
 /// How many times an installed package is restarted after it dies, per boot of this supervisor, before it is left
 /// down. A package that crashes as it starts would otherwise be read, checked and started forever (26.6).
 pub const RESTARTS_MAX: u32 = 5;
@@ -360,6 +360,9 @@ pub struct Installed {
     /// When the boot read was first asked, in seconds of uptime, and whether the wait has been said.
     boot_since: i64,
     boot_said: bool,
+    /// The packages the boot did not start because one they require was not running yet, by [`name_hash`]; 0 for none. A driver of a
+    /// USB device runs only once its host has found the device, which is after the list is read (`start_left`).
+    left: [u32; MAX_INSTALLED],
     /// A built-in driver an installed package has just given its device back to, for the reconcile sweep to say
     /// why it starts it - not a death notice it missed (`returned`).
     returned: Option<&'static str>,
@@ -389,7 +392,7 @@ impl Installed {
         let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
-        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, returned: None, usb: NO_USB, nic_on_bus }
+        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, left: [0; MAX_INSTALLED], returned: None, usb: NO_USB, nic_on_bus }
     }
 
     /// The built-in driver of the device `key` ([`device_key`]) on this machine: of a PCI class
@@ -635,8 +638,22 @@ impl Installed {
         let version = core::str::from_utf8(&v[..version.len()]).unwrap_or("");
         if let Err(why) = self.run(ctx, publisher, name, pkg, version, None) {
             ctx.log_fmt(format_args!("supervisor: installed {} could not be started for its USB device {:04x}:{:04x}: {}", pkg, vid, pid, why.as_str()));
+        } else {
+            self.start_left(ctx);
         }
         true
+    }
+
+    /// Start what the boot left waiting for a package that runs by now.
+    fn start_left(&mut self, ctx: &ServiceContext) {
+        if self.left == [0; MAX_INSTALLED] { return; }
+        let mut list = [0u8; LIST_MAX];
+        let Ok(n) = gs::fs::Fs::new(ctx).read_into(LIST, &mut list) else {
+            ctx.log_fmt(format_args!("supervisor: {} could not be read, so what waits for another package still does", LIST));
+            return;
+        };
+        let left = self.left;
+        self.start_listed(ctx, core::str::from_utf8(&list[..n]).unwrap_or(""), &|pkg| left.contains(&name_hash(pkg)));
     }
 
     /// Was `driver` given its device back since the sweep last asked? Asked once: the answer is taken.
@@ -1263,14 +1280,19 @@ impl Installed {
         if self.boot_said {
             ctx.log_fmt(format_args!("supervisor: {} read after {} s - starting the installed packages", LIST, waited));
         }
+        self.start_listed(ctx, core::str::from_utf8(&list[..n]).unwrap_or(""), &|_| true);
+    }
+
+    /// Start every package of the installed list `text` that `wanted` says, and keep in `left` what waits for one that is not running.
+    fn start_listed(&mut self, ctx: &ServiceContext, text: &str, wanted: &dyn Fn(&str) -> bool) {
         // IN DEPENDENCY ORDER (`docs/developer-services-design.md` 16.5): the list's order is the order things were
         // installed, and an upgrade moves a package to the end - after what needs it. So each pass starts every
         // package whose requirements are running, until a pass starts nothing; what is left waits on something
         // that is not running, and says which. Each pass starts at least one or ends the loop, so there are at most
         // as many passes as lines; and a cycle cannot be installed, so nothing is left waiting on one.
-        let text = core::str::from_utf8(&list[..n]).unwrap_or("");
         let mut done = [false; BOOT_MAX];
-        let entries = || text.lines().filter_map(|l| { let mut it = l.split_whitespace(); Some((it.next()?, it.next()?)) }).take(BOOT_MAX);
+        let entries = || text.lines().filter_map(|l| { let mut it = l.split_whitespace(); Some((it.next()?, it.next()?)) })
+            .filter(|(pkg, _)| wanted(pkg)).take(BOOT_MAX);
         // Those that run already first, whatever they require: a new supervisor has to know what is running before it starts a package
         // that may not run beside another (`stranger`).
         for (i, (pkg, version)) in entries().enumerate() {
@@ -1293,10 +1315,14 @@ impl Installed {
             }
             if !progressed { break; }
         }
+        let before = core::mem::replace(&mut self.left, [0; MAX_INSTALLED]);
         for (i, (pkg, version)) in entries().enumerate() {
             if done[i] { continue; }
+            let hash = name_hash(pkg);
+            if let Some(free) = self.left.iter_mut().find(|h| **h == 0) { *free = hash; }
+            if before.contains(&hash) { continue; }
             if let Some(waiting) = self.waiting_on(ctx, pkg, version) {
-                ctx.log_fmt(format_args!("supervisor: installed {} {} NOT started: it requires {}, which is not running", pkg, version, waiting.as_str()));
+                ctx.log_fmt(format_args!("supervisor: installed {} {} NOT started: it requires {}, which is not running. It is started if that one starts for its USB device", pkg, version, waiting.as_str()));
             }
         }
     }
@@ -1311,6 +1337,8 @@ impl Installed {
         let text_ = core::str::from_utf8(&buf[..n]).ok()?;
         let mut arts = crate::meta::Artifacts::new();
         let m = crate::meta::manifest(text_, &mut arts).ok()?.manifest;
+        // One that runs when typed says itself what does not answer.
+        if matches!(m.kind, Kind::Utility | Kind::App) { return None; }
         for r in m.requires {
             let mut name = Text::new();
             let _ = core::fmt::Write::write_fmt(&mut name, format_args!("{}", r.name()));

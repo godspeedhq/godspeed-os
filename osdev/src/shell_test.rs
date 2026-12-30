@@ -12919,7 +12919,7 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     let piped = run!(b"kind-utility Bo | count\r", 60);
     check!(piped.contains("1 line, 2 words, 10 bytes"), "and its output pipes: `count` sees the one line `hello, Bo`");
 
-    // ONE THAT TAKES A WHILE (`backlog/199`): eight silent seconds, more than the shell once allowed, with a word on what it is
+    // ONE THAT TAKES A WHILE (`backlog/fixed/199`): eight silent seconds, more than the shell once allowed, with a word on what it is
     // doing, which is shown and is no part of its output.
     let _ = run!(b"godspeed install /kind-slow-0.1.0.gsp yes\r", 240);
     let slow = run!(b"kind-slow | count\r", 60);

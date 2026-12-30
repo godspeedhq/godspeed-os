@@ -51,8 +51,11 @@ pub const ST_NO_DEVICE: u8 = 1;
 pub const ST_FAILED: u8 = 2;
 /// The request was malformed.
 pub const ST_BAD_REQUEST: u8 = 3;
-/// The most data one control transfer carries, either way.
+/// The most data one control transfer carries, either way, on every host.
 pub const CONTROL_MAX: usize = 256;
+/// The most a control transfer IN carries on `ehci`: a camera's configuration descriptor is longer than [`CONTROL_MAX`], and a device
+/// sends one from its start or not at all. `xhci` and `dwc2` answer `ST_BAD_REQUEST` past [`CONTROL_MAX`].
+pub const CONTROL_IN_MAX: usize = 3584;
 /// The most one bulk IN transfer carries: seven 512-byte high-speed packets, beside the reply's two bytes.
 pub const BULK_IN_MAX: usize = 3584;
 /// The most one bulk OUT transfer carries: the rest of a message after the tag, the op and the endpoint byte.

@@ -23,9 +23,9 @@ use crate::{cell, Cell, Rows, C};
 
 /// The installed list the supervisor reads at boot (`installed.rs`'s `LIST`): `publisher/name version`, one per line.
 pub const LIST: &str = "/system/packages/installed";
-/// The most of it: 32 lines (the supervisor's `MAX_INSTALLED`) of the longest name and version. One message to `fs`, so it is replaced whole
+/// The most of it: a line for every package, of the longest name and version. One message to `fs`, so it is replaced whole
 /// or not at all.
-const LIST_MAX: usize = 32 * (80 + 24 + 2);
+const LIST_MAX: usize = supcmd::INSTALLED_MAX * (80 + 24 + 2);
 const _: () = assert!(LIST_MAX <= gs::fs::IO_CHUNK);
 /// How long the supervisor is given to check and start a package. Reading and hashing a large image from a slow disk
 /// is most of it.

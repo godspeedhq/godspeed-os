@@ -336,8 +336,9 @@ pub(crate) const QH_BYTES: usize = 0x44;
 pub(crate) const QTD_BYTES: usize = 0x34;
 const _: () = assert!(QH_OFF + QH_BYTES <= QTD_SETUP && QTD_SETUP + QTD_BYTES <= QTD_DATA && QTD_DATA + QTD_BYTES <= QTD_STATUS
     && QTD_STATUS + QTD_BYTES <= SETUP_PKT && QTD_SETUP % 32 == 0 && QTD_DATA % 32 == 0 && QTD_STATUS % 32 == 0);
-/// The control part: one transfer's QH, qTDs, setup packet and data buffer.
-const CONTROL_BYTES: usize = 0x400;
+/// The control part: one transfer's QH, qTDs, setup packet and data buffer. One page, so the data needs one buffer pointer.
+const CONTROL_BYTES: usize = 0x1000;
+const _: () = assert!(DATA_BUF + gs::driver::bus::wire::CONTROL_IN_MAX <= CONTROL_BYTES);
 
 /// C8-1: how long a control transfer may take before we stop waiting. A DURATION, not a read count.
 ///
@@ -388,7 +389,7 @@ const POLL_BUF: usize = 0xA0;
 const _: () = assert!(QH_BYTES <= POLL_QTD && POLL_QTD + QTD_BYTES <= POLL_BUF && POLL_QTD % 32 == 0);
 
 /// The arena in its parts, taken by name through `gs::driver::arena` (`docs/driver-library.md`
-/// step 3): the control transfer's structures at 0x0 and the poll slots at 0x400, where the offset
+/// step 3): the control transfer's structures at 0x0 and the poll slots at 0x1000, where the offset
 /// constants put them, and the bound devices' transfers after them (`bound.rs`). An
 /// access past a part ends the driver naming it.
 #[derive(Clone, Copy)]

@@ -215,7 +215,8 @@ impl<'a> UsbDevice<'a> {
     }
 
     /// One control transfer IN on the default endpoint: `setup` is the 8-byte setup packet as USB defines it, and
-    /// what the device returned is copied into `out`. How many bytes it returned.
+    /// what the device returned is copied into `out`. How many bytes it returned. The setup packet asks for at most
+    /// `wire::CONTROL_MAX` bytes, or `wire::CONTROL_IN_MAX` on `ehci`; more is `BadRequest`.
     pub fn control_in(&self, setup: [u8; 8], out: &mut [u8]) -> Result<usize, UsbError> {
         let mut req = [0u8; 9];
         req[0] = wire::OP_CONTROL;
