@@ -637,3 +637,21 @@ That is QEMU's figure; the hardware's is the one that counts, and is the next ca
 client in 4 KiB messages and is copied at each hop - the constitution's choice (2.5, zero-copy is rejected), not
 an oversight - and a driver batch still carries two full frames. TLS is decrypted in software. Those are the
 next limits, and `osdev test download` is how the next change is measured.
+
+## What was lost on the way out goes again at once (2026-12-30)
+
+`backlog/212`. A sender that hears only "I have everything before here" learns of one hole a round trip, and after a timeout this stack sent one segment and
+waited for the timer again. Now:
+
+- **The peer says what it holds past a hole** (SACK, RFC 2018). Our SYN offers it, and a SYN-ACK of ours answers with it when the peer's SYN did. What it says
+  is kept in 16 ranges at most; what lies outside what was sent is not believed.
+- **More than two segments' worth held above a piece makes it lost** (RFC 6675). The window is halved once for all of them, and every lost piece goes as
+  that window allows, new data after them. What is on its way is counted without what is held or lost.
+- **After a timeout everything goes again**, as the window opens from one segment, with or without SACK; what the peer then says it holds is left out.
+- **A timer is not judged while the driver still has frames to read**, for one more timeout at most: the acknowledgement may be among them.
+
+The arithmetic is `services/net-stack/src/resend.rs`, tested on the host by `scripts/host_test_check.py`. The self-test at every start loses five segments of
+twenty, and then all of them, against a peer that keeps what it gets, and counts the round trips.
+
+**Not done.** As a receiver `net-stack` tells no ranges, so a sender to us still learns of one hole a round trip. A piece lost a second time waits for the timer.
+The window still opens until something is lost (RFC 9406).

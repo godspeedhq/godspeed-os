@@ -51,6 +51,8 @@ FILES = [
     "lib/usb/src/hid.rs",
     # Every device on a USB host's sockets, as `hardware usb` shows them (backlog/fixed/168).
     "lib/usb/src/devlist.rs",
+    # What TCP has to send again: what the peer holds past a hole, what is lost, what is on its way (backlog/212).
+    "services/net-stack/src/resend.rs",
     # `ask`'s vocabulary and every truthfulness rule: what a question is read as, and what each answer
     # must and must not say for fixtures of source replies (docs/ask-design.md 8).
     "services/ask/src/know.rs",

@@ -85,6 +85,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [209](209-nothing-on-screen-says-a-usb-device-was-plugged-in.md) Nothing on the screen says a USB device was plugged in
 - [211](211-a-driver-that-asks-for-more-memory-than-its-first-start-is-refused.md) X201: a driver that asks for more memory than at its first start is refused
 - [212](212-one-loss-slows-an-upload-for-seconds.md) One loss slows an upload for seconds
+- [213](213-the-prompt-takes-one-command-a-line.md) The prompt takes one command a line
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
@@ -177,6 +178,7 @@ Each file's name says what it was.
 [135](fixed/135-the-visionfive-s-radio-ran-at-400-khz-on-one-line.md) [137](fixed/137-the-pi-2-s-cable-takes-a-tenth-of-its-link.md) [169](fixed/169-selfcheck-ran-the-shell-off-its-stack-on-the-pi-4.md) [170](fixed/170-turning-the-keyboard-off-left-the-wifi-dongle-dead.md) [167](fixed/167-the-first-net-use-wifi-after-a-boot-is-refused.md) [156](fixed/156-net-hides-the-choice-while-the-cable-carries.md) [163](fixed/163-the-machine-cannot-say-what-it-is-made-of.md)
 - [168](fixed/168-a-usb-device-cannot-be-turned-off-from-the-shell.md) A USB device cannot be turned off from the shell: `hardware <device> off` and `on`
 [75](fixed/75-one-directory-lists-the-same-name-twice.md) [127](fixed/127-a-pci-driver-package-cannot-name-its-device.md)
+[214](fixed/214-after-a-restart-net-stack-opens-from-the-port-it-opened-from-before.md) [215](fixed/215-a-lost-syn-ack-was-never-sent-again.md)
 
 ## Not required
 

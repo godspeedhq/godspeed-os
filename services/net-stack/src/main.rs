@@ -57,6 +57,7 @@ const GATEWAY_IP:  [u8; 4] = [10, 0, 2, 2];
 
 /// TCP lives in its own module: `docs/tcp-design.md` explains why, and it keeps the protocol
 /// separable from the request/response services around it.
+mod resend;
 mod tcp;
 #[cfg(feature = "bad-network")]
 mod badnet;
@@ -1948,6 +1949,7 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
     // THE BURST HAS PAUSED: the driver had nothing. Whatever a connection took in without acknowledging yet
     // (`tcp::ACK_EVERY`) is acknowledged in this pass, by `poll_one` below.
     if count == 0 { t.flush_acks(); }
+    t.more_to_read = count > 0;
     for _ in 0..count {
         if pos + 2 > p.len() { break; }
         let fl = u16::from_le_bytes([p[pos], p[pos + 1]]) as usize;
@@ -2017,8 +2019,8 @@ fn poll_frames(ctx: &ServiceContext, pending: &mut Displaced, st: &NetState, t: 
             ctx.log("net-stack: a finished connection was reaped and its slot released");
             if sent.bytes >= 64 * 1024 {
                 ctx.log_fmt(format_args!(
-                    "net-stack: the connection sent {} KiB - {} acknowledgements, the congestion window {} KiB at its widest, {} losses the peer told of and {} timeouts",
-                    sent.bytes / 1024, sent.acks, sent.widest / 1024, sent.told, sent.timed_out));
+                    "net-stack: the connection sent {} KiB - {} acknowledgements, the congestion window {} KiB at its widest, {} losses the peer told of, {} timeouts, {} segments sent again",
+                    sent.bytes / 1024, sent.acks, sent.widest / 1024, sent.told, sent.timed_out, sent.again));
             }
             report_spent(ctx, &mut t.spent);
         }

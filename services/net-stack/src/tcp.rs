@@ -17,6 +17,7 @@
 //! descriptors, no callback timers, no global state. A connection here is a delegated resource
 //! capability (§7.10), exactly as a file is.
 
+use super::resend::Resend;
 use godspeed::ServiceContext;
 
 // ── Bounds. Every one of these is a hard ceiling, not a hint. ───────────────────────────────────
@@ -106,6 +107,10 @@ pub const RCV_DONGLE: usize = 32 * 1024;
 /// acknowledgement the peer then resends them one round trip at a time. Placed in the arena, the whole
 /// window survives a loss, and one resent segment fills the hole.
 pub const MAX_OOO: usize = 16;
+/// Our side's ports for the connections we open. A start begins somewhere among them, by the clock, and not at the first: a peer
+/// remembers a connection for a minute or more after it ended, and may not answer a new one between the same two ports (`backlog/fixed/214`).
+const PORT_FIRST: u16 = 49152;
+const PORT_SPAN: u16 = 15849;
 /// Maximum segment size we announce and honour. 1460 = 1500 MTU - 20 IP - 20 TCP, the Ethernet case.
 pub const MSS: usize = 1460;
 /// In-order data acknowledged at most this far behind (RFC 1122 4.2.3.2 allows a delay; RFC 5681 4.2 asks for
@@ -115,9 +120,6 @@ pub const MSS: usize = 1460;
 /// was what paced a download on the VisionFive (2026-10-19). Out of order, a duplicate, the segment that fills
 /// a hole, and a FIN are still answered at once - those acknowledgements carry news the sender acts on.
 pub const ACK_EVERY: u32 = 8 * MSS as u32;
-/// The window-scale option (RFC 7323 2): kind 3, length 3, the shift - sent after a No-Operation so the
-/// option list stays in whole 32-bit words.
-const OPT_WS_LEN: usize = 4;
 /// The largest shift RFC 7323 2.3 allows; a larger one is read as this.
 const WS_MAX: u8 = 14;
 
@@ -129,10 +131,6 @@ const WS_MAX: u8 = 14;
 /// connection stalls on retransmissions that will never succeed. Every peer worth talking to sends
 /// the option, so this is the floor for the ones that do not.
 pub const MSS_DEFAULT: u16 = 536;
-
-/// The MSS option itself: kind 2, length 4, then the value. Four bytes, which is exactly one 32-bit
-/// word, so it needs no padding and moves the data offset from 5 to 6.
-const OPT_MSS_LEN: usize = 4;
 
 /// Congestion control, RFC 5681.
 ///
@@ -390,6 +388,9 @@ pub struct Conn {
     in_recovery: bool,
     /// Set by fast retransmit, cleared when `poll_one` acts on it.
     fast_retx: bool,
+    /// The peer says which pieces it holds past a hole (SACK), and what is to be sent again.
+    sack_ok: bool,
+    resend: Resend,
     /// Persist timer: when to probe a window the peer has closed. 0 = not armed.
     ///
     /// A window update is a bare acknowledgement, and a bare acknowledgement is not retransmitted by
@@ -413,8 +414,8 @@ impl Conn {
             rcv_shift: 0, snd_shift: 0, peer_ws: None, rcv_limit: RCV_BIG,
             ooo: [(0, 0); MAX_OOO], ooo_n: 0, gap_since_ms: 0,
             snd_mss: MSS_DEFAULT,
-            cwnd: 0, ssthresh: u32::MAX / 2, sending: Sending { acks: 0, bytes: 0, widest: 0, told: 0, timed_out: 0 },
-            dup_acks: 0, recover: 0, in_recovery: false, fast_retx: false,
+            cwnd: 0, ssthresh: u32::MAX / 2, sending: Sending { acks: 0, bytes: 0, widest: 0, told: 0, timed_out: 0, again: 0 },
+            dup_acks: 0, recover: 0, in_recovery: false, fast_retx: false, sack_ok: false, resend: Resend::none(),
             probe_at_ms: 0, probe_backoff_ms: 0,
             retx_at_ms: 0, retx_count: 0,
             srtt_ms: 0, rttvar_ms: 0, rto_ms: RTO_MIN_MS,
@@ -484,8 +485,24 @@ impl Conn {
     pub fn can_send(&self) -> bool {
         if !matches!(self.state, State::Established | State::CloseWait) { return false; }
         let sent_off = self.snd_nxt.wrapping_sub(self.snd_una) as usize;
-        let usable = (self.snd_wnd as usize).min(self.cwnd as usize);
-        sent_off < self.snd_len && usable > sent_off
+        (sent_off < self.snd_len && self.allowed() > 0) || self.lost_piece().is_some()
+    }
+
+    /// How much is on its way, for the congestion window: what is lost or held by the peer is not.
+    fn on_its_way(&self) -> usize { self.resend.on_its_way(self.snd_una, self.snd_nxt) as usize }
+
+    /// How much new data BOTH windows let go now. `snd_wnd` is what the receiver can hold; `cwnd` is what the path has been shown to
+    /// carry.
+    fn allowed(&self) -> usize {
+        let sent = self.snd_nxt.wrapping_sub(self.snd_una) as usize;
+        (self.snd_wnd as usize).saturating_sub(sent).min((self.cwnd as usize).saturating_sub(self.on_its_way()))
+    }
+
+    /// The next piece to send again, if the congestion window lets it go: with nothing on its way one always may.
+    fn lost_piece(&self) -> Option<(u32, usize)> {
+        let (at, n) = self.resend.piece(self.snd_una.wrapping_add(self.snd_len as u32), self.smss() as u32)?;
+        let out = self.on_its_way();
+        (out == 0 || self.fast_retx || out + n as usize <= self.cwnd as usize).then_some((at, n as usize))
     }
 
     /// Whether written data is waiting that has not been sent, whether or not the windows let it go now.
@@ -615,6 +632,9 @@ pub struct Seg<'a> {
     pub mss: Option<u16>,
     /// The peer's window-scale shift, when this is a SYN that carried the option (RFC 7323), at most 14.
     pub ws: Option<u8>,
+    /// A SYN whose sender takes word of what is held past a hole; and, on any other segment, that word: up to four ranges (RFC 2018).
+    pub sack_ok: bool,
+    pub sacks: [(u32, u32); 4],
     pub payload: &'a [u8],
 }
 
@@ -644,15 +664,13 @@ pub fn parse(f: &[u8]) -> Option<Seg<'_>> {
 
     let doff = ((f[t + 12] >> 4) as usize) * 4;
     if doff < TCP_LEN || t + doff > ip_end { return None; }
-    // The peer's maximum segment size, if it offered one. Only ever present on a SYN, so only ever
-    // looked for there - options on an ordinary segment are somebody else's extension and are
-    // skipped by `doff` above, which is the whole reason that field exists.
-    let (mss, ws) = if f[t + 13] & SYN != 0 && doff > TCP_LEN {
-        let opts = &f[t + TCP_LEN..t + doff];
-        (parse_mss(opts), parse_ws(opts))
-    } else {
-        (None, None)
-    };
+    // The peer's maximum segment size, if it offered one, its window scale, and whether it takes SACK: only ever present on a SYN, so
+    // only ever looked for there. On an ordinary segment the one option read is SACK itself.
+    let opts = &f[t + TCP_LEN..t + doff];
+    let syn = f[t + 13] & SYN != 0;
+    let (mss, ws) = if syn { (parse_mss(opts), parse_ws(opts)) } else { (None, None) };
+    let sack_ok = syn && find_opt(opts, 4, 2).is_some();
+    let sacks = if syn { [(0, 0); 4] } else { parse_sacks(opts) };
 
     let mut src_ip = [0u8; 4]; src_ip.copy_from_slice(&f[ETH_LEN + 12..ETH_LEN + 16]);
     let mut dst_ip = [0u8; 4]; dst_ip.copy_from_slice(&f[ETH_LEN + 16..ETH_LEN + 20]);
@@ -665,7 +683,7 @@ pub fn parse(f: &[u8]) -> Option<Seg<'_>> {
         ack: be32(&f[t + 8..t + 12]),
         flags: f[t + 13],
         wnd: be16(&f[t + 14..t + 16]),
-        mss, ws,
+        mss, ws, sack_ok, sacks,
         payload: &f[t + doff..ip_end],
     })
 }
@@ -749,6 +767,15 @@ fn parse_ws(opts: &[u8]) -> Option<u8> {
     find_opt(opts, 3, 3).map(|v| v[0].min(WS_MAX))
 }
 
+/// The ranges a SACK option tells, `(0, 0)` for each it does not.
+fn parse_sacks(opts: &[u8]) -> [(u32, u32); 4] {
+    let mut out = [(0, 0); 4];
+    if let Some(v) = (1..=4).rev().find_map(|n| find_opt(opts, 5, 2 + 8 * n)) {
+        for (o, b) in out.iter_mut().zip(v.chunks_exact(8)) { *o = (be32(&b[..4]), be32(&b[4..])); }
+    }
+    out
+}
+
 /// The value bytes of the option `kind` of length `len`, walking the list as `parse_mss` describes.
 fn find_opt(opts: &[u8], want: u8, want_len: usize) -> Option<&[u8]> {
     let mut i = 0;
@@ -779,19 +806,31 @@ fn find_opt(opts: &[u8], want: u8, want_len: usize) -> Option<&[u8]> {
 pub fn emit(out: &mut [u8], peer_mac: &[u8; 6], our_mac: &[u8; 6], our_ip: &[u8; 4],
             dst_ip: &[u8; 4], src_port: u16, dst_port: u16,
             seq: u32, ack: u32, flags: u8, wnd: u16, payload: &[u8]) -> usize {
-    emit_ws(out, peer_mac, our_mac, our_ip, dst_ip, src_port, dst_port, seq, ack, flags, wnd, None, payload)
+    emit_opts(out, peer_mac, our_mac, our_ip, dst_ip, src_port, dst_port, seq, ack, flags, wnd, &syn_opts(flags, None, false), payload)
 }
 
-/// [`emit`], with a window-scale option on a SYN when `ws` says one.
+/// The options of a segment, filled to a word: how many bytes of them count.
+struct Opts([u8; 40], usize);
+
+/// A SYN's options. Announcing our maximum segment size is not a nicety: a peer that receives no option must assume 536 (RFC 1122
+/// 4.2.2.6), so a stack that stays silent is asking every peer on the internet to talk to it in 536-byte pieces. We were silent.
+/// Then a window scale when `ws` says one, and with `sack` that we take word of what the peer holds past a hole.
+fn syn_opts(flags: u8, ws: Option<u8>, sack: bool) -> Opts {
+    let mut o = Opts([0; 40], 0);
+    if flags & SYN == 0 { return o; }
+    let mut put = |b: [u8; 4]| { o.0[o.1..o.1 + 4].copy_from_slice(&b); o.1 += 4; };
+    put([2, 4, (MSS >> 8) as u8, MSS as u8]);
+    if let Some(shift) = ws { put([1, 3, 3, shift]); }     // a No-Operation first, to a word boundary
+    if sack { put([1, 1, 4, 2]); }
+    o
+}
+
+/// [`emit`], with the options given.
 #[allow(clippy::too_many_arguments)]
-fn emit_ws(out: &mut [u8], peer_mac: &[u8; 6], our_mac: &[u8; 6], our_ip: &[u8; 4],
+fn emit_opts(out: &mut [u8], peer_mac: &[u8; 6], our_mac: &[u8; 6], our_ip: &[u8; 4],
            dst_ip: &[u8; 4], src_port: u16, dst_port: u16,
-           seq: u32, ack: u32, flags: u8, wnd: u16, ws: Option<u8>, payload: &[u8]) -> usize {
-    // A SYN, and only a SYN, carries our maximum segment size. Announcing it is not a nicety: a
-    // peer that receives no option must assume 536 (RFC 1122 §4.2.2.6), so a stack that stays silent
-    // is asking every peer on the internet to talk to it in 536-byte pieces. We were silent.
-    let ws = if flags & SYN != 0 { ws } else { None };
-    let opt_len = if flags & SYN != 0 { OPT_MSS_LEN } else { 0 } + if ws.is_some() { OPT_WS_LEN } else { 0 };
+           seq: u32, ack: u32, flags: u8, wnd: u16, opts: &Opts, payload: &[u8]) -> usize {
+    let opt_len = opts.1;
     let total = HDR + opt_len + payload.len();
     if total > out.len() || payload.len() > MSS { return 0; }
     for b in out[..total].iter_mut() { *b = 0; }
@@ -840,17 +879,7 @@ fn emit_ws(out: &mut [u8], peer_mac: &[u8; 6], our_mac: &[u8; 6], our_ip: &[u8; 
     out[t + 12] = (((TCP_LEN + opt_len) / 4) as u8) << 4;
     out[t + 13] = flags;
     out[t + 14] = (wnd >> 8) as u8; out[t + 15] = wnd as u8;
-    if flags & SYN != 0 {
-        out[t + 20] = 2;                                         // kind: maximum segment size
-        out[t + 21] = 4;                                         // length, including these two bytes
-        out[t + 22] = (MSS >> 8) as u8; out[t + 23] = MSS as u8;
-    }
-    if let Some(shift) = ws {
-        out[t + 24] = 1;                                         // No-Operation, to a word boundary
-        out[t + 25] = 3;                                         // kind: window scale
-        out[t + 26] = 3;                                         // length
-        out[t + 27] = shift;
-    }
+    out[t + TCP_LEN..t + TCP_LEN + opt_len].copy_from_slice(&opts.0[..opt_len]);
     out[t + TCP_LEN + opt_len..total].copy_from_slice(payload);
 
     let ck = tcp_checksum(our_ip, dst_ip, &out[t..total]);
@@ -892,6 +921,8 @@ pub struct Tcp {
     pub conns: [Conn; MAX_CONNS],
     /// Ports this machine answers on. See `Listener`.
     pub listeners: [Listener; MAX_LISTEN],
+    /// The driver's last answer had frames in it, so there may be more: no timer is judged before they are read.
+    pub more_to_read: bool,
     /// Ephemeral port allocator. Starts high to stay clear of anything well known.
     next_port: u16,
     /// Cycles per millisecond, or 0 when the clock is not calibrated. `backlog/not_required/27`: a deadline built
@@ -970,6 +1001,8 @@ pub struct Sending {
     /// Losses the peer's repeated acknowledgements told of, and those only the timer did.
     pub told: u32,
     pub timed_out: u32,
+    /// Segments sent again.
+    pub again: u32,
 }
 
 /// Where `net-stack`'s time goes while a connection is being read, in counter ticks, from its first read
@@ -1030,7 +1063,8 @@ impl Tcp {
         Tcp {
             conns: [const { Conn::free() }; MAX_CONNS],
             listeners: [Listener::free(); MAX_LISTEN],
-            next_port: 49152,
+            more_to_read: false,
+            next_port: PORT_FIRST + (now_tsc % PORT_SPAN as u64) as u16,
             cyc_per_ms: tsc_hz / 1000,
             base_tsc: now_tsc,
             warned_no_clock: false,
@@ -1249,7 +1283,7 @@ impl Tcp {
                    peer_mac: [u8; 6]) -> Option<usize> {
         let iss = (godspeed::driver::wait::ticks(ctx) as u32) ^ 0x5a5a_0000;
         let port = self.next_port;
-        self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
+        self.next_port = if self.next_port >= PORT_FIRST + PORT_SPAN - 1 { PORT_FIRST } else { self.next_port + 1 };
         let now = self.now_ms(ctx).unwrap_or(0);
         let i = self.free_slot()?;
         let c = &mut self.conns[i];
@@ -1540,6 +1574,36 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
         check(sg.seq == una, "the retransmission starts at the hole, not at snd_nxt", &mut pass, &mut fail);
     }
 
+    // ---- a SYN-ACK that was lost goes again when its timer runs out ----
+    // A clock of one tick a millisecond, so a timer set for 1 has run out.
+    t.reset(1000, 0);
+    t.listen(8080, 42);
+    let n = emit(&mut buf, &net.our_mac, &net.peer_mac, &peer, &net.our_ip, 55000, 8080, pseq, 0, SYN, 4096, &[]);
+    t.on_frame(ctx, &net, &buf[..n], &mut sink);
+    if let Some(k) = (0..MAX_CONNS).find(|&k| t.conns[k].state == State::SynReceived) {
+        t.poll_one(ctx, &net, k, &mut sink);
+        t.conns[k].retx_at_ms = 1;
+        let n = t.poll_one(ctx, &net, k, &mut sink);
+        check(parse(&sink[..n]).is_some_and(|sg| sg.flags & (SYN | ACK) == SYN | ACK),
+              "a SYN-ACK that was lost goes again", &mut pass, &mut fail);
+    }
+
+    // ---- two starts do not begin at the same port ----
+    let mut first = |now: u64| { t.reset(0, now); t.next_port };
+    check(first(1) != first(2) && first(u64::MAX) >= PORT_FIRST,
+          "a start begins at a port of its own", &mut pass, &mut fail);
+
+    // ---- losses, through the real state machine, against a peer that keeps what it gets ----
+    for (what, sack, lost, timeout, most) in [
+        ("five segments lost among twenty are all sent again within two round trips, told by SACK", true, 0b0100_1001_0010_0100u32, false, 2),
+        ("and with a peer that tells nothing, one a round trip", false, 0b0100_1001_0010_0100, false, 6),
+        ("a timeout with everything lost sends it all again as the window opens", true, 0xF_FFFF, true, 6),
+        ("and so with a peer that tells nothing", false, 0xF_FFFF, true, 6),
+    ] {
+        let trips = trips_to_recover(ctx, &mut t, &net, sack, lost, timeout);
+        check(trips.is_some_and(|n| n <= most), what, &mut pass, &mut fail);
+    }
+
     // A peer that offers NO option must leave us at the RFC 1122 default rather than our own 1460.
     t.reset(0, 0);
     {
@@ -1806,7 +1870,7 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
 
     // ---- window scaling (RFC 7323): offered on a SYN, read back, and the field scaled after it ----
     let mut buf = [0u8; 1600];
-    let n = emit_ws(&mut buf, &[1; 6], &[2; 6], &[10, 0, 0, 1], &[10, 0, 0, 2], 5000, 80, 7, 0, SYN, 0xffff, Some(3), &[]);
+    let n = emit_opts(&mut buf, &[1; 6], &[2; 6], &[10, 0, 0, 1], &[10, 0, 0, 2], 5000, 80, 7, 0, SYN, 0xffff, &syn_opts(SYN, Some(3), true), &[]);
     match parse(&buf[..n]) {
         Some(sg) => check(sg.ws == Some(3) && sg.mss == Some(MSS as u16), "a SYN carries the window scale and the MSS, and both parse",
                           &mut pass, &mut fail),
@@ -1874,6 +1938,78 @@ pub fn selftest(ctx: &ServiceContext, spare: &mut Option<godspeed::memory::Regio
 
 // ── Congestion control (RFC 5681) ──────────────────────────────────────────────────────────────
 
+/// The self-test's peer: twenty segments of 100 bytes go out, those in `lost` do not arrive the first time, and it answers each that does as a
+/// real one would. How many round trips until all is acknowledged, or `None` past thirty.
+fn trips_to_recover(ctx: &ServiceContext, t: &mut Tcp, net: &Net, sack: bool, lost: u32, timeout: bool) -> Option<u32> {
+    const N: usize = 20;
+    let (peer, pseq) = ([10, 0, 0, 2], 0x5000_0000u32);
+    let (mut buf, mut out, mut sink) = ([0u8; 1600], [0u8; 1600], [0u8; 1600]);
+    t.reset(0, 0);
+    let i = t.connect(ctx, 7, peer, 80, net.peer_mac)?;
+    let (port, first) = (t.conns[i].local_port, t.conns[i].snd_nxt);
+    let mut say = |t: &mut Tcp, flags: u8, seq: u32, ack: u32, opts: &Opts| {
+        let n = emit_opts(&mut buf, &net.our_mac, &net.peer_mac, &peer, &net.our_ip, 80, port, seq, ack, flags, 60000, opts, &[]);
+        t.on_frame(ctx, net, &buf[..n], &mut sink);
+    };
+    say(t, SYN | ACK, pseq, first, &syn_opts(SYN, None, sack));
+    (t.conns[i].snd_mss, t.conns[i].cwnd) = (100, (N * 100) as u32);
+    if t.write(7, &[0x42; N * 100]) != N * 100 { return None; }
+    let mut have = [false; N];
+    let mut came = [false; N];
+    for trip in 0..30 {
+        let mut now = [0usize; 64];
+        let mut n = 0;
+        loop {
+            let len = t.poll_one(ctx, net, i, &mut out);
+            if len == 0 || n == now.len() { break; }
+            let Some(sg) = parse(&out[..len]).filter(|sg| !sg.payload.is_empty()) else { continue };
+            now[n] = sg.seq.wrapping_sub(first) as usize / 100;
+            n += 1;
+        }
+        for &k in &now[..n] {
+            let gone = !core::mem::replace(came.get_mut(k)?, true) && lost >> k & 1 == 1;
+            if gone { continue; }
+            have[k] = true;
+            // The range just added to first, as RFC 2018 has it, and then the others.
+            let next = have.iter().position(|h| !h).unwrap_or(N);
+            let mut o = Opts([0; 40], 0);
+            if sack {
+                let run = |k: usize| {
+                    let a = (0..=k).rev().take_while(|&x| have[x]).last().unwrap_or(k);
+                    (a, (k..N).take_while(|&x| have[x]).last().unwrap_or(k) + 1)
+                };
+                let (mut told, mut at) = (0, N);
+                let mut tell = |(a, b): (usize, usize)| {
+                    if a > next && told < 4 {
+                        let from = 4 + told * 8;
+                        o.0[from..from + 4].copy_from_slice(&first.wrapping_add(a as u32 * 100).to_be_bytes());
+                        o.0[from + 4..from + 8].copy_from_slice(&first.wrapping_add(b as u32 * 100).to_be_bytes());
+                        told += 1;
+                    }
+                };
+                tell(run(k));
+                while at > 0 {
+                    at -= 1;
+                    if have[at] {
+                        let r = run(at);
+                        if r != run(k) { tell(r); }
+                        at = r.0;
+                    }
+                }
+                if told > 0 {
+                    o.0[..4].copy_from_slice(&[1, 1, 5, 2 + 8 * told as u8]);
+                    o.1 = 4 + 8 * told;
+                }
+            }
+            say(t, ACK, pseq.wrapping_add(1), first.wrapping_add(next as u32 * 100), &o);
+        }
+        if t.conns[i].snd_una == t.conns[i].snd_nxt { return Some(trip); }
+        // The self-test's clock stands still, so the timer is run out by hand.
+        if timeout && trip == 0 { t.conns[i].timed_out(); }
+    }
+    None
+}
+
 /// Segments one acknowledgement counts for at most: RFC 9406 4.2, for a sender that does not space its segments out.
 const ACKED_MOST: u32 = 8;
 
@@ -1911,6 +2047,44 @@ impl Conn {
             let inc = (s.saturating_mul(acked) / self.cwnd.max(1)).max(1);
             self.cwnd = self.cwnd.saturating_add(inc);
         }
+    }
+
+    /// Nothing was acknowledged in time (RFC 5681 3.1). Everything sent goes again as the window opens from one segment: before
+    /// 2026-12-30 only the first segment did, and each further hole waited for the timer to run out once more.
+    fn timed_out(&mut self) {
+        self.cc_lost(self.snd_nxt.wrapping_sub(self.snd_una));
+        self.sending.timed_out += 1;
+        self.cwnd = self.smss() as u32;
+        self.dup_acks = 0;
+        self.in_recovery = false;
+        self.fast_retx = false;
+        self.resend.timed_out(self.snd_una, self.snd_nxt);
+    }
+
+    /// Send a lost piece again.
+    fn send_again(&mut self, net: &Net, now: u64, (at, n): (u32, usize), out: &mut [u8]) -> usize {
+        let from = at.wrapping_sub(self.snd_una) as usize;
+        let mut tmp = [0u8; MSS];
+        tmp[..n].copy_from_slice(&self.snd_arena()[from..from + n]);
+        self.resend.sent(at.wrapping_add(n as u32));
+        self.sending.again += 1;
+        self.rtt_timing = false;              // Karn: a resent segment cannot be timed
+        if self.retx_at_ms == 0 { self.retx_at_ms = now + self.rto_ms; }
+        let w = self.adv(false);
+        emit(out, &self.peer_mac, &net.our_mac, &net.our_ip, &self.remote_ip,
+             self.local_port, self.remote_port, at, self.rcv_nxt, ACK | PSH, w, &tmp[..n])
+    }
+
+    /// The peer has told of a loss: halve the window once for all that is on its way, and send the first missing piece at once.
+    fn recover_now(&mut self) {
+        let s = self.smss() as u32;
+        self.cc_lost(self.snd_nxt.wrapping_sub(self.snd_una));
+        self.recover = self.snd_nxt;
+        self.in_recovery = true;
+        self.sending.told += 1;
+        self.cwnd = if self.sack_ok { self.ssthresh } else { self.ssthresh.saturating_add(3 * s) };
+        self.resend.first_is_lost(self.snd_una, s, self.snd_nxt);
+        self.fast_retx = true;
     }
 
     /// Loss: halve what we believe the path carries, with a floor of two segments (RFC 5681 3.1).
@@ -2082,6 +2256,7 @@ impl Tcp {
             let iss = (godspeed::driver::wait::ticks(ctx) as u32) ^ 0x7a7a_0000;
             let mss = seg.mss;
             let ws = seg.ws;
+            let sack_ok = seg.sack_ok;
             let wnd = seg.wnd;
             let sseq = seg.seq;
             let i = match self.free_slot() {
@@ -2103,6 +2278,7 @@ impl Tcp {
             let c = &mut self.conns[i];
             c.reset();
             c.accepted = true;
+            c.sack_ok = sack_ok;
             c.peer_mac = pmac;
             c.local_port = lp;
             c.remote_ip = rip;
@@ -2167,6 +2343,8 @@ impl Tcp {
                     return 0;
                 }
                 c.snd_una = seg.ack;
+                c.resend = Resend::at(seg.ack);
+                c.sack_ok = seg.sack_ok;
                 c.rcv_nxt = seg.seq.wrapping_add(1);
                 c.snd_wnd = seg.wnd as u32;            // a SYN's window is never scaled
                 // Our SYN offered a scale; it is in force only if the answer carries one too (RFC 7323 2.2).
@@ -2204,6 +2382,7 @@ impl Tcp {
             // our SYN consumed; anything else is for a connection we do not have.
             if seg.flags & ACK != 0 && seg.ack == c.snd_nxt {
                 c.snd_una = seg.ack;
+                c.resend = Resend::at(seg.ack);
                 c.snd_wnd = c.peer_window(seg.wnd, false);
                 c.state = State::Established;
                 c.retx_at_ms = 0;
@@ -2245,6 +2424,7 @@ impl Tcp {
                         c.snd_len -= data_acked;
                     }
                     c.snd_una = seg.ack;
+                    c.resend.advanced(seg.ack);
                     c.sending.acks = c.sending.acks.wrapping_add(1);
                     c.sending.bytes += data_acked as u64;
                     c.retx_count = 0;
@@ -2266,7 +2446,8 @@ impl Tcp {
                         } else {
                             // A partial acknowledgement: the next hole is now at `snd_una`, so
                             // retransmit from there immediately rather than waiting out the timer.
-                            c.fast_retx = true;
+                            c.resend.first_is_lost(seg.ack, c.smss() as u32, c.snd_nxt);
+                            if !c.sack_ok { c.fast_retx = true; }
                         }
                     } else {
                         c.cc_acked(acked as u32);
@@ -2313,23 +2494,25 @@ impl Tcp {
                     c.dup_acks = c.dup_acks.saturating_add(1);
                     if c.in_recovery {
                         // Each further duplicate is one segment that has LEFT the network, so the
-                        // window may open by one to keep data flowing during recovery.
+                        // window may open by one to keep data flowing during recovery. A peer that says
+                        // what it holds is counted by that instead (`on_its_way`).
                         let s = c.smss() as u32;
-                        c.cwnd = c.cwnd.saturating_add(s);
-                    } else if c.dup_acks == 3 {
+                        if !c.sack_ok { c.cwnd = c.cwnd.saturating_add(s); }
+                    } else if c.dup_acks == 3 && !c.resend.is_after_timeout() {
                         // FAST RETRANSMIT. Three duplicates is the point at which reordering stops
                         // being the likelier explanation, and waiting for the retransmission timer
                         // costs at least RTO_MIN_MS for something the peer has already told us
                         // about. This is the single largest practical win in this whole change on a
                         // link that drops anything.
-                        let inflight = c.snd_nxt.wrapping_sub(c.snd_una);
-                        c.cc_lost(inflight);
-                        c.recover = c.snd_nxt;
-                        c.in_recovery = true;
-                        c.sending.told += 1;
-                        c.cwnd = c.ssthresh.saturating_add(3 * c.smss() as u32);
-                        c.fast_retx = true;
+                        c.recover_now();
                     }
+                }
+                // WHAT THE PEER HOLDS PAST A HOLE. More than two segments' worth of it says that the hole is a loss and
+                // not a segment overtaken (RFC 6675), without waiting for three acknowledgements that look alike.
+                if c.sack_ok {
+                    for &(from, to) in &seg.sacks { c.resend.hold(c.snd_una, c.snd_nxt, from, to); }
+                    let lost = c.resend.judge(c.snd_una, c.smss() as u32);
+                    if lost && !c.in_recovery && !c.resend.is_after_timeout() { c.recover_now(); }
                 }
                 c.snd_wnd = c.peer_window(seg.wnd, seg.flags & SYN != 0);
             }
@@ -2448,22 +2631,19 @@ impl Tcp {
         // the retransmission counter. This is not a timeout and must not be counted as one, or a
         // link that reorders would close a healthy connection on `MAX_RETX`.
         if c.fast_retx {
+            // Without SACK the hole at `snd_una` goes again each time, whatever went before.
+            if !c.sack_ok { c.resend.again_from(c.snd_una); }
+            let piece = c.lost_piece();
             c.fast_retx = false;
-            if c.snd_len > 0 {
-                let n = c.snd_len.min(c.smss());
-                let mut tmp = [0u8; MSS];
-                tmp[..n].copy_from_slice(&c.snd_arena()[..n]);
-                let w = c.adv(false);
-                c.rtt_timing = false;              // Karn: a resent segment cannot be timed
-                if c.retx_at_ms == 0 { c.retx_at_ms = now + c.rto_ms; }
-                return emit(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
-                            c.local_port, c.remote_port, c.snd_una, c.rcv_nxt,
-                            ACK | PSH, w, &tmp[..n]);
-            }
+            if let Some(piece) = piece { return c.send_again(net, now, piece, out); }
         }
 
         // ---- retransmission ----
-        if has_clock && c.retx_at_ms != 0 && now >= c.retx_at_ms {
+        //
+        // NOT WHILE FRAMES WAIT TO BE READ: the acknowledgement may be among them. For one timeout more at the most.
+        // Nor for a SYN-ACK, which is below: taken here, its timer was used up and nothing was sent (`backlog/fixed/215`).
+        let due = if self.more_to_read { c.retx_at_ms + c.rto_ms } else { c.retx_at_ms };
+        if c.state != State::SynReceived && has_clock && c.retx_at_ms != 0 && now >= due {
             c.retx_count += 1;
             if c.retx_count > MAX_RETX {
                 c.fault = Fault::RetxExhausted;
@@ -2480,29 +2660,15 @@ impl Tcp {
             // window collapses to ONE segment and slow start begins again. Fast recovery, if it was
             // running, is abandoned - the duplicate acknowledgements it was built on have stopped
             // arriving, which is what the timeout means.
-            let inflight = c.snd_nxt.wrapping_sub(c.snd_una);
-            c.cc_lost(inflight);
-            c.sending.timed_out += 1;
-            c.cwnd = c.smss() as u32;
-            c.dup_acks = 0;
-            c.in_recovery = false;
-            c.fast_retx = false;
+            c.timed_out();
 
             if c.state == State::SynSent {
                 let w = c.adv(true);
                 let ws = c.our_ws();
-                return emit_ws(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
-                               c.local_port, c.remote_port, c.iss, 0, SYN, w, Some(ws), &[]);
+                return emit_opts(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
+                               c.local_port, c.remote_port, c.iss, 0, SYN, w, &syn_opts(SYN, Some(ws), true), &[]);
             }
-            if c.snd_len > 0 {
-                let n = c.snd_len.min(c.smss());
-                let mut tmp = [0u8; MSS];
-                tmp[..n].copy_from_slice(&c.snd_arena()[..n]);
-                let w = c.adv(false);
-                return emit(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
-                            c.local_port, c.remote_port, c.snd_una, c.rcv_nxt,
-                            ACK | PSH, w, &tmp[..n]);
-            }
+            if let Some(piece) = c.lost_piece() { return c.send_again(net, now, piece, out); }
             // Nothing buffered, so the unacknowledged thing is our FIN.
             if matches!(c.state, State::FinWait1 | State::LastAck) {
                 let w = c.adv(false);
@@ -2533,8 +2699,8 @@ impl Tcp {
             c.ack_due = false;
             let w = c.adv(true);
             let ws = c.peer_ws.map(|_| c.rcv_shift);
-            return emit_ws(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
-                           c.local_port, c.remote_port, c.iss, c.rcv_nxt, SYN | ACK, w, ws, &[]);
+            return emit_opts(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
+                           c.local_port, c.remote_port, c.iss, c.rcv_nxt, SYN | ACK, w, &syn_opts(SYN, ws, c.sack_ok), &[]);
         }
 
         // ---- the acknowledgement owed from the last inbound segment ----
@@ -2580,17 +2746,17 @@ impl Tcp {
             }
         }
 
+        // ---- the pieces that are lost, one after the other, as far as the congestion window goes ----
+        if let Some(piece) = c.lost_piece() { return c.send_again(net, now, piece, out); }
+
         if !matches!(c.state, State::Established | State::CloseWait) { return 0; }
 
         // ---- new data, within the peer's window ----
         let sent_off = c.snd_nxt.wrapping_sub(c.snd_una) as usize;
         if sent_off < c.snd_len {
-            let inflight = sent_off;
-            // BOTH windows. `snd_wnd` is what the receiver can hold; `cwnd` is what the path has
-            // been shown to carry. Sending by the receiver's alone is what this stack did, and it
-            // means answering the first window by putting all of it on the wire at once.
-            let usable = (c.snd_wnd as usize).min(c.cwnd as usize);
-            let allowed = usable.saturating_sub(inflight);
+            // Sending by the receiver's window alone is what this stack did, and it means answering the first
+            // window by putting all of it on the wire at once.
+            let allowed = c.allowed();
             if allowed > 0 {
                 c.probe_at_ms = 0;
                 let n = (c.snd_len - sent_off).min(c.smss()).min(allowed);
@@ -2675,8 +2841,8 @@ impl Tcp {
         c.rtt_timed_at_ms = now;
         let w = c.adv(true);
         let ws = c.our_ws();
-        emit_ws(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
-                c.local_port, c.remote_port, c.iss, 0, SYN, w, Some(ws), &[])
+        emit_opts(out, &c.peer_mac, &net.our_mac, &net.our_ip, &c.remote_ip,
+                c.local_port, c.remote_port, c.iss, 0, SYN, w, &syn_opts(SYN, Some(ws), true), &[])
     }
 
     /// Say once, loudly, that timers are inert. `backlog/not_required/27`: without a calibrated clock a deadline

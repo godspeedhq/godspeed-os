@@ -20,10 +20,26 @@ The window grew by one segment for each acknowledgement. A receiver that takes m
 slowly. It counts the bytes now, eight segments at most for one acknowledgement (RFC 9406 4.2). Over WiFi the mean of six uploads was 2.6 MiB/s before and of the
 eight after 4.1. The runs vary a good deal, so that is a direction and not a figure.
 
+**The peer says what it holds, and every lost piece goes at once** (SACK, RFC 2018 and RFC 6675; `services/net-stack/src/resend.rs`, `docs/tcp-design.md`).
+After a timeout everything goes again as the window opens, where one piece went and the timer was waited for once more. And a timer is not judged while the
+driver still has frames to read. The self-test loses five segments of twenty, and then all of them, and counts the round trips; without SACK read, or with only
+the first piece sent again, it fails.
+
+The same 8 MiB file sent over WiFi to a far server on the X201, twelve times each, three of one and three of the other in turns:
+
+| | Before | After |
+|---|---|---|
+| Mean | 2.6 MiB/s | 3.3 |
+| Middle | 2.3 | 2.8 |
+| Worst | 1.0 | 1.4 |
+| Timeouts in all | 11 | 1 |
+
+Just before those, the old one took 64 seconds for one of them, 127 KiB/s.
+
 ## Open
 
-- **One missing piece a round trip.** After a loss, the sender learns of the next hole only when the one before is filled. The peer could say what it
-  has (SACK, RFC 2018 and RFC 6675); `net-stack` neither offers that nor reads it. Several pieces lost together cost as many round trips.
+- **The first loss comes at the same place.** With either one the widest window was 148 KiB in seven of the 24 and 528 KiB in two, and mostly one single
+  segment had to go again. Loss on the air does not choose its place, so something fills up or lets go of a frame there. An upload that loses nothing runs at 5 to
+  6 MiB/s, and one that does at 2 to 3, so this is now the larger half.
 - **The window opens until something is lost.** Leaving slow start when the round trip grows (RFC 9406) would lose less in the first place.
-- **A timeout that was none.** Seen twice: nothing acknowledged for 200 ms, and the acknowledgement in the very poll in which the timer was found to have
-  run out. What has come should be read before the timer is judged.
+- **As a receiver `net-stack` tells no ranges**, so a sender to us still learns of one hole a round trip.
