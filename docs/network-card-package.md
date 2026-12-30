@@ -64,7 +64,8 @@ answer is kept in the package's grant as `network`, and the supervisor starts no
 A card with a DMA arena is asked about that too, as now.
 
 It is also asked of any package, of any kind, whose contract may send to a service that hands out frames (`nic-driver`, `dwc2`, `wifi-driver`,
-`wifi-usb`): such a package needs no card to read the network. And the package that answers for a card is `nic-driver`'s to ask and nobody else's: the
+`wifi-usb`): such a package needs no card to read the network. On a Raspberry Pi 2 that is every driver of a USB device,
+since its USB host is also its network card. And the package that answers for a card is `nic-driver`'s to ask and nobody else's: the
 supervisor does not start another package that may send to it, whichever of the two comes second. That one is a refusal and not a question, because there
 is no use for it: a program that wants the network asks `net-stack`.
 

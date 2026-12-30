@@ -167,14 +167,22 @@ impl Contract {
     /// Could it see what the machine sends and receives? A driver of a PCI device of the network class (0x02) or of a network
     /// device kind, one that says it answers for a card, and ANY package that may send to one of [`FRAME_SERVICES`], which hand
     /// frames to whoever asks. The operator is asked about it by a question of its own.
-    pub fn sees_network(&self) -> bool {
+    fn sees_network(&self) -> bool {
         use godspeed_supcmd::hwclass;
         self.net_frames || self.pci_class.is_some_and(|c| c >> 16 == 0x02)
-            || self.device_kind.is_some_and(|(k, _)| k == hwclass::NIC || k == hwclass::WIFI_SDIO)
+            || self.device_kind.is_some_and(|(k, _)| k == hwclass::NIC || k == hwclass::WIFI_SDIO || k == hwclass::DWC2)
             || self.peers().any(|p| FRAME_SERVICES.contains(&p))
     }
     pub fn peers(&self) -> impl Iterator<Item = &str> {
         (0..self.np).map(move |i| core::str::from_utf8(&self.peers[i][..self.lens[i] as usize]).unwrap_or(""))
+    }
+}
+
+impl Checked {
+    /// [`Contract::sees_network`], and what the MACHINE adds to it: a USB driver is given its host to send to, and the Pi 2's host
+    /// (`dwc2`, the one ARMv7 board's) is also that board's network card.
+    pub fn sees_network(&self) -> bool {
+        self.contract.sees_network() || (self.contract.usb.is_some() && self.arch.starts_with("armv7"))
     }
 }
 
@@ -557,6 +565,10 @@ pub fn package(ctx: &ServiceContext, publisher: &str, name: &str, version: &str,
     }
     if requested.net_frames && !(man.kind == Kind::Driver && requested.receives) {
         return Err(text(format_args!("its contract says net_frames, answering for a network card - that is a driver's, and it needs ipc_receive to be asked on")));
+    }
+    // `nic-driver` is put in front of a card on the bus. A USB one would be carried by nobody, and not known for what it is.
+    if requested.net_frames && requested.usb.is_some() {
+        return Err(text(format_args!("its contract says net_frames and names a USB device - a package can carry the network only from a card that is not on USB")));
     }
     if requested.usb_class.is_some() {
         return Err(text(format_args!("its contract asks for hw_usb_class, the USB disk the system keeps its files on - that is the system's storage driver's alone, and no package is given it")));

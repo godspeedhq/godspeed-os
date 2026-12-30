@@ -838,7 +838,7 @@ impl Installed {
                 continue;
             }
             if p == NETWORK_GRANT {
-                if !checked.contract.sees_network() {
+                if !checked.sees_network() {
                     return Err(text(format_args!("its grant lets it reach the network card, and its contract asks for nothing that does")));
                 }
                 network = true;
@@ -861,12 +861,19 @@ impl Installed {
             if !console { return Err(text(format_args!("it is an app, and its grant does not give it the console"))); }
             req.flags |= SPAWN_FLAG_REQ_CONSOLE;
         }
-        if checked.contract.sees_network() && !network {
+        if checked.sees_network() && !network {
             return Err(text(format_args!("it reaches the network card, and its grant does not allow that - `godspeed install {}` asks", pkg)));
         }
         // THE PACKAGE THAT ANSWERS FOR A CARD IS ASKED BY [`LINK`] ALONE. Any other would be given frames that are not its own, and
         // could send as the machine, and its operator was asked only whether it may send to a package. Refused whichever of the two
         // starts second.
+        // One found running whose package could not be read (`adopt_device`) is not known to be harmless, so it counts as either.
+        if let Some(p) = checked.contract.peers().find(|p| self.find(p).and_then(|i| self.e[i]).is_some_and(|e| e.unread && alive(ctx, e.name()))) {
+            return Err(text(format_args!("its contract sends to {}, whose package could not be read to say whether it carries the network", p)));
+        }
+        if let Some(other) = self.e.iter().flatten().find(|x| checked.contract.net_frames && x.name() != pkg && x.unread && alive(ctx, x.name())) {
+            return Err(text(format_args!("it carries the network, and the package of {}, which runs, could not be read to say whether it may send to it", other.name())));
+        }
         if let Some(p) = checked.contract.peers().find(|p| self.find(p).and_then(|i| self.e[i]).and_then(|e| e.device).is_some_and(|d| d.frames)) {
             return Err(text(format_args!("its contract sends to {}, which carries the network, and only `{}` may ask that one", p, LINK)));
         }
