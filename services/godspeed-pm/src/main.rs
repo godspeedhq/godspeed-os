@@ -1071,7 +1071,7 @@ pub(crate) fn failure(f: &https::Fail, folder: &str, clock: &str) -> (&'static s
                 CertProblem::UnknownIssuer => cell(format_args!("the certificate does not reach any root in {}", folder)),
                 CertProblem::NameMismatch => cell(format_args!("the certificate is for another name")),
                 CertProblem::UnsupportedAlgorithm => cell(format_args!("the certificate is not ECDSA P-256 or P-384, which is all this client checks")),
-                CertProblem::WrongCode => cell(format_args!("the code does not match: this is NOT the machine you were given, and nothing was fetched")),
+                CertProblem::WrongCode => cell(format_args!("the code does not match: this is NOT the machine you were given, and nothing was fetched. (A machine reached by an address other than its own does not match either.)")),
                 CertProblem::BadRoot => cell(format_args!("a file in {} is not a certificate", folder)),
                 other => cell(format_args!("the certificate was refused: {:?}", other)),
             },

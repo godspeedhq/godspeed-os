@@ -155,9 +155,13 @@ pub enum Ask {
 /// A name is refused. A web page open in a browser on this network can have its own name point at this machine, and
 /// would then read what is served here and send it anywhere. It cannot do that to an address, and an address is what
 /// `serve` prints.
+///
+/// Only a line that is here whole is read. One cut short where the caller's buffer ended could be the first part of a name
+/// (`192.0.2.10` of `192.0.2.10.example.com`), and whoever wrote the link chose where that falls.
 pub fn host_is_address(req: &[u8]) -> Option<bool> {
     let mut seen = None;
-    for line in req.split(|&c| c == b'\n').skip(1) {
+    for line in req.split_inclusive(|&c| c == b'\n').skip(1) {
+        let Some(line) = line.strip_suffix(b"\n") else { break };
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() { break; }
         let Some(i) = line.iter().position(|&c| c == b':') else { continue };
@@ -484,6 +488,10 @@ mod tests {
             assert_eq!(host(h), Some(false), "{h}");
         }
         assert_eq!(host("User-Agent: old"), None);
+        let whole = b"GET / HTTP/1.1\r\nHost: 192.0.2.10.example.com\r\n\r\n";
+        for n in 0..whole.len() {
+            assert_ne!(host_is_address(&whole[..n]), Some(true), "cut at {n}");
+        }
         assert_eq!(host_is_address(b"GET /Host: example.com HTTP/1.0\r\n\r\n"), None);
     }
 

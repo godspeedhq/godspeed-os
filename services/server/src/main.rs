@@ -26,6 +26,8 @@ const ASK_MS: u64 = 2_000;
 /// The longest a request may take to arrive once it has begun, and its longest.
 const ASK_WHOLE_MS: u64 = 10_000;
 const ASK_BYTES: usize = 16 * 1024;
+/// How much of it is read: its first line, and its `Host`, which a browser sends next.
+const ASK_KEPT: usize = 2048;
 /// A file on its way that has not moved for this long is given up.
 const STALLED_MS: u64 = 20_000;
 /// The least a machine must take in that time, 10 KiB/s: one request is answered at a time, so a reader that took a byte
@@ -316,6 +318,9 @@ impl<'n, 'a: 'n> Talk<'_, '_, '_, 'n, 'a> {
     /// What has come in, as its place in `inbox`: an empty one when that is nothing yet, `None` when there will be no more.
     fn take(&mut self) -> Option<core::ops::Range<usize>> {
         loop {
+            // Here, and not only where the request is read: what comes before the keys are agreed on, and a record a byte at a
+            // time, never get that far.
+            if self.too_long() { return None; }
             let need = match (&self.secure, self.have) {
                 (None, _) => { self.have = 0; self.inbox.len() }
                 (Some(_), 0..5) => 5,
@@ -401,8 +406,14 @@ impl<'n, 'a: 'n> Talk<'_, '_, '_, 'n, 'a> {
         }
     }
 
-    /// The request, its first line kept in `line`. `None` when none came, or not a whole one.
-    fn asked(&mut self, line: &mut [u8; 1024]) -> Option<usize> {
+    /// Whether the other end has sent too much, or taken too long, for a request or for agreeing on keys.
+    fn too_long(&self) -> bool {
+        let ms = gs::driver::wait::counter_ms(self.ctx).saturating_sub(self.since);
+        self.heard > ASK_BYTES || ms > if self.heard == 0 { ASK_MS } else { ASK_WHOLE_MS }
+    }
+
+    /// The request, as much of it as `line` holds. `None` when none came, or not a whole one.
+    fn asked(&mut self, line: &mut [u8; ASK_KEPT]) -> Option<usize> {
         let (mut kept, mut end) = (0, wire::End::default());
         loop {
             let got = self.take()?;
@@ -411,8 +422,6 @@ impl<'n, 'a: 'n> Talk<'_, '_, '_, 'n, 'a> {
                 if kept < line.len() { line[kept] = c; kept += 1; }
                 if end.at(c) { return Some(kept); }
             }
-            let ms = gs::driver::wait::counter_ms(self.ctx).saturating_sub(self.since);
-            if self.heard > ASK_BYTES || ms > if self.heard == 0 { ASK_MS } else { ASK_WHOLE_MS } { return None; }
             if none {
                 if self.conn.peer_done().unwrap_or(true) { return None; }
                 gs::task::sleep_quantum(self.ctx);
@@ -439,7 +448,7 @@ impl<'n, 'a: 'n> Talk<'_, '_, '_, 'n, 'a> {
 
     fn answer(&mut self, fs: &mut gs::fs::Fs) {
         let who = self.who;
-        let mut line = [0u8; 1024];
+        let mut line = [0u8; ASK_KEPT];
         let Some(n) = self.asked(&mut line) else { return };
         let mut asked = [0u8; PATH_MAX];
         let ask = wire::ask(&line[..n], &mut asked);

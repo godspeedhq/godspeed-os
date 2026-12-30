@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `cargo run --example answer <port> <bytes>`: the server half on this computer, for other people's clients.
-//! It prints the code first, then a line for each connection.
+//! `cargo run --example answer <port> <bytes> [address]`: the server half on this computer, for other people's
+//! clients, and for `osdev test serve`. It prints the code first, for the address it is reached at (127.0.0.1 if left out), then a line for each connection.
 use godspeed_tls::{client::Event, identity::Identity, server::{client_record_len, Server, FLIGHT_MAX}};
 use std::io::{Read, Write};
 use std::hash::{BuildHasher, Hasher};
@@ -41,7 +41,8 @@ fn talk(id: &Identity, s: &mut std::net::TcpStream, body: &[u8]) -> Result<(), S
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let body: Vec<u8> = (0..a[2].parse::<usize>().unwrap()).map(|k| (k * 31 + k / 997) as u8).collect();
-    let id = Identity::new(&random(), random()[..16].try_into().unwrap(), [127, 0, 0, 1]).unwrap();
+    let ip: std::net::Ipv4Addr = a.get(3).map_or("127.0.0.1", |s| s.as_str()).parse().unwrap();
+    let id = Identity::new(&random(), random()[..16].try_into().unwrap(), ip.octets()).unwrap();
     println!("{}", String::from_utf8_lossy(&id.code()));
     std::fs::write("answer.der", id.certificate()).unwrap();
     std::fs::write("answer.body", &body).unwrap();

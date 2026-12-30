@@ -53,6 +53,7 @@ pub struct Identity {
     cert: [u8; CERTIFICATE_MAX],
     cert_len: usize,
     spki: [u8; SPKI_LEN],
+    ip: [u8; 4],
 }
 
 impl Identity {
@@ -104,7 +105,7 @@ impl Identity {
         c.put(&[0x03, sig_len as u8 + 1, 0])?;
         c.put(&sig[..sig_len])?;
         let cert_len = c.len();
-        Ok(Self { key, cert, cert_len, spki })
+        Ok(Self { key, cert, cert_len, spki, ip })
     }
 
     /// The certificate, DER.
@@ -112,9 +113,9 @@ impl Identity {
         &self.cert[..self.cert_len]
     }
 
-    /// This key's code, [`CODE_LEN`] letters. It takes [`CODE_ROUNDS`] hashes.
+    /// This key's code at this address, [`CODE_LEN`] letters. It takes [`CODE_ROUNDS`] hashes.
     pub fn code(&self) -> [u8; CODE_LEN] {
-        code_of(&self.spki)
+        code_of(&self.spki, self.ip)
     }
 
     /// A signature by this key over `message` (ECDSA P-256 with SHA-256, DER), into `out`: its length.
@@ -146,8 +147,10 @@ fn key_in(cert: &[u8]) -> Option<[u8; SPKI_LEN]> {
     cert.get(at..at + SPKI_LEN)?.try_into().ok()
 }
 
-fn code_of(spki: &[u8; SPKI_LEN]) -> [u8; CODE_LEN] {
-    let mut h: [u8; 32] = Sha256::new().chain_update(b"godspeed serve code 1").chain_update(spki).finalize().into();
+/// The address goes in with the key, so that work done beforehand to find another key with some code is of use against
+/// one address, and not against every machine there is.
+fn code_of(spki: &[u8; SPKI_LEN], ip: [u8; 4]) -> [u8; CODE_LEN] {
+    let mut h: [u8; 32] = Sha256::new().chain_update(b"godspeed serve code 2").chain_update(ip).chain_update(spki).finalize().into();
     for _ in 1..CODE_ROUNDS {
         h = Sha256::new().chain_update(h).chain_update(spki).finalize().into();
     }
@@ -167,16 +170,18 @@ pub fn code_matches(typed: &str, code: &[u8; CODE_LEN]) -> bool {
     code.iter().all(|&c| letters.next() == Some(c)) && letters.next().is_none()
 }
 
-/// A [`ServerVerifier`] for a server known by its code alone: the certificate's key must have it, and must have signed
-/// this handshake. Nothing else in the certificate is looked at, since anybody can write one.
+/// A [`ServerVerifier`] for a server known by its code alone: the certificate's key must have it, at the address the
+/// connection goes to, and must have signed this handshake. Nothing else in the certificate is looked at, since anybody can write one.
 pub struct CodeVerifier<'c> {
     typed: &'c str,
+    ip: [u8; 4],
     key: Option<VerifyingKey>,
 }
 
 impl<'c> CodeVerifier<'c> {
-    pub fn new(typed: &'c str) -> Self {
-        Self { typed, key: None }
+    /// `ip` is the address connected to, never one the server says.
+    pub fn new(typed: &'c str, ip: [u8; 4]) -> Self {
+        Self { typed, ip, key: None }
     }
 }
 
@@ -185,7 +190,7 @@ impl ServerVerifier for CodeVerifier<'_> {
         self.key = None;
         let refused = |why| TlsError::CertificateRejected(why);
         let spki = key_in(chain.leaf()).ok_or(refused(CertProblem::Malformed))?;
-        if !code_matches(self.typed, &code_of(&spki)) {
+        if !code_matches(self.typed, &code_of(&spki, self.ip)) {
             return Err(refused(CertProblem::WrongCode));
         }
         let key = VerifyingKey::from_sec1_bytes(&spki[SPKI_HEAD.len() - 1..]).map_err(|_| refused(CertProblem::Malformed))?;

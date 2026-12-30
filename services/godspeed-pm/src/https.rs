@@ -172,7 +172,7 @@ pub fn session<T>(ctx: &ServiceContext, host: &str, port: u16, known: Known<'_>,
     let result = {
         let (server_name, verifier) = match known {
             Known::Name { roots, now } => (Some(host), Check::Name(WebPkiVerifier::new(roots, host, now))),
-            Known::Code(code) => (None, Check::Code(CodeVerifier::new(code))),
+            Known::Code(code) => (None, Check::Code(CodeVerifier::new(code, ip.0))),
         };
         let hello = Hello { server_name, random, session_id, x25519_private: private };
         let (tls, n) = Client::start(hello, verifier, &mut handshake, &mut out).map_err(Fail::Tls)?;

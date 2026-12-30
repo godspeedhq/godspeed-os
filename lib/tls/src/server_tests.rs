@@ -86,11 +86,13 @@ fn the_code_lets_in_its_own_key_only() {
     let (id, other) = (identity(3), identity(4));
     let code = id.code();
     let typed = core::str::from_utf8(&code).unwrap();
-    assert_eq!(meet(&id, CodeVerifier::new(typed), None), BOTH);
-    let (c, _) = meet(&other, CodeVerifier::new(typed), None);
+    assert_eq!(meet(&id, CodeVerifier::new(typed, IP), None), BOTH);
+    let (c, _) = meet(&id, CodeVerifier::new(typed, [192, 0, 2, 11]), None);
+    assert_eq!(c, Err(TlsError::CertificateRejected(CertProblem::WrongCode)), "the same key, reached at another address");
+    let (c, _) = meet(&other, CodeVerifier::new(typed, IP), None);
     assert_eq!(c, Err(TlsError::CertificateRejected(CertProblem::WrongCode)));
     for wrong in ["", &typed[..7]] {
-        let (c, _) = meet(&id, CodeVerifier::new(wrong), None);
+        let (c, _) = meet(&id, CodeVerifier::new(wrong, IP), None);
         assert_eq!(c, Err(TlsError::CertificateRejected(CertProblem::WrongCode)), "{wrong:?}");
     }
 }
@@ -114,7 +116,7 @@ fn one_changed_byte_of_the_answer_ends_it() {
     let typed = core::str::from_utf8(&code).unwrap();
     // The server's random, its key, and the middle and the end of the sealed part.
     for at in [5 + 4 + 2, 5 + 4 + 2 + 32 + 33 + 3 + 2 + 6 + 10, 400, 600] {
-        assert_ne!(meet(&id, CodeVerifier::new(typed), Some(at)).0, Ok(Event::Connected), "byte {at}");
+        assert_ne!(meet(&id, CodeVerifier::new(typed, IP), Some(at)).0, Ok(Event::Connected), "byte {at}");
     }
 }
 

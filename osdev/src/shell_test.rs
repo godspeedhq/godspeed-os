@@ -13700,6 +13700,16 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
         for conn in local.incoming() {
             let Ok(mut c) = conn else { continue };
             let mut req = [0u8; 2048];
+            // `cut.bin`: part of what was promised, then the connection is reset - which closing it with some of the
+            // request unread does - while the guest still has bytes it has not taken.
+            let n = c.peek(&mut req).unwrap_or(0);
+            if String::from_utf8_lossy(&req[..n]).contains("/cut.bin") {
+                let _ = c.read(&mut req[..1]);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 600000\r\nConnection: close\r\n\r\n");
+                let _ = c.write_all(&[b'x'; 400_000]);
+                thread::sleep(Duration::from_millis(300));
+                continue;
+            }
             let _ = c.read(&mut req);
             let body = b"hello from the PC, by its address\n";
             let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -13756,6 +13766,10 @@ pub fn run_download(image_path: &Path, persist_path: &str, smp: u32) {
     check!(by_ip.contains("/users/default/hello.txt") && saved.contains("hello from the PC, by its address"),
            "`download` of a plain http link by IP address saves the file, with no name to resolve");
     let _ = run!(b"delete /users/default/hello.txt\r", 30);
+    let cut = run!(format!("download http://10.0.2.2:{local_port}/cut.bin\r").as_bytes(), 120);
+    println!("download: cut short, it said:\n{}", cut.trim_end_matches("gsh>").trim());
+    check!(cut.contains("gsh>") && !cut.contains("saved") && !run!(b"dir /users/default\r", 30).contains("cut.bin"),
+           "a connection reset part way is a failed download, and never a file made up to its size");
     let copied = run!(b"copy /gts-root-r4.der /system/services/godspeed/roots/gts-root-r4.der\r", 30);
     check!(!copied.contains("error") && !copied.contains("not found"), "GTS Root R4 is beside the registry's root");
     // Not 16 MiB: that one size is refused by the server (403), 10 MB and 25 MB are not (2026-10-18).
@@ -14680,6 +14694,15 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
         let _ = s.read_to_string(&mut named);
     }
     check!(named.starts_with("HTTP/1.1 421") && named.len() < 400, "a request by a name instead of this machine's address is answered 421, with no file");
+    // Nor by a link so long that the name is cut where it still looks like an address.
+    let mut cut = String::new();
+    if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", web)) {
+        let (start, host) = ("GET /film.bin?", " HTTP/1.1\r\nHost: 127.0.0.1");
+        let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+        let _ = s.write_all(format!("{start}{}{host}.example.com\r\n\r\n", "a".repeat(2048 - start.len() - host.len())).as_bytes());
+        let _ = s.read_to_string(&mut cut);
+    }
+    check!(cut.starts_with("HTTP/1.1 400") && cut.len() < 400, "nor by a name cut short where the request is no longer kept");
     // A browser opens connections it asks nothing on.
     let idle = std::net::TcpStream::connect(("127.0.0.1", web));
     let (_, body) = fetch("GET /film.bin");
@@ -14764,6 +14787,7 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
     send(&mut write_half, b"serve secure /film.bin\r");
     let head = until!(b"[q] quit   [b] background", 30);
     let code = code_in(&head);
+    let first = code.clone();
     check!(head.contains("download https://10.0.2.15:8443/film.bin code ") && head.contains("curl -k -O https://10.0.2.15:8443/film.bin")
         && head.contains("encrypted") && code.len() == 9 && code.as_bytes()[4] == b'-', "`serve secure` says how to fetch it, with a code");
     let (rc, body) = curl(&["-k"], "/film.bin");
@@ -14779,10 +14803,38 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
     }).unwrap_or_default();
     let plain = String::from_utf8_lossy(&plain).into_owned();
     check!(plain.starts_with("HTTP/1.1 400") && plain.contains("begins https://") && plain.len() < 300, "asked in the clear, it sends no file and says what to ask for");
-    check!(curl(&["-k"], "/film.bin").1 == big, "and it goes on serving after that");
+    // Records that mean nothing, for as long as they are taken. They come before the keys are agreed on, so no request is ever read.
+    // What counts is that somebody else is answered meanwhile: QEMU takes what is written to a connection that has ended.
+    let flood = std::net::TcpStream::connect(("127.0.0.1", safe)).map(|mut s| thread::spawn(move || {
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < Duration::from_secs(40) && s.write_all(&[20, 3, 3, 0, 1, 1].repeat(50)).is_ok() { thread::sleep(Duration::from_millis(20)); }
+    }));
+    thread::sleep(Duration::from_millis(500));
+    let t0 = std::time::Instant::now();
+    let other = curl(&["-k"], "/film.bin").1;
+    let waited = t0.elapsed().as_secs();
+    check!(flood.is_ok() && other == big && waited < 30, format!("one that never gets to its request does not keep another waiting ({waited} s)"));
+    if let Ok(f) = flood { let _ = f.join(); }
     let _ = run!(b"b", 20);
     check!(run!(b"jobs\r", 20).contains("serve secure /film.bin"), "`jobs` says it is the secure one");
     let link = format!("https://10.0.2.2:{safe}/film.bin");
+    // From here the guest reaches itself by an address that is not its own, and the address is part of the code.
+    let away = run!(format!("download {link} to /wrong.bin code {code}\r").as_bytes(), 60);
+    check!(away.contains("NOT the machine you were given"), "its own code is refused for a machine reached by another address");
+    // So the one it takes a file from is the same server on this computer, given the address the guest knows it by.
+    let there = pick_free_port();
+    let built = std::process::Command::new("cargo").args(["build", "-q", "--release", "-p", "godspeed-tls", "--example", "answer"]).status();
+    let exe = std::env::current_dir().unwrap_or_default().join(format!("target/release/examples/answer{}", std::env::consts::EXE_SUFFIX));
+    let _ = std::fs::create_dir_all("build/tests");
+    let mut peer = std::process::Command::new(exe).args([there.to_string(), big.len().to_string(), "10.0.2.2".into()])
+        .current_dir("build/tests").stdout(std::process::Stdio::piped()).spawn();
+    let mut code = String::new();
+    // Held to the end: it says a line for each connection, and ends when nobody is there to read one.
+    let mut says = peer.as_mut().ok().and_then(|p| p.stdout.take()).map(std::io::BufReader::new);
+    if let Some(o) = says.as_mut() { let _ = std::io::BufRead::read_line(o, &mut code); }
+    let code = code.trim().to_string();
+    check!(built.is_ok_and(|s| s.success()) && code.len() == 8, "the server on this computer says its code");
+    let link = format!("https://10.0.2.2:{there}/film.bin");
     let got = run!(format!("download {link} to /back.bin code {}\r", code.to_lowercase()).as_bytes(), 180);
     check!(got.contains("the code matches"), "`download` with the code takes it, in small letters too");
     let other = if code.starts_with('2') { code.replacen('2', "3", 1) } else { format!("2{}", &code[1..]) };
@@ -14795,13 +14847,16 @@ pub fn run_serve(image_path: &Path, persist_path: &str, big: &[u8], smp: u32) {
         check!(one.contains(why), format!("`download <link>{words}` says `{why}`"));
     }
     check!(!run!(b"dir /\r", 20).contains("wrong.bin"), "and none of those leaves a file");
+    let sent = std::fs::read("build/tests/answer.body").unwrap_or_default();
+    if let Ok(p) = peer.as_mut() { let _ = p.kill(); let _ = p.wait(); }
+    drop(says);
     let id = run!(b"jobs\r", 20).lines().find(|l| l.contains("serve secure")).and_then(|l| l.split_whitespace().next().map(str::to_string)).unwrap_or_default();
     let _ = run!(format!("jobs quit {id}\r").as_bytes(), 20);
     check!(curl(&["-k"], "/film.bin").0 != 0, "nothing answers once it is ended");
     send(&mut write_half, b"serve secure /back.bin for 40s port 8443\r");
     let head = until!(b"[q] quit   [b] background", 30);
-    check!(code_in(&head).len() == 9 && code_in(&head) != code, "a new one has a new key, and so a new code");
-    check!(curl(&["-k"], "/back.bin").1 == big, "and what `download` saved is the file, byte for byte");
+    check!(code_in(&head).len() == 9 && code_in(&head) != first, "a new one has a new key, and so a new code");
+    check!(sent.len() == big.len() && curl(&["-k"], "/back.bin").1 == sent, "and what `download` saved is the file, byte for byte");
     send(&mut write_half, b"q");
     let _ = until!(b"gsh>", 10);
     check!(run!(b"serve secure\r", 20).contains("usage: serve"), "`serve secure` alone says how it is used");

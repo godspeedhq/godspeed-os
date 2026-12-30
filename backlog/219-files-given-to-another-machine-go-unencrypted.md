@@ -120,14 +120,15 @@ a second on the slowest board.
 ## How strong the code is
 
 Another key with a given code takes about 10^12 tries of 50,000 rounds, 1.6 x 10^17 steps of SHA-256. That is out of reach of somebody in the
-house, and not of somebody who can pay for it. **The code is made from the key alone, so the work can be done once, beforehand, and used against any
-machine.** Whoever does it can answer in the place of one that is serving, on the same network, and `download` would not know.
+house, and not of somebody who can pay for it. Whoever does it can answer in the place of the one that is serving, on the same network, and `download` would not know.
 
-Two ways to make it stronger, neither built:
+The code was first made from the key alone, so that work could be done once, beforehand, and used against any machine. **Since the same day the
+address is part of it**, and `download` puts in the one it connects to: work done for one address is no use against another. Two things remain:
 
-- **Make the address part of the code.** Work done for one address is then no use against another. The price: a machine reached by a different
-  address than its own, through a router that forwards, would show a code that never matches.
-- **A longer code.** Each two letters more make it a thousand times harder, and it is longer to type.
+- An address many homes use (`192.168.1.10`) may still be worth the work. A longer code is the answer to that: each two letters more make it a
+  thousand times harder.
+- A machine reached by an address that is not its own, through a router that forwards, shows a code that never matches. `serve` is for one
+  network, where that does not happen, and `download` says so when it refuses.
 
 ## Three faults in `serve`, found by a review of 218
 

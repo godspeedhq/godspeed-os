@@ -482,7 +482,8 @@ impl Reply {
         // `slow-replies` (TEST BUILDS ONLY): hold the reply, so `osdev test quit` sees a slow service.
         #[cfg(feature = "slow-replies")]
         gs::task::sleep_ms(ctx, 2500);
-        debug_assert!(!body.is_empty(),
+        // With a tag an empty body is still a byte long on the wire, and is how a read says "nothing yet".
+        debug_assert!(self.tag.is_some() || !body.is_empty(),
             "a reply carries at least one byte - say nothing with a byte that means it");
         match self.tag {
             None => { let _ = gs::ipc::try_send_to(ctx, self.cap, &Message::from_bytes(body)); }
@@ -3868,9 +3869,9 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
             }
 
             // ---- a TCP CONNECTION capability ----
-            if let Some(i) = (0..tcp::MAX_CONNS).find(|&k| {
-                tcpst.conns[k].rid == rid && rid != 0 && tcpst.conns[k].state != tcp::State::Closed
-            }) {
+            // One that has ENDED too, until it is released: what arrived before the end is still its client's to read. Left
+            // out, each read was answered below by a byte 0, which the client took for data (backlog/fixed/223).
+            if let Some(i) = (0..tcp::MAX_CONNS).find(|&k| tcpst.conns[k].rid == rid && rid != 0) {
                 let op = pl.first().copied().unwrap_or(COP_STAT);
                 tcpst.touch(&ctx, i);
                 let body = if pl.len() > 1 { &pl[1..] } else { &[][..] };
@@ -3925,7 +3926,8 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
                         if from_stash { sp.stashed += 1; }
                         got
                     }
-                    COP_SEND if right & RIGHT_WRITE != 0 => {
+                    // On one that has ended this is refused, below: taking nothing would read as "no room yet".
+                    COP_SEND if right & RIGHT_WRITE != 0 && tcpst.conns[i].state != tcp::State::Closed => {
                         let took = tcpst.write(rid, body);
                         resp[0] = (took & 0xff) as u8;
                         resp[1] = (took >> 8) as u8;
@@ -3989,6 +3991,11 @@ fn serve_forever(ctx: ServiceContext, spare: Option<godspeed::memory::Region>) -
             if !sockets.iter().any(|sk| sk.rid == rid && sk.rid != 0) {
                 ctx.log_fmt(format_args!(
                     "net-stack: a capability invocation named resource {} which is not a listener, a connection or a socket here - answering empty", rid));
+                // Empty, and not a byte that means "nothing": a client reading a connection released while its request
+                // was held would take that byte for data. Its next request is refused by the kernel.
+                reply.send(&ctx, &[]);
+                reply.done(&ctx);
+                continue;
             }
 
             // Socket-cap invocation: transmit a UDP datagram through this socket. Payload =

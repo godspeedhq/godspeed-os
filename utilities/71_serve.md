@@ -43,9 +43,9 @@ keeps its end. A file under 1 MiB shows no speed.
 The same, over TLS 1.3, with nothing to set up. A key and a certificate are made in memory when it starts, and are the same for every file and
 every machine until it ends. They are never on the disk, and they go when `server` does: the kernel clears a program's memory before another gets it.
 
-- **The code** is how another machine knows it is this one: eight letters and digits, made from the key by hashing it many thousand times, so that
+- **The code** is how another machine knows it is this one: eight letters and digits, made from the key and this machine's address by hashing them many thousand times, so that
   making a second key with the same code takes long: more than somebody nearby will do, and not beyond somebody with a great deal of computing
-  to spend, who could do it beforehand (`backlog/219`). `download` works it out from the certificate it is given and refuses any other (`utilities/65_download.md`).
+  to spend (`backlog/219`). A machine reached through a router that forwards has another address, and its code does not match. `download` works it out from the certificate it is given and refuses any other (`utilities/65_download.md`).
 - **A browser and `curl -k` check nothing.** What they fetch is encrypted, which keeps out somebody listening, and not somebody pretending to be this
   machine.
 - **It says who is sending, not who is asking.** Anybody on the network can still fetch the file.

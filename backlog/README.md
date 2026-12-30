@@ -103,6 +103,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots
 - [209](fixed/209-nothing-on-screen-says-a-usb-device-was-plugged-in.md) Nothing on the screen says a USB device was plugged in
 - [210](fixed/210-the-test-suites-took-too-long.md) The test suites took too long
+- [223](fixed/223-a-download-cut-short-is-filled-up-with-zeros.md) A download cut short is filled up with zeros
 - [217](fixed/217-a-frame-to-send-waits-for-an-answer-each-time.md) A frame to send waits for an answer each time
 - [216](fixed/216-plain-text-has-no-columns-and-no-replace.md) Plain text cannot be given columns, or have words replaced
 - [198](fixed/198-x201-a-package-past-the-thirty-second-could-not-be-installed.md) X201: a package past the thirty-second could not be installed: FIXED
