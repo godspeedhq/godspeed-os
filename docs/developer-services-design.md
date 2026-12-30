@@ -1632,6 +1632,7 @@ snapshot:
   operator did not ask to upgrade;
 - the requirements of each package in turn, in a chain of at most 4 packages (the one asked for included) and at
   most 8 packages besides the one asked for. A cycle is refused, naming it;
+- at most 32 packages installed on a machine, of any kind (`installed::MAX_INSTALLED`);
 - one version of each package on a machine, so two requirements that no single version satisfies are refused,
   naming the range and the version the plan already takes.
 

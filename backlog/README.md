@@ -85,6 +85,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: OPEN
 - [200](200-x201-bluetooth.md) X201: Bluetooth: OPEN
+- [201](201-x201-fingerprint-reader.md) X201: the fingerprint reader: OPEN
+- [202](202-x201-a-ninth-package-could-not-be-installed.md) X201: a ninth package could not be installed: OPEN
 - [198](fixed/198-x201-a-package-past-the-thirty-second-could-not-be-installed.md) X201: a package past the thirty-second could not be installed: FIXED
 - [175](fixed/175-a-laptop-has-no-com1-and-godspeed-stopped-there.md) A laptop has no COM1, and Godspeed stopped there: FIXED, with the console on Intel AMT's network serial port
 

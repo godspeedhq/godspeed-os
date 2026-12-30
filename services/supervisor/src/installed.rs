@@ -52,7 +52,11 @@ use crate::HeldBack;
 
 /// The installed packages, one per line: `publisher/name version`.
 pub const LIST: &str = "/system/packages/installed";
-/// The most installed packages one boot starts in order (the list is 1 KiB, a line at least 8 bytes).
+/// The most of [`LIST`] that is read: [`MAX_INSTALLED`] lines of the longest name and version (`services/godspeed-pm/src/install.rs`).
+const LIST_MAX: usize = MAX_INSTALLED * (NAME_MAX + 24 + 2);
+/// The largest `supcmd::INSTALLED` answer: a length, a name and a state for each.
+pub const ANSWER_MAX: usize = 2 + MAX_INSTALLED * (NAME_MAX + 2);
+/// The most lines of it one boot starts in order.
 const BOOT_MAX: usize = 128;
 /// The largest image an installed package may have. One region of this size is asked for, once, at the first install.
 pub const IMAGE_MAX: usize = 1024 * 1024;
@@ -60,8 +64,8 @@ pub const IMAGE_MAX: usize = 1024 * 1024;
 pub const MEMORY_MAX: u64 = 64 * 1024 * 1024;
 /// ...and what it is given when its contract names no limit.
 const MEMORY_DEFAULT: u64 = 32 * 1024 * 1024;
-/// The most packages installed at once.
-pub const MAX_INSTALLED: usize = 8;
+/// The most packages installed at once. A laptop has a driver of its own for a dozen parts (`backlog/202`).
+pub const MAX_INSTALLED: usize = 32;
 /// How many times an installed package is restarted after it dies, per boot of this supervisor, before it is left
 /// down. A package that crashes as it starts would otherwise be read, checked and started forever (26.6).
 pub const RESTARTS_MAX: u32 = 5;
@@ -1232,7 +1236,7 @@ impl Installed {
     pub fn try_boot(&mut self, ctx: &ServiceContext) {
         if !self.boot_pending { return; }
         let waited = gs::task::uptime_secs(ctx) - self.boot_since;
-        let mut list = [0u8; 1024];
+        let mut list = [0u8; LIST_MAX];
         let n = match gs::fs::Fs::new(ctx).read_into(LIST, &mut list) {
             Ok(n) => n,
             Err(gs::Error::NotFound) => { self.boot_pending = false; self.boot_unread = false; return; }

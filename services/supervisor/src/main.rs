@@ -2490,8 +2490,9 @@ fn switch_device(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, p: &[u8
     Ok(())
 }
 
-/// The longest `supcmd::DEVICES` answer: room for every spawn row with a device and every USB match.
-const DEVICES_REPLY_MAX: usize = 1024;
+/// The longest answer: `supcmd::DEVICES` has room in it for every spawn row with a device and every USB match, and `supcmd::INSTALLED`,
+/// the longer, for every package.
+const DEVICES_REPLY_MAX: usize = installed::ANSWER_MAX;
 
 /// `supcmd::DEVICES`: which devices this supervisor drives, for the `hardware` utility's DRIVER column
 /// (`docs/hardware-design.md`). Read only - it reports the spawn table and the USB match table, which

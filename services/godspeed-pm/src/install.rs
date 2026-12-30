@@ -23,6 +23,10 @@ use crate::{cell, Cell, Rows, C};
 
 /// The installed list the supervisor reads at boot (`installed.rs`'s `LIST`): `publisher/name version`, one per line.
 pub const LIST: &str = "/system/packages/installed";
+/// The most of it: 32 lines (the supervisor's `MAX_INSTALLED`) of the longest name and version. One message to `fs`, so it is replaced whole
+/// or not at all.
+const LIST_MAX: usize = 32 * (80 + 24 + 2);
+const _: () = assert!(LIST_MAX <= gs::fs::IO_CHUNK);
 /// How long the supervisor is given to check and start a package. Reading and hashing a large image from a slow disk
 /// is most of it.
 const START_SECS: i64 = 60;
@@ -51,7 +55,7 @@ fn pick(ctx: &ServiceContext, which: &str) -> Result<Fetched, Cell> {
 }
 
 /// What is installed: `(package, version)` per line of [`LIST`], into `buf`.
-fn read_list<'b>(ctx: &ServiceContext, buf: &'b mut [u8; 1024]) -> Result<&'b str, Cell> {
+fn read_list<'b>(ctx: &ServiceContext, buf: &'b mut [u8; LIST_MAX]) -> Result<&'b str, Cell> {
     match gs::fs::Fs::new(ctx).read_into(LIST, buf) {
         Ok(n) => Ok(core::str::from_utf8(&buf[..n]).unwrap_or("")),
         Err(gs::Error::NotFound) => Ok(""),
@@ -62,9 +66,9 @@ fn read_list<'b>(ctx: &ServiceContext, buf: &'b mut [u8; 1024]) -> Result<&'b st
 /// [`LIST`] with `pkg`'s line replaced by `line`, or removed when `line` is empty.
 #[inline(never)]
 fn write_list(ctx: &ServiceContext, pkg: &str, line: &str) -> Result<(), Cell> {
-    let mut buf = [0u8; 1024];
+    let mut buf = [0u8; LIST_MAX];
     let old = read_list(ctx, &mut buf)?;
-    let mut out = [0u8; 1024];
+    let mut out = [0u8; LIST_MAX];
     let mut n = 0usize;
     let mut put = |s: &str| -> bool {
         if n + s.len() + 1 > out.len() { return false; }
@@ -86,7 +90,7 @@ fn write_list(ctx: &ServiceContext, pkg: &str, line: &str) -> Result<(), Cell> {
 /// Is `pkg` in [`LIST`]? Its version, if so.
 #[inline(never)]
 pub fn installed_version(ctx: &ServiceContext, pkg: &str, out: &mut [u8; 24]) -> Option<usize> {
-    let mut buf = [0u8; 1024];
+    let mut buf = [0u8; LIST_MAX];
     let list = read_list(ctx, &mut buf).ok()?;
     let v = list.lines().find_map(|l| { let mut it = l.split_whitespace(); (it.next() == Some(pkg)).then(|| it.next()).flatten() })?;
     let n = v.len().min(out.len());
@@ -128,7 +132,7 @@ fn installed(ctx: &ServiceContext, pkg: &str) -> Option<Version> {
 /// requires; `each` returns true to stop.
 #[inline(never)]
 fn installed_requiring(ctx: &ServiceContext, pkg: &str, each: &mut dyn FnMut(&str, &str, VersionReq) -> bool) -> Result<(), Cell> {
-    let mut buf = [0u8; 1024];
+    let mut buf = [0u8; LIST_MAX];
     let list = read_list(ctx, &mut buf)?;
     for l in list.lines() {
         let mut it = l.split_whitespace();
@@ -242,8 +246,8 @@ impl Plan {
                 self.kept += 1;
                 return Ok(());
             }
-            return Err(cell(format_args!("{} needs {} {}, and {} is installed - `godspeed upgrade {}` first, or install a {} that needs that version",
-                by, name.as_str(), req.range, v, name.as_str(), by)));
+            return Err(cell(format_args!("{} needs {} {}, and {} is installed - `godspeed upgrade` whichever of the two is behind",
+                by, name.as_str(), req.range, v)));
         }
         if self.depth == PLAN_DEPTH {
             return Err(cell(format_args!("requirements nest deeper than {} packages at {}", PLAN_DEPTH, name.as_str())));
@@ -547,7 +551,7 @@ pub fn uninstall(ctx: &ServiceContext, r: &mut Rows, pkg: &str, purge: bool) {
 /// `godspeed list installed`: the list, with whether the supervisor has each running. Columns `package version state`.
 #[inline(never)]
 pub fn list(ctx: &ServiceContext, r: &mut Rows) {
-    let mut buf = [0u8; 1024];
+    let mut buf = [0u8; LIST_MAX];
     let list = match read_list(ctx, &mut buf) { Ok(l) => l, Err(why) => return r.fail("installed", LIST, why.as_str()) };
     // What the supervisor says is running, by name.
     let reply = gs::call::request_within(ctx, "supervisor", &Message::from_bytes(&[supcmd::MARKER, supcmd::INSTALLED]), 10).ok();
