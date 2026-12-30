@@ -13,3 +13,26 @@ only, while this laptop has several inside it: the webcam, the fingerprint reade
 3. Several devices for each, each with its own capability (`docs/usb-device-capability-design.md`, section 6). **Built 2026-12-30 for `ehci`:** eight for each
    controller, tested in QEMU with two (`osdev test driver-packages`).
 4. A stick in a socket seen as a disk: `ehci` binds no storage today, only `xhci` does.
+
+## The second controller needs a decision about the kernel, 2026-12-30
+
+The supervisor can name either controller (`HwClass::Ehci` carries which one). Two things in the kernel are still made for one:
+
+| What | Why one is not enough |
+|---|---|
+| `EHCI_DMA_PHYS` (`kernel/src/task/mod.rs`) | one reservation of memory for the kind. Both drivers would be given the same memory, and each controller would write over the other's |
+| `EHCI_MSI_VECTOR`, and one endpoint for each vector in `IRQ_TABLE` (`kernel/src/interrupt/route.rs`) | the second driver to start takes the first one's interrupts |
+
+The memory has a pattern to follow: a device granted by its PCI class has a reservation of its own, by its place on the bus (`PCI_DMA_PHYS`).
+
+The interrupt has two answers:
+
+1. **The second driver is given none, and polls.** `ehci`'s waits are bounded already, so it works without. A spawn request would say whether it wants the
+   interrupt. It costs a wake-up every few milliseconds, and nothing in the routes changes.
+2. **One vector wakes both drivers.** Both controllers use the old shared interrupt lines, so an interrupt may be either's. Each driver looks at its own
+   controller. It costs a route with more than one owner, and the proofs of routes in `verification/miscis-lean` assume one.
+
+The first is the smaller change. Neither is made: a change to the kernel is the operator's to choose.
+
+Above the kernel: a second name for the same program, a host number for it in `lib/usb`, and its row in the supervisor. The hub behind the first
+controller, probably the dock's, needs `ehci` to walk a hub behind a hub, and no kernel change.
