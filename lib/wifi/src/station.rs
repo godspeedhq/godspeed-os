@@ -126,4 +126,11 @@ pub trait Station {
     /// the address, the firmware, whatever needs the chip up. `live` is `debug`'s: whether the chip may be
     /// asked anything now. A station that adds nothing leaves the host's facts as the whole answer.
     fn details(&mut self, _d: &mut crate::serve::Details, _live: bool, _ctx: &ServiceContext) {}
+    /// How much one connection may have on its way to this radio at once, in units of 32 KiB: what the chip and
+    /// this driver hold between two pulls without losing any. `net-stack` offers a connection no more than this
+    /// (and never more than its own 256 KiB), and a sender may have no more unacknowledged, so a download moves at
+    /// most this much a round trip. 64 KiB unless a driver says otherwise.
+    fn room(&self) -> u8 {
+        2
+    }
 }

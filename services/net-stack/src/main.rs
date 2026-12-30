@@ -1693,14 +1693,15 @@ fn tcp_open(ctx: &ServiceContext, pending: &mut Displaced, t: &mut tcp::Tcp, net
     }
     let deadline = t.now_ms(ctx).unwrap_or(0) + budget_ms;
     let i = match t.connect(ctx, rid, dst, dport, net.peer_mac) { Some(i) => i, None => return Err(tcp::Fault::None) };
-    // OVER A RADIO, AT MOST `RCV_RADIO`, or `RCV_DONGLE` over a USB one (`Conn::small_window` says why), decided now, before the SYN settles it.
+    // OVER A RADIO, AT MOST WHAT IT SAYS IT HOLDS, and `RCV_RADIO` for one that does not say (`Conn::small_window` says why), decided now,
+    // before the SYN settles it.
     // The same answer goes back to the client with its capability (`[1, via]`), so a program can say which
     // link it used without asking anything itself (backlog/fixed/140).
     // A client is told 2 for either radio: which one is this service's concern, not its.
     let carrier = link_carrier(ctx, pending);
     *via = carrier.min(2);
     if carrier >= 2 {
-        let most = if carrier == 3 { tcp::RCV_DONGLE } else { tcp::RCV_RADIO };
+        let most = radio_room(ctx, pending).unwrap_or(if carrier == 3 { tcp::RCV_DONGLE } else { tcp::RCV_RADIO });
         t.conns[i].small_window(most);
         ctx.log_fmt(format_args!(
             "net-stack: connect - the radio carries the link, so this connection offers at most a {} KiB window",
@@ -3040,6 +3041,14 @@ fn link_addr(ctx: &ServiceContext, pending: &mut Displaced) -> Option<(bool, [u8
     // The third value says the RADIO carries the link. Only a backend with a radio bridge answers nine
     // bytes (`radio::status` in nic-driver), and its ninth is the carrier, 2 or 3 for a radio (`Carrier`).
     Some((p[7] != 0, mac, p.len() == 9 && p[8] >= 2))
+}
+
+/// How much the radio holds, in bytes, as it says itself (nic-driver op 10, its eighth byte: units of 32 KiB). `None` when it does not
+/// say. Asked, like `link_peer`, only while the radio carries the link.
+fn radio_room(ctx: &ServiceContext, pending: &mut Displaced) -> Option<usize> {
+    let r = nic_status_req(ctx, pending, &Message::from_bytes(&[10u8]), LINK_SECS)?;
+    let units = usize::from(r.payload_bytes().get(7).copied().filter(|&u| u > 0)?);
+    Some((units * 32 * 1024).min(tcp::RCV_BIG))
 }
 
 /// The access point the radio's link goes through (nic-driver op 10), or `None` when it is not known.

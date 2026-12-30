@@ -106,6 +106,8 @@ pub(crate) struct Radio {
     other: Option<&'static str>,
     /// When the other radio was last asked whether it is the one in use: at most every `OTHER_EVERY_MS`.
     other_asked: Option<wait::Since>,
+    /// How much the radio said it holds when last asked, in units of 32 KiB; 0 when it did not say.
+    room: u8,
     /// The operator chose the radio although the cable is in (`net use wifi`, `backlog/fixed/152`). Not remembered
     /// over a restart of this driver or a reboot: every start is `auto`.
     chosen: bool,
@@ -131,6 +133,8 @@ const USE_THIS: u8 = 1;
 const USE_DEFAULT: u8 = 2;
 /// Where `[0x10]`'s reply carries the radio's `USE_*` value.
 const INFO_USE_AT: usize = 15;
+/// Where it carries how much the radio holds, in units of 32 KiB. A reply that ends before it does not say.
+const INFO_ROOM_AT: usize = 16;
 
 /// How many client requests the radio wait can keep for the serve loop. See `Radio::held`.
 const RADIO_HELD_MAX: usize = 2;
@@ -147,7 +151,7 @@ impl Radio {
             answered: 0, slow: 0, timeouts: 0, silent_run: 0, mismatch: 0, sendfail: 0, restale: 0,
             down_until: 0, backoffs: 0, gone: false,
             held: [None, None], rescued: 0, held_dropped: 0,
-            other: None, other_asked: None, default: name,
+            other: None, other_asked: None, room: 0, default: name,
             chosen: false, cable_in: false, joined: false, unanswered: 0, looked: None,
         }
     }
@@ -417,6 +421,7 @@ impl Radio {
         }
         let mut mac = [0u8; 6];
         mac.copy_from_slice(&p[2..8]);
+        self.room = p.get(INFO_ROOM_AT).copied().unwrap_or(0);
         let mut peer = [0u8; 6];
         if p.len() >= 15 {
             peer.copy_from_slice(&p[9..15]);
@@ -591,17 +596,18 @@ pub(crate) fn status(ctx: &ServiceContext, radio: &mut Radio, cable: bool, mac: 
     out
 }
 
-/// WHICH ACCESS POINT carries the radio's link: `[ok, peer(6)]` (op 10).
-pub(crate) fn peer(ctx: &ServiceContext, radio: &mut Radio, cable: bool) -> [u8; 7] {
-    // WHICH ACCESS POINT carries the radio's link: `[ok, peer(6)]`, ok 0 while the cable carries
+/// WHICH ACCESS POINT carries the radio's link, and how much the radio holds: `[ok, peer(6), room]` (op 10).
+pub(crate) fn peer(ctx: &ServiceContext, radio: &mut Radio, cable: bool) -> [u8; 8] {
+    // WHICH ACCESS POINT carries the radio's link, and how much the radio holds: `[ok, peer(6), room]`, ok 0 while the cable carries
     // the frames or the radio is not joined. `net-stack` asks only after STATUS has said the
     // radio carries the link, which only a backend with a radio ever says - every other backend would take
     // a one-byte request it does not know for a frame to send.
-    let mut out = [0u8; 7];
+    let mut out = [0u8; 8];
     if !cable {
         if let Some((_, true, peer)) = radio.info(ctx) {
             out[0] = 1;
             out[1..7].copy_from_slice(&peer);
+            out[7] = radio.room;
         }
     }
     out

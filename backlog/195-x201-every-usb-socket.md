@@ -53,3 +53,9 @@ because this laptop with the second controller fills six.
 `wifi-usb` does not drive it there, because it may send to `xhci` and `dwc2` only. In another socket neither the dongle nor a memory stick was seen.
 
 The hub behind the first controller, probably the dock's, needs `ehci` to walk a hub behind a hub, and no kernel change.
+
+## The second controller on the laptop (2026-12-30)
+
+`ehci2` drives `00:1d.0` with a memory area of its own. The controller has three ports, and on the first the same kind of hub as the other's
+(`8087:0020`), here with eight ports, all of them empty. The first controller's devices work as before. So the memory stick and the WiFi dongle in the
+dock are behind the hub on the FIRST controller's port 5, which `ehci` does not look behind.

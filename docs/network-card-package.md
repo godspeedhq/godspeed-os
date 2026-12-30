@@ -111,6 +111,9 @@ is about 250 frames.
 The same key, `net_frames`, in the contract of a driver of a WiFi card (PCI class `0280`). It answers the four questions above and the ones of `wifi` as
 well, which `lib/wifi` does for it (`godspeed_wifi::serve`), so `wifi scan`, `wifi join` and the rest work as they do for a radio built in.
 
+A radio also says how much one connection may have on its way to it (`Station::room`, in units of 32 KiB): what its card and its driver hold between two
+looks. A download moves at most that much in a round trip. A driver that says nothing is given 64 KiB; the X201's says 256, and its download doubled.
+
 | | A wired card | A WiFi card |
 |---|---|---|
 | `nic-driver` | gives its card up, and stands in front | keeps its card, and follows the radio beside it: the cable first, the radio when it is out |

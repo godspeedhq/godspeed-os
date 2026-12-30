@@ -193,9 +193,10 @@ pub mod dbg {
 /// start at 0x10 because they share the radio's endpoint with the `wifi` ops above; every reply opens
 /// with its op, because the caller bounds its wait and a late answer must not be read as the next one.
 ///
-/// `[0x10]` -> `[0x10, ok, mac(6), link, peer(6), use]`; `peer` is the access point, zeros when not known;
+/// `[0x10]` -> `[0x10, ok, mac(6), link, peer(6), use, room]`; `peer` is the access point, zeros when not known;
 /// `use` is one of the `USE_*` values, so `nic-driver` follows the radio the operator chose
-/// (`wifi hardware use`, `utilities/56_wifi.md` 11) without holding the choice itself.
+/// (`wifi hardware use`, `utilities/56_wifi.md` 11) without holding the choice itself; `room` is
+/// [`crate::station::Station::room`], and a reply without it is from a radio that does not say.
 pub const OP_NET_INFO: u8 = 0x10;
 /// `[0x11, ethernet frame...]` -> `[0x11, sent]`.
 pub const OP_NET_TX: u8 = 0x11;

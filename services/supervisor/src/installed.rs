@@ -128,7 +128,8 @@ struct Held {
     /// The PCI class that device is looked for by, whether the contract named it by class or by kind ([`on_bus`]);
     /// `None` for a device no bus has.
     class: Option<u32>,
-    /// Which device on the bus that is: `Some(0)` for one on no bus, `None` when a respawned supervisor could not ask.
+    /// Which device on the bus that is: `Some(0)` for one on no bus, `None` when a respawned supervisor could not ask, or
+    /// could not tell which built-in driver's it is. Every built-in driver of the class is then kept down ([`Held::keeps_down`]).
     bdf: Option<u32>,
     /// The built-in driver of THIS device, stood down while the package holds it, and given it back after. `None` when
     /// no built-in driver drives it - a second card of a class whose first a built-in driver keeps (backlog/fixed/127).
@@ -141,6 +142,13 @@ impl Held {
     /// Does [`LINK`] run in front of the package that holds this device?
     fn fronted(&self) -> bool { self.frames && self.from == Some(LINK) }
 
+    /// Is `driver`, a built-in one, to stay down while the package holds this device? Its own driver is; where WHICH device
+    /// it is is not known, so is each of the class (a machine has two EHCIs, and a driver for each).
+    fn keeps_down(&self, driver: &str, nic_on_bus: bool) -> bool {
+        !self.fronted() && (self.from == Some(driver)
+            || (self.bdf.is_none() && crate::in_tree_drivers_of(self.key, nic_on_bus).any(|d| d == driver)))
+    }
+
     /// Is it a WiFi card whose package carries the network?
     fn radio(&self) -> bool { self.frames && self.class.is_some_and(|c| c >> 8 == WIFI_CLASS) }
 
@@ -151,6 +159,14 @@ impl Held {
             (Some(a), Some(b)) if a != 0 || b != 0 => a == b,
             _ => self.class.unwrap_or(self.key) == o.class.unwrap_or(o.key),
         }
+    }
+}
+
+/// Stop `driver`, a built-in one, that a respawned supervisor's startup brought back beside the package that has its device.
+fn stand_down(ctx: &ServiceContext, driver: &str, pkg: &str) {
+    if alive(ctx, driver) {
+        let _ = ctx.kill(driver);
+        ctx.log_fmt(format_args!("supervisor: {} stood down again - the installed {} still drives its device", driver, pkg));
     }
 }
 
@@ -365,7 +381,7 @@ pub struct Installed {
     left: [u32; MAX_INSTALLED],
     /// A built-in driver an installed package has just given its device back to, for the reconcile sweep to say
     /// why it starts it - not a death notice it missed (`returned`).
-    returned: Option<&'static str>,
+    returned: [Option<&'static str>; 4],
     /// What each USB host has bound for drivers of their own, as it last reported, by the host's number
     /// (`usbdev::HOST_*`). A PC has two such hosts, and one saying it has nothing says nothing of the other.
     usb: [usbdev::Report; usbdev::HOSTS],
@@ -393,7 +409,7 @@ impl Installed {
         let nic_on_bus = crate::ask_bdf_answer(ctx, 0x02_00_00, None, 0).is_some_and(|bdf| bdf != 0);
         #[cfg(not(has_hw_enumerator))]
         let nic_on_bus = false;
-        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, left: [0; MAX_INSTALLED], returned: None, usb: NO_USB, nic_on_bus }
+        Installed { e: [None; MAX_INSTALLED], next_core: core::cell::Cell::new(0), image: None, boot_pending: false, boot_unread: true, boot_since: 0, boot_said: false, left: [0; MAX_INSTALLED], returned: [None; 4], usb: NO_USB, nic_on_bus }
     }
 
     /// The built-in driver of the device `key` ([`device_key`]) on this machine: of the first device of a PCI class
@@ -445,7 +461,13 @@ impl Installed {
     }
 
     /// Was `driver` given its device back, and is not started again yet? [`Installed::returned`] takes the answer.
-    pub fn gave_back(&self, driver: &str) -> bool { self.returned == Some(driver) }
+    pub fn gave_back(&self, driver: &str) -> bool { self.returned.contains(&Some(driver)) }
+
+    /// `driver` may be started again. A place is free: a machine has fewer built-in drivers of one class than there are.
+    fn give(&mut self, driver: &'static str) {
+        if self.gave_back(driver) { return; }
+        if let Some(place) = self.returned.iter_mut().find(|p| p.is_none()) { *place = Some(driver); }
+    }
 
     fn find(&self, name: &str) -> Option<usize> {
         self.e.iter().position(|x| x.is_some_and(|x| x.name() == name))
@@ -539,7 +561,7 @@ impl Installed {
     /// Is `driver`, a built-in driver, stood down because an installed package holds its device? The death notice,
     /// the reconcile sweep and the startup convergence all ask, so none of them starts it beside the package.
     pub fn holds(&self, driver: &str) -> bool {
-        self.e.iter().flatten().any(|x| x.device.is_some_and(|d| d.from == Some(driver) && !d.fronted())
+        self.e.iter().flatten().any(|x| x.device.is_some_and(|d| d.keeps_down(driver, self.nic_on_bus))
             || x.usb.is_some_and(|d| self.in_tree_usb_driver(d) == Some(driver)))
     }
 
@@ -566,12 +588,16 @@ impl Installed {
             ctx.log_fmt(format_args!("supervisor: {}'s device ({}) goes back to {}", pkg, device_text(key).as_str(), holder));
             // `LINK` ran in front of it, without the card: ended, so that it is started with the card.
             if !(device.is_some_and(|d| d.fronted()) && alive(ctx, LINK) && ctx.kill(LINK).is_ok()) {
-                self.returned = Some(holder);
+                self.give(holder);
             }
+        }
+        // Which of its class it was could not be asked, so each of them was kept down.
+        if let Some(d) = device.filter(|d| d.bdf.is_none() && !d.fronted()) {
+            for driver in crate::in_tree_drivers_of(d.key, self.nic_on_bus) { self.give(driver); }
         }
         if let Some(((v, p), holder)) = usb.and_then(|d| self.in_tree_usb_driver(d).map(|h| (d, h))) {
             ctx.log_fmt(format_args!("supervisor: {}'s USB device {:04x}:{:04x} goes back to {}", pkg, v, p, holder));
-            self.returned = Some(holder);
+            self.give(holder);
         }
     }
 
@@ -662,7 +688,10 @@ impl Installed {
 
     /// Was `driver` given its device back since the sweep last asked? Asked once: the answer is taken.
     pub fn returned(&mut self, driver: &str) -> bool {
-        if self.returned == Some(driver) { self.returned = None; true } else { false }
+        match self.returned.iter_mut().find(|p| **p == Some(driver)) {
+            Some(place) => { *place = None; true }
+            None => false,
+        }
     }
 
     /// Record the device `pkg` was started with.
@@ -787,28 +816,30 @@ impl Installed {
                 let hw = device_grant(&c.contract).map(|g| g.on(ctx.soc() != godspeed_sdk::service_context::soc::NONE));
                 let ask = hw.ok().and_then(|hw| on_bus(&c.contract, hw));
                 #[cfg(has_hw_enumerator)]
-                let bdf = match ask { Some((class, id)) => crate::ask_bdf_answer(ctx, class, id, 0), None => Some(0) };
+                let mut bdf = match ask { Some((class, id)) => crate::ask_bdf_answer(ctx, class, id, 0), None => Some(0) };
                 #[cfg(not(has_hw_enumerator))]
-                let bdf = Some(0);
+                let mut bdf = Some(0);
                 let from = match bdf.map(|b| self.driver_of(ctx, key, c.contract.pci_id, b)) {
                     Some(Ok(from)) => from,
                     _ => {
-                        ctx.log_fmt(format_args!("supervisor: installed {}: which device it holds could not be asked - taken to be its class's built-in driver's", pkg));
+                        ctx.log_fmt(format_args!("supervisor: installed {}: which device it holds could not be asked - every built-in driver of its class stays down", pkg));
+                        bdf = None;
                         self.in_tree_driver(key)
                     }
                 };
-                self.device_of(pkg, Some(Held { key, class: ask.map(|(class, _)| class), bdf, from, frames: c.contract.net_frames }));
+                let held = Held { key, class: ask.map(|(class, _)| class), bdf, from, frames: c.contract.net_frames };
+                self.device_of(pkg, Some(held));
+                if bdf.is_none() {
+                    for driver in crate::in_tree_drivers_of(key, self.nic_on_bus).filter(|d| held.keeps_down(d, self.nic_on_bus)) {
+                        stand_down(ctx, driver, pkg);
+                    }
+                }
                 from
             }
             (None, Some((v, p))) => { self.usb_of(pkg, Some((v, p))); self.in_tree_usb_driver((v, p)) }
             (None, None) => return,
         };
-        if let Some(holder) = holder {
-            if alive(ctx, holder) {
-                let _ = ctx.kill(holder);
-                ctx.log_fmt(format_args!("supervisor: {} stood down again - the installed {} still drives its device", holder, pkg));
-            }
-        }
+        if let Some(holder) = holder { stand_down(ctx, holder, pkg); }
     }
 
     /// Run the installed utility `task`, for the shell: `peers` are the shell's own (it reads the output), and

@@ -631,6 +631,11 @@ impl<'l> Dongle<'l> {
 }
 
 impl Station for Dongle<'_> {
+    /// 32 KiB: at 64 a download lost up to half its segments (backlog/fixed/137).
+    fn room(&self) -> u8 {
+        1
+    }
+
     fn scan_start(&mut self, ctx: &ServiceContext) -> bool {
         // A sweep hears every network, joined or not, as Linux's filter does while scanning.
         if let Err(why) = rtl8188::bssid_filter(ctx, false) {

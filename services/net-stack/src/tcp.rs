@@ -74,8 +74,8 @@ pub const RCV_SMALL: usize = 8192;
 /// ring (about 370 KiB of segments) filled, the chip stopped its receiver ten times in one download, and 2,699
 /// segments had to be sent again. A larger window needs the frames taken off the ring faster first.
 pub const RCV_BIG: usize = 256 * 1024;
-/// The most a connection over a RADIO offers ([`Conn::small_window`]): 64 KiB, the size of the region each
-/// radio driver reads the chip into. One past what the unscaled field holds, so the SYN asks a scale of 1 and
+/// The most a connection over a RADIO that does not say how much it holds offers ([`Conn::small_window`]): 64 KiB, the size of the
+/// region each built-in radio driver reads the chip into. One past what the unscaled field holds, so the SYN asks a scale of 1 and
 /// a peer that does not scale is told 65,535 bytes.
 ///
 /// **64 since 2026-12-21 (`backlog/fixed/136` step 1b).** At 32 KiB the window was the limit: 32 KiB a 30 to 40 ms
@@ -449,7 +449,7 @@ impl Conn {
         have.min(self.rcv_limit)
     }
 
-    /// Offer the peer no more than `most` ([`RCV_RADIO`] or [`RCV_DONGLE`]), for a connection whose link cannot take a
+    /// Offer the peer no more than `most` (what the radio says it holds, or [`RCV_RADIO`] or [`RCV_DONGLE`]), for a connection whose link cannot take a
     /// large window's bursts. Before the SYN: the window and its scale are settled by the handshake.
     ///
     /// **Why a link would not.** Over a radio both drivers here read the chip into fixed buffers, and a large

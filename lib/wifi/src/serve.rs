@@ -1509,7 +1509,7 @@ pub fn serve<'s>(
             // protocol. Every reply is tagged with its op, because the caller bounds its wait and a late
             // answer must not be read as the next one. ----
             (wire::OP_NET_INFO, Some(session)) => {
-                // `[op, ok, mac(6), link, peer(6), use]`. The address is the chip's, asked once; the link is
+                // `[op, ok, mac(6), link, peer(6), use, room]`. The address is the chip's, asked once; the link is
                 // this driver's memory of the join, which every pull keeps honest. Not asked mid-sweep: a
                 // control exchange would eat the sweep's frames, and a sweep is a moment of no link.
                 //
@@ -1553,7 +1553,8 @@ pub fn serve<'s>(
                 // Whether this is the radio in use (`wire::USE_*`), for `nic-driver`'s bridge - a stand-in
                 // answers `USE_STANDIN`, and the bridge stays on it as on the radio in use.
                 out[15] = if standing_in { wire::USE_STANDIN } else { choice_use };
-                16
+                out[16] = session.room();
+                17
             }
             (wire::OP_NET_TX, Some(session)) => {
                 last_frame_op = Since::now(ctx);
