@@ -160,6 +160,11 @@ was read as the keyboard, `0627:0001`, and now it is bound as itself.
 110 to 117, every root port is served at once, and an interrupt IN endpoint is served beside the bulk ones. What this section says of
 one device, of address 100 and of vendor-specific devices alone was so until then, and is still so of `xhci` and `dwc2`.
 
+**A hub behind the hub, since 2026-12-30 (`backlog/195`).** `ehci` brings up a hub plugged into its first one, up to three of them, and
+walks and watches their ports like the first one's (`services/ehci/src/hubs.rs`). A slow device there goes through the translator of the hub it is
+plugged into. A hub plugged into one of those is listed, and what is behind it is not looked for. Seen on the X201, whose dock is such a
+hub; QEMU has no high-speed hub to show it with.
+
 **The WiFi dongle on `ehci` is not verified, and is out of scope for now (operator, 2026-10-25).** The T630 card
 after that fix booted the image before it (`248246c2`), so it showed neither the fix nor its absence. The operator
 chose not to spend further cards on it: the dongle works through `xhci`'s sockets, and `wifi-usb` would still need

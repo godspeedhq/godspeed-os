@@ -596,7 +596,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                                 }
                                             }
                                             let _ = devices.set(godspeed_usb::devlist::Dev {
-                                                port: p, vid: dvid, pid: dpid, state: godspeed_usb::devlist::ON,
+                                                port: p.into(), vid: dvid, pid: dpid, state: godspeed_usb::devlist::ON,
                                                 kind: device_kind(
                                                     kbd.is_some() && kbd_port == p, disk.is_some() && disk_port == p,
                                                     nic.is_some() && nic_port == p, radio.is_some() && radio_port == p, p, dvid, dpid),
@@ -853,7 +853,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             // its device is reset and bound as if it had just been plugged in.
             let switched_on = switch.take_if(|s| s.on)
                 .filter(|s| devices.get(s.port, s.vid, s.pid).is_some_and(|d| d.state == godspeed_usb::devlist::OFF))
-                .map_or(0, |s| s.port);
+                .map_or(0, |s| s.port as u8); // the one hub's port: under 16
             if let (Some(ht), Some((sep, smps)), true) =
                 (hub_target, hub_status_ep, switched_on != 0 || hub_asked.is_none_or(|at| at.passed(&ctx, Budget::ms(HUB_ASK_MS))))
             {
@@ -937,7 +937,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                                         "dwc2-svc: port {} - device is none of keyboard, disk or NIC", port));
                                 }
                                 let _ = devices.set(godspeed_usb::devlist::Dev {
-                                    port: port, vid: hvid, pid: hpid, state: godspeed_usb::devlist::ON,
+                                    port: port.into(), vid: hvid, pid: hpid, state: godspeed_usb::devlist::ON,
                                     kind: device_kind(
                                         kbd.is_some() && kbd_port == port, disk.is_some() && disk_port == port,
                                         nic.is_some() && nic_port == port, radio.is_some() && radio_port == port, port, hvid, hpid),
@@ -957,7 +957,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                             // device that is not there: `dispatch` answers a block request `STATUS_NO_DISK`
                             // and a net request empty, so a client hears "unavailable" (§26.7).
                             ctx.log_fmt(format_args!("dwc2-svc: port {} - device REMOVED", port));
-                            devices.remove(port);
+                            devices.remove(port.into());
                             if kbd.is_some() && kbd_port == port {
                                 kbd = None;
                                 notify(&ctx, format_args!(
@@ -996,21 +996,22 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
             if let Some(s) = switch.take_if(|s| !s.on) {
                 let known = devices.get(s.port, s.vid, s.pid).is_some_and(
                     |d| d.state == godspeed_usb::devlist::ON && d.kind != godspeed_usb::devlist::SOLDERED);
+                let port = s.port as u8; // the one hub's port: under 16
                 if let (true, Some(ht)) = (known, hub_target) {
-                    if kbd_port == s.port { kbd = None; }
-                    if nic_port == s.port { nic = None; }
-                    if radio.is_some() && radio_port == s.port {
+                    if kbd_port == port { kbd = None; }
+                    if nic_port == port { nic = None; }
+                    if radio.is_some() && radio_port == port {
                         rtl::stop(&ctx, &m);
                         radio = None;
                         rtl::announce(&ctx, None);
                     }
-                    if disk_port == s.port {
+                    if disk_port == port {
                         if let Some((dk, _, _)) = disk.take() {
                             msc::note_drop(&ctx, &dk);
                             rtl::report_storage(&ctx, false);
                         }
                     }
-                    let off = hub::disable_port(&ctx, &m, &d, &ht, s.port);
+                    let off = hub::disable_port(&ctx, &m, &d, &ht, port);
                     devices.set_state(s.port, godspeed_usb::devlist::OFF);
                     notify(&ctx, format_args!("usb: {:04x}:{:04x} (port {}) {}", s.vid, s.pid, s.port,
                         if off { "is switched off" } else { "is no longer used, but its socket could not be switched off" }));
@@ -1028,7 +1029,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 radio = None;
                 rtl::announce(&ctx, None);
                 let off = hub_target.is_some_and(|ht| hub::disable_port(&ctx, &m, &d, &ht, radio_port));
-                devices.set_state(radio_port, godspeed_usb::devlist::OFF);
+                devices.set_state(radio_port.into(), godspeed_usb::devlist::OFF);
                 notify(&ctx, format_args!(
                     "usb: the WiFi dongle has stopped answering - its socket (port {}) {}. Unplug it and plug it back to use it again",
                     radio_port, if off { "is switched off" } else { "could not be switched off" }));
@@ -1043,7 +1044,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
                 disk = None;
                 rtl::report_storage(&ctx, false);
                 let off = hub_target.is_some_and(|ht| hub::disable_port(&ctx, &m, &d, &ht, disk_port));
-                devices.set_state(disk_port, godspeed_usb::devlist::OFF);
+                devices.set_state(disk_port.into(), godspeed_usb::devlist::OFF);
                 notify(&ctx, format_args!(
                     "usb: the storage has stopped answering - its socket (port {}) {}. What was still being written to it is lost. Unplug it and plug it back to use it again",
                     disk_port, if off { "is switched off" } else { "could not be switched off" }));

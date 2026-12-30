@@ -4348,7 +4348,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
         // was in the middle of: everything that uses one already recovers from that, so nothing is asked to finish first.
         let (back, off) = socks.take();
         socks.forget();
-        if let Some(d) = back { poisoned &= !(1u64 << (d.port >> 4)); }
+        if let Some(d) = back { poisoned &= !(1u64 << (d.port >> 8)); }
         if let Some(s) = off {
             ctx.log_fmt(format_args!("xhci: {:04x}:{:04x} switched off (`hardware`)", s.vid, s.pid));
             notify(&ctx, "a USB device is switched off (xhci)");

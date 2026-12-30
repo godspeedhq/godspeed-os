@@ -31,18 +31,19 @@ pub struct Sockets {
     /// The device this pass was asked to bring back, until the pass has shown whether it answered.
     asked: Option<Dev>,
     /// Reads in a row that found the socket of a switched-off device empty, by the socket's number.
-    empty: [u8; 256],
+    empty: [(u16, u8); devlist::MAX],
 }
 
-/// The number a socket goes by (`devlist::Dev::socket` shows it): the root port in the high half, the port of the hub
-/// behind it in the low. `None` for a root port too high to be numbered so.
-pub fn number(root: u32, hub_port: u32) -> Option<u8> {
-    ((1..=15).contains(&root) && hub_port <= 15).then_some((root << 4 | hub_port) as u8)
+/// The number a socket goes by (`devlist::Dev::port`, and `socket` shows it): the root port in the high byte, and `hub_port`
+/// in the low. That is the port of the hub behind it, and in its high half the port of a second hub behind that. `None` for a
+/// root port or a hub's too high to be numbered so.
+pub fn number(root: u32, hub_port: u32) -> Option<u16> {
+    ((1..=15).contains(&root) && hub_port <= 0xFF).then_some((root << 8 | hub_port) as u16)
 }
 
 impl Sockets {
     pub fn new(host: u8) -> Self {
-        Sockets { host, name: usbdev::host_name(host).unwrap_or("usb"), list: List::new(), sent: None, switch: None, asked: None, empty: [0; 256] }
+        Sockets { host, name: usbdev::host_name(host).unwrap_or("usb"), list: List::new(), sent: None, switch: None, asked: None, empty: [(0, 0); devlist::MAX] }
     }
 
     /// The supervisor's two messages that carry no request to answer. True when `msg` was one and is dealt with.
@@ -115,9 +116,22 @@ impl Sockets {
         number(root, hub_port).is_some_and(|n| self.list.iter().any(|d| d.port == n && d.state == devlist::ON))
     }
 
-    fn set_off(&mut self, port: u8) {
+    fn set_off(&mut self, port: u16) {
         self.list.set_state(port, devlist::OFF);
-        self.empty[port as usize] = 0;
+        self.found_empty(port, false);
+    }
+
+    /// Socket `n`, a switched-off device's, read as empty or not. How many times running it was: a place is kept only
+    /// while one is counted, and there are as many as there can be devices.
+    fn found_empty(&mut self, n: u16, empty: bool) -> u8 {
+        let at = self.empty.iter().position(|e| e.0 == n);
+        if !empty {
+            if let Some(i) = at { self.empty[i] = (0, 0); }
+            return 0;
+        }
+        let Some(e) = at.or_else(|| self.empty.iter().position(|e| e.0 == 0)).map(|i| &mut self.empty[i]) else { return 0 };
+        *e = (n, e.1.saturating_add(1));
+        e.1
     }
 
     /// A device given up on by this host is off from then on, as if it had been switched off.
@@ -135,12 +149,7 @@ impl Sockets {
     pub fn seen(&mut self, ctx: &ServiceContext, root: u32, hub_port: u32, connected: Option<bool>) {
         let (Some(c), Some(n)) = (connected, number(root, hub_port)) else { return };
         if !self.is_off(root, hub_port) { return; }
-        if c {
-            self.empty[n as usize] = 0;
-            return;
-        }
-        self.empty[n as usize] += 1;
-        if self.empty[n as usize] >= GONE_AFTER { self.pulled(ctx, root, hub_port); }
+        if self.found_empty(n, !c) >= GONE_AFTER { self.pulled(ctx, root, hub_port); }
     }
 
     /// The device in this socket was certainly pulled out: the hub says that its connection changed. One that is off is
@@ -148,7 +157,7 @@ impl Sockets {
     pub fn pulled(&mut self, ctx: &ServiceContext, root: u32, hub_port: u32) {
         let Some(n) = number(root, hub_port) else { return };
         let off = self.is_off(root, hub_port);
-        self.empty[n as usize] = 0;
+        self.found_empty(n, false);
         self.list.remove(n);
         if off {
             ctx.log_fmt(format_args!("{}: the switched-off device on root port {} hub port {} was pulled out", self.name, root, hub_port));

@@ -2504,8 +2504,8 @@ impl UsbState {
 /// `supcmd::SWITCH`: tell a USB host to switch one of its devices off or on. The caller's authority was checked already.
 /// Only passed on, never waited for: the host says what came of it in its next list (`devlist`).
 fn switch_device(ctx: &ServiceContext, map: &NameCapMap, usb: &UsbState, p: &[u8]) -> Result<(), &'static str> {
-    let &[host, on, port, v0, v1, p0, p1] = p else { return Err("the request was not understood") };
-    let s = devlist::Switch { on: on == 1, port, vid: u16::from_le_bytes([v0, v1]), pid: u16::from_le_bytes([p0, p1]) };
+    let &[host, on, at0, at1, v0, v1, p0, p1] = p else { return Err("the request was not understood") };
+    let s = devlist::Switch { on: on == 1, port: u16::from_le_bytes([at0, at1]), vid: u16::from_le_bytes([v0, v1]), pid: u16::from_le_bytes([p0, p1]) };
     let dev = usb.devices.get(host as usize).and_then(|l| l.get(s.port, s.vid, s.pid)).ok_or("it is no longer there")?;
     if dev.kind == devlist::SOLDERED { return Err("it is soldered to the board, so it has no socket to switch"); }
     if (dev.state == devlist::ON) == s.on { return Err(if s.on { "it is already on" } else { "it is already off" }); }
@@ -2561,7 +2561,7 @@ fn devices_answer(usb: &UsbState, on_soc: bool, out: &mut [u8; DEVICES_REPLY_MAX
     for (h, list) in usb.devices.iter().enumerate() {
         let Some(host) = usbdev::host_name(h as u8) else { continue };
         for d in list.iter() {
-            if put(&[b"P", &[d.port, d.kind, d.state], &d.vid.to_le_bytes(), &d.pid.to_le_bytes(),
+            if put(&[b"P", &d.port.to_le_bytes(), &[d.kind, d.state], &d.vid.to_le_bytes(), &d.pid.to_le_bytes(),
                      &[host.len() as u8], host.as_bytes()], out, &mut n) {
                 count += 1;
             }

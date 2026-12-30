@@ -161,7 +161,7 @@ pub mod supcmd {
     /// `[OK, count, entries...]` - per entry `b'H'`, the spawn row's device word (u32 LE, `hwclass`),
     /// the service's name (length byte, bytes); or `b'U'`, a USB device it starts a driver for (vid
     /// u16 LE, pid u16 LE, attached 0/1, the reporting host's name, the driver's name, each a length
-    /// byte and bytes); or `b'P'`, a device on a USB host's sockets, whoever drives it (port, kind and state as
+    /// byte and bytes); or `b'P'`, a device on a USB host's sockets, whoever drives it (port u16 LE, kind and state as
     /// `godspeed_usb::devlist` has them, vid u16 LE, pid u16 LE, the host's name). The `hardware` utility's DRIVER column (`docs/hardware-design.md`).
     pub const DEVICES: u8 = b'D';
     /// Why is this driver's device handled as it is? Read only: `[MARKER, WHY, name...]`, answered
@@ -226,7 +226,7 @@ pub mod supcmd {
     /// Which built-ins run from an image on the disk? Read only: `[MARKER, REPLACED]`, answered with
     /// `[OK, count, (len, name)*]`, or `[UNKNOWN]` on an image that cannot replace any.
     pub const REPLACED: u8 = b'Q';
-    /// Switch one USB device off or on: `[MARKER, SWITCH, host, on 0/1, port, vid u16 LE, pid u16 LE]`, host, port and IDs
+    /// Switch one USB device off or on: `[MARKER, SWITCH, host, on 0/1, port u16 LE, vid u16 LE, pid u16 LE]`, host, port and IDs
     /// as `DEVICES` gave them. For a sender that holds `service_control`. `[OK]`: its host was told, and `DEVICES` shows
     /// when it is done; or `[FAILED, reason...]`. `hardware <device> off`.
     pub const SWITCH: u8 = b'T';

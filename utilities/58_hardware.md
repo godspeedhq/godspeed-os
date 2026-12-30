@@ -202,7 +202,8 @@ gsh> hardware 0bda:8176 off
   the Pi 2, resetting its socket has never revived a WiFi dongle that had stopped answering.
 - **The keyboard can be switched off too**, since a replug undoes it. A chip soldered to the board, such as the Pi 2's
   ethernet, is refused: it has no socket.
-- **A port is shown as `4`, or as `1.4`** for port 4 of the hub on the controller's own port 1. Two devices with the same IDs
+- **A port is shown as `4`, or as `1.4`** for port 4 of the hub on the controller's own port 1, or as `1.5.2` for port 2 of a hub
+  plugged into port 5 of that one, as a laptop's dock is. Two devices with the same IDs
   are named with it: `0627:0001@1.4`.
 - **`ehci` does not do this yet**, and says that it cannot switch its sockets. `dwc2` (the Pi 2) and `xhci` do.
 

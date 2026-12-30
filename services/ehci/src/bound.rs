@@ -34,6 +34,7 @@ use godspeed_usb::{devlist, sockets::Sockets, usbdev};
 use godspeed::driver::bus::wire as usbfn;
 use godspeed::{ipc::Message, ServiceContext};
 
+use crate::hubs::{self, Hubs};
 use crate::{await_hw, control_data, wait as wait_reg, Ep, Parts, CMD_ASE, CMD_IAAD, DATA_BUF, OP_ASYNCLISTADDR,
             OP_CTRLDSSEGMENT, OP_USBCMD, OP_USBSTS, QH_BYTES, QTD_ACTIVE, QTD_BYTES, QTD_HALTED, RECOVERY, STS_ASS, STS_IAA};
 
@@ -45,6 +46,10 @@ const BOUND_ADDR: u8 = 110;
 /// Where a device this host does not bind is moved: off the default address 0, which every later device is first
 /// read at, and off the bound ones'. Nothing is ever sent here, so several devices parked together do not matter.
 const PARK_ADDR: u8 = 101;
+/// The address of the hub in place `i` of the table (`hubs::Hubs`): the first is 1, the others clear of the rest.
+pub fn hub_addr(i: usize) -> u8 { if i == 0 { 1 } else { HUB_ADDR + i as u8 } }
+const HUB_ADDR: u8 = 20;
+const _: () = assert!(HUB_ADDR as usize + hubs::MAX < PARK_ADDR as usize);
 const _: () = assert!(PARK_ADDR < BOUND_ADDR && BOUND_ADDR as usize + MAX <= 128);
 
 /// How long an IN waits for the device before it says nothing came. A device with nothing to send NAKs; this
@@ -114,7 +119,7 @@ pub struct Bound {
     pub gen: u32,
     /// Its default endpoint at its own address, with its speed and, below a hub, the hub's translator.
     ep0: Ep,
-    /// The root port it is on, from 1, and the hub port it is behind (0 when it is on the root port itself).
+    /// The root port it is on, from 1, and the socket behind it (`hubs::Hub::socket`; 0 when it is on the root port itself).
     pub root: u8,
     pub hub_port: u8,
     /// Its first interface's first bulk IN and first interrupt IN, and its bulk OUTs in descriptor order.
@@ -147,18 +152,14 @@ pub struct Host {
     pub socks: Sockets,
     /// The root port the hub is on, from 1, while `enumerate_hub` runs.
     pub hub_root: u8,
-    /// The hub's status-change endpoint: its number (0 for none), its packet size, and its data toggle, which lasts as
-    /// long as the hub's configuration does.
-    pub hub_ep: u8,
-    pub hub_mps: u16,
-    pub hub_toggle: u32,
+    /// That hub, and those behind it.
+    pub hubs: Hubs,
 }
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
         Host { me: crate::host(ctx), dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false,
-               socks: Sockets::new(crate::host(ctx)), hub_root: 0,
-               hub_ep: 0, hub_mps: 0, hub_toggle: 0 }
+               socks: Sockets::new(crate::host(ctx)), hub_root: 0, hubs: Hubs::NONE }
     }
 
     /// The next binding's number (`usbdev::Report::gen`).
@@ -197,7 +198,7 @@ impl Host {
             say!(ctx, "{:04x}:{:04x} switched off (`hardware`)", s.vid, s.pid);
             crate::notify(ctx, "a USB device is switched off");
         }
-        back.map(|d| d.port >> 4)
+        back.map(|d| (d.port >> 8) as u8)
     }
 
     /// The scan is over: say whether a device asked back answered, and tell the supervisor what there is.
@@ -212,6 +213,19 @@ impl Host {
     /// The device bound at `hub_port` of root port `root`, if any, left: forgotten, its driver's capability revoked, and said.
     pub fn unbind_at(&mut self, ctx: &ServiceContext, root: u8, hub_port: u8) {
         self.unbind(ctx, |b| (b.root, b.hub_port) == (root, hub_port));
+    }
+
+    /// Whatever was in `socket` of the hub in use left: the device there, and when that was a hub, every device behind it.
+    pub fn vacated(&mut self, ctx: &ServiceContext, socket: u8) {
+        let root = self.hub_root;
+        self.unbind_at(ctx, root, socket);
+        let Some(hub) = self.hubs.leave(socket) else { return };
+        say!(ctx, "the hub on hub port {} is gone, and whatever was plugged into it", socket);
+        for port in 1..=hub.nports {
+            let behind = hub.socket(port);
+            self.unbind_at(ctx, root, behind);
+            self.socks.pulled(ctx, root as u32, behind as u32);
+        }
     }
 
     /// Everything on root port `root` left, behind its hub or not. Was anything bound?
@@ -545,12 +559,14 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     Ok(b)
 }
 
-/// Where a device is, for a log line: `root port 1`, or `root port 1 > hub port 3`.
+/// Where a device is, for a log line: `root port 1`, `root port 1 > hub port 3`, or `root port 1 > hub port 5 > hub port 2`.
 struct Where(u8, u8);
 
 impl core::fmt::Display for Where {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        if self.1 == 0 { write!(f, "root port {}", self.0) } else { write!(f, "root port {} > hub port {}", self.0, self.1) }
+        write!(f, "root port {}", self.0)?;
+        for p in [self.1 & 0x0F, self.1 >> 4].into_iter().filter(|&p| p != 0) { write!(f, " > hub port {}", p)?; }
+        Ok(())
     }
 }
 

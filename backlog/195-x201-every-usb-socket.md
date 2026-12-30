@@ -59,3 +59,22 @@ The hub behind the first controller, probably the dock's, needs `ehci` to walk a
 `ehci2` drives `00:1d.0` with a memory area of its own. The controller has three ports, and on the first the same kind of hub as the other's
 (`8087:0020`), here with eight ports, all of them empty. The first controller's devices work as before. So the memory stick and the WiFi dongle in the
 dock are behind the hub on the FIRST controller's port 5, which `ehci` does not look behind.
+
+## The hub behind the hub (2026-12-30)
+
+`ehci` looks behind a hub plugged into its own hub now, and lists the hub itself. On the laptop, the first controller:
+
+| Socket | What is there |
+|---|---|
+| 1.3, 1.4, 1.6 | the fingerprint reader, Bluetooth, the webcam, as before |
+| 1.5 | a hub, `17ef:1005`, four ports: the dock's |
+| 1.5.2 | the WiFi dongle, `0bda:8176`, bound for a driver |
+| 1.5.3 | the memory stick, `1f75:0902`, not bound: `ehci` gives a disk to nobody yet |
+
+A socket is a longer number for it, so the lists `ehci`, the supervisor and the shell exchange changed together.
+
+**Found while there: the hub was asked about its ports for nothing.** `backlog/fixed/193` moved the descriptor of the hub's own reports, and the place its
+result is read from did not move with it. What was read said "changed" every time, so every port was asked once a second, and the
+hub's sequence bit was kept from the wrong word. It is read from the descriptor's own place now.
+
+**What is left:** the dongle's driver through `ehci`, and a driver for the stick. A hub behind two hubs is not looked behind.

@@ -9422,7 +9422,7 @@ fn hw_ask(ctx: &ShellCtx, peer: &str, body: &[u8]) -> Option<Message> {
 }
 
 /// Devices on the sockets of every USB host, kept for one gathering.
-const HW_LISTED: usize = 16;
+const HW_LISTED: usize = 24;
 
 /// The devices on USB sockets in a `supcmd::DEVICES` answer (its `b'P'` entries), each with its host's name.
 fn hw_usb_list(p: &[u8], out: &mut [Option<(HwText<12>, godspeed_usb::devlist::Dev)>; HW_LISTED]) -> usize {
@@ -9438,15 +9438,15 @@ fn hw_usb_list(p: &[u8], out: &mut [Option<(HwText<12>, godspeed_usb::devlist::D
     while n < out.len() {
         let Some(kind) = p.get(i) else { break };
         // The fixed part of each entry, then its names: one, but two for `b'U'`.
-        let (fixed, names) = match kind { b'H' => (5, 1), b'U' => (6, 2), b'P' => (8, 1), _ => break };
+        let (fixed, names) = match kind { b'H' => (5, 1), b'U' => (6, 2), b'P' => (9, 1), _ => break };
         let Some(e) = p.get(i..i + fixed) else { break };
         i += fixed;
         let Some(host) = text(p, &mut i) else { break };
         if names == 2 && text(p, &mut i).is_none() { break; }
         if *kind == b'P' {
             out[n] = Some((HwText::of(format_args!("{}", host)), godspeed_usb::devlist::Dev {
-                port: e[1], kind: e[2], state: e[3],
-                vid: u16::from_le_bytes([e[4], e[5]]), pid: u16::from_le_bytes([e[6], e[7]]),
+                port: u16::from_le_bytes([e[1], e[2]]), kind: e[3], state: e[4],
+                vid: u16::from_le_bytes([e[5], e[6]]), pid: u16::from_le_bytes([e[7], e[8]]),
             }));
             n += 1;
         }
@@ -9475,8 +9475,8 @@ fn hw_switch(ctx: &ShellCtx, out: &mut Out, r: &HwRow, on: bool) -> Result<(), S
     };
     let host = r.host.as_str();
     let h = (0..usbdev::HOSTS as u8).find(|&h| usbdev::host_name(h) == Some(host)).unwrap_or(u8::MAX);
-    let (v, p) = (d.vid.to_le_bytes(), d.pid.to_le_bytes());
-    let why = match hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::SWITCH, h, on as u8, d.port, v[0], v[1], p[0], p[1]]) {
+    let (at, v, p) = (d.port.to_le_bytes(), d.vid.to_le_bytes(), d.pid.to_le_bytes());
+    let why = match hw_ask(ctx, "supervisor", &[supcmd::MARKER, supcmd::SWITCH, h, on as u8, at[0], at[1], v[0], v[1], p[0], p[1]]) {
         Some(m) if m.payload_bytes().first() == Some(&supcmd::OK) => None,
         Some(m) => Some(HwText::<96>::of(format_args!("{}",
             m.payload_bytes().get(1..).and_then(|w| core::str::from_utf8(w).ok()).unwrap_or("the supervisor refused")))),
@@ -9758,6 +9758,7 @@ fn hw_gather(ctx: &ShellCtx, f: &mut HwFacts) {
             devlist::MOUSE => "mouse",
             devlist::STORAGE => "storage",
             devlist::NETWORK | devlist::SOLDERED => "ethernet",
+            devlist::HUB => "USB hub",
             _ => "USB device",
         })));
         // A device bound for a driver of its own names that driver; the rest are the host's own work.
