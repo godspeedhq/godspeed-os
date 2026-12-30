@@ -732,6 +732,7 @@ gs record enum AggErr derive(Clone,Copy)
 gs record enum AggOp derive(Clone,Copy)
 gs record enum Value derive(Clone,Copy)
 gs record fn parse_predicate(_:&str)->Option<(&str,&str,&str)>
+gs record fn text_matches(_:&str,_:&str,_:&str)->bool
 gs record method Table::fn add_col(&mut self,_:&[u8])->Option<usize>
 gs record method Table::fn add_row(&mut self,_:&[Value])
 gs record method Table::fn aggregate(&self,_:&str,_:AggOp)->Result<i128,AggErr>
@@ -770,6 +771,7 @@ gs record use godspeed_sdk::record::RecordSink
 gs record use godspeed_sdk::record::Table
 gs record use godspeed_sdk::record::Value
 gs record use godspeed_sdk::record::parse_predicate
+gs record use godspeed_sdk::record::text_matches
 gs record variant AggErr::NoColumn
 gs record variant AggErr::NonNumeric
 gs record variant AggOp::Avg
@@ -1149,6 +1151,7 @@ util name drives
 util name echo
 util name edit
 util name events
+util name fields
 util name find
 util name first
 util name fmt
@@ -1180,6 +1183,7 @@ util name reboot
 util name remote
 util name rename
 util name repeat
+util name replace
 util name restart
 util name result
 util name roster

@@ -3661,6 +3661,27 @@ pub fn run_files(image_path: &Path, persist_path: &str, smp: u32) {
         None    => { println!("files-test: FAIL - read gu.txt timeout"); fail += 1; }
     }
 
+    // ── fields and replace: plain text given columns, and words changed (backlog/216) ────
+    // The boot record is longer than a table: `supervisor` alone is asked for before a row is kept, so its lines fit.
+    for (cmd, want, lacks, what) in [
+        (&b"events log boot | fields \"name: text\" | where name=smp | select name\r"[..], "smp", "a table holds",
+         "fields: a where straight after it is asked before a row is kept, so a log longer than a table fits"),
+        (b"events log boot | fields \"name: text\" | count\r", "a table holds 160 rows", "ends here",
+         "fields: and without one it says how many of how many are in the table"),
+        (b"events log boot | fields \"name: text\" | count\r", "not like the drawing, left out", "ends here",
+         "fields: lines unlike the drawing are counted, not lost in silence"),
+        (b"status | fields \"a b\"\r", "this is a record stream already", "ends here", "fields: refuses records"),
+        (b"echo a b | fields a b\r", "usage: <text> | fields", "ends here", "fields: a drawing without quotes is told so"),
+        (b"echo a b | replace a\r", "usage: <text> | replace", "ends here", "replace: one text alone is told so"),
+        (b"awk\r", "try `fields`", "ends here", "awk names fields"),
+        (b"sed\r", "try `replace`", "ends here", "sed names replace"),
+    ] {
+        match run!(cmd, 20) {
+            Some(r) => { let r = r.replace("\r", ""); check!(r.contains(want) && !r.contains(lacks), what) }
+            None => { println!("files-test: FAIL - {what}: timeout"); fail += 1; }
+        }
+    }
+
     // ── match: the grep-equivalent line filter (direct, pipe, except, glob, quoting) ────
     // /greetout.txt holds greet's 3 lines. Direct form: keep lines matching a substring.
     match run!(b"match capability /greetout.txt\r", 10) {
@@ -13095,10 +13116,14 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     if collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs(60)).is_none() {
         child.kill().ok(); eprintln!("driver-packages: never reached a prompt"); std::process::exit(1);
     }
-    macro_rules! run { ($c:expr, $secs:expr) => {{
-        send(&mut write_half, $c);
+    // The prompt that ends a command is the one after its own echo: a notice (a device plugged in) draws the prompt again.
+    macro_rules! run { ($c:expr, $secs:expr) => {{ match $c { typed => {
+        send(&mut write_half, typed);
+        let echo = &typed[..typed.len().min(24)];
+        let echo = echo.strip_suffix(b"\r").unwrap_or(echo);
+        let _ = collect_until(&buf, &mut cursor, echo, Duration::from_secs(10));
         collect_until(&buf, &mut cursor, b"gsh>", Duration::from_secs($secs)).unwrap_or_default()
-    }}; }
+    }} }}; }
 
     // Installing a network card's driver asks a question `yes` does not answer.
     macro_rules! net_run { ($c:expr) => {{
@@ -13400,9 +13425,9 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
            "and reported it as host ehci, beside xhci's report of its own device");
     let stick_out = run!(b"godspeed install /kind-stick-0.1.0.gsp yes\r", 240);
     check!(stick_out.contains("asks for: device"), "a driver of the stick installs");
-    // As for `kind-usb` above: the line may already be in what the install said. To its end, which the check reads.
-    if !stick_out.contains("QEMU HARDDISK\"; status 0") {
-        let _ = collect_until(&buf, &mut cursor, b"QEMU HARDDISK\"; status 0", Duration::from_secs(60));
+    // As for `kind-usb` above: the line may already be in what the install said. The LAST line the checks read.
+    if !stick_out.contains("6 whole, by notes: ") {
+        let _ = collect_until(&buf, &mut cursor, b"6 whole, by notes: ", Duration::from_secs(60));
     }
     let log = String::from_utf8_lossy(&buf.lock().unwrap()).to_string();
     // `ehci` reported the stick at boot, so the package starts at install.
@@ -13509,9 +13534,18 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let sticks = drove(&buf);
     let _ = run!(b"kill ehci2\r", 30);
     check!(second(2) && drove(&buf) == sticks, "ehci2 killed and restarted gives it back, and the stick's driver on ehci never noticed");
+    // THE SCREEN SAYS SO (`backlog/209`): what was plugged in and what drives it, and what was pulled out.
+    monitor_cmd("device_del uas_dev2\n");
+    thread::sleep(Duration::from_secs(3));
+    monitor_cmd("device_add usb-uas,bus=second.0,port=2,id=uas_dev3\n");
+    monitor_cmd("qom-set uas_dev3 attached true\n");
+    let back = second(3);
+    check!(back && uas(&buf, "USB: storage removed (ehci2)") == 1
+               && uas(&buf, "USB: storage connected, driven by godspeed/kind-uas (ehci2)") == 1,
+           "the screen says a device was pulled out, and which driver has it when it is plugged in again");
     let before = drove(&buf);
     let _ = run!(b"kill ehci\r", 30);
-    check!(again(&buf, before) && uas(&buf, UAS_SECOND) == 2, "ehci killed gives the stick back, and the driver on ehci2 never noticed");
+    check!(again(&buf, before) && uas(&buf, UAS_SECOND) == 3, "ehci killed gives the stick back, and the driver on ehci2 never noticed");
     let out = run!(b"hardware pci\r", 40);
     let row = |who: &str| out.lines().filter(|l| l.split_whitespace().any(|w| w == who) && l.contains("running")).count();
     check!(row("ehci") == 1 && row("ehci2") == 1, "`hardware pci` shows each controller with its own driver");
@@ -13577,6 +13611,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     check!(moved.contains("ehci: USB device 46f4:0001 on root port 3 bound for a driver of its own")
                && moved.contains("supervisor: USB device 46f4:0001 attached on ehci"),
            "unplugged and plugged into another root port, the stick is found there, bound and reported again");
+    check!(moved.contains("USB: storage connected, and nothing here drives it (ehci)"), "and the screen says that nothing drives it");
 
     // A DEVICE NOT BOUND MUST NOT SIT ON ADDRESS 0 (the T630 card, 2026-10-25): its boot stick, mass storage and never
     // bound, was left at the default address, and the WiFi dongle plugged in beside it was read as the stick. Here a

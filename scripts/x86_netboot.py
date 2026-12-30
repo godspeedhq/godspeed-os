@@ -114,7 +114,10 @@ def main():
     ap.add_argument("--power", action="store_true", help="the machine will be switched on by hand; do not ask it to reboot")
     ap.add_argument("--secs", type=int, default=300, help="how long to wait for the machine")
     ap.add_argument("--no-serial", action="store_true", help="end once the kernel is sent; do not look for `gsh>`")
+    ap.add_argument("--name", help="which open console is this machine's, when there are two (`board_console.py --name`)")
     a = ap.parse_args()
+    if a.name:
+        os.environ["GODSPEED_BOARD"] = a.name     # read by every `board_console.py` started from here
     if find(KERNEL) is None:
         sys.exit("x86_netboot: no %s to serve - run `py scripts/board.py x86 --development`" % KERNEL)
     for name, want in LOADERS.items():

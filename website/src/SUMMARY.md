@@ -55,6 +55,8 @@
   - [`sort`](utilities/sort.md)
   - [`first` / `last`](utilities/first-last.md)
   - [`records`](utilities/records.md)
+  - [`fields`](utilities/fields.md)
+  - [`replace`](utilities/replace.md)
   - [`result`](utilities/result.md)
   - [`run`](utilities/run.md)
   - [`assert`](utilities/assert.md)

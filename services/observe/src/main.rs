@@ -21,11 +21,10 @@ use godspeed::ServiceContext;
 const MAX_SLOTS:      u32 = 224;
 const YIELD_INTERVAL: u32 = 500;
 const FRAME_SIZE:     u64 = 4096;
-/// The narrowest and widest the NAME column gets. It is as wide as the longest name on the machine: 15 holds every service
-/// of the system itself, and a package has its publisher's name too. With 23 a row is 102 characters, what a 1024-wide
-/// screen shows. A longer name is cut and marked with a `+`, so that it does not push its row out of line.
+/// The narrowest the NAME column gets. It is as wide as the longest name on the machine: 15 holds every service of the system
+/// itself, and a package has its publisher's name too. No name is cut (`status` cuts none). With 27, as long as
+/// `godspeed/thinkpad-bluetooth`, a row is 102 characters, what a 1024-wide screen shows; with more it goes over the edge of one.
 const NAME_MIN: usize = 15;
-const NAME_MOST: usize = 23;
 
 const QUEUE_MAX:      u8  = 16;
 const MAX_CORES:      u32 = 16;
@@ -318,9 +317,9 @@ fn print_state(
 
     // --- Task table ---
     let name_col = (0..MAX_SLOTS).map(|slot| ctx.task_stat(slot)).filter(|t| t.valid)
-        .map(|t| t.name_str().chars().count()).fold(NAME_MIN, usize::max).min(NAME_MOST);
+        .map(|t| t.name_str().chars().count()).fold(NAME_MIN, usize::max);
     ctx.console_line_fmt(live, format_args!(
-        "{}{:<4} {:<w$}  {:<4}  {:<9}  {:>8}  {:>7}  {:>4}  {:>8}  {:>5}   {:>4}  {:>6}",
+        "{}{:<4} {:<w$} {:<4}  {:<9} {:>8} {:>7}  {:>4}  {:>8}  {:>5}  {:>4}  {:>6}",
         p, "TASK", "NAME", "CORE", "STATE", "MEMORY", "LIMIT", "MEM%", "RESTARTS", "QUEUE", "CPU%", "UPTIME", w = name_col));
     // ROWS ARE IN SLOT ORDER, and that is the operator's decision rather than an accident.
     //
@@ -364,14 +363,6 @@ fn print_state(
             else if stat.uptime_secs >= 60    { (stat.uptime_secs / 60,    'm') }
             else                              { (stat.uptime_secs,         's') };
 
-        // A name too long for the column is MARKED, not allowed to shove the rest of the row right.
-        // `hw-enumerator` (13) did exactly that when the field was 12 wide: every column after it
-        // shifted on that one line, which reads as a rendering glitch rather than as information.
-        // The column fits the longest name here, up to what a screen has room for, and one longer still
-        // is cut with a `+`, so the table stays a table and the cut is seen (invariant 12).
-        let nm = stat.name_str();
-        let over = if nm.chars().count() > name_col { "+" } else { " " };
-
         // The used value is FOUR wide: `bytes_fmt` reports KiB up to 1023, and a service sitting at
         // 1004 KiB (wifi-driver, on the Pi 4) printed four digits into a three-wide field, shoving
         // every column after it one place right on that row alone - the same fault the name column
@@ -383,11 +374,10 @@ fn print_state(
             core::str::from_utf8(&cpu[..n]).unwrap_or("?")
         };
         ctx.console_line_fmt(live, format_args!(
-            "{}{:<4} {:<w$.w$}{} C{:<3}  {:<9}  {:>4} {:3}  {:>3} {:3}  {:>3}%  {:>8}  {:>2}/{}{}  {:>4}  {:>5}{}",
+            "{}{:<4} {:<w$} C{:<3}  {:<9} {:>4} {:3} {:>3} {:3}  {:>3}%  {:>8}  {:>2}/{}{} {:>4}  {:>5}{}",
             p,
             slot,
-            nm,
-            over,
+            stat.name_str(),
             stat.core,
             stat.state_str(),
             uval, uunit,

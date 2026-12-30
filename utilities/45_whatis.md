@@ -40,7 +40,7 @@ gsh> whatis pong
 pong: standalone service (not running)
 
 gsh> whatis where
-where: record-pipe stage (runs only inside a pipe)
+where: pipe stage (runs only inside a pipe)
 
 gsh> whatis banana
 banana: unknown

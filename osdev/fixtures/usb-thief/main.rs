@@ -11,7 +11,7 @@ use godspeed::ipc::Message;
 use godspeed::{self as gs, ServiceContext};
 
 const HOST: &str = "ehci";
-/// `usbdev::DRIVER`: the supervisor's request to give a driver its device, copied here.
+/// `usbdev::DRIVER`: the supervisor's request to give a driver its device, with the driver's name after the binding, copied here.
 const DRIVER: u8 = 0x29;
 
 #[allow(unsafe_code)]
@@ -31,7 +31,7 @@ pub extern "C" fn service_main(ctx: ServiceContext) -> ! {
     let mut got = false;
     for gen in 0x0001_0001..=0x0001_0004u32 {
         let g = gen.to_le_bytes();
-        let ask = Message::from_bytes(&[DRIVER, g[0], g[1], g[2], g[3]]);
+        let ask = Message::from_bytes(&[DRIVER, g[0], g[1], g[2], g[3], b'm', b'e']);
         let (Ok(to), Ok(me)) = (gs::cap::acquire(&ctx, HOST), gs::cap::self_grant(&ctx)) else { break };
         let Ok(copy) = gs::cap::duplicate(&ctx, me) else { break };
         if gs::ipc::send_granting(&ctx, to, copy, &ask).is_err() { gs::cap::remove(&ctx, copy); }

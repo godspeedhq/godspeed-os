@@ -39,6 +39,9 @@ All serial lines are 115200 8N1; the console sets that itself.
 
 - One can be open at a time, for one machine. Close it before moving to another: `Ctrl+]` or F10 in the window, or
   `python scripts/board_console.py close` from any other.
+- **A second machine beside it** takes a name, before the command: `python scripts/board_console.py --name t630 open --port COM4`,
+  and then `--name t630` on every `send`, `put` and `status` meant for it. Its text goes to `build/serial_output-t630.log`.
+  `scripts/x86_netboot.py --name t630` starts that one; start one machine at a time.
 - The text goes to `build/serial_output.log`, which is emptied each time the console opens.
 - A second program can type while it is open:
   `python scripts/board_console.py send "about" --until "gsh>" --timeout 15`

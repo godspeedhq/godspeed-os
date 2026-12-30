@@ -23,19 +23,37 @@ const ENTRY: usize = 8;
 /// The longest report.
 pub const LEN_MAX: usize = HEAD + MAX * ENTRY;
 
-/// Supervisor to host, `[DRIVER, gen (4 LE)]` with a capability to send to the driver it started for that binding: the host gives that
-/// driver the device's own capability (`docs/usb-device-capability-design.md`). Taken only from a sender the kernel says holds
+/// Supervisor to host, `[DRIVER, gen (4 LE), the driver's name]` with a capability to send to the driver it started for that binding: the
+/// host gives that driver the device's own capability (`docs/usb-device-capability-design.md`). Taken only from a sender the kernel says holds
 /// `service_control`.
 pub const DRIVER: u8 = 0x29;
 
-pub fn encode_driver(gen: u32) -> [u8; 5] {
-    let g = gen.to_le_bytes();
-    [DRIVER, g[0], g[1], g[2], g[3]]
+/// Supervisor to host, `[UNDRIVEN, gen (4 LE)]`: nothing here drives that binding, so the host can say so on the screen.
+pub const UNDRIVEN: u8 = 0x30;
+
+/// The longest of either.
+pub const DRIVER_MAX: usize = 5 + 128;
+
+/// A [`DRIVER`] message for the driver called `name`, or an [`UNDRIVEN`] one: the bytes, and how many.
+pub fn encode_driver(gen: u32, name: Option<&str>) -> ([u8; DRIVER_MAX], usize) {
+    let mut m = [0u8; DRIVER_MAX];
+    m[0] = if name.is_some() { DRIVER } else { UNDRIVEN };
+    m[1..5].copy_from_slice(&gen.to_le_bytes());
+    let name = name.unwrap_or("").as_bytes();
+    let n = name.len().min(DRIVER_MAX - 5);
+    m[5..5 + n].copy_from_slice(&name[..n]);
+    (m, 5 + n)
 }
 
-/// The binding a [`DRIVER`] message is about, or `None` for anything that is not exactly one.
-pub fn decode_driver(p: &[u8]) -> Option<u32> {
-    match p { [DRIVER, a, b, c, d] => Some(u32::from_le_bytes([*a, *b, *c, *d])), _ => None }
+/// The binding such a message is about and its driver's name, `None` for one nothing drives; or `None` for any other message.
+pub fn decode_driver(p: &[u8]) -> Option<(u32, Option<&str>)> {
+    let (&[op, a, b, c, d], name) = p.split_first_chunk::<5>()?;
+    let gen = u32::from_le_bytes([a, b, c, d]);
+    match op {
+        DRIVER if !name.is_empty() => Some((gen, Some(core::str::from_utf8(name).ok()?))),
+        UNDRIVEN if name.is_empty() => Some((gen, None)),
+        _ => None,
+    }
 }
 
 /// Whether this host gives each driver a capability to its own device and answers nobody else. `xhci` and `dwc2` do not yet, and are

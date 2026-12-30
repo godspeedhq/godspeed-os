@@ -50,9 +50,8 @@ impl Held {
         Held { msgs: [None, None], n: 0 }
     }
 
-    /// Hold `msg`, just received. `false` when there is no room for it, and then it is gone: said by the caller.
-    pub(crate) fn put(&mut self, ctx: &ServiceContext, msg: Message) -> bool {
-        let req = Request::of(ctx, msg);
+    /// Hold a request. `false` when there is no room for it, and then it is gone: said by the caller.
+    pub(crate) fn put(&mut self, ctx: &ServiceContext, req: Request) -> bool {
         if self.n == HELD_MAX {
             if let Some(c) = req.reply { crate::cap::remove(ctx, c); }
             return false;

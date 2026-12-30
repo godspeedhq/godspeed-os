@@ -69,6 +69,8 @@ fails.
 | [`sort`](utilities/sort.md) | order the lines |
 | [`first` / `last`](utilities/first-last.md) | keep the first or last N lines |
 | [`where` / `select` / `to` / `from`](utilities/records.md) | typed record pipelines |
+| [`fields`](utilities/fields.md) | make records of plain text, from a drawing of its line |
+| [`replace`](utilities/replace.md) | put one text in place of another |
 
 ### The system
 

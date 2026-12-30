@@ -121,6 +121,10 @@ pub struct Bound {
     pub vid: u16,
     pub pid: u16,
     pub gen: u32,
+    /// Its first interface's class.
+    class: u8,
+    /// Whether the screen says it is here. One found by this host's first scan was there before it, and is not news.
+    shown: bool,
     /// Its default endpoint at its own address, with its speed and, below a hub, the hub's translator.
     ep0: Ep,
     /// The root port it is on, from 1, and the socket behind it (`hubs::Hub::socket`; 0 when it is on the root port itself).
@@ -150,6 +154,16 @@ pub struct Bound {
     failed: u32,
 }
 
+/// What the screen calls it.
+impl core::fmt::Display for Bound {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self.class {
+            0x08 => f.write_str("storage"),
+            0x0E => f.write_str("a camera"),
+            _ => write!(f, "device {:04x}:{:04x}", self.vid, self.pid),
+        }
+    }
+}
 
 /// What this host has bound, and what it last told the supervisor.
 pub struct Host {
@@ -165,6 +179,8 @@ pub struct Host {
     report_said: bool,
     /// A request without the device's capability was refused, and said once.
     refused_said: bool,
+    /// The first scan is not over.
+    starting: bool,
     /// What is in each socket, and what the operator switched off (`hardware <device> off`).
     pub socks: Sockets,
     /// The root port the hub is on, from 1, while `enumerate_hub` runs.
@@ -175,7 +191,7 @@ pub struct Host {
 
 impl Host {
     pub fn new(ctx: &ServiceContext) -> Host {
-        Host { me: crate::host(ctx), dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false,
+        Host { me: crate::host(ctx), dev: [None; MAX], last: None, binds: 0, instance: ctx.instance(), report_said: false, refused_said: false, starting: true,
                socks: Sockets::new(crate::host(ctx)), hub_root: 0, hubs: Hubs::NONE }
     }
 
@@ -200,7 +216,7 @@ impl Host {
         let free = self.dev.iter().position(|d| d.is_none());
         let got = try_bind(ctx, hw, ep0, root, hub_port, gen, free, &mut ids);
         let bound = got.is_some();
-        if let Some(i) = free { self.dev[i] = got; }
+        if let Some(i) = free { self.dev[i] = got.map(|b| Bound { shown: self.starting, ..b }); }
         if let Some(ids) = ids {
             self.socks.found(ctx, root as u32, hub_port as u32, ids, if bound { devlist::FUNCTION } else { devlist::OTHER });
         }
@@ -224,6 +240,7 @@ impl Host {
             say!(ctx, "{:04x}:{:04x} (port {}) did not answer, so it stays off", d.vid, d.pid, d.socket());
             crate::notify(ctx, "the USB device did not answer, so it stays off. Unplug it and plug it back");
         }
+        self.starting = false;
         self.report_if_changed(ctx);
     }
 
@@ -259,6 +276,8 @@ impl Host {
             revoke(ctx, b.res);
             if let Some(c) = b.driver { gs::cap::remove(ctx, c); }
             say!(ctx, "the USB device {:04x}:{:04x} bound for a driver of its own is gone", b.vid, b.pid);
+            // One switched off was said to be (`act`), and is still in its socket.
+            if b.shown && !self.socks.is_off(b.root as u32, b.hub_port as u32) { crate::notify(ctx, format_args!("{} removed", b)); }
         }
         any
     }
@@ -299,7 +318,7 @@ impl Host {
 
     /// Give a bound device to the driver the supervisor started for binding `gen`: a capability made for it, sent to
     /// `driver`. The last driver's capability is revoked first, so a device has one driver. True when `driver` is kept.
-    fn give(&mut self, ctx: &ServiceContext, driver: gs::cap::Cap, gen: u32) -> bool {
+    fn give(&mut self, ctx: &ServiceContext, driver: gs::cap::Cap, gen: u32, name: &str) -> bool {
         let Some(b) = self.dev.iter_mut().flatten().find(|b| b.gen == gen) else {
             // Replugged since: the supervisor hears of the new binding from this host's next report.
             say!(ctx, "a driver was started for a device that has left since - it is given nothing");
@@ -337,6 +356,7 @@ impl Host {
         b.res = Some(id);
         b.driver = Some(driver);
         say!(ctx, "{:04x}:{:04x} given to its driver, and to nobody else", b.vid, b.pid);
+        if !core::mem::replace(&mut b.shown, true) { crate::notify(ctx, format_args!("{} connected, driven by {}", b, name)); }
         true
     }
 
@@ -408,11 +428,22 @@ impl Host {
         }
         if self.socks.request(ctx, &from) { return; }
         // Sent without the device's capability, so it is not its driver's.
-        if let Some(gen) = usbdev::decode_driver(p) {
-            // Without a capability it is the supervisor asking whether there is room.
-            let Some(driver) = sent else { return };
-            if !controls { say!(ctx, "refused to give a device away - the sender does not hold service_control"); }
-            if !controls || !self.give(ctx, driver, gen) { gs::cap::remove(ctx, driver); }
+        if let Some((gen, name)) = usbdev::decode_driver(p) {
+            match (sent, name) {
+                (Some(driver), Some(name)) => {
+                    if !controls { say!(ctx, "refused to give a device away - the sender does not hold service_control"); }
+                    if !controls || !self.give(ctx, driver, gen, name) { gs::cap::remove(ctx, driver); }
+                }
+                (Some(c), None) => gs::cap::remove(ctx, c),
+                (None, None) if controls => {
+                    if let Some(b) = self.dev.iter_mut().flatten().find(|b| b.gen == gen && !b.shown) {
+                        b.shown = true;
+                        crate::notify(ctx, format_args!("{} connected, and nothing here drives it", b));
+                    }
+                }
+                // With a name and no capability it is the supervisor asking whether there is room.
+                _ => {}
+            }
             return;
         }
         if p == [usbdev::ASK] {
@@ -586,7 +617,7 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
     let got = ctl(&ep0, [0x80, 0x06, 0x00, 0x02, 0, 0, tlo, thi], total, true, 5).ok_or(0)?;
     let cfg = dma.ctl.read8(DATA_BUF + 5);
     let mut b = Bound {
-        vid, pid, gen, ep0: Ep { addr, ..ep0 }, root, hub_port,
+        vid, pid, gen, class: 0, shown: false, ep0: Ep { addr, ..ep0 }, root, hub_port,
         bulk_in: Pipe::NONE, int_in: Pipe::NONE, outs: [0; 4], out_mps: [0; 4], n_out: 0, out_toggle: [0; 4], res: None,
         driver: None, notify: false, came: None, halted: false, untold: false, failed: 0, picked_up: 0,
     };
@@ -625,6 +656,7 @@ fn bind(ctx: &ServiceContext, hw: &Hw, ep0: Ep, root: u8, hub_port: u8, gen: u32
         o += len;
     }
     let class = class.unwrap_or(0);
+    b.class = class;
     if !bindable(class) {
         say!(ctx,
             "USB device {:04x}:{:04x} on {} - interface class {:#04x}, not one this host binds for a driver of its own",

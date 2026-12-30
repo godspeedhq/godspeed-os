@@ -10,6 +10,7 @@ instead, and:
   - takes commands from a second program on this PC (`send`), and marks each one in the log.
 
     py scripts/board_console.py open                         # COM5, build/serial_output.log
+    py scripts/board_console.py --name t630 open         # a second board beside it: its own window, and build/serial_output-t630.log
     py scripts/board_console.py open --port tcp:127.0.0.1:5555   # a QEMU `-serial tcp:...,server=on`
     py scripts/board_console.py open --port amt:<address>    # a machine with Intel AMT; asks for its password
     py scripts/board_console.py status
@@ -837,10 +838,12 @@ def cmd_put(args):
 
 def main():
     p = argparse.ArgumentParser(description="The serial console of a board under test.")
+    p.add_argument("--name", default=os.environ.get("GODSPEED_BOARD", ""),
+                   help="which board, when more than one console is open: letters, digits and - (or set GODSPEED_BOARD)")
     sub = p.add_subparsers(dest="cmd", required=True)
     o = sub.add_parser("open", help="own the port: show it, log it, take typing")
     o.add_argument("--port", default="COM5", help="COM5, tcp:127.0.0.1:<port> for QEMU, or amt:<address>")
-    o.add_argument("--log", default=LOG)
+    o.add_argument("--log", help="default: build/serial_output.log, or build/serial_output-<name>.log")
     o.add_argument("--pace", type=int, default=20, help="ms between bytes sent, so a small receive buffer keeps up")
     o.add_argument("--allow-danger", action="store_true", help="let `send` erase disks and stop the machine")
     o.add_argument("--no-keyboard", action="store_true", help="take no typing in the window")
@@ -862,6 +865,13 @@ def main():
     u.add_argument("--ahead", type=int, default=8, help="lines sent before the board has answered them")
     u.set_defaults(fn=cmd_put)
     args = p.parse_args()
+    if args.name:
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,32}", args.name):
+            p.error("--name takes letters, digits and -, at most 32")
+        global STATE
+        STATE = os.path.join(ROOT, "build", f"board_console-{args.name}", "state.json")
+    if args.cmd == "open" and not args.log:
+        args.log = LOG if not args.name else os.path.join(ROOT, "build", f"serial_output-{args.name}.log")
     args.fn(args)
 
 

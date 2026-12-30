@@ -72,6 +72,8 @@ FILES = [
     "services/shell/src/serial_lines.rs",
     # What `download serial ... unpack` unpacks: DEFLATE in fixed memory.
     "services/shell/src/inflate.rs",
+    # A line of text taken apart by a drawing of it, and one text put for another (utilities/69_fields.md).
+    "services/shell/src/fields.rs",
 ]
 
 

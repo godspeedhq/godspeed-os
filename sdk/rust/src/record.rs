@@ -707,7 +707,18 @@ fn row_matches(t: &Table, r: usize, ci: usize, op: &str, val: &str) -> bool {
         Value::Str { .. } => core::str::from_utf8(t.cell_str(cell)).ok().and_then(|s| s.parse::<i128>().ok()),
         Value::Empty => None,
     };
-    if let (Some(cn), Ok(vn)) = (cell_num, val.parse::<i128>()) {
+    holds(cell_num, t.cell_str(cell), op, val)
+}
+
+/// Whether `cell`, a text not yet in any table, satisfies `<op> val` exactly as [`Table::filter`] would judge it there. For a stage
+/// that makes rows: one a filter is about to turn down need not take up room first.
+pub fn text_matches(cell: &str, op: &str, val: &str) -> bool {
+    holds(cell.parse::<i128>().ok(), cell.as_bytes(), op, val)
+}
+
+/// The rule itself, for a cell's number (when it is one) and its text.
+fn holds(num: Option<i128>, text: &[u8], op: &str, val: &str) -> bool {
+    if let (Some(cn), Ok(vn)) = (num, val.parse::<i128>()) {
         return match op {
             "=" | "==" => cn == vn,
             "!=" => cn != vn,
@@ -718,12 +729,11 @@ fn row_matches(t: &Table, r: usize, ci: usize, op: &str, val: &str) -> bool {
             _ => false,
         };
     }
-    let cs = t.cell_str(cell);
     let vb = val.as_bytes();
     match op {
-        "=" | "==" => cs == vb,
-        "!=" => cs != vb,
-        "~" => contains(cs, vb),
+        "=" | "==" => text == vb,
+        "!=" => text != vb,
+        "~" => contains(text, vb),
         _ => false,
     }
 }

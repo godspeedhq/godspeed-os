@@ -20,7 +20,8 @@ real fields. The names say what they do with no POSIX heritage to learn (§ conv
 - **`where`** - keep the rows whose field matches a predicate.
 - **`select`** - keep only some columns, in order.
 - **`to`** - render the records to a format (`json`, `yaml`) for the terminal or export.
-- **`from`** - parse text *into* records (the bridge from the byte world).
+- **`from`** - parse text *into* records (the bridge from the byte world). `fields` does it for text that is not JSON
+  (`utilities/69_fields.md`).
 
 They are **pipe-only stages** - there is no `where /file`. They appear in a pipeline after a
 record producer (`status | where …`, `dir | where …`) or after `from`
@@ -63,7 +64,7 @@ The predicate is written as one word: `where mem>0`, `where state=BlockRecv`, `w
 finds the operator by **longest match** (`!=` `>=` `<=` before `=` `>` `<`):
 before it is the column, after is the value. Ops: `=` `!=` `>` `<` `>=` `<=` ` contains ` (the spaced word; `~` is NOT accepted - rule 3 rejects synonyms). The
 comparison is **numeric** when both sides parse as numbers, else **textual**. An unknown column
-prints `where: no such column '<col>'`, and the rows pass on unfiltered.
+prints `where: no such column '<col>'`, and no rows pass on.
 
 ### `select <col> [col…]` - projection
 Keep only the named columns, in the order given (`select name core state` reorders too). An

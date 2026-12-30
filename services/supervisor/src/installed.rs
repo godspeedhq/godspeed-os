@@ -304,7 +304,8 @@ pub fn give_usb(ctx: &ServiceContext, pkg: &str, host: &str, gen: u32, driver: O
         ctx.log_fmt(format_args!("supervisor: {} has no endpoint, so {} cannot give it its USB device", pkg, host));
         return;
     };
-    let msg = gs::ipc::Message::from_bytes(&usbdev::encode_driver(gen));
+    let (b, n) = usbdev::encode_driver(gen, Some(pkg));
+    let msg = gs::ipc::Message::from_bytes(&b[..n]);
     let sent = match gs::cap::acquire(ctx, host) {
         Ok(to) => {
             // Sending a capability waits for room, and this supervisor waits for nobody: the same message goes first

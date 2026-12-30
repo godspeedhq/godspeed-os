@@ -77,7 +77,7 @@
         },
         {
           "comment": "record + byte pipe stages (docs/records.md)",
-          "match": "\\b(where|select|sort|count|sum|min|max|avg|to|match|first|last)\\b",
+          "match": "\\b(where|select|sort|count|sum|min|max|avg|to|fields|replace|match|first|last)\\b",
           "name": "support.function.pipe.gsh"
         },
         {

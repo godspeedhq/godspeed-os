@@ -2669,6 +2669,11 @@ fn usb_arrived(ctx: &ServiceContext, map: &mut NameCapMap, usb: &UsbState, event
     }
     let Some((i, m)) = usb_matches().enumerate().take(USB_MATCH_MAX).find(|(_, m)| m.vid == r.vid && m.pid == r.pid) else {
         ctx.log_fmt(format_args!("supervisor: USB device {:04x}:{:04x} attached on {} - no driver for it here", r.vid, r.pid, host));
+        // Best effort: what is lost with it is a line on the screen, and `hardware usb` has the same.
+        if let Some(slot) = map.get(host).filter(|_| usbdev::by_capability(on)) {
+            let (b, n) = usbdev::encode_driver(r.gen, None);
+            let _ = try_send_slot(ctx, CapHandle(slot), &Message::from_bytes(&b[..n]));
+        }
         return;
     };
     if !usb.present[i] {

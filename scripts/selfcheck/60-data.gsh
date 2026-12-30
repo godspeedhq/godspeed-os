@@ -54,6 +54,21 @@ read /sc/data.json | from json | select name n | to yaml | assert contains name
 read /sc/data.json | from json | sort n | assert contains x
 read /sc/data.json | from json | sort reverse n | assert contains z
 
+# ===== plain text given columns, and words changed (utilities/69_fields.md) =====
+echo ''
+echo '===== plain text given columns, and words changed ====='
+echo '[2026-01-02 03:04:05] ehci: port 1: up' | write /sc/log.txt
+echo '[2026-01-02 03:04:06] fs: mounted' | write append /sc/log.txt
+echo 'no brackets here' | write append /sc/log.txt
+read /sc/log.txt | fields "[date time] name: text" | count | assert contains 2
+read /sc/log.txt | fields "[date time] name: text" | where name=ehci | select time text | to json | assert contains '"time":"03:04:05","text":"port 1: up"'
+read /sc/log.txt | fields "[date time] name: text" | where name=ehci | assert lacks mounted
+read /sc/log.txt | fields "word rest" | where word=no | select rest | assert contains "brackets here"
+read /sc/log.txt | replace ehci usb | assert contains "usb: port 1"
+read /sc/log.txt | replace ehci usb | assert lacks ehci
+read /sc/log.txt | replace " here" "" | match "no brackets" | assert lacks here
+delete /sc/log.txt
+
 # ===== fsck: drives check rebuilds bitmap/free from the populated tree, finds no corruption =====
 echo ''
 echo '===== fsck: drives check rebuilds bitmap/free from the populated tree, finds no corruption ====='

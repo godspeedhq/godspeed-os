@@ -112,12 +112,12 @@ def check_intro_counts():
     # asked `"seventy" in page`, which is TRUE even when the page says "Sixty of its seventy-four" -
     # because "seventy-four" contains "seventy". It passed on a deliberately broken claim, which is
     # the one failure mode a check must not have.
-    m = re.search(r"([A-Za-z-]+) of its ([A-Za-z-]+) pages", page, re.I)
+    m = re.search(r"([A-Za-z0-9-]+) of its ([A-Za-z0-9-]+) pages", page, re.I)
     if not m:
         return ["introduction.md no longer states the page split ('N of its M pages') - either "
                 "restore it or drop this check; it must not silently pass"]
-    said_inc = WORDS.get(m.group(1).lower())
-    said_total = WORDS.get(m.group(2).lower())
+    # In words below a hundred, in digits above.
+    said_inc, said_total = (int(g) if g.isdigit() else WORDS.get(g.lower()) for g in m.groups())
     out = []
     if said_inc is None or said_total is None:
         out.append("introduction.md says '%s of its %s pages' and this check cannot read one of "

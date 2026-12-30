@@ -146,7 +146,7 @@ impl<'a> UsbDevice<'a> {
             let Some(m) = crate::ipc::recv_within(ctx, left) else { continue };
             let p = m.payload_bytes();
             if p.first() != Some(&wire::NOTE_DEVICE) {
-                if !held.put(ctx, m) { ctx.log("usb device: a message that came before the device had no room, and is lost"); }
+                if !held.put(ctx, crate::ipc::Request::of(ctx, m)) { ctx.log("usb device: a message that came before the device had no room, and is lost"); }
                 continue;
             }
             // Without a capability it is the host asking whether there is room.
@@ -357,12 +357,17 @@ impl<'a> UsbDevice<'a> {
             if self.held.borrow().full() { self.owed.set(Some([tag, op])); return Err(UsbError::Host(crate::Error::OutcomeUnknown)); }
             match ctx.recv_abortable_deadline(HOST_SECS) {
                 ReqOutcome::Reply(m) => {
+                    // The host's answers and notes carry no capability. One that does is a client's request, whatever its bytes say,
+                    // and is held with its capability: left behind, that would be taken for the next message's.
+                    let r = crate::ipc::Request::of(ctx, m);
+                    if r.reply.is_some() || r.badge.is_some() { self.held.borrow_mut().put(ctx, r); continue; }
+                    let m = r.msg;
                     let head = m.payload_bytes().get(..2);
                     if head == Some(&[tag, op]) { return Ok(Answer(m, 1)); }
                     // The answer to a request this driver gave up on.
                     if self.owed.get().is_some_and(|o| head == Some(&o)) { self.owed.set(None); continue; }
                     if m.payload_bytes() == [wire::NOTE_BULK_IN] { self.noted.set(true); continue; }
-                    self.held.borrow_mut().put(ctx, m);
+                    self.held.borrow_mut().put(ctx, crate::ipc::Request { msg: m, ..r });
                 }
                 ReqOutcome::Aborted | ReqOutcome::Timeout => {
                     self.owed.set(Some([tag, op]));

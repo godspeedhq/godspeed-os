@@ -1,6 +1,6 @@
 # 216. Plain text cannot be given columns, or have words replaced
 
-**Status: OPEN - recorded 2026-12-30. Not started.** The shell's tables have `where`, `select`, `sort`, `sum`, `min`, `max` and `avg`
+**Status: OPEN - built 2026-12-30, not yet run on a real machine.** The shell's tables have `where`, `select`, `sort`, `sum`, `min`, `max` and `avg`
 (`utilities/31_records.md`), and only a command that makes a table, or `from json`, can feed them. A line of plain text, such as a log's, can be found with
 `match` and counted, and that is all. Elsewhere this is the work of `sed`, `awk` and `cut`. Two small commands would do it here, and neither is a language.
 
@@ -57,3 +57,13 @@ Every place on every line, exactly as written: no patterns, as `match` has none.
 - `sed`, `awk` and `cut` become hints (`FOREIGN_HINTS`), as `grep` is: `replace`, `fields` and `fields`.
 - Should a log line carry the time since the start? It would make the first example above answer "when", at the cost of 10 or so letters a line in a ring of
   16 KiB, and it is a kernel change. To be decided on its own.
+
+## Settled when it was built, 2026-12-30
+
+- A `where` straight after `fields` is asked before a line is kept. A line turned down takes up no room.
+- A space drawn stands for any number, so padded columns read the same as single spaces. A word with a capital in it is text, not a name.
+- The rule for a match is the table's own (`text_matches`, `sdk/rust/src/record.rs`), so `where` after `fields` cannot disagree with `where` elsewhere.
+- **A pipe carries 16 KiB, and the boot record is up to 32.** So `events log boot | fields` reads the first half, and says so. A `|` cannot be drawn.
+- The time in a log line was left alone: it is a kernel change, for its own decision.
+
+The commands' pages are `utilities/69_fields.md` and `utilities/70_replace.md`.

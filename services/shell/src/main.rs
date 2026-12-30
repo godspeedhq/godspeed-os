@@ -73,12 +73,13 @@ impl Utf8In {
 #[allow(dead_code)]
 #[path = "../../ask/src/know.rs"]
 mod ask_know;
+mod fields;
 mod fit;
 mod serial_lines;
 mod inflate;
 mod term;
 use gs::{ServiceContext, cap::{CapInfo, CapHandle}, ipc::{Message, exact::IpcError}, call::ReqOutcome, task::{ClockSource, Datetime}};
-use gs::record::{Table, Value, RecordSink, parse_predicate, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
+use gs::record::{Table, Value, RecordSink, parse_predicate, text_matches, AggOp, AggErr, REC_MAX_ROWS, REC_ARENA};
 
 /// Per-iteration sleep for the muted loop (a foreground app owns the console), in TSC cycles
 /// (~30 ms at 2 GHz; QEMU's 1-tick fallback makes it ~one quantum). Matches the `observe` q-poll
@@ -1416,6 +1417,8 @@ const NO_PATH_CMDS: &[&str] = &[
     // `paginate` takes NO arguments at all, so Tab after it must offer nothing rather than a
     // directory listing for a position that accepts neither a path nor a keyword.
     "paginate",
+    // A drawing and two texts, never a path.
+    "fields", "replace",
 ];
 
 /// The command-name completion list is a fixed 96-slot array filled from `UTILS` + `LIBRARY`, and
@@ -1837,10 +1840,22 @@ fn complete_keyword(ctx: &ShellCtx, line: &mut Line, seg_start: usize, tok_start
     // `sort` is in both this list and `SUBCMD_FIRST` (it also takes `reverse`), so its columns are
     // offered alongside that keyword rather than instead of it.
     if prior == 0 && COLUMN_STAGES.contains(&core::str::from_utf8(cmd).unwrap_or("")) {
-        let whole = &line.bytes()[..seg_start];
+        // A copy, since a completion edits the line and the names offered may be words of it.
+        let mut copy = [0u8; MAX_LINE];
+        let len = seg_start.min(MAX_LINE);
+        copy[..len].copy_from_slice(&line.bytes()[..len]);
+        let whole = &copy[..len];
         let producer = whole.split(|&b| b == b'|')
             .next()
             .and_then(|seg| seg.split(|&b| b == b' ').find(|w| !w.is_empty()));
+        // A table made of text has the columns its drawing names.
+        if let Some(d) = whole.rsplit(|&b| b == b'|').skip(1).find_map(|seg| {
+            let (c, drawn) = split_first(core::str::from_utf8(seg).ok()?.trim());
+            if c != "fields" { return None; }
+            fields::Drawing::parse(strip_quotes(drawn)).ok()
+        }) {
+            return complete_from_list(ctx, line, tok_start, d.names());
+        }
         if let Some(prod) = producer {
             if let Some((_, cols)) = PRODUCER_COLS.iter().find(|(c, _)| c.as_bytes() == prod) {
                 let mut all: [&str; 16] = [""; 16];
@@ -6172,6 +6187,9 @@ const FOREIGN_HINTS: &[(&str, &str)] = &[
     ("rm",    "delete"),
     ("cp",    "copy"),
     ("grep",  "match"),
+    ("sed",   "replace"),
+    ("awk",   "fields"),
+    ("cut",   "fields"),
     ("wc",    "count"),
     ("head",  "first"),
     ("tail",  "last"),
@@ -6252,6 +6270,8 @@ const UTILS: &[&str] = &[
     "first", "last",
     // record-pipe verbs (pipe-only stages; see docs/records.md)
     "where", "select", "to", "from", "sum", "min", "max", "avg",
+    // Text taken apart into records, and one text put for another (utilities/69_fields.md).
+    "fields", "replace",
     // A pipe-only stage like the record verbs above, and in this list for the same reason: rule 1
     // says every utility answers `<util> version` and `<util> help`, including the ones that can
     // only appear after a `|`.
@@ -6805,6 +6825,15 @@ fn util_help(ctx: &ShellCtx, util: &str) -> bool {
         ], true),
         "select" => help_block(ctx, "select", "keep only some columns, in order (record-pipe stage)", &[
             ("<records> | select <col> [col…]", "project the named columns", "status | select name core state"),
+        ], true),
+        "fields" => help_block(ctx, "fields", "make records of text, from a drawing of its line (pipe stage)", &[
+            ("<text> | fields \"<drawing>\"", "draw one line, with a name where each value is", "read /log.txt | fields \"name: text\""),
+            ("  <name> = lower case", "letters, digits and _; the rest must be there as drawn", "read /log.txt | fields \"[date time] name: text\""),
+            ("… | where, select, sort, count", "then it is a table like any other", "read /log.txt | fields \"name: text\" | where name=ehci | select text"),
+        ], true),
+        "replace" => help_block(ctx, "replace", "put one text in place of another (pipe stage)", &[
+            ("<text> | replace \"<old>\" \"<new>\"", "every place, exactly as written; no file is changed", "read /log.txt | replace \"ehci\" \"usb\""),
+            ("<text> | replace \"<old>\" \"\"", "take it out", "read /log.txt | replace \"WARNING: \" \"\""),
         ], true),
         "to" => help_block(ctx, "to", "render records to a format (record-pipe stage)", &[
             ("<records> | to json", "JSON array of objects", "status | to json"),
@@ -7473,6 +7502,7 @@ static HELP: &[HelpRow] = &[
     Row("find <pattern> [path]", "search by name (substring or *? glob)"),
     Row("tree [path]", "print the directory hierarchy"),
     Row("match <pattern> [path]", "keep lines matching (also: <prod> | match)"),
+    Row("<prod> | replace \"<old>\" \"<new>\"", "put one text in place of another"),
     Row("count [path]", "count lines/words/bytes (also: <prod> | count)"),
     Row("sort [reverse] [path]", "order lines (also: <prod> | sort)"),
     Row("first / last [N] [path]", "keep first/last N lines (also: <prod> |)"),
@@ -7493,6 +7523,7 @@ static HELP: &[HelpRow] = &[
     Row("status | select name state", "keep only some columns"),
     Row("status | sort [reverse] mem", "order rows by a column"),
     Row("status | to json | to yaml", "render the table (default: a grid)"),
+    Row("read /log | fields \"name: text\"", "make records of plain text, from a drawing of its line"),
     Row("read /x.json | from json", "parse text INTO records - the other direction"),
     Row("status | sum|min|max|avg mem", "reduce a numeric column; non-numeric is loud, never a silent 0"),
     Gap,
@@ -8767,11 +8798,11 @@ fn say_replaced(ctx: &ShellCtx, out: &mut Out) {
     }
 }
 
-/// The record-pipe-ONLY stage verbs: names that run inside a pipe and nowhere else. `whatis` reports
+/// The pipe-ONLY stage verbs: names that run inside a pipe and nowhere else. `whatis` reports
 /// them as their own kind ("why does typing `where` bare fail?" is a real confusion this dissolves).
 /// The dual commands (sort/match/count/first/last run bare on files too) are NOT here - bare, they
 /// are built-ins. Keep in sync with pipe_run's stage dispatch.
-const PIPE_ONLY_VERBS: &[&str] = &["where", "select", "to", "from", "sum", "min", "max", "avg"];
+const PIPE_ONLY_VERBS: &[&str] = &["where", "select", "to", "from", "sum", "min", "max", "avg", "fields", "replace"];
 
 /// Service names `whatis` recognises when no live task bears the name: the managed set plus the
 /// demo/on-demand services. Purely descriptive (a lookup miss here means "unknown", not an error in
@@ -8798,7 +8829,7 @@ fn cmd_whatis(ctx: &ShellCtx, name: &str, out: &mut Out) -> Result<(), ShellErro
         return Err(ShellError::Unknown);
     }
     if PIPE_ONLY_VERBS.contains(&name) {
-        out.line_fmt(ctx, format_args!("{}: record-pipe stage (runs only inside a pipe)", name));
+        out.line_fmt(ctx, format_args!("{}: pipe stage (runs only inside a pipe)", name));
         return Ok(());
     }
     if is_util(name) {
@@ -16723,6 +16754,10 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
             term::println(ctx, "pipe: 'result' checks a command's outcome, not piped output. Run the command, then 'result', or use 'assert ok <command>'");
             return Err(ShellError::Unknown);
         }
+        if cmd == "fields" {
+            if !pipe_fields(ctx, stages[i], &stages[i + 1..n], &mut s) { return Err(ShellError::Unknown); }
+            continue;
+        }
         if !pipe_transform(ctx, stages[i], cmd, &mut s) { return Err(ShellError::Unknown); }
     }
     // No sink - render the final stream to `out` (the console, or a capture buffer for `$( )`).
@@ -16731,6 +16766,59 @@ fn pipe_run(ctx: &ShellCtx, cwd: &Cwd, line: &str, out: &mut Out, depth: u8) -> 
         Stream::Table(t) => t.to_grid(&mut OutSink { ctx, out }),
     }
     Ok(())
+}
+
+/// `<text> | fields "<drawing>"` - make a table of text (`utilities/69_fields.md`). `then` is the stages after it: a line that a
+/// `where` straight after it would turn down is not kept, because a log has more lines than a table has rows.
+#[inline(never)]
+fn pipe_fields(ctx: &ShellCtx, stage: &str, then: &[&str], s: &mut Stream) -> bool {
+    let mut args = [""; MAX_ARGS];
+    if tokenize(stage, &mut args) != 2 {
+        term::println(ctx, "usage: <text> | fields \"<drawing>\"   e.g. read /log.txt | fields \"name: text\"");
+        return false;
+    }
+    let drawing = match fields::Drawing::parse(args[1]) {
+        Ok(d) => d,
+        Err(why) => { term::println_fmt(ctx, format_args!("fields: {}", why)); return false; }
+    };
+    let Stream::Bytes(text) = &*s else {
+        term::println(ctx, "fields: this is a record stream already - use 'where'/'select'");
+        return false;
+    };
+    let names = drawing.names();
+    // Its column and what it asks. One that names no column is left for the `where` itself, which says so.
+    let mut asked = [None; MAX_STAGES];
+    for (a, t) in asked.iter_mut().zip(then) {
+        let (cmd, rest) = split_first(t);
+        if cmd != "where" { break; }
+        *a = parse_predicate(rest).and_then(|(col, op, val)| Some((names.iter().position(|n| *n == col)?, op, val)));
+    }
+    let (mut unlike, mut kept, mut wanted) = (0usize, 0usize, 0usize);
+    let mut t = Table::new(names);
+    let mut full = false;
+    for line in text.bytes().split(|&b| b == b'\n') {
+        if trim_bytes(line).is_empty() { continue; }
+        let Some(got) = core::str::from_utf8(line).ok().and_then(|l| drawing.read(l)) else { unlike += 1; continue; };
+        if asked.iter().flatten().any(|&(col, op, val)| !text_matches(got[col], op, val)) { continue; }
+        wanted += 1;
+        if full { continue; }
+        let mut row = [Value::Empty; fields::NAMES_MAX];
+        for (cell, v) in row.iter_mut().zip(&got[..names.len()]) { *cell = t.intern(v.as_bytes()); }
+        // The first that does not fit is the last tried: a row with a hole in it, or one missing between two, would be a lie.
+        full = t.overflow() || t.nrows() == REC_MAX_ROWS;
+        if full { continue; }
+        t.add_row(&row);
+        kept += 1;
+    }
+    if unlike > 0 {
+        term::println_fmt(ctx, format_args!("fields: {} line{} not like the drawing, left out", unlike, plural(unlike)));
+    }
+    if kept < wanted {
+        term::println_fmt(ctx, format_args!("fields: a table holds {} rows and {} bytes: the first {} of {} lines are in it. A 'where' straight after 'fields' makes room",
+            REC_MAX_ROWS, REC_ARENA, kept, wanted));
+    }
+    *s = Stream::Table(t);
+    true
 }
 
 /// `… | paginate` - the reading pipe sink: show the stream a screenful at a time.
@@ -16972,7 +17060,7 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
             Stream::Bytes(_) => { term::println_fmt(ctx, format_args!("{}: needs records (a numeric column) - try 'from json'", cmd)); false }
         },
         // byte filters (Bytes only)
-        "match" | "first" | "last" => match s {
+        "match" | "first" | "last" | "replace" => match s {
             Stream::Bytes(_) => byte_filter(ctx, stage, s),
             Stream::Table(_) => { term::println_fmt(ctx, format_args!("{}: this is a record stream - use 'where'/'select'/'sort <col>', or 'to json' for text", cmd)); false }
         },
@@ -16993,11 +17081,14 @@ fn pipe_transform(ctx: &ShellCtx, stage: &str, cmd: &str, s: &mut Stream) -> boo
 /// it with the filtered output. Caller guarantees the stream is `Bytes`.
 fn byte_filter(ctx: &ShellCtx, stage: &str, s: &mut Stream) -> bool {
     let mut next = Cap::new();
+    let mut ran = true;
     if let Stream::Bytes(c) = s {
-        run_filter_builtin(ctx, stage, c.bytes(), &mut Out::Capture(&mut next));
+        ran = run_filter_builtin(ctx, stage, c.bytes(), &mut Out::Capture(&mut next));
     }
+    // Only `replace` can make more than it was given.
+    if next.overflow { term::println(ctx, "pipe: the result exceeded the pipe buffer (truncated)"); }
     *s = Stream::Bytes(next);
-    true
+    ran
 }
 
 /// `roster` (bare) - render the example record service's table directly: the same data a pipe
@@ -28625,6 +28716,15 @@ fn run_filter_builtin(ctx: &ShellCtx, stage: &str, input: &[u8], out: &mut Out) 
             let tac = tokenize(stage, &mut targs);
             let (n, _) = parse_take(&targs, tac, 1);
             if cmd == "last" { write_last(ctx, input, n, out); } else { write_first(ctx, input, n, out); }
+            true
+        }
+        "replace" => {
+            let mut rargs = [""; MAX_ARGS];
+            if tokenize(stage, &mut rargs) != 3 || rargs[1].is_empty() {
+                term::println(ctx, "usage: <text> | replace \"<old>\" \"<new>\"");
+                return false;
+            }
+            fields::replace(input, rargs[1].as_bytes(), rargs[2].as_bytes(), |part| out.put_bytes(ctx, part));
             true
         }
         _ => {

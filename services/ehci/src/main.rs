@@ -1602,15 +1602,11 @@ const DISCONNECT_ERR_THRESHOLD: u32 = 250;
 /// scrolled up; the leading "\n" starts it on its own line, and the shell ends it
 /// and draws a fresh `gsh> ` with the half-typed line. It pushed a real newline
 /// until 2026-10-24, which answered any `[y/N]` question waiting on the console.
-fn notify(ctx: &ServiceContext, msg: &str) {
+fn notify(ctx: &ServiceContext, msg: impl core::fmt::Display) {
     // Leading "\n " - the space is sacrificial: the framebuffer drops the first
     // glyph drawn on a freshly-scrolled line, so we let it eat a space, not the
     // 'U' of "USB:". (Serial is unaffected.)
-    gs::io::print(ctx, "\n USB: ");
-    gs::io::print(ctx, msg);
-    gs::io::print(ctx, " (");
-    gs::io::print(ctx, name(ctx));
-    gs::io::print(ctx, ")");
+    gs::io::print_fmt(ctx, format_args!("\n USB: {} ({})", msg, name(ctx)));
     gs::driver::input::notice_shown(&ctx);
 }
 

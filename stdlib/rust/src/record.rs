@@ -39,6 +39,6 @@
 //! omission, and the flag is how you avoid printing one.
 
 pub use godspeed_sdk::record::{
-    parse_predicate, AggErr, AggOp, RecordSink, Table, Value, REC_ARENA, REC_COL_NAME, REC_MAX_COLS,
+    parse_predicate, text_matches, AggErr, AggOp, RecordSink, Table, Value, REC_ARENA, REC_COL_NAME, REC_MAX_COLS,
     REC_MAX_ROWS, REC_WIRE_MAGIC,
 };
