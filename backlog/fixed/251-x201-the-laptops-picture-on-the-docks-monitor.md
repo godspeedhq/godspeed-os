@@ -25,4 +25,6 @@ steps and the registers are from Linux's `i915`. The clock, the link's fill and 
 Both pipes drew at the same rate, 197 and 198 pictures between two looks. It was switched off and on four times, and the first pipe's registers were the same
 after. The second pipe went on while its driver was replaced by a newer one.
 
-What is left of the outputs is in `backlog/205`, and the key for this one, Fn+F7, in `backlog/230`.
+Fn+F7 does the same as the command: `thinkpad-keys` 0.6.0 tells the display's driver. Pressed on 2026-12-31, the television went off, and on again.
+
+What is left of the outputs is in `backlog/205`.
