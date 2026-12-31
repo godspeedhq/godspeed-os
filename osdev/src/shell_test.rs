@@ -12107,7 +12107,7 @@ fn audio_once(image_path: &Path, persist_path: &str, smp: u32) -> AudioRun {
     let r = run!(b"read /system/services/audio-driver/settings\r");
     check!(r.contains("volume 30") && r.contains("muted no"), "the driver's settings file holds what was set");
 
-    // Off, and still off after the restart below (`backlog/255`).
+    // Off, and still off after the restart below (`backlog/fixed/255`).
     let r = run!(b"audio off hard\r");
     check!(r.contains("held in reset"), "off hard, before the driver is killed");
     // The driver killed: the kernel quiesces its DMA, the supervisor restarts it, and it reads its
@@ -12223,7 +12223,7 @@ fn audio_once(image_path: &Path, persist_path: &str, smp: u32) -> AudioRun {
     send(&mut w, b"spawn supervisor\r");
     let _ = collect_until(&buf, &mut cur, b"gsh>", Duration::from_secs(30));
     thread::sleep(Duration::from_millis(1500));
-    // A file that cannot be written: the change is made, and the command says that it was not saved (`backlog/255`).
+    // A file that cannot be written: the change is made, and the command says that it was not saved (`backlog/fixed/255`).
     send(&mut w, b"audio volume 40\r");
     let r = collect_until(&buf, &mut cur, b"gsh>", Duration::from_secs(30)).unwrap_or_default();
     check!(r.contains("volume 40 - verified") && !r.contains("not saved"), "a change that was saved says nothing of it");
@@ -13122,7 +13122,7 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     let listed = run!(b"godspeed list installed\r", 60);
     check!(listed.contains("godspeed/kind-service") && listed.contains("running"), "and it is listed as running");
 
-    // ITS OWN SETTINGS (backlog/254): the service counts its starts in the one file it is given, and in nothing else.
+    // ITS OWN SETTINGS (backlog/fixed/254): the service counts its starts in the one file it is given, and in nothing else.
     macro_rules! says { ($s:expr) => { collect_until(&buf, &mut cursor, $s, Duration::from_secs(40)).is_some() }; }
     let keeps = run!(b"godspeed install /users/default/kind-keeps-0.1.0.gsp yes\r", 240);
     check!(keeps.contains("keeps its own") && (keeps.contains("start 1, saved") || says!(b"start 1, saved")),

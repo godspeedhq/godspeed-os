@@ -1,6 +1,6 @@
 # 260. A utility that speaks at once is taken for refused
 
-**Status: FIXED 2026-12-31.** Found by `osdev test kinds` while `backlog/254` was being built, and not caused by it.
+**Status: FIXED 2026-12-31.** Found by `osdev test kinds` while `backlog/fixed/254` was being built, and not caused by it.
 
 An installed utility is started by the supervisor at the shell's request, and both of them send to the shell's one endpoint. The utility may be quicker:
 

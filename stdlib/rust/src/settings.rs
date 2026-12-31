@@ -2,7 +2,7 @@
 //! A program's own settings, kept over a restart: one small text file, and no other way to the disk.
 //!
 //! An installed driver or service that says `settings = true` in its contract is given a capability to
-//! `/system/services/<publisher>/<name>/settings`, and to nothing else (`backlog/254`). It cannot name another file with it.
+//! `/system/services/<publisher>/<name>/settings`, and to nothing else (`backlog/fixed/254`). It cannot name another file with it.
 //!
 //! ```ignore
 //! let mut kept = gs::settings::Settings::new(&ctx);

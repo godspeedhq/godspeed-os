@@ -1,6 +1,6 @@
 # 254. An installed driver has nowhere to keep a setting
 
-**Status: OPEN - built 2026-12-31 and seen in QEMU (`osdev test kinds`); not yet seen on the X201.**
+**Status: FIXED 2026-12-31.** Seen on the X201, over a kill of the driver, a restart of `fs` and a reboot of the machine.
 
 The volume survives a restart: `audio-driver` is built in and writes `/system/services/audio-driver/settings`. The margin, the rotation and the mirroring of a
 display do not (`backlog/fixed/252`), nor does its brightness. `ironlake-display` is a package, and a package has nowhere to write but the whole disk: asking for `fs` gives it every file,
@@ -24,7 +24,7 @@ the supervisor gives to both goes with it, so that no other program can pass a f
 
 ## When the disk is not there
 
-Decided 2026-12-31, for every setting (`backlog/255`): a driver works all the same, with its defaults, and does not save. It reads its file when it next starts and `fs` answers.
+Decided 2026-12-31, for every setting (`backlog/fixed/255`): a driver works all the same, with its defaults, and does not save. It reads its file when it next starts and `fs` answers.
 
 - **`fs` started again.** The capability to the file dies with it, and the supervisor has the new `fs` give the file once more. The program goes on with what it holds.
 - **Boot order does not matter.** The file comes as a message, so a program starts at once with its defaults and is given it when `fs` answers. The supervisor asks up to 15 times,
@@ -37,3 +37,22 @@ Decided 2026-12-31, for every setting (`backlog/255`): a driver works all the sa
 - What `fs` sends is not confirmed. A program that is not receiving, with a full queue, does not get its file until it is next started.
 
 Open: whether this is the first step of the folder capabilities of `docs/filesystem-layout.md` 8, or is replaced by them.
+
+## Seen on the X201, 2026-12-31
+
+The dock's display mirrored, 4% margin, rotated, and the built-in screen at 60%. After a reboot, 0.6 s after `fs` began to serve:
+
+```text
+ironlake-display: ready, 1 output(s) on, the built-in screen at 91% brightness
+ironlake-display: brightness 91% -> 60%
+ironlake-display: the brightness is as it was
+ironlake-display: the margin is as it was
+ironlake-display: the rotation is as it was
+ironlake-display: port C is on, 1920x1080 at 60.00 Hz
+ironlake-display: the mirror is as it was
+```
+
+`osdev test kinds` has a service that counts its starts in its file, killed twice, with `fs` killed between.
+
+**Left as it is: the brightness keys.** Fn+Home and Fn+End change the brightness in the laptop's firmware, and this driver is not told. After a restart the screen has what
+`display brightness` last set, where that was ever used.

@@ -126,11 +126,11 @@ stays in CLAUDE.md and is not a backlog item.
 - [203](fixed/203-x201-webcam.md) X201: the webcam: FIXED
 - [205](205-x201-graphics.md) X201: the graphics chip, its outputs and the brightness: OPEN
 - [253](fixed/253-ctrl-plus-and-minus-change-the-size-of-the-text.md) Ctrl with + and - changes the size of the text: FIXED
-- [254](254-an-installed-driver-has-nowhere-to-keep-a-setting.md) An installed driver has nowhere to keep a setting: OPEN
-- [255](255-settings-that-are-forgotten-at-a-restart.md) Settings that are forgotten at a restart: OPEN
 - [256](256-nothing-says-which-packages-are-official.md) Nothing says which packages are official: OPEN
 - [257](fixed/257-the-screen-shows-a-question-mark-for-an-arrow.md) The screen shows a question mark for an arrow: FIXED
 - [258](258-the-screen-shows-plain-ascii-and-one-style.md) The screen shows plain ASCII, and one style: OPEN
+- [254](fixed/254-an-installed-driver-has-nowhere-to-keep-a-setting.md) An installed driver has nowhere to keep a setting: FIXED
+- [255](fixed/255-settings-that-are-forgotten-at-a-restart.md) Settings that are forgotten at a restart: FIXED
 - [259](fixed/259-the-scrollback-is-small.md) The scrollback is small: FIXED
 - [260](fixed/260-a-utility-that-speaks-at-once-is-taken-for-refused.md) A utility that speaks at once is taken for refused: FIXED
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED

@@ -1,6 +1,6 @@
 # 255. Settings that are forgotten at a restart
 
-**Status: OPEN - every utility was looked through on 2026-12-31. The text size, the sound, the radio and the link are built; what a display is set to is left.**
+**Status: FIXED 2026-12-31.** Every setting is kept, and each was seen on the X201 over a reboot, but for one that its card cannot do (below).
 
 ## The rule
 
@@ -21,7 +21,7 @@
 | `net use wifi` | built | `/system/shared/wifi/link`, kept by the radio's driver: `nic-driver` holds no `fs`, and asks the radio at its start |
 | `wifi radio off`, `off hard` | built | `/system/shared/wifi/power-<radio>`, one for each radio |
 | `audio off`, `off hard` | built | in the driver's own file, as `power off` |
-| `display brightness`, `margin`, `rotate`, `mirror` | **no** | a package has nowhere to write (`backlog/254`) |
+| `display brightness`, `margin`, `rotate`, `mirror` | built | `/system/services/godspeed/ironlake-display/settings`, the one file that driver is given (`backlog/fixed/254`) |
 
 ## Not settings, and staying as they are
 
@@ -34,7 +34,7 @@
 Each was set, its driver restarted, and the setting found as it was left: `audio off`, `audio off hard`, `net use wifi`, `wifi radio off`.
 
 - **Not saved is said.** With a driver that could not write it, `net use wifi` answered "not saved". `osdev test audio` seals the settings file and looks for the same of the sound.
-- **Not tried: `wifi radio off hard` over a restart.** This card's power is not under its driver's control, so the command is refused and nothing is written. It needs a board whose radio can be cut.
+- **Not tried: `wifi radio off hard` over a restart.** This card's power is not under its driver's control, so the command is refused and nothing is written. It needs a board whose radio can be cut, such as the Pi 4: owed there.
 - **Over a reboot of the whole machine too**, twice, on a new image: `net use wifi`, `audio off` and the text size, then `wifi radio off`.
 - **Two faults found by review, fixed, and not reproduced.** A radio whose "off" could not be read, while its keys could, would have rejoined: the keys now wait
   for the rest. And `net use auto`, said before the radio had first answered, would have been undone by an older `wifi`: it is now told to the radio instead.

@@ -116,7 +116,7 @@ and why; read them for the reasoning, not to find out what the library contains.
 - **`gs::settings`**, for services too - what somebody set is there again after a restart. The contract says `settings = true` (with
   `ipc_receive`), and the program is given one file and no other: `/system/services/<publisher>/<name>/settings`, 508 bytes of text. It
   comes as a message a moment after the start, so a machine with no disk starts all the same; the program then answers "not saved" to a
-  change and carries on. The supervisor has `fs` send it with a key that only those three know (`backlog/254`). Uninstalling keeps the file.
+  change and carries on. The supervisor has `fs` send it with a key that only those three know (`backlog/fixed/254`). Uninstalling keeps the file.
 - **`net`** - a network card's driver answers for the machine's network. Its author fills in `Card`: the address, the link, send a
   frame, read one. Its contract says `net_frames = true`, and the operator is asked about it (`docs/network-card-package.md`).
 - **`delay`** - holds, for gaps nothing reports the end of. `hold` spins on a calibrated clock;
