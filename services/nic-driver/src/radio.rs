@@ -113,6 +113,8 @@ pub(crate) struct Radio {
     chosen: bool,
     /// Times left to ask the radio what was chosen before a restart (`OP_NET_CHOICE`); 0 once it has said, or somebody has chosen again.
     recall: u8,
+    /// `net use auto` was said before the radio could be told: it is told at its first answer, in place of being asked.
+    auto_owed: bool,
     /// Whether the cable reports a link, as last given to `carries_cable`.
     cable_in: bool,
     /// Whether the chosen radio was joined at the last look, how many looks running it gave no answer, and when
@@ -160,7 +162,7 @@ impl Radio {
             down_until: 0, backoffs: 0, gone: false,
             held: [None, None], rescued: 0, held_dropped: 0,
             other: None, other_asked: None, room: 0, default: name,
-            chosen: false, recall: RECALL_TRIES, cable_in: false, joined: false, unanswered: 0, looked: None,
+            chosen: false, recall: RECALL_TRIES, auto_owed: false, cable_in: false, joined: false, unanswered: 0, looked: None,
         }
     }
 
@@ -449,6 +451,11 @@ impl Radio {
         if cable_in && self.recall > 0 && self.looked.as_ref().map_or(true, |t| t.passed(ctx, Budget::ms(CHOICE_RECHECK_MS))) {
             self.looked = Some(wait::Since::now(ctx));
             self.recall -= 1;
+            if self.auto_owed {
+                if self.rpc_within(ctx, &Message::from_bytes(&[OP_NET_CHOICE, 0]), KEEP_MS)
+                    .is_some_and(|m| m.payload_bytes() == [OP_NET_CHOICE, 1]) { (self.recall, self.auto_owed) = (0, false); }
+                return true;
+            }
             let said = self.rpc(ctx, &Message::from_bytes(&[OP_NET_CHOICE])).and_then(|m| m.payload_bytes().get(1).copied());
             if matches!(said, Some(0 | 1)) { self.recall = 0; }
             if said == Some(1) {
@@ -503,6 +510,8 @@ impl Radio {
                 self.looked = Some(wait::Since::now(ctx));
                 kept = self.keep(ctx, 1);
             }
+            // The radio has not said yet what was chosen before a restart. This is newer, and an older `wifi` must not undo it.
+            Some(_) if said.is_none() && !self.chosen && self.recall > 0 => (self.auto_owed, kept) = (true, 0),
             // No radio, and none was chosen.
             Some(_) if said.is_none() && !self.chosen => {}
             Some(_) => {
@@ -519,7 +528,7 @@ impl Radio {
 
     /// Have the radio keep the choice. 1 when it says that it is written.
     fn keep(&mut self, ctx: &ServiceContext, choice: u8) -> u8 {
-        self.recall = 0;
+        (self.recall, self.auto_owed) = (0, false);
         let said = self.rpc_within(ctx, &Message::from_bytes(&[OP_NET_CHOICE, choice]), KEEP_MS);
         said.is_some_and(|m| m.payload_bytes() == [OP_NET_CHOICE, 1]) as u8
     }

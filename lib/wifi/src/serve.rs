@@ -612,7 +612,10 @@ pub fn serve<'s>(
                 }
             }
             let mut entries = [keyfile::Entry::EMPTY; keyfile::MAX_SAVED];
-            match keyfile::load(ctx, who, &mut entries) {
+            // Not before both of the above are known: a radio that was turned off, or that is not the one in use, must not rejoin because only its
+            // keys could be read.
+            let loaded = if power_settled && choice_settled { keyfile::load(ctx, who, &mut entries) } else { keyfile::Load::Unreachable };
+            match loaded {
                 keyfile::Load::Loaded(n) => {
                     keyfile_settled = true;
                     let now = gs::task::epoch_secs_monotonic(ctx);
@@ -643,6 +646,9 @@ pub fn serve<'s>(
                             "fs could not give /system/shared/wifi/keys in {} tries (no answer, or its storage unavailable) - running on the table in memory alone this boot",
                             keyfile_tries
                         ));
+                        if !power_settled {
+                            say(ctx, who, "nor whether the radio had been turned off - it is on, and rejoins nothing by itself");
+                        }
                     }
                 }
             }

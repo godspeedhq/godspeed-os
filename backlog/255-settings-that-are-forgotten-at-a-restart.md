@@ -35,5 +35,7 @@ Each was set, its driver restarted, and the setting found as it was left: `audio
 
 - **Not saved is said.** With a driver that could not write it, `net use wifi` answered "not saved". `osdev test audio` seals the settings file and looks for the same of the sound.
 - **Not tried: `wifi radio off hard` over a restart.** This card's power is not under its driver's control, so the command is refused and nothing is written. It needs a board whose radio can be cut.
-- **Not tried yet: a reboot of the whole machine.**
+- **Over a reboot of the whole machine too**, twice, on a new image: `net use wifi`, `audio off` and the text size, then `wifi radio off`.
+- **Two faults found by review, fixed, and not reproduced.** A radio whose "off" could not be read, while its keys could, would have rejoined: the keys now wait
+  for the rest. And `net use auto`, said before the radio had first answered, would have been undone by an older `wifi`: it is now told to the radio instead.
 - A radio that was turned off is on for a moment at each start: its driver brings it up before it reads the file.

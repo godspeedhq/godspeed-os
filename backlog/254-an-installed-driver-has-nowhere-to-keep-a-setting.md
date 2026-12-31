@@ -11,12 +11,16 @@ the trust record among them (CLAUDE.md 14.1). A screen's driver is not to be tru
 A file is already a capability (CLAUDE.md 7.10), and the supervisor already installs capabilities in what it starts.
 
 1. A contract says `settings = true`. Install names it: "keeps its own settings", and there is no wider question to ask.
-2. At each start the supervisor opens `/system/services/<publisher>/<name>/settings` and gives the package a capability to read and write that file, and nothing else. No send
+2. At each start `fs` gives the package a capability to read and write `/system/services/<publisher>/<name>/settings`, and nothing else. No send
    capability to `fs`, and no other path can be named with it.
 3. `gs` has the two calls a program needs: read my settings, and write them. The size is bounded.
 4. `godspeed uninstall` says that the file is there and keeps it, as it keeps a package's data today.
 
 It adds no system call and no kernel responsibility.
+
+**How it gets there.** The supervisor cannot install a file's capability: the kernel takes the right to pass it on from whoever receives one (CLAUDE.md 7.10). So it is done as a
+USB host gives a driver its device. The supervisor starts the package, sends `fs` the path with a capability to the new program, and `fs` sends it the file. A random number that
+the supervisor gives to both goes with it, so that no other program can pass a file of its own off as the settings. With no random number there is no file, and nothing is saved.
 
 ## When the disk is not there
 
