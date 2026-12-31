@@ -11,7 +11,7 @@
 //! # What it is, and is not
 //!
 //! The one device the contract names (`hw_device = "keyboard_controller"`, `"embedded_controller"`,
-//! `"key_memory"` or `"processor_temperature"`) and the operator approved. No port is named here
+//! `"key_memory"`, `"processor_temperature"` or `"memory_sticks"`) and the operator approved. No port is named here
 //! or anywhere above the kernel. [`ports`] answers `None` where none was granted, and a driver says so and parks.
 //!
 //! **A command can be refused.** The kernel sends only commands that stay within the device: a PC's keyboard controller has
@@ -23,6 +23,9 @@
 //! [`Ports::read`] reads it, once one is chosen. The status is always 0, and there is no write. A ThinkPad's firmware marks some of its keys there.
 //!
 //! **`processor_temperature` is one register of 32 bits.** [`Ports::read32`] reads it, and there is nothing else to do with it.
+//!
+//! **`memory_sticks` is a bus with up to four sticks on it.** [`Ports::command`] with 1 asks for the bus and with 2 gives it back. In between, write the number of a byte
+//! with [`Ports::write`], start its read with the stick's address (0x50 to 0x53), wait on the status, and [`Ports::read`] it. No stick can be written to.
 //!
 //! What a byte MEANS, when to read it and how long to wait are the device's, and stay in its driver.
 //!

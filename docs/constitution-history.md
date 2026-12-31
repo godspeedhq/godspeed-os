@@ -1168,10 +1168,16 @@ rule in the same change, with its date added to that section's History line.
 > `embedded_controller`, so that neither driver is given the other's device. It exists only on the model the bytes were seen on, by the maker and model in the firmware's tables, because another
 > machine may keep anything at those addresses. The kernel does not know what a bit means or that it is a key: it knows which bytes may be read, and where.
 
-> **Amendment 2026-12-31 (backlog/234): the `processor_temperature` device kind.** An HP T630 has no chip that a driver could ask how hot the machine is. Its processor says so in one register, behind a
+> **Amendment 2026-12-31 (backlog/fixed/234): the `processor_temperature` device kind.** An HP T630 has no chip that a driver could ask how hot the machine is. Its processor says so in one register, behind a
 > pair of the root complex's configuration registers that also reaches the processor's management controller, so the pair cannot be given to a driver. `DevicePort` serves it as a fourth device: one
 > read, whole, with the register's number fixed in the kernel, and no write and no command. What `DevicePort` returns was a byte and is now up to 32 bits, because four reads of a byte could each be of a
 > different moment; no system call and no privilege is added. It exists only where the root complex is the one it was seen on. The kernel does not know what the value means.
+
+> **Amendment 2026-12-31 (backlog/fixed/234): the `memory_sticks` device kind.** On an AMD chipset the bus that memory sticks describe themselves on answers at I/O ports, so its driver could not be given it. The
+> same controller can write to a stick, and a wrong byte ruins one for good. `DevicePort` serves it as a fifth device: the driver may ask for the bus, give it back, say which byte it wants, and
+> start the read of that byte from one of four addresses. The kernel sets the read bit, refuses every other command, waits for nothing and does not know what a byte means. The chipset's own small
+> controller may use the same bus, so nothing starts before the turn is the driver's, and the kernel gives the turn back when the driver dies: without that, a dead driver would shut the other out until
+> the machine is reset. No system call and no privilege is added.
 
 ## 13.2 Placement Field (Strict)
 

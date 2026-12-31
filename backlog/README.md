@@ -92,7 +92,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [230](230-x201-fn-keys-and-the-keyboard-light.md) X201: the blue Fn keys, and the light over the keyboard
 - [236](236-t630-sound-over-the-monitors-cable.md) T630: sound over the monitor's cable
 - [235](235-a-command-for-whichever-driver-the-machine-has.md) A command for whichever driver a machine has
-- [234](234-t630-temperature-and-memory-sticks.md) T630: how hot it is, and what its memory sticks are
+- [234](fixed/234-t630-temperature-and-memory-sticks.md) T630: how hot it is, and what its memory sticks are: CLOSED
 - [228](228-x201-usb-memory-sticks.md) X201: USB memory sticks
 - [227](227-x201-three-beeps-over-and-over-from-the-speaker.md) X201: three beeps, over and over, from the speaker
 - [222](222-a-late-answer-from-the-network-driver-is-taken-for-another.md) A late answer from the network driver is taken for the answer to something else
@@ -134,6 +134,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [259](fixed/259-the-scrollback-is-small.md) The scrollback is small: FIXED
 - [260](fixed/260-a-utility-that-speaks-at-once-is-taken-for-refused.md) A utility that speaks at once is taken for refused: FIXED
 - [261](261-a-driver-for-a-device-the-machine-has-not-got.md) A driver for a device the machine has not got fails with `InvalidArgument`: OPEN
+- [262](262-one-utility-many-drivers.md) One utility cannot ask whichever driver the machine has: OPEN
 - [204](fixed/204-x201-a-package-that-needs-a-usb-driver-was-not-started-at-boot.md) X201: a package that needs a USB device's driver was not started at boot: FIXED
 - [206](fixed/206-a-small-register-window-began-at-its-page.md) a register window smaller than a page began at the start of the page
 - [207](fixed/207-x201-memory-sticks.md) X201: which memory is in the slots

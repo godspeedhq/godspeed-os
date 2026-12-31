@@ -12,7 +12,7 @@
 //! A DEVICE HERE IS ITS FACTS: its two ports, whether it is there, and the commands that stay within it.
 
 use super::{acpi, inb, interrupts, ioapic, outb, pci, rtc};
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use crate::task::{kind, PortAnswer};
 
 /// The PC keyboard controller (Intel's 8042, or what behaves as one): data, and status when read or command when written.
@@ -79,6 +79,82 @@ fn processor_temperature(op: u64) -> PortAnswer {
     }
 }
 
+/// The two ports an AMD chipset answers about its own set-up at: a register's number goes in at the first, its value comes out at the second.
+const CHIPSET_INDEX: u16 = 0xCD6;
+const CHIPSET_VALUE: u16 = 0xCD7;
+/// Where the controller of the memory sticks' bus answers, or 0 while it was not looked for. Only `find_stick_bus` writes it.
+static STICK_BUS: AtomicU16 = AtomicU16::new(0);
+/// The bus controller's registers, from that base: status, control, which byte, whose, what came, and whose turn it is.
+const STICK_STATUS: u16 = 0;
+const STICK_CONTROL: u16 = 2;
+const STICK_BYTE: u16 = 3;
+const STICK_ADDRESS: u16 = 4;
+const STICK_DATA: u16 = 5;
+const STICK_TURN: u16 = 8;
+/// In `STICK_TURN`: ask for the turn (and, read back, it is ours), and give it up.
+const TURN_OURS: u8 = 0x10;
+const TURN_OVER: u8 = 0x20;
+/// In `STICK_CONTROL`: the read of one byte, and start.
+const READ_ONE_BYTE: u8 = 0x08;
+const START: u8 = 0x40;
+
+/// The four places a memory stick can be on its bus. Nothing else on the bus may be spoken to: a write to a stick's description can ruin
+/// the stick for good, and other chips are beside them.
+const fn stick_address(a: u8) -> bool { a >= 0x50 && a <= 0x53 }
+
+/// Is there a memory sticks' bus this kernel can use? AMD's controller `1022:790b` in the makes that Linux (`i2c-piix4`) reaches through the
+/// two ports above, switched on, and set to the first of its four buses, which is the sticks'. Its set-up is read and never changed.
+fn find_stick_bus() -> bool {
+    const CONTROLLER: u32 = 0x14 << 11; // 00:14.0, as a configuration selector
+    if pci::cfg_read_gated(CONTROLLER, 0) != Some(0x790B_1022) { return false; }
+    let make = pci::cfg_read_gated(CONTROLLER, 8).unwrap_or(0) as u8;
+    if !(0x49..=0x50).contains(&make) { return false; }
+    // SAFETY: the number written chooses which register of its set-up the chipset shows, and changes none. This runs for a spawn, on a
+    // machine whose chipset was just seen to be the one these two ports belong to, and nothing else in the kernel uses them.
+    let [on, base, bus] = [0u8, 1, 2].map(|at| unsafe { outb(CHIPSET_INDEX, at); inb(CHIPSET_VALUE) });
+    if on & 0x10 == 0 || base == 0 || bus & 0x18 != 0 { return false; }
+    STICK_BUS.store(u16::from(base) << 8, Ordering::Relaxed);
+    true
+}
+
+/// One access to the memory sticks' bus. A command is 1 to ask for the bus, 2 to give it back, or a stick's address to start the read of the
+/// byte written before it. THE READ BIT IS SET HERE and is not the driver's to leave out, so no stick can be written to. The machine's own
+/// small controller may use the same bus, so nothing starts before the turn is ours. No wait is made here: the driver looks at the status.
+fn memory_sticks(op: u64, val: u8) -> PortAnswer {
+    let base = STICK_BUS.load(Ordering::Relaxed);
+    if base == 0 { return PortAnswer::Unanswered; }
+    if op == 3 && !matches!(val, 1 | 2) && !stick_address(val) { return PortAnswer::Refused; }
+    // SAFETY: every port is the bus controller's own, found by `find_stick_bus`. Only the task granted the bus gets here, and what it may
+    // start was checked above.
+    unsafe {
+        let ours = || inb(base + STICK_TURN) & TURN_OURS != 0;
+        match (op, val) {
+            (0, _) => return PortAnswer::Value(inb(base + STICK_STATUS).into()),
+            (1, _) => return PortAnswer::Value(inb(base + STICK_DATA).into()),
+            (3, 1) => {
+                outb(base + STICK_TURN, inb(base + STICK_TURN) | TURN_OURS);
+                if !ours() { return PortAnswer::Unanswered; }
+            }
+            (3, 2) => outb(base + STICK_TURN, inb(base + STICK_TURN) | TURN_OVER),
+            (2, _) if ours() => outb(base + STICK_BYTE, val),
+            (3, _) if ours() && inb(base + STICK_STATUS) & 1 == 0 => {
+                outb(base + STICK_STATUS, inb(base + STICK_STATUS)); // what the last one left is cleared by writing it back
+                outb(base + STICK_ADDRESS, val << 1 | 1);
+                outb(base + STICK_CONTROL, READ_ONE_BYTE);
+                outb(base + STICK_CONTROL, READ_ONE_BYTE | START);
+            }
+            _ => return PortAnswer::Unanswered,
+        }
+    }
+    PortAnswer::Value(0)
+}
+
+/// The task that was granted a device of `kind` is gone. The memory sticks' bus is given back, or the machine's own controller could never
+/// use it again. The others hold nothing.
+pub fn release(kind: u32) {
+    if kind == kind::MEMORY_STICKS { let _ = memory_sticks(3, 2); }
+}
+
 /// The device of `kind`: its data port, its status and command port, and the commands that stay within it.
 fn device(kind: u32) -> Option<(u16, u16, fn(u8) -> bool)> {
     match kind {
@@ -94,6 +170,7 @@ fn device(kind: u32) -> Option<(u16, u16, fn(u8) -> bool)> {
 pub fn present(kind: u32) -> bool {
     if kind == kind::KEY_MEMORY { return keeps_keys(); }
     if kind == kind::PROCESSOR_TEMPERATURE { return pci::reports_temperature(); }
+    if kind == kind::MEMORY_STICKS { return find_stick_bus(); }
     let Some((_, status, _)) = device(kind) else { return false };
     if kind == kind::KEYBOARD_CONTROLLER && !acpi::has_8042() { return false; }
     // SAFETY: reading the status port changes nothing, whatever is behind it.
@@ -104,6 +181,7 @@ pub fn present(kind: u32) -> bool {
 pub fn access(kind: u32, op: u64, val: u8) -> PortAnswer {
     if kind == kind::KEY_MEMORY { return key_memory(op, val); }
     if kind == kind::PROCESSOR_TEMPERATURE { return processor_temperature(op); }
+    if kind == kind::MEMORY_STICKS { return memory_sticks(op, val); }
     let Some((data, status, allowed)) = device(kind) else { return PortAnswer::Unanswered };
     if op == 3 && !allowed(val) { return PortAnswer::Refused; }
     // SAFETY: the two ports are the device's own. Only the task granted the device gets here, a spawn
@@ -151,4 +229,8 @@ const _: () = {
     let (mut c, mut n) = (0u16, 0);
     while c <= 0xFF { if key_byte(c as u8) { assert!(c >= 0x40 && c < 0x80); n += 1; } c += 1; }
     assert!(n == 5);
+    // Four places on the memory sticks' bus, and the addresses that lock or erase a stick (0x30 to 0x37) and the X201's own chip (0x54 up) are not.
+    let (mut a, mut n) = (0u16, 0);
+    while a <= 0xFF { if stick_address(a as u8) { assert!(a >= 0x50 && a < 0x54); n += 1; } a += 1; }
+    assert!(n == 4);
 };

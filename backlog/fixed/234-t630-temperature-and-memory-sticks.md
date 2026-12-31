@@ -1,6 +1,6 @@
 # 234. T630: how hot it is, and what its memory sticks are
 
-**Status: OPEN - the temperature works on the T630 since 2026-12-31 (`docs/processor-temperature.md`). The memory sticks are left.** On the X201 both are packages. On the T630 neither can be, because neither part has registers in memory that a
+**Status: CLOSED 2026-12-31 - on the T630: `carrizo-thermal` says how hot the processor is, `carrizo-sticks` which memory is in the slots.** On the X201 both are packages. On the T630 neither can be, because neither part has registers in memory that a
 driver could be given.
 
 | Part | Where it answers | What a driver needs |
@@ -42,3 +42,20 @@ The driver was killed and came back with 64.2 C. On the X201, whose processor ha
 
 The bus controller is `1022:790b` revision `0x4a` (`hardware 00:14.0`, which shows a chip's revision since then). Linux's `i2c-piix4` reaches that make through the two ports 0xCD6 and 0xCD7,
 which say where the controller's own ports are.
+
+## The memory sticks, on the T630, 2026-12-31
+
+`carrizo-sticks` 0.1.1, a driver package, through the device kind `memory_sticks` (`docs/memory-sticks.md`):
+
+```
+carrizo-sticks: slot 1: 4096 MiB, DDR4 SO-DIMM, 2400 million transfers a second, 1.2 V
+carrizo-sticks: slot 2: 4096 MiB, DDR4 SO-DIMM, 2400 million transfers a second, 1.2 V
+carrizo-sticks: ready, 2 memory stick(s), 8192 MiB
+```
+
+The checksum in each stick's description is right. The speed is what the stick can do, not what the machine runs it at. Killed, the driver came back and read both again. It was killed after it had
+given the bus back, so the kernel giving it back in the middle of a read was not seen.
+
+QEMU: `adv` 20/0, `kinds` 38/0. No machine in QEMU has this bus.
+
+**Left out:** who made a stick and its part number, which take a write on the bus (`docs/memory-sticks.md` 4). `ram` cannot ask this driver yet (`backlog/262`).

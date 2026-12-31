@@ -76,6 +76,9 @@ pub mod hwclass {
     /// How hot the processor says it is: one register, read whole through `DevicePort`, on the AMD processors the kernel knows to have it
     /// (`docs/processor-temperature.md`).
     pub const PROCESSOR_TEMPERATURE: u32 = 14;
+    /// What the memory sticks say of themselves, over the slow bus they are on. Read a byte at a time through `DevicePort`, which starts nothing
+    /// but the read of one of four sticks (`docs/memory-sticks.md`).
+    pub const MEMORY_STICKS: u32 = 15;
 
     /// Bit 31: the value is a PCI CLASS CODE, not one of the named kinds above.
     pub const PCI:         u32 = 1 << 31;

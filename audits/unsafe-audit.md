@@ -91,7 +91,8 @@ service context's floor does not move.
 | `arch/x86_64/device_port.rs` | new, 2 | `present`: one read of the controller's status port, which changes nothing whatever is behind it. `access`: one block of four port accesses, all to the controller's own two ports; the dispatcher checked the grant, and a command that reaches past the controller is refused before it. |
 | `arch/x86_64/interrupts.rs` | 26 -> 30 (+4) | `keyboard_isr_stub` and `keyboard_irq_handler`: the naked entry (its attribute and its `unsafe extern "C" fn`), the handler's signature, and its one `dispatch_irq` call. The shape of `ehci_msi_isr_stub`, line for line. |
 | `sdk/rust/src/mmio.rs` | 9 -> 10 (+1) | `Ports::access`: one `raw_syscall(59, ..)`, integers only and no pointer; the kernel validates the grant and the command. |
-| `arch/x86_64/pci.rs` | 22 -> 23 (+1) | `reported_temperature` (2026-12-31, backlog/234): four port accesses under `PCI_CONFIG_LOCK`, so that no other core's access lands between the number and its value. The one write chooses which register the root complex shows, always the same one, and changes nothing behind it. `reports_temperature` holds it to the root complex it was seen on. |
+| `arch/x86_64/pci.rs` | 22 -> 23 (+1) | `reported_temperature` (2026-12-31, backlog/fixed/234): four port accesses under `PCI_CONFIG_LOCK`, so that no other core's access lands between the number and its value. The one write chooses which register the root complex shows, always the same one, and changes nothing behind it. `reports_temperature` holds it to the root complex it was seen on. |
+| `arch/x86_64/device_port.rs` | 2 -> 4 (+2) | The memory sticks' bus (2026-12-31, backlog/fixed/234). `find_stick_bus`: three registers of the chipset's set-up, read through its index and value ports after the chipset was seen to be the one they belong to; what is written is the number of the register to show. `memory_sticks`: one block of accesses to the bus controller's own ports, from the base just found; what may be started is checked before it, and the read bit is set in it. |
 
 ---
 
@@ -2914,7 +2915,7 @@ CI script: `scripts/unsafe_check.py` - parses the table between the markers.
 | arch/x86_64/fb.rs | 3 | permitted |
 | arch/x86_64/interrupts.rs | 30 | permitted |
 | arch/x86_64/ioapic.rs | 9 | permitted |
-| arch/x86_64/device_port.rs | 2 | permitted |
+| arch/x86_64/device_port.rs | 4 | permitted |
 | arch/x86_64/acpi.rs | 5 | permitted |
 | arch/x86_64/iommu.rs | 79 | permitted |
 | arch/x86_64/mod.rs | 37 | permitted |

@@ -939,6 +939,7 @@ pub mod kind {
     pub const SECURITY_CHIP: u32 = 12;
     pub const KEY_MEMORY: u32 = 13;
     pub const PROCESSOR_TEMPERATURE: u32 = 14;
+    pub const MEMORY_STICKS: u32 = 15;
 }
 
 /// What the arch layer answers to one access to a device reached through I/O ports (`DevicePort`, syscall 59).
@@ -996,7 +997,7 @@ fn hw_class_of(class: u32) -> HwClass {
         kind::WIFI_SDIO => HwClass::WifiSdio,
         kind::SECURITY_CHIP => HwClass::SecurityChip,
         kind @ (kind::KEYBOARD_CONTROLLER | kind::EMBEDDED_CONTROLLER | kind::KEY_MEMORY
-            | kind::PROCESSOR_TEMPERATURE) => HwClass::Ports { kind },
+            | kind::PROCESSOR_TEMPERATURE | kind::MEMORY_STICKS) => HwClass::Ports { kind },
         _ => HwClass::None,
     }
 }
@@ -1499,7 +1500,8 @@ pub fn spawn_from_image(
                 kind::KEYBOARD_CONTROLLER => "keyboard controller",
                 kind::EMBEDDED_CONTROLLER => "embedded controller",
                 kind::KEY_MEMORY => "key memory this kernel knows",
-                _ => "processor temperature this kernel can read",
+                kind::PROCESSOR_TEMPERATURE => "processor temperature this kernel can read",
+                _ => "bus to its memory sticks that this kernel can use",
             });
             return Err(SpawnError::NotFound);
         }

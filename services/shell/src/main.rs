@@ -9805,6 +9805,7 @@ fn hw_kind(kind: u32) -> Option<(&'static str, &'static str, &'static str)> {
         hwclass::SECURITY_CHIP => ("soc", "security-chip", "security chip (TPM)"),
         hwclass::KEY_MEMORY => ("soc", "key-memory", "key memory (clock)"),
         hwclass::PROCESSOR_TEMPERATURE => ("soc", "processor-temperature", "processor temperature"),
+        hwclass::MEMORY_STICKS => ("soc", "memory-sticks", "memory sticks' bus"),
         _ => return None,
     })
 }

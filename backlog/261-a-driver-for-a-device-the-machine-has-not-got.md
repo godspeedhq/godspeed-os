@@ -1,6 +1,6 @@
 # 261. A driver for a device the machine has not got fails with `InvalidArgument`
 
-**Status: OPEN - built 2026-12-31, to be seen on the X201.** Found by offering the X201 the driver of the T630's temperature (`backlog/234`).
+**Status: OPEN - built 2026-12-31, to be seen on the X201.** Found by offering the X201 the driver of the T630's temperature (`backlog/fixed/234`).
 
 The kernel refused it, rightly, and its log said why: "this machine has no processor temperature this kernel can read". The person who typed `godspeed install` was
 shown another thing:

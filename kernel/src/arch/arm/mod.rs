@@ -2583,6 +2583,7 @@ pub fn fb_extra_page_flags() -> page_tables::PageFlags {
 /// Devices reached through I/O ports (`DevicePort`, syscall 59): none on this port. `arch/x86_64/device_port.rs` has them.
 pub mod device_port {
     pub fn access(_kind: u32, _op: u64, _val: u8) -> crate::task::PortAnswer { crate::task::PortAnswer::Unanswered }
+    pub fn release(_kind: u32) {}
     pub fn route(_kind: u32, _core_id: u32) {}
 }
 
