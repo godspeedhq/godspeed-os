@@ -794,6 +794,7 @@ gs record method Table::fn ncols(&self)->usize
 gs record method Table::fn new(_:&[&str])->Self
 gs record method Table::fn nrows(&self)->usize
 gs record method Table::fn overflow(&self)->bool
+gs record method Table::fn room(&self)->usize
 gs record method Table::fn select(&mut self,_:&[&str])->bool
 gs record method Table::fn sort(&mut self,_:&str,_:bool)->bool
 gs record method Table::fn to_grid(&self,_:&mut impl RecordSink)

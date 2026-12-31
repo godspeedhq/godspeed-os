@@ -9057,6 +9057,17 @@ pub fn run_godspeed(image_path: &Path, persist_path: &str, smp: u32) {
         check!(piped.lines().any(|l| l.trim() == "1") && !piped.contains("where:"), "`godspeed list available` pipes as records with a package column");
         let sized = run!(b"godspeed list fetched | where size>1000 | count\r", 60);
         check!(sized.lines().any(|l| l.trim() == "1") && !sized.contains("where:"), "`size` is a number a pipe can compare");
+        // MORE THAN THIRTY-TWO (backlog/fixed/238): fifty more copies under publishers the folder lists on both sides of the real one. All are
+        // seen, and the answer still ends in its status.
+        for p in ["aa", "zz"] {
+            let _ = run!(format!("mkdir /system/packages/{p}-many\r").as_bytes(), 20);
+            let _ = run!(format!("for i in range 25 {{ copy /system/packages/godspeed/hello /system/packages/{p}-many/hello-$i recursive }}\r").as_bytes(), 240);
+        }
+        let many = run!(b"godspeed list fetched\r", 120);
+        check!(many.contains("51 packages,") && !many.contains("did not fit"), "`godspeed list fetched` shows every one of 51 packages");
+        let many = run!(b"godspeed verify\r", 240);
+        check!(many.contains("51 checked, ") && !many.contains("had no status"), "and `godspeed verify` checks them all, and says so");
+        for p in ["aa", "zz"] { let _ = run!(format!("delete /system/packages/{p}-many recursive\r").as_bytes(), 120); }
         let refused = run!(b"godspeed fetch godspeed/hello | count\r", 30);
         check!(refused.contains("are actions, not reports"), "`godspeed fetch` refuses to start a pipe");
         let missing = run!(b"godspeed fetch godspeed/hello@9.9.9\r", 240);
@@ -13016,6 +13027,11 @@ pub fn run_kinds(image_path: &Path, persist_path: &str, smp: u32) {
     let hw = run!(b"hardware pci\r", 30);
     check!(hw.lines().any(|l| l.contains("godspeed/kind-driver") && l.contains("running") && l.contains("1234:11e8")),
            "`hardware` names the package that drives a PCI device (backlog/fixed/229)");
+    // A name longer than the column used to be moves every column after it, and a report read straight back is still the same machine.
+    let _ = run!(b"hardware report | write /hw239.txt\r", 60);
+    let hw = run!(b"hardware compare /hw239.txt\r", 40);
+    check!(hw.contains("0 changed, "), "`hardware compare` reads a report whose columns are wider than usual (backlog/fixed/239)");
+    let _ = run!(b"delete /hw239.txt\r", 20);
 
     // RESTARTED WHERE ASKED (backlog/fixed/184): a package on the core named, and a word that is no core refused.
     for core in ["0", "1"] {
@@ -13184,7 +13200,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
     let added = run!(b"y\r", 60);
     check!(added.contains("trusted by this machine's operator"), "the fixtures' test key is trusted");
 
-    // More versions fetched than one listing holds, all found before anything installed below: an install looks through
+    // Thirty-six versions fetched, all found before anything installed below: an install looks through
     // its own package's versions and no other's (backlog/fixed/198).
     let _ = run!(b"mkdir /system/packages/aaa parents\r", 20);
     for name in ["p", "q", "r"] {
@@ -13192,7 +13208,7 @@ pub fn run_driver_packages(image_path: &Path, persist_path: &str, smp: u32) {
         for n in 0..12 { let _ = run!(format!("mkdir /system/packages/aaa/{name}/0.0.{n}\r").as_bytes(), 20); }
     }
     let full = run!(b"godspeed list fetched\r", 60);
-    check!(full.contains("more are fetched than one listing shows"), "more versions are fetched than one listing holds");
+    check!(full.contains("36 packages,"), "thirty-six versions are fetched, and every one is listed");
 
     // A DRIVER THAT TAKES A DEVICE OVER: its class is ethernet, which `nic-driver` drives. Installing it stops
     // `nic-driver` and keeps it stopped; uninstalling it gives the device back and `nic-driver` starts again.

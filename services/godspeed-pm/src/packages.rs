@@ -38,8 +38,12 @@ const CONTRACT_MAX: usize = 4 * 1024;
 use crate::check::{self, MSIG_MAX, ORIGIN_MAX};
 /// How many times a command is tried on a fresh connection when the server closed the last one part way.
 const ATTEMPTS: u32 = 3;
-/// The most fetched versions one listing reads. More are said, not dropped in silence.
+/// The most fetched versions of ONE package that are read, and the most packages of one publisher. More are said, not dropped in silence.
 pub const MAX_FETCHED: usize = 32;
+/// The most packages `list updates` asks the registries about.
+pub const MAX_PACKAGES: usize = 64;
+/// How a command that did not read them all ends its note.
+const MORE: &str = "; more are fetched than were read - `godspeed cleanup` deletes the unused";
 
 /// The GodspeedOS release this machine runs, as the workspace says (`build.rs`).
 pub const OS_RELEASE: &str = env!("GODSPEED_OS_RELEASE");
@@ -476,7 +480,7 @@ pub fn versions(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &R
     let installed = crate::install::installed_version(ctx, pkg.as_str(), &mut iv);
     let mut all = [Fetched::EMPTY; MAX_FETCHED];
     let mut more = false;
-    let n = fetched(ctx, Some(pkg.as_str()), &mut all, &mut more).unwrap_or(0);
+    let n = fetched(ctx, pkg.as_str(), &mut all, &mut more).unwrap_or(0);
     let mut docs = Docs::new();
     let base = ready.url.base;
     on_registry(ctx, r, ready, roots, |s, r| {
@@ -1465,30 +1469,52 @@ pub fn origin(ctx: &ServiceContext, pkg: &str) -> Result<CameFrom, Cell> {
     Ok(one.map_or(CameFrom::Nowhere, CameFrom::One))
 }
 
-/// The versions fetched here, in folder order: each with the registry it came from and its size on disk. `only` a package
-/// (`publisher/name`) reads that one's alone, so what else is fetched cannot crowd it out (backlog/fixed/198).
-/// `Ok(n)` with the first `n` of `out` filled; `more` is set when there were more than `out` holds.
-pub fn fetched(ctx: &ServiceContext, only: Option<&str>, out: &mut [Fetched; MAX_FETCHED], more: &mut bool) -> Result<usize, gs::Error> {
+/// The versions of one package (`publisher/name`) fetched here, in folder order. `Ok(n)` with the first `n` of `out` filled; `more` is set when
+/// there were more than `out` holds.
+pub fn fetched(ctx: &ServiceContext, pkg: &str, out: &mut [Fetched; MAX_FETCHED], more: &mut bool) -> Result<usize, gs::Error> {
+    let mut n = 0;
+    each_fetched(ctx, Some(pkg), more, &mut |f| if let Some(slot) = out.get_mut(n) { *slot = *f; n += 1; })?;
+    Ok(n)
+}
+
+/// The newest version fetched of each package, from each registry it came from.
+pub fn newest(ctx: &ServiceContext, out: &mut [Fetched; MAX_PACKAGES], more: &mut bool) -> Result<usize, gs::Error> {
+    let (mut n, mut over) = (0, false);
+    each_fetched(ctx, None, more, &mut |f| {
+        let same = |o: &Fetched| o.publisher() == f.publisher() && o.name() == f.name() && o.registry() == f.registry();
+        match out[..n].iter().position(same) {
+            Some(i) => if f.version().parse::<Version>().ok() > out[i].version().parse::<Version>().ok() { out[i] = *f; },
+            None if n < MAX_PACKAGES => { out[n] = *f; n += 1; }
+            None => over = true,
+        }
+    })?;
+    *more |= over;
+    Ok(n)
+}
+
+/// Every version fetched here, in folder order, one at a time: each with the registry it came from and its size on disk. `only` a package
+/// (`publisher/name`) reads that one's alone (backlog/fixed/198). One at a time because a list of them all has to end somewhere, and what was past
+/// its end was not verified, updated or cleaned (backlog/fixed/238).
+fn each_fetched(ctx: &ServiceContext, only: Option<&str>, more: &mut bool, each: &mut dyn FnMut(&Fetched)) -> Result<(), gs::Error> {
     let only = only.map(|p| p.split_once('/').unwrap_or((p, "")));
     let mut fs = gs::fs::Fs::new(ctx);
     let mut pubs = [[0u8; 64]; 16];
     let mut pl = [0usize; 16];
     let mut npubs = 0usize;
-    match fs.list_dir(DIR, |e| { if e.is_dir && npubs < 16 { pl[npubs] = copy_into(&mut pubs[npubs], e.name); npubs += 1; } true }) {
+    match fs.list_dir(DIR, |e| { if e.is_dir { if npubs < 16 { pl[npubs] = copy_into(&mut pubs[npubs], e.name); npubs += 1; } else { *more = true; } } true }) {
         Ok(_) => {}
-        Err(gs::Error::NotFound) => return Ok(0),
+        Err(gs::Error::NotFound) => return Ok(()),
         Err(e) => return Err(e),
     }
-    let mut n = 0usize;
     for i in 0..npubs {
         let publisher = Fetched::s(&pubs[i][..pl[i]]);
         if only.is_some_and(|(p, _)| p != publisher) { continue; }
         let mut dir = Path::new();
         dir.push(DIR).push(publisher);
-        let mut names = [[0u8; 64]; 32];
-        let mut nlen = [0usize; 32];
+        let mut names = [[0u8; 64]; MAX_FETCHED];
+        let mut nlen = [0usize; MAX_FETCHED];
         let mut nn = 0usize;
-        let _ = fs.list_dir(dir.as_str(), |e| { if e.is_dir && nn < 32 { nlen[nn] = copy_into(&mut names[nn], e.name); nn += 1; } true });
+        let _ = fs.list_dir(dir.as_str(), |e| { if e.is_dir { if nn < MAX_FETCHED { nlen[nn] = copy_into(&mut names[nn], e.name); nn += 1; } else { *more = true; } } true });
         for j in 0..nn {
             let name = Fetched::s(&names[j][..nlen[j]]);
             if only.is_some_and(|(_, n)| n != name) { continue; }
@@ -1507,7 +1533,6 @@ pub fn fetched(ctx: &ServiceContext, only: Option<&str>, out: &mut [Fetched; MAX
             for k in 0..nv {
                 let version = Fetched::s(&vers[k][..vlen[k]]);
                 if version.ends_with(".partial") { continue; }
-                if n == MAX_FETCHED { *more = true; return Ok(n); }
                 let mut f = Fetched::EMPTY;
                 f.pl = copy_into(&mut f.publisher, publisher.as_bytes());
                 f.nl = copy_into(&mut f.name, name.as_bytes());
@@ -1526,12 +1551,11 @@ pub fn fetched(ctx: &ServiceContext, only: Option<&str>, out: &mut [Fetched; MAX
                 let reg = text.lines().find_map(|l| l.strip_prefix("registry ")).and_then(|l| l.split_whitespace().next())
                     .unwrap_or(if operator { check::OPERATOR } else { "?" });
                 f.rl = copy_into(&mut f.registry, reg.as_bytes());
-                out[n] = f;
-                n += 1;
+                each(&f);
             }
         }
     }
-    Ok(n)
+    Ok(())
 }
 
 pub(crate) fn size_text(bytes: u64) -> Cell {
@@ -1552,27 +1576,23 @@ pub(crate) fn of_text(got: u64, total: u64) -> Cell {
 /// `godspeed list fetched`: what has been fetched here. Columns `package version from size state`, `size` in
 /// bytes so a pipe can compare it; the count and total are the status note. None is no rows.
 pub fn list_fetched(ctx: &ServiceContext, r: &mut Rows) {
-    let mut all = [Fetched::EMPTY; MAX_FETCHED];
-    let mut more = false;
-    let n = match fetched(ctx, None, &mut all, &mut more) {
-        Ok(n) => n,
-        Err(e) => return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()),
-    };
     r.columns(&["package", "version", "from", "size", "state"]);
-    let mut total = 0u64;
-    for f in all.iter().take(n) {
+    let (mut n, mut total, mut more) = (0usize, 0u64, false);
+    let got = each_fetched(ctx, None, &mut more, &mut |f| {
         let pkg = cell(format_args!("{}/{}", f.publisher(), f.name()));
         let mut iv = [0u8; 24];
         let installed = crate::install::installed_version(ctx, pkg.as_str(), &mut iv).is_some_and(|n| &iv[..n] == f.version().as_bytes());
         r.entry(&[C::S(pkg.as_str()), C::S(f.version()), C::S(f.registry()), C::N(f.bytes),
                   C::S(if installed { "installed" } else { "fetched, not installed" })]);
+        n += 1;
         total += f.bytes;
-    }
+    });
+    if let Err(e) = got { return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()); }
     if n == 0 {
         r.note(format_args!("`godspeed fetch <publisher/name>` fetches and verifies one"));
     } else {
         r.note(format_args!("{} package{}, {}{}", n, if n == 1 { "" } else { "s" }, size_text(total).as_str(),
-            if more { "; more are fetched than one listing shows" } else { "" }));
+            if more { MORE } else { "" }));
     }
 }
 
@@ -1590,20 +1610,15 @@ fn semver(v: &str) -> (u64, u64, u64) {
 /// lists first and asks; `delete` is sent only after the answer.
 #[inline(never)]
 pub fn cleanup(ctx: &ServiceContext, r: &mut Rows, delete: bool) {
-    let mut all = [Fetched::EMPTY; MAX_FETCHED];
     let mut more = false;
-    let n = match fetched(ctx, None, &mut all, &mut more) {
-        Ok(n) => n,
-        Err(e) => return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()),
-    };
     let mut fs = gs::fs::Fs::new(ctx);
     r.columns(&["package", "version", "why", "size"]);
     let (mut count, mut total, mut failed) = (0usize, 0u64, 0usize);
-    for f in all.iter().take(n) {
+    let got = each_fetched(ctx, None, &mut more, &mut |f| {
         let pkg = cell(format_args!("{}/{}", f.publisher(), f.name()));
         let mut iv = [0u8; 24];
         let why = match crate::install::installed_version(ctx, pkg.as_str(), &mut iv) {
-            Some(l) if &iv[..l] == f.version().as_bytes() => continue,
+            Some(l) if &iv[..l] == f.version().as_bytes() => return,
             Some(l) => {
                 let have = core::str::from_utf8(&iv[..l]).unwrap_or("?");
                 if semver(f.version()) < semver(have) { cell(format_args!("older than the installed {}", have)) }
@@ -1617,13 +1632,14 @@ pub fn cleanup(ctx: &ServiceContext, r: &mut Rows, delete: bool) {
             if let Err(e) = fs.delete_all(dir.as_str()) {
                 failed += 1;
                 r.entry(&[C::S(pkg.as_str()), C::S(f.version()), C::S(cell(format_args!("NOT deleted: {:?}", e)).as_str()), C::N(f.bytes)]);
-                continue;
+                return;
             }
         }
         r.entry(&[C::S(pkg.as_str()), C::S(f.version()), C::S(why.as_str()), C::N(f.bytes)]);
         count += 1;
         total += f.bytes;
-    }
+    });
+    if let Err(e) = got { return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()); }
     // What an interrupted fetch or save left: a `.partial` beside a version, and the staging folder of a save.
     let mut leftovers = 0usize;
     let mut pubs = [[0u8; 64]; 16];
@@ -1670,7 +1686,7 @@ pub fn cleanup(ctx: &ServiceContext, r: &mut Rows, delete: bool) {
     r.note(format_args!("{} {} fetched cop{}, {}{}{}. Package files (.gsp) are not touched",
         if delete { "deleted" } else { "would delete" }, count, if count == 1 { "y" } else { "ies" }, size_text(total).as_str(),
         if leftovers > 0 { cell(format_args!(", and {} leftover(s) of an interrupted fetch", leftovers)) } else { Cell::new() }.as_str(),
-        if more { "; more are fetched than one listing shows - run it again after" } else { "" }));
+        if more { "; more are fetched than were read - run it again after" } else { "" }));
 }
 
 /// How long a transfer has taken, or about how long is left: `1 s`, then `about 4 s left`, then `done in 7 s`.
@@ -1714,50 +1730,32 @@ pub(crate) fn bar(filled: usize, width: usize) -> Cell {
 }
 
 
-/// The fetched versions `which` names: every one, one package's, or one version.
-fn select(all: &[Fetched], which: Option<&str>) -> Result<[bool; MAX_FETCHED], &'static str> {
-    let mut pick = [false; MAX_FETCHED];
-    let (name, version) = match which {
-        None => (None, None),
-        Some(w) => { let (n, v) = spec(w)?; (Some(n), v) }
-    };
-    for (i, f) in all.iter().enumerate() {
-        let name_ok = name.is_none_or(|n| n.publisher() == f.publisher() && n.name() == f.name());
-        let ver_ok = version.is_none_or(|v| cell(format_args!("{}", v)).as_str() == f.version());
-        pick[i] = name_ok && ver_ok;
-    }
-    Ok(pick)
-}
-
 /// `godspeed verify [<publisher/name>[@version]]`: check fetched copies again from what is on disk, with no
 /// network - the signature over the manifest, the manifest against its folder, the contract and the binary
 /// against the manifest's digests and sizes. Whether the registry still vouches for the key needs the network
 /// (`godspeed list updates` asks it); this is about the bytes on this disk.
 #[inline(never)]
 pub fn verify(ctx: &ServiceContext, r: &mut Rows, which: Option<&str>) {
-    let mut all = [Fetched::EMPTY; MAX_FETCHED];
+    let (only, version) = match which.map(spec) {
+        None => (None, None),
+        Some(Ok((n, v))) => (Some(cell(format_args!("{}", n))), v.map(|v| cell(format_args!("{}", v)))),
+        Some(Err(why)) => return r.fail("usage", which.unwrap_or(""), why),
+    };
     let mut more = false;
-    let n = match fetched(ctx, None, &mut all, &mut more) {
-        Ok(n) => n,
-        Err(e) => return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()),
-    };
-    let pick = match select(&all[..n], which) {
-        Ok(p) => p,
-        Err(why) => return r.fail("usage", which.unwrap_or(""), why),
-    };
     let mut checked = 0u32;
     let mut damaged = 0u32;
     r.columns(&["package", "version", "status", "detail"]);
-    for (i, f) in all.iter().take(n).enumerate() {
-        if !pick[i] { continue; }
+    let got = each_fetched(ctx, only.as_ref().map(|p| p.as_str()), &mut more, &mut |f| {
+        if version.as_ref().is_some_and(|v| v.as_str() != f.version()) { return; }
         checked += 1;
         let pkg = cell(format_args!("{}/{}", f.publisher(), f.name()));
         match verify_one(ctx, f) {
             Ok(arch) => r.entry(&[C::S(pkg.as_str()), C::S(f.version()), C::S("intact"), C::S(cell(format_args!(
-                "the signature, the contract and the {} binary match the manifest", arch)).as_str())]),
+                "signature, contract and {} binary", arch)).as_str())]),
             Err(why) => { damaged += 1; r.entry(&[C::S(pkg.as_str()), C::S(f.version()), C::S("DAMAGED"), C::S(why.as_str())]); }
         }
-    }
+    });
+    if let Err(e) = got { return r.fail("fetched", DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()); }
     // A damaged copy fails the command, in the list's own shape: the rows say which.
     if damaged > 0 { r.failed_in_place(); }
     if checked == 0 {
@@ -1767,8 +1765,8 @@ pub fn verify(ctx: &ServiceContext, r: &mut Rows, which: Option<&str>) {
         r.note(format_args!("nothing is fetched here"));
         return;
     }
-    r.note(format_args!("{} checked, {} damaged; from the disk alone - `godspeed fetch` again replaces a damaged copy once it is removed",
-        checked, damaged));
+    r.note(format_args!("{} checked, {} damaged; from the disk alone - `godspeed fetch` again replaces a damaged copy once it is removed{}",
+        checked, damaged, if more { MORE } else { "" }));
 }
 
 /// One fetched version, checked from disk. The architecture of its binary, or what is wrong.
@@ -1783,25 +1781,16 @@ fn verify_one(ctx: &ServiceContext, f: &Fetched) -> Result<&'static str, Cell> {
 /// once per registry the fetched packages came from.
 #[inline(never)]
 pub fn updates(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Roots, all: &[Fetched]) {
+    let all = &all[..all.len().min(MAX_PACKAGES)];
     let mut docs = Docs::new();
     let base = ready.url.base;
     on_registry(ctx, r, ready, roots, |s, r| {
         let mut iso = [0u8; 20];
         let v = chain::verify(ctx, s, base, &ready.reg, chain::iso(ready.now, &mut iso), &mut docs)?;
-        // One answer per package: the newest version fetched here.
-        let mut seen = [false; MAX_FETCHED];
-        let mut answers: [(usize, Option<Version>, u8); MAX_FETCHED] = [(0, None, 0); MAX_FETCHED];
+        let mut answers: [(usize, Option<Version>, u8); MAX_PACKAGES] = [(0, None, 0); MAX_PACKAGES];
         let mut na = 0usize;
         for i in 0..all.len() {
-            if seen[i] || all[i].registry() != ready.reg.name { continue; }
-            let mut best = i;
-            for j in i + 1..all.len() {
-                if all[j].publisher() == all[i].publisher() && all[j].name() == all[i].name() {
-                    seen[j] = true;
-                    let (a, b) = (all[best].version().parse::<Version>().ok(), all[j].version().parse::<Version>().ok());
-                    if b > a { best = j; }
-                }
-            }
+            if all[i].registry() != ready.reg.name { continue; }
             let full = cell(format_args!("{}/{}", all[i].publisher(), all[i].name()));
             let Ok(name) = PackageName::parse(full.as_str()) else { continue };
             let mut ibuf = [0u8; INDEX_MAX];
@@ -1815,7 +1804,7 @@ pub fn updates(ctx: &ServiceContext, r: &mut Rows, ready: &Ready<'_>, roots: &Ro
                     }
                 }
             };
-            answers[na] = (best, latest, state);
+            answers[na] = (i, latest, state);
             na += 1;
         }
         r.columns(&["package", "have", "latest", "status"]);

@@ -102,6 +102,8 @@ stays in CLAUDE.md and is not a backlog item.
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
+- [239](fixed/239-hardware-compare-read-the-old-columns.md) `hardware compare` read the report by its old columns: FIXED
+- [238](fixed/238-packages-past-the-thirty-second-were-left-out.md) Packages past the thirty-second were left out: FIXED
 - [233](fixed/233-t630-graphics.md) T630: which monitor is connected: FIXED
 - [229](fixed/229-x201-hardware-says-no-driver-for-parts-a-package-drives.md) X201: `hardware` says "no driver" for parts an installed package drives: FIXED
 - [232](fixed/232-x201-the-management-engine-link.md) X201: the link to the management engine: FIXED

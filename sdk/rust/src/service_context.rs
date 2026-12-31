@@ -2001,7 +2001,11 @@ impl ServiceContext {
             Some((r, g)) => (r, g),
             None => match (self.recv_handle(), self.self_grant_handle()) {
                 (Some(r), Some(g)) => (r, g),
-                _ => return Err(crate::ipc::IpcError::CapError(crate::capability::CapError::CapNotHeld)),
+                _ => {
+                    // A mistake in the contract, and the answer alone does not say so.
+                    self.log("request: no endpoint to be answered on - this program's contract has no ipc_receive");
+                    return Err(crate::ipc::IpcError::CapError(crate::capability::CapError::CapNotHeld));
+                }
             },
         };
         let reply_cap = match self.derive_reply_cap(grant) {

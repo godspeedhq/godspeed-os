@@ -119,8 +119,15 @@ impl Table {
         Some(i)
     }
 
-    /// Copy bytes into the arena and return a `Str` value (or `Empty` if the arena is full).
+    /// Copy bytes into the arena and return a `Str` value (or `Empty` if the arena is full). Text that is there already is not copied again,
+    /// so a word every row says costs its length once.
     pub fn intern(&mut self, s: &[u8]) -> Value {
+        if let Some(&first) = s.first() {
+            let had = &self.arena[..self.alen];
+            for off in 0..(had.len() + 1).saturating_sub(s.len()) {
+                if had[off] == first && &had[off..off + s.len()] == s { return Value::Str { off: off as u32, len: s.len() as u32 }; }
+            }
+        }
         if self.alen + s.len() > REC_ARENA { self.overflow = true; return Value::Empty; }
         let off = self.alen as u32;
         self.arena[self.alen..self.alen + s.len()].copy_from_slice(s);
@@ -166,6 +173,9 @@ impl Table {
     }
     /// True if any bound was exceeded while building (rows/cols/arena/name).
     pub fn overflow(&self) -> bool { self.overflow }
+
+    /// Bytes of new text there is still room for.
+    pub fn room(&self) -> usize { REC_ARENA - self.alen }
 
     /// Column `c`'s name bytes.
     pub fn col_name(&self, c: usize) -> &[u8] { &self.col_names[c][..self.col_lens[c] as usize] }

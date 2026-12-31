@@ -274,7 +274,15 @@ pub(crate) struct Rows {
     /// the note in the `status` row, so a list's own columns do not lose it.
     warns: [Long; 2],
     nwarn: usize,
+    /// Bytes the rows take on the way to the shell, and the rows there was no room for.
+    wire: usize,
+    left: usize,
 }
+
+/// The most an answer takes on the way to the shell, and what of it, and of the table's text, is kept from the rows for the `status` row: a table
+/// that filled up lost that row with the rest, and an answer without one does not say whether it worked (backlog/fixed/238).
+const WIRE_MAX: usize = 8 * 1024;
+const STATUS_ROOM: usize = 700;
 
 /// One cell of a [`Rows::entry`]: text, or a number a pipe can compare (`where size>1000000`).
 #[derive(Clone, Copy)]
@@ -282,7 +290,7 @@ pub(crate) enum C<'a> { S(&'a str), N(u64), E }
 
 impl Rows {
     fn new(cols: &[&str]) -> Rows {
-        Rows { t: Table::new(cols), failed: false, note: Cell::new(), triple: true, warns: [Long::new(), Long::new()], nwarn: 0 }
+        Rows { t: Table::new(cols), failed: false, note: Cell::new(), triple: true, warns: [Long::new(), Long::new()], nwarn: 0, wire: 0, left: 0 }
     }
 
     /// The answer's columns, for a command whose rows are not `item value note`: a LIST names what it lists
@@ -295,14 +303,26 @@ impl Rows {
     pub(crate) fn columns(&mut self, cols: &[&str]) {
         self.t = Table::new(cols);
         self.triple = cols == ["item", "value", "note"];
+        self.wire = 0;
+        self.left = 0;
     }
 
     pub(crate) fn row(&mut self, item: &str, value: &str, note: &str) {
         self.entry(&[C::S(item), C::S(value), C::S(note)]);
     }
 
-    /// A row of up to eight cells, in the columns' order; the rest are empty.
+    /// A row of up to eight cells, in the columns' order; the rest are empty. One there is no room for is counted, and the status row says how many.
     pub(crate) fn entry(&mut self, cells: &[C<'_>]) {
+        let text: usize = cells.iter().map(|c| if let C::S(s) = c { s.len() } else { 0 }).sum();
+        self.wire += text + 9 * self.t.ncols();
+        if self.left > 0 || self.wire + STATUS_ROOM > WIRE_MAX || text + STATUS_ROOM > self.t.room() || self.t.nrows() + 2 > gs::record::REC_MAX_ROWS {
+            self.left += 1;
+            return;
+        }
+        self.put(cells);
+    }
+
+    fn put(&mut self, cells: &[C<'_>]) {
         let mut vals = [Value::Empty; 8];
         for (i, c) in cells.iter().enumerate().take(8) {
             vals[i] = match *c { C::S(s) => self.t.intern(s.as_bytes()), C::N(n) => Value::Int(n), C::E => Value::Empty };
@@ -342,7 +362,7 @@ impl Rows {
             self.t = Table::new(&["item", "value", "note"]);
             self.triple = true;
         }
-        self.row(item, value, note);
+        self.put(&[C::S(item), C::S(value), C::S(note)]);
         self.failed = true;
     }
 
@@ -352,12 +372,16 @@ impl Rows {
     fn send(&mut self, ctx: &ServiceContext) {
         let st = if self.failed { "failed" } else { "ok" };
         let mut note = Long::new();
+        if self.left > 0 { let _ = write!(note, "{} more row(s) did not fit; ", self.left); }
         for w in &self.warns[..self.nwarn] {
             let _ = write!(note, "{}; ", w.as_str());
         }
         let _ = write!(note, "{}", if self.note.n == 0 { "-" } else { self.note.as_str() });
-        self.row("status", st, note.as_str());
-        let mut sink = BufSink { buf: [0u8; 8 * 1024], len: 0 };
+        // A note longer than what was kept for it loses its end, never the row.
+        let mut n = note.as_str().len().min(self.t.room().saturating_sub(16));
+        while !note.as_str().is_char_boundary(n) { n -= 1; }
+        self.put(&[C::S("status"), C::S(st), C::S(&note.as_str()[..n])]);
+        let mut sink = BufSink { buf: [0u8; WIRE_MAX], len: 0 };
         self.t.encode(&mut sink);
         let Some(dst) = gs::ipc::peer_at(ctx, 0) else { return };
         let mut off = 0usize;
@@ -391,7 +415,7 @@ pub(crate) fn progress(ctx: &ServiceContext, args: core::fmt::Arguments<'_>) {
     let _ = gs::ipc::send_to(ctx, dst, &Message::from_bytes(&b[..8 + n]));
 }
 
-struct BufSink { buf: [u8; 8 * 1024], len: usize }
+struct BufSink { buf: [u8; WIRE_MAX], len: usize }
 impl RecordSink for BufSink {
     fn put(&mut self, b: &[u8]) {
         let end = (self.len + b.len()).min(self.buf.len());
@@ -997,16 +1021,17 @@ fn listing(ctx: &ServiceContext, r: &mut Rows, word: Option<&str>, from: usize) 
 /// will update from its origin, `utilities/61_godspeed.md` 2), one registry at a time.
 #[inline(never)]
 fn list_updates(ctx: &ServiceContext, r: &mut Rows) {
-    let mut all = [packages::Fetched::EMPTY_PUB; 32];
+    let mut all = [packages::Fetched::EMPTY_PUB; packages::MAX_PACKAGES];
     let mut more = false;
-    let n = match packages::fetched(ctx, None, &mut all, &mut more) {
+    let n = match packages::newest(ctx, &mut all, &mut more) {
         Ok(n) => n,
         Err(e) => return r.fail("fetched", packages::DIR, cell(format_args!("could not be listed: {:?}", e)).as_str()),
     };
     if n == 0 {
         return r.note(format_args!("nothing is fetched here, so nothing can be newer"));
     }
-    let mut done = [false; 32];
+    if more { r.note(format_args!("more packages are fetched here than are asked about")); }
+    let mut done = [false; packages::MAX_PACKAGES];
     for i in 0..n {
         if done[i] { continue; }
         let reg_name = cell(format_args!("{}", all[i].registry()));

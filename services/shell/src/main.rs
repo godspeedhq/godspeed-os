@@ -10841,10 +10841,18 @@ fn hw_firmware(ctx: &ShellCtx, out: &mut Out) {
 /// The saved overview rows `compare` reads back: the fixed columns `hw_print` writes.
 #[derive(Clone, Copy)]
 struct HwSaved {
-    device: HwText<16>,
+    device: HwText<20>,
     kind: HwText<32>,
-    driver: HwText<20>,
+    driver: HwText<PACKAGE_NAME>,
     state: HwText<12>,
+}
+
+/// Where a section's heading line puts the fields `compare` reads, and where the one after them begins. `hw_print` makes a column as wide as what
+/// is in it, so it is read from the report and never assumed (backlog/fixed/239).
+fn hw_heads(line: &str) -> Option<[usize; 5]> {
+    let mut at = [0; 5];
+    for (a, head) in at.iter_mut().zip(["DEVICE", "KIND", "DRIVER", "STATE", "DETAIL"]) { *a = line.find(head)?; }
+    Some(at)
 }
 
 /// One field of a saved overview line, by the column `hw_print` puts it in.
@@ -10876,21 +10884,24 @@ fn build_hw_compare(ctx: &ShellCtx, cwd: &Cwd, f: &HwFacts, path: &str) -> Optio
     let mut saved = [HwSaved { device: HwText::EMPTY, kind: HwText::EMPTY, driver: HwText::EMPTY, state: HwText::EMPTY }; HW_ROWS];
     let mut ns = 0usize;
     let mut in_section = false;
+    let mut cols = None;
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
         if !line.starts_with(' ') {
             in_section = HW_SECTIONS.contains(&line.trim());
+            cols = None;
             continue;
         }
-        if !in_section || !line.starts_with("  ") || line.trim_start().starts_with("DEVICE") || line.trim_start().starts_with('(') {
+        if !in_section || !line.starts_with("  ") || line.trim_start().starts_with('(') {
             continue;
         }
+        let Some(at) = cols else { cols = hw_heads(line); continue };
         if ns == saved.len() { break; }
         saved[ns] = HwSaved {
-            device: HwText::of(format_args!("{}", hw_col(line, 2, 14))),
-            kind: HwText::of(format_args!("{}", hw_col(line, 15, 35))),
-            driver: HwText::of(format_args!("{}", hw_col(line, 36, 50))),
-            state: HwText::of(format_args!("{}", hw_col(line, 51, 62))),
+            device: HwText::of(format_args!("{}", hw_col(line, at[0], at[1]))),
+            kind: HwText::of(format_args!("{}", hw_col(line, at[1], at[2]))),
+            driver: HwText::of(format_args!("{}", hw_col(line, at[2], at[3]))),
+            state: HwText::of(format_args!("{}", hw_col(line, at[3], at[4]))),
         };
         ns += 1;
     }
@@ -10903,14 +10914,14 @@ fn build_hw_compare(ctx: &ShellCtx, cwd: &Cwd, f: &HwFacts, path: &str) -> Optio
     let mut same = 0usize;
     for s in saved[..ns].iter() {
         let now = f.rows[..f.n].iter().find(|r| r.device.as_str() == s.device.as_str());
-        let was = HwText::<64>::of(format_args!("{}, {}, {}", s.kind.as_str(), s.driver.as_str(), s.state.as_str()));
+        let was = HwText::<128>::of(format_args!("{}, {}, {}", s.kind.as_str(), s.driver.as_str(), s.state.as_str()));
         match now {
             None => {
                 let row = [t.intern(b"removed"), t.intern(s.device.as_str().as_bytes()), t.intern(was.as_str().as_bytes()), t.intern(b"-")];
                 t.add_row(&row);
             }
             Some(r) if r.kind.as_str() != s.kind.as_str() || r.driver.as_str() != s.driver.as_str() || r.state != s.state.as_str() => {
-                let is = HwText::<64>::of(format_args!("{}, {}, {}", r.kind.as_str(), r.driver.as_str(), r.state));
+                let is = HwText::<128>::of(format_args!("{}, {}, {}", r.kind.as_str(), r.driver.as_str(), r.state));
                 let row = [t.intern(b"changed"), t.intern(s.device.as_str().as_bytes()), t.intern(was.as_str().as_bytes()), t.intern(is.as_str().as_bytes())];
                 t.add_row(&row);
             }
@@ -10919,7 +10930,7 @@ fn build_hw_compare(ctx: &ShellCtx, cwd: &Cwd, f: &HwFacts, path: &str) -> Optio
     }
     for r in f.rows[..f.n].iter() {
         if saved[..ns].iter().any(|s| s.device.as_str() == r.device.as_str()) { continue; }
-        let is = HwText::<64>::of(format_args!("{}, {}, {}", r.kind.as_str(), r.driver.as_str(), r.state));
+        let is = HwText::<128>::of(format_args!("{}, {}, {}", r.kind.as_str(), r.driver.as_str(), r.state));
         let row = [t.intern(b"added"), t.intern(r.device.as_str().as_bytes()), t.intern(b"-"), t.intern(is.as_str().as_bytes())];
         t.add_row(&row);
     }

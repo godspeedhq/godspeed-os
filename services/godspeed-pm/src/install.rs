@@ -37,7 +37,7 @@ fn pick(ctx: &ServiceContext, which: &str) -> Result<Fetched, Cell> {
     let mut all = [Fetched::EMPTY_PUB; MAX_FETCHED];
     let mut more = false;
     let (pkg, version) = match which.split_once('@') { Some((p, v)) => (p, Some(v)), None => (which, None) };
-    let n = packages::fetched(ctx, Some(pkg), &mut all, &mut more).map_err(|e| cell(format_args!("the fetched packages could not be listed: {:?}", e)))?;
+    let n = packages::fetched(ctx, pkg, &mut all, &mut more).map_err(|e| cell(format_args!("the fetched packages could not be listed: {:?}", e)))?;
     let mut best: Option<Fetched> = None;
     for f in all.iter().take(n) {
         if cell(format_args!("{}/{}", f.publisher(), f.name())).as_str() != pkg { continue; }
@@ -154,7 +154,7 @@ fn installed_requiring(ctx: &ServiceContext, pkg: &str, each: &mut dyn FnMut(&st
 fn fetched_in(ctx: &ServiceContext, pkg: &str, range: VersionReq) -> Option<Version> {
     let mut all = [Fetched::EMPTY_PUB; MAX_FETCHED];
     let mut more = false;
-    let n = packages::fetched(ctx, Some(pkg), &mut all, &mut more).ok()?;
+    let n = packages::fetched(ctx, pkg, &mut all, &mut more).ok()?;
     all.iter().take(n)
         .filter(|f| cell(format_args!("{}/{}", f.publisher(), f.name())).as_str() == pkg)
         .filter_map(|f| f.version().parse::<Version>().ok())
