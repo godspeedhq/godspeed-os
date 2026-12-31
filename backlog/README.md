@@ -100,6 +100,7 @@ stays in CLAUDE.md and is not a backlog item.
 - [196](196-x201-sending-a-capability-waits-and-an-answer-is-matched-by-a-byte.md) X201: a capability cannot be sent without waiting, and a request through one finds its answer by a byte
 - [197](197-x201-wifi.md) X201: WiFi
 - [199](fixed/199-x201-a-utility-that-takes-a-while.md) X201: a utility that takes a while was ended after 5 seconds: FIXED
+- [232](fixed/232-x201-the-management-engine-link.md) X201: the link to the management engine: FIXED
 - [200](fixed/200-x201-bluetooth.md) X201: Bluetooth: FIXED
 - [201](fixed/201-x201-fingerprint-reader.md) X201: the fingerprint reader: FIXED
 - [202](fixed/202-x201-a-ninth-package-could-not-be-installed.md) X201: a ninth package could not be installed: FIXED
